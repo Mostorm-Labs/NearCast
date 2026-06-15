@@ -61,6 +61,7 @@ target_link_libraries(UsbCastReceiver PRIVATE
     dxgi
     user32
     gdi32
+    gdiplus
     ole32
     oleaut32
     uuid

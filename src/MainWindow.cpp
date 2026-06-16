@@ -337,12 +337,14 @@ MainWindow::~MainWindow()
     Destroy();
 }
 
-HRESULT MainWindow::Create(HINSTANCE instance, int showCommand, IVideoPlayer* videoPlayer, IAudioPlayer* audioPlayer)
+HRESULT MainWindow::Create(HINSTANCE instance, int showCommand, IVideoPlayer* videoPlayer, IAudioPlayer* audioPlayer, bool enableOverlay)
 {
     Log::Checkpoint(L"MainWindow::Create begin");
     instance_ = instance;
     videoPlayer_ = videoPlayer;
     audioPlayer_ = audioPlayer;
+    overlayEnabled_ = enableOverlay;
+    Log::Write(L"MainWindow overlay controls are %s.", overlayEnabled_ ? L"enabled" : L"disabled");
 
     RETURN_IF_FAILED_LOG(RegisterWindowClass(), L"MainWindow::RegisterWindowClass");
     Log::Checkpoint(L"CreateWindowExW(main)");
@@ -482,33 +484,37 @@ HRESULT MainWindow::OnCreate()
     }
     Log::Write(L"Video child window handle created: hwnd=0x%p parent=0x%p", videoHwnd_, hwnd_);
 
-    Log::Checkpoint(L"MainWindow::OnCreate create stats overlay");
-    statsHwnd_ = CreateWindowExW(
-        0,
-        kStatsWindowClassName,
-        nullptr,
-        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-        kStatsOverlayMargin,
-        kStatsOverlayMargin,
-        kStatsOverlayWidth,
-        kStatsOverlayHeight,
-        hwnd_,
-        nullptr,
-        instance_,
-        nullptr);
+    if (overlayEnabled_) {
+        Log::Checkpoint(L"MainWindow::OnCreate create stats overlay");
+        statsHwnd_ = CreateWindowExW(
+            0,
+            kStatsWindowClassName,
+            nullptr,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+            kStatsOverlayMargin,
+            kStatsOverlayMargin,
+            kStatsOverlayWidth,
+            kStatsOverlayHeight,
+            hwnd_,
+            nullptr,
+            instance_,
+            nullptr);
 
-    if (statsHwnd_ == nullptr) {
-        const HRESULT hr = HResultFromLastError();
-        LogHResult(L"CreateWindowExW(stats)", hr);
-        return hr;
-    }
-    Log::Write(L"Stats overlay window handle created: hwnd=0x%p parent=0x%p", statsHwnd_, hwnd_);
+        if (statsHwnd_ == nullptr) {
+            const HRESULT hr = HResultFromLastError();
+            LogHResult(L"CreateWindowExW(stats)", hr);
+            return hr;
+        }
+        Log::Write(L"Stats overlay window handle created: hwnd=0x%p parent=0x%p", statsHwnd_, hwnd_);
 
-    Log::Checkpoint(L"OverlayControls::Create");
-    HRESULT hr = controls_.Create(hwnd_, instance_);
-    if (FAILED(hr)) {
-        LogHResult(L"OverlayControls::Create", hr);
-        Log::Write(L"Overlay controls failed to initialize; continuing without floating controls.");
+        Log::Checkpoint(L"OverlayControls::Create");
+        HRESULT hr = controls_.Create(hwnd_, instance_);
+        if (FAILED(hr)) {
+            LogHResult(L"OverlayControls::Create", hr);
+            Log::Write(L"Overlay controls failed to initialize; continuing without floating controls.");
+        }
+    } else {
+        Log::Write(L"Stats overlay and floating controls disabled by --no-overlay.");
     }
 
     RECT client = {};
@@ -551,8 +557,10 @@ void MainWindow::OnSize(UINT width, UINT height)
     RECT client = {};
     client.right = static_cast<LONG>(width);
     client.bottom = static_cast<LONG>(height);
-    controls_.Layout(client);
-    controls_.UpdateMaximized(hwnd_ != nullptr && IsZoomed(hwnd_));
+    if (overlayEnabled_) {
+        controls_.Layout(client);
+        controls_.UpdateMaximized(hwnd_ != nullptr && IsZoomed(hwnd_));
+    }
 
     if (videoPlayer_ != nullptr) {
         videoPlayer_->Resize(width, height);

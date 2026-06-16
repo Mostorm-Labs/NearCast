@@ -98,6 +98,8 @@ AppOptions ParseCommandLine()
             }
         } else if (arg == L"--video-fps" && i + 1 < argc) {
             options.targetVideoFps = ParseVideoFpsValue(argv[++i]);
+        } else if (arg == L"--no-overlay") {
+            options.enableOverlay = false;
         } else if (arg == L"--preview-sink" && i + 1 < argc) {
             const std::wstring value = argv[++i];
             if (value == L"default") {
@@ -161,13 +163,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         backendName = L"self-test";
     }
 
-    Log::Write(L"Starting UsbCastReceiver. UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, preview-sink='%d'",
+    Log::Write(L"Starting UsbCastReceiver. UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, preview-sink='%d', overlay=%s",
         options.uvcMatch.c_str(),
         options.uacMatch.c_str(),
         backendName,
         options.preferH264 ? L"h264" : L"auto",
         options.targetVideoFps,
-        static_cast<int>(options.previewSinkMode));
+        static_cast<int>(options.previewSinkMode),
+        options.enableOverlay ? L"enabled" : L"disabled");
 
     int exitCode = 0;
     {

@@ -12,7 +12,7 @@ public:
     MainWindow();
     ~MainWindow();
 
-    HRESULT Create(HINSTANCE instance, int showCommand, IVideoPlayer* videoPlayer, IAudioPlayer* audioPlayer);
+    HRESULT Create(HINSTANCE instance, int showCommand, IVideoPlayer* videoPlayer, IAudioPlayer* audioPlayer, bool enableOverlay);
     void Destroy();
 
     HWND Hwnd() const { return hwnd_; }
@@ -39,6 +39,7 @@ private:
     IVideoPlayer* videoPlayer_ = nullptr;
     IAudioPlayer* audioPlayer_ = nullptr;
     OverlayControls controls_;
+    bool overlayEnabled_ = true;
     UINT statsFpsTenths_ = 0;
     UINT statsFrameCount_ = 0;
     UINT nativeVideoWidth_ = 0;

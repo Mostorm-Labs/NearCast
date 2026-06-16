@@ -950,11 +950,6 @@ HRESULT SourceReaderD3D11Player::DrawNv12Frame(ID3D11VideoProcessorInputView* in
         return E_INVALIDARG;
     }
 
-    if (swapChainRenderTargetView_) {
-        constexpr float black[] = { 0.0f, 0.0f, 0.0f, 1.0f };
-        d3dContext_->ClearRenderTargetView(swapChainRenderTargetView_.Get(), black);
-    }
-
     RECT sourceRect = {
         0,
         0,
@@ -968,6 +963,15 @@ HRESULT SourceReaderD3D11Player::DrawNv12Frame(ID3D11VideoProcessorInputView* in
         static_cast<LONG>(swapChainHeight_),
     };
     const RECT destinationRect = CalculateAspectFitRect(frameWidth, frameHeight, swapChainWidth_, swapChainHeight_);
+    const bool needsLetterboxClear =
+        destinationRect.left > outputRect.left ||
+        destinationRect.top > outputRect.top ||
+        destinationRect.right < outputRect.right ||
+        destinationRect.bottom < outputRect.bottom;
+    if (needsLetterboxClear && swapChainRenderTargetView_) {
+        constexpr float black[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        d3dContext_->ClearRenderTargetView(swapChainRenderTargetView_.Get(), black);
+    }
 
     videoContext_->VideoProcessorSetOutputTargetRect(videoProcessor_.Get(), TRUE, &outputRect);
     videoContext_->VideoProcessorSetStreamFrameFormat(videoProcessor_.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);

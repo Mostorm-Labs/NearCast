@@ -3,21 +3,30 @@
 #include <strsafe.h>
 
 #include <atomic>
-#include <cstdio>
+#include <chrono>
+#include <condition_variable>
 #include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace {
 
 std::mutex g_logMutex;
+std::mutex g_logFileMutex;
+std::condition_variable g_flushCondition;
 HANDLE g_logFile = INVALID_HANDLE_VALUE;
 std::wstring g_logFilePath;
 std::wstring g_lastCheckpoint;
 thread_local std::wstring g_threadCheckpoint;
 std::atomic_bool g_logInitialized { false };
+std::thread g_flushThread;
+std::vector<std::string> g_pendingLogLines;
+bool g_flushThreadStop = false;
 
 bool DirectoryExists(const std::wstring& path)
 {
@@ -155,7 +164,7 @@ HANDLE OpenLogFile(std::wstring& path)
     return INVALID_HANDLE_VALUE;
 }
 
-std::string WideToUtf8(const wchar_t* text)
+std::string WideToUtf8Line(const wchar_t* text)
 {
     if (text == nullptr) {
         return {};
@@ -163,7 +172,7 @@ std::string WideToUtf8(const wchar_t* text)
 
     const int required = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
     if (required <= 1) {
-        return {};
+        return "\r\n";
     }
 
     std::string result(static_cast<size_t>(required), '\0');
@@ -171,31 +180,101 @@ std::string WideToUtf8(const wchar_t* text)
     if (!result.empty()) {
         result.pop_back();
     }
+    result.append("\r\n");
     return result;
 }
 
-void WriteUtf8LineToFile(const wchar_t* line)
+void QueueLineLocked(const wchar_t* line)
 {
     if (g_logFile == INVALID_HANDLE_VALUE) {
         return;
     }
 
-    std::string utf8 = WideToUtf8(line);
-    utf8.append("\r\n");
+    g_pendingLogLines.push_back(WideToUtf8Line(line));
+}
 
-    DWORD written = 0;
-    WriteFile(g_logFile, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
-    FlushFileBuffers(g_logFile);
+void DrainPendingLines(bool forceFlush)
+{
+    std::vector<std::string> lines;
+    {
+        std::lock_guard<std::mutex> lock(g_logMutex);
+        lines.swap(g_pendingLogLines);
+    }
+
+    if (lines.empty()) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> fileLock(g_logFileMutex);
+    if (g_logFile == INVALID_HANDLE_VALUE) {
+        return;
+    }
+
+    for (const auto& line : lines) {
+        DWORD written = 0;
+        WriteFile(g_logFile, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+    }
+
+    if (forceFlush) {
+        FlushFileBuffers(g_logFile);
+    }
+}
+
+void FlushWorkerThread()
+{
+    for (;;) {
+        bool shouldStop = false;
+        {
+            std::unique_lock<std::mutex> lock(g_logMutex);
+            g_flushCondition.wait_for(lock, std::chrono::seconds(5), []() {
+                return g_flushThreadStop;
+            });
+            shouldStop = g_flushThreadStop;
+        }
+
+        DrainPendingLines(true);
+        if (shouldStop) {
+            break;
+        }
+    }
+}
+
+void StartFlushThreadLocked()
+{
+    if (g_logFile == INVALID_HANDLE_VALUE || g_flushThread.joinable()) {
+        return;
+    }
+
+    g_flushThreadStop = false;
+    g_flushThread = std::thread(FlushWorkerThread);
+}
+
+void StopFlushThread()
+{
+    {
+        std::lock_guard<std::mutex> lock(g_logMutex);
+        g_flushThreadStop = true;
+    }
+    g_flushCondition.notify_all();
+
+    if (g_flushThread.joinable()) {
+        g_flushThread.join();
+    }
+}
+
+void FlushNow()
+{
+    DrainPendingLines(true);
 }
 
 void WriteLineLocked(const wchar_t* line)
 {
     OutputDebugStringW(line);
     OutputDebugStringW(L"\r\n");
-    WriteUtf8LineToFile(line);
+    QueueLineLocked(line);
 }
 
-void WriteRaw(const wchar_t* format, va_list args)
+void WriteRaw(const wchar_t* format, va_list args, bool forceFlush)
 {
     wchar_t message[2048] = {};
     StringCchVPrintfW(message, ARRAYSIZE(message), format, args);
@@ -218,8 +297,14 @@ void WriteRaw(const wchar_t* format, va_list args)
         GetCurrentThreadId(),
         message);
 
-    std::lock_guard<std::mutex> lock(g_logMutex);
-    WriteLineLocked(line);
+    {
+        std::lock_guard<std::mutex> lock(g_logMutex);
+        WriteLineLocked(line);
+    }
+
+    if (forceFlush) {
+        FlushNow();
+    }
 }
 
 std::wstring LastCheckpoint()
@@ -239,33 +324,47 @@ namespace Log {
 
 void Initialize()
 {
-    std::lock_guard<std::mutex> lock(g_logMutex);
-    if (g_logInitialized.load()) {
-        return;
+    {
+        std::lock_guard<std::mutex> lock(g_logMutex);
+        if (g_logInitialized.load()) {
+            return;
+        }
+
+        g_logFile = OpenLogFile(g_logFilePath);
+        StartFlushThreadLocked();
+        g_logInitialized.store(true);
+
+        wchar_t line[2300] = {};
+        if (g_logFile != INVALID_HANDLE_VALUE) {
+            StringCchPrintfW(line, ARRAYSIZE(line), L"Log file: %s", g_logFilePath.c_str());
+        } else {
+            StringCchCopyW(line, ARRAYSIZE(line), L"Log file could not be opened; falling back to OutputDebugStringW only.");
+        }
+
+        WriteLineLocked(line);
     }
 
-    g_logFile = OpenLogFile(g_logFilePath);
-    g_logInitialized.store(true);
-
-    wchar_t line[2300] = {};
-    if (g_logFile != INVALID_HANDLE_VALUE) {
-        StringCchPrintfW(line, ARRAYSIZE(line), L"Log file: %s", g_logFilePath.c_str());
-    } else {
-        StringCchCopyW(line, ARRAYSIZE(line), L"Log file could not be opened; falling back to OutputDebugStringW only.");
-    }
-
-    WriteLineLocked(line);
+    FlushNow();
 }
 
 void Shutdown()
 {
-    Write(L"Log shutdown.");
+    if (g_logInitialized.load()) {
+        Write(L"Log shutdown.");
+    }
+
+    StopFlushThread();
+    FlushNow();
+
+    {
+        std::lock_guard<std::mutex> fileLock(g_logFileMutex);
+        if (g_logFile != INVALID_HANDLE_VALUE) {
+            CloseHandle(g_logFile);
+            g_logFile = INVALID_HANDLE_VALUE;
+        }
+    }
 
     std::lock_guard<std::mutex> lock(g_logMutex);
-    if (g_logFile != INVALID_HANDLE_VALUE) {
-        CloseHandle(g_logFile);
-        g_logFile = INVALID_HANDLE_VALUE;
-    }
     g_logInitialized.store(false);
 }
 
@@ -294,6 +393,7 @@ void Checkpoint(const wchar_t* format, ...)
     }
 
     Write(L"Checkpoint: %s", message);
+    FlushNow();
 }
 
 void Write(const wchar_t* format, ...)
@@ -304,7 +404,7 @@ void Write(const wchar_t* format, ...)
 
     va_list args;
     va_start(args, format);
-    WriteRaw(format, args);
+    WriteRaw(format, args, false);
     va_end(args);
 }
 
@@ -330,6 +430,7 @@ LONG WINAPI UnhandledExceptionFilter(EXCEPTION_POINTERS* exceptionPointers)
         Write(L"Unhandled exception: <no exception record>");
     }
 
+    FlushNow();
     Shutdown();
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -347,6 +448,7 @@ void TerminateHandler()
     }
 
     Write(L"std::terminate called.");
+    FlushNow();
     Shutdown();
     std::abort();
 }

@@ -42,7 +42,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 
     Log::Checkpoint(L"MainWindow::Create");
     RETURN_IF_FAILED_LOG(
-        mainWindow_->Create(instance, showCommand, videoPlayer_.get(), audioPlayer_.get()),
+        mainWindow_->Create(instance, showCommand, videoPlayer_.get(), audioPlayer_.get(), options.enableOverlay),
         L"MainWindow::Create");
     Log::Write(L"MainWindow created. hwnd=0x%p videoHwnd=0x%p", mainWindow_->Hwnd(), mainWindow_->VideoHwnd());
 

@@ -18,6 +18,7 @@ struct AppOptions {
     bool preferH264 = true;
     UINT32 targetVideoFps = 0;
     PreviewSinkMode previewSinkMode = PreviewSinkMode::Default;
+    bool enableOverlay = true;
 };
 
 class App {

@@ -1,5 +1,6 @@
 #include "Log.h"
 
+#include <shlobj.h>
 #include <strsafe.h>
 
 #include <atomic>
@@ -55,6 +56,14 @@ bool EnsureDirectory(const std::wstring& path)
     return error == ERROR_ALREADY_EXISTS && DirectoryExists(path);
 }
 
+std::wstring TrimTrailingSlashes(std::wstring path)
+{
+    while (!path.empty() && (path.back() == L'\\' || path.back() == L'/')) {
+        path.pop_back();
+    }
+    return path;
+}
+
 std::wstring DirectoryName(const std::wstring& path)
 {
     const size_t slash = path.find_last_of(L"\\/");
@@ -67,28 +76,76 @@ std::wstring DirectoryName(const std::wstring& path)
 
 std::wstring ExecutableDirectory()
 {
-    wchar_t path[MAX_PATH] = {};
-    const DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
-    if (length == 0 || length >= ARRAYSIZE(path)) {
-        return {};
-    }
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (length == 0) {
+            return {};
+        }
 
-    return DirectoryName(path);
+        if (length < path.size()) {
+            path.resize(length);
+            return DirectoryName(path);
+        }
+
+        if (path.size() >= 32768) {
+            return {};
+        }
+
+        path.resize(path.size() * 2);
+    }
 }
 
 std::wstring TempDirectory()
 {
-    wchar_t path[MAX_PATH] = {};
-    const DWORD length = GetTempPathW(ARRAYSIZE(path), path);
-    if (length == 0 || length >= ARRAYSIZE(path)) {
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length = GetTempPathW(static_cast<DWORD>(path.size()), path.data());
+        if (length == 0) {
+            return {};
+        }
+
+        if (length < path.size()) {
+            path.resize(length);
+            return TrimTrailingSlashes(path);
+        }
+
+        path.resize(static_cast<size_t>(length) + 1);
+    }
+}
+
+std::wstring EnvironmentDirectory(const wchar_t* name)
+{
+    const DWORD required = GetEnvironmentVariableW(name, nullptr, 0);
+    if (required == 0) {
         return {};
     }
 
-    std::wstring result = path;
-    while (!result.empty() && (result.back() == L'\\' || result.back() == L'/')) {
-        result.pop_back();
+    std::wstring path(required, L'\0');
+    const DWORD length = GetEnvironmentVariableW(name, path.data(), required);
+    if (length == 0 || length >= required) {
+        return {};
     }
-    return result;
+
+    path.resize(length);
+    return TrimTrailingSlashes(path);
+}
+
+std::wstring LocalAppDataDirectory()
+{
+    PWSTR knownFolderPath = nullptr;
+    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &knownFolderPath);
+    if (SUCCEEDED(hr) && knownFolderPath != nullptr) {
+        std::wstring result = TrimTrailingSlashes(knownFolderPath);
+        CoTaskMemFree(knownFolderPath);
+        return result;
+    }
+
+    if (knownFolderPath != nullptr) {
+        CoTaskMemFree(knownFolderPath);
+    }
+
+    return EnvironmentDirectory(L"LOCALAPPDATA");
 }
 
 std::wstring BuildLogFileName()
@@ -111,36 +168,52 @@ std::wstring BuildLogFileName()
     return name;
 }
 
-std::wstring BuildPreferredLogPath()
+void AddLogPathCandidate(std::vector<std::wstring>& candidates, const std::wstring& directory, const std::wstring& fileName)
+{
+    if (directory.empty()) {
+        return;
+    }
+
+    const std::wstring path = directory + L"\\" + fileName;
+    for (const auto& candidate : candidates) {
+        if (_wcsicmp(candidate.c_str(), path.c_str()) == 0) {
+            return;
+        }
+    }
+
+    candidates.push_back(path);
+}
+
+std::vector<std::wstring> BuildLogPathCandidates()
 {
     const std::wstring fileName = BuildLogFileName();
-    const std::wstring exeDir = ExecutableDirectory();
-    if (!exeDir.empty()) {
-        return exeDir + L"\\" + fileName;
+    std::vector<std::wstring> candidates;
+
+    AddLogPathCandidate(candidates, ExecutableDirectory(), fileName);
+
+    const std::wstring localAppData = LocalAppDataDirectory();
+    if (!localAppData.empty()) {
+        AddLogPathCandidate(candidates, localAppData + L"\\UsbCastReceiver\\logs", fileName);
     }
 
-    const std::wstring tempDir = TempDirectory();
-    if (!tempDir.empty()) {
-        return tempDir + L"\\" + fileName;
-    }
-
-    return fileName;
+    AddLogPathCandidate(candidates, TempDirectory(), fileName);
+    candidates.push_back(fileName);
+    return candidates;
 }
 
 HANDLE OpenLogFile(std::wstring& path)
 {
-    path = BuildPreferredLogPath();
-
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    for (const auto& candidate : BuildLogPathCandidates()) {
+        path = candidate;
         const std::wstring directory = DirectoryName(path);
-        if (!directory.empty()) {
-            EnsureDirectory(directory);
+        if (!directory.empty() && !EnsureDirectory(directory)) {
+            continue;
         }
 
         HANDLE file = CreateFileW(
             path.c_str(),
             FILE_APPEND_DATA,
-            FILE_SHARE_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr,
             CREATE_ALWAYS,
             FILE_ATTRIBUTE_NORMAL,
@@ -148,16 +221,6 @@ HANDLE OpenLogFile(std::wstring& path)
         if (file != INVALID_HANDLE_VALUE) {
             return file;
         }
-
-        if (attempt == 0) {
-            const std::wstring tempDir = TempDirectory();
-            if (!tempDir.empty()) {
-                path = tempDir + L"\\" + BuildLogFileName();
-                continue;
-            }
-        }
-
-        break;
     }
 
     path.clear();

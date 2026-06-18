@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 
+if(POLICY CMP0091)
+    cmake_policy(SET CMP0091 NEW)
+endif()
+
 project(UsbCastReceiver LANGUAGES CXX)
 
 if(NOT WIN32)
@@ -36,6 +40,18 @@ add_executable(UsbCastReceiver WIN32
 )
 
 target_compile_features(UsbCastReceiver PRIVATE cxx_std_17)
+
+set_property(TARGET UsbCastReceiver PROPERTY
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+)
+
+target_compile_options(UsbCastReceiver PRIVATE
+    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/Zi>
+)
+
+target_link_options(UsbCastReceiver PRIVATE
+    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/DEBUG:FULL>
+)
 
 target_compile_definitions(UsbCastReceiver PRIVATE
     UNICODE

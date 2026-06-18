@@ -133,6 +133,11 @@ std::wstring EnvironmentDirectory(const wchar_t* name)
 
 std::wstring LocalAppDataDirectory()
 {
+    const std::wstring environmentPath = EnvironmentDirectory(L"LOCALAPPDATA");
+    if (!environmentPath.empty()) {
+        return environmentPath;
+    }
+
     PWSTR knownFolderPath = nullptr;
     const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &knownFolderPath);
     if (SUCCEEDED(hr) && knownFolderPath != nullptr) {
@@ -201,23 +206,57 @@ std::vector<std::wstring> BuildLogPathCandidates()
     return candidates;
 }
 
+HANDLE TryOpenLogFileCandidate(const std::wstring& candidate, std::wstring& path)
+{
+    if (candidate.empty()) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    const std::wstring directory = DirectoryName(candidate);
+    if (!directory.empty() && !EnsureDirectory(directory)) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE file = CreateFileW(
+        candidate.c_str(),
+        FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        path = candidate;
+    }
+
+    return file;
+}
+
 HANDLE OpenLogFile(std::wstring& path)
 {
-    for (const auto& candidate : BuildLogPathCandidates()) {
-        path = candidate;
-        const std::wstring directory = DirectoryName(path);
-        if (!directory.empty() && !EnsureDirectory(directory)) {
-            continue;
-        }
+    const std::wstring fileName = BuildLogFileName();
+    std::vector<std::wstring> candidates;
 
-        HANDLE file = CreateFileW(
-            path.c_str(),
-            FILE_APPEND_DATA,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            CREATE_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL,
-            nullptr);
+    AddLogPathCandidate(candidates, ExecutableDirectory(), fileName);
+
+    const std::wstring localAppDataFromEnvironment = EnvironmentDirectory(L"LOCALAPPDATA");
+    if (!localAppDataFromEnvironment.empty()) {
+        AddLogPathCandidate(candidates, localAppDataFromEnvironment + L"\\UsbCastReceiver\\logs", fileName);
+    }
+
+    AddLogPathCandidate(candidates, TempDirectory(), fileName);
+    candidates.push_back(fileName);
+
+    for (const auto& candidate : candidates) {
+        HANDLE file = TryOpenLogFileCandidate(candidate, path);
+        if (file != INVALID_HANDLE_VALUE) {
+            return file;
+        }
+    }
+
+    const std::wstring localAppData = LocalAppDataDirectory();
+    if (!localAppData.empty()) {
+        HANDLE file = TryOpenLogFileCandidate(localAppData + L"\\UsbCastReceiver\\logs\\" + fileName, path);
         if (file != INVALID_HANDLE_VALUE) {
             return file;
         }

@@ -3,6 +3,8 @@ param(
     [string]$ExePath = "",
     [string[]]$AppArgs = @(),
     [int]$ObserveSeconds = 10,
+    [string]$DumpDirectory = "",
+    [switch]$NoDumpSetup,
     [switch]$Wait,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$RemainingArgs
@@ -137,6 +139,129 @@ function Get-NewAppLogs {
     return $items | Sort-Object LastWriteTime -Descending
 }
 
+function Get-UsableDumpDirectory {
+    param(
+        [string]$RequestedDirectory,
+        [string]$ExeDirectory
+    )
+
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($RequestedDirectory)) {
+        $candidates += $RequestedDirectory
+    }
+
+    $candidates += @(
+        (Join-Path $ExeDirectory "dumps"),
+        (Join-Path $env:LOCALAPPDATA "UsbCastReceiver\dumps"),
+        (Join-Path $env:TEMP "UsbCastReceiverDumps")
+    )
+
+    foreach ($candidate in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($candidate)) {
+            continue
+        }
+
+        try {
+            if (-not (Test-Path -LiteralPath $candidate -PathType Container)) {
+                New-Item -ItemType Directory -Path $candidate -Force -ErrorAction Stop | Out-Null
+            }
+
+            $probe = Join-Path $candidate (".write-test-{0}.tmp" -f [guid]::NewGuid().ToString("N"))
+            Set-Content -LiteralPath $probe -Value "test" -Encoding ASCII -ErrorAction Stop
+            Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+            return (Resolve-Path -LiteralPath $candidate).ProviderPath
+        } catch {
+        }
+    }
+
+    return ""
+}
+
+function Enable-LocalDumps {
+    param(
+        [string]$ExeName,
+        [string]$Directory
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Directory)) {
+        Write-Launcher "WER LocalDumps were not configured because no writable dump directory was found."
+        return
+    }
+
+    try {
+        $keyPath = "HKCU:\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\$ExeName"
+        New-Item -Path $keyPath -Force | Out-Null
+        New-ItemProperty -Path $keyPath -Name DumpFolder -PropertyType ExpandString -Value $Directory -Force | Out-Null
+        New-ItemProperty -Path $keyPath -Name DumpType -PropertyType DWord -Value 2 -Force | Out-Null
+        New-ItemProperty -Path $keyPath -Name DumpCount -PropertyType DWord -Value 5 -Force | Out-Null
+        Write-Launcher ("WER LocalDumps enabled for {0}: folder={1} type=full count=5" -f $ExeName, $Directory)
+    } catch {
+        Write-Launcher ("WARNING: failed to configure WER LocalDumps: {0}" -f $_.Exception.Message)
+    }
+}
+
+function Get-NewDumpFiles {
+    param(
+        [datetime]$Since,
+        [string]$Directory
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Directory) -or -not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        return @()
+    }
+
+    return Get-ChildItem -LiteralPath $Directory -Filter "*.dmp" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -ge $Since } |
+        Sort-Object LastWriteTime -Descending
+}
+
+function Write-ProcessSnapshot {
+    param([int]$ProcessId)
+
+    try {
+        $processInfo = Get-Process -Id $ProcessId -ErrorAction Stop
+        Write-Launcher ("process snapshot: pid={0} name={1} responding={2} mainWindowHandle=0x{3:X} title='{4}' startTime={5:O}" -f `
+            $processInfo.Id,
+            $processInfo.ProcessName,
+            $processInfo.Responding,
+            $processInfo.MainWindowHandle.ToInt64(),
+            $processInfo.MainWindowTitle,
+            $processInfo.StartTime)
+    } catch {
+        Write-Launcher ("process snapshot unavailable: {0}" -f $_.Exception.Message)
+    }
+
+    try {
+        $escapedFilter = "ProcessId = $ProcessId"
+        $cimProcess = Get-CimInstance Win32_Process -Filter $escapedFilter -ErrorAction Stop
+        if ($cimProcess) {
+            Write-Launcher ("process commandLine: {0}" -f $cimProcess.CommandLine)
+            Write-Launcher ("process executablePath: {0}" -f $cimProcess.ExecutablePath)
+        }
+    } catch {
+        Write-Launcher ("process command-line snapshot unavailable: {0}" -f $_.Exception.Message)
+    }
+}
+
+function Write-LogSearchSummary {
+    param([string]$ExeDirectory)
+
+    Write-Launcher "log search directories:"
+    foreach ($directory in (Get-LogDirectories -ExeDirectory $ExeDirectory)) {
+        if (Test-Path -LiteralPath $directory -PathType Container) {
+            Write-Launcher ("  exists: {0}" -f $directory)
+            $recentLogs = Get-ChildItem -LiteralPath $directory -Filter "UsbCastReceiver-*.log" -File -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 3
+            foreach ($log in $recentLogs) {
+                Write-Launcher ("    recent: {0} lastWrite={1:O} size={2}" -f $log.FullName, $log.LastWriteTime, $log.Length)
+            }
+        } else {
+            Write-Launcher ("  missing: {0}" -f $directory)
+        }
+    }
+}
+
 if ($ObserveSeconds -lt 1) {
     $ObserveSeconds = 1
 }
@@ -169,12 +294,21 @@ try {
 $exeItem = Get-Item -LiteralPath $resolvedExe
 $exeDirectory = Split-Path -Parent $resolvedExe
 $argumentLine = Join-WindowsArguments -Arguments $AppArgs
+$dumpDirectoryPath = ""
+if (-not $NoDumpSetup) {
+    $dumpDirectoryPath = Get-UsableDumpDirectory -RequestedDirectory $DumpDirectory -ExeDirectory $exeDirectory
+}
 
 Write-Launcher ("exe={0}" -f $resolvedExe)
 Write-Launcher ("exeSize={0} bytes lastWrite={1:O}" -f $exeItem.Length, $exeItem.LastWriteTime)
 Write-Launcher ("exeSha256={0}" -f (Get-FileHash -Algorithm SHA256 -LiteralPath $resolvedExe).Hash)
 Write-Launcher ("workingDirectory={0}" -f $exeDirectory)
 Write-Launcher ("appArgs={0}" -f ($(if ($argumentLine.Length -gt 0) { $argumentLine } else { "<none>" })))
+if ($NoDumpSetup) {
+    Write-Launcher "WER LocalDumps setup skipped because -NoDumpSetup was supplied."
+} else {
+    Enable-LocalDumps -ExeName (Split-Path -Leaf $resolvedExe) -Directory $dumpDirectoryPath
+}
 
 $searchDirectories = Get-SearchDirectories -ExeDirectory $exeDirectory
 $dependencyNames = @(
@@ -232,21 +366,45 @@ if ($Wait) {
 }
 
 $process.Refresh()
+$crashLikeExit = $false
 if ($process.HasExited) {
     Write-Launcher ("process exited: exitCode={0}" -f (Format-ExitCode -ExitCode $process.ExitCode))
+    $exitHex = ("0x{0:X8}" -f (ConvertTo-UnsignedExitCode -ExitCode $process.ExitCode))
+    $crashLikeExit = $exitHex.StartsWith("0xC", [System.StringComparison]::OrdinalIgnoreCase)
     $explanation = Explain-ExitCode -ExitCode $process.ExitCode
     if ($explanation.Length -gt 0) {
         Write-Launcher $explanation
     }
 } else {
     Write-Launcher ("process is still running after {0}s; startup did not immediately fail. pid={1}" -f $ObserveSeconds, $process.Id)
+    Write-ProcessSnapshot -ProcessId $process.Id
 }
 
-Start-Sleep -Milliseconds 300
+Start-Sleep -Seconds 2
+$dumps = @(Get-NewDumpFiles -Since $scriptStart.AddSeconds(-2) -Directory $dumpDirectoryPath)
+if ($dumps.Count -eq 0 -and $crashLikeExit) {
+    Write-Launcher "process exited with a crash-like status; waiting up to 15s for WER to finish writing a dump..."
+    for ($i = 0; $i -lt 15 -and $dumps.Count -eq 0; ++$i) {
+        Start-Sleep -Seconds 1
+        $dumps = @(Get-NewDumpFiles -Since $scriptStart.AddSeconds(-2) -Directory $dumpDirectoryPath)
+    }
+}
+
+if ($dumps.Count -gt 0) {
+    Write-Launcher "new crash dump candidates:"
+    $dumps | Select-Object -First 5 | ForEach-Object {
+        Write-Launcher ("  {0}  lastWrite={1:O}  size={2}" -f $_.FullName, $_.LastWriteTime, $_.Length)
+    }
+} elseif (-not [string]::IsNullOrWhiteSpace($dumpDirectoryPath)) {
+    Write-Launcher ("no new crash dump was found in {0}" -f $dumpDirectoryPath)
+}
+
 $logs = @(Get-NewAppLogs -Since $scriptStart.AddSeconds(-2) -ExeDirectory $exeDirectory)
 if ($logs.Count -eq 0) {
     Write-Launcher "no new UsbCastReceiver app log was found in the usual locations."
+    Write-LogSearchSummary -ExeDirectory $exeDirectory
     Write-Launcher "If the process exited with 0xC0000135/0xC000007B/0xC0000142, it likely failed before wWinMain and before app logging."
+    Write-Launcher "If the process exited with 0xC0000005 and a .dmp appeared above, share that dump path for native crash analysis."
     exit 4
 }
 

@@ -1,5 +1,5 @@
 set(NEARCAST_UXPLAY_ROOT "${CMAKE_CURRENT_LIST_DIR}/../third_party/uxplay")
-set(NEARCAST_UXPLAY_MSVC_COMPAT_DIR "${NEARCAST_UXPLAY_ROOT}/nearcast/msvc")
+set(NEARCAST_UXPLAY_MSVC_COMPAT_DIR "${CMAKE_CURRENT_LIST_DIR}/uxplay/msvc")
 
 add_library(nearcast_uxplay_config INTERFACE)
 target_compile_definitions(nearcast_uxplay_config INTERFACE

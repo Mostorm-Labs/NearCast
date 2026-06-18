@@ -2,7 +2,7 @@
 
 nearcast is a Windows native proof-of-concept for a cast receiver device. The current UVC/UAC and HID/AXTP paths avoid Electron, Chromium, WebView, Qt, FFmpeg, ImGui, and other heavyweight UI/runtime dependencies. The goal is to keep those render and audio paths as close as possible to Windows system multimedia components.
 
-The planned AirPlay mode is different: it stages UxPlay source under `third_party/uxplay` and accepts GPLv3, GStreamer, OpenSSL, libplist, Bonjour SDK, mongoose, llhttp, and playfair dependencies. That mode is documented separately because it is no longer a pure Windows-native zero-third-party path.
+The planned AirPlay mode is different: it uses the forked UxPlay repository as a submodule under `third_party/uxplay` and accepts GPLv3, GStreamer, OpenSSL, libplist, Bonjour SDK, mongoose, llhttp, and playfair dependencies. That mode is documented separately because it is no longer a pure Windows-native zero-third-party path.
 
 ## Architecture
 
@@ -27,6 +27,7 @@ The audio path captures PCM from the selected UAC endpoint and writes it to the 
 Use Windows 10/11 x64 with Visual Studio 2022:
 
 ```bat
+git submodule update --init --recursive
 cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
@@ -127,7 +128,7 @@ build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 
 - OutputDebugStringW plus local UTF-8 file logging for device discovery, startup checkpoints, handles, formats, and HRESULT failures.
 - HID/AXTP diagnostics with runtime state checkpoints, HID report trace aggregation, one-second stream/render stats, and best-effort local stream close during shutdown.
 - AirPlay source-mode scaffold with `--airplay-name`, `--airplay-pin`, `--airplay-password`, `--airplay-no-audio`, `--airplay-video-sink`, and `--airplay-ws-port`.
-- UxPlay source staged under `third_party/uxplay` for the planned MSVC in-process AirPlay migration.
+- Forked UxPlay submodule pinned under `third_party/uxplay` for the planned MSVC in-process AirPlay migration.
 
 ## Current Limits
 

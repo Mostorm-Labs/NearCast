@@ -1,3 +1,7 @@
 [submodule "third_party/axtp-cpp-runtime"]
 	path = third_party/axtp-cpp-runtime
 	url = https://github.com/Mostorm-Labs/axtp-cpp-runtime.git
+[submodule "third_party/uxplay"]
+	path = third_party/uxplay
+	url = https://gitee.com/auditoryworks_hamedal/UxPlay.git
+	branch = dev2-main

@@ -189,23 +189,6 @@ void AddLogPathCandidate(std::vector<std::wstring>& candidates, const std::wstri
     candidates.push_back(path);
 }
 
-std::vector<std::wstring> BuildLogPathCandidates()
-{
-    const std::wstring fileName = BuildLogFileName();
-    std::vector<std::wstring> candidates;
-
-    AddLogPathCandidate(candidates, ExecutableDirectory(), fileName);
-
-    const std::wstring localAppData = LocalAppDataDirectory();
-    if (!localAppData.empty()) {
-        AddLogPathCandidate(candidates, localAppData + L"\\UsbCastReceiver\\logs", fileName);
-    }
-
-    AddLogPathCandidate(candidates, TempDirectory(), fileName);
-    candidates.push_back(fileName);
-    return candidates;
-}
-
 HANDLE TryOpenLogFileCandidate(const std::wstring& candidate, std::wstring& path)
 {
     if (candidate.empty()) {
@@ -232,12 +215,19 @@ HANDLE TryOpenLogFileCandidate(const std::wstring& candidate, std::wstring& path
     return file;
 }
 
-HANDLE OpenLogFile(std::wstring& path)
+HANDLE TryOpenPrimaryLogFile(const std::wstring& fileName, std::wstring& path)
 {
-    const std::wstring fileName = BuildLogFileName();
-    std::vector<std::wstring> candidates;
+    const std::wstring executableDirectory = ExecutableDirectory();
+    if (executableDirectory.empty()) {
+        return TryOpenLogFileCandidate(fileName, path);
+    }
 
-    AddLogPathCandidate(candidates, ExecutableDirectory(), fileName);
+    return TryOpenLogFileCandidate(executableDirectory + L"\\" + fileName, path);
+}
+
+HANDLE TryOpenFallbackLogFile(const std::wstring& fileName, std::wstring& path)
+{
+    std::vector<std::wstring> candidates;
 
     const std::wstring localAppDataFromEnvironment = EnvironmentDirectory(L"LOCALAPPDATA");
     if (!localAppDataFromEnvironment.empty()) {
@@ -246,7 +236,6 @@ HANDLE OpenLogFile(std::wstring& path)
 
     AddLogPathCandidate(candidates, TempDirectory(), fileName);
     candidates.push_back(fileName);
-
     for (const auto& candidate : candidates) {
         HANDLE file = TryOpenLogFileCandidate(candidate, path);
         if (file != INVALID_HANDLE_VALUE) {
@@ -264,6 +253,18 @@ HANDLE OpenLogFile(std::wstring& path)
 
     path.clear();
     return INVALID_HANDLE_VALUE;
+}
+
+HANDLE OpenLogFile(std::wstring& path)
+{
+    const std::wstring fileName = BuildLogFileName();
+
+    HANDLE file = TryOpenPrimaryLogFile(fileName, path);
+    if (file != INVALID_HANDLE_VALUE) {
+        return file;
+    }
+
+    return TryOpenFallbackLogFile(fileName, path);
 }
 
 std::string WideToUtf8Line(const wchar_t* text)
@@ -433,7 +434,6 @@ void Initialize()
         }
 
         g_logFile = OpenLogFile(g_logFilePath);
-        StartFlushThreadLocked();
         g_logInitialized.store(true);
 
         wchar_t line[2300] = {};
@@ -447,6 +447,11 @@ void Initialize()
     }
 
     FlushNow();
+
+    {
+        std::lock_guard<std::mutex> lock(g_logMutex);
+        StartFlushThreadLocked();
+    }
 }
 
 void Shutdown()

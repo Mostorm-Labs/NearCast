@@ -614,11 +614,13 @@ void MainWindow::OnVideoNativeSize(UINT width, UINT height)
 
 void MainWindow::OnCommand(int commandId)
 {
+    Log::Write(L"MainWindow::OnCommand id=%d", commandId);
     switch (commandId) {
     case ID_BTN_MUTE:
         ToggleMute();
         break;
     case ID_BTN_STOP:
+        Log::Write(L"Stop command received; stopping media and destroying main window.");
         StopMedia();
         if (hwnd_ != nullptr) {
             DestroyWindow(hwnd_);
@@ -635,19 +637,24 @@ void MainWindow::OnCommand(int commandId)
 void MainWindow::StopMedia()
 {
     if (stopping_) {
+        Log::Write(L"MainWindow::StopMedia skipped because stop is already in progress.");
         return;
     }
 
     stopping_ = true;
+    Log::Checkpoint(L"MainWindow::StopMedia begin");
 
     if (audioPlayer_ != nullptr) {
+        Log::Write(L"MainWindow::StopMedia stopping audio.");
         audioPlayer_->Stop();
     }
 
     if (videoPlayer_ != nullptr) {
+        Log::Write(L"MainWindow::StopMedia stopping video.");
         videoPlayer_->Stop();
     }
 
+    Log::Write(L"MainWindow::StopMedia complete.");
     stopping_ = false;
 }
 
@@ -759,8 +766,10 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM
     case WM_KEYDOWN:
         if (wParam == VK_ESCAPE) {
             if (hwnd_ != nullptr && IsZoomed(hwnd_)) {
+                Log::Write(L"Escape key received while maximized; restoring main window.");
                 ShowWindow(hwnd_, SW_RESTORE);
             } else if (hwnd_ != nullptr) {
+                Log::Write(L"Escape key received; destroying main window.");
                 DestroyWindow(hwnd_);
             }
             return 0;
@@ -768,15 +777,18 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM
         break;
 
     case WM_CLOSE:
+        Log::Write(L"WM_CLOSE received for main window hwnd=0x%p.", hwnd);
         StopMedia();
         DestroyWindow(hwnd_);
         return 0;
 
     case WM_DESTROY:
+        Log::Write(L"WM_DESTROY received for main window hwnd=0x%p; posting WM_QUIT.", hwnd);
         PostQuitMessage(0);
         return 0;
 
     case WM_NCDESTROY:
+        Log::Write(L"WM_NCDESTROY received for main window hwnd=0x%p.", hwnd);
         RemovePropW(hwnd, kMainPaintLoggedProperty);
         hwnd_ = nullptr;
         videoHwnd_ = nullptr;

@@ -41,6 +41,95 @@ const wchar_t* VideoSubtypeName(REFGUID subtype)
     return L"Unknown";
 }
 
+const wchar_t* DxgiFormatName(DXGI_FORMAT format)
+{
+    switch (format) {
+    case DXGI_FORMAT_NV12:
+        return L"NV12";
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+        return L"B8G8R8A8_UNORM";
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+        return L"R8G8B8A8_UNORM";
+    case DXGI_FORMAT_P010:
+        return L"P010";
+    case DXGI_FORMAT_YUY2:
+        return L"YUY2";
+    default:
+        return L"Unknown";
+    }
+}
+
+const wchar_t* FeatureLevelName(D3D_FEATURE_LEVEL level)
+{
+    switch (level) {
+    case D3D_FEATURE_LEVEL_11_1:
+        return L"11_1";
+    case D3D_FEATURE_LEVEL_11_0:
+        return L"11_0";
+    case D3D_FEATURE_LEVEL_10_1:
+        return L"10_1";
+    case D3D_FEATURE_LEVEL_10_0:
+        return L"10_0";
+    default:
+        return L"unknown";
+    }
+}
+
+void LogDxgiAdapter(ID3D11Device* device)
+{
+    if (device == nullptr) {
+        return;
+    }
+
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
+    HRESULT hr = device->QueryInterface(IID_PPV_ARGS(&dxgiDevice));
+    if (FAILED(hr)) {
+        LogHResult(L"ID3D11Device::QueryInterface(IDXGIDevice) for adapter diagnostics", hr);
+        return;
+    }
+
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    hr = dxgiDevice->GetAdapter(&adapter);
+    if (FAILED(hr)) {
+        LogHResult(L"IDXGIDevice::GetAdapter for adapter diagnostics", hr);
+        return;
+    }
+
+    DXGI_ADAPTER_DESC desc = {};
+    hr = adapter->GetDesc(&desc);
+    if (FAILED(hr)) {
+        LogHResult(L"IDXGIAdapter::GetDesc", hr);
+        return;
+    }
+
+    Log::Write(L"D3D11 DXGI adapter: description='%s' vendor=0x%04X device=0x%04X subSys=0x%08X revision=%u dedicatedVideo=%lluMB dedicatedSystem=%lluMB sharedSystem=%lluMB luid=%08lX:%08lX",
+        desc.Description,
+        desc.VendorId,
+        desc.DeviceId,
+        desc.SubSysId,
+        desc.Revision,
+        static_cast<unsigned long long>(desc.DedicatedVideoMemory / (1024 * 1024)),
+        static_cast<unsigned long long>(desc.DedicatedSystemMemory / (1024 * 1024)),
+        static_cast<unsigned long long>(desc.SharedSystemMemory / (1024 * 1024)),
+        static_cast<unsigned long>(desc.AdapterLuid.HighPart),
+        static_cast<unsigned long>(desc.AdapterLuid.LowPart));
+}
+
+void LogD3DDeviceRemovedReason(ID3D11Device* device, const wchar_t* context)
+{
+    if (device == nullptr) {
+        return;
+    }
+
+    const HRESULT reason = device->GetDeviceRemovedReason();
+    if (reason == S_OK) {
+        Log::Write(L"%s: GetDeviceRemovedReason=S_OK", context);
+        return;
+    }
+
+    LogHResult(context, reason);
+}
+
 bool FrameRateMatchesTarget(UINT32 numerator, UINT32 denominator, UINT32 targetFps)
 {
     if (targetFps == 0) {
@@ -595,7 +684,10 @@ HRESULT SourceReaderD3D11Player::InitializeDxgiDeviceManager()
         dxgiDeviceManager_->ResetDevice(d3dDevice_.Get(), dxgiDeviceManagerResetToken_),
         L"IMFDXGIDeviceManager::ResetDevice(SourceReader)");
 
-    Log::Write(L"SourceReader D3D11 device manager initialized for DXVA output.");
+    Log::Write(L"SourceReader D3D11 device manager initialized for DXVA output. resetToken=%u manager=0x%p device=0x%p",
+        dxgiDeviceManagerResetToken_,
+        dxgiDeviceManager_.Get(),
+        d3dDevice_.Get());
     return S_OK;
 }
 
@@ -927,13 +1019,18 @@ HRESULT SourceReaderD3D11Player::GetNv12InputView(
 
     ++cachedInputViewLogCount_;
     if (cachedInputViewLogCount_ <= 4 || (cachedInputViewLogCount_ % 120) == 0) {
-        Log::Write(L"Cached NV12 DXVA input view: count=%u texture=%ux%u format=%u subresource=%u arraySlice=%u",
+        Log::Write(L"Cached NV12 DXVA input view: count=%u texture=%ux%u format=%s(%u) usage=%u bind=0x%08X misc=0x%08X subresource=%u arraySlice=%u arraySize=%u",
             cachedInputViewLogCount_,
             textureDesc.Width,
             textureDesc.Height,
+            DxgiFormatName(textureDesc.Format),
             static_cast<unsigned int>(textureDesc.Format),
+            static_cast<unsigned int>(textureDesc.Usage),
+            textureDesc.BindFlags,
+            textureDesc.MiscFlags,
             subresourceIndex,
-            arraySlice);
+            arraySlice,
+            textureDesc.ArraySize);
     }
 
     inputViewCache_.push_back(cached);
@@ -985,12 +1082,14 @@ HRESULT SourceReaderD3D11Player::DrawNv12Frame(ID3D11VideoProcessorInputView* in
     HRESULT hr = videoContext_->VideoProcessorBlt(videoProcessor_.Get(), videoOutputView_.Get(), 0, 1, &stream);
     if (FAILED(hr)) {
         LogHResult(L"ID3D11VideoContext::VideoProcessorBlt(SourceReader)", hr);
+        LogD3DDeviceRemovedReason(d3dDevice_.Get(), L"GetDeviceRemovedReason after VideoProcessorBlt failure");
         return hr;
     }
 
     hr = swapChain_->Present(1, 0);
     if (FAILED(hr)) {
         LogHResult(L"IDXGISwapChain::Present(SourceReader)", hr);
+        LogD3DDeviceRemovedReason(d3dDevice_.Get(), L"GetDeviceRemovedReason after Present failure");
         return hr;
     }
 
@@ -1068,6 +1167,12 @@ void SourceReaderD3D11Player::WorkerThread(VideoStartOptions options)
 
     Microsoft::WRL::ComPtr<IMFMediaSource> mediaSource;
     Microsoft::WRL::ComPtr<IMFSourceReader> sourceReader;
+    const ULONGLONG workerStartMs = GetTickCount64();
+    DWORD frameCount = 0;
+    DWORD skippedFrameCount = 0;
+    DWORD noSampleReturnCount = 0;
+    DWORD mediaTypeChangeCount = 0;
+    bool firstReadSampleLogged = false;
 
     do {
         UvcDeviceEnumerator enumerator;
@@ -1192,25 +1297,27 @@ void SourceReaderD3D11Player::WorkerThread(VideoStartOptions options)
             renderFrameRateNumerator,
             renderFrameRateDenominator);
 
-        DWORD frameCount = 0;
         DWORD statsFrameCount = 0;
-        DWORD skippedFrameCount = 0;
         DWORD statsSkippedFrameCount = 0;
         ULONGLONG statsStart = GetTickCount64();
-        DWORD mediaTypeChangeCount = 0;
         ULONGLONG lastMediaTypeRefreshMs = 0;
+        ULONGLONG lastNoSampleLogMs = 0;
+        DWORD consecutiveNoSampleCount = 0;
         bool hasNextRenderTimestamp = false;
         LONGLONG nextRenderTimestamp = 0;
         PostVideoStats(hwndVideo_, 0.0, 0);
 
         Log::Checkpoint(L"SourceReader entering ReadSample loop");
-        bool firstReadSampleLogged = false;
         while (running_.load()) {
             DWORD streamIndex = 0;
             DWORD flags = 0;
             LONGLONG timestamp = 0;
             Microsoft::WRL::ComPtr<IMFSample> sample;
 
+            if (!firstReadSampleLogged) {
+                Log::Checkpoint(L"SourceReader issuing first ReadSample call");
+            }
+            const ULONGLONG readStartMs = GetTickCount64();
             hr = sourceReader->ReadSample(
                 MF_SOURCE_READER_FIRST_VIDEO_STREAM,
                 0,
@@ -1218,15 +1325,32 @@ void SourceReaderD3D11Player::WorkerThread(VideoStartOptions options)
                 &flags,
                 &timestamp,
                 &sample);
+            const ULONGLONG readElapsedMs = GetTickCount64() - readStartMs;
             if (FAILED(hr)) {
                 LogHResult(L"IMFSourceReader::ReadSample(video)", hr);
+                Log::Write(L"SourceReader ReadSample failed after %llums. frames=%u skipped=%u noSampleReturns=%u",
+                    static_cast<unsigned long long>(readElapsedMs),
+                    frameCount,
+                    skippedFrameCount,
+                    noSampleReturnCount);
                 PaintDiagnosticPatternOnVideoAndParent(hwndVideo_, L"SourceReader failed: ReadSample(video)");
                 break;
             }
             if (!firstReadSampleLogged) {
                 firstReadSampleLogged = true;
                 Log::Checkpoint(L"SourceReader first ReadSample returned");
-                Log::Write(L"SourceReader first ReadSample: stream=%u flags=0x%08X timestamp=%lld sample=0x%p",
+                Log::Write(L"SourceReader first ReadSample: durationMs=%llu stream=%u flags=0x%08X timestamp=%lld sample=0x%p",
+                    static_cast<unsigned long long>(readElapsedMs),
+                    streamIndex,
+                    flags,
+                    timestamp,
+                    sample.Get());
+            } else if (readElapsedMs >= 500) {
+                Log::Write(L"SourceReader slow ReadSample: durationMs=%llu frame=%u skipped=%u noSampleReturns=%u stream=%u flags=0x%08X timestamp=%lld sample=0x%p",
+                    static_cast<unsigned long long>(readElapsedMs),
+                    frameCount,
+                    skippedFrameCount,
+                    noSampleReturnCount,
                     streamIndex,
                     flags,
                     timestamp,
@@ -1296,9 +1420,25 @@ void SourceReaderD3D11Player::WorkerThread(VideoStartOptions options)
             }
 
             if (!sample) {
+                ++noSampleReturnCount;
+                ++consecutiveNoSampleCount;
+                const ULONGLONG now = GetTickCount64();
+                if (consecutiveNoSampleCount <= 5 || now - lastNoSampleLogMs >= 1000) {
+                    Log::Write(L"SourceReader ReadSample returned no sample: consecutive=%u total=%u flags=0x%08X timestamp=%lld",
+                        consecutiveNoSampleCount,
+                        noSampleReturnCount,
+                        flags,
+                        timestamp);
+                    lastNoSampleLogMs = now;
+                }
                 Sleep(1);
                 continue;
             }
+
+            if (consecutiveNoSampleCount >= 5) {
+                Log::Write(L"SourceReader samples resumed after %u consecutive no-sample returns.", consecutiveNoSampleCount);
+            }
+            consecutiveNoSampleCount = 0;
 
             if (!ShouldRenderFrameForTargetFps(timestamp, options.targetVideoFps, hasNextRenderTimestamp, nextRenderTimestamp)) {
                 ++skippedFrameCount;
@@ -1342,6 +1482,20 @@ void SourceReaderD3D11Player::WorkerThread(VideoStartOptions options)
     if (mediaSource) {
         LOG_IF_FAILED(mediaSource->Shutdown(), L"IMFMediaSource::Shutdown(SourceReader)");
     }
+
+    const ULONGLONG workerElapsedMs = GetTickCount64() - workerStartMs;
+    Log::Write(L"SourceReader worker exit detail: runningBeforeStore=%d firstReadSample=%d noSampleReturns=%u mediaTypeChanges=%u mediaSource=0x%p sourceReader=0x%p",
+        running_.load() ? 1 : 0,
+        firstReadSampleLogged ? 1 : 0,
+        noSampleReturnCount,
+        mediaTypeChangeCount,
+        mediaSource.Get(),
+        sourceReader.Get());
+    Log::Checkpoint(L"SourceReader worker thread exiting hr=0x%08X frames=%u skipped=%u elapsedMs=%llu",
+        static_cast<unsigned int>(hr),
+        frameCount,
+        skippedFrameCount,
+        static_cast<unsigned long long>(workerElapsedMs));
 
     running_.store(false);
     if (mmcssHandle != nullptr) {
@@ -1409,6 +1563,10 @@ HRESULT SourceReaderD3D11Player::InitializeD3D11()
         multithread->SetMultithreadProtected(TRUE);
     }
 
-    Log::Write(L"D3D11 device created for SourceReader renderer. Feature level=0x%04X", static_cast<unsigned int>(createdLevel));
+    Log::Write(L"D3D11 device created for SourceReader renderer. Feature level=%s (0x%04X) flags=0x%08X",
+        FeatureLevelName(createdLevel),
+        static_cast<unsigned int>(createdLevel),
+        flags);
+    LogDxgiAdapter(d3dDevice_.Get());
     return S_OK;
 }

@@ -83,11 +83,18 @@ int App::Run()
 {
     Log::Write(L"Entering Win32 message loop.");
     MSG msg = {};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    BOOL result = 0;
+    while ((result = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
+    if (result == -1) {
+        LogHResult(L"GetMessageW", HResultFromLastError());
+        return -1;
+    }
+
+    Log::Write(L"Win32 message loop received WM_QUIT. wParam=%llu", static_cast<unsigned long long>(msg.wParam));
     return static_cast<int>(msg.wParam);
 }
 

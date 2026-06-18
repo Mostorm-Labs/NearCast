@@ -5,8 +5,10 @@
 #include <mfapi.h>
 #include <shellapi.h>
 
+#include <cstring>
 #include <cstdlib>
 #include <exception>
+#include <intrin.h>
 #include <string>
 
 namespace {
@@ -29,6 +31,157 @@ UINT32 ParseVideoFpsValue(const std::wstring& value)
     }
 
     return static_cast<UINT32>(parsed);
+}
+
+std::wstring ModuleFileName()
+{
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (length == 0) {
+            return {};
+        }
+
+        if (length < path.size()) {
+            path.resize(length);
+            return path;
+        }
+
+        if (path.size() >= 32768) {
+            return {};
+        }
+
+        path.resize(path.size() * 2);
+    }
+}
+
+std::wstring CurrentDirectory()
+{
+    const DWORD required = GetCurrentDirectoryW(0, nullptr);
+    if (required == 0) {
+        return {};
+    }
+
+    std::wstring path(required, L'\0');
+    const DWORD length = GetCurrentDirectoryW(static_cast<DWORD>(path.size()), path.data());
+    if (length == 0 || length >= path.size()) {
+        return {};
+    }
+
+    path.resize(length);
+    return path;
+}
+
+const wchar_t* ProcessorArchitectureName(WORD architecture)
+{
+    switch (architecture) {
+    case PROCESSOR_ARCHITECTURE_AMD64:
+        return L"x64";
+    case PROCESSOR_ARCHITECTURE_ARM64:
+        return L"arm64";
+    case PROCESSOR_ARCHITECTURE_INTEL:
+        return L"x86";
+    default:
+        return L"unknown";
+    }
+}
+
+std::wstring CpuBrandString()
+{
+#if defined(_M_IX86) || defined(_M_X64)
+    int cpuInfo[4] = {};
+    __cpuid(cpuInfo, 0x80000000);
+    const unsigned int maxExtendedId = static_cast<unsigned int>(cpuInfo[0]);
+    if (maxExtendedId < 0x80000004) {
+        return {};
+    }
+
+    char brand[49] = {};
+    for (unsigned int leaf = 0; leaf < 3; ++leaf) {
+        __cpuid(cpuInfo, static_cast<int>(0x80000002 + leaf));
+        std::memcpy(brand + leaf * 16, cpuInfo, 16);
+    }
+    brand[48] = '\0';
+
+    wchar_t wideBrand[128] = {};
+    if (MultiByteToWideChar(CP_ACP, 0, brand, -1, wideBrand, ARRAYSIZE(wideBrand)) == 0) {
+        return {};
+    }
+
+    std::wstring result = wideBrand;
+    const size_t first = result.find_first_not_of(L' ');
+    const size_t last = result.find_last_not_of(L' ');
+    if (first == std::wstring::npos || last == std::wstring::npos) {
+        return {};
+    }
+
+    return result.substr(first, last - first + 1);
+#else
+    return {};
+#endif
+}
+
+void LogStartupEnvironment()
+{
+    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+    OSVERSIONINFOW os = {};
+    os.dwOSVersionInfoSize = sizeof(os);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    auto rtlGetVersion = ntdll != nullptr
+        ? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"))
+        : nullptr;
+    if (rtlGetVersion != nullptr && rtlGetVersion(&os) == 0) {
+        Log::Write(L"Windows version: %lu.%lu build %lu platform=%lu csd='%s'",
+            os.dwMajorVersion,
+            os.dwMinorVersion,
+            os.dwBuildNumber,
+            os.dwPlatformId,
+            os.szCSDVersion);
+    }
+
+    SYSTEM_INFO systemInfo = {};
+    GetNativeSystemInfo(&systemInfo);
+    const std::wstring cpuBrand = CpuBrandString();
+    Log::Write(L"CPU: arch=%s processors=%lu activeMask=0x%p pageSize=%lu brand='%s'",
+        ProcessorArchitectureName(systemInfo.wProcessorArchitecture),
+        systemInfo.dwNumberOfProcessors,
+        reinterpret_cast<void*>(systemInfo.dwActiveProcessorMask),
+        systemInfo.dwPageSize,
+        cpuBrand.empty() ? L"unknown" : cpuBrand.c_str());
+
+    MEMORYSTATUSEX memory = {};
+    memory.dwLength = sizeof(memory);
+    if (GlobalMemoryStatusEx(&memory)) {
+        Log::Write(L"Memory: load=%lu%% totalPhys=%lluMB availPhys=%lluMB totalVirtual=%lluMB availVirtual=%lluMB",
+            memory.dwMemoryLoad,
+            static_cast<unsigned long long>(memory.ullTotalPhys / (1024 * 1024)),
+            static_cast<unsigned long long>(memory.ullAvailPhys / (1024 * 1024)),
+            static_cast<unsigned long long>(memory.ullTotalVirtual / (1024 * 1024)),
+            static_cast<unsigned long long>(memory.ullAvailVirtual / (1024 * 1024)));
+    }
+
+    SYSTEM_POWER_STATUS power = {};
+    if (GetSystemPowerStatus(&power)) {
+        Log::Write(L"Power: acLine=%u batteryFlag=0x%02X batteryLifePercent=%u systemStatusFlag=%u",
+            power.ACLineStatus,
+            power.BatteryFlag,
+            power.BatteryLifePercent,
+            power.SystemStatusFlag);
+    }
+
+    BOOL wow64 = FALSE;
+    if (IsWow64Process(GetCurrentProcess(), &wow64)) {
+        Log::Write(L"Process: pid=%lu tid=%lu wow64=%d consoleSession=%lu monitors=%d remoteSession=%d",
+            GetCurrentProcessId(),
+            GetCurrentThreadId(),
+            wow64 ? 1 : 0,
+            WTSGetActiveConsoleSessionId(),
+            GetSystemMetrics(SM_CMONITORS),
+            GetSystemMetrics(SM_REMOTESESSION));
+    }
+
+    Log::Write(L"Executable path: %s", ModuleFileName().c_str());
+    Log::Write(L"Current directory: %s", CurrentDirectory().c_str());
 }
 
 void EnableDpiAwareness()
@@ -129,6 +282,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     std::set_terminate(Log::TerminateHandler);
     Log::Checkpoint(L"wWinMain entered. instance=0x%p showCommand=%d", instance, showCommand);
     Log::Write(L"Command line: %s", GetCommandLineW());
+    LogStartupEnvironment();
 
     Log::Checkpoint(L"EnableDpiAwareness");
     EnableDpiAwareness();

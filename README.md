@@ -51,6 +51,12 @@ From a release zip, run the same script beside `UsbCastReceiver.exe`:
 powershell -ExecutionPolicy Bypass -File .\Run-UsbCastReceiver-Diagnostics.ps1
 ```
 
+Pass app arguments directly after the script options:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Run-UsbCastReceiver-Diagnostics.ps1 --video-backend self-test
+```
+
 Run with substring matching:
 
 ```bat

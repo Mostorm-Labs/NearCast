@@ -1,9 +1,11 @@
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$ExePath = "",
     [string[]]$AppArgs = @(),
     [int]$ObserveSeconds = 10,
-    [switch]$Wait
+    [switch]$Wait,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$RemainingArgs
 )
 
 $ErrorActionPreference = "Continue"
@@ -139,6 +141,10 @@ if ($ObserveSeconds -lt 1) {
     $ObserveSeconds = 1
 }
 
+if ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
+    $AppArgs = @($AppArgs) + @($RemainingArgs)
+}
+
 $scriptStart = Get-Date
 Write-Launcher ("diagnostic launch started at {0:O}" -f $scriptStart)
 Write-Launcher ("PowerShell={0} Is64BitProcess={1} User={2}\{3}" -f $PSVersionTable.PSVersion, [Environment]::Is64BitProcess, $env:USERDOMAIN, $env:USERNAME)
@@ -195,12 +201,18 @@ foreach ($dependencyName in $dependencyNames) {
 
 Write-Launcher "starting process..."
 try {
-    $process = Start-Process `
-        -FilePath $resolvedExe `
-        -ArgumentList $argumentLine `
-        -WorkingDirectory $exeDirectory `
-        -PassThru `
-        -ErrorAction Stop
+    $startProcessParameters = @{
+        FilePath = $resolvedExe
+        WorkingDirectory = $exeDirectory
+        PassThru = $true
+        ErrorAction = "Stop"
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($argumentLine)) {
+        $startProcessParameters.ArgumentList = $argumentLine
+    }
+
+    $process = Start-Process @startProcessParameters
 } catch {
     Write-Launcher ("ERROR: Start-Process failed: {0}" -f $_.Exception.Message)
     exit 3

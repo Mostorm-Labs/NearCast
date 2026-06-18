@@ -39,6 +39,18 @@ Run with default device selection:
 build\Release\UsbCastReceiver.exe
 ```
 
+Run through the PowerShell launcher when checking whether Windows can start the process and create the app log:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Run-UsbCastReceiver-Diagnostics.ps1 -ExePath .\build\Release\UsbCastReceiver.exe
+```
+
+From a release zip, run the same script beside `UsbCastReceiver.exe`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Run-UsbCastReceiver-Diagnostics.ps1
+```
+
 Run with substring matching:
 
 ```bat
@@ -84,6 +96,7 @@ build\Release\UsbCastReceiver.exe --uvc-match "Wireless transceiver NA20 " --vid
 
 ## Troubleshooting
 
+- `Run-UsbCastReceiver-Diagnostics.ps1` prints shell-side startup evidence before the app logger can run: the resolved exe path, SHA-256, process creation result, exit code, common VC++/Media Foundation/D3D DLL probes, new log candidates, and the tail of the newest app log. If the process exits with `0xC0000135`, `0xC000007B`, or `0xC0000142` and no app log appears, Windows likely failed while loading dependencies before `wWinMain`.
 - The app writes a UTF-8 diagnostic log on startup beside `UsbCastReceiver.exe`: `UsbCastReceiver-YYYYMMDD-HHMMSS-PID.log`. If that cannot be opened, it falls back to `%LOCALAPPDATA%\UsbCastReceiver\logs`, then the system temp directory. Ordinary log writes do not flush the file synchronously; a background flusher flushes about every 5 seconds, while checkpoints, crashes, and shutdown still force a flush. The first log line also prints the chosen path to Visual Studio Output. Startup checkpoints include window handles, device activation, Source Reader/Capture Engine setup, D3D11 swap-chain creation, first paint, first sample, and first present. If the process exits because of an unhandled exception or `std::terminate`, the last log lines include the last checkpoint reached before the failure.
 - For sharp 1080p output, the app enables Per-Monitor DPI awareness and asks the main window to match the native decoded video size. Check the log for `SourceReader D3D11 video processor created: input=1920x1080 ... output=1920x1080 scale=1:1`. If the log says `scale=resample`, the current window or monitor size is still forcing scaling.
 - `CoCreateInstance(CLSID_MFCaptureEngine) failed: 0x80004002 (No such interface supported)` means the app could not obtain `IMFCaptureEngine` before opening the UVC device. The code now first tries `IMFCaptureEngineClassFactory::CreateInstance`, then falls back to direct `CLSID_MFCaptureEngine` creation and logs both HRESULT values.

@@ -67,6 +67,10 @@ jobs:
             Copy-Item -LiteralPath "README.md" -Destination $packageDir -Force
           }
 
+          if (Test-Path "Run-UsbCastReceiver-Diagnostics.ps1" -PathType Leaf) {
+            Copy-Item -LiteralPath "Run-UsbCastReceiver-Diagnostics.ps1" -Destination $packageDir -Force
+          }
+
           if (Test-Path "LICENSE" -PathType Leaf) {
             Copy-Item -LiteralPath "LICENSE" -Destination $packageDir -Force
           }

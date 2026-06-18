@@ -239,6 +239,25 @@ void EnableDpiAwareness()
     LogHResult(L"SetProcessDpiAwarenessContext(PER_MONITOR_AWARE)", HRESULT_FROM_WIN32(error));
 }
 
+const wchar_t* SourceModeName(AppSourceMode mode)
+{
+    switch (mode) {
+    case AppSourceMode::Uvc:
+        return L"uvc";
+    case AppSourceMode::Hid:
+        return L"hid";
+    case AppSourceMode::AirPlay:
+        return L"airplay";
+    default:
+        return L"unknown";
+    }
+}
+
+const wchar_t* SetText(const std::wstring& value)
+{
+    return value.empty() ? L"not-set" : L"set";
+}
+
 AppOptions ParseCommandLine()
 {
     AppOptions options;
@@ -258,6 +277,8 @@ AppOptions ParseCommandLine()
                 options.sourceMode = AppSourceMode::Uvc;
             } else if (value == L"hid") {
                 options.sourceMode = AppSourceMode::Hid;
+            } else if (value == L"airplay") {
+                options.sourceMode = AppSourceMode::AirPlay;
             } else {
                 Log::Write(L"Unknown --source value ignored: %s", value.c_str());
             }
@@ -344,6 +365,18 @@ AppOptions ParseCommandLine()
             options.hid.startMuted = true;
         } else if (arg == L"--hid-auto-keyframe-on-drop") {
             options.hid.autoKeyframeOnDrop = true;
+        } else if (arg == L"--airplay-name" && i + 1 < argc) {
+            options.airplay.name = argv[++i];
+        } else if (arg == L"--airplay-pin" && i + 1 < argc) {
+            options.airplay.pin = argv[++i];
+        } else if (arg == L"--airplay-password" && i + 1 < argc) {
+            options.airplay.password = argv[++i];
+        } else if (arg == L"--airplay-no-audio") {
+            options.airplay.enableAudio = false;
+        } else if (arg == L"--airplay-video-sink" && i + 1 < argc) {
+            options.airplay.videoSink = argv[++i];
+        } else if (arg == L"--airplay-ws-port" && i + 1 < argc) {
+            options.airplay.websocketPort = ParseUInt32OrKeep(L"--airplay-ws-port", argv[++i], options.airplay.websocketPort, 65535);
         } else {
             Log::Write(L"Unknown argument ignored: %s", arg.c_str());
         }
@@ -404,7 +437,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     }
 
     Log::Write(L"Starting nearcast. source='%s', UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, preview-sink='%d', overlay=%s",
-        options.sourceMode == AppSourceMode::Hid ? L"hid" : L"uvc",
+        SourceModeName(options.sourceMode),
         options.uvcMatch.c_str(),
         options.uacMatch.c_str(),
         backendName,
@@ -432,6 +465,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.audioChannels,
             options.hid.startMuted ? L"true" : L"false",
             options.hid.autoKeyframeOnDrop ? L"true" : L"false");
+    }
+    if (options.sourceMode == AppSourceMode::AirPlay) {
+        Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u",
+            options.airplay.name.c_str(),
+            SetText(options.airplay.pin),
+            SetText(options.airplay.password),
+            options.airplay.enableAudio ? L"enabled" : L"disabled",
+            options.airplay.videoSink.c_str(),
+            options.airplay.websocketPort);
     }
 
     int exitCode = 0;

@@ -4,7 +4,7 @@ if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
 endif()
 
-project(nearcast LANGUAGES CXX)
+project(nearcast LANGUAGES C CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "nearcast is a Windows-only PoC. Configure it on Windows 10/11 with Visual Studio 2022.")
@@ -33,11 +33,59 @@ set(AXTP_BUILD_OPTIONAL_TRANSPORTS ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/axtp-cpp-runtime/sdk)
 add_subdirectory(third_party/axtp-cpp-runtime/tools/axtp-mediahost)
 
+option(NEARCAST_ENABLE_AIRPLAY_UXPLAY "Build the in-process UxPlay AirPlay receiver integration." OFF)
+if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+    set(_airplay_missing_deps "")
+
+    set(_gstreamer_root "$ENV{GSTREAMER_1_0_ROOT_MSVC_X86_64}")
+    set(_pkg_config_path "$ENV{PKG_CONFIG_PATH}")
+    if(NOT _gstreamer_root AND NOT _pkg_config_path)
+        list(APPEND _airplay_missing_deps "GStreamer MSVC SDK: set GSTREAMER_1_0_ROOT_MSVC_X86_64 or PKG_CONFIG_PATH")
+    endif()
+
+    find_package(OpenSSL QUIET)
+    if(NOT OpenSSL_FOUND)
+        list(APPEND _airplay_missing_deps "OpenSSL: install with vcpkg or provide a CMake package")
+    endif()
+
+    find_package(libplist CONFIG QUIET)
+    find_package(unofficial-libplist CONFIG QUIET)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LIBPLIST QUIET libplist-2.0)
+        if(NOT LIBPLIST_FOUND)
+            pkg_check_modules(LIBPLIST QUIET plist-2.0)
+        endif()
+    endif()
+    if(NOT libplist_FOUND AND NOT unofficial-libplist_FOUND AND NOT LIBPLIST_FOUND)
+        list(APPEND _airplay_missing_deps "libplist: install with vcpkg/CMake package or provide pkg-config metadata")
+    endif()
+
+    set(DNSSD_ROOT_DIR "" CACHE PATH "Path to Apple Bonjour SDK")
+    set(_dnssd_found FALSE)
+    foreach(_dnssd_root IN ITEMS "${DNSSD_ROOT_DIR}" "C:/Program Files/Bonjour SDK")
+        if(_dnssd_root AND EXISTS "${_dnssd_root}/Include/dns_sd.h")
+            set(_dnssd_found TRUE)
+        endif()
+    endforeach()
+    if(NOT _dnssd_found)
+        list(APPEND _airplay_missing_deps "Bonjour SDK: set DNSSD_ROOT_DIR or install to C:/Program Files/Bonjour SDK")
+    endif()
+
+    if(_airplay_missing_deps)
+        string(REPLACE ";" "\n  - " _airplay_missing_text "${_airplay_missing_deps}")
+        message(FATAL_ERROR "AirPlay/UxPlay dependencies are missing:\n  - ${_airplay_missing_text}")
+    endif()
+
+    message(FATAL_ERROR "AirPlay/UxPlay dependencies were found, but the MSVC in-process UxPlay port is not linked yet. Keep NEARCAST_ENABLE_AIRPLAY_UXPLAY=OFF until src/airplay/AirPlayReceiverHost is wired to third_party/uxplay.")
+endif()
+
 add_executable(nearcast WIN32
     src/main.cpp
     src/EarlyDiagnostics.cpp
     src/Log.cpp
     src/App.cpp
+    src/airplay/AirPlayReceiverHost.cpp
     src/MainWindow.cpp
     src/hid/HidAxtpControlBridge.cpp
     src/hid/HidAxtpRuntimeHost.cpp

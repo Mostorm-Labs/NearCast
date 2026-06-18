@@ -5,8 +5,10 @@
 #include <memory>
 #include <string>
 
+#include "airplay/AirPlayOptions.h"
 #include "video/IVideoPlayer.h"
 
+class AirPlayReceiverHost;
 class HidAxtpRuntimeHost;
 class MainWindow;
 class IVideoPlayer;
@@ -15,6 +17,7 @@ class IAudioPlayer;
 enum class AppSourceMode {
     Uvc,
     Hid,
+    AirPlay,
 };
 
 enum class HidH264FeedMode {
@@ -54,6 +57,7 @@ struct AppOptions {
     PreviewSinkMode previewSinkMode = PreviewSinkMode::Default;
     bool enableOverlay = true;
     HidAppOptions hid;
+    AirPlayAppOptions airplay;
 };
 
 class App {
@@ -69,6 +73,7 @@ private:
     std::unique_ptr<IVideoPlayer> videoPlayer_;
     std::unique_ptr<IAudioPlayer> audioPlayer_;
     std::unique_ptr<HidAxtpRuntimeHost> hidHost_;
+    std::unique_ptr<AirPlayReceiverHost> airPlayHost_;
     std::unique_ptr<MainWindow> mainWindow_;
     AppSourceMode sourceMode_ = AppSourceMode::Uvc;
     bool initialized_ = false;

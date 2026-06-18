@@ -6,7 +6,7 @@
 
 1. 调试完成当前 HID/AXTP 版本，在基本流控稳定的基础上，增加可手动调节的流控能力。
 2. 完成当前窗口 UI 中的三个控制按钮，让它们达到更接近产品化的视觉和交互水平。
-3. 将当前项目里验证有效的能力迁移到隔壁 `UxPlay` 项目中，保持功能效果和之前一致，同时把流控效果做得更好。
+3. 将隔壁 `UxPlay` 项目的 AirPlay/RAOP/镜像接收能力迁入本项目，让 `nearcast` 成为统一入口、构建、诊断和发布工程。
 
 ## 一、整体方向
 
@@ -21,19 +21,20 @@
 - 能定位卡顿、掉帧、崩溃原因。
 - 能通过外部控制动态调节接收端行为。
 - UI 控件看起来像正式产品，而不是调试工具。
-- 后续能把能力迁移到 `UxPlay`，并且不破坏 `UxPlay` 原本已经可用的体验。
+- 后续能把 `UxPlay` 的 AirPlay 接收能力迁入 `nearcast`，并且不破坏 `UxPlay` 原本已经可用的体验。
 
 ## 二、研发原则
 
 后续所有工作尽量遵循这些原则：
 
-- 保持 Windows 原生低开销架构，不引入 Electron、Qt、FFmpeg、ImGui 等大型依赖。
+- UVC/HID 主路径保持 Windows 原生低开销架构，不引入 Electron、Qt、FFmpeg、ImGui 等大型依赖。
+- AirPlay 模式可以接受 UxPlay 带来的 GPLv3、GStreamer、OpenSSL、libplist、Bonjour SDK 等依赖，但必须在文档、构建和发布包中明确标注。
 - 视频热路径上避免频繁分配内存、同步写日志、同步 flush 文件、复杂 UI 绘制。
 - 流控状态要显式可见，不依赖一些隐藏的 timing side effect。
 - HID/AXTP 接收链路要和 UI、音频尽量解耦，某个模块出问题不应该直接拖垮整个接收。
 - 所有性能问题都要能通过日志、统计指标和 A/B 测试复现，而不是只凭肉眼感受。
-- WebSocket 控制命令要设计得足够通用，后续能复用到 UxPlay 或外部控制器。
-- UxPlay 迁移要分阶段进行，先保证行为一致，再逐步改进流控。
+- WebSocket 控制命令要设计得足够通用，后续能同时控制 HID/AXTP、UVC/UAC 和 AirPlay 接收模式。
+- UxPlay 迁入要分阶段进行，先保证 AirPlay 行为一致，再逐步接入 nearcast 的日志、流控、UI 和原生 D3D11 渲染。
 
 ## 三、阶段 1：调试完成当前 HID/AXTP 版本
 
@@ -490,24 +491,38 @@ UI 不应该影响视频渲染性能：
 - 开启 overlay 和 `--no-overlay` 的性能差异可测。
 - overlay 不导致长时间播放掉帧明显增加。
 
-## 六、阶段 4：迁移到隔壁 UxPlay 项目
+## 六、阶段 4：将 UxPlay 迁入 nearcast 项目
 
 ### 目标
 
-将当前项目中验证有效的能力迁移到隔壁 `UxPlay` 项目：
+将隔壁 `UxPlay` 项目的 AirPlay、RAOP、FairPlay、DNSSD 和镜像接收能力迁入当前 `nearcast` 主工程：
 
 ```text
 /Users/qing/Desktop/sources/gitee/UxPlay
 ```
 
-迁移目标不是简单复制代码，而是：
+迁移目标不是把 `nearcast` 改造成 UxPlay 的附属项目，而是让 `nearcast` 继续作为统一入口、统一构建、统一诊断和统一发布工程，在保留现有 UVC/UAC、HID/AXTP 路径的基础上新增 AirPlay 接收模式。
 
-- 保持 UxPlay 原有功能效果和使用体验。
-- 不破坏 AirPlay 发现、连接、播放等已有能力。
-- 把 nearcast 中更好的流控、诊断、控制能力迁移过去。
-- 让 UxPlay 在相同环境下的卡顿、延迟和掉帧表现更好。
+第一版目标是保持 UxPlay 原有效果：
 
-### 4.1 先做 UxPlay 基线审计
+- AirPlay 发现。
+- iPhone/macOS 连接。
+- 镜像画面。
+- 音频播放。
+- PIN/密码认证。
+- GStreamer 渲染。
+
+后续再逐步统一到 nearcast 的能力：
+
+- 统一日志。
+- 统一 CLI。
+- 统一打包和 CI。
+- 统一运行状态快照。
+- 统一 WebSocket 控制。
+- 统一 UI overlay。
+- 逐步桥接或替换到 nearcast 原生 D3D11 渲染。
+
+### 4.1 UxPlay 基线审计
 
 在迁移前，需要先记录 UxPlay 当前行为：
 
@@ -535,71 +550,106 @@ UI 不应该影响视频渲染性能：
 - 静音/取消静音测试。
 - 弱网络或抖动模拟测试，如果后续有条件。
 
-### 4.2 保持功能行为一致
+### 4.2 源码导入范围
 
-迁移时首先保证 UxPlay 原来能工作的东西继续工作：
+源码导入原则：
 
-- AirPlay discovery 不变。
-- 配对或认证行为不变。
-- 发射端连接流程不变。
-- 视频能自动开始。
-- 音频能正常播放。
-- 原有 CLI 参数继续可用。
-- 原有窗口行为不出现明显倒退。
-- 原有构建和打包流程继续可用。
+- UxPlay 源码放入 `third_party/uxplay/`。
+- 保留 UxPlay 原始 copyright header。
+- 保留 UxPlay/RPiPlay、playfair、llhttp、mongoose 等许可声明。
+- 不导入 UxPlay 的 `main()` 作为 nearcast 入口。
+- 从 UxPlay 中拆出协议、RAOP、FairPlay、DNSSD、renderer callback 和 control 逻辑。
+- nearcast 新增 `src/airplay/` 适配层，把 UxPlay 的全局式入口封装成可 start/stop 的 C++ 类。
 
-nearcast 的新能力建议先通过参数或开关启用，不要一上来替换默认行为。
+第一轮可以先导入源码和适配骨架，不要求所有 UxPlay 源码立即 MSVC 编译通过。真正接入前需要明确拆分这些边界：
 
-### 4.3 迁移流控能力
+- 哪些 UxPlay C 源码可以原样编译。
+- 哪些 POSIX/pthread/unistd/socket 代码需要 Windows 适配。
+- 哪些 renderer 代码依赖 GStreamer 官方 MSVC SDK。
+- 哪些 Bonjour/OpenSSL/libplist 查找逻辑需要独立 CMake 模块。
+- 哪些全局变量需要收束到 `AirPlayReceiverHost` 生命周期里。
 
-需要把 nearcast 的流控概念映射到 UxPlay/GStreamer 链路中。
+### 4.3 MSVC 进程内集成
 
-nearcast 侧关注：
+当前选择的方向是 MSVC 进程内集成，而不是 sidecar helper 进程。
 
-- target render fps。
-- input fps。
-- render fps。
-- queue depth。
-- late frame。
-- drop policy。
-- keyframe request。
-- latency budget。
-- status snapshot。
+这意味着：
 
-UxPlay/GStreamer 侧需要重点研究：
+- CMake 需要启用 C 和 CXX。
+- UxPlay C/C++ 源码最终要能被 Visual Studio 2022 x64 编译。
+- UxPlay runtime 不能依赖 MSYS2/MinGW 才能工作。
+- UxPlay 的 POSIX 线程、条件变量、socket、`clock_gettime`、`strtok_r` 等实现需要 Windows/MSVC 适配。
+- GStreamer 使用官方 MSVC x86_64 SDK。
+- OpenSSL 和 libplist 通过 vcpkg 或 CMake `find_package` 查找。
+- Bonjour SDK 通过 `DNSSD_ROOT_DIR` 或默认 `C:\Program Files\Bonjour SDK` 查找。
 
-- queue element 的 max-size-buffers。
-- queue element 的 max-size-time。
-- queue element 的 leaky mode。
-- appsink/appsrc 的 backpressure。
-- decoder 内部缓存。
-- video sink 的 sync/drop/max-lateness 设置。
-- GStreamer pipeline clock。
-- 是否可以在协议层请求关键帧。
+依赖策略固定为：
 
-目标行为：
+- `GSTREAMER_1_0_ROOT_MSVC_X86_64` 或 `PKG_CONFIG_PATH` 指向 GStreamer MSVC SDK。
+- `find_package(OpenSSL)` 查找 OpenSSL。
+- `find_package(libplist)` 或 vcpkg 查找 libplist。
+- `DNSSD_ROOT_DIR` 或默认安装路径查找 Bonjour SDK。
 
-- 当渲染能力不足时，不积累几秒钟的旧帧。
-- 优先显示较新的帧。
-- 能看出帧是在哪一层被丢弃：
-  - 输入前。
-  - 解码前。
-  - 解码后。
-  - sink 调度时。
-- 手动降低渲染 fps 时，不让延迟持续增长。
+缺少关键依赖时，CMake 应该给出明确错误，不能在编译中后段才出现不可读的 include/link 失败。
 
-### 4.4 给 UxPlay 增加控制接口
+### 4.4 nearcast 运行时集成
 
-如果 UxPlay 后续也要支持 WebSocket 控制，可以参考 nearcast 的命令模型。
+新增 AirPlay source mode：
 
-建议方法：
+```bat
+nearcast.exe --source airplay
+nearcast.exe --source airplay --airplay-name nearcast
+nearcast.exe --source airplay --airplay-name nearcast --airplay-pin 1234
+nearcast.exe --source airplay --airplay-password "password"
+nearcast.exe --source airplay --airplay-no-audio
+nearcast.exe --source airplay --airplay-video-sink d3d11videosink
+nearcast.exe --source airplay --airplay-ws-port 7011
+```
 
-- `uxplay.getStatus`
-- `uxplay.setRenderFps`
-- `uxplay.setFlowPolicy`
-- `uxplay.requestKeyFrame`
-- `uxplay.setMuted`
-- `uxplay.stopCasting`
+第一版默认策略：
+
+- `--airplay-name` 默认 `nearcast`。
+- `--airplay-video-sink` 默认 `d3d11videosink`。
+- AirPlay runtime 在独立线程运行 RAOP、DNSSD 和 GStreamer loop。
+- 日志桥接到 nearcast `Log::Write`。
+- 第一版先使用 UxPlay 原 GStreamer renderer，保证功能效果与原 UxPlay 一致。
+- 不立刻替换成 nearcast 原生 D3D11 渲染。
+
+`AirPlayReceiverHost` 需要做到：
+
+- `Initialize(options)` 只保存配置和检查依赖。
+- `Run()` 启动/等待 AirPlay 接收 loop。
+- `Shutdown()` 幂等停止。
+- stop casting、窗口关闭、初始化失败、sender 断开都走同一套清理路径。
+- 日志记录 AirPlay name、PIN/密码模式、音频开关、video sink、WebSocket 端口、依赖路径和最后状态。
+
+### 4.5 控制、诊断和流控统一
+
+UxPlay 迁入 nearcast 后，不应立即改变 UxPlay 的默认流控行为。先保留原行为，再逐步接入 nearcast 的诊断和控制。
+
+需要逐步统一的指标：
+
+- AirPlay 连接状态。
+- RAOP session 状态。
+- DNSSD 注册状态。
+- video/audio packet rate。
+- GStreamer pipeline state。
+- appsrc queue/backpressure。
+- video sink render fps。
+- dropped/late frame。
+- 音频连续性。
+- A/V sync。
+- 首帧时间。
+- 断开原因。
+
+WebSocket 私有方法先继续规划为 nearcast 统一命名：
+
+- `nearcast.getStatus`
+- `nearcast.setRenderFps`
+- `nearcast.setFlowPolicy`
+- `nearcast.requestKeyFrame`
+- `nearcast.setMuted`
+- `nearcast.stopCasting`
 
 返回格式建议统一：
 
@@ -608,35 +658,52 @@ UxPlay/GStreamer 侧需要重点研究：
 - `error.message`
 - 当前生效状态。
 
-这样 nearcast 和 UxPlay 可以被同一套外部控制器管理。
+AirPlay 模式的手动降帧能力不在第一版强行实现。等 UxPlay 原效果在 nearcast 中稳定后，再研究 GStreamer 侧这些控制点：
 
-### 4.5 UxPlay UI 策略
+- queue element 的 `max-size-buffers`。
+- queue element 的 `max-size-time`。
+- queue element 的 leaky mode。
+- appsink/appsrc backpressure。
+- decoder 内部缓存。
+- video sink 的 `sync`、`drop`、`max-lateness`。
+- GStreamer pipeline clock。
+- 协议层是否可以请求关键帧。
 
-UxPlay 是否采用 nearcast 的三个按钮，需要单独评估。
+### 4.6 UI 和渲染统一
+
+第一版 AirPlay 模式可以保留 UxPlay/GStreamer 原窗口行为，优先保证投屏功能。后续再把 nearcast 三按钮 overlay 引入 AirPlay 模式。
 
 可能方案：
 
-- 采用和 nearcast 一样的三个按钮。
-- 只保留热键和菜单。
-- 只提供 WebSocket 控制，不做 overlay。
-- 提供参数让用户选择是否开启 overlay。
+- 由 GStreamer sink 创建窗口，nearcast 只管理生命周期。
+- nearcast 创建宿主窗口，把 GStreamer video sink 嵌入进去。
+- GStreamer 输出 shared texture，再交给 nearcast D3D11 swap chain present。
+- 直接绕过 GStreamer video sink，把解码后帧接入 nearcast `MediaCore`。
 
-如果采用三个按钮，需要保证：
+长期更理想的方向：
 
-- 不影响 GStreamer video sink 绘制。
-- 不导致额外掉帧。
-- 不影响全屏。
-- 不影响鼠标/键盘原有行为。
-- 可以通过参数关闭，用于性能 A/B 测试。
+- UVC/HID/AirPlay 三条路径使用同一套窗口、overlay、D3D11 present 和 stats。
+- AirPlay 第一阶段不为了统一 UI 而牺牲 UxPlay 已经可用的播放稳定性。
 
-### 4.6 UxPlay 迁移验收标准
+### 4.7 许可、打包和发布
 
-迁移完成前需要做 A/B 对比：
+AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 
-- UxPlay 原版。
-- UxPlay 增加诊断但不改变流控。
-- UxPlay 开启新流控。
-- nearcast 当前 HID 版本。
+- nearcast 根 license 切换为 GPLv3。
+- 增加 `THIRD_PARTY_NOTICES.md`。
+- README 明确 UVC/HID 路径仍是 Windows 原生低开销架构。
+- README 明确 AirPlay 模式引入 UxPlay、GStreamer、OpenSSL、libplist、Bonjour SDK 等依赖。
+- Release zip 需要包含运行所需 GStreamer DLL、插件目录、Bonjour/OpenSSL/libplist DLL。
+- CI 需要在缺少 AirPlay 依赖时能构建 UVC/HID 默认路径；启用 AirPlay 构建时依赖缺失要明确失败。
+
+### 4.8 AirPlay 验收标准
+
+迁入完成前需要做 A/B 对比：
+
+- 原 UxPlay。
+- nearcast AirPlay 模式，使用 UxPlay GStreamer renderer。
+- nearcast AirPlay 模式，接入 nearcast 日志和 status。
+- nearcast AirPlay 模式，开启后续流控/overlay/D3D11 桥接。
 
 对比指标：
 
@@ -655,7 +722,8 @@ UxPlay 是否采用 nearcast 的三个按钮，需要单独评估。
 发布门槛：
 
 - 正常 AirPlay 连接场景没有倒退。
-- 旧行为可以通过参数回退。
+- UxPlay 原有效果可以通过参数或配置保留。
+- 新诊断能解释 AirPlay 模式为什么发生掉帧或卡顿。
 - 新流控在过载情况下比旧行为更不容易积累延迟。
 - 日志能解释为什么发生掉帧或卡顿。
 
@@ -766,6 +834,9 @@ UxPlay 是否采用 nearcast 的三个按钮，需要单独评估。
 - 验证 25fps 输入降到 10fps 渲染。
 - 确保 render stats 不在视频线程同步刷盘。
 - 保留 `--no-overlay` 作为性能 A/B 开关。
+- 完成 AirPlay in-process 迁入的 MSVC 构建切分方案。
+- 完成 `--source airplay` 启动入口和 `AirPlayReceiverHost` 生命周期封装。
+- 完成 AirPlay 发现、连接、镜像播放的第一版验收。
 
 ### P1：重要
 
@@ -775,13 +846,16 @@ UxPlay 是否采用 nearcast 的三个按钮，需要单独评估。
 - 增加关键帧请求防抖和计数。
 - 增加长时间运行的 handle/thread/memory 观察方法。
 - 建立 UxPlay 当前行为基线。
+- 将 AirPlay 模式接入 nearcast 日志、CLI、打包和基础运行指标。
+- 确认 AirPlay 模式的 GStreamer/Bonjour/OpenSSL/libplist 运行时依赖打包完整。
 
 ### P2：后续增强
 
 - 增加更丰富的画面诊断 overlay。
-- 给 UxPlay 增加 WebSocket 控制能力。
-- 给 UxPlay 增加可选新流控模式。
-- 抽象 nearcast 和 UxPlay 共用的控制协议文档。
+- 让 AirPlay 模式接入 nearcast WebSocket 控制能力。
+- 让 AirPlay 模式支持可选新流控模式。
+- 将 UxPlay GStreamer 渲染逐步桥接或替换到 nearcast 原生 D3D11 渲染。
+- 抽象 UVC/HID/AirPlay 共用的控制协议文档。
 - 研究更自动化的压力自适应流控。
 
 ## 十、开放问题
@@ -792,9 +866,11 @@ UxPlay 是否采用 nearcast 的三个按钮，需要单独评估。
 - `fps=0` 应该表示不限制，还是非法参数？
 - 手动 fps cap 时，应该在解码前丢帧还是解码后丢帧？
 - 关键帧请求在不同发射端协议下应该如何实现？
-- UxPlay 的流控应该主要放在 GStreamer queue、sink，还是协议控制层？
-- UI overlay 是否应该在 nearcast 和 UxPlay 之间共用？
-- UxPlay 是否应该默认开启 overlay，还是只通过参数开启？
+- AirPlay 模式的流控应该主要放在 GStreamer queue、sink，还是协议控制层？
+- UI overlay 是否应该在 UVC/HID/AirPlay 三条路径之间共用？
+- AirPlay 模式是否应该默认开启 overlay，还是只通过参数开启？
+- UxPlay 的全局状态要拆到什么粒度，才能安全封装进 `AirPlayReceiverHost`？
+- GStreamer renderer 是先嵌入 nearcast 窗口，还是先保持独立窗口，等功能稳定后再统一？
 
 ## 十一、建议的近期执行顺序
 
@@ -808,5 +884,7 @@ UxPlay 是否采用 nearcast 的三个按钮，需要单独评估。
 6. 优化三个 UI 按钮，完成无黑边 overlay 布局。
 7. 对比 `--no-overlay` 和 overlay 开启状态下的性能。
 8. 审计 UxPlay 当前行为和性能基线。
-9. 把控制接口迁移到 UxPlay，先通过参数隐藏。
-10. 把流控策略迁移到 UxPlay，并和原版做 A/B 测试。
+9. 把 UxPlay 协议、RAOP、FairPlay、DNSSD、GStreamer renderer 分阶段迁入 `third_party/uxplay/` 和 `src/airplay/`。
+10. 完成 `--source airplay` 的 MSVC in-process 启动、发现和镜像播放。
+11. 将 AirPlay 模式接入 nearcast 日志、status、打包和 CI。
+12. 再把 nearcast 的流控策略应用到 AirPlay/GStreamer 链路，并和原 UxPlay 做 A/B 测试。

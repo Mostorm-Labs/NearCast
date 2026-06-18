@@ -14,7 +14,7 @@
 
 namespace {
 
-constexpr wchar_t kOverlayControlsClassName[] = L"UsbCastReceiverOverlayControls";
+constexpr wchar_t kOverlayControlsClassName[] = L"nearcastOverlayControls";
 constexpr int kButtonSize = 64;
 constexpr int kButtonGap = 20;
 constexpr int kOverlayPadding = 14;

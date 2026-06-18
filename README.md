@@ -1,6 +1,6 @@
-# UsbCastReceiver
+# nearcast
 
-UsbCastReceiver is a Windows native proof-of-concept for a USB cast receiver device. It avoids Electron, Chromium, WebView, Qt, FFmpeg, ImGui, and third-party dependencies. The goal is to keep the render and audio paths as close as possible to Windows system multimedia components.
+nearcast is a Windows native proof-of-concept for a USB cast receiver device. It avoids Electron, Chromium, WebView, Qt, FFmpeg, ImGui, and third-party dependencies. The goal is to keep the render and audio paths as close as possible to Windows system multimedia components.
 
 ## Architecture
 
@@ -29,53 +29,62 @@ cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 
-After pulling changes, rebuild the existing build tree or delete it and configure again. The app logs `UsbCastReceiver build git='...'` at startup; use that line to confirm the running executable contains the expected commit.
+After pulling changes, rebuild the existing build tree or delete it and configure again. The app logs `nearcast build git='...'` at startup; use that line to confirm the running executable contains the expected commit.
 
 ## Run
 
 Run with default device selection:
 
 ```bat
-build\Release\UsbCastReceiver.exe
+build\Release\nearcast.exe
 ```
 
 Run through the PowerShell launcher when checking whether Windows can start the process and create the app log:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Run-UsbCastReceiver-Diagnostics.ps1 -ExePath .\build\Release\UsbCastReceiver.exe
+powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -ExePath .\build\Release\nearcast.exe
 ```
 
-From a release zip, run the same script beside `UsbCastReceiver.exe`:
+From a release zip, run the same script beside `nearcast.exe`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Run-UsbCastReceiver-Diagnostics.ps1
+powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1
 ```
 
 Pass app arguments directly after the script options:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Run-UsbCastReceiver-Diagnostics.ps1 --video-backend self-test
+powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --video-backend self-test
 ```
 
 Run with substring matching:
 
 ```bat
-build\Release\UsbCastReceiver.exe --uvc-match "camera name" --uac-match "audio name"
+build\Release\nearcast.exe --uvc-match "camera name" --uac-match "audio name"
 ```
 
 `--uvc-match` is matched case-insensitively against the UVC friendly name and symbolic link. `--uac-match` is matched case-insensitively against the UAC friendly name and device id. If a match argument is omitted or empty, the first active endpoint of that type is selected.
 
+Run the AXTP HID receiver path:
+
+```bat
+build\Release\nearcast.exe --source hid --hid-vid 0x1234 --hid-pid 0x5678
+build\Release\nearcast.exe --source hid --hid-path "\\?\hid#..." --hid-ws-port 7010
+```
+
+HID mode uses the bundled `axtp-cpp-runtime` dependency for HID transport, AXTP framing, RPC, STREAM payloads, and optional WebSocket JSON-RPC control. On startup it opens the AXTP session, sends `video.openStream` followed by `audio.openStream`, and routes H.264/AAC chunks through the product `MediaCore` before Media Foundation/D3D11/WASAPI render. `MediaCore` adds the v1 bounded video queue, 80 ms cursor clock mapping, late-frame drop stats, and A/V cursor delta reporting. WebSocket v1 only registers generated AXTP standard methods such as `device.getInfo`, `video.openStream`, `audio.openStream`, close/state/capability methods, and `video.requestKeyFrame`; product-private methods are intentionally not exposed. Useful HID options include `--hid-report-id`, `--hid-input-report-size`, `--hid-output-report-size`, `--hid-read-buffer-size`, `--hid-timeout-ms`, `--hid-h264-feed-mode stream-chunk|annexb-access-unit`, `--hid-no-audio`, `--hid-muted`, and `--hid-ws-port`.
+
 Video diagnostics:
 
 ```bat
-build\Release\UsbCastReceiver.exe --uvc-match "Wireless transceiver NA20 "
-build\Release\UsbCastReceiver.exe --uvc-match "Wireless transceiver NA20 " --video-fps 25
-build\Release\UsbCastReceiver.exe --uvc-match "camera name" --video-backend capture --preview-sink default
-build\Release\UsbCastReceiver.exe --uvc-match "camera name" --video-backend capture --video-format auto --preview-sink default
-build\Release\UsbCastReceiver.exe --uvc-match "camera name" --video-backend capture --preview-sink add-stream
-build\Release\UsbCastReceiver.exe --uvc-match "camera name" --video-backend capture --preview-sink rgb32
-build\Release\UsbCastReceiver.exe --video-backend self-test
-build\Release\UsbCastReceiver.exe --uvc-match "Wireless transceiver NA20 " --video-fps 25 --no-overlay
+build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 "
+build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 25
+build\Release\nearcast.exe --uvc-match "camera name" --video-backend capture --preview-sink default
+build\Release\nearcast.exe --uvc-match "camera name" --video-backend capture --video-format auto --preview-sink default
+build\Release\nearcast.exe --uvc-match "camera name" --video-backend capture --preview-sink add-stream
+build\Release\nearcast.exe --uvc-match "camera name" --video-backend capture --preview-sink rgb32
+build\Release\nearcast.exe --video-backend self-test
+build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 25 --no-overlay
 ```
 
 `--video-backend source-reader` is the default and uses Source Reader to request NV12 DXVA output before presenting frames through the D3D11 VideoProcessor and swap chain. `--video-backend capture` uses Media Foundation Capture Engine preview and is kept as an optional compatibility experiment. `--video-backend self-test` does not open any device; it only paints animated color bars into the video HWND to verify Win32 presentation. `--video-format h264` is the default and selects an H.264 native UVC type when present. `--video-format auto` leaves the current device media type untouched and lets the selected backend choose. `--video-fps 25` optionally prefers a native UVC media type whose `MF_MT_FRAME_RATE` is close to 25 fps, forces `25/1` as the D3D11 VideoProcessor frame-rate metadata, and caps Source Reader presentation to 25 fps while still consuming extra samples. `--no-overlay` disables the FPS overlay and floating right-side controls so DWM/presentation impact from overlay child windows can be A/B tested. If no matching UVC type is found, the app logs the miss, falls back to the previous media-type selection behavior, and still uses the requested renderer metadata and presentation cap. `--preview-sink default` is the default Capture Engine mode and only calls `SetRenderHandle`; `add-stream` and `rgb32` are diagnostic modes for driver stacks that need explicit preview sink configuration.
@@ -102,8 +111,8 @@ build\Release\UsbCastReceiver.exe --uvc-match "Wireless transceiver NA20 " --vid
 
 ## Troubleshooting
 
-- `Run-UsbCastReceiver-Diagnostics.ps1` prints shell-side startup evidence before the app logger can run: the resolved exe path, SHA-256, process creation result, exit code, common VC++/Media Foundation/D3D DLL probes, new log candidates, and the tail of the newest app log. It also enables Windows Error Reporting LocalDumps for `UsbCastReceiver.exe` under a writable `dumps` directory. If the process exits with `0xC0000135`, `0xC000007B`, or `0xC0000142` and no app log appears, Windows likely failed while loading dependencies before `wWinMain`. If it exits with `0xC0000005`, share the printed `.dmp` path for native crash analysis.
-- The app writes a UTF-8 diagnostic log on startup beside `UsbCastReceiver.exe`: `UsbCastReceiver-YYYYMMDD-HHMMSS-PID.log`. If that cannot be opened, it falls back to `%LOCALAPPDATA%\UsbCastReceiver\logs`, then the system temp directory. Ordinary log writes do not flush the file synchronously; a background flusher flushes about every 5 seconds, while checkpoints, crashes, and shutdown still force a flush. The first log line also prints the chosen path to Visual Studio Output. Startup checkpoints include window handles, device activation, Source Reader/Capture Engine setup, D3D11 swap-chain creation, first paint, first sample, and first present. If the process exits because of an unhandled exception or `std::terminate`, the last log lines include the last checkpoint reached before the failure.
+- `Run-nearcast-Diagnostics.ps1` prints shell-side startup evidence before the app logger can run: the resolved exe path, SHA-256, process creation result, exit code, common VC++/Media Foundation/D3D DLL probes, new log candidates, and the tail of the newest app log. It also enables Windows Error Reporting LocalDumps for `nearcast.exe` under a writable `dumps` directory. If the process exits with `0xC0000135`, `0xC000007B`, or `0xC0000142` and no app log appears, Windows likely failed while loading dependencies before `wWinMain`. If it exits with `0xC0000005`, share the printed `.dmp` path for native crash analysis.
+- The app writes a UTF-8 diagnostic log on startup beside `nearcast.exe`: `nearcast-YYYYMMDD-HHMMSS-PID.log`. If that cannot be opened, it falls back to `%LOCALAPPDATA%\nearcast\logs`, then the system temp directory. Ordinary log writes do not flush the file synchronously; a background flusher flushes about every 5 seconds, while checkpoints, crashes, and shutdown still force a flush. The first log line also prints the chosen path to Visual Studio Output. Startup checkpoints include window handles, device activation, Source Reader/Capture Engine setup, D3D11 swap-chain creation, first paint, first sample, and first present. If the process exits because of an unhandled exception or `std::terminate`, the last log lines include the last checkpoint reached before the failure.
 - For sharp 1080p output, the app enables Per-Monitor DPI awareness and asks the main window to match the native decoded video size. Check the log for `SourceReader D3D11 video processor created: input=1920x1080 ... output=1920x1080 scale=1:1`. If the log says `scale=resample`, the current window or monitor size is still forcing scaling.
 - `CoCreateInstance(CLSID_MFCaptureEngine) failed: 0x80004002 (No such interface supported)` means the app could not obtain `IMFCaptureEngine` before opening the UVC device. The code now first tries `IMFCaptureEngineClassFactory::CreateInstance`, then falls back to direct `CLSID_MFCaptureEngine` creation and logs both HRESULT values.
 - If Capture Engine creation still fails, verify the machine is a full Windows 10/11 desktop install with Media Foundation components available. Windows N/KN editions may require the Media Feature Pack.
@@ -112,7 +121,7 @@ build\Release\UsbCastReceiver.exe --uvc-match "Wireless transceiver NA20 " --vid
 - For deeper Media Foundation diagnostics, run:
 
 ```bat
-mftrace -log mftrace.txt build\Release\UsbCastReceiver.exe --uvc-match "your device"
+mftrace -log mftrace.txt build\Release\nearcast.exe --uvc-match "your device"
 ```
 
 ## Performance Principles

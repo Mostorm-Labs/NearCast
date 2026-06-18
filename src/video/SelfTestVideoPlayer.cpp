@@ -6,7 +6,7 @@
 
 namespace {
 
-constexpr wchar_t kSelfTestPaintProperty[] = L"UsbCastReceiverSelfTestPaint";
+constexpr wchar_t kSelfTestPaintProperty[] = L"nearcastSelfTestPaint";
 
 void PaintSelfTest(HWND hwnd, int tick, const wchar_t* surfaceName)
 {

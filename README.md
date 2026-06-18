@@ -31,6 +31,15 @@ cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 
+The AirPlay/UxPlay build skeleton is opt-in and checks the third-party SDKs before adding UxPlay sub-library targets:
+
+```bat
+cmake -S . -B build-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
+cmake --build build-airplay --config Release --parallel
+```
+
+The opt-in skeleton currently builds staged `llhttp`, `playfair`, `mongoose`, and a small UxPlay core compile probe. It still does not start RAOP/DNSSD/GStreamer at runtime.
+
 After pulling changes, rebuild the existing build tree or delete it and configure again. The app logs `nearcast build git='...'` at startup; use that line to confirm the running executable contains the expected commit.
 
 ## Run
@@ -125,7 +134,7 @@ build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 
 - If the UAC capture format differs from the default render mix format, the relay uses the Windows Audio Resampler DSP through Media Foundation. This covers common PCM/float sample-rate and channel-count differences, such as 16 kHz mono capture to 48 kHz stereo render.
 - Some UVC H.264 devices may not preview directly through Capture Engine on every driver stack. Use the default Source Reader backend for those devices.
 - The Source Reader renderer now requests DXVA-backed NV12 D3D11 surfaces. If a driver or decoder stack returns system-memory samples instead of `IMFDXGIBuffer`, the app logs that zero-copy is not active and fails the path so the issue is visible.
-- AirPlay mode is currently a scaffold only. `NEARCAST_ENABLE_AIRPLAY_UXPLAY` is reserved and intentionally fails until the UxPlay MSVC in-process port is completed.
+- AirPlay mode is currently a scaffold only. `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` adds dependency checks and staged UxPlay sub-library compile targets, but the runtime is not wired into `AirPlayReceiverHost` yet.
 
 ## Troubleshooting
 

@@ -37,10 +37,20 @@ option(NEARCAST_ENABLE_AIRPLAY_UXPLAY "Build the in-process UxPlay AirPlay recei
 if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     set(_airplay_missing_deps "")
 
+    find_package(PkgConfig QUIET)
+
     set(_gstreamer_root "$ENV{GSTREAMER_1_0_ROOT_MSVC_X86_64}")
-    set(_pkg_config_path "$ENV{PKG_CONFIG_PATH}")
-    if(NOT _gstreamer_root AND NOT _pkg_config_path)
-        list(APPEND _airplay_missing_deps "GStreamer MSVC SDK: set GSTREAMER_1_0_ROOT_MSVC_X86_64 or PKG_CONFIG_PATH")
+    set(_gstreamer_found FALSE)
+    if(_gstreamer_root AND EXISTS "${_gstreamer_root}/lib/pkgconfig/gstreamer-1.0.pc")
+        set(_gstreamer_found TRUE)
+    elseif(PkgConfig_FOUND)
+        pkg_check_modules(GSTREAMER_BASE QUIET gstreamer-1.0>=1.4)
+        if(GSTREAMER_BASE_FOUND)
+            set(_gstreamer_found TRUE)
+        endif()
+    endif()
+    if(NOT _gstreamer_found)
+        list(APPEND _airplay_missing_deps "GStreamer MSVC SDK: set GSTREAMER_1_0_ROOT_MSVC_X86_64 to the SDK root or expose gstreamer-1.0 through PKG_CONFIG_PATH")
     endif()
 
     find_package(OpenSSL QUIET)
@@ -50,7 +60,6 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
 
     find_package(libplist CONFIG QUIET)
     find_package(unofficial-libplist CONFIG QUIET)
-    find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
         pkg_check_modules(LIBPLIST QUIET libplist-2.0)
         if(NOT LIBPLIST_FOUND)
@@ -77,7 +86,7 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
         message(FATAL_ERROR "AirPlay/UxPlay dependencies are missing:\n  - ${_airplay_missing_text}")
     endif()
 
-    message(FATAL_ERROR "AirPlay/UxPlay dependencies were found, but the MSVC in-process UxPlay port is not linked yet. Keep NEARCAST_ENABLE_AIRPLAY_UXPLAY=OFF until src/airplay/AirPlayReceiverHost is wired to third_party/uxplay.")
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/NearcastUxPlay.cmake)
 endif()
 
 add_executable(nearcast WIN32

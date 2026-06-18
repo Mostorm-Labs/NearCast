@@ -27,8 +27,9 @@ This project now contains two dependency profiles:
 ## mongoose
 
 - Location: `third_party/uxplay/third_party/mongoose`
-- License: MIT, see `third_party/uxplay/third_party/mongoose/LICENSE`
+- License: GPL-2.0-only or commercial, see `third_party/uxplay/third_party/mongoose/LICENSE`
 - Purpose: embedded HTTP/WebSocket support used by UxPlay-side code.
+- Packaging note: before distributing an AirPlay runtime that links mongoose into the GPLv3 `nearcast` executable, resolve the GPLv2-only/GPLv3 compatibility issue by replacing mongoose, obtaining a compatible commercial license, or choosing another legally compatible integration path.
 
 ## GStreamer
 

@@ -13,9 +13,10 @@ The import intentionally excludes generated or bulky runtime artifacts such as `
 Current status:
 
 - Source is staged for audit and MSVC porting.
-- UxPlay is not linked into `nearcast` yet.
+- UxPlay runtime is not linked into `nearcast` yet.
 - `nearcast --source airplay` currently logs the selected AirPlay options and returns `ERROR_NOT_SUPPORTED`.
-- `NEARCAST_ENABLE_AIRPLAY_UXPLAY` is a reserved CMake switch and intentionally fails until the RAOP/DNSSD/GStreamer integration is ready.
+- `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` checks AirPlay dependencies and adds staged MSVC build targets for `llhttp`, `playfair`, `mongoose`, and a small core compile probe.
+- `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` still does not build the RAOP/DNSSD/GStreamer runtime loop.
 
 Planned integration boundary:
 

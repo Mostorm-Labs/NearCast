@@ -136,6 +136,65 @@ struct AppReadyResult {
     std::uint32_t randomSeed = 0;
 };
 
+enum class HidRuntimeState {
+    Disconnected,
+    TransportOpening,
+    TransportOpen,
+    SessionOpening,
+    SessionOpen,
+    VideoOpening,
+    VideoOpen,
+    AudioOpening,
+    AudioOpen,
+    Rendering,
+    Stopping,
+    Stopped,
+    Failed,
+};
+
+const char* StateName(HidRuntimeState state)
+{
+    switch (state) {
+    case HidRuntimeState::Disconnected:
+        return "disconnected";
+    case HidRuntimeState::TransportOpening:
+        return "transport-opening";
+    case HidRuntimeState::TransportOpen:
+        return "transport-open";
+    case HidRuntimeState::SessionOpening:
+        return "session-opening";
+    case HidRuntimeState::SessionOpen:
+        return "session-open";
+    case HidRuntimeState::VideoOpening:
+        return "video-opening";
+    case HidRuntimeState::VideoOpen:
+        return "video-open";
+    case HidRuntimeState::AudioOpening:
+        return "audio-opening";
+    case HidRuntimeState::AudioOpen:
+        return "audio-open";
+    case HidRuntimeState::Rendering:
+        return "rendering";
+    case HidRuntimeState::Stopping:
+        return "stopping";
+    case HidRuntimeState::Stopped:
+        return "stopped";
+    case HidRuntimeState::Failed:
+        return "failed";
+    }
+    return "unknown";
+}
+
+std::uint64_t DeltaCounter(std::uint64_t current, std::uint64_t previous)
+{
+    return current >= previous ? current - previous : 0;
+}
+
+double PerSecond(std::uint64_t delta, double elapsedSeconds)
+{
+    return elapsedSeconds > 0.0 ? static_cast<double>(delta) / elapsedSeconds : 0.0;
+}
+
 } // namespace
 
 struct HidAxtpRuntimeHost::Impl {
@@ -144,17 +203,270 @@ struct HidAxtpRuntimeHost::Impl {
     {
     }
 
+    struct RuntimeStatsSnapshot {
+        bool valid = false;
+        std::chrono::steady_clock::time_point time;
+        axtp::HidTransportStats hid;
+        axtp::mediahost::MediaStreamStats streams;
+        MediaCoreStats core;
+        std::uint64_t readTimeouts = 0;
+        std::uint64_t traceReadErrors = 0;
+        std::uint64_t traceWriteErrors = 0;
+        std::uint64_t traceDroppedReportIds = 0;
+    };
+
+    void SetState(HidRuntimeState next, std::string_view detail = {})
+    {
+        runtimeState = next;
+        std::ostringstream line;
+        line << "HID state=" << StateName(next);
+        if (!detail.empty()) {
+            line << " " << detail;
+        }
+        const auto text = line.str();
+        Log::Checkpoint(L"%s", Widen(text).c_str());
+    }
+
+    std::size_t ActiveStreamCount() const
+    {
+        return registry ? registry->activeStreamCount() : 0;
+    }
+
+    void LogFailure(std::string_view stage, axtp::ErrorCode status, std::string_view detail = {})
+    {
+        std::ostringstream detailLine;
+        detailLine << "stage=" << stage << " status=" << ErrorName(status)
+                   << " activeStreams=" << ActiveStreamCount();
+        if (!sid.empty()) {
+            detailLine << " sid=" << sid;
+        }
+        if (!detail.empty()) {
+            detailLine << " detail=" << detail;
+        }
+        SetState(HidRuntimeState::Failed, detailLine.str());
+    }
+
+    void LogHidDeviceCandidates() const
+    {
+        const auto devices = axtp::enumerateHidDevices(
+            static_cast<std::uint16_t>(options.vid),
+            static_cast<std::uint16_t>(options.pid));
+
+        std::ostringstream header;
+        header << "HID enumerate candidates count=" << devices.size()
+               << " filterVid=" << axtp::mediahost::toHexU32(options.vid)
+               << " filterPid=" << axtp::mediahost::toHexU32(options.pid);
+        if (!options.path.empty()) {
+            header << " requestedPath=" << Narrow(options.path);
+        }
+        if (!options.serial.empty()) {
+            header << " requestedSerial=" << Narrow(options.serial);
+        }
+        LogUtf8(header.str());
+
+        for (std::size_t index = 0; index < devices.size(); ++index) {
+            const auto& device = devices[index];
+            std::ostringstream line;
+            line << "HID candidate[" << index << "]"
+                 << " path=" << device.path
+                 << " vid=" << axtp::mediahost::toHexU32(device.vendorId)
+                 << " pid=" << axtp::mediahost::toHexU32(device.productId)
+                 << " serial=" << device.serialNumber
+                 << " manufacturer=" << device.manufacturer
+                 << " product=" << device.product
+                 << " usagePage=" << axtp::mediahost::toHexU32(device.usagePage)
+                 << " usage=" << axtp::mediahost::toHexU32(device.usage)
+                 << " interface=" << device.interfaceNumber
+                 << " bus=" << device.busType;
+            LogUtf8(line.str());
+        }
+    }
+
+    void OnHidReportTrace(const axtp::HidReportTrace& trace)
+    {
+        switch (trace.kind) {
+        case axtp::HidReportTraceKind::ReadTimeout: {
+            const auto total = traceReadTimeouts.fetch_add(1) + 1;
+            const auto consecutive = consecutiveReadTimeouts.fetch_add(1) + 1;
+            if (consecutive == 1 || (consecutive % 10) == 0) {
+                std::ostringstream line;
+                line << "HID trace read-timeout total=" << total
+                     << " consecutive=" << consecutive
+                     << " timeoutMs=" << trace.timeoutMs;
+                LogUtf8(line.str());
+            }
+            break;
+        }
+        case axtp::HidReportTraceKind::ReadError: {
+            consecutiveReadTimeouts.store(0);
+            const auto total = traceReadErrors.fetch_add(1) + 1;
+            if (total <= 5 || (total % 20) == 0) {
+                std::ostringstream line;
+                line << "HID trace read-error total=" << total
+                     << " timeoutMs=" << trace.timeoutMs
+                     << " message=" << trace.message;
+                LogUtf8(line.str());
+            }
+            break;
+        }
+        case axtp::HidReportTraceKind::WriteError: {
+            const auto total = traceWriteErrors.fetch_add(1) + 1;
+            if (total <= 5 || (total % 20) == 0) {
+                std::ostringstream line;
+                line << "HID trace write-error total=" << total
+                     << " size=" << trace.size
+                     << " message=" << trace.message;
+                LogUtf8(line.str());
+            }
+            break;
+        }
+        case axtp::HidReportTraceKind::DroppedReportId: {
+            consecutiveReadTimeouts.store(0);
+            const auto total = traceDroppedReportIds.fetch_add(1) + 1;
+            if (total <= 10 || (total % 50) == 0) {
+                std::ostringstream line;
+                line << "HID trace dropped-report-id total=" << total
+                     << " got=0x" << std::hex << std::uppercase << static_cast<unsigned int>(trace.reportId)
+                     << " expected=0x" << static_cast<unsigned int>(trace.expectedReportId)
+                     << std::dec << " size=" << trace.size;
+                LogUtf8(line.str());
+            }
+            break;
+        }
+        case axtp::HidReportTraceKind::ReadReport:
+        case axtp::HidReportTraceKind::AcceptedReport:
+            consecutiveReadTimeouts.store(0);
+            break;
+        case axtp::HidReportTraceKind::WriteFrame:
+        case axtp::HidReportTraceKind::WriteReport:
+            break;
+        }
+    }
+
+    RuntimeStatsSnapshot CaptureRuntimeStats(std::chrono::steady_clock::time_point now) const
+    {
+        RuntimeStatsSnapshot snapshot;
+        snapshot.valid = true;
+        snapshot.time = now;
+        if (transport) {
+            snapshot.hid = transport->stats();
+        }
+        if (registry) {
+            snapshot.streams = registry->stats();
+        }
+        snapshot.core = mediaCore.stats();
+        snapshot.readTimeouts = traceReadTimeouts.load();
+        snapshot.traceReadErrors = traceReadErrors.load();
+        snapshot.traceWriteErrors = traceWriteErrors.load();
+        snapshot.traceDroppedReportIds = traceDroppedReportIds.load();
+        return snapshot;
+    }
+
+    void LogRuntimeStats(std::chrono::steady_clock::time_point now)
+    {
+        auto current = CaptureRuntimeStats(now);
+        if (!lastRuntimeStats.valid) {
+            lastRuntimeStats = current;
+            return;
+        }
+
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            current.time - lastRuntimeStats.time).count();
+        const double elapsedSeconds = static_cast<double>(std::max<std::int64_t>(1, elapsedMs)) / 1000.0;
+
+        const auto videoDropDelta = DeltaCounter(
+            current.core.videoQueueDropped + current.core.videoLateDropped,
+            lastRuntimeStats.core.videoQueueDropped + lastRuntimeStats.core.videoLateDropped);
+
+        std::ostringstream line;
+        line << "HID runtime stats:"
+             << " state=" << StateName(runtimeState)
+             << " activeStreams=" << ActiveStreamCount()
+             << " hidReadRps=" << PerSecond(DeltaCounter(current.hid.readReports, lastRuntimeStats.hid.readReports), elapsedSeconds)
+             << " hidReadBps=" << PerSecond(DeltaCounter(current.hid.readBytes, lastRuntimeStats.hid.readBytes), elapsedSeconds)
+             << " hidAcceptedRps=" << PerSecond(DeltaCounter(current.hid.acceptedReports, lastRuntimeStats.hid.acceptedReports), elapsedSeconds)
+             << " hidQueued=" << current.hid.queuedReports
+             << " hidDroppedReportId/s=" << PerSecond(DeltaCounter(current.hid.droppedReportId, lastRuntimeStats.hid.droppedReportId), elapsedSeconds)
+             << " hidReadErr/s=" << PerSecond(DeltaCounter(current.hid.readErrors, lastRuntimeStats.hid.readErrors), elapsedSeconds)
+             << " hidWriteErr/s=" << PerSecond(DeltaCounter(current.hid.writeErrors, lastRuntimeStats.hid.writeErrors), elapsedSeconds)
+             << " hidTimeout/s=" << PerSecond(DeltaCounter(current.readTimeouts, lastRuntimeStats.readTimeouts), elapsedSeconds)
+             << " axtpVideoChunks/s=" << PerSecond(DeltaCounter(current.streams.videoChunks, lastRuntimeStats.streams.videoChunks), elapsedSeconds)
+             << " axtpAudioChunks/s=" << PerSecond(DeltaCounter(current.streams.audioChunks, lastRuntimeStats.streams.audioChunks), elapsedSeconds)
+             << " axtpVideoBps=" << PerSecond(DeltaCounter(current.streams.videoBytes, lastRuntimeStats.streams.videoBytes), elapsedSeconds)
+             << " axtpAudioBps=" << PerSecond(DeltaCounter(current.streams.audioBytes, lastRuntimeStats.streams.audioBytes), elapsedSeconds)
+             << " seqGaps/s=" << PerSecond(DeltaCounter(current.streams.seqGaps, lastRuntimeStats.streams.seqGaps), elapsedSeconds)
+             << " unknownChunks/s=" << PerSecond(DeltaCounter(current.streams.unknownChunks, lastRuntimeStats.streams.unknownChunks), elapsedSeconds)
+             << " coreRecvV/A=" << current.core.videoReceived << "/" << current.core.audioReceived
+             << " coreDeliverV/A=" << current.core.videoDelivered << "/" << current.core.audioDelivered
+             << " coreDropQueue/Late=" << current.core.videoQueueDropped << "/" << current.core.videoLateDropped
+             << " dropDelta=" << videoDropDelta
+             << " queueFrames=" << current.core.currentVideoQueueFrames
+             << " queueBytes=" << current.core.currentVideoQueueBytes
+             << " maxQueueFrames=" << current.core.maxVideoQueueFrames
+             << " maxQueueBytes=" << current.core.maxVideoQueueBytes
+             << " lastVideoAgeMs=" << current.core.lastVideoAgeMs
+             << " lastAudioAgeMs=" << current.core.lastAudioAgeMs;
+        if (current.core.hasAvDelta) {
+            line << " avDeltaUs=" << current.core.lastAvDeltaUs;
+        }
+        line << " autoKeyframe=" << (options.autoKeyframeOnDrop ? "enabled" : "disabled")
+             << " autoKeyframeOk/Fail=" << autoKeyFrameRequests << "/" << autoKeyFrameFailures;
+        LogUtf8(line.str());
+
+        MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
+        lastRuntimeStats = current;
+    }
+
+    void MaybeRequestDropBurstKeyFrame(std::uint64_t videoDropDelta, std::chrono::steady_clock::time_point now)
+    {
+        constexpr std::uint64_t kDropBurstThreshold = 5;
+        constexpr auto kKeyFrameDebounce = std::chrono::milliseconds(1000);
+        if (!options.autoKeyframeOnDrop || videoDropDelta < kDropBurstThreshold) {
+            return;
+        }
+
+        if (hasLastAutoKeyFrameRequest && now - lastAutoKeyFrameRequest < kKeyFrameDebounce) {
+            LogUtf8("HID auto keyframe skipped by debounce dropDelta=" + std::to_string(videoDropDelta));
+            return;
+        }
+
+        hasLastAutoKeyFrameRequest = true;
+        lastAutoKeyFrameRequest = now;
+
+        const auto result = RequestKeyFrame(nlohmann::json{{"reason", "drop-burst"}});
+        if (result.status == axtp::ErrorCode::Success) {
+            ++autoKeyFrameRequests;
+            LogUtf8("HID auto keyframe requested reason=drop-burst dropDelta=" + std::to_string(videoDropDelta));
+        } else {
+            ++autoKeyFrameFailures;
+            LogUtf8("HID auto keyframe failed reason=drop-burst dropDelta=" +
+                std::to_string(videoDropDelta) + " status=" + ErrorName(result.status));
+        }
+    }
+
     HRESULT Initialize(const HidAppOptions& nextOptions)
     {
         options = nextOptions;
         stopRequested.store(false);
         shutdownStarted.store(false);
+        runtimeState = HidRuntimeState::Disconnected;
+        lastRuntimeStats = {};
+        traceReadTimeouts.store(0);
+        traceReadErrors.store(0);
+        traceWriteErrors.store(0);
+        traceDroppedReportIds.store(0);
+        consecutiveReadTimeouts.store(0);
+        autoKeyFrameRequests = 0;
+        autoKeyFrameFailures = 0;
+        hasLastAutoKeyFrameRequest = false;
 
         if (options.path.empty() && (options.vid == 0 || options.pid == 0)) {
             Log::Write(L"HID mode requires --hid-path or both --hid-vid and --hid-pid.");
+            LogFailure("argument-validation", axtp::ErrorCode::InvalidArgument, "missing HID path or VID/PID");
             return E_INVALIDARG;
         }
 
+        SetState(HidRuntimeState::TransportOpening, "initializing renderer");
         axtp::mediahost::MediaRenderHostOptions renderOptions;
         renderOptions.backend = axtp::mediahost::RenderBackend::MfD3d11;
         renderOptions.h264FeedMode = ToAxtpFeedMode(options.h264FeedMode);
@@ -164,6 +476,7 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.overlayEnabled = options.enableOverlay;
         if (!mediaCore.start(renderOptions)) {
             Log::Write(L"HID MediaCore failed to start.");
+            LogFailure("media-render-start", axtp::ErrorCode::InternalError);
             return E_FAIL;
         }
         mediaCore.setStatusText("HID AXTP receiver starting...");
@@ -211,7 +524,11 @@ struct HidAxtpRuntimeHost::Impl {
         hidOptions.maxReportsPerPoll = static_cast<size_t>(options.maxReportsPerPoll);
         hidOptions.useReadThread = true;
         hidOptions.readThreadTimeoutMs = 1000;
+        hidOptions.reportTrace = [this](const axtp::HidReportTrace& trace) {
+            OnHidReportTrace(trace);
+        };
 
+        LogHidDeviceCandidates();
         transport = std::make_unique<axtp::HidTransport>(hidOptions);
         endpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*broker);
         endpoint->attachTransport(*transport);
@@ -230,41 +547,53 @@ struct HidAxtpRuntimeHost::Impl {
         transport->open();
         if (!transport->isOpen()) {
             Log::Write(L"Failed to open HID AXTP device.");
+            LogFailure("hid-open", axtp::ErrorCode::TransportDisconnected);
             Shutdown();
             return E_FAIL;
         }
+        SetState(HidRuntimeState::TransportOpen);
 
         if (options.websocketPort != 0) {
             StartWebSocket();
         }
 
+        SetState(HidRuntimeState::SessionOpening, "app-ready");
         const auto ready = EnsureAppReady();
         if (!ready.ok) {
             LogUtf8("HID APP_READY failed stage=" + ready.stage + " status=" + ErrorName(ready.status));
+            LogFailure(ready.stage, ready.status);
             Shutdown();
             return E_FAIL;
         }
         sid = ready.sid;
         closeCoordinator->setSid(sid);
         LogUtf8("HID APP_READY ok sid=" + sid + " randomSeed=" + axtp::mediahost::toHexU32(ready.randomSeed));
+        SetState(HidRuntimeState::SessionOpen, "sid=" + sid);
 
         if (options.enableVideo) {
+            SetState(HidRuntimeState::VideoOpening);
             const auto result = OpenStream(axtp::mediahost::MediaKind::Video, DefaultOpenParams(axtp::mediahost::MediaKind::Video));
             if (result.status != axtp::ErrorCode::Success) {
                 LogUtf8("video.openStream failed status=" + std::string(ErrorName(result.status)));
+                LogFailure("video.openStream", result.status);
                 Shutdown();
                 return E_FAIL;
             }
+            SetState(HidRuntimeState::VideoOpen);
         }
         if (options.enableAudio) {
+            SetState(HidRuntimeState::AudioOpening);
             const auto result = OpenStream(axtp::mediahost::MediaKind::Audio, DefaultOpenParams(axtp::mediahost::MediaKind::Audio));
             if (result.status != axtp::ErrorCode::Success) {
                 LogUtf8("audio.openStream failed status=" + std::string(ErrorName(result.status)));
+                LogFailure("audio.openStream", result.status);
                 Shutdown();
                 return E_FAIL;
             }
+            SetState(HidRuntimeState::AudioOpen);
         }
 
+        SetState(HidRuntimeState::Rendering);
         initialized = true;
         return S_OK;
     }
@@ -272,6 +601,7 @@ struct HidAxtpRuntimeHost::Impl {
     int Run()
     {
         auto nextUiUpdate = std::chrono::steady_clock::now();
+        auto nextStatsLog = nextUiUpdate + std::chrono::seconds(1);
         while (!stopRequested.load()) {
             PollHid(64);
             PollWebSocket();
@@ -281,11 +611,14 @@ struct HidAxtpRuntimeHost::Impl {
 
             if (!mediaCore.running()) {
                 Log::Write(L"HID MediaCore window closed; exiting.");
+                SetState(HidRuntimeState::Stopping, "media window closed");
                 break;
             }
 
             if (mediaCore.consumeStopCastingRequested()) {
+                SetState(HidRuntimeState::Stopping, "renderer-stop");
                 StopActiveStreams("renderer-stop");
+                SetState(HidRuntimeState::SessionOpen, "streams stopped");
                 mediaCore.setStatusText("Casting stopped. HID AXTP session remains open.");
             }
 
@@ -293,6 +626,10 @@ struct HidAxtpRuntimeHost::Impl {
             if (now >= nextUiUpdate) {
                 UpdateRendererStatus();
                 nextUiUpdate = now + std::chrono::milliseconds(250);
+            }
+            if (now >= nextStatsLog) {
+                LogRuntimeStats(now);
+                nextStatsLog = now + std::chrono::seconds(1);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -307,6 +644,15 @@ struct HidAxtpRuntimeHost::Impl {
         }
         stopRequested.store(true);
         Log::Checkpoint(L"HidAxtpRuntimeHost::Shutdown");
+        SetState(HidRuntimeState::Stopping, "shutdown");
+
+        if (registry) {
+            if (transport && transport->isOpen() && endpoint) {
+                StopActiveStreams("shutdown");
+            } else {
+                CloseActiveStreamsLocal("shutdown-without-transport");
+            }
+        }
 
         if (wsTransport) {
             wsTransport->close();
@@ -324,7 +670,10 @@ struct HidAxtpRuntimeHost::Impl {
         closeCoordinator.reset();
         registry.reset();
         broker.reset();
+        Log::Checkpoint(L"HID mediaCore.stop begin");
         mediaCore.stop();
+        Log::Checkpoint(L"HID mediaCore.stop complete");
+        SetState(HidRuntimeState::Stopped);
         initialized = false;
     }
 
@@ -506,14 +855,17 @@ struct HidAxtpRuntimeHost::Impl {
             kind == axtp::mediahost::MediaKind::Video ? axtp::MethodId::VideoCloseStream : axtp::MethodId::AudioCloseStream);
         const char* methodName = kind == axtp::mediahost::MediaKind::Video ? "video.closeStream" : "audio.closeStream";
         auto response = SendRequestAndWait(MakeRequest(methodId, methodName, params));
-        if (!response) {
-            return {axtp::ErrorCode::RpcResponseTimeout, nlohmann::json::object()};
-        }
         auto local = registry->close(kind, params.dump());
         if (local.status == axtp::ErrorCode::Success) {
             BroadcastStreamEvent(kind, local.body, "closed");
         }
+        if (!response) {
+            LogUtf8(std::string(methodName) + " remote timeout; local stream close status=" + ErrorName(local.status));
+            return {axtp::ErrorCode::RpcResponseTimeout, local.body};
+        }
         if (response->statusCode != axtp::ErrorCode::Success) {
+            LogUtf8(std::string(methodName) + " remote close status=" + ErrorName(response->statusCode) +
+                "; local stream close status=" + ErrorName(local.status));
             return {response->statusCode, JsonFromBytesOrObject(response->body)};
         }
         return local;
@@ -561,9 +913,40 @@ struct HidAxtpRuntimeHost::Impl {
         std::sort(streams.begin(), streams.end(), [](const auto& lhs, const auto& rhs) {
             return static_cast<int>(lhs.kind) > static_cast<int>(rhs.kind);
         });
+        LogUtf8("HID stopping active streams count=" + std::to_string(streams.size()) +
+            " reason=" + std::string(reason));
         for (const auto& stream : streams) {
             nlohmann::json params{{"streamId", stream.streamId}, {"peerRole", "transmitter"}, {"reason", reason}};
-            (void)CloseStream(stream.kind, std::move(params));
+            const auto result = CloseStream(stream.kind, std::move(params));
+            LogUtf8(std::string("HID close stream kind=") +
+                (stream.kind == axtp::mediahost::MediaKind::Video ? "video" : "audio") +
+                " streamId=" + axtp::mediahost::toHexU32(stream.streamId) +
+                " status=" + ErrorName(result.status));
+        }
+    }
+
+    void CloseActiveStreamsLocal(std::string_view reason)
+    {
+        auto streams = registry->activeStreamsSnapshot();
+        std::sort(streams.begin(), streams.end(), [](const auto& lhs, const auto& rhs) {
+            return static_cast<int>(lhs.kind) > static_cast<int>(rhs.kind);
+        });
+        LogUtf8("HID locally closing active streams count=" + std::to_string(streams.size()) +
+            " reason=" + std::string(reason));
+        for (const auto& stream : streams) {
+            const nlohmann::json params{
+                {"streamId", stream.streamId},
+                {"peerRole", "transmitter"},
+                {"reason", reason},
+            };
+            const auto local = registry->close(stream.kind, params.dump());
+            if (local.status == axtp::ErrorCode::Success) {
+                BroadcastStreamEvent(stream.kind, local.body, "closed");
+            }
+            LogUtf8(std::string("HID local close stream kind=") +
+                (stream.kind == axtp::mediahost::MediaKind::Video ? "video" : "audio") +
+                " streamId=" + axtp::mediahost::toHexU32(stream.streamId) +
+                " status=" + ErrorName(local.status));
         }
     }
 
@@ -671,9 +1054,16 @@ struct HidAxtpRuntimeHost::Impl {
         status << "core delivered v/a: " << coreStats.videoDelivered << "/" << coreStats.audioDelivered
                << " dropped queue/late: " << coreStats.videoQueueDropped << "/" << coreStats.videoLateDropped
                << "\n";
+        status << "queue: " << coreStats.currentVideoQueueFrames << " frames, "
+               << coreStats.currentVideoQueueBytes << " bytes"
+               << " maxFrames: " << coreStats.maxVideoQueueFrames
+               << " last v/a age: " << coreStats.lastVideoAgeMs << "/" << coreStats.lastAudioAgeMs
+               << " ms\n";
         if (coreStats.hasAvDelta) {
             status << "a/v cursor delta: " << coreStats.lastAvDeltaUs << " us\n";
         }
+        status << "auto keyframe on drop: " << (options.autoKeyframeOnDrop ? "enabled" : "disabled")
+               << " ok/fail: " << autoKeyFrameRequests << "/" << autoKeyFrameFailures << "\n";
         if (wsTransport && wsTransport->localPort() != 0) {
             status << "ws: 127.0.0.1:" << wsTransport->localPort() << "\n";
         }
@@ -682,8 +1072,19 @@ struct HidAxtpRuntimeHost::Impl {
 
     HidAppOptions options;
     bool initialized = false;
+    HidRuntimeState runtimeState = HidRuntimeState::Disconnected;
     std::atomic_bool stopRequested{false};
     std::atomic_bool shutdownStarted{false};
+    std::atomic<std::uint64_t> traceReadTimeouts{0};
+    std::atomic<std::uint64_t> traceReadErrors{0};
+    std::atomic<std::uint64_t> traceWriteErrors{0};
+    std::atomic<std::uint64_t> traceDroppedReportIds{0};
+    std::atomic<std::uint64_t> consecutiveReadTimeouts{0};
+    RuntimeStatsSnapshot lastRuntimeStats;
+    bool hasLastAutoKeyFrameRequest = false;
+    std::chrono::steady_clock::time_point lastAutoKeyFrameRequest;
+    std::uint64_t autoKeyFrameRequests = 0;
+    std::uint64_t autoKeyFrameFailures = 0;
     std::uint32_t nextRequestId = 0x20000000U;
     std::string sid;
 

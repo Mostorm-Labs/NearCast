@@ -342,6 +342,8 @@ AppOptions ParseCommandLine()
             options.hid.enableAudio = false;
         } else if (arg == L"--hid-muted") {
             options.hid.startMuted = true;
+        } else if (arg == L"--hid-auto-keyframe-on-drop") {
+            options.hid.autoKeyframeOnDrop = true;
         } else {
             Log::Write(L"Unknown argument ignored: %s", arg.c_str());
         }
@@ -411,7 +413,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         static_cast<int>(options.previewSinkMode),
         options.enableOverlay ? L"enabled" : L"disabled");
     if (options.sourceMode == AppSourceMode::Hid) {
-        Log::Write(L"HID options: path='%s' serial='%s' vid=0x%04X pid=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s",
+        Log::Write(L"HID options: path='%s' serial='%s' vid=0x%04X pid=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.vid,
@@ -428,7 +430,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.enableAudio ? L"enabled" : L"disabled",
             options.hid.audioSampleRate,
             options.hid.audioChannels,
-            options.hid.startMuted ? L"true" : L"false");
+            options.hid.startMuted ? L"true" : L"false",
+            options.hid.autoKeyframeOnDrop ? L"true" : L"false");
     }
 
     int exitCode = 0;

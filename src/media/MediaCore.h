@@ -15,9 +15,14 @@ struct MediaCoreStats {
     std::uint64_t videoQueueDropped = 0;
     std::uint64_t videoLateDropped = 0;
     std::uint64_t flushes = 0;
+    std::uint64_t currentVideoQueueFrames = 0;
+    std::uint64_t currentVideoQueueBytes = 0;
+    std::uint64_t maxVideoQueueFrames = 0;
     std::uint64_t maxVideoQueueBytes = 0;
     std::uint64_t lastVideoCursor = 0;
     std::uint64_t lastAudioCursor = 0;
+    std::uint64_t lastVideoAgeMs = 0;
+    std::uint64_t lastAudioAgeMs = 0;
     std::int64_t lastAvDeltaUs = 0;
     bool hasVideoCursor = false;
     bool hasAudioCursor = false;

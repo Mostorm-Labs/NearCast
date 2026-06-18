@@ -85,7 +85,19 @@ struct MediaCore::Impl {
     MediaCoreStats currentStats() const
     {
         std::lock_guard<std::mutex> lock(mutex);
-        return stats;
+        MediaCoreStats snapshot = stats;
+        snapshot.currentVideoQueueFrames = queue.size();
+        snapshot.currentVideoQueueBytes = queuedVideoBytes;
+        const auto now = std::chrono::steady_clock::now();
+        if (stats.hasVideoCursor) {
+            snapshot.lastVideoAgeMs = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - lastVideoTime).count());
+        }
+        if (stats.hasAudioCursor) {
+            snapshot.lastAudioAgeMs = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - lastAudioTime).count());
+        }
+        return snapshot;
     }
 
     void setStatusText(std::string text)
@@ -154,6 +166,7 @@ struct MediaCore::Impl {
             queue.push_back(std::move(frame));
             queuedVideoBytes += queue.back().bytes;
             ++stats.videoReceived;
+            stats.maxVideoQueueFrames = std::max<std::uint64_t>(stats.maxVideoQueueFrames, queue.size());
             stats.maxVideoQueueBytes = std::max<std::uint64_t>(stats.maxVideoQueueBytes, queuedVideoBytes);
             updateCursorStatsLocked(kind, stream.cursor);
             dropOldFramesIfNeededLocked();
@@ -181,9 +194,11 @@ struct MediaCore::Impl {
         if (kind == axtp::mediahost::MediaKind::Video) {
             stats.lastVideoCursor = cursor;
             stats.hasVideoCursor = true;
+            lastVideoTime = std::chrono::steady_clock::now();
         } else {
             stats.lastAudioCursor = cursor;
             stats.hasAudioCursor = true;
+            lastAudioTime = std::chrono::steady_clock::now();
         }
 
         if (stats.hasVideoCursor && stats.hasAudioCursor) {
@@ -275,6 +290,8 @@ struct MediaCore::Impl {
     bool clockMapped = false;
     std::uint64_t baseCursor = 0;
     std::chrono::steady_clock::time_point baseTime;
+    std::chrono::steady_clock::time_point lastVideoTime;
+    std::chrono::steady_clock::time_point lastAudioTime;
     MediaCoreStats stats;
 };
 

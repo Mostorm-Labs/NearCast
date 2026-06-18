@@ -70,9 +70,10 @@ Run the AXTP HID receiver path:
 ```bat
 build\Release\nearcast.exe --source hid --hid-vid 0x1234 --hid-pid 0x5678
 build\Release\nearcast.exe --source hid --hid-path "\\?\hid#..." --hid-ws-port 7010
+build\Release\nearcast.exe --source hid --hid-path "\\?\hid#..." --hid-auto-keyframe-on-drop
 ```
 
-HID mode uses the bundled `axtp-cpp-runtime` dependency for HID transport, AXTP framing, RPC, STREAM payloads, and optional WebSocket JSON-RPC control. On startup it opens the AXTP session, sends `video.openStream` followed by `audio.openStream`, and routes H.264/AAC chunks through the product `MediaCore` before Media Foundation/D3D11/WASAPI render. `MediaCore` adds the v1 bounded video queue, 80 ms cursor clock mapping, late-frame drop stats, and A/V cursor delta reporting. WebSocket v1 only registers generated AXTP standard methods such as `device.getInfo`, `video.openStream`, `audio.openStream`, close/state/capability methods, and `video.requestKeyFrame`; product-private methods are intentionally not exposed. Useful HID options include `--hid-report-id`, `--hid-input-report-size`, `--hid-output-report-size`, `--hid-read-buffer-size`, `--hid-timeout-ms`, `--hid-h264-feed-mode stream-chunk|annexb-access-unit`, `--hid-no-audio`, `--hid-muted`, and `--hid-ws-port`.
+HID mode uses the bundled `axtp-cpp-runtime` dependency for HID transport, AXTP framing, RPC, STREAM payloads, and optional WebSocket JSON-RPC control. On startup it opens the AXTP session, sends `video.openStream` followed by `audio.openStream`, and routes H.264/AAC chunks through the product `MediaCore` before Media Foundation/D3D11/WASAPI render. `MediaCore` adds the v1 bounded video queue, 80 ms cursor clock mapping, late-frame drop stats, queue-depth snapshots, last audio/video age reporting, and A/V cursor delta reporting. The HID runtime logs device enumeration, explicit state transitions, rate-limited report trace warnings, and one-second aggregate transport/AXTP/MediaCore stats. WebSocket v1 only registers generated AXTP standard methods such as `device.getInfo`, `video.openStream`, `audio.openStream`, close/state/capability methods, and `video.requestKeyFrame`; product-private methods are intentionally not exposed. Useful HID options include `--hid-report-id`, `--hid-input-report-size`, `--hid-output-report-size`, `--hid-read-buffer-size`, `--hid-timeout-ms`, `--hid-h264-feed-mode stream-chunk|annexb-access-unit`, `--hid-no-audio`, `--hid-muted`, `--hid-ws-port`, and `--hid-auto-keyframe-on-drop`. The keyframe recovery option is disabled by default; when enabled, a burst of at least five queue/late drops in a one-second stats window requests `video.requestKeyFrame` with reason `drop-burst`, with a one-second debounce.
 
 Video diagnostics:
 
@@ -102,6 +103,7 @@ build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 
 - WASAPI PCM capture-to-render relay.
 - Thread-safe mute state that keeps consuming capture data.
 - OutputDebugStringW plus local UTF-8 file logging for device discovery, startup checkpoints, handles, formats, and HRESULT failures.
+- HID/AXTP diagnostics with runtime state checkpoints, HID report trace aggregation, one-second stream/render stats, and best-effort local stream close during shutdown.
 
 ## Current Limits
 
@@ -140,7 +142,7 @@ mftrace -log mftrace.txt build\Release\nearcast.exe --uvc-match "your device"
 - Add a controlled fallback from NV12/DXVA to RGB32 upload for machines or drivers that cannot provide DXGI-backed decode surfaces.
 - Harden audio resampling with drift handling and glitch metrics.
 - Add audio/video sync and latency handling.
-- Add FPS, dropped-frame, and end-to-end latency statistics.
+- Add richer end-to-end latency statistics.
 - Refine the floating icon controls and image-backed visual states if needed.
 
 ## Validation Suggestions

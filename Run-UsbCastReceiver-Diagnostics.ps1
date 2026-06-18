@@ -215,6 +215,73 @@ function Get-NewDumpFiles {
         Sort-Object LastWriteTime -Descending
 }
 
+function New-LiveProcessDump {
+    param(
+        [int]$ProcessId,
+        [string]$Directory,
+        [string]$Reason
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Directory)) {
+        Write-Launcher "live dump skipped because no writable dump directory is available."
+        return ""
+    }
+
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        try {
+            New-Item -ItemType Directory -Path $Directory -Force -ErrorAction Stop | Out-Null
+        } catch {
+            Write-Launcher ("live dump skipped because dump directory could not be created: {0}" -f $_.Exception.Message)
+            return ""
+        }
+    }
+
+    $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $dumpPath = Join-Path $Directory ("UsbCastReceiver-live-{0}-{1}.dmp" -f $timestamp, $ProcessId)
+    $dumpArgumentPath = $dumpPath
+    try {
+        $fileSystemObject = New-Object -ComObject Scripting.FileSystemObject
+        $shortDirectory = $fileSystemObject.GetFolder($Directory).ShortPath
+        if (-not [string]::IsNullOrWhiteSpace($shortDirectory)) {
+            $dumpArgumentPath = Join-Path $shortDirectory (Split-Path -Leaf $dumpPath)
+        }
+    } catch {
+    }
+
+    $rundll32 = Join-Path $env:WINDIR "System32\rundll32.exe"
+    $comsvcs = Join-Path $env:WINDIR "System32\comsvcs.dll"
+
+    if (-not (Test-Path -LiteralPath $rundll32 -PathType Leaf) -or -not (Test-Path -LiteralPath $comsvcs -PathType Leaf)) {
+        Write-Launcher "live dump skipped because rundll32.exe or comsvcs.dll was not found."
+        return ""
+    }
+
+    Write-Launcher ("creating live dump because {0}: pid={1} path={2}" -f $Reason, $ProcessId, $dumpPath)
+    try {
+        $arguments = ('{0},MiniDump {1} {2} full' -f $comsvcs, $ProcessId, $dumpArgumentPath)
+        $dumpProcess = Start-Process `
+            -FilePath $rundll32 `
+            -ArgumentList $arguments `
+            -Wait `
+            -PassThru `
+            -WindowStyle Hidden `
+            -ErrorAction Stop
+        Write-Launcher ("live dump helper exited: exitCode={0}" -f $dumpProcess.ExitCode)
+    } catch {
+        Write-Launcher ("live dump helper failed: {0}" -f $_.Exception.Message)
+        return ""
+    }
+
+    if (Test-Path -LiteralPath $dumpPath -PathType Leaf) {
+        $dumpItem = Get-Item -LiteralPath $dumpPath
+        Write-Launcher ("live dump created: {0} size={1}" -f $dumpItem.FullName, $dumpItem.Length)
+        return $dumpItem.FullName
+    }
+
+    Write-Launcher "live dump helper returned, but no dump file was found."
+    return ""
+}
+
 function Write-ProcessSnapshot {
     param([int]$ProcessId)
 
@@ -367,6 +434,7 @@ if ($Wait) {
 
 $process.Refresh()
 $crashLikeExit = $false
+$processAliveAfterObservation = -not $process.HasExited
 if ($process.HasExited) {
     Write-Launcher ("process exited: exitCode={0}" -f (Format-ExitCode -ExitCode $process.ExitCode))
     $exitHex = ("0x{0:X8}" -f (ConvertTo-UnsignedExitCode -ExitCode $process.ExitCode))
@@ -403,6 +471,12 @@ $logs = @(Get-NewAppLogs -Since $scriptStart.AddSeconds(-2) -ExeDirectory $exeDi
 if ($logs.Count -eq 0) {
     Write-Launcher "no new UsbCastReceiver app log was found in the usual locations."
     Write-LogSearchSummary -ExeDirectory $exeDirectory
+    if ($processAliveAfterObservation -and -not $NoDumpSetup) {
+        $process.Refresh()
+        if (-not $process.HasExited) {
+            New-LiveProcessDump -ProcessId $process.Id -Directory $dumpDirectoryPath -Reason "the process is still running but no app log was found" | Out-Null
+        }
+    }
     Write-Launcher "If the process exited with 0xC0000135/0xC000007B/0xC0000142, it likely failed before wWinMain and before app logging."
     Write-Launcher "If the process exited with 0xC0000005 and a .dmp appeared above, share that dump path for native crash analysis."
     exit 4

@@ -4,6 +4,7 @@
 
 #include <mfapi.h>
 #include <shellapi.h>
+#include <strsafe.h>
 
 #include <cstring>
 #include <cstdlib>
@@ -53,6 +54,105 @@ std::wstring ModuleFileName()
 
         path.resize(path.size() * 2);
     }
+}
+
+std::wstring DirectoryNameFromPath(const std::wstring& path)
+{
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return {};
+    }
+
+    return path.substr(0, slash);
+}
+
+std::wstring EarlyTracePath()
+{
+    static std::wstring path;
+    if (!path.empty()) {
+        return path;
+    }
+
+    SYSTEMTIME now = {};
+    GetLocalTime(&now);
+
+    wchar_t fileName[128] = {};
+    StringCchPrintfW(
+        fileName,
+        ARRAYSIZE(fileName),
+        L"UsbCastReceiver-early-%04u%02u%02u-%02u%02u%02u-%lu.log",
+        now.wYear,
+        now.wMonth,
+        now.wDay,
+        now.wHour,
+        now.wMinute,
+        now.wSecond,
+        GetCurrentProcessId());
+
+    const std::wstring modulePath = ModuleFileName();
+    const std::wstring moduleDirectory = DirectoryNameFromPath(modulePath);
+    if (!moduleDirectory.empty()) {
+        path = moduleDirectory + L"\\" + fileName;
+        return path;
+    }
+
+    wchar_t tempPath[MAX_PATH] = {};
+    const DWORD length = GetTempPathW(ARRAYSIZE(tempPath), tempPath);
+    if (length != 0 && length < ARRAYSIZE(tempPath)) {
+        path = std::wstring(tempPath) + fileName;
+        return path;
+    }
+
+    path = fileName;
+    return path;
+}
+
+void WriteEarlyTrace(const wchar_t* message)
+{
+    SYSTEMTIME now = {};
+    GetLocalTime(&now);
+
+    wchar_t line[2048] = {};
+    StringCchPrintfW(
+        line,
+        ARRAYSIZE(line),
+        L"%04u-%02u-%02u %02u:%02u:%02u.%03u [tid:%lu] %s",
+        now.wYear,
+        now.wMonth,
+        now.wDay,
+        now.wHour,
+        now.wMinute,
+        now.wSecond,
+        now.wMilliseconds,
+        GetCurrentThreadId(),
+        message != nullptr ? message : L"<null>");
+
+    OutputDebugStringW(line);
+    OutputDebugStringW(L"\r\n");
+
+    const std::wstring path = EarlyTracePath();
+    HANDLE file = CreateFileW(
+        path.c_str(),
+        FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return;
+    }
+
+    char utf8[4096] = {};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, ARRAYSIZE(utf8), nullptr, nullptr);
+    if (bytes > 1) {
+        DWORD written = 0;
+        WriteFile(file, utf8, static_cast<DWORD>(bytes - 1), &written, nullptr);
+        WriteFile(file, "\r\n", 2, &written, nullptr);
+    }
+
+    FlushFileBuffers(file);
+    CloseHandle(file);
 }
 
 std::wstring CurrentDirectory()
@@ -277,9 +377,12 @@ AppOptions ParseCommandLine()
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
+    WriteEarlyTrace(L"wWinMain entered before Log::Initialize");
     Log::Initialize();
+    WriteEarlyTrace(L"Log::Initialize returned");
     SetUnhandledExceptionFilter(Log::UnhandledExceptionFilter);
     std::set_terminate(Log::TerminateHandler);
+    WriteEarlyTrace(L"Unhandled exception and terminate handlers installed");
     Log::Checkpoint(L"wWinMain entered. instance=0x%p showCommand=%d", instance, showCommand);
     Log::Write(L"Command line: %s", GetCommandLineW());
     LogStartupEnvironment();

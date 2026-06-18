@@ -1,7 +1,5 @@
 #include "Log.h"
 
-#include "EarlyDiagnostics.h"
-
 #include <shlobj.h>
 #include <strsafe.h>
 
@@ -194,18 +192,14 @@ void AddLogPathCandidate(std::vector<std::wstring>& candidates, const std::wstri
 HANDLE TryOpenLogFileCandidate(const std::wstring& candidate, std::wstring& path)
 {
     if (candidate.empty()) {
-        EarlyDiagnostics::Checkpoint(L"TryOpenLogFileCandidate skipped empty path");
         return INVALID_HANDLE_VALUE;
     }
 
-    EarlyDiagnostics::WriteFormat(L"TryOpenLogFileCandidate begin: %s", candidate.c_str());
     const std::wstring directory = DirectoryName(candidate);
     if (!directory.empty() && !EnsureDirectory(directory)) {
-        EarlyDiagnostics::WriteFormat(L"TryOpenLogFileCandidate EnsureDirectory failed: %s error=%lu", directory.c_str(), GetLastError());
         return INVALID_HANDLE_VALUE;
     }
 
-    EarlyDiagnostics::WriteFormat(L"TryOpenLogFileCandidate before CreateFileW: %s", candidate.c_str());
     HANDLE file = CreateFileW(
         candidate.c_str(),
         FILE_APPEND_DATA,
@@ -216,9 +210,6 @@ HANDLE TryOpenLogFileCandidate(const std::wstring& candidate, std::wstring& path
         nullptr);
     if (file != INVALID_HANDLE_VALUE) {
         path = candidate;
-        EarlyDiagnostics::WriteFormat(L"TryOpenLogFileCandidate opened: handle=0x%p path=%s", file, path.c_str());
-    } else {
-        EarlyDiagnostics::WriteFormat(L"TryOpenLogFileCandidate CreateFileW failed: error=%lu path=%s", GetLastError(), candidate.c_str());
     }
 
     return file;
@@ -226,9 +217,7 @@ HANDLE TryOpenLogFileCandidate(const std::wstring& candidate, std::wstring& path
 
 HANDLE TryOpenPrimaryLogFile(const std::wstring& fileName, std::wstring& path)
 {
-    EarlyDiagnostics::Checkpoint(L"TryOpenPrimaryLogFile before ExecutableDirectory");
     const std::wstring executableDirectory = ExecutableDirectory();
-    EarlyDiagnostics::WriteFormat(L"TryOpenPrimaryLogFile executableDirectory='%s'", executableDirectory.c_str());
     if (executableDirectory.empty()) {
         return TryOpenLogFileCandidate(fileName, path);
     }
@@ -238,7 +227,6 @@ HANDLE TryOpenPrimaryLogFile(const std::wstring& fileName, std::wstring& path)
 
 HANDLE TryOpenFallbackLogFile(const std::wstring& fileName, std::wstring& path)
 {
-    EarlyDiagnostics::Checkpoint(L"TryOpenFallbackLogFile begin");
     std::vector<std::wstring> candidates;
 
     const std::wstring localAppDataFromEnvironment = EnvironmentDirectory(L"LOCALAPPDATA");
@@ -264,24 +252,18 @@ HANDLE TryOpenFallbackLogFile(const std::wstring& fileName, std::wstring& path)
     }
 
     path.clear();
-    EarlyDiagnostics::Checkpoint(L"TryOpenFallbackLogFile failed all candidates");
     return INVALID_HANDLE_VALUE;
 }
 
 HANDLE OpenLogFile(std::wstring& path)
 {
-    EarlyDiagnostics::Checkpoint(L"OpenLogFile before BuildLogFileName");
     const std::wstring fileName = BuildLogFileName();
-    EarlyDiagnostics::WriteFormat(L"OpenLogFile fileName='%s'", fileName.c_str());
 
-    EarlyDiagnostics::Checkpoint(L"OpenLogFile before primary candidate");
     HANDLE file = TryOpenPrimaryLogFile(fileName, path);
     if (file != INVALID_HANDLE_VALUE) {
-        EarlyDiagnostics::Checkpoint(L"OpenLogFile primary candidate succeeded");
         return file;
     }
 
-    EarlyDiagnostics::Checkpoint(L"OpenLogFile before fallback candidates");
     return TryOpenFallbackLogFile(fileName, path);
 }
 
@@ -390,8 +372,15 @@ void FlushNow()
 
 void WriteLineLocked(const wchar_t* line)
 {
+#if defined(_DEBUG)
     OutputDebugStringW(line);
     OutputDebugStringW(L"\r\n");
+#else
+    if (IsDebuggerPresent()) {
+        OutputDebugStringW(line);
+        OutputDebugStringW(L"\r\n");
+    }
+#endif
     QueueLineLocked(line);
 }
 
@@ -445,21 +434,14 @@ namespace Log {
 
 void Initialize()
 {
-    EarlyDiagnostics::Checkpoint(L"Log::Initialize enter");
     {
-        EarlyDiagnostics::Checkpoint(L"Log::Initialize before g_logMutex lock");
         std::lock_guard<std::mutex> lock(g_logMutex);
-        EarlyDiagnostics::Checkpoint(L"Log::Initialize acquired g_logMutex");
         if (g_logInitialized.load()) {
-            EarlyDiagnostics::Checkpoint(L"Log::Initialize skipped because already initialized");
             return;
         }
 
-        EarlyDiagnostics::Checkpoint(L"Log::Initialize before OpenLogFile");
         g_logFile = OpenLogFile(g_logFilePath);
-        EarlyDiagnostics::WriteFormat(L"Log::Initialize after OpenLogFile: handle=0x%p path='%s'", g_logFile, g_logFilePath.c_str());
         g_logInitialized.store(true);
-        EarlyDiagnostics::Checkpoint(L"Log::Initialize stored initialized=true");
 
         wchar_t line[2300] = {};
         if (g_logFile != INVALID_HANDLE_VALUE) {
@@ -468,24 +450,15 @@ void Initialize()
             StringCchCopyW(line, ARRAYSIZE(line), L"Log file could not be opened; falling back to OutputDebugStringW only.");
         }
 
-        EarlyDiagnostics::Checkpoint(L"Log::Initialize before first WriteLineLocked");
         WriteLineLocked(line);
-        EarlyDiagnostics::Checkpoint(L"Log::Initialize after first WriteLineLocked");
     }
 
-    EarlyDiagnostics::Checkpoint(L"Log::Initialize before FlushNow");
     FlushNow();
-    EarlyDiagnostics::Checkpoint(L"Log::Initialize after FlushNow");
 
     {
-        EarlyDiagnostics::Checkpoint(L"Log::Initialize before StartFlushThread lock");
         std::lock_guard<std::mutex> lock(g_logMutex);
-        EarlyDiagnostics::Checkpoint(L"Log::Initialize before StartFlushThreadLocked");
         StartFlushThreadLocked();
-        EarlyDiagnostics::Checkpoint(L"Log::Initialize after StartFlushThreadLocked");
     }
-
-    EarlyDiagnostics::Checkpoint(L"Log::Initialize complete");
 }
 
 void Shutdown()

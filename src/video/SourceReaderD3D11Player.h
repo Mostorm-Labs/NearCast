@@ -29,7 +29,7 @@ private:
     HRESULT EnsureRenderResources(UINT32 frameWidth, UINT32 frameHeight, UINT32 frameRateNumerator, UINT32 frameRateDenominator);
     HRESULT EnsureSwapChain(UINT clientWidth, UINT clientHeight);
     HRESULT EnsureVideoProcessor(UINT32 frameWidth, UINT32 frameHeight, UINT32 frameRateNumerator, UINT32 frameRateDenominator);
-    HRESULT RenderNv12Sample(IMFSample* sample, UINT32 frameWidth, UINT32 frameHeight, UINT32 frameRateNumerator, UINT32 frameRateDenominator, DWORD& byteCount);
+    HRESULT RenderNv12Sample(IMFSample* sample, UINT32 frameWidth, UINT32 frameHeight, UINT32 frameRateNumerator, UINT32 frameRateDenominator, DWORD* byteCount);
     HRESULT GetNv12InputView(
         ID3D11Texture2D* texture,
         UINT subresourceIndex,
@@ -70,5 +70,6 @@ private:
     UINT videoProcessorInputFrameRateDenominator_ = 0;
     UINT videoProcessorOutputWidth_ = 0;
     UINT videoProcessorOutputHeight_ = 0;
+    bool videoProcessorStateConfigured_ = false;
     UINT cachedInputViewLogCount_ = 0;
 };

@@ -779,6 +779,7 @@ HRESULT SourceReaderD3D11Player::EnsureSwapChain(UINT clientWidth, UINT clientHe
         Log::Write(L"SourceReader D3D11 swap chain created: %ux%u", clientWidth, clientHeight);
     } else if (clientWidth != swapChainWidth_ || clientHeight != swapChainHeight_) {
         videoOutputView_.Reset();
+        videoProcessorStateConfigured_ = false;
         swapChainRenderTargetView_.Reset();
         swapChainBackBuffer_.Reset();
         d3dContext_->OMSetRenderTargets(0, nullptr, nullptr);
@@ -847,6 +848,7 @@ HRESULT SourceReaderD3D11Player::EnsureVideoProcessor(
             swapChainWidth_,
             swapChainHeight_);
         videoOutputView_.Reset();
+        videoProcessorStateConfigured_ = false;
         videoProcessor_.Reset();
         videoProcessorEnumerator_.Reset();
         inputViewCache_.clear();
@@ -906,6 +908,29 @@ HRESULT SourceReaderD3D11Player::EnsureVideoProcessor(
                 &videoOutputView_),
             L"ID3D11VideoDevice::CreateVideoProcessorOutputView(SourceReader)");
         Log::Write(L"SourceReader video processor output view created.");
+        videoProcessorStateConfigured_ = false;
+    }
+
+    if (!videoProcessorStateConfigured_) {
+        RECT sourceRect = {
+            0,
+            0,
+            static_cast<LONG>(frameWidth),
+            static_cast<LONG>(frameHeight),
+        };
+        RECT outputRect = {
+            0,
+            0,
+            static_cast<LONG>(swapChainWidth_),
+            static_cast<LONG>(swapChainHeight_),
+        };
+        const RECT destinationRect = CalculateAspectFitRect(frameWidth, frameHeight, swapChainWidth_, swapChainHeight_);
+
+        videoContext_->VideoProcessorSetOutputTargetRect(videoProcessor_.Get(), TRUE, &outputRect);
+        videoContext_->VideoProcessorSetStreamFrameFormat(videoProcessor_.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+        videoContext_->VideoProcessorSetStreamSourceRect(videoProcessor_.Get(), 0, TRUE, &sourceRect);
+        videoContext_->VideoProcessorSetStreamDestRect(videoProcessor_.Get(), 0, TRUE, &destinationRect);
+        videoProcessorStateConfigured_ = true;
     }
 
     return S_OK;
@@ -917,9 +942,11 @@ HRESULT SourceReaderD3D11Player::RenderNv12Sample(
     UINT32 frameHeight,
     UINT32 frameRateNumerator,
     UINT32 frameRateDenominator,
-    DWORD& byteCount)
+    DWORD* byteCount)
 {
-    byteCount = 0;
+    if (byteCount != nullptr) {
+        *byteCount = 0;
+    }
     RETURN_IF_FAILED_LOG(
         EnsureRenderResources(frameWidth, frameHeight, frameRateNumerator, frameRateDenominator),
         L"SourceReaderD3D11Player::EnsureRenderResources");
@@ -944,7 +971,9 @@ HRESULT SourceReaderD3D11Player::RenderNv12Sample(
         return hr;
     }
 
-    LOG_IF_FAILED(buffer->GetCurrentLength(&byteCount), L"IMFMediaBuffer::GetCurrentLength(video)");
+    if (byteCount != nullptr) {
+        LOG_IF_FAILED(buffer->GetCurrentLength(byteCount), L"IMFMediaBuffer::GetCurrentLength(video)");
+    }
 
     Microsoft::WRL::ComPtr<IMFDXGIBuffer> dxgiBuffer;
     hr = buffer.As(&dxgiBuffer);
@@ -1018,7 +1047,7 @@ HRESULT SourceReaderD3D11Player::GetNv12InputView(
         L"ID3D11VideoDevice::CreateVideoProcessorInputView(SourceReader)");
 
     ++cachedInputViewLogCount_;
-    if (cachedInputViewLogCount_ <= 4 || (cachedInputViewLogCount_ % 120) == 0) {
+    if (cachedInputViewLogCount_ <= 2) {
         Log::Write(L"Cached NV12 DXVA input view: count=%u texture=%ux%u format=%s(%u) usage=%u bind=0x%08X misc=0x%08X subresource=%u arraySlice=%u arraySize=%u",
             cachedInputViewLogCount_,
             textureDesc.Width,
@@ -1047,12 +1076,6 @@ HRESULT SourceReaderD3D11Player::DrawNv12Frame(ID3D11VideoProcessorInputView* in
         return E_INVALIDARG;
     }
 
-    RECT sourceRect = {
-        0,
-        0,
-        static_cast<LONG>(frameWidth),
-        static_cast<LONG>(frameHeight),
-    };
     RECT outputRect = {
         0,
         0,
@@ -1069,11 +1092,6 @@ HRESULT SourceReaderD3D11Player::DrawNv12Frame(ID3D11VideoProcessorInputView* in
         constexpr float black[] = { 0.0f, 0.0f, 0.0f, 1.0f };
         d3dContext_->ClearRenderTargetView(swapChainRenderTargetView_.Get(), black);
     }
-
-    videoContext_->VideoProcessorSetOutputTargetRect(videoProcessor_.Get(), TRUE, &outputRect);
-    videoContext_->VideoProcessorSetStreamFrameFormat(videoProcessor_.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
-    videoContext_->VideoProcessorSetStreamSourceRect(videoProcessor_.Get(), 0, TRUE, &sourceRect);
-    videoContext_->VideoProcessorSetStreamDestRect(videoProcessor_.Get(), 0, TRUE, &destinationRect);
 
     D3D11_VIDEO_PROCESSOR_STREAM stream = {};
     stream.Enable = TRUE;
@@ -1135,6 +1153,7 @@ void SourceReaderD3D11Player::ResetRenderResources()
     videoProcessorInputFrameRateDenominator_ = 0;
     videoProcessorOutputWidth_ = 0;
     videoProcessorOutputHeight_ = 0;
+    videoProcessorStateConfigured_ = false;
     cachedInputViewLogCount_ = 0;
 }
 
@@ -1298,7 +1317,6 @@ void SourceReaderD3D11Player::WorkerThread(VideoStartOptions options)
             renderFrameRateDenominator);
 
         DWORD statsFrameCount = 0;
-        DWORD statsSkippedFrameCount = 0;
         ULONGLONG statsStart = GetTickCount64();
         ULONGLONG lastMediaTypeRefreshMs = 0;
         ULONGLONG lastNoSampleLogMs = 0;
@@ -1442,12 +1460,12 @@ void SourceReaderD3D11Player::WorkerThread(VideoStartOptions options)
 
             if (!ShouldRenderFrameForTargetFps(timestamp, options.targetVideoFps, hasNextRenderTimestamp, nextRenderTimestamp)) {
                 ++skippedFrameCount;
-                ++statsSkippedFrameCount;
                 continue;
             }
 
             DWORD sampleByteCount = 0;
-            hr = RenderNv12Sample(sample.Get(), frameWidth, frameHeight, renderFrameRateNumerator, renderFrameRateDenominator, sampleByteCount);
+            DWORD* sampleByteCountForLog = frameCount == 0 ? &sampleByteCount : nullptr;
+            hr = RenderNv12Sample(sample.Get(), frameWidth, frameHeight, renderFrameRateNumerator, renderFrameRateDenominator, sampleByteCountForLog);
             if (FAILED(hr)) {
                 PaintDiagnosticPatternOnVideoAndParent(hwndVideo_, L"SourceReader failed: rendering decoded NV12 DXVA frame");
                 break;
@@ -1465,15 +1483,7 @@ void SourceReaderD3D11Player::WorkerThread(VideoStartOptions options)
             } else if (elapsedMs >= 1000) {
                 const double fps = static_cast<double>(statsFrameCount) * 1000.0 / static_cast<double>(std::max<ULONGLONG>(1, elapsedMs));
                 PostVideoStats(hwndVideo_, fps, frameCount);
-                Log::Write(L"SourceReader render stats: frame=%u skipped=%u timestamp=%lld bytes=%u fps=%.1f skippedInWindow=%u",
-                    frameCount,
-                    skippedFrameCount,
-                    timestamp,
-                    sampleByteCount,
-                    fps,
-                    statsSkippedFrameCount);
                 statsFrameCount = 0;
-                statsSkippedFrameCount = 0;
                 statsStart = now;
             }
         }

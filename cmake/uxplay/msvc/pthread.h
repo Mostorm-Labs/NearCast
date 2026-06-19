@@ -18,6 +18,30 @@ typedef HANDLE pthread_t;
 typedef CRITICAL_SECTION pthread_mutex_t;
 typedef CONDITION_VARIABLE pthread_cond_t;
 
+#ifndef CLOCK_REALTIME
+#define CLOCK_REALTIME 0
+#endif
+
+static int clock_gettime(int clock_id, struct timespec* value)
+{
+    (void)clock_id;
+    if (value == NULL) {
+        return EINVAL;
+    }
+
+    FILETIME fileTime;
+    GetSystemTimePreciseAsFileTime(&fileTime);
+    ULARGE_INTEGER now;
+    now.LowPart = fileTime.dwLowDateTime;
+    now.HighPart = fileTime.dwHighDateTime;
+
+    const uint64_t windowsToUnix100ns = 116444736000000000ULL;
+    const uint64_t unix100ns = now.QuadPart > windowsToUnix100ns ? now.QuadPart - windowsToUnix100ns : 0;
+    value->tv_sec = (time_t)(unix100ns / 10000000ULL);
+    value->tv_nsec = (long)((unix100ns % 10000000ULL) * 100ULL);
+    return 0;
+}
+
 struct nearcast_pthread_start_context {
     void* (*start_routine)(void*);
     void* arg;

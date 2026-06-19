@@ -32,14 +32,14 @@ cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 
-The AirPlay/UxPlay build skeleton is opt-in and checks the third-party SDKs before adding UxPlay sub-library targets:
+The AirPlay/UxPlay integration is opt-in and checks the third-party SDKs before adding and linking the embedded UxPlay runtime:
 
 ```bat
 cmake -S . -B build-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
 cmake --build build-airplay --config Release --parallel
 ```
 
-The opt-in skeleton currently builds staged `llhttp`, `playfair`, `mongoose`, and a small UxPlay core compile probe. It still does not start RAOP/DNSSD/GStreamer at runtime.
+The opt-in path builds the forked UxPlay `llhttp`, `playfair`, `mongoose`, AirPlay/RAOP/FairPlay/DNSSD core, GStreamer renderers, and an embedded runtime wrapper. The default build still leaves AirPlay disabled and does not require GStreamer, OpenSSL, libplist, or Bonjour.
 
 After pulling changes, rebuild the existing build tree or delete it and configure again. The app logs `nearcast build git='...'` at startup; use that line to confirm the running executable contains the expected commit.
 
@@ -100,7 +100,7 @@ build\Release\nearcast.exe --source airplay --airplay-password "password"
 build\Release\nearcast.exe --source airplay --airplay-no-audio --airplay-video-sink d3d11videosink
 ```
 
-AirPlay mode is not functional yet. The CLI, option parsing, source-mode routing, GPLv3 license boundary, third-party notices, and `AirPlayReceiverHost` scaffold are in place, but the UxPlay RAOP/FairPlay/DNSSD/GStreamer runtime has not been linked into the `nearcast` executable. Until that port lands, `--source airplay` logs the chosen options and exits with `ERROR_NOT_SUPPORTED`.
+In the default build, AirPlay mode remains a scaffold and exits with `ERROR_NOT_SUPPORTED`. When configured with `-DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` and all required dependencies are present, `--source airplay` starts the embedded UxPlay runtime in process and keeps UxPlay's original GStreamer renderer path, defaulting to `d3d11videosink`. This first integration slice is meant to preserve UxPlay behavior before deeper nearcast logging, UI, and D3D11 renderer unification.
 
 Video diagnostics:
 
@@ -131,7 +131,7 @@ build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 
 - Thread-safe mute state that keeps consuming capture data.
 - OutputDebugStringW plus local UTF-8 file logging for device discovery, startup checkpoints, handles, formats, and HRESULT failures.
 - HID/AXTP diagnostics with runtime state checkpoints, HID report trace aggregation, one-second stream/render stats, and best-effort local stream close during shutdown.
-- AirPlay source-mode scaffold with `--airplay-name`, `--airplay-pin`, `--airplay-password`, `--airplay-no-audio`, `--airplay-video-sink`, and `--airplay-ws-port`.
+- AirPlay source-mode scaffold by default, plus opt-in embedded UxPlay runtime wiring with `--airplay-name`, `--airplay-pin`, `--airplay-password`, `--airplay-no-audio`, `--airplay-video-sink`, and `--airplay-ws-port`.
 - Forked UxPlay submodule pinned under `third_party/uxplay` for the planned MSVC in-process AirPlay migration.
 
 ## Current Limits
@@ -139,7 +139,7 @@ build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 
 - If the UAC capture format differs from the default render mix format, the relay uses the Windows Audio Resampler DSP through Media Foundation. This covers common PCM/float sample-rate and channel-count differences, such as 16 kHz mono capture to 48 kHz stereo render.
 - Some UVC H.264 devices may not preview directly through Capture Engine on every driver stack. Use the default Source Reader backend for those devices.
 - The Source Reader renderer now requests DXVA-backed NV12 D3D11 surfaces. If a driver or decoder stack returns system-memory samples instead of `IMFDXGIBuffer`, the app logs that zero-copy is not active and fails the path so the issue is visible.
-- AirPlay mode is currently a scaffold only. `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` adds dependency checks and staged UxPlay sub-library compile targets, but the runtime is not wired into `AirPlayReceiverHost` yet.
+- AirPlay mode is disabled in the default build. `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` links an embedded UxPlay runtime, but it is still the first in-process slice: UxPlay global state has not yet been fully converted into a reusable per-instance context, and nearcast logging/status/packaging integration is still pending.
 
 ## Troubleshooting
 

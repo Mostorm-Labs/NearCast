@@ -11,4 +11,5 @@ struct AirPlayAppOptions {
     std::wstring videoSink = L"d3d11videosink";
     UINT32 websocketPort = 0;
     bool enableAudio = true;
+    bool debug = false;
 };

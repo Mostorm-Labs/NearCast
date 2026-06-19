@@ -392,6 +392,8 @@ AppOptions ParseCommandLine()
             options.airplay.videoSink = argv[++i];
         } else if (arg == L"--airplay-ws-port" && i + 1 < argc) {
             options.airplay.websocketPort = ParseUInt32OrKeep(L"--airplay-ws-port", argv[++i], options.airplay.websocketPort, 65535);
+        } else if (arg == L"--airplay-debug") {
+            options.airplay.debug = true;
         } else {
             Log::Write(L"Unknown argument ignored: %s", arg.c_str());
         }
@@ -484,13 +486,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.autoKeyframeOnDrop ? L"true" : L"false");
     }
     if (options.sourceMode == AppSourceMode::AirPlay) {
-        Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u",
+        Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u debug=%s",
             options.airplay.name.c_str(),
             SetText(options.airplay.pin),
             SetText(options.airplay.password),
             options.airplay.enableAudio ? L"enabled" : L"disabled",
             options.airplay.videoSink.c_str(),
-            options.airplay.websocketPort);
+            options.airplay.websocketPort,
+            options.airplay.debug ? L"true" : L"false");
     }
 
     int exitCode = 0;

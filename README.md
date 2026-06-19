@@ -24,11 +24,24 @@ The audio path captures PCM from the selected UAC endpoint and writes it to the 
 
 ## Build
 
-Use Windows 10/11 x64 with Visual Studio 2022:
+Use Windows 10/11 x64 with Visual Studio 2022 or newer MSVC, including Visual Studio 2026:
 
 ```bat
 git submodule update --init --recursive
 cmake -S . -B build -A x64
+cmake --build build --config Release
+```
+
+If CMake does not automatically select the VS2026 generator, list the installed generators first:
+
+```bat
+cmake --help
+```
+
+Then either pass the listed Visual Studio 2026 generator explicitly with `-G` and `-A x64`, or run from a VS2026 Developer Command Prompt and use Ninja:
+
+```bat
+cmake -S . -B build -G Ninja
 cmake --build build --config Release
 ```
 
@@ -40,6 +53,8 @@ cmake --build build-airplay --config Release --parallel
 ```
 
 The opt-in path builds the forked UxPlay `llhttp`, `playfair`, `mongoose`, AirPlay/RAOP/FairPlay/DNSSD core, GStreamer renderers, and an embedded runtime wrapper. The default build still leaves AirPlay disabled and does not require GStreamer, OpenSSL, libplist, or Bonjour.
+
+AirPlay builds require the GStreamer official MSVC x86_64 SDK, OpenSSL, libplist, and Bonjour SDK. Set `GSTREAMER_1_0_ROOT_MSVC_X86_64` to the GStreamer SDK root and set `DNSSD_ROOT_DIR` if Bonjour is not installed under `C:\Program Files\Bonjour SDK`. OpenSSL and libplist are expected through vcpkg/CMake packages or pkg-config metadata.
 
 After pulling changes, rebuild the existing build tree or delete it and configure again. The app logs `nearcast build git='...'` at startup; use that line to confirm the running executable contains the expected commit.
 
@@ -91,16 +106,17 @@ HID mode uses the bundled `axtp-cpp-runtime` dependency for HID transport, AXTP 
 
 On startup it opens the AXTP session, sends `video.openStream` followed by `audio.openStream`, and routes H.264/AAC chunks through the product `MediaCore` before Media Foundation/D3D11/WASAPI render. `MediaCore` adds the v1 bounded video queue, 80 ms cursor clock mapping, late-frame drop stats, queue-depth snapshots, last audio/video age reporting, and A/V cursor delta reporting. The HID runtime logs device enumeration, explicit state transitions, rate-limited report trace warnings, and one-second aggregate transport/AXTP/MediaCore stats. WebSocket v1 only registers generated AXTP standard methods such as `device.getInfo`, `video.openStream`, `audio.openStream`, close/state/capability methods, and `video.requestKeyFrame`; product-private methods are intentionally not exposed. Useful HID options include `--hid-debug`, `--hid-path`, `--hid-serial`, `--vid`/`--hid-vid`, `--pid`/`--hid-pid`, `--usage-page`/`--hid-usage-page`, `--usage`/`--hid-usage`, `--hid-report-id`, `--hid-input-report-size`, `--hid-output-report-size`, `--hid-read-buffer-size`, `--hid-timeout-ms`, `--hid-h264-feed-mode stream-chunk|annexb-access-unit`, `--hid-no-audio`, `--hid-muted`, `--hid-ws-port`, and `--hid-auto-keyframe-on-drop`. The keyframe recovery option is disabled by default; when enabled, a burst of at least five queue/late drops in a one-second stats window requests `video.requestKeyFrame` with reason `drop-burst`, with a one-second debounce.
 
-Inspect the staged AirPlay entry point:
+Run the AirPlay receiver path:
 
 ```bat
 build\Release\nearcast.exe --source airplay --airplay-name nearcast
 build\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-pin 1234
 build\Release\nearcast.exe --source airplay --airplay-password "password"
 build\Release\nearcast.exe --source airplay --airplay-no-audio --airplay-video-sink d3d11videosink
+build\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-debug
 ```
 
-In the default build, AirPlay mode remains a scaffold and exits with `ERROR_NOT_SUPPORTED`. When configured with `-DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` and all required dependencies are present, `--source airplay` starts the embedded UxPlay runtime in process and keeps UxPlay's original GStreamer renderer path, defaulting to `d3d11videosink`. This first integration slice is meant to preserve UxPlay behavior before deeper nearcast logging, UI, and D3D11 renderer unification.
+In the default build, AirPlay mode remains a scaffold and exits with `ERROR_NOT_SUPPORTED`. When configured with `-DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` and all required dependencies are present, `--source airplay` starts the embedded UxPlay runtime in process and keeps UxPlay's original GStreamer renderer path, defaulting to `d3d11videosink`. UxPlay logs are bridged into the normal nearcast log file, including GStreamer initialization, RAOP/DNSSD registration, client connect/disconnect, first audio/video stream data, and shutdown. `--airplay-debug` maps to UxPlay's debug logging and should only be used while diagnosing AirPlay discovery or playback. The first AirPlay slice lets UxPlay/GStreamer create its own video window; nearcast's native D3D11 window and three-button overlay are not used for AirPlay yet.
 
 Video diagnostics:
 
@@ -131,7 +147,7 @@ build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 
 - Thread-safe mute state that keeps consuming capture data.
 - OutputDebugStringW plus local UTF-8 file logging for device discovery, startup checkpoints, handles, formats, and HRESULT failures.
 - HID/AXTP diagnostics with runtime state checkpoints, HID report trace aggregation, one-second stream/render stats, and best-effort local stream close during shutdown.
-- AirPlay source-mode scaffold by default, plus opt-in embedded UxPlay runtime wiring with `--airplay-name`, `--airplay-pin`, `--airplay-password`, `--airplay-no-audio`, `--airplay-video-sink`, and `--airplay-ws-port`.
+- AirPlay source-mode scaffold by default, plus opt-in embedded UxPlay runtime wiring with `--airplay-name`, `--airplay-pin`, `--airplay-password`, `--airplay-no-audio`, `--airplay-video-sink`, `--airplay-ws-port`, and `--airplay-debug`.
 - Forked UxPlay submodule pinned under `third_party/uxplay` for the planned MSVC in-process AirPlay migration.
 
 ## Current Limits
@@ -139,7 +155,7 @@ build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 
 - If the UAC capture format differs from the default render mix format, the relay uses the Windows Audio Resampler DSP through Media Foundation. This covers common PCM/float sample-rate and channel-count differences, such as 16 kHz mono capture to 48 kHz stereo render.
 - Some UVC H.264 devices may not preview directly through Capture Engine on every driver stack. Use the default Source Reader backend for those devices.
 - The Source Reader renderer now requests DXVA-backed NV12 D3D11 surfaces. If a driver or decoder stack returns system-memory samples instead of `IMFDXGIBuffer`, the app logs that zero-copy is not active and fails the path so the issue is visible.
-- AirPlay mode is disabled in the default build. `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` links an embedded UxPlay runtime, but it is still the first in-process slice: UxPlay global state has not yet been fully converted into a reusable per-instance context, and nearcast logging/status/packaging integration is still pending.
+- AirPlay mode is disabled in the default build. `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` links an embedded UxPlay runtime, but it is still the first in-process slice: UxPlay global state has not yet been fully converted into a reusable per-instance context, packaging of GStreamer/OpenSSL/libplist/Bonjour runtime files is still pending, and AirPlay rendering still uses UxPlay's own GStreamer window.
 
 ## Troubleshooting
 

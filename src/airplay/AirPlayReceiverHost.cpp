@@ -67,6 +67,29 @@ std::string WideToUtf8(const std::wstring& value)
     result.resize(static_cast<std::size_t>(required - 1));
     return result;
 }
+
+std::wstring Utf8ToWide(const char* value)
+{
+    if (value == nullptr || value[0] == '\0') {
+        return {};
+    }
+
+    const int required = MultiByteToWideChar(CP_UTF8, 0, value, -1, nullptr, 0);
+    if (required <= 1) {
+        return L"<invalid-utf8>";
+    }
+
+    std::wstring result(static_cast<std::size_t>(required), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, value, -1, result.data(), required);
+    result.resize(static_cast<std::size_t>(required - 1));
+    return result;
+}
+
+void UxPlayLogCallback(void*, int level, const char* message)
+{
+    const std::wstring wideMessage = Utf8ToWide(message);
+    Log::Write(L"UxPlay[%d]: %s", level, wideMessage.c_str());
+}
 #endif
 
 } // namespace
@@ -87,13 +110,14 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
 
     options_ = options;
     Log::Checkpoint(L"AirPlayReceiverHost::Initialize");
-    Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u",
+    Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u debug=%s",
         options_.name.c_str(),
         SetText(options_.pin),
         SetText(options_.password),
         EnabledText(options_.enableAudio),
         options_.videoSink.c_str(),
-        options_.websocketPort);
+        options_.websocketPort,
+        options_.debug ? L"true" : L"false");
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     if (!options_.pin.empty() && !IsValidPin(options_.pin)) {
@@ -112,6 +136,8 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
     runtimeOptions.videoSink = WideToUtf8(options_.videoSink);
     runtimeOptions.websocketPort = static_cast<std::uint16_t>(options_.websocketPort);
     runtimeOptions.enableAudio = options_.enableAudio;
+    runtimeOptions.debug = options_.debug;
+    runtimeOptions.logCallback = UxPlayLogCallback;
 
     runtime_ = std::make_unique<UxPlayRuntime>();
     if (!runtime_->Start(runtimeOptions)) {

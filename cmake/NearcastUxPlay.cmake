@@ -125,7 +125,7 @@ add_library(nearcast_uxplay_runtime STATIC
     ${NEARCAST_UXPLAY_ROOT}/uxplay_runtime.cpp
 )
 set_source_files_properties(${NEARCAST_UXPLAY_ROOT}/uxplay.cpp PROPERTIES
-    COMPILE_DEFINITIONS "UXPLAY_EMBEDDED_RUNTIME;main=uxplay_embedded_main"
+    COMPILE_DEFINITIONS "UXPLAY_EMBEDDED_RUNTIME"
 )
 target_link_libraries(nearcast_uxplay_runtime PUBLIC
     nearcast_uxplay_config

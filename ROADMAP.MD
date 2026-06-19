@@ -576,7 +576,7 @@ UI 不应该影响视频渲染性能：
 这意味着：
 
 - CMake 需要启用 C 和 CXX。
-- UxPlay C/C++ 源码最终要能被 Visual Studio 2022 x64 编译。
+- UxPlay C/C++ 源码最终要能被 Visual Studio 2022 或 VS2026 x64 的 MSVC 工具链编译。
 - UxPlay runtime 不能依赖 MSYS2/MinGW 才能工作。
 - UxPlay 的 POSIX 线程、条件变量、socket、`clock_gettime`、`strtok_r` 等实现需要 Windows/MSVC 适配。
 - GStreamer 使用官方 MSVC x86_64 SDK。

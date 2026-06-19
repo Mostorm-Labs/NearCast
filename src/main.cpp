@@ -22,6 +22,10 @@ namespace {
 #define NEARCAST_BUILD_TIME_UTC L"unknown"
 #endif
 
+constexpr UINT32 kDebugHidVid = 0x0581;
+constexpr UINT32 kDebugHidPid = 0x2581;
+constexpr UINT32 kDebugHidUsagePage = 0x0081;
+
 UINT32 ParseVideoFpsValue(const std::wstring& value)
 {
     wchar_t* end = nullptr;
@@ -271,7 +275,12 @@ AppOptions ParseCommandLine()
 
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
-        if (arg == L"--source" && i + 1 < argc) {
+        if (arg == L"--hid-debug") {
+            options.sourceMode = AppSourceMode::Hid;
+            options.hid.vid = kDebugHidVid;
+            options.hid.pid = kDebugHidPid;
+            options.hid.usagePage = kDebugHidUsagePage;
+        } else if (arg == L"--source" && i + 1 < argc) {
             const std::wstring value = argv[++i];
             if (value == L"uvc" || value == L"usb") {
                 options.sourceMode = AppSourceMode::Uvc;
@@ -326,10 +335,16 @@ AppOptions ParseCommandLine()
             options.hid.path = argv[++i];
         } else if (arg == L"--hid-serial" && i + 1 < argc) {
             options.hid.serial = argv[++i];
-        } else if (arg == L"--hid-vid" && i + 1 < argc) {
-            options.hid.vid = ParseUInt32OrKeep(L"--hid-vid", argv[++i], options.hid.vid, 0xFFFF);
-        } else if (arg == L"--hid-pid" && i + 1 < argc) {
-            options.hid.pid = ParseUInt32OrKeep(L"--hid-pid", argv[++i], options.hid.pid, 0xFFFF);
+        } else if ((arg == L"--hid-vid" || arg == L"--vid") && i + 1 < argc) {
+            options.hid.vid = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.vid, 0xFFFF);
+        } else if ((arg == L"--hid-pid" || arg == L"--pid") && i + 1 < argc) {
+            options.hid.pid = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.pid, 0xFFFF);
+        } else if ((arg == L"--hid-usage-page" || arg == L"--hid-usagepage" ||
+                    arg == L"--usage-page" || arg == L"--usagepage") &&
+                   i + 1 < argc) {
+            options.hid.usagePage = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.usagePage, 0xFFFF);
+        } else if ((arg == L"--hid-usage" || arg == L"--usage") && i + 1 < argc) {
+            options.hid.usage = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.usage, 0xFFFF);
         } else if (arg == L"--hid-report-id" && i + 1 < argc) {
             options.hid.reportId = ParseUInt32OrKeep(L"--hid-report-id", argv[++i], options.hid.reportId, 0xFF);
         } else if (arg == L"--hid-input-report-size" && i + 1 < argc) {
@@ -446,11 +461,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         static_cast<int>(options.previewSinkMode),
         options.enableOverlay ? L"enabled" : L"disabled");
     if (options.sourceMode == AppSourceMode::Hid) {
-        Log::Write(L"HID options: path='%s' serial='%s' vid=0x%04X pid=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: path='%s' serial='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.vid,
             options.hid.pid,
+            options.hid.usagePage,
+            options.hid.usage,
             options.hid.reportId,
             options.hid.inputReportSize,
             options.hid.outputReportSize,

@@ -30,6 +30,8 @@ struct HidAppOptions {
     std::wstring serial;
     UINT32 vid = 0;
     UINT32 pid = 0;
+    UINT32 usagePage = 0;
+    UINT32 usage = 0;
     UINT32 reportId = 0x05;
     UINT32 inputReportSize = 255;
     UINT32 outputReportSize = 255;

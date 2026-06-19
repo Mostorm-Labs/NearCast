@@ -255,7 +255,9 @@ struct HidAxtpRuntimeHost::Impl {
         std::ostringstream header;
         header << "HID enumerate candidates count=" << devices.size()
                << " filterVid=" << axtp::mediahost::toHexU32(options.vid)
-               << " filterPid=" << axtp::mediahost::toHexU32(options.pid);
+               << " filterPid=" << axtp::mediahost::toHexU32(options.pid)
+               << " filterUsagePage=" << axtp::mediahost::toHexU32(options.usagePage)
+               << " filterUsage=" << axtp::mediahost::toHexU32(options.usage);
         if (!options.path.empty()) {
             header << " requestedPath=" << Narrow(options.path);
         }
@@ -515,6 +517,8 @@ struct HidAxtpRuntimeHost::Impl {
         axtp::HidTransportOptions hidOptions;
         hidOptions.vendorId = static_cast<std::uint16_t>(options.vid);
         hidOptions.productId = static_cast<std::uint16_t>(options.pid);
+        hidOptions.usagePage = static_cast<std::uint16_t>(options.usagePage);
+        hidOptions.usage = static_cast<std::uint16_t>(options.usage);
         hidOptions.devicePath = Narrow(options.path);
         hidOptions.serialNumber = Narrow(options.serial);
         hidOptions.reportId = static_cast<std::uint8_t>(options.reportId);
@@ -537,6 +541,8 @@ struct HidAxtpRuntimeHost::Impl {
         openLog << "Opening HID AXTP path=" << hidOptions.devicePath
                 << " vid=" << axtp::mediahost::toHexU32(options.vid)
                 << " pid=" << axtp::mediahost::toHexU32(options.pid)
+                << " usagePage=" << axtp::mediahost::toHexU32(options.usagePage)
+                << " usage=" << axtp::mediahost::toHexU32(options.usage)
                 << " reportId=0x" << std::hex << std::uppercase << options.reportId
                 << std::dec
                 << " inputReportSize=" << options.inputReportSize

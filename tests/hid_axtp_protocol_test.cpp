@@ -3,12 +3,12 @@
 #include <vector>
 
 #include "media/protocol/media_host.hpp"
-#include "protocol/wire/inbound_processor.hpp"
-#include "protocol/wire/outbound_processor.hpp"
-#include "runtime/broker/basic_broker.hpp"
-#include "runtime/endpoint/axtp_endpoint.hpp"
-#include "runtime/testing/mock_transport.hpp"
-#include "support/io/byte_writer_sink.hpp"
+#include "core/protocol/wire/inbound_processor.hpp"
+#include "core/protocol/wire/outbound_processor.hpp"
+#include "core/runtime/broker/basic_broker.hpp"
+#include "core/runtime/endpoint/axtp_endpoint.hpp"
+#include "core/runtime/testing/mock_transport.hpp"
+#include "core/support/io/byte_writer_sink.hpp"
 
 namespace {
 

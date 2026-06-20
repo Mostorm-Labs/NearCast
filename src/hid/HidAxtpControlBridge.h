@@ -6,8 +6,8 @@
 #include <nlohmann/json.hpp>
 
 #include "media/protocol/media_host.hpp"
-#include "protocol/generated/axtp_ids_generated.h"
-#include "runtime/broker/basic_broker.hpp"
+#include "core/protocol/generated/axtp_ids_generated.h"
+#include "core/runtime/broker/basic_broker.hpp"
 
 namespace hid {
 

@@ -177,8 +177,8 @@ HID 首先确认设备发现和选择，不直接进入长稳。
 设备枚举：
 
 ```bat
-build\Release\axtpctl.exe list-hid --vid 0x0581 --pid 0x2581 --usage-page 0x81
-build\Release\axtpctl.exe --vid 0x0581 --pid 0x2581 --usage-page 0x81 handshake
+build\Release\axtpctl.exe -t hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 list-hid
+build\Release\axtpctl.exe -t hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 handshake
 ```
 
 nearcast 快捷启动：
@@ -1209,7 +1209,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 
 建议接下来按这个顺序做：
 
-1. 先在 Windows 上完成默认构建、`ctest`、`axtpctl list-hid` 和 HID handshake。
+1. 先在 Windows 上完成默认构建、`ctest`、`axtpctl -t hid list-hid` 和 HID handshake。
 2. 稳定 HID 打开、AXTP session、video/audio stream、render 的完整链路。
 3. 补齐 HID 关键 checkpoint 日志，让崩溃、白屏或退出能定位到具体阶段。
 4. 确认 HID 基础流控：队列上限、late drop、关键帧请求开关、`--no-overlay` A/B。

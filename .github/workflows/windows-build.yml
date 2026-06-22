@@ -20,8 +20,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      - name: Checkout build submodules
+        run: |
+          $ErrorActionPreference = "Stop"
+          git submodule update --init --recursive third_party/axtp-cpp-runtime
 
       - name: Configure
         run: |

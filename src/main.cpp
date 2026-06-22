@@ -460,6 +460,8 @@ AppOptions ParseCommandLine()
             options.hid.enableAudio = false;
         } else if (arg == L"--hid-muted") {
             options.hid.startMuted = true;
+        } else if (arg == L"--hid-unmuted") {
+            options.hid.startMuted = false;
         } else if (arg == L"--debug") {
             options.hid.debugUi = true;
         } else if (arg == L"--hid-auto-keyframe-on-drop") {

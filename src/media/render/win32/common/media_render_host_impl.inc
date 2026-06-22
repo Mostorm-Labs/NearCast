@@ -176,7 +176,10 @@ void MediaRenderHost::setMuted(bool muted) {
         }
         return;
     }
-    _muted.store(muted);
+    const bool previous = _muted.exchange(muted);
+    if (previous != muted) {
+        logLine(std::string("renderer audio mute state=") + (muted ? "muted" : "unmuted"));
+    }
     _options.startMuted = muted;
     if (_audio != nullptr) {
         _audio->setMuted(muted);

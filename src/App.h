@@ -28,6 +28,7 @@ enum class HidH264FeedMode {
 struct HidAppOptions {
     std::wstring path;
     std::wstring serial;
+    std::wstring dumpDir;
     UINT32 vid = 0;
     UINT32 pid = 0;
     UINT32 usagePage = 0;
@@ -40,7 +41,7 @@ struct HidAppOptions {
     UINT32 timeoutMs = 5000;
     UINT32 websocketPort = 0;
     UINT32 audioSampleRate = 48000;
-    UINT32 audioChannels = 2;
+    UINT32 audioChannels = 1;
     bool enableVideo = true;
     bool enableAudio = true;
     bool startMuted = false;

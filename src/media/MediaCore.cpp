@@ -168,6 +168,7 @@ struct MediaCore::Impl {
             stats = {};
             assembledVideoFrames = 0;
             lastLoggedOrphanChunks = 0;
+            firstAudioChunkLogged = false;
         }
 
         if (!renderer.start(renderOptions)) {
@@ -260,10 +261,18 @@ struct MediaCore::Impl {
         return renderer.consumeStopCastingRequested();
     }
 
+    bool consumeOpenStreamsRequested()
+    {
+        return renderer.consumeOpenStreamsRequested();
+    }
+
     void openStream(const axtp::mediahost::MediaStreamInfo& info)
     {
         if (info.kind == axtp::mediahost::MediaKind::Video) {
             flush();
+        } else if (info.kind == axtp::mediahost::MediaKind::Audio) {
+            std::lock_guard<std::mutex> lock(mutex);
+            firstAudioChunkLogged = false;
         }
         renderer.onStreamOpened(info);
     }
@@ -271,10 +280,28 @@ struct MediaCore::Impl {
     void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream)
     {
         if (kind == axtp::mediahost::MediaKind::Audio) {
+            bool logFirstAudioChunk = false;
+            std::uint64_t audioIndex = 0;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 ++stats.audioReceived;
+                audioIndex = stats.audioReceived;
+                if (!firstAudioChunkLogged) {
+                    firstAudioChunkLogged = true;
+                    logFirstAudioChunk = true;
+                }
                 updateCursorStatsLocked(kind, stream.cursor);
+            }
+            if (logFirstAudioChunk) {
+                std::ostringstream out;
+                out << "MediaCore first audio chunk streamId=0x"
+                    << std::hex << std::uppercase << stream.streamId
+                    << std::dec
+                    << " seq=" << stream.seqId
+                    << " bytes=" << stream.data.size()
+                    << " cursor=" << stream.cursor
+                    << " audioReceived=" << audioIndex;
+                logLine(out.str());
             }
             renderer.onStreamChunk(kind, stream);
             {
@@ -524,6 +551,7 @@ struct MediaCore::Impl {
     std::chrono::steady_clock::time_point lastVideoTime;
     std::chrono::steady_clock::time_point lastAudioTime;
     MediaCoreStats stats;
+    bool firstAudioChunkLogged = false;
 };
 
 MediaCore::MediaCore(axtp::mediahost::LogFn log)
@@ -584,6 +612,11 @@ bool MediaCore::toggleMuted()
 bool MediaCore::consumeStopCastingRequested()
 {
     return impl_->consumeStopCastingRequested();
+}
+
+bool MediaCore::consumeOpenStreamsRequested()
+{
+    return impl_->consumeOpenStreamsRequested();
 }
 
 void MediaCore::openStream(const axtp::mediahost::MediaStreamInfo& info)

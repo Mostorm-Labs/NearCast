@@ -121,6 +121,30 @@ nlohmann::json JsonFromBytesOrObject(const axtp::Bytes& bytes)
     }
 }
 
+std::uint32_t JsonU32Or(const nlohmann::json& body, const char* key, std::uint32_t fallback)
+{
+    if (!body.is_object() || !body.contains(key)) {
+        return fallback;
+    }
+    const auto& value = body[key];
+    if (value.is_number_unsigned()) {
+        return value.get<std::uint32_t>();
+    }
+    if (value.is_number_integer()) {
+        const auto signedValue = value.get<std::int64_t>();
+        return signedValue > 0 ? static_cast<std::uint32_t>(signedValue) : fallback;
+    }
+    return fallback;
+}
+
+std::string JsonStringOr(const nlohmann::json& body, const char* key, std::string fallback)
+{
+    if (!body.is_object() || !body.contains(key) || !body[key].is_string()) {
+        return fallback;
+    }
+    return body[key].get<std::string>();
+}
+
 axtp::mediahost::H264FeedMode ToAxtpFeedMode(HidH264FeedMode mode)
 {
     return mode == HidH264FeedMode::AnnexBAccessUnit
@@ -536,6 +560,8 @@ struct HidAxtpRuntimeHost::Impl {
         autoKeyFrameUnsupported = false;
         hasLastAutoKeyFrameRequest = false;
         lastObservedActiveStreams = 0;
+        preferredVideoMaxDataSize = 0;
+        preferredAudioMaxDataSize = 0;
 
         if (options.path.empty() && (options.vid == 0 || options.pid == 0)) {
             Log::Write(L"HID mode requires --hid-path or both --hid-vid and --hid-pid.");
@@ -568,6 +594,7 @@ struct HidAxtpRuntimeHost::Impl {
         mediaOptions.audioFormat = "adts";
         mediaOptions.audioSampleRate = options.audioSampleRate;
         mediaOptions.audioChannels = options.audioChannels;
+        mediaOptions.dumpDir = options.dumpDir;
         mediaOptions.streamSink = &mediaCore;
 
         registry = std::make_unique<axtp::mediahost::MediaStreamRegistry>(
@@ -652,6 +679,7 @@ struct HidAxtpRuntimeHost::Impl {
         sid = ready.sid;
         closeCoordinator->setSid(sid);
         pullCoordinator->setSid(sid);
+        RefreshPullOpenParamExtras();
         LogUtf8("HID APP_READY ok sid=" + sid + " randomSeed=" + axtp::mediahost::toHexU32(ready.randomSeed));
         SetState(HidRuntimeState::SessionOpen, "sid=" + sid);
 
@@ -688,6 +716,10 @@ struct HidAxtpRuntimeHost::Impl {
                 StopActiveStreams("renderer-stop");
                 SetState(HidRuntimeState::SessionOpen, "streams stopped");
                 mediaCore.setStatusText("Casting stopped. HID AXTP session remains open.");
+            }
+
+            if (mediaCore.consumeOpenStreamsRequested()) {
+                OpenManualStreams("renderer-open");
             }
 
             const auto now = std::chrono::steady_clock::now();
@@ -820,19 +852,61 @@ struct HidAxtpRuntimeHost::Impl {
         return result;
     }
 
+    std::uint32_t PreferredMaxDataSize(axtp::mediahost::MediaKind kind) const
+    {
+        return kind == axtp::mediahost::MediaKind::Video ? preferredVideoMaxDataSize : preferredAudioMaxDataSize;
+    }
+
+    nlohmann::json OpenParamExtras(axtp::mediahost::MediaKind kind) const
+    {
+        nlohmann::json extras = nlohmann::json::object();
+        if (!sid.empty()) {
+            extras["castSessionId"] = sid;
+            extras["syncGroupId"] = "nearcast-" + sid;
+        }
+        const auto maxDataSize = PreferredMaxDataSize(kind);
+        if (maxDataSize != 0) {
+            extras["maxDataSize"] = maxDataSize;
+        }
+        return extras;
+    }
+
+    void ApplyOpenParamExtras(axtp::mediahost::MediaKind kind, nlohmann::json& params) const
+    {
+        auto extras = OpenParamExtras(kind);
+        for (auto it = extras.begin(); it != extras.end(); ++it) {
+            params[it.key()] = it.value();
+        }
+    }
+
+    void RefreshPullOpenParamExtras(axtp::mediahost::MediaKind kind)
+    {
+        if (pullCoordinator) {
+            pullCoordinator->setOpenParamExtras(kind, OpenParamExtras(kind));
+        }
+    }
+
+    void RefreshPullOpenParamExtras()
+    {
+        RefreshPullOpenParamExtras(axtp::mediahost::MediaKind::Video);
+        RefreshPullOpenParamExtras(axtp::mediahost::MediaKind::Audio);
+    }
+
     nlohmann::json DefaultOpenParams(axtp::mediahost::MediaKind kind) const
     {
         if (kind == axtp::mediahost::MediaKind::Video) {
-            return nlohmann::json{
+            auto params = nlohmann::json{
                 {"source", DefaultSourceForKind(kind)},
                 {"peerRole", "transmitter"},
                 {"codec", "h264"},
                 {"streamProfile", "media.video"},
                 {"cursorUnit", "timestampUs"},
             };
+            ApplyOpenParamExtras(kind, params);
+            return params;
         }
 
-        return nlohmann::json{
+        auto params = nlohmann::json{
             {"source", DefaultSourceForKind(kind)},
             {"peerRole", "transmitter"},
             {"codec", "aac"},
@@ -842,6 +916,8 @@ struct HidAxtpRuntimeHost::Impl {
             {"streamProfile", "media.audio"},
             {"cursorUnit", "timestampUs"},
         };
+        ApplyOpenParamExtras(kind, params);
+        return params;
     }
 
     std::uint32_t NextRequestId()
@@ -901,15 +977,20 @@ struct HidAxtpRuntimeHost::Impl {
             pullCoordinator->handleEvent(event);
             return;
         }
-        if (body.contains("source") && body["source"].is_string() && !body["source"].get<std::string>().empty()) {
-            pullCoordinator->handleEvent(event);
-            return;
-        }
 
-        body["source"] = DefaultSourceForKind(*kind);
+        if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
+            body["source"] = DefaultSourceForKind(*kind);
+        }
         axtp::RpcPayload normalized = event;
         normalized.body = BytesFromString(body.dump());
         pullCoordinator->handleEvent(normalized);
+
+        const auto state = JsonStringOr(body, "state", "");
+        const auto reason = JsonStringOr(body, "reason", "");
+        if (state == "idle" || state == "stopped" || state == "unavailable" || state == "failed" ||
+            reason == "source_disconnected") {
+            CloseActiveStreamsLocal("source-" + (reason.empty() ? state : reason));
+        }
     }
 
     void QueuePullFromSourceState(axtp::mediahost::MediaKind kind, nlohmann::json body, std::string_view origin)
@@ -972,6 +1053,32 @@ struct HidAxtpRuntimeHost::Impl {
         QueuePullFromSourceState(kind, std::move(body), "initial-query");
     }
 
+    void ApplyStreamCapabilities(axtp::mediahost::MediaKind kind, const nlohmann::json& capabilities)
+    {
+        if (!capabilities.is_object()) {
+            return;
+        }
+
+        const auto preferredChunkSize = JsonU32Or(capabilities, "preferredChunkSize", 0);
+        const auto maxChunkSize = JsonU32Or(capabilities, "maxChunkSize", 0);
+        const auto maxDataSize = preferredChunkSize != 0 ? preferredChunkSize : maxChunkSize;
+        if (maxDataSize != 0) {
+            if (kind == axtp::mediahost::MediaKind::Video) {
+                preferredVideoMaxDataSize = maxDataSize;
+            } else {
+                preferredAudioMaxDataSize = maxDataSize;
+            }
+            RefreshPullOpenParamExtras(kind);
+        }
+
+        std::ostringstream out;
+        out << "HID "
+            << axtp::mediahost::MediaStreamRegistry::kindName(kind)
+            << " stream capabilities applied maxDataSize=" << PreferredMaxDataSize(kind)
+            << " openExtras=" << OpenParamExtras(kind).dump();
+        LogUtf8(out.str());
+    }
+
     void ProbeCapabilitiesSourceState(axtp::mediahost::MediaKind kind, const std::string& source)
     {
         auto response = SendRequestAndWait(MakeRequest(
@@ -989,6 +1096,7 @@ struct HidAxtpRuntimeHost::Impl {
         }
 
         const auto capabilities = JsonFromBytesOrObject(response->body);
+        ApplyStreamCapabilities(kind, capabilities);
         if (!capabilities.is_object() ||
             !capabilities.contains("sourceState") ||
             !capabilities["sourceState"].is_object()) {
@@ -1150,6 +1258,78 @@ struct HidAxtpRuntimeHost::Impl {
                 " streamId=" + axtp::mediahost::toHexU32(stream.streamId) +
                 " status=" + ErrorName(result.status));
         }
+    }
+
+    void OpenManualStreams(std::string_view reason)
+    {
+        if (!endpoint || !registry) {
+            LogUtf8("HID manual open ignored: runtime is not ready");
+            mediaCore.setStatusText("HID runtime is not ready.");
+            return;
+        }
+
+        if (pullCoordinator) {
+            pullCoordinator->clearAll(reason);
+        }
+
+        LogUtf8("HID manual open streams requested reason=" + std::string(reason));
+        mediaCore.setStatusText("Opening HID media streams...");
+
+        bool requestedAny = false;
+        bool failed = false;
+        std::string lastFailure;
+
+        auto openKind = [&](axtp::mediahost::MediaKind kind) -> bool {
+            const std::string source = DefaultSourceForKind(kind);
+            const std::string kindName = axtp::mediahost::MediaStreamRegistry::kindName(kind);
+            if (registry->hasOpenStream(kind, source)) {
+                LogUtf8("HID manual open skipped: " + kindName +
+                    " stream already open source=" + source);
+                return true;
+            }
+
+            requestedAny = true;
+            auto result = OpenStream(kind, DefaultOpenParams(kind));
+            std::ostringstream line;
+            line << "HID manual open " << kindName
+                 << " status=" << ErrorName(result.status);
+            if (result.body.is_object() && result.body.contains("streamId")) {
+                line << " streamId=" << axtp::mediahost::toHexU32(result.body.value("streamId", 0U));
+            }
+            if (result.body.is_object() && result.body.contains("state")) {
+                line << " state=" << result.body.value("state", std::string());
+            }
+            LogUtf8(line.str());
+
+            if (result.status != axtp::ErrorCode::Success) {
+                failed = true;
+                lastFailure = kindName + " open failed: " + ErrorName(result.status);
+                return false;
+            }
+            return true;
+        };
+
+        bool videoOk = true;
+        if (options.enableVideo) {
+            videoOk = openKind(axtp::mediahost::MediaKind::Video);
+        }
+
+        if (options.enableAudio && (!options.enableVideo || videoOk)) {
+            openKind(axtp::mediahost::MediaKind::Audio);
+        } else if (options.enableAudio && !videoOk) {
+            LogUtf8("HID manual open skipped audio because video open failed");
+        }
+
+        if (!requestedAny) {
+            mediaCore.setStatusText("HID media streams are already open.");
+            return;
+        }
+        if (failed) {
+            mediaCore.setStatusText("Manual HID stream open failed: " + lastFailure);
+            return;
+        }
+
+        mediaCore.setStatusText("HID media streams opened. Waiting for frames...");
     }
 
     void CloseActiveStreamsLocal(std::string_view reason)
@@ -1319,6 +1499,8 @@ struct HidAxtpRuntimeHost::Impl {
     bool autoKeyFrameUnsupported = false;
     std::uint32_t nextRequestId = 0x20000000U;
     std::size_t lastObservedActiveStreams = 0;
+    std::uint32_t preferredVideoMaxDataSize = 0;
+    std::uint32_t preferredAudioMaxDataSize = 0;
     std::string sid;
 
     MediaCore mediaCore;

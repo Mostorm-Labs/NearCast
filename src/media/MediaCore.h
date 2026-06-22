@@ -57,6 +57,7 @@ public:
     bool isMuted() const;
     bool toggleMuted();
     bool consumeStopCastingRequested();
+    bool consumeOpenStreamsRequested();
 
     void openStream(const axtp::mediahost::MediaStreamInfo& info);
     void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream);

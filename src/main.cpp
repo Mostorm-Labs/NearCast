@@ -335,6 +335,8 @@ AppOptions ParseCommandLine()
             options.hid.path = argv[++i];
         } else if (arg == L"--hid-serial" && i + 1 < argc) {
             options.hid.serial = argv[++i];
+        } else if ((arg == L"--hid-dump-dir" || arg == L"--dump-dir") && i + 1 < argc) {
+            options.hid.dumpDir = argv[++i];
         } else if ((arg == L"--hid-vid" || arg == L"--vid") && i + 1 < argc) {
             options.hid.vid = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.vid, 0xFFFF);
         } else if ((arg == L"--hid-pid" || arg == L"--pid") && i + 1 < argc) {
@@ -463,9 +465,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         static_cast<int>(options.previewSinkMode),
         options.enableOverlay ? L"enabled" : L"disabled");
     if (options.sourceMode == AppSourceMode::Hid) {
-        Log::Write(L"HID options: path='%s' serial='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
+            options.hid.dumpDir.c_str(),
             options.hid.vid,
             options.hid.pid,
             options.hid.usagePage,

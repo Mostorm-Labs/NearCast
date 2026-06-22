@@ -460,6 +460,8 @@ AppOptions ParseCommandLine()
             options.hid.enableAudio = false;
         } else if (arg == L"--hid-muted") {
             options.hid.startMuted = true;
+        } else if (arg == L"--debug") {
+            options.hid.debugUi = true;
         } else if (arg == L"--hid-auto-keyframe-on-drop") {
             options.hid.autoKeyframeOnDrop = true;
         } else if (arg == L"--hid-no-auto-keyframe-on-drop") {
@@ -558,7 +560,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         static_cast<int>(options.previewSinkMode),
         options.enableOverlay ? L"enabled" : L"disabled");
     if (options.sourceMode == AppSourceMode::Hid) {
-        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),
@@ -579,6 +581,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.audioSampleRate,
             options.hid.audioChannels,
             options.hid.startMuted ? L"true" : L"false",
+            options.hid.debugUi ? L"debug" : L"product",
             options.hid.autoKeyframeOnDrop ? L"true" : L"false");
     }
     if (options.sourceMode == AppSourceMode::AirPlay) {

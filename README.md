@@ -66,11 +66,19 @@ Run the default HID AXTP receiver path:
 build\Release\nearcast.exe
 ```
 
-The default startup path is equivalent to the current lab HID target plus WebSocket control and keyframe recovery:
+The default startup path is product UI mode: audio starts muted, the right-side overlay only shows mute/unmute and end, and WebSocket control is enabled on port 7010. It is equivalent to the current lab HID target plus keyframe recovery:
 
 ```bat
 build\Release\nearcast.exe --source hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 --hid-ws-port 7010 --hid-auto-keyframe-on-drop
 ```
+
+Run the HID receiver with the debug overlay enabled:
+
+```bat
+build\Release\nearcast.exe --debug
+```
+
+Debug UI mode shows the green open-stream button, mute/unmute, fullscreen/restore, and stop. Product UI mode keeps only mute/unmute and end. In both modes, double-click the video or blank render area to maximize/restore. In product UI mode, click the top-right 96x96 client area eight times within four seconds to reveal the debug overlay without restarting HID, WebSocket, or the active stream.
 
 Run with file logging enabled while diagnosing startup or media issues:
 
@@ -122,7 +130,9 @@ build\Release\nearcast.exe --hid-no-auto-keyframe-on-drop
 
 HID mode uses the bundled `axtp-cpp-runtime` dependency for HID transport, AXTP framing, RPC, STREAM payloads, and WebSocket JSON-RPC control. The current lab receiver target is now the default: `--source hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 --hid-ws-port 7010`. `--hid-debug` remains accepted as a compatibility shortcut for that same target. `--usage-page`/`--usage` are passed into the AXTP runtime layer, which resolves the matching HID interface path before opening; this avoids copying the long `\\?\hid#...` path when several interfaces share the same VID/PID. The same runtime filtering is available to the v0.8 `axtpctl` single CLI, for example `axtpctl -t hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 list-hid` and `axtpctl -t hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 handshake`.
 
-On startup it opens the AXTP session, sends `video.openStream` followed by `audio.openStream`, and routes H.264/AAC chunks through the product `MediaCore` before Media Foundation/D3D11/WASAPI render. `MediaCore` adds the v1 bounded video queue, 80 ms cursor clock mapping, late-frame drop stats, queue-depth snapshots, last audio/video age reporting, and A/V cursor delta reporting. With `--log`, the HID runtime logs device enumeration, explicit state transitions, rate-limited report trace warnings, and one-second aggregate transport/AXTP/MediaCore stats. WebSocket v1 only registers generated AXTP standard methods such as `device.getInfo`, `video.openStream`, `audio.openStream`, close/state/capability methods, and `video.requestKeyFrame`; product-private methods are intentionally not exposed. Useful HID options include `--log`, `--hid-debug`, `--hid-path`, `--hid-serial`, `--vid`/`--hid-vid`, `--pid`/`--hid-pid`, `--usage-page`/`--hid-usage-page`, `--usage`/`--hid-usage`, `--hid-report-id`, `--hid-input-report-size`, `--hid-output-report-size`, `--hid-read-buffer-size`, `--hid-timeout-ms`, `--hid-h264-feed-mode stream-chunk|annexb-access-unit`, `--hid-no-audio`, `--hid-muted`, `--hid-ws-port`, `--hid-auto-keyframe-on-drop`, and `--hid-no-auto-keyframe-on-drop`. The keyframe recovery option is enabled by default; when a burst of at least five queue/late drops occurs in a one-second stats window, nearcast requests `video.requestKeyFrame` with reason `drop-burst`, with a one-second debounce. Set `--hid-no-auto-keyframe-on-drop` while diagnosing encoder churn or recovery behavior.
+On startup it opens the AXTP session, sends `video.openStream` followed by `audio.openStream`, and routes H.264/AAC chunks through the product `MediaCore` before Media Foundation/D3D11/WASAPI render. Audio output is muted by default; unmute from the overlay when you want to listen. In product UI mode the end button closes the current audio/video streams, flushes `MediaCore`, and closes the render window while leaving the NearCast process, HID session, and WebSocket server alive. A later stream automatically recreates the render window and starts muted again. In debug UI mode the stop button closes the current streams and keeps the window open; closing the render window itself exits NearCast.
+
+`MediaCore` adds the v1 bounded video queue, 80 ms cursor clock mapping, late-frame drop stats, queue-depth snapshots, last audio/video age reporting, and A/V cursor delta reporting. With `--log`, the HID runtime logs device enumeration, explicit state transitions, rate-limited report trace warnings, and one-second aggregate transport/AXTP/MediaCore stats. WebSocket v1 only registers generated AXTP standard methods such as `device.getInfo`, `video.openStream`, `audio.openStream`, close/state/capability methods, and `video.requestKeyFrame`; product-private methods are intentionally not exposed. Useful HID options include `--log`, `--debug`, `--hid-debug`, `--hid-path`, `--hid-serial`, `--vid`/`--hid-vid`, `--pid`/`--hid-pid`, `--usage-page`/`--hid-usage-page`, `--usage`/`--hid-usage`, `--hid-report-id`, `--hid-input-report-size`, `--hid-output-report-size`, `--hid-read-buffer-size`, `--hid-timeout-ms`, `--hid-h264-feed-mode stream-chunk|annexb-access-unit`, `--hid-no-audio`, `--hid-muted`, `--hid-ws-port`, `--hid-auto-keyframe-on-drop`, and `--hid-no-auto-keyframe-on-drop`. The keyframe recovery option is enabled by default; when a burst of at least five queue/late drops occurs in a one-second stats window, nearcast requests `video.requestKeyFrame` with reason `drop-burst`, with a one-second debounce. Set `--hid-no-auto-keyframe-on-drop` while diagnosing encoder churn or recovery behavior.
 
 Run the AirPlay receiver path:
 
@@ -154,9 +164,10 @@ build\Release\nearcast.exe --source uvc --uvc-match "Wireless transceiver NA20 "
 ## Implemented
 
 - Win32 main window with a child video window.
-- Floating right-side icon controls for mute/unmute, stop, and maximize/restore.
+- Product/debug overlay modes for HID: product shows mute/unmute and end; `--debug` adds open-stream and fullscreen/restore controls.
+- Double-click video/blank render area to maximize/restore; product mode has an eight-click top-right hidden debug entry.
 - On-screen render FPS overlay in the upper-left corner for quick smoothness diagnostics.
-- ESC restores a maximized window, otherwise closes the application.
+- ESC restores a maximized window, otherwise follows the current product/debug end behavior.
 - UVC enumeration through Media Foundation device sources.
 - UAC enumeration through MMDevice API.
 - Source Reader video backend that paints a visible test pattern before frame delivery, then presents decoded NV12 DXVA frames through the D3D11 VideoProcessor.

@@ -1,4 +1,19 @@
-RECT buttonRectForIndex(const RECT& client, int index) {
+std::vector<int> visibleOverlayCommands(OverlayMode mode) {
+    if (mode == OverlayMode::Debug) {
+        return {
+            kOverlayButtonOpenStreams,
+            kOverlayButtonMute,
+            kOverlayButtonMaxRestore,
+            kOverlayButtonStop,
+        };
+    }
+    return {
+        kOverlayButtonMute,
+        kOverlayButtonStop,
+    };
+}
+
+RECT buttonRectForIndex(int index) {
     constexpr int kButtonSize = 58;
     constexpr int kButtonGap = 18;
     constexpr int kOverlayPadding = 12;
@@ -7,30 +22,19 @@ RECT buttonRectForIndex(const RECT& client, int index) {
     return RECT{x, y, x + kButtonSize, y + kButtonSize};
 }
 
-RECT buttonRectForCommand(const RECT& client, int commandId) {
-    switch (commandId) {
-    case kOverlayButtonOpenStreams:
-        return buttonRectForIndex(client, 0);
-    case kOverlayButtonMute:
-        return buttonRectForIndex(client, 1);
-    case kOverlayButtonMaxRestore:
-        return buttonRectForIndex(client, 2);
-    case kOverlayButtonStop:
-        return buttonRectForIndex(client, 3);
-    default:
-        return RECT{};
+RECT buttonRectForCommand(OverlayMode mode, int commandId) {
+    const auto commands = visibleOverlayCommands(mode);
+    for (std::size_t index = 0; index < commands.size(); ++index) {
+        if (commands[index] == commandId) {
+            return buttonRectForIndex(static_cast<int>(index));
+        }
     }
+    return RECT{};
 }
 
-int commandForPoint(const RECT& client, POINT point) {
-    constexpr int kCommands[] = {
-        kOverlayButtonOpenStreams,
-        kOverlayButtonMute,
-        kOverlayButtonMaxRestore,
-        kOverlayButtonStop,
-    };
-    for (const auto command : kCommands) {
-        RECT rect = buttonRectForCommand(client, command);
+int commandForPoint(OverlayMode mode, POINT point) {
+    for (const auto command : visibleOverlayCommands(mode)) {
+        RECT rect = buttonRectForCommand(mode, command);
         if (PtInRect(&rect, point)) {
             return command;
         }
@@ -38,22 +42,13 @@ int commandForPoint(const RECT& client, POINT point) {
     return 0;
 }
 
-void updateOverlayRegion(HWND hwnd, int width, int height) {
+void updateOverlayRegion(HWND hwnd, int width, int height, OverlayMode mode) {
     HRGN combined = CreateRectRgn(0, 0, 0, 0);
     if (combined == nullptr) {
         return;
     }
-    RECT client{};
-    client.right = width;
-    client.bottom = height;
-    constexpr int kCommands[] = {
-        kOverlayButtonOpenStreams,
-        kOverlayButtonMute,
-        kOverlayButtonMaxRestore,
-        kOverlayButtonStop,
-    };
-    for (const auto command : kCommands) {
-        const RECT rect = buttonRectForCommand(client, command);
+    for (const auto command : visibleOverlayCommands(mode)) {
+        const RECT rect = buttonRectForCommand(mode, command);
         HRGN button = CreateEllipticRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1);
         if (button == nullptr) {
             continue;
@@ -67,15 +62,15 @@ void updateOverlayRegion(HWND hwnd, int width, int height) {
 }
 
 void drawButtonShell(HDC dc, const RECT& rect, bool hovered, bool pressed, bool danger) {
-    COLORREF fill = RGB(22, 24, 27);
-    COLORREF outline = RGB(78, 83, 90);
+    COLORREF fill = RGB(18, 20, 23);
+    COLORREF outline = RGB(66, 72, 80);
     if (hovered) {
-        fill = danger ? RGB(54, 24, 26) : RGB(42, 45, 49);
-        outline = danger ? RGB(210, 72, 72) : RGB(118, 126, 136);
+        fill = danger ? RGB(58, 24, 26) : RGB(34, 38, 43);
+        outline = danger ? RGB(220, 72, 72) : RGB(112, 122, 134);
     }
     if (pressed) {
-        fill = danger ? RGB(84, 28, 30) : RGB(58, 63, 70);
-        outline = danger ? RGB(245, 86, 86) : RGB(156, 166, 180);
+        fill = danger ? RGB(88, 28, 30) : RGB(48, 54, 61);
+        outline = danger ? RGB(245, 86, 86) : RGB(150, 162, 176);
     }
     ScopedGdiObject brush(CreateSolidBrush(fill));
     ScopedGdiObject pen(CreatePen(PS_SOLID, 2, outline));
@@ -86,64 +81,103 @@ void drawButtonShell(HDC dc, const RECT& rect, bool hovered, bool pressed, bool 
     SelectObject(dc, oldBrush);
 }
 
-void drawVolumeIcon(HDC dc, const RECT& rect, bool muted) {
-    const int w = rect.right - rect.left;
-    const int h = rect.bottom - rect.top;
-    const int cx = rect.left + w / 2;
-    const int cy = rect.top + h / 2;
-    ScopedGdiObject whitePen(CreatePen(PS_SOLID, 3, RGB(245, 248, 250)));
-    ScopedGdiObject whiteBrush(CreateSolidBrush(RGB(245, 248, 250)));
-    const auto oldPen = SelectObject(dc, whitePen.object);
-    const auto oldBrush = SelectObject(dc, whiteBrush.object);
+RECT iconRect(const RECT& rect, int inset) {
+    return RECT{rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset};
+}
 
+int sx(const RECT& rect, int value, int viewBox) {
+    return rect.left + MulDiv(value, rect.right - rect.left, viewBox);
+}
+
+int sy(const RECT& rect, int value, int viewBox) {
+    return rect.top + MulDiv(value, rect.bottom - rect.top, viewBox);
+}
+
+void fillSvgRect(HDC dc, const RECT& icon, int x, int y, int width, int height, int viewBox) {
+    RECT rect{
+        sx(icon, x, viewBox),
+        sy(icon, y, viewBox),
+        sx(icon, x + width, viewBox),
+        sy(icon, y + height, viewBox),
+    };
+    FillRect(dc, &rect, static_cast<HBRUSH>(GetCurrentObject(dc, OBJ_BRUSH)));
+}
+
+void drawSpeakerBody(HDC dc, const RECT& icon, int viewBox) {
     POINT body[] = {
-        {cx - 18, cy - 9},
-        {cx - 9, cy - 9},
-        {cx + 6, cy - 20},
-        {cx + 6, cy + 20},
-        {cx - 9, cy + 9},
-        {cx - 18, cy + 9},
+        {sx(icon, 3, viewBox), sy(icon, 12, viewBox)},
+        {sx(icon, 10, viewBox), sy(icon, 12, viewBox)},
+        {sx(icon, 18, viewBox), sy(icon, 5, viewBox)},
+        {sx(icon, 18, viewBox), sy(icon, 27, viewBox)},
+        {sx(icon, 10, viewBox), sy(icon, 20, viewBox)},
+        {sx(icon, 3, viewBox), sy(icon, 20, viewBox)},
     };
     Polygon(dc, body, static_cast<int>(std::size(body)));
+}
+
+void drawVolumeIcon(HDC dc, const RECT& rect, bool muted) {
+    const RECT icon = iconRect(rect, 13);
+    constexpr int kViewBox = 32;
+    ScopedGdiObject iconPen(CreatePen(PS_SOLID, 3, RGB(245, 248, 250)));
+    ScopedGdiObject iconBrush(CreateSolidBrush(RGB(245, 248, 250)));
+    const auto oldPen = SelectObject(dc, iconPen.object);
+    const auto oldBrush = SelectObject(dc, iconBrush.object);
+
+    drawSpeakerBody(dc, icon, kViewBox);
     if (muted) {
-        MoveToEx(dc, cx + 16, cy - 13, nullptr);
-        LineTo(dc, cx + 30, cy + 13);
-        MoveToEx(dc, cx + 30, cy - 13, nullptr);
-        LineTo(dc, cx + 16, cy + 13);
+        MoveToEx(dc, sx(icon, 22, kViewBox), sy(icon, 11, kViewBox), nullptr);
+        LineTo(dc, sx(icon, 31, kViewBox), sy(icon, 20, kViewBox));
+        MoveToEx(dc, sx(icon, 31, kViewBox), sy(icon, 11, kViewBox), nullptr);
+        LineTo(dc, sx(icon, 22, kViewBox), sy(icon, 20, kViewBox));
     } else {
-        Arc(dc, cx - 8, cy - 18, cx + 34, cy + 18, cx + 13, cy - 14, cx + 13, cy + 14);
-        Arc(dc, cx - 4, cy - 28, cx + 46, cy + 28, cx + 22, cy - 23, cx + 22, cy + 23);
+        Arc(dc,
+            sx(icon, 18, kViewBox),
+            sy(icon, 10, kViewBox),
+            sx(icon, 28, kViewBox),
+            sy(icon, 22, kViewBox),
+            sx(icon, 22, kViewBox),
+            sy(icon, 10, kViewBox),
+            sx(icon, 22, kViewBox),
+            sy(icon, 22, kViewBox));
+        Arc(dc,
+            sx(icon, 19, kViewBox),
+            sy(icon, 6, kViewBox),
+            sx(icon, 34, kViewBox),
+            sy(icon, 26, kViewBox),
+            sx(icon, 26, kViewBox),
+            sy(icon, 6, kViewBox),
+            sx(icon, 26, kViewBox),
+            sy(icon, 26, kViewBox));
     }
     SelectObject(dc, oldPen);
     SelectObject(dc, oldBrush);
 }
 
 void drawMaxRestoreIcon(HDC dc, const RECT& rect, bool maximized) {
-    const int cx = (rect.left + rect.right) / 2;
-    const int cy = (rect.top + rect.bottom) / 2;
-    ScopedGdiObject pen(CreatePen(PS_SOLID, 3, RGB(245, 248, 250)));
+    const RECT icon = iconRect(rect, 15);
+    constexpr int kViewBox = 24;
+    ScopedGdiObject pen(CreatePen(PS_SOLID, 1, RGB(245, 248, 250)));
+    ScopedGdiObject brush(CreateSolidBrush(RGB(245, 248, 250)));
     const auto oldPen = SelectObject(dc, pen.object);
-    const auto oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    const auto oldBrush = SelectObject(dc, brush.object);
     if (maximized) {
-        Rectangle(dc, cx - 9, cy - 15, cx + 17, cy + 11);
-        Rectangle(dc, cx - 17, cy - 7, cx + 9, cy + 19);
+        fillSvgRect(dc, icon, 8, 4, 2, 6, kViewBox);
+        fillSvgRect(dc, icon, 4, 8, 6, 2, kViewBox);
+        fillSvgRect(dc, icon, 4, 14, 6, 2, kViewBox);
+        fillSvgRect(dc, icon, 8, 14, 2, 6, kViewBox);
+        fillSvgRect(dc, icon, 14, 14, 2, 6, kViewBox);
+        fillSvgRect(dc, icon, 14, 14, 6, 2, kViewBox);
+        fillSvgRect(dc, icon, 14, 4, 2, 6, kViewBox);
+        fillSvgRect(dc, icon, 14, 8, 6, 2, kViewBox);
     } else {
-        const int left = cx - 18;
-        const int top = cy - 18;
-        const int right = cx + 18;
-        const int bottom = cy + 18;
-        MoveToEx(dc, left, top + 13, nullptr);
-        LineTo(dc, left, top);
-        LineTo(dc, left + 13, top);
-        MoveToEx(dc, right - 13, top, nullptr);
-        LineTo(dc, right, top);
-        LineTo(dc, right, top + 13);
-        MoveToEx(dc, right, bottom - 13, nullptr);
-        LineTo(dc, right, bottom);
-        LineTo(dc, right - 13, bottom);
-        MoveToEx(dc, left + 13, bottom, nullptr);
-        LineTo(dc, left, bottom);
-        LineTo(dc, left, bottom - 13);
+        fillSvgRect(dc, icon, 2, 2, 2, 8, kViewBox);
+        fillSvgRect(dc, icon, 2, 2, 8, 2, kViewBox);
+        fillSvgRect(dc, icon, 2, 14, 2, 8, kViewBox);
+        fillSvgRect(dc, icon, 2, 20, 8, 2, kViewBox);
+        fillSvgRect(dc, icon, 20, 2, 2, 8, kViewBox);
+        fillSvgRect(dc, icon, 14, 2, 8, 2, kViewBox);
+        fillSvgRect(dc, icon, 20, 14, 2, 8, kViewBox);
+        fillSvgRect(dc, icon, 14, 20, 8, 2, kViewBox);
     }
     SelectObject(dc, oldBrush);
     SelectObject(dc, oldPen);
@@ -153,12 +187,17 @@ void drawStopIcon(HDC dc, const RECT& rect) {
     const int cx = (rect.left + rect.right) / 2;
     const int cy = (rect.top + rect.bottom) / 2;
     ScopedGdiObject redBrush(CreateSolidBrush(RGB(245, 74, 74)));
-    ScopedGdiObject redPen(CreatePen(PS_SOLID, 3, RGB(245, 74, 74)));
-    const auto oldBrush = SelectObject(dc, redBrush.object);
+    ScopedGdiObject redPen(CreatePen(PS_SOLID, 5, RGB(245, 74, 74)));
     const auto oldPen = SelectObject(dc, redPen.object);
-    RoundRect(dc, cx - 15, cy - 15, cx + 15, cy + 15, 5, 5);
-    SelectObject(dc, oldPen);
+    const auto oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Arc(dc, cx - 17, cy - 14, cx + 17, cy + 20, cx + 11, cy - 10, cx - 12, cy - 10);
+    MoveToEx(dc, cx, cy - 19, nullptr);
+    LineTo(dc, cx, cy + 3);
     SelectObject(dc, oldBrush);
+    const auto oldFilledBrush = SelectObject(dc, redBrush.object);
+    Ellipse(dc, cx - 3, cy - 3, cx + 3, cy + 3);
+    SelectObject(dc, oldFilledBrush);
+    SelectObject(dc, oldPen);
 }
 
 void drawOpenStreamsIcon(HDC dc, const RECT& rect) {
@@ -209,6 +248,13 @@ public:
         return _hwnd != nullptr;
     }
 
+    void setMode(OverlayMode mode) {
+        _mode = mode;
+        _hoverCommand = 0;
+        _pressedCommand = 0;
+        invalidate();
+    }
+
     void layout(const RECT& parentClient) {
         if (_hwnd == nullptr) {
             return;
@@ -217,14 +263,18 @@ public:
         constexpr int kButtonGap = 18;
         constexpr int kOverlayPadding = 12;
         constexpr int kRightMargin = 18;
+        const auto commands = visibleOverlayCommands(_mode);
         const int width = kButtonSize + kOverlayPadding * 2;
-        const int height = kButtonSize * 4 + kButtonGap * 3 + kOverlayPadding * 2;
+        const int gapCount = std::max<int>(0, static_cast<int>(commands.size()) - 1);
+        const int height = kButtonSize * static_cast<int>(commands.size()) +
+                           kButtonGap * gapCount +
+                           kOverlayPadding * 2;
         const int parentWidth = parentClient.right - parentClient.left;
         const int parentHeight = parentClient.bottom - parentClient.top;
         const int x = std::max(0, parentWidth - width - kRightMargin);
         const int y = std::max(0, (parentHeight - height) / 2);
         MoveWindow(_hwnd, x, y, width, height, TRUE);
-        updateOverlayRegion(_hwnd, width, height);
+        updateOverlayRegion(_hwnd, width, height, _mode);
         SetWindowPos(_hwnd, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
@@ -277,7 +327,7 @@ private:
             POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             RECT client{};
             GetClientRect(hwnd, &client);
-            _pressedCommand = commandForPoint(client, point);
+            _pressedCommand = commandForPoint(_mode, point);
             if (_pressedCommand != 0) {
                 SetCapture(hwnd);
                 invalidate();
@@ -288,7 +338,7 @@ private:
             POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             RECT client{};
             GetClientRect(hwnd, &client);
-            const auto command = commandForPoint(client, point);
+            const auto command = commandForPoint(_mode, point);
             const auto pressed = _pressedCommand;
             _pressedCommand = 0;
             if (GetCapture() == hwnd) {
@@ -311,7 +361,7 @@ private:
     void updateHover(POINT point) {
         RECT client{};
         GetClientRect(_hwnd, &client);
-        const auto command = commandForPoint(client, point);
+        const auto command = commandForPoint(_mode, point);
         if (command != _hoverCommand) {
             _hoverCommand = command;
             invalidate();
@@ -321,16 +371,8 @@ private:
     void paint(HWND hwnd) {
         PAINTSTRUCT paintStruct{};
         HDC dc = BeginPaint(hwnd, &paintStruct);
-        RECT client{};
-        GetClientRect(hwnd, &client);
-        constexpr int kCommands[] = {
-            kOverlayButtonOpenStreams,
-            kOverlayButtonMute,
-            kOverlayButtonMaxRestore,
-            kOverlayButtonStop,
-        };
-        for (const auto command : kCommands) {
-            const RECT rect = buttonRectForCommand(client, command);
+        for (const auto command : visibleOverlayCommands(_mode)) {
+            const RECT rect = buttonRectForCommand(_mode, command);
             const bool danger = command == kOverlayButtonStop;
             drawButtonShell(dc, rect, _hoverCommand == command, _pressedCommand == command, danger);
             switch (command) {
@@ -361,6 +403,7 @@ private:
 
     HWND _parent = nullptr;
     HWND _hwnd = nullptr;
+    OverlayMode _mode = OverlayMode::Product;
     bool _muted = false;
     bool _maximized = false;
     bool _trackingMouse = false;

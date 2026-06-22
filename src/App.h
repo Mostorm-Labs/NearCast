@@ -44,8 +44,9 @@ struct HidAppOptions {
     UINT32 audioChannels = 1;
     bool enableVideo = true;
     bool enableAudio = true;
-    bool startMuted = false;
+    bool startMuted = true;
     bool enableOverlay = true;
+    bool debugUi = false;
     bool autoKeyframeOnDrop = true;
     HidH264FeedMode h264FeedMode = HidH264FeedMode::StreamChunk;
 };

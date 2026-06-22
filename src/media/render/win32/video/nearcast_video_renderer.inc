@@ -10,14 +10,35 @@ public:
     bool start(RenderBackend backend,
                H264FeedMode feedMode,
                bool overlayEnabled,
+               OverlayMode overlayMode,
                std::function<bool()> toggleMuted,
-               std::function<bool()> isMuted) {
+               std::function<bool()> isMuted,
+               std::function<void(OverlayMode)> onOverlayModeChanged) {
+        if (_thread.joinable()) {
+            _thread.join();
+        }
         _backend = backend;
         _feedMode = feedMode;
         _overlayEnabled = overlayEnabled;
+        _overlayMode.store(overlayMode);
         _toggleMuted = std::move(toggleMuted);
         _isMuted = std::move(isMuted);
+        _onOverlayModeChanged = std::move(onOverlayModeChanged);
         _muted.store(_isMuted ? _isMuted() : false);
+        _endSessionRequested.store(false);
+        _stopCastingRequested.store(false);
+        _openStreamsRequested.store(false);
+        _hotCornerClickTimes.clear();
+        _lastSurfaceClick = {};
+        _hasLastSurfaceClick = false;
+        _surfaceMouseDown = false;
+        _surfaceMouseMoved = false;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _mainHwnd = nullptr;
+            _videoHwnd = nullptr;
+            _windowReady = false;
+        }
         _running.store(true);
         _thread = std::thread([this]() { windowThread(); });
         std::unique_lock<std::mutex> lock(_mutex);
@@ -30,6 +51,7 @@ public:
             logLine(_log, "renderer init failed: D3D11 video presenter unavailable");
             return false;
         }
+        resetDecoder("renderer-window-start");
         return true;
     }
 
@@ -49,12 +71,15 @@ public:
         return _stopCastingRequested.exchange(false);
     }
 
+    bool consumeEndSessionRequested() {
+        return _endSessionRequested.exchange(false);
+    }
+
     bool consumeOpenStreamsRequested() {
         return _openStreamsRequested.exchange(false);
     }
 
-    void stop() {
-        _running.store(false);
+    void closeWindow() {
         HWND hwnd = nullptr;
         {
             std::lock_guard<std::mutex> lock(_mutex);
@@ -63,15 +88,38 @@ public:
         if (hwnd != nullptr) {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
+    }
+
+    void setOverlayMode(OverlayMode mode) {
+        _overlayMode.store(mode);
+        HWND hwnd = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            hwnd = _mainHwnd;
+        }
+        if (hwnd != nullptr) {
+            PostMessageW(hwnd, kUpdateOverlayModeMessage, static_cast<WPARAM>(mode), 0);
+        }
+    }
+
+    void stop() {
+        _running.store(false);
+        closeWindow();
         if (_thread.joinable()) {
             _thread.join();
         }
         std::lock_guard<std::mutex> lock(_mutex);
         _decoder.reset();
         _assembler.reset();
+        _presenter.reset();
         _hasPresentedVideo.store(false);
         _stopCastingRequested.store(false);
+        _endSessionRequested.store(false);
         _openStreamsRequested.store(false);
+        _hotCornerClickTimes.clear();
+        _hasLastSurfaceClick = false;
+        _surfaceMouseDown = false;
+        _surfaceMouseMoved = false;
         _mainHwnd = nullptr;
         _videoHwnd = nullptr;
         _windowReady = false;
@@ -290,6 +338,14 @@ private:
         setStatusText("Stopping current casting streams...");
     }
 
+    void requestEndSession() {
+        if (!_endSessionRequested.exchange(true)) {
+            logLine(_log, "renderer UI: product end requested; closing renderer window");
+        }
+        _hasPresentedVideo.store(false);
+        setStatusText("Closing current casting window...");
+    }
+
     void requestOpenStreams() {
         if (!_openStreamsRequested.exchange(true)) {
             logLine(_log, "renderer UI: open media streams requested");
@@ -324,6 +380,114 @@ private:
             ShowWindow(hwnd, SW_MAXIMIZE);
         }
         _controls.updateMaximized(IsZoomed(hwnd));
+    }
+
+    bool isProductMode() const {
+        return _overlayMode.load() == OverlayMode::Product;
+    }
+
+    bool pointInTopRightDebugHotZone(HWND hwnd, POINT point) const {
+        RECT client{};
+        if (!GetClientRect(hwnd, &client)) {
+            return false;
+        }
+        constexpr int kHotZoneSize = 96;
+        const int width = client.right - client.left;
+        return width > 0 && point.x >= std::max(0, width - kHotZoneSize) && point.y >= 0 &&
+               point.y < kHotZoneSize;
+    }
+
+    void handleProductDebugHotZoneClick(HWND hwnd, POINT point) {
+        if (!isProductMode() || !pointInTopRightDebugHotZone(hwnd, point)) {
+            _hotCornerClickTimes.clear();
+            return;
+        }
+        const auto now = GetTickCount64();
+        constexpr ULONGLONG kWindowMs = 4000;
+        while (!_hotCornerClickTimes.empty() && now - _hotCornerClickTimes.front() > kWindowMs) {
+            _hotCornerClickTimes.pop_front();
+        }
+        _hotCornerClickTimes.push_back(now);
+        if (_hotCornerClickTimes.size() >= 8) {
+            _hotCornerClickTimes.clear();
+            setOverlayMode(OverlayMode::Debug);
+            if (_onOverlayModeChanged) {
+                _onOverlayModeChanged(OverlayMode::Debug);
+            }
+            logLine(_log, "renderer UI: hidden debug mode enabled");
+        }
+    }
+
+    void handleSurfaceClick(HWND hwnd, POINT point) {
+        if (isProductMode() && pointInTopRightDebugHotZone(hwnd, point)) {
+            handleProductDebugHotZoneClick(hwnd, point);
+            _hasLastSurfaceClick = false;
+            return;
+        }
+        if (isProductMode()) {
+            _hotCornerClickTimes.clear();
+        }
+
+        const auto now = GetTickCount64();
+        const auto maxDoubleClickMs = static_cast<ULONGLONG>(GetDoubleClickTime());
+        constexpr int kDoubleClickMovePx = 4;
+        if (_hasLastSurfaceClick && now >= _lastSurfaceClick.time &&
+            now - _lastSurfaceClick.time <= maxDoubleClickMs &&
+            std::abs(point.x - _lastSurfaceClick.point.x) <= kDoubleClickMovePx &&
+            std::abs(point.y - _lastSurfaceClick.point.y) <= kDoubleClickMovePx) {
+            _hasLastSurfaceClick = false;
+            toggleMaximizeRestore();
+            return;
+        }
+        _lastSurfaceClick = SurfaceClick{point, now};
+        _hasLastSurfaceClick = true;
+    }
+
+    void beginSurfaceMouseDown(HWND hwnd, POINT clientPoint) {
+        _surfaceMouseDown = true;
+        _surfaceMouseMoved = false;
+        _surfaceDownScreen = clientPoint;
+        ClientToScreen(hwnd, &_surfaceDownScreen);
+        GetWindowRect(hwnd, &_surfaceDownWindowRect);
+        SetCapture(hwnd);
+    }
+
+    void updateSurfaceDrag(HWND hwnd, POINT clientPoint) {
+        if (!_surfaceMouseDown || IsZoomed(hwnd)) {
+            return;
+        }
+        POINT screenPoint = clientPoint;
+        ClientToScreen(hwnd, &screenPoint);
+        const int dx = screenPoint.x - _surfaceDownScreen.x;
+        const int dy = screenPoint.y - _surfaceDownScreen.y;
+        constexpr int kDragThresholdPx = 4;
+        if (!_surfaceMouseMoved && std::abs(dx) <= kDragThresholdPx &&
+            std::abs(dy) <= kDragThresholdPx) {
+            return;
+        }
+        _surfaceMouseMoved = true;
+        SetWindowPos(hwnd,
+                     nullptr,
+                     _surfaceDownWindowRect.left + dx,
+                     _surfaceDownWindowRect.top + dy,
+                     0,
+                     0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    void finishSurfaceMouseUp(HWND hwnd, POINT clientPoint) {
+        const bool wasSurfaceMouseDown = _surfaceMouseDown;
+        const bool wasDrag = _surfaceMouseMoved;
+        _surfaceMouseDown = false;
+        _surfaceMouseMoved = false;
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
+        if (!wasSurfaceMouseDown || wasDrag) {
+            _hasLastSurfaceClick = false;
+            return;
+        }
+        handleSurfaceClick(hwnd, clientPoint);
     }
 
     void updateFpsOverlay() {
@@ -369,12 +533,25 @@ private:
                     self->toggleMaximizeRestore();
                     return 0;
                 case kOverlayButtonStop:
-                    self->requestStopCasting();
+                    if (self->isProductMode()) {
+                        self->requestEndSession();
+                    } else {
+                        self->requestStopCasting();
+                    }
                     return 0;
                 default:
                     break;
                 }
             }
+            return 0;
+        case WM_LBUTTONDOWN:
+            self->beginSurfaceMouseDown(hwnd, POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+            return 0;
+        case WM_MOUSEMOVE:
+            self->updateSurfaceDrag(hwnd, POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+            return 0;
+        case WM_LBUTTONUP:
+            self->finishSurfaceMouseUp(hwnd, POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
             return 0;
         case WM_SIZE:
             self->resizeChild();
@@ -389,6 +566,11 @@ private:
         case kUpdateMutedMessage:
             self->_muted.store(wParam != 0);
             self->_controls.updateMuted(wParam != 0);
+            return 0;
+        case kUpdateOverlayModeMessage:
+            self->_overlayMode.store(static_cast<OverlayMode>(wParam));
+            self->_controls.setMode(static_cast<OverlayMode>(wParam));
+            self->resizeChild();
             return 0;
         case WM_GETMINMAXINFO:
             if (lParam != 0) {
@@ -417,7 +599,11 @@ private:
                     ShowWindow(hwnd, SW_RESTORE);
                     self->_controls.updateMaximized(false);
                 } else {
-                    self->requestStopCasting();
+                    if (self->isProductMode()) {
+                        self->requestEndSession();
+                    } else {
+                        self->requestStopCasting();
+                    }
                 }
                 return 0;
             }
@@ -430,6 +616,7 @@ private:
             std::lock_guard<std::mutex> lock(self->_mutex);
             self->_mainHwnd = nullptr;
             self->_videoHwnd = nullptr;
+            self->_windowReady = false;
         }
             self->_running.store(false);
             PostQuitMessage(0);
@@ -540,6 +727,7 @@ private:
             if (!_controls.create(mainHwnd, instance)) {
                 logLine(_log, "renderer overlay: controls window creation failed");
             } else {
+                _controls.setMode(_overlayMode.load());
                 _controls.updateMuted(_muted.load());
             }
             if (!_stats.create(mainHwnd, instance)) {
@@ -588,6 +776,11 @@ private:
         if (IsZoomed(hwnd)) {
             return HTCLIENT;
         }
+        POINT clientPoint = screenPoint;
+        ScreenToClient(hwnd, &clientPoint);
+        if (isProductMode() && pointInTopRightDebugHotZone(hwnd, clientPoint)) {
+            return HTCLIENT;
+        }
         RECT window{};
         GetWindowRect(hwnd, &window);
         constexpr int border = 8;
@@ -620,7 +813,7 @@ private:
         if (bottom) {
             return HTBOTTOM;
         }
-        return HTCAPTION;
+        return HTCLIENT;
     }
 
     void paint(HWND hwnd) {
@@ -685,8 +878,10 @@ private:
     std::atomic_bool _running{false};
     std::atomic_bool _hasPresentedVideo{false};
     std::atomic_bool _stopCastingRequested{false};
+    std::atomic_bool _endSessionRequested{false};
     std::atomic_bool _openStreamsRequested{false};
     std::atomic_bool _muted{false};
+    std::atomic<OverlayMode> _overlayMode{OverlayMode::Product};
     std::thread _thread;
     mutable std::mutex _mutex;
     std::condition_variable _readyCv;
@@ -699,8 +894,20 @@ private:
     StatsOverlay _stats;
     std::function<bool()> _toggleMuted;
     std::function<bool()> _isMuted;
+    std::function<void(OverlayMode)> _onOverlayModeChanged;
     std::uint64_t _lastFpsCount = 0;
     ULONGLONG _lastFpsTick = 0;
+    struct SurfaceClick {
+        POINT point{};
+        ULONGLONG time = 0;
+    };
+    SurfaceClick _lastSurfaceClick{};
+    bool _hasLastSurfaceClick = false;
+    std::deque<ULONGLONG> _hotCornerClickTimes;
+    bool _surfaceMouseDown = false;
+    bool _surfaceMouseMoved = false;
+    POINT _surfaceDownScreen{};
+    RECT _surfaceDownWindowRect{};
 
     std::mutex _streamMutex;
     std::uint32_t _streamId = 0;

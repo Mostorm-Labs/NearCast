@@ -29,9 +29,9 @@ struct HidAppOptions {
     std::wstring path;
     std::wstring serial;
     std::wstring dumpDir;
-    UINT32 vid = 0;
-    UINT32 pid = 0;
-    UINT32 usagePage = 0;
+    UINT32 vid = 0x0581;
+    UINT32 pid = 0x2581;
+    UINT32 usagePage = 0x0081;
     UINT32 usage = 0;
     UINT32 reportId = 0x05;
     UINT32 inputReportSize = 255;
@@ -39,19 +39,19 @@ struct HidAppOptions {
     UINT32 readBufferSize = 4096;
     UINT32 maxReportsPerPoll = 32;
     UINT32 timeoutMs = 5000;
-    UINT32 websocketPort = 0;
+    UINT32 websocketPort = 7010;
     UINT32 audioSampleRate = 48000;
     UINT32 audioChannels = 1;
     bool enableVideo = true;
     bool enableAudio = true;
     bool startMuted = false;
     bool enableOverlay = true;
-    bool autoKeyframeOnDrop = false;
+    bool autoKeyframeOnDrop = true;
     HidH264FeedMode h264FeedMode = HidH264FeedMode::StreamChunk;
 };
 
 struct AppOptions {
-    AppSourceMode sourceMode = AppSourceMode::Uvc;
+    AppSourceMode sourceMode = AppSourceMode::Hid;
     std::wstring uvcMatch;
     std::wstring uacMatch;
     VideoBackend videoBackend = VideoBackend::SourceReader;
@@ -78,6 +78,6 @@ private:
     std::unique_ptr<HidAxtpRuntimeHost> hidHost_;
     std::unique_ptr<AirPlayReceiverHost> airPlayHost_;
     std::unique_ptr<MainWindow> mainWindow_;
-    AppSourceMode sourceMode_ = AppSourceMode::Uvc;
+    AppSourceMode sourceMode_ = AppSourceMode::Hid;
     bool initialized_ = false;
 };

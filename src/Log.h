@@ -6,7 +6,7 @@
 
 namespace Log {
 
-void Initialize();
+void Initialize(bool enableFileLogging = false);
 void Shutdown();
 std::wstring FilePath();
 void Checkpoint(const wchar_t* format, ...);

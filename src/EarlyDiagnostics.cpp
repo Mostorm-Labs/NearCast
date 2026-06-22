@@ -9,6 +9,7 @@
 namespace {
 
 wchar_t g_lastCheckpoint[512] = L"process startup";
+bool g_fileLoggingEnabled = false;
 
 std::wstring ModuleFileName()
 {
@@ -140,6 +141,11 @@ std::wstring EarlyDumpPath()
 
 namespace EarlyDiagnostics {
 
+void SetFileLoggingEnabled(bool enabled)
+{
+    g_fileLoggingEnabled = enabled;
+}
+
 void Write(const wchar_t* message)
 {
     SYSTEMTIME now = {};
@@ -162,6 +168,10 @@ void Write(const wchar_t* message)
 
     OutputDebugStringW(line);
     OutputDebugStringW(L"\r\n");
+
+    if (!g_fileLoggingEnabled) {
+        return;
+    }
 
     const std::wstring path = EarlyTracePath();
     HANDLE file = CreateFileW(
@@ -304,9 +314,11 @@ LONG WINAPI UnhandledExceptionFilter(EXCEPTION_POINTERS* exceptionPointers)
         WriteFormat(L"Early unhandled exception: <no exception record> lastCheckpoint='%s'", LastCheckpoint());
     }
 
-    const std::wstring dumpPath = WriteMiniDump(exceptionPointers);
-    if (!dumpPath.empty()) {
-        WriteFormat(L"Early minidump created: %s", dumpPath.c_str());
+    if (g_fileLoggingEnabled) {
+        const std::wstring dumpPath = WriteMiniDump(exceptionPointers);
+        if (!dumpPath.empty()) {
+            WriteFormat(L"Early minidump created: %s", dumpPath.c_str());
+        }
     }
 
     return EXCEPTION_EXECUTE_HANDLER;

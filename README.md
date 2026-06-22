@@ -18,7 +18,7 @@ Audio:
 UAC PCM -> WASAPI capture -> WASAPI render
 ```
 
-The default video path uses Media Foundation Source Reader with an `IMFDXGIDeviceManager`, asks Windows to decode the UVC H.264 stream to NV12 DXVA-backed D3D11 textures, converts/scales through the D3D11 VideoProcessor, and presents through a DXGI swap chain bound to the child `HWND`. This is the working path for the tested `Wireless transceiver NA20` device. The Capture Engine preview path is still available with `--video-backend capture`, but it is treated as experimental because some UVC driver stacks fail or stay blank even when Source Reader can pull frames.
+The UVC diagnostic path uses Media Foundation Source Reader with an `IMFDXGIDeviceManager`, asks Windows to decode the UVC H.264 stream to NV12 DXVA-backed D3D11 textures, converts/scales through the D3D11 VideoProcessor, and presents through a DXGI swap chain bound to the child `HWND`. This is the working path for the tested `Wireless transceiver NA20` device. The Capture Engine preview path is still available with `--source uvc --video-backend capture`, but it is treated as experimental because some UVC driver stacks fail or stay blank even when Source Reader can pull frames.
 
 The audio path captures PCM from the selected UAC endpoint and writes it to the default render endpoint. Muting does not stop or reopen the capture device; the relay keeps draining capture buffers and writes silence to render.
 
@@ -56,55 +56,73 @@ The opt-in path builds the forked UxPlay `llhttp`, `playfair`, `mongoose`, AirPl
 
 AirPlay builds require the GStreamer official MSVC x86_64 SDK, OpenSSL, libplist, and Bonjour SDK. Set `GSTREAMER_1_0_ROOT_MSVC_X86_64` to the GStreamer SDK root and set `DNSSD_ROOT_DIR` if Bonjour is not installed under `C:\Program Files\Bonjour SDK`. OpenSSL and libplist are expected through vcpkg/CMake packages or pkg-config metadata.
 
-After pulling changes, rebuild the existing build tree or delete it and configure again. The app logs `nearcast build git='...'` at startup; use that line to confirm the running executable contains the expected commit.
+After pulling changes, rebuild the existing build tree or delete it and configure again. When launched with `--log`, the app logs `nearcast build git='...'` at startup; use that line to confirm the running executable contains the expected commit.
 
 ## Run
 
-Run with default device selection:
+Run the default HID AXTP receiver path:
 
 ```bat
 build\Release\nearcast.exe
 ```
 
+The default startup path is equivalent to the current lab HID target plus WebSocket control and keyframe recovery:
+
+```bat
+build\Release\nearcast.exe --source hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 --hid-ws-port 7010 --hid-auto-keyframe-on-drop
+```
+
+Run with file logging enabled while diagnosing startup or media issues:
+
+```bat
+build\Release\nearcast.exe --log
+```
+
+Print the current build version without starting the receiver:
+
+```bat
+build\Release\nearcast.exe --version
+```
+
 Run through the PowerShell launcher when checking whether Windows can start the process and create the app log:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -ExePath .\build\Release\nearcast.exe
+powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -ExePath .\build\Release\nearcast.exe --log
 ```
 
 From a release zip, run the same script beside `nearcast.exe`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1
+powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log
 ```
 
 Pass app arguments directly after the script options:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --video-backend self-test
+powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --source uvc --video-backend self-test
 ```
 
-Run with substring matching:
+Run the UVC/UAC diagnostic path with substring matching:
 
 ```bat
-build\Release\nearcast.exe --uvc-match "camera name" --uac-match "audio name"
+build\Release\nearcast.exe --source uvc --uvc-match "camera name" --uac-match "audio name"
 ```
 
 `--uvc-match` is matched case-insensitively against the UVC friendly name and symbolic link. `--uac-match` is matched case-insensitively against the UAC friendly name and device id. If a match argument is omitted or empty, the first active endpoint of that type is selected.
 
-Run the AXTP HID receiver path:
+Run the AXTP HID receiver path with explicit overrides:
 
 ```bat
-build\Release\nearcast.exe --hid-debug
-build\Release\nearcast.exe --source hid --vid 0x0581 --pid 0x2581 --usage-page 0x81
 build\Release\nearcast.exe --source hid --hid-vid 0x1234 --hid-pid 0x5678 --hid-usage-page 0x81
-build\Release\nearcast.exe --source hid --hid-path "\\?\hid#..." --hid-ws-port 7010
-build\Release\nearcast.exe --hid-debug --hid-auto-keyframe-on-drop
+build\Release\nearcast.exe --source hid --hid-path "\\?\hid#..."
+build\Release\nearcast.exe --hid-ws-port 7011
+build\Release\nearcast.exe --hid-ws-port 0
+build\Release\nearcast.exe --hid-no-auto-keyframe-on-drop
 ```
 
-HID mode uses the bundled `axtp-cpp-runtime` dependency for HID transport, AXTP framing, RPC, STREAM payloads, and optional WebSocket JSON-RPC control. `--hid-debug` is a shortcut for the current lab receiver target: `--source hid --vid 0x0581 --pid 0x2581 --usage-page 0x81`. `--usage-page`/`--usage` are passed into the AXTP runtime layer, which resolves the matching HID interface path before opening; this avoids copying the long `\\?\hid#...` path when several interfaces share the same VID/PID. The same runtime filtering is available to the v0.8 `axtpctl` single CLI, for example `axtpctl -t hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 list-hid` and `axtpctl -t hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 handshake`.
+HID mode uses the bundled `axtp-cpp-runtime` dependency for HID transport, AXTP framing, RPC, STREAM payloads, and WebSocket JSON-RPC control. The current lab receiver target is now the default: `--source hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 --hid-ws-port 7010`. `--hid-debug` remains accepted as a compatibility shortcut for that same target. `--usage-page`/`--usage` are passed into the AXTP runtime layer, which resolves the matching HID interface path before opening; this avoids copying the long `\\?\hid#...` path when several interfaces share the same VID/PID. The same runtime filtering is available to the v0.8 `axtpctl` single CLI, for example `axtpctl -t hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 list-hid` and `axtpctl -t hid --vid 0x0581 --pid 0x2581 --usage-page 0x81 handshake`.
 
-On startup it opens the AXTP session, sends `video.openStream` followed by `audio.openStream`, and routes H.264/AAC chunks through the product `MediaCore` before Media Foundation/D3D11/WASAPI render. `MediaCore` adds the v1 bounded video queue, 80 ms cursor clock mapping, late-frame drop stats, queue-depth snapshots, last audio/video age reporting, and A/V cursor delta reporting. The HID runtime logs device enumeration, explicit state transitions, rate-limited report trace warnings, and one-second aggregate transport/AXTP/MediaCore stats. WebSocket v1 only registers generated AXTP standard methods such as `device.getInfo`, `video.openStream`, `audio.openStream`, close/state/capability methods, and `video.requestKeyFrame`; product-private methods are intentionally not exposed. Useful HID options include `--hid-debug`, `--hid-path`, `--hid-serial`, `--vid`/`--hid-vid`, `--pid`/`--hid-pid`, `--usage-page`/`--hid-usage-page`, `--usage`/`--hid-usage`, `--hid-report-id`, `--hid-input-report-size`, `--hid-output-report-size`, `--hid-read-buffer-size`, `--hid-timeout-ms`, `--hid-h264-feed-mode stream-chunk|annexb-access-unit`, `--hid-no-audio`, `--hid-muted`, `--hid-ws-port`, and `--hid-auto-keyframe-on-drop`. The keyframe recovery option is disabled by default; when enabled, a burst of at least five queue/late drops in a one-second stats window requests `video.requestKeyFrame` with reason `drop-burst`, with a one-second debounce.
+On startup it opens the AXTP session, sends `video.openStream` followed by `audio.openStream`, and routes H.264/AAC chunks through the product `MediaCore` before Media Foundation/D3D11/WASAPI render. `MediaCore` adds the v1 bounded video queue, 80 ms cursor clock mapping, late-frame drop stats, queue-depth snapshots, last audio/video age reporting, and A/V cursor delta reporting. With `--log`, the HID runtime logs device enumeration, explicit state transitions, rate-limited report trace warnings, and one-second aggregate transport/AXTP/MediaCore stats. WebSocket v1 only registers generated AXTP standard methods such as `device.getInfo`, `video.openStream`, `audio.openStream`, close/state/capability methods, and `video.requestKeyFrame`; product-private methods are intentionally not exposed. Useful HID options include `--log`, `--hid-debug`, `--hid-path`, `--hid-serial`, `--vid`/`--hid-vid`, `--pid`/`--hid-pid`, `--usage-page`/`--hid-usage-page`, `--usage`/`--hid-usage`, `--hid-report-id`, `--hid-input-report-size`, `--hid-output-report-size`, `--hid-read-buffer-size`, `--hid-timeout-ms`, `--hid-h264-feed-mode stream-chunk|annexb-access-unit`, `--hid-no-audio`, `--hid-muted`, `--hid-ws-port`, `--hid-auto-keyframe-on-drop`, and `--hid-no-auto-keyframe-on-drop`. The keyframe recovery option is enabled by default; when a burst of at least five queue/late drops occurs in a one-second stats window, nearcast requests `video.requestKeyFrame` with reason `drop-burst`, with a one-second debounce. Set `--hid-no-auto-keyframe-on-drop` while diagnosing encoder churn or recovery behavior.
 
 Run the AirPlay receiver path:
 
@@ -116,22 +134,22 @@ build\Release\nearcast.exe --source airplay --airplay-no-audio --airplay-video-s
 build\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-debug
 ```
 
-In the default build, AirPlay mode remains a scaffold and exits with `ERROR_NOT_SUPPORTED`. When configured with `-DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` and all required dependencies are present, `--source airplay` starts the embedded UxPlay runtime in process and keeps UxPlay's original GStreamer renderer path, defaulting to `d3d11videosink`. UxPlay logs are bridged into the normal nearcast log file, including GStreamer initialization, RAOP/DNSSD registration, client connect/disconnect, first audio/video stream data, and shutdown. `--airplay-debug` maps to UxPlay's debug logging and should only be used while diagnosing AirPlay discovery or playback. The first AirPlay slice lets UxPlay/GStreamer create its own video window; nearcast's native D3D11 window and three-button overlay are not used for AirPlay yet.
+In the default build, AirPlay mode remains a scaffold and exits with `ERROR_NOT_SUPPORTED`. When configured with `-DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` and all required dependencies are present, `--source airplay` starts the embedded UxPlay runtime in process and keeps UxPlay's original GStreamer renderer path, defaulting to `d3d11videosink`. With `--log`, UxPlay logs are bridged into the normal nearcast log file, including GStreamer initialization, RAOP/DNSSD registration, client connect/disconnect, first audio/video stream data, and shutdown. `--airplay-debug` maps to UxPlay's debug logging and should only be used while diagnosing AirPlay discovery or playback. The first AirPlay slice lets UxPlay/GStreamer create its own video window; nearcast's native D3D11 window and three-button overlay are not used for AirPlay yet.
 
 Video diagnostics:
 
 ```bat
-build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 "
-build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 25
-build\Release\nearcast.exe --uvc-match "camera name" --video-backend capture --preview-sink default
-build\Release\nearcast.exe --uvc-match "camera name" --video-backend capture --video-format auto --preview-sink default
-build\Release\nearcast.exe --uvc-match "camera name" --video-backend capture --preview-sink add-stream
-build\Release\nearcast.exe --uvc-match "camera name" --video-backend capture --preview-sink rgb32
-build\Release\nearcast.exe --video-backend self-test
-build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 25 --no-overlay
+build\Release\nearcast.exe --source uvc --uvc-match "Wireless transceiver NA20 "
+build\Release\nearcast.exe --source uvc --uvc-match "Wireless transceiver NA20 " --video-fps 25
+build\Release\nearcast.exe --source uvc --uvc-match "camera name" --video-backend capture --preview-sink default
+build\Release\nearcast.exe --source uvc --uvc-match "camera name" --video-backend capture --video-format auto --preview-sink default
+build\Release\nearcast.exe --source uvc --uvc-match "camera name" --video-backend capture --preview-sink add-stream
+build\Release\nearcast.exe --source uvc --uvc-match "camera name" --video-backend capture --preview-sink rgb32
+build\Release\nearcast.exe --source uvc --video-backend self-test
+build\Release\nearcast.exe --source uvc --uvc-match "Wireless transceiver NA20 " --video-fps 25 --no-overlay
 ```
 
-`--video-backend source-reader` is the default and uses Source Reader to request NV12 DXVA output before presenting frames through the D3D11 VideoProcessor and swap chain. `--video-backend capture` uses Media Foundation Capture Engine preview and is kept as an optional compatibility experiment. `--video-backend self-test` does not open any device; it only paints animated color bars into the video HWND to verify Win32 presentation. `--video-format h264` is the default and selects an H.264 native UVC type when present. `--video-format auto` leaves the current device media type untouched and lets the selected backend choose. `--video-fps 25` optionally prefers a native UVC media type whose `MF_MT_FRAME_RATE` is close to 25 fps, forces `25/1` as the D3D11 VideoProcessor frame-rate metadata, and caps Source Reader presentation to 25 fps while still consuming extra samples. `--no-overlay` disables the FPS overlay and floating right-side controls so DWM/presentation impact from overlay child windows can be A/B tested. If no matching UVC type is found, the app logs the miss, falls back to the previous media-type selection behavior, and still uses the requested renderer metadata and presentation cap. `--preview-sink default` is the default Capture Engine mode and only calls `SetRenderHandle`; `add-stream` and `rgb32` are diagnostic modes for driver stacks that need explicit preview sink configuration.
+`--video-backend source-reader` is the default and uses Source Reader to request NV12 DXVA output before presenting frames through the D3D11 VideoProcessor and swap chain. `--video-backend capture` uses Media Foundation Capture Engine preview and is kept as an optional compatibility experiment. `--video-backend self-test` does not open any device; it only paints animated color bars into the video HWND to verify Win32 presentation. `--video-format h264` is the default and selects an H.264 native UVC type when present. `--video-format auto` leaves the current device media type untouched and lets the selected backend choose. `--video-fps 25` optionally prefers a native UVC media type whose `MF_MT_FRAME_RATE` is close to 25 fps, forces `25/1` as the D3D11 VideoProcessor frame-rate metadata, and caps Source Reader presentation to 25 fps while still consuming extra samples. `--no-overlay` disables the FPS overlay and floating right-side controls so DWM/presentation impact from overlay child windows can be A/B tested. If no matching UVC type is found, the app records the miss when `--log` is enabled, falls back to the previous media-type selection behavior, and still uses the requested renderer metadata and presentation cap. `--preview-sink default` is the default Capture Engine mode and only calls `SetRenderHandle`; `add-stream` and `rgb32` are diagnostic modes for driver stacks that need explicit preview sink configuration.
 
 ## Implemented
 
@@ -145,7 +163,7 @@ build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 
 - Optional Media Foundation Capture Engine preview player.
 - WASAPI PCM capture-to-render relay.
 - Thread-safe mute state that keeps consuming capture data.
-- OutputDebugStringW plus local UTF-8 file logging for device discovery, startup checkpoints, handles, formats, and HRESULT failures.
+- OutputDebugStringW plus opt-in local UTF-8 file logging via `--log` for device discovery, startup checkpoints, handles, formats, and HRESULT failures.
 - HID/AXTP diagnostics with runtime state checkpoints, HID report trace aggregation, one-second stream/render stats, and best-effort local stream close during shutdown.
 - AirPlay source-mode scaffold by default, plus opt-in embedded UxPlay runtime wiring with `--airplay-name`, `--airplay-pin`, `--airplay-password`, `--airplay-no-audio`, `--airplay-video-sink`, `--airplay-ws-port`, and `--airplay-debug`.
 - Forked UxPlay submodule pinned under `third_party/uxplay` for the planned MSVC in-process AirPlay migration.
@@ -154,22 +172,22 @@ build\Release\nearcast.exe --uvc-match "Wireless transceiver NA20 " --video-fps 
 
 - If the UAC capture format differs from the default render mix format, the relay uses the Windows Audio Resampler DSP through Media Foundation. This covers common PCM/float sample-rate and channel-count differences, such as 16 kHz mono capture to 48 kHz stereo render.
 - Some UVC H.264 devices may not preview directly through Capture Engine on every driver stack. Use the default Source Reader backend for those devices.
-- The Source Reader renderer now requests DXVA-backed NV12 D3D11 surfaces. If a driver or decoder stack returns system-memory samples instead of `IMFDXGIBuffer`, the app logs that zero-copy is not active and fails the path so the issue is visible.
+- The Source Reader renderer now requests DXVA-backed NV12 D3D11 surfaces. If a driver or decoder stack returns system-memory samples instead of `IMFDXGIBuffer`, the app records that zero-copy is not active when `--log` is enabled and fails the path so the issue is visible.
 - AirPlay mode is disabled in the default build. `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` links an embedded UxPlay runtime, but it is still the first in-process slice: UxPlay global state has not yet been fully converted into a reusable per-instance context, packaging of GStreamer/OpenSSL/libplist/Bonjour runtime files is still pending, and AirPlay rendering still uses UxPlay's own GStreamer window.
 
 ## Troubleshooting
 
-- `Run-nearcast-Diagnostics.ps1` prints shell-side startup evidence before the app logger can run: the resolved exe path, SHA-256, process creation result, exit code, common VC++/Media Foundation/D3D DLL probes, new log candidates, and the tail of the newest app log. It also enables Windows Error Reporting LocalDumps for `nearcast.exe` under a writable `dumps` directory. If the process exits with `0xC0000135`, `0xC000007B`, or `0xC0000142` and no app log appears, Windows likely failed while loading dependencies before `wWinMain`. If it exits with `0xC0000005`, share the printed `.dmp` path for native crash analysis.
-- The app writes a UTF-8 diagnostic log on startup beside `nearcast.exe`: `nearcast-YYYYMMDD-HHMMSS-PID.log`. If that cannot be opened, it falls back to `%LOCALAPPDATA%\nearcast\logs`, then the system temp directory. Ordinary log writes do not flush the file synchronously; a background flusher flushes about every 5 seconds, while checkpoints, crashes, and shutdown still force a flush. The first log line also prints the chosen path to Visual Studio Output. Startup checkpoints include window handles, device activation, Source Reader/Capture Engine setup, D3D11 swap-chain creation, first paint, first sample, and first present. If the process exits because of an unhandled exception or `std::terminate`, the last log lines include the last checkpoint reached before the failure.
+- `Run-nearcast-Diagnostics.ps1` prints shell-side startup evidence before the app logger can run: the resolved exe path, SHA-256, process creation result, exit code, common VC++/Media Foundation/D3D DLL probes, new log candidates, and the tail of the newest app log when `--log` is passed through to the app. It also enables Windows Error Reporting LocalDumps for `nearcast.exe` under a writable `dumps` directory. If the process exits with `0xC0000135`, `0xC000007B`, or `0xC0000142` and no app log appears even with `--log`, Windows likely failed while loading dependencies before `wWinMain`. If it exits with `0xC0000005`, share the printed `.dmp` path for native crash analysis.
+- By default, the app does not create nearcast log files. With `--log`, it writes a UTF-8 diagnostic log beside `nearcast.exe`: `nearcast-YYYYMMDD-HHMMSS-PID.log`. If that cannot be opened, it falls back to `%LOCALAPPDATA%\nearcast\logs`, then the system temp directory. Ordinary log writes do not flush the file synchronously; a background flusher flushes about every 5 seconds, while checkpoints, crashes, and shutdown still force a flush. The first log line also prints the chosen path to Visual Studio Output. Startup checkpoints include window handles, device activation, Source Reader/Capture Engine setup, D3D11 swap-chain creation, first paint, first sample, and first present. If the process exits because of an unhandled exception or `std::terminate`, the last log lines include the last checkpoint reached before the failure.
 - For sharp 1080p output, the app enables Per-Monitor DPI awareness and asks the main window to match the native decoded video size. Check the log for `SourceReader D3D11 video processor created: input=1920x1080 ... output=1920x1080 scale=1:1`. If the log says `scale=resample`, the current window or monitor size is still forcing scaling.
 - `CoCreateInstance(CLSID_MFCaptureEngine) failed: 0x80004002 (No such interface supported)` means the app could not obtain `IMFCaptureEngine` before opening the UVC device. The code now first tries `IMFCaptureEngineClassFactory::CreateInstance`, then falls back to direct `CLSID_MFCaptureEngine` creation and logs both HRESULT values.
 - If Capture Engine creation still fails, verify the machine is a full Windows 10/11 desktop install with Media Foundation components available. Windows N/KN editions may require the Media Feature Pack.
 - If Capture Engine creation succeeds but `IMFCaptureEngine::Initialize` fails, investigate device selection, camera privacy settings, device occupation by another process, UVC driver behavior, and supported media types.
-- If the window stays blank, first run `--video-backend self-test`. If the animated color bars are not visible, the issue is in the launched binary, window parenting, or Win32 presentation path rather than UVC decode. If self-test works, try `--video-backend source-reader`; it should first paint colored diagnostic bars and then log decoded frames.
+- If the UVC window stays blank, first run `--source uvc --video-backend self-test`. If the animated color bars are not visible, the issue is in the launched binary, window parenting, or Win32 presentation path rather than UVC decode. If self-test works, try `--source uvc --video-backend source-reader`; it should first paint colored diagnostic bars and then log decoded frames.
 - For deeper Media Foundation diagnostics, run:
 
 ```bat
-mftrace -log mftrace.txt build\Release\nearcast.exe --uvc-match "your device"
+mftrace -log mftrace.txt build\Release\nearcast.exe --source uvc --uvc-match "your device"
 ```
 
 ## Performance Principles

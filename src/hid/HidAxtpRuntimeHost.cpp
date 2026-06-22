@@ -1,0 +1,1546 @@
+#include "hid/HidAxtpRuntimeHost.h"
+
+#include "Log.h"
+
+#include <windows.h>
+
+#ifdef ERROR
+#undef ERROR
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <random>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "media/MediaCore.h"
+#include "core/protocol/generated/registry_lookup.h"
+#include "core/protocol/wire/websocket_json_rpc/outbound/json_rpc_encoder.hpp"
+#include "core/runtime/broker/basic_broker.hpp"
+#include "core/runtime/endpoint/axtp_endpoint.hpp"
+#include "profiles/media/media_host.hpp"
+#include "transports/hidapi/hid_transport.hpp"
+#include "transports/websocket/ix/websocket_transport.hpp"
+#include "json_rpc/websocket_json_rpc_adapter.hpp"
+
+namespace {
+
+std::wstring Widen(std::string_view value)
+{
+    if (value.empty()) {
+        return {};
+    }
+
+    const int required = MultiByteToWideChar(
+        CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0);
+    if (required <= 0) {
+        return std::wstring(value.begin(), value.end());
+    }
+
+    std::wstring output(static_cast<size_t>(required), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, value.data(), static_cast<int>(value.size()), output.data(), required);
+    return output;
+}
+
+std::string Narrow(const std::wstring& value)
+{
+    if (value.empty()) {
+        return {};
+    }
+
+    const int required = WideCharToMultiByte(
+        CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (required <= 0) {
+        std::string fallback;
+        fallback.reserve(value.size());
+        for (const wchar_t ch : value) {
+            fallback.push_back(ch >= 0x20 && ch <= 0x7E ? static_cast<char>(ch) : '?');
+        }
+        return fallback;
+    }
+
+    std::string output(static_cast<size_t>(required), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, value.data(), static_cast<int>(value.size()), output.data(), required, nullptr, nullptr);
+    return output;
+}
+
+void LogUtf8(std::string_view line)
+{
+    const std::wstring wide = Widen(line);
+    Log::Write(L"%s", wide.c_str());
+}
+
+const char* ErrorName(axtp::ErrorCode code)
+{
+    const auto* descriptor = axtp::RegistryLookup::errorByCode(code);
+    return descriptor != nullptr ? descriptor->name : "UNKNOWN_ERROR";
+}
+
+std::uint32_t GenerateRandomSeed()
+{
+    std::random_device device;
+    const auto high = static_cast<std::uint32_t>(device()) << 16U;
+    const auto low = static_cast<std::uint32_t>(device()) & 0xFFFFU;
+    const auto seed = high ^ low;
+    return seed == 0 ? 0x12345678U : seed;
+}
+
+std::string BytesToString(const axtp::Bytes& bytes)
+{
+    return std::string(bytes.begin(), bytes.end());
+}
+
+axtp::Bytes BytesFromString(std::string_view text)
+{
+    return axtp::Bytes(text.begin(), text.end());
+}
+
+nlohmann::json JsonFromBytesOrObject(const axtp::Bytes& bytes)
+{
+    if (bytes.empty()) {
+        return nlohmann::json::object();
+    }
+    try {
+        auto parsed = nlohmann::json::parse(BytesToString(bytes));
+        return parsed.is_object() ? parsed : nlohmann::json::object();
+    } catch (const std::exception&) {
+        return nlohmann::json::object();
+    }
+}
+
+std::uint32_t JsonU32Or(const nlohmann::json& body, const char* key, std::uint32_t fallback)
+{
+    if (!body.is_object() || !body.contains(key)) {
+        return fallback;
+    }
+    const auto& value = body[key];
+    if (value.is_number_unsigned()) {
+        return value.get<std::uint32_t>();
+    }
+    if (value.is_number_integer()) {
+        const auto signedValue = value.get<std::int64_t>();
+        return signedValue > 0 ? static_cast<std::uint32_t>(signedValue) : fallback;
+    }
+    return fallback;
+}
+
+std::string JsonStringOr(const nlohmann::json& body, const char* key, std::string fallback)
+{
+    if (!body.is_object() || !body.contains(key) || !body[key].is_string()) {
+        return fallback;
+    }
+    return body[key].get<std::string>();
+}
+
+nearcast::media::H264FeedMode ToRenderFeedMode(HidH264FeedMode mode)
+{
+    return mode == HidH264FeedMode::AnnexBAccessUnit
+        ? nearcast::media::H264FeedMode::AnnexBAccessUnit
+        : nearcast::media::H264FeedMode::StreamChunk;
+}
+
+const char* DefaultSourceForKind(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Video ? "wireless_cast" : "wireless_cast_audio";
+}
+
+std::uint16_t SourceStateMethodIdForKind(axtp::mediahost::MediaKind kind)
+{
+    return static_cast<std::uint16_t>(kind == axtp::mediahost::MediaKind::Video
+            ? axtp::MethodId::VideoGetStreamSourceState
+            : axtp::MethodId::AudioGetStreamSourceState);
+}
+
+const char* SourceStateMethodNameForKind(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Video
+        ? "video.getStreamSourceState"
+        : "audio.getStreamSourceState";
+}
+
+std::uint16_t CapabilitiesMethodIdForKind(axtp::mediahost::MediaKind kind)
+{
+    return static_cast<std::uint16_t>(kind == axtp::mediahost::MediaKind::Video
+            ? axtp::MethodId::VideoGetStreamCapabilities
+            : axtp::MethodId::AudioGetStreamCapabilities);
+}
+
+const char* CapabilitiesMethodNameForKind(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Video
+        ? "video.getStreamCapabilities"
+        : "audio.getStreamCapabilities";
+}
+
+std::uint16_t SourceStateEventIdForKind(axtp::mediahost::MediaKind kind)
+{
+    return static_cast<std::uint16_t>(kind == axtp::mediahost::MediaKind::Video
+            ? axtp::EventId::VideoStreamSourceStateChanged
+            : axtp::EventId::AudioStreamSourceStateChanged);
+}
+
+const char* SourceStateEventNameForKind(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Video
+        ? "video.streamSourceStateChanged"
+        : "audio.streamSourceStateChanged";
+}
+
+std::optional<axtp::mediahost::MediaKind> KindFromSourceStateEvent(std::uint16_t eventId)
+{
+    if (eventId == SourceStateEventIdForKind(axtp::mediahost::MediaKind::Video)) {
+        return axtp::mediahost::MediaKind::Video;
+    }
+    if (eventId == SourceStateEventIdForKind(axtp::mediahost::MediaKind::Audio)) {
+        return axtp::mediahost::MediaKind::Audio;
+    }
+    return std::nullopt;
+}
+
+struct AppReadyResult {
+    bool ok = false;
+    axtp::ErrorCode status = axtp::ErrorCode::RpcResponseTimeout;
+    std::string stage;
+    std::string sid;
+    std::uint32_t randomSeed = 0;
+};
+
+enum class HidRuntimeState {
+    Disconnected,
+    TransportOpening,
+    TransportOpen,
+    SessionOpening,
+    SessionOpen,
+    SourceWaiting,
+    VideoOpening,
+    VideoOpen,
+    AudioOpening,
+    AudioOpen,
+    Rendering,
+    Stopping,
+    Stopped,
+    Failed,
+};
+
+const char* StateName(HidRuntimeState state)
+{
+    switch (state) {
+    case HidRuntimeState::Disconnected:
+        return "disconnected";
+    case HidRuntimeState::TransportOpening:
+        return "transport-opening";
+    case HidRuntimeState::TransportOpen:
+        return "transport-open";
+    case HidRuntimeState::SessionOpening:
+        return "session-opening";
+    case HidRuntimeState::SessionOpen:
+        return "session-open";
+    case HidRuntimeState::SourceWaiting:
+        return "source-waiting";
+    case HidRuntimeState::VideoOpening:
+        return "video-opening";
+    case HidRuntimeState::VideoOpen:
+        return "video-open";
+    case HidRuntimeState::AudioOpening:
+        return "audio-opening";
+    case HidRuntimeState::AudioOpen:
+        return "audio-open";
+    case HidRuntimeState::Rendering:
+        return "rendering";
+    case HidRuntimeState::Stopping:
+        return "stopping";
+    case HidRuntimeState::Stopped:
+        return "stopped";
+    case HidRuntimeState::Failed:
+        return "failed";
+    }
+    return "unknown";
+}
+
+std::uint64_t DeltaCounter(std::uint64_t current, std::uint64_t previous)
+{
+    return current >= previous ? current - previous : 0;
+}
+
+double PerSecond(std::uint64_t delta, double elapsedSeconds)
+{
+    return elapsedSeconds > 0.0 ? static_cast<double>(delta) / elapsedSeconds : 0.0;
+}
+
+} // namespace
+
+struct HidAxtpRuntimeHost::Impl {
+    explicit Impl()
+        : mediaCore([](std::string_view line) { LogUtf8(line); })
+    {
+    }
+
+    struct RuntimeStatsSnapshot {
+        bool valid = false;
+        std::chrono::steady_clock::time_point time;
+        axtp::HidTransportStats hid;
+        axtp::mediahost::MediaStreamStats streams;
+        MediaCoreStats core;
+        std::uint64_t readTimeouts = 0;
+        std::uint64_t traceReadErrors = 0;
+        std::uint64_t traceWriteErrors = 0;
+        std::uint64_t traceDroppedReportIds = 0;
+    };
+
+    void SetState(HidRuntimeState next, std::string_view detail = {})
+    {
+        runtimeState = next;
+        std::ostringstream line;
+        line << "HID state=" << StateName(next);
+        if (!detail.empty()) {
+            line << " " << detail;
+        }
+        const auto text = line.str();
+        Log::Checkpoint(L"%s", Widen(text).c_str());
+    }
+
+    std::size_t ActiveStreamCount() const
+    {
+        return registry ? registry->activeStreamCount() : 0;
+    }
+
+    void LogFailure(std::string_view stage, axtp::ErrorCode status, std::string_view detail = {})
+    {
+        std::ostringstream detailLine;
+        detailLine << "stage=" << stage << " status=" << ErrorName(status)
+                   << " activeStreams=" << ActiveStreamCount();
+        if (!sid.empty()) {
+            detailLine << " sid=" << sid;
+        }
+        if (!detail.empty()) {
+            detailLine << " detail=" << detail;
+        }
+        SetState(HidRuntimeState::Failed, detailLine.str());
+    }
+
+    void LogHidDeviceCandidates() const
+    {
+        const auto devices = axtp::enumerateHidDevices(
+            static_cast<std::uint16_t>(options.vid),
+            static_cast<std::uint16_t>(options.pid));
+
+        std::ostringstream header;
+        header << "HID enumerate candidates count=" << devices.size()
+               << " filterVid=" << axtp::mediahost::toHexU32(options.vid)
+               << " filterPid=" << axtp::mediahost::toHexU32(options.pid)
+               << " filterUsagePage=" << axtp::mediahost::toHexU32(options.usagePage)
+               << " filterUsage=" << axtp::mediahost::toHexU32(options.usage);
+        if (!options.path.empty()) {
+            header << " requestedPath=" << Narrow(options.path);
+        }
+        if (!options.serial.empty()) {
+            header << " requestedSerial=" << Narrow(options.serial);
+        }
+        LogUtf8(header.str());
+
+        for (std::size_t index = 0; index < devices.size(); ++index) {
+            const auto& device = devices[index];
+            std::ostringstream line;
+            line << "HID candidate[" << index << "]"
+                 << " path=" << device.path
+                 << " vid=" << axtp::mediahost::toHexU32(device.vendorId)
+                 << " pid=" << axtp::mediahost::toHexU32(device.productId)
+                 << " serial=" << device.serialNumber
+                 << " manufacturer=" << device.manufacturer
+                 << " product=" << device.product
+                 << " usagePage=" << axtp::mediahost::toHexU32(device.usagePage)
+                 << " usage=" << axtp::mediahost::toHexU32(device.usage)
+                 << " interface=" << device.interfaceNumber
+                 << " bus=" << device.busType;
+            LogUtf8(line.str());
+        }
+    }
+
+    void OnHidReportTrace(const axtp::HidReportTrace& trace)
+    {
+        switch (trace.kind) {
+        case axtp::HidReportTraceKind::ReadTimeout: {
+            const auto total = traceReadTimeouts.fetch_add(1) + 1;
+            const auto consecutive = consecutiveReadTimeouts.fetch_add(1) + 1;
+            if (consecutive == 1 || (consecutive % 10) == 0) {
+                std::ostringstream line;
+                line << "HID trace read-timeout total=" << total
+                     << " consecutive=" << consecutive
+                     << " timeoutMs=" << trace.timeoutMs;
+                LogUtf8(line.str());
+            }
+            break;
+        }
+        case axtp::HidReportTraceKind::ReadError: {
+            consecutiveReadTimeouts.store(0);
+            const auto total = traceReadErrors.fetch_add(1) + 1;
+            if (total <= 5 || (total % 20) == 0) {
+                std::ostringstream line;
+                line << "HID trace read-error total=" << total
+                     << " timeoutMs=" << trace.timeoutMs
+                     << " message=" << trace.message;
+                LogUtf8(line.str());
+            }
+            break;
+        }
+        case axtp::HidReportTraceKind::WriteError: {
+            const auto total = traceWriteErrors.fetch_add(1) + 1;
+            if (total <= 5 || (total % 20) == 0) {
+                std::ostringstream line;
+                line << "HID trace write-error total=" << total
+                     << " size=" << trace.size
+                     << " message=" << trace.message;
+                LogUtf8(line.str());
+            }
+            break;
+        }
+        case axtp::HidReportTraceKind::DroppedReportId: {
+            consecutiveReadTimeouts.store(0);
+            const auto total = traceDroppedReportIds.fetch_add(1) + 1;
+            if (total <= 10 || (total % 50) == 0) {
+                std::ostringstream line;
+                line << "HID trace dropped-report-id total=" << total
+                     << " got=0x" << std::hex << std::uppercase << static_cast<unsigned int>(trace.reportId)
+                     << " expected=0x" << static_cast<unsigned int>(trace.expectedReportId)
+                     << std::dec << " size=" << trace.size;
+                LogUtf8(line.str());
+            }
+            break;
+        }
+        case axtp::HidReportTraceKind::ReadReport:
+        case axtp::HidReportTraceKind::AcceptedReport:
+            consecutiveReadTimeouts.store(0);
+            break;
+        case axtp::HidReportTraceKind::WriteFrame:
+        case axtp::HidReportTraceKind::WriteReport:
+            break;
+        }
+    }
+
+    RuntimeStatsSnapshot CaptureRuntimeStats(std::chrono::steady_clock::time_point now) const
+    {
+        RuntimeStatsSnapshot snapshot;
+        snapshot.valid = true;
+        snapshot.time = now;
+        if (transport) {
+            snapshot.hid = transport->stats();
+        }
+        if (registry) {
+            snapshot.streams = registry->stats();
+        }
+        snapshot.core = mediaCore.stats();
+        snapshot.readTimeouts = traceReadTimeouts.load();
+        snapshot.traceReadErrors = traceReadErrors.load();
+        snapshot.traceWriteErrors = traceWriteErrors.load();
+        snapshot.traceDroppedReportIds = traceDroppedReportIds.load();
+        return snapshot;
+    }
+
+    void LogRuntimeStats(std::chrono::steady_clock::time_point now)
+    {
+        auto current = CaptureRuntimeStats(now);
+        if (!lastRuntimeStats.valid) {
+            lastRuntimeStats = current;
+            return;
+        }
+
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            current.time - lastRuntimeStats.time).count();
+        const double elapsedSeconds = static_cast<double>(std::max<std::int64_t>(1, elapsedMs)) / 1000.0;
+
+        const auto videoDropDelta = DeltaCounter(
+            current.core.videoQueueDropped + current.core.videoLateDropped,
+            lastRuntimeStats.core.videoQueueDropped + lastRuntimeStats.core.videoLateDropped);
+
+        std::ostringstream line;
+        line << "HID runtime stats:"
+             << " state=" << StateName(runtimeState)
+             << " activeStreams=" << ActiveStreamCount()
+             << " hidReadRps=" << PerSecond(DeltaCounter(current.hid.readReports, lastRuntimeStats.hid.readReports), elapsedSeconds)
+             << " hidReadBps=" << PerSecond(DeltaCounter(current.hid.readBytes, lastRuntimeStats.hid.readBytes), elapsedSeconds)
+             << " hidAcceptedRps=" << PerSecond(DeltaCounter(current.hid.acceptedReports, lastRuntimeStats.hid.acceptedReports), elapsedSeconds)
+             << " hidQueued=" << current.hid.queuedReports
+             << " hidDroppedReportId/s=" << PerSecond(DeltaCounter(current.hid.droppedReportId, lastRuntimeStats.hid.droppedReportId), elapsedSeconds)
+             << " hidReadErr/s=" << PerSecond(DeltaCounter(current.hid.readErrors, lastRuntimeStats.hid.readErrors), elapsedSeconds)
+             << " hidWriteErr/s=" << PerSecond(DeltaCounter(current.hid.writeErrors, lastRuntimeStats.hid.writeErrors), elapsedSeconds)
+             << " hidTimeout/s=" << PerSecond(DeltaCounter(current.readTimeouts, lastRuntimeStats.readTimeouts), elapsedSeconds)
+             << " axtpVideoChunks/s=" << PerSecond(DeltaCounter(current.streams.videoChunks, lastRuntimeStats.streams.videoChunks), elapsedSeconds)
+             << " axtpAudioChunks/s=" << PerSecond(DeltaCounter(current.streams.audioChunks, lastRuntimeStats.streams.audioChunks), elapsedSeconds)
+             << " axtpVideoBps=" << PerSecond(DeltaCounter(current.streams.videoBytes, lastRuntimeStats.streams.videoBytes), elapsedSeconds)
+             << " axtpAudioBps=" << PerSecond(DeltaCounter(current.streams.audioBytes, lastRuntimeStats.streams.audioBytes), elapsedSeconds)
+             << " seqGaps/s=" << PerSecond(DeltaCounter(current.streams.seqGaps, lastRuntimeStats.streams.seqGaps), elapsedSeconds)
+             << " unknownChunks/s=" << PerSecond(DeltaCounter(current.streams.unknownChunks, lastRuntimeStats.streams.unknownChunks), elapsedSeconds)
+             << " coreRecvV/A=" << current.core.videoReceived << "/" << current.core.audioReceived
+             << " coreDeliverV/A=" << current.core.videoDelivered << "/" << current.core.audioDelivered
+             << " coreDropQueue/Late=" << current.core.videoQueueDropped << "/" << current.core.videoLateDropped
+             << " coreResyncs=" << current.core.videoResyncs
+             << " dropDelta=" << videoDropDelta
+             << " queueFrames=" << current.core.currentVideoQueueFrames
+             << " queueBytes=" << current.core.currentVideoQueueBytes
+             << " maxQueueFrames=" << current.core.maxVideoQueueFrames
+             << " maxQueueBytes=" << current.core.maxVideoQueueBytes
+             << " lastVideoAgeMs=" << current.core.lastVideoAgeMs
+             << " lastAudioAgeMs=" << current.core.lastAudioAgeMs;
+        if (current.core.hasAvDelta) {
+            line << " avDeltaUs=" << current.core.lastAvDeltaUs;
+        }
+        line << " autoKeyframe=" << (options.autoKeyframeOnDrop ? "enabled" : "disabled");
+        if (autoKeyFrameUnsupported) {
+            line << "(unsupported)";
+        }
+        line << " autoKeyframeOk/Fail=" << autoKeyFrameRequests << "/" << autoKeyFrameFailures;
+        LogUtf8(line.str());
+
+        MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
+        lastRuntimeStats = current;
+    }
+
+    void MaybeRequestDropBurstKeyFrame(std::uint64_t videoDropDelta, std::chrono::steady_clock::time_point now)
+    {
+        constexpr std::uint64_t kDropBurstThreshold = 5;
+        constexpr auto kKeyFrameDebounce = std::chrono::milliseconds(1000);
+        if (!options.autoKeyframeOnDrop || autoKeyFrameUnsupported ||
+            videoDropDelta < kDropBurstThreshold) {
+            return;
+        }
+
+        if (hasLastAutoKeyFrameRequest && now - lastAutoKeyFrameRequest < kKeyFrameDebounce) {
+            LogUtf8("HID auto keyframe skipped by debounce dropDelta=" + std::to_string(videoDropDelta));
+            return;
+        }
+
+        hasLastAutoKeyFrameRequest = true;
+        lastAutoKeyFrameRequest = now;
+
+        const auto result = RequestKeyFrame(nlohmann::json{{"reason", "drop-burst"}});
+        if (result.status == axtp::ErrorCode::Success) {
+            ++autoKeyFrameRequests;
+            LogUtf8("HID auto keyframe requested reason=drop-burst dropDelta=" + std::to_string(videoDropDelta));
+        } else {
+            ++autoKeyFrameFailures;
+            if (result.status == axtp::ErrorCode::RpcMethodNotSupported ||
+                result.status == axtp::ErrorCode::RpcMethodNotFound) {
+                autoKeyFrameUnsupported = true;
+                LogUtf8(std::string("HID auto keyframe disabled: video.requestKeyFrame unsupported status=") +
+                    ErrorName(result.status));
+                return;
+            }
+            LogUtf8("HID auto keyframe failed reason=drop-burst dropDelta=" +
+                std::to_string(videoDropDelta) + " status=" + ErrorName(result.status));
+        }
+    }
+
+    HRESULT Initialize(const HidAppOptions& nextOptions)
+    {
+        options = nextOptions;
+        stopRequested.store(false);
+        shutdownStarted.store(false);
+        runtimeState = HidRuntimeState::Disconnected;
+        lastRuntimeStats = {};
+        traceReadTimeouts.store(0);
+        traceReadErrors.store(0);
+        traceWriteErrors.store(0);
+        traceDroppedReportIds.store(0);
+        consecutiveReadTimeouts.store(0);
+        autoKeyFrameRequests = 0;
+        autoKeyFrameFailures = 0;
+        autoKeyFrameUnsupported = false;
+        hasLastAutoKeyFrameRequest = false;
+        lastObservedActiveStreams = 0;
+        preferredVideoMaxDataSize = 0;
+        preferredAudioMaxDataSize = 0;
+
+        if (options.path.empty() && (options.vid == 0 || options.pid == 0)) {
+            Log::Write(L"HID mode requires --hid-path or both --hid-vid and --hid-pid.");
+            LogFailure("argument-validation", axtp::ErrorCode::InvalidArgument, "missing HID path or VID/PID");
+            return E_INVALIDARG;
+        }
+
+        SetState(HidRuntimeState::TransportOpening, "initializing renderer");
+        nearcast::media::MediaRenderHostOptions renderOptions;
+        renderOptions.backend = nearcast::media::RenderBackend::MfD3d11;
+        renderOptions.h264FeedMode = ToRenderFeedMode(options.h264FeedMode);
+        renderOptions.enableVideo = options.enableVideo;
+        renderOptions.enableAudio = options.enableAudio;
+        renderOptions.startMuted = options.startMuted;
+        renderOptions.overlayEnabled = options.enableOverlay;
+        if (!mediaCore.start(renderOptions)) {
+            Log::Write(L"HID MediaCore failed to start.");
+            LogFailure("media-render-start", axtp::ErrorCode::InternalError);
+            return E_FAIL;
+        }
+        mediaCore.setStatusText("HID AXTP receiver starting...");
+
+        broker = std::make_unique<axtp::BasicBroker<>>();
+
+        axtp::mediahost::MediaHostOptions mediaOptions;
+        mediaOptions.acceptVideo = options.enableVideo;
+        mediaOptions.acceptAudio = options.enableAudio;
+        mediaOptions.openMode = axtp::mediahost::OpenMode::ReceiverPull;
+        mediaOptions.source = "wireless_cast";
+        mediaOptions.audioFormat = "adts";
+        mediaOptions.audioSampleRate = options.audioSampleRate;
+        mediaOptions.audioChannels = options.audioChannels;
+        mediaOptions.dumpDir = options.dumpDir;
+        mediaOptions.streamSink = &mediaCore;
+
+        registry = std::make_unique<axtp::mediahost::MediaStreamRegistry>(
+            mediaOptions, [](std::string_view line) { LogUtf8(line); });
+        pullCoordinator = std::make_unique<axtp::mediahost::MediaPullCoordinator>(
+            *registry, "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
+        closeCoordinator = std::make_unique<axtp::mediahost::MediaCloseCoordinator>(
+            "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
+
+        axtp::mediahost::installMediaHostHandlers(*broker, *registry);
+        broker->registerEventHandler([this](const axtp::BrokerContext&, const axtp::RpcPayload& event) {
+            std::ostringstream out;
+            out << "HID event id=0x" << std::hex << std::uppercase << event.methodOrEventId;
+            if (!event.meta.jsonMethodOrEventName.empty()) {
+                out << " name=" << event.meta.jsonMethodOrEventName;
+            }
+            if (!event.body.empty()) {
+                out << " body=" << BytesToString(event.body);
+            }
+            LogUtf8(out.str());
+            HandlePullCoordinatorEvent(event);
+            BroadcastWsEvent(event);
+        });
+
+        axtp::HidTransportOptions hidOptions;
+        hidOptions.vendorId = static_cast<std::uint16_t>(options.vid);
+        hidOptions.productId = static_cast<std::uint16_t>(options.pid);
+        hidOptions.usagePage = static_cast<std::uint16_t>(options.usagePage);
+        hidOptions.usage = static_cast<std::uint16_t>(options.usage);
+        hidOptions.devicePath = Narrow(options.path);
+        hidOptions.serialNumber = Narrow(options.serial);
+        hidOptions.reportId = static_cast<std::uint8_t>(options.reportId);
+        hidOptions.inputReportSize = static_cast<size_t>(options.inputReportSize);
+        hidOptions.outputReportSize = static_cast<size_t>(options.outputReportSize);
+        hidOptions.readBufferSize = static_cast<size_t>(options.readBufferSize);
+        hidOptions.maxReportsPerPoll = static_cast<size_t>(options.maxReportsPerPoll);
+        hidOptions.useReadThread = true;
+        hidOptions.readThreadTimeoutMs = 1000;
+        hidOptions.reportTrace = [this](const axtp::HidReportTrace& trace) {
+            OnHidReportTrace(trace);
+        };
+
+        LogHidDeviceCandidates();
+        transport = std::make_unique<axtp::HidTransport>(hidOptions);
+        endpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*broker);
+        endpoint->attachTransport(*transport);
+
+        std::ostringstream openLog;
+        openLog << "Opening HID AXTP path=" << hidOptions.devicePath
+                << " vid=" << axtp::mediahost::toHexU32(options.vid)
+                << " pid=" << axtp::mediahost::toHexU32(options.pid)
+                << " usagePage=" << axtp::mediahost::toHexU32(options.usagePage)
+                << " usage=" << axtp::mediahost::toHexU32(options.usage)
+                << " reportId=0x" << std::hex << std::uppercase << options.reportId
+                << std::dec
+                << " inputReportSize=" << options.inputReportSize
+                << " outputReportSize=" << options.outputReportSize
+                << " readBufferSize=" << options.readBufferSize;
+        LogUtf8(openLog.str());
+
+        transport->open();
+        if (!transport->isOpen()) {
+            Log::Write(L"Failed to open HID AXTP device.");
+            LogFailure("hid-open", axtp::ErrorCode::TransportDisconnected);
+            Shutdown();
+            return E_FAIL;
+        }
+        SetState(HidRuntimeState::TransportOpen);
+
+        if (options.websocketPort != 0) {
+            StartWebSocket();
+        }
+
+        SetState(HidRuntimeState::SessionOpening, "app-ready");
+        const auto ready = EnsureAppReady();
+        if (!ready.ok) {
+            LogUtf8("HID APP_READY failed stage=" + ready.stage + " status=" + ErrorName(ready.status));
+            LogFailure(ready.stage, ready.status);
+            Shutdown();
+            return E_FAIL;
+        }
+        sid = ready.sid;
+        closeCoordinator->setSid(sid);
+        pullCoordinator->setSid(sid);
+        RefreshPullOpenParamExtras();
+        LogUtf8("HID APP_READY ok sid=" + sid + " randomSeed=" + axtp::mediahost::toHexU32(ready.randomSeed));
+        SetState(HidRuntimeState::SessionOpen, "sid=" + sid);
+
+        SetState(HidRuntimeState::SourceWaiting, "receiver-pull waiting for source state");
+        mediaCore.setStatusText("HID AXTP session ready. Waiting for wireless cast source...");
+        ProbeInitialSourceStates();
+        initialized = true;
+        return S_OK;
+    }
+
+    int Run()
+    {
+        auto nextUiUpdate = std::chrono::steady_clock::now();
+        auto nextStatsLog = nextUiUpdate + std::chrono::seconds(1);
+        while (!stopRequested.load()) {
+            PollHid(64);
+            PollWebSocket();
+            if (closeCoordinator && endpoint) {
+                closeCoordinator->poll(*endpoint);
+            }
+            if (pullCoordinator && endpoint) {
+                pullCoordinator->poll(*endpoint);
+            }
+            UpdateRuntimeStateFromStreams();
+
+            if (!mediaCore.running()) {
+                Log::Write(L"HID MediaCore window closed; exiting.");
+                SetState(HidRuntimeState::Stopping, "media window closed");
+                break;
+            }
+
+            if (mediaCore.consumeStopCastingRequested()) {
+                SetState(HidRuntimeState::Stopping, "renderer-stop");
+                StopActiveStreams("renderer-stop");
+                SetState(HidRuntimeState::SessionOpen, "streams stopped");
+                mediaCore.setStatusText("Casting stopped. HID AXTP session remains open.");
+            }
+
+            if (mediaCore.consumeOpenStreamsRequested()) {
+                OpenManualStreams("renderer-open");
+            }
+
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= nextUiUpdate) {
+                UpdateRendererStatus();
+                nextUiUpdate = now + std::chrono::milliseconds(250);
+            }
+            if (now >= nextStatsLog) {
+                LogRuntimeStats(now);
+                nextStatsLog = now + std::chrono::seconds(1);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Shutdown();
+        return 0;
+    }
+
+    void Shutdown()
+    {
+        if (shutdownStarted.exchange(true)) {
+            return;
+        }
+        stopRequested.store(true);
+        Log::Checkpoint(L"HidAxtpRuntimeHost::Shutdown");
+        SetState(HidRuntimeState::Stopping, "shutdown");
+
+        if (registry) {
+            if (pullCoordinator) {
+                pullCoordinator->clearAll("shutdown");
+            }
+            if (transport && transport->isOpen() && endpoint) {
+                StopActiveStreams("shutdown");
+            } else {
+                CloseActiveStreamsLocal("shutdown-without-transport");
+            }
+        }
+
+        if (wsTransport) {
+            wsTransport->close();
+        }
+        wsAdapter.reset();
+        wsEndpoint.reset();
+        wsBroker.reset();
+        wsTransport.reset();
+
+        if (transport) {
+            transport->close();
+        }
+        endpoint.reset();
+        transport.reset();
+        pullCoordinator.reset();
+        closeCoordinator.reset();
+        registry.reset();
+        broker.reset();
+        Log::Checkpoint(L"HID mediaCore.stop begin");
+        mediaCore.stop();
+        Log::Checkpoint(L"HID mediaCore.stop complete");
+        SetState(HidRuntimeState::Stopped);
+        initialized = false;
+    }
+
+    AppReadyResult EnsureAppReady()
+    {
+        AppReadyResult result;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options.timeoutMs);
+        const auto profile = transport->profile();
+        endpoint->core().configure(profile);
+
+        if (profile.wireMode == axtp::AxtpWireMode::FramedBinary) {
+            result.stage = "control-open";
+            constexpr std::uint16_t kControlId = 1;
+            endpoint->sendControlOpen(kControlId);
+            while (std::chrono::steady_clock::now() < deadline) {
+                endpoint->poll(32);
+                if (auto accept = endpoint->tryTakeControlNotice(axtp::ControlOpcode::Accept)) {
+                    if (accept->controlId == kControlId &&
+                        accept->statusCode == axtp::ErrorCode::Success &&
+                        endpoint->core().controlSessionOpen()) {
+                        break;
+                    }
+                    result.status = accept->statusCode == axtp::ErrorCode::Success
+                        ? axtp::ErrorCode::ControlOpenRejected
+                        : accept->statusCode;
+                    return result;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (!endpoint->core().controlSessionOpen()) {
+                result.status = axtp::ErrorCode::RpcResponseTimeout;
+                return result;
+            }
+        }
+
+        result.stage = "hello";
+        bool gotHello = false;
+        while (std::chrono::steady_clock::now() < deadline) {
+            endpoint->poll(32);
+            if (endpoint->tryTakeSessionRpc(axtp::RpcOp::Hello)) {
+                gotHello = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!gotHello) {
+            result.status = axtp::ErrorCode::RpcResponseTimeout;
+            return result;
+        }
+
+        result.randomSeed = GenerateRandomSeed();
+        result.stage = "identify";
+        endpoint->sendRpcSession(axtp::JsonRpcEncoder::makeIdentify(result.randomSeed, ""));
+
+        result.stage = "identified";
+        while (std::chrono::steady_clock::now() < deadline) {
+            endpoint->poll(32);
+            if (auto identified = endpoint->tryTakeSessionRpc(axtp::RpcOp::Identified)) {
+                result.sid = identified->meta.jsonSid;
+                if (result.sid.empty()) {
+                    result.status = axtp::ErrorCode::RpcPayloadInvalid;
+                    return result;
+                }
+                result.ok = true;
+                result.status = axtp::ErrorCode::Success;
+                result.stage = "app-ready";
+                return result;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        result.status = axtp::ErrorCode::RpcResponseTimeout;
+        return result;
+    }
+
+    std::uint32_t PreferredMaxDataSize(axtp::mediahost::MediaKind kind) const
+    {
+        return kind == axtp::mediahost::MediaKind::Video ? preferredVideoMaxDataSize : preferredAudioMaxDataSize;
+    }
+
+    nlohmann::json OpenParamExtras(axtp::mediahost::MediaKind kind) const
+    {
+        nlohmann::json extras = nlohmann::json::object();
+        if (!sid.empty()) {
+            extras["castSessionId"] = sid;
+            extras["syncGroupId"] = "nearcast-" + sid;
+        }
+        const auto maxDataSize = PreferredMaxDataSize(kind);
+        if (maxDataSize != 0) {
+            extras["maxDataSize"] = maxDataSize;
+        }
+        return extras;
+    }
+
+    void ApplyOpenParamExtras(axtp::mediahost::MediaKind kind, nlohmann::json& params) const
+    {
+        auto extras = OpenParamExtras(kind);
+        for (auto it = extras.begin(); it != extras.end(); ++it) {
+            params[it.key()] = it.value();
+        }
+    }
+
+    void RefreshPullOpenParamExtras(axtp::mediahost::MediaKind kind)
+    {
+        if (pullCoordinator) {
+            pullCoordinator->setOpenParamExtras(kind, OpenParamExtras(kind));
+        }
+    }
+
+    void RefreshPullOpenParamExtras()
+    {
+        RefreshPullOpenParamExtras(axtp::mediahost::MediaKind::Video);
+        RefreshPullOpenParamExtras(axtp::mediahost::MediaKind::Audio);
+    }
+
+    nlohmann::json DefaultOpenParams(axtp::mediahost::MediaKind kind) const
+    {
+        if (kind == axtp::mediahost::MediaKind::Video) {
+            auto params = nlohmann::json{
+                {"source", DefaultSourceForKind(kind)},
+                {"peerRole", "transmitter"},
+                {"codec", "h264"},
+                {"streamProfile", "media.video"},
+                {"cursorUnit", "timestampUs"},
+            };
+            ApplyOpenParamExtras(kind, params);
+            return params;
+        }
+
+        auto params = nlohmann::json{
+            {"source", DefaultSourceForKind(kind)},
+            {"peerRole", "transmitter"},
+            {"codec", "aac"},
+            {"transportFormat", "adts"},
+            {"sampleRate", options.audioSampleRate},
+            {"channels", options.audioChannels},
+            {"streamProfile", "media.audio"},
+            {"cursorUnit", "timestampUs"},
+        };
+        ApplyOpenParamExtras(kind, params);
+        return params;
+    }
+
+    std::uint32_t NextRequestId()
+    {
+        const auto id = nextRequestId++;
+        if (nextRequestId == 0) {
+            nextRequestId = 0x20000000U;
+        }
+        return id == 0 ? NextRequestId() : id;
+    }
+
+    axtp::RpcPayload MakeRequest(std::uint16_t methodId, const char* methodName, const nlohmann::json& params)
+    {
+        const auto text = params.dump();
+        axtp::RpcPayload request;
+        request.encoding = axtp::RpcEncoding::Json;
+        request.op = axtp::RpcOp::Request;
+        request.requestId = NextRequestId();
+        request.methodOrEventId = methodId;
+        request.statusCode = axtp::ErrorCode::Success;
+        request.bodyEncoding = axtp::RpcBodyEncoding::None;
+        request.meta.sourceProtocol = axtp::SourceProtocol::JsonRpc;
+        request.meta.jsonSid = sid;
+        request.meta.jsonMethodOrEventName = methodName;
+        request.body = BytesFromString(text);
+        return request;
+    }
+
+    std::optional<axtp::RpcPayload> SendRequestAndWait(axtp::RpcPayload request)
+    {
+        const auto requestId = request.requestId;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options.timeoutMs);
+        endpoint->sendRpcRequest(std::move(request));
+        while (std::chrono::steady_clock::now() < deadline) {
+            PollHid(64);
+            if (auto response = endpoint->tryTakeRpcResponse(requestId)) {
+                return response;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return std::nullopt;
+    }
+
+    void HandlePullCoordinatorEvent(const axtp::RpcPayload& event)
+    {
+        if (!pullCoordinator) {
+            return;
+        }
+        const auto kind = KindFromSourceStateEvent(event.methodOrEventId);
+        if (!kind.has_value()) {
+            pullCoordinator->handleEvent(event);
+            return;
+        }
+
+        auto body = JsonFromBytesOrObject(event.body);
+        if (!body.is_object()) {
+            pullCoordinator->handleEvent(event);
+            return;
+        }
+
+        if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
+            body["source"] = DefaultSourceForKind(*kind);
+        }
+        axtp::RpcPayload normalized = event;
+        normalized.body = BytesFromString(body.dump());
+        pullCoordinator->handleEvent(normalized);
+
+        const auto state = JsonStringOr(body, "state", "");
+        const auto reason = JsonStringOr(body, "reason", "");
+        if (state == "idle" || state == "stopped" || state == "unavailable" || state == "failed" ||
+            reason == "source_disconnected") {
+            CloseActiveStreamsLocal("source-" + (reason.empty() ? state : reason));
+        }
+    }
+
+    void QueuePullFromSourceState(axtp::mediahost::MediaKind kind, nlohmann::json body, std::string_view origin)
+    {
+        if (!pullCoordinator) {
+            return;
+        }
+        if (!body.is_object()) {
+            body = nlohmann::json::object();
+        }
+        if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
+            body["source"] = DefaultSourceForKind(kind);
+        }
+
+        axtp::RpcPayload event;
+        event.encoding = axtp::RpcEncoding::Json;
+        event.op = axtp::RpcOp::Event;
+        event.methodOrEventId = SourceStateEventIdForKind(kind);
+        event.statusCode = axtp::ErrorCode::Success;
+        event.bodyEncoding = axtp::RpcBodyEncoding::None;
+        event.meta.sourceProtocol = axtp::SourceProtocol::JsonRpc;
+        event.meta.jsonSid = sid;
+        event.meta.jsonMethodOrEventName = SourceStateEventNameForKind(kind);
+        const auto text = body.dump();
+        event.body = BytesFromString(text);
+
+        LogUtf8(std::string("HID source state ") +
+            axtp::mediahost::MediaStreamRegistry::kindName(kind) +
+            " origin=" + std::string(origin) +
+            " body=" + text);
+        pullCoordinator->handleEvent(event);
+    }
+
+    void ProbeSourceState(axtp::mediahost::MediaKind kind)
+    {
+        const auto source = std::string(DefaultSourceForKind(kind));
+        auto response = SendRequestAndWait(MakeRequest(
+            SourceStateMethodIdForKind(kind),
+            SourceStateMethodNameForKind(kind),
+            nlohmann::json{{"source", source}}));
+        if (!response) {
+            LogUtf8(std::string(SourceStateMethodNameForKind(kind)) + " initial query timed out");
+            ProbeCapabilitiesSourceState(kind, source);
+            return;
+        }
+        if (response->statusCode != axtp::ErrorCode::Success) {
+            LogUtf8(std::string(SourceStateMethodNameForKind(kind)) +
+                " initial query failed status=" + ErrorName(response->statusCode));
+            ProbeCapabilitiesSourceState(kind, source);
+            return;
+        }
+
+        auto body = JsonFromBytesOrObject(response->body);
+        if (!body.is_object()) {
+            body = nlohmann::json::object();
+        }
+        if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
+            body["source"] = source;
+        }
+        QueuePullFromSourceState(kind, std::move(body), "initial-query");
+    }
+
+    void ApplyStreamCapabilities(axtp::mediahost::MediaKind kind, const nlohmann::json& capabilities)
+    {
+        if (!capabilities.is_object()) {
+            return;
+        }
+
+        const auto preferredChunkSize = JsonU32Or(capabilities, "preferredChunkSize", 0);
+        const auto maxChunkSize = JsonU32Or(capabilities, "maxChunkSize", 0);
+        const auto maxDataSize = preferredChunkSize != 0 ? preferredChunkSize : maxChunkSize;
+        if (maxDataSize != 0) {
+            if (kind == axtp::mediahost::MediaKind::Video) {
+                preferredVideoMaxDataSize = maxDataSize;
+            } else {
+                preferredAudioMaxDataSize = maxDataSize;
+            }
+            RefreshPullOpenParamExtras(kind);
+        }
+
+        std::ostringstream out;
+        out << "HID "
+            << axtp::mediahost::MediaStreamRegistry::kindName(kind)
+            << " stream capabilities applied maxDataSize=" << PreferredMaxDataSize(kind)
+            << " openExtras=" << OpenParamExtras(kind).dump();
+        LogUtf8(out.str());
+    }
+
+    void ProbeCapabilitiesSourceState(axtp::mediahost::MediaKind kind, const std::string& source)
+    {
+        auto response = SendRequestAndWait(MakeRequest(
+            CapabilitiesMethodIdForKind(kind),
+            CapabilitiesMethodNameForKind(kind),
+            nlohmann::json::object()));
+        if (!response) {
+            LogUtf8(std::string(CapabilitiesMethodNameForKind(kind)) + " fallback query timed out");
+            return;
+        }
+        if (response->statusCode != axtp::ErrorCode::Success) {
+            LogUtf8(std::string(CapabilitiesMethodNameForKind(kind)) +
+                " fallback query failed status=" + ErrorName(response->statusCode));
+            return;
+        }
+
+        const auto capabilities = JsonFromBytesOrObject(response->body);
+        ApplyStreamCapabilities(kind, capabilities);
+        if (!capabilities.is_object() ||
+            !capabilities.contains("sourceState") ||
+            !capabilities["sourceState"].is_object()) {
+            LogUtf8(std::string(CapabilitiesMethodNameForKind(kind)) +
+                " fallback query returned no sourceState");
+            return;
+        }
+
+        auto body = capabilities["sourceState"];
+        if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
+            body["source"] = source;
+        }
+        if ((!body.contains("state") || !body["state"].is_string() || body["state"].get<std::string>().empty()) &&
+            body.contains("available") &&
+            body["available"].is_boolean()) {
+            body["state"] = body["available"].get<bool>() ? "available" : "unavailable";
+        }
+        QueuePullFromSourceState(kind, std::move(body), "capabilities-fallback");
+    }
+
+    void ProbeInitialSourceStates()
+    {
+        if (options.enableVideo) {
+            ProbeSourceState(axtp::mediahost::MediaKind::Video);
+        }
+        if (options.enableAudio) {
+            ProbeSourceState(axtp::mediahost::MediaKind::Audio);
+        }
+    }
+
+    void UpdateRuntimeStateFromStreams()
+    {
+        const auto active = ActiveStreamCount();
+        if (active == lastObservedActiveStreams) {
+            return;
+        }
+        lastObservedActiveStreams = active;
+        if (active > 0) {
+            SetState(HidRuntimeState::Rendering, "activeStreams=" + std::to_string(active));
+            return;
+        }
+        if (runtimeState != HidRuntimeState::Stopping &&
+            runtimeState != HidRuntimeState::Stopped &&
+            runtimeState != HidRuntimeState::Failed) {
+            SetState(HidRuntimeState::SourceWaiting, "no active streams");
+        }
+    }
+
+    axtp::mediahost::OpenStreamResult OpenStream(axtp::mediahost::MediaKind kind, nlohmann::json params)
+    {
+        const auto methodId = static_cast<std::uint16_t>(
+            kind == axtp::mediahost::MediaKind::Video ? axtp::MethodId::VideoOpenStream : axtp::MethodId::AudioOpenStream);
+        const char* methodName = kind == axtp::mediahost::MediaKind::Video ? "video.openStream" : "audio.openStream";
+        auto response = SendRequestAndWait(MakeRequest(methodId, methodName, params));
+        if (!response) {
+            return {axtp::ErrorCode::RpcResponseTimeout, nlohmann::json::object()};
+        }
+        if (response->statusCode != axtp::ErrorCode::Success) {
+            return {response->statusCode, JsonFromBytesOrObject(response->body)};
+        }
+        const auto responseText = BytesToString(response->body);
+        auto result = registry->registerPulledOpen(kind, responseText);
+        if (result.status == axtp::ErrorCode::Success) {
+            BroadcastStreamEvent(kind, result.body, "streaming");
+        }
+        return result;
+    }
+
+    axtp::mediahost::OpenStreamResult CloseStream(axtp::mediahost::MediaKind kind, nlohmann::json params)
+    {
+        if (!params.contains("streamId")) {
+            for (const auto& stream : registry->activeStreamsSnapshot()) {
+                if (stream.kind == kind) {
+                    params["streamId"] = stream.streamId;
+                    break;
+                }
+            }
+        }
+        if (!params.contains("streamId")) {
+            return {axtp::ErrorCode::StreamNotOpen,
+                    nlohmann::json{{"alreadyClosed", true}, {"state", "closed"}}};
+        }
+        if (!params.contains("peerRole")) {
+            params["peerRole"] = "transmitter";
+        }
+
+        const auto methodId = static_cast<std::uint16_t>(
+            kind == axtp::mediahost::MediaKind::Video ? axtp::MethodId::VideoCloseStream : axtp::MethodId::AudioCloseStream);
+        const char* methodName = kind == axtp::mediahost::MediaKind::Video ? "video.closeStream" : "audio.closeStream";
+        auto response = SendRequestAndWait(MakeRequest(methodId, methodName, params));
+        auto local = registry->close(kind, params.dump());
+        if (local.status == axtp::ErrorCode::Success) {
+            BroadcastStreamEvent(kind, local.body, "closed");
+        }
+        if (!response) {
+            LogUtf8(std::string(methodName) + " remote timeout; local stream close status=" + ErrorName(local.status));
+            return {axtp::ErrorCode::RpcResponseTimeout, local.body};
+        }
+        if (response->statusCode != axtp::ErrorCode::Success) {
+            LogUtf8(std::string(methodName) + " remote close status=" + ErrorName(response->statusCode) +
+                "; local stream close status=" + ErrorName(local.status));
+            return {response->statusCode, JsonFromBytesOrObject(response->body)};
+        }
+        return local;
+    }
+
+    axtp::mediahost::OpenStreamResult RequestKeyFrame(nlohmann::json params)
+    {
+        if (!params.contains("streamId")) {
+            for (const auto& stream : registry->activeStreamsSnapshot()) {
+                if (stream.kind == axtp::mediahost::MediaKind::Video) {
+                    params["streamId"] = stream.streamId;
+                    break;
+                }
+            }
+        }
+        if (!params.contains("streamId")) {
+            return {axtp::ErrorCode::StreamNotOpen, nlohmann::json::object()};
+        }
+        if (!params.contains("reason")) {
+            params["reason"] = "manual";
+        }
+
+        auto response = SendRequestAndWait(MakeRequest(
+            static_cast<std::uint16_t>(axtp::MethodId::VideoRequestKeyFrame),
+            "video.requestKeyFrame",
+            params));
+        if (!response) {
+            return {axtp::ErrorCode::RpcResponseTimeout, nlohmann::json::object()};
+        }
+        return {response->statusCode, JsonFromBytesOrObject(response->body)};
+    }
+
+    axtp::mediahost::OpenStreamResult ForwardRpc(std::uint16_t methodId, const char* methodName, nlohmann::json params)
+    {
+        auto response = SendRequestAndWait(MakeRequest(methodId, methodName, params));
+        if (!response) {
+            return {axtp::ErrorCode::RpcResponseTimeout, nlohmann::json::object()};
+        }
+        return {response->statusCode, JsonFromBytesOrObject(response->body)};
+    }
+
+    void StopActiveStreams(std::string_view reason)
+    {
+        if (pullCoordinator) {
+            pullCoordinator->clearAll(reason);
+        }
+        auto streams = registry->activeStreamsSnapshot();
+        std::sort(streams.begin(), streams.end(), [](const auto& lhs, const auto& rhs) {
+            return static_cast<int>(lhs.kind) > static_cast<int>(rhs.kind);
+        });
+        LogUtf8("HID stopping active streams count=" + std::to_string(streams.size()) +
+            " reason=" + std::string(reason));
+        for (const auto& stream : streams) {
+            nlohmann::json params{{"streamId", stream.streamId}, {"peerRole", "transmitter"}, {"reason", reason}};
+            const auto result = CloseStream(stream.kind, std::move(params));
+            LogUtf8(std::string("HID close stream kind=") +
+                (stream.kind == axtp::mediahost::MediaKind::Video ? "video" : "audio") +
+                " streamId=" + axtp::mediahost::toHexU32(stream.streamId) +
+                " status=" + ErrorName(result.status));
+        }
+    }
+
+    void OpenManualStreams(std::string_view reason)
+    {
+        if (!endpoint || !registry) {
+            LogUtf8("HID manual open ignored: runtime is not ready");
+            mediaCore.setStatusText("HID runtime is not ready.");
+            return;
+        }
+
+        if (pullCoordinator) {
+            pullCoordinator->clearAll(reason);
+        }
+
+        LogUtf8("HID manual open streams requested reason=" + std::string(reason));
+        mediaCore.setStatusText("Opening HID media streams...");
+
+        bool requestedAny = false;
+        bool failed = false;
+        std::string lastFailure;
+
+        auto openKind = [&](axtp::mediahost::MediaKind kind) -> bool {
+            const std::string source = DefaultSourceForKind(kind);
+            const std::string kindName = axtp::mediahost::MediaStreamRegistry::kindName(kind);
+            if (registry->hasOpenStream(kind, source)) {
+                LogUtf8("HID manual open skipped: " + kindName +
+                    " stream already open source=" + source);
+                return true;
+            }
+
+            requestedAny = true;
+            auto result = OpenStream(kind, DefaultOpenParams(kind));
+            std::ostringstream line;
+            line << "HID manual open " << kindName
+                 << " status=" << ErrorName(result.status);
+            if (result.body.is_object() && result.body.contains("streamId")) {
+                line << " streamId=" << axtp::mediahost::toHexU32(result.body.value("streamId", 0U));
+            }
+            if (result.body.is_object() && result.body.contains("state")) {
+                line << " state=" << result.body.value("state", std::string());
+            }
+            LogUtf8(line.str());
+
+            if (result.status != axtp::ErrorCode::Success) {
+                failed = true;
+                lastFailure = kindName + " open failed: " + ErrorName(result.status);
+                return false;
+            }
+            return true;
+        };
+
+        bool videoOk = true;
+        if (options.enableVideo) {
+            videoOk = openKind(axtp::mediahost::MediaKind::Video);
+        }
+
+        if (options.enableAudio && (!options.enableVideo || videoOk)) {
+            openKind(axtp::mediahost::MediaKind::Audio);
+        } else if (options.enableAudio && !videoOk) {
+            LogUtf8("HID manual open skipped audio because video open failed");
+        }
+
+        if (!requestedAny) {
+            mediaCore.setStatusText("HID media streams are already open.");
+            return;
+        }
+        if (failed) {
+            mediaCore.setStatusText("Manual HID stream open failed: " + lastFailure);
+            return;
+        }
+
+        mediaCore.setStatusText("HID media streams opened. Waiting for frames...");
+    }
+
+    void CloseActiveStreamsLocal(std::string_view reason)
+    {
+        auto streams = registry->activeStreamsSnapshot();
+        std::sort(streams.begin(), streams.end(), [](const auto& lhs, const auto& rhs) {
+            return static_cast<int>(lhs.kind) > static_cast<int>(rhs.kind);
+        });
+        LogUtf8("HID locally closing active streams count=" + std::to_string(streams.size()) +
+            " reason=" + std::string(reason));
+        for (const auto& stream : streams) {
+            const nlohmann::json params{
+                {"streamId", stream.streamId},
+                {"peerRole", "transmitter"},
+                {"reason", reason},
+            };
+            const auto local = registry->close(stream.kind, params.dump());
+            if (local.status == axtp::ErrorCode::Success) {
+                BroadcastStreamEvent(stream.kind, local.body, "closed");
+            }
+            LogUtf8(std::string("HID local close stream kind=") +
+                (stream.kind == axtp::mediahost::MediaKind::Video ? "video" : "audio") +
+                " streamId=" + axtp::mediahost::toHexU32(stream.streamId) +
+                " status=" + ErrorName(local.status));
+        }
+    }
+
+    void PollHid(std::size_t maxTasks)
+    {
+        if (endpoint) {
+            endpoint->poll(maxTasks);
+        }
+    }
+
+    void StartWebSocket()
+    {
+        wsBroker = std::make_unique<axtp::BasicBroker<>>();
+        RegisterWebSocketMethods();
+        wsTransport = std::make_unique<axtp::WebSocketTransport>(static_cast<std::uint16_t>(options.websocketPort), "127.0.0.1");
+        wsEndpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*wsBroker);
+        wsEndpoint->attachTransport(*wsTransport);
+        wsAdapter = std::make_unique<axtp::WebSocketJsonRpcAdapter>(*wsEndpoint, *wsTransport);
+        wsTransport->bind(*wsAdapter);
+        wsTransport->open();
+        if (wsTransport->localPort() != 0) {
+            Log::Write(L"HID AXTP WebSocket control listening on ws://127.0.0.1:%u/",
+                static_cast<unsigned int>(wsTransport->localPort()));
+        } else {
+            Log::Write(L"HID AXTP WebSocket control failed to start on port %u.",
+                static_cast<unsigned int>(options.websocketPort));
+        }
+    }
+
+    void PollWebSocket()
+    {
+        if (wsAdapter && wsTransport) {
+            wsAdapter->poll(*wsTransport);
+        }
+    }
+
+    void RegisterWebSocketMethods()
+    {
+        axtp::mediahost::MediaControlCallbacks callbacks;
+        callbacks.openStream = [this](axtp::mediahost::MediaKind kind, nlohmann::json params) {
+            if (params.empty()) {
+                params = DefaultOpenParams(kind);
+            }
+            return OpenStream(kind, std::move(params));
+        };
+        callbacks.closeStream = [this](axtp::mediahost::MediaKind kind, nlohmann::json params) {
+            return CloseStream(kind, std::move(params));
+        };
+        callbacks.requestKeyFrame = [this](nlohmann::json params) {
+            return RequestKeyFrame(std::move(params));
+        };
+        callbacks.forwardRpc = [this](std::uint16_t methodId, const char* methodName, nlohmann::json params) {
+            return ForwardRpc(methodId, methodName, std::move(params));
+        };
+        axtp::mediahost::installMediaControlBridge(*wsBroker, std::move(callbacks));
+    }
+
+    void BroadcastWsEvent(const axtp::RpcPayload& event)
+    {
+        if (!wsAdapter) {
+            return;
+        }
+        axtp::RpcPayload copy = event;
+        wsAdapter->sendEvent(std::move(copy));
+    }
+
+    void BroadcastStreamEvent(axtp::mediahost::MediaKind kind, const nlohmann::json& body, std::string_view state)
+    {
+        if (!wsAdapter) {
+            return;
+        }
+        axtp::RpcPayload event;
+        event.encoding = axtp::RpcEncoding::Json;
+        event.op = axtp::RpcOp::Event;
+        event.methodOrEventId = static_cast<std::uint16_t>(
+            kind == axtp::mediahost::MediaKind::Video ? axtp::EventId::VideoStreamStateChanged : axtp::EventId::AudioStreamStateChanged);
+        event.bodyEncoding = axtp::RpcBodyEncoding::None;
+        event.meta.sourceProtocol = axtp::SourceProtocol::JsonRpc;
+        event.meta.jsonMethodOrEventName =
+            kind == axtp::mediahost::MediaKind::Video ? "video.streamStateChanged" : "audio.streamStateChanged";
+
+        nlohmann::json data = body.is_object() ? body : nlohmann::json::object();
+        data["state"] = std::string(state);
+        const auto text = data.dump();
+        event.body = BytesFromString(text);
+        wsAdapter->sendEvent(std::move(event));
+    }
+
+    void UpdateRendererStatus()
+    {
+        if (!registry) {
+            return;
+        }
+        const auto stats = registry->stats();
+        std::ostringstream status;
+        status << "HID AXTP Receiver\n"
+               << "sid: " << sid << "\n"
+               << "active streams: " << registry->activeStreamCount() << "\n"
+               << "muted: " << (mediaCore.isMuted() ? "true" : "false") << "\n"
+               << "video: " << stats.videoChunks << " chunks, " << stats.videoBytes << " bytes\n"
+               << "audio: " << stats.audioChunks << " chunks, " << stats.audioBytes << " bytes\n"
+               << "unknown: " << stats.unknownChunks << " seqGaps: " << stats.seqGaps
+               << " duplicateSeq: " << stats.duplicateSeq << "\n";
+        const auto coreStats = mediaCore.stats();
+        status << "core delivered v/a: " << coreStats.videoDelivered << "/" << coreStats.audioDelivered
+               << " dropped queue/late: " << coreStats.videoQueueDropped << "/" << coreStats.videoLateDropped
+               << " resyncs: " << coreStats.videoResyncs
+               << "\n";
+        status << "queue: " << coreStats.currentVideoQueueFrames << " frames, "
+               << coreStats.currentVideoQueueBytes << " bytes"
+               << " maxFrames: " << coreStats.maxVideoQueueFrames
+               << " last v/a age: " << coreStats.lastVideoAgeMs << "/" << coreStats.lastAudioAgeMs
+               << " ms\n";
+        if (coreStats.hasAvDelta) {
+            status << "a/v cursor delta: " << coreStats.lastAvDeltaUs << " us\n";
+        }
+        status << "auto keyframe on drop: " << (options.autoKeyframeOnDrop ? "enabled" : "disabled");
+        if (autoKeyFrameUnsupported) {
+            status << " (unsupported)";
+        }
+        status << " ok/fail: " << autoKeyFrameRequests << "/" << autoKeyFrameFailures << "\n";
+        if (wsTransport && wsTransport->localPort() != 0) {
+            status << "ws: 127.0.0.1:" << wsTransport->localPort() << "\n";
+        }
+        mediaCore.setStatusText(status.str());
+    }
+
+    HidAppOptions options;
+    bool initialized = false;
+    HidRuntimeState runtimeState = HidRuntimeState::Disconnected;
+    std::atomic_bool stopRequested{false};
+    std::atomic_bool shutdownStarted{false};
+    std::atomic<std::uint64_t> traceReadTimeouts{0};
+    std::atomic<std::uint64_t> traceReadErrors{0};
+    std::atomic<std::uint64_t> traceWriteErrors{0};
+    std::atomic<std::uint64_t> traceDroppedReportIds{0};
+    std::atomic<std::uint64_t> consecutiveReadTimeouts{0};
+    RuntimeStatsSnapshot lastRuntimeStats;
+    bool hasLastAutoKeyFrameRequest = false;
+    std::chrono::steady_clock::time_point lastAutoKeyFrameRequest;
+    std::uint64_t autoKeyFrameRequests = 0;
+    std::uint64_t autoKeyFrameFailures = 0;
+    bool autoKeyFrameUnsupported = false;
+    std::uint32_t nextRequestId = 0x20000000U;
+    std::size_t lastObservedActiveStreams = 0;
+    std::uint32_t preferredVideoMaxDataSize = 0;
+    std::uint32_t preferredAudioMaxDataSize = 0;
+    std::string sid;
+
+    MediaCore mediaCore;
+    std::unique_ptr<axtp::BasicBroker<>> broker;
+    std::unique_ptr<axtp::mediahost::MediaStreamRegistry> registry;
+    std::unique_ptr<axtp::mediahost::MediaPullCoordinator> pullCoordinator;
+    std::unique_ptr<axtp::mediahost::MediaCloseCoordinator> closeCoordinator;
+    std::unique_ptr<axtp::HidTransport> transport;
+    std::unique_ptr<axtp::AxtpEndpoint<axtp::BasicBroker<>>> endpoint;
+
+    std::unique_ptr<axtp::BasicBroker<>> wsBroker;
+    std::unique_ptr<axtp::WebSocketTransport> wsTransport;
+    std::unique_ptr<axtp::AxtpEndpoint<axtp::BasicBroker<>>> wsEndpoint;
+    std::unique_ptr<axtp::WebSocketJsonRpcAdapter> wsAdapter;
+};
+
+HidAxtpRuntimeHost::HidAxtpRuntimeHost()
+    : impl_(new Impl())
+{
+}
+
+HidAxtpRuntimeHost::~HidAxtpRuntimeHost()
+{
+    Shutdown();
+    delete impl_;
+    impl_ = nullptr;
+}
+
+HRESULT HidAxtpRuntimeHost::Initialize(const HidAppOptions& options)
+{
+    return impl_->Initialize(options);
+}
+
+int HidAxtpRuntimeHost::Run()
+{
+    return impl_->Run();
+}
+
+void HidAxtpRuntimeHost::Shutdown()
+{
+    if (impl_ != nullptr) {
+        impl_->Shutdown();
+    }
+}

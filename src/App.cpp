@@ -2,8 +2,10 @@
 
 #include "HResult.h"
 #include "MainWindow.h"
+#include "airplay/AirPlayReceiverHost.h"
 #include "audio/IAudioPlayer.h"
 #include "audio/WasapiPcmRelay.h"
+#include "hid/HidAxtpRuntimeHost.h"
 #include "video/IVideoPlayer.h"
 #include "video/MfCapturePreviewPlayer.h"
 #include "video/SelfTestVideoPlayer.h"
@@ -22,6 +24,33 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 {
     if (initialized_) {
         Log::Write(L"App::Initialize skipped because app is already initialized.");
+        return S_OK;
+    }
+
+    sourceMode_ = options.sourceMode;
+    if (sourceMode_ == AppSourceMode::AirPlay) {
+        Log::Checkpoint(L"App::Initialize AirPlay source mode");
+        airPlayHost_ = std::make_unique<AirPlayReceiverHost>();
+        const HRESULT hr = airPlayHost_->Initialize(options.airplay);
+        if (FAILED(hr)) {
+            LogHResult(L"AirPlayReceiverHost::Initialize", hr);
+            airPlayHost_.reset();
+            return hr;
+        }
+        initialized_ = true;
+        return S_OK;
+    }
+
+    if (sourceMode_ == AppSourceMode::Hid) {
+        Log::Checkpoint(L"App::Initialize HID AXTP source mode");
+        hidHost_ = std::make_unique<HidAxtpRuntimeHost>();
+        const HRESULT hr = hidHost_->Initialize(options.hid);
+        if (FAILED(hr)) {
+            LogHResult(L"HidAxtpRuntimeHost::Initialize", hr);
+            hidHost_.reset();
+            return hr;
+        }
+        initialized_ = true;
         return S_OK;
     }
 
@@ -81,6 +110,16 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 
 int App::Run()
 {
+    if (sourceMode_ == AppSourceMode::AirPlay && airPlayHost_) {
+        Log::Write(L"Entering AirPlay receiver runtime loop.");
+        return airPlayHost_->Run();
+    }
+
+    if (sourceMode_ == AppSourceMode::Hid && hidHost_) {
+        Log::Write(L"Entering HID AXTP runtime loop.");
+        return hidHost_->Run();
+    }
+
     Log::Write(L"Entering Win32 message loop.");
     MSG msg = {};
     BOOL result = 0;
@@ -101,6 +140,18 @@ int App::Run()
 void App::Shutdown()
 {
     Log::Checkpoint(L"App::Shutdown stopping media");
+    if (hidHost_) {
+        Log::Write(L"Stopping HID AXTP runtime host.");
+        hidHost_->Shutdown();
+        hidHost_.reset();
+    }
+
+    if (airPlayHost_) {
+        Log::Write(L"Stopping AirPlay receiver host.");
+        airPlayHost_->Shutdown();
+        airPlayHost_.reset();
+    }
+
     if (audioPlayer_) {
         Log::Write(L"Stopping audio player.");
         audioPlayer_->Stop();

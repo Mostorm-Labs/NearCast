@@ -21,6 +21,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Checkout build submodules
+        run: |
+          $ErrorActionPreference = "Stop"
+          git submodule update --init --recursive third_party/axtp-cpp-runtime
+
       - name: Configure
         run: |
           $ErrorActionPreference = "Stop"
@@ -42,22 +47,22 @@ jobs:
 
           $exe = $null
           if (Test-Path "build" -PathType Container) {
-            $exe = Get-ChildItem -Path "build" -Recurse -Filter "UsbCastReceiver.exe" -File | Select-Object -First 1
+            $exe = Get-ChildItem -Path "build" -Recurse -Filter "nearcast.exe" -File | Select-Object -First 1
           }
 
           if (-not $exe) {
-            Write-Host "UsbCastReceiver.exe was not found under build. Build directory contents:"
+            Write-Host "nearcast.exe was not found under build. Build directory contents:"
             if (Test-Path "build") {
               Get-ChildItem -Path "build" -Recurse | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize
             } else {
               Write-Host "build directory does not exist."
             }
-            throw "UsbCastReceiver.exe not found"
+            throw "nearcast.exe not found"
           }
 
           Copy-Item -LiteralPath $exe.FullName -Destination $packageDir -Force
 
-          $pdb = Get-ChildItem -Path "build" -Recurse -Filter "UsbCastReceiver.pdb" -File | Select-Object -First 1
+          $pdb = Get-ChildItem -Path "build" -Recurse -Filter "nearcast.pdb" -File | Select-Object -First 1
           if ($pdb) {
             Copy-Item -LiteralPath $pdb.FullName -Destination $packageDir -Force
           }
@@ -68,6 +73,14 @@ jobs:
 
           if (Test-Path "LICENSE" -PathType Leaf) {
             Copy-Item -LiteralPath "LICENSE" -Destination $packageDir -Force
+          }
+
+          if (Test-Path "THIRD_PARTY_NOTICES.md" -PathType Leaf) {
+            Copy-Item -LiteralPath "THIRD_PARTY_NOTICES.md" -Destination $packageDir -Force
+          }
+
+          if (Test-Path "ROADMAP.MD" -PathType Leaf) {
+            Copy-Item -LiteralPath "ROADMAP.MD" -Destination $packageDir -Force
           }
 
           if (Test-Path "config" -PathType Container) {

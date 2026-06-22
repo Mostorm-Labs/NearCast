@@ -61,7 +61,7 @@ std::wstring EarlyTracePath()
     StringCchPrintfW(
         fileName,
         ARRAYSIZE(fileName),
-        L"UsbCastReceiver-early-%04u%02u%02u-%02u%02u%02u-%lu.log",
+        L"nearcast-early-%04u%02u%02u-%02u%02u%02u-%lu.log",
         now.wYear,
         now.wMonth,
         now.wDay,
@@ -116,7 +116,7 @@ std::wstring EarlyDumpPath()
     StringCchPrintfW(
         fileName,
         ARRAYSIZE(fileName),
-        L"UsbCastReceiver-early-%04u%02u%02u-%02u%02u%02u-%lu.dmp",
+        L"nearcast-early-%04u%02u%02u-%02u%02u%02u-%lu.dmp",
         now.wYear,
         now.wMonth,
         now.wDay,

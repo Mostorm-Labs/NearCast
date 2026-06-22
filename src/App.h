@@ -5,13 +5,53 @@
 #include <memory>
 #include <string>
 
+#include "airplay/AirPlayOptions.h"
 #include "video/IVideoPlayer.h"
 
+class AirPlayReceiverHost;
+class HidAxtpRuntimeHost;
 class MainWindow;
 class IVideoPlayer;
 class IAudioPlayer;
 
+enum class AppSourceMode {
+    Uvc,
+    Hid,
+    AirPlay,
+};
+
+enum class HidH264FeedMode {
+    StreamChunk,
+    AnnexBAccessUnit,
+};
+
+struct HidAppOptions {
+    std::wstring path;
+    std::wstring serial;
+    std::wstring dumpDir;
+    UINT32 vid = 0;
+    UINT32 pid = 0;
+    UINT32 usagePage = 0;
+    UINT32 usage = 0;
+    UINT32 reportId = 0x05;
+    UINT32 inputReportSize = 255;
+    UINT32 outputReportSize = 255;
+    UINT32 readBufferSize = 4096;
+    UINT32 maxReportsPerPoll = 32;
+    UINT32 timeoutMs = 5000;
+    UINT32 websocketPort = 0;
+    UINT32 audioSampleRate = 48000;
+    UINT32 audioChannels = 1;
+    bool enableVideo = true;
+    bool enableAudio = true;
+    bool startMuted = false;
+    bool enableOverlay = true;
+    bool autoKeyframeOnDrop = false;
+    HidH264FeedMode h264FeedMode = HidH264FeedMode::StreamChunk;
+};
+
 struct AppOptions {
+    AppSourceMode sourceMode = AppSourceMode::Uvc;
     std::wstring uvcMatch;
     std::wstring uacMatch;
     VideoBackend videoBackend = VideoBackend::SourceReader;
@@ -19,6 +59,8 @@ struct AppOptions {
     UINT32 targetVideoFps = 0;
     PreviewSinkMode previewSinkMode = PreviewSinkMode::Default;
     bool enableOverlay = true;
+    HidAppOptions hid;
+    AirPlayAppOptions airplay;
 };
 
 class App {
@@ -33,6 +75,9 @@ public:
 private:
     std::unique_ptr<IVideoPlayer> videoPlayer_;
     std::unique_ptr<IAudioPlayer> audioPlayer_;
+    std::unique_ptr<HidAxtpRuntimeHost> hidHost_;
+    std::unique_ptr<AirPlayReceiverHost> airPlayHost_;
     std::unique_ptr<MainWindow> mainWindow_;
+    AppSourceMode sourceMode_ = AppSourceMode::Uvc;
     bool initialized_ = false;
 };

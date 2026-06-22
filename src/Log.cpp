@@ -162,7 +162,7 @@ std::wstring BuildLogFileName()
     StringCchPrintfW(
         name,
         ARRAYSIZE(name),
-        L"UsbCastReceiver-%04u%02u%02u-%02u%02u%02u-%lu.log",
+        L"nearcast-%04u%02u%02u-%02u%02u%02u-%lu.log",
         now.wYear,
         now.wMonth,
         now.wDay,
@@ -231,7 +231,7 @@ HANDLE TryOpenFallbackLogFile(const std::wstring& fileName, std::wstring& path)
 
     const std::wstring localAppDataFromEnvironment = EnvironmentDirectory(L"LOCALAPPDATA");
     if (!localAppDataFromEnvironment.empty()) {
-        AddLogPathCandidate(candidates, localAppDataFromEnvironment + L"\\UsbCastReceiver\\logs", fileName);
+        AddLogPathCandidate(candidates, localAppDataFromEnvironment + L"\\nearcast\\logs", fileName);
     }
 
     AddLogPathCandidate(candidates, TempDirectory(), fileName);
@@ -245,7 +245,7 @@ HANDLE TryOpenFallbackLogFile(const std::wstring& fileName, std::wstring& path)
 
     const std::wstring localAppData = LocalAppDataDirectory();
     if (!localAppData.empty()) {
-        HANDLE file = TryOpenLogFileCandidate(localAppData + L"\\UsbCastReceiver\\logs\\" + fileName, path);
+        HANDLE file = TryOpenLogFileCandidate(localAppData + L"\\nearcast\\logs\\" + fileName, path);
         if (file != INVALID_HANDLE_VALUE) {
             return file;
         }

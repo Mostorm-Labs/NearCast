@@ -12,15 +12,15 @@
 
 namespace {
 
-constexpr wchar_t kMainWindowClassName[] = L"UsbCastReceiverMainWindow";
-constexpr wchar_t kVideoWindowClassName[] = L"UsbCastReceiverVideoWindow";
-constexpr wchar_t kStatsWindowClassName[] = L"UsbCastReceiverStatsWindow";
-constexpr wchar_t kSelfTestPaintProperty[] = L"UsbCastReceiverSelfTestPaint";
-constexpr wchar_t kMainPaintLoggedProperty[] = L"UsbCastReceiverMainPaintLogged";
-constexpr wchar_t kVideoPaintLoggedProperty[] = L"UsbCastReceiverVideoPaintLogged";
-constexpr wchar_t kStatsPaintLoggedProperty[] = L"UsbCastReceiverStatsPaintLogged";
-constexpr wchar_t kStatsFpsProperty[] = L"UsbCastReceiverStatsFpsTenths";
-constexpr wchar_t kStatsFrameCountProperty[] = L"UsbCastReceiverStatsFrameCount";
+constexpr wchar_t kMainWindowClassName[] = L"nearcastMainWindow";
+constexpr wchar_t kVideoWindowClassName[] = L"nearcastVideoWindow";
+constexpr wchar_t kStatsWindowClassName[] = L"nearcastStatsWindow";
+constexpr wchar_t kSelfTestPaintProperty[] = L"nearcastSelfTestPaint";
+constexpr wchar_t kMainPaintLoggedProperty[] = L"nearcastMainPaintLogged";
+constexpr wchar_t kVideoPaintLoggedProperty[] = L"nearcastVideoPaintLogged";
+constexpr wchar_t kStatsPaintLoggedProperty[] = L"nearcastStatsPaintLogged";
+constexpr wchar_t kStatsFpsProperty[] = L"nearcastStatsFpsTenths";
+constexpr wchar_t kStatsFrameCountProperty[] = L"nearcastStatsFrameCount";
 constexpr int kMinWindowWidth = 480;
 constexpr int kMinWindowHeight = 270;
 constexpr int kResizeBorderWidth = 8;
@@ -185,7 +185,7 @@ LRESULT CALLBACK VideoWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
         HDC dc = BeginPaint(hwnd, &paint);
         LogFirstPaint(hwnd, kVideoPaintLoggedProperty, L"Video child window", dc, paint);
         if (GetPropW(hwnd, kSelfTestPaintProperty) != nullptr) {
-            PaintSelfTestPattern(hwnd, dc, L"UsbCastReceiver video child window");
+            PaintSelfTestPattern(hwnd, dc, L"nearcast video child window");
         }
         EndPaint(hwnd, &paint);
         return 0;
@@ -722,7 +722,7 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM
         HDC dc = BeginPaint(hwnd, &paint);
         LogFirstPaint(hwnd, kMainPaintLoggedProperty, L"Main window", dc, paint);
         if (GetPropW(hwnd, kSelfTestPaintProperty) != nullptr) {
-            PaintSelfTestPattern(hwnd, dc, L"UsbCastReceiver main window");
+            PaintSelfTestPattern(hwnd, dc, L"nearcast main window");
         }
         EndPaint(hwnd, &paint);
         return 0;

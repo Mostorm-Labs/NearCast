@@ -14,13 +14,17 @@
 
 namespace {
 
-#ifndef USB_CAST_RECEIVER_GIT_SHA
-#define USB_CAST_RECEIVER_GIT_SHA L"unknown"
+#ifndef NEARCAST_GIT_SHA
+#define NEARCAST_GIT_SHA L"unknown"
 #endif
 
-#ifndef USB_CAST_RECEIVER_BUILD_TIME_UTC
-#define USB_CAST_RECEIVER_BUILD_TIME_UTC L"unknown"
+#ifndef NEARCAST_BUILD_TIME_UTC
+#define NEARCAST_BUILD_TIME_UTC L"unknown"
 #endif
+
+constexpr UINT32 kDebugHidVid = 0x0581;
+constexpr UINT32 kDebugHidPid = 0x2581;
+constexpr UINT32 kDebugHidUsagePage = 0x0081;
 
 UINT32 ParseVideoFpsValue(const std::wstring& value)
 {
@@ -32,6 +36,32 @@ UINT32 ParseVideoFpsValue(const std::wstring& value)
     }
 
     return static_cast<UINT32>(parsed);
+}
+
+bool ParseUInt32Value(const std::wstring& value, UINT32 maxValue, UINT32* out)
+{
+    if (out == nullptr) {
+        return false;
+    }
+
+    wchar_t* end = nullptr;
+    const unsigned long parsed = std::wcstoul(value.c_str(), &end, 0);
+    if (value.empty() || end == value.c_str() || *end != L'\0' || parsed > maxValue) {
+        return false;
+    }
+
+    *out = static_cast<UINT32>(parsed);
+    return true;
+}
+
+UINT32 ParseUInt32OrKeep(const wchar_t* optionName, const std::wstring& value, UINT32 current, UINT32 maxValue)
+{
+    UINT32 parsed = current;
+    if (!ParseUInt32Value(value, maxValue, &parsed)) {
+        Log::Write(L"Invalid %s value ignored: %s", optionName, value.c_str());
+        return current;
+    }
+    return parsed;
 }
 
 std::wstring ModuleFileName()
@@ -213,6 +243,25 @@ void EnableDpiAwareness()
     LogHResult(L"SetProcessDpiAwarenessContext(PER_MONITOR_AWARE)", HRESULT_FROM_WIN32(error));
 }
 
+const wchar_t* SourceModeName(AppSourceMode mode)
+{
+    switch (mode) {
+    case AppSourceMode::Uvc:
+        return L"uvc";
+    case AppSourceMode::Hid:
+        return L"hid";
+    case AppSourceMode::AirPlay:
+        return L"airplay";
+    default:
+        return L"unknown";
+    }
+}
+
+const wchar_t* SetText(const std::wstring& value)
+{
+    return value.empty() ? L"not-set" : L"set";
+}
+
 AppOptions ParseCommandLine()
 {
     AppOptions options;
@@ -226,7 +275,23 @@ AppOptions ParseCommandLine()
 
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
-        if (arg == L"--uvc-match" && i + 1 < argc) {
+        if (arg == L"--hid-debug") {
+            options.sourceMode = AppSourceMode::Hid;
+            options.hid.vid = kDebugHidVid;
+            options.hid.pid = kDebugHidPid;
+            options.hid.usagePage = kDebugHidUsagePage;
+        } else if (arg == L"--source" && i + 1 < argc) {
+            const std::wstring value = argv[++i];
+            if (value == L"uvc" || value == L"usb") {
+                options.sourceMode = AppSourceMode::Uvc;
+            } else if (value == L"hid") {
+                options.sourceMode = AppSourceMode::Hid;
+            } else if (value == L"airplay") {
+                options.sourceMode = AppSourceMode::AirPlay;
+            } else {
+                Log::Write(L"Unknown --source value ignored: %s", value.c_str());
+            }
+        } else if (arg == L"--uvc-match" && i + 1 < argc) {
             options.uvcMatch = argv[++i];
         } else if (arg == L"--uac-match" && i + 1 < argc) {
             options.uacMatch = argv[++i];
@@ -254,6 +319,7 @@ AppOptions ParseCommandLine()
             options.targetVideoFps = ParseVideoFpsValue(argv[++i]);
         } else if (arg == L"--no-overlay") {
             options.enableOverlay = false;
+            options.hid.enableOverlay = false;
         } else if (arg == L"--preview-sink" && i + 1 < argc) {
             const std::wstring value = argv[++i];
             if (value == L"default") {
@@ -265,6 +331,71 @@ AppOptions ParseCommandLine()
             } else {
                 Log::Write(L"Unknown --preview-sink value ignored: %s", value.c_str());
             }
+        } else if ((arg == L"--hid-path" || arg == L"--path") && i + 1 < argc) {
+            options.hid.path = argv[++i];
+        } else if (arg == L"--hid-serial" && i + 1 < argc) {
+            options.hid.serial = argv[++i];
+        } else if ((arg == L"--hid-dump-dir" || arg == L"--dump-dir") && i + 1 < argc) {
+            options.hid.dumpDir = argv[++i];
+        } else if ((arg == L"--hid-vid" || arg == L"--vid") && i + 1 < argc) {
+            options.hid.vid = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.vid, 0xFFFF);
+        } else if ((arg == L"--hid-pid" || arg == L"--pid") && i + 1 < argc) {
+            options.hid.pid = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.pid, 0xFFFF);
+        } else if ((arg == L"--hid-usage-page" || arg == L"--hid-usagepage" ||
+                    arg == L"--usage-page" || arg == L"--usagepage") &&
+                   i + 1 < argc) {
+            options.hid.usagePage = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.usagePage, 0xFFFF);
+        } else if ((arg == L"--hid-usage" || arg == L"--usage") && i + 1 < argc) {
+            options.hid.usage = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.usage, 0xFFFF);
+        } else if (arg == L"--hid-report-id" && i + 1 < argc) {
+            options.hid.reportId = ParseUInt32OrKeep(L"--hid-report-id", argv[++i], options.hid.reportId, 0xFF);
+        } else if (arg == L"--hid-input-report-size" && i + 1 < argc) {
+            options.hid.inputReportSize = ParseUInt32OrKeep(L"--hid-input-report-size", argv[++i], options.hid.inputReportSize, 65535);
+        } else if (arg == L"--hid-output-report-size" && i + 1 < argc) {
+            options.hid.outputReportSize = ParseUInt32OrKeep(L"--hid-output-report-size", argv[++i], options.hid.outputReportSize, 65535);
+        } else if (arg == L"--hid-read-buffer-size" && i + 1 < argc) {
+            options.hid.readBufferSize = ParseUInt32OrKeep(L"--hid-read-buffer-size", argv[++i], options.hid.readBufferSize, 1024 * 1024);
+        } else if (arg == L"--hid-max-reports-per-poll" && i + 1 < argc) {
+            options.hid.maxReportsPerPoll = ParseUInt32OrKeep(L"--hid-max-reports-per-poll", argv[++i], options.hid.maxReportsPerPoll, 4096);
+        } else if (arg == L"--hid-timeout-ms" && i + 1 < argc) {
+            options.hid.timeoutMs = ParseUInt32OrKeep(L"--hid-timeout-ms", argv[++i], options.hid.timeoutMs, 60000);
+        } else if (arg == L"--hid-ws-port" && i + 1 < argc) {
+            options.hid.websocketPort = ParseUInt32OrKeep(L"--hid-ws-port", argv[++i], options.hid.websocketPort, 65535);
+        } else if (arg == L"--hid-audio-sample-rate" && i + 1 < argc) {
+            options.hid.audioSampleRate = ParseUInt32OrKeep(L"--hid-audio-sample-rate", argv[++i], options.hid.audioSampleRate, 384000);
+        } else if (arg == L"--hid-audio-channels" && i + 1 < argc) {
+            options.hid.audioChannels = ParseUInt32OrKeep(L"--hid-audio-channels", argv[++i], options.hid.audioChannels, 16);
+        } else if (arg == L"--hid-h264-feed-mode" && i + 1 < argc) {
+            const std::wstring value = argv[++i];
+            if (value == L"stream-chunk") {
+                options.hid.h264FeedMode = HidH264FeedMode::StreamChunk;
+            } else if (value == L"annexb-access-unit") {
+                options.hid.h264FeedMode = HidH264FeedMode::AnnexBAccessUnit;
+            } else {
+                Log::Write(L"Unknown --hid-h264-feed-mode value ignored: %s", value.c_str());
+            }
+        } else if (arg == L"--hid-no-video") {
+            options.hid.enableVideo = false;
+        } else if (arg == L"--hid-no-audio") {
+            options.hid.enableAudio = false;
+        } else if (arg == L"--hid-muted") {
+            options.hid.startMuted = true;
+        } else if (arg == L"--hid-auto-keyframe-on-drop") {
+            options.hid.autoKeyframeOnDrop = true;
+        } else if (arg == L"--airplay-name" && i + 1 < argc) {
+            options.airplay.name = argv[++i];
+        } else if (arg == L"--airplay-pin" && i + 1 < argc) {
+            options.airplay.pin = argv[++i];
+        } else if (arg == L"--airplay-password" && i + 1 < argc) {
+            options.airplay.password = argv[++i];
+        } else if (arg == L"--airplay-no-audio") {
+            options.airplay.enableAudio = false;
+        } else if (arg == L"--airplay-video-sink" && i + 1 < argc) {
+            options.airplay.videoSink = argv[++i];
+        } else if (arg == L"--airplay-ws-port" && i + 1 < argc) {
+            options.airplay.websocketPort = ParseUInt32OrKeep(L"--airplay-ws-port", argv[++i], options.airplay.websocketPort, 65535);
+        } else if (arg == L"--airplay-debug") {
+            options.airplay.debug = true;
         } else {
             Log::Write(L"Unknown argument ignored: %s", arg.c_str());
         }
@@ -315,7 +446,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     Log::Checkpoint(L"ParseCommandLine");
     const AppOptions options = ParseCommandLine();
-    Log::Write(L"UsbCastReceiver build git='%s' built='%s'", USB_CAST_RECEIVER_GIT_SHA, USB_CAST_RECEIVER_BUILD_TIME_UTC);
+    Log::Write(L"nearcast build git='%s' built='%s'", NEARCAST_GIT_SHA, NEARCAST_BUILD_TIME_UTC);
 
     const wchar_t* backendName = L"capture";
     if (options.videoBackend == VideoBackend::SourceReader) {
@@ -324,7 +455,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         backendName = L"self-test";
     }
 
-    Log::Write(L"Starting UsbCastReceiver. UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, preview-sink='%d', overlay=%s",
+    Log::Write(L"Starting nearcast. source='%s', UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, preview-sink='%d', overlay=%s",
+        SourceModeName(options.sourceMode),
         options.uvcMatch.c_str(),
         options.uacMatch.c_str(),
         backendName,
@@ -332,6 +464,40 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         options.targetVideoFps,
         static_cast<int>(options.previewSinkMode),
         options.enableOverlay ? L"enabled" : L"disabled");
+    if (options.sourceMode == AppSourceMode::Hid) {
+        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s autoKeyframeOnDrop=%s",
+            options.hid.path.c_str(),
+            options.hid.serial.c_str(),
+            options.hid.dumpDir.c_str(),
+            options.hid.vid,
+            options.hid.pid,
+            options.hid.usagePage,
+            options.hid.usage,
+            options.hid.reportId,
+            options.hid.inputReportSize,
+            options.hid.outputReportSize,
+            options.hid.readBufferSize,
+            options.hid.maxReportsPerPoll,
+            options.hid.timeoutMs,
+            options.hid.websocketPort,
+            options.hid.h264FeedMode == HidH264FeedMode::AnnexBAccessUnit ? L"annexb-access-unit" : L"stream-chunk",
+            options.hid.enableVideo ? L"enabled" : L"disabled",
+            options.hid.enableAudio ? L"enabled" : L"disabled",
+            options.hid.audioSampleRate,
+            options.hid.audioChannels,
+            options.hid.startMuted ? L"true" : L"false",
+            options.hid.autoKeyframeOnDrop ? L"true" : L"false");
+    }
+    if (options.sourceMode == AppSourceMode::AirPlay) {
+        Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u debug=%s",
+            options.airplay.name.c_str(),
+            SetText(options.airplay.pin),
+            SetText(options.airplay.password),
+            options.airplay.enableAudio ? L"enabled" : L"disabled",
+            options.airplay.videoSink.c_str(),
+            options.airplay.websocketPort,
+            options.airplay.debug ? L"true" : L"false");
+    }
 
     int exitCode = 0;
     {

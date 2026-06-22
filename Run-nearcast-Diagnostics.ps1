@@ -108,7 +108,7 @@ function Get-LogDirectories {
     $directories = New-Object System.Collections.Generic.List[string]
     foreach ($directory in @(
         $ExeDirectory,
-        (Join-Path $env:LOCALAPPDATA "UsbCastReceiver\logs"),
+        (Join-Path $env:LOCALAPPDATA "nearcast\logs"),
         $env:TEMP,
         (Get-Location).ProviderPath
     )) {
@@ -132,7 +132,7 @@ function Get-NewAppLogs {
             continue
         }
 
-        $items += Get-ChildItem -LiteralPath $directory -Filter "UsbCastReceiver-*.log" -File -ErrorAction SilentlyContinue |
+        $items += Get-ChildItem -LiteralPath $directory -Filter "nearcast-*.log" -File -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -ge $Since }
     }
 
@@ -152,8 +152,8 @@ function Get-UsableDumpDirectory {
 
     $candidates += @(
         (Join-Path $ExeDirectory "dumps"),
-        (Join-Path $env:LOCALAPPDATA "UsbCastReceiver\dumps"),
-        (Join-Path $env:TEMP "UsbCastReceiverDumps")
+        (Join-Path $env:LOCALAPPDATA "nearcast\dumps"),
+        (Join-Path $env:TEMP "nearcastDumps")
     )
 
     foreach ($candidate in $candidates) {
@@ -237,7 +237,7 @@ function New-LiveProcessDump {
     }
 
     $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $dumpPath = Join-Path $Directory ("UsbCastReceiver-live-{0}-{1}.dmp" -f $timestamp, $ProcessId)
+    $dumpPath = Join-Path $Directory ("nearcast-live-{0}-{1}.dmp" -f $timestamp, $ProcessId)
     $dumpArgumentPath = $dumpPath
     try {
         $fileSystemObject = New-Object -ComObject Scripting.FileSystemObject
@@ -317,7 +317,7 @@ function Write-LogSearchSummary {
     foreach ($directory in (Get-LogDirectories -ExeDirectory $ExeDirectory)) {
         if (Test-Path -LiteralPath $directory -PathType Container) {
             Write-Launcher ("  exists: {0}" -f $directory)
-            $recentLogs = Get-ChildItem -LiteralPath $directory -Filter "UsbCastReceiver-*.log" -File -ErrorAction SilentlyContinue |
+            $recentLogs = Get-ChildItem -LiteralPath $directory -Filter "nearcast-*.log" -File -ErrorAction SilentlyContinue |
                 Sort-Object LastWriteTime -Descending |
                 Select-Object -First 3
             foreach ($log in $recentLogs) {
@@ -345,16 +345,16 @@ Write-Launcher ("cwd={0}" -f (Get-Location).ProviderPath)
 Write-Launcher ("script={0}" -f $PSCommandPath)
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $ExePath = Join-Path $PSScriptRoot "UsbCastReceiver.exe"
+    $ExePath = Join-Path $PSScriptRoot "nearcast.exe"
     if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
-        $ExePath = Join-Path (Get-Location).ProviderPath "build\Release\UsbCastReceiver.exe"
+        $ExePath = Join-Path (Get-Location).ProviderPath "build\Release\nearcast.exe"
     }
 }
 
 try {
     $resolvedExe = (Resolve-Path -LiteralPath $ExePath -ErrorAction Stop).ProviderPath
 } catch {
-    Write-Launcher ("ERROR: UsbCastReceiver.exe was not found. requested='{0}'" -f $ExePath)
+    Write-Launcher ("ERROR: nearcast.exe was not found. requested='{0}'" -f $ExePath)
     exit 2
 }
 
@@ -469,7 +469,7 @@ if ($dumps.Count -gt 0) {
 
 $logs = @(Get-NewAppLogs -Since $scriptStart.AddSeconds(-2) -ExeDirectory $exeDirectory)
 if ($logs.Count -eq 0) {
-    Write-Launcher "no new UsbCastReceiver app log was found in the usual locations."
+    Write-Launcher "no new nearcast app log was found in the usual locations."
     Write-LogSearchSummary -ExeDirectory $exeDirectory
     if ($processAliveAfterObservation -and -not $NoDumpSetup) {
         $process.Refresh()

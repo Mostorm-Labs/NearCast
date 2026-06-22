@@ -1,0 +1,73 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+
+#include "media/render/win32/MediaRenderHost.h"
+
+struct MediaCoreStats {
+    std::uint64_t videoReceived = 0;
+    std::uint64_t audioReceived = 0;
+    std::uint64_t videoDelivered = 0;
+    std::uint64_t audioDelivered = 0;
+    std::uint64_t videoQueueDropped = 0;
+    std::uint64_t videoLateDropped = 0;
+    std::uint64_t videoResyncs = 0;
+    std::uint64_t flushes = 0;
+    std::uint64_t currentVideoQueueFrames = 0;
+    std::uint64_t currentVideoQueueBytes = 0;
+    std::uint64_t maxVideoQueueFrames = 0;
+    std::uint64_t maxVideoQueueBytes = 0;
+    std::uint64_t lastVideoCursor = 0;
+    std::uint64_t lastAudioCursor = 0;
+    std::uint64_t lastVideoAgeMs = 0;
+    std::uint64_t lastAudioAgeMs = 0;
+    std::int64_t lastAvDeltaUs = 0;
+    bool hasVideoCursor = false;
+    bool hasAudioCursor = false;
+    bool hasAvDelta = false;
+};
+
+struct MediaCoreOptions {
+    std::uint32_t initialBufferMs = 120;
+    std::uint32_t lateDropMs = 500;
+    std::uint32_t maxFutureWaitMs = 250;
+    std::uint32_t maxVideoFrames = 32;
+    std::uint32_t maxVideoBytes = 16 * 1024 * 1024;
+};
+
+class MediaCore final : public axtp::mediahost::IMediaStreamSink {
+public:
+    explicit MediaCore(axtp::mediahost::LogFn log = {});
+    ~MediaCore() override;
+
+    MediaCore(const MediaCore&) = delete;
+    MediaCore& operator=(const MediaCore&) = delete;
+
+    bool start(const nearcast::media::MediaRenderHostOptions& renderOptions);
+    void stop();
+    bool running() const;
+    void flush();
+    MediaCoreStats stats() const;
+
+    void setStatusText(std::string text);
+    void setMuted(bool muted);
+    bool isMuted() const;
+    bool toggleMuted();
+    bool consumeStopCastingRequested();
+    bool consumeOpenStreamsRequested();
+
+    void openStream(const axtp::mediahost::MediaStreamInfo& info);
+    void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream);
+    void closeStream(axtp::mediahost::MediaKind kind, std::uint32_t streamId);
+
+    void onStreamOpened(const axtp::mediahost::MediaStreamInfo& info) override;
+    void onStreamChunk(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream) override;
+    void onStreamClosed(axtp::mediahost::MediaKind kind, std::uint32_t streamId) override;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};

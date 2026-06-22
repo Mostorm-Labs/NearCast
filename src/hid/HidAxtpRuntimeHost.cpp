@@ -128,6 +128,64 @@ axtp::mediahost::H264FeedMode ToAxtpFeedMode(HidH264FeedMode mode)
         : axtp::mediahost::H264FeedMode::StreamChunk;
 }
 
+const char* DefaultSourceForKind(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Video ? "wireless_cast" : "wireless_cast_audio";
+}
+
+std::uint16_t SourceStateMethodIdForKind(axtp::mediahost::MediaKind kind)
+{
+    return static_cast<std::uint16_t>(kind == axtp::mediahost::MediaKind::Video
+            ? axtp::MethodId::VideoGetStreamSourceState
+            : axtp::MethodId::AudioGetStreamSourceState);
+}
+
+const char* SourceStateMethodNameForKind(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Video
+        ? "video.getStreamSourceState"
+        : "audio.getStreamSourceState";
+}
+
+std::uint16_t CapabilitiesMethodIdForKind(axtp::mediahost::MediaKind kind)
+{
+    return static_cast<std::uint16_t>(kind == axtp::mediahost::MediaKind::Video
+            ? axtp::MethodId::VideoGetStreamCapabilities
+            : axtp::MethodId::AudioGetStreamCapabilities);
+}
+
+const char* CapabilitiesMethodNameForKind(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Video
+        ? "video.getStreamCapabilities"
+        : "audio.getStreamCapabilities";
+}
+
+std::uint16_t SourceStateEventIdForKind(axtp::mediahost::MediaKind kind)
+{
+    return static_cast<std::uint16_t>(kind == axtp::mediahost::MediaKind::Video
+            ? axtp::EventId::VideoStreamSourceStateChanged
+            : axtp::EventId::AudioStreamSourceStateChanged);
+}
+
+const char* SourceStateEventNameForKind(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Video
+        ? "video.streamSourceStateChanged"
+        : "audio.streamSourceStateChanged";
+}
+
+std::optional<axtp::mediahost::MediaKind> KindFromSourceStateEvent(std::uint16_t eventId)
+{
+    if (eventId == SourceStateEventIdForKind(axtp::mediahost::MediaKind::Video)) {
+        return axtp::mediahost::MediaKind::Video;
+    }
+    if (eventId == SourceStateEventIdForKind(axtp::mediahost::MediaKind::Audio)) {
+        return axtp::mediahost::MediaKind::Audio;
+    }
+    return std::nullopt;
+}
+
 struct AppReadyResult {
     bool ok = false;
     axtp::ErrorCode status = axtp::ErrorCode::RpcResponseTimeout;
@@ -142,6 +200,7 @@ enum class HidRuntimeState {
     TransportOpen,
     SessionOpening,
     SessionOpen,
+    SourceWaiting,
     VideoOpening,
     VideoOpen,
     AudioOpening,
@@ -165,6 +224,8 @@ const char* StateName(HidRuntimeState state)
         return "session-opening";
     case HidRuntimeState::SessionOpen:
         return "session-open";
+    case HidRuntimeState::SourceWaiting:
+        return "source-waiting";
     case HidRuntimeState::VideoOpening:
         return "video-opening";
     case HidRuntimeState::VideoOpen:
@@ -401,6 +462,7 @@ struct HidAxtpRuntimeHost::Impl {
              << " coreRecvV/A=" << current.core.videoReceived << "/" << current.core.audioReceived
              << " coreDeliverV/A=" << current.core.videoDelivered << "/" << current.core.audioDelivered
              << " coreDropQueue/Late=" << current.core.videoQueueDropped << "/" << current.core.videoLateDropped
+             << " coreResyncs=" << current.core.videoResyncs
              << " dropDelta=" << videoDropDelta
              << " queueFrames=" << current.core.currentVideoQueueFrames
              << " queueBytes=" << current.core.currentVideoQueueBytes
@@ -411,8 +473,11 @@ struct HidAxtpRuntimeHost::Impl {
         if (current.core.hasAvDelta) {
             line << " avDeltaUs=" << current.core.lastAvDeltaUs;
         }
-        line << " autoKeyframe=" << (options.autoKeyframeOnDrop ? "enabled" : "disabled")
-             << " autoKeyframeOk/Fail=" << autoKeyFrameRequests << "/" << autoKeyFrameFailures;
+        line << " autoKeyframe=" << (options.autoKeyframeOnDrop ? "enabled" : "disabled");
+        if (autoKeyFrameUnsupported) {
+            line << "(unsupported)";
+        }
+        line << " autoKeyframeOk/Fail=" << autoKeyFrameRequests << "/" << autoKeyFrameFailures;
         LogUtf8(line.str());
 
         MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
@@ -423,7 +488,8 @@ struct HidAxtpRuntimeHost::Impl {
     {
         constexpr std::uint64_t kDropBurstThreshold = 5;
         constexpr auto kKeyFrameDebounce = std::chrono::milliseconds(1000);
-        if (!options.autoKeyframeOnDrop || videoDropDelta < kDropBurstThreshold) {
+        if (!options.autoKeyframeOnDrop || autoKeyFrameUnsupported ||
+            videoDropDelta < kDropBurstThreshold) {
             return;
         }
 
@@ -441,6 +507,13 @@ struct HidAxtpRuntimeHost::Impl {
             LogUtf8("HID auto keyframe requested reason=drop-burst dropDelta=" + std::to_string(videoDropDelta));
         } else {
             ++autoKeyFrameFailures;
+            if (result.status == axtp::ErrorCode::RpcMethodNotSupported ||
+                result.status == axtp::ErrorCode::RpcMethodNotFound) {
+                autoKeyFrameUnsupported = true;
+                LogUtf8(std::string("HID auto keyframe disabled: video.requestKeyFrame unsupported status=") +
+                    ErrorName(result.status));
+                return;
+            }
             LogUtf8("HID auto keyframe failed reason=drop-burst dropDelta=" +
                 std::to_string(videoDropDelta) + " status=" + ErrorName(result.status));
         }
@@ -460,7 +533,9 @@ struct HidAxtpRuntimeHost::Impl {
         consecutiveReadTimeouts.store(0);
         autoKeyFrameRequests = 0;
         autoKeyFrameFailures = 0;
+        autoKeyFrameUnsupported = false;
         hasLastAutoKeyFrameRequest = false;
+        lastObservedActiveStreams = 0;
 
         if (options.path.empty() && (options.vid == 0 || options.pid == 0)) {
             Log::Write(L"HID mode requires --hid-path or both --hid-vid and --hid-pid.");
@@ -497,6 +572,8 @@ struct HidAxtpRuntimeHost::Impl {
 
         registry = std::make_unique<axtp::mediahost::MediaStreamRegistry>(
             mediaOptions, [](std::string_view line) { LogUtf8(line); });
+        pullCoordinator = std::make_unique<axtp::mediahost::MediaPullCoordinator>(
+            *registry, "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
         closeCoordinator = std::make_unique<axtp::mediahost::MediaCloseCoordinator>(
             "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
 
@@ -511,6 +588,7 @@ struct HidAxtpRuntimeHost::Impl {
                 out << " body=" << BytesToString(event.body);
             }
             LogUtf8(out.str());
+            HandlePullCoordinatorEvent(event);
             BroadcastWsEvent(event);
         });
 
@@ -573,33 +651,13 @@ struct HidAxtpRuntimeHost::Impl {
         }
         sid = ready.sid;
         closeCoordinator->setSid(sid);
+        pullCoordinator->setSid(sid);
         LogUtf8("HID APP_READY ok sid=" + sid + " randomSeed=" + axtp::mediahost::toHexU32(ready.randomSeed));
         SetState(HidRuntimeState::SessionOpen, "sid=" + sid);
 
-        if (options.enableVideo) {
-            SetState(HidRuntimeState::VideoOpening);
-            const auto result = OpenStream(axtp::mediahost::MediaKind::Video, DefaultOpenParams(axtp::mediahost::MediaKind::Video));
-            if (result.status != axtp::ErrorCode::Success) {
-                LogUtf8("video.openStream failed status=" + std::string(ErrorName(result.status)));
-                LogFailure("video.openStream", result.status);
-                Shutdown();
-                return E_FAIL;
-            }
-            SetState(HidRuntimeState::VideoOpen);
-        }
-        if (options.enableAudio) {
-            SetState(HidRuntimeState::AudioOpening);
-            const auto result = OpenStream(axtp::mediahost::MediaKind::Audio, DefaultOpenParams(axtp::mediahost::MediaKind::Audio));
-            if (result.status != axtp::ErrorCode::Success) {
-                LogUtf8("audio.openStream failed status=" + std::string(ErrorName(result.status)));
-                LogFailure("audio.openStream", result.status);
-                Shutdown();
-                return E_FAIL;
-            }
-            SetState(HidRuntimeState::AudioOpen);
-        }
-
-        SetState(HidRuntimeState::Rendering);
+        SetState(HidRuntimeState::SourceWaiting, "receiver-pull waiting for source state");
+        mediaCore.setStatusText("HID AXTP session ready. Waiting for wireless cast source...");
+        ProbeInitialSourceStates();
         initialized = true;
         return S_OK;
     }
@@ -614,6 +672,10 @@ struct HidAxtpRuntimeHost::Impl {
             if (closeCoordinator && endpoint) {
                 closeCoordinator->poll(*endpoint);
             }
+            if (pullCoordinator && endpoint) {
+                pullCoordinator->poll(*endpoint);
+            }
+            UpdateRuntimeStateFromStreams();
 
             if (!mediaCore.running()) {
                 Log::Write(L"HID MediaCore window closed; exiting.");
@@ -653,6 +715,9 @@ struct HidAxtpRuntimeHost::Impl {
         SetState(HidRuntimeState::Stopping, "shutdown");
 
         if (registry) {
+            if (pullCoordinator) {
+                pullCoordinator->clearAll("shutdown");
+            }
             if (transport && transport->isOpen() && endpoint) {
                 StopActiveStreams("shutdown");
             } else {
@@ -673,6 +738,7 @@ struct HidAxtpRuntimeHost::Impl {
         }
         endpoint.reset();
         transport.reset();
+        pullCoordinator.reset();
         closeCoordinator.reset();
         registry.reset();
         broker.reset();
@@ -758,7 +824,7 @@ struct HidAxtpRuntimeHost::Impl {
     {
         if (kind == axtp::mediahost::MediaKind::Video) {
             return nlohmann::json{
-                {"source", "wireless_cast_video"},
+                {"source", DefaultSourceForKind(kind)},
                 {"peerRole", "transmitter"},
                 {"codec", "h264"},
                 {"streamProfile", "media.video"},
@@ -767,7 +833,7 @@ struct HidAxtpRuntimeHost::Impl {
         }
 
         return nlohmann::json{
-            {"source", "wireless_cast_audio"},
+            {"source", DefaultSourceForKind(kind)},
             {"peerRole", "transmitter"},
             {"codec", "aac"},
             {"transportFormat", "adts"},
@@ -817,6 +883,158 @@ struct HidAxtpRuntimeHost::Impl {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         return std::nullopt;
+    }
+
+    void HandlePullCoordinatorEvent(const axtp::RpcPayload& event)
+    {
+        if (!pullCoordinator) {
+            return;
+        }
+        const auto kind = KindFromSourceStateEvent(event.methodOrEventId);
+        if (!kind.has_value()) {
+            pullCoordinator->handleEvent(event);
+            return;
+        }
+
+        auto body = JsonFromBytesOrObject(event.body);
+        if (!body.is_object()) {
+            pullCoordinator->handleEvent(event);
+            return;
+        }
+        if (body.contains("source") && body["source"].is_string() && !body["source"].get<std::string>().empty()) {
+            pullCoordinator->handleEvent(event);
+            return;
+        }
+
+        body["source"] = DefaultSourceForKind(*kind);
+        axtp::RpcPayload normalized = event;
+        normalized.body = BytesFromString(body.dump());
+        pullCoordinator->handleEvent(normalized);
+    }
+
+    void QueuePullFromSourceState(axtp::mediahost::MediaKind kind, nlohmann::json body, std::string_view origin)
+    {
+        if (!pullCoordinator) {
+            return;
+        }
+        if (!body.is_object()) {
+            body = nlohmann::json::object();
+        }
+        if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
+            body["source"] = DefaultSourceForKind(kind);
+        }
+
+        axtp::RpcPayload event;
+        event.encoding = axtp::RpcEncoding::Json;
+        event.op = axtp::RpcOp::Event;
+        event.methodOrEventId = SourceStateEventIdForKind(kind);
+        event.statusCode = axtp::ErrorCode::Success;
+        event.bodyEncoding = axtp::RpcBodyEncoding::None;
+        event.meta.sourceProtocol = axtp::SourceProtocol::JsonRpc;
+        event.meta.jsonSid = sid;
+        event.meta.jsonMethodOrEventName = SourceStateEventNameForKind(kind);
+        const auto text = body.dump();
+        event.body = BytesFromString(text);
+
+        LogUtf8(std::string("HID source state ") +
+            axtp::mediahost::MediaStreamRegistry::kindName(kind) +
+            " origin=" + std::string(origin) +
+            " body=" + text);
+        pullCoordinator->handleEvent(event);
+    }
+
+    void ProbeSourceState(axtp::mediahost::MediaKind kind)
+    {
+        const auto source = std::string(DefaultSourceForKind(kind));
+        auto response = SendRequestAndWait(MakeRequest(
+            SourceStateMethodIdForKind(kind),
+            SourceStateMethodNameForKind(kind),
+            nlohmann::json{{"source", source}}));
+        if (!response) {
+            LogUtf8(std::string(SourceStateMethodNameForKind(kind)) + " initial query timed out");
+            ProbeCapabilitiesSourceState(kind, source);
+            return;
+        }
+        if (response->statusCode != axtp::ErrorCode::Success) {
+            LogUtf8(std::string(SourceStateMethodNameForKind(kind)) +
+                " initial query failed status=" + ErrorName(response->statusCode));
+            ProbeCapabilitiesSourceState(kind, source);
+            return;
+        }
+
+        auto body = JsonFromBytesOrObject(response->body);
+        if (!body.is_object()) {
+            body = nlohmann::json::object();
+        }
+        if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
+            body["source"] = source;
+        }
+        QueuePullFromSourceState(kind, std::move(body), "initial-query");
+    }
+
+    void ProbeCapabilitiesSourceState(axtp::mediahost::MediaKind kind, const std::string& source)
+    {
+        auto response = SendRequestAndWait(MakeRequest(
+            CapabilitiesMethodIdForKind(kind),
+            CapabilitiesMethodNameForKind(kind),
+            nlohmann::json::object()));
+        if (!response) {
+            LogUtf8(std::string(CapabilitiesMethodNameForKind(kind)) + " fallback query timed out");
+            return;
+        }
+        if (response->statusCode != axtp::ErrorCode::Success) {
+            LogUtf8(std::string(CapabilitiesMethodNameForKind(kind)) +
+                " fallback query failed status=" + ErrorName(response->statusCode));
+            return;
+        }
+
+        const auto capabilities = JsonFromBytesOrObject(response->body);
+        if (!capabilities.is_object() ||
+            !capabilities.contains("sourceState") ||
+            !capabilities["sourceState"].is_object()) {
+            LogUtf8(std::string(CapabilitiesMethodNameForKind(kind)) +
+                " fallback query returned no sourceState");
+            return;
+        }
+
+        auto body = capabilities["sourceState"];
+        if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
+            body["source"] = source;
+        }
+        if ((!body.contains("state") || !body["state"].is_string() || body["state"].get<std::string>().empty()) &&
+            body.contains("available") &&
+            body["available"].is_boolean()) {
+            body["state"] = body["available"].get<bool>() ? "available" : "unavailable";
+        }
+        QueuePullFromSourceState(kind, std::move(body), "capabilities-fallback");
+    }
+
+    void ProbeInitialSourceStates()
+    {
+        if (options.enableVideo) {
+            ProbeSourceState(axtp::mediahost::MediaKind::Video);
+        }
+        if (options.enableAudio) {
+            ProbeSourceState(axtp::mediahost::MediaKind::Audio);
+        }
+    }
+
+    void UpdateRuntimeStateFromStreams()
+    {
+        const auto active = ActiveStreamCount();
+        if (active == lastObservedActiveStreams) {
+            return;
+        }
+        lastObservedActiveStreams = active;
+        if (active > 0) {
+            SetState(HidRuntimeState::Rendering, "activeStreams=" + std::to_string(active));
+            return;
+        }
+        if (runtimeState != HidRuntimeState::Stopping &&
+            runtimeState != HidRuntimeState::Stopped &&
+            runtimeState != HidRuntimeState::Failed) {
+            SetState(HidRuntimeState::SourceWaiting, "no active streams");
+        }
     }
 
     axtp::mediahost::OpenStreamResult OpenStream(axtp::mediahost::MediaKind kind, nlohmann::json params)
@@ -915,6 +1133,9 @@ struct HidAxtpRuntimeHost::Impl {
 
     void StopActiveStreams(std::string_view reason)
     {
+        if (pullCoordinator) {
+            pullCoordinator->clearAll(reason);
+        }
         auto streams = registry->activeStreamsSnapshot();
         std::sort(streams.begin(), streams.end(), [](const auto& lhs, const auto& rhs) {
             return static_cast<int>(lhs.kind) > static_cast<int>(rhs.kind);
@@ -1059,6 +1280,7 @@ struct HidAxtpRuntimeHost::Impl {
         const auto coreStats = mediaCore.stats();
         status << "core delivered v/a: " << coreStats.videoDelivered << "/" << coreStats.audioDelivered
                << " dropped queue/late: " << coreStats.videoQueueDropped << "/" << coreStats.videoLateDropped
+               << " resyncs: " << coreStats.videoResyncs
                << "\n";
         status << "queue: " << coreStats.currentVideoQueueFrames << " frames, "
                << coreStats.currentVideoQueueBytes << " bytes"
@@ -1068,8 +1290,11 @@ struct HidAxtpRuntimeHost::Impl {
         if (coreStats.hasAvDelta) {
             status << "a/v cursor delta: " << coreStats.lastAvDeltaUs << " us\n";
         }
-        status << "auto keyframe on drop: " << (options.autoKeyframeOnDrop ? "enabled" : "disabled")
-               << " ok/fail: " << autoKeyFrameRequests << "/" << autoKeyFrameFailures << "\n";
+        status << "auto keyframe on drop: " << (options.autoKeyframeOnDrop ? "enabled" : "disabled");
+        if (autoKeyFrameUnsupported) {
+            status << " (unsupported)";
+        }
+        status << " ok/fail: " << autoKeyFrameRequests << "/" << autoKeyFrameFailures << "\n";
         if (wsTransport && wsTransport->localPort() != 0) {
             status << "ws: 127.0.0.1:" << wsTransport->localPort() << "\n";
         }
@@ -1091,12 +1316,15 @@ struct HidAxtpRuntimeHost::Impl {
     std::chrono::steady_clock::time_point lastAutoKeyFrameRequest;
     std::uint64_t autoKeyFrameRequests = 0;
     std::uint64_t autoKeyFrameFailures = 0;
+    bool autoKeyFrameUnsupported = false;
     std::uint32_t nextRequestId = 0x20000000U;
+    std::size_t lastObservedActiveStreams = 0;
     std::string sid;
 
     MediaCore mediaCore;
     std::unique_ptr<axtp::BasicBroker<>> broker;
     std::unique_ptr<axtp::mediahost::MediaStreamRegistry> registry;
+    std::unique_ptr<axtp::mediahost::MediaPullCoordinator> pullCoordinator;
     std::unique_ptr<axtp::mediahost::MediaCloseCoordinator> closeCoordinator;
     std::unique_ptr<axtp::HidTransport> transport;
     std::unique_ptr<axtp::AxtpEndpoint<axtp::BasicBroker<>>> endpoint;

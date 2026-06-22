@@ -14,6 +14,7 @@ struct MediaCoreStats {
     std::uint64_t audioDelivered = 0;
     std::uint64_t videoQueueDropped = 0;
     std::uint64_t videoLateDropped = 0;
+    std::uint64_t videoResyncs = 0;
     std::uint64_t flushes = 0;
     std::uint64_t currentVideoQueueFrames = 0;
     std::uint64_t currentVideoQueueBytes = 0;
@@ -30,11 +31,11 @@ struct MediaCoreStats {
 };
 
 struct MediaCoreOptions {
-    std::uint32_t initialBufferMs = 80;
-    std::uint32_t lateDropMs = 100;
+    std::uint32_t initialBufferMs = 120;
+    std::uint32_t lateDropMs = 500;
     std::uint32_t maxFutureWaitMs = 250;
-    std::uint32_t maxVideoFrames = 8;
-    std::uint32_t maxVideoBytes = 8 * 1024 * 1024;
+    std::uint32_t maxVideoFrames = 32;
+    std::uint32_t maxVideoBytes = 16 * 1024 * 1024;
 };
 
 class MediaCore final : public axtp::mediahost::IMediaStreamSink {

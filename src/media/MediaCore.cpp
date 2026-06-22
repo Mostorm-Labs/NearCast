@@ -6,11 +6,19 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
+
+namespace media_core_h264 {
+using axtp::Byte;
+using axtp::Bytes;
+#include "media/render/win32/video/h264_bitstream.inc"
+} // namespace media_core_h264
 
 std::int64_t CursorDeltaUs(std::uint64_t cursor, std::uint64_t base)
 {
@@ -20,6 +28,122 @@ std::int64_t CursorDeltaUs(std::uint64_t cursor, std::uint64_t base)
     }
     return -static_cast<std::int64_t>(std::min(base - cursor, kMax));
 }
+
+bool ShouldLogFrameCount(std::uint64_t count)
+{
+    return count <= 50 || (count % 100) == 0;
+}
+
+struct AssembledVideoFrame {
+    axtp::StreamPayload stream;
+    std::size_t chunks = 0;
+    std::uint32_t firstSeq = 0;
+    std::uint32_t lastSeq = 0;
+    media_core_h264::H264AccessUnit unit;
+};
+
+class CursorH264Assembler {
+public:
+    void reset()
+    {
+        pending_.reset();
+        pendingChunks_ = 0;
+        pendingFirstSeq_ = 0;
+        pendingLastSeq_ = 0;
+        orphanChunks_ = 0;
+    }
+
+    void setMaxPendingBytes(std::uint64_t bytes)
+    {
+        maxPendingBytes_ = bytes == 0 ? kDefaultMaxPendingBytes : bytes;
+    }
+
+    std::vector<AssembledVideoFrame> push(const axtp::StreamPayload& stream)
+    {
+        std::vector<AssembledVideoFrame> ready;
+        if (stream.data.empty()) {
+            return ready;
+        }
+
+        if (pending_.has_value() &&
+            (pending_->streamId != stream.streamId || pending_->cursor != stream.cursor)) {
+            flushPending(&ready);
+        }
+
+        if (!pending_.has_value()) {
+            startPending(stream);
+            return ready;
+        }
+
+        appendPending(stream);
+        if (pending_->data.size() > maxPendingBytes_) {
+            pending_.reset();
+            pendingChunks_ = 0;
+        }
+        return ready;
+    }
+
+    std::vector<AssembledVideoFrame> flush()
+    {
+        std::vector<AssembledVideoFrame> ready;
+        flushPending(&ready);
+        return ready;
+    }
+
+    std::uint64_t orphanChunks() const
+    {
+        return orphanChunks_;
+    }
+
+private:
+    void startPending(const axtp::StreamPayload& stream)
+    {
+        const auto unit = media_core_h264::inspectH264AccessUnit(stream.data);
+        if (unit.nalCount == 0) {
+            ++orphanChunks_;
+            return;
+        }
+        pending_ = stream;
+        pendingChunks_ = 1;
+        pendingFirstSeq_ = stream.seqId;
+        pendingLastSeq_ = stream.seqId;
+    }
+
+    void appendPending(const axtp::StreamPayload& stream)
+    {
+        pending_->data.insert(pending_->data.end(), stream.data.begin(), stream.data.end());
+        ++pendingChunks_;
+        pendingLastSeq_ = stream.seqId;
+    }
+
+    void flushPending(std::vector<AssembledVideoFrame>* ready)
+    {
+        if (!pending_.has_value()) {
+            return;
+        }
+        auto unit = media_core_h264::inspectH264AccessUnit(pending_->data);
+        if (unit.nalCount != 0) {
+            AssembledVideoFrame frame;
+            frame.stream = std::move(*pending_);
+            frame.chunks = pendingChunks_;
+            frame.firstSeq = pendingFirstSeq_;
+            frame.lastSeq = pendingLastSeq_;
+            frame.unit = std::move(unit);
+            ready->push_back(std::move(frame));
+        }
+        pending_.reset();
+        pendingChunks_ = 0;
+    }
+
+    static constexpr std::uint64_t kDefaultMaxPendingBytes = 8ULL * 1024ULL * 1024ULL;
+
+    std::optional<axtp::StreamPayload> pending_;
+    std::size_t pendingChunks_ = 0;
+    std::uint32_t pendingFirstSeq_ = 0;
+    std::uint32_t pendingLastSeq_ = 0;
+    std::uint64_t orphanChunks_ = 0;
+    std::uint64_t maxPendingBytes_ = kDefaultMaxPendingBytes;
+};
 
 } // namespace
 
@@ -37,8 +161,13 @@ struct MediaCore::Impl {
             workerStop = false;
             queue.clear();
             queuedVideoBytes = 0;
+            videoAssembler.reset();
+            videoAssembler.setMaxPendingBytes(options.maxVideoBytes);
+            waitingForVideoKeyframe = false;
             clockMapped = false;
             stats = {};
+            assembledVideoFrames = 0;
+            lastLoggedOrphanChunks = 0;
         }
 
         if (!renderer.start(renderOptions)) {
@@ -56,6 +185,9 @@ struct MediaCore::Impl {
             workerStop = true;
             queue.clear();
             queuedVideoBytes = 0;
+            videoAssembler.reset();
+            lastLoggedOrphanChunks = 0;
+            waitingForVideoKeyframe = false;
             clockMapped = false;
         }
         cv.notify_all();
@@ -76,6 +208,9 @@ struct MediaCore::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             queue.clear();
             queuedVideoBytes = 0;
+            videoAssembler.reset();
+            lastLoggedOrphanChunks = 0;
+            waitingForVideoKeyframe = false;
             clockMapped = false;
             ++stats.flushes;
         }
@@ -151,25 +286,13 @@ struct MediaCore::Impl {
 
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (!clockMapped) {
-                clockMapped = true;
-                baseCursor = stream.cursor;
-                baseTime = std::chrono::steady_clock::now() +
-                    std::chrono::milliseconds(options.initialBufferMs);
-                logLine("MediaCore clock mapped first cursor=" + std::to_string(baseCursor) +
-                    " initialBufferMs=" + std::to_string(options.initialBufferMs));
-            }
-
-            QueuedFrame frame;
-            frame.stream = stream;
-            frame.bytes = stream.data.size();
-            queue.push_back(std::move(frame));
-            queuedVideoBytes += queue.back().bytes;
             ++stats.videoReceived;
-            stats.maxVideoQueueFrames = std::max<std::uint64_t>(stats.maxVideoQueueFrames, queue.size());
-            stats.maxVideoQueueBytes = std::max<std::uint64_t>(stats.maxVideoQueueBytes, queuedVideoBytes);
             updateCursorStatsLocked(kind, stream.cursor);
-            dropOldFramesIfNeededLocked();
+            auto readyFrames = videoAssembler.push(stream);
+            logAssemblerOrphansLocked();
+            for (auto& frame : readyFrames) {
+                enqueueVideoFrameLocked(std::move(frame));
+            }
         }
         cv.notify_one();
     }
@@ -214,9 +337,93 @@ struct MediaCore::Impl {
         while (!queue.empty() &&
                ((maxFrames > 0 && queue.size() > maxFrames) ||
                 (maxBytes > 0 && queuedVideoBytes > maxBytes))) {
-            queuedVideoBytes -= queue.front().bytes;
-            queue.pop_front();
+            dropFrontVideoFrameLocked(false, "queue-overflow");
+        }
+    }
+
+    void dropFrontVideoFrameLocked(bool late, std::string_view reason)
+    {
+        if (queue.empty()) {
+            return;
+        }
+        queuedVideoBytes -= queue.front().bytes;
+        queue.pop_front();
+        if (late) {
+            ++stats.videoLateDropped;
+        } else {
             ++stats.videoQueueDropped;
+        }
+        markVideoDiscontinuityLocked(reason);
+    }
+
+    void markVideoDiscontinuityLocked(std::string_view reason)
+    {
+        if (waitingForVideoKeyframe) {
+            return;
+        }
+        waitingForVideoKeyframe = true;
+        logLine("MediaCore H264 discontinuity reason=" + std::string(reason) +
+            "; waiting for next keyframe");
+    }
+
+    void enqueueVideoFrameLocked(AssembledVideoFrame frame)
+    {
+        if (waitingForVideoKeyframe && frame.unit.keyframe && !queue.empty()) {
+            const auto dropped = queue.size();
+            queue.clear();
+            queuedVideoBytes = 0;
+            stats.videoQueueDropped += dropped;
+            logLine("MediaCore H264 resync keyframe arrived; dropped queued pre-keyframe frames=" +
+                std::to_string(dropped));
+        }
+
+        if (!clockMapped) {
+            clockMapped = true;
+            baseCursor = frame.stream.cursor;
+            baseTime = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(options.initialBufferMs);
+            logLine("MediaCore clock mapped first cursor=" + std::to_string(baseCursor) +
+                " initialBufferMs=" + std::to_string(options.initialBufferMs));
+        }
+
+        ++assembledVideoFrames;
+        if (ShouldLogFrameCount(assembledVideoFrames) || frame.unit.keyframe) {
+            std::ostringstream out;
+            out << "MediaCore H264 access unit index=" << assembledVideoFrames
+                << " streamId=0x" << std::hex << std::uppercase << frame.stream.streamId
+                << std::dec
+                << " cursor=" << frame.stream.cursor
+                << " chunks=" << frame.chunks
+                << " seq=" << frame.firstSeq << ".." << frame.lastSeq
+                << " bytes=" << frame.stream.data.size()
+                << " nalCount=" << frame.unit.nalCount
+                << " keyframe=" << (frame.unit.keyframe ? "true" : "false")
+                << " nals=" << frame.unit.nalSummary;
+            logLine(out.str());
+        }
+
+        QueuedFrame queued;
+        queued.stream = std::move(frame.stream);
+        queued.bytes = queued.stream.data.size();
+        queued.keyframe = frame.unit.keyframe;
+        queue.push_back(std::move(queued));
+        queuedVideoBytes += queue.back().bytes;
+        stats.maxVideoQueueFrames = std::max<std::uint64_t>(stats.maxVideoQueueFrames, queue.size());
+        stats.maxVideoQueueBytes = std::max<std::uint64_t>(stats.maxVideoQueueBytes, queuedVideoBytes);
+        dropOldFramesIfNeededLocked();
+    }
+
+    void logAssemblerOrphansLocked()
+    {
+        const auto orphanChunks = videoAssembler.orphanChunks();
+        if (orphanChunks == lastLoggedOrphanChunks) {
+            return;
+        }
+        const auto delta = orphanChunks - lastLoggedOrphanChunks;
+        if (orphanChunks <= 10 || delta >= 50) {
+            logLine("MediaCore H264 dropped orphan continuation chunks=" +
+                std::to_string(orphanChunks));
+            lastLoggedOrphanChunks = orphanChunks;
         }
     }
 
@@ -229,41 +436,60 @@ struct MediaCore::Impl {
     {
         for (;;) {
             QueuedFrame frame;
+            bool resetDecoderBeforeDeliver = false;
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                cv.wait(lock, [this]() { return workerStop || !queue.empty(); });
-                if (workerStop && queue.empty()) {
-                    return;
-                }
-
-                const auto target = targetTimeLocked(queue.front().stream.cursor);
-                const auto now = std::chrono::steady_clock::now();
-                if (now > target + std::chrono::milliseconds(options.lateDropMs)) {
-                    queuedVideoBytes -= queue.front().bytes;
-                    queue.pop_front();
-                    ++stats.videoLateDropped;
-                    continue;
-                }
-
-                if (target > now) {
-                    const auto waitFor = std::min(
-                        target - now,
-                        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                            std::chrono::milliseconds(options.maxFutureWaitMs)));
-                    cv.wait_for(lock, waitFor, [this]() { return workerStop; });
+                for (;;) {
+                    cv.wait(lock, [this]() { return workerStop || !queue.empty(); });
                     if (workerStop && queue.empty()) {
                         return;
                     }
-                    if (queue.empty()) {
+
+                    if (waitingForVideoKeyframe) {
+                        while (!queue.empty() && !queue.front().keyframe) {
+                            dropFrontVideoFrameLocked(false, "waiting-for-keyframe");
+                        }
+                        if (queue.empty()) {
+                            continue;
+                        }
+
+                        waitingForVideoKeyframe = false;
+                        resetDecoderBeforeDeliver = true;
+                        ++stats.videoResyncs;
+                        baseCursor = queue.front().stream.cursor;
+                        baseTime = std::chrono::steady_clock::now();
+                        clockMapped = true;
+                        logLine("MediaCore H264 resync on keyframe cursor=" +
+                            std::to_string(baseCursor) +
+                            " resyncs=" + std::to_string(stats.videoResyncs));
+                    }
+
+                    const auto target = targetTimeLocked(queue.front().stream.cursor);
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now > target + std::chrono::milliseconds(options.lateDropMs)) {
+                        dropFrontVideoFrameLocked(true, "late-drop");
                         continue;
                     }
-                }
 
-                frame = std::move(queue.front());
-                queuedVideoBytes -= frame.bytes;
-                queue.pop_front();
+                    if (target > now) {
+                        const auto waitFor = std::min(
+                            target - now,
+                            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                std::chrono::milliseconds(options.maxFutureWaitMs)));
+                        cv.wait_for(lock, waitFor, [this]() { return workerStop; });
+                        continue;
+                    }
+
+                    frame = std::move(queue.front());
+                    queuedVideoBytes -= frame.bytes;
+                    queue.pop_front();
+                    break;
+                }
             }
 
+            if (resetDecoderBeforeDeliver) {
+                renderer.resetVideoDecoder("media-core-keyframe-resync");
+            }
             renderer.onStreamChunk(axtp::mediahost::MediaKind::Video, frame.stream);
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -275,6 +501,7 @@ struct MediaCore::Impl {
     struct QueuedFrame {
         axtp::StreamPayload stream;
         std::size_t bytes = 0;
+        bool keyframe = false;
     };
 
     axtp::mediahost::LogFn log;
@@ -286,6 +513,10 @@ struct MediaCore::Impl {
     std::thread worker;
     std::deque<QueuedFrame> queue;
     std::uint64_t queuedVideoBytes = 0;
+    CursorH264Assembler videoAssembler;
+    std::uint64_t assembledVideoFrames = 0;
+    std::uint64_t lastLoggedOrphanChunks = 0;
+    bool waitingForVideoKeyframe = false;
     bool workerStop = false;
     bool clockMapped = false;
     std::uint64_t baseCursor = 0;

@@ -68,7 +68,7 @@ int main()
     callbacks.openStream = [&](axtp::mediahost::MediaKind kind, nlohmann::json params) {
         ++openCalls;
         if (kind == axtp::mediahost::MediaKind::Video) {
-            assert(params.at("source") == "wireless_cast_video");
+            assert(params.at("source") == "wireless_cast");
             return hid::HidAxtpControlResult{
                 axtp::ErrorCode::Success,
                 nlohmann::json{{"streamId", 0x1001}, {"state", "streaming"}}};
@@ -109,7 +109,7 @@ int main()
         broker,
         static_cast<std::uint16_t>(axtp::MethodId::VideoOpenStream),
         "video.openStream",
-        R"({"source":"wireless_cast_video"})");
+        R"({"source":"wireless_cast"})");
     assert(videoOpen.type == axtp::BrokerResultType::RpcResponse);
     assert(videoOpen.rpc.statusCode == axtp::ErrorCode::Success);
     assert(ResponseBody(videoOpen).at("streamId") == 0x1001);

@@ -23,13 +23,12 @@
 
 #include <nlohmann/json.hpp>
 
-#include "hid/HidAxtpControlBridge.h"
 #include "media/MediaCore.h"
-#include "media/protocol/media_host.hpp"
 #include "core/protocol/generated/registry_lookup.h"
 #include "core/protocol/wire/websocket_json_rpc/outbound/json_rpc_encoder.hpp"
 #include "core/runtime/broker/basic_broker.hpp"
 #include "core/runtime/endpoint/axtp_endpoint.hpp"
+#include "profiles/media/media_host.hpp"
 #include "transports/hidapi/hid_transport.hpp"
 #include "transports/websocket/ix/websocket_transport.hpp"
 #include "json_rpc/websocket_json_rpc_adapter.hpp"
@@ -1392,7 +1391,7 @@ struct HidAxtpRuntimeHost::Impl {
 
     void RegisterWebSocketMethods()
     {
-        hid::HidAxtpControlCallbacks callbacks;
+        axtp::mediahost::MediaControlCallbacks callbacks;
         callbacks.openStream = [this](axtp::mediahost::MediaKind kind, nlohmann::json params) {
             if (params.empty()) {
                 params = DefaultOpenParams(kind);
@@ -1408,7 +1407,7 @@ struct HidAxtpRuntimeHost::Impl {
         callbacks.forwardRpc = [this](std::uint16_t methodId, const char* methodName, nlohmann::json params) {
             return ForwardRpc(methodId, methodName, std::move(params));
         };
-        hid::RegisterHidAxtpControlMethods(*wsBroker, std::move(callbacks));
+        axtp::mediahost::installMediaControlBridge(*wsBroker, std::move(callbacks));
     }
 
     void BroadcastWsEvent(const axtp::RpcPayload& event)

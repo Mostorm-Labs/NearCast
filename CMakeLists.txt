@@ -116,7 +116,6 @@ add_executable(nearcast WIN32
     src/App.cpp
     src/airplay/AirPlayReceiverHost.cpp
     src/MainWindow.cpp
-    src/hid/HidAxtpControlBridge.cpp
     src/hid/HidAxtpRuntimeHost.cpp
     src/media/MediaCore.cpp
     src/device/UvcDeviceEnumerator.cpp
@@ -163,7 +162,8 @@ target_link_libraries(nearcast PRIVATE
     axtp_json_rpc
     axtp_transport_hidapi
     axtp_transport_websocket_ix
-    axtp_mediahost_protocol
+    axtp_stream
+    axtp_media_profile
     axtp_mediahost_render_win32
     mfplat
     mf
@@ -198,14 +198,13 @@ add_executable(HidAxtpProtocolTest
 target_compile_features(HidAxtpProtocolTest PRIVATE cxx_std_17)
 target_link_libraries(HidAxtpProtocolTest PRIVATE
     axtp_sdk
-    axtp_mediahost_protocol
+    axtp_media_profile
 )
 
 add_test(NAME HidAxtpProtocolTest COMMAND HidAxtpProtocolTest)
 
 add_executable(HidAxtpWebSocketControlTest
     tests/hid_axtp_websocket_control_test.cpp
-    src/hid/HidAxtpControlBridge.cpp
 )
 
 target_compile_features(HidAxtpWebSocketControlTest PRIVATE cxx_std_17)
@@ -214,7 +213,7 @@ target_include_directories(HidAxtpWebSocketControlTest PRIVATE
 )
 target_link_libraries(HidAxtpWebSocketControlTest PRIVATE
     axtp_sdk
-    axtp_mediahost_protocol
+    axtp_media_profile
 )
 
 add_test(NAME HidAxtpWebSocketControlTest COMMAND HidAxtpWebSocketControlTest)

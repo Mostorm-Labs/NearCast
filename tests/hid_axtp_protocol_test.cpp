@@ -2,7 +2,7 @@
 #include <string>
 #include <vector>
 
-#include "media/protocol/media_host.hpp"
+#include "profiles/media/media_host.hpp"
 #include "core/protocol/wire/inbound_processor.hpp"
 #include "core/protocol/wire/outbound_processor.hpp"
 #include "core/runtime/broker/basic_broker.hpp"

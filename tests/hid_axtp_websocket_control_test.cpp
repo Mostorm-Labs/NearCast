@@ -5,8 +5,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "hid/HidAxtpControlBridge.h"
-#include "media/protocol/media_host.hpp"
+#include "profiles/media/media_control_bridge.hpp"
+#include "profiles/media/media_host.hpp"
 #include "core/protocol/generated/axtp_ids_generated.h"
 #include "core/runtime/broker/basic_broker.hpp"
 
@@ -64,17 +64,17 @@ int main()
     int keyFrameCalls = 0;
     int forwardCalls = 0;
 
-    hid::HidAxtpControlCallbacks callbacks;
+    axtp::mediahost::MediaControlCallbacks callbacks;
     callbacks.openStream = [&](axtp::mediahost::MediaKind kind, nlohmann::json params) {
         ++openCalls;
         if (kind == axtp::mediahost::MediaKind::Video) {
             assert(params.at("source") == "wireless_cast");
-            return hid::HidAxtpControlResult{
+            return axtp::mediahost::MediaControlResult{
                 axtp::ErrorCode::Success,
                 nlohmann::json{{"streamId", 0x1001}, {"state", "streaming"}}};
         }
         assert(params.at("source") == "wireless_cast_audio");
-        return hid::HidAxtpControlResult{
+        return axtp::mediahost::MediaControlResult{
             axtp::ErrorCode::Success,
             nlohmann::json{{"streamId", 0x2001}, {"state", "streaming"}}};
     };
@@ -82,14 +82,14 @@ int main()
         ++closeCalls;
         assert(kind == axtp::mediahost::MediaKind::Audio);
         assert(params.at("streamId") == 0x2001);
-        return hid::HidAxtpControlResult{
+        return axtp::mediahost::MediaControlResult{
             axtp::ErrorCode::Success,
             nlohmann::json{{"streamId", 0x2001}, {"state", "closed"}}};
     };
     callbacks.requestKeyFrame = [&](nlohmann::json params) {
         ++keyFrameCalls;
         assert(params.at("streamId") == 0x1001);
-        return hid::HidAxtpControlResult{
+        return axtp::mediahost::MediaControlResult{
             axtp::ErrorCode::Success,
             nlohmann::json{{"accepted", true}, {"streamId", 0x1001}}};
     };
@@ -98,12 +98,12 @@ int main()
         assert(methodId == static_cast<std::uint16_t>(axtp::MethodId::VideoGetStreamState));
         assert(std::string(methodName) == "video.getStreamState");
         assert(params.at("streamId") == 0x1001);
-        return hid::HidAxtpControlResult{
+        return axtp::mediahost::MediaControlResult{
             axtp::ErrorCode::Success,
             nlohmann::json{{"streamId", 0x1001}, {"state", "streaming"}}};
     };
 
-    hid::RegisterHidAxtpControlMethods(broker, std::move(callbacks));
+    axtp::mediahost::installMediaControlBridge(broker, std::move(callbacks));
 
     auto videoOpen = Dispatch(
         broker,

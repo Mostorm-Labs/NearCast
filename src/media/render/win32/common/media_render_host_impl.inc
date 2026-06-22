@@ -39,6 +39,16 @@ const char* h264FeedModeName(H264FeedMode mode) {
     return "stream-chunk";
 }
 
+const char* overlayModeName(OverlayMode mode) {
+    switch (mode) {
+    case OverlayMode::Product:
+        return "product";
+    case OverlayMode::Debug:
+        return "debug";
+    }
+    return "product";
+}
+
 H264FeedMode parseH264FeedModeOrDefault(std::string_view text, bool* ok) {
     if (ok != nullptr) {
         *ok = true;
@@ -67,6 +77,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
     }
     _options = options;
     _muted.store(options.startMuted);
+    _overlayMode.store(options.overlayMode);
     if (_options.backend == RenderBackend::None) {
         return true;
     }
@@ -92,6 +103,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
     initLog << "renderer init: backend=" << renderBackendName(_options.backend)
             << " h264FeedMode=" << h264FeedModeName(_options.h264FeedMode)
             << " overlay=" << (_options.overlayEnabled ? "enabled" : "disabled")
+            << " overlayMode=" << overlayModeName(_overlayMode.load())
             << " audio=" << (_options.enableAudio ? "enabled" : "disabled")
             << " muted=" << (_muted.load() ? "true" : "false");
     logLine(initLog.str());
@@ -100,8 +112,10 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
         if (!_video->start(_options.backend,
                            _options.h264FeedMode,
                            _options.overlayEnabled,
+                           _overlayMode.load(),
                            [this]() { return toggleMuted(); },
-                           [this]() { return isMuted(); })) {
+                           [this]() { return isMuted(); },
+                           [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {
             stop();
             return false;
         }
@@ -194,11 +208,60 @@ bool MediaRenderHost::consumeStopCastingRequested() {
     return _video->consumeStopCastingRequested();
 }
 
+bool MediaRenderHost::consumeEndSessionRequested() {
+    if (_video == nullptr) {
+        return false;
+    }
+    return _video->consumeEndSessionRequested();
+}
+
 bool MediaRenderHost::consumeOpenStreamsRequested() {
     if (_video == nullptr) {
         return false;
     }
     return _video->consumeOpenStreamsRequested();
+}
+
+bool MediaRenderHost::ensureRendererRunning() {
+    if (!_running.load() || !_options.enableVideo || _options.backend == RenderBackend::None) {
+        return _running.load();
+    }
+    if (_video == nullptr) {
+        _video = std::make_unique<NearcastVideoRenderer>(_log);
+    }
+    if (_video->running()) {
+        return true;
+    }
+    if (!_video->start(_options.backend,
+                       _options.h264FeedMode,
+                       _options.overlayEnabled,
+                       _overlayMode.load(),
+                       [this]() { return toggleMuted(); },
+                       [this]() { return isMuted(); },
+                       [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {
+        logLine("renderer restart failed: video window could not be recreated");
+        return false;
+    }
+    _video->setMuted(_muted.load());
+    return true;
+}
+
+void MediaRenderHost::closeWindow() {
+    if (_video != nullptr) {
+        _video->closeWindow();
+    }
+}
+
+void MediaRenderHost::setOverlayMode(OverlayMode mode) {
+    _overlayMode.store(mode);
+    _options.overlayMode = mode;
+    if (_video != nullptr) {
+        _video->setOverlayMode(mode);
+    }
+}
+
+OverlayMode MediaRenderHost::overlayMode() const {
+    return _overlayMode.load();
 }
 
 void MediaRenderHost::resetVideoDecoder(std::string_view reason) {

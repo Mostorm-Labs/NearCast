@@ -77,6 +77,7 @@ public:
 
     bool initialize(HWND hwnd) {
         std::lock_guard<std::mutex> lock(_mutex);
+        resetLocked();
         _hwnd = hwnd;
 
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
@@ -189,6 +190,11 @@ public:
         resizeLocked();
     }
 
+    void reset() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        resetLocked();
+    }
+
     bool present(IMFSample* sample, UINT visibleWidth, UINT visibleHeight) {
         std::lock_guard<std::mutex> lock(_mutex);
         if (_swapChain == nullptr || _videoDevice == nullptr || _videoContext == nullptr) {
@@ -286,6 +292,24 @@ public:
     }
 
 private:
+    void resetLocked() {
+        _processor.Reset();
+        _processorEnumerator.Reset();
+        _swapChain.Reset();
+        _videoContext.Reset();
+        _videoDevice.Reset();
+        _factory.Reset();
+        _deviceManager.Reset();
+        _context.Reset();
+        _device.Reset();
+        _hwnd = nullptr;
+        _resetToken = 0;
+        _inputWidth = 0;
+        _inputHeight = 0;
+        _outputWidth = 0;
+        _outputHeight = 0;
+    }
+
     void resizeLocked() {
         if (_swapChain == nullptr || _hwnd == nullptr) {
             return;

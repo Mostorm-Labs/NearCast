@@ -26,10 +26,16 @@ enum class H264FeedMode {
     AnnexBAccessUnit,
 };
 
+enum class OverlayMode {
+    Product,
+    Debug,
+};
+
 const char* renderBackendName(RenderBackend backend);
 RenderBackend parseRenderBackendOrNone(std::string_view text, bool* ok);
 const char* h264FeedModeName(H264FeedMode mode);
 H264FeedMode parseH264FeedModeOrDefault(std::string_view text, bool* ok);
+const char* overlayModeName(OverlayMode mode);
 
 struct MediaRenderHostOptions {
     RenderBackend backend = RenderBackend::None;
@@ -38,6 +44,7 @@ struct MediaRenderHostOptions {
     bool enableAudio = true;
     bool startMuted = false;
     bool overlayEnabled = true;
+    OverlayMode overlayMode = OverlayMode::Product;
 };
 
 class NearcastVideoRenderer;
@@ -59,7 +66,12 @@ public:
     bool isMuted() const;
     bool toggleMuted();
     bool consumeStopCastingRequested();
+    bool consumeEndSessionRequested();
     bool consumeOpenStreamsRequested();
+    bool ensureRendererRunning();
+    void closeWindow();
+    void setOverlayMode(OverlayMode mode);
+    OverlayMode overlayMode() const;
     void resetVideoDecoder(std::string_view reason);
 
     void onStreamOpened(const MediaStreamInfo& info);
@@ -73,6 +85,7 @@ private:
     LogFn _log;
     std::atomic_bool _running{false};
     std::atomic_bool _muted{false};
+    std::atomic<OverlayMode> _overlayMode{OverlayMode::Product};
     bool _comInitialized = false;
     bool _mfStarted = false;
     std::unique_ptr<NearcastVideoRenderer> _video;

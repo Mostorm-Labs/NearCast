@@ -6,6 +6,7 @@
 
 namespace EarlyDiagnostics {
 
+void SetFileLoggingEnabled(bool enabled);
 void Checkpoint(const wchar_t* message);
 void Write(const wchar_t* message);
 void WriteFormat(const wchar_t* format, ...);

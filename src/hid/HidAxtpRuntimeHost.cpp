@@ -576,6 +576,8 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.enableAudio = options.enableAudio;
         renderOptions.startMuted = options.startMuted;
         renderOptions.overlayEnabled = options.enableOverlay;
+        renderOptions.overlayMode =
+            options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
         if (!mediaCore.start(renderOptions)) {
             Log::Write(L"HID MediaCore failed to start.");
             LogFailure("media-render-start", axtp::ErrorCode::InternalError);
@@ -693,6 +695,7 @@ struct HidAxtpRuntimeHost::Impl {
     {
         auto nextUiUpdate = std::chrono::steady_clock::now();
         auto nextStatsLog = nextUiUpdate + std::chrono::seconds(1);
+        bool rendererClosedLogged = false;
         while (!stopRequested.load()) {
             PollHid(64);
             PollWebSocket();
@@ -705,9 +708,27 @@ struct HidAxtpRuntimeHost::Impl {
             UpdateRuntimeStateFromStreams();
 
             if (!mediaCore.running()) {
-                Log::Write(L"HID MediaCore window closed; exiting.");
-                SetState(HidRuntimeState::Stopping, "media window closed");
-                break;
+                if (mediaCore.debugUiActive()) {
+                    Log::Write(L"HID MediaCore debug window closed; exiting NearCast.");
+                    SetState(HidRuntimeState::Stopping, "debug window closed");
+                    break;
+                }
+                if (!rendererClosedLogged) {
+                    Log::Write(L"HID MediaCore window closed; HID session and WebSocket remain active.");
+                    rendererClosedLogged = true;
+                }
+            } else {
+                rendererClosedLogged = false;
+            }
+
+            if (mediaCore.consumeEndSessionRequested()) {
+                SetState(HidRuntimeState::Stopping, "renderer-end");
+                StopActiveStreams("renderer-end");
+                mediaCore.flush();
+                mediaCore.setMuted(true);
+                mediaCore.closeWindow();
+                SetState(HidRuntimeState::SessionOpen, "streams stopped; renderer closed");
+                mediaCore.setStatusText("Casting window closed. HID AXTP session remains open.");
             }
 
             if (mediaCore.consumeStopCastingRequested()) {

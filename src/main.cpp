@@ -22,6 +22,10 @@ namespace {
 #define NEARCAST_BUILD_TIME_UTC L"unknown"
 #endif
 
+#ifndef NEARCAST_VERSION
+#define NEARCAST_VERSION L"unknown"
+#endif
+
 constexpr UINT32 kDebugHidVid = 0x0581;
 constexpr UINT32 kDebugHidPid = 0x2581;
 constexpr UINT32 kDebugHidUsagePage = 0x0081;
@@ -62,6 +66,82 @@ UINT32 ParseUInt32OrKeep(const wchar_t* optionName, const std::wstring& value, U
         return current;
     }
     return parsed;
+}
+
+bool CommandLineHasFlag(const wchar_t* flag)
+{
+    if (flag == nullptr || flag[0] == L'\0') {
+        return false;
+    }
+
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv == nullptr) {
+        return false;
+    }
+
+    bool found = false;
+    for (int i = 1; i < argc; ++i) {
+        if (_wcsicmp(argv[i], flag) == 0) {
+            found = true;
+            break;
+        }
+    }
+
+    LocalFree(argv);
+    return found;
+}
+
+bool WriteTextToHandle(HANDLE handle, const std::wstring& text)
+{
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    DWORD mode = 0;
+    if (GetConsoleMode(handle, &mode)) {
+        DWORD written = 0;
+        return WriteConsoleW(handle, text.c_str(), static_cast<DWORD>(text.size()), &written, nullptr) != FALSE;
+    }
+
+    const int required = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (required <= 0) {
+        return false;
+    }
+
+    std::string utf8(static_cast<size_t>(required), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), utf8.data(), required, nullptr, nullptr);
+
+    DWORD written = 0;
+    return WriteFile(handle, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr) != FALSE;
+}
+
+void PrintVersionAndExit()
+{
+    std::wstring text;
+    text += L"nearcast ";
+    text += NEARCAST_VERSION;
+    text += L"\r\n";
+    text += L"git: ";
+    text += NEARCAST_GIT_SHA;
+    text += L"\r\n";
+    text += L"built: ";
+    text += NEARCAST_BUILD_TIME_UTC;
+    text += L"\r\n";
+
+    HANDLE stdoutHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (WriteTextToHandle(stdoutHandle, text)) {
+        return;
+    }
+
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        stdoutHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+        WriteTextToHandle(stdoutHandle, text);
+        FreeConsole();
+        return;
+    }
+
+    OutputDebugStringW(text.c_str());
 }
 
 std::wstring ModuleFileName()
@@ -380,8 +460,12 @@ AppOptions ParseCommandLine()
             options.hid.enableAudio = false;
         } else if (arg == L"--hid-muted") {
             options.hid.startMuted = true;
+        } else if (arg == L"--debug") {
+            options.hid.debugUi = true;
         } else if (arg == L"--hid-auto-keyframe-on-drop") {
             options.hid.autoKeyframeOnDrop = true;
+        } else if (arg == L"--hid-no-auto-keyframe-on-drop") {
+            options.hid.autoKeyframeOnDrop = false;
         } else if (arg == L"--airplay-name" && i + 1 < argc) {
             options.airplay.name = argv[++i];
         } else if (arg == L"--airplay-pin" && i + 1 < argc) {
@@ -396,6 +480,10 @@ AppOptions ParseCommandLine()
             options.airplay.websocketPort = ParseUInt32OrKeep(L"--airplay-ws-port", argv[++i], options.airplay.websocketPort, 65535);
         } else if (arg == L"--airplay-debug") {
             options.airplay.debug = true;
+        } else if (arg == L"--version") {
+            // Handled before app startup; accepted here so it is not reported as unknown.
+        } else if (arg == L"--log") {
+            // Handled before Log::Initialize; accepted here so it is not reported as unknown.
         } else {
             Log::Write(L"Unknown argument ignored: %s", arg.c_str());
         }
@@ -409,11 +497,18 @@ AppOptions ParseCommandLine()
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
+    if (CommandLineHasFlag(L"--version")) {
+        PrintVersionAndExit();
+        return 0;
+    }
+
+    const bool fileLoggingEnabled = CommandLineHasFlag(L"--log");
+    EarlyDiagnostics::SetFileLoggingEnabled(fileLoggingEnabled);
     EarlyDiagnostics::Checkpoint(L"wWinMain entered before early exception handler");
     SetUnhandledExceptionFilter(EarlyDiagnostics::UnhandledExceptionFilter);
     EarlyDiagnostics::Checkpoint(L"Early unhandled exception filter installed before Log::Initialize");
     EarlyDiagnostics::Checkpoint(L"Before Log::Initialize");
-    Log::Initialize();
+    Log::Initialize(fileLoggingEnabled);
     EarlyDiagnostics::Checkpoint(L"Log::Initialize returned");
     SetUnhandledExceptionFilter(Log::UnhandledExceptionFilter);
     std::set_terminate(Log::TerminateHandler);
@@ -465,7 +560,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         static_cast<int>(options.previewSinkMode),
         options.enableOverlay ? L"enabled" : L"disabled");
     if (options.sourceMode == AppSourceMode::Hid) {
-        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),
@@ -486,6 +581,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.audioSampleRate,
             options.hid.audioChannels,
             options.hid.startMuted ? L"true" : L"false",
+            options.hid.debugUi ? L"debug" : L"product",
             options.hid.autoKeyframeOnDrop ? L"true" : L"false");
     }
     if (options.sourceMode == AppSourceMode::AirPlay) {

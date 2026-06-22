@@ -28,6 +28,7 @@ std::atomic_bool g_logInitialized { false };
 std::thread g_flushThread;
 std::vector<std::string> g_pendingLogLines;
 bool g_flushThreadStop = false;
+bool g_fileLoggingEnabled = false;
 
 bool DirectoryExists(const std::wstring& path)
 {
@@ -432,19 +433,39 @@ std::wstring LastThreadCheckpoint()
 
 namespace Log {
 
-void Initialize()
+void Initialize(bool enableFileLogging)
 {
     {
         std::lock_guard<std::mutex> lock(g_logMutex);
         if (g_logInitialized.load()) {
+            if (enableFileLogging && !g_fileLoggingEnabled) {
+                g_fileLoggingEnabled = true;
+                g_logFile = OpenLogFile(g_logFilePath);
+                wchar_t line[2300] = {};
+                if (g_logFile != INVALID_HANDLE_VALUE) {
+                    StringCchPrintfW(line, ARRAYSIZE(line), L"Log file: %s", g_logFilePath.c_str());
+                } else {
+                    StringCchCopyW(line, ARRAYSIZE(line), L"Log file could not be opened; falling back to OutputDebugStringW only.");
+                }
+                WriteLineLocked(line);
+                StartFlushThreadLocked();
+            }
             return;
         }
 
-        g_logFile = OpenLogFile(g_logFilePath);
+        g_fileLoggingEnabled = enableFileLogging;
+        if (g_fileLoggingEnabled) {
+            g_logFile = OpenLogFile(g_logFilePath);
+        } else {
+            g_logFile = INVALID_HANDLE_VALUE;
+            g_logFilePath.clear();
+        }
         g_logInitialized.store(true);
 
         wchar_t line[2300] = {};
-        if (g_logFile != INVALID_HANDLE_VALUE) {
+        if (!g_fileLoggingEnabled) {
+            StringCchCopyW(line, ARRAYSIZE(line), L"File logging disabled. Pass --log to enable nearcast log files.");
+        } else if (g_logFile != INVALID_HANDLE_VALUE) {
             StringCchPrintfW(line, ARRAYSIZE(line), L"Log file: %s", g_logFilePath.c_str());
         } else {
             StringCchCopyW(line, ARRAYSIZE(line), L"Log file could not be opened; falling back to OutputDebugStringW only.");
@@ -479,6 +500,8 @@ void Shutdown()
     }
 
     std::lock_guard<std::mutex> lock(g_logMutex);
+    g_fileLoggingEnabled = false;
+    g_logFilePath.clear();
     g_logInitialized.store(false);
 }
 

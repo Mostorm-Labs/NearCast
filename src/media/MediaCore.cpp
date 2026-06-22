@@ -261,13 +261,34 @@ struct MediaCore::Impl {
         return renderer.consumeStopCastingRequested();
     }
 
+    bool consumeEndSessionRequested()
+    {
+        return renderer.consumeEndSessionRequested();
+    }
+
     bool consumeOpenStreamsRequested()
     {
         return renderer.consumeOpenStreamsRequested();
     }
 
+    bool ensureRendererRunning()
+    {
+        return renderer.ensureRendererRunning();
+    }
+
+    void closeWindow()
+    {
+        renderer.closeWindow();
+    }
+
+    bool debugUiActive() const
+    {
+        return renderer.overlayMode() == nearcast::media::OverlayMode::Debug;
+    }
+
     void openStream(const axtp::mediahost::MediaStreamInfo& info)
     {
+        ensureRendererRunning();
         if (info.kind == axtp::mediahost::MediaKind::Video) {
             flush();
         } else if (info.kind == axtp::mediahost::MediaKind::Audio) {
@@ -279,6 +300,9 @@ struct MediaCore::Impl {
 
     void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream)
     {
+        if (!renderer.running()) {
+            ensureRendererRunning();
+        }
         if (kind == axtp::mediahost::MediaKind::Audio) {
             bool logFirstAudioChunk = false;
             std::uint64_t audioIndex = 0;
@@ -614,9 +638,29 @@ bool MediaCore::consumeStopCastingRequested()
     return impl_->consumeStopCastingRequested();
 }
 
+bool MediaCore::consumeEndSessionRequested()
+{
+    return impl_->consumeEndSessionRequested();
+}
+
 bool MediaCore::consumeOpenStreamsRequested()
 {
     return impl_->consumeOpenStreamsRequested();
+}
+
+bool MediaCore::ensureRendererRunning()
+{
+    return impl_->ensureRendererRunning();
+}
+
+void MediaCore::closeWindow()
+{
+    impl_->closeWindow();
+}
+
+bool MediaCore::debugUiActive() const
+{
+    return impl_->debugUiActive();
 }
 
 void MediaCore::openStream(const axtp::mediahost::MediaStreamInfo& info)

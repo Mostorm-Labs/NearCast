@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 
-#include "media/render/win32/media_render_host.hpp"
+#include "media/render/win32/MediaRenderHost.h"
 
 struct MediaCoreStats {
     std::uint64_t videoReceived = 0;
@@ -46,7 +46,7 @@ public:
     MediaCore(const MediaCore&) = delete;
     MediaCore& operator=(const MediaCore&) = delete;
 
-    bool start(const axtp::mediahost::MediaRenderHostOptions& renderOptions);
+    bool start(const nearcast::media::MediaRenderHostOptions& renderOptions);
     void stop();
     bool running() const;
     void flush();

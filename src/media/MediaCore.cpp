@@ -154,7 +154,7 @@ struct MediaCore::Impl {
     {
     }
 
-    bool start(const axtp::mediahost::MediaRenderHostOptions& renderOptions)
+    bool start(const nearcast::media::MediaRenderHostOptions& renderOptions)
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -532,7 +532,7 @@ struct MediaCore::Impl {
     };
 
     axtp::mediahost::LogFn log;
-    axtp::mediahost::MediaRenderHost renderer;
+    nearcast::media::MediaRenderHost renderer;
     MediaCoreOptions options;
 
     mutable std::mutex mutex;
@@ -564,7 +564,7 @@ MediaCore::~MediaCore()
     stop();
 }
 
-bool MediaCore::start(const axtp::mediahost::MediaRenderHostOptions& renderOptions)
+bool MediaCore::start(const nearcast::media::MediaRenderHostOptions& renderOptions)
 {
     return impl_->start(renderOptions);
 }

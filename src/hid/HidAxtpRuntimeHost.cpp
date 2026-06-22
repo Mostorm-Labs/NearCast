@@ -144,11 +144,11 @@ std::string JsonStringOr(const nlohmann::json& body, const char* key, std::strin
     return body[key].get<std::string>();
 }
 
-axtp::mediahost::H264FeedMode ToAxtpFeedMode(HidH264FeedMode mode)
+nearcast::media::H264FeedMode ToRenderFeedMode(HidH264FeedMode mode)
 {
     return mode == HidH264FeedMode::AnnexBAccessUnit
-        ? axtp::mediahost::H264FeedMode::AnnexBAccessUnit
-        : axtp::mediahost::H264FeedMode::StreamChunk;
+        ? nearcast::media::H264FeedMode::AnnexBAccessUnit
+        : nearcast::media::H264FeedMode::StreamChunk;
 }
 
 const char* DefaultSourceForKind(axtp::mediahost::MediaKind kind)
@@ -569,9 +569,9 @@ struct HidAxtpRuntimeHost::Impl {
         }
 
         SetState(HidRuntimeState::TransportOpening, "initializing renderer");
-        axtp::mediahost::MediaRenderHostOptions renderOptions;
-        renderOptions.backend = axtp::mediahost::RenderBackend::MfD3d11;
-        renderOptions.h264FeedMode = ToAxtpFeedMode(options.h264FeedMode);
+        nearcast::media::MediaRenderHostOptions renderOptions;
+        renderOptions.backend = nearcast::media::RenderBackend::MfD3d11;
+        renderOptions.h264FeedMode = ToRenderFeedMode(options.h264FeedMode);
         renderOptions.enableVideo = options.enableVideo;
         renderOptions.enableAudio = options.enableAudio;
         renderOptions.startMuted = options.startMuted;

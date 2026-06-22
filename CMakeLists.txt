@@ -28,7 +28,7 @@ string(TIMESTAMP NEARCAST_BUILD_TIME_UTC "%Y-%m-%dT%H:%M:%SZ" UTC)
 
 set(AXTP_CPP_RUNTIME_BUILD_SDK ON CACHE BOOL "" FORCE)
 set(AXTP_CPP_RUNTIME_BUILD_TOOLS ON CACHE BOOL "" FORCE)
-set(AXTP_CPP_RUNTIME_BUILD_MEDIAHOST ON CACHE BOOL "" FORCE)
+set(AXTP_CPP_RUNTIME_BUILD_MEDIAHOST OFF CACHE BOOL "" FORCE)
 set(AXTP_CPP_RUNTIME_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(AXTP_CPP_RUNTIME_BUILD_CONFORMANCE OFF CACHE BOOL "" FORCE)
 set(AXTP_CPP_RUNTIME_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
@@ -118,6 +118,7 @@ add_executable(nearcast WIN32
     src/MainWindow.cpp
     src/hid/HidAxtpRuntimeHost.cpp
     src/media/MediaCore.cpp
+    src/media/render/win32/MediaRenderHost.cpp
     src/device/UvcDeviceEnumerator.cpp
     src/device/UacDeviceEnumerator.cpp
     src/video/MfCapturePreviewPlayer.cpp
@@ -164,7 +165,6 @@ target_link_libraries(nearcast PRIVATE
     axtp_transport_websocket_ix
     axtp_stream
     axtp_media_profile
-    axtp_mediahost_render_win32
     mfplat
     mf
     mfreadwrite

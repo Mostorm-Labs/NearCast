@@ -48,14 +48,14 @@ The AirPlay launcher mode prepends the GStreamer `bin`, DNSSD `Bin`, and vcpkg `
 NearCast launches the embedded UxPlay runtime with these product defaults:
 
 - `-n <airplay-name>`: sourced from `--airplay-name`, defaulting to `nearcast` until a product configuration source is wired in.
-- `-pw <4-digit-code>`: UxPlay password authentication. The default code is `1234`; `--airplay-password` overrides it, and `--airplay-pin` is a compatibility alias that maps to the same UxPlay `-pw` path.
+- `-pw`: UxPlay password authentication. By default NearCast passes bare `-pw`, so UxPlay generates and shows a random 4-digit password toast for each connection. `--airplay-password 1234` switches to a fixed 4-digit password, and `--airplay-pin 1234` is a compatibility alias that maps to the same fixed UxPlay `-pw 1234` path.
 - `-nh`: keep the advertised AirPlay name from appending `@hostname`.
 - `-fs`: open the UxPlay native window fullscreen.
 - `-nohold`: allow a new AirPlay sender to replace the current sender.
 
 Expected 2B smoke log evidence:
 
-- `AirPlay 2B runtime mode: UxPlay native window=enabled ... auth=UxPlay password(4-digit) ... noHostNameSuffix=enabled, fullscreen=enabled, nohold=enabled ... sharedTexture=disabled ... hosted HWND=disabled`
+- `AirPlay 2B runtime mode: UxPlay native window=enabled ... auth=UxPlay password toast(random 4-digit) ... noHostNameSuffix=enabled, fullscreen=enabled, nohold=enabled ... sharedTexture=disabled ... hosted HWND=disabled`
 - `created native Windows video window for d3d11videosink`
 - `bound "d3d11videosink_h264" to native video window handle ...`
 - `DNSSD initialized ... using ...\dnssd.dll`
@@ -66,8 +66,8 @@ Expected 2B smoke log evidence:
 2B real-device validation matrix:
 
 - Discovery: iPhone Control Center or macOS screen mirroring can see `nearcast`.
-- Password playback: the sender authenticates with the 4-digit UxPlay password and displays 1080p mirroring through the UxPlay native window.
-- Auth compatibility: `--airplay-password 1234` is the primary path; `--airplay-pin 1234` remains accepted as a NearCast compatibility alias but still launches UxPlay with `-pw`.
+- Password toast playback: the sender authenticates with the random 4-digit UxPlay password shown by the native overlay and displays 1080p mirroring through the UxPlay native window.
+- Fixed password compatibility: `--airplay-password 1234` and `--airplay-pin 1234` both launch UxPlay with `-pw 1234` and therefore do not show the random password toast.
 - Audio: default audio plays; `--airplay-no-audio` keeps video working without audio output.
 - Control: sender stop, disconnect/reconnect, and process exit are visible in the log and do not leave obvious port or thread residue.
 - Stability: 1080p mirroring runs for at least 10 minutes; record first-frame time, CPU/GPU/memory, visible stutter, and audio continuity.

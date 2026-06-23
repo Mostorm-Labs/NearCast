@@ -326,8 +326,8 @@ build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --ai
 
 验证点：
 
-- 默认 4 位数字 password 模式可以连接并出画面。
-- `--airplay-password 1234` 显式 password 模式可以认证连接。
+- 默认裸 `-pw` 模式可以显示 UxPlay 随机 4 位密码 toast，并连接出画面。
+- `--airplay-password 1234` 显式固定 password 模式可以认证连接，但不会显示随机密码 toast。
 - `--airplay-pin 1234` 作为 NearCast 兼容别名也能映射到 UxPlay `-pw`。
 - 默认音频可播放。
 - `--airplay-no-audio` 后视频正常，音频不播放。
@@ -347,7 +347,7 @@ AirPlay 通过标准：
 - 能被 iPhone/macOS 发现。
 - 能连接并显示 1080p 镜像。
 - 音频默认可用，`--airplay-no-audio` 生效。
-- `--airplay-password 1234` 主认证路径通过；`--airplay-pin 1234` 作为 NearCast 兼容别名也能映射到 UxPlay `-pw`。
+- 默认随机密码 toast 认证路径通过；`--airplay-password 1234` 和 `--airplay-pin 1234` 作为固定密码路径也能映射到 UxPlay `-pw 1234`。
 - 断开、关闭进程、再次启动不会残留端口。
 - nearcast 日志足够判断失败阶段：依赖加载、GStreamer init、DNSSD 注册、RAOP 启动、client 连接、首帧、音频。
 
@@ -1335,7 +1335,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 
 - iPhone/macOS 能发现 NearCast AirPlay receiver。
 - 能连接并显示 1080p 镜像，至少连续运行 10 分钟无崩溃和明显资源泄漏。
-- `--airplay-password 1234` 主认证路径通过；`--airplay-pin 1234` 作为 NearCast 兼容别名也能映射到 UxPlay `-pw`。
+- 默认随机密码 toast 认证路径通过；`--airplay-password 1234` 和 `--airplay-pin 1234` 作为固定密码路径也能映射到 UxPlay `-pw 1234`。
 - 静音、停止投屏、断开重连、进程退出都能从日志判断阶段和结果。
 - AirPlay 卡顿、黑屏、断开能从日志看出发生在 discovery、RAOP、GStreamer、native HWND、video sink present 还是 control。
 

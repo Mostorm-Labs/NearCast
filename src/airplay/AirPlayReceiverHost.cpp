@@ -134,9 +134,7 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
     }
 
     const std::wstring effectivePassword =
-        !options_.password.empty() ? options_.password :
-        !options_.pin.empty() ? options_.pin :
-        L"1234";
+        !options_.password.empty() ? options_.password : options_.pin;
 
     UxPlayRuntimeOptions runtimeOptions;
     runtimeOptions.name = WideToUtf8(options_.name);
@@ -149,9 +147,10 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
 
     Log::Write(
         L"AirPlay 2B runtime mode: UxPlay native window=enabled, videoSink='%s', "
-        L"auth=UxPlay password(4-digit), noHostNameSuffix=enabled, fullscreen=enabled, "
+        L"auth=%s, noHostNameSuffix=enabled, fullscreen=enabled, "
         L"nohold=enabled, sharedTexture=disabled, NearCast hosted HWND=disabled.",
-        options_.videoSink.c_str());
+        options_.videoSink.c_str(),
+        effectivePassword.empty() ? L"UxPlay password toast(random 4-digit)" : L"UxPlay password(fixed 4-digit)");
 
     runtime_ = std::make_unique<UxPlayRuntime>();
     const HRESULT startHr = runtime_->Start(runtimeOptions);

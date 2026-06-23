@@ -46,10 +46,8 @@ public:
         }
 
         const std::string password =
-            !options.password.empty() ? options.password :
-            !options.pin.empty() ? options.pin :
-            "1234";
-        if (!IsFourDigitCode(password)) {
+            !options.password.empty() ? options.password : options.pin;
+        if (!password.empty() && !IsFourDigitCode(password)) {
             exitCode_.store(EXIT_FAILURE);
             return E_INVALIDARG;
         }
@@ -60,7 +58,11 @@ public:
         argvStorage_.push_back("-nh");
         argvStorage_.push_back("-fs");
         argvStorage_.push_back("-nohold");
-        AddArg("-pw", password);
+        if (password.empty()) {
+            argvStorage_.push_back("-pw");
+        } else {
+            AddArg("-pw", password);
+        }
         if (!options.videoSink.empty()) {
             AddArg("-vs", options.videoSink);
         }

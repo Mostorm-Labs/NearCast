@@ -15,7 +15,115 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <vector>
 #include <thread>
+
+namespace {
+
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+#ifndef NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR
+#define NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR L""
+#endif
+#ifndef NEARCAST_AIRPLAY_VCPKG_BIN_DIR
+#define NEARCAST_AIRPLAY_VCPKG_BIN_DIR L""
+#endif
+#ifndef NEARCAST_AIRPLAY_DNSSD_BIN_DIR
+#define NEARCAST_AIRPLAY_DNSSD_BIN_DIR L""
+#endif
+#ifndef NEARCAST_AIRPLAY_DNSSD_DLL
+#define NEARCAST_AIRPLAY_DNSSD_DLL L""
+#endif
+
+bool IsNonEmptyPath(const wchar_t* path)
+{
+    return path != nullptr && path[0] != L'\0';
+}
+
+void AddUniquePath(std::vector<std::wstring>& paths, const wchar_t* path)
+{
+    if (!IsNonEmptyPath(path)) {
+        return;
+    }
+
+    for (const auto& existing : paths) {
+        if (_wcsicmp(existing.c_str(), path) == 0) {
+            return;
+        }
+    }
+    paths.emplace_back(path);
+}
+
+void PrependAirPlayRuntimePath(const std::vector<std::wstring>& paths)
+{
+    if (paths.empty()) {
+        return;
+    }
+
+    std::wstring prefix;
+    for (const auto& path : paths) {
+        if (!prefix.empty()) {
+            prefix.push_back(L';');
+        }
+        prefix.append(path);
+    }
+
+    std::wstring currentPath;
+    const DWORD required = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    if (required > 0) {
+        currentPath.resize(required);
+        const DWORD written = GetEnvironmentVariableW(L"PATH", currentPath.data(), required);
+        if (written > 0 && written < required) {
+            currentPath.resize(written);
+        } else {
+            currentPath.clear();
+        }
+    }
+
+    std::wstring updatedPath = prefix;
+    if (!currentPath.empty()) {
+        updatedPath.push_back(L';');
+        updatedPath.append(currentPath);
+    }
+
+    if (!SetEnvironmentVariableW(L"PATH", updatedPath.c_str())) {
+        LogHResult(L"SetEnvironmentVariableW(PATH)", HResultFromLastError());
+    }
+}
+
+void ConfigureAirPlayRuntimeDllSearchPath()
+{
+    static bool configured = false;
+    if (configured) {
+        return;
+    }
+    configured = true;
+
+    std::vector<std::wstring> runtimePaths;
+    AddUniquePath(runtimePaths, NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
+    AddUniquePath(runtimePaths, NEARCAST_AIRPLAY_DNSSD_BIN_DIR);
+    AddUniquePath(runtimePaths, NEARCAST_AIRPLAY_VCPKG_BIN_DIR);
+
+    for (const auto& path : runtimePaths) {
+        const DLL_DIRECTORY_COOKIE cookie = AddDllDirectory(path.c_str());
+        if (cookie == nullptr) {
+            LogHResult(L"AddDllDirectory(AirPlay runtime path)", HResultFromLastError());
+        }
+        Log::Write(L"AirPlay runtime DLL search path enabled: %s", path.c_str());
+    }
+
+    PrependAirPlayRuntimePath(runtimePaths);
+
+    if (IsNonEmptyPath(NEARCAST_AIRPLAY_DNSSD_DLL)) {
+        if (SetEnvironmentVariableW(L"NEARCAST_DNSSD_DLL", NEARCAST_AIRPLAY_DNSSD_DLL)) {
+            Log::Write(L"AirPlay DNSSD runtime pinned: %s", NEARCAST_AIRPLAY_DNSSD_DLL);
+        } else {
+            LogHResult(L"SetEnvironmentVariableW(NEARCAST_DNSSD_DLL)", HResultFromLastError());
+        }
+    }
+}
+#endif
+
+} // namespace
 
 App::App() = default;
 
@@ -53,6 +161,9 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 
     auto startAirPlay = [&]() -> HRESULT {
         Log::Checkpoint(L"App::Initialize AirPlay source mode");
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+        ConfigureAirPlayRuntimeDllSearchPath();
+#endif
         airPlayHost_ = std::make_unique<AirPlayReceiverHost>();
         airPlayHost_->SetSourceCoordinator(sourceCoordinator_.get());
         const HRESULT hr = airPlayHost_->Initialize(options.airplay);

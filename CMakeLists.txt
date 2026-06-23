@@ -88,6 +88,10 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
         endif()
         message(STATUS "AirPlay/UxPlay dependency probe using vcpkg root: ${NEARCAST_VCPKG_ROOT} (${NEARCAST_VCPKG_TRIPLET})")
     endif()
+    set(NEARCAST_AIRPLAY_VCPKG_BIN_DIR "")
+    if(_nearcast_vcpkg_installed AND EXISTS "${_nearcast_vcpkg_installed}/bin")
+        set(NEARCAST_AIRPLAY_VCPKG_BIN_DIR "${_nearcast_vcpkg_installed}/bin")
+    endif()
 
     set(GSTREAMER_1_0_ROOT_MSVC_X86_64 "" CACHE PATH "Path to the GStreamer MSVC x86_64 SDK root")
     set(_gstreamer_root "")
@@ -120,6 +124,10 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
             )
         endif()
         message(STATUS "AirPlay/UxPlay dependency probe using GStreamer SDK: ${_gstreamer_root}")
+    endif()
+    set(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR "")
+    if(_gstreamer_root AND EXISTS "${_gstreamer_root}/bin")
+        set(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR "${_gstreamer_root}/bin")
     endif()
     if(_nearcast_pkg_config_paths)
         list(REMOVE_DUPLICATES _nearcast_pkg_config_paths)
@@ -240,6 +248,26 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
         list(APPEND _airplay_missing_deps "Bonjour/DNSSD SDK: set DNSSD_ROOT_DIR, NEARCAST_DNSSD_INCLUDE_DIR + NEARCAST_DNSSD_LIBRARY, install Apple Bonjour SDK, or install vcpkg mdnsresponder")
     endif()
 
+    set(NEARCAST_DNSSD_RUNTIME_DLL "" CACHE FILEPATH "Path to dnssd.dll for AirPlay runtime service registration")
+    if(NOT (NEARCAST_DNSSD_RUNTIME_DLL AND EXISTS "${NEARCAST_DNSSD_RUNTIME_DLL}"))
+        find_file(_nearcast_dnssd_runtime_dll
+            NAMES dnssd.dll dns_sd.dll
+            HINTS ${_dnssd_root_hints}
+            PATH_SUFFIXES Bin bin mDNSWindows/DLL/x64/Release
+            NO_DEFAULT_PATH
+        )
+        if(_nearcast_dnssd_runtime_dll)
+            set(NEARCAST_DNSSD_RUNTIME_DLL "${_nearcast_dnssd_runtime_dll}" CACHE FILEPATH "Path to dnssd.dll for AirPlay runtime service registration" FORCE)
+        endif()
+    endif()
+    set(NEARCAST_AIRPLAY_DNSSD_BIN_DIR "")
+    if(NEARCAST_DNSSD_RUNTIME_DLL AND EXISTS "${NEARCAST_DNSSD_RUNTIME_DLL}")
+        get_filename_component(NEARCAST_AIRPLAY_DNSSD_BIN_DIR "${NEARCAST_DNSSD_RUNTIME_DLL}" DIRECTORY)
+        message(STATUS "AirPlay/UxPlay dependency probe using DNSSD runtime: ${NEARCAST_DNSSD_RUNTIME_DLL}")
+    else()
+        message(STATUS "AirPlay/UxPlay DNSSD runtime dll was not found during configure; UxPlay will fall back to the process DLL search path.")
+    endif()
+
     if(_airplay_missing_deps)
         string(REPLACE ";" "\n  - " _airplay_missing_text "${_airplay_missing_deps}")
         message(FATAL_ERROR "AirPlay/UxPlay dependencies are missing:\n  - ${_airplay_missing_text}")
@@ -327,7 +355,25 @@ target_link_libraries(nearcast PRIVATE
 
 if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AIRPLAY_UXPLAY=1)
+    target_compile_definitions(nearcast PRIVATE
+        "NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR=L\"${NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR}\""
+        "NEARCAST_AIRPLAY_VCPKG_BIN_DIR=L\"${NEARCAST_AIRPLAY_VCPKG_BIN_DIR}\""
+        "NEARCAST_AIRPLAY_DNSSD_BIN_DIR=L\"${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}\""
+        "NEARCAST_AIRPLAY_DNSSD_DLL=L\"${NEARCAST_DNSSD_RUNTIME_DLL}\""
+    )
     target_link_libraries(nearcast PRIVATE nearcast_uxplay_runtime)
+    if(MSVC)
+        target_link_libraries(nearcast PRIVATE delayimp)
+        target_link_options(nearcast PRIVATE
+            /DELAYLOAD:libcrypto-3-x64.dll
+            /DELAYLOAD:plist-2.0.dll
+            /DELAYLOAD:gstvideo-1.0-0.dll
+            /DELAYLOAD:gstapp-1.0-0.dll
+            /DELAYLOAD:gstreamer-1.0-0.dll
+            /DELAYLOAD:gobject-2.0-0.dll
+            /DELAYLOAD:glib-2.0-0.dll
+        )
+    endif()
 endif()
 
 enable_testing()

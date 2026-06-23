@@ -4,4 +4,4 @@
 [submodule "third_party/uxplay"]
 	path = third_party/uxplay
 	url = https://gitee.com/auditoryworks_hamedal/UxPlay.git
-	branch = dev2-main
+	branch = feature/native-window-overlay

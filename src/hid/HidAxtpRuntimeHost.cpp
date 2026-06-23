@@ -4,6 +4,7 @@
 #include "Log.h"
 
 #include <windows.h>
+#include <dbt.h>
 
 #ifdef ERROR
 #undef ERROR
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <memory>
 #include <optional>
@@ -237,9 +239,12 @@ struct AppReadyResult {
 
 enum class HidRuntimeState {
     Disconnected,
+    DeviceWaiting,
+    TransportConnecting,
     TransportOpening,
     TransportOpen,
     SessionOpening,
+    SessionReady,
     SessionOpen,
     SourceWaiting,
     VideoOpening,
@@ -257,12 +262,18 @@ const char* StateName(HidRuntimeState state)
     switch (state) {
     case HidRuntimeState::Disconnected:
         return "disconnected";
+    case HidRuntimeState::DeviceWaiting:
+        return "device-waiting";
+    case HidRuntimeState::TransportConnecting:
+        return "transport-connecting";
     case HidRuntimeState::TransportOpening:
         return "transport-opening";
     case HidRuntimeState::TransportOpen:
         return "transport-open";
     case HidRuntimeState::SessionOpening:
         return "session-opening";
+    case HidRuntimeState::SessionReady:
+        return "session-ready";
     case HidRuntimeState::SessionOpen:
         return "session-open";
     case HidRuntimeState::SourceWaiting:
@@ -297,6 +308,32 @@ double PerSecond(std::uint64_t delta, double elapsedSeconds)
     return elapsedSeconds > 0.0 ? static_cast<double>(delta) / elapsedSeconds : 0.0;
 }
 
+enum class SourceProbeMode {
+    AllowPull,
+    QueryOnly,
+};
+
+constexpr GUID kGuidDeviceInterfaceHid = {
+    0x4d1e55b2,
+    0xf16f,
+    0x11cf,
+    {0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30},
+};
+
+std::wstring UpperAscii(std::wstring_view value)
+{
+    std::wstring output(value);
+    std::transform(output.begin(), output.end(), output.begin(), [](wchar_t ch) {
+        return (ch >= L'a' && ch <= L'z') ? static_cast<wchar_t>(ch - L'a' + L'A') : ch;
+    });
+    return output;
+}
+
+bool IsNa20HotplugPath(std::wstring_view path)
+{
+    return UpperAscii(path).find(L"VID_0581&PID_2581") != std::wstring::npos;
+}
+
 } // namespace
 
 struct HidAxtpRuntimeHost::Impl {
@@ -327,6 +364,19 @@ struct HidAxtpRuntimeHost::Impl {
         }
         const auto text = line.str();
         Log::Checkpoint(L"%s", Widen(text).c_str());
+        NotifyStatusChanged();
+    }
+
+    void SetStatusChangedCallback(StatusChangedCallback callback)
+    {
+        statusChanged = std::move(callback);
+    }
+
+    void NotifyStatusChanged()
+    {
+        if (statusChanged) {
+            statusChanged();
+        }
     }
 
     std::size_t ActiveStreamCount() const
@@ -339,6 +389,13 @@ struct HidAxtpRuntimeHost::Impl {
         return !options.debugUi;
     }
 
+    void ArmProductStopLatch(std::string_view reason)
+    {
+        productStopLatch = true;
+        mediaCore.setRendererAutoStartEnabled(false);
+        LogUtf8("HID product stop latch armed reason=" + std::string(reason));
+    }
+
     void CloseProductCastingSession(std::string_view reason, bool waitForNextSourceState)
     {
         StopActiveStreams(reason);
@@ -346,9 +403,24 @@ struct HidAxtpRuntimeHost::Impl {
         mediaCore.setMuted(true);
         mediaCore.closeWindow();
         if (waitForNextSourceState && ProductMode()) {
-            productStopLatch = true;
-            mediaCore.setRendererAutoStartEnabled(false);
-            LogUtf8("HID product stop latch armed reason=" + std::string(reason));
+            ArmProductStopLatch(reason);
+        }
+        if (sourceCoordinator && ProductMode()) {
+            sourceCoordinator->Release(CastSource::Hid, Widen(reason));
+        }
+    }
+
+    void CloseProductCastingSessionLocal(std::string_view reason, bool waitForNextSourceState)
+    {
+        if (pullCoordinator) {
+            pullCoordinator->clearAll(reason);
+        }
+        CloseActiveStreamsLocal(reason);
+        mediaCore.flush();
+        mediaCore.setMuted(true);
+        mediaCore.closeWindow();
+        if (waitForNextSourceState && ProductMode()) {
+            ArmProductStopLatch(reason);
         }
         if (sourceCoordinator && ProductMode()) {
             sourceCoordinator->Release(CastSource::Hid, Widen(reason));
@@ -389,6 +461,30 @@ struct HidAxtpRuntimeHost::Impl {
         return true;
     }
 
+    bool HandleControlKeyFrameRequest()
+    {
+        nlohmann::json params;
+        {
+            std::lock_guard<std::mutex> lock(controlCommandMutex);
+            if (!controlKeyFrameRequested) {
+                return false;
+            }
+            params = std::move(controlKeyFrameParams);
+            controlKeyFrameRequested = false;
+        }
+
+        auto result = RequestKeyFrame(std::move(params));
+        ++controlKeyFrameRequests;
+        {
+            std::lock_guard<std::mutex> lock(controlCommandMutex);
+            controlKeyFrameResult = std::move(result);
+            controlKeyFrameCompleted = true;
+        }
+        controlCommandCv.notify_all();
+        NotifyStatusChanged();
+        return true;
+    }
+
     bool PrepareSourceActivation(const nlohmann::json& body, std::string_view origin, bool mayClearProductLatch)
     {
         if (!ProductMode() || !IsActiveSourceState(body)) {
@@ -415,6 +511,44 @@ struct HidAxtpRuntimeHost::Impl {
             return false;
         }
         return true;
+    }
+
+    void CreateMediaSessionObjects()
+    {
+        broker = std::make_unique<axtp::BasicBroker<>>();
+
+        axtp::mediahost::MediaHostOptions mediaOptions;
+        mediaOptions.acceptVideo = options.enableVideo;
+        mediaOptions.acceptAudio = options.enableAudio;
+        mediaOptions.openMode = axtp::mediahost::OpenMode::ReceiverPull;
+        mediaOptions.source = "wireless_cast";
+        mediaOptions.audioFormat = "adts";
+        mediaOptions.audioSampleRate = options.audioSampleRate;
+        mediaOptions.audioChannels = options.audioChannels;
+        mediaOptions.dumpDir = options.dumpDir;
+        mediaOptions.streamSink = &mediaCore;
+
+        registry = std::make_unique<axtp::mediahost::MediaStreamRegistry>(
+            mediaOptions, [](std::string_view line) { LogUtf8(line); });
+        pullCoordinator = std::make_unique<axtp::mediahost::MediaPullCoordinator>(
+            *registry, "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
+        closeCoordinator = std::make_unique<axtp::mediahost::MediaCloseCoordinator>(
+            "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
+
+        axtp::mediahost::installMediaHostHandlers(*broker, *registry);
+        broker->registerEventHandler([this](const axtp::BrokerContext&, const axtp::RpcPayload& event) {
+            std::ostringstream out;
+            out << "HID event id=0x" << std::hex << std::uppercase << event.methodOrEventId;
+            if (!event.meta.jsonMethodOrEventName.empty()) {
+                out << " name=" << event.meta.jsonMethodOrEventName;
+            }
+            if (!event.body.empty()) {
+                out << " body=" << BytesToString(event.body);
+            }
+            LogUtf8(out.str());
+            HandlePullCoordinatorEvent(event);
+            BroadcastWsEvent(event);
+        });
     }
 
     void LogFailure(std::string_view stage, axtp::ErrorCode status, std::string_view detail = {})
@@ -494,6 +628,7 @@ struct HidAxtpRuntimeHost::Impl {
                      << " message=" << trace.message;
                 LogUtf8(line.str());
             }
+            RequestNa20DisconnectCleanup("hid-read-error");
             break;
         }
         case axtp::HidReportTraceKind::WriteError: {
@@ -505,6 +640,7 @@ struct HidAxtpRuntimeHost::Impl {
                      << " message=" << trace.message;
                 LogUtf8(line.str());
             }
+            RequestNa20DisconnectCleanup("hid-write-error");
             break;
         }
         case axtp::HidReportTraceKind::DroppedReportId: {
@@ -530,6 +666,358 @@ struct HidAxtpRuntimeHost::Impl {
         }
     }
 
+    void ResetProtocolSessionObjects()
+    {
+        endpoint.reset();
+        closeCoordinator.reset();
+        pullCoordinator.reset();
+        registry.reset();
+        broker.reset();
+        sid.clear();
+        preferredVideoMaxDataSize = 0;
+        preferredAudioMaxDataSize = 0;
+        lastObservedActiveStreams = 0;
+        nextRequestId = 0x20000000U;
+    }
+
+    axtp::HidTransportOptions BuildHidTransportOptions()
+    {
+        axtp::HidTransportOptions hidOptions;
+        hidOptions.vendorId = static_cast<std::uint16_t>(options.vid);
+        hidOptions.productId = static_cast<std::uint16_t>(options.pid);
+        hidOptions.usagePage = static_cast<std::uint16_t>(options.usagePage);
+        hidOptions.usage = static_cast<std::uint16_t>(options.usage);
+        hidOptions.devicePath = Narrow(options.path);
+        hidOptions.serialNumber = Narrow(options.serial);
+        hidOptions.reportId = static_cast<std::uint8_t>(options.reportId);
+        hidOptions.inputReportSize = static_cast<size_t>(options.inputReportSize);
+        hidOptions.outputReportSize = static_cast<size_t>(options.outputReportSize);
+        hidOptions.readBufferSize = static_cast<size_t>(options.readBufferSize);
+        hidOptions.maxReportsPerPoll = static_cast<size_t>(options.maxReportsPerPoll);
+        hidOptions.useReadThread = true;
+        hidOptions.readThreadTimeoutMs = 1000;
+        hidOptions.reportTrace = [this](const axtp::HidReportTrace& trace) {
+            OnHidReportTrace(trace);
+        };
+        return hidOptions;
+    }
+
+    void LogHidOpenOptions(const axtp::HidTransportOptions& hidOptions, std::string_view reason) const
+    {
+        std::ostringstream openLog;
+        openLog << "Opening HID AXTP reason=" << reason
+                << " path=" << hidOptions.devicePath
+                << " vid=" << axtp::mediahost::toHexU32(options.vid)
+                << " pid=" << axtp::mediahost::toHexU32(options.pid)
+                << " usagePage=" << axtp::mediahost::toHexU32(options.usagePage)
+                << " usage=" << axtp::mediahost::toHexU32(options.usage)
+                << " reportId=0x" << std::hex << std::uppercase << options.reportId
+                << std::dec
+                << " inputReportSize=" << options.inputReportSize
+                << " outputReportSize=" << options.outputReportSize
+                << " readBufferSize=" << options.readBufferSize;
+        LogUtf8(openLog.str());
+    }
+
+    void RequestNa20DisconnectCleanup(std::string_view reason)
+    {
+        if (!initialized || shutdownStarted.load() || stopRequested.load()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(deviceEventMutex);
+            if (na20DisconnectRequested) {
+                return;
+            }
+            na20DisconnectRequested = true;
+            na20DisconnectReason = std::string(reason);
+        }
+        LogUtf8("HID NA20 disconnect cleanup requested reason=" + std::string(reason));
+    }
+
+    void RequestNa20Arrival(std::string_view reason)
+    {
+        if (shutdownStarted.load() || stopRequested.load()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(deviceEventMutex);
+            na20ArrivalRequested = true;
+            na20ArrivalReason = std::string(reason);
+        }
+        LogUtf8("HID NA20 arrival requested reason=" + std::string(reason));
+    }
+
+    void CleanupNa20Session(std::string_view reason)
+    {
+        const std::string reasonText(reason);
+        LogUtf8("HID cleaning NA20 session reason=" + reasonText);
+        SetState(HidRuntimeState::Stopping, "na20 disconnect reason=" + reasonText);
+
+        if (ProductMode()) {
+            CloseProductCastingSessionLocal(reasonText, true);
+        } else {
+            if (pullCoordinator) {
+                pullCoordinator->clearAll(reasonText);
+            }
+            CloseActiveStreamsLocal(reasonText);
+            mediaCore.flush();
+            mediaCore.setMuted(true);
+        }
+
+        if (transport && transport->isOpen()) {
+            transport->close();
+        }
+        transport.reset();
+        ResetProtocolSessionObjects();
+        lastRuntimeStats = {};
+        hasLastAutoKeyFrameRequest = false;
+        autoKeyFrameUnsupported = false;
+        mediaCore.setStatusText("Waiting for NA20 HID device arrival...");
+        if (ProductMode()) {
+            mediaCore.setRendererAutoStartEnabled(false);
+        }
+        SetState(HidRuntimeState::DeviceWaiting, "reason=" + reasonText);
+    }
+
+    bool HandleNa20DisconnectRequest()
+    {
+        std::string reason;
+        {
+            std::lock_guard<std::mutex> lock(deviceEventMutex);
+            if (!na20DisconnectRequested) {
+                return false;
+            }
+            reason = na20DisconnectReason.empty() ? "na20-disconnected" : na20DisconnectReason;
+            na20DisconnectRequested = false;
+            na20DisconnectReason.clear();
+        }
+        CleanupNa20Session(reason);
+        return true;
+    }
+
+    bool TryOpenNa20Session(std::string_view reason, SourceProbeMode probeMode)
+    {
+        if (shutdownStarted.load() || stopRequested.load()) {
+            return false;
+        }
+        if (transport && transport->isOpen() && endpoint && broker) {
+            return true;
+        }
+
+        const std::string reasonText(reason);
+        SetState(HidRuntimeState::TransportConnecting, "reason=" + reasonText);
+        LogHidDeviceCandidates();
+
+        if (transport && transport->isOpen()) {
+            transport->close();
+        }
+        transport.reset();
+        ResetProtocolSessionObjects();
+        CreateMediaSessionObjects();
+
+        auto hidOptions = BuildHidTransportOptions();
+        LogHidOpenOptions(hidOptions, reasonText);
+        transport = std::make_unique<axtp::HidTransport>(hidOptions);
+        endpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*broker);
+        endpoint->attachTransport(*transport);
+
+        transport->open();
+        if (!transport->isOpen()) {
+            LogUtf8("HID NA20 open failed reason=" + reasonText + "; waiting for device arrival");
+            transport.reset();
+            ResetProtocolSessionObjects();
+            mediaCore.setStatusText("Waiting for NA20 HID device arrival...");
+            if (ProductMode()) {
+                mediaCore.setRendererAutoStartEnabled(false);
+            }
+            SetState(HidRuntimeState::DeviceWaiting, "open failed reason=" + reasonText);
+            return false;
+        }
+        SetState(HidRuntimeState::TransportOpen, "reason=" + reasonText);
+
+        SetState(HidRuntimeState::SessionOpening, "app-ready reason=" + reasonText);
+        const auto ready = EnsureAppReady();
+        if (!ready.ok) {
+            LogUtf8("HID APP_READY failed reason=" + reasonText +
+                " stage=" + ready.stage + " status=" + ErrorName(ready.status));
+            transport->close();
+            transport.reset();
+            ResetProtocolSessionObjects();
+            mediaCore.setStatusText("Waiting for NA20 HID device arrival...");
+            if (ProductMode()) {
+                mediaCore.setRendererAutoStartEnabled(false);
+            }
+            SetState(HidRuntimeState::DeviceWaiting, "app-ready failed reason=" + reasonText);
+            return false;
+        }
+
+        sid = ready.sid;
+        closeCoordinator->setSid(sid);
+        pullCoordinator->setSid(sid);
+        RefreshPullOpenParamExtras();
+        if (probeMode == SourceProbeMode::AllowPull) {
+            productStopLatch = false;
+            mediaCore.setRendererAutoStartEnabled(true);
+        } else if (ProductMode()) {
+            mediaCore.setRendererAutoStartEnabled(false);
+        }
+        mediaCore.setStatusText("HID AXTP session ready. Waiting for wireless cast source...");
+        LogUtf8("HID APP_READY ok reason=" + reasonText + " sid=" + sid +
+            " randomSeed=" + axtp::mediahost::toHexU32(ready.randomSeed) +
+            " probeMode=" + (probeMode == SourceProbeMode::AllowPull ? "allow-pull" : "query-only"));
+        SetState(HidRuntimeState::SessionReady, "sid=" + sid);
+        SetState(HidRuntimeState::SourceWaiting,
+            probeMode == SourceProbeMode::AllowPull
+                ? "receiver-pull waiting for source state"
+                : "query-only probe; waiting for device source event");
+        ProbeInitialSourceStates(probeMode);
+        return true;
+    }
+
+    bool HandleNa20ArrivalRequest()
+    {
+        std::string reason;
+        {
+            std::lock_guard<std::mutex> lock(deviceEventMutex);
+            if (!na20ArrivalRequested) {
+                return false;
+            }
+            reason = na20ArrivalReason.empty() ? "device-arrival" : na20ArrivalReason;
+            na20ArrivalRequested = false;
+            na20ArrivalReason.clear();
+        }
+        if (transport && transport->isOpen()) {
+            LogUtf8("HID NA20 arrival ignored because session is already open reason=" + reason);
+            return false;
+        }
+        return TryOpenNa20Session(reason, SourceProbeMode::QueryOnly);
+    }
+
+    static LRESULT CALLBACK HotplugWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (message == WM_NCCREATE) {
+            auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        }
+
+        auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self && message == WM_DEVICECHANGE) {
+            self->HandleHotplugMessage(wParam, lParam);
+        }
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+    }
+
+    void HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
+    {
+        if (wParam != DBT_DEVICEARRIVAL && wParam != DBT_DEVICEREMOVECOMPLETE) {
+            return;
+        }
+        const auto* header = reinterpret_cast<const DEV_BROADCAST_HDR*>(lParam);
+        if (!header || header->dbch_devicetype != DBT_DEVTYP_DEVICEINTERFACE) {
+            return;
+        }
+
+        const auto* device = reinterpret_cast<const DEV_BROADCAST_DEVICEINTERFACE_W*>(header);
+        const std::wstring path(device->dbcc_name);
+        if (!IsNa20HotplugPath(path)) {
+            return;
+        }
+
+        const bool arrival = wParam == DBT_DEVICEARRIVAL;
+        Log::Write(L"HID NA20 hotplug %s path=%s",
+            arrival ? L"arrival" : L"remove",
+            path.c_str());
+        if (arrival) {
+            RequestNa20Arrival("device-arrival");
+        } else {
+            RequestNa20DisconnectCleanup("device-remove");
+        }
+    }
+
+    bool CreateHotplugWindow()
+    {
+        if (hotplugWindow) {
+            return true;
+        }
+
+        HINSTANCE instance = GetModuleHandleW(nullptr);
+        constexpr const wchar_t* kClassName = L"NearCastHidHotplugWindow";
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = &Impl::HotplugWndProc;
+        wc.hInstance = instance;
+        wc.lpszClassName = kClassName;
+
+        if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            Log::Write(L"HID hotplug window class registration failed error=%lu", GetLastError());
+            return false;
+        }
+
+        hotplugWindow = CreateWindowExW(
+            0,
+            kClassName,
+            L"",
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            nullptr,
+            instance,
+            this);
+        if (!hotplugWindow) {
+            Log::Write(L"HID hotplug message window creation failed error=%lu", GetLastError());
+            return false;
+        }
+        hotplugWindowThreadId = GetCurrentThreadId();
+
+        DEV_BROADCAST_DEVICEINTERFACE_W filter{};
+        filter.dbcc_size = sizeof(filter);
+        filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+        filter.dbcc_classguid = kGuidDeviceInterfaceHid;
+        hotplugNotification = RegisterDeviceNotificationW(
+            hotplugWindow,
+            &filter,
+            DEVICE_NOTIFY_WINDOW_HANDLE);
+        if (!hotplugNotification) {
+            Log::Write(L"HID hotplug notification registration failed error=%lu", GetLastError());
+            DestroyWindow(hotplugWindow);
+            hotplugWindow = nullptr;
+            hotplugWindowThreadId = 0;
+            return false;
+        }
+
+        Log::Write(L"HID hotplug listener registered for NA20 VID_0581&PID_2581.");
+        return true;
+    }
+
+    void DestroyHotplugWindow()
+    {
+        if (hotplugNotification) {
+            UnregisterDeviceNotification(hotplugNotification);
+            hotplugNotification = nullptr;
+        }
+        if (hotplugWindow) {
+            if (hotplugWindowThreadId == GetCurrentThreadId()) {
+                DestroyWindow(hotplugWindow);
+            } else {
+                PostMessageW(hotplugWindow, WM_CLOSE, 0, 0);
+            }
+            hotplugWindow = nullptr;
+            hotplugWindowThreadId = 0;
+        }
+    }
+
+    void PumpHotplugMessages()
+    {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+
     RuntimeStatsSnapshot CaptureRuntimeStats(std::chrono::steady_clock::time_point now) const
     {
         RuntimeStatsSnapshot snapshot;
@@ -547,6 +1035,92 @@ struct HidAxtpRuntimeHost::Impl {
         snapshot.traceWriteErrors = traceWriteErrors.load();
         snapshot.traceDroppedReportIds = traceDroppedReportIds.load();
         return snapshot;
+    }
+
+    nlohmann::json FlowControlState() const
+    {
+        const auto coreStats = mediaCore.stats();
+        axtp::mediahost::MediaStreamStats streamStats;
+        if (registry) {
+            streamStats = registry->stats();
+        }
+
+        return {
+            {"supported", true},
+            {"source", "hid"},
+            {"targetRenderFps", nullptr},
+            {"inputFps", nullptr},
+            {"renderFps", nullptr},
+            {"dropMode", "drop-late"},
+            {"videoQueueFrames", coreStats.currentVideoQueueFrames},
+            {"videoQueueBytes", coreStats.currentVideoQueueBytes},
+            {"videoQueueDepth", coreStats.maxVideoQueueFrames},
+            {"lateFrameThresholdMs", nullptr},
+            {"droppedFrames", coreStats.videoQueueDropped + coreStats.videoLateDropped},
+            {"lateFrames", coreStats.videoLateDropped},
+            {"keyframeRequestCount", autoKeyFrameRequests + controlKeyFrameRequests},
+            {"videoChunks", streamStats.videoChunks},
+            {"audioChunks", streamStats.audioChunks},
+            {"seqGaps", streamStats.seqGaps},
+            {"unknownChunks", streamStats.unknownChunks},
+        };
+    }
+
+    nlohmann::json StatusSnapshot(bool) const
+    {
+        const bool transportOpen = transport && transport->isOpen();
+        const auto active = ActiveStreamCount();
+        const char* state = StateName(runtimeState);
+        const bool rendering = active > 0 || runtimeState == HidRuntimeState::Rendering;
+
+        return {
+            {"receiver", {
+                {"role", "receiver"},
+                {"protocols", nlohmann::json::array({"hid"})},
+                {"state", initialized ? "ready" : "disabled"},
+                {"receiverPhase", rendering ? "rendering" : state},
+            }},
+            {"session", {
+                {"protocol", "hid"},
+                {"sessionId", sid.empty() ? nullptr : nlohmann::json(sid)},
+                {"receiverPhase", rendering ? "rendering" : state},
+                {"sessionState", rendering ? "casting" : state},
+                {"activeStreams", active},
+            }},
+            {"pinCode", PinCodeConfig(false)},
+            {"audio", {
+                {"enabled", options.enableAudio},
+                {"muted", mediaCore.isMuted()},
+                {"effectivePlayback", options.enableAudio && !mediaCore.isMuted()},
+            }},
+            {"window", {
+                {"hasWindow", mediaCore.running()},
+                {"visible", mediaCore.running()},
+                {"mode", options.debugUi ? "windowed" : "fullscreen"},
+                {"fullscreen", !options.debugUi && mediaCore.running()},
+                {"alwaysOnTop", false},
+            }},
+            {"backend", {
+                {"backendType", "hid-axtp"},
+                {"state", state},
+                {"connected", transportOpen},
+                {"websocketPort", options.websocketPort},
+            }},
+            {"flowControl", FlowControlState()},
+        };
+    }
+
+    nlohmann::json PinCodeConfig(bool) const
+    {
+        return {
+            {"supported", false},
+            {"notApplicable", true},
+            {"protocol", "hid"},
+            {"required", false},
+            {"visible", false},
+            {"pinCode", nullptr},
+            {"redacted", false},
+        };
     }
 
     void LogRuntimeStats(std::chrono::steady_clock::time_point now)
@@ -683,6 +1257,9 @@ struct HidAxtpRuntimeHost::Impl {
             options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
         renderOptions.lazyVideoWindow = !options.debugUi;
         renderOptions.showStatsOverlay = options.debugUi;
+        renderOptions.showIdleStatusScreen = options.debugUi;
+        renderOptions.startFullscreen = !options.debugUi;
+        renderOptions.muteOnStreamOpen = true;
         renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
         if (!mediaCore.start(renderOptions)) {
             Log::Write(L"HID MediaCore failed to start.");
@@ -691,109 +1268,12 @@ struct HidAxtpRuntimeHost::Impl {
         }
         mediaCore.setStatusText("HID AXTP receiver starting...");
 
-        broker = std::make_unique<axtp::BasicBroker<>>();
-
-        axtp::mediahost::MediaHostOptions mediaOptions;
-        mediaOptions.acceptVideo = options.enableVideo;
-        mediaOptions.acceptAudio = options.enableAudio;
-        mediaOptions.openMode = axtp::mediahost::OpenMode::ReceiverPull;
-        mediaOptions.source = "wireless_cast";
-        mediaOptions.audioFormat = "adts";
-        mediaOptions.audioSampleRate = options.audioSampleRate;
-        mediaOptions.audioChannels = options.audioChannels;
-        mediaOptions.dumpDir = options.dumpDir;
-        mediaOptions.streamSink = &mediaCore;
-
-        registry = std::make_unique<axtp::mediahost::MediaStreamRegistry>(
-            mediaOptions, [](std::string_view line) { LogUtf8(line); });
-        pullCoordinator = std::make_unique<axtp::mediahost::MediaPullCoordinator>(
-            *registry, "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
-        closeCoordinator = std::make_unique<axtp::mediahost::MediaCloseCoordinator>(
-            "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
-
-        axtp::mediahost::installMediaHostHandlers(*broker, *registry);
-        broker->registerEventHandler([this](const axtp::BrokerContext&, const axtp::RpcPayload& event) {
-            std::ostringstream out;
-            out << "HID event id=0x" << std::hex << std::uppercase << event.methodOrEventId;
-            if (!event.meta.jsonMethodOrEventName.empty()) {
-                out << " name=" << event.meta.jsonMethodOrEventName;
-            }
-            if (!event.body.empty()) {
-                out << " body=" << BytesToString(event.body);
-            }
-            LogUtf8(out.str());
-            HandlePullCoordinatorEvent(event);
-            BroadcastWsEvent(event);
-        });
-
-        axtp::HidTransportOptions hidOptions;
-        hidOptions.vendorId = static_cast<std::uint16_t>(options.vid);
-        hidOptions.productId = static_cast<std::uint16_t>(options.pid);
-        hidOptions.usagePage = static_cast<std::uint16_t>(options.usagePage);
-        hidOptions.usage = static_cast<std::uint16_t>(options.usage);
-        hidOptions.devicePath = Narrow(options.path);
-        hidOptions.serialNumber = Narrow(options.serial);
-        hidOptions.reportId = static_cast<std::uint8_t>(options.reportId);
-        hidOptions.inputReportSize = static_cast<size_t>(options.inputReportSize);
-        hidOptions.outputReportSize = static_cast<size_t>(options.outputReportSize);
-        hidOptions.readBufferSize = static_cast<size_t>(options.readBufferSize);
-        hidOptions.maxReportsPerPoll = static_cast<size_t>(options.maxReportsPerPoll);
-        hidOptions.useReadThread = true;
-        hidOptions.readThreadTimeoutMs = 1000;
-        hidOptions.reportTrace = [this](const axtp::HidReportTrace& trace) {
-            OnHidReportTrace(trace);
-        };
-
-        LogHidDeviceCandidates();
-        transport = std::make_unique<axtp::HidTransport>(hidOptions);
-        endpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*broker);
-        endpoint->attachTransport(*transport);
-
-        std::ostringstream openLog;
-        openLog << "Opening HID AXTP path=" << hidOptions.devicePath
-                << " vid=" << axtp::mediahost::toHexU32(options.vid)
-                << " pid=" << axtp::mediahost::toHexU32(options.pid)
-                << " usagePage=" << axtp::mediahost::toHexU32(options.usagePage)
-                << " usage=" << axtp::mediahost::toHexU32(options.usage)
-                << " reportId=0x" << std::hex << std::uppercase << options.reportId
-                << std::dec
-                << " inputReportSize=" << options.inputReportSize
-                << " outputReportSize=" << options.outputReportSize
-                << " readBufferSize=" << options.readBufferSize;
-        LogUtf8(openLog.str());
-
-        transport->open();
-        if (!transport->isOpen()) {
-            Log::Write(L"Failed to open HID AXTP device.");
-            LogFailure("hid-open", axtp::ErrorCode::TransportDisconnected);
-            Shutdown();
-            return E_FAIL;
-        }
-        SetState(HidRuntimeState::TransportOpen);
-
         if (options.websocketPort != 0) {
             StartWebSocket();
         }
 
-        SetState(HidRuntimeState::SessionOpening, "app-ready");
-        const auto ready = EnsureAppReady();
-        if (!ready.ok) {
-            LogUtf8("HID APP_READY failed stage=" + ready.stage + " status=" + ErrorName(ready.status));
-            LogFailure(ready.stage, ready.status);
-            Shutdown();
-            return E_FAIL;
-        }
-        sid = ready.sid;
-        closeCoordinator->setSid(sid);
-        pullCoordinator->setSid(sid);
-        RefreshPullOpenParamExtras();
-        LogUtf8("HID APP_READY ok sid=" + sid + " randomSeed=" + axtp::mediahost::toHexU32(ready.randomSeed));
-        SetState(HidRuntimeState::SessionOpen, "sid=" + sid);
-
-        SetState(HidRuntimeState::SourceWaiting, "receiver-pull waiting for source state");
-        mediaCore.setStatusText("HID AXTP session ready. Waiting for wireless cast source...");
-        ProbeInitialSourceStates();
         initialized = true;
+        TryOpenNa20Session("initial", SourceProbeMode::AllowPull);
         return S_OK;
     }
 
@@ -831,14 +1311,80 @@ struct HidAxtpRuntimeHost::Impl {
         return privacyStopResult;
     }
 
+    nlohmann::json RequestKeyFrameFromControl(nlohmann::json params)
+    {
+        if (std::this_thread::get_id() == runThreadId) {
+            auto result = RequestKeyFrame(std::move(params));
+            ++controlKeyFrameRequests;
+            return {
+                {"accepted", result.status == axtp::ErrorCode::Success},
+                {"statusCode", static_cast<std::uint16_t>(result.status)},
+                {"result", result.body},
+            };
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(controlCommandMutex);
+            if (shutdownStarted.load()) {
+                return {
+                    {"accepted", false},
+                    {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::Canceled)},
+                    {"reason", "shutdown"},
+                };
+            }
+            controlKeyFrameParams = std::move(params);
+            controlKeyFrameCompleted = false;
+            controlKeyFrameResult = {axtp::ErrorCode::Timeout, nlohmann::json::object()};
+            controlKeyFrameRequested = true;
+        }
+
+        controlCommandCv.notify_all();
+        std::unique_lock<std::mutex> lock(controlCommandMutex);
+        if (!controlCommandCv.wait_for(lock, std::chrono::seconds(8), [this]() {
+                return controlKeyFrameCompleted || shutdownStarted.load();
+            })) {
+            controlKeyFrameRequested = false;
+            return {
+                {"accepted", false},
+                {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::Timeout)},
+                {"reason", "timeout"},
+            };
+        }
+
+        return {
+            {"accepted", controlKeyFrameResult.status == axtp::ErrorCode::Success},
+            {"statusCode", static_cast<std::uint16_t>(controlKeyFrameResult.status)},
+            {"result", controlKeyFrameResult.body},
+        };
+    }
+
+    nlohmann::json StopSessionFromControl(nlohmann::json params)
+    {
+        const std::string reason = params.value("reason", "control-stop");
+        const HRESULT hr = ForceStopForPrivacy(Widen(reason));
+        return {
+            {"accepted", SUCCEEDED(hr)},
+            {"statusCode", SUCCEEDED(hr) ? 0 : static_cast<unsigned int>(hr)},
+            {"reason", reason},
+        };
+    }
+
     int Run()
     {
         runThreadId = std::this_thread::get_id();
+        if (CreateHotplugWindow() && (!transport || !transport->isOpen())) {
+            TryOpenNa20Session("hotplug-listener-ready", SourceProbeMode::QueryOnly);
+        }
         auto nextUiUpdate = std::chrono::steady_clock::now();
         auto nextStatsLog = nextUiUpdate + std::chrono::seconds(1);
         bool rendererClosedLogged = false;
         while (!stopRequested.load()) {
+            const auto now = std::chrono::steady_clock::now();
+            PumpHotplugMessages();
             HandlePrivacyStopRequest();
+            HandleControlKeyFrameRequest();
+            HandleNa20DisconnectRequest();
+            HandleNa20ArrivalRequest();
             PollHid(64);
             PollWebSocket();
             if (closeCoordinator && endpoint) {
@@ -881,7 +1427,6 @@ struct HidAxtpRuntimeHost::Impl {
                 OpenManualStreams("renderer-open");
             }
 
-            const auto now = std::chrono::steady_clock::now();
             if (now >= nextUiUpdate) {
                 UpdateRendererStatus();
                 nextUiUpdate = now + std::chrono::milliseconds(250);
@@ -892,6 +1437,7 @@ struct HidAxtpRuntimeHost::Impl {
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        DestroyHotplugWindow();
         Shutdown();
         return 0;
     }
@@ -903,8 +1449,12 @@ struct HidAxtpRuntimeHost::Impl {
         }
         stopRequested.store(true);
         privacyStopCv.notify_all();
+        controlCommandCv.notify_all();
         Log::Checkpoint(L"HidAxtpRuntimeHost::Shutdown");
         SetState(HidRuntimeState::Stopping, "shutdown");
+        if (hotplugWindowThreadId == GetCurrentThreadId()) {
+            DestroyHotplugWindow();
+        }
 
         if (registry) {
             if (pullCoordinator) {
@@ -1108,6 +1658,9 @@ struct HidAxtpRuntimeHost::Impl {
 
     std::optional<axtp::RpcPayload> SendRequestAndWait(axtp::RpcPayload request)
     {
+        if (!endpoint) {
+            return std::nullopt;
+        }
         const auto requestId = request.requestId;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options.timeoutMs);
         endpoint->sendRpcRequest(std::move(request));
@@ -1152,9 +1705,11 @@ struct HidAxtpRuntimeHost::Impl {
         const auto reason = JsonStringOr(body, "reason", "");
         if (state == "idle" || state == "stopped" || state == "unavailable" || state == "failed" ||
             reason == "source_disconnected") {
-            CloseActiveStreamsLocal("source-" + (reason.empty() ? state : reason));
-            if (sourceCoordinator && ProductMode()) {
-                sourceCoordinator->Release(CastSource::Hid, Widen("source-" + (reason.empty() ? state : reason)));
+            const auto closeReason = "source-" + (reason.empty() ? state : reason);
+            if (ProductMode()) {
+                CloseProductCastingSessionLocal(closeReason, true);
+            } else {
+                CloseActiveStreamsLocal(closeReason);
             }
         }
     }
@@ -1193,7 +1748,7 @@ struct HidAxtpRuntimeHost::Impl {
         pullCoordinator->handleEvent(event);
     }
 
-    void ProbeSourceState(axtp::mediahost::MediaKind kind)
+    void ProbeSourceState(axtp::mediahost::MediaKind kind, SourceProbeMode probeMode)
     {
         const auto source = std::string(DefaultSourceForKind(kind));
         auto response = SendRequestAndWait(MakeRequest(
@@ -1202,13 +1757,13 @@ struct HidAxtpRuntimeHost::Impl {
             nlohmann::json{{"source", source}}));
         if (!response) {
             LogUtf8(std::string(SourceStateMethodNameForKind(kind)) + " initial query timed out");
-            ProbeCapabilitiesSourceState(kind, source);
+            ProbeCapabilitiesSourceState(kind, source, probeMode);
             return;
         }
         if (response->statusCode != axtp::ErrorCode::Success) {
             LogUtf8(std::string(SourceStateMethodNameForKind(kind)) +
                 " initial query failed status=" + ErrorName(response->statusCode));
-            ProbeCapabilitiesSourceState(kind, source);
+            ProbeCapabilitiesSourceState(kind, source, probeMode);
             return;
         }
 
@@ -1218,6 +1773,12 @@ struct HidAxtpRuntimeHost::Impl {
         }
         if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
             body["source"] = source;
+        }
+        if (probeMode == SourceProbeMode::QueryOnly) {
+            LogUtf8(std::string("HID source state query-only ") +
+                axtp::mediahost::MediaStreamRegistry::kindName(kind) +
+                " origin=initial-query body=" + body.dump());
+            return;
         }
         QueuePullFromSourceState(kind, std::move(body), "initial-query");
     }
@@ -1248,7 +1809,10 @@ struct HidAxtpRuntimeHost::Impl {
         LogUtf8(out.str());
     }
 
-    void ProbeCapabilitiesSourceState(axtp::mediahost::MediaKind kind, const std::string& source)
+    void ProbeCapabilitiesSourceState(
+        axtp::mediahost::MediaKind kind,
+        const std::string& source,
+        SourceProbeMode probeMode)
     {
         auto response = SendRequestAndWait(MakeRequest(
             CapabilitiesMethodIdForKind(kind),
@@ -1283,16 +1847,22 @@ struct HidAxtpRuntimeHost::Impl {
             body["available"].is_boolean()) {
             body["state"] = body["available"].get<bool>() ? "available" : "unavailable";
         }
+        if (probeMode == SourceProbeMode::QueryOnly) {
+            LogUtf8(std::string("HID source state query-only ") +
+                axtp::mediahost::MediaStreamRegistry::kindName(kind) +
+                " origin=capabilities-fallback body=" + body.dump());
+            return;
+        }
         QueuePullFromSourceState(kind, std::move(body), "capabilities-fallback");
     }
 
-    void ProbeInitialSourceStates()
+    void ProbeInitialSourceStates(SourceProbeMode probeMode)
     {
         if (options.enableVideo) {
-            ProbeSourceState(axtp::mediahost::MediaKind::Video);
+            ProbeSourceState(axtp::mediahost::MediaKind::Video, probeMode);
         }
         if (options.enableAudio) {
-            ProbeSourceState(axtp::mediahost::MediaKind::Audio);
+            ProbeSourceState(axtp::mediahost::MediaKind::Audio, probeMode);
         }
     }
 
@@ -1316,6 +1886,10 @@ struct HidAxtpRuntimeHost::Impl {
 
     axtp::mediahost::OpenStreamResult OpenStream(axtp::mediahost::MediaKind kind, nlohmann::json params)
     {
+        if (!endpoint || !registry || !transport || !transport->isOpen()) {
+            return {axtp::ErrorCode::TransportDisconnected,
+                    nlohmann::json{{"notReady", true}, {"state", StateName(runtimeState)}}};
+        }
         const auto methodId = static_cast<std::uint16_t>(
             kind == axtp::mediahost::MediaKind::Video ? axtp::MethodId::VideoOpenStream : axtp::MethodId::AudioOpenStream);
         const char* methodName = kind == axtp::mediahost::MediaKind::Video ? "video.openStream" : "audio.openStream";
@@ -1336,6 +1910,10 @@ struct HidAxtpRuntimeHost::Impl {
 
     axtp::mediahost::OpenStreamResult CloseStream(axtp::mediahost::MediaKind kind, nlohmann::json params)
     {
+        if (!endpoint || !registry || !transport || !transport->isOpen()) {
+            return {axtp::ErrorCode::TransportDisconnected,
+                    nlohmann::json{{"notReady", true}, {"state", StateName(runtimeState)}}};
+        }
         if (!params.contains("streamId")) {
             for (const auto& stream : registry->activeStreamsSnapshot()) {
                 if (stream.kind == kind) {
@@ -1374,6 +1952,10 @@ struct HidAxtpRuntimeHost::Impl {
 
     axtp::mediahost::OpenStreamResult RequestKeyFrame(nlohmann::json params)
     {
+        if (!endpoint || !registry || !transport || !transport->isOpen()) {
+            return {axtp::ErrorCode::TransportDisconnected,
+                    nlohmann::json{{"notReady", true}, {"state", StateName(runtimeState)}}};
+        }
         if (!params.contains("streamId")) {
             for (const auto& stream : registry->activeStreamsSnapshot()) {
                 if (stream.kind == axtp::mediahost::MediaKind::Video) {
@@ -1401,6 +1983,10 @@ struct HidAxtpRuntimeHost::Impl {
 
     axtp::mediahost::OpenStreamResult ForwardRpc(std::uint16_t methodId, const char* methodName, nlohmann::json params)
     {
+        if (!endpoint || !transport || !transport->isOpen()) {
+            return {axtp::ErrorCode::TransportDisconnected,
+                    nlohmann::json{{"notReady", true}, {"state", StateName(runtimeState)}}};
+        }
         auto response = SendRequestAndWait(MakeRequest(methodId, methodName, params));
         if (!response) {
             return {axtp::ErrorCode::RpcResponseTimeout, nlohmann::json::object()};
@@ -1410,6 +1996,10 @@ struct HidAxtpRuntimeHost::Impl {
 
     void StopActiveStreams(std::string_view reason)
     {
+        if (!registry) {
+            LogUtf8("HID stop active streams ignored: registry is not ready reason=" + std::string(reason));
+            return;
+        }
         if (pullCoordinator) {
             pullCoordinator->clearAll(reason);
         }
@@ -1503,6 +2093,10 @@ struct HidAxtpRuntimeHost::Impl {
 
     void CloseActiveStreamsLocal(std::string_view reason)
     {
+        if (!registry) {
+            LogUtf8("HID local close active streams ignored: registry is not ready reason=" + std::string(reason));
+            return;
+        }
         auto streams = registry->activeStreamsSnapshot();
         std::sort(streams.begin(), streams.end(), [](const auto& lhs, const auto& rhs) {
             return static_cast<int>(lhs.kind) > static_cast<int>(rhs.kind);
@@ -1609,10 +2203,14 @@ struct HidAxtpRuntimeHost::Impl {
         const auto text = data.dump();
         event.body = BytesFromString(text);
         wsAdapter->sendEvent(std::move(event));
+        NotifyStatusChanged();
     }
 
     void UpdateRendererStatus()
     {
+        if (!options.debugUi) {
+            return;
+        }
         if (!registry) {
             return;
         }
@@ -1665,12 +2263,21 @@ struct HidAxtpRuntimeHost::Impl {
     std::chrono::steady_clock::time_point lastAutoKeyFrameRequest;
     std::uint64_t autoKeyFrameRequests = 0;
     std::uint64_t autoKeyFrameFailures = 0;
+    std::uint64_t controlKeyFrameRequests = 0;
     bool autoKeyFrameUnsupported = false;
     std::uint32_t nextRequestId = 0x20000000U;
     std::size_t lastObservedActiveStreams = 0;
     std::uint32_t preferredVideoMaxDataSize = 0;
     std::uint32_t preferredAudioMaxDataSize = 0;
     bool productStopLatch = false;
+    std::mutex deviceEventMutex;
+    bool na20DisconnectRequested = false;
+    std::string na20DisconnectReason;
+    bool na20ArrivalRequested = false;
+    std::string na20ArrivalReason;
+    HWND hotplugWindow = nullptr;
+    HDEVNOTIFY hotplugNotification = nullptr;
+    DWORD hotplugWindowThreadId = 0;
     CastSourceCoordinator* sourceCoordinator = nullptr;
     std::mutex privacyStopMutex;
     std::condition_variable privacyStopCv;
@@ -1678,6 +2285,13 @@ struct HidAxtpRuntimeHost::Impl {
     bool privacyStopCompleted = false;
     HRESULT privacyStopResult = S_OK;
     std::wstring privacyStopReason;
+    std::mutex controlCommandMutex;
+    std::condition_variable controlCommandCv;
+    bool controlKeyFrameRequested = false;
+    bool controlKeyFrameCompleted = false;
+    nlohmann::json controlKeyFrameParams;
+    axtp::mediahost::OpenStreamResult controlKeyFrameResult;
+    StatusChangedCallback statusChanged;
     std::thread::id runThreadId;
     std::string sid;
 
@@ -1717,9 +2331,39 @@ void HidAxtpRuntimeHost::SetSourceCoordinator(CastSourceCoordinator* coordinator
     impl_->SetSourceCoordinator(coordinator);
 }
 
+void HidAxtpRuntimeHost::SetStatusChangedCallback(StatusChangedCallback callback)
+{
+    impl_->SetStatusChangedCallback(std::move(callback));
+}
+
 HRESULT HidAxtpRuntimeHost::ForceStopForPrivacy(std::wstring_view reason)
 {
     return impl_->ForceStopForPrivacy(reason);
+}
+
+nlohmann::json HidAxtpRuntimeHost::StatusSnapshot(bool includeSensitive) const
+{
+    return impl_->StatusSnapshot(includeSensitive);
+}
+
+nlohmann::json HidAxtpRuntimeHost::PinCodeConfig(bool includeSensitive) const
+{
+    return impl_->PinCodeConfig(includeSensitive);
+}
+
+nlohmann::json HidAxtpRuntimeHost::FlowControlState() const
+{
+    return impl_->FlowControlState();
+}
+
+nlohmann::json HidAxtpRuntimeHost::RequestKeyFrameFromControl(nlohmann::json params)
+{
+    return impl_->RequestKeyFrameFromControl(std::move(params));
+}
+
+nlohmann::json HidAxtpRuntimeHost::StopSessionFromControl(nlohmann::json params)
+{
+    return impl_->StopSessionFromControl(std::move(params));
 }
 
 int HidAxtpRuntimeHost::Run()

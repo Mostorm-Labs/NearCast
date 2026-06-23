@@ -48,9 +48,33 @@ set(AXTP_BUILD_JSON_RPC ON CACHE BOOL "" FORCE)
 set(AXTP_BUILD_OPTIONAL_TRANSPORTS ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/axtp-cpp-runtime)
 
-option(NEARCAST_ENABLE_AIRPLAY_UXPLAY "Build the in-process UxPlay AirPlay receiver integration." OFF)
-if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+set(NEARCAST_ENABLE_AIRPLAY_UXPLAY "AUTO" CACHE STRING "Build the in-process UxPlay AirPlay receiver integration: AUTO, ON, or OFF.")
+set_property(CACHE NEARCAST_ENABLE_AIRPLAY_UXPLAY PROPERTY STRINGS AUTO ON OFF)
+string(TOUPPER "${NEARCAST_ENABLE_AIRPLAY_UXPLAY}" _nearcast_airplay_mode)
+if(_nearcast_airplay_mode STREQUAL "TRUE" OR _nearcast_airplay_mode STREQUAL "YES" OR _nearcast_airplay_mode STREQUAL "1")
+    set(_nearcast_airplay_mode "ON")
+elseif(_nearcast_airplay_mode STREQUAL "FALSE" OR _nearcast_airplay_mode STREQUAL "NO" OR _nearcast_airplay_mode STREQUAL "0")
+    set(_nearcast_airplay_mode "OFF")
+endif()
+
+set(_nearcast_probe_airplay_deps FALSE)
+set(_nearcast_require_airplay_deps FALSE)
+set(NEARCAST_AIRPLAY_UXPLAY_ENABLED FALSE)
+if(_nearcast_airplay_mode STREQUAL "ON")
+    set(_nearcast_probe_airplay_deps TRUE)
+    set(_nearcast_require_airplay_deps TRUE)
+elseif(_nearcast_airplay_mode STREQUAL "AUTO")
+    set(_nearcast_probe_airplay_deps TRUE)
+elseif(_nearcast_airplay_mode STREQUAL "OFF")
+    message(STATUS "AirPlay/UxPlay integration disabled by NEARCAST_ENABLE_AIRPLAY_UXPLAY=OFF.")
+else()
+    message(FATAL_ERROR "NEARCAST_ENABLE_AIRPLAY_UXPLAY must be AUTO, ON, or OFF; got '${NEARCAST_ENABLE_AIRPLAY_UXPLAY}'.")
+endif()
+
+if(_nearcast_probe_airplay_deps)
     set(_airplay_missing_deps "")
+    set(NEARCAST_AIRPLAY_PREBUILT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/prebuilt/airplay" CACHE PATH "Repository-local AirPlay dependency root.")
+    get_filename_component(_nearcast_airplay_prebuilt_root "${NEARCAST_AIRPLAY_PREBUILT_ROOT}" ABSOLUTE)
 
     set(NEARCAST_VCPKG_ROOT "" CACHE PATH "Optional vcpkg root used by the AirPlay/UxPlay opt-in build.")
     set(NEARCAST_VCPKG_TRIPLET "x64-windows" CACHE STRING "vcpkg triplet used by the AirPlay/UxPlay opt-in build.")
@@ -58,6 +82,10 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     if(NEARCAST_VCPKG_ROOT)
         list(APPEND _nearcast_vcpkg_candidates "${NEARCAST_VCPKG_ROOT}")
     endif()
+    list(APPEND _nearcast_vcpkg_candidates
+        "${_nearcast_airplay_prebuilt_root}/vcpkg"
+        "${_nearcast_airplay_prebuilt_root}/vcpkg-root"
+    )
     if(DEFINED ENV{VCPKG_ROOT})
         list(APPEND _nearcast_vcpkg_candidates "$ENV{VCPKG_ROOT}")
     endif()
@@ -103,6 +131,9 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
         list(APPEND _gstreamer_candidates "$ENV{GSTREAMER_1_0_ROOT_MSVC_X86_64}")
     endif()
     list(APPEND _gstreamer_candidates
+        "${_nearcast_airplay_prebuilt_root}/gstreamer/1.0/msvc_x86_64"
+        "${_nearcast_airplay_prebuilt_root}/gstreamer/msvc_x86_64"
+        "${_nearcast_airplay_prebuilt_root}/gstreamer"
         "C:/gstreamer/1.0/msvc_x86_64"
         "D:/GitDeps/gstreamer/1.0/msvc_x86_64"
         "${_nearcast_source_parent}/gstreamer/1.0/msvc_x86_64"
@@ -162,6 +193,11 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
             "${WEBVIEW2_ROOT}/build/native/include"
         )
     endif()
+    list(APPEND _webview2_candidates
+        "${_nearcast_airplay_prebuilt_root}/webview2"
+        "${_nearcast_airplay_prebuilt_root}/webview2/include"
+        "${_nearcast_airplay_prebuilt_root}/webview2/build/native/include"
+    )
     if(DEFINED ENV{USERPROFILE})
         file(GLOB _webview2_nuget_headers
             "$ENV{USERPROFILE}/.nuget/packages/microsoft.web.webview2/*/build/native/include/WebView2.h"
@@ -212,6 +248,8 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
         list(APPEND _dnssd_root_hints "${_nearcast_vcpkg_installed}")
     endif()
     list(APPEND _dnssd_root_hints
+        "${_nearcast_airplay_prebuilt_root}/dnssd"
+        "${_nearcast_airplay_prebuilt_root}/bonjour"
         "C:/Program Files/Bonjour SDK"
         "D:/GitDeps/dnssd"
         "${_nearcast_source_parent}/dnssd"
@@ -270,10 +308,16 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
 
     if(_airplay_missing_deps)
         string(REPLACE ";" "\n  - " _airplay_missing_text "${_airplay_missing_deps}")
-        message(FATAL_ERROR "AirPlay/UxPlay dependencies are missing:\n  - ${_airplay_missing_text}")
+        if(_nearcast_require_airplay_deps)
+            message(FATAL_ERROR "AirPlay/UxPlay dependencies are missing:\n  - ${_airplay_missing_text}")
+        else()
+            message(STATUS "AirPlay/UxPlay AUTO disabled because dependencies are missing:\n  - ${_airplay_missing_text}")
+        endif()
+    else()
+        set(NEARCAST_AIRPLAY_UXPLAY_ENABLED TRUE)
+        message(STATUS "AirPlay/UxPlay integration enabled (${_nearcast_airplay_mode}).")
+        include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/NearcastUxPlay.cmake)
     endif()
-
-    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/NearcastUxPlay.cmake)
 endif()
 
 add_executable(nearcast WIN32
@@ -282,6 +326,7 @@ add_executable(nearcast WIN32
     src/Log.cpp
     src/App.cpp
     src/CastSourceCoordinator.cpp
+    src/control/ControlPlane.cpp
     src/airplay/AirPlayReceiverHost.cpp
     src/MainWindow.cpp
     src/hid/HidAxtpRuntimeHost.cpp
@@ -353,7 +398,7 @@ target_link_libraries(nearcast PRIVATE
     shell32
 )
 
-if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AIRPLAY_UXPLAY=1)
     target_compile_definitions(nearcast PRIVATE
         "NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR=L\"${NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR}\""
@@ -404,3 +449,33 @@ target_link_libraries(HidAxtpWebSocketControlTest PRIVATE
 )
 
 add_test(NAME HidAxtpWebSocketControlTest COMMAND HidAxtpWebSocketControlTest)
+
+add_executable(ControlPlaneBrokerTest
+    tests/control_plane_broker_test.cpp
+    src/control/ControlPlane.cpp
+    src/Log.cpp
+)
+
+target_compile_features(ControlPlaneBrokerTest PRIVATE cxx_std_17)
+target_include_directories(ControlPlaneBrokerTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(ControlPlaneBrokerTest PRIVATE
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    NEARCAST_VERSION=L"${NEARCAST_VERSION}"
+    NEARCAST_GIT_SHA=L"${NEARCAST_GIT_SHA}"
+    NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}"
+)
+target_link_libraries(ControlPlaneBrokerTest PRIVATE
+    axtp_sdk
+    axtp_json_rpc
+    axtp_transport_websocket_ix
+    user32
+)
+
+add_test(NAME ControlPlaneBrokerTest COMMAND ControlPlaneBrokerTest)

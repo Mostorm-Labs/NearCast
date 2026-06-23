@@ -52,7 +52,7 @@
 - AirPlay 入口、CLI 参数和 `AirPlayReceiverHost` 生命周期骨架已经存在；2A 已完成对齐 `feature/native-window-overlay` 分支：runtime wrapper 放在 NearCast 侧，UxPlay 暴露最小 embedded entry point，`native_window.cpp` 已纳入 opt-in renderer target。本机已通过 opt-in configure/build/test 和 runtime smoke。
 - `third_party/uxplay` 已切到 `feature/native-window-overlay` 派生的本地分支；NearCast 已完成 AirPlay opt-in 构建，并在 2B 建立了 UxPlay native window 的启动诊断、DNSSD/RAOP/GStreamer/native HWND 关键日志和 smoke 路径。本机 12 秒 smoke 已确认 runtime 保持运行、DNSSD RAOP/AirPlay 注册成功、`d3d11videosink_h264` 绑定到 UxPlay native video HWND、无 crash dump。iPhone/macOS 发现、RAOP 连接、GStreamer `d3d11videosink` native window 镜像播放仍需真机补验。
 - UI 方面，HID product overlay 已替换为 UxPlay 风格的原生 Win32/GDI+ pill toolbar；`src/ui/OverlayControls.*` 仍属于旧 UVC/legacy 路径，后续不作为 HID product 主线继续演进。`CastUiState`、`CastUiCommand`、`CastOverlayControls`、`CastPinWindow` 尚未实现。
-- 最小 source selection / privacy arbitration 已落地：`--source all` 和不传 `--source` 会启动 HID + 已编译 AirPlay，UVC 默认不启动；product 模式使用“新源抢占旧源”，debug 模式不踢下线。
+- 最小 source selection / privacy arbitration 已落地：`--source all` 和不传 `--source` 会启动 HID + AUTO/ON 编译进来的 AirPlay，UVC 默认不启动；product 模式使用“新源抢占旧源”，debug 模式不踢下线。
 - 统一 WebSocket `ControlPlane` 尚未实现；PIN/auth、session、window/UI、AirPlay status 和 flow policy 还没有通过统一 NearCast API 暴露给外部软件。
 
 ### 阶段顺序修正
@@ -95,9 +95,9 @@
 
 当前代码已经形成四种 source selection 入口：
 
-- `--source all` 或不传 `--source`：启动 HID + 已编译 AirPlay；默认构建下 AirPlay 自动跳过；UVC 暂不进入 all。
+- `--source all` 或不传 `--source`：启动 HID + AUTO/ON 编译进来的 AirPlay；AirPlay 依赖缺失且处于 AUTO 时会自动跳过；UVC 暂不进入 all。
 - HID/AXTP media streaming：`--source hid` 或实验室快捷参数 `--hid-debug`。
-- AirPlay：`--source airplay`；只有 `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` 且依赖齐全时才会链接并启动 embedded UxPlay runtime，非 opt-in 构建显式选择时仍返回 unsupported。
+- AirPlay：`--source airplay`；`NEARCAST_ENABLE_AIRPLAY_UXPLAY=AUTO` 默认探测仓库内 `third_party/prebuilt/airplay` 和本机依赖，依赖齐全时链接并启动 embedded UxPlay runtime；`ON` 强制要求 AirPlay，`OFF` 保留 HID/UVC-only 构建。
 - UVC/UAC：只有显式 `--source uvc` 才进入旧 UVC 路径。
 
 实测优先级固定为：
@@ -173,20 +173,20 @@ ctest --test-dir build --output-on-failure
 - `nearcast.exe --hid-debug` 是默认构建的核心验证入口。
 - `nearcast.exe --source airplay` 应明确日志提示当前 build 未启用 AirPlay runtime，而不是崩溃。
 
-第二组：AirPlay opt-in 构建，验证依赖、UxPlay targets 和 runtime 边界。
+第二组：AirPlay AUTO/ON 构建，验证依赖、UxPlay targets 和 runtime 边界。
 
 ```bat
-cmake -S . -B build-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
-cmake --build build-airplay --config Release --parallel
+cmake -S . -B build -A x64
+cmake --build build --config Release --parallel
 ```
 
 如果使用 vcpkg：
 
 ```bat
-cmake -S . -B build-airplay -A x64 ^
+cmake -S . -B build -A x64 ^
   -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON ^
   -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake
-cmake --build build-airplay --config Release --parallel
+cmake --build build --config Release --parallel
 ```
 
 AirPlay 构建通过标准：
@@ -294,20 +294,20 @@ HID 通过标准：
 
 ### 3.5 AirPlay 实测路径
 
-AirPlay 是第二优先级。它必须使用 `build-airplay`，不能用默认 `build` 判断功能是否完成。
+AirPlay 是第二优先级。当前应统一使用 `build\Release\nearcast.exe` 判断 HID/AirPlay 合一版本是否完成；`build-airplay` 只保留为旧测试目录兼容。
 
 依赖检查：
 
 ```bat
 echo %GSTREAMER_1_0_ROOT_MSVC_X86_64%
 echo %DNSSD_ROOT_DIR%
-cmake -S . -B build-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
+cmake -S . -B build -A x64
 ```
 
 启动：
 
 ```bat
-build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-debug
+build\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-debug
 ```
 
 发现验证：
@@ -320,11 +320,11 @@ build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --ai
 连接和播放验证：
 
 ```bat
-build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast
-build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-pin 1234
-build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-password 1234
-build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-no-audio
-build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-video-sink d3d11videosink --airplay-debug
+build\Release\nearcast.exe --source airplay --airplay-name nearcast
+build\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-pin 1234
+build\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-password 1234
+build\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-no-audio
+build\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-video-sink d3d11videosink --airplay-debug
 ```
 
 验证点：
@@ -1406,13 +1406,13 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - 以当前 submodule 分支为准重新梳理 NearCast CMake：`nearcast_uxplay_renderers` 必须包含 `native_window.cpp`，并继续排除 shared texture 作为 NearCast 路线。
 - 重新定义 embedded runtime wrapper 边界。当前分支没有 `uxplay_runtime.cpp/.h`，NearCast 不能再假设旧 wrapper 存在；需要在 UxPlay fork 中补可复用 runtime API，或在 NearCast 侧新增不污染 submodule 的适配层。
 - `AirPlayReceiverHost` 第一版只负责 options、日志桥、Start/Join/Destroy 生命周期，不急着抽象 UI 或统一 control plane。
-- 默认构建继续不依赖 GStreamer/OpenSSL/libplist/Bonjour；只有 `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` 才启用 AirPlay target。
+- 默认构建使用 `NEARCAST_ENABLE_AIRPLAY_UXPLAY=AUTO`；依赖齐全时启用 AirPlay target，依赖缺失时保留 HID/UVC-only 构建，`ON` 仅用于强制 AirPlay 必须可用的验证场景。
 
 细节 A 验收：
 
 - 默认构建和 HID tests 继续通过。
 - 缺少 AirPlay 依赖时，CMake 明确提示缺 GStreamer、OpenSSL、libplist 或 Bonjour。
-- 依赖齐全时，`cmake -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` 能生成并链接 `nearcast.exe`。
+- 依赖齐全时，默认 AUTO 或 `cmake -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` 都能生成并链接带 AirPlay 的 `nearcast.exe`。
 - `nearcast.exe --source airplay --airplay-name nearcast --airplay-debug` 能进入 UxPlay runtime，而不是 `ERROR_NOT_SUPPORTED` 或链接失败。
 
 细节 B（对应主线 AirPlay 2B）：验证 UxPlay 原生 AirPlay 发现、连接和 native window 渲染。

@@ -3,6 +3,7 @@ param(
     [string]$ExePath = "",
     [string[]]$AppArgs = @(),
     [switch]$AirPlay,
+    [string]$AirPlayPrebuiltRoot = "",
     [string]$GStreamerRoot = "",
     [string]$DnssdRoot = "",
     [string]$VcpkgRoot = "",
@@ -444,10 +445,16 @@ Write-Launcher ("airPlayMode={0}" -f $airPlayLaunch)
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $ExePath = Join-Path $PSScriptRoot "nearcast.exe"
     if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
+        $defaultBuildExe = Join-Path (Get-Location).ProviderPath "build\Release\nearcast.exe"
+        $legacyAirPlayBuildExe = Join-Path (Get-Location).ProviderPath "build-airplay\Release\nearcast.exe"
         if ($airPlayLaunch) {
-            $ExePath = Join-Path (Get-Location).ProviderPath "build-airplay\Release\nearcast.exe"
+            if (Test-Path -LiteralPath $defaultBuildExe -PathType Leaf) {
+                $ExePath = $defaultBuildExe
+            } else {
+                $ExePath = $legacyAirPlayBuildExe
+            }
         } else {
-            $ExePath = Join-Path (Get-Location).ProviderPath "build\Release\nearcast.exe"
+            $ExePath = $defaultBuildExe
         }
     }
 }
@@ -479,20 +486,31 @@ if ($NoDumpSetup) {
 }
 
 if ($airPlayLaunch) {
+    if ([string]::IsNullOrWhiteSpace($AirPlayPrebuiltRoot)) {
+        $AirPlayPrebuiltRoot = Join-Path $PSScriptRoot "third_party\prebuilt\airplay"
+    }
+    $resolvedAirPlayPrebuiltRoot = Get-FirstExistingDirectory -Candidates @($AirPlayPrebuiltRoot)
     $resolvedGStreamerRoot = Get-FirstExistingDirectory -Candidates @(
         $GStreamerRoot,
+        (Join-Path $AirPlayPrebuiltRoot "gstreamer\1.0\msvc_x86_64"),
+        (Join-Path $AirPlayPrebuiltRoot "gstreamer\msvc_x86_64"),
+        (Join-Path $AirPlayPrebuiltRoot "gstreamer"),
         $env:GSTREAMER_1_0_ROOT_MSVC_X86_64,
         "D:\GitDeps\gstreamer\1.0\msvc_x86_64",
         "C:\gstreamer\1.0\msvc_x86_64"
     )
     $resolvedDnssdRoot = Get-FirstExistingDirectory -Candidates @(
         $DnssdRoot,
+        (Join-Path $AirPlayPrebuiltRoot "dnssd"),
+        (Join-Path $AirPlayPrebuiltRoot "bonjour"),
         $env:DNSSD_ROOT_DIR,
         "D:\GitDeps\dnssd",
         "C:\Program Files\Bonjour SDK"
     )
     $resolvedVcpkgRoot = Get-FirstExistingDirectory -Candidates @(
         $VcpkgRoot,
+        (Join-Path $AirPlayPrebuiltRoot "vcpkg"),
+        (Join-Path $AirPlayPrebuiltRoot "vcpkg-root"),
         $env:NEARCAST_VCPKG_ROOT,
         $env:VCPKG_ROOT,
         "D:\GitRepos\vcpkg",
@@ -500,6 +518,7 @@ if ($airPlayLaunch) {
         "D:\vcpkg"
     )
 
+    Write-Launcher ("AirPlay PrebuiltRoot={0}" -f ($(if ($resolvedAirPlayPrebuiltRoot) { $resolvedAirPlayPrebuiltRoot } else { "<not-found>" })))
     Write-Launcher ("AirPlay GStreamerRoot={0}" -f ($(if ($resolvedGStreamerRoot) { $resolvedGStreamerRoot } else { "<not-found>" })))
     Write-Launcher ("AirPlay DnssdRoot={0}" -f ($(if ($resolvedDnssdRoot) { $resolvedDnssdRoot } else { "<not-found>" })))
     Write-Launcher ("AirPlay VcpkgRoot={0} triplet={1}" -f ($(if ($resolvedVcpkgRoot) { $resolvedVcpkgRoot } else { "<not-found>" }), $VcpkgTriplet))

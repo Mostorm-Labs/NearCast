@@ -2,9 +2,15 @@
 
 #include <windows.h>
 
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
+
+#include <nlohmann/json.hpp>
 
 #include "airplay/AirPlayOptions.h"
 
@@ -16,21 +22,50 @@ class UxPlayRuntime;
 
 class AirPlayReceiverHost {
 public:
+    using StatusChangedCallback = std::function<void()>;
+
     AirPlayReceiverHost();
     ~AirPlayReceiverHost();
 
     HRESULT Initialize(const AirPlayAppOptions& options);
     void SetSourceCoordinator(CastSourceCoordinator* coordinator);
+    void SetStatusChangedCallback(StatusChangedCallback callback);
     HRESULT ForceStopForPrivacy(std::wstring_view reason);
+    nlohmann::json StatusSnapshot(bool includeSensitive) const;
+    nlohmann::json PinCodeConfig(bool includeSensitive) const;
+    nlohmann::json FlowControlState() const;
+    nlohmann::json StopSessionFromControl(nlohmann::json params);
+    nlohmann::json SetAirPlayNameFromControl(nlohmann::json params);
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-    void HandleUxPlayEvent(const std::wstring& eventName);
+    void HandleUxPlayEvent(const std::wstring& eventName, const std::string& payloadJson);
 #endif
     int Run();
     void Shutdown();
 
 private:
+    HRESULT StartRuntimeLocked();
+    void StopRuntimeLocked();
+    void NotifyStatusChanged() const;
+    bool RuntimeRunningLocked() const;
+
     AirPlayAppOptions options_;
     CastSourceCoordinator* sourceCoordinator_ = nullptr;
+    mutable std::mutex mutex_;
+    StatusChangedCallback statusChanged_;
+    std::wstring receiverPhase_ = L"disabled";
+    std::wstring sessionState_ = L"idle";
+    std::wstring sessionId_;
+    std::wstring sourceName_;
+    std::wstring currentPinCode_;
+    bool pinVisible_ = false;
+    bool pinRequired_ = true;
+    bool restartRequested_ = false;
+    bool restartCompleted_ = false;
+    HRESULT restartResult_ = S_OK;
+    std::wstring pendingAirPlayName_;
+    std::condition_variable restartCv_;
+    bool shutdownRequested_ = false;
+    std::thread::id runThreadId_;
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     std::unique_ptr<UxPlayRuntime> runtime_;
 #endif

@@ -106,6 +106,9 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             << " overlayMode=" << overlayModeName(_overlayMode.load())
             << " lazyVideoWindow=" << (_options.lazyVideoWindow ? "true" : "false")
             << " statsOverlay=" << (_options.showStatsOverlay ? "enabled" : "disabled")
+            << " idleStatusScreen=" << (_options.showIdleStatusScreen ? "enabled" : "disabled")
+            << " startFullscreen=" << (_options.startFullscreen ? "true" : "false")
+            << " muteOnStreamOpen=" << (_options.muteOnStreamOpen ? "true" : "false")
             << " doubleClickFullscreen=" << (_options.allowSurfaceDoubleClickFullscreen ? "enabled" : "disabled")
             << " audio=" << (_options.enableAudio ? "enabled" : "disabled")
             << " muted=" << (_muted.load() ? "true" : "false");
@@ -118,6 +121,8 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
                            _options.overlayEnabled,
                            _overlayMode.load(),
                            _options.showStatsOverlay,
+                           _options.showIdleStatusScreen,
+                           _options.startFullscreen,
                            _options.allowSurfaceDoubleClickFullscreen,
                            [this]() { return toggleMuted(); },
                            [this]() { return isMuted(); },
@@ -245,6 +250,8 @@ bool MediaRenderHost::ensureRendererRunning() {
                        _options.overlayEnabled,
                        _overlayMode.load(),
                        _options.showStatsOverlay,
+                       _options.showIdleStatusScreen,
+                       _options.startFullscreen,
                        _options.allowSurfaceDoubleClickFullscreen,
                        [this]() { return toggleMuted(); },
                        [this]() { return isMuted(); },
@@ -281,6 +288,9 @@ void MediaRenderHost::resetVideoDecoder(std::string_view reason) {
 }
 
 void MediaRenderHost::onStreamOpened(const MediaStreamInfo& info) {
+    if (_options.muteOnStreamOpen && _options.enableAudio) {
+        setMuted(true);
+    }
     if (info.kind == MediaKind::Video && _video != nullptr) {
         _video->onStreamOpened(info);
     } else if (info.kind == MediaKind::Audio && _audio != nullptr) {

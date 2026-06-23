@@ -17,33 +17,40 @@ https://e.gitee.com/auditoryworks_hamedal/projects/509399/repos/auditoryworks_ha
 Current status:
 
 - The submodule is pinned to the fork commit selected by the main repository and currently uses the local `codex/native-window-overlay-embedded` branch based on `feature/native-window-overlay`.
-- Default `nearcast` builds keep AirPlay disabled and do not require GStreamer, OpenSSL, libplist, or Bonjour.
-- `nearcast --source airplay` is still a scaffold unless the app is configured with `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON`.
-- The NearCast AirPlay CMake adapter now targets `feature/native-window-overlay`: the runtime wrapper lives in `src/airplay`, UxPlay exposes a minimal embedded entry point, and `renderers/native_window.cpp` is part of the opt-in renderer target.
-- The opt-in MSVC build now configures, links `nearcast.exe`, passes the current tests, and enters the embedded UxPlay runtime on this machine.
+- Default `nearcast` builds use `NEARCAST_ENABLE_AIRPLAY_UXPLAY=AUTO`: AirPlay is enabled when the required dependencies are found and skipped cleanly when they are not.
+- `nearcast --source airplay` is available in the unified `build\Release\nearcast.exe` when AUTO or ON enables the UxPlay targets.
+- The NearCast AirPlay CMake adapter now targets `feature/native-window-overlay`: the runtime wrapper lives in `src/airplay`, UxPlay exposes a minimal embedded entry point, and `renderers/native_window.cpp` is part of the AirPlay renderer target.
+- The unified AUTO MSVC build now configures, links `nearcast.exe`, passes the current tests, and enters the embedded UxPlay runtime on this machine when dependencies are available.
 - The 2B native-window slice adds the minimum diagnostics needed to validate real AirPlay discovery, RAOP connection, and `d3d11videosink` + `GstVideoOverlay` native-window rendering before changing NearCast UI or adding a unified control plane.
 - The 2B local smoke path passes on this machine: the app stays running for the observation window, no crash dump is produced, DNSSD RAOP/AirPlay registrations report success, and the GStreamer sink binds to the UxPlay native video HWND. Real-device discovery, connection, authentication, audio, and stability results still need manual recording.
 
-Local opt-in dependency layout verified on the current Windows dev machine:
+Preferred repository-local dependency layout:
+
+- GStreamer MSVC SDK: `third_party\prebuilt\airplay\gstreamer\1.0\msvc_x86_64`
+- vcpkg root for OpenSSL, libplist, and pkgconf: `third_party\prebuilt\airplay\vcpkg`
+- Bonjour/DNSSD SDK-compatible layout: `third_party\prebuilt\airplay\dnssd\Include\dns_sd.h`, `third_party\prebuilt\airplay\dnssd\Lib\x64\dnssd.lib`, and `third_party\prebuilt\airplay\dnssd\Bin\dnssd.dll`
+- WebView2 SDK header: `third_party\prebuilt\airplay\webview2\build\native\include\WebView2.h`
+
+Fallback dependency layout verified on the current Windows dev machine:
 
 - GStreamer MSVC SDK: `D:\GitDeps\gstreamer\1.0\msvc_x86_64`
 - vcpkg root for OpenSSL, libplist, and pkgconf: `D:\GitRepos\vcpkg`
 - Bonjour/DNSSD SDK-compatible layout: `D:\GitDeps\dnssd\Include\dns_sd.h`, `D:\GitDeps\dnssd\Lib\x64\dnssd.lib`, and `D:\GitDeps\dnssd\Bin\dnssd.dll`
 - WebView2 SDK header: found from `WEBVIEW2_ROOT` or the local `Microsoft.Web.WebView2` NuGet package cache.
 
-Opt-in configure command:
+Unified configure command:
 
 ```text
-cmake -S . -B build-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
+cmake -S . -B build -A x64
 ```
 
 2B native-window smoke command:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -AirPlay -ExePath .\build-airplay\Release\nearcast.exe -ObserveSeconds 12 -StopAfterObservation --log --source airplay --airplay-name nearcast --airplay-video-sink d3d11videosink --airplay-debug
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -AirPlay -ObserveSeconds 12 -StopAfterObservation --log --source all --airplay-name nearcast --airplay-video-sink d3d11videosink --airplay-debug
 ```
 
-The AirPlay launcher mode prepends the GStreamer `bin`, DNSSD `Bin`, and vcpkg `installed\<triplet>\bin` directories to `PATH` for the launched process. Explicit `-GStreamerRoot`, `-DnssdRoot`, `-VcpkgRoot`, and `-VcpkgTriplet` values override environment and local defaults.
+The AirPlay launcher mode first probes `third_party\prebuilt\airplay`, then prepends the GStreamer `bin`, DNSSD `Bin`, and vcpkg `installed\<triplet>\bin` directories to `PATH` for the launched process. Explicit `-AirPlayPrebuiltRoot`, `-GStreamerRoot`, `-DnssdRoot`, `-VcpkgRoot`, and `-VcpkgTriplet` values override environment and local defaults.
 
 NearCast launches the embedded UxPlay runtime with these product defaults:
 

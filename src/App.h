@@ -14,6 +14,7 @@ class HidAxtpRuntimeHost;
 class MainWindow;
 class IVideoPlayer;
 class IAudioPlayer;
+namespace nearcast::control { class ControlPlane; }
 
 enum class AppSourceMode {
     All,
@@ -79,6 +80,7 @@ private:
     std::unique_ptr<IVideoPlayer> videoPlayer_;
     std::unique_ptr<IAudioPlayer> audioPlayer_;
     std::unique_ptr<CastSourceCoordinator> sourceCoordinator_;
+    std::unique_ptr<nearcast::control::ControlPlane> controlPlane_;
     std::unique_ptr<HidAxtpRuntimeHost> hidHost_;
     std::unique_ptr<AirPlayReceiverHost> airPlayHost_;
     std::unique_ptr<MainWindow> mainWindow_;

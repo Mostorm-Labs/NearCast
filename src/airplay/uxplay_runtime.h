@@ -33,6 +33,7 @@ public:
     int Join();
     void Destroy();
     HRESULT StopCurrentSession();
+    bool Running() const;
     int ExitCode() const;
 
 private:

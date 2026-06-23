@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -25,13 +26,26 @@ const wchar_t* SourceName(CastSource source)
 
 void CastSourceCoordinator::SetPrivacyMode(CastPrivacyMode mode)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    privacyMode_ = mode;
-    if (mode == CastPrivacyMode::Debug) {
-        activeSource_ = CastSource::None;
+    StatusChangedCallback callback;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        privacyMode_ = mode;
+        if (mode == CastPrivacyMode::Debug) {
+            activeSource_ = CastSource::None;
+        }
+        callback = statusChanged_;
     }
     Log::Write(L"Cast source coordinator privacy mode=%s",
         mode == CastPrivacyMode::Debug ? L"debug" : L"product");
+    if (callback) {
+        callback();
+    }
+}
+
+void CastSourceCoordinator::SetStatusChangedCallback(StatusChangedCallback callback)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    statusChanged_ = std::move(callback);
 }
 
 void CastSourceCoordinator::RegisterSource(CastSource source, StopCallback stopCallback)
@@ -58,7 +72,9 @@ bool CastSourceCoordinator::RequestActivate(CastSource source, std::wstring_view
 
     StopCallback oldStop;
     StopCallback newStop;
+    StatusChangedCallback callback;
     CastSource oldSource = CastSource::None;
+    bool activatedWithoutPreempt = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (privacyMode_ == CastPrivacyMode::Debug) {
@@ -69,14 +85,23 @@ bool CastSourceCoordinator::RequestActivate(CastSource source, std::wstring_view
         }
         if (activeSource_ == CastSource::None || activeSource_ == source) {
             activeSource_ = source;
+            callback = statusChanged_;
+            activatedWithoutPreempt = true;
             Log::Write(L"Cast source active=%s reason=%s",
                 SourceName(source),
                 reasonText.c_str());
-            return true;
+        } else {
+            oldSource = activeSource_;
+            oldStop = StopCallbackForLocked(oldSource);
+            newStop = StopCallbackForLocked(source);
         }
-        oldSource = activeSource_;
-        oldStop = StopCallbackForLocked(oldSource);
-        newStop = StopCallbackForLocked(source);
+    }
+
+    if (activatedWithoutPreempt) {
+        if (callback) {
+            callback();
+        }
+        return true;
     }
 
     Log::Write(L"Cast source preempt request new=%s old=%s reason=%s",
@@ -110,25 +135,36 @@ bool CastSourceCoordinator::RequestActivate(CastSource source, std::wstring_view
     {
         std::lock_guard<std::mutex> lock(mutex_);
         activeSource_ = source;
+        callback = statusChanged_;
     }
     Log::Write(L"Cast source active=%s after preempting %s.",
         SourceName(source),
         SourceName(oldSource));
+    if (callback) {
+        callback();
+    }
     return true;
 }
 
 void CastSourceCoordinator::Release(CastSource source, std::wstring_view reason)
 {
     const std::wstring reasonText(reason);
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (privacyMode_ == CastPrivacyMode::Debug) {
-        return;
+    StatusChangedCallback callback;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (privacyMode_ == CastPrivacyMode::Debug) {
+            return;
+        }
+        if (activeSource_ == source) {
+            activeSource_ = CastSource::None;
+            callback = statusChanged_;
+            Log::Write(L"Cast source released source=%s reason=%s",
+                SourceName(source),
+                reasonText.c_str());
+        }
     }
-    if (activeSource_ == source) {
-        activeSource_ = CastSource::None;
-        Log::Write(L"Cast source released source=%s reason=%s",
-            SourceName(source),
-            reasonText.c_str());
+    if (callback) {
+        callback();
     }
 }
 

@@ -47,6 +47,9 @@ struct MediaRenderHostOptions {
     OverlayMode overlayMode = OverlayMode::Product;
     bool lazyVideoWindow = false;
     bool showStatsOverlay = true;
+    bool showIdleStatusScreen = true;
+    bool startFullscreen = false;
+    bool muteOnStreamOpen = true;
     bool allowSurfaceDoubleClickFullscreen = true;
 };
 

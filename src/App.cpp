@@ -6,6 +6,7 @@
 #include "airplay/AirPlayReceiverHost.h"
 #include "audio/IAudioPlayer.h"
 #include "audio/WasapiPcmRelay.h"
+#include "control/ControlPlane.h"
 #include "hid/HidAxtpRuntimeHost.h"
 #include "video/IVideoPlayer.h"
 #include "video/MfCapturePreviewPlayer.h"
@@ -14,9 +15,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 #include <thread>
+
+#include <nlohmann/json.hpp>
 
 namespace {
 
@@ -123,6 +129,39 @@ void ConfigureAirPlayRuntimeDllSearchPath()
 }
 #endif
 
+std::string SourceName(CastSource source)
+{
+    switch (source) {
+    case CastSource::None:
+        return "none";
+    case CastSource::Hid:
+        return "hid";
+    case CastSource::AirPlay:
+        return "airplay";
+    }
+    return "unknown";
+}
+
+std::string NowIsoUtc()
+{
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t time = std::chrono::system_clock::to_time_t(now);
+    std::tm utc = {};
+    gmtime_s(&utc, &time);
+    char buffer[32] = {};
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &utc);
+    return buffer;
+}
+
+nlohmann::json Unsupported(std::string capability)
+{
+    return {
+        {"supported", false},
+        {"reason", "unsupported"},
+        {"capability", std::move(capability)},
+    };
+}
+
 } // namespace
 
 App::App() = default;
@@ -178,6 +217,143 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         return S_OK;
     };
 
+    auto startControlPlane = [&]() -> void {
+        if (controlPlane_) {
+            return;
+        }
+
+        controlPlane_ = std::make_unique<nearcast::control::ControlPlane>();
+        auto notifyControl = [this]() {
+            if (controlPlane_) {
+                controlPlane_->NotifyStatusChanged();
+            }
+        };
+        if (sourceCoordinator_) {
+            sourceCoordinator_->SetStatusChangedCallback(notifyControl);
+        }
+        if (hidHost_) {
+            hidHost_->SetStatusChangedCallback(notifyControl);
+        }
+        if (airPlayHost_) {
+            airPlayHost_->SetStatusChangedCallback(notifyControl);
+        }
+
+        nearcast::control::ControlPlaneServices services;
+        services.getStatus = [this](bool includeSensitive) {
+            const CastSource active =
+                sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
+            nlohmann::json protocols = nlohmann::json::array();
+            nlohmann::json sources = nlohmann::json::object();
+            nlohmann::json activeSnapshot = nlohmann::json::object();
+
+            if (hidHost_) {
+                protocols.push_back("hid");
+                sources["hid"] = hidHost_->StatusSnapshot(includeSensitive);
+                if (active == CastSource::Hid) {
+                    activeSnapshot = sources["hid"];
+                }
+            }
+            if (airPlayHost_) {
+                protocols.push_back("airplay");
+                sources["airplay"] = airPlayHost_->StatusSnapshot(includeSensitive);
+                if (active == CastSource::AirPlay) {
+                    activeSnapshot = sources["airplay"];
+                }
+            }
+
+            const bool hasActiveSnapshot = activeSnapshot.is_object() && !activeSnapshot.empty();
+            nlohmann::json session = hasActiveSnapshot && activeSnapshot.contains("session")
+                ? activeSnapshot["session"]
+                : nlohmann::json(nullptr);
+            nlohmann::json audio = hasActiveSnapshot && activeSnapshot.contains("audio")
+                ? activeSnapshot["audio"]
+                : nlohmann::json::object();
+            nlohmann::json window = hasActiveSnapshot && activeSnapshot.contains("window")
+                ? activeSnapshot["window"]
+                : nlohmann::json::object();
+            nlohmann::json backend = hasActiveSnapshot && activeSnapshot.contains("backend")
+                ? activeSnapshot["backend"]
+                : nlohmann::json::object();
+            nlohmann::json flow = hasActiveSnapshot && activeSnapshot.contains("flowControl")
+                ? activeSnapshot["flowControl"]
+                : Unsupported("flowControl");
+
+            return nlohmann::json{
+                {"receiver", {
+                    {"role", "receiver"},
+                    {"protocols", protocols},
+                    {"state", protocols.empty() ? "disabled" : "ready"},
+                    {"receiverPhase", hasActiveSnapshot && activeSnapshot.contains("receiver")
+                        ? activeSnapshot["receiver"].value("receiverPhase", "ready")
+                        : "ready"},
+                }},
+                {"activeSource", SourceName(active)},
+                {"sources", sources},
+                {"session", session},
+                {"pinCode", airPlayHost_ ? airPlayHost_->PinCodeConfig(includeSensitive) : Unsupported("airplay.pinCode")},
+                {"audio", audio},
+                {"window", window},
+                {"backend", backend},
+                {"flowControl", flow},
+                {"sampledAt", NowIsoUtc()},
+            };
+        };
+        services.getPinCodeConfig = [this](bool includeSensitive) {
+            return airPlayHost_ ? airPlayHost_->PinCodeConfig(includeSensitive) : Unsupported("airplay.pinCode");
+        };
+        services.setAirPlayName = [this](const nlohmann::json& params) {
+            if (!airPlayHost_) {
+                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, Unsupported("airplay.name")};
+            }
+            return nearcast::control::ControlPlaneResult{
+                axtp::ErrorCode::Success,
+                airPlayHost_->SetAirPlayNameFromControl(params),
+            };
+        };
+        services.getFlowControlState = [this](const nlohmann::json&) {
+            const CastSource active =
+                sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
+            if (active == CastSource::Hid && hidHost_) {
+                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, hidHost_->FlowControlState()};
+            }
+            if (active == CastSource::AirPlay && airPlayHost_) {
+                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, airPlayHost_->FlowControlState()};
+            }
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, Unsupported("flowControl")};
+        };
+        services.requestKeyFrame = [this](const nlohmann::json& params) {
+            const CastSource active =
+                sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
+            if (active == CastSource::Hid && hidHost_) {
+                return nearcast::control::ControlPlaneResult{
+                    axtp::ErrorCode::Success,
+                    hidHost_->RequestKeyFrameFromControl(params),
+                };
+            }
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, Unsupported("requestKeyFrame")};
+        };
+        services.stopSession = [this](const nlohmann::json& params) {
+            const CastSource active =
+                sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
+            if (active == CastSource::Hid && hidHost_) {
+                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, hidHost_->StopSessionFromControl(params)};
+            }
+            if (active == CastSource::AirPlay && airPlayHost_) {
+                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, airPlayHost_->StopSessionFromControl(params)};
+            }
+            return nearcast::control::ControlPlaneResult{
+                axtp::ErrorCode::Success,
+                {
+                    {"accepted", false},
+                    {"reason", "no-active-session"},
+                },
+            };
+        };
+
+        LOG_IF_FAILED(controlPlane_->Start(7020, std::move(services)), L"ControlPlane::Start");
+        controlPlane_->NotifyStatusChanged();
+    };
+
     if (sourceMode_ == AppSourceMode::All) {
         Log::Checkpoint(L"App::Initialize source=all supervisor mode");
         bool startedAny = false;
@@ -209,6 +385,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         if (!startedAny) {
             return FAILED(lastFailure) ? lastFailure : E_FAIL;
         }
+        startControlPlane();
         initialized_ = true;
         return S_OK;
     }
@@ -219,6 +396,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         if (FAILED(hr)) {
             return hr;
         }
+        startControlPlane();
         initialized_ = true;
         return S_OK;
     }
@@ -228,6 +406,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         if (FAILED(hr)) {
             return hr;
         }
+        startControlPlane();
         initialized_ = true;
         return S_OK;
     }
@@ -364,6 +543,11 @@ int App::Run()
 void App::Shutdown()
 {
     Log::Checkpoint(L"App::Shutdown stopping media");
+    if (controlPlane_) {
+        Log::Write(L"Stopping Cast ControlPlane.");
+        controlPlane_->Stop();
+        controlPlane_.reset();
+    }
     if (hidHost_) {
         Log::Write(L"Stopping HID AXTP runtime host.");
         hidHost_->Shutdown();

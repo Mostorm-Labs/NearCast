@@ -112,11 +112,11 @@ public:
 
     void Destroy()
     {
+        uxplay_embedded_set_event_callback(nullptr, nullptr);
         if (running_.load()) {
             uxplay_embedded_request_stop();
         }
         Join();
-        uxplay_embedded_set_event_callback(nullptr, nullptr);
         uxplay_embedded_set_log_callback(nullptr, nullptr);
     }
 
@@ -127,6 +127,11 @@ public:
         }
         uxplay_embedded_stop_current_session();
         return S_OK;
+    }
+
+    bool Running() const
+    {
+        return running_.load();
     }
 
     int ExitCode() const
@@ -177,6 +182,11 @@ void UxPlayRuntime::Destroy()
 HRESULT UxPlayRuntime::StopCurrentSession()
 {
     return impl_->StopCurrentSession();
+}
+
+bool UxPlayRuntime::Running() const
+{
+    return impl_->Running();
 }
 
 int UxPlayRuntime::ExitCode() const

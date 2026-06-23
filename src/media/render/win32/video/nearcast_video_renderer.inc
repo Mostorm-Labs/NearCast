@@ -12,6 +12,8 @@ public:
                bool overlayEnabled,
                OverlayMode overlayMode,
                bool showStatsOverlay,
+               bool showIdleStatusScreen,
+               bool startFullscreen,
                bool allowSurfaceDoubleClickFullscreen,
                std::function<bool()> toggleMuted,
                std::function<bool()> isMuted,
@@ -23,6 +25,8 @@ public:
         _feedMode = feedMode;
         _overlayEnabled = overlayEnabled;
         _showStatsOverlay = showStatsOverlay;
+        _showIdleStatusScreen = showIdleStatusScreen;
+        _startFullscreen = startFullscreen;
         _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
         _overlayMode.store(overlayMode);
         _toggleMuted = std::move(toggleMuted);
@@ -747,7 +751,7 @@ private:
             }
         }
         resizeChild();
-        ShowWindow(mainHwnd, SW_SHOW);
+        ShowWindow(mainHwnd, _startFullscreen ? SW_MAXIMIZE : SW_SHOW);
         UpdateWindow(mainHwnd);
         logLine(_log, "renderer init: Win32 main/video child windows ready");
 
@@ -874,6 +878,12 @@ private:
             const auto wide = widen(text);
             DrawTextW(dc, wide.c_str(), -1, &textRect, DT_LEFT | DT_TOP | DT_WORDBREAK);
         } else {
+            if (!_showIdleStatusScreen) {
+                ScopedGdiObject background(CreateSolidBrush(RGB(0, 0, 0)));
+                FillRect(dc, &client, static_cast<HBRUSH>(background.object));
+                EndPaint(hwnd, &paintStruct);
+                return;
+            }
             std::string text;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
@@ -903,6 +913,8 @@ private:
     std::string _statusText;
     bool _overlayEnabled = true;
     bool _showStatsOverlay = true;
+    bool _showIdleStatusScreen = true;
+    bool _startFullscreen = false;
     bool _allowSurfaceDoubleClickFullscreen = true;
     OverlayControls _controls;
     StatsOverlay _stats;

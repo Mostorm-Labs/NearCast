@@ -3,7 +3,7 @@
 #include "Log.h"
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-#include "uxplay_runtime.h"
+#include "airplay/uxplay_runtime.h"
 #endif
 
 #include <cstdint>
@@ -124,6 +124,10 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
         Log::Write(L"Invalid --airplay-pin value. PIN must be 1 to 4 decimal digits.");
         return E_INVALIDARG;
     }
+    if (!options_.pin.empty() && !options_.password.empty()) {
+        Log::Write(L"Invalid AirPlay options. --airplay-pin and --airplay-password cannot be used together.");
+        return E_INVALIDARG;
+    }
     if (!options_.password.empty() && options_.password.size() < 4) {
         Log::Write(L"Invalid --airplay-password value. Password must be at least 4 characters for UxPlay.");
         return E_INVALIDARG;
@@ -140,10 +144,11 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
     runtimeOptions.logCallback = UxPlayLogCallback;
 
     runtime_ = std::make_unique<UxPlayRuntime>();
-    if (!runtime_->Start(runtimeOptions)) {
-        Log::Write(L"UxPlayRuntime::Start failed.");
+    const HRESULT startHr = runtime_->Start(runtimeOptions);
+    if (FAILED(startHr)) {
+        Log::Write(L"UxPlayRuntime::Start failed: 0x%08X.", static_cast<unsigned int>(startHr));
         runtime_.reset();
-        return E_FAIL;
+        return startHr;
     }
 
     Log::Write(L"UxPlayRuntime started in-process.");

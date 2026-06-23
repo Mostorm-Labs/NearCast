@@ -1,0 +1,139 @@
+#include "airplay/uxplay_runtime.h"
+
+#include <atomic>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+#include <winerror.h>
+
+extern "C" {
+int uxplay_embedded_main(int argc, char* argv[]);
+void uxplay_embedded_request_stop(void);
+void uxplay_embedded_set_log_callback(
+    UxPlayRuntimeOptions::LogCallback callback,
+    void* userdata);
+}
+
+class UxPlayRuntime::Impl {
+public:
+    HRESULT Start(const UxPlayRuntimeOptions& options)
+    {
+        if (running_.load()) {
+            return HRESULT_FROM_WIN32(ERROR_BUSY);
+        }
+        if (!options.pin.empty() && !options.password.empty()) {
+            exitCode_.store(EXIT_FAILURE);
+            return E_INVALIDARG;
+        }
+
+        argvStorage_.clear();
+        argvStorage_.push_back("nearcast-uxplay");
+        AddArg("-n", options.name.empty() ? "nearcast" : options.name);
+        if (!options.videoSink.empty()) {
+            AddArg("-vs", options.videoSink);
+        }
+        if (!options.enableAudio) {
+            argvStorage_.push_back("-a");
+        }
+        if (!options.pin.empty()) {
+            AddArg("-pin", options.pin);
+        }
+        if (!options.password.empty()) {
+            AddArg("-pw", options.password);
+        }
+        if (options.websocketPort != 0) {
+            argvStorage_.push_back("-ws-enable");
+            AddArg("-ws-port", std::to_string(options.websocketPort));
+        }
+        if (options.debug) {
+            argvStorage_.push_back("-d");
+        }
+
+        argv_.clear();
+        argv_.reserve(argvStorage_.size() + 1);
+        for (std::string& arg : argvStorage_) {
+            argv_.push_back(&arg[0]);
+        }
+        argv_.push_back(nullptr);
+
+        uxplay_embedded_set_log_callback(options.logCallback, options.logUserdata);
+        running_.store(true);
+        exitCode_.store(EXIT_FAILURE);
+        worker_ = std::thread([this]() {
+            const int code = uxplay_embedded_main(
+                static_cast<int>(argvStorage_.size()),
+                argv_.data());
+            exitCode_.store(code);
+            running_.store(false);
+        });
+        return S_OK;
+    }
+
+    int Join()
+    {
+        if (worker_.joinable()) {
+            worker_.join();
+        }
+        return exitCode_.load();
+    }
+
+    void Destroy()
+    {
+        if (running_.load()) {
+            uxplay_embedded_request_stop();
+        }
+        Join();
+        uxplay_embedded_set_log_callback(nullptr, nullptr);
+    }
+
+    int ExitCode() const
+    {
+        return exitCode_.load();
+    }
+
+private:
+    void AddArg(const char* name, const std::string& value)
+    {
+        argvStorage_.push_back(name);
+        argvStorage_.push_back(value);
+    }
+
+    std::vector<std::string> argvStorage_;
+    std::vector<char*> argv_;
+    std::thread worker_;
+    std::atomic_bool running_{false};
+    std::atomic_int exitCode_{EXIT_SUCCESS};
+};
+
+UxPlayRuntime::UxPlayRuntime()
+    : impl_(new Impl())
+{
+}
+
+UxPlayRuntime::~UxPlayRuntime()
+{
+    Destroy();
+    delete impl_;
+}
+
+HRESULT UxPlayRuntime::Start(const UxPlayRuntimeOptions& options)
+{
+    return impl_->Start(options);
+}
+
+int UxPlayRuntime::Join()
+{
+    return impl_->Join();
+}
+
+void UxPlayRuntime::Destroy()
+{
+    impl_->Destroy();
+}
+
+int UxPlayRuntime::ExitCode() const
+{
+    return impl_->ExitCode();
+}

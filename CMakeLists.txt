@@ -52,9 +52,66 @@ option(NEARCAST_ENABLE_AIRPLAY_UXPLAY "Build the in-process UxPlay AirPlay recei
 if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     set(_airplay_missing_deps "")
 
-    set(_gstreamer_root "$ENV{GSTREAMER_1_0_ROOT_MSVC_X86_64}")
-    if(_gstreamer_root AND EXISTS "${_gstreamer_root}/lib/pkgconfig/gstreamer-1.0.pc")
-        set(ENV{PKG_CONFIG_PATH} "${_gstreamer_root}/lib/pkgconfig;$ENV{PKG_CONFIG_PATH}")
+    set(NEARCAST_VCPKG_ROOT "" CACHE PATH "Optional vcpkg root used by the AirPlay/UxPlay opt-in build.")
+    set(NEARCAST_VCPKG_TRIPLET "x64-windows" CACHE STRING "vcpkg triplet used by the AirPlay/UxPlay opt-in build.")
+    set(_nearcast_vcpkg_candidates "")
+    if(NEARCAST_VCPKG_ROOT)
+        list(APPEND _nearcast_vcpkg_candidates "${NEARCAST_VCPKG_ROOT}")
+    endif()
+    if(DEFINED ENV{VCPKG_ROOT})
+        list(APPEND _nearcast_vcpkg_candidates "$ENV{VCPKG_ROOT}")
+    endif()
+    get_filename_component(_nearcast_source_parent "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+    list(APPEND _nearcast_vcpkg_candidates
+        "${_nearcast_source_parent}/vcpkg"
+        "C:/vcpkg"
+        "D:/vcpkg"
+    )
+    set(_nearcast_vcpkg_installed "")
+    foreach(_nearcast_vcpkg_candidate IN LISTS _nearcast_vcpkg_candidates)
+        if(NOT _nearcast_vcpkg_installed AND
+                EXISTS "${_nearcast_vcpkg_candidate}/installed/${NEARCAST_VCPKG_TRIPLET}")
+            get_filename_component(_nearcast_vcpkg_root "${_nearcast_vcpkg_candidate}" ABSOLUTE)
+            set(NEARCAST_VCPKG_ROOT "${_nearcast_vcpkg_root}" CACHE PATH "Optional vcpkg root used by the AirPlay/UxPlay opt-in build." FORCE)
+            set(_nearcast_vcpkg_installed "${_nearcast_vcpkg_root}/installed/${NEARCAST_VCPKG_TRIPLET}")
+        endif()
+    endforeach()
+    set(_nearcast_pkg_config_paths "")
+    if(_nearcast_vcpkg_installed)
+        list(PREPEND CMAKE_PREFIX_PATH "${_nearcast_vcpkg_installed}")
+        list(APPEND _nearcast_pkg_config_paths
+            "${_nearcast_vcpkg_installed}/lib/pkgconfig"
+            "${_nearcast_vcpkg_installed}/debug/lib/pkgconfig"
+        )
+        if(NOT PKG_CONFIG_EXECUTABLE AND EXISTS "${_nearcast_vcpkg_installed}/tools/pkgconf/pkgconf.exe")
+            set(PKG_CONFIG_EXECUTABLE "${_nearcast_vcpkg_installed}/tools/pkgconf/pkgconf.exe" CACHE FILEPATH "pkg-config compatible executable")
+        endif()
+        message(STATUS "AirPlay/UxPlay dependency probe using vcpkg root: ${NEARCAST_VCPKG_ROOT} (${NEARCAST_VCPKG_TRIPLET})")
+    endif()
+
+    set(GSTREAMER_1_0_ROOT_MSVC_X86_64 "" CACHE PATH "Path to the GStreamer MSVC x86_64 SDK root")
+    set(_gstreamer_root "")
+    set(_gstreamer_candidates "")
+    if(GSTREAMER_1_0_ROOT_MSVC_X86_64)
+        list(APPEND _gstreamer_candidates "${GSTREAMER_1_0_ROOT_MSVC_X86_64}")
+    endif()
+    if(DEFINED ENV{GSTREAMER_1_0_ROOT_MSVC_X86_64})
+        list(APPEND _gstreamer_candidates "$ENV{GSTREAMER_1_0_ROOT_MSVC_X86_64}")
+    endif()
+    list(APPEND _gstreamer_candidates
+        "C:/gstreamer/1.0/msvc_x86_64"
+        "D:/GitDeps/gstreamer/1.0/msvc_x86_64"
+        "${_nearcast_source_parent}/gstreamer/1.0/msvc_x86_64"
+        "${_nearcast_source_parent}/deps/gstreamer/1.0/msvc_x86_64"
+    )
+    foreach(_gstreamer_candidate IN LISTS _gstreamer_candidates)
+        if(NOT _gstreamer_root AND EXISTS "${_gstreamer_candidate}/lib/pkgconfig/gstreamer-1.0.pc")
+            get_filename_component(_gstreamer_root "${_gstreamer_candidate}" ABSOLUTE)
+        endif()
+    endforeach()
+    if(_gstreamer_root)
+        set(GSTREAMER_1_0_ROOT_MSVC_X86_64 "${_gstreamer_root}" CACHE PATH "Path to the GStreamer MSVC x86_64 SDK root" FORCE)
+        list(PREPEND _nearcast_pkg_config_paths "${_gstreamer_root}/lib/pkgconfig")
         if(NOT PKG_CONFIG_EXECUTABLE)
             find_program(PKG_CONFIG_EXECUTABLE
                 NAMES pkg-config pkgconf
@@ -62,6 +119,11 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
                 NO_DEFAULT_PATH
             )
         endif()
+        message(STATUS "AirPlay/UxPlay dependency probe using GStreamer SDK: ${_gstreamer_root}")
+    endif()
+    if(_nearcast_pkg_config_paths)
+        list(REMOVE_DUPLICATES _nearcast_pkg_config_paths)
+        set(ENV{PKG_CONFIG_PATH} "${_nearcast_pkg_config_paths};$ENV{PKG_CONFIG_PATH}")
     endif()
 
     find_package(PkgConfig QUIET)
@@ -77,10 +139,40 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
         if(GSTREAMER_RENDERER_FOUND)
             set(_gstreamer_found TRUE)
         endif()
-        pkg_check_modules(GSTREAMER_D3D11 QUIET IMPORTED_TARGET gstreamer-d3d11-1.0>=1.22)
     endif()
     if(NOT _gstreamer_found)
         list(APPEND _airplay_missing_deps "GStreamer MSVC SDK: set GSTREAMER_1_0_ROOT_MSVC_X86_64 to the SDK root or expose gstreamer-1.0/gstreamer-sdp-1.0/gstreamer-video-1.0/gstreamer-app-1.0 through PKG_CONFIG_PATH")
+    endif()
+
+    set(WEBVIEW2_ROOT "" CACHE PATH "Path to the Microsoft.Web.WebView2 native NuGet package root or include directory")
+    set(NEARCAST_WEBVIEW2_INCLUDE_DIR "")
+    set(_webview2_candidates "")
+    if(WEBVIEW2_ROOT)
+        list(APPEND _webview2_candidates
+            "${WEBVIEW2_ROOT}"
+            "${WEBVIEW2_ROOT}/include"
+            "${WEBVIEW2_ROOT}/build/native/include"
+        )
+    endif()
+    if(DEFINED ENV{USERPROFILE})
+        file(GLOB _webview2_nuget_headers
+            "$ENV{USERPROFILE}/.nuget/packages/microsoft.web.webview2/*/build/native/include/WebView2.h"
+        )
+        if(_webview2_nuget_headers)
+            list(SORT _webview2_nuget_headers)
+            foreach(_webview2_header IN LISTS _webview2_nuget_headers)
+                get_filename_component(_webview2_include "${_webview2_header}" DIRECTORY)
+                list(APPEND _webview2_candidates "${_webview2_include}")
+            endforeach()
+        endif()
+    endif()
+    foreach(_webview2_candidate IN LISTS _webview2_candidates)
+        if(NOT NEARCAST_WEBVIEW2_INCLUDE_DIR AND EXISTS "${_webview2_candidate}/WebView2.h")
+            set(NEARCAST_WEBVIEW2_INCLUDE_DIR "${_webview2_candidate}")
+        endif()
+    endforeach()
+    if(NOT NEARCAST_WEBVIEW2_INCLUDE_DIR)
+        list(APPEND _airplay_missing_deps "WebView2 SDK header: set WEBVIEW2_ROOT to the Microsoft.Web.WebView2 native package root or install the NuGet package under %USERPROFILE%/.nuget/packages")
     endif()
 
     find_package(OpenSSL 1.1.1 QUIET)
@@ -97,20 +189,55 @@ if(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
         endif()
     endif()
     if(NOT libplist_FOUND AND NOT unofficial-libplist_FOUND AND NOT LIBPLIST_FOUND)
-        list(APPEND _airplay_missing_deps "libplist: install with vcpkg/CMake package or provide pkg-config metadata")
+        list(APPEND _airplay_missing_deps "libplist: install with vcpkg/CMake package, set NEARCAST_VCPKG_ROOT, or provide pkg-config metadata")
     endif()
 
     set(DNSSD_ROOT_DIR "" CACHE PATH "Path to Apple Bonjour SDK")
+    set(NEARCAST_DNSSD_INCLUDE_DIR "" CACHE PATH "Directory containing dns_sd.h for AirPlay/UxPlay")
+    set(NEARCAST_DNSSD_LIBRARY "" CACHE FILEPATH "Path to dnssd.lib or dns_sd.lib for AirPlay/UxPlay")
     set(_dnssd_found FALSE)
-    foreach(_dnssd_root IN ITEMS "${DNSSD_ROOT_DIR}" "C:/Program Files/Bonjour SDK")
-        if(_dnssd_root AND EXISTS "${_dnssd_root}/Include/dns_sd.h" AND EXISTS "${_dnssd_root}/Lib/x64/dnssd.lib")
-            set(NEARCAST_DNSSD_INCLUDE_DIR "${_dnssd_root}/Include")
-            set(NEARCAST_DNSSD_LIBRARY "${_dnssd_root}/Lib/x64/dnssd.lib")
-            set(_dnssd_found TRUE)
+    set(_dnssd_root_hints "")
+    if(DNSSD_ROOT_DIR)
+        list(APPEND _dnssd_root_hints "${DNSSD_ROOT_DIR}")
+    endif()
+    if(_nearcast_vcpkg_installed)
+        list(APPEND _dnssd_root_hints "${_nearcast_vcpkg_installed}")
+    endif()
+    list(APPEND _dnssd_root_hints
+        "C:/Program Files/Bonjour SDK"
+        "D:/GitDeps/dnssd"
+        "${_nearcast_source_parent}/dnssd"
+        "${_nearcast_source_parent}/deps/dnssd"
+    )
+    if(NOT (NEARCAST_DNSSD_INCLUDE_DIR AND EXISTS "${NEARCAST_DNSSD_INCLUDE_DIR}/dns_sd.h"))
+        find_path(_nearcast_dnssd_include_dir
+            NAMES dns_sd.h
+            HINTS ${_dnssd_root_hints}
+            PATH_SUFFIXES Include include mDNSShared
+            NO_DEFAULT_PATH
+        )
+        if(_nearcast_dnssd_include_dir)
+            set(NEARCAST_DNSSD_INCLUDE_DIR "${_nearcast_dnssd_include_dir}" CACHE PATH "Directory containing dns_sd.h for AirPlay/UxPlay" FORCE)
         endif()
-    endforeach()
+    endif()
+    if(NOT (NEARCAST_DNSSD_LIBRARY AND EXISTS "${NEARCAST_DNSSD_LIBRARY}"))
+        find_library(_nearcast_dnssd_library
+            NAMES dnssd dns_sd
+            HINTS ${_dnssd_root_hints}
+            PATH_SUFFIXES Lib/x64 lib mDNSWindows/DLL/x64/Release
+            NO_DEFAULT_PATH
+        )
+        if(_nearcast_dnssd_library)
+            set(NEARCAST_DNSSD_LIBRARY "${_nearcast_dnssd_library}" CACHE FILEPATH "Path to dnssd.lib or dns_sd.lib for AirPlay/UxPlay" FORCE)
+        endif()
+    endif()
+    if(NEARCAST_DNSSD_INCLUDE_DIR AND NEARCAST_DNSSD_LIBRARY)
+        set(_dnssd_found TRUE)
+        message(STATUS "AirPlay/UxPlay dependency probe using DNSSD include: ${NEARCAST_DNSSD_INCLUDE_DIR}")
+        message(STATUS "AirPlay/UxPlay dependency probe using DNSSD library: ${NEARCAST_DNSSD_LIBRARY}")
+    endif()
     if(NOT _dnssd_found)
-        list(APPEND _airplay_missing_deps "Bonjour SDK: set DNSSD_ROOT_DIR or install to C:/Program Files/Bonjour SDK")
+        list(APPEND _airplay_missing_deps "Bonjour/DNSSD SDK: set DNSSD_ROOT_DIR, NEARCAST_DNSSD_INCLUDE_DIR + NEARCAST_DNSSD_LIBRARY, install Apple Bonjour SDK, or install vcpkg mdnsresponder")
     endif()
 
     if(_airplay_missing_deps)

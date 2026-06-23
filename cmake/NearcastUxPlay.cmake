@@ -79,6 +79,7 @@ target_link_libraries(nearcast_uxplay_airplay PUBLIC
 )
 target_compile_definitions(nearcast_uxplay_airplay PUBLIC
     OPENSSL_API_COMPAT=0x10101000L
+    plist_to_xml_free=plist_mem_free
 )
 target_include_directories(nearcast_uxplay_airplay PRIVATE
     ${NEARCAST_DNSSD_INCLUDE_DIR}
@@ -105,24 +106,27 @@ endif()
 add_library(nearcast_uxplay_renderers STATIC
     ${NEARCAST_UXPLAY_ROOT}/renderers/audio_renderer.c
     ${NEARCAST_UXPLAY_ROOT}/renderers/video_renderer.c
+    ${NEARCAST_UXPLAY_ROOT}/renderers/native_window.cpp
     ${NEARCAST_UXPLAY_ROOT}/renderers/shared_texture_bridge.cpp
 )
 target_link_libraries(nearcast_uxplay_renderers PUBLIC
     nearcast_uxplay_config
     nearcast_uxplay_airplay
     PkgConfig::GSTREAMER_RENDERER
+    user32
+    gdi32
+    ole32
 )
-if(TARGET PkgConfig::GSTREAMER_D3D11)
-    target_compile_definitions(nearcast_uxplay_renderers PUBLIC UXPLAY_HAS_SHARED_TEXTURE_BRIDGE)
-    target_link_libraries(nearcast_uxplay_renderers PUBLIC PkgConfig::GSTREAMER_D3D11 d3d11 dxgi)
-endif()
+target_include_directories(nearcast_uxplay_renderers PRIVATE
+    ${NEARCAST_WEBVIEW2_INCLUDE_DIR}
+)
 if(MSVC)
     target_compile_definitions(nearcast_uxplay_renderers PRIVATE strtok_r=strtok_s)
 endif()
 
 add_library(nearcast_uxplay_runtime STATIC
+    ${CMAKE_CURRENT_LIST_DIR}/../src/airplay/uxplay_runtime.cpp
     ${NEARCAST_UXPLAY_ROOT}/uxplay.cpp
-    ${NEARCAST_UXPLAY_ROOT}/uxplay_runtime.cpp
 )
 set_source_files_properties(${NEARCAST_UXPLAY_ROOT}/uxplay.cpp PROPERTIES
     COMPILE_DEFINITIONS "UXPLAY_EMBEDDED_RUNTIME"
@@ -134,6 +138,7 @@ target_link_libraries(nearcast_uxplay_runtime PUBLIC
     nearcast_uxplay_mongoose
 )
 target_include_directories(nearcast_uxplay_runtime PUBLIC
+    ${CMAKE_CURRENT_LIST_DIR}/../src
     ${NEARCAST_UXPLAY_ROOT}
 )
 

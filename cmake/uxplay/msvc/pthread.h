@@ -6,7 +6,7 @@
 #include <time.h>
 #include <windows.h>
 
-#ifndef _TIMESPEC_DEFINED
+#if !defined(_MSC_VER) && !defined(_TIMESPEC_DEFINED)
 #define _TIMESPEC_DEFINED
 struct timespec {
     time_t tv_sec;

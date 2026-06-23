@@ -49,8 +49,8 @@
 - HID/AXTP 已有较完整的接收链路：`HidAxtpRuntimeHost` 负责 HID transport、AXTP session、receiver-pull stream；`MediaCore` 负责 H.264 access-unit 装配、队列上限、late drop、关键帧恢复和 stats；`MediaRenderHost` 负责 Windows 原生 D3D11/WASAPI 渲染。
 - HID 已有局部 WebSocket JSON-RPC control bridge，但它暴露的是 AXTP 标准 media control，例如 open/close stream 和 request keyframe；还不是 NearCast 统一 `nearcast.*` control plane。
 - UVC/UAC 路径保留为诊断和 smoke，不再是当前发布阻断主线；但它的旧 `App -> MainWindow -> SourceReaderD3D11Player` 渲染实现尚未合并到 `MediaRenderHost`，后续需要作为 render 底座统一项处理。
-- AirPlay 入口、CLI 参数和 `AirPlayReceiverHost` 生命周期骨架已经存在，但当前 opt-in MSVC 集成还未与 `feature/native-window-overlay` 分支完全对齐：主仓库 CMake 仍引用已不存在的 `uxplay_runtime.*` wrapper，且还没有把该分支新增的 `native_window.cpp` 纳入 NearCast 的 UxPlay renderer target。
-- `third_party/uxplay` 已切到 `feature/native-window-overlay`，但 NearCast 尚未完成 AirPlay opt-in 构建、iPhone/macOS 发现、RAOP 连接、GStreamer `d3d11videosink` native window 渲染验证。
+- AirPlay 入口、CLI 参数和 `AirPlayReceiverHost` 生命周期骨架已经存在；2A 已完成对齐 `feature/native-window-overlay` 分支：runtime wrapper 放在 NearCast 侧，UxPlay 暴露最小 embedded entry point，`native_window.cpp` 已纳入 opt-in renderer target。本机已通过 opt-in configure/build/test 和 runtime smoke。
+- `third_party/uxplay` 已切到 `feature/native-window-overlay` 派生的本地分支；NearCast 已完成 AirPlay opt-in 构建，但尚未完成 iPhone/macOS 发现、RAOP 连接、GStreamer `d3d11videosink` native window 镜像播放验证。
 - UI 方面，仓库里仍是旧 NearCast overlay：`src/ui/OverlayControls.*` 和 `src/media/render/win32/ui/overlay_controls.inc` 两套原生实现并存；`CastUiState`、`CastUiCommand`、`CastOverlayControls`、`CastPinWindow` 尚未实现。
 - 统一 WebSocket `ControlPlane` 尚未实现；PIN/auth、session、window/UI、AirPlay status 和 flow policy 还没有通过统一 NearCast API 暴露给外部软件。
 
@@ -606,11 +606,13 @@ AirPlay hosted window 验证通过后，再补一个 UVC render 合并迭代。�
 - `third_party/uxplay` submodule。
 - `NEARCAST_ENABLE_AIRPLAY_UXPLAY` opt-in 开关。
 
+2A 已完成：
+
+- 依赖齐全环境下的 opt-in AirPlay MSVC 构建通过。
+- `nearcast.exe --source airplay` 能进入 embedded UxPlay runtime，并输出 native Windows video window 启动日志。
+
 但当前还没完成：
 
-- `feature/native-window-overlay` 分支下的 embedded runtime wrapper。
-- `nearcast_uxplay_renderers` 纳入 `native_window.cpp`。
-- opt-in AirPlay MSVC 构建通过。
 - iPhone/macOS discovery、RAOP 连接和镜像播放验证。
 - NearCast hosted video HWND 路径。
 

@@ -16,11 +16,24 @@ https://e.gitee.com/auditoryworks_hamedal/projects/509399/repos/auditoryworks_ha
 
 Current status:
 
-- The submodule is pinned to the fork commit selected by the main repository and currently tracks the `feature/native-window-overlay` branch.
+- The submodule is pinned to the fork commit selected by the main repository and currently uses the local `codex/native-window-overlay-embedded` branch based on `feature/native-window-overlay`.
 - Default `nearcast` builds keep AirPlay disabled and do not require GStreamer, OpenSSL, libplist, or Bonjour.
 - `nearcast --source airplay` is still a scaffold unless the app is configured with `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON`.
-- The current NearCast AirPlay CMake adapter must be updated for `feature/native-window-overlay`: the previous `uxplay_runtime.cpp/.h` wrapper is not present in this branch, and the branch's `renderers/native_window.cpp` must be part of the opt-in renderer target.
-- The next integration slice is to restore the opt-in MSVC build, then validate AirPlay discovery, RAOP connection, and `d3d11videosink` + `GstVideoOverlay` native-window rendering before changing NearCast UI or adding a unified control plane.
+- The NearCast AirPlay CMake adapter now targets `feature/native-window-overlay`: the runtime wrapper lives in `src/airplay`, UxPlay exposes a minimal embedded entry point, and `renderers/native_window.cpp` is part of the opt-in renderer target.
+- The opt-in MSVC build now configures, links `nearcast.exe`, passes the current tests, and enters the embedded UxPlay runtime on this machine. The next integration slice is to validate real AirPlay discovery, RAOP connection, and `d3d11videosink` + `GstVideoOverlay` native-window rendering before changing NearCast UI or adding a unified control plane.
+
+Local opt-in dependency layout verified on the current Windows dev machine:
+
+- GStreamer MSVC SDK: `D:\GitDeps\gstreamer\1.0\msvc_x86_64`
+- vcpkg root for OpenSSL, libplist, and pkgconf: `D:\GitRepos\vcpkg`
+- Bonjour/DNSSD SDK-compatible layout: `D:\GitDeps\dnssd\Include\dns_sd.h`, `D:\GitDeps\dnssd\Lib\x64\dnssd.lib`, and `D:\GitDeps\dnssd\Bin\dnssd.dll`
+- WebView2 SDK header: found from `WEBVIEW2_ROOT` or the local `Microsoft.Web.WebView2` NuGet package cache.
+
+Opt-in configure command:
+
+```text
+cmake -S . -B build-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
+```
 
 Adaptation policy:
 

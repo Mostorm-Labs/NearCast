@@ -5,9 +5,9 @@
 本文档用于记录 `nearcast` 后续的主要研发规划。当前重点有五条主线：
 
 1. 收尾当前 HID/AXTP 版本，保住默认构建、协议测试、MediaCore、日志和长稳验证。
-2. 先将 `UxPlay` 的 AirPlay/RAOP/镜像接收能力迁入本项目，并跑通 opt-in 构建、设备发现、连接和 GStreamer native/hosted window 渲染。
-3. 将 UVC 的旧 `SourceReaderD3D11Player` 渲染路径收敛到当前 NearCast `MediaRenderHost` / Win32 D3D11 render 体系，只保留 capture/source reader 作为输入适配层。
-4. 在 AirPlay 播放链路和 NearCast render 底座稳定后，用 UxPlay 稳定 UI 模型替换 NearCast 旧 overlay，让 HID、UVC 和 AirPlay 共用同一套产品 UI 状态模型。
+2. 先将 `UxPlay` 的 AirPlay/RAOP/镜像接收能力迁入本项目，并跑通 opt-in 构建、设备发现、连接和 GStreamer native window 渲染，形成可用的 AirPlay 最小版本。
+3. 在 AirPlay native window 已可运行的基础上，先补窗口显示优先级和最小 UI 控制逻辑，用 UxPlay 稳定 UI 模型替换 NearCast 旧 overlay，让 HID 和 AirPlay 先形成可用产品雏形。
+4. UI 和最小产品逻辑稳定后，再回头做 NearCast hosted AirPlay video HWND，以及将 UVC 的旧 `SourceReaderD3D11Player` 渲染路径收敛到当前 NearCast `MediaRenderHost` / Win32 D3D11 render 体系。
 5. 最后，在 AirPlay 接入和 UI 统一后，把对外控制收敛到 NearCast 的统一 WebSocket control plane。这个阶段先做状态查询和确定性命令，手动流控只放在 control plane 成型后的最后一个子迭代。
 
 ## 一、整体方向
@@ -38,7 +38,7 @@
 - HID/AXTP 接收链路要和 UI、音频尽量解耦，某个模块出问题不应该直接拖垮整个接收。
 - 所有性能问题都要能通过日志、统计指标和 A/B 测试复现，而不是只凭肉眼感受。
 - 到阶段 4 再实现 WebSocket 控制命令；届时命令要足够通用，后续能同时控制 HID/AXTP、UVC/UAC 和 AirPlay 接收模式。
-- UxPlay 迁入要分阶段进行，先保证 AirPlay 行为一致，再逐步接入 nearcast 的日志、control plane、流控、UI 和 native/hosted window 显示；更远期若要统一渲染内核，应研究 encoded packet 级接管。
+- UxPlay 迁入要分阶段进行，先保证 AirPlay native window 行为一致，再逐步接入 nearcast 的日志、最小窗口优先级、UI、control plane、流控和 hosted window 显示；更远期若要统一渲染内核，应研究 encoded packet 级接管。
 - UxPlay 最新 Windows UI/渲染基线以 `feature/native-window-overlay` 为准：Win32 主窗口、GStreamer `d3d11videosink` 通过 `GstVideoOverlay` 绑定到 video child HWND；UxPlay 现有 WebView2 控制层和 PIN 小窗只作为 NearCast 复刻 UI 时的视觉/交互参考。NearCast 第一版 UI 使用原生 Win32/Direct2D/GDI 实现，不引入 WebView2 overlay 作为默认产品路径。
 
 ### 当前实现进度盘点（2026-06-23）
@@ -59,9 +59,9 @@
 从当前状态看，后续阶段顺序应调整为：
 
 1. 阶段 1：收尾 HID/AXTP 默认路径，确保默认构建、HID 协议测试、MediaCore stats、stop casting、窗口关闭和长稳测试可靠。
-2. 阶段 2：先打通 UxPlay/AirPlay 集成和验证，重点是适配 `feature/native-window-overlay` 分支、修复 opt-in MSVC 构建、跑通 AirPlay 发现、连接、native window 渲染，再验证 NearCast hosted video HWND。
-3. 阶段 2D：AirPlay hosted window 验证后、UI 替换前，合并 UVC 旧渲染逻辑到 `MediaRenderHost`，让 UVC 只保留输入适配层。
-4. 阶段 3：AirPlay 播放和 NearCast render 底座稳定后再改 UI，按 UxPlay 稳定 UI 视觉和交互，用 NearCast 原生 Win32/Direct2D/GDI 复刻，先替换 HID/UVC product overlay，再接 AirPlay。
+2. 阶段 2：先打通 UxPlay/AirPlay 集成和验证，重点是适配 `feature/native-window-overlay` 分支、修复 opt-in MSVC 构建、跑通 AirPlay 发现、连接和 UxPlay native window 渲染。
+3. 阶段 3：AirPlay native window 已经能运行后，先补最小窗口显示优先级，再按 UxPlay 稳定 UI 视觉和交互，用 NearCast 原生 Win32/Direct2D/GDI 复刻控制层，让 HID 和 AirPlay 先形成最小可用产品逻辑。
+4. 阶段 3 后置：UI 控制与 UxPlay 模型替换稳定后，再验证 NearCast hosted video HWND，并合并 UVC 旧渲染逻辑到 `MediaRenderHost`。这两项是后续统一窗口/render 底座的工作，不再阻塞 AirPlay 最小版本。
 5. 阶段 4：最后再做统一 WebSocket `ControlPlane`，把 HID 已有 WebSocket bridge、UxPlay control、PIN/auth、session、window/UI、video 和 flow 信息收敛到 `nearcast.*` API。
 6. 阶段 5：统一打包、发布、诊断矩阵和更自动化的压力策略。
 7. 阶段 6：只有前面稳定后，才研究 encoded packet 级接管；不走 shared texture/decoded-frame D3D11 桥接。
@@ -76,18 +76,19 @@
 1. HID 收尾：补 checkpoint、stop casting、窗口关闭、sender 断开和 30 分钟长稳。
 2. AirPlay 2A：修正 `feature/native-window-overlay` 的 opt-in MSVC 构建，补 runtime wrapper 边界，纳入 `native_window.cpp`。
 3. AirPlay 2B：先用 UxPlay 自己的 native window 跑通发现、连接、4 位数字 password auth、音频、停止投屏和镜像播放。
-4. AirPlay 2C：再把 GStreamer `d3d11videosink` 绑定到 NearCast 管理的 hosted video HWND，验证 resize、DPI、全屏和资源释放。
-5. Render 2D：把 UVC 的旧 `SourceReaderD3D11Player` 渲染逻辑合并到 `MediaRenderHost`，保留旧路径作为临时 fallback。
-6. UI 3A：审计 UxPlay 当前稳定 UI，只记录视觉、状态、PIN、窗口生命周期和性能影响。
-7. UI 3B：抽象 `CastUiState` / `CastUiCommand`，让 UI 不直接依赖 HID、UVC 或 AirPlay 内部实现。
-8. UI 3C：用 NearCast 原生 Win32/Direct2D/GDI 实现 UxPlay 风格控件，先替换 HID/UVC product overlay。
-9. UI 3D：把同一套原生 UI 接到 AirPlay，覆盖静音、停止投屏、全屏/恢复和 PIN 小窗。
-10. UI 3E：HID、UVC 和 AirPlay 都稳定后，清理旧 overlay 和重复绘制逻辑。
-11. ControlPlane 4A：只做只读状态面，提供 `nearcast.getStatus` 和 event 订阅。
-12. ControlPlane 4B：再做确定性命令，例如静音、停止投屏、窗口状态、PIN 状态和 PIN 设置。
-13. ControlPlane 4C：最后才做 `FlowController`、`nearcast.setRenderFps`、`nearcast.setFlowPolicy` 和手动流控。
-14. 发布 5：打包、CI、依赖说明、诊断矩阵和 release smoke。
-15. 远期 6：只有前面稳定后，才研究 encoded packet 级接管；不走 shared texture/decoded-frame D3D11 桥接。
+4. MVP 3A：补窗口显示优先级逻辑，保证 AirPlay native window、HID render window、PIN/密码提示、待机状态之间有确定的 show/focus/topmost 规则。
+5. UI 3B：审计 UxPlay 当前稳定 UI，只记录视觉、状态、PIN、窗口生命周期和性能影响。
+6. UI 3C：抽象 `CastUiState` / `CastUiCommand`，让 UI 不直接依赖 HID、UVC 或 AirPlay 内部实现。
+7. UI 3D：用 NearCast 原生 Win32/Direct2D/GDI 实现 UxPlay 风格控件，先替换 HID product overlay，并保留 `--no-overlay` 回退。
+8. UI 3E：把同一套原生 UI 接到 AirPlay native window 模式，覆盖静音、停止投屏、全屏/恢复和 PIN 小窗。
+9. UI 3F：HID 和 AirPlay 都稳定后，清理旧 overlay 和重复绘制逻辑；UVC 继续保留 smoke/旧路径，直到后置 render 合并。
+10. Hosted 3G：把 GStreamer `d3d11videosink` 绑定到 NearCast 管理的 hosted video HWND，验证 resize、DPI、全屏和资源释放。
+11. Render 3H：把 UVC 的旧 `SourceReaderD3D11Player` 渲染逻辑合并到 `MediaRenderHost`，保留旧路径作为临时 fallback。
+12. ControlPlane 4A：只做只读状态面，提供 `nearcast.getStatus` 和 event 订阅。
+13. ControlPlane 4B：再做确定性命令，例如静音、停止投屏、窗口状态、PIN 状态和 PIN 设置。
+14. ControlPlane 4C：最后才做 `FlowController`、`nearcast.setRenderFps`、`nearcast.setFlowPolicy` 和手动流控。
+15. 发布 5：打包、CI、依赖说明、诊断矩阵和 release smoke。
+16. 远期 6：只有前面稳定后，才研究 encoded packet 级接管；不走 shared texture/decoded-frame D3D11 桥接。
 
 ## 三、Windows 实测路径：HID Media Streaming、AirPlay、UVC Smoke
 
@@ -353,7 +354,7 @@ AirPlay 通过标准：
 
 ### 3.6 UVC/UAC 冒烟测试路径
 
-UVC/UAC 当前没有实际使用场景，不再作为发布阻断主线。它主要用于确认默认入口、自检窗口和基本设备枚举没有被明显破坏；在迭代 2D 之后，还要确认 UVC 已经走新的 `MediaRenderHost` 路径，而不是旧独立 D3D11 presenter。
+UVC/UAC 当前没有实际使用场景，不再作为发布阻断主线。它主要用于确认默认入口、自检窗口和基本设备枚举没有被明显破坏；在后置 Render 3H 之后，还要确认 UVC 已经走新的 `MediaRenderHost` 路径，而不是旧独立 D3D11 presenter。
 
 基础自检：
 
@@ -378,7 +379,7 @@ UVC smoke 通过标准：
 
 - 日志能枚举 UVC 设备。
 - 能显示画面或明确记录设备/格式/驱动失败原因。
-- 迭代 2D 后，日志能明确显示当前使用 `MediaRenderHost` UVC render path；旧 `SourceReaderD3D11Player` 只能作为显式 fallback。
+- Render 3H 后，日志能明确显示当前使用 `MediaRenderHost` UVC render path；旧 `SourceReaderD3D11Player` 只能作为显式 fallback。
 - UVC 失败不阻断 HID streaming 发布，除非它暴露出共享启动、日志、D3D、窗口生命周期的通用崩溃。
 
 ### 3.7 三路径对比和发布判定
@@ -591,11 +592,11 @@ HID/AXTP 阶段完成的最低标准：
 - 同样输入下，多次 start/stop 不会崩溃。
 - 日志能明确判断当前瓶颈是输入、解码、渲染、音频还是流控。
 
-## 五、阶段 2：先集成 AirPlay，并收敛 NearCast render 底座
+## 五、阶段 2：先集成 AirPlay，并跑通 UxPlay native window
 
 这一阶段先做 AirPlay 播放链路，不做 UI 替换，不做统一 WebSocket，不做 shared texture。目标是先确认 NearCast 能稳定启动 UxPlay、能被设备发现、能连接、能渲染。
 
-AirPlay hosted window 验证通过后，再补一个 UVC render 合并迭代。这个迭代不提升 UVC 的产品优先级，但会减少后续 UI、stats、窗口生命周期和 ControlPlane 的分叉。
+2B 之后不再继续把 NearCast hosted video HWND 和 UVC render 合并作为 UI 前置条件。当前 AirPlay native window 已能形成可运行产品雏形，下一步先进入阶段 3，补窗口显示优先级和最小 UI 控制。Hosted HWND 与 UVC render 合并后移到阶段 3 完成 UI 控制与 UxPlay 模型替换之后。
 
 ### 2.1 当前缺口
 
@@ -617,10 +618,12 @@ AirPlay hosted window 验证通过后，再补一个 UVC render 合并迭代。�
 - NearCast/UxPlay 日志能覆盖 runtime 模式、DNSSD 初始化、DNSSD RAOP/AirPlay 注册成功、RAOP 端口、native HWND 和 `GstVideoOverlay` sink 绑定。
 - 本机 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -AirPlay ... -ObserveSeconds 12 -StopAfterObservation` 已通过；进程在观察窗口内保持运行，脚本清理后没有新增 crash dump。
 
-但当前还没完成：
+但当前还没完成，需要进入后续阶段处理：
 
 - iPhone/macOS discovery、RAOP 连接和镜像播放验证。
-- NearCast hosted video HWND 路径。
+- 最小窗口显示优先级：AirPlay native window、HID render window、PIN/密码提示、待机窗口之间的 show/focus/topmost 规则。
+- NearCast hosted video HWND 路径，已后移到阶段 3 后置迭代。
+- UVC 渲染合并到 `MediaRenderHost`，已后移到阶段 3 后置迭代。
 
 ### 2.2 迭代 2A：修正 opt-in 构建
 
@@ -658,42 +661,14 @@ AirPlay hosted window 验证通过后，再补一个 UVC render 合并迭代。�
 - 断开、停止投屏、退出进程后不残留端口或异常线程。
 - 日志能定位失败发生在依赖加载、DNSSD、RAOP、GStreamer、native HWND 还是 video sink。
 
-### 2.4 迭代 2C：接入 NearCast hosted video HWND
+### 2.4 原 2C/2D 后移说明
 
-任务：
+原计划中的 “接入 NearCast hosted video HWND” 和 “合并 UVC 渲染到 `MediaRenderHost`” 不再作为阶段 2 的后续阻塞项。原因是 AirPlay native window 已经能跑通，产品已经具备最小雏形；继续先做 hosted HWND/UVC render 合并会推迟最小版本使用。
 
-- 由 NearCast 创建宿主窗口或 video child HWND。
-- 将 GStreamer `d3d11videosink` 通过 `GstVideoOverlay` 绑定到 NearCast 管理的 video HWND。
-- UxPlay/GStreamer 继续负责协议、解密、解包、解码、clock 和 A/V sync。
-- 不新增 AirPlay decoded-frame presenter。
-- 不走 shared texture。
-- 不把 AirPlay decoded texture 接进 `MediaCore`。
+这两项保留为阶段 3 完成 UI 控制与 UxPlay 模型替换后的后置迭代：
 
-验收：
-
-- NearCast hosted window 路径下 AirPlay 画面稳定显示。
-- resize、全屏/恢复、DPI 缩放下视频区域正确。
-- 投屏结束后 GStreamer pipeline、video HWND 和相关资源能释放或回到待机。
-- UxPlay native window 和 NearCast hosted video HWND 至少保留一个稳定 fallback。
-
-### 2.5 迭代 2D：合并 UVC 渲染到 MediaRenderHost
-
-任务边界：
-
-- 保留 UVC device enumeration、Media Foundation source reader、H.264/NV12 media type selection 等输入侧逻辑。
-- 将旧 `SourceReaderD3D11Player` 里的窗口、swap chain、D3D11 video processor、aspect-fit、present、resize、DPI 和渲染日志职责迁到 `MediaRenderHost` / `NearcastVideoRenderer`。
-- 第一版新增一个 UVC source adapter，把 UVC 样本送入 NearCast render，而不是继续由 `App -> MainWindow -> SourceReaderD3D11Player` 独立创建渲染链路。
-- 优先复用 `MediaRenderHost` 已有的 H.264 解码和 D3D11 present 路径；如果 UVC source reader 当前只能稳定输出 DXGI-backed NV12 sample，则先在 `MediaRenderHost` 增加受控的 external NV12 sample present 入口，但不要再复制一套 swap chain。
-- UVC 音频继续走现有 UAC/WASAPI 路径；这一迭代先聚焦视频 render 合并。
-- 保留旧 `SourceReaderD3D11Player` 作为临时 fallback 参数或编译路径，直到 UVC smoke 和 self-test 通过。
-
-验收：
-
-- 默认 `--source uvc` 能通过新 NearCast render 路径显示 self-test 或 UVC 设备画面。
-- `--video-backend self-test`、UVC device smoke、窗口 resize、DPI 缩放、全屏/恢复都走同一套 NearCast window/render 逻辑。
-- HID 和 UVC 的 aspect-fit、黑边、present stats、窗口关闭和 `--no-overlay` 行为一致。
-- 旧 `SourceReaderD3D11Player` fallback 与新路径 A/B 结果可比，日志能明确当前使用的是旧路径还是 `MediaRenderHost` 路径。
-- 新路径稳定后，删除或降级旧 `SourceReaderD3D11Player` 的独立 D3D11 presenter，只保留可复用的 UVC source adapter 逻辑。
+- Hosted 3G：接入 NearCast hosted AirPlay video HWND。
+- Render 3H：合并 UVC 旧渲染逻辑到 `MediaRenderHost`。
 
 ## 六、阶段 3：完成 UI 控制与 UxPlay 模型替换
 
@@ -715,6 +690,27 @@ AirPlay hosted window 验证通过后，再补一个 UVC render 合并迭代。�
 - 在无边框窗口、普通窗口、最大化、类全屏状态下都可用。
 - 不再为了 UI 预留右侧黑边。
 - 控件浮在视频画面上，但不明显遮挡主体内容。
+
+### 3.0 最小窗口显示优先级
+
+AirPlay native window 已经可以运行，阶段 3 的第一步不是立刻改 hosted HWND，而是补最小窗口显示优先级，让当前能力能作为最小版本使用。
+
+任务：
+
+- 定义同一进程内的窗口优先级：PIN/密码提示 > 正在投屏窗口 > 连接/等待窗口 > 后台可发现状态。
+- AirPlay native window 继续由 UxPlay 创建和渲染，但 NearCast 负责记录并协调 show/focus/fullscreen/topmost 语义。
+- HID render window 和 AirPlay native window 不同时抢前台；当前 active source 的窗口优先显示，非 active source 保持后台或隐藏。
+- 密码/PIN 小窗出现时优先显示在当前投屏窗口之上，不被主视频窗口遮挡。
+- sender 停止投屏后，窗口回到待机、隐藏或保持可发现状态的行为要明确写入日志。
+- 保留 UxPlay native window 作为 AirPlay 当前稳定 fallback，不因为后续 UI 改造破坏播放。
+
+验收：
+
+- `--source airplay` 能被发现、连接、显示密码 toast、进入全屏窗口，并在 sender 停止后不残留失焦或置顶异常。
+- HID 和 AirPlay 先后启动/切换时，用户只看到当前 active source 的主要窗口。
+- 关闭窗口、ESC、停止投屏、sender 断开四类路径都有清晰日志。
+- 不要求此时完成 NearCast hosted AirPlay video HWND。
+- 不要求此时完成 UVC render 合并。
 
 ### 3.1 交互行为
 
@@ -915,31 +911,30 @@ NearCast 新增一套原生控件实现，视觉和交互对齐 UxPlay 稳定 UI
 - 只在 UI 状态变化、hover/pressed、resize、DPI 变化时重绘，不按视频帧重绘。
 - 保留 `--no-overlay` 作为性能 A/B 开关。
 - 保留 debug overlay 的入口，但默认产品模式只显示 UxPlay 风格的原生最小控制。
-- 旧 `OverlayControls` 和 `media/render/win32/ui/overlay_controls.inc` 暂时并存，直到新控件通过 HID、UVC 和 AirPlay 验收。
+- 旧 `OverlayControls` 和 `media/render/win32/ui/overlay_controls.inc` 暂时并存，直到新控件先通过 HID 和 AirPlay 验收；UVC 在 Render 3H 后再接入同一控件模型。
 
-#### 3.6.4 先替换 HID/UVC 窗口 UI
+#### 3.6.4 先替换 HID 窗口 UI
 
-先在 HID 路径替换 UI，因为 HID 已经接入 NearCast 原生窗口和 `MediaRenderHost`，验证成本最低。UVC 在迭代 2D 合并到 `MediaRenderHost` 后，使用同一套窗口 UI 做 smoke 验证。
+先在 HID 路径替换 UI，因为 HID 已经接入 NearCast 原生窗口和 `MediaRenderHost`，验证成本最低。UVC 不再作为 UI 替换前置条件；在后置 Render 3H 合并到 `MediaRenderHost` 前，UVC 继续只保留 self-test 和旧路径 smoke。
 
 任务：
 
 - 在 `MediaRenderHost` 中接入新的 `CastUiState`。
-- 用新 `CastOverlayControls` 替换 HID/UVC product overlay 的 mute/stop/fullscreen 控件。
+- 用新 `CastOverlayControls` 替换 HID product overlay 的 mute/stop/fullscreen 控件。
 - debug 模式继续保留 open streams 等诊断按钮，但视觉风格跟随新控件。
 - 确保 stop casting 仍保持当前语义：停止当前流，AXTP session 可继续保持。
 - 确保静音仍然只影响输出，不阻塞音频消费。
 
-HID/UVC UI 验收：
+HID UI 验收：
 
 - 1080p25 连续运行 30 分钟，开启新 UI 无明显性能倒退。
 - `--no-overlay` 和新 UI 的性能差异可量化。
 - 静音、停止、全屏/恢复在窗口、最大化、DPI 缩放下均可用。
-- UVC self-test 和可选设备 smoke 能复用同一套 `CastOverlayControls`；UVC 不支持的 stop/session 能力要禁用或返回 `notApplicable`。
 - 旧按钮可通过编译开关或临时参数回退，直到新 UI 稳定。
 
 #### 3.6.5 再接入 AirPlay UI
 
-AirPlay 先不要为了 UI 替换破坏播放稳定性。顺序应是：先跑通 UxPlay/GStreamer native window 或 NearCast hosted window，再把相同 UI 接入 AirPlay 状态和命令。shared texture 路径因性能问题不进入 NearCast 集成路线。
+AirPlay 先不要为了 UI 替换破坏播放稳定性。当前顺序是先基于已经跑通的 UxPlay/GStreamer native window 接入相同 UI 状态和命令；NearCast hosted video HWND 后移到阶段 3 后置迭代。shared texture 路径因性能问题不进入 NearCast 集成路线。
 
 任务：
 
@@ -960,12 +955,11 @@ AirPlay UI 验收：
 
 #### 3.6.6 清理旧 UI 和文档
 
-新 UI 同时覆盖 HID、UVC 和 AirPlay 后，再清理旧实现。
+新 UI 覆盖 HID 和 AirPlay 后，先清理会影响最小版本的旧实现。UVC UI 清理跟随后置 Render 3H，不阻塞 AirPlay 最小版本。
 
 清理条件：
 
 - HID 新 UI 通过 30 分钟稳定性测试。
-- UVC 新 render path 和新 UI 通过 self-test 与可选设备 smoke。
 - AirPlay 新 UI 通过 discovery、casting、disconnect/reconnect 测试。
 - `--no-overlay` 仍可用。
 - debug 入口仍可用。
@@ -974,9 +968,53 @@ AirPlay UI 验收：
 清理任务：
 
 - 删除或降级旧 `src/ui/OverlayControls` 的使用范围。
-- 合并 `src/ui` 和 `media/render/win32/ui` 中重复的按钮绘制逻辑。
+- 合并 `src/ui` 和 `media/render/win32/ui` 中 HID/AirPlay 已验证路径的重复按钮绘制逻辑。
 - README 更新 UI 行为说明。
 - ROADMAP 中把 “UI overlay 是否共用” 从开放问题移出，改为“共用 UI 模型，按 source 适配命令”。
+
+### 3.7 后置迭代 Hosted 3G：接入 NearCast hosted video HWND
+
+这一迭代从原阶段 2C 后移而来。它不再阻塞 AirPlay native window 最小版本，也不阻塞 UI 控制与 UxPlay 模型替换。目标是在产品逻辑稳定后，再把 AirPlay 视频窗口纳入 NearCast 管理的 hosted HWND，减少窗口生命周期和 UI 分叉。
+
+任务：
+
+- 由 NearCast 创建宿主窗口或 video child HWND。
+- 将 GStreamer `d3d11videosink` 通过 `GstVideoOverlay` 绑定到 NearCast 管理的 video HWND。
+- UxPlay/GStreamer 继续负责协议、解密、解包、解码、clock 和 A/V sync。
+- 不新增 AirPlay decoded-frame presenter。
+- 不走 shared texture。
+- 不把 AirPlay decoded texture 接进 `MediaCore`。
+- 保留 UxPlay native window 作为稳定 fallback，直到 hosted HWND 经过真机和长稳验证。
+
+验收：
+
+- NearCast hosted window 路径下 AirPlay 画面稳定显示。
+- resize、全屏/恢复、DPI 缩放下视频区域正确。
+- 投屏结束后 GStreamer pipeline、video HWND 和相关资源能释放或回到待机。
+- UxPlay native window 和 NearCast hosted video HWND 至少保留一个稳定 fallback。
+- hosted HWND 不导致 AirPlay discovery、密码 toast、连接、断开重连和音频路径倒退。
+
+### 3.8 后置迭代 Render 3H：合并 UVC 渲染到 MediaRenderHost
+
+这一迭代从原阶段 2D 后移而来。UVC/UAC 仍然不是当前发布阻断主线；render 合并属于共享基础设施收敛，应该在 AirPlay 最小版本和 UI 控制路径稳定后进行。
+
+任务边界：
+
+- 保留 UVC device enumeration、Media Foundation source reader、H.264/NV12 media type selection 等输入侧逻辑。
+- 将旧 `SourceReaderD3D11Player` 里的窗口、swap chain、D3D11 video processor、aspect-fit、present、resize、DPI 和渲染日志职责迁到 `MediaRenderHost` / `NearcastVideoRenderer`。
+- 第一版新增一个 UVC source adapter，把 UVC 样本送入 NearCast render，而不是继续由 `App -> MainWindow -> SourceReaderD3D11Player` 独立创建渲染链路。
+- 优先复用 `MediaRenderHost` 已有的 H.264 解码和 D3D11 present 路径；如果 UVC source reader 当前只能稳定输出 DXGI-backed NV12 sample，则先在 `MediaRenderHost` 增加受控的 external NV12 sample present 入口，但不要再复制一套 swap chain。
+- UVC 音频继续走现有 UAC/WASAPI 路径；这一迭代先聚焦视频 render 合并。
+- 保留旧 `SourceReaderD3D11Player` 作为临时 fallback 参数或编译路径，直到 UVC smoke 和 self-test 通过。
+
+验收：
+
+- 默认 `--source uvc` 能通过新 NearCast render 路径显示 self-test 或 UVC 设备画面。
+- `--video-backend self-test`、UVC device smoke、窗口 resize、DPI 缩放、全屏/恢复都走同一套 NearCast window/render 逻辑。
+- HID 和 UVC 的 aspect-fit、黑边、present stats、窗口关闭和 `--no-overlay` 行为一致。
+- UVC self-test 和可选设备 smoke 能复用同一套 `CastOverlayControls`；UVC 不支持的 stop/session 能力要禁用或返回 `notApplicable`。
+- 旧 `SourceReaderD3D11Player` fallback 与新路径 A/B 结果可比，日志能明确当前使用的是旧路径还是 `MediaRenderHost` 路径。
+- 新路径稳定后，删除或降级旧 `SourceReaderD3D11Player` 的独立 D3D11 presenter，只保留可复用的 UVC source adapter 逻辑。
 
 ## 七、阶段 4：统一 WebSocket ControlPlane（UI 稳定后）
 
@@ -1339,7 +1377,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - 静音、停止投屏、断开重连、进程退出都能从日志判断阶段和结果。
 - AirPlay 卡顿、黑屏、断开能从日志看出发生在 discovery、RAOP、GStreamer、native HWND、video sink present 还是 control。
 
-细节 C（对应主线 AirPlay 2C）：接入 NearCast hosted video HWND。
+细节 C（对应阶段 3 后置 Hosted 3G）：接入 NearCast hosted video HWND。
 
 - 由 NearCast 创建宿主窗口或 video child HWND，将 GStreamer `d3d11videosink` 通过 `GstVideoOverlay` 绑定到 NearCast 管理的 video HWND。
 - UxPlay/GStreamer 继续负责 AirPlay 协议、解密、解包、解码和 A/V sync。
@@ -1353,18 +1391,18 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - 断开投屏后 GStreamer pipeline、video HWND 和相关窗口资源能释放或回到待机。
 - UxPlay native window 路径和 NearCast hosted video HWND 路径至少保留一个稳定 fallback。
 
-细节 D（对应主线 UI 3A 到 3E）：统一 HID/UVC/AirPlay 产品 UI。
+细节 D（对应主线 MVP 3A 到 UI 3F）：统一 HID/AirPlay 产品 UI，UVC 跟随后置 Render 3H 接入。
 
-- AirPlay 播放链路稳定后，再按阶段 3 的 UI 路线落地。
+- AirPlay native window 播放链路稳定后，先按阶段 3 的 UI 路线落地；hosted HWND 不再作为 UI 前置条件。
 - 先审计 UxPlay 稳定 UI 的窗口生命周期、控制条、PIN、状态提示、DPI 和性能影响。
-- 抽象 `CastUiState` / `CastUiCommand`，让 HID、UVC 和 AirPlay 共用 UI 状态模型。
+- 抽象 `CastUiState` / `CastUiCommand`，让 HID 和 AirPlay 先共用 UI 状态模型；UVC 在 Render 3H 后接入同一模型。
 - 使用 NearCast 原生 Win32/Direct2D/GDI 复刻 UxPlay 风格控制条、状态提示和 PIN 小窗，不引入 WebView2 overlay。
-- 先替换 HID/UVC product overlay，再接入 AirPlay UI；期间保留旧 UI 和 `--no-overlay` 回退。
+- 先替换 HID product overlay，再接入 AirPlay UI；期间保留旧 UI 和 `--no-overlay` 回退。
 
 细节 D 验收：
 
-- AirPlay、HID、UVC 使用一致的 NearCast 窗口视觉和基础控制。
-- 静音按钮能控制 HID/UVC 本地静音和 AirPlay mirror audio。
+- AirPlay 和 HID 使用一致的 NearCast 窗口视觉和基础控制；UVC 在 Render 3H 后接入。
+- 静音按钮能控制 HID 本地静音和 AirPlay mirror audio；UVC 在 Render 3H 后补齐。
 - 停止按钮能停止当前投屏但不必退出整个进程。
 - PIN 小窗能跟随 UxPlay PIN required/accepted/hidden 事件正确显示和隐藏。
 - UI 接入后，AirPlay 原播放稳定性没有倒退。
@@ -1515,15 +1553,16 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 
 ### P1：重要
 
-- 完成 NearCast hosted video HWND 路径，把 GStreamer `d3d11videosink` 通过 `GstVideoOverlay` 绑定到 NearCast 管理的 video HWND。
+- 补最小窗口显示优先级，让 AirPlay native window、HID render window、PIN/密码提示和待机状态有确定 show/focus/topmost 规则。
 - 将 AirPlay 模式接入 nearcast 日志、CLI、打包和基础运行指标。
 - 确认 AirPlay 模式的 GStreamer/Bonjour/OpenSSL/libplist 运行时依赖打包完整。
 - 建立 UxPlay 当前行为和稳定 UI 基线。
 - 审计 UxPlay 当前稳定 UI 的窗口生命周期、控制条、PIN、状态提示、DPI 和性能影响。
-- 在 UI 开工前完成 UVC render 2D：把 `SourceReaderD3D11Player` 的独立 D3D11 presenter 合并到 `MediaRenderHost`，旧路径只保留显式 fallback。
-- 抽象 `CastUiState` / `CastUiCommand`，让 HID、UVC 和 AirPlay 共用 UI 状态模型。
+- 抽象 `CastUiState` / `CastUiCommand`，让 HID 和 AirPlay 先共用 UI 状态模型；UVC 在 Render 3H 后接入。
 - 用 Win32/Direct2D/GDI 原生路径实现 UxPlay 风格控制条、状态提示和 PIN 小窗，不引入旧 Electron demo 或 WebView2 overlay。
-- 先替换 HID/UVC product overlay，再接入 AirPlay UI，期间保留 `--no-overlay` 和旧 UI 回退开关。
+- 先替换 HID product overlay，再接入 AirPlay UI，期间保留 `--no-overlay` 和旧 UI 回退开关。
+- UI 控制与 UxPlay 模型替换稳定后，完成 NearCast hosted video HWND 路径，把 GStreamer `d3d11videosink` 通过 `GstVideoOverlay` 绑定到 NearCast 管理的 video HWND。
+- UI 控制与 AirPlay 最小版本稳定后，再做 Render 3H：把 `SourceReaderD3D11Player` 的独立 D3D11 presenter 合并到 `MediaRenderHost`，旧路径只保留显式 fallback。
 
 ### P2：后续增强
 
@@ -1549,7 +1588,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - `fps=0` 应该表示不限制，还是非法参数？
 - 手动 fps cap 时，应该在解码前丢帧还是解码后丢帧？
 - 关键帧请求在不同发射端协议下应该如何实现？
-- UVC render 2D 首版应该优先复用 H.264 access-unit 进入 `MediaRenderHost`，还是先增加 external NV12 sample present 入口承接现有 SourceReader 输出？
+- Render 3H 首版应该优先复用 H.264 access-unit 进入 `MediaRenderHost`，还是先增加 external NV12 sample present 入口承接现有 SourceReader 输出？
 - AirPlay native/hosted window 阶段的 `FlowActuator` 首版应该优先控制 GStreamer queue leaky 策略、sink/window 生命周期，还是只暴露状态观测和 stop/mute/fullscreen 等确定能力？
 - UxPlay 的全局状态要拆到什么粒度，才能安全封装进 `AirPlayReceiverHost`？
 
@@ -1565,17 +1604,18 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 6. 按 `feature/native-window-overlay` 修正 NearCast AirPlay opt-in 构建：补 runtime wrapper 边界、纳入 `native_window.cpp`、清理 shared texture 假设。
 7. 完成 `--source airplay` 的 MSVC in-process 启动，确认依赖缺失提示和依赖齐全时链接结果。
 8. 先用 UxPlay native window 跑通 AirPlay discovery、RAOP 连接、4 位数字 password auth、音频开关、停止投屏和 1080p 镜像播放。
-9. 记录 UxPlay native window/UI 基线，明确旧 Electron demo 和 WebView2 overlay 都只做参考，不作为 NearCast 实现路径。
-10. 用 `GstVideoOverlay` 把 AirPlay 画面接到 NearCast 宿主 video HWND，验证 native/hosted window 路径稳定。
-11. 合并 UVC 旧渲染路径：保留 source reader 输入适配，把窗口、swap chain、D3D11 present、aspect-fit、stats 和 overlay 生命周期迁到 `MediaRenderHost`。
-12. 用 self-test 和可选 UVC 设备 smoke 验证 UVC 新 render path；旧 `SourceReaderD3D11Player` 只保留显式 fallback。
-13. AirPlay 播放和 NearCast render 底座稳定后，审计 UxPlay 当前行为、性能和稳定 UI 基线。
-14. 抽象 `CastUiState` / `CastUiCommand`，把 UI 状态从 HID/UVC/AirPlay 具体实现中拆出来。
-15. 原生实现 UxPlay 风格控制条、状态提示和 PIN 小窗，先替换 HID/UVC product overlay 并验证 DPI、命中测试和 `--no-overlay` 性能 A/B。
-16. 将同一套 UxPlay 风格原生 UI 接入 AirPlay，覆盖静音、停止投屏、全屏/恢复和 PIN 小窗。
-17. AirPlay hosted window 和统一 UI 稳定后，建立跨 source 的 WebSocket `ControlPlane`，统一 `ControlSnapshot`、`ControlCommand`、`ControlCapability`、`ControlEvent`。
-18. 把状态、PIN/auth、client、音频、窗口/UI、视频和 flow 状态接入 `nearcast.getStatus`、`nearcast.getPinStatus`、`nearcast.subscribeEvents`。
-19. 在 `ControlPlane` 下建立 `FlowPolicy`、`FlowSnapshot`、`FlowActuator`，把 `nearcast.setRenderFps` / `nearcast.setFlowPolicy` 接到 HID、UVC 和 AirPlay native/hosted window 路径。
-20. 验证统一控制面和流控：HID 走 `MediaCore`，UVC 走合并后的 `MediaRenderHost`，AirPlay 先走 UxPlay control、GStreamer queue/sink、hosted video HWND 和 NearCast native overlay 状态；unsupported/notApplicable 控制项有结构化返回。
-21. 将 AirPlay 模式接入 nearcast 日志、status、打包和 CI。
-22. UVC/UAC 产品优先级仍只做 self-test 和可选设备 smoke；除非发现共享基础设施崩溃，否则不阻断 HID/AirPlay 版本推进。
+9. 补最小窗口显示优先级：AirPlay native window、HID render window、PIN/密码提示和待机状态有确定 show/focus/topmost 规则。
+10. 记录 UxPlay native window/UI 基线，明确旧 Electron demo 和 WebView2 overlay 都只做参考，不作为 NearCast 实现路径。
+11. 抽象 `CastUiState` / `CastUiCommand`，先把 HID 和 AirPlay UI 状态从具体实现中拆出来。
+12. 原生实现 UxPlay 风格控制条、状态提示和 PIN 小窗，先替换 HID product overlay 并验证 DPI、命中测试和 `--no-overlay` 性能 A/B。
+13. 将同一套 UxPlay 风格原生 UI 接入 AirPlay native window 模式，覆盖静音、停止投屏、全屏/恢复和 PIN 小窗。
+14. HID 和 AirPlay 最小 UI 稳定后，清理会影响最小版本的旧 overlay 和重复绘制逻辑。
+15. UI 控制与 UxPlay 模型替换稳定后，用 `GstVideoOverlay` 把 AirPlay 画面接到 NearCast hosted video HWND，验证 native/hosted window fallback 路径稳定。
+16. Hosted HWND 验证后，再合并 UVC 旧渲染路径：保留 source reader 输入适配，把窗口、swap chain、D3D11 present、aspect-fit、stats 和 overlay 生命周期迁到 `MediaRenderHost`。
+17. 用 self-test 和可选 UVC 设备 smoke 验证 UVC 新 render path；旧 `SourceReaderD3D11Player` 只保留显式 fallback。
+18. AirPlay hosted window、统一 UI 和 UVC render 合并稳定后，建立跨 source 的 WebSocket `ControlPlane`，统一 `ControlSnapshot`、`ControlCommand`、`ControlCapability`、`ControlEvent`。
+19. 把状态、PIN/auth、client、音频、窗口/UI、视频和 flow 状态接入 `nearcast.getStatus`、`nearcast.getPinStatus`、`nearcast.subscribeEvents`。
+20. 在 `ControlPlane` 下建立 `FlowPolicy`、`FlowSnapshot`、`FlowActuator`，把 `nearcast.setRenderFps` / `nearcast.setFlowPolicy` 接到 HID、UVC 和 AirPlay native/hosted window 路径。
+21. 验证统一控制面和流控：HID 走 `MediaCore`，UVC 走合并后的 `MediaRenderHost`，AirPlay 先走 UxPlay control、GStreamer queue/sink、hosted video HWND 和 NearCast native overlay 状态；unsupported/notApplicable 控制项有结构化返回。
+22. 将 AirPlay 模式接入 nearcast 日志、status、打包和 CI。
+23. UVC/UAC 产品优先级仍只做 self-test 和可选设备 smoke；除非发现共享基础设施崩溃，否则不阻断 HID/AirPlay 版本推进。

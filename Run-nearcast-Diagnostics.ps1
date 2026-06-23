@@ -2,10 +2,16 @@
 param(
     [string]$ExePath = "",
     [string[]]$AppArgs = @(),
+    [switch]$AirPlay,
+    [string]$GStreamerRoot = "",
+    [string]$DnssdRoot = "",
+    [string]$VcpkgRoot = "",
+    [string]$VcpkgTriplet = "x64-windows",
     [int]$ObserveSeconds = 10,
     [string]$DumpDirectory = "",
     [switch]$NoDumpSetup,
     [switch]$Wait,
+    [switch]$StopAfterObservation,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$RemainingArgs
 )
@@ -77,6 +83,94 @@ function Get-ExistingFile {
     }
 
     return $null
+}
+
+function Get-ExistingFileByPattern {
+    param(
+        [string[]]$Patterns,
+        [string[]]$Directories
+    )
+
+    foreach ($directory in $Directories) {
+        if ([string]::IsNullOrWhiteSpace($directory) -or -not (Test-Path -LiteralPath $directory -PathType Container)) {
+            continue
+        }
+
+        foreach ($pattern in $Patterns) {
+            try {
+                $match = Get-ChildItem -LiteralPath $directory -Filter $pattern -File -ErrorAction SilentlyContinue |
+                    Select-Object -First 1
+                if ($match) {
+                    return $match.FullName
+                }
+            } catch {
+            }
+        }
+    }
+
+    return $null
+}
+
+function Get-FirstExistingDirectory {
+    param([string[]]$Candidates)
+
+    foreach ($candidate in $Candidates) {
+        if ([string]::IsNullOrWhiteSpace($candidate)) {
+            continue
+        }
+
+        try {
+            if (Test-Path -LiteralPath $candidate -PathType Container) {
+                return (Resolve-Path -LiteralPath $candidate).ProviderPath
+            }
+        } catch {
+        }
+    }
+
+    return ""
+}
+
+function Add-UniquePathDirectory {
+    param(
+        [System.Collections.Generic.List[string]]$Directories,
+        [string]$Directory
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Directory)) {
+        return
+    }
+
+    try {
+        if (Test-Path -LiteralPath $Directory -PathType Container) {
+            $resolved = (Resolve-Path -LiteralPath $Directory).ProviderPath
+            if (-not $Directories.Contains($resolved)) {
+                $Directories.Add($resolved)
+            }
+        }
+    } catch {
+    }
+}
+
+function Test-AirPlayLaunch {
+    param(
+        [bool]$ExplicitAirPlay,
+        [string[]]$Arguments
+    )
+
+    if ($ExplicitAirPlay) {
+        return $true
+    }
+
+    for ($i = 0; $i -lt $Arguments.Count; ++$i) {
+        if ($Arguments[$i] -ieq "--source" -and $i + 1 -lt $Arguments.Count -and $Arguments[$i + 1] -ieq "airplay") {
+            return $true
+        }
+        if ($Arguments[$i] -imatch '^--source=airplay$') {
+            return $true
+        }
+    }
+
+    return $false
 }
 
 function Get-SearchDirectories {
@@ -337,17 +431,24 @@ if ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
     $AppArgs = @($AppArgs) + @($RemainingArgs)
 }
 
+$airPlayLaunch = Test-AirPlayLaunch -ExplicitAirPlay:$AirPlay.IsPresent -Arguments $AppArgs
+
 $scriptStart = Get-Date
 Write-Launcher ("diagnostic launch started at {0:O}" -f $scriptStart)
 Write-Launcher ("PowerShell={0} Is64BitProcess={1} User={2}\{3}" -f $PSVersionTable.PSVersion, [Environment]::Is64BitProcess, $env:USERDOMAIN, $env:USERNAME)
 Write-Launcher ("OS={0} Is64BitOS={1}" -f [Environment]::OSVersion.VersionString, [Environment]::Is64BitOperatingSystem)
 Write-Launcher ("cwd={0}" -f (Get-Location).ProviderPath)
 Write-Launcher ("script={0}" -f $PSCommandPath)
+Write-Launcher ("airPlayMode={0}" -f $airPlayLaunch)
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $ExePath = Join-Path $PSScriptRoot "nearcast.exe"
     if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
-        $ExePath = Join-Path (Get-Location).ProviderPath "build\Release\nearcast.exe"
+        if ($airPlayLaunch) {
+            $ExePath = Join-Path (Get-Location).ProviderPath "build-airplay\Release\nearcast.exe"
+        } else {
+            $ExePath = Join-Path (Get-Location).ProviderPath "build\Release\nearcast.exe"
+        }
     }
 }
 
@@ -377,6 +478,60 @@ if ($NoDumpSetup) {
     Enable-LocalDumps -ExeName (Split-Path -Leaf $resolvedExe) -Directory $dumpDirectoryPath
 }
 
+if ($airPlayLaunch) {
+    $resolvedGStreamerRoot = Get-FirstExistingDirectory -Candidates @(
+        $GStreamerRoot,
+        $env:GSTREAMER_1_0_ROOT_MSVC_X86_64,
+        "D:\GitDeps\gstreamer\1.0\msvc_x86_64",
+        "C:\gstreamer\1.0\msvc_x86_64"
+    )
+    $resolvedDnssdRoot = Get-FirstExistingDirectory -Candidates @(
+        $DnssdRoot,
+        $env:DNSSD_ROOT_DIR,
+        "D:\GitDeps\dnssd",
+        "C:\Program Files\Bonjour SDK"
+    )
+    $resolvedVcpkgRoot = Get-FirstExistingDirectory -Candidates @(
+        $VcpkgRoot,
+        $env:NEARCAST_VCPKG_ROOT,
+        $env:VCPKG_ROOT,
+        "D:\GitRepos\vcpkg",
+        "C:\vcpkg",
+        "D:\vcpkg"
+    )
+
+    Write-Launcher ("AirPlay GStreamerRoot={0}" -f ($(if ($resolvedGStreamerRoot) { $resolvedGStreamerRoot } else { "<not-found>" })))
+    Write-Launcher ("AirPlay DnssdRoot={0}" -f ($(if ($resolvedDnssdRoot) { $resolvedDnssdRoot } else { "<not-found>" })))
+    Write-Launcher ("AirPlay VcpkgRoot={0} triplet={1}" -f ($(if ($resolvedVcpkgRoot) { $resolvedVcpkgRoot } else { "<not-found>" }), $VcpkgTriplet))
+
+    $airPlayPathDirectories = New-Object System.Collections.Generic.List[string]
+    if ($resolvedGStreamerRoot) {
+        Add-UniquePathDirectory -Directories $airPlayPathDirectories -Directory (Join-Path $resolvedGStreamerRoot "bin")
+    }
+    if ($resolvedDnssdRoot) {
+        Add-UniquePathDirectory -Directories $airPlayPathDirectories -Directory (Join-Path $resolvedDnssdRoot "Bin")
+        Add-UniquePathDirectory -Directories $airPlayPathDirectories -Directory $resolvedDnssdRoot
+        $dnssdDll = Join-Path $resolvedDnssdRoot "Bin\dnssd.dll"
+        if (Test-Path -LiteralPath $dnssdDll -PathType Leaf) {
+            $env:NEARCAST_DNSSD_DLL = (Resolve-Path -LiteralPath $dnssdDll).ProviderPath
+            Write-Launcher ("AirPlay NEARCAST_DNSSD_DLL={0}" -f $env:NEARCAST_DNSSD_DLL)
+        }
+    }
+    if ($resolvedVcpkgRoot) {
+        Add-UniquePathDirectory -Directories $airPlayPathDirectories -Directory (Join-Path $resolvedVcpkgRoot ("installed\{0}\bin" -f $VcpkgTriplet))
+    }
+
+    if ($airPlayPathDirectories.Count -gt 0) {
+        $env:PATH = (($airPlayPathDirectories.ToArray() + @($env:PATH)) -join ";")
+        Write-Launcher "AirPlay PATH directories prepended:"
+        foreach ($directory in $airPlayPathDirectories) {
+            Write-Launcher ("  {0}" -f $directory)
+        }
+    } else {
+        Write-Launcher "AirPlay PATH was not changed because no dependency bin directories were found."
+    }
+}
+
 $searchDirectories = Get-SearchDirectories -ExeDirectory $exeDirectory
 $dependencyNames = @(
     "vcruntime140.dll",
@@ -397,6 +552,38 @@ foreach ($dependencyName in $dependencyNames) {
         Write-Launcher ("dependency OK: {0} -> {1}" -f $dependencyName, $found)
     } else {
         Write-Launcher ("dependency MISSING: {0}" -f $dependencyName)
+    }
+}
+
+if ($airPlayLaunch) {
+    $airPlayDependencyDirectories = New-Object System.Collections.Generic.List[string]
+    if ($airPlayPathDirectories) {
+        foreach ($directory in $airPlayPathDirectories) {
+            Add-UniquePathDirectory -Directories $airPlayDependencyDirectories -Directory $directory
+        }
+    }
+    foreach ($directory in $searchDirectories) {
+        Add-UniquePathDirectory -Directories $airPlayDependencyDirectories -Directory $directory
+    }
+
+    $airPlayDependencyProbes = @(
+        @{ Label = "GStreamer core"; Patterns = @("gstreamer-1.0-0.dll", "libgstreamer-1.0-0.dll") },
+        @{ Label = "GStreamer video"; Patterns = @("gstvideo-1.0-0.dll", "libgstvideo-1.0-0.dll") },
+        @{ Label = "GStreamer app"; Patterns = @("gstapp-1.0-0.dll", "libgstapp-1.0-0.dll") },
+        @{ Label = "GLib"; Patterns = @("glib-2.0-0.dll", "libglib-2.0-0.dll") },
+        @{ Label = "DNSSD"; Patterns = @("dnssd.dll", "dns_sd.dll") },
+        @{ Label = "OpenSSL crypto"; Patterns = @("libcrypto-*.dll", "libcrypto.dll") },
+        @{ Label = "OpenSSL ssl"; Patterns = @("libssl-*.dll", "libssl.dll") },
+        @{ Label = "libplist"; Patterns = @("plist-*.dll", "libplist-*.dll", "plist.dll", "libplist.dll") }
+    )
+
+    foreach ($probe in $airPlayDependencyProbes) {
+        $found = Get-ExistingFileByPattern -Patterns $probe.Patterns -Directories $airPlayDependencyDirectories.ToArray()
+        if ($found) {
+            Write-Launcher ("airplay dependency OK: {0} -> {1}" -f $probe.Label, $found)
+        } else {
+            Write-Launcher ("airplay dependency WARNING: {0} not found by patterns [{1}]" -f $probe.Label, ($probe.Patterns -join ", "))
+        }
     }
 }
 
@@ -446,6 +633,19 @@ if ($process.HasExited) {
 } else {
     Write-Launcher ("process is still running after {0}s; startup did not immediately fail. pid={1}" -f $ObserveSeconds, $process.Id)
     Write-ProcessSnapshot -ProcessId $process.Id
+}
+
+if ($processAliveAfterObservation -and $StopAfterObservation) {
+    Write-Launcher ("launcher cleanup: -StopAfterObservation supplied; force-stopping pid={0}. This is a smoke cleanup, not product shutdown validation." -f $process.Id)
+    try {
+        Stop-Process -Id $process.Id -Force -ErrorAction Stop
+        $process.WaitForExit()
+        $process.Refresh()
+        Write-Launcher ("launcher cleanup complete: exitCode={0}" -f (Format-ExitCode -ExitCode $process.ExitCode))
+        $processAliveAfterObservation = $false
+    } catch {
+        Write-Launcher ("launcher cleanup failed: {0}" -f $_.Exception.Message)
+    }
 }
 
 Start-Sleep -Seconds 2

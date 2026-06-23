@@ -50,7 +50,7 @@
 - HID 已有局部 WebSocket JSON-RPC control bridge，但它暴露的是 AXTP 标准 media control，例如 open/close stream 和 request keyframe；还不是 NearCast 统一 `nearcast.*` control plane。
 - UVC/UAC 路径保留为诊断和 smoke，不再是当前发布阻断主线；但它的旧 `App -> MainWindow -> SourceReaderD3D11Player` 渲染实现尚未合并到 `MediaRenderHost`，后续需要作为 render 底座统一项处理。
 - AirPlay 入口、CLI 参数和 `AirPlayReceiverHost` 生命周期骨架已经存在；2A 已完成对齐 `feature/native-window-overlay` 分支：runtime wrapper 放在 NearCast 侧，UxPlay 暴露最小 embedded entry point，`native_window.cpp` 已纳入 opt-in renderer target。本机已通过 opt-in configure/build/test 和 runtime smoke。
-- `third_party/uxplay` 已切到 `feature/native-window-overlay` 派生的本地分支；NearCast 已完成 AirPlay opt-in 构建，但尚未完成 iPhone/macOS 发现、RAOP 连接、GStreamer `d3d11videosink` native window 镜像播放验证。
+- `third_party/uxplay` 已切到 `feature/native-window-overlay` 派生的本地分支；NearCast 已完成 AirPlay opt-in 构建，并在 2B 建立了 UxPlay native window 的启动诊断、DNSSD/RAOP/GStreamer/native HWND 关键日志和 smoke 路径。本机 12 秒 smoke 已确认 runtime 保持运行、DNSSD RAOP/AirPlay 注册成功、`d3d11videosink_h264` 绑定到 UxPlay native video HWND、无 crash dump。iPhone/macOS 发现、RAOP 连接、GStreamer `d3d11videosink` native window 镜像播放仍需真机补验。
 - UI 方面，仓库里仍是旧 NearCast overlay：`src/ui/OverlayControls.*` 和 `src/media/render/win32/ui/overlay_controls.inc` 两套原生实现并存；`CastUiState`、`CastUiCommand`、`CastOverlayControls`、`CastPinWindow` 尚未实现。
 - 统一 WebSocket `ControlPlane` 尚未实现；PIN/auth、session、window/UI、AirPlay status 和 flow policy 还没有通过统一 NearCast API 暴露给外部软件。
 
@@ -75,7 +75,7 @@
 0. 基线保护：默认构建保持 `NEARCAST_ENABLE_AIRPLAY_UXPLAY=OFF`，HID tests 继续通过。
 1. HID 收尾：补 checkpoint、stop casting、窗口关闭、sender 断开和 30 分钟长稳。
 2. AirPlay 2A：修正 `feature/native-window-overlay` 的 opt-in MSVC 构建，补 runtime wrapper 边界，纳入 `native_window.cpp`。
-3. AirPlay 2B：先用 UxPlay 自己的 native window 跑通发现、连接、PIN/password、音频、停止投屏和镜像播放。
+3. AirPlay 2B：先用 UxPlay 自己的 native window 跑通发现、连接、4 位数字 password auth、音频、停止投屏和镜像播放。
 4. AirPlay 2C：再把 GStreamer `d3d11videosink` 绑定到 NearCast 管理的 hosted video HWND，验证 resize、DPI、全屏和资源释放。
 5. Render 2D：把 UVC 的旧 `SourceReaderD3D11Player` 渲染逻辑合并到 `MediaRenderHost`，保留旧路径作为临时 fallback。
 6. UI 3A：审计 UxPlay 当前稳定 UI，只记录视觉、状态、PIN、窗口生命周期和性能影响。
@@ -319,16 +319,16 @@ build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --ai
 ```bat
 build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast
 build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-pin 1234
-build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-password "password"
+build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-password 1234
 build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-no-audio
 build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-video-sink d3d11videosink --airplay-debug
 ```
 
 验证点：
 
-- 无 PIN 模式可以连接并出画面。
-- PIN 模式可以弹出/显示认证流程并连接。
-- password 模式可以认证连接。
+- 默认 4 位数字 password 模式可以连接并出画面。
+- `--airplay-password 1234` 显式 password 模式可以认证连接。
+- `--airplay-pin 1234` 作为 NearCast 兼容别名也能映射到 UxPlay `-pw`。
 - 默认音频可播放。
 - `--airplay-no-audio` 后视频正常，音频不播放。
 - 日志能看到 client connect/disconnect、首个 video stream、首个 audio stream。
@@ -347,7 +347,7 @@ AirPlay 通过标准：
 - 能被 iPhone/macOS 发现。
 - 能连接并显示 1080p 镜像。
 - 音频默认可用，`--airplay-no-audio` 生效。
-- PIN/password 至少一种认证路径通过，最终目标是两者都通过。
+- `--airplay-password 1234` 主认证路径通过；`--airplay-pin 1234` 作为 NearCast 兼容别名也能映射到 UxPlay `-pw`。
 - 断开、关闭进程、再次启动不会残留端口。
 - nearcast 日志足够判断失败阶段：依赖加载、GStreamer init、DNSSD 注册、RAOP 启动、client 连接、首帧、音频。
 
@@ -611,6 +611,12 @@ AirPlay hosted window 验证通过后，再补一个 UVC render 合并迭代。�
 - 依赖齐全环境下的 opt-in AirPlay MSVC 构建通过。
 - `nearcast.exe --source airplay` 能进入 embedded UxPlay runtime，并输出 native Windows video window 启动日志。
 
+2B 已建立诊断和验证路径，并完成本机 runtime smoke：
+
+- `Run-nearcast-Diagnostics.ps1 -AirPlay` 能为 AirPlay smoke 预置 GStreamer、DNSSD 和 vcpkg runtime `PATH`，并打印关键 DLL 探测结果。
+- NearCast/UxPlay 日志能覆盖 runtime 模式、DNSSD 初始化、DNSSD RAOP/AirPlay 注册成功、RAOP 端口、native HWND 和 `GstVideoOverlay` sink 绑定。
+- 本机 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -AirPlay ... -ObserveSeconds 12 -StopAfterObservation` 已通过；进程在观察窗口内保持运行，脚本清理后没有新增 crash dump。
+
 但当前还没完成：
 
 - iPhone/macOS discovery、RAOP 连接和镜像播放验证。
@@ -640,11 +646,12 @@ AirPlay hosted window 验证通过后，再补一个 UVC render 合并迭代。�
 - 不接 NearCast 主窗口。
 - 不替换 UI。
 - 不新增统一 WebSocket。
-- 只验证 DNSSD/Bonjour、RAOP、PIN/password、音频开关、stop/shutdown、断开重连。
+- 只验证 DNSSD/Bonjour、RAOP、4 位数字 password auth、音频开关、stop/shutdown、断开重连。
 - 记录 UxPlay 自带 WebView2 overlay 的视觉和交互，但只作为后续原生 UI 复刻参考。
 
 验收：
 
+- 诊断和 smoke 路径已建立，本机 12 秒 runtime smoke 已通过；真机发现、连接和播放结果需要按 3.5 实测矩阵补录。
 - iPhone/macOS 能发现 NearCast AirPlay receiver。
 - 能连接并显示 1080p 镜像。
 - `d3d11videosink` + `GstVideoOverlay` + UxPlay native `video_hwnd` 稳定显示。
@@ -1147,7 +1154,7 @@ AirPlay UI 验收：
 nearcast.exe --source airplay
 nearcast.exe --source airplay --airplay-name nearcast
 nearcast.exe --source airplay --airplay-name nearcast --airplay-pin 1234
-nearcast.exe --source airplay --airplay-password "password"
+nearcast.exe --source airplay --airplay-password 1234
 nearcast.exe --source airplay --airplay-no-audio
 nearcast.exe --source airplay --airplay-video-sink d3d11videosink
 nearcast.exe --source airplay --airplay-ws-port 7011
@@ -1320,7 +1327,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 细节 B（对应主线 AirPlay 2B）：验证 UxPlay 原生 AirPlay 发现、连接和 native window 渲染。
 
 - 第一版使用 UxPlay 自己的 native window 行为，不接 NearCast 主窗口，不改 UI，不做 unified WebSocket。
-- 验证 DNSSD/Bonjour advertising、RAOP session、PIN/password、音频开关、stop/shutdown、断开重连。
+- 验证 DNSSD/Bonjour advertising、RAOP session、4 位数字 password auth、音频开关、stop/shutdown、断开重连。
 - 验证 `d3d11videosink` + `GstVideoOverlay` + UxPlay native `video_hwnd` 能稳定显示。
 - UxPlay 自带 WebView2 overlay 只作为基线观察对象，用来记录视觉、状态、PIN 和按钮语义；不作为 NearCast UI 实现目标。
 
@@ -1328,7 +1335,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 
 - iPhone/macOS 能发现 NearCast AirPlay receiver。
 - 能连接并显示 1080p 镜像，至少连续运行 10 分钟无崩溃和明显资源泄漏。
-- PIN/password 至少一条认证路径通过，最终两条都通过。
+- `--airplay-password 1234` 主认证路径通过；`--airplay-pin 1234` 作为 NearCast 兼容别名也能映射到 UxPlay `-pw`。
 - 静音、停止投屏、断开重连、进程退出都能从日志判断阶段和结果。
 - AirPlay 卡顿、黑屏、断开能从日志看出发生在 discovery、RAOP、GStreamer、native HWND、video sink present 还是 control。
 
@@ -1557,7 +1564,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 5. 完成 HID 1080p25 30 分钟长稳测试，并把 stop casting、窗口关闭、sender 断开跑通。
 6. 按 `feature/native-window-overlay` 修正 NearCast AirPlay opt-in 构建：补 runtime wrapper 边界、纳入 `native_window.cpp`、清理 shared texture 假设。
 7. 完成 `--source airplay` 的 MSVC in-process 启动，确认依赖缺失提示和依赖齐全时链接结果。
-8. 先用 UxPlay native window 跑通 AirPlay discovery、RAOP 连接、PIN/password、音频开关、停止投屏和 1080p 镜像播放。
+8. 先用 UxPlay native window 跑通 AirPlay discovery、RAOP 连接、4 位数字 password auth、音频开关、停止投屏和 1080p 镜像播放。
 9. 记录 UxPlay native window/UI 基线，明确旧 Electron demo 和 WebView2 overlay 都只做参考，不作为 NearCast 实现路径。
 10. 用 `GstVideoOverlay` 把 AirPlay 画面接到 NearCast 宿主 video HWND，验证 native/hosted window 路径稳定。
 11. 合并 UVC 旧渲染路径：保留 source reader 输入适配，把窗口、swap chain、D3D11 present、aspect-fit、stats 和 overlay 生命周期迁到 `MediaRenderHost`。

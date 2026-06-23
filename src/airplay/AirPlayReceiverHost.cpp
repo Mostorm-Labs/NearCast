@@ -22,9 +22,9 @@ const wchar_t* SetText(const std::wstring& value)
 }
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-bool IsValidPin(const std::wstring& value)
+bool IsFourDigitCode(const std::wstring& value)
 {
-    if (value.empty() || value.size() > 4) {
+    if (value.size() != 4) {
         return false;
     }
     for (const wchar_t ch : value) {
@@ -120,28 +120,38 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
         options_.debug ? L"true" : L"false");
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-    if (!options_.pin.empty() && !IsValidPin(options_.pin)) {
-        Log::Write(L"Invalid --airplay-pin value. PIN must be 1 to 4 decimal digits.");
+    if (!options_.pin.empty() && !IsFourDigitCode(options_.pin)) {
+        Log::Write(L"Invalid --airplay-pin value. The compatibility PIN must be exactly 4 decimal digits and is mapped to UxPlay -pw.");
         return E_INVALIDARG;
     }
     if (!options_.pin.empty() && !options_.password.empty()) {
         Log::Write(L"Invalid AirPlay options. --airplay-pin and --airplay-password cannot be used together.");
         return E_INVALIDARG;
     }
-    if (!options_.password.empty() && options_.password.size() < 4) {
-        Log::Write(L"Invalid --airplay-password value. Password must be at least 4 characters for UxPlay.");
+    if (!options_.password.empty() && !IsFourDigitCode(options_.password)) {
+        Log::Write(L"Invalid --airplay-password value. UxPlay password auth must use exactly 4 decimal digits.");
         return E_INVALIDARG;
     }
 
+    const std::wstring effectivePassword =
+        !options_.password.empty() ? options_.password :
+        !options_.pin.empty() ? options_.pin :
+        L"1234";
+
     UxPlayRuntimeOptions runtimeOptions;
     runtimeOptions.name = WideToUtf8(options_.name);
-    runtimeOptions.pin = WideToUtf8(options_.pin);
-    runtimeOptions.password = WideToUtf8(options_.password);
+    runtimeOptions.password = WideToUtf8(effectivePassword);
     runtimeOptions.videoSink = WideToUtf8(options_.videoSink);
     runtimeOptions.websocketPort = static_cast<std::uint16_t>(options_.websocketPort);
     runtimeOptions.enableAudio = options_.enableAudio;
     runtimeOptions.debug = options_.debug;
     runtimeOptions.logCallback = UxPlayLogCallback;
+
+    Log::Write(
+        L"AirPlay 2B runtime mode: UxPlay native window=enabled, videoSink='%s', "
+        L"auth=UxPlay password(4-digit), noHostNameSuffix=enabled, fullscreen=enabled, "
+        L"nohold=enabled, sharedTexture=disabled, NearCast hosted HWND=disabled.",
+        options_.videoSink.c_str());
 
     runtime_ = std::make_unique<UxPlayRuntime>();
     const HRESULT startHr = runtime_->Start(runtimeOptions);

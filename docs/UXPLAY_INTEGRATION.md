@@ -20,7 +20,9 @@ Current status:
 - Default `nearcast` builds keep AirPlay disabled and do not require GStreamer, OpenSSL, libplist, or Bonjour.
 - `nearcast --source airplay` is still a scaffold unless the app is configured with `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON`.
 - The NearCast AirPlay CMake adapter now targets `feature/native-window-overlay`: the runtime wrapper lives in `src/airplay`, UxPlay exposes a minimal embedded entry point, and `renderers/native_window.cpp` is part of the opt-in renderer target.
-- The opt-in MSVC build now configures, links `nearcast.exe`, passes the current tests, and enters the embedded UxPlay runtime on this machine. The next integration slice is to validate real AirPlay discovery, RAOP connection, and `d3d11videosink` + `GstVideoOverlay` native-window rendering before changing NearCast UI or adding a unified control plane.
+- The opt-in MSVC build now configures, links `nearcast.exe`, passes the current tests, and enters the embedded UxPlay runtime on this machine.
+- The 2B native-window slice adds the minimum diagnostics needed to validate real AirPlay discovery, RAOP connection, and `d3d11videosink` + `GstVideoOverlay` native-window rendering before changing NearCast UI or adding a unified control plane.
+- The 2B local smoke path passes on this machine: the app stays running for the observation window, no crash dump is produced, DNSSD RAOP/AirPlay registrations report success, and the GStreamer sink binds to the UxPlay native video HWND. Real-device discovery, connection, authentication, audio, and stability results still need manual recording.
 
 Local opt-in dependency layout verified on the current Windows dev machine:
 
@@ -34,6 +36,41 @@ Opt-in configure command:
 ```text
 cmake -S . -B build-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
 ```
+
+2B native-window smoke command:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -AirPlay -ExePath .\build-airplay\Release\nearcast.exe -ObserveSeconds 12 -StopAfterObservation --log --source airplay --airplay-name nearcast --airplay-video-sink d3d11videosink --airplay-debug
+```
+
+The AirPlay launcher mode prepends the GStreamer `bin`, DNSSD `Bin`, and vcpkg `installed\<triplet>\bin` directories to `PATH` for the launched process. Explicit `-GStreamerRoot`, `-DnssdRoot`, `-VcpkgRoot`, and `-VcpkgTriplet` values override environment and local defaults.
+
+NearCast launches the embedded UxPlay runtime with these product defaults:
+
+- `-n <airplay-name>`: sourced from `--airplay-name`, defaulting to `nearcast` until a product configuration source is wired in.
+- `-pw <4-digit-code>`: UxPlay password authentication. The default code is `1234`; `--airplay-password` overrides it, and `--airplay-pin` is a compatibility alias that maps to the same UxPlay `-pw` path.
+- `-nh`: keep the advertised AirPlay name from appending `@hostname`.
+- `-fs`: open the UxPlay native window fullscreen.
+- `-nohold`: allow a new AirPlay sender to replace the current sender.
+
+Expected 2B smoke log evidence:
+
+- `AirPlay 2B runtime mode: UxPlay native window=enabled ... auth=UxPlay password(4-digit) ... noHostNameSuffix=enabled, fullscreen=enabled, nohold=enabled ... sharedTexture=disabled ... hosted HWND=disabled`
+- `created native Windows video window for d3d11videosink`
+- `bound "d3d11videosink_h264" to native video window handle ...`
+- `DNSSD initialized ... using ...\dnssd.dll`
+- `Initialized server socket(s) on port ...`
+- `dnssd: RAOP service ... registered successfully`
+- `dnssd: AirPlay service ... registered successfully`
+
+2B real-device validation matrix:
+
+- Discovery: iPhone Control Center or macOS screen mirroring can see `nearcast`.
+- Password playback: the sender authenticates with the 4-digit UxPlay password and displays 1080p mirroring through the UxPlay native window.
+- Auth compatibility: `--airplay-password 1234` is the primary path; `--airplay-pin 1234` remains accepted as a NearCast compatibility alias but still launches UxPlay with `-pw`.
+- Audio: default audio plays; `--airplay-no-audio` keeps video working without audio output.
+- Control: sender stop, disconnect/reconnect, and process exit are visible in the log and do not leave obvious port or thread residue.
+- Stability: 1080p mirroring runs for at least 10 minutes; record first-frame time, CPU/GPU/memory, visible stutter, and audio continuity.
 
 Adaptation policy:
 

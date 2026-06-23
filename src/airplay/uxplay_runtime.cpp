@@ -16,6 +16,23 @@ void uxplay_embedded_set_log_callback(
     void* userdata);
 }
 
+namespace {
+
+bool IsFourDigitCode(const std::string& value)
+{
+    if (value.size() != 4) {
+        return false;
+    }
+    for (const char ch : value) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 class UxPlayRuntime::Impl {
 public:
     HRESULT Start(const UxPlayRuntimeOptions& options)
@@ -28,20 +45,27 @@ public:
             return E_INVALIDARG;
         }
 
+        const std::string password =
+            !options.password.empty() ? options.password :
+            !options.pin.empty() ? options.pin :
+            "1234";
+        if (!IsFourDigitCode(password)) {
+            exitCode_.store(EXIT_FAILURE);
+            return E_INVALIDARG;
+        }
+
         argvStorage_.clear();
         argvStorage_.push_back("nearcast-uxplay");
         AddArg("-n", options.name.empty() ? "nearcast" : options.name);
+        argvStorage_.push_back("-nh");
+        argvStorage_.push_back("-fs");
+        argvStorage_.push_back("-nohold");
+        AddArg("-pw", password);
         if (!options.videoSink.empty()) {
             AddArg("-vs", options.videoSink);
         }
         if (!options.enableAudio) {
             argvStorage_.push_back("-a");
-        }
-        if (!options.pin.empty()) {
-            AddArg("-pin", options.pin);
-        }
-        if (!options.password.empty()) {
-            AddArg("-pw", options.password);
         }
         if (options.websocketPort != 0) {
             argvStorage_.push_back("-ws-enable");

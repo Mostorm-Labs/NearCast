@@ -52,7 +52,7 @@ cmake -S . -B build-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
 cmake --build build-airplay --config Release --parallel
 ```
 
-The default build still leaves AirPlay disabled and does not require GStreamer, OpenSSL, libplist, or Bonjour. The opt-in path is currently being adapted to the `feature/native-window-overlay` UxPlay branch; the next slice is to restore the embedded runtime wrapper boundary, include UxPlay's native-window renderer sources, and validate AirPlay discovery plus `d3d11videosink`/`GstVideoOverlay` rendering.
+The default build still leaves AirPlay disabled and does not require GStreamer, OpenSSL, libplist, or Bonjour. The opt-in path now links the embedded UxPlay runtime against the `feature/native-window-overlay` native-window renderer; the current AirPlay slice validates discovery, RAOP connection, and `d3d11videosink`/`GstVideoOverlay` rendering before NearCast hosts the video HWND or replaces UI.
 
 AirPlay builds require the GStreamer official MSVC x86_64 SDK, OpenSSL, libplist, and Bonjour SDK. Set `GSTREAMER_1_0_ROOT_MSVC_X86_64` to the GStreamer SDK root and set `DNSSD_ROOT_DIR` if Bonjour is not installed under `C:\Program Files\Bonjour SDK`. OpenSSL and libplist are expected through vcpkg/CMake packages or pkg-config metadata.
 
@@ -138,14 +138,22 @@ On startup it opens the AXTP session, sends `video.openStream` followed by `audi
 Run the AirPlay receiver path:
 
 ```bat
-build\Release\nearcast.exe --source airplay --airplay-name nearcast
-build\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-pin 1234
-build\Release\nearcast.exe --source airplay --airplay-password "password"
-build\Release\nearcast.exe --source airplay --airplay-no-audio --airplay-video-sink d3d11videosink
-build\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-debug
+build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast
+build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-pin 1234
+build-airplay\Release\nearcast.exe --source airplay --airplay-password 1234
+build-airplay\Release\nearcast.exe --source airplay --airplay-no-audio --airplay-video-sink d3d11videosink
+build-airplay\Release\nearcast.exe --source airplay --airplay-name nearcast --airplay-debug
 ```
 
-In the default build, AirPlay mode remains a scaffold and exits with `ERROR_NOT_SUPPORTED`. The `-DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` path is the next integration target for the current UxPlay `feature/native-window-overlay` branch. Once that opt-in path is restored, the first AirPlay slice should keep UxPlay/GStreamer's native-window renderer path, defaulting to `d3d11videosink`; only after discovery, RAOP connection, and native-window rendering are stable should NearCast host the video HWND, replace UI, or add the unified control plane.
+In the default build, AirPlay mode remains a scaffold and exits with `ERROR_NOT_SUPPORTED`. In the `-DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` build, AirPlay runs the embedded UxPlay runtime and keeps UxPlay/GStreamer's native-window renderer path, defaulting to `d3d11videosink`. The NearCast wrapper always launches UxPlay with `-n <airplay-name> -pw <4-digit-code> -nh -fs -nohold`; `--airplay-name` injects the receiver name, `--airplay-password` overrides the default `1234`, and `--airplay-pin` is kept only as a compatibility alias that also maps to UxPlay `-pw`. Only after discovery, RAOP connection, and native-window rendering are stable should NearCast host the video HWND, replace UI, or add the unified control plane.
+
+Use the diagnostic launcher for AirPlay smoke so the development machine's GStreamer, DNSSD, and vcpkg runtime DLL directories are added to `PATH` before launch:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -AirPlay -ExePath .\build-airplay\Release\nearcast.exe -ObserveSeconds 12 -StopAfterObservation --log --source airplay --airplay-name nearcast --airplay-video-sink d3d11videosink --airplay-debug
+```
+
+The 2B development smoke currently verifies that the embedded UxPlay runtime starts, DNSSD RAOP/AirPlay service registrations report success, `d3d11videosink_h264` binds to the UxPlay native video HWND, and the process remains alive for the observation window. Real-device discovery, connection, auth, audio, and stability results still need to be recorded with an iPhone or macOS sender.
 
 Video diagnostics:
 
@@ -177,19 +185,19 @@ build\Release\nearcast.exe --source uvc --uvc-match "Wireless transceiver NA20 "
 - Thread-safe mute state that keeps consuming capture data.
 - OutputDebugStringW plus opt-in local UTF-8 file logging via `--log` for device discovery, startup checkpoints, handles, formats, and HRESULT failures.
 - HID/AXTP diagnostics with runtime state checkpoints, HID report trace aggregation, one-second stream/render stats, and best-effort local stream close during shutdown.
-- AirPlay source-mode scaffold by default, with CLI options staged for `--airplay-name`, `--airplay-pin`, `--airplay-password`, `--airplay-no-audio`, `--airplay-video-sink`, `--airplay-ws-port`, and `--airplay-debug`.
-- Forked UxPlay submodule pinned under `third_party/uxplay` for the planned MSVC in-process AirPlay migration.
+- AirPlay source-mode scaffold by default, with opt-in embedded UxPlay runtime support for `--airplay-name`, `--airplay-pin`, `--airplay-password`, `--airplay-no-audio`, `--airplay-video-sink`, `--airplay-ws-port`, and `--airplay-debug`.
+- Forked UxPlay submodule pinned under `third_party/uxplay` for the MSVC in-process AirPlay migration.
 
 ## Current Limits
 
 - If the UAC capture format differs from the default render mix format, the relay uses the Windows Audio Resampler DSP through Media Foundation. This covers common PCM/float sample-rate and channel-count differences, such as 16 kHz mono capture to 48 kHz stereo render.
 - Some UVC H.264 devices may not preview directly through Capture Engine on every driver stack. Use the default Source Reader backend for those devices.
 - The Source Reader renderer now requests DXVA-backed NV12 D3D11 surfaces. If a driver or decoder stack returns system-memory samples instead of `IMFDXGIBuffer`, the app records that zero-copy is not active when `--log` is enabled and fails the path so the issue is visible.
-- AirPlay mode is disabled in the default build. `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` links an embedded UxPlay runtime, but it is still the first in-process slice: UxPlay global state has not yet been fully converted into a reusable per-instance context, packaging of GStreamer/OpenSSL/libplist/Bonjour runtime files is still pending, and AirPlay rendering still uses UxPlay's own GStreamer window.
+- AirPlay mode is disabled in the default build. `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` links an embedded UxPlay runtime, but it is still an early in-process slice: UxPlay global state has not yet been fully converted into a reusable per-instance context, packaging of GStreamer/OpenSSL/libplist/Bonjour runtime files is still pending, and AirPlay rendering still uses UxPlay's own GStreamer native window.
 
 ## Troubleshooting
 
-- `Run-nearcast-Diagnostics.ps1` prints shell-side startup evidence before the app logger can run: the resolved exe path, SHA-256, process creation result, exit code, common VC++/Media Foundation/D3D DLL probes, new log candidates, and the tail of the newest app log when `--log` is passed through to the app. It also enables Windows Error Reporting LocalDumps for `nearcast.exe` under a writable `dumps` directory. If the process exits with `0xC0000135`, `0xC000007B`, or `0xC0000142` and no app log appears even with `--log`, Windows likely failed while loading dependencies before `wWinMain`. If it exits with `0xC0000005`, share the printed `.dmp` path for native crash analysis.
+- `Run-nearcast-Diagnostics.ps1` prints shell-side startup evidence before the app logger can run: the resolved exe path, SHA-256, process creation result, exit code, common VC++/Media Foundation/D3D DLL probes, new log candidates, and the tail of the newest app log when `--log` is passed through to the app. With `-AirPlay`, it also prepends the configured GStreamer, DNSSD, and vcpkg runtime directories to `PATH` and probes AirPlay DLLs. It enables Windows Error Reporting LocalDumps for `nearcast.exe` under a writable `dumps` directory. If the process exits with `0xC0000135`, `0xC000007B`, or `0xC0000142` and no app log appears even with `--log`, Windows likely failed while loading dependencies before `wWinMain`. If it exits with `0xC0000005`, share the printed `.dmp` path for native crash analysis.
 - By default, the app does not create nearcast log files. With `--log`, it writes a UTF-8 diagnostic log beside `nearcast.exe`: `nearcast-YYYYMMDD-HHMMSS-PID.log`. If that cannot be opened, it falls back to `%LOCALAPPDATA%\nearcast\logs`, then the system temp directory. Ordinary log writes do not flush the file synchronously; a background flusher flushes about every 5 seconds, while checkpoints, crashes, and shutdown still force a flush. The first log line also prints the chosen path to Visual Studio Output. Startup checkpoints include window handles, device activation, Source Reader/Capture Engine setup, D3D11 swap-chain creation, first paint, first sample, and first present. If the process exits because of an unhandled exception or `std::terminate`, the last log lines include the last checkpoint reached before the failure.
 - For sharp 1080p output, the app enables Per-Monitor DPI awareness and asks the main window to match the native decoded video size. Check the log for `SourceReader D3D11 video processor created: input=1920x1080 ... output=1920x1080 scale=1:1`. If the log says `scale=resample`, the current window or monitor size is still forcing scaling.
 - `CoCreateInstance(CLSID_MFCaptureEngine) failed: 0x80004002 (No such interface supported)` means the app could not obtain `IMFCaptureEngine` before opening the UVC device. The code now first tries `IMFCaptureEngineClassFactory::CreateInstance`, then falls back to direct `CLSID_MFCaptureEngine` creation and logs both HRESULT values.
@@ -220,7 +228,7 @@ mftrace -log mftrace.txt build\Release\nearcast.exe --source uvc --uvc-match "yo
 - Add audio/video sync and latency handling.
 - Add richer end-to-end latency statistics.
 - Refine the floating icon controls and image-backed visual states if needed.
-- Complete the UxPlay `feature/native-window-overlay` MSVC in-process port behind `AirPlayReceiverHost`.
+- Complete real-device AirPlay discovery, RAOP connection, and native-window mirror validation behind `AirPlayReceiverHost`.
 - Package GStreamer, Bonjour, OpenSSL, and libplist runtime dependencies for AirPlay releases.
 
 ## Validation Suggestions

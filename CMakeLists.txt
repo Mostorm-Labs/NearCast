@@ -253,6 +253,7 @@ add_executable(nearcast WIN32
     src/EarlyDiagnostics.cpp
     src/Log.cpp
     src/App.cpp
+    src/CastSourceCoordinator.cpp
     src/airplay/AirPlayReceiverHost.cpp
     src/MainWindow.cpp
     src/hid/HidAxtpRuntimeHost.cpp

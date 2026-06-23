@@ -139,16 +139,21 @@ Gdiplus::Color iconColorForButton(bool danger, bool hovered, bool active) {
 }
 
 void drawToolbarBackground(Gdiplus::Graphics& graphics, const RECT& rect) {
-    Gdiplus::GraphicsPath path;
     const auto bounds = toRectF(rect);
-    addRoundRect(path, bounds, bounds.Width / 2.0f);
+    Gdiplus::GraphicsPath fillPath;
+    addRoundRect(fillPath, bounds, bounds.Width / 2.0f);
     Gdiplus::LinearGradientBrush brush(bounds,
                                        Gdiplus::Color(255, 24, 26, 30),
                                        Gdiplus::Color(255, 6, 7, 9),
                                        Gdiplus::LinearGradientModeHorizontal);
-    Gdiplus::Pen border(Gdiplus::Color(255, 58, 62, 70), 1.0f);
-    graphics.FillPath(&brush, &path);
-    graphics.DrawPath(&border, &path);
+    Gdiplus::Pen border(Gdiplus::Color(255, 34, 38, 44), 1.0f);
+    graphics.FillPath(&brush, &fillPath);
+
+    auto borderBounds = bounds;
+    borderBounds.Inflate(-0.75f, -0.75f);
+    Gdiplus::GraphicsPath borderPath;
+    addRoundRect(borderPath, borderBounds, borderBounds.Width / 2.0f);
+    graphics.DrawPath(&border, &borderPath);
 }
 
 void drawButtonShell(Gdiplus::Graphics& graphics,
@@ -285,6 +290,45 @@ void drawOpenStreamsIcon(Gdiplus::Graphics& graphics,
         pointF(icon, 19.0f, 12.0f, 24.0f),
     };
     graphics.FillPolygon(&brush, triangle, static_cast<INT>(std::size(triangle)));
+}
+
+void drawOverlayControls(Gdiplus::Graphics& graphics,
+                         HWND hwnd,
+                         const RECT& client,
+                         OverlayMode mode,
+                         bool muted,
+                         bool maximized,
+                         int hoverCommand,
+                         int pressedCommand) {
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    drawToolbarBackground(graphics, client);
+    for (const auto command : visibleOverlayCommands(mode)) {
+        const RECT rect = buttonRectForCommand(hwnd, mode, command);
+        const bool danger = command == kOverlayButtonStop;
+        const bool active =
+            command == kOverlayButtonMute ? muted
+                                          : (command == kOverlayButtonMaxRestore && maximized);
+        const bool hovered = hoverCommand == command;
+        const auto iconColor = iconColorForButton(danger, hovered, active);
+        drawButtonShell(graphics, rect, hovered, pressedCommand == command, active, danger);
+        switch (command) {
+        case kOverlayButtonOpenStreams:
+            drawOpenStreamsIcon(graphics, rect, hwnd, iconColor);
+            break;
+        case kOverlayButtonMute:
+            drawVolumeIcon(graphics, rect, hwnd, muted, iconColor);
+            break;
+        case kOverlayButtonMaxRestore:
+            drawMaxRestoreIcon(graphics, rect, hwnd, maximized, iconColor);
+            break;
+        case kOverlayButtonStop:
+            drawStopIcon(graphics, rect, hwnd, iconColor);
+            break;
+        default:
+            break;
+        }
+    }
 }
 
 class OverlayControls {
@@ -445,36 +489,8 @@ private:
             return;
         }
         Gdiplus::Graphics graphics(dc);
-        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-        drawToolbarBackground(graphics, client);
-        for (const auto command : visibleOverlayCommands(_mode)) {
-            const RECT rect = buttonRectForCommand(hwnd, _mode, command);
-            const bool danger = command == kOverlayButtonStop;
-            const bool active =
-                command == kOverlayButtonMute ? _muted
-                                              : (command == kOverlayButtonMaxRestore && _maximized);
-            const bool hovered = _hoverCommand == command;
-            const auto iconColor = iconColorForButton(danger, hovered, active);
-            drawButtonShell(
-                graphics, rect, hovered, _pressedCommand == command, active, danger);
-            switch (command) {
-            case kOverlayButtonOpenStreams:
-                drawOpenStreamsIcon(graphics, rect, hwnd, iconColor);
-                break;
-            case kOverlayButtonMute:
-                drawVolumeIcon(graphics, rect, hwnd, _muted, iconColor);
-                break;
-            case kOverlayButtonMaxRestore:
-                drawMaxRestoreIcon(graphics, rect, hwnd, _maximized, iconColor);
-                break;
-            case kOverlayButtonStop:
-                drawStopIcon(graphics, rect, hwnd, iconColor);
-                break;
-            default:
-                break;
-            }
-        }
+        drawOverlayControls(
+            graphics, hwnd, client, _mode, _muted, _maximized, _hoverCommand, _pressedCommand);
         EndPaint(hwnd, &paintStruct);
     }
 

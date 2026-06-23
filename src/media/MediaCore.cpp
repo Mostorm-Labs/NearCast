@@ -1,6 +1,7 @@
 #include "media/MediaCore.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -169,6 +170,7 @@ struct MediaCore::Impl {
             assembledVideoFrames = 0;
             lastLoggedOrphanChunks = 0;
             firstAudioChunkLogged = false;
+            rendererAutoStartEnabled.store(true);
         }
 
         if (!renderer.start(renderOptions)) {
@@ -276,6 +278,14 @@ struct MediaCore::Impl {
         return renderer.ensureRendererRunning();
     }
 
+    void setRendererAutoStartEnabled(bool enabled)
+    {
+        const bool previous = rendererAutoStartEnabled.exchange(enabled);
+        if (previous != enabled) {
+            logLine(std::string("MediaCore renderer auto-start ") + (enabled ? "enabled" : "disabled"));
+        }
+    }
+
     void closeWindow()
     {
         renderer.closeWindow();
@@ -288,7 +298,12 @@ struct MediaCore::Impl {
 
     void openStream(const axtp::mediahost::MediaStreamInfo& info)
     {
-        ensureRendererRunning();
+        if (rendererAutoStartEnabled.load()) {
+            ensureRendererRunning();
+        } else {
+            logLine("MediaCore openStream ignored while renderer auto-start is disabled");
+            return;
+        }
         if (info.kind == axtp::mediahost::MediaKind::Video) {
             flush();
         } else if (info.kind == axtp::mediahost::MediaKind::Audio) {
@@ -301,6 +316,9 @@ struct MediaCore::Impl {
     void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream)
     {
         if (!renderer.running()) {
+            if (!rendererAutoStartEnabled.load()) {
+                return;
+            }
             ensureRendererRunning();
         }
         if (kind == axtp::mediahost::MediaKind::Audio) {
@@ -575,6 +593,7 @@ struct MediaCore::Impl {
     std::chrono::steady_clock::time_point lastVideoTime;
     std::chrono::steady_clock::time_point lastAudioTime;
     MediaCoreStats stats;
+    std::atomic_bool rendererAutoStartEnabled{true};
     bool firstAudioChunkLogged = false;
 };
 
@@ -651,6 +670,11 @@ bool MediaCore::consumeOpenStreamsRequested()
 bool MediaCore::ensureRendererRunning()
 {
     return impl_->ensureRendererRunning();
+}
+
+void MediaCore::setRendererAutoStartEnabled(bool enabled)
+{
+    impl_->setRendererAutoStartEnabled(enabled);
 }
 
 void MediaCore::closeWindow()

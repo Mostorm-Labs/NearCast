@@ -2,6 +2,7 @@
 
 #include "HResult.h"
 #include "MainWindow.h"
+#include "CastSourceCoordinator.h"
 #include "airplay/AirPlayReceiverHost.h"
 #include "audio/IAudioPlayer.h"
 #include "audio/WasapiPcmRelay.h"
@@ -11,7 +12,10 @@
 #include "video/SelfTestVideoPlayer.h"
 #include "video/SourceReaderD3D11Player.h"
 
+#include <atomic>
+#include <chrono>
 #include <memory>
+#include <thread>
 
 App::App() = default;
 
@@ -28,13 +32,80 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
     }
 
     sourceMode_ = options.sourceMode;
-    if (sourceMode_ == AppSourceMode::AirPlay) {
+    sourceCoordinator_ = std::make_unique<CastSourceCoordinator>();
+    sourceCoordinator_->SetPrivacyMode(options.hid.debugUi ? CastPrivacyMode::Debug : CastPrivacyMode::Product);
+
+    auto startHid = [&]() -> HRESULT {
+        Log::Checkpoint(L"App::Initialize HID AXTP source mode");
+        hidHost_ = std::make_unique<HidAxtpRuntimeHost>();
+        hidHost_->SetSourceCoordinator(sourceCoordinator_.get());
+        const HRESULT hr = hidHost_->Initialize(options.hid);
+        if (FAILED(hr)) {
+            LogHResult(L"HidAxtpRuntimeHost::Initialize", hr);
+            hidHost_.reset();
+            return hr;
+        }
+        sourceCoordinator_->RegisterSource(CastSource::Hid, [this](std::wstring_view reason) {
+            return hidHost_ ? hidHost_->ForceStopForPrivacy(reason) : S_OK;
+        });
+        return S_OK;
+    };
+
+    auto startAirPlay = [&]() -> HRESULT {
         Log::Checkpoint(L"App::Initialize AirPlay source mode");
         airPlayHost_ = std::make_unique<AirPlayReceiverHost>();
+        airPlayHost_->SetSourceCoordinator(sourceCoordinator_.get());
         const HRESULT hr = airPlayHost_->Initialize(options.airplay);
         if (FAILED(hr)) {
             LogHResult(L"AirPlayReceiverHost::Initialize", hr);
             airPlayHost_.reset();
+            return hr;
+        }
+        sourceCoordinator_->RegisterSource(CastSource::AirPlay, [this](std::wstring_view reason) {
+            return airPlayHost_ ? airPlayHost_->ForceStopForPrivacy(reason) : S_OK;
+        });
+        return S_OK;
+    };
+
+    if (sourceMode_ == AppSourceMode::All) {
+        Log::Checkpoint(L"App::Initialize source=all supervisor mode");
+        bool startedAny = false;
+        HRESULT lastFailure = S_OK;
+
+        HRESULT hr = startHid();
+        if (SUCCEEDED(hr)) {
+            startedAny = true;
+        } else {
+            lastFailure = hr;
+            Log::Write(L"source=all skipped HID receiver because initialization failed: 0x%08X.",
+                static_cast<unsigned int>(hr));
+        }
+
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+        hr = startAirPlay();
+        if (SUCCEEDED(hr)) {
+            startedAny = true;
+        } else {
+            lastFailure = hr;
+            Log::Write(L"source=all skipped AirPlay receiver because initialization failed: 0x%08X.",
+                static_cast<unsigned int>(hr));
+        }
+#else
+        Log::Write(L"source=all skipped AirPlay receiver because this build was not compiled with NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON.");
+#endif
+
+        Log::Write(L"source=all excludes UVC for now. Use --source uvc to start the legacy UVC path explicitly.");
+        if (!startedAny) {
+            return FAILED(lastFailure) ? lastFailure : E_FAIL;
+        }
+        initialized_ = true;
+        return S_OK;
+    }
+
+    if (sourceMode_ == AppSourceMode::AirPlay) {
+        Log::Checkpoint(L"App::Initialize AirPlay source mode");
+        const HRESULT hr = startAirPlay();
+        if (FAILED(hr)) {
             return hr;
         }
         initialized_ = true;
@@ -42,12 +113,8 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
     }
 
     if (sourceMode_ == AppSourceMode::Hid) {
-        Log::Checkpoint(L"App::Initialize HID AXTP source mode");
-        hidHost_ = std::make_unique<HidAxtpRuntimeHost>();
-        const HRESULT hr = hidHost_->Initialize(options.hid);
+        const HRESULT hr = startHid();
         if (FAILED(hr)) {
-            LogHResult(L"HidAxtpRuntimeHost::Initialize", hr);
-            hidHost_.reset();
             return hr;
         }
         initialized_ = true;
@@ -110,6 +177,42 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 
 int App::Run()
 {
+    if (sourceMode_ == AppSourceMode::All && hidHost_ && airPlayHost_) {
+        Log::Write(L"Entering source=all supervisor loop with HID and AirPlay receivers.");
+        std::atomic_bool hostExited{false};
+        std::atomic_int exitCode{0};
+
+        auto runHost = [&](const wchar_t* name, auto runFn) {
+            const int code = runFn();
+            Log::Write(L"%s receiver loop exited with code %d.", name, code);
+            if (!hostExited.exchange(true)) {
+                exitCode.store(code);
+            }
+        };
+
+        std::thread hidThread([&]() { runHost(L"HID", [this]() { return hidHost_->Run(); }); });
+        std::thread airPlayThread([&]() { runHost(L"AirPlay", [this]() { return airPlayHost_->Run(); }); });
+
+        while (!hostExited.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+
+        Log::Write(L"source=all supervisor stopping remaining receivers after one receiver exited.");
+        if (hidHost_) {
+            hidHost_->Shutdown();
+        }
+        if (airPlayHost_) {
+            airPlayHost_->Shutdown();
+        }
+        if (hidThread.joinable()) {
+            hidThread.join();
+        }
+        if (airPlayThread.joinable()) {
+            airPlayThread.join();
+        }
+        return exitCode.load();
+    }
+
     if (sourceMode_ == AppSourceMode::AirPlay && airPlayHost_) {
         Log::Write(L"Entering AirPlay receiver runtime loop.");
         return airPlayHost_->Run();
@@ -118,6 +221,16 @@ int App::Run()
     if (sourceMode_ == AppSourceMode::Hid && hidHost_) {
         Log::Write(L"Entering HID AXTP runtime loop.");
         return hidHost_->Run();
+    }
+
+    if (sourceMode_ == AppSourceMode::All && hidHost_) {
+        Log::Write(L"Entering source=all supervisor loop with HID receiver only.");
+        return hidHost_->Run();
+    }
+
+    if (sourceMode_ == AppSourceMode::All && airPlayHost_) {
+        Log::Write(L"Entering source=all supervisor loop with AirPlay receiver only.");
+        return airPlayHost_->Run();
     }
 
     Log::Write(L"Entering Win32 message loop.");
@@ -166,6 +279,8 @@ void App::Shutdown()
         Log::Write(L"Destroying main window.");
         mainWindow_->Destroy();
     }
+
+    sourceCoordinator_.reset();
 
     Log::Write(L"App::Shutdown complete.");
     initialized_ = false;

@@ -6,7 +6,7 @@
 
 1. 收尾当前 HID/AXTP 版本，保住默认构建、协议测试、MediaCore、日志和长稳验证。
 2. 先将 `UxPlay` 的 AirPlay/RAOP/镜像接收能力迁入本项目，并跑通 opt-in 构建、设备发现、连接和 GStreamer native window 渲染，形成可用的 AirPlay 最小版本。
-3. 在 AirPlay native window 已可运行的基础上，先补窗口显示优先级和最小 UI 控制逻辑，用 UxPlay 稳定 UI 模型替换 NearCast 旧 overlay，让 HID 和 AirPlay 先形成可用产品雏形。
+3. 在 AirPlay native window 已可运行的基础上，先补最小 source 仲裁、隐私独占和 HID product lifecycle，再用 UxPlay 稳定 UI 模型替换 NearCast 旧 overlay，让 HID 和 AirPlay 先形成可用产品雏形。
 4. UI 和最小产品逻辑稳定后，再回头做 NearCast hosted AirPlay video HWND，以及将 UVC 的旧 `SourceReaderD3D11Player` 渲染路径收敛到当前 NearCast `MediaRenderHost` / Win32 D3D11 render 体系。
 5. 最后，在 AirPlay 接入和 UI 统一后，把对外控制收敛到 NearCast 的统一 WebSocket control plane。这个阶段先做状态查询和确定性命令，手动流控只放在 control plane 成型后的最后一个子迭代。
 
@@ -51,7 +51,8 @@
 - UVC/UAC 路径保留为诊断和 smoke，不再是当前发布阻断主线；但它的旧 `App -> MainWindow -> SourceReaderD3D11Player` 渲染实现尚未合并到 `MediaRenderHost`，后续需要作为 render 底座统一项处理。
 - AirPlay 入口、CLI 参数和 `AirPlayReceiverHost` 生命周期骨架已经存在；2A 已完成对齐 `feature/native-window-overlay` 分支：runtime wrapper 放在 NearCast 侧，UxPlay 暴露最小 embedded entry point，`native_window.cpp` 已纳入 opt-in renderer target。本机已通过 opt-in configure/build/test 和 runtime smoke。
 - `third_party/uxplay` 已切到 `feature/native-window-overlay` 派生的本地分支；NearCast 已完成 AirPlay opt-in 构建，并在 2B 建立了 UxPlay native window 的启动诊断、DNSSD/RAOP/GStreamer/native HWND 关键日志和 smoke 路径。本机 12 秒 smoke 已确认 runtime 保持运行、DNSSD RAOP/AirPlay 注册成功、`d3d11videosink_h264` 绑定到 UxPlay native video HWND、无 crash dump。iPhone/macOS 发现、RAOP 连接、GStreamer `d3d11videosink` native window 镜像播放仍需真机补验。
-- UI 方面，仓库里仍是旧 NearCast overlay：`src/ui/OverlayControls.*` 和 `src/media/render/win32/ui/overlay_controls.inc` 两套原生实现并存；`CastUiState`、`CastUiCommand`、`CastOverlayControls`、`CastPinWindow` 尚未实现。
+- UI 方面，HID product overlay 已替换为 UxPlay 风格的原生 Win32/GDI+ pill toolbar；`src/ui/OverlayControls.*` 仍属于旧 UVC/legacy 路径，后续不作为 HID product 主线继续演进。`CastUiState`、`CastUiCommand`、`CastOverlayControls`、`CastPinWindow` 尚未实现。
+- 最小 source selection / privacy arbitration 已落地：`--source all` 和不传 `--source` 会启动 HID + 已编译 AirPlay，UVC 默认不启动；product 模式使用“新源抢占旧源”，debug 模式不踢下线。
 - 统一 WebSocket `ControlPlane` 尚未实现；PIN/auth、session、window/UI、AirPlay status 和 flow policy 还没有通过统一 NearCast API 暴露给外部软件。
 
 ### 阶段顺序修正
@@ -60,7 +61,7 @@
 
 1. 阶段 1：收尾 HID/AXTP 默认路径，确保默认构建、HID 协议测试、MediaCore stats、stop casting、窗口关闭和长稳测试可靠。
 2. 阶段 2：先打通 UxPlay/AirPlay 集成和验证，重点是适配 `feature/native-window-overlay` 分支、修复 opt-in MSVC 构建、跑通 AirPlay 发现、连接和 UxPlay native window 渲染。
-3. 阶段 3：AirPlay native window 已经能运行后，先补最小窗口显示优先级，再按 UxPlay 稳定 UI 视觉和交互，用 NearCast 原生 Win32/Direct2D/GDI 复刻控制层，让 HID 和 AirPlay 先形成最小可用产品逻辑。
+3. 阶段 3：AirPlay native window 已经能运行后，先补 HID product lifecycle、source selection 和最小隐私仲裁，再按 UxPlay 稳定 UI 视觉和交互，用 NearCast 原生 Win32/Direct2D/GDI 复刻控制层，让 HID 和 AirPlay 先形成最小可用产品逻辑。
 4. 阶段 3 后置：UI 控制与 UxPlay 模型替换稳定后，再验证 NearCast hosted video HWND，并合并 UVC 旧渲染逻辑到 `MediaRenderHost`。这两项是后续统一窗口/render 底座的工作，不再阻塞 AirPlay 最小版本。
 5. 阶段 4：最后再做统一 WebSocket `ControlPlane`，把 HID 已有 WebSocket bridge、UxPlay control、PIN/auth、session、window/UI、video 和 flow 信息收敛到 `nearcast.*` API。
 6. 阶段 5：统一打包、发布、诊断矩阵和更自动化的压力策略。
@@ -76,7 +77,7 @@
 1. HID 收尾：补 checkpoint、stop casting、窗口关闭、sender 断开和 30 分钟长稳。
 2. AirPlay 2A：修正 `feature/native-window-overlay` 的 opt-in MSVC 构建，补 runtime wrapper 边界，纳入 `native_window.cpp`。
 3. AirPlay 2B：先用 UxPlay 自己的 native window 跑通发现、连接、4 位数字 password auth、音频、停止投屏和镜像播放。
-4. MVP 3A：补窗口显示优先级逻辑，保证 AirPlay native window、HID render window、PIN/密码提示、待机状态之间有确定的 show/focus/topmost 规则。
+4. MVP 3A：补 HID product lifecycle、`--source all`/默认 all、UVC 默认不启动、product 新源抢占旧源和 debug 不踢下线。
 5. UI 3B：审计 UxPlay 当前稳定 UI，只记录视觉、状态、PIN、窗口生命周期和性能影响。
 6. UI 3C：抽象 `CastUiState` / `CastUiCommand`，让 UI 不直接依赖 HID、UVC 或 AirPlay 内部实现。
 7. UI 3D：用 NearCast 原生 Win32/Direct2D/GDI 实现 UxPlay 风格控件，先替换 HID product overlay，并保留 `--no-overlay` 回退。
@@ -92,11 +93,12 @@
 
 ## 三、Windows 实测路径：HID Media Streaming、AirPlay、UVC Smoke
 
-当前代码已经形成三条入口：
+当前代码已经形成四种 source selection 入口：
 
-- UVC/UAC：默认 `--source uvc`，也是不带参数时的默认路径。
+- `--source all` 或不传 `--source`：启动 HID + 已编译 AirPlay；默认构建下 AirPlay 自动跳过；UVC 暂不进入 all。
 - HID/AXTP media streaming：`--source hid` 或实验室快捷参数 `--hid-debug`。
-- AirPlay：`--source airplay`，默认构建是 scaffold；只有 `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` 且依赖齐全时才会链接并启动 embedded UxPlay runtime。
+- AirPlay：`--source airplay`；只有 `NEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` 且依赖齐全时才会链接并启动 embedded UxPlay runtime，非 opt-in 构建显式选择时仍返回 unsupported。
+- UVC/UAC：只有显式 `--source uvc` 才进入旧 UVC 路径。
 
 实测优先级固定为：
 
@@ -596,7 +598,7 @@ HID/AXTP 阶段完成的最低标准：
 
 这一阶段先做 AirPlay 播放链路，不做 UI 替换，不做统一 WebSocket，不做 shared texture。目标是先确认 NearCast 能稳定启动 UxPlay、能被设备发现、能连接、能渲染。
 
-2B 之后不再继续把 NearCast hosted video HWND 和 UVC render 合并作为 UI 前置条件。当前 AirPlay native window 已能形成可运行产品雏形，下一步先进入阶段 3，补窗口显示优先级和最小 UI 控制。Hosted HWND 与 UVC render 合并后移到阶段 3 完成 UI 控制与 UxPlay 模型替换之后。
+2B 之后不再继续把 NearCast hosted video HWND 和 UVC render 合并作为 UI 前置条件。当前 AirPlay native window 已能形成可运行产品雏形，下一步先进入阶段 3，补 HID product lifecycle、source selection、隐私独占和最小 UI 控制。Hosted HWND 与 UVC render 合并后移到阶段 3 完成 UI 控制与 UxPlay 模型替换之后。
 
 ### 2.1 当前缺口
 
@@ -621,7 +623,7 @@ HID/AXTP 阶段完成的最低标准：
 但当前还没完成，需要进入后续阶段处理：
 
 - iPhone/macOS discovery、RAOP 连接和镜像播放验证。
-- 最小窗口显示优先级：AirPlay native window、HID render window、PIN/密码提示、待机窗口之间的 show/focus/topmost 规则。
+- 最小 source 仲裁与隐私独占：HID/AirPlay 同进程启动时只允许 product active source 拉流，旧 source 被强制下线；更细的 show/focus/topmost 规则放到后续 UI/window 迭代。
 - NearCast hosted video HWND 路径，已后移到阶段 3 后置迭代。
 - UVC 渲染合并到 `MediaRenderHost`，已后移到阶段 3 后置迭代。
 
@@ -691,26 +693,77 @@ HID/AXTP 阶段完成的最低标准：
 - 不再为了 UI 预留右侧黑边。
 - 控件浮在视频画面上，但不明显遮挡主体内容。
 
-### 3.0 最小窗口显示优先级
+### 3.0 最小 source 仲裁与隐私独占
 
-AirPlay native window 已经可以运行，阶段 3 的第一步不是立刻改 hosted HWND，而是补最小窗口显示优先级，让当前能力能作为最小版本使用。
+AirPlay native window 已经可以运行，阶段 3 的第一步不是立刻改 hosted HWND，而是让 HID 和 AirPlay 能作为同一个产品进程协作：命令行选择 receiver，product 模式只允许一个 source 正在显示/拉流，新 source 抢占旧 source，旧 source 必须被强制停止，不能在后台继续投屏。
+
+#### 3.0A HID product lifecycle
+
+状态：已实现，仍需 HID 真机回归。
 
 任务：
 
-- 定义同一进程内的窗口优先级：PIN/密码提示 > 正在投屏窗口 > 连接/等待窗口 > 后台可发现状态。
-- AirPlay native window 继续由 UxPlay 创建和渲染，但 NearCast 负责记录并协调 show/focus/fullscreen/topmost 语义。
-- HID render window 和 AirPlay native window 不同时抢前台；当前 active source 的窗口优先显示，非 active source 保持后台或隐藏。
-- 密码/PIN 小窗出现时优先显示在当前投屏窗口之上，不被主视频窗口遮挡。
-- sender 停止投屏后，窗口回到待机、隐藏或保持可发现状态的行为要明确写入日志。
-- 保留 UxPlay native window 作为 AirPlay 当前稳定 fallback，不因为后续 UI 改造破坏播放。
+- HID product 模式使用 lazy video window：无流时不显示 render window。
+- HID product 模式不显示 FPS overlay，不启动 FPS timer。
+- HID product 模式禁用双击全屏/恢复；debug 模式保留双击切换。
+- HID product 点击 stop 后执行 `StopActiveStreams("renderer-end")`、flush、mute、关闭窗口，并关闭 renderer auto-start。
+- stop 后进入“等待下一次真实 source-state 事件”门闩；旧 chunk、初始探测或普通重试不得自动重开窗口。
+- 下一次 HID `available/receiving/streaming` source-state 事件到来后，先解除门闩并请求 source 激活，再重新 receiver-pull。
+- debug 模式保持窗口常驻、FPS、open streams 调试按钮和多流调试行为。
 
 验收：
 
-- `--source airplay` 能被发现、连接、显示密码 toast、进入全屏窗口，并在 sender 停止后不残留失焦或置顶异常。
-- HID 和 AirPlay 先后启动/切换时，用户只看到当前 active source 的主要窗口。
-- 关闭窗口、ESC、停止投屏、sender 断开四类路径都有清晰日志。
-- 不要求此时完成 NearCast hosted AirPlay video HWND。
-- 不要求此时完成 UVC render 合并。
+- Product 无流时没有 render window。
+- Product 有流时显示 UxPlay 风格 mute/stop toolbar，但没有 FPS overlay。
+- Product 双击不切换全屏；debug 双击仍可切换。
+- Product 点击 stop 后窗口关闭、流关闭、不会自动重开；设备再次发出 source-state 后才重新 open stream。
+
+#### 3.0B source selection / supervisor
+
+状态：已实现，仍需实际启动组合验证。
+
+任务：
+
+- `--source hid|airplay|uvc` 保持显式单 receiver 启动。
+- 新增 `--source all`；不传 `--source` 时等价于 `all`。
+- `all` 当前只包含 HID + 已编译 AirPlay，不包含 UVC。
+- 默认非 AirPlay 构建下，`all` 记录 AirPlay 未编译并自动降级为 HID。
+- 显式 `--source airplay` 在非 AirPlay 构建下仍返回 unsupported。
+- 显式 `--source uvc` 保持旧 UVC/UAC 路径，UVC 暂不参与默认 `all` 和隐私仲裁。
+- `App::Run()` 支持 supervisor 模式，同时运行 HID/AirPlay blocking loop；任一 receiver 退出时停止其余 receiver 并退出进程。
+
+验收：
+
+- 默认构建不传 `--source` 时日志显示 `source='all'`、启动 HID、跳过未编译 AirPlay、UVC 未启动。
+- AirPlay opt-in 构建不传 `--source` 时日志显示 HID + AirPlay receiver 启动，UVC 未启动。
+- `--source hid`、`--source airplay`、`--source all` 启动范围符合预期。
+
+#### 3.0C product source arbitration
+
+状态：已实现最小版本，仍需 HID/AirPlay 真机抢占验证。
+
+任务：
+
+- 新增轻量 `CastSourceCoordinator`，维护 `activeSource = none|hid|airplay` 和 `privacyMode = product|debug`。
+- Product 模式采用“新源抢占旧源”：新 source 请求激活时，coordinator 调用旧 source `ForceStopForPrivacy(reason)`。
+- Debug 模式不启用踢下线；HID debug 保留多 stream/open streams 调试语义。
+- HID 在有效 source-state 到来前请求激活；AirPlay 通过 UxPlay embedded `cast.sessionStarted` event 请求激活。
+- HID 被抢占时，在 HID run loop 内关闭 active streams、flush、mute、关窗并进入 product stop 门闩。
+- AirPlay 被抢占时调用 `UxPlayRuntime::StopCurrentSession()`，不销毁、不重启 UxPlay runtime，DNSSD/发现能力保持在线。
+- AirPlay 强制下线复用 UxPlay `raop_control_stop(raop)`，也就是和 `nohold` 同类的连接移除路径：`on_video_stop`、`video_reset`、`httpd_remove_known_connections`。
+- 若旧 source 强制停止失败，coordinator 为隐私优先停止新旧两侧，并把 `activeSource` 置为 `none`，日志标记 arbitration failure。
+
+验收：
+
+- Product 下 HID 正在投屏时 AirPlay 开始：HID streams 被关闭，HID 窗口关闭，AirPlay 成为 active。
+- Product 下 AirPlay 正在投屏时 HID source-state 到来：NearCast 调用 UxPlay stop-current-session hook，AirPlay 当前 session 断开但仍可发现，HID 成为 active。
+- Debug 下同样顺序不踢下线，允许同时观察多个调试窗口/流。
+- 所有抢占、停止、失败回退都有明确日志。
+
+后置说明：
+
+- NearCast hosted AirPlay video HWND 仍放在阶段 3 后置迭代，不阻塞当前 source 仲裁。
+- UVC render 合并仍放在阶段 3 后置迭代；只有显式 `--source uvc` 进入旧路径。
 
 ### 3.1 交互行为
 
@@ -1553,7 +1606,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 
 ### P1：重要
 
-- 补最小窗口显示优先级，让 AirPlay native window、HID render window、PIN/密码提示和待机状态有确定 show/focus/topmost 规则。
+- 补 HID product lifecycle、`--source all`/默认 all、UVC 默认不启动、product 新源抢占旧源和 debug 不踢下线；更细的 show/focus/topmost 规则放到后续 UI/window 迭代。
 - 将 AirPlay 模式接入 nearcast 日志、CLI、打包和基础运行指标。
 - 确认 AirPlay 模式的 GStreamer/Bonjour/OpenSSL/libplist 运行时依赖打包完整。
 - 建立 UxPlay 当前行为和稳定 UI 基线。
@@ -1604,7 +1657,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 6. 按 `feature/native-window-overlay` 修正 NearCast AirPlay opt-in 构建：补 runtime wrapper 边界、纳入 `native_window.cpp`、清理 shared texture 假设。
 7. 完成 `--source airplay` 的 MSVC in-process 启动，确认依赖缺失提示和依赖齐全时链接结果。
 8. 先用 UxPlay native window 跑通 AirPlay discovery、RAOP 连接、4 位数字 password auth、音频开关、停止投屏和 1080p 镜像播放。
-9. 补最小窗口显示优先级：AirPlay native window、HID render window、PIN/密码提示和待机状态有确定 show/focus/topmost 规则。
+9. 补 HID product lifecycle、`--source all`/默认 all、UVC 默认不启动、product 新源抢占旧源和 debug 不踢下线；更细的 show/focus/topmost 规则放到后续 UI/window 迭代。
 10. 记录 UxPlay native window/UI 基线，明确旧 Electron demo 和 WebView2 overlay 都只做参考，不作为 NearCast 实现路径。
 11. 抽象 `CastUiState` / `CastUiCommand`，先把 HID 和 AirPlay UI 状态从具体实现中拆出来。
 12. 原生实现 UxPlay 风格控制条、状态提示和 PIN 小窗，先替换 HID product overlay 并验证 DPI、命中测试和 `--no-overlay` 性能 A/B。

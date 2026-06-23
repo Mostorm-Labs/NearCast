@@ -14,6 +14,10 @@ void uxplay_embedded_request_stop(void);
 void uxplay_embedded_set_log_callback(
     UxPlayRuntimeOptions::LogCallback callback,
     void* userdata);
+void uxplay_embedded_set_event_callback(
+    UxPlayRuntimeOptions::EventCallback callback,
+    void* userdata);
+void uxplay_embedded_stop_current_session(void);
 }
 
 namespace {
@@ -85,6 +89,7 @@ public:
         argv_.push_back(nullptr);
 
         uxplay_embedded_set_log_callback(options.logCallback, options.logUserdata);
+        uxplay_embedded_set_event_callback(options.eventCallback, options.eventUserdata);
         running_.store(true);
         exitCode_.store(EXIT_FAILURE);
         worker_ = std::thread([this]() {
@@ -111,7 +116,17 @@ public:
             uxplay_embedded_request_stop();
         }
         Join();
+        uxplay_embedded_set_event_callback(nullptr, nullptr);
         uxplay_embedded_set_log_callback(nullptr, nullptr);
+    }
+
+    HRESULT StopCurrentSession()
+    {
+        if (!running_.load()) {
+            return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+        }
+        uxplay_embedded_stop_current_session();
+        return S_OK;
     }
 
     int ExitCode() const
@@ -157,6 +172,11 @@ int UxPlayRuntime::Join()
 void UxPlayRuntime::Destroy()
 {
     impl_->Destroy();
+}
+
+HRESULT UxPlayRuntime::StopCurrentSession()
+{
+    return impl_->StopCurrentSession();
 }
 
 int UxPlayRuntime::ExitCode() const

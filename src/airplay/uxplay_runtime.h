@@ -6,6 +6,7 @@
 
 struct UxPlayRuntimeOptions {
     using LogCallback = void (*)(void* userdata, int level, const char* message);
+    using EventCallback = void (*)(void* userdata, const char* eventName, const char* payloadJson);
 
     std::string name;
     std::string pin;
@@ -16,6 +17,8 @@ struct UxPlayRuntimeOptions {
     bool debug = false;
     LogCallback logCallback = nullptr;
     void* logUserdata = nullptr;
+    EventCallback eventCallback = nullptr;
+    void* eventUserdata = nullptr;
 };
 
 class UxPlayRuntime final {
@@ -29,6 +32,7 @@ public:
     HRESULT Start(const UxPlayRuntimeOptions& options);
     int Join();
     void Destroy();
+    HRESULT StopCurrentSession();
     int ExitCode() const;
 
 private:

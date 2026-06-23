@@ -45,6 +45,9 @@ struct MediaRenderHostOptions {
     bool startMuted = false;
     bool overlayEnabled = true;
     OverlayMode overlayMode = OverlayMode::Product;
+    bool lazyVideoWindow = false;
+    bool showStatsOverlay = true;
+    bool allowSurfaceDoubleClickFullscreen = true;
 };
 
 class NearcastVideoRenderer;

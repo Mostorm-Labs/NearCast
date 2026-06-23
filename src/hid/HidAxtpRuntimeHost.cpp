@@ -1,5 +1,6 @@
 #include "hid/HidAxtpRuntimeHost.h"
 
+#include "CastSourceCoordinator.h"
 #include "Log.h"
 
 #include <windows.h>
@@ -11,7 +12,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <random>
@@ -142,6 +145,21 @@ std::string JsonStringOr(const nlohmann::json& body, const char* key, std::strin
         return fallback;
     }
     return body[key].get<std::string>();
+}
+
+bool IsActiveSourceState(const nlohmann::json& body)
+{
+    if (!body.is_object()) {
+        return false;
+    }
+    const auto state = JsonStringOr(body, "state", "");
+    if (state == "available" || state == "receiving" || state == "streaming") {
+        return true;
+    }
+    if (body.contains("available") && body["available"].is_boolean()) {
+        return body["available"].get<bool>();
+    }
+    return false;
 }
 
 nearcast::media::H264FeedMode ToRenderFeedMode(HidH264FeedMode mode)
@@ -314,6 +332,89 @@ struct HidAxtpRuntimeHost::Impl {
     std::size_t ActiveStreamCount() const
     {
         return registry ? registry->activeStreamCount() : 0;
+    }
+
+    bool ProductMode() const
+    {
+        return !options.debugUi;
+    }
+
+    void CloseProductCastingSession(std::string_view reason, bool waitForNextSourceState)
+    {
+        StopActiveStreams(reason);
+        mediaCore.flush();
+        mediaCore.setMuted(true);
+        mediaCore.closeWindow();
+        if (waitForNextSourceState && ProductMode()) {
+            productStopLatch = true;
+            mediaCore.setRendererAutoStartEnabled(false);
+            LogUtf8("HID product stop latch armed reason=" + std::string(reason));
+        }
+        if (sourceCoordinator && ProductMode()) {
+            sourceCoordinator->Release(CastSource::Hid, Widen(reason));
+        }
+    }
+
+    HRESULT StopForPrivacyOnRunThread(std::wstring_view reason)
+    {
+        const std::wstring reasonText(reason);
+        const std::string narrowReason = Narrow(reasonText);
+        Log::Write(L"HID ForceStopForPrivacy executing on run loop reason=%s", reasonText.c_str());
+        SetState(HidRuntimeState::Stopping, "privacy-preempt");
+        CloseProductCastingSession(narrowReason.empty() ? "privacy-preempt" : narrowReason, true);
+        SetState(HidRuntimeState::SessionOpen, "privacy preempted");
+        mediaCore.setStatusText("HID casting stopped for source privacy arbitration.");
+        return S_OK;
+    }
+
+    bool HandlePrivacyStopRequest()
+    {
+        std::wstring reason;
+        {
+            std::lock_guard<std::mutex> lock(privacyStopMutex);
+            if (!privacyStopRequested) {
+                return false;
+            }
+            reason = privacyStopReason;
+            privacyStopRequested = false;
+        }
+
+        const HRESULT hr = StopForPrivacyOnRunThread(reason);
+        {
+            std::lock_guard<std::mutex> lock(privacyStopMutex);
+            privacyStopResult = hr;
+            privacyStopCompleted = true;
+        }
+        privacyStopCv.notify_all();
+        return true;
+    }
+
+    bool PrepareSourceActivation(const nlohmann::json& body, std::string_view origin, bool mayClearProductLatch)
+    {
+        if (!ProductMode() || !IsActiveSourceState(body)) {
+            return true;
+        }
+
+        if (productStopLatch) {
+            if (!mayClearProductLatch) {
+                LogUtf8("HID product source state suppressed while waiting for a new device event origin=" +
+                    std::string(origin) + " body=" + body.dump());
+                return false;
+            }
+            productStopLatch = false;
+            mediaCore.setRendererAutoStartEnabled(true);
+            LogUtf8("HID product stop latch cleared by source state origin=" + std::string(origin));
+        } else {
+            mediaCore.setRendererAutoStartEnabled(true);
+        }
+
+        if (sourceCoordinator &&
+            !sourceCoordinator->RequestActivate(CastSource::Hid, Widen("hid source state " + std::string(origin)))) {
+            LogUtf8("HID source activation rejected by privacy coordinator origin=" + std::string(origin));
+            CloseProductCastingSession("arbitration-failure", true);
+            return false;
+        }
+        return true;
     }
 
     void LogFailure(std::string_view stage, axtp::ErrorCode status, std::string_view detail = {})
@@ -561,6 +662,8 @@ struct HidAxtpRuntimeHost::Impl {
         lastObservedActiveStreams = 0;
         preferredVideoMaxDataSize = 0;
         preferredAudioMaxDataSize = 0;
+        productStopLatch = false;
+        mediaCore.setRendererAutoStartEnabled(true);
 
         if (options.path.empty() && (options.vid == 0 || options.pid == 0)) {
             Log::Write(L"HID mode requires --hid-path or both --hid-vid and --hid-pid.");
@@ -578,6 +681,9 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.overlayEnabled = options.enableOverlay;
         renderOptions.overlayMode =
             options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
+        renderOptions.lazyVideoWindow = !options.debugUi;
+        renderOptions.showStatsOverlay = options.debugUi;
+        renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
         if (!mediaCore.start(renderOptions)) {
             Log::Write(L"HID MediaCore failed to start.");
             LogFailure("media-render-start", axtp::ErrorCode::InternalError);
@@ -691,12 +797,48 @@ struct HidAxtpRuntimeHost::Impl {
         return S_OK;
     }
 
+    void SetSourceCoordinator(CastSourceCoordinator* coordinator)
+    {
+        sourceCoordinator = coordinator;
+    }
+
+    HRESULT ForceStopForPrivacy(std::wstring_view reason)
+    {
+        if (std::this_thread::get_id() == runThreadId) {
+            return StopForPrivacyOnRunThread(reason);
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(privacyStopMutex);
+            if (shutdownStarted.load()) {
+                return S_OK;
+            }
+            privacyStopReason.assign(reason.data(), reason.size());
+            privacyStopCompleted = false;
+            privacyStopResult = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            privacyStopRequested = true;
+        }
+
+        privacyStopCv.notify_all();
+        std::unique_lock<std::mutex> lock(privacyStopMutex);
+        if (!privacyStopCv.wait_for(lock, std::chrono::seconds(8), [this]() {
+                return privacyStopCompleted || shutdownStarted.load();
+            })) {
+            Log::Write(L"HID ForceStopForPrivacy timed out waiting for run loop.");
+            privacyStopRequested = false;
+            return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
+        return privacyStopResult;
+    }
+
     int Run()
     {
+        runThreadId = std::this_thread::get_id();
         auto nextUiUpdate = std::chrono::steady_clock::now();
         auto nextStatsLog = nextUiUpdate + std::chrono::seconds(1);
         bool rendererClosedLogged = false;
         while (!stopRequested.load()) {
+            HandlePrivacyStopRequest();
             PollHid(64);
             PollWebSocket();
             if (closeCoordinator && endpoint) {
@@ -723,10 +865,7 @@ struct HidAxtpRuntimeHost::Impl {
 
             if (mediaCore.consumeEndSessionRequested()) {
                 SetState(HidRuntimeState::Stopping, "renderer-end");
-                StopActiveStreams("renderer-end");
-                mediaCore.flush();
-                mediaCore.setMuted(true);
-                mediaCore.closeWindow();
+                CloseProductCastingSession("renderer-end", true);
                 SetState(HidRuntimeState::SessionOpen, "streams stopped; renderer closed");
                 mediaCore.setStatusText("Casting window closed. HID AXTP session remains open.");
             }
@@ -763,6 +902,7 @@ struct HidAxtpRuntimeHost::Impl {
             return;
         }
         stopRequested.store(true);
+        privacyStopCv.notify_all();
         Log::Checkpoint(L"HidAxtpRuntimeHost::Shutdown");
         SetState(HidRuntimeState::Stopping, "shutdown");
 
@@ -1001,6 +1141,9 @@ struct HidAxtpRuntimeHost::Impl {
         if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
             body["source"] = DefaultSourceForKind(*kind);
         }
+        if (!PrepareSourceActivation(body, "device-event", true)) {
+            return;
+        }
         axtp::RpcPayload normalized = event;
         normalized.body = BytesFromString(body.dump());
         pullCoordinator->handleEvent(normalized);
@@ -1010,6 +1153,9 @@ struct HidAxtpRuntimeHost::Impl {
         if (state == "idle" || state == "stopped" || state == "unavailable" || state == "failed" ||
             reason == "source_disconnected") {
             CloseActiveStreamsLocal("source-" + (reason.empty() ? state : reason));
+            if (sourceCoordinator && ProductMode()) {
+                sourceCoordinator->Release(CastSource::Hid, Widen("source-" + (reason.empty() ? state : reason)));
+            }
         }
     }
 
@@ -1023,6 +1169,9 @@ struct HidAxtpRuntimeHost::Impl {
         }
         if (!body.contains("source") || !body["source"].is_string() || body["source"].get<std::string>().empty()) {
             body["source"] = DefaultSourceForKind(kind);
+        }
+        if (!PrepareSourceActivation(body, origin, false)) {
+            return;
         }
 
         axtp::RpcPayload event;
@@ -1521,6 +1670,15 @@ struct HidAxtpRuntimeHost::Impl {
     std::size_t lastObservedActiveStreams = 0;
     std::uint32_t preferredVideoMaxDataSize = 0;
     std::uint32_t preferredAudioMaxDataSize = 0;
+    bool productStopLatch = false;
+    CastSourceCoordinator* sourceCoordinator = nullptr;
+    std::mutex privacyStopMutex;
+    std::condition_variable privacyStopCv;
+    bool privacyStopRequested = false;
+    bool privacyStopCompleted = false;
+    HRESULT privacyStopResult = S_OK;
+    std::wstring privacyStopReason;
+    std::thread::id runThreadId;
     std::string sid;
 
     MediaCore mediaCore;
@@ -1552,6 +1710,16 @@ HidAxtpRuntimeHost::~HidAxtpRuntimeHost()
 HRESULT HidAxtpRuntimeHost::Initialize(const HidAppOptions& options)
 {
     return impl_->Initialize(options);
+}
+
+void HidAxtpRuntimeHost::SetSourceCoordinator(CastSourceCoordinator* coordinator)
+{
+    impl_->SetSourceCoordinator(coordinator);
+}
+
+HRESULT HidAxtpRuntimeHost::ForceStopForPrivacy(std::wstring_view reason)
+{
+    return impl_->ForceStopForPrivacy(reason);
 }
 
 int HidAxtpRuntimeHost::Run()

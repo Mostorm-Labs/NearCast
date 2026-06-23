@@ -60,6 +60,7 @@ public:
     bool consumeEndSessionRequested();
     bool consumeOpenStreamsRequested();
     bool ensureRendererRunning();
+    void setRendererAutoStartEnabled(bool enabled);
     void closeWindow();
     bool debugUiActive() const;
 

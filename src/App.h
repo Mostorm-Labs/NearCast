@@ -9,12 +9,14 @@
 #include "video/IVideoPlayer.h"
 
 class AirPlayReceiverHost;
+class CastSourceCoordinator;
 class HidAxtpRuntimeHost;
 class MainWindow;
 class IVideoPlayer;
 class IAudioPlayer;
 
 enum class AppSourceMode {
+    All,
     Uvc,
     Hid,
     AirPlay,
@@ -52,7 +54,7 @@ struct HidAppOptions {
 };
 
 struct AppOptions {
-    AppSourceMode sourceMode = AppSourceMode::Hid;
+    AppSourceMode sourceMode = AppSourceMode::All;
     std::wstring uvcMatch;
     std::wstring uacMatch;
     VideoBackend videoBackend = VideoBackend::SourceReader;
@@ -76,9 +78,10 @@ public:
 private:
     std::unique_ptr<IVideoPlayer> videoPlayer_;
     std::unique_ptr<IAudioPlayer> audioPlayer_;
+    std::unique_ptr<CastSourceCoordinator> sourceCoordinator_;
     std::unique_ptr<HidAxtpRuntimeHost> hidHost_;
     std::unique_ptr<AirPlayReceiverHost> airPlayHost_;
     std::unique_ptr<MainWindow> mainWindow_;
-    AppSourceMode sourceMode_ = AppSourceMode::Hid;
+    AppSourceMode sourceMode_ = AppSourceMode::All;
     bool initialized_ = false;
 };

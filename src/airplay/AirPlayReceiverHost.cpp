@@ -1,5 +1,6 @@
 #include "airplay/AirPlayReceiverHost.h"
 
+#include "CastSourceCoordinator.h"
 #include "Log.h"
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
@@ -90,6 +91,15 @@ void UxPlayLogCallback(void*, int level, const char* message)
     const std::wstring wideMessage = Utf8ToWide(message);
     Log::Write(L"UxPlay[%d]: %s", level, wideMessage.c_str());
 }
+
+void UxPlayEventCallback(void* userdata, const char* eventName, const char*)
+{
+    auto* host = static_cast<AirPlayReceiverHost*>(userdata);
+    if (host == nullptr || eventName == nullptr) {
+        return;
+    }
+    host->HandleUxPlayEvent(Utf8ToWide(eventName));
+}
 #endif
 
 } // namespace
@@ -144,6 +154,8 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
     runtimeOptions.enableAudio = options_.enableAudio;
     runtimeOptions.debug = options_.debug;
     runtimeOptions.logCallback = UxPlayLogCallback;
+    runtimeOptions.eventCallback = UxPlayEventCallback;
+    runtimeOptions.eventUserdata = this;
 
     Log::Write(
         L"AirPlay 2B runtime mode: UxPlay native window=enabled, videoSink='%s', "
@@ -172,6 +184,46 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
     return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 #endif
 }
+
+void AirPlayReceiverHost::SetSourceCoordinator(CastSourceCoordinator* coordinator)
+{
+    sourceCoordinator_ = coordinator;
+}
+
+HRESULT AirPlayReceiverHost::ForceStopForPrivacy(std::wstring_view reason)
+{
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+    const std::wstring reasonText(reason);
+    Log::Write(L"AirPlay ForceStopForPrivacy reason=%s", reasonText.c_str());
+    if (!runtime_) {
+        return S_OK;
+    }
+    return runtime_->StopCurrentSession();
+#else
+    UNREFERENCED_PARAMETER(reason);
+    return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+#endif
+}
+
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+void AirPlayReceiverHost::HandleUxPlayEvent(const std::wstring& eventName)
+{
+    Log::Write(L"AirPlay embedded event: %s", eventName.c_str());
+    if (!sourceCoordinator_) {
+        return;
+    }
+    if (eventName == L"cast.sessionStarted") {
+        if (!sourceCoordinator_->RequestActivate(CastSource::AirPlay, L"airplay session started")) {
+            Log::Write(L"AirPlay session rejected by privacy coordinator; stopping current session.");
+            ForceStopForPrivacy(L"arbitration-failure");
+        }
+        return;
+    }
+    if (eventName == L"cast.sessionStopped") {
+        sourceCoordinator_->Release(CastSource::AirPlay, L"airplay session stopped");
+    }
+}
+#endif
 
 int AirPlayReceiverHost::Run()
 {

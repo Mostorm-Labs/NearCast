@@ -1,0 +1,152 @@
+#include "CastSourceCoordinator.h"
+
+#include "Log.h"
+
+#include <windows.h>
+
+#include <string>
+
+namespace {
+
+const wchar_t* SourceName(CastSource source)
+{
+    switch (source) {
+    case CastSource::None:
+        return L"none";
+    case CastSource::Hid:
+        return L"hid";
+    case CastSource::AirPlay:
+        return L"airplay";
+    }
+    return L"unknown";
+}
+
+} // namespace
+
+void CastSourceCoordinator::SetPrivacyMode(CastPrivacyMode mode)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    privacyMode_ = mode;
+    if (mode == CastPrivacyMode::Debug) {
+        activeSource_ = CastSource::None;
+    }
+    Log::Write(L"Cast source coordinator privacy mode=%s",
+        mode == CastPrivacyMode::Debug ? L"debug" : L"product");
+}
+
+void CastSourceCoordinator::RegisterSource(CastSource source, StopCallback stopCallback)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    switch (source) {
+    case CastSource::Hid:
+        hidStop_ = std::move(stopCallback);
+        break;
+    case CastSource::AirPlay:
+        airPlayStop_ = std::move(stopCallback);
+        break;
+    case CastSource::None:
+        break;
+    }
+}
+
+bool CastSourceCoordinator::RequestActivate(CastSource source, std::wstring_view reason)
+{
+    if (source == CastSource::None) {
+        return true;
+    }
+    const std::wstring reasonText(reason);
+
+    StopCallback oldStop;
+    StopCallback newStop;
+    CastSource oldSource = CastSource::None;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (privacyMode_ == CastPrivacyMode::Debug) {
+            Log::Write(L"Cast source activation accepted in debug mode. source=%s reason=%s",
+                SourceName(source),
+                reasonText.c_str());
+            return true;
+        }
+        if (activeSource_ == CastSource::None || activeSource_ == source) {
+            activeSource_ = source;
+            Log::Write(L"Cast source active=%s reason=%s",
+                SourceName(source),
+                reasonText.c_str());
+            return true;
+        }
+        oldSource = activeSource_;
+        oldStop = StopCallbackForLocked(oldSource);
+        newStop = StopCallbackForLocked(source);
+    }
+
+    Log::Write(L"Cast source preempt request new=%s old=%s reason=%s",
+        SourceName(source),
+        SourceName(oldSource),
+        reasonText.c_str());
+
+    HRESULT stopHr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    if (oldStop) {
+        stopHr = oldStop(reason);
+    }
+    if (FAILED(stopHr)) {
+        Log::Write(L"Cast source arbitration failed stopping old source=%s hr=0x%08X. Stopping new source as privacy fallback.",
+            SourceName(oldSource),
+            static_cast<unsigned int>(stopHr));
+        if (newStop) {
+            const HRESULT newHr = newStop(L"arbitration-failure");
+            if (FAILED(newHr)) {
+                Log::Write(L"Cast source arbitration fallback failed stopping new source=%s hr=0x%08X.",
+                    SourceName(source),
+                    static_cast<unsigned int>(newHr));
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            activeSource_ = CastSource::None;
+        }
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        activeSource_ = source;
+    }
+    Log::Write(L"Cast source active=%s after preempting %s.",
+        SourceName(source),
+        SourceName(oldSource));
+    return true;
+}
+
+void CastSourceCoordinator::Release(CastSource source, std::wstring_view reason)
+{
+    const std::wstring reasonText(reason);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (privacyMode_ == CastPrivacyMode::Debug) {
+        return;
+    }
+    if (activeSource_ == source) {
+        activeSource_ = CastSource::None;
+        Log::Write(L"Cast source released source=%s reason=%s",
+            SourceName(source),
+            reasonText.c_str());
+    }
+}
+
+CastSource CastSourceCoordinator::ActiveSource() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return activeSource_;
+}
+
+CastSourceCoordinator::StopCallback CastSourceCoordinator::StopCallbackForLocked(CastSource source) const
+{
+    switch (source) {
+    case CastSource::Hid:
+        return hidStop_;
+    case CastSource::AirPlay:
+        return airPlayStop_;
+    case CastSource::None:
+        break;
+    }
+    return {};
+}

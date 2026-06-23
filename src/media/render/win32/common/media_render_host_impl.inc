@@ -104,15 +104,21 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             << " h264FeedMode=" << h264FeedModeName(_options.h264FeedMode)
             << " overlay=" << (_options.overlayEnabled ? "enabled" : "disabled")
             << " overlayMode=" << overlayModeName(_overlayMode.load())
+            << " lazyVideoWindow=" << (_options.lazyVideoWindow ? "true" : "false")
+            << " statsOverlay=" << (_options.showStatsOverlay ? "enabled" : "disabled")
+            << " doubleClickFullscreen=" << (_options.allowSurfaceDoubleClickFullscreen ? "enabled" : "disabled")
             << " audio=" << (_options.enableAudio ? "enabled" : "disabled")
             << " muted=" << (_muted.load() ? "true" : "false");
     logLine(initLog.str());
-    if (_options.enableVideo) {
+    _running.store(true);
+    if (_options.enableVideo && !_options.lazyVideoWindow) {
         _video = std::make_unique<NearcastVideoRenderer>(_log);
         if (!_video->start(_options.backend,
                            _options.h264FeedMode,
                            _options.overlayEnabled,
                            _overlayMode.load(),
+                           _options.showStatsOverlay,
+                           _options.allowSurfaceDoubleClickFullscreen,
                            [this]() { return toggleMuted(); },
                            [this]() { return isMuted(); },
                            [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {
@@ -127,7 +133,6 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             return false;
         }
     }
-    _running.store(true);
     return true;
 }
 
@@ -239,6 +244,8 @@ bool MediaRenderHost::ensureRendererRunning() {
                        _options.h264FeedMode,
                        _options.overlayEnabled,
                        _overlayMode.load(),
+                       _options.showStatsOverlay,
+                       _options.allowSurfaceDoubleClickFullscreen,
                        [this]() { return toggleMuted(); },
                        [this]() { return isMuted(); },
                        [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {

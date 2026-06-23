@@ -326,6 +326,8 @@ void EnableDpiAwareness()
 const wchar_t* SourceModeName(AppSourceMode mode)
 {
     switch (mode) {
+    case AppSourceMode::All:
+        return L"all";
     case AppSourceMode::Uvc:
         return L"uvc";
     case AppSourceMode::Hid:
@@ -364,6 +366,8 @@ AppOptions ParseCommandLine()
             const std::wstring value = argv[++i];
             if (value == L"uvc" || value == L"usb") {
                 options.sourceMode = AppSourceMode::Uvc;
+            } else if (value == L"all") {
+                options.sourceMode = AppSourceMode::All;
             } else if (value == L"hid") {
                 options.sourceMode = AppSourceMode::Hid;
             } else if (value == L"airplay") {
@@ -561,7 +565,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         options.targetVideoFps,
         static_cast<int>(options.previewSinkMode),
         options.enableOverlay ? L"enabled" : L"disabled");
-    if (options.sourceMode == AppSourceMode::Hid) {
+    if (options.sourceMode == AppSourceMode::Hid || options.sourceMode == AppSourceMode::All) {
         Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
@@ -586,7 +590,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.debugUi ? L"debug" : L"product",
             options.hid.autoKeyframeOnDrop ? L"true" : L"false");
     }
-    if (options.sourceMode == AppSourceMode::AirPlay) {
+    if (options.sourceMode == AppSourceMode::AirPlay || options.sourceMode == AppSourceMode::All) {
         Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u debug=%s",
             options.airplay.name.c_str(),
             SetText(options.airplay.pin),

@@ -11,6 +11,8 @@ public:
                H264FeedMode feedMode,
                bool overlayEnabled,
                OverlayMode overlayMode,
+               bool showStatsOverlay,
+               bool allowSurfaceDoubleClickFullscreen,
                std::function<bool()> toggleMuted,
                std::function<bool()> isMuted,
                std::function<void(OverlayMode)> onOverlayModeChanged) {
@@ -20,6 +22,8 @@ public:
         _backend = backend;
         _feedMode = feedMode;
         _overlayEnabled = overlayEnabled;
+        _showStatsOverlay = showStatsOverlay;
+        _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
         _overlayMode.store(overlayMode);
         _toggleMuted = std::move(toggleMuted);
         _isMuted = std::move(isMuted);
@@ -427,6 +431,10 @@ private:
         if (isProductMode()) {
             _hotCornerClickTimes.clear();
         }
+        if (!_allowSurfaceDoubleClickFullscreen) {
+            _hasLastSurfaceClick = false;
+            return;
+        }
 
         const auto now = GetTickCount64();
         const auto maxDoubleClickMs = static_cast<ULONGLONG>(GetDoubleClickTime());
@@ -491,7 +499,7 @@ private:
     }
 
     void updateFpsOverlay() {
-        if (!_overlayEnabled) {
+        if (!_overlayEnabled || !_showStatsOverlay) {
             return;
         }
         const auto now = GetTickCount64();
@@ -730,11 +738,13 @@ private:
                 _controls.setMode(_overlayMode.load());
                 _controls.updateMuted(_muted.load());
             }
-            if (!_stats.create(mainHwnd, instance)) {
-                logLine(_log, "renderer overlay: FPS window creation failed");
+            if (_showStatsOverlay) {
+                if (!_stats.create(mainHwnd, instance)) {
+                    logLine(_log, "renderer overlay: FPS window creation failed");
+                }
+                _lastFpsTick = GetTickCount64();
+                SetTimer(mainHwnd, kFpsTimerId, 1000, nullptr);
             }
-            _lastFpsTick = GetTickCount64();
-            SetTimer(mainHwnd, kFpsTimerId, 1000, nullptr);
         }
         resizeChild();
         ShowWindow(mainHwnd, SW_SHOW);
@@ -768,7 +778,9 @@ private:
         if (_overlayEnabled) {
             _controls.layout(rect);
             _controls.updateMaximized(IsZoomed(mainHwnd));
-            _stats.layout();
+            if (_showStatsOverlay) {
+                _stats.layout();
+            }
         }
     }
 
@@ -890,6 +902,8 @@ private:
     bool _windowReady = false;
     std::string _statusText;
     bool _overlayEnabled = true;
+    bool _showStatsOverlay = true;
+    bool _allowSurfaceDoubleClickFullscreen = true;
     OverlayControls _controls;
     StatsOverlay _stats;
     std::function<bool()> _toggleMuted;

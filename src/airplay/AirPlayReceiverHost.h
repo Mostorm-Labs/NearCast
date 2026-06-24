@@ -72,7 +72,8 @@ private:
     bool pinRequired_ = true;
     bool audioMuted_ = true;
     bool restartRequested_ = false;
-    bool restartCompleted_ = false;
+    bool restartInProgress_ = false;
+    bool restartCompleted_ = true;
     HRESULT restartResult_ = S_OK;
     std::wstring pendingAirPlayName_;
     bool privacyStopRequested_ = false;

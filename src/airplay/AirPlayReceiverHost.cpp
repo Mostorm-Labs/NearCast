@@ -179,6 +179,7 @@ void AirPlayReceiverHost::MarkRuntimeStoppedLocked()
     sessionId_.clear();
     sourceName_.clear();
     pinVisible_ = false;
+    restartInProgress_ = false;
 }
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
@@ -481,6 +482,7 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
         }
         NotifyStatusChanged();
         return {
+            {"accepted", SUCCEEDED(hr)},
             {"displayName", name},
             {"previousDisplayName", WideToUtf8(previous)},
             {"apply", "immediate"},
@@ -492,19 +494,57 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        const bool activeSession =
+            sessionState_ == L"waitingForPassword" ||
+            sessionState_ == L"casting" ||
+            receiverPhase_ == L"authenticating" ||
+            receiverPhase_ == L"rendering";
+        if (activeSession) {
+            return {
+                {"accepted", false},
+                {"displayName", WideToUtf8(options_.name)},
+                {"requestedDisplayName", name},
+                {"apply", "immediate"},
+                {"publishState", "busy"},
+                {"reason", "airplay-session-active"},
+                {"backendType", "uxplay"},
+            };
+        }
+        if (restartInProgress_) {
+            return {
+                {"accepted", false},
+                {"displayName", WideToUtf8(options_.name)},
+                {"requestedDisplayName", name},
+                {"apply", "immediate"},
+                {"publishState", "busy"},
+                {"reason", "airplay-restart-in-progress"},
+                {"backendType", "uxplay"},
+            };
+        }
+        if (wideName == options_.name && RuntimeRunningLocked()) {
+            return {
+                {"accepted", true},
+                {"displayName", name},
+                {"apply", "immediate"},
+                {"publishState", "unchanged"},
+                {"backendType", "uxplay"},
+            };
+        }
         pendingAirPlayName_ = wideName;
         restartRequested_ = true;
+        restartInProgress_ = true;
         restartCompleted_ = false;
         restartResult_ = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        receiverPhase_ = L"restarting";
     }
     restartCv_.notify_all();
 
     std::unique_lock<std::mutex> lock(mutex_);
-    if (!restartCv_.wait_for(lock, std::chrono::seconds(15), [this]() {
+    if (!restartCv_.wait_for(lock, std::chrono::seconds(30), [this]() {
             return restartCompleted_ || shutdownRequested_;
         })) {
-        restartRequested_ = false;
         return {
+            {"accepted", false},
             {"displayName", name},
             {"apply", "immediate"},
             {"publishState", "timeout"},
@@ -513,6 +553,7 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
     }
 
     return {
+        {"accepted", SUCCEEDED(restartResult_)},
         {"displayName", WideToUtf8(options_.name)},
         {"apply", "immediate"},
         {"publishState", SUCCEEDED(restartResult_) ? "republished" : "failed"},
@@ -696,7 +737,24 @@ int AirPlayReceiverHost::Run()
                     previousName.c_str(),
                     options_.name.c_str(),
                     static_cast<unsigned int>(hr));
+            }
+            NotifyStatusChanged();
+
+            if (SUCCEEDED(hr)) {
+                std::unique_lock<std::mutex> lock(mutex_);
+                restartCv_.wait_for(lock, std::chrono::seconds(5), [this]() {
+                    return shutdownRequested_;
+                });
+                if (!shutdownRequested_ && !RuntimeRunningLocked()) {
+                    hr = HRESULT_FROM_WIN32(ERROR_NOT_READY);
+                    MarkRuntimeStoppedLocked();
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
                 restartResult_ = hr;
+                restartInProgress_ = false;
                 restartCompleted_ = true;
             }
             restartCv_.notify_all();
@@ -715,7 +773,11 @@ int AirPlayReceiverHost::Run()
         if (exitedRuntime) {
             exitCode = exitedRuntime->Join();
             Log::Write(L"UxPlay runtime exited with code %d.", exitCode);
-            break;
+            if (sourceCoordinator_) {
+                sourceCoordinator_->Release(CastSource::AirPlay, L"airplay runtime stopped");
+            }
+            NotifyStatusChanged();
+            continue;
         }
 
         std::unique_lock<std::mutex> lock(mutex_);

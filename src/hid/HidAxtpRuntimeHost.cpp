@@ -427,13 +427,38 @@ struct HidAxtpRuntimeHost::Impl {
         }
     }
 
+    void BeginProductPrivacyStop(std::string_view reason)
+    {
+        if (pullCoordinator) {
+            pullCoordinator->clearAll(reason);
+        }
+        mediaCore.flush();
+        mediaCore.setMuted(true);
+        if (ProductMode()) {
+            ArmProductStopLatch(reason);
+        }
+        mediaCore.closeWindow();
+        if (sourceCoordinator && ProductMode()) {
+            sourceCoordinator->Release(CastSource::Hid, Widen(reason));
+        }
+        privacyProtocolCloseReason = std::string(reason);
+        privacyProtocolClosePending = true;
+    }
+
     HRESULT StopForPrivacyOnRunThread(std::wstring_view reason)
     {
         const std::wstring reasonText(reason);
         const std::string narrowReason = Narrow(reasonText);
+        const std::string closeReason = narrowReason.empty() ? "privacy-preempt" : narrowReason;
         Log::Write(L"HID ForceStopForPrivacy executing on run loop reason=%s", reasonText.c_str());
         SetState(HidRuntimeState::Stopping, "privacy-preempt");
-        CloseProductCastingSession(narrowReason.empty() ? "privacy-preempt" : narrowReason, true);
+        if (ProductMode()) {
+            BeginProductPrivacyStop(closeReason);
+            SetState(HidRuntimeState::SessionOpen, "privacy preempted; protocol close pending");
+            mediaCore.setStatusText("HID casting hidden for source privacy arbitration.");
+            return S_OK;
+        }
+        CloseProductCastingSession(closeReason, true);
         SetState(HidRuntimeState::SessionOpen, "privacy preempted");
         mediaCore.setStatusText("HID casting stopped for source privacy arbitration.");
         return S_OK;
@@ -458,6 +483,26 @@ struct HidAxtpRuntimeHost::Impl {
             privacyStopCompleted = true;
         }
         privacyStopCv.notify_all();
+        return true;
+    }
+
+    bool HandlePrivacyProtocolClose()
+    {
+        if (!privacyProtocolClosePending) {
+            return false;
+        }
+        privacyProtocolClosePending = false;
+        const std::string reason = privacyProtocolCloseReason.empty()
+            ? "privacy-preempt"
+            : privacyProtocolCloseReason;
+        privacyProtocolCloseReason.clear();
+        LogUtf8("HID completing privacy protocol close reason=" + reason);
+        StopActiveStreams(reason, true);
+        mediaCore.flush();
+        mediaCore.setMuted(true);
+        mediaCore.closeWindow();
+        SetState(HidRuntimeState::SessionOpen, "privacy protocol close complete");
+        mediaCore.setStatusText("HID casting stopped for source privacy arbitration.");
         return true;
     }
 
@@ -715,7 +760,8 @@ struct HidAxtpRuntimeHost::Impl {
                 << std::dec
                 << " inputReportSize=" << options.inputReportSize
                 << " outputReportSize=" << options.outputReportSize
-                << " readBufferSize=" << options.readBufferSize;
+                << " readBufferSize=" << options.readBufferSize
+                << " writeTimeoutMs=" << hidOptions.writeTimeoutMs;
         LogUtf8(openLog.str());
     }
 
@@ -1381,7 +1427,10 @@ struct HidAxtpRuntimeHost::Impl {
         while (!stopRequested.load()) {
             const auto now = std::chrono::steady_clock::now();
             PumpHotplugMessages();
-            HandlePrivacyStopRequest();
+            if (HandlePrivacyStopRequest()) {
+                continue;
+            }
+            HandlePrivacyProtocolClose();
             HandleControlKeyFrameRequest();
             HandleNa20DisconnectRequest();
             HandleNa20ArrivalRequest();
@@ -1396,7 +1445,7 @@ struct HidAxtpRuntimeHost::Impl {
             UpdateRuntimeStateFromStreams();
 
             if (!mediaCore.running()) {
-                if (mediaCore.debugUiActive()) {
+                if (options.debugUi) {
                     Log::Write(L"HID MediaCore debug window closed; exiting NearCast.");
                     SetState(HidRuntimeState::Stopping, "debug window closed");
                     break;
@@ -1950,6 +1999,40 @@ struct HidAxtpRuntimeHost::Impl {
         return local;
     }
 
+    axtp::mediahost::OpenStreamResult CloseStreamRemoteAfterLocal(
+        axtp::mediahost::MediaKind kind,
+        nlohmann::json params,
+        const axtp::mediahost::OpenStreamResult& local)
+    {
+        if (!endpoint || !registry || !transport || !transport->isOpen()) {
+            return {axtp::ErrorCode::TransportDisconnected,
+                    nlohmann::json{{"notReady", true}, {"state", StateName(runtimeState)}}};
+        }
+        if (!params.contains("streamId")) {
+            return {axtp::ErrorCode::StreamNotOpen,
+                    nlohmann::json{{"alreadyClosed", true}, {"state", "closed"}}};
+        }
+        if (!params.contains("peerRole")) {
+            params["peerRole"] = "transmitter";
+        }
+
+        const auto methodId = static_cast<std::uint16_t>(
+            kind == axtp::mediahost::MediaKind::Video ? axtp::MethodId::VideoCloseStream : axtp::MethodId::AudioCloseStream);
+        const char* methodName = kind == axtp::mediahost::MediaKind::Video ? "video.closeStream" : "audio.closeStream";
+        auto response = SendRequestAndWait(MakeRequest(methodId, methodName, params));
+        if (!response) {
+            LogUtf8(std::string(methodName) + " remote timeout after local-first close; local stream close status=" +
+                ErrorName(local.status));
+            return {axtp::ErrorCode::RpcResponseTimeout, local.body};
+        }
+        if (response->statusCode != axtp::ErrorCode::Success) {
+            LogUtf8(std::string(methodName) + " remote close status=" + ErrorName(response->statusCode) +
+                " after local-first close; local stream close status=" + ErrorName(local.status));
+            return {response->statusCode, JsonFromBytesOrObject(response->body)};
+        }
+        return local;
+    }
+
     axtp::mediahost::OpenStreamResult RequestKeyFrame(nlohmann::json params)
     {
         if (!endpoint || !registry || !transport || !transport->isOpen()) {
@@ -1994,7 +2077,7 @@ struct HidAxtpRuntimeHost::Impl {
         return {response->statusCode, JsonFromBytesOrObject(response->body)};
     }
 
-    void StopActiveStreams(std::string_view reason)
+    void StopActiveStreams(std::string_view reason, bool closeLocalBeforeRemote = false)
     {
         if (!registry) {
             LogUtf8("HID stop active streams ignored: registry is not ready reason=" + std::string(reason));
@@ -2008,7 +2091,44 @@ struct HidAxtpRuntimeHost::Impl {
             return static_cast<int>(lhs.kind) > static_cast<int>(rhs.kind);
         });
         LogUtf8("HID stopping active streams count=" + std::to_string(streams.size()) +
-            " reason=" + std::string(reason));
+            " reason=" + std::string(reason) +
+            (closeLocalBeforeRemote ? " localFirst=true" : ""));
+        if (closeLocalBeforeRemote) {
+            struct LocalFirstClose {
+                axtp::mediahost::MediaKind kind;
+                std::uint32_t streamId;
+                nlohmann::json params;
+                axtp::mediahost::OpenStreamResult local;
+            };
+            std::vector<LocalFirstClose> localFirstCloses;
+            localFirstCloses.reserve(streams.size());
+            for (const auto& stream : streams) {
+                nlohmann::json params{{"streamId", stream.streamId}, {"peerRole", "transmitter"}, {"reason", reason}};
+                auto local = registry->close(stream.kind, params.dump());
+                if (local.status == axtp::ErrorCode::Success) {
+                    BroadcastStreamEvent(stream.kind, local.body, "closed");
+                }
+                LogUtf8(std::string("HID local-first close stream kind=") +
+                    (stream.kind == axtp::mediahost::MediaKind::Video ? "video" : "audio") +
+                    " streamId=" + axtp::mediahost::toHexU32(stream.streamId) +
+                    " status=" + ErrorName(local.status));
+                localFirstCloses.push_back(LocalFirstClose{
+                    stream.kind,
+                    stream.streamId,
+                    std::move(params),
+                    std::move(local),
+                });
+            }
+            for (auto& close : localFirstCloses) {
+                const auto result = CloseStreamRemoteAfterLocal(close.kind, std::move(close.params), close.local);
+                LogUtf8(std::string("HID close stream kind=") +
+                    (close.kind == axtp::mediahost::MediaKind::Video ? "video" : "audio") +
+                    " streamId=" + axtp::mediahost::toHexU32(close.streamId) +
+                    " status=" + ErrorName(result.status));
+            }
+            return;
+        }
+
         for (const auto& stream : streams) {
             nlohmann::json params{{"streamId", stream.streamId}, {"peerRole", "transmitter"}, {"reason", reason}};
             const auto result = CloseStream(stream.kind, std::move(params));
@@ -2285,6 +2405,8 @@ struct HidAxtpRuntimeHost::Impl {
     bool privacyStopCompleted = false;
     HRESULT privacyStopResult = S_OK;
     std::wstring privacyStopReason;
+    bool privacyProtocolClosePending = false;
+    std::string privacyProtocolCloseReason;
     std::mutex controlCommandMutex;
     std::condition_variable controlCommandCv;
     bool controlKeyFrameRequested = false;

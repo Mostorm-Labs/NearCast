@@ -561,11 +561,6 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
             receiverPhase_ = L"authenticating";
             sessionState_ = L"waitingForPassword";
         }
-        if (sourceCoordinator_ &&
-            !sourceCoordinator_->RequestActivate(CastSource::AirPlay, L"airplay pin required")) {
-            Log::Write(L"AirPlay PIN prompt rejected by privacy coordinator; stopping current session.");
-            ForceStopForPrivacy(L"arbitration-failure");
-        }
         NotifyStatusChanged();
         return;
     }

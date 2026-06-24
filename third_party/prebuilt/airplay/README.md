@@ -15,6 +15,7 @@ third_party/prebuilt/airplay/
   vcpkg/
     installed/x64-windows/
       bin/
+      debug/lib/
       include/
       lib/
       share/

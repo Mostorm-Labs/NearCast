@@ -201,7 +201,7 @@ try {
     }
 
     $vcpkgOut = Join-Path $payloadRoot ("vcpkg\installed\{0}" -f $VcpkgTriplet)
-    foreach ($dir in @("bin", "include", "lib", "share", "tools")) {
+    foreach ($dir in @("bin", "include", "lib", "share", "tools", "debug")) {
         Copy-DirectoryIfExists -Source (Join-Path $vcpkgInstalled $dir) -Destination (Join-Path $vcpkgOut $dir)
     }
 

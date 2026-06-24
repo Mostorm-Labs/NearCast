@@ -172,23 +172,41 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
 #endif
 }
 
-void AirPlayReceiverHost::StopRuntimeLocked()
+void AirPlayReceiverHost::MarkRuntimeStoppedLocked()
 {
-#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-    if (!runtime_) {
-        return;
-    }
-    Log::Write(L"Stopping UxPlay runtime.");
-    runtime_->Destroy();
-    Log::Write(L"UxPlay runtime stopped with code %d.", runtime_->ExitCode());
-    runtime_.reset();
-#endif
     receiverPhase_ = L"stopped";
     sessionState_ = L"ended";
     sessionId_.clear();
     sourceName_.clear();
     pinVisible_ = false;
 }
+
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+std::unique_ptr<UxPlayRuntime> AirPlayReceiverHost::TakeRuntimeForStopLocked()
+{
+    if (!runtime_) {
+        MarkRuntimeStoppedLocked();
+        return nullptr;
+    }
+    Log::Write(L"Stopping UxPlay runtime.");
+    receiverPhase_ = L"stopping";
+    sessionState_ = L"stopping";
+    sessionId_.clear();
+    sourceName_.clear();
+    pinVisible_ = false;
+    pendingUxPlayEvents_.clear();
+    return std::move(runtime_);
+}
+
+void AirPlayReceiverHost::DestroyRuntimeOutsideLock(std::unique_ptr<UxPlayRuntime> runtime)
+{
+    if (!runtime) {
+        return;
+    }
+    runtime->Destroy();
+    Log::Write(L"UxPlay runtime stopped with code %d.", runtime->ExitCode());
+}
+#endif
 
 bool AirPlayReceiverHost::RuntimeRunningLocked() const
 {
@@ -242,13 +260,17 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
         return E_INVALIDARG;
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    const HRESULT startHr = StartRuntimeLocked();
+    HRESULT startHr = S_OK;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        startHr = StartRuntimeLocked();
+        if (SUCCEEDED(startHr)) {
+            initialized_ = true;
+        }
+    }
     if (FAILED(startHr)) {
         return startHr;
     }
-
-    initialized_ = true;
     NotifyStatusChanged();
     return S_OK;
 #else
@@ -277,13 +299,19 @@ HRESULT AirPlayReceiverHost::ForceStopForPrivacy(std::wstring_view reason)
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     const std::wstring reasonText(reason);
     Log::Write(L"AirPlay ForceStopForPrivacy reason=%s", reasonText.c_str());
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!runtime_) {
+            return S_OK;
+        }
+        receiverPhase_ = L"stopping";
+        sessionState_ = L"stopping";
+    }
+    NotifyStatusChanged();
     std::lock_guard<std::mutex> lock(mutex_);
     if (!runtime_) {
         return S_OK;
     }
-    receiverPhase_ = L"stopping";
-    sessionState_ = L"stopping";
-    NotifyStatusChanged();
     return runtime_->StopCurrentSession();
 #else
     UNREFERENCED_PARAMETER(reason);
@@ -392,12 +420,25 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
     }
 
     const std::wstring wideName = Utf8ToWide(name.c_str());
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     if (std::this_thread::get_id() == runThreadId_) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const std::wstring previous = options_.name;
-        StopRuntimeLocked();
-        options_.name = wideName;
-        const HRESULT hr = StartRuntimeLocked();
+        std::wstring previous;
+        std::unique_ptr<UxPlayRuntime> runtimeToStop;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            previous = options_.name;
+            runtimeToStop = TakeRuntimeForStopLocked();
+        }
+        DestroyRuntimeOutsideLock(std::move(runtimeToStop));
+
+        HRESULT hr = S_OK;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            options_.name = wideName;
+            receiverPhase_ = L"starting";
+            sessionState_ = L"idle";
+            hr = StartRuntimeLocked();
+        }
         NotifyStatusChanged();
         return {
             {"displayName", name},
@@ -407,6 +448,7 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
             {"backendType", "uxplay"},
         };
     }
+#endif
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -441,6 +483,24 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
 void AirPlayReceiverHost::HandleUxPlayEvent(const std::wstring& eventName, const std::string& payloadJson)
 {
+    Log::Write(L"AirPlay embedded event queued: %s", eventName.c_str());
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (shutdownRequested_) {
+            return;
+        }
+        if (pendingUxPlayEvents_.size() >= 128) {
+            pendingUxPlayEvents_.pop_front();
+        }
+        pendingUxPlayEvents_.push_back(PendingUxPlayEvent{eventName, payloadJson});
+    }
+    restartCv_.notify_all();
+}
+
+void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
+{
+    const std::wstring& eventName = event.name;
+    const std::string& payloadJson = event.payloadJson;
     Log::Write(L"AirPlay embedded event: %s", eventName.c_str());
     nlohmann::json payload = nlohmann::json::object();
     if (!payloadJson.empty()) {
@@ -538,6 +598,7 @@ int AirPlayReceiverHost::Run()
     int exitCode = 0;
     while (true) {
         std::wstring requestedName;
+        std::deque<PendingUxPlayEvent> events;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (shutdownRequested_) {
@@ -547,16 +608,27 @@ int AirPlayReceiverHost::Run()
                 requestedName = pendingAirPlayName_;
                 restartRequested_ = false;
             }
+            events.swap(pendingUxPlayEvents_);
+        }
+
+        for (const PendingUxPlayEvent& event : events) {
+            ProcessUxPlayEvent(event);
         }
 
         if (!requestedName.empty()) {
             HRESULT hr = S_OK;
+            std::wstring previousName;
+            std::unique_ptr<UxPlayRuntime> runtimeToStop;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                const std::wstring previousName = options_.name;
+                previousName = options_.name;
                 receiverPhase_ = L"stopping";
                 sessionState_ = L"stopping";
-                StopRuntimeLocked();
+                runtimeToStop = TakeRuntimeForStopLocked();
+            }
+            DestroyRuntimeOutsideLock(std::move(runtimeToStop));
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
                 options_.name = requestedName;
                 receiverPhase_ = L"starting";
                 sessionState_ = L"idle";
@@ -573,19 +645,25 @@ int AirPlayReceiverHost::Run()
             continue;
         }
 
+        std::unique_ptr<UxPlayRuntime> exitedRuntime;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (runtime_ && !runtime_->Running()) {
-                exitCode = runtime_->Join();
-                Log::Write(L"UxPlay runtime exited with code %d.", exitCode);
-                runtime_.reset();
-                receiverPhase_ = L"stopped";
-                sessionState_ = L"ended";
-                break;
+                exitedRuntime = std::move(runtime_);
+                MarkRuntimeStoppedLocked();
             }
         }
+        if (exitedRuntime) {
+            exitCode = exitedRuntime->Join();
+            Log::Write(L"UxPlay runtime exited with code %d.", exitCode);
+            break;
+        }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::unique_lock<std::mutex> lock(mutex_);
+        restartCv_.wait_for(lock, std::chrono::milliseconds(50), [this]() {
+            return shutdownRequested_ || restartRequested_ || !pendingUxPlayEvents_.empty() ||
+                   (runtime_ && !runtime_->Running());
+        });
     }
     NotifyStatusChanged();
     return exitCode;
@@ -602,16 +680,19 @@ void AirPlayReceiverHost::Shutdown()
     }
 
     Log::Checkpoint(L"AirPlayReceiverHost::Shutdown");
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+    std::unique_ptr<UxPlayRuntime> runtimeToStop;
+#endif
     {
         std::lock_guard<std::mutex> lock(mutex_);
         shutdownRequested_ = true;
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+        runtimeToStop = TakeRuntimeForStopLocked();
+#endif
     }
     restartCv_.notify_all();
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        StopRuntimeLocked();
-    }
+    DestroyRuntimeOutsideLock(std::move(runtimeToStop));
 #endif
     Log::Write(L"AirPlayReceiverHost shutdown complete.");
     initialized_ = false;

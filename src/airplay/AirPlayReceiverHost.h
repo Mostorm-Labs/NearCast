@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <memory>
@@ -44,9 +45,18 @@ public:
 
 private:
     HRESULT StartRuntimeLocked();
-    void StopRuntimeLocked();
+    void MarkRuntimeStoppedLocked();
     void NotifyStatusChanged() const;
     bool RuntimeRunningLocked() const;
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+    struct PendingUxPlayEvent {
+        std::wstring name;
+        std::string payloadJson;
+    };
+    std::unique_ptr<UxPlayRuntime> TakeRuntimeForStopLocked();
+    void DestroyRuntimeOutsideLock(std::unique_ptr<UxPlayRuntime> runtime);
+    void ProcessUxPlayEvent(const PendingUxPlayEvent& event);
+#endif
 
     AirPlayAppOptions options_;
     CastSourceCoordinator* sourceCoordinator_ = nullptr;
@@ -64,6 +74,9 @@ private:
     bool restartCompleted_ = false;
     HRESULT restartResult_ = S_OK;
     std::wstring pendingAirPlayName_;
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+    std::deque<PendingUxPlayEvent> pendingUxPlayEvents_;
+#endif
     std::condition_variable restartCv_;
     bool shutdownRequested_ = false;
     std::thread::id runThreadId_;

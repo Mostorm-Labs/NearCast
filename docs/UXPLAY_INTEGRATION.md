@@ -31,6 +31,12 @@ Preferred repository-local dependency layout:
 - Bonjour/DNSSD SDK-compatible layout: `third_party\prebuilt\airplay\dnssd\Include\dns_sd.h`, `third_party\prebuilt\airplay\dnssd\Lib\x64\dnssd.lib`, and `third_party\prebuilt\airplay\dnssd\Bin\dnssd.dll`
 - WebView2 SDK header: `third_party\prebuilt\airplay\webview2\build\native\include\WebView2.h`
 
+CI and release packaging now restore this layout from a prebuilt archive rather
+than committing large SDK/runtime payloads to the repository. The archive is
+created with `scripts\New-AirPlayDependencyPackage.ps1`, restored with
+`scripts\Restore-AirPlayDependencies.ps1`, and selected by GitHub repository
+variables `NEARCAST_AIRPLAY_DEPS_URL` and `NEARCAST_AIRPLAY_DEPS_SHA256`.
+
 Fallback dependency layout verified on the current Windows dev machine:
 
 - GStreamer MSVC SDK: `D:\GitDeps\gstreamer\1.0\msvc_x86_64`
@@ -50,7 +56,26 @@ cmake -S . -B build -A x64
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -AirPlay -ObserveSeconds 12 -StopAfterObservation --log --source all --airplay-name nearcast --airplay-video-sink d3d11videosink --airplay-debug
 ```
 
-The AirPlay launcher mode first probes `third_party\prebuilt\airplay`, then prepends the GStreamer `bin`, DNSSD `Bin`, and vcpkg `installed\<triplet>\bin` directories to `PATH` for the launched process. Explicit `-AirPlayPrebuiltRoot`, `-GStreamerRoot`, `-DnssdRoot`, `-VcpkgRoot`, and `-VcpkgTriplet` values override environment and local defaults.
+The AirPlay launcher mode first probes a release ZIP `runtime\...` directory beside `nearcast.exe`, then `third_party\prebuilt\airplay`, then local developer defaults. It prepends the GStreamer `bin`, DNSSD `Bin`, and vcpkg runtime `bin` directories to `PATH`, sets `NEARCAST_DNSSD_DLL` when a bundled `dnssd.dll` is found, and sets `GST_PLUGIN_PATH` / `GST_PLUGIN_SYSTEM_PATH_1_0` for bundled GStreamer plugins. Explicit `-AirPlayPrebuiltRoot`, `-GStreamerRoot`, `-DnssdRoot`, `-VcpkgRoot`, and `-VcpkgTriplet` values override environment and local defaults.
+
+Release ZIP layout:
+
+```text
+nearcast.exe
+Run-nearcast-Diagnostics.ps1
+runtime/
+  gstreamer/
+    bin/
+    lib/gstreamer-1.0/
+    libexec/gstreamer-1.0/
+  vcpkg/bin/
+  dnssd/Bin/dnssd.dll
+  airplay-deps-manifest.json
+```
+
+The ZIP includes `dnssd.dll`, but AirPlay discovery on Windows can still require
+a working Bonjour/mDNSResponder DNS-SD service. The MSI installer is the right
+place to detect, install, or clearly report that service requirement.
 
 NearCast launches the embedded UxPlay runtime with these product defaults:
 

@@ -3,14 +3,14 @@
 This project now contains two dependency profiles:
 
 - The UVC/UAC and HID/AXTP receiver paths remain Windows-native and low-overhead.
-- The planned AirPlay mode uses forked UxPlay source through a git submodule and will require GPLv3-compatible distribution plus additional multimedia and networking dependencies.
+- The AirPlay mode uses forked UxPlay source through a git submodule and requires GPLv3-compatible distribution plus additional multimedia and networking dependencies.
 
 ## UxPlay / RPiPlay
 
 - Location: `third_party/uxplay`
 - License: GPLv3
-- Purpose: AirPlay, RAOP, FairPlay, DNSSD, mirroring, audio, and GStreamer renderer implementation planned for `--source airplay`.
-- Status: submodule pinned, not yet linked into the `nearcast` executable.
+- Purpose: AirPlay, RAOP, FairPlay, DNSSD, mirroring, audio, and GStreamer renderer implementation for `--source airplay`.
+- Status: submodule pinned and linked when `NEARCAST_ENABLE_AIRPLAY_UXPLAY` is enabled and dependencies are restored.
 
 ## playfair
 

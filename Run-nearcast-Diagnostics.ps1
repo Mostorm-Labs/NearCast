@@ -489,9 +489,15 @@ if ($airPlayLaunch) {
     if ([string]::IsNullOrWhiteSpace($AirPlayPrebuiltRoot)) {
         $AirPlayPrebuiltRoot = Join-Path $PSScriptRoot "third_party\prebuilt\airplay"
     }
+    $packageRuntimeRoot = Join-Path $exeDirectory "runtime"
+    $packageGStreamerRoot = Join-Path $packageRuntimeRoot "gstreamer"
+    $packageDnssdRoot = Join-Path $packageRuntimeRoot "dnssd"
+    $packageVcpkgBin = Join-Path $packageRuntimeRoot "vcpkg\bin"
+
     $resolvedAirPlayPrebuiltRoot = Get-FirstExistingDirectory -Candidates @($AirPlayPrebuiltRoot)
     $resolvedGStreamerRoot = Get-FirstExistingDirectory -Candidates @(
         $GStreamerRoot,
+        $packageGStreamerRoot,
         (Join-Path $AirPlayPrebuiltRoot "gstreamer\1.0\msvc_x86_64"),
         (Join-Path $AirPlayPrebuiltRoot "gstreamer\msvc_x86_64"),
         (Join-Path $AirPlayPrebuiltRoot "gstreamer"),
@@ -501,6 +507,7 @@ if ($airPlayLaunch) {
     )
     $resolvedDnssdRoot = Get-FirstExistingDirectory -Candidates @(
         $DnssdRoot,
+        $packageDnssdRoot,
         (Join-Path $AirPlayPrebuiltRoot "dnssd"),
         (Join-Path $AirPlayPrebuiltRoot "bonjour"),
         $env:DNSSD_ROOT_DIR,
@@ -526,6 +533,18 @@ if ($airPlayLaunch) {
     $airPlayPathDirectories = New-Object System.Collections.Generic.List[string]
     if ($resolvedGStreamerRoot) {
         Add-UniquePathDirectory -Directories $airPlayPathDirectories -Directory (Join-Path $resolvedGStreamerRoot "bin")
+        $gstPluginPath = Join-Path $resolvedGStreamerRoot "lib\gstreamer-1.0"
+        if (Test-Path -LiteralPath $gstPluginPath -PathType Container) {
+            $env:GST_PLUGIN_PATH = (Resolve-Path -LiteralPath $gstPluginPath).ProviderPath
+            $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $env:GST_PLUGIN_PATH
+            Write-Launcher ("AirPlay GST_PLUGIN_PATH={0}" -f $env:GST_PLUGIN_PATH)
+
+            $gstScanner = Join-Path $resolvedGStreamerRoot "libexec\gstreamer-1.0\gst-plugin-scanner.exe"
+            if (Test-Path -LiteralPath $gstScanner -PathType Leaf) {
+                $env:GST_PLUGIN_SCANNER = (Resolve-Path -LiteralPath $gstScanner).ProviderPath
+                Write-Launcher ("AirPlay GST_PLUGIN_SCANNER={0}" -f $env:GST_PLUGIN_SCANNER)
+            }
+        }
     }
     if ($resolvedDnssdRoot) {
         Add-UniquePathDirectory -Directories $airPlayPathDirectories -Directory (Join-Path $resolvedDnssdRoot "Bin")
@@ -539,6 +558,7 @@ if ($airPlayLaunch) {
     if ($resolvedVcpkgRoot) {
         Add-UniquePathDirectory -Directories $airPlayPathDirectories -Directory (Join-Path $resolvedVcpkgRoot ("installed\{0}\bin" -f $VcpkgTriplet))
     }
+    Add-UniquePathDirectory -Directories $airPlayPathDirectories -Directory $packageVcpkgBin
 
     if ($airPlayPathDirectories.Count -gt 0) {
         $env:PATH = (($airPlayPathDirectories.ToArray() + @($env:PATH)) -join ";")

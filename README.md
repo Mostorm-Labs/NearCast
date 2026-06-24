@@ -56,6 +56,8 @@ Set `-DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` when AirPlay must be present and missi
 
 AirPlay builds require the GStreamer official MSVC x86_64 SDK, OpenSSL, libplist, Bonjour/DNSSD, and the WebView2 SDK header used by the current UxPlay native-window overlay sources. Preferred local layout is documented in `third_party/prebuilt/airplay/README.md`; explicit `GSTREAMER_1_0_ROOT_MSVC_X86_64`, `NEARCAST_VCPKG_ROOT`, `DNSSD_ROOT_DIR`, and `WEBVIEW2_ROOT` values still override or supplement the repository-local layout.
 
+GitHub Windows builds use a prebuilt AirPlay dependency archive rather than storing large SDKs in git. Set repository variable `NEARCAST_AIRPLAY_DEPS_URL`, repository variable `NEARCAST_AIRPLAY_DEPS_SHA256`, and optional secret `NEARCAST_AIRPLAY_DEPS_TOKEN` for private assets. The workflow restores that archive into `third_party/prebuilt/airplay`, configures with `-DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON`, builds HID+AirPlay, then packages a self-contained ZIP with runtime dependencies under `runtime\...`.
+
 After pulling changes, rebuild the existing build tree or delete it and configure again. When launched with `--log`, the app logs `nearcast build git='...'` at startup; use that line to confirm the running executable contains the expected commit.
 
 ## Run
@@ -103,6 +105,8 @@ From a release zip, run the same script beside `nearcast.exe`:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log
 ```
+
+The release ZIP keeps AirPlay DLLs and GStreamer plugins under `runtime\`. `nearcast.exe` and the diagnostic launcher both prefer that relative runtime layout before falling back to developer-machine dependency paths. If AirPlay does not appear in iPhone/macOS mirroring lists on a clean Windows machine, check the log for DNSSD registration results; `dnssd.dll` can be bundled, but Bonjour/mDNSResponder service availability may still need MSI-level installation or repair.
 
 Pass app arguments directly after the script options:
 
@@ -193,7 +197,7 @@ build\Release\nearcast.exe --source uvc --uvc-match "Wireless transceiver NA20 "
 - If the UAC capture format differs from the default render mix format, the relay uses the Windows Audio Resampler DSP through Media Foundation. This covers common PCM/float sample-rate and channel-count differences, such as 16 kHz mono capture to 48 kHz stereo render.
 - Some UVC H.264 devices may not preview directly through Capture Engine on every driver stack. Use the default Source Reader backend for those devices.
 - The Source Reader renderer now requests DXVA-backed NV12 D3D11 surfaces. If a driver or decoder stack returns system-memory samples instead of `IMFDXGIBuffer`, the app records that zero-copy is not active when `--log` is enabled and fails the path so the issue is visible.
-- AirPlay mode is still an early in-process slice when AUTO/ON enables it: UxPlay global state has not yet been fully converted into a reusable per-instance context, release packaging of the large GStreamer/OpenSSL/libplist/Bonjour runtime set is still pending, and AirPlay rendering still uses UxPlay's own GStreamer native window.
+- AirPlay mode is still an early in-process slice when AUTO/ON enables it: UxPlay global state has not yet been fully converted into a reusable per-instance context, the release ZIP now has a scripted dependency packaging path, and AirPlay rendering still uses UxPlay's own GStreamer native window. Bonjour/mDNSResponder service handling remains an installer-level validation item.
 
 ## Troubleshooting
 
@@ -229,7 +233,7 @@ mftrace -log mftrace.txt build\Release\nearcast.exe --source uvc --uvc-match "yo
 - Add richer end-to-end latency statistics.
 - Refine the floating icon controls and image-backed visual states if needed.
 - Complete real-device AirPlay discovery, RAOP connection, and native-window mirror validation behind `AirPlayReceiverHost`.
-- Package GStreamer, Bonjour, OpenSSL, and libplist runtime dependencies for AirPlay releases.
+- Validate the GitHub-hosted AirPlay dependency package on a clean Windows machine and finish MSI-level Bonjour/mDNSResponder handling.
 
 ## Validation Suggestions
 

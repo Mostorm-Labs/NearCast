@@ -1,7 +1,7 @@
 # NearCast AirPlay Prebuilt Dependencies
 
 This directory is the repository-local AirPlay dependency root used by the
-`NEARCAST_ENABLE_AIRPLAY_UXPLAY=AUTO` CMake path.
+`NEARCAST_ENABLE_AIRPLAY_UXPLAY=AUTO` and `ON` CMake paths.
 
 Expected layout:
 
@@ -36,3 +36,25 @@ The full GStreamer MSVC SDK is several gigabytes, so avoid committing it to a
 regular Git history unless the repository is configured for Git LFS or an
 external dependency artifact workflow. Local copies in this directory are enough
 for developer builds.
+
+CI/release builds restore this layout from a prebuilt dependency archive instead
+of storing the binaries in the main repository. Configure these GitHub values:
+
+```text
+vars.NEARCAST_AIRPLAY_DEPS_URL
+vars.NEARCAST_AIRPLAY_DEPS_SHA256
+secrets.NEARCAST_AIRPLAY_DEPS_TOKEN  optional, for private release assets
+```
+
+The helper scripts are:
+
+```powershell
+.\scripts\New-AirPlayDependencyPackage.ps1 -OutputPath dist\nearcast-airplay-deps-windows-x64.zip
+.\scripts\Restore-AirPlayDependencies.ps1 -Url <archive-url> -Sha256 <sha256> -RequireSha256
+```
+
+The dependency archive should contain the same directory layout shown above and
+a `manifest.json` with source/version/license notes. GStreamer runtime packaging
+uses a trimmed plugin directory plus the DLL closure under `bin`; if playback
+fails because an element is missing, regenerate the package with
+`-IncludeAllGStreamerPlugins` as a diagnostic fallback, then trim again.

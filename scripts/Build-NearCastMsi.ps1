@@ -1,0 +1,168 @@
+[CmdletBinding()]
+param(
+    [string]$PackageRoot,
+    [string]$OutputRoot = "dist",
+    [string]$Version = "",
+    [string]$ProductName = "NearCast",
+    [string]$Manufacturer = "MostormLabs",
+    [string]$UpgradeCode = "C3BE0F2B-5C45-41D3-B8F0-6A5F9E2D8F6A"
+)
+
+$ErrorActionPreference = "Stop"
+
+function Resolve-FullPath {
+    param([string]$PathValue)
+    return [System.IO.Path]::GetFullPath($PathValue)
+}
+
+function ConvertTo-MsiVersion {
+    param([string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return "0.1.0"
+    }
+    $clean = $Value.Trim().TrimStart("v", "V")
+    $match = [regex]::Match($clean, '(\d+)\.(\d+)\.(\d+)')
+    if ($match.Success) {
+        return "{0}.{1}.{2}" -f $match.Groups[1].Value, $match.Groups[2].Value, $match.Groups[3].Value
+    }
+    $single = [regex]::Match($clean, '(\d+)')
+    if ($single.Success) {
+        return "{0}.0.0" -f $single.Groups[1].Value
+    }
+    return "0.1.0"
+}
+
+function ConvertTo-WixId {
+    param(
+        [string]$Prefix,
+        [string]$Value
+    )
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Value)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace("-", "").Substring(0, 12)
+    $safe = [regex]::Replace($Value, '[^A-Za-z0-9_\.]', '_')
+    if ($safe.Length -gt 36) {
+        $safe = $safe.Substring(0, 36)
+    }
+    if ($safe -notmatch '^[A-Za-z_]') {
+        $safe = "_" + $safe
+    }
+    return "{0}_{1}_{2}" -f $Prefix, $safe, $hash
+}
+
+function Escape-Xml {
+    param([string]$Value)
+    return [System.Security.SecurityElement]::Escape($Value)
+}
+
+function Write-DirectoryXml {
+    param(
+        [string]$DirectoryPath,
+        [string]$DirectoryId,
+        [int]$Indent,
+        [System.Collections.Generic.List[string]]$ComponentIds
+    )
+
+    $pad = " " * $Indent
+    $xml = New-Object System.Collections.Generic.List[string]
+
+    $files = @(Get-ChildItem -LiteralPath $DirectoryPath -File | Sort-Object Name)
+    foreach ($file in $files) {
+        $relative = [System.IO.Path]::GetRelativePath($script:PackageRootFull, $file.FullName)
+        $componentId = ConvertTo-WixId -Prefix "cmp" -Value $relative
+        $fileId = ConvertTo-WixId -Prefix "fil" -Value $relative
+        $ComponentIds.Add($componentId)
+        $xml.Add(("{0}<Component Id=""{1}"" Guid=""*"">" -f $pad, $componentId))
+        $xml.Add(("{0}  <File Id=""{1}"" Source=""{2}"" KeyPath=""yes"" />" -f $pad, $fileId, (Escape-Xml $file.FullName)))
+        $xml.Add(("{0}</Component>" -f $pad))
+    }
+
+    $dirs = @(Get-ChildItem -LiteralPath $DirectoryPath -Directory | Sort-Object Name)
+    foreach ($dir in $dirs) {
+        $relative = [System.IO.Path]::GetRelativePath($script:PackageRootFull, $dir.FullName)
+        $childId = ConvertTo-WixId -Prefix "dir" -Value $relative
+        $xml.Add(("{0}<Directory Id=""{1}"" Name=""{2}"">" -f $pad, $childId, (Escape-Xml $dir.Name)))
+        $childXml = Write-DirectoryXml -DirectoryPath $dir.FullName -DirectoryId $childId -Indent ($Indent + 2) -ComponentIds $ComponentIds
+        foreach ($line in $childXml) {
+            $xml.Add($line)
+        }
+        $xml.Add(("{0}</Directory>" -f $pad))
+    }
+
+    return $xml.ToArray()
+}
+
+if ([string]::IsNullOrWhiteSpace($PackageRoot)) {
+    throw "Pass -PackageRoot pointing to an extracted NearCast package directory."
+}
+
+$PackageRootFull = Resolve-FullPath $PackageRoot
+if (-not (Test-Path -LiteralPath (Join-Path $PackageRootFull "nearcast.exe") -PathType Leaf)) {
+    throw "nearcast.exe was not found in package root: $PackageRootFull"
+}
+
+$OutputRoot = Resolve-FullPath $OutputRoot
+New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
+
+$msiVersion = ConvertTo-MsiVersion -Value $Version
+$safeVersion = $msiVersion -replace '[^0-9\.]', '_'
+$wxsPath = Join-Path $OutputRoot "NearCast.generated.wxs"
+$msiPath = Join-Path $OutputRoot ("NearCast-{0}-windows-x64.msi" -f $safeVersion)
+
+$componentIds = New-Object System.Collections.Generic.List[string]
+$directoryXml = Write-DirectoryXml -DirectoryPath $PackageRootFull -DirectoryId "INSTALLFOLDER" -Indent 8 -ComponentIds $componentIds
+$componentIds.Add("cmp_StartMenuShortcut")
+
+$featureRefs = $componentIds | ForEach-Object { "      <ComponentRef Id=""$_"" />" }
+
+$wxs = New-Object System.Collections.Generic.List[string]
+$wxs.Add('<?xml version="1.0" encoding="UTF-8"?>')
+$wxs.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">')
+$wxs.Add(('  <Package Name="{0}" Manufacturer="{1}" Version="{2}" UpgradeCode="{3}" Scope="perMachine">' -f (Escape-Xml $ProductName), (Escape-Xml $Manufacturer), $msiVersion, $UpgradeCode))
+$wxs.Add('    <MajorUpgrade DowngradeErrorMessage="A newer version of NearCast is already installed." />')
+$wxs.Add('    <MediaTemplate EmbedCab="yes" />')
+$wxs.Add('    <StandardDirectory Id="ProgramFiles64Folder">')
+$wxs.Add('      <Directory Id="INSTALLFOLDER" Name="NearCast">')
+foreach ($line in $directoryXml) {
+    $wxs.Add($line)
+}
+$wxs.Add('      </Directory>')
+$wxs.Add('    </StandardDirectory>')
+$wxs.Add('    <StandardDirectory Id="ProgramMenuFolder">')
+$wxs.Add('      <Directory Id="ApplicationProgramsFolder" Name="NearCast">')
+$wxs.Add('        <Component Id="cmp_StartMenuShortcut" Guid="*">')
+$wxs.Add('          <Shortcut Id="NearCastShortcut" Name="NearCast" Target="[INSTALLFOLDER]nearcast.exe" WorkingDirectory="INSTALLFOLDER" />')
+$wxs.Add('          <RemoveFolder Id="ApplicationProgramsFolder" On="uninstall" />')
+$wxs.Add('          <RegistryValue Root="HKLM" Key="Software\NearCast" Name="Installed" Type="integer" Value="1" KeyPath="yes" />')
+$wxs.Add('        </Component>')
+$wxs.Add('      </Directory>')
+$wxs.Add('    </StandardDirectory>')
+$wxs.Add('    <Feature Id="Main" Title="NearCast" Level="1">')
+foreach ($line in $featureRefs) {
+    $wxs.Add($line)
+}
+$wxs.Add('    </Feature>')
+$wxs.Add('  </Package>')
+$wxs.Add('</Wix>')
+$wxs | Set-Content -LiteralPath $wxsPath -Encoding UTF8
+
+$wix = Get-Command wix.exe -ErrorAction SilentlyContinue
+if (-not $wix) {
+    $dotnetTools = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
+    if (Test-Path -LiteralPath $dotnetTools -PathType Leaf) {
+        $wix = Get-Item -LiteralPath $dotnetTools
+    }
+}
+if (-not $wix) {
+    throw "wix.exe was not found. Install WiX Toolset with: dotnet tool install --global wix"
+}
+
+& $wix.Source build $wxsPath -arch x64 -out $msiPath
+if ($LASTEXITCODE -ne 0) {
+    throw "WiX build failed with exit code $LASTEXITCODE"
+}
+
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $msiPath).Hash
+Set-Content -LiteralPath ($msiPath + ".sha256") -Value ("{0}  {1}" -f $hash, (Split-Path -Leaf $msiPath)) -Encoding ASCII
+Write-Host "Created $msiPath"
+Write-Host "SHA256 $hash"

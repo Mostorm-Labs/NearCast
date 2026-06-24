@@ -1,0 +1,147 @@
+[CmdletBinding()]
+param(
+    [string]$Url = $env:NEARCAST_AIRPLAY_DEPS_URL,
+    [string]$Sha256 = $env:NEARCAST_AIRPLAY_DEPS_SHA256,
+    [string]$ArchivePath = "",
+    [string]$DestinationRoot = "",
+    [switch]$Force,
+    [switch]$RequireSha256,
+    [string]$GitHubToken = $env:NEARCAST_AIRPLAY_DEPS_TOKEN
+)
+
+$ErrorActionPreference = "Stop"
+
+function Resolve-FullPath {
+    param([string]$PathValue)
+    return [System.IO.Path]::GetFullPath($PathValue)
+}
+
+function Assert-ChildPath {
+    param(
+        [string]$Parent,
+        [string]$Child
+    )
+
+    $parentFull = (Resolve-FullPath $Parent).TrimEnd('\', '/')
+    $childFull = Resolve-FullPath $Child
+    $prefix = $parentFull + [System.IO.Path]::DirectorySeparatorChar
+    if ($childFull -ne $parentFull -and !$childFull.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to operate outside expected root. Parent=$parentFull Child=$childFull"
+    }
+}
+
+function Test-AirPlayDepsReady {
+    param([string]$Root)
+
+    $gstPc = Join-Path $Root "gstreamer\1.0\msvc_x86_64\lib\pkgconfig\gstreamer-1.0.pc"
+    if (-not (Test-Path -LiteralPath $gstPc -PathType Leaf)) {
+        $gstPc = Join-Path $Root "gstreamer\lib\pkgconfig\gstreamer-1.0.pc"
+    }
+
+    return (
+        (Test-Path -LiteralPath $gstPc -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $Root "vcpkg\installed\x64-windows") -PathType Container) -and
+        (Test-Path -LiteralPath (Join-Path $Root "dnssd\Include\dns_sd.h") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $Root "webview2\build\native\include\WebView2.h") -PathType Leaf)
+    )
+}
+
+function Copy-DirectoryContents {
+    param(
+        [string]$Source,
+        [string]$Destination
+    )
+
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    Get-ChildItem -LiteralPath $Source -Force | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $Destination -Recurse -Force
+    }
+}
+
+$repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
+if ([string]::IsNullOrWhiteSpace($DestinationRoot)) {
+    $DestinationRoot = Join-Path $repoRoot "third_party\prebuilt\airplay"
+}
+$DestinationRoot = Resolve-FullPath $DestinationRoot
+Assert-ChildPath -Parent $repoRoot -Child $DestinationRoot
+
+if (-not $Force -and (Test-AirPlayDepsReady -Root $DestinationRoot)) {
+    Write-Host "AirPlay dependency root is already populated: $DestinationRoot"
+    exit 0
+}
+
+if ($RequireSha256 -and [string]::IsNullOrWhiteSpace($Sha256)) {
+    throw "A SHA256 value is required. Set NEARCAST_AIRPLAY_DEPS_SHA256 or pass -Sha256."
+}
+
+$workRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-airplay-deps-{0}" -f [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
+
+try {
+    $archive = $ArchivePath
+    if ([string]::IsNullOrWhiteSpace($archive)) {
+        if ([string]::IsNullOrWhiteSpace($Url)) {
+            throw "AirPlay dependency archive was not provided. Set NEARCAST_AIRPLAY_DEPS_URL or pass -Url/-ArchivePath."
+        }
+
+        $archive = Join-Path $workRoot "nearcast-airplay-deps-windows-x64.zip"
+        Write-Host "Downloading AirPlay dependencies from $Url"
+        $headers = @{}
+        if (-not [string]::IsNullOrWhiteSpace($GitHubToken)) {
+            $headers["Authorization"] = "Bearer $GitHubToken"
+            $headers["Accept"] = "application/octet-stream"
+        }
+        Invoke-WebRequest -Uri $Url -OutFile $archive -Headers $headers
+    } else {
+        $archive = Resolve-FullPath $archive
+    }
+
+    if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+        throw "Dependency archive was not found: $archive"
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($Sha256)) {
+        $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+        $expectedHash = $Sha256.Trim().ToLowerInvariant()
+        if ($actualHash -ne $expectedHash) {
+            throw "Dependency archive SHA256 mismatch. Expected=$expectedHash Actual=$actualHash Path=$archive"
+        }
+        Write-Host "Dependency archive SHA256 verified: $actualHash"
+    } else {
+        Write-Warning "Dependency archive SHA256 was not supplied. This is acceptable for local experiments only."
+    }
+
+    $extractRoot = Join-Path $workRoot "extract"
+    New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+    Expand-Archive -LiteralPath $archive -DestinationPath $extractRoot -Force
+
+    $payloadRoot = $extractRoot
+    $children = @(Get-ChildItem -LiteralPath $extractRoot -Force)
+    if ($children.Count -eq 1 -and $children[0].PSIsContainer) {
+        $candidateRoot = $children[0].FullName
+        if ((Test-Path -LiteralPath (Join-Path $candidateRoot "gstreamer") -PathType Container) -or
+            (Test-Path -LiteralPath (Join-Path $candidateRoot "manifest.json") -PathType Leaf)) {
+            $payloadRoot = $candidateRoot
+        }
+    }
+
+    New-Item -ItemType Directory -Force -Path $DestinationRoot | Out-Null
+    foreach ($name in @("gstreamer", "vcpkg", "vcpkg-root", "dnssd", "bonjour", "webview2", "manifest.json")) {
+        $target = Join-Path $DestinationRoot $name
+        if (Test-Path -LiteralPath $target) {
+            Remove-Item -LiteralPath $target -Recurse -Force
+        }
+    }
+
+    Copy-DirectoryContents -Source $payloadRoot -Destination $DestinationRoot
+
+    if (-not (Test-AirPlayDepsReady -Root $DestinationRoot)) {
+        throw "Restored dependency archive does not match the expected AirPlay layout: $DestinationRoot"
+    }
+
+    Write-Host "AirPlay dependencies restored to $DestinationRoot"
+} finally {
+    if (Test-Path -LiteralPath $workRoot) {
+        Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

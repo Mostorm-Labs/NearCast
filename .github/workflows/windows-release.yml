@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+env:
+  NEARCAST_AIRPLAY_DEPS_URL: ${{ vars.NEARCAST_AIRPLAY_DEPS_URL }}
+  NEARCAST_AIRPLAY_DEPS_SHA256: ${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
+  NEARCAST_AIRPLAY_DEPS_TOKEN: ${{ secrets.NEARCAST_AIRPLAY_DEPS_TOKEN }}
+
 jobs:
   release:
     name: Build And Release Windows x64
@@ -24,82 +29,71 @@ jobs:
       - name: Checkout build submodules
         run: |
           $ErrorActionPreference = "Stop"
-          git submodule update --init --recursive third_party/axtp-cpp-runtime
+          git submodule update --init --recursive third_party/axtp-cpp-runtime third_party/uxplay
+
+      - name: Restore AirPlay dependencies
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\Restore-AirPlayDependencies.ps1 -RequireSha256
 
       - name: Configure
         run: |
           $ErrorActionPreference = "Stop"
-          cmake -S . -B build -A x64
+          cmake -S . -B build -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
 
       - name: Build
         run: |
           $ErrorActionPreference = "Stop"
           cmake --build build --config Release --parallel
 
-      - name: Package
+      - name: Test
         run: |
           $ErrorActionPreference = "Stop"
+          ctest --test-dir build -C Release --output-on-failure
 
-          $packageName = "UsbCastReceiver-${{ github.ref_name }}-windows-x64"
-          $packageDir = "dist/$packageName"
-          $zipPath = "dist/$packageName.zip"
+      - name: Package zip
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\Package-NearCast-Windows.ps1 `
+            -BuildRoot build `
+            -Configuration Release `
+            -OutputRoot dist `
+            -PackageName "NearCast-${{ github.ref_name }}-windows-x64" `
+            -RequireAirPlayRuntime
+          .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
 
-          New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
-
-          $exe = $null
-          if (Test-Path "build" -PathType Container) {
-            $exe = Get-ChildItem -Path "build" -Recurse -Filter "nearcast.exe" -File | Select-Object -First 1
+      - name: Install WiX
+        run: |
+          $ErrorActionPreference = "Continue"
+          dotnet tool install --global wix
+          if ($LASTEXITCODE -ne 0) {
+            dotnet tool update --global wix
           }
-
-          if (-not $exe) {
-            Write-Host "nearcast.exe was not found under build. Build directory contents:"
-            if (Test-Path "build") {
-              Get-ChildItem -Path "build" -Recurse | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize
-            } else {
-              Write-Host "build directory does not exist."
-            }
-            throw "nearcast.exe not found"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to install or update WiX dotnet tool."
           }
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix --version
 
-          Copy-Item -LiteralPath $exe.FullName -Destination $packageDir -Force
+      - name: Package MSI
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          .\scripts\Build-NearCastMsi.ps1 `
+            -PackageRoot "dist\NearCast-${{ github.ref_name }}-windows-x64" `
+            -OutputRoot dist `
+            -Version "${{ github.ref_name }}"
 
-          $pdb = Get-ChildItem -Path "build" -Recurse -Filter "nearcast.pdb" -File | Select-Object -First 1
-          if ($pdb) {
-            Copy-Item -LiteralPath $pdb.FullName -Destination $packageDir -Force
-          }
-
-          if (Test-Path "README.md" -PathType Leaf) {
-            Copy-Item -LiteralPath "README.md" -Destination $packageDir -Force
-          }
-
-          if (Test-Path "Run-nearcast-Diagnostics.ps1" -PathType Leaf) {
-            Copy-Item -LiteralPath "Run-nearcast-Diagnostics.ps1" -Destination $packageDir -Force
-          }
-
-          if (Test-Path "LICENSE" -PathType Leaf) {
-            Copy-Item -LiteralPath "LICENSE" -Destination $packageDir -Force
-          }
-
-          if (Test-Path "THIRD_PARTY_NOTICES.md" -PathType Leaf) {
-            Copy-Item -LiteralPath "THIRD_PARTY_NOTICES.md" -Destination $packageDir -Force
-          }
-
-          if (Test-Path "ROADMAP.MD" -PathType Leaf) {
-            Copy-Item -LiteralPath "ROADMAP.MD" -Destination $packageDir -Force
-          }
-
-          if (Test-Path "config" -PathType Container) {
-            Copy-Item -Path "config" -Destination $packageDir -Recurse -Force
-          }
-
-          if (Test-Path $zipPath) {
-            Remove-Item -LiteralPath $zipPath -Force
-          }
-
-          Compress-Archive -Path "$packageDir/*" -DestinationPath $zipPath -Force
-          Write-Host "Created $zipPath"
+      - name: Check formatting
+        run: |
+          $ErrorActionPreference = "Stop"
+          git diff --check
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/UsbCastReceiver-${{ github.ref_name }}-windows-x64.zip
+          files: |
+            dist/NearCast-${{ github.ref_name }}-windows-x64.zip
+            dist/NearCast-${{ github.ref_name }}-windows-x64.zip.sha256
+            dist/NearCast-*-windows-x64.msi
+            dist/NearCast-*-windows-x64.msi.sha256

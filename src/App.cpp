@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <ctime>
+#include <cwchar>
 #include <memory>
 #include <string>
 #include <utility>
@@ -45,6 +46,65 @@ bool IsNonEmptyPath(const wchar_t* path)
     return path != nullptr && path[0] != L'\0';
 }
 
+bool PathExists(const std::wstring& path, const bool directory)
+{
+    if (path.empty()) {
+        return false;
+    }
+
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+
+    const bool isDirectory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    return directory ? isDirectory : !isDirectory;
+}
+
+std::wstring JoinPath(const std::wstring& left, const wchar_t* right)
+{
+    if (left.empty()) {
+        return right != nullptr ? std::wstring(right) : std::wstring();
+    }
+
+    std::wstring result = left;
+    if (result.back() != L'\\' && result.back() != L'/') {
+        result.push_back(L'\\');
+    }
+    if (right != nullptr) {
+        result.append(right);
+    }
+    return result;
+}
+
+std::wstring ParentDirectory(const std::wstring& path)
+{
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return {};
+    }
+    return path.substr(0, slash);
+}
+
+std::wstring ModuleDirectory()
+{
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (length == 0) {
+            return {};
+        }
+        if (length < path.size()) {
+            path.resize(length);
+            return ParentDirectory(path);
+        }
+        if (path.size() >= 32768) {
+            return {};
+        }
+        path.resize(path.size() * 2);
+    }
+}
+
 void AddUniquePath(std::vector<std::wstring>& paths, const wchar_t* path)
 {
     if (!IsNonEmptyPath(path)) {
@@ -57,6 +117,26 @@ void AddUniquePath(std::vector<std::wstring>& paths, const wchar_t* path)
         }
     }
     paths.emplace_back(path);
+}
+
+void AddUniqueExistingPath(std::vector<std::wstring>& paths, const std::wstring& path)
+{
+    if (PathExists(path, true)) {
+        AddUniquePath(paths, path.c_str());
+    }
+}
+
+bool SetEnvironmentVariableLogged(const wchar_t* name, const std::wstring& value)
+{
+    if (name == nullptr || name[0] == L'\0' || value.empty()) {
+        return false;
+    }
+    if (!SetEnvironmentVariableW(name, value.c_str())) {
+        LogHResult((std::wstring(L"SetEnvironmentVariableW(") + name + L")").c_str(), HResultFromLastError());
+        return false;
+    }
+    Log::Write(L"AirPlay runtime environment: %s=%s", name, value.c_str());
+    return true;
 }
 
 void PrependAirPlayRuntimePath(const std::vector<std::wstring>& paths)
@@ -96,6 +176,29 @@ void PrependAirPlayRuntimePath(const std::vector<std::wstring>& paths)
     }
 }
 
+void ConfigureGStreamerRuntimeEnvironment(const std::vector<std::wstring>& candidateRoots)
+{
+    for (const auto& root : candidateRoots) {
+        if (root.empty()) {
+            continue;
+        }
+
+        const std::wstring pluginDir = JoinPath(root, L"lib\\gstreamer-1.0");
+        if (!PathExists(pluginDir, true)) {
+            continue;
+        }
+
+        SetEnvironmentVariableLogged(L"GST_PLUGIN_PATH", pluginDir);
+        SetEnvironmentVariableLogged(L"GST_PLUGIN_SYSTEM_PATH_1_0", pluginDir);
+
+        const std::wstring scanner = JoinPath(root, L"libexec\\gstreamer-1.0\\gst-plugin-scanner.exe");
+        if (PathExists(scanner, false)) {
+            SetEnvironmentVariableLogged(L"GST_PLUGIN_SCANNER", scanner);
+        }
+        return;
+    }
+}
+
 void ConfigureAirPlayRuntimeDllSearchPath()
 {
     static bool configured = false;
@@ -104,7 +207,19 @@ void ConfigureAirPlayRuntimeDllSearchPath()
     }
     configured = true;
 
+    const std::wstring exeDir = ModuleDirectory();
+    const std::wstring packageRuntimeRoot = JoinPath(exeDir, L"runtime");
+    const std::wstring packageGStreamerRoot = JoinPath(packageRuntimeRoot, L"gstreamer");
+    const std::wstring packageVcpkgBin = JoinPath(packageRuntimeRoot, L"vcpkg\\bin");
+    const std::wstring packageDnssdBin = JoinPath(packageRuntimeRoot, L"dnssd\\Bin");
+    const std::wstring packageDnssdDll = JoinPath(packageDnssdBin, L"dnssd.dll");
+    const std::wstring packageWebView2Bin = JoinPath(packageRuntimeRoot, L"webview2");
+
     std::vector<std::wstring> runtimePaths;
+    AddUniqueExistingPath(runtimePaths, JoinPath(packageGStreamerRoot, L"bin"));
+    AddUniqueExistingPath(runtimePaths, packageDnssdBin);
+    AddUniqueExistingPath(runtimePaths, packageVcpkgBin);
+    AddUniqueExistingPath(runtimePaths, packageWebView2Bin);
     AddUniquePath(runtimePaths, NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
     AddUniquePath(runtimePaths, NEARCAST_AIRPLAY_DNSSD_BIN_DIR);
     AddUniquePath(runtimePaths, NEARCAST_AIRPLAY_VCPKG_BIN_DIR);
@@ -119,7 +234,21 @@ void ConfigureAirPlayRuntimeDllSearchPath()
 
     PrependAirPlayRuntimePath(runtimePaths);
 
-    if (IsNonEmptyPath(NEARCAST_AIRPLAY_DNSSD_DLL)) {
+    std::vector<std::wstring> gstreamerRoots;
+    if (PathExists(packageGStreamerRoot, true)) {
+        gstreamerRoots.push_back(packageGStreamerRoot);
+    }
+    if (IsNonEmptyPath(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR)) {
+        const std::wstring compiledGStreamerRoot = ParentDirectory(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
+        if (!compiledGStreamerRoot.empty()) {
+            gstreamerRoots.push_back(compiledGStreamerRoot);
+        }
+    }
+    ConfigureGStreamerRuntimeEnvironment(gstreamerRoots);
+
+    if (PathExists(packageDnssdDll, false)) {
+        SetEnvironmentVariableLogged(L"NEARCAST_DNSSD_DLL", packageDnssdDll);
+    } else if (IsNonEmptyPath(NEARCAST_AIRPLAY_DNSSD_DLL)) {
         if (SetEnvironmentVariableW(L"NEARCAST_DNSSD_DLL", NEARCAST_AIRPLAY_DNSSD_DLL)) {
             Log::Write(L"AirPlay DNSSD runtime pinned: %s", NEARCAST_AIRPLAY_DNSSD_DLL);
         } else {

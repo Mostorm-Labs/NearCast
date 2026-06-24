@@ -65,9 +65,9 @@ jobs:
       - name: Install WiX
         run: |
           $ErrorActionPreference = "Continue"
-          dotnet tool install --global wix
+          dotnet tool install --global wix --version 4.0.5
           if ($LASTEXITCODE -ne 0) {
-            dotnet tool update --global wix
+            dotnet tool update --global wix --version 4.0.5
           }
           if ($LASTEXITCODE -ne 0) {
             throw "Failed to install or update WiX dotnet tool."

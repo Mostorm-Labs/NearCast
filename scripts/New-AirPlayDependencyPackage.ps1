@@ -158,6 +158,7 @@ try {
     New-Item -ItemType Directory -Force -Path $gstOut | Out-Null
     Copy-DirectoryIfExists -Source (Join-Path $gstreamer "include") -Destination (Join-Path $gstOut "include")
     Copy-DirectoryIfExists -Source (Join-Path $gstreamer "lib\pkgconfig") -Destination (Join-Path $gstOut "lib\pkgconfig")
+    Copy-DirectoryIfExists -Source (Join-Path $gstreamer "lib\glib-2.0") -Destination (Join-Path $gstOut "lib\glib-2.0")
     New-Item -ItemType Directory -Force -Path (Join-Path $gstOut "lib") | Out-Null
     Get-ChildItem -LiteralPath (Join-Path $gstreamer "lib") -Filter "*.lib" -File -ErrorAction SilentlyContinue |
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $gstOut "lib") -Force }

@@ -11,6 +11,7 @@ third_party/prebuilt/airplay/
     1.0/msvc_x86_64/
       bin/
       include/
+      lib/glib-2.0/include/glibconfig.h
       lib/pkgconfig/gstreamer-1.0.pc
   vcpkg/
     installed/x64-windows/

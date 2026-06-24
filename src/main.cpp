@@ -549,6 +549,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     const AppOptions options = ParseCommandLine();
     Log::Write(L"nearcast build git='%s' built='%s'", NEARCAST_GIT_SHA, NEARCAST_BUILD_TIME_UTC);
 
+    HANDLE singleInstanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\MostormLabs.NearCast.Instance");
+    if (!singleInstanceMutex) {
+        LogHResult(L"CreateMutexW(single instance)", HResultFromLastError());
+    } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        Log::Write(L"Another NearCast instance is already running; exiting this duplicate launch.");
+        CloseHandle(singleInstanceMutex);
+        Log::Checkpoint(L"MFShutdown");
+        LOG_IF_FAILED(MFShutdown(), L"MFShutdown");
+        Log::Checkpoint(L"CoUninitialize");
+        CoUninitialize();
+        Log::Shutdown();
+        return 0;
+    }
+
     const wchar_t* backendName = L"capture";
     if (options.videoBackend == VideoBackend::SourceReader) {
         backendName = L"source-reader";
@@ -622,6 +636,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     LOG_IF_FAILED(MFShutdown(), L"MFShutdown");
     Log::Checkpoint(L"CoUninitialize");
     CoUninitialize();
+    if (singleInstanceMutex) {
+        CloseHandle(singleInstanceMutex);
+    }
     Log::Write(L"Process exiting. exitCode=%d", exitCode);
     Log::Shutdown();
     return exitCode;

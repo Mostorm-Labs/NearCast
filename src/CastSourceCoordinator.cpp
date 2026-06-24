@@ -111,7 +111,13 @@ bool CastSourceCoordinator::RequestActivate(CastSource source, std::wstring_view
 
     HRESULT stopHr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     if (oldStop) {
+        Log::Write(L"Cast source stopping old=%s for new=%s.",
+            SourceName(oldSource),
+            SourceName(source));
         stopHr = oldStop(reason);
+        Log::Write(L"Cast source stop old=%s completed hr=0x%08X.",
+            SourceName(oldSource),
+            static_cast<unsigned int>(stopHr));
     }
     if (FAILED(stopHr)) {
         Log::Write(L"Cast source arbitration failed stopping old source=%s hr=0x%08X. Stopping new source as privacy fallback.",

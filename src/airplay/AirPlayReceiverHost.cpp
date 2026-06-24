@@ -206,6 +206,29 @@ void AirPlayReceiverHost::DestroyRuntimeOutsideLock(std::unique_ptr<UxPlayRuntim
     runtime->Destroy();
     Log::Write(L"UxPlay runtime stopped with code %d.", runtime->ExitCode());
 }
+
+HRESULT AirPlayReceiverHost::StopCurrentSessionOnRunThread(std::wstring_view reason)
+{
+    const std::wstring reasonText(reason);
+    UxPlayRuntime* runtime = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!runtime_) {
+            return S_OK;
+        }
+        receiverPhase_ = L"stopping";
+        sessionState_ = L"stopping";
+        runtime = runtime_.get();
+    }
+
+    NotifyStatusChanged();
+    Log::Write(L"AirPlay StopCurrentSession on supervisor thread reason=%s", reasonText.c_str());
+    const HRESULT hr = runtime->StopCurrentSession();
+    Log::Write(L"AirPlay StopCurrentSession requested hr=0x%08X reason=%s",
+        static_cast<unsigned int>(hr),
+        reasonText.c_str());
+    return hr;
+}
 #endif
 
 bool AirPlayReceiverHost::RuntimeRunningLocked() const
@@ -299,20 +322,37 @@ HRESULT AirPlayReceiverHost::ForceStopForPrivacy(std::wstring_view reason)
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     const std::wstring reasonText(reason);
     Log::Write(L"AirPlay ForceStopForPrivacy reason=%s", reasonText.c_str());
+    if (std::this_thread::get_id() == runThreadId_) {
+        return StopCurrentSessionOnRunThread(reason);
+    }
+
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!runtime_) {
+        if (!runtime_ || shutdownRequested_) {
             return S_OK;
         }
         receiverPhase_ = L"stopping";
         sessionState_ = L"stopping";
+        privacyStopReason_ = reasonText;
+        privacyStopCompleted_ = false;
+        privacyStopResult_ = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        privacyStopRequested_ = true;
     }
     NotifyStatusChanged();
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!runtime_) {
+    restartCv_.notify_all();
+
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!restartCv_.wait_for(lock, std::chrono::seconds(8), [this]() {
+            return privacyStopCompleted_ || shutdownRequested_;
+        })) {
+        Log::Write(L"AirPlay ForceStopForPrivacy timed out waiting for supervisor stop.");
+        privacyStopRequested_ = false;
+        return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    }
+    if (shutdownRequested_) {
         return S_OK;
     }
-    return runtime_->StopCurrentSession();
+    return privacyStopResult_;
 #else
     UNREFERENCED_PARAMETER(reason);
     return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -521,6 +561,11 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
             receiverPhase_ = L"authenticating";
             sessionState_ = L"waitingForPassword";
         }
+        if (sourceCoordinator_ &&
+            !sourceCoordinator_->RequestActivate(CastSource::AirPlay, L"airplay pin required")) {
+            Log::Write(L"AirPlay PIN prompt rejected by privacy coordinator; stopping current session.");
+            ForceStopForPrivacy(L"arbitration-failure");
+        }
         NotifyStatusChanged();
         return;
     }
@@ -598,6 +643,8 @@ int AirPlayReceiverHost::Run()
     int exitCode = 0;
     while (true) {
         std::wstring requestedName;
+        std::wstring privacyStopReason;
+        bool hasPrivacyStopRequest = false;
         std::deque<PendingUxPlayEvent> events;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -608,11 +655,28 @@ int AirPlayReceiverHost::Run()
                 requestedName = pendingAirPlayName_;
                 restartRequested_ = false;
             }
+            if (privacyStopRequested_) {
+                privacyStopReason = privacyStopReason_;
+                privacyStopRequested_ = false;
+                hasPrivacyStopRequest = true;
+            }
             events.swap(pendingUxPlayEvents_);
         }
 
         for (const PendingUxPlayEvent& event : events) {
             ProcessUxPlayEvent(event);
+        }
+
+        if (hasPrivacyStopRequest) {
+            const HRESULT hr = StopCurrentSessionOnRunThread(privacyStopReason);
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                privacyStopResult_ = hr;
+                privacyStopCompleted_ = true;
+            }
+            restartCv_.notify_all();
+            NotifyStatusChanged();
+            continue;
         }
 
         if (!requestedName.empty()) {
@@ -662,7 +726,7 @@ int AirPlayReceiverHost::Run()
         std::unique_lock<std::mutex> lock(mutex_);
         restartCv_.wait_for(lock, std::chrono::milliseconds(50), [this]() {
             return shutdownRequested_ || restartRequested_ || !pendingUxPlayEvents_.empty() ||
-                   (runtime_ && !runtime_->Running());
+                   privacyStopRequested_ || (runtime_ && !runtime_->Running());
         });
     }
     NotifyStatusChanged();

@@ -72,6 +72,8 @@ public:
         }
         if (!options.enableAudio) {
             argvStorage_.push_back("-a");
+        } else if (options.startMuted) {
+            argvStorage_.push_back("-amute");
         }
         if (options.websocketPort != 0) {
             argvStorage_.push_back("-ws-enable");

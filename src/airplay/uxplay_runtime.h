@@ -14,6 +14,7 @@ struct UxPlayRuntimeOptions {
     std::string videoSink;
     std::uint16_t websocketPort = 0;
     bool enableAudio = true;
+    bool startMuted = true;
     bool debug = false;
     LogCallback logCallback = nullptr;
     void* logUserdata = nullptr;

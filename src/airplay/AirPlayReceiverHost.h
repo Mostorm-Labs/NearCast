@@ -59,6 +59,7 @@ private:
     std::wstring currentPinCode_;
     bool pinVisible_ = false;
     bool pinRequired_ = true;
+    bool audioMuted_ = true;
     bool restartRequested_ = false;
     bool restartCompleted_ = false;
     HRESULT restartResult_ = S_OK;

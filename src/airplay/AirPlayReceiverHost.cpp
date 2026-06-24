@@ -130,6 +130,7 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
     runtimeOptions.videoSink = WideToUtf8(options_.videoSink);
     runtimeOptions.websocketPort = static_cast<std::uint16_t>(options_.websocketPort);
     runtimeOptions.enableAudio = options_.enableAudio;
+    runtimeOptions.startMuted = options_.startMuted;
     runtimeOptions.debug = options_.debug;
     runtimeOptions.logCallback = UxPlayLogCallback;
     runtimeOptions.eventCallback = UxPlayEventCallback;
@@ -137,11 +138,12 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
 
     Log::Write(
         L"AirPlay runtime mode: UxPlay native window=enabled, name='%s', videoSink='%s', "
-        L"auth=%s, noHostNameSuffix=enabled, fullscreen=enabled, "
+        L"auth=%s, audioStartMuted=%s, noHostNameSuffix=enabled, fullscreen=enabled, "
         L"nohold=enabled, sharedTexture=disabled, NearCast hosted HWND=disabled.",
         options_.name.c_str(),
         options_.videoSink.c_str(),
-        effectivePassword.empty() ? L"UxPlay password toast(random 4-digit)" : L"UxPlay password(fixed 4-digit)");
+        effectivePassword.empty() ? L"UxPlay password toast(random 4-digit)" : L"UxPlay password(fixed 4-digit)",
+        options_.startMuted ? L"true" : L"false");
 
     runtime_ = std::make_unique<UxPlayRuntime>();
     const HRESULT startHr = runtime_->Start(runtimeOptions);
@@ -158,6 +160,7 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
     sessionId_.clear();
     sourceName_.clear();
     pinVisible_ = false;
+    audioMuted_ = !options_.enableAudio || options_.startMuted;
     currentPinCode_ = effectivePassword;
     pinRequired_ = true;
     Log::Write(L"UxPlayRuntime started in-process.");
@@ -215,11 +218,12 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
     sessionState_ = L"idle";
     pinRequired_ = true;
     Log::Checkpoint(L"AirPlayReceiverHost::Initialize");
-    Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u debug=%s",
+    Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s startMuted=%s videoSink='%s' wsPort=%u debug=%s",
         options_.name.c_str(),
         SetText(options_.pin),
         SetText(options_.password),
         EnabledText(options_.enableAudio),
+        options_.startMuted ? L"true" : L"false",
         options_.videoSink.c_str(),
         options_.websocketPort,
         options_.debug ? L"true" : L"false");
@@ -348,8 +352,8 @@ nlohmann::json AirPlayReceiverHost::StatusSnapshot(bool includeSensitive) const
         }},
         {"audio", {
             {"enabled", options_.enableAudio},
-            {"muted", !options_.enableAudio},
-            {"effectivePlayback", options_.enableAudio},
+            {"muted", !options_.enableAudio || audioMuted_},
+            {"effectivePlayback", options_.enableAudio && !audioMuted_},
         }},
         {"window", {
             {"hasWindow", casting},
@@ -473,6 +477,17 @@ void AirPlayReceiverHost::HandleUxPlayEvent(const std::wstring& eventName, const
         return;
     }
 
+    if (eventName == L"cast.audioChanged") {
+        const bool enabled = payload.value("enabled", options_.enableAudio);
+        const bool muted = payload.value("muted", !enabled);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            audioMuted_ = !enabled || muted;
+        }
+        NotifyStatusChanged();
+        return;
+    }
+
     if (!sourceCoordinator_) {
         return;
     }
@@ -486,6 +501,7 @@ void AirPlayReceiverHost::HandleUxPlayEvent(const std::wstring& eventName, const
                 sourceName_ = Utf8ToWide(payload["source"].value("device", std::string()).c_str());
             }
             pinVisible_ = false;
+            audioMuted_ = !options_.enableAudio || options_.startMuted;
         }
         if (!sourceCoordinator_->RequestActivate(CastSource::AirPlay, L"airplay session started")) {
             Log::Write(L"AirPlay session rejected by privacy coordinator; stopping current session.");

@@ -17,8 +17,10 @@
 #include <chrono>
 #include <ctime>
 #include <cwchar>
+#include <exception>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 #include <thread>
@@ -220,9 +222,9 @@ void ConfigureAirPlayRuntimeDllSearchPath()
     AddUniqueExistingPath(runtimePaths, packageDnssdBin);
     AddUniqueExistingPath(runtimePaths, packageVcpkgBin);
     AddUniqueExistingPath(runtimePaths, packageWebView2Bin);
-    AddUniquePath(runtimePaths, NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
-    AddUniquePath(runtimePaths, NEARCAST_AIRPLAY_DNSSD_BIN_DIR);
-    AddUniquePath(runtimePaths, NEARCAST_AIRPLAY_VCPKG_BIN_DIR);
+    AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
+    AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_DNSSD_BIN_DIR);
+    AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_VCPKG_BIN_DIR);
 
     for (const auto& path : runtimePaths) {
         const DLL_DIRECTORY_COOKIE cookie = AddDllDirectory(path.c_str());
@@ -238,7 +240,8 @@ void ConfigureAirPlayRuntimeDllSearchPath()
     if (PathExists(packageGStreamerRoot, true)) {
         gstreamerRoots.push_back(packageGStreamerRoot);
     }
-    if (IsNonEmptyPath(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR)) {
+    if (IsNonEmptyPath(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR) &&
+        PathExists(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR, true)) {
         const std::wstring compiledGStreamerRoot = ParentDirectory(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
         if (!compiledGStreamerRoot.empty()) {
             gstreamerRoots.push_back(compiledGStreamerRoot);
@@ -248,7 +251,8 @@ void ConfigureAirPlayRuntimeDllSearchPath()
 
     if (PathExists(packageDnssdDll, false)) {
         SetEnvironmentVariableLogged(L"NEARCAST_DNSSD_DLL", packageDnssdDll);
-    } else if (IsNonEmptyPath(NEARCAST_AIRPLAY_DNSSD_DLL)) {
+    } else if (IsNonEmptyPath(NEARCAST_AIRPLAY_DNSSD_DLL) &&
+               PathExists(NEARCAST_AIRPLAY_DNSSD_DLL, false)) {
         if (SetEnvironmentVariableW(L"NEARCAST_DNSSD_DLL", NEARCAST_AIRPLAY_DNSSD_DLL)) {
             Log::Write(L"AirPlay DNSSD runtime pinned: %s", NEARCAST_AIRPLAY_DNSSD_DLL);
         } else {
@@ -597,20 +601,81 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 int App::Run()
 {
     if (sourceMode_ == AppSourceMode::All && hidHost_ && airPlayHost_) {
-        Log::Write(L"Entering source=all supervisor loop with HID and AirPlay receivers.");
+        Log::Checkpoint(L"Entering source=all supervisor loop with HID and AirPlay receivers");
         std::atomic_bool hostExited{false};
         std::atomic_int exitCode{0};
 
         auto runHost = [&](const wchar_t* name, auto runFn) {
-            const int code = runFn();
-            Log::Write(L"%s receiver loop exited with code %d.", name, code);
+            int code = 0;
+            try {
+                code = runFn();
+                Log::Write(L"%s receiver loop exited with code %d.", name, code);
+            } catch (const std::exception& ex) {
+                code = static_cast<int>(E_FAIL);
+                Log::Write(L"%s receiver loop threw exception: %S", name, ex.what());
+            } catch (...) {
+                code = static_cast<int>(E_FAIL);
+                Log::Write(L"%s receiver loop threw an unknown exception.", name);
+            }
             if (!hostExited.exchange(true)) {
                 exitCode.store(code);
             }
         };
 
-        std::thread hidThread([&]() { runHost(L"HID", [this]() { return hidHost_->Run(); }); });
-        std::thread airPlayThread([&]() { runHost(L"AirPlay", [this]() { return airPlayHost_->Run(); }); });
+        std::thread hidThread;
+        std::thread airPlayThread;
+        try {
+            hidThread = std::thread([&]() { runHost(L"HID", [this]() { return hidHost_->Run(); }); });
+            airPlayThread = std::thread([&]() { runHost(L"AirPlay", [this]() { return airPlayHost_->Run(); }); });
+        } catch (const std::system_error& ex) {
+            Log::Write(
+                L"source=all supervisor failed to start receiver thread: code=%d message=%S",
+                ex.code().value(),
+                ex.what());
+            if (hidHost_) {
+                hidHost_->Shutdown();
+            }
+            if (airPlayHost_) {
+                airPlayHost_->Shutdown();
+            }
+            if (hidThread.joinable()) {
+                hidThread.join();
+            }
+            if (airPlayThread.joinable()) {
+                airPlayThread.join();
+            }
+            return static_cast<int>(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY));
+        } catch (const std::exception& ex) {
+            Log::Write(L"source=all supervisor failed to start receiver thread: %S", ex.what());
+            if (hidHost_) {
+                hidHost_->Shutdown();
+            }
+            if (airPlayHost_) {
+                airPlayHost_->Shutdown();
+            }
+            if (hidThread.joinable()) {
+                hidThread.join();
+            }
+            if (airPlayThread.joinable()) {
+                airPlayThread.join();
+            }
+            return static_cast<int>(E_FAIL);
+        } catch (...) {
+            Log::Write(L"source=all supervisor failed to start receiver thread with an unknown exception.");
+            if (hidHost_) {
+                hidHost_->Shutdown();
+            }
+            if (airPlayHost_) {
+                airPlayHost_->Shutdown();
+            }
+            if (hidThread.joinable()) {
+                hidThread.join();
+            }
+            if (airPlayThread.joinable()) {
+                airPlayThread.join();
+            }
+            return static_cast<int>(E_FAIL);
+        }
 
         while (!hostExited.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));

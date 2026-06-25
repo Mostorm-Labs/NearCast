@@ -7,7 +7,8 @@ param(
     [string]$WebView2Root = "",
     [string]$OutputPath = "",
     [string]$PackageName = "nearcast-airplay-deps-windows-x64",
-    [switch]$IncludeAllGStreamerPlugins
+    [switch]$IncludeAllGStreamerPlugins,
+    [switch]$MinimalGStreamerPlugins
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,6 +99,7 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
 }
 $OutputPath = Resolve-FullPath $OutputPath
 $outputRoot = Split-Path -Parent $OutputPath
+$copyAllGStreamerPlugins = $IncludeAllGStreamerPlugins -and -not $MinimalGStreamerPlugins
 
 $gstreamer = Get-FirstExistingDirectory -Candidates @(
     $GStreamerRoot,
@@ -170,14 +172,21 @@ try {
     $pluginOut = Join-Path $gstOut "lib\gstreamer-1.0"
     New-Item -ItemType Directory -Force -Path $pluginOut | Out-Null
     $pluginSource = Join-Path $gstreamer "lib\gstreamer-1.0"
-    if ($IncludeAllGStreamerPlugins) {
+    if ($copyAllGStreamerPlugins) {
         Copy-DirectoryIfExists -Source $pluginSource -Destination $pluginOut
     } else {
         $features = @(
             "appsrc",
+            "queue",
+            "capsfilter",
+            "identity",
+            "playbin",
             "h264parse",
             "d3d11h264dec",
             "d3d11videosink",
+            "d3d11convert",
+            "videoconvert",
+            "videoscale",
             "avdec_aac",
             "avdec_alac",
             "audioconvert",
@@ -187,7 +196,8 @@ try {
             "autoaudiosink",
             "wasapi2sink",
             "wasapisink",
-            "directsoundsink"
+            "directsoundsink",
+            "fakesink"
         )
         $pluginFiles = @(Get-GStreamerPluginFiles -Root $gstreamer -Features $features)
         if ($pluginFiles.Count -eq 0) {
@@ -225,7 +235,7 @@ try {
         layout = "third_party/prebuilt/airplay"
         gstreamerRoot = "gstreamer/1.0/msvc_x86_64"
         vcpkgTriplet = $VcpkgTriplet
-        gstreamerPlugins = if ($IncludeAllGStreamerPlugins) { "all" } else { "feature-derived-minimal" }
+        gstreamerPlugins = if ($copyAllGStreamerPlugins) { "all" } else { "feature-derived-minimal" }
         sources = [ordered]@{
             gstreamer = $gstreamer
             vcpkg = $vcpkgInstalled

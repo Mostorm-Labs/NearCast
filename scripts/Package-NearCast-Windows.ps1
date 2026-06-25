@@ -108,11 +108,8 @@ if ($gstRoot) {
 $vcpkgBin = Join-Path $AirPlayPrebuiltRoot "vcpkg\installed\x64-windows\bin"
 $dnssdBin = Join-Path $AirPlayPrebuiltRoot "dnssd\Bin"
 $bonjourRoot = Join-Path $AirPlayPrebuiltRoot "bonjour"
-$bonjourInstaller = $null
-if (Test-Path -LiteralPath $bonjourRoot -PathType Container) {
-    $bonjourInstaller = Get-ChildItem -LiteralPath $bonjourRoot -Filter "*.msi" -File -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-}
+$bonjour64Installer = Join-Path $bonjourRoot "Bonjour64.msi"
+$bonjourInstaller = Join-Path $bonjourRoot "Bonjour.msi"
 if ($RequireAirPlayRuntime) {
     foreach ($requiredRuntimeDir in @(
         (Join-Path $runtimeRoot "gstreamer\bin"),
@@ -128,8 +125,9 @@ if ($RequireAirPlayRuntime) {
     if (-not (Test-Path -LiteralPath $dnssdBin -PathType Container)) {
         throw "AirPlay runtime packaging requires DNSSD runtime bin: $dnssdBin"
     }
-    if (-not $bonjourInstaller) {
-        Write-Warning "AirPlay runtime packaging did not find a Bonjour installer under $bonjourRoot. Clean machines may need Bonjour installed separately before AirPlay is discoverable."
+    if (-not (Test-Path -LiteralPath $bonjour64Installer -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $bonjourInstaller -PathType Leaf)) {
+        Write-Warning "AirPlay runtime packaging did not find both Bonjour64.msi and Bonjour.msi under $bonjourRoot. Clean machines may need Bonjour installed separately before AirPlay is discoverable."
     }
 }
 Copy-DirectoryIfExists -Source $vcpkgBin -Destination (Join-Path $runtimeRoot "vcpkg\bin")

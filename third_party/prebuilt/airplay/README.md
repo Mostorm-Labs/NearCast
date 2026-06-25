@@ -26,6 +26,7 @@ third_party/prebuilt/airplay/
     Bin/dnssd.dll
   bonjour/
     Bonjour64.msi
+    Bonjour.msi
   webview2/
     build/native/include/WebView2.h
 ```
@@ -63,10 +64,12 @@ uses a trimmed plugin directory plus the DLL closure under `bin`; if playback
 fails because an element is missing, regenerate the package with
 `-IncludeAllGStreamerPlugins` as a diagnostic fallback, then trim again.
 
-`bonjour/Bonjour64.msi` is optional for developer builds but recommended for
-release packages. NearCast checks the Bonjour/mDNSResponder service before
-starting AirPlay. If the service already exists, it is reused and started when
-needed; if it is missing and the MSI is bundled under `runtime\bonjour`, NearCast
-launches the installer once with elevation and then rechecks the service. This
-lets both MSI and ZIP distributions recover AirPlay discovery on clean Windows
-machines without reinstalling Bonjour on every NearCast update.
+`bonjour/Bonjour64.msi` and `bonjour/Bonjour.msi` are optional for developer
+builds but recommended for release packages. NearCast checks the
+Bonjour/mDNSResponder service before starting AirPlay. If the service already
+exists, it is reused and started when needed; if it is missing and a Bonjour MSI
+is bundled under `runtime\bonjour`, NearCast launches the installer once with
+elevation and then rechecks the service, preferring the 64-bit MSI before the
+32-bit fallback. This lets both MSI and ZIP distributions recover AirPlay
+discovery on clean Windows machines without reinstalling Bonjour on every
+NearCast update.

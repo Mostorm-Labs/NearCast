@@ -106,7 +106,7 @@ From a release zip, run the same script beside `nearcast.exe`:
 powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log
 ```
 
-The release ZIP keeps AirPlay DLLs and GStreamer plugins under `runtime\`. `nearcast.exe` and the diagnostic launcher both prefer that relative runtime layout before falling back to developer-machine dependency paths. If `runtime\bonjour\Bonjour64.msi` is bundled, NearCast checks the Bonjour/mDNSResponder service before starting AirPlay, starts an existing stopped service, and installs Bonjour once when the service is missing. Existing Bonjour installations are reused across NearCast updates, so the product does not reinstall Bonjour every time.
+The release ZIP keeps AirPlay DLLs and GStreamer plugins under `runtime\`. `nearcast.exe` and the diagnostic launcher both prefer that relative runtime layout before falling back to developer-machine dependency paths. If `runtime\bonjour\Bonjour64.msi` or `runtime\bonjour\Bonjour.msi` is bundled, NearCast checks the Bonjour/mDNSResponder service before starting AirPlay, starts an existing stopped service, and installs Bonjour once when the service is missing. Existing Bonjour installations are reused across NearCast updates, so the product does not reinstall Bonjour every time.
 Use `--airplay-debug` only when you need verbose UxPlay/GStreamer diagnostics; the production AirPlay launch path should stay on the default log level.
 
 Pass app arguments directly after the script options:
@@ -198,7 +198,7 @@ build\Release\nearcast.exe --source uvc --uvc-match "Wireless transceiver NA20 "
 - If the UAC capture format differs from the default render mix format, the relay uses the Windows Audio Resampler DSP through Media Foundation. This covers common PCM/float sample-rate and channel-count differences, such as 16 kHz mono capture to 48 kHz stereo render.
 - Some UVC H.264 devices may not preview directly through Capture Engine on every driver stack. Use the default Source Reader backend for those devices.
 - The Source Reader renderer now requests DXVA-backed NV12 D3D11 surfaces. If a driver or decoder stack returns system-memory samples instead of `IMFDXGIBuffer`, the app records that zero-copy is not active when `--log` is enabled and fails the path so the issue is visible.
-- AirPlay mode is still an early in-process slice when AUTO/ON enables it: UxPlay global state has not yet been fully converted into a reusable per-instance context, the release ZIP now has a scripted dependency packaging path, AirPlay rendering still uses UxPlay's own GStreamer native window, and Bonjour service self-healing depends on bundling a redistributable Bonjour MSI under `runtime\bonjour`.
+- AirPlay mode is still an early in-process slice when AUTO/ON enables it: UxPlay global state has not yet been fully converted into a reusable per-instance context, the release ZIP now has a scripted dependency packaging path, AirPlay rendering still uses UxPlay's own GStreamer native window, and Bonjour service self-healing depends on bundling redistributable Bonjour MSI files under `runtime\bonjour`.
 
 ## Troubleshooting
 

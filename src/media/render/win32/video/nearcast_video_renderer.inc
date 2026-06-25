@@ -193,6 +193,7 @@ public:
             << " h264FeedMode=" << h264FeedModeName(_feedMode);
         logLine(_log, out.str());
         setStatusText("NearCast video stream opened. Waiting for SPS/keyframe...");
+        requestRaiseWindowOnce();
     }
 
     void onStreamChunk(const StreamPayload& stream) {
@@ -398,6 +399,42 @@ private:
         _controls.updateMaximized(IsZoomed(hwnd));
     }
 
+    void raiseWindowOnce(HWND hwnd) {
+        if (hwnd == nullptr || !IsWindow(hwnd)) {
+            return;
+        }
+        if (IsIconic(hwnd)) {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        BringWindowToTop(hwnd);
+        SetWindowPos(hwnd,
+                     HWND_TOPMOST,
+                     0,
+                     0,
+                     0,
+                     0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd,
+                     HWND_NOTOPMOST,
+                     0,
+                     0,
+                     0,
+                     0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(hwnd);
+    }
+
+    void requestRaiseWindowOnce() {
+        HWND hwnd = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            hwnd = _mainHwnd;
+        }
+        if (hwnd != nullptr) {
+            PostMessageW(hwnd, kRaiseWindowOnceMessage, 0, 0);
+        }
+    }
+
     bool isProductMode() const {
         return _overlayMode.load() == OverlayMode::Product;
     }
@@ -592,6 +629,9 @@ private:
             self->_controls.setMode(static_cast<OverlayMode>(wParam));
             self->resizeChild();
             return 0;
+        case kRaiseWindowOnceMessage:
+            self->raiseWindowOnce(hwnd);
+            return 0;
         case WM_GETMINMAXINFO:
             if (lParam != 0) {
                 auto* minMaxInfo = reinterpret_cast<MINMAXINFO*>(lParam);
@@ -761,6 +801,7 @@ private:
         resizeChild();
         ShowWindow(mainHwnd, _startFullscreen ? SW_MAXIMIZE : SW_SHOW);
         UpdateWindow(mainHwnd);
+        raiseWindowOnce(mainHwnd);
         logLine(_log, "renderer init: Win32 main/video child windows ready");
 
         MSG message = {};

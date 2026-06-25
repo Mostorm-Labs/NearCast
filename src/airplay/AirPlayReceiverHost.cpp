@@ -11,6 +11,7 @@
 #include <chrono>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -93,8 +94,12 @@ std::wstring Utf8ToWide(const char* value)
 }
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-void UxPlayLogCallback(void*, int level, const char* message)
+void UxPlayLogCallbackWithHost(void* userdata, int level, const char* message)
 {
+    auto* host = static_cast<AirPlayReceiverHost*>(userdata);
+    if (host != nullptr && !host->ShouldForwardUxPlayLog(level, message)) {
+        return;
+    }
     const std::wstring wideMessage = Utf8ToWide(message);
     Log::Write(L"UxPlay[%d]: %s", level, wideMessage.c_str());
 }
@@ -132,7 +137,8 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
     runtimeOptions.enableAudio = options_.enableAudio;
     runtimeOptions.startMuted = options_.startMuted;
     runtimeOptions.debug = options_.debug;
-    runtimeOptions.logCallback = UxPlayLogCallback;
+    runtimeOptions.logCallback = UxPlayLogCallbackWithHost;
+    runtimeOptions.logUserdata = this;
     runtimeOptions.eventCallback = UxPlayEventCallback;
     runtimeOptions.eventUserdata = this;
 
@@ -600,6 +606,31 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
 }
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+bool AirPlayReceiverHost::ShouldForwardUxPlayLog(int level, const char* message) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (options_.debug) {
+        return true;
+    }
+
+    if (level <= 4) {
+        return true;
+    }
+
+    const std::string_view text(message != nullptr ? message : "");
+    return text.find("DNSSD") != std::string_view::npos ||
+        text.find("dnssd") != std::string_view::npos ||
+        text.find("Initialized server socket") != std::string_view::npos ||
+        text.find("connection request") != std::string_view::npos ||
+        text.find("registered new client") != std::string_view::npos ||
+        text.find("native Windows video window") != std::string_view::npos ||
+        text.find("bound \"") != std::string_view::npos ||
+        text.find("mirror audio starts muted") != std::string_view::npos ||
+        text.find("session started") != std::string_view::npos ||
+        text.find("session stopped") != std::string_view::npos ||
+        text.find("session teardown") != std::string_view::npos;
+}
+
 void AirPlayReceiverHost::HandleUxPlayEvent(const std::wstring& eventName, const std::string& payloadJson)
 {
     Log::Write(L"AirPlay embedded event queued: %s", eventName.c_str());

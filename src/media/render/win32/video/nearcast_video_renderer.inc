@@ -15,6 +15,7 @@ public:
                bool showIdleStatusScreen,
                bool startFullscreen,
                bool allowSurfaceDoubleClickFullscreen,
+               bool traceMediaFrames,
                std::function<bool()> toggleMuted,
                std::function<bool()> isMuted,
                std::function<void(OverlayMode)> onOverlayModeChanged) {
@@ -28,6 +29,8 @@ public:
         _showIdleStatusScreen = showIdleStatusScreen;
         _startFullscreen = startFullscreen;
         _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
+        _traceMediaFrames = traceMediaFrames;
+        _decoder.setTraceMediaFrames(traceMediaFrames);
         _overlayMode.store(overlayMode);
         _toggleMuted = std::move(toggleMuted);
         _isMuted = std::move(isMuted);
@@ -209,7 +212,7 @@ public:
         ++_videoChunkCount;
         if (_feedMode == H264FeedMode::StreamChunk) {
             const auto unit = inspectH264AccessUnit(stream.data);
-            if (shouldLogFrameCount(_videoChunkCount) || unit.keyframe || unit.nalCount == 0) {
+            if (_traceMediaFrames && shouldLogFrameCount(_videoChunkCount)) {
                 std::ostringstream out;
                 out << "renderer video chunk streamId=" << toHexU32(stream.streamId)
                     << " seq=" << stream.seqId
@@ -236,7 +239,7 @@ public:
         }
 
         auto units = _assembler.pushChunk(stream.data);
-        if (shouldLogFrameCount(_videoChunkCount)) {
+        if (_traceMediaFrames && shouldLogFrameCount(_videoChunkCount)) {
             std::ostringstream out;
             out << "renderer video chunk streamId=" << toHexU32(stream.streamId)
                 << " seq=" << stream.seqId
@@ -285,7 +288,7 @@ private:
                            std::uint64_t cursor,
                            std::string_view source) {
         ++_accessUnitCount;
-        if (shouldLogFrameCount(_accessUnitCount)) {
+        if (_traceMediaFrames && shouldLogFrameCount(_accessUnitCount)) {
             std::ostringstream out;
             out << "renderer video sample index=" << _accessUnitCount
                 << " source=" << source
@@ -321,7 +324,7 @@ private:
             if (!_firstDecodedLogged) {
                 _firstDecodedLogged = true;
                 logLine(_log, "first decoded video sample");
-            } else if (shouldLogFrameCount(_decodedSampleCount)) {
+            } else if (_traceMediaFrames && shouldLogFrameCount(_decodedSampleCount)) {
                 logLine(_log, "decoded video samples=" + std::to_string(_decodedSampleCount));
             }
             if (!isDxgiBackedSample(sample)) {
@@ -336,7 +339,7 @@ private:
                 if (!_firstPresentLogged) {
                     _firstPresentLogged = true;
                     logLine(_log, "first present");
-                } else if (shouldLogFrameCount(presented)) {
+                } else if (_traceMediaFrames && shouldLogFrameCount(presented)) {
                     logLine(_log, "presented video frames=" + std::to_string(presented));
                 }
             }
@@ -921,6 +924,7 @@ private:
     bool _showIdleStatusScreen = true;
     bool _startFullscreen = false;
     bool _allowSurfaceDoubleClickFullscreen = true;
+    bool _traceMediaFrames = false;
     OverlayControls _controls;
     StatsOverlay _stats;
     std::function<bool()> _toggleMuted;

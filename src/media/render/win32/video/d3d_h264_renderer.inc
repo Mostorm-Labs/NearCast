@@ -393,6 +393,10 @@ class H264MftDecoder {
 public:
     explicit H264MftDecoder(LogFn log) : _log(std::move(log)) {}
 
+    void setTraceMediaFrames(bool enabled) {
+        _traceMediaFrames = enabled;
+    }
+
     void reset() {
         _decoder.Reset();
         _outputTypeSet = false;
@@ -454,7 +458,7 @@ public:
             return;
         }
         ++_inputCount;
-        const bool logInput = shouldLog(_inputCount);
+        const bool logInput = _traceMediaFrames && shouldLog(_inputCount);
         if (logInput) {
             std::ostringstream out;
             out << "H264 decoder input index=" << _inputCount
@@ -585,7 +589,7 @@ private:
             }
             if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
                 ++_needMoreInputCount;
-                if (shouldLog(_needMoreInputCount)) {
+                if (_traceMediaFrames && shouldLog(_needMoreInputCount)) {
                     std::ostringstream out;
                     out << "H264 decoder needs more input"
                         << " count=" << _needMoreInputCount
@@ -610,7 +614,7 @@ private:
             }
             if (output.pSample != nullptr) {
                 ++_outputSampleCount;
-                if (shouldLog(_outputSampleCount)) {
+                if (_traceMediaFrames && shouldLog(_outputSampleCount)) {
                     std::ostringstream out;
                     out << "H264 decoder output sample index=" << _outputSampleCount
                         << " outputPoll=" << _outputPollCount
@@ -640,4 +644,5 @@ private:
     std::uint64_t _needMoreInputCount = 0;
     std::uint64_t _streamChangeCount = 0;
     std::uint64_t _notAcceptingCount = 0;
+    bool _traceMediaFrames = false;
 };

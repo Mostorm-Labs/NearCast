@@ -51,6 +51,7 @@ struct MediaRenderHostOptions {
     bool startFullscreen = false;
     bool muteOnStreamOpen = true;
     bool allowSurfaceDoubleClickFullscreen = true;
+    bool traceMediaFrames = false;
 };
 
 class NearcastVideoRenderer;

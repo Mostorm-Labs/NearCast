@@ -1,8 +1,10 @@
-# NearCast ControlPlane 协议
+# NearCast ControlPlane 协议实现方案
 
-最后更新：2026-06-24
+最后更新：2026-06-25
 
-本文档记录当前已经实现或已经注册的 NearCast 顶层 ControlPlane 协议。它只描述 `ws://127.0.0.1:7020/` 上的 `cast.*` 接口，不描述 HID 旧调试端口 `--hid-ws-port 7010` 上的 AXTP media bridge，也不描述 UxPlay 内部 `--airplay-ws-port`。
+本文档记录 NearCast 顶层 ControlPlane 在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.11.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
+
+本文不描述 HID 旧调试端口 `--hid-ws-port 7010` 上的 AXTP media bridge，也不描述 UxPlay 内部 `--airplay-ws-port`。
 
 ## 1. 传输与会话
 
@@ -12,9 +14,9 @@
 ws://127.0.0.1:7020/
 ```
 
-ControlPlane 只监听本机回环地址。端口占用时 NearCast 会记录错误，但 HID/AirPlay 接收能力会继续运行。
+ControlPlane 只监听本机回环地址。端口占用时 NearCast 记录错误，但 HID/AirPlay 接收能力继续运行。
 
-### 1.2 协议 envelope
+### 1.2 AXTP JSON envelope
 
 当前 WebSocket payload 使用 AXTP WebSocket JSON profile，不是标准 JSON-RPC 2.0。
 
@@ -31,7 +33,7 @@ ControlPlane 只监听本机回环地址。端口占用时 NearCast 会记录错
 | `0` | `Hello` | server -> client | 连接建立后服务端自动发送 |
 | `2` | `Identify` | client -> server | 客户端必须先 identify |
 | `3` | `Identified` | server -> client | identify 成功 |
-| `6` | `Event` | server -> client | 事件推送 |
+| `6` | `Event` | server -> client | feature-specific 事件推送 |
 | `7` | `Request` | client -> server | 方法调用 |
 | `8` | `RequestResponse` | server -> client | 方法响应 |
 
@@ -44,15 +46,10 @@ ControlPlane 只监听本机回环地址。端口占用时 NearCast 会记录错
   "sid": "",
   "op": 0,
   "d": {
-    "axtpVersion": "0.10.0"
+    "axtpVersion": "0.11.0"
   }
 }
 ```
-
-说明：
-
-- `d.axtpVersion` 是 AXTP spec 版本。
-- 当前源码中的 `axtp-cpp-runtime` 包版本是 `0.10.0.0`，但该包版本目前没有通过 ControlPlane status 字段暴露。
 
 客户端 identify 请求：
 
@@ -67,6 +64,8 @@ ControlPlane 只监听本机回环地址。端口占用时 NearCast 会记录错
 }
 ```
 
+`eventMasks="cast.*"` 可以订阅所有 `cast` 事件。客户端也可以收窄到 `cast.session*`、`cast.audioChanged`、`cast.pinCode*`、`cast.windowChanged`、`cast.backendChanged`、`cast.flowControlChanged`。
+
 服务端 identified 响应：
 
 ```json
@@ -78,23 +77,6 @@ ControlPlane 只监听本机回环地址。端口占用时 NearCast 会记录错
 ```
 
 后续所有 request 都使用 identified 返回的 `sid`。
-
-### 1.3.1 Hello 重连语义与验证结果
-
-`Hello` 是连接级消息：每一个新的 WebSocket client 连接建立后，服务端都必须主动发送一次 `op=0` hello。客户端不应该复用旧连接上的 hello，也不需要先发送 identify 来“唤醒” hello。
-
-2026-06-24 修复并验证过一个重连问题：旧实现只在 `hasConnection=false -> true` 时发送 hello，如果旧 client 连接状态没有及时归零，后续重连 client 可能收不到 hello。当前实现用 WebSocket transport 的 connection generation 判断新连接，因此以下场景均已通过：
-
-| 场景 | 预期 | 实测 |
-| --- | --- | --- |
-| 第一个 client 连接 | 收到 `op=0` hello | 通过，`axtpVersion=0.10.0` |
-| 第一个 client 保持连接，第二个 client 连接 | 第二个 client 仍收到自己的 `op=0` hello | 通过，`axtpVersion=0.10.0` |
-| 所有 client 断开后第三个 client 重连 | 第三个 client 收到新的 `op=0` hello | 通过，`axtpVersion=0.10.0` |
-| hello 后 identify | 返回 `op=3` identified 和新的 `sid` | 通过，实测 sid 递增 |
-| identify 后请求 `cast.getStatus` | 返回 `op=8` 且 `status.ok=true` | 通过 |
-| identify 后请求 `cast.subscribeEvents` | 返回 `accepted=true`，事件列表包含 `cast.statusChanged` | 通过 |
-
-本次 smoke 的状态快照显示：`activeSource=none`，`sources.hid.backend.connected=true`，`sources.airplay.backend.discoverable=true`。
 
 ### 1.4 请求与响应格式
 
@@ -129,7 +111,7 @@ ControlPlane 只监听本机回环地址。端口占用时 NearCast 会记录错
 }
 ```
 
-参数错误响应示例：
+失败响应示例：
 
 ```json
 {
@@ -146,66 +128,61 @@ ControlPlane 只监听本机回环地址。端口占用时 NearCast 会记录错
 }
 ```
 
-未 identify 就请求会返回 `CONTROL_OPEN_REQUIRED`；当前客户端应始终先完成 identify。
+未 identify 就请求会返回 `CONTROL_OPEN_REQUIRED`；客户端应始终先完成 identify。
 
-## 2. 方法列表
+## 2. 设计原则
 
-| 方法名 | 方法 ID | 状态 | 说明 |
+1. `cast.getStatus` 是 snapshot-only。它用于 UI 初始加载、控制端重连、事件丢失后的校准，不承担热插拔、会话、PIN、窗口、音频、backend、流控的持续事件总线职责。
+2. 持续变化必须通过 feature-specific events 表达，例如 `cast.sessionStarted`、`cast.pinCodeRequired`、`cast.windowChanged`。
+3. 每个 method response 和 event payload 默认只保证 AXTP schema required 字段。可选字段可以在实现有可靠数据时返回，但客户端不能依赖它们一定存在。
+4. 业务失败优先通过 AXTP response `status.ok=false` 和错误码表达，不再用旧的 `{ supported:false, reason, capability }` wrapper 伪装成成功 result。
+5. `cast.statusChanged` 不属于 AXTP `spec/v0.11.0` 的正式事件。旧 build 如果仍发送它，只能作为 legacy 兼容信号，新客户端不应订阅或依赖。
+
+## 3. 方法列表
+
+| 方法名 | AXTP method ID | Response schema | Required response fields |
 | --- | ---: | --- | --- |
-| `cast.getStatus` | `0x7F20` | 已实现 | 获取完整状态快照 |
-| `cast.getPinCodeConfig` | `0x7F21` | 已实现 | 获取 AirPlay PIN/密码状态 |
-| `cast.setAirPlayName` | `0x7F22` | 已实现 | 设置 AirPlay 搜索名称并立即重发布 |
-| `cast.subscribeEvents` | `0x7F23` | 已实现 | 订阅事件，当前为 broadcast-all |
-| `cast.getFlowControlState` | `0x7F24` | 已实现 | 获取当前 active source 的流控/统计状态 |
-| `cast.requestKeyFrame` | `0x7F25` | 已实现 | HID 当前视频流请求关键帧；AirPlay unsupported |
-| `cast.stopSession` | `0x7F26` | 已实现 | 停止当前 active session |
-| `cast.setRenderFps` | `0x7F27` | 已注册 | 当前返回 unsupported |
-| `cast.setFlowPolicy` | `0x7F28` | 已注册 | 当前返回 unsupported |
+| `cast.getSession` | `0x1601` | `CastSessionState` | `receiverState`, `receiverPhase` |
+| `cast.stopSession` | `0x1602` | `CastStopSessionResult` | `accepted`, `receiverPhase` |
+| `cast.getAirPlayName` | `0x1603` | `CastAirPlayNameState` | `displayName`, `publishState` |
+| `cast.setAirPlayName` | `0x1604` | `CastAirPlayNameState` | `displayName`, `publishState` |
+| `cast.getAudio` | `0x1605` | `CastAudioState` | `enabled`, `muted`, `effectivePlayback` |
+| `cast.setAudio` | `0x1606` | `CastAudioState` | `enabled`, `muted`, `effectivePlayback` |
+| `cast.setMuted` | `0x1607` | `CastAudioState` | `enabled`, `muted`, `effectivePlayback` |
+| `cast.getPinCodeConfig` | `0x1608` | `CastPinCodeConfig` | `enabled`, `hasPinCode` |
+| `cast.setPinCodeConfig` | `0x1609` | `CastPinCodeConfig` | `enabled`, `hasPinCode` |
+| `cast.setPinCode` | `0x160A` | `CastPinCodeConfig` | `enabled`, `hasPinCode` |
+| `cast.getWindowState` | `0x160B` | `CastWindowState` | `hasWindow`, `visible`, `mode`, `fullscreen`, `alwaysOnTop` |
+| `cast.setWindowState` | `0x160C` | `CastWindowState` | `hasWindow`, `visible`, `mode`, `fullscreen`, `alwaysOnTop` |
+| `cast.getBackendStatus` | `0x160D` | `CastBackendStatus` | `backendType`, `state`, `discoverable`, `restartInProgress` |
+| `cast.restartBackend` | `0x160E` | `CastRestartBackendResult` | `accepted`, `backendType`, `state`, `activeSessionEnded` |
+| `cast.getFlowControlState` | `0x160F` | `CastFlowControlState` | `targetRenderFps`, `dropMode`, `videoQueueFrames`, `lateFrameThresholdMs`, `overlayEnabled` |
+| `cast.setRenderFps` | `0x1610` | `CastFlowControlState` | `targetRenderFps`, `dropMode`, `videoQueueFrames`, `lateFrameThresholdMs`, `overlayEnabled` |
+| `cast.setFlowPolicy` | `0x1611` | `CastFlowControlState` | `targetRenderFps`, `dropMode`, `videoQueueFrames`, `lateFrameThresholdMs`, `overlayEnabled` |
+| `cast.getStatus` | `0x1612` | `CastStatus` | `receiver`, `sampledAt` |
 
-事件：
+旧版 `cast.subscribeEvents` 不再作为正式 `cast` feature。事件订阅应通过 identify 的 `eventMasks` 或底层 AXTP 订阅机制表达；如果运行时仍保留 `cast.subscribeEvents` 兼容入口，它只能返回 feature-specific event 列表，不得继续声明 `cast.statusChanged`。
 
-| 事件名 | 事件 ID | 状态 | 说明 |
-| --- | ---: | --- | --- |
-| `cast.statusChanged` | `0x7F60` | 已实现 | 状态变化广播，payload 内带完整 status 快照 |
+## 4. `cast.getStatus`
 
-## 3. `cast.getStatus`
+`cast.getStatus` 返回当前接收端快照，主要用于初始加载、重连和事件丢失后的校准。它不是订阅入口，不触发持续状态事件。
 
-获取 NearCast 当前完整状态快照。
+### 4.1 请求参数
 
-### 3.1 请求参数
+`CastGetStatusParams` 没有 required 字段。
 
 ```json
 {}
 ```
 
-可选参数：
+可选字段：
 
-```json
-{
-  "includeSensitive": true
-}
-```
+- `include`：指定需要的 section，例如 `["session", "window", "backend"]`。
+- `includeSensitive`：是否请求敏感摘要字段。即使为 `true`，服务端仍需按权限和可见性策略决定是否返回明文。
 
-字段说明：
+### 4.2 最小响应
 
-- `includeSensitive=false` 或不传：PIN/密码字段脱敏。
-- `includeSensitive=true`：如果当前有 AirPlay PIN/密码，响应中允许返回明文 `pinCode`。
-
-### 3.2 请求示例
-
-```json
-{
-  "sid": "1",
-  "op": 7,
-  "d": {
-    "id": 1,
-    "method": "cast.getStatus",
-    "params": {}
-  }
-}
-```
-
-### 3.3 无 active source 响应示例
+`CastStatus` 只要求 `receiver` 和 `sampledAt`。示例只填写 required 字段：
 
 ```json
 {
@@ -222,700 +199,277 @@ ControlPlane 只监听本机回环地址。端口占用时 NearCast 会记录错
         "role": "receiver",
         "protocols": ["hid", "airplay"],
         "state": "ready",
-        "receiverPhase": "ready"
+        "receiverPhase": "idle"
       },
-      "activeSource": "none",
-      "sources": {
-        "hid": {
-          "receiver": {
-            "role": "receiver",
-            "protocols": ["hid"],
-            "state": "ready",
-            "receiverPhase": "device-waiting"
-          },
-          "session": {
-            "protocol": "hid",
-            "sessionId": null,
-            "receiverPhase": "device-waiting",
-            "sessionState": "device-waiting",
-            "activeStreams": 0
-          },
-          "pinCode": {
-            "supported": false,
-            "notApplicable": true,
-            "protocol": "hid",
-            "required": false,
-            "visible": false,
-            "pinCode": null,
-            "redacted": false
-          },
-          "audio": {
-            "enabled": true,
-            "muted": true,
-            "effectivePlayback": false
-          },
-          "window": {
-            "hasWindow": false,
-            "visible": false,
-            "mode": "fullscreen",
-            "fullscreen": false,
-            "alwaysOnTop": false
-          },
-          "backend": {
-            "backendType": "hid-axtp",
-            "state": "device-waiting",
-            "connected": false,
-            "websocketPort": 7010
-          },
-          "flowControl": {
-            "supported": true,
-            "source": "hid",
-            "targetRenderFps": null,
-            "inputFps": null,
-            "renderFps": null,
-            "dropMode": "drop-late",
-            "videoQueueFrames": 0,
-            "videoQueueBytes": 0,
-            "videoQueueDepth": 8,
-            "lateFrameThresholdMs": null,
-            "droppedFrames": 0,
-            "lateFrames": 0,
-            "keyframeRequestCount": 0,
-            "videoChunks": 0,
-            "audioChunks": 0,
-            "seqGaps": 0,
-            "unknownChunks": 0
-          }
-        },
-        "airplay": {
-          "receiver": {
-            "role": "receiver",
-            "protocols": ["airplay"],
-            "state": "ready",
-            "receiverPhase": "ready"
-          },
-          "session": {
-            "protocol": "airplay",
-            "sessionId": null,
-            "receiverPhase": "ready",
-            "sessionState": "idle",
-            "sourceName": null
-          },
-          "pinCode": {
-            "supported": true,
-            "protocol": "airplay",
-            "required": false,
-            "mode": "random-toast",
-            "visible": false,
-            "hasPinCode": false,
-            "pinCode": null,
-            "redacted": false
-          },
-          "audio": {
-            "enabled": true,
-            "muted": true,
-            "effectivePlayback": false
-          },
-          "window": {
-            "hasWindow": false,
-            "visible": false,
-            "mode": "fullscreen",
-            "fullscreen": true,
-            "alwaysOnTop": false
-          },
-          "backend": {
-            "backendType": "uxplay",
-            "state": "ready",
-            "discoverable": true,
-            "displayName": "nearcast"
-          },
-          "flowControl": {
-            "supported": false,
-            "notApplicable": true,
-            "source": "airplay",
-            "reason": "uxplay-native-window-flow-control-not-wired"
-          }
-        }
-      },
-      "session": null,
-      "pinCode": {
-        "supported": true,
-        "protocol": "airplay",
-        "required": false,
-        "mode": "random-toast",
-        "visible": false,
-        "hasPinCode": false,
-        "pinCode": null,
-        "redacted": false,
-        "source": "uxplay-event"
-      },
-      "audio": {},
-      "window": {},
-      "backend": {},
-      "flowControl": {
-        "supported": false,
-        "reason": "unsupported",
-        "capability": "flowControl"
-      },
-      "sampledAt": "2026-06-24T06:30:00Z"
+      "sampledAt": "2026-06-25T06:30:00Z"
     }
   }
 }
 ```
 
-说明：
+### 4.3 Optional sections
 
-- `sources.hid.backend.connected` 表示 NA20 HID transport 当前是否打开。
-- `sources.airplay.backend.discoverable` 表示 AirPlay runtime 当前是否运行；它目前还不是 DNSSD 注册健康度的完整证明。
-- `activeSource` 为 `none`、`hid` 或 `airplay`。
-- 顶层 `session/audio/window/backend/flowControl` 来自 active source；没有 active source 时这些字段为空对象、`null` 或 unsupported。
+`CastStatus` 可以按需附加以下 section，但它们不是 required 字段：
 
-### 3.4 HID 投屏中响应重点字段
+| Section | Schema | Section 内 required 字段 |
+| --- | --- | --- |
+| `session` | `CastSessionStatusSummary` | 无 |
+| `pinCode` | `CastPinCodeStatusSummary` | `enabled`, `hasPinCode` |
+| `audio` | `CastAudioState` | `enabled`, `muted`, `effectivePlayback` |
+| `window` | `CastWindowState` | `hasWindow`, `visible`, `mode`, `fullscreen`, `alwaysOnTop` |
+| `backend` | `CastBackendStatus` | `backendType`, `state`, `discoverable`, `restartInProgress` |
+| `flowControl` | `CastFlowControlState` | `targetRenderFps`, `dropMode`, `videoQueueFrames`, `lateFrameThresholdMs`, `overlayEnabled` |
 
-```json
-{
-  "activeSource": "hid",
-  "sources": {
-    "hid": {
-      "session": {
-        "protocol": "hid",
-        "sessionState": "casting",
-        "activeStreams": 2
-      },
-      "backend": {
-        "backendType": "hid-axtp",
-        "state": "rendering",
-        "connected": true,
-        "websocketPort": 7010
-      },
-      "window": {
-        "hasWindow": true,
-        "visible": true,
-        "mode": "fullscreen",
-        "fullscreen": true
-      },
-      "flowControl": {
-        "supported": true,
-        "source": "hid",
-        "videoQueueFrames": 1,
-        "videoQueueBytes": 120000,
-        "droppedFrames": 0,
-        "lateFrames": 0,
-        "keyframeRequestCount": 0,
-        "videoChunks": 300,
-        "audioChunks": 300,
-        "seqGaps": 0,
-        "unknownChunks": 0
-      }
-    }
-  },
-  "session": {
-    "protocol": "hid",
-    "sessionState": "casting",
-    "activeStreams": 2
-  }
-}
-```
+客户端不应依赖旧版 `activeSource`、`sources.hid`、`sources.airplay` 这类 ControlPlane 聚合树。当前前台状态应由 `cast.getSession` 与 feature-specific events 判断；需要全量重新校准时再调用 `cast.getStatus`。
 
-### 3.5 AirPlay 认证/投屏中响应重点字段
+## 5. Session 与 AirPlay 名称
 
-密码 toast 已出现但尚未认证成功：
+### 5.1 `cast.getSession`
+
+请求参数无 required 字段。响应最小字段：
 
 ```json
 {
-  "activeSource": "hid",
-  "sources": {
-    "airplay": {
-      "session": {
-        "protocol": "airplay",
-        "receiverPhase": "authenticating",
-        "sessionState": "waitingForPassword",
-        "sourceName": null
-      },
-      "pinCode": {
-        "supported": true,
-        "protocol": "airplay",
-        "required": true,
-        "mode": "random-toast",
-        "visible": true,
-        "hasPinCode": true,
-        "pinCode": null,
-        "redacted": true
-      }
-    }
-  }
+  "receiverState": "ready",
+  "receiverPhase": "rendering"
 }
 ```
 
-说明：此阶段不应该抢占 HID。HID 只应在 AirPlay `cast.sessionStarted` 后被抢占。
+可选字段包括 `sessionId`、`sessionState`、`protocol`、`airPlayName`、`source`、`media`、`backendState`、`reason`、`authRequired`、`updatedAt`。
 
-AirPlay 投屏中：
+### 5.2 `cast.stopSession`
+
+请求参数无 required 字段，`reason` 可选。响应最小字段：
 
 ```json
 {
-  "activeSource": "airplay",
-  "sources": {
-    "airplay": {
-      "session": {
-        "protocol": "airplay",
-        "sessionId": "current",
-        "receiverPhase": "rendering",
-        "sessionState": "casting",
-        "sourceName": "iPhone"
-      },
-      "audio": {
-        "enabled": true,
-        "muted": true,
-        "effectivePlayback": false
-      },
-      "window": {
-        "hasWindow": true,
-        "visible": true,
-        "mode": "fullscreen",
-        "fullscreen": true,
-        "alwaysOnTop": false
-      },
-      "backend": {
-        "backendType": "uxplay",
-        "state": "ready",
-        "discoverable": true,
-        "displayName": "nearcast"
-      }
-    }
-  }
+  "accepted": true,
+  "receiverPhase": "stopping"
 }
 ```
 
-## 4. `cast.getPinCodeConfig`
+无活动会话时仍返回 `CastStopSessionResult`，例如 `accepted=false`、`receiverPhase="idle"`；不再使用旧的 `{ reason:"no-active-session" }` wrapper 作为唯一事实源。
 
-获取 AirPlay PIN/密码状态。HID 不支持 PIN，因此该方法返回的是 AirPlay 侧状态；如果当前 build 没有 AirPlay host，会返回 unsupported。
+### 5.3 `cast.getAirPlayName`
 
-### 4.1 请求参数
-
-```json
-{}
-```
-
-可选参数：
+请求参数为空。响应最小字段：
 
 ```json
 {
-  "includeSensitive": true
+  "displayName": "nearcast",
+  "publishState": "published"
 }
 ```
 
-### 4.2 脱敏响应示例
+### 5.4 `cast.setAirPlayName`
+
+`CastSetAirPlayNameParams` required 字段是 `displayName`；`apply` 可选。
 
 ```json
 {
-  "sid": "1",
-  "op": 8,
-  "d": {
-    "id": 2,
-    "status": {
-      "ok": true,
-      "code": 0
-    },
-    "result": {
-      "supported": true,
-      "protocol": "airplay",
-      "required": true,
-      "mode": "random-toast",
-      "visible": true,
-      "hasPinCode": true,
-      "pinCode": null,
-      "redacted": true,
-      "source": "uxplay-event"
-    }
-  }
+  "displayName": "nearcast-test"
 }
 ```
 
-### 4.3 明文响应示例
-
-```json
-{
-  "sid": "1",
-  "op": 8,
-  "d": {
-    "id": 3,
-    "status": {
-      "ok": true,
-      "code": 0
-    },
-    "result": {
-      "supported": true,
-      "protocol": "airplay",
-      "required": true,
-      "mode": "random-toast",
-      "visible": true,
-      "hasPinCode": true,
-      "pinCode": "1234",
-      "redacted": false,
-      "source": "uxplay-event"
-    }
-  }
-}
-```
-
-固定密码模式示例：
-
-```json
-{
-  "supported": true,
-  "protocol": "airplay",
-  "required": false,
-  "mode": "fixed-password",
-  "visible": false,
-  "hasPinCode": true,
-  "pinCode": null,
-  "redacted": true,
-  "source": "configured"
-}
-```
-
-## 5. `cast.setAirPlayName`
-
-设置 AirPlay 搜索名称，并在 AirPlay 空闲或停止状态下立即重启 UxPlay runtime 重新发布 Bonjour 服务。当前实现不会在 AirPlay 认证中或投屏中强制改名；这类请求会返回 `publishState=busy`，由调用方稍后重试，避免改名操作误断开用户正在进行的投屏。
-
-### 5.1 请求参数
+响应仍为 `CastAirPlayNameState`，最小字段：
 
 ```json
 {
   "displayName": "nearcast-test",
-  "apply": "immediate"
+  "publishState": "republishing"
 }
 ```
 
-约束：
+AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP response `status.ok=false` 或 `publishState="pending"/"failed"` 等协议字段表达，不再新增 ad hoc wrapper 字段。
 
-- `displayName` 必须非空。
-- `displayName` 当前最大长度为 64 字节。
-- `apply` 当前只支持 `immediate`。
+## 6. Audio
 
-### 5.2 成功响应示例
+### 6.1 `cast.getAudio`
+
+请求参数无 required 字段。响应最小字段：
 
 ```json
 {
-  "sid": "1",
-  "op": 8,
-  "d": {
-    "id": 4,
-    "status": {
-      "ok": true,
-      "code": 0
-    },
-    "result": {
-      "accepted": true,
-      "displayName": "nearcast-test",
-      "apply": "immediate",
-      "publishState": "republished",
-      "backendType": "uxplay"
-    }
-  }
+  "enabled": false,
+  "muted": false,
+  "effectivePlayback": false
 }
 ```
 
-如果调用发生在 AirPlay run thread 内，响应还可能包含：
+### 6.2 `cast.setAudio`
+
+`CastSetAudioParams` required 字段是 `enabled`。
 
 ```json
 {
-  "previousDisplayName": "nearcast"
+  "enabled": true
 }
 ```
 
-### 5.3 忙碌、超时或失败响应示例
-
-业务失败仍可能使用 AXTP 成功状态返回，调用方应检查 `result.accepted` 和 `result.publishState`。
-
-AirPlay 正在认证或投屏时，改名请求不会打断当前 session：
+响应最小字段：
 
 ```json
 {
-  "accepted": false,
-  "displayName": "nearcast",
-  "requestedDisplayName": "nearcast-test",
-  "apply": "immediate",
-  "publishState": "busy",
-  "reason": "airplay-session-active",
-  "backendType": "uxplay"
+  "enabled": true,
+  "muted": false,
+  "effectivePlayback": true
 }
 ```
 
-已有改名重发布仍在进行时，新的改名请求也会返回 busy：
+### 6.3 `cast.setMuted`
+
+`CastSetMutedParams` required 字段是 `muted`。
 
 ```json
 {
-  "accepted": false,
-  "displayName": "nearcast",
-  "requestedDisplayName": "nearcast-test",
-  "apply": "immediate",
-  "publishState": "busy",
-  "reason": "airplay-restart-in-progress",
-  "backendType": "uxplay"
+  "muted": true
 }
 ```
 
-重发布超时时：
+响应最小字段：
 
 ```json
 {
-  "accepted": false,
-  "displayName": "nearcast-test",
-  "apply": "immediate",
-  "publishState": "timeout",
-  "backendType": "uxplay"
+  "enabled": true,
+  "muted": true,
+  "effectivePlayback": false
 }
 ```
 
-参数非法时，AXTP status 为 `INVALID_ARGUMENT`：
+## 7. PIN Code
+
+### 7.1 `cast.getPinCodeConfig`
+
+请求参数无 required 字段。响应最小字段：
 
 ```json
 {
-  "sid": "1",
-  "op": 8,
-  "d": {
-    "id": 5,
-    "status": {
-      "ok": false,
-      "code": 12,
-      "msg": "INVALID_ARGUMENT"
-    }
-  }
+  "enabled": true,
+  "hasPinCode": true
 }
 ```
 
-AirPlay 不可用时：
+可选字段包括 `pinCode`、`pinDisplay`、`generatedBy`、`visibility`、`expiresAt`、`redactionRequired`、`changedFields`、`updatedAt`、`redacted`。明文 PIN 只有在授权且可见性允许时返回。
+
+### 7.2 `cast.setPinCodeConfig`
+
+请求参数无 required 字段。实现可用可选字段调整 `enabled`、`pinDisplay`、`visibility` 等策略。响应最小字段：
 
 ```json
 {
-  "supported": false,
-  "reason": "unsupported",
-  "capability": "airplay.name"
+  "enabled": true,
+  "hasPinCode": true
 }
 ```
 
-### 5.4 实测结果
+### 7.3 `cast.setPinCode`
 
-2026-06-24 验证过以下运行时改名流程：
-
-| 步骤 | 结果 |
-| --- | --- |
-| 初始状态 `displayName=nearcast` | `airplayState=ready`，`discoverable=true` |
-| 调用 `cast.setAirPlayName({"displayName":"nearcast-rename-test","apply":"immediate"})` | 返回 `accepted=true`，`publishState=republished` |
-| 等待状态快照 | `displayName=nearcast-rename-test`，`airplayState=ready`，`discoverable=true` |
-| 再调用 `cast.setAirPlayName({"displayName":"nearcast","apply":"immediate"})` | 返回 `accepted=true`，`publishState=republished` |
-| 最终状态快照 | `displayName=nearcast`，`airplayState=ready`，`discoverable=true` |
-
-结论：空闲态运行中改名后可以继续发布 AirPlay 服务；真实 sender 需要重新从 AirPlay 列表中选择新的服务名。认证中或投屏中的改名请求应由调用方延后重试。
-
-## 6. `cast.subscribeEvents`
-
-订阅事件。当前实现是 broadcast-all：只要客户端完成 identify，服务端就会向连接上的客户端广播 `cast.statusChanged`。本方法主要用于显式确认订阅能力。
-
-### 6.1 请求参数
-
-```json
-{}
-```
-
-### 6.2 响应示例
+`CastSetPinCodeParams` required 字段是 `pinCode`。
 
 ```json
 {
-  "sid": "1",
-  "op": 8,
-  "d": {
-    "id": 6,
-    "status": {
-      "ok": true,
-      "code": 0
-    },
-    "result": {
-      "accepted": true,
-      "mode": "broadcast-all",
-      "events": ["cast.statusChanged"]
-    }
-  }
+  "pinCode": "1234"
 }
 ```
 
-## 7. `cast.getFlowControlState`
-
-获取当前 active source 的流控/统计状态。
-
-### 7.1 请求参数
-
-```json
-{}
-```
-
-### 7.2 HID active 响应示例
+响应最小字段：
 
 ```json
 {
-  "sid": "1",
-  "op": 8,
-  "d": {
-    "id": 7,
-    "status": {
-      "ok": true,
-      "code": 0
-    },
-    "result": {
-      "supported": true,
-      "source": "hid",
-      "targetRenderFps": null,
-      "inputFps": null,
-      "renderFps": null,
-      "dropMode": "drop-late",
-      "videoQueueFrames": 1,
-      "videoQueueBytes": 120000,
-      "videoQueueDepth": 8,
-      "lateFrameThresholdMs": null,
-      "droppedFrames": 0,
-      "lateFrames": 0,
-      "keyframeRequestCount": 1,
-      "videoChunks": 300,
-      "audioChunks": 300,
-      "seqGaps": 0,
-      "unknownChunks": 0
-    }
-  }
+  "enabled": true,
+  "hasPinCode": true
 }
 ```
 
-### 7.3 AirPlay active 响应示例
+## 8. Window
+
+### 8.1 `cast.getWindowState`
+
+请求参数为空。响应最小字段：
 
 ```json
 {
-  "supported": false,
-  "notApplicable": true,
-  "source": "airplay",
-  "reason": "uxplay-native-window-flow-control-not-wired"
+  "hasWindow": true,
+  "visible": true,
+  "mode": "fullscreen",
+  "fullscreen": true,
+  "alwaysOnTop": false
 }
 ```
 
-### 7.4 无 active source 响应示例
+`bounds` 是当前窗口位置的唯一协议字段，但它是 optional；不再暴露 `previousNormalBounds` 或 `restoredBounds`。
+
+### 8.2 `cast.setWindowState`
+
+`CastSetWindowStateParams` 没有 required 字段。实现可以接受 `mode`、`fullscreen`、`alwaysOnTop`、`bounds`、`applyWhenNoWindow` 等 optional 字段。
 
 ```json
 {
-  "supported": false,
-  "reason": "unsupported",
-  "capability": "flowControl"
+  "mode": "normal"
 }
 ```
 
-## 8. `cast.requestKeyFrame`
-
-请求当前 HID 视频流生成关键帧。当前只支持 active source 为 HID 的场景。
-
-### 8.1 请求参数
+响应仍是 `CastWindowState`，最小字段：
 
 ```json
 {
-  "reason": "control-plane-test"
+  "hasWindow": true,
+  "visible": true,
+  "mode": "normal",
+  "fullscreen": false,
+  "alwaysOnTop": false
 }
 ```
 
-`params` 会转发给 HID `video.requestKeyFrame` 路径；具体下游是否使用 `reason` 取决于发送端/AXTP 实现。
+## 9. Backend
 
-### 8.2 HID active 成功响应示例
+### 9.1 `cast.getBackendStatus`
+
+请求参数无 required 字段。响应最小字段：
 
 ```json
 {
-  "sid": "1",
-  "op": 8,
-  "d": {
-    "id": 8,
-    "status": {
-      "ok": true,
-      "code": 0
-    },
-    "result": {
-      "accepted": true,
-      "statusCode": 0,
-      "result": {
-        "streamId": 1
-      }
-    }
-  }
+  "backendType": "uxplay",
+  "state": "ready",
+  "discoverable": true,
+  "restartInProgress": false
 }
 ```
 
-### 8.3 超时或失败响应示例
+`discoverable` 在当前 NearCast AirPlay 实现里仍主要表示 runtime 是否运行；后续 DNSSD/Bonjour advertising 健康度应进入 backend optional diagnostics 或独立 discovery 状态，而不是塞进 `cast.statusChanged`。
+
+### 9.2 `cast.restartBackend`
+
+请求参数无 required 字段。响应最小字段：
 
 ```json
 {
-  "accepted": false,
-  "statusCode": 20,
-  "reason": "timeout"
+  "accepted": true,
+  "backendType": "uxplay",
+  "state": "restarting",
+  "activeSessionEnded": false
 }
 ```
 
-### 8.4 非 HID active 响应示例
+## 10. Flow Control
+
+### 10.1 `cast.getFlowControlState`
+
+请求参数无 required 字段。响应最小字段：
 
 ```json
 {
-  "supported": false,
-  "reason": "unsupported",
-  "capability": "requestKeyFrame"
+  "targetRenderFps": 10,
+  "dropMode": "drop-late",
+  "videoQueueFrames": 0,
+  "lateFrameThresholdMs": 120,
+  "overlayEnabled": false
 }
 ```
 
-## 9. `cast.stopSession`
+### 10.2 `cast.setRenderFps`
 
-停止当前 active source 的 session。
-
-当前语义：
-
-- HID active：调用 HID privacy stop 路径，关闭 active streams、flush/mute、关闭 product window，并释放 active source。
-- AirPlay active：调用 UxPlay stop-current-session，不销毁整个 AirPlay runtime，Bonjour/发现能力应保持在线。
-- 无 active source：返回 `accepted=false`。
-
-### 9.1 请求参数
-
-```json
-{
-  "reason": "control-plane-test"
-}
-```
-
-### 9.2 HID/AirPlay active 响应示例
-
-```json
-{
-  "sid": "1",
-  "op": 8,
-  "d": {
-    "id": 9,
-    "status": {
-      "ok": true,
-      "code": 0
-    },
-    "result": {
-      "accepted": true,
-      "statusCode": 0,
-      "reason": "control-plane-test"
-    }
-  }
-}
-```
-
-### 9.3 无 active source 响应示例
-
-```json
-{
-  "accepted": false,
-  "reason": "no-active-session"
-}
-```
-
-## 10. `cast.setRenderFps`
-
-当前已注册，但尚未实现。
-
-### 10.1 请求参数示例
+`CastSetRenderFpsParams` required 字段是 `fps`。
 
 ```json
 {
@@ -923,236 +477,80 @@ AirPlay 不可用时：
 }
 ```
 
-### 10.2 响应示例
+响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。
 
-```json
-{
-  "sid": "1",
-  "op": 8,
-  "d": {
-    "id": 10,
-    "status": {
-      "ok": true,
-      "code": 0
-    },
-    "result": {
-      "supported": false,
-      "reason": "unsupported",
-      "capability": "setRenderFps"
-    }
-  }
-}
-```
+### 10.3 `cast.setFlowPolicy`
 
-## 11. `cast.setFlowPolicy`
+`CastSetFlowPolicyParams` 没有 required 字段。实现可以接受 `targetRenderFps`、`dropMode`、`videoQueueDepth`、`lateFrameThresholdMs`、`overlayEnabled` 等 optional 字段。响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。
 
-当前已注册，但尚未实现。
+## 11. 事件模型
 
-### 11.1 请求参数示例
+正式事件列表如下。事件 payload 只保证 required 字段；optional 上下文可以按实现能力附加，但客户端必须能在 optional 字段缺失时工作。
 
-```json
-{
-  "targetRenderFps": 10,
-  "dropMode": "drop-late",
-  "videoQueueDepth": 4
-}
-```
+| 事件名 | AXTP event ID | Event schema | Required payload fields |
+| --- | ---: | --- | --- |
+| `cast.sessionIncoming` | `0x1601` | `CastSessionIncomingEvent` | `receiverPhase` |
+| `cast.sessionStateChanged` | `0x1602` | `CastSessionStateChangedEvent` | `receiverPhase` |
+| `cast.sessionStarted` | `0x1603` | `CastSessionStartedEvent` | `sessionId`, `receiverPhase` |
+| `cast.sessionStopped` | `0x1604` | `CastSessionStoppedEvent` | `receiverPhase` |
+| `cast.sessionFailed` | `0x1605` | `CastSessionFailedEvent` | `receiverPhase` |
+| `cast.audioChanged` | `0x1606` | `CastAudioChangedEvent` | `changedFields`, `state` |
+| `cast.pinCodeChanged` | `0x1607` | `CastPinCodeChangedEvent` | `changedFields`, `config` |
+| `cast.pinCodeRequired` | `0x1608` | `CastPinCodeRequiredEvent` | 无 |
+| `cast.pinCodeAuthFailed` | `0x1609` | `CastPinCodeAuthFailedEvent` | 无 |
+| `cast.windowChanged` | `0x160A` | `CastWindowChangedEvent` | `changedFields`, `state` |
+| `cast.backendChanged` | `0x160B` | `CastBackendChangedEvent` | `changedFields`, `state` |
+| `cast.flowControlChanged` | `0x160C` | `CastFlowControlChangedEvent` | `changedFields`, `state` |
 
-### 11.2 响应示例
-
-```json
-{
-  "sid": "1",
-  "op": 8,
-  "d": {
-    "id": 11,
-    "status": {
-      "ok": true,
-      "code": 0
-    },
-    "result": {
-      "supported": false,
-      "reason": "unsupported",
-      "capability": "setFlowPolicy"
-    }
-  }
-}
-```
-
-## 12. `cast.statusChanged` 事件
-
-当前所有状态变化统一广播为 `cast.statusChanged`。客户端应根据事件 payload 内的 `status` 快照判断具体变化类型，例如 NT10 投屏开始/结束、NA20 插拔、AirPlay PIN 状态变化、AirPlay session started/stopped、active source 变化等。
-
-### 12.1 事件 envelope
+### 11.1 Event envelope 示例
 
 ```json
 {
   "sid": "1",
   "op": 6,
   "d": {
-    "event": "cast.statusChanged",
+    "event": "cast.windowChanged",
     "data": {
-      "changedSections": [
-        "receiver",
-        "session",
-        "pinCode",
-        "audio",
-        "window",
-        "backend",
-        "flowControl"
-      ],
-      "status": {},
-      "sampledAt": "2026-06-24T06:35:00Z"
-    }
-  }
-}
-```
-
-### 12.2 NA20 拔出事件重点字段示例
-
-```json
-{
-  "event": "cast.statusChanged",
-  "data": {
-    "status": {
-      "activeSource": "none",
-      "sources": {
-        "hid": {
-          "receiver": {
-            "receiverPhase": "device-waiting"
-          },
-          "session": {
-            "sessionState": "device-waiting",
-            "activeStreams": 0
-          },
-          "backend": {
-            "backendType": "hid-axtp",
-            "state": "device-waiting",
-            "connected": false
-          },
-          "window": {
-            "visible": false
-          }
-        }
+      "changedFields": ["mode", "fullscreen"],
+      "state": {
+        "hasWindow": true,
+        "visible": true,
+        "mode": "normal",
+        "fullscreen": false,
+        "alwaysOnTop": false
       }
     }
   }
 }
 ```
 
-### 12.3 NT10 HID 投屏开始事件重点字段示例
+`state` 内部也只保证对应 state schema 的 required 字段。事件丢失或客户端发现状态不一致时，按需调用对应 `get*` 方法，或最终调用 `cast.getStatus` 做快照校准。
 
-```json
-{
-  "event": "cast.statusChanged",
-  "data": {
-    "status": {
-      "activeSource": "hid",
-      "sources": {
-        "hid": {
-          "session": {
-            "sessionState": "casting",
-            "activeStreams": 2
-          },
-          "window": {
-            "visible": true,
-            "fullscreen": true
-          },
-          "audio": {
-            "muted": true
-          }
-        }
-      }
-    }
-  }
-}
-```
+### 11.2 不再使用 `cast.statusChanged`
 
-### 12.4 AirPlay PIN 变化事件重点字段示例
+`cast.statusChanged` 旧方案把热插拔、会话变化、PIN、窗口、音频、backend、流控统计都塞进一个聚合快照事件，维护成本高，也让 `changedSections` 很难保证准确。新方案中：
 
-```json
-{
-  "event": "cast.statusChanged",
-  "data": {
-    "status": {
-      "sources": {
-        "airplay": {
-          "session": {
-            "receiverPhase": "authenticating",
-            "sessionState": "waitingForPassword"
-          },
-          "pinCode": {
-            "required": true,
-            "visible": true,
-            "hasPinCode": true,
-            "pinCode": null,
-            "redacted": true
-          }
-        }
-      }
-    }
-  }
-}
-```
+- HID/设备热插拔影响 backend/session 时，用 `cast.backendChanged`、`cast.sessionStateChanged` 或 `cast.sessionStopped`。
+- AirPlay PIN 弹窗用 `cast.pinCodeRequired`，PIN 配置变化用 `cast.pinCodeChanged`。
+- 投屏开始/停止用 `cast.sessionStarted` / `cast.sessionStopped`。
+- 窗口变化用 `cast.windowChanged`。
+- 音频变化用 `cast.audioChanged`。
+- 流控低频统计或策略变化用 `cast.flowControlChanged`。
+- 客户端需要重新同步世界状态时调用 `cast.getStatus`，而不是等待一个大而全的 status event。
 
-### 12.5 AirPlay 投屏开始事件重点字段示例
+## 12. 兼容与迁移
 
-```json
-{
-  "event": "cast.statusChanged",
-  "data": {
-    "status": {
-      "activeSource": "airplay",
-      "sources": {
-        "airplay": {
-          "session": {
-            "sessionState": "casting",
-            "receiverPhase": "rendering",
-            "sourceName": "iPhone"
-          },
-          "audio": {
-            "muted": true,
-            "effectivePlayback": false
-          },
-          "window": {
-            "visible": true,
-            "fullscreen": true
-          }
-        },
-        "hid": {
-          "session": {
-            "activeStreams": 0
-          },
-          "window": {
-            "visible": false
-          }
-        }
-      }
-    }
-  }
-}
-```
-
-### 12.6 `cast.statusChanged` 实测解释矩阵
-
-2026-06-24 使用 3 分钟持续监听验证过 `cast.statusChanged`。监听客户端完成 hello、identify、`cast.subscribeEvents` 后，共收到 27 条 `cast.statusChanged`，覆盖以下状态变化：
-
-| 测试动作 | 关键判断字段 | 实测结果 |
-| --- | --- | --- |
-| NT10/HID 开始投屏 | `activeSource=hid`，`sources.hid.session.sessionState=casting`，`activeStreams>0`，`window.visible=true` | 通过 |
-| NT10/HID 停止投屏 | `activeSource=none`，`activeStreams=0`，`window.visible=false` | 通过 |
-| NA20 拔出 | `sources.hid.backend.connected=false`，`sources.hid.backend.state=device-waiting` | 通过 |
-| NA20 插回 | `transport-connecting -> session-ready -> source-waiting`，最终 `connected=true` | 通过 |
-| AirPlay 弹出密码 | `sources.airplay.session.sessionState=waitingForPassword`，`pinCode.visible=true`，`activeSource=none` | 通过，密码阶段不会提前抢占 HID |
-| AirPlay 密码成功后开始投屏 | `activeSource=airplay`，`sessionState=casting`，`receiverPhase=rendering`，`sourceName=Mosaic` | 通过 |
-| AirPlay 新投屏默认静音 | `sources.airplay.audio.muted=true`，`effectivePlayback=false` | 通过 |
-| AirPlay 结束 | `activeSource=none`，`sources.airplay.session.sessionState=ended` | 通过 |
-
-客户端解释事件时，建议以 `status.activeSource` 判断当前前台投屏源，以 `status.sources.<source>.session` 判断各接收端会话状态，以 `status.sources.<source>.backend` 判断接收端可用性。`changedSections` 当前是粗粒度列表，不保证只包含真实发生变化的字段。
+- 旧版 NearCast 本地 `0x7F20` 到 `0x7F28` method ID 不是 AXTP `spec/v0.11.0` 的 cast domain 合同 ID。新实现应按第 3 节的 `0x1601` 到 `0x1612` 对齐；旧 ID 只能作为兼容桥接。
+- 旧版 `cast.requestKeyFrame` 不属于当前正式 cast 控制面。若 HID 调试路径仍需要它，应放在 HID/flow-control 扩展或调试 API 中，不应作为通用 `cast.*` 必填能力。
+- 旧版 ControlPlane 文档中的 `activeSource`、`sources.hid`、`sources.airplay`、`supported`、`notApplicable`、`reason`、`capability` 等聚合/兼容字段不属于 AXTP `spec/v0.11.0` required 字段。新实现不应把它们作为正式协议必填输出。
+- 旧版 `cast.subscribeEvents` 可以保留为兼容 shim，但返回事件列表必须是 feature-specific events，不能再声明 `cast.statusChanged`。
+- 当前运行时如果还没有实现某个正式 method，应返回 AXTP error status，例如 `UNAVAILABLE` 或 `UNSUPPORTED`，而不是返回一个非 schema 的成功 result。
+- Optional 字段不是禁止返回；它们只是不应成为跨端实现的最低依赖。下游 SDK 和 UI 应按 required 字段建立基础状态机，再按能力使用 optional 字段。
+- `axtp-cpp-runtime` 包版本可以通过 hello 或单独 diagnostics 暴露；不要把 runtime 包版本强塞进 `cast.getStatus` 的 required 路径。
 
 ## 13. 测试脚本最小示例
 
-下面的 PowerShell 片段可用于人工验证握手、请求和事件。
+下面的 PowerShell 片段用于人工验证握手、请求和 feature-specific 事件。示例仍使用 `eventMasks="cast.*"`，但不再期待 `cast.statusChanged`。
 
 ```powershell
 $ct = [Threading.CancellationToken]::None
@@ -1201,19 +599,18 @@ function Invoke-Cast($method, $params=@{}) {
   $msg.d
 }
 
-Invoke-Cast "cast.subscribeEvents" @{} | ConvertTo-Json -Depth 50
 Invoke-Cast "cast.getStatus" @{} | ConvertTo-Json -Depth 50
+Invoke-Cast "cast.getSession" @{} | ConvertTo-Json -Depth 50
 Invoke-Cast "cast.getPinCodeConfig" @{ includeSensitive=$true } | ConvertTo-Json -Depth 50
+Invoke-Cast "cast.getWindowState" @{} | ConvertTo-Json -Depth 50
+Invoke-Cast "cast.getBackendStatus" @{} | ConvertTo-Json -Depth 50
 Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 ```
 
 ## 14. 当前限制与后续补充项
 
 - ControlPlane 当前只监听本机 `127.0.0.1`，未实现鉴权。
-- `cast.statusChanged` 当前是统一状态变化事件，尚未拆成 `cast.pinCodeRequired`、`cast.sessionStarted`、`cast.deviceChanged` 等细粒度事件。
-- `cast.statusChanged` 当前可能在短时间内出现重复快照，尤其是 HID/NA20 状态快速切换时；客户端应按快照字段幂等处理，后续可在服务端增加 debounce 或 changed-section diff。
-- `cast.getStatus.sources.airplay.backend.discoverable` 只表示 AirPlay runtime 正在运行，尚未完整表达 DNSSD/Bonjour 注册健康度。
-- `axtp-cpp-runtime` 包版本当前未通过 `cast.getStatus` 暴露；hello 里只有 AXTP spec version。
-- `cast.setRenderFps`、`cast.setFlowPolicy` 当前只注册并返回 unsupported。
-- AirPlay flow control 当前返回 `uxplay-native-window-flow-control-not-wired`。
-- UVC 当前未接入默认 `--source all`，ControlPlane 的主要 active source 为 HID/AirPlay。
+- 代码层如仍发送 `cast.statusChanged`，需要迁移到本文件第 11 节的 feature-specific event model。
+- AirPlay DNSSD/Bonjour advertising 健康度仍需接入 backend/discovery diagnostics；`discoverable=true` 不应被解释为完整 DNSSD 健康证明。
+- UVC 当前未接入默认 `--source all`，ControlPlane 的主要 active source 仍是 HID/AirPlay。
+- 后续如果需要“一次请求多个 get method”，应优先走通用 AXTP batch，而不是恢复 `cast.statusChanged` 或扩大 `cast.getStatus` 的事实源职责。

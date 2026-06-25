@@ -363,7 +363,7 @@ struct HidAxtpRuntimeHost::Impl {
             line << " " << detail;
         }
         const auto text = line.str();
-        Log::Checkpoint(L"%s", Widen(text).c_str());
+        LogUtf8(text);
         NotifyStatusChanged();
     }
 

@@ -59,6 +59,7 @@ jobs:
             -Configuration Release `
             -OutputRoot dist `
             -PackageName NearCast-windows-x64-Release `
+            -CreateSymbolsPackage `
             -RequireAirPlayRuntime
           .\dist\NearCast-windows-x64-Release\nearcast.exe --version
 
@@ -74,4 +75,6 @@ jobs:
           path: |
             dist/NearCast-windows-x64-Release.zip
             dist/NearCast-windows-x64-Release.zip.sha256
+            dist/NearCast-windows-x64-Release-symbols.zip
+            dist/NearCast-windows-x64-Release-symbols.zip.sha256
           retention-days: 14

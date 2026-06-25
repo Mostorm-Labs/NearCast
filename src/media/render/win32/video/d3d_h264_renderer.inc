@@ -236,12 +236,6 @@ public:
             visibleHeight = inputDesc.Height;
         }
 
-        ComPtr<ID3D11Texture2D> backBuffer;
-        hr = _swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
-        if (failed(hr, _log, "IDXGISwapChain1::GetBuffer")) {
-            return false;
-        }
-
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputViewDesc = {};
         inputViewDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
         inputViewDesc.Texture2D.MipSlice = 0;
@@ -252,14 +246,7 @@ public:
         if (failed(hr, _log, "CreateVideoProcessorInputView")) {
             return false;
         }
-
-        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputViewDesc = {};
-        outputViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-        outputViewDesc.Texture2D.MipSlice = 0;
-        ComPtr<ID3D11VideoProcessorOutputView> outputView;
-        hr = _videoDevice->CreateVideoProcessorOutputView(
-            backBuffer.Get(), _processorEnumerator.Get(), &outputViewDesc, &outputView);
-        if (failed(hr, _log, "CreateVideoProcessorOutputView")) {
+        if (!ensureOutputViewLocked()) {
             return false;
         }
 
@@ -280,7 +267,7 @@ public:
         stream.pInputSurface = inputView.Get();
         _videoContext->VideoProcessorSetStreamSourceRect(_processor.Get(), 0, TRUE, &source);
         _videoContext->VideoProcessorSetStreamDestRect(_processor.Get(), 0, TRUE, &dest);
-        hr = _videoContext->VideoProcessorBlt(_processor.Get(), outputView.Get(), 0, 1, &stream);
+        hr = _videoContext->VideoProcessorBlt(_processor.Get(), _outputView.Get(), 0, 1, &stream);
         if (failed(hr, _log, "ID3D11VideoContext::VideoProcessorBlt")) {
             return false;
         }
@@ -295,6 +282,7 @@ private:
     void resetLocked() {
         _processor.Reset();
         _processorEnumerator.Reset();
+        _outputView.Reset();
         _swapChain.Reset();
         _videoContext.Reset();
         _videoDevice.Reset();
@@ -308,6 +296,8 @@ private:
         _inputHeight = 0;
         _outputWidth = 0;
         _outputHeight = 0;
+        _outputViewWidth = 0;
+        _outputViewHeight = 0;
     }
 
     void resizeLocked() {
@@ -323,6 +313,9 @@ private:
         }
         _processor.Reset();
         _processorEnumerator.Reset();
+        _outputView.Reset();
+        _outputViewWidth = 0;
+        _outputViewHeight = 0;
         HRESULT hr = _swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
         if (FAILED(hr)) {
             logLine(_log, "DXGI ResizeBuffers failed: " + hresultToString(hr));
@@ -341,6 +334,9 @@ private:
 
         _processor.Reset();
         _processorEnumerator.Reset();
+        _outputView.Reset();
+        _outputViewWidth = 0;
+        _outputViewHeight = 0;
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC content = {};
         content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
         content.InputWidth = inputWidth;
@@ -370,6 +366,32 @@ private:
         return true;
     }
 
+    bool ensureOutputViewLocked() {
+        if (_outputView != nullptr && _outputViewWidth == _outputWidth &&
+            _outputViewHeight == _outputHeight) {
+            return true;
+        }
+        _outputView.Reset();
+
+        ComPtr<ID3D11Texture2D> backBuffer;
+        HRESULT hr = _swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+        if (failed(hr, _log, "IDXGISwapChain1::GetBuffer")) {
+            return false;
+        }
+
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputViewDesc = {};
+        outputViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        outputViewDesc.Texture2D.MipSlice = 0;
+        hr = _videoDevice->CreateVideoProcessorOutputView(
+            backBuffer.Get(), _processorEnumerator.Get(), &outputViewDesc, &_outputView);
+        if (failed(hr, _log, "CreateVideoProcessorOutputView")) {
+            return false;
+        }
+        _outputViewWidth = _outputWidth;
+        _outputViewHeight = _outputHeight;
+        return true;
+    }
+
     LogFn _log;
     mutable std::mutex _mutex;
     HWND _hwnd = nullptr;
@@ -378,6 +400,8 @@ private:
     UINT _inputHeight = 0;
     UINT _outputWidth = 0;
     UINT _outputHeight = 0;
+    UINT _outputViewWidth = 0;
+    UINT _outputViewHeight = 0;
     ComPtr<ID3D11Device> _device;
     ComPtr<ID3D11DeviceContext> _context;
     ComPtr<IMFDXGIDeviceManager> _deviceManager;
@@ -387,6 +411,7 @@ private:
     ComPtr<ID3D11VideoContext> _videoContext;
     ComPtr<ID3D11VideoProcessorEnumerator> _processorEnumerator;
     ComPtr<ID3D11VideoProcessor> _processor;
+    ComPtr<ID3D11VideoProcessorOutputView> _outputView;
 };
 
 class H264MftDecoder {

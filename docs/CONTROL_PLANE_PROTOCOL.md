@@ -607,10 +607,37 @@ Invoke-Cast "cast.getBackendStatus" @{} | ConvertTo-Json -Depth 50
 Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 ```
 
+## 13.1 当前实现状态（2026-06-25）
+
+- NearCast ControlPlane 已切换到 AXTP `spec/v0.11.0` 的正式 `cast.*` method ID：`0x1601` 到 `0x1612`。
+- `cast.getStatus` 返回快照，不再作为事件聚合模型；代码层不再发送 `cast.statusChanged`。
+- 状态变化事件已迁移为 feature-specific events：`cast.sessionStateChanged`、`cast.sessionStarted`、`cast.sessionStopped`、`cast.pinCodeRequired`、`cast.pinCodeChanged`、`cast.audioChanged`、`cast.windowChanged`、`cast.backendChanged`、`cast.flowControlChanged`。
+- 旧 `cast.subscribeEvents` 仅作为兼容 shim 保留，返回 feature-specific event 列表，不再声明 `cast.statusChanged`。
+- `cast.requestKeyFrame` 不再注册为通用 `cast.*` 控制方法；HID 内部仍保留 `video.requestKeyFrame` 路径。
+- `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.setWindowState`、`cast.restartBackend`、`cast.setRenderFps`、`cast.setFlowPolicy` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
+
+### 13.2 本地 smoke 验证结果（2026-06-25）
+
+启动命令：
+
+```powershell
+.\build\Release\nearcast.exe --log --source all --airplay-name nearcast-cp-smoke
+```
+
+验证结果：
+
+- `hello.d.axtpVersion` 返回 `0.11.0`。
+- `cast.getStatus` 返回 `status.ok=true`，`activeProtocol="none"`。
+- 无 HID/AirPlay 投屏流时，`cast.getStatus.result.window` 与 `cast.getWindowState.result` 均返回 `hasWindow=false`、`visible=false`、`fullscreen=false`。
+- `cast.getBackendStatus({"source":"hid"})` 返回 `backendType="hid-axtp"`、`state="device-waiting"`、`connected=false`。
+- `cast.getBackendStatus({"source":"airplay"})` 返回 `backendType="uxplay"`、`state="ready"`、`discoverable=true`、`displayName="nearcast-cp-smoke"`。
+- `cast.getFlowControlState` 返回 required 字段：`targetRenderFps`、`dropMode`、`videoQueueFrames`、`lateFrameThresholdMs`、`overlayEnabled`。
+- `cast.subscribeEvents` 兼容 shim 返回 `cast.sessionStarted` 等 feature-specific events，且不包含 `cast.statusChanged`。
+
 ## 14. 当前限制与后续补充项
 
 - ControlPlane 当前只监听本机 `127.0.0.1`，未实现鉴权。
-- 代码层如仍发送 `cast.statusChanged`，需要迁移到本文件第 11 节的 feature-specific event model。
+- 代码层已迁移到本文件第 11 节的 feature-specific event model，`cast.statusChanged` 仅在文档中作为旧方案说明出现。
 - AirPlay DNSSD/Bonjour advertising 健康度仍需接入 backend/discovery diagnostics；`discoverable=true` 不应被解释为完整 DNSSD 健康证明。
 - UVC 当前未接入默认 `--source all`，ControlPlane 的主要 active source 仍是 HID/AirPlay。
 - 后续如果需要“一次请求多个 get method”，应优先走通用 AXTP batch，而不是恢复 `cast.statusChanged` 或扩大 `cast.getStatus` 的事实源职责。

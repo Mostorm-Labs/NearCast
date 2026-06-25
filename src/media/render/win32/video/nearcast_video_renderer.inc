@@ -137,6 +137,11 @@ public:
         return _running.load();
     }
 
+    bool hasWindow() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _running.load() && _windowReady && _mainHwnd != nullptr && IsWindow(_mainHwnd);
+    }
+
     void resetDecoder(std::string_view reason) {
         std::lock_guard<std::mutex> lock(_streamMutex);
         _assembler.reset();

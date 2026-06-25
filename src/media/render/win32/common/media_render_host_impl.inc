@@ -171,6 +171,13 @@ bool MediaRenderHost::running() const {
     return _running.load();
 }
 
+bool MediaRenderHost::hasVideoWindow() const {
+    if (_video == nullptr) {
+        return false;
+    }
+    return _video->hasWindow();
+}
+
 void MediaRenderHost::setStatusText(std::string text) {
     if (_video != nullptr) {
         _video->setStatusText(std::move(text));

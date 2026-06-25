@@ -205,6 +205,11 @@ struct MediaCore::Impl {
         return renderer.running();
     }
 
+    bool hasVideoWindow() const
+    {
+        return renderer.hasVideoWindow();
+    }
+
     void flush()
     {
         {
@@ -620,6 +625,11 @@ void MediaCore::stop()
 bool MediaCore::running() const
 {
     return impl_->running();
+}
+
+bool MediaCore::hasVideoWindow() const
+{
+    return impl_->hasVideoWindow();
 }
 
 void MediaCore::flush()

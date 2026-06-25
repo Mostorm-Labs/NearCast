@@ -1118,6 +1118,8 @@ struct HidAxtpRuntimeHost::Impl {
         const auto active = ActiveStreamCount();
         const char* state = StateName(runtimeState);
         const bool rendering = active > 0 || runtimeState == HidRuntimeState::Rendering;
+        const bool hasVideoWindow = mediaCore.hasVideoWindow();
+        const bool visibleWindow = options.debugUi ? hasVideoWindow : (rendering && hasVideoWindow);
 
         return {
             {"receiver", {
@@ -1140,10 +1142,10 @@ struct HidAxtpRuntimeHost::Impl {
                 {"effectivePlayback", options.enableAudio && !mediaCore.isMuted()},
             }},
             {"window", {
-                {"hasWindow", mediaCore.running()},
-                {"visible", mediaCore.running()},
+                {"hasWindow", hasVideoWindow},
+                {"visible", visibleWindow},
                 {"mode", options.debugUi ? "windowed" : "fullscreen"},
-                {"fullscreen", !options.debugUi && mediaCore.running()},
+                {"fullscreen", !options.debugUi && visibleWindow},
                 {"alwaysOnTop", false},
             }},
             {"backend", {

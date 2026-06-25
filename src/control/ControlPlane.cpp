@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <ctime>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -14,6 +15,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "core/runtime/endpoint/axtp_endpoint.hpp"
 #include "json_rpc/websocket_json_rpc_adapter.hpp"
@@ -88,16 +90,9 @@ void RegisterJson(axtp::BasicBroker<>& broker,
         });
 }
 
-ControlPlaneResult Unsupported(std::string_view capability)
+ControlPlaneResult ErrorResult(axtp::ErrorCode code)
 {
-    return {
-        axtp::ErrorCode::Success,
-        {
-            {"supported", false},
-            {"reason", "unsupported"},
-            {"capability", std::string(capability)},
-        },
-    };
+    return {code, nlohmann::json::object()};
 }
 
 bool IncludeSensitive(const nlohmann::json& params)
@@ -105,39 +100,127 @@ bool IncludeSensitive(const nlohmann::json& params)
     return params.value("includeSensitive", false);
 }
 
+nlohmann::json WithIncludeSensitive(const nlohmann::json& params, bool includeSensitive)
+{
+    nlohmann::json next = params.is_object() ? params : nlohmann::json::object();
+    next["includeSensitive"] = includeSensitive;
+    return next;
+}
+
+void RegisterService(axtp::BasicBroker<>& broker,
+                     std::uint32_t methodId,
+                     std::string_view methodName,
+                     std::function<ControlPlaneResult(const nlohmann::json&)> service)
+{
+    RegisterJson(
+        broker,
+        methodId,
+        methodName,
+        [service = std::move(service)](const nlohmann::json& params) {
+            return service ? service(params) : ErrorResult(axtp::ErrorCode::Unavailable);
+        });
+}
+
+nlohmann::json Section(const nlohmann::json& status, const char* key)
+{
+    if (!status.is_object()) {
+        return nlohmann::json::object();
+    }
+    const auto it = status.find(key);
+    return it != status.end() && it->is_object() ? *it : nlohmann::json::object();
+}
+
+std::string JsonString(const nlohmann::json& value, const char* key, std::string fallback)
+{
+    if (value.is_object()) {
+        const auto it = value.find(key);
+        if (it != value.end() && it->is_string()) {
+            return it->get<std::string>();
+        }
+    }
+    return fallback;
+}
+
+bool JsonBool(const nlohmann::json& value, const char* key, bool fallback)
+{
+    if (value.is_object()) {
+        const auto it = value.find(key);
+        if (it != value.end() && it->is_boolean()) {
+            return it->get<bool>();
+        }
+    }
+    return fallback;
+}
+
+nlohmann::json ChangedFields(const nlohmann::json& before,
+                             const nlohmann::json& after,
+                             std::initializer_list<const char*> fields)
+{
+    nlohmann::json changed = nlohmann::json::array();
+    for (const char* field : fields) {
+        const auto oldIt = before.is_object() ? before.find(field) : before.end();
+        const auto newIt = after.is_object() ? after.find(field) : after.end();
+        const bool oldHas = before.is_object() && oldIt != before.end();
+        const bool newHas = after.is_object() && newIt != after.end();
+        if (oldHas != newHas || (newHas && *oldIt != *newIt)) {
+            changed.push_back(field);
+        }
+    }
+    if (changed.empty() && before != after) {
+        changed.push_back("state");
+    }
+    return changed;
+}
+
+bool SessionIsCasting(const nlohmann::json& session)
+{
+    const std::string phase = JsonString(session, "receiverPhase", "");
+    const std::string state = JsonString(session, "sessionState", "");
+    return phase == "rendering" || state == "casting";
+}
+
+std::string ReceiverPhase(const nlohmann::json& status, const nlohmann::json& session)
+{
+    const std::string phase = JsonString(session, "receiverPhase", "");
+    if (!phase.empty()) {
+        return phase;
+    }
+    return JsonString(Section(status, "receiver"), "receiverPhase", "idle");
+}
+
+bool PinCodeIsRequired(const nlohmann::json& pinCode)
+{
+    if (JsonBool(pinCode, "visible", false)) {
+        return true;
+    }
+    if (JsonBool(pinCode, "required", false) && JsonBool(pinCode, "hasPinCode", false)) {
+        return true;
+    }
+    return JsonString(pinCode, "visibility", "") == "visible";
+}
+
 } // namespace
 
 void RegisterControlPlaneMethods(axtp::BasicBroker<>& broker, ControlPlaneServices services)
 {
-    RegisterJson(
-        broker,
-        kCastGetStatus,
-        "cast.getStatus",
-        [services](const nlohmann::json& params) {
-            if (!services.getStatus) {
-                return ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
-            }
-            return ControlPlaneResult{axtp::ErrorCode::Success, services.getStatus(IncludeSensitive(params))};
-        });
-
-    RegisterJson(
-        broker,
-        kCastGetPinCodeConfig,
-        "cast.getPinCodeConfig",
-        [services](const nlohmann::json& params) {
-            if (!services.getPinCodeConfig) {
-                return ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
-            }
-            return ControlPlaneResult{axtp::ErrorCode::Success, services.getPinCodeConfig(IncludeSensitive(params))};
-        });
-
-    RegisterJson(
-        broker,
-        kCastSetAirPlayName,
-        "cast.setAirPlayName",
-        [services](const nlohmann::json& params) {
-            return services.setAirPlayName ? services.setAirPlayName(params) : Unsupported("airplay.name");
-        });
+    RegisterService(broker, kCastGetSession, "cast.getSession", services.getSession);
+    RegisterService(broker, kCastStopSession, "cast.stopSession", services.stopSession);
+    RegisterService(broker, kCastGetAirPlayName, "cast.getAirPlayName", services.getAirPlayName);
+    RegisterService(broker, kCastSetAirPlayName, "cast.setAirPlayName", services.setAirPlayName);
+    RegisterService(broker, kCastGetAudio, "cast.getAudio", services.getAudio);
+    RegisterService(broker, kCastSetAudio, "cast.setAudio", services.setAudio);
+    RegisterService(broker, kCastSetMuted, "cast.setMuted", services.setMuted);
+    RegisterService(broker, kCastGetPinCodeConfig, "cast.getPinCodeConfig", services.getPinCodeConfig);
+    RegisterService(broker, kCastSetPinCodeConfig, "cast.setPinCodeConfig", services.setPinCodeConfig);
+    RegisterService(broker, kCastSetPinCode, "cast.setPinCode", services.setPinCode);
+    RegisterService(broker, kCastGetWindowState, "cast.getWindowState", services.getWindowState);
+    RegisterService(broker, kCastSetWindowState, "cast.setWindowState", services.setWindowState);
+    RegisterService(broker, kCastGetBackendStatus, "cast.getBackendStatus", services.getBackendStatus);
+    RegisterService(broker, kCastRestartBackend, "cast.restartBackend", services.restartBackend);
+    RegisterService(broker, kCastGetFlowControlState, "cast.getFlowControlState", services.getFlowControlState);
+    RegisterService(broker, kCastSetRenderFps, "cast.setRenderFps", services.setRenderFps);
+    RegisterService(broker, kCastSetFlowPolicy, "cast.setFlowPolicy", services.setFlowPolicy);
+    RegisterService(broker, kCastGetStatus, "cast.getStatus", services.getStatus);
 
     RegisterJson(
         broker,
@@ -148,50 +231,24 @@ void RegisterControlPlaneMethods(axtp::BasicBroker<>& broker, ControlPlaneServic
                 axtp::ErrorCode::Success,
                 {
                     {"accepted", true},
-                    {"mode", "broadcast-all"},
-                    {"events", nlohmann::json::array({"cast.statusChanged"})},
+                    {"mode", "identify-eventMasks"},
+                    {"legacy", true},
+                    {"events", nlohmann::json::array({
+                        "cast.sessionIncoming",
+                        "cast.sessionStateChanged",
+                        "cast.sessionStarted",
+                        "cast.sessionStopped",
+                        "cast.sessionFailed",
+                        "cast.audioChanged",
+                        "cast.pinCodeChanged",
+                        "cast.pinCodeRequired",
+                        "cast.pinCodeAuthFailed",
+                        "cast.windowChanged",
+                        "cast.backendChanged",
+                        "cast.flowControlChanged",
+                    })},
                 },
             };
-        });
-
-    RegisterJson(
-        broker,
-        kCastGetFlowControlState,
-        "cast.getFlowControlState",
-        [services](const nlohmann::json& params) {
-            return services.getFlowControlState ? services.getFlowControlState(params) : Unsupported("flowControl");
-        });
-
-    RegisterJson(
-        broker,
-        kCastRequestKeyFrame,
-        "cast.requestKeyFrame",
-        [services](const nlohmann::json& params) {
-            return services.requestKeyFrame ? services.requestKeyFrame(params) : Unsupported("requestKeyFrame");
-        });
-
-    RegisterJson(
-        broker,
-        kCastStopSession,
-        "cast.stopSession",
-        [services](const nlohmann::json& params) {
-            return services.stopSession ? services.stopSession(params) : Unsupported("stopSession");
-        });
-
-    RegisterJson(
-        broker,
-        kCastSetRenderFps,
-        "cast.setRenderFps",
-        [](const nlohmann::json&) {
-            return Unsupported("setRenderFps");
-        });
-
-    RegisterJson(
-        broker,
-        kCastSetFlowPolicy,
-        "cast.setFlowPolicy",
-        [](const nlohmann::json&) {
-            return Unsupported("setFlowPolicy");
         });
 }
 
@@ -279,29 +336,121 @@ struct ControlPlane::Impl {
             return;
         }
 
-        nlohmann::json data = {
-            {"changedSections", nlohmann::json::array({
-                "receiver",
-                "session",
-                "pinCode",
-                "audio",
-                "window",
-                "backend",
-                "flowControl",
-            })},
-            {"status", services.getStatus(false)},
-            {"sampledAt", NowIsoUtc()},
-        };
+        const ControlPlaneResult result = services.getStatus(WithIncludeSensitive(nlohmann::json::object(), false));
+        if (result.statusCode != axtp::ErrorCode::Success || !result.body.is_object()) {
+            return;
+        }
 
+        SendFeatureEvents(result.body);
+        lastStatus = result.body;
+    }
+
+    void SendEvent(std::uint32_t eventId, nlohmann::json data)
+    {
         axtp::RpcPayload event;
         event.encoding = axtp::RpcEncoding::Json;
         event.op = axtp::RpcOp::Event;
-        event.methodOrEventId = kCastStatusChanged;
+        event.methodOrEventId = eventId;
         event.bodyEncoding = axtp::RpcBodyEncoding::None;
         event.meta.sourceProtocol = axtp::SourceProtocol::JsonRpc;
-        event.meta.jsonMethodOrEventName = "cast.statusChanged";
-        event.body = BytesFromJson(data);
+        event.body = BytesFromJson(std::move(data));
         adapter->sendEvent(std::move(event));
+    }
+
+    void SendSessionEvent(const nlohmann::json& status,
+                          const nlohmann::json& previous,
+                          const nlohmann::json& current)
+    {
+        const bool hadPrevious = previous.is_object() && !previous.empty();
+        const bool wasCasting = hadPrevious && SessionIsCasting(previous);
+        const bool isCasting = SessionIsCasting(current);
+        const std::string phase = ReceiverPhase(status, current);
+
+        nlohmann::json data = current.is_object() ? current : nlohmann::json::object();
+        data["receiverPhase"] = phase;
+        if (isCasting && !wasCasting) {
+            if (!data.contains("sessionId") || data["sessionId"].is_null()) {
+                data["sessionId"] = "current";
+            }
+            SendEvent(kCastSessionStarted, std::move(data));
+            return;
+        }
+        if (!isCasting && wasCasting) {
+            SendEvent(kCastSessionStopped, nlohmann::json{{"receiverPhase", phase}});
+            return;
+        }
+        if (JsonString(current, "sessionState", "") == "failed" || phase == "failed") {
+            SendEvent(kCastSessionFailed, std::move(data));
+            return;
+        }
+        SendEvent(kCastSessionStateChanged, std::move(data));
+    }
+
+    void SendFeatureEvents(const nlohmann::json& status)
+    {
+        const bool firstSnapshot = !lastStatus.is_object() || lastStatus.empty();
+        const nlohmann::json previousSession = Section(lastStatus, "session");
+        const nlohmann::json currentSession = Section(status, "session");
+        const nlohmann::json previousPin = Section(lastStatus, "pinCode");
+        const nlohmann::json currentPin = Section(status, "pinCode");
+        const nlohmann::json previousAudio = Section(lastStatus, "audio");
+        const nlohmann::json currentAudio = Section(status, "audio");
+        const nlohmann::json previousWindow = Section(lastStatus, "window");
+        const nlohmann::json currentWindow = Section(status, "window");
+        const nlohmann::json previousBackend = Section(lastStatus, "backend");
+        const nlohmann::json currentBackend = Section(status, "backend");
+        const nlohmann::json previousFlow = Section(lastStatus, "flowControl");
+        const nlohmann::json currentFlow = Section(status, "flowControl");
+
+        if (firstSnapshot || previousSession != currentSession) {
+            SendSessionEvent(status, previousSession, currentSession);
+        }
+
+        const bool wasPinRequired = !firstSnapshot && PinCodeIsRequired(previousPin);
+        const bool isPinRequired = PinCodeIsRequired(currentPin);
+        if (isPinRequired && !wasPinRequired) {
+            SendEvent(kCastPinCodeRequired, nlohmann::json{{"config", currentPin}, {"sampledAt", NowIsoUtc()}});
+        }
+        if (firstSnapshot || previousPin != currentPin) {
+            SendEvent(
+                kCastPinCodeChanged,
+                {
+                    {"changedFields", ChangedFields(previousPin, currentPin, {"enabled", "hasPinCode"})},
+                    {"config", currentPin},
+                });
+        }
+        if (firstSnapshot || previousAudio != currentAudio) {
+            SendEvent(
+                kCastAudioChanged,
+                {
+                    {"changedFields", ChangedFields(previousAudio, currentAudio, {"enabled", "muted", "effectivePlayback"})},
+                    {"state", currentAudio},
+                });
+        }
+        if (firstSnapshot || previousWindow != currentWindow) {
+            SendEvent(
+                kCastWindowChanged,
+                {
+                    {"changedFields", ChangedFields(previousWindow, currentWindow, {"hasWindow", "visible", "mode", "fullscreen", "alwaysOnTop"})},
+                    {"state", currentWindow},
+                });
+        }
+        if (firstSnapshot || previousBackend != currentBackend) {
+            SendEvent(
+                kCastBackendChanged,
+                {
+                    {"changedFields", ChangedFields(previousBackend, currentBackend, {"backendType", "state", "discoverable", "restartInProgress"})},
+                    {"state", currentBackend},
+                });
+        }
+        if (firstSnapshot || previousFlow != currentFlow) {
+            SendEvent(
+                kCastFlowControlChanged,
+                {
+                    {"changedFields", ChangedFields(previousFlow, currentFlow, {"targetRenderFps", "dropMode", "videoQueueFrames", "lateFrameThresholdMs", "overlayEnabled"})},
+                    {"state", currentFlow},
+                });
+        }
     }
 
     ControlPlaneServices services;
@@ -312,6 +461,7 @@ struct ControlPlane::Impl {
     std::thread worker;
     std::atomic_bool running{false};
     std::atomic_bool pendingStatusChanged{false};
+    nlohmann::json lastStatus = nlohmann::json::object();
 };
 
 ControlPlane::ControlPlane()

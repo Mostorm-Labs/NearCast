@@ -399,6 +399,7 @@ nlohmann::json AirPlayReceiverHost::PinCodeConfig(bool includeSensitive) const
         !options_.password.empty() ? options_.password : options_.pin;
     const bool fixed = !configuredPin.empty();
     const bool hasPin = fixed || !currentPinCode_.empty();
+    const std::wstring effectivePin = !currentPinCode_.empty() ? currentPinCode_ : configuredPin;
     return {
         {"supported", true},
         {"protocol", "airplay"},
@@ -406,7 +407,7 @@ nlohmann::json AirPlayReceiverHost::PinCodeConfig(bool includeSensitive) const
         {"mode", fixed ? "fixed-password" : "random-toast"},
         {"visible", pinVisible_},
         {"hasPinCode", hasPin},
-        {"pinCode", includeSensitive && hasPin ? nlohmann::json(WideToUtf8(currentPinCode_)) : nlohmann::json(nullptr)},
+        {"pinCode", includeSensitive && hasPin ? nlohmann::json(WideToUtf8(effectivePin)) : nlohmann::json(nullptr)},
         {"redacted", hasPin && !includeSensitive},
         {"source", fixed ? "configured" : "uxplay-event"},
     };
@@ -427,6 +428,11 @@ nlohmann::json AirPlayReceiverHost::StatusSnapshot(bool includeSensitive) const
     std::lock_guard<std::mutex> lock(mutex_);
     const bool running = RuntimeRunningLocked();
     const bool casting = sessionState_ == L"casting";
+    const std::wstring configuredPin =
+        !options_.password.empty() ? options_.password : options_.pin;
+    const bool fixedPin = !configuredPin.empty();
+    const bool hasPin = fixedPin || !currentPinCode_.empty();
+    const std::wstring effectivePin = !currentPinCode_.empty() ? currentPinCode_ : configuredPin;
     return {
         {"receiver", {
             {"role", "receiver"},
@@ -445,11 +451,11 @@ nlohmann::json AirPlayReceiverHost::StatusSnapshot(bool includeSensitive) const
             {"supported", true},
             {"protocol", "airplay"},
             {"required", pinRequired_},
-            {"mode", (!options_.password.empty() || !options_.pin.empty()) ? "fixed-password" : "random-toast"},
+            {"mode", fixedPin ? "fixed-password" : "random-toast"},
             {"visible", pinVisible_},
-            {"hasPinCode", !currentPinCode_.empty()},
-            {"pinCode", includeSensitive && !currentPinCode_.empty() ? nlohmann::json(WideToUtf8(currentPinCode_)) : nlohmann::json(nullptr)},
-            {"redacted", !currentPinCode_.empty() && !includeSensitive},
+            {"hasPinCode", hasPin},
+            {"pinCode", includeSensitive && hasPin ? nlohmann::json(WideToUtf8(effectivePin)) : nlohmann::json(nullptr)},
+            {"redacted", hasPin && !includeSensitive},
         }},
         {"audio", {
             {"enabled", options_.enableAudio},

@@ -295,6 +295,188 @@ nlohmann::json Unsupported(std::string capability)
     };
 }
 
+nlohmann::json ObjectSection(const nlohmann::json& value, const char* key)
+{
+    if (!value.is_object()) {
+        return nlohmann::json::object();
+    }
+    const auto it = value.find(key);
+    return it != value.end() && it->is_object() ? *it : nlohmann::json::object();
+}
+
+std::string JsonString(const nlohmann::json& value, const char* key, std::string fallback)
+{
+    if (value.is_object()) {
+        const auto it = value.find(key);
+        if (it != value.end() && it->is_string()) {
+            return it->get<std::string>();
+        }
+    }
+    return fallback;
+}
+
+bool JsonBool(const nlohmann::json& value, const char* key, bool fallback)
+{
+    if (value.is_object()) {
+        const auto it = value.find(key);
+        if (it != value.end() && it->is_boolean()) {
+            return it->get<bool>();
+        }
+    }
+    return fallback;
+}
+
+nlohmann::json JsonValueOrNull(const nlohmann::json& value, const char* key)
+{
+    if (value.is_object()) {
+        const auto it = value.find(key);
+        if (it != value.end()) {
+            return *it;
+        }
+    }
+    return nlohmann::json(nullptr);
+}
+
+CastSource SourceFromControlParam(const nlohmann::json& params, CastSource active)
+{
+    const std::string source = params.value("source", std::string("active"));
+    if (source == "hid") {
+        return CastSource::Hid;
+    }
+    if (source == "airplay") {
+        return CastSource::AirPlay;
+    }
+    if (source == "none") {
+        return CastSource::None;
+    }
+    return active;
+}
+
+nlohmann::json NormalizeSessionState(const nlohmann::json& snapshot)
+{
+    const nlohmann::json receiver = ObjectSection(snapshot, "receiver");
+    const nlohmann::json session = ObjectSection(snapshot, "session");
+    const std::string receiverState = JsonString(receiver, "state", "disabled");
+    const std::string receiverPhase =
+        JsonString(session, "receiverPhase", JsonString(receiver, "receiverPhase", "idle"));
+
+    nlohmann::json result = {
+        {"receiverState", receiverState},
+        {"receiverPhase", receiverPhase},
+    };
+    if (session.contains("sessionId")) {
+        result["sessionId"] = session["sessionId"];
+    }
+    if (session.contains("sessionState")) {
+        result["sessionState"] = session["sessionState"];
+    }
+    if (session.contains("protocol")) {
+        result["protocol"] = session["protocol"];
+    }
+    if (session.contains("sourceName")) {
+        result["source"] = session["sourceName"];
+    }
+    const nlohmann::json backend = ObjectSection(snapshot, "backend");
+    if (backend.contains("displayName")) {
+        result["airPlayName"] = backend["displayName"];
+    }
+    return result;
+}
+
+nlohmann::json NormalizePinCodeConfig(const nlohmann::json& raw)
+{
+    const bool enabled = JsonBool(raw, "supported", false) && !JsonBool(raw, "notApplicable", false);
+    const bool hasPinCode = JsonBool(raw, "hasPinCode", false);
+    nlohmann::json result = {
+        {"enabled", enabled},
+        {"hasPinCode", hasPinCode},
+    };
+    const nlohmann::json pinCode = JsonValueOrNull(raw, "pinCode");
+    if (!pinCode.is_null()) {
+        result["pinCode"] = pinCode;
+    }
+    if (raw.contains("redacted")) {
+        result["redacted"] = raw["redacted"];
+    }
+    if (raw.contains("visible")) {
+        result["visibility"] = JsonBool(raw, "visible", false) ? "visible" : "hidden";
+    }
+    if (raw.contains("mode")) {
+        result["generatedBy"] = raw["mode"];
+    }
+    return result;
+}
+
+nlohmann::json NormalizeAudioState(const nlohmann::json& raw)
+{
+    const bool enabled = JsonBool(raw, "enabled", false);
+    const bool muted = JsonBool(raw, "muted", false);
+    const bool effectivePlayback = JsonBool(raw, "effectivePlayback", enabled && !muted);
+    return {
+        {"enabled", enabled},
+        {"muted", muted},
+        {"effectivePlayback", effectivePlayback},
+    };
+}
+
+nlohmann::json NormalizeWindowState(const nlohmann::json& raw)
+{
+    const bool hasWindow = JsonBool(raw, "hasWindow", false);
+    const bool visible = JsonBool(raw, "visible", false);
+    return {
+        {"hasWindow", hasWindow},
+        {"visible", visible},
+        {"mode", JsonString(raw, "mode", hasWindow ? "normal" : "hidden")},
+        {"fullscreen", JsonBool(raw, "fullscreen", false)},
+        {"alwaysOnTop", JsonBool(raw, "alwaysOnTop", false)},
+    };
+}
+
+nlohmann::json NormalizeBackendStatus(const nlohmann::json& raw, std::string backendType)
+{
+    const bool connected = JsonBool(raw, "connected", false);
+    const bool discoverable = JsonBool(raw, "discoverable", connected);
+    nlohmann::json result = {
+        {"backendType", JsonString(raw, "backendType", std::move(backendType))},
+        {"state", JsonString(raw, "state", "disabled")},
+        {"discoverable", discoverable},
+        {"restartInProgress", JsonBool(raw, "restartInProgress", false)},
+    };
+    if (raw.contains("displayName")) {
+        result["displayName"] = raw["displayName"];
+    }
+    if (raw.contains("connected")) {
+        result["connected"] = raw["connected"];
+    }
+    if (raw.contains("websocketPort")) {
+        result["websocketPort"] = raw["websocketPort"];
+    }
+    return result;
+}
+
+nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
+{
+    return {
+        {"targetRenderFps", JsonValueOrNull(raw, "targetRenderFps")},
+        {"dropMode", JsonString(raw, "dropMode", "drop-late")},
+        {"videoQueueFrames", raw.value("videoQueueFrames", 0)},
+        {"lateFrameThresholdMs", JsonValueOrNull(raw, "lateFrameThresholdMs")},
+        {"overlayEnabled", JsonBool(raw, "overlayEnabled", false)},
+    };
+}
+
+std::string PublishStateFromBackend(const nlohmann::json& backend)
+{
+    const std::string state = JsonString(backend, "state", "disabled");
+    if (JsonBool(backend, "restartInProgress", false) || state == "restarting") {
+        return "republishing";
+    }
+    if (JsonBool(backend, "discoverable", false) || state == "ready") {
+        return "published";
+    }
+    return "unpublished";
+}
+
 } // namespace
 
 App::App() = default;
@@ -371,116 +553,236 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             airPlayHost_->SetStatusChangedCallback(notifyControl);
         }
 
+        auto activeSource = [this]() {
+            return sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
+        };
+        auto fallbackSource = [this, activeSource]() {
+            const CastSource active = activeSource();
+            if (active != CastSource::None) {
+                return active;
+            }
+            if (hidHost_) {
+                return CastSource::Hid;
+            }
+            if (airPlayHost_) {
+                return CastSource::AirPlay;
+            }
+            return CastSource::None;
+        };
+        auto requestedSource = [activeSource, fallbackSource](const nlohmann::json& params) {
+            const CastSource requested = SourceFromControlParam(params, activeSource());
+            return requested != CastSource::None ? requested : fallbackSource();
+        };
+        auto snapshotForSource = [this](CastSource source, bool includeSensitive) {
+            if (source == CastSource::Hid && hidHost_) {
+                return hidHost_->StatusSnapshot(includeSensitive);
+            }
+            if (source == CastSource::AirPlay && airPlayHost_) {
+                return airPlayHost_->StatusSnapshot(includeSensitive);
+            }
+            return nlohmann::json::object();
+        };
+        auto backendForSource = [snapshotForSource](CastSource source) {
+            const nlohmann::json raw = ObjectSection(snapshotForSource(source, false), "backend");
+            return NormalizeBackendStatus(raw, source == CastSource::AirPlay ? "uxplay" : "hid-axtp");
+        };
+        auto flowForSource = [this, snapshotForSource](CastSource source) {
+            if (source == CastSource::Hid && hidHost_) {
+                return NormalizeFlowControlState(hidHost_->FlowControlState());
+            }
+            if (source == CastSource::AirPlay && airPlayHost_) {
+                return NormalizeFlowControlState(airPlayHost_->FlowControlState());
+            }
+            return NormalizeFlowControlState(ObjectSection(snapshotForSource(source, false), "flowControl"));
+        };
+        auto getSessionResult = [snapshotForSource](CastSource source, bool includeSensitive) {
+            const nlohmann::json snapshot = snapshotForSource(source, includeSensitive);
+            if (snapshot.empty()) {
+                return nlohmann::json{
+                    {"receiverState", "disabled"},
+                    {"receiverPhase", "idle"},
+                };
+            }
+            return NormalizeSessionState(snapshot);
+        };
+
         nearcast::control::ControlPlaneServices services;
-        services.getStatus = [this](bool includeSensitive) {
-            const CastSource active =
-                sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
+        services.getStatus = [this, activeSource, fallbackSource, snapshotForSource, backendForSource, flowForSource](const nlohmann::json& params) {
+            const bool includeSensitive = params.value("includeSensitive", false);
+            const CastSource selected = fallbackSource();
+            const nlohmann::json selectedSnapshot = snapshotForSource(selected, includeSensitive);
             nlohmann::json protocols = nlohmann::json::array();
-            nlohmann::json sources = nlohmann::json::object();
-            nlohmann::json activeSnapshot = nlohmann::json::object();
+            nlohmann::json backends = nlohmann::json::object();
 
             if (hidHost_) {
                 protocols.push_back("hid");
-                sources["hid"] = hidHost_->StatusSnapshot(includeSensitive);
-                if (active == CastSource::Hid) {
-                    activeSnapshot = sources["hid"];
-                }
+                backends["hid"] = backendForSource(CastSource::Hid);
             }
             if (airPlayHost_) {
                 protocols.push_back("airplay");
-                sources["airplay"] = airPlayHost_->StatusSnapshot(includeSensitive);
-                if (active == CastSource::AirPlay) {
-                    activeSnapshot = sources["airplay"];
-                }
+                backends["airplay"] = backendForSource(CastSource::AirPlay);
             }
 
-            const bool hasActiveSnapshot = activeSnapshot.is_object() && !activeSnapshot.empty();
-            nlohmann::json session = hasActiveSnapshot && activeSnapshot.contains("session")
-                ? activeSnapshot["session"]
-                : nlohmann::json(nullptr);
-            nlohmann::json audio = hasActiveSnapshot && activeSnapshot.contains("audio")
-                ? activeSnapshot["audio"]
-                : nlohmann::json::object();
-            nlohmann::json window = hasActiveSnapshot && activeSnapshot.contains("window")
-                ? activeSnapshot["window"]
-                : nlohmann::json::object();
-            nlohmann::json backend = hasActiveSnapshot && activeSnapshot.contains("backend")
-                ? activeSnapshot["backend"]
-                : nlohmann::json::object();
-            nlohmann::json flow = hasActiveSnapshot && activeSnapshot.contains("flowControl")
-                ? activeSnapshot["flowControl"]
-                : Unsupported("flowControl");
+            nlohmann::json receiver = {
+                {"role", "receiver"},
+                {"protocols", protocols},
+                {"state", protocols.empty() ? "disabled" : "ready"},
+                {"receiverPhase", selectedSnapshot.empty()
+                    ? "idle"
+                    : NormalizeSessionState(selectedSnapshot).value("receiverPhase", "idle")},
+            };
 
-            return nlohmann::json{
-                {"receiver", {
-                    {"role", "receiver"},
-                    {"protocols", protocols},
-                    {"state", protocols.empty() ? "disabled" : "ready"},
-                    {"receiverPhase", hasActiveSnapshot && activeSnapshot.contains("receiver")
-                        ? activeSnapshot["receiver"].value("receiverPhase", "ready")
-                        : "ready"},
-                }},
-                {"activeSource", SourceName(active)},
-                {"sources", sources},
-                {"session", session},
-                {"pinCode", airPlayHost_ ? airPlayHost_->PinCodeConfig(includeSensitive) : Unsupported("airplay.pinCode")},
-                {"audio", audio},
-                {"window", window},
-                {"backend", backend},
-                {"flowControl", flow},
+            nlohmann::json status = {
+                {"receiver", receiver},
                 {"sampledAt", NowIsoUtc()},
             };
-        };
-        services.getPinCodeConfig = [this](bool includeSensitive) {
-            return airPlayHost_ ? airPlayHost_->PinCodeConfig(includeSensitive) : Unsupported("airplay.pinCode");
-        };
-        services.setAirPlayName = [this](const nlohmann::json& params) {
-            if (!airPlayHost_) {
-                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, Unsupported("airplay.name")};
+            if (!selectedSnapshot.empty()) {
+                status["session"] = NormalizeSessionState(selectedSnapshot);
+                status["audio"] = NormalizeAudioState(ObjectSection(selectedSnapshot, "audio"));
+                status["window"] = NormalizeWindowState(ObjectSection(selectedSnapshot, "window"));
+                status["backend"] = backendForSource(selected);
+                status["flowControl"] = flowForSource(selected);
+            } else {
+                status["session"] = NormalizeSessionState(nlohmann::json::object());
+                status["audio"] = NormalizeAudioState(nlohmann::json::object());
+                status["window"] = NormalizeWindowState(nlohmann::json::object());
+                status["backend"] = NormalizeBackendStatus(nlohmann::json::object(), "none");
+                status["flowControl"] = NormalizeFlowControlState(nlohmann::json::object());
             }
+            if (airPlayHost_) {
+                status["pinCode"] = NormalizePinCodeConfig(airPlayHost_->PinCodeConfig(includeSensitive));
+            } else {
+                status["pinCode"] = NormalizePinCodeConfig(nlohmann::json::object());
+            }
+            status["backends"] = std::move(backends);
+            status["activeProtocol"] = SourceName(activeSource());
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, std::move(status)};
+        };
+        services.getSession = [requestedSource, getSessionResult](const nlohmann::json& params) {
             return nearcast::control::ControlPlaneResult{
                 axtp::ErrorCode::Success,
-                airPlayHost_->SetAirPlayNameFromControl(params),
+                getSessionResult(requestedSource(params), params.value("includeSensitive", false)),
             };
         };
-        services.getFlowControlState = [this](const nlohmann::json&) {
-            const CastSource active =
-                sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
-            if (active == CastSource::Hid && hidHost_) {
-                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, hidHost_->FlowControlState()};
-            }
-            if (active == CastSource::AirPlay && airPlayHost_) {
-                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, airPlayHost_->FlowControlState()};
-            }
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, Unsupported("flowControl")};
-        };
-        services.requestKeyFrame = [this](const nlohmann::json& params) {
-            const CastSource active =
-                sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
-            if (active == CastSource::Hid && hidHost_) {
+        services.stopSession = [this, requestedSource](const nlohmann::json& params) {
+            const CastSource target = requestedSource(params);
+            if (target == CastSource::Hid && hidHost_) {
+                const nlohmann::json raw = hidHost_->StopSessionFromControl(params);
                 return nearcast::control::ControlPlaneResult{
                     axtp::ErrorCode::Success,
-                    hidHost_->RequestKeyFrameFromControl(params),
+                    {
+                        {"accepted", JsonBool(raw, "accepted", false)},
+                        {"receiverPhase", JsonBool(raw, "accepted", false) ? "stopping" : "idle"},
+                    },
                 };
             }
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, Unsupported("requestKeyFrame")};
-        };
-        services.stopSession = [this](const nlohmann::json& params) {
-            const CastSource active =
-                sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
-            if (active == CastSource::Hid && hidHost_) {
-                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, hidHost_->StopSessionFromControl(params)};
-            }
-            if (active == CastSource::AirPlay && airPlayHost_) {
-                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, airPlayHost_->StopSessionFromControl(params)};
+            if (target == CastSource::AirPlay && airPlayHost_) {
+                const nlohmann::json raw = airPlayHost_->StopSessionFromControl(params);
+                return nearcast::control::ControlPlaneResult{
+                    axtp::ErrorCode::Success,
+                    {
+                        {"accepted", JsonBool(raw, "accepted", false)},
+                        {"receiverPhase", JsonBool(raw, "accepted", false) ? "stopping" : "idle"},
+                    },
+                };
             }
             return nearcast::control::ControlPlaneResult{
                 axtp::ErrorCode::Success,
                 {
                     {"accepted", false},
-                    {"reason", "no-active-session"},
+                    {"receiverPhase", "idle"},
                 },
             };
+        };
+        services.getAirPlayName = [this, backendForSource](const nlohmann::json&) {
+            if (!airPlayHost_) {
+                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+            }
+            const nlohmann::json backend = backendForSource(CastSource::AirPlay);
+            return nearcast::control::ControlPlaneResult{
+                axtp::ErrorCode::Success,
+                {
+                    {"displayName", JsonValueOrNull(backend, "displayName")},
+                    {"publishState", PublishStateFromBackend(backend)},
+                },
+            };
+        };
+        services.setAirPlayName = [this](const nlohmann::json& params) {
+            if (!airPlayHost_) {
+                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+            }
+            const nlohmann::json raw = airPlayHost_->SetAirPlayNameFromControl(params);
+            if (!JsonBool(raw, "accepted", true)) {
+                const std::string publishState = JsonString(raw, "publishState", "failed");
+                const axtp::ErrorCode code = publishState == "busy"
+                    ? axtp::ErrorCode::Busy
+                    : (publishState == "timeout" ? axtp::ErrorCode::Timeout : axtp::ErrorCode::InternalError);
+                return nearcast::control::ControlPlaneResult{code, nlohmann::json::object()};
+            }
+            return nearcast::control::ControlPlaneResult{
+                axtp::ErrorCode::Success,
+                {
+                    {"displayName", JsonValueOrNull(raw, "displayName")},
+                    {"publishState", JsonString(raw, "publishState", "published")},
+                },
+            };
+        };
+        services.getAudio = [requestedSource, snapshotForSource](const nlohmann::json& params) {
+            return nearcast::control::ControlPlaneResult{
+                axtp::ErrorCode::Success,
+                NormalizeAudioState(ObjectSection(snapshotForSource(requestedSource(params), false), "audio")),
+            };
+        };
+        services.setAudio = [](const nlohmann::json&) {
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        };
+        services.setMuted = [](const nlohmann::json&) {
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        };
+        services.getPinCodeConfig = [this](const nlohmann::json& params) {
+            if (!airPlayHost_) {
+                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+            }
+            return nearcast::control::ControlPlaneResult{
+                axtp::ErrorCode::Success,
+                NormalizePinCodeConfig(airPlayHost_->PinCodeConfig(params.value("includeSensitive", false))),
+            };
+        };
+        services.setPinCodeConfig = [](const nlohmann::json&) {
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        };
+        services.setPinCode = [](const nlohmann::json&) {
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        };
+        services.getWindowState = [requestedSource, snapshotForSource](const nlohmann::json& params) {
+            return nearcast::control::ControlPlaneResult{
+                axtp::ErrorCode::Success,
+                NormalizeWindowState(ObjectSection(snapshotForSource(requestedSource(params), false), "window")),
+            };
+        };
+        services.setWindowState = [](const nlohmann::json&) {
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        };
+        services.getBackendStatus = [requestedSource, backendForSource](const nlohmann::json& params) {
+            return nearcast::control::ControlPlaneResult{
+                axtp::ErrorCode::Success,
+                backendForSource(requestedSource(params)),
+            };
+        };
+        services.restartBackend = [](const nlohmann::json&) {
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        };
+        services.getFlowControlState = [requestedSource, flowForSource](const nlohmann::json& params) {
+            return nearcast::control::ControlPlaneResult{
+                axtp::ErrorCode::Success,
+                flowForSource(requestedSource(params)),
+            };
+        };
+        services.setRenderFps = [](const nlohmann::json&) {
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        };
+        services.setFlowPolicy = [](const nlohmann::json&) {
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
         };
 
         LOG_IF_FAILED(controlPlane_->Start(7020, std::move(services)), L"ControlPlane::Start");

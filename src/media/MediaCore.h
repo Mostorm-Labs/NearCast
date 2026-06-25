@@ -49,6 +49,7 @@ public:
     bool start(const nearcast::media::MediaRenderHostOptions& renderOptions);
     void stop();
     bool running() const;
+    bool hasVideoWindow() const;
     void flush();
     MediaCoreStats stats() const;
 

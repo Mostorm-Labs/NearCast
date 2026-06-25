@@ -1,4 +1,5 @@
 #include <cassert>
+#include <algorithm>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -57,25 +58,54 @@ int main()
     axtp::BasicBroker<> broker;
 
     int statusCalls = 0;
+    int sessionCalls = 0;
     int pinCalls = 0;
     int setNameCalls = 0;
-    int keyFrameCalls = 0;
     int stopCalls = 0;
 
     nearcast::control::ControlPlaneServices services;
-    services.getStatus = [&](bool includeSensitive) {
+    services.getStatus = [&](const nlohmann::json& params) {
         ++statusCalls;
-        return nlohmann::json{
-            {"receiver", {{"state", "ready"}}},
-            {"pinCode", {{"pinCode", includeSensitive ? nlohmann::json("1234") : nlohmann::json(nullptr)}}},
+        const bool includeSensitive = params.value("includeSensitive", false);
+        return nearcast::control::ControlPlaneResult{
+            axtp::ErrorCode::Success,
+            {
+                {"receiver", {{"role", "receiver"}, {"state", "ready"}, {"receiverPhase", "idle"}}},
+                {"pinCode", {{"enabled", true}, {"hasPinCode", true}, {"pinCode", includeSensitive ? nlohmann::json("1234") : nlohmann::json(nullptr)}}},
+                {"sampledAt", "2026-06-25T00:00:00Z"},
+            },
         };
     };
-    services.getPinCodeConfig = [&](bool includeSensitive) {
+    services.getSession = [&](const nlohmann::json&) {
+        ++sessionCalls;
+        return nearcast::control::ControlPlaneResult{
+            axtp::ErrorCode::Success,
+            {
+                {"receiverState", "ready"},
+                {"receiverPhase", "idle"},
+            },
+        };
+    };
+    services.getPinCodeConfig = [&](const nlohmann::json& params) {
         ++pinCalls;
-        return nlohmann::json{
-            {"hasPinCode", true},
-            {"pinCode", includeSensitive ? nlohmann::json("1234") : nlohmann::json(nullptr)},
-            {"redacted", !includeSensitive},
+        const bool includeSensitive = params.value("includeSensitive", false);
+        return nearcast::control::ControlPlaneResult{
+            axtp::ErrorCode::Success,
+            {
+                {"enabled", true},
+                {"hasPinCode", true},
+                {"pinCode", includeSensitive ? nlohmann::json("1234") : nlohmann::json(nullptr)},
+                {"redacted", !includeSensitive},
+            },
+        };
+    };
+    services.getAirPlayName = [](const nlohmann::json&) {
+        return nearcast::control::ControlPlaneResult{
+            axtp::ErrorCode::Success,
+            {
+                {"displayName", "nearcast"},
+                {"publishState", "published"},
+            },
         };
     };
     services.setAirPlayName = [&](const nlohmann::json& params) {
@@ -91,22 +121,25 @@ int main()
             },
         };
     };
+    services.getAudio = [](const nlohmann::json&) {
+        return nearcast::control::ControlPlaneResult{
+            axtp::ErrorCode::Success,
+            {
+                {"enabled", true},
+                {"muted", true},
+                {"effectivePlayback", false},
+            },
+        };
+    };
     services.getFlowControlState = [](const nlohmann::json&) {
         return nearcast::control::ControlPlaneResult{
             axtp::ErrorCode::Success,
             {
-                {"supported", true},
+                {"targetRenderFps", nullptr},
+                {"dropMode", "drop-late"},
                 {"videoQueueFrames", 1},
-            },
-        };
-    };
-    services.requestKeyFrame = [&](const nlohmann::json&) {
-        ++keyFrameCalls;
-        return nearcast::control::ControlPlaneResult{
-            axtp::ErrorCode::Success,
-            {
-                {"accepted", true},
-                {"statusCode", 0},
+                {"lateFrameThresholdMs", nullptr},
+                {"overlayEnabled", false},
             },
         };
     };
@@ -120,9 +153,14 @@ int main()
             },
         };
     };
+    services.setAudio = [](const nlohmann::json&) {
+        return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+    };
 
     nearcast::control::RegisterControlPlaneMethods(broker, std::move(services));
     assert(broker.registry().findMethodId("cast.getStatus").value() == nearcast::control::kCastGetStatus);
+    assert(broker.registry().findMethodId("cast.getStatus").value() == 0x1612);
+    assert(!broker.registry().findMethodId("cast.requestKeyFrame").has_value());
 
     auto status = Dispatch(broker, nearcast::control::kCastGetStatus, "cast.getStatus", R"({})");
     assert(status.rpc.statusCode == axtp::ErrorCode::Success);
@@ -135,6 +173,13 @@ int main()
         R"({"includeSensitive":true})");
     assert(Body(sensitiveStatus).at("pinCode").at("pinCode") == "1234");
 
+    auto session = Dispatch(
+        broker,
+        nearcast::control::kCastGetSession,
+        "cast.getSession",
+        R"({})");
+    assert(Body(session).at("receiverPhase") == "idle");
+
     auto pin = Dispatch(
         broker,
         nearcast::control::kCastGetPinCodeConfig,
@@ -142,6 +187,13 @@ int main()
         R"({"includeSensitive":true})");
     assert(Body(pin).at("pinCode") == "1234");
     assert(Body(pin).at("redacted") == false);
+
+    auto name = Dispatch(
+        broker,
+        nearcast::control::kCastGetAirPlayName,
+        "cast.getAirPlayName",
+        R"({})");
+    assert(Body(name).at("publishState") == "published");
 
     auto rename = Dispatch(
         broker,
@@ -165,13 +217,6 @@ int main()
         R"({})");
     assert(Body(flow).at("videoQueueFrames") == 1);
 
-    auto keyFrame = Dispatch(
-        broker,
-        nearcast::control::kCastRequestKeyFrame,
-        "cast.requestKeyFrame",
-        R"({})");
-    assert(Body(keyFrame).at("accepted") == true);
-
     auto stop = Dispatch(
         broker,
         nearcast::control::kCastStopSession,
@@ -179,17 +224,33 @@ int main()
         R"({"reason":"test"})");
     assert(Body(stop).at("accepted") == true);
 
+    auto setAudio = Dispatch(
+        broker,
+        nearcast::control::kCastSetAudio,
+        "cast.setAudio",
+        R"({"enabled":true})");
+    assert(setAudio.rpc.statusCode == axtp::ErrorCode::NotSupported);
+
+    auto subscribe = Dispatch(
+        broker,
+        nearcast::control::kCastSubscribeEvents,
+        "cast.subscribeEvents",
+        R"({})");
+    const auto events = Body(subscribe).at("events");
+    assert(std::find(events.begin(), events.end(), "cast.sessionStarted") != events.end());
+    assert(std::find(events.begin(), events.end(), "cast.statusChanged") == events.end());
+
     auto fps = Dispatch(
         broker,
         nearcast::control::kCastSetRenderFps,
         "cast.setRenderFps",
         R"({"fps":10})");
-    assert(Body(fps).at("supported") == false);
+    assert(fps.rpc.statusCode == axtp::ErrorCode::Unavailable);
 
     assert(statusCalls == 2);
+    assert(sessionCalls == 1);
     assert(pinCalls == 1);
     assert(setNameCalls == 2);
-    assert(keyFrameCalls == 1);
     assert(stopCalls == 1);
     return 0;
 }

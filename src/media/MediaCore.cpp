@@ -170,6 +170,7 @@ struct MediaCore::Impl {
             assembledVideoFrames = 0;
             lastLoggedOrphanChunks = 0;
             firstAudioChunkLogged = false;
+            traceMediaFrames = renderOptions.traceMediaFrames;
             rendererAutoStartEnabled.store(true);
         }
 
@@ -203,6 +204,11 @@ struct MediaCore::Impl {
     bool running() const
     {
         return renderer.running();
+    }
+
+    bool hasVideoWindow() const
+    {
+        return renderer.hasVideoWindow();
     }
 
     void flush()
@@ -456,7 +462,7 @@ struct MediaCore::Impl {
         }
 
         ++assembledVideoFrames;
-        if (ShouldLogFrameCount(assembledVideoFrames) || frame.unit.keyframe) {
+        if (traceMediaFrames && ShouldLogFrameCount(assembledVideoFrames)) {
             std::ostringstream out;
             out << "MediaCore H264 access unit index=" << assembledVideoFrames
                 << " streamId=0x" << std::hex << std::uppercase << frame.stream.streamId
@@ -595,6 +601,7 @@ struct MediaCore::Impl {
     MediaCoreStats stats;
     std::atomic_bool rendererAutoStartEnabled{true};
     bool firstAudioChunkLogged = false;
+    bool traceMediaFrames = false;
 };
 
 MediaCore::MediaCore(axtp::mediahost::LogFn log)
@@ -620,6 +627,11 @@ void MediaCore::stop()
 bool MediaCore::running() const
 {
     return impl_->running();
+}
+
+bool MediaCore::hasVideoWindow() const
+{
+    return impl_->hasVideoWindow();
 }
 
 void MediaCore::flush()

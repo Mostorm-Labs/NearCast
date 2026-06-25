@@ -4,10 +4,14 @@ param(
     [string]$VcpkgRoot = "",
     [string]$VcpkgTriplet = "x64-windows",
     [string]$DnssdRoot = "",
+    [string]$BonjourRoot = "",
+    [string]$BonjourInstaller = "",
+    [string]$BonjourSetupExe = "",
     [string]$WebView2Root = "",
     [string]$OutputPath = "",
     [string]$PackageName = "nearcast-airplay-deps-windows-x64",
-    [switch]$IncludeAllGStreamerPlugins
+    [switch]$IncludeAllGStreamerPlugins,
+    [switch]$MinimalGStreamerPlugins
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,8 +38,12 @@ function Copy-DirectoryIfExists {
     )
     if (Test-Path -LiteralPath $Source -PathType Container) {
         New-Item -ItemType Directory -Force -Path $Destination | Out-Null
-        Get-ChildItem -LiteralPath $Source -Force | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination $Destination -Recurse -Force
+        $sourcePath = (Resolve-Path -LiteralPath $Source).ProviderPath
+        $destinationPath = (Resolve-Path -LiteralPath $Destination).ProviderPath
+        & robocopy $sourcePath $destinationPath /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+        $robocopyExitCode = $LASTEXITCODE
+        if ($robocopyExitCode -ge 8) {
+            throw "Robocopy failed copying $sourcePath to $destinationPath with exit code $robocopyExitCode"
         }
     }
 }
@@ -49,6 +57,61 @@ function Copy-FileIfExists {
         New-Item -ItemType Directory -Force -Path $DestinationDirectory | Out-Null
         Copy-Item -LiteralPath $Source -Destination $DestinationDirectory -Force
     }
+}
+
+function Get-BonjourInstallerFiles {
+    param(
+        [string]$Root,
+        [string]$ExplicitInstaller = ""
+    )
+
+    $files = New-Object System.Collections.Generic.List[string]
+    $candidates = @($ExplicitInstaller)
+    if ($Root) {
+        $candidates += @(
+            (Join-Path $Root "Bonjour64.msi"),
+            (Join-Path $Root "Bonjour.msi")
+        )
+    }
+
+    foreach ($candidate in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            $resolved = (Resolve-Path -LiteralPath $candidate).ProviderPath
+            if (-not $files.Contains($resolved)) {
+                $files.Add($resolved)
+            }
+        }
+    }
+
+    if ($files.Count -eq 0 -and $Root -and (Test-Path -LiteralPath $Root -PathType Container)) {
+        Get-ChildItem -LiteralPath $Root -Filter "Bonjour*.msi" -File -ErrorAction SilentlyContinue |
+            Sort-Object Name |
+            ForEach-Object {
+                if (-not $files.Contains($_.FullName)) {
+                    $files.Add($_.FullName)
+                }
+            }
+    }
+
+    return $files.ToArray()
+}
+
+function Expand-BonjourSetupExe {
+    param(
+        [string]$SetupExe,
+        [string]$Destination
+    )
+
+    if ([string]::IsNullOrWhiteSpace($SetupExe) -or -not (Test-Path -LiteralPath $SetupExe -PathType Leaf)) {
+        return ""
+    }
+
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    & tar -xf $SetupExe -C $Destination
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to extract Bonjour setup executable with tar: $SetupExe"
+    }
+    return $Destination
 }
 
 function Get-GStreamerPluginFiles {
@@ -98,6 +161,7 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
 }
 $OutputPath = Resolve-FullPath $OutputPath
 $outputRoot = Split-Path -Parent $OutputPath
+$copyAllGStreamerPlugins = $IncludeAllGStreamerPlugins -and -not $MinimalGStreamerPlugins
 
 $gstreamer = Get-FirstExistingDirectory -Candidates @(
     $GStreamerRoot,
@@ -130,6 +194,39 @@ $dnssd = Get-FirstExistingDirectory -Candidates @(
 )
 if ([string]::IsNullOrWhiteSpace($dnssd) -or -not (Test-Path -LiteralPath (Join-Path $dnssd "Include\dns_sd.h") -PathType Leaf)) {
     throw "DNSSD/Bonjour SDK root was not found or is missing Include\dns_sd.h."
+}
+
+$bonjourRoot = Get-FirstExistingDirectory -Candidates @(
+    $BonjourRoot,
+    $env:NEARCAST_BONJOUR_ROOT,
+    "D:\GitDeps\bonjour",
+    "D:\GitDeps\dnssd",
+    "C:\Program Files\Bonjour"
+)
+$bonjourExtractRoot = ""
+$bonjourInstallerFiles = Get-BonjourInstallerFiles -Root $bonjourRoot -ExplicitInstaller $BonjourInstaller
+if ($bonjourInstallerFiles.Count -eq 0) {
+    $setupCandidates = @(
+        $BonjourSetupExe,
+        $env:NEARCAST_BONJOUR_SETUP_EXE,
+        "D:\GitDeps\BonjourPSSetup.exe",
+        "D:\GitDeps\bonjour\BonjourPSSetup.exe",
+        "D:\GitDeps\dnssd\BonjourPSSetup.exe"
+    )
+    foreach ($setupCandidate in $setupCandidates) {
+        if (-not [string]::IsNullOrWhiteSpace($setupCandidate) -and
+                (Test-Path -LiteralPath $setupCandidate -PathType Leaf)) {
+            $bonjourExtractRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-bonjour-setup-{0}" -f [guid]::NewGuid().ToString("N"))
+            Expand-BonjourSetupExe -SetupExe (Resolve-Path -LiteralPath $setupCandidate).ProviderPath -Destination $bonjourExtractRoot | Out-Null
+            $bonjourInstallerFiles = Get-BonjourInstallerFiles -Root $bonjourExtractRoot
+            break
+        }
+    }
+}
+if ($bonjourInstallerFiles.Count -eq 0) {
+    Write-Warning "Bonjour installer was not found. Pass -BonjourInstaller, -BonjourRoot, or -BonjourSetupExe to make clean Windows machines auto-install Bonjour for AirPlay discovery."
+} elseif ($bonjourInstallerFiles.Count -eq 1) {
+    Write-Warning "Only one Bonjour MSI was found. Include both Bonjour64.msi and Bonjour.msi when possible so the dependency package supports both Windows architectures."
 }
 
 $webview2Candidates = @($WebView2Root)
@@ -170,14 +267,21 @@ try {
     $pluginOut = Join-Path $gstOut "lib\gstreamer-1.0"
     New-Item -ItemType Directory -Force -Path $pluginOut | Out-Null
     $pluginSource = Join-Path $gstreamer "lib\gstreamer-1.0"
-    if ($IncludeAllGStreamerPlugins) {
+    if ($copyAllGStreamerPlugins) {
         Copy-DirectoryIfExists -Source $pluginSource -Destination $pluginOut
     } else {
         $features = @(
             "appsrc",
+            "queue",
+            "capsfilter",
+            "identity",
+            "playbin",
             "h264parse",
             "d3d11h264dec",
             "d3d11videosink",
+            "d3d11convert",
+            "videoconvert",
+            "videoscale",
             "avdec_aac",
             "avdec_alac",
             "audioconvert",
@@ -187,7 +291,8 @@ try {
             "autoaudiosink",
             "wasapi2sink",
             "wasapisink",
-            "directsoundsink"
+            "directsoundsink",
+            "fakesink"
         )
         $pluginFiles = @(Get-GStreamerPluginFiles -Root $gstreamer -Features $features)
         if ($pluginFiles.Count -eq 0) {
@@ -211,6 +316,10 @@ try {
     Copy-DirectoryIfExists -Source (Join-Path $dnssd "Lib") -Destination (Join-Path $dnssdOut "Lib")
     Copy-DirectoryIfExists -Source (Join-Path $dnssd "Bin") -Destination (Join-Path $dnssdOut "Bin")
 
+    foreach ($bonjourInstaller in $bonjourInstallerFiles) {
+        Copy-FileIfExists -Source $bonjourInstaller -DestinationDirectory (Join-Path $payloadRoot "bonjour")
+    }
+
     $webview2Out = Join-Path $payloadRoot "webview2\build\native\include"
     Copy-DirectoryIfExists -Source $webview2Include -Destination $webview2Out
     $webview2Loader = Join-Path $webview2 "runtimes\win-x64\native\WebView2Loader.dll"
@@ -225,11 +334,12 @@ try {
         layout = "third_party/prebuilt/airplay"
         gstreamerRoot = "gstreamer/1.0/msvc_x86_64"
         vcpkgTriplet = $VcpkgTriplet
-        gstreamerPlugins = if ($IncludeAllGStreamerPlugins) { "all" } else { "feature-derived-minimal" }
+        gstreamerPlugins = if ($copyAllGStreamerPlugins) { "all" } else { "feature-derived-minimal" }
         sources = [ordered]@{
             gstreamer = $gstreamer
             vcpkg = $vcpkgInstalled
             dnssd = $dnssd
+            bonjourInstallers = @($bonjourInstallerFiles)
             webview2 = $webview2
         }
     }
@@ -247,5 +357,9 @@ try {
 } finally {
     if (Test-Path -LiteralPath $workRoot) {
         Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (-not [string]::IsNullOrWhiteSpace($bonjourExtractRoot) -and
+            (Test-Path -LiteralPath $bonjourExtractRoot)) {
+        Remove-Item -LiteralPath $bonjourExtractRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

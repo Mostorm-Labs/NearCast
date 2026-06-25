@@ -39,6 +39,7 @@ public:
     nlohmann::json SetAirPlayNameFromControl(nlohmann::json params);
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     void HandleUxPlayEvent(const std::wstring& eventName, const std::string& payloadJson);
+    bool ShouldForwardUxPlayLog(int level, const char* message) const;
 #endif
     int Run();
     void Shutdown();
@@ -57,6 +58,7 @@ private:
     void DestroyRuntimeOutsideLock(std::unique_ptr<UxPlayRuntime> runtime);
     void ProcessUxPlayEvent(const PendingUxPlayEvent& event);
     HRESULT StopCurrentSessionOnRunThread(std::wstring_view reason);
+    bool ActiveSessionLocked() const;
 #endif
 
     AirPlayAppOptions options_;
@@ -78,6 +80,8 @@ private:
     std::wstring pendingAirPlayName_;
     bool privacyStopRequested_ = false;
     bool privacyStopCompleted_ = false;
+    bool privacyStopAwaitingTeardown_ = false;
+    bool privacyStopTeardownCompleted_ = false;
     HRESULT privacyStopResult_ = S_OK;
     std::wstring privacyStopReason_;
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)

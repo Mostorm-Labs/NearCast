@@ -363,7 +363,7 @@ struct HidAxtpRuntimeHost::Impl {
             line << " " << detail;
         }
         const auto text = line.str();
-        Log::Checkpoint(L"%s", Widen(text).c_str());
+        LogUtf8(text);
         NotifyStatusChanged();
     }
 
@@ -1118,6 +1118,8 @@ struct HidAxtpRuntimeHost::Impl {
         const auto active = ActiveStreamCount();
         const char* state = StateName(runtimeState);
         const bool rendering = active > 0 || runtimeState == HidRuntimeState::Rendering;
+        const bool hasVideoWindow = mediaCore.hasVideoWindow();
+        const bool visibleWindow = options.debugUi ? hasVideoWindow : (rendering && hasVideoWindow);
 
         return {
             {"receiver", {
@@ -1140,10 +1142,10 @@ struct HidAxtpRuntimeHost::Impl {
                 {"effectivePlayback", options.enableAudio && !mediaCore.isMuted()},
             }},
             {"window", {
-                {"hasWindow", mediaCore.running()},
-                {"visible", mediaCore.running()},
+                {"hasWindow", hasVideoWindow},
+                {"visible", visibleWindow},
                 {"mode", options.debugUi ? "windowed" : "fullscreen"},
-                {"fullscreen", !options.debugUi && mediaCore.running()},
+                {"fullscreen", !options.debugUi && visibleWindow},
                 {"alwaysOnTop", false},
             }},
             {"backend", {
@@ -1307,6 +1309,7 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.startFullscreen = !options.debugUi;
         renderOptions.muteOnStreamOpen = true;
         renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
+        renderOptions.traceMediaFrames = options.debugUi;
         if (!mediaCore.start(renderOptions)) {
             Log::Write(L"HID MediaCore failed to start.");
             LogFailure("media-render-start", axtp::ErrorCode::InternalError);
@@ -1422,7 +1425,8 @@ struct HidAxtpRuntimeHost::Impl {
             TryOpenNa20Session("hotplug-listener-ready", SourceProbeMode::QueryOnly);
         }
         auto nextUiUpdate = std::chrono::steady_clock::now();
-        auto nextStatsLog = nextUiUpdate + std::chrono::seconds(1);
+        const auto statsLogInterval = options.debugUi ? std::chrono::seconds(1) : std::chrono::seconds(60);
+        auto nextStatsLog = nextUiUpdate + statsLogInterval;
         bool rendererClosedLogged = false;
         while (!stopRequested.load()) {
             const auto now = std::chrono::steady_clock::now();
@@ -1482,7 +1486,7 @@ struct HidAxtpRuntimeHost::Impl {
             }
             if (now >= nextStatsLog) {
                 LogRuntimeStats(now);
-                nextStatsLog = now + std::chrono::seconds(1);
+                nextStatsLog = now + statsLogInterval;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }

@@ -51,6 +51,7 @@ struct MediaRenderHostOptions {
     bool startFullscreen = false;
     bool muteOnStreamOpen = true;
     bool allowSurfaceDoubleClickFullscreen = true;
+    bool traceMediaFrames = false;
 };
 
 class NearcastVideoRenderer;
@@ -67,6 +68,7 @@ public:
     bool start(const MediaRenderHostOptions& options);
     void stop();
     bool running() const;
+    bool hasVideoWindow() const;
     void setStatusText(std::string text);
     void setMuted(bool muted);
     bool isMuted() const;

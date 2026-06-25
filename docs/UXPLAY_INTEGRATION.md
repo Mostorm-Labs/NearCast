@@ -29,6 +29,7 @@ Preferred repository-local dependency layout:
 - GStreamer MSVC SDK: `third_party\prebuilt\airplay\gstreamer\1.0\msvc_x86_64`
 - vcpkg root for OpenSSL, libplist, and pkgconf: `third_party\prebuilt\airplay\vcpkg`
 - Bonjour/DNSSD SDK-compatible layout: `third_party\prebuilt\airplay\dnssd\Include\dns_sd.h`, `third_party\prebuilt\airplay\dnssd\Lib\x64\dnssd.lib`, and `third_party\prebuilt\airplay\dnssd\Bin\dnssd.dll`
+- Bonjour service installers for clean Windows machines: `third_party\prebuilt\airplay\bonjour\Bonjour64.msi` and `third_party\prebuilt\airplay\bonjour\Bonjour.msi`
 - WebView2 SDK header: `third_party\prebuilt\airplay\webview2\build\native\include\WebView2.h`
 
 CI and release packaging now restore this layout from a prebuilt archive rather
@@ -50,13 +51,13 @@ Unified configure command:
 cmake -S . -B build -A x64
 ```
 
-2B native-window smoke command:
+2B native-window smoke command. This intentionally enables `--airplay-debug`; production launches should omit it:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -AirPlay -ObserveSeconds 12 -StopAfterObservation --log --source all --airplay-name nearcast --airplay-video-sink d3d11videosink --airplay-debug
 ```
 
-The AirPlay launcher mode first probes a release ZIP `runtime\...` directory beside `nearcast.exe`, then `third_party\prebuilt\airplay`, then local developer defaults. It prepends the GStreamer `bin`, DNSSD `Bin`, and vcpkg runtime `bin` directories to `PATH`, sets `NEARCAST_DNSSD_DLL` when a bundled `dnssd.dll` is found, and sets `GST_PLUGIN_PATH` / `GST_PLUGIN_SYSTEM_PATH_1_0` for bundled GStreamer plugins. Explicit `-AirPlayPrebuiltRoot`, `-GStreamerRoot`, `-DnssdRoot`, `-VcpkgRoot`, and `-VcpkgTriplet` values override environment and local defaults.
+The AirPlay launcher mode first probes a release ZIP `runtime\...` directory beside `nearcast.exe`, then `third_party\prebuilt\airplay`, then local developer defaults. It prepends the GStreamer `bin`, DNSSD `Bin`, and vcpkg runtime `bin` directories to `PATH`, sets `NEARCAST_DNSSD_DLL` when a bundled `dnssd.dll` is found, and sets `GST_PLUGIN_PATH` / `GST_PLUGIN_SYSTEM_PATH_1_0` for bundled GStreamer plugins. Before starting UxPlay, NearCast checks the Windows Bonjour/mDNSResponder service, starts an existing stopped service, and, when missing, launches a bundled `runtime\bonjour` MSI once with elevation, preferring `Bonjour64.msi` before `Bonjour.msi`. Explicit `-AirPlayPrebuiltRoot`, `-GStreamerRoot`, `-DnssdRoot`, `-VcpkgRoot`, and `-VcpkgTriplet` values override environment and local defaults.
 
 Release ZIP layout:
 
@@ -70,12 +71,17 @@ runtime/
     libexec/gstreamer-1.0/
   vcpkg/bin/
   dnssd/Bin/dnssd.dll
+  bonjour/Bonjour64.msi
+  bonjour/Bonjour.msi
   airplay-deps-manifest.json
 ```
 
-The ZIP includes `dnssd.dll`, but AirPlay discovery on Windows can still require
-a working Bonjour/mDNSResponder DNS-SD service. The MSI installer is the right
-place to detect, install, or clearly report that service requirement.
+The ZIP includes `dnssd.dll` and can include `runtime\bonjour\Bonjour64.msi`
+plus `runtime\bonjour\Bonjour.msi`.
+NearCast does not reinstall Bonjour on every update: an existing running service
+is reused, an existing stopped service is started, and the bundled MSI is used
+only when the service is missing. If the process is not elevated, Windows may
+show UAC for the one-time install/start operation.
 
 NearCast launches the embedded UxPlay runtime with these product defaults:
 

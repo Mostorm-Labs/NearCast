@@ -59,6 +59,7 @@ jobs:
             -Configuration Release `
             -OutputRoot dist `
             -PackageName "NearCast-${{ github.ref_name }}-windows-x64" `
+            -CreateSymbolsPackage `
             -RequireAirPlayRuntime
           .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
 
@@ -95,5 +96,7 @@ jobs:
           files: |
             dist/NearCast-${{ github.ref_name }}-windows-x64.zip
             dist/NearCast-${{ github.ref_name }}-windows-x64.zip.sha256
+            dist/NearCast-${{ github.ref_name }}-windows-x64-symbols.zip
+            dist/NearCast-${{ github.ref_name }}-windows-x64-symbols.zip.sha256
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256

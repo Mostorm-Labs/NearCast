@@ -110,6 +110,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             << " startFullscreen=" << (_options.startFullscreen ? "true" : "false")
             << " muteOnStreamOpen=" << (_options.muteOnStreamOpen ? "true" : "false")
             << " doubleClickFullscreen=" << (_options.allowSurfaceDoubleClickFullscreen ? "enabled" : "disabled")
+            << " mediaTrace=" << (_options.traceMediaFrames ? "enabled" : "disabled")
             << " audio=" << (_options.enableAudio ? "enabled" : "disabled")
             << " muted=" << (_muted.load() ? "true" : "false");
     logLine(initLog.str());
@@ -124,6 +125,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
                            _options.showIdleStatusScreen,
                            _options.startFullscreen,
                            _options.allowSurfaceDoubleClickFullscreen,
+                           _options.traceMediaFrames,
                            [this]() { return toggleMuted(); },
                            [this]() { return isMuted(); },
                            [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {
@@ -133,6 +135,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
     }
     if (_options.enableAudio && _options.backend == RenderBackend::MfD3d11) {
         _audio = std::make_unique<NearcastAudioRenderer>(_log);
+        _audio->setTraceMediaFrames(_options.traceMediaFrames);
         if (!_audio->start(_options.startMuted)) {
             stop();
             return false;
@@ -169,6 +172,13 @@ bool MediaRenderHost::running() const {
         return _video->running();
     }
     return _running.load();
+}
+
+bool MediaRenderHost::hasVideoWindow() const {
+    if (_video == nullptr) {
+        return false;
+    }
+    return _video->hasWindow();
 }
 
 void MediaRenderHost::setStatusText(std::string text) {
@@ -253,6 +263,7 @@ bool MediaRenderHost::ensureRendererRunning() {
                        _options.showIdleStatusScreen,
                        _options.startFullscreen,
                        _options.allowSurfaceDoubleClickFullscreen,
+                       _options.traceMediaFrames,
                        [this]() { return toggleMuted(); },
                        [this]() { return isMuted(); },
                        [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {

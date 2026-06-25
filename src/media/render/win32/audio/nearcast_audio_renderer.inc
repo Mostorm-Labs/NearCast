@@ -2,6 +2,10 @@ class NearcastAudioRenderer {
 public:
     explicit NearcastAudioRenderer(LogFn log) : _log(std::move(log)), _wasapi(_log), _decoder(_log) {}
 
+    void setTraceMediaFrames(bool enabled) {
+        _traceMediaFrames = enabled;
+    }
+
     bool start(bool muted) {
         _muted.store(muted);
         _wasapi.setMuted(muted);
@@ -111,7 +115,7 @@ public:
                 [this](const Byte* data, std::size_t size, const PcmFormat& format) {
                     ++_pcmChunkCount;
                     _pcmBytes += size;
-                    if (_pcmChunkCount == 1 || (_pcmChunkCount % 100) == 0) {
+                    if (_traceMediaFrames && (_pcmChunkCount == 1 || (_pcmChunkCount % 100) == 0)) {
                         logLine(_log,
                                 "audio PCM chunk index=" + std::to_string(_pcmChunkCount) +
                                     " bytes=" + std::to_string(size) +
@@ -149,6 +153,7 @@ private:
     std::uint32_t _overrideChannels = 0;
     bool _firstFrameLogged = false;
     bool _decoderDisabled = false;
+    bool _traceMediaFrames = false;
     std::uint64_t _pcmChunkCount = 0;
     std::uint64_t _pcmBytes = 0;
     AdtsParser _parser;

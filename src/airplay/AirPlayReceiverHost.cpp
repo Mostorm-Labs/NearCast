@@ -11,6 +11,7 @@
 #include <chrono>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -93,8 +94,12 @@ std::wstring Utf8ToWide(const char* value)
 }
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-void UxPlayLogCallback(void*, int level, const char* message)
+void UxPlayLogCallbackWithHost(void* userdata, int level, const char* message)
 {
+    auto* host = static_cast<AirPlayReceiverHost*>(userdata);
+    if (host != nullptr && !host->ShouldForwardUxPlayLog(level, message)) {
+        return;
+    }
     const std::wstring wideMessage = Utf8ToWide(message);
     Log::Write(L"UxPlay[%d]: %s", level, wideMessage.c_str());
 }
@@ -132,7 +137,8 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
     runtimeOptions.enableAudio = options_.enableAudio;
     runtimeOptions.startMuted = options_.startMuted;
     runtimeOptions.debug = options_.debug;
-    runtimeOptions.logCallback = UxPlayLogCallback;
+    runtimeOptions.logCallback = UxPlayLogCallbackWithHost;
+    runtimeOptions.logUserdata = this;
     runtimeOptions.eventCallback = UxPlayEventCallback;
     runtimeOptions.eventUserdata = this;
 
@@ -208,17 +214,30 @@ void AirPlayReceiverHost::DestroyRuntimeOutsideLock(std::unique_ptr<UxPlayRuntim
     Log::Write(L"UxPlay runtime stopped with code %d.", runtime->ExitCode());
 }
 
+bool AirPlayReceiverHost::ActiveSessionLocked() const
+{
+    return receiverPhase_ == L"authenticating" ||
+        receiverPhase_ == L"rendering" ||
+        sessionState_ == L"waitingForPassword" ||
+        sessionState_ == L"casting" ||
+        !sessionId_.empty();
+}
+
 HRESULT AirPlayReceiverHost::StopCurrentSessionOnRunThread(std::wstring_view reason)
 {
     const std::wstring reasonText(reason);
     UxPlayRuntime* runtime = nullptr;
+    bool waitForTeardown = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!runtime_) {
             return S_OK;
         }
+        waitForTeardown = ActiveSessionLocked();
         receiverPhase_ = L"stopping";
         sessionState_ = L"stopping";
+        privacyStopAwaitingTeardown_ = waitForTeardown;
+        privacyStopTeardownCompleted_ = false;
         runtime = runtime_.get();
     }
 
@@ -228,6 +247,25 @@ HRESULT AirPlayReceiverHost::StopCurrentSessionOnRunThread(std::wstring_view rea
     Log::Write(L"AirPlay StopCurrentSession requested hr=0x%08X reason=%s",
         static_cast<unsigned int>(hr),
         reasonText.c_str());
+    if (FAILED(hr) || !waitForTeardown) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        privacyStopAwaitingTeardown_ = false;
+        privacyStopTeardownCompleted_ = false;
+        return hr;
+    }
+
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!restartCv_.wait_for(lock, std::chrono::seconds(10), [this]() {
+            return privacyStopTeardownCompleted_ || shutdownRequested_;
+        })) {
+        Log::Write(L"AirPlay StopCurrentSession timed out waiting for UxPlay renderer teardown.");
+        privacyStopAwaitingTeardown_ = false;
+        privacyStopTeardownCompleted_ = false;
+        return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    }
+    privacyStopAwaitingTeardown_ = false;
+    privacyStopTeardownCompleted_ = false;
+    Log::Write(L"AirPlay StopCurrentSession observed UxPlay renderer teardown complete.");
     return hr;
 }
 #endif
@@ -343,7 +381,7 @@ HRESULT AirPlayReceiverHost::ForceStopForPrivacy(std::wstring_view reason)
     restartCv_.notify_all();
 
     std::unique_lock<std::mutex> lock(mutex_);
-    if (!restartCv_.wait_for(lock, std::chrono::seconds(8), [this]() {
+    if (!restartCv_.wait_for(lock, std::chrono::seconds(12), [this]() {
             return privacyStopCompleted_ || shutdownRequested_;
         })) {
         Log::Write(L"AirPlay ForceStopForPrivacy timed out waiting for supervisor stop.");
@@ -367,6 +405,7 @@ nlohmann::json AirPlayReceiverHost::PinCodeConfig(bool includeSensitive) const
         !options_.password.empty() ? options_.password : options_.pin;
     const bool fixed = !configuredPin.empty();
     const bool hasPin = fixed || !currentPinCode_.empty();
+    const std::wstring effectivePin = !currentPinCode_.empty() ? currentPinCode_ : configuredPin;
     return {
         {"supported", true},
         {"protocol", "airplay"},
@@ -374,7 +413,7 @@ nlohmann::json AirPlayReceiverHost::PinCodeConfig(bool includeSensitive) const
         {"mode", fixed ? "fixed-password" : "random-toast"},
         {"visible", pinVisible_},
         {"hasPinCode", hasPin},
-        {"pinCode", includeSensitive && hasPin ? nlohmann::json(WideToUtf8(currentPinCode_)) : nlohmann::json(nullptr)},
+        {"pinCode", includeSensitive && hasPin ? nlohmann::json(WideToUtf8(effectivePin)) : nlohmann::json(nullptr)},
         {"redacted", hasPin && !includeSensitive},
         {"source", fixed ? "configured" : "uxplay-event"},
     };
@@ -395,6 +434,11 @@ nlohmann::json AirPlayReceiverHost::StatusSnapshot(bool includeSensitive) const
     std::lock_guard<std::mutex> lock(mutex_);
     const bool running = RuntimeRunningLocked();
     const bool casting = sessionState_ == L"casting";
+    const std::wstring configuredPin =
+        !options_.password.empty() ? options_.password : options_.pin;
+    const bool fixedPin = !configuredPin.empty();
+    const bool hasPin = fixedPin || !currentPinCode_.empty();
+    const std::wstring effectivePin = !currentPinCode_.empty() ? currentPinCode_ : configuredPin;
     return {
         {"receiver", {
             {"role", "receiver"},
@@ -413,11 +457,11 @@ nlohmann::json AirPlayReceiverHost::StatusSnapshot(bool includeSensitive) const
             {"supported", true},
             {"protocol", "airplay"},
             {"required", pinRequired_},
-            {"mode", (!options_.password.empty() || !options_.pin.empty()) ? "fixed-password" : "random-toast"},
+            {"mode", fixedPin ? "fixed-password" : "random-toast"},
             {"visible", pinVisible_},
-            {"hasPinCode", !currentPinCode_.empty()},
-            {"pinCode", includeSensitive && !currentPinCode_.empty() ? nlohmann::json(WideToUtf8(currentPinCode_)) : nlohmann::json(nullptr)},
-            {"redacted", !currentPinCode_.empty() && !includeSensitive},
+            {"hasPinCode", hasPin},
+            {"pinCode", includeSensitive && hasPin ? nlohmann::json(WideToUtf8(effectivePin)) : nlohmann::json(nullptr)},
+            {"redacted", hasPin && !includeSensitive},
         }},
         {"audio", {
             {"enabled", options_.enableAudio},
@@ -562,6 +606,31 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
 }
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+bool AirPlayReceiverHost::ShouldForwardUxPlayLog(int level, const char* message) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (options_.debug) {
+        return true;
+    }
+
+    if (level <= 4) {
+        return true;
+    }
+
+    const std::string_view text(message != nullptr ? message : "");
+    return text.find("DNSSD") != std::string_view::npos ||
+        text.find("dnssd") != std::string_view::npos ||
+        text.find("Initialized server socket") != std::string_view::npos ||
+        text.find("connection request") != std::string_view::npos ||
+        text.find("registered new client") != std::string_view::npos ||
+        text.find("native Windows video window") != std::string_view::npos ||
+        text.find("bound \"") != std::string_view::npos ||
+        text.find("mirror audio starts muted") != std::string_view::npos ||
+        text.find("session started") != std::string_view::npos ||
+        text.find("session stopped") != std::string_view::npos ||
+        text.find("session teardown") != std::string_view::npos;
+}
+
 void AirPlayReceiverHost::HandleUxPlayEvent(const std::wstring& eventName, const std::string& payloadJson)
 {
     Log::Write(L"AirPlay embedded event queued: %s", eventName.c_str());
@@ -569,6 +638,9 @@ void AirPlayReceiverHost::HandleUxPlayEvent(const std::wstring& eventName, const
         std::lock_guard<std::mutex> lock(mutex_);
         if (shutdownRequested_) {
             return;
+        }
+        if (eventName == L"cast.sessionTeardownComplete" && privacyStopAwaitingTeardown_) {
+            privacyStopTeardownCompleted_ = true;
         }
         if (pendingUxPlayEvents_.size() >= 128) {
             pendingUxPlayEvents_.pop_front();
@@ -661,6 +733,17 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
             pinVisible_ = false;
         }
         sourceCoordinator_->Release(CastSource::AirPlay, L"airplay session stopped");
+        NotifyStatusChanged();
+        return;
+    }
+    if (eventName == L"cast.sessionTeardownComplete") {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (sessionState_ == L"stopping") {
+                receiverPhase_ = RuntimeRunningLocked() ? L"ready" : L"stopped";
+                sessionState_ = L"ended";
+            }
+        }
         NotifyStatusChanged();
     }
 }

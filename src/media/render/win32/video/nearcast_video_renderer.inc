@@ -15,6 +15,7 @@ public:
                bool showIdleStatusScreen,
                bool startFullscreen,
                bool allowSurfaceDoubleClickFullscreen,
+               bool traceMediaFrames,
                std::function<bool()> toggleMuted,
                std::function<bool()> isMuted,
                std::function<void(OverlayMode)> onOverlayModeChanged) {
@@ -28,6 +29,8 @@ public:
         _showIdleStatusScreen = showIdleStatusScreen;
         _startFullscreen = startFullscreen;
         _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
+        _traceMediaFrames = traceMediaFrames;
+        _decoder.setTraceMediaFrames(traceMediaFrames);
         _overlayMode.store(overlayMode);
         _toggleMuted = std::move(toggleMuted);
         _isMuted = std::move(isMuted);
@@ -137,6 +140,11 @@ public:
         return _running.load();
     }
 
+    bool hasWindow() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _running.load() && _windowReady && _mainHwnd != nullptr && IsWindow(_mainHwnd);
+    }
+
     void resetDecoder(std::string_view reason) {
         std::lock_guard<std::mutex> lock(_streamMutex);
         _assembler.reset();
@@ -185,6 +193,7 @@ public:
             << " h264FeedMode=" << h264FeedModeName(_feedMode);
         logLine(_log, out.str());
         setStatusText("NearCast video stream opened. Waiting for SPS/keyframe...");
+        requestRaiseWindowOnce();
     }
 
     void onStreamChunk(const StreamPayload& stream) {
@@ -204,7 +213,7 @@ public:
         ++_videoChunkCount;
         if (_feedMode == H264FeedMode::StreamChunk) {
             const auto unit = inspectH264AccessUnit(stream.data);
-            if (shouldLogFrameCount(_videoChunkCount) || unit.keyframe || unit.nalCount == 0) {
+            if (_traceMediaFrames && shouldLogFrameCount(_videoChunkCount)) {
                 std::ostringstream out;
                 out << "renderer video chunk streamId=" << toHexU32(stream.streamId)
                     << " seq=" << stream.seqId
@@ -231,7 +240,7 @@ public:
         }
 
         auto units = _assembler.pushChunk(stream.data);
-        if (shouldLogFrameCount(_videoChunkCount)) {
+        if (_traceMediaFrames && shouldLogFrameCount(_videoChunkCount)) {
             std::ostringstream out;
             out << "renderer video chunk streamId=" << toHexU32(stream.streamId)
                 << " seq=" << stream.seqId
@@ -280,7 +289,7 @@ private:
                            std::uint64_t cursor,
                            std::string_view source) {
         ++_accessUnitCount;
-        if (shouldLogFrameCount(_accessUnitCount)) {
+        if (_traceMediaFrames && shouldLogFrameCount(_accessUnitCount)) {
             std::ostringstream out;
             out << "renderer video sample index=" << _accessUnitCount
                 << " source=" << source
@@ -316,7 +325,7 @@ private:
             if (!_firstDecodedLogged) {
                 _firstDecodedLogged = true;
                 logLine(_log, "first decoded video sample");
-            } else if (shouldLogFrameCount(_decodedSampleCount)) {
+            } else if (_traceMediaFrames && shouldLogFrameCount(_decodedSampleCount)) {
                 logLine(_log, "decoded video samples=" + std::to_string(_decodedSampleCount));
             }
             if (!isDxgiBackedSample(sample)) {
@@ -331,7 +340,7 @@ private:
                 if (!_firstPresentLogged) {
                     _firstPresentLogged = true;
                     logLine(_log, "first present");
-                } else if (shouldLogFrameCount(presented)) {
+                } else if (_traceMediaFrames && shouldLogFrameCount(presented)) {
                     logLine(_log, "presented video frames=" + std::to_string(presented));
                 }
             }
@@ -388,6 +397,42 @@ private:
             ShowWindow(hwnd, SW_MAXIMIZE);
         }
         _controls.updateMaximized(IsZoomed(hwnd));
+    }
+
+    void raiseWindowOnce(HWND hwnd) {
+        if (hwnd == nullptr || !IsWindow(hwnd)) {
+            return;
+        }
+        if (IsIconic(hwnd)) {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        BringWindowToTop(hwnd);
+        SetWindowPos(hwnd,
+                     HWND_TOPMOST,
+                     0,
+                     0,
+                     0,
+                     0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd,
+                     HWND_NOTOPMOST,
+                     0,
+                     0,
+                     0,
+                     0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(hwnd);
+    }
+
+    void requestRaiseWindowOnce() {
+        HWND hwnd = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            hwnd = _mainHwnd;
+        }
+        if (hwnd != nullptr) {
+            PostMessageW(hwnd, kRaiseWindowOnceMessage, 0, 0);
+        }
     }
 
     bool isProductMode() const {
@@ -584,6 +629,9 @@ private:
             self->_controls.setMode(static_cast<OverlayMode>(wParam));
             self->resizeChild();
             return 0;
+        case kRaiseWindowOnceMessage:
+            self->raiseWindowOnce(hwnd);
+            return 0;
         case WM_GETMINMAXINFO:
             if (lParam != 0) {
                 auto* minMaxInfo = reinterpret_cast<MINMAXINFO*>(lParam);
@@ -753,6 +801,7 @@ private:
         resizeChild();
         ShowWindow(mainHwnd, _startFullscreen ? SW_MAXIMIZE : SW_SHOW);
         UpdateWindow(mainHwnd);
+        raiseWindowOnce(mainHwnd);
         logLine(_log, "renderer init: Win32 main/video child windows ready");
 
         MSG message = {};
@@ -916,6 +965,7 @@ private:
     bool _showIdleStatusScreen = true;
     bool _startFullscreen = false;
     bool _allowSurfaceDoubleClickFullscreen = true;
+    bool _traceMediaFrames = false;
     OverlayControls _controls;
     StatsOverlay _stats;
     std::function<bool()> _toggleMuted;

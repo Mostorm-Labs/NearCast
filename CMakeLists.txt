@@ -393,6 +393,7 @@ target_link_libraries(nearcast PRIVATE
     oleaut32
     uuid
     avrt
+    advapi32
     mmdevapi
     propsys
     shell32

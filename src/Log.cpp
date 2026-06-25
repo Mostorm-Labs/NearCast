@@ -336,7 +336,7 @@ void FlushWorkerThread()
             shouldStop = g_flushThreadStop;
         }
 
-        DrainPendingLines(true);
+        DrainPendingLines(shouldStop);
         if (shouldStop) {
             break;
         }

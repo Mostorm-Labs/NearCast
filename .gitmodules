@@ -3,5 +3,5 @@
 	url = https://github.com/Mostorm-Labs/axtp-cpp-runtime.git
 [submodule "third_party/uxplay"]
 	path = third_party/uxplay
-	url = https://github.com/Mostorm-Labs/NearCast-UxPlay.git
+	url = https://gitee.com/auditoryworks_hamedal/UxPlay.git
 	branch = codex/native-window-overlay-embedded

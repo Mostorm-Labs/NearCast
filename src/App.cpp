@@ -14,6 +14,7 @@
 #include "video/SourceReaderD3D11Player.h"
 
 #include <atomic>
+#include <cstdint>
 #include <chrono>
 #include <ctime>
 #include <cwchar>
@@ -24,6 +25,8 @@
 #include <utility>
 #include <vector>
 #include <thread>
+
+#include <shellapi.h>
 
 #include <nlohmann/json.hpp>
 
@@ -259,6 +262,390 @@ void ConfigureAirPlayRuntimeDllSearchPath()
             LogHResult(L"SetEnvironmentVariableW(NEARCAST_DNSSD_DLL)", HResultFromLastError());
         }
     }
+}
+
+class ScopedServiceHandle {
+public:
+    ScopedServiceHandle() = default;
+    explicit ScopedServiceHandle(SC_HANDLE handle) : handle_(handle) {}
+    ~ScopedServiceHandle()
+    {
+        if (handle_ != nullptr) {
+            CloseServiceHandle(handle_);
+        }
+    }
+
+    ScopedServiceHandle(const ScopedServiceHandle&) = delete;
+    ScopedServiceHandle& operator=(const ScopedServiceHandle&) = delete;
+
+    ScopedServiceHandle(ScopedServiceHandle&& other) noexcept : handle_(other.handle_)
+    {
+        other.handle_ = nullptr;
+    }
+
+    ScopedServiceHandle& operator=(ScopedServiceHandle&& other) noexcept
+    {
+        if (this != &other) {
+            if (handle_ != nullptr) {
+                CloseServiceHandle(handle_);
+            }
+            handle_ = other.handle_;
+            other.handle_ = nullptr;
+        }
+        return *this;
+    }
+
+    explicit operator bool() const { return handle_ != nullptr; }
+    SC_HANDLE get() const { return handle_; }
+
+private:
+    SC_HANDLE handle_ = nullptr;
+};
+
+const wchar_t* ServiceStateName(DWORD state)
+{
+    switch (state) {
+    case SERVICE_STOPPED:
+        return L"stopped";
+    case SERVICE_START_PENDING:
+        return L"start-pending";
+    case SERVICE_STOP_PENDING:
+        return L"stop-pending";
+    case SERVICE_RUNNING:
+        return L"running";
+    case SERVICE_CONTINUE_PENDING:
+        return L"continue-pending";
+    case SERVICE_PAUSE_PENDING:
+        return L"pause-pending";
+    case SERVICE_PAUSED:
+        return L"paused";
+    default:
+        return L"unknown";
+    }
+}
+
+bool QueryServiceStatusProcess(SC_HANDLE service, SERVICE_STATUS_PROCESS& status)
+{
+    DWORD bytesNeeded = 0;
+    if (!QueryServiceStatusEx(service,
+                              SC_STATUS_PROCESS_INFO,
+                              reinterpret_cast<LPBYTE>(&status),
+                              sizeof(status),
+                              &bytesNeeded)) {
+        LogHResult(L"QueryServiceStatusEx(Bonjour)", HResultFromLastError());
+        return false;
+    }
+    return true;
+}
+
+DWORD ServiceWaitIntervalMs(DWORD waitHint)
+{
+    DWORD interval = waitHint / 10;
+    if (interval < 250) {
+        interval = 250;
+    }
+    if (interval > 1000) {
+        interval = 1000;
+    }
+    return interval;
+}
+
+bool WaitForServiceRunning(SC_HANDLE service, const wchar_t* serviceName, DWORD timeoutMs)
+{
+    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    DWORD lastState = 0;
+    for (;;) {
+        SERVICE_STATUS_PROCESS status = {};
+        if (!QueryServiceStatusProcess(service, status)) {
+            return false;
+        }
+
+        if (status.dwCurrentState != lastState) {
+            Log::Write(L"AirPlay Bonjour service '%s' state: %s",
+                       serviceName,
+                       ServiceStateName(status.dwCurrentState));
+            lastState = status.dwCurrentState;
+        }
+
+        if (status.dwCurrentState == SERVICE_RUNNING) {
+            return true;
+        }
+        if (status.dwCurrentState == SERVICE_STOPPED) {
+            return false;
+        }
+        if (GetTickCount64() >= deadline) {
+            Log::Write(L"AirPlay Bonjour service '%s' did not reach running state within %u ms.",
+                       serviceName,
+                       timeoutMs);
+            return false;
+        }
+
+        Sleep(ServiceWaitIntervalMs(status.dwWaitHint));
+    }
+}
+
+bool RunElevatedProcessAndWait(const wchar_t* file,
+                               const std::wstring& parameters,
+                               DWORD timeoutMs,
+                               const wchar_t* action,
+                               DWORD& exitCode)
+{
+    exitCode = ERROR_GEN_FAILURE;
+
+    SHELLEXECUTEINFOW execute = {};
+    execute.cbSize = sizeof(execute);
+    execute.fMask = SEE_MASK_NOCLOSEPROCESS;
+    execute.lpVerb = L"runas";
+    execute.lpFile = file;
+    execute.lpParameters = parameters.c_str();
+    execute.nShow = SW_HIDE;
+
+    if (!ShellExecuteExW(&execute)) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_CANCELLED) {
+            Log::Write(L"%s was canceled by the user.", action);
+        } else {
+            LogHResult(action, HRESULT_FROM_WIN32(error));
+        }
+        return false;
+    }
+
+    if (execute.hProcess == nullptr) {
+        Log::Write(L"%s launched without a process handle; continuing with runtime checks.", action);
+        exitCode = ERROR_SUCCESS;
+        return true;
+    }
+
+    const DWORD waitResult = WaitForSingleObject(execute.hProcess, timeoutMs);
+    if (waitResult == WAIT_TIMEOUT) {
+        CloseHandle(execute.hProcess);
+        exitCode = ERROR_TIMEOUT;
+        Log::Write(L"%s did not finish within %u ms; AirPlay startup will continue.", action, timeoutMs);
+        return false;
+    }
+    if (waitResult != WAIT_OBJECT_0) {
+        const HRESULT hr = HResultFromLastError();
+        CloseHandle(execute.hProcess);
+        LogHResult(action, hr);
+        return false;
+    }
+
+    if (!GetExitCodeProcess(execute.hProcess, &exitCode)) {
+        const HRESULT hr = HResultFromLastError();
+        CloseHandle(execute.hProcess);
+        LogHResult(action, hr);
+        return false;
+    }
+    CloseHandle(execute.hProcess);
+
+    Log::Write(L"%s finished with exit code %u.", action, exitCode);
+    return true;
+}
+
+struct BonjourServiceProbe {
+    bool found = false;
+    bool running = false;
+};
+
+BonjourServiceProbe EnsureBonjourServiceByName(SC_HANDLE serviceManager, const wchar_t* serviceName)
+{
+    BonjourServiceProbe probe = {};
+    bool canStart = true;
+    ScopedServiceHandle service(OpenServiceW(serviceManager,
+                                             serviceName,
+                                             SERVICE_QUERY_STATUS | SERVICE_START));
+    if (!service) {
+        const DWORD openError = GetLastError();
+        if (openError == ERROR_SERVICE_DOES_NOT_EXIST) {
+            return probe;
+        }
+
+        canStart = false;
+        service = ScopedServiceHandle(OpenServiceW(serviceManager, serviceName, SERVICE_QUERY_STATUS));
+        if (!service) {
+            if (openError == ERROR_ACCESS_DENIED) {
+                Log::Write(L"AirPlay Bonjour service '%s' exists but cannot be queried by this user.",
+                           serviceName);
+                probe.found = true;
+            } else {
+                LogHResult((std::wstring(L"OpenServiceW(") + serviceName + L")").c_str(),
+                           HRESULT_FROM_WIN32(openError));
+            }
+            return probe;
+        }
+    }
+
+    probe.found = true;
+
+    SERVICE_STATUS_PROCESS status = {};
+    if (!QueryServiceStatusProcess(service.get(), status)) {
+        return probe;
+    }
+
+    Log::Write(L"AirPlay Bonjour service '%s' detected: state=%s",
+               serviceName,
+               ServiceStateName(status.dwCurrentState));
+
+    if (status.dwCurrentState == SERVICE_RUNNING) {
+        probe.running = true;
+        return probe;
+    }
+
+    if (status.dwCurrentState == SERVICE_START_PENDING) {
+        probe.running = WaitForServiceRunning(service.get(), serviceName, 12000);
+        return probe;
+    }
+
+    if (status.dwCurrentState != SERVICE_STOPPED && status.dwCurrentState != SERVICE_PAUSED) {
+        probe.running = WaitForServiceRunning(service.get(), serviceName, 12000);
+        return probe;
+    }
+
+    bool localStartAttempted = false;
+    if (canStart) {
+        if (StartServiceW(service.get(), 0, nullptr)) {
+            localStartAttempted = true;
+            Log::Write(L"AirPlay Bonjour service '%s' start requested.", serviceName);
+        } else {
+            const DWORD startError = GetLastError();
+            if (startError == ERROR_SERVICE_ALREADY_RUNNING) {
+                probe.running = true;
+                return probe;
+            }
+            if (startError == ERROR_ACCESS_DENIED) {
+                canStart = false;
+                Log::Write(L"AirPlay Bonjour service '%s' requires elevation to start.", serviceName);
+            } else {
+                LogHResult((std::wstring(L"StartServiceW(") + serviceName + L")").c_str(),
+                           HRESULT_FROM_WIN32(startError));
+            }
+        }
+    }
+
+    if (!localStartAttempted && !canStart) {
+        const std::wstring params = std::wstring(L"start \"") + serviceName + L"\"";
+        DWORD exitCode = ERROR_GEN_FAILURE;
+        RunElevatedProcessAndWait(L"sc.exe",
+                                  params,
+                                  30000,
+                                  L"Elevated Bonjour service start",
+                                  exitCode);
+    }
+
+    probe.running = WaitForServiceRunning(service.get(), serviceName, 15000);
+    return probe;
+}
+
+std::wstring FindFirstMsiInDirectory(const std::wstring& directory)
+{
+    if (!PathExists(directory, true)) {
+        return {};
+    }
+
+    WIN32_FIND_DATAW findData = {};
+    const std::wstring pattern = JoinPath(directory, L"*.msi");
+    const HANDLE findHandle = FindFirstFileW(pattern.c_str(), &findData);
+    if (findHandle == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+
+    std::wstring result;
+    do {
+        if ((findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            result = JoinPath(directory, findData.cFileName);
+            break;
+        }
+    } while (FindNextFileW(findHandle, &findData));
+
+    FindClose(findHandle);
+    return result;
+}
+
+std::wstring FindBundledBonjourInstaller()
+{
+    const std::wstring bonjourDir = JoinPath(JoinPath(ModuleDirectory(), L"runtime"), L"bonjour");
+    const std::wstring bonjour64 = JoinPath(bonjourDir, L"Bonjour64.msi");
+    if (PathExists(bonjour64, false)) {
+        return bonjour64;
+    }
+
+    const std::wstring bonjour32 = JoinPath(bonjourDir, L"Bonjour.msi");
+    if (PathExists(bonjour32, false)) {
+        return bonjour32;
+    }
+
+    return FindFirstMsiInDirectory(bonjourDir);
+}
+
+bool IsMsiInstallSuccess(DWORD exitCode)
+{
+    return exitCode == ERROR_SUCCESS || exitCode == ERROR_SUCCESS_REBOOT_REQUIRED;
+}
+
+bool EnsureBonjourServiceAvailable()
+{
+    static bool checked = false;
+    static bool available = false;
+    if (checked) {
+        return available;
+    }
+    checked = true;
+
+    Log::Checkpoint(L"AirPlay Bonjour service check");
+
+    ScopedServiceHandle serviceManager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+    if (!serviceManager) {
+        LogHResult(L"OpenSCManagerW(Bonjour)", HResultFromLastError());
+        Log::Write(L"AirPlay discovery may fail because Bonjour service state could not be checked.");
+        return false;
+    }
+
+    bool anyServiceFound = false;
+    for (const wchar_t* serviceName : {L"Bonjour Service", L"mDNSResponder"}) {
+        const BonjourServiceProbe probe = EnsureBonjourServiceByName(serviceManager.get(), serviceName);
+        anyServiceFound = anyServiceFound || probe.found;
+        if (probe.running) {
+            Log::Write(L"AirPlay Bonjour service ready: %s", serviceName);
+            available = true;
+            return true;
+        }
+    }
+
+    if (anyServiceFound) {
+        Log::Write(L"AirPlay Bonjour service is installed but not running; AirPlay discovery may fail.");
+        return false;
+    }
+
+    const std::wstring installer = FindBundledBonjourInstaller();
+    if (installer.empty()) {
+        Log::Write(L"AirPlay Bonjour service is not installed and no bundled installer was found under runtime\\bonjour.");
+        Log::Write(L"AirPlay discovery may fail until Bonjour/mDNSResponder is installed and running.");
+        return false;
+    }
+
+    Log::Write(L"AirPlay Bonjour service is not installed; launching bundled installer: %s", installer.c_str());
+    const std::wstring params = std::wstring(L"/i \"") + installer + L"\" /qn /norestart";
+    DWORD exitCode = ERROR_GEN_FAILURE;
+    const bool installerFinished = RunElevatedProcessAndWait(L"msiexec.exe",
+                                                             params,
+                                                             120000,
+                                                             L"Bonjour installer",
+                                                             exitCode);
+    if (!installerFinished || !IsMsiInstallSuccess(exitCode)) {
+        Log::Write(L"Bonjour installer did not complete successfully; AirPlay discovery may fail.");
+    }
+
+    for (const wchar_t* serviceName : {L"Bonjour Service", L"mDNSResponder"}) {
+        const BonjourServiceProbe probe = EnsureBonjourServiceByName(serviceManager.get(), serviceName);
+        if (probe.running) {
+            Log::Write(L"AirPlay Bonjour service ready after install: %s", serviceName);
+            available = true;
+            return true;
+        }
+    }
+
+    Log::Write(L"Bonjour service is still unavailable after install attempt; AirPlay discovery may fail.");
+    return false;
 }
 #endif
 
@@ -517,6 +904,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         Log::Checkpoint(L"App::Initialize AirPlay source mode");
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
         ConfigureAirPlayRuntimeDllSearchPath();
+        EnsureBonjourServiceAvailable();
 #endif
         airPlayHost_ = std::make_unique<AirPlayReceiverHost>();
         airPlayHost_->SetSourceCoordinator(sourceCoordinator_.get());

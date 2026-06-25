@@ -107,6 +107,12 @@ if ($gstRoot) {
 
 $vcpkgBin = Join-Path $AirPlayPrebuiltRoot "vcpkg\installed\x64-windows\bin"
 $dnssdBin = Join-Path $AirPlayPrebuiltRoot "dnssd\Bin"
+$bonjourRoot = Join-Path $AirPlayPrebuiltRoot "bonjour"
+$bonjourInstaller = $null
+if (Test-Path -LiteralPath $bonjourRoot -PathType Container) {
+    $bonjourInstaller = Get-ChildItem -LiteralPath $bonjourRoot -Filter "*.msi" -File -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+}
 if ($RequireAirPlayRuntime) {
     foreach ($requiredRuntimeDir in @(
         (Join-Path $runtimeRoot "gstreamer\bin"),
@@ -122,9 +128,13 @@ if ($RequireAirPlayRuntime) {
     if (-not (Test-Path -LiteralPath $dnssdBin -PathType Container)) {
         throw "AirPlay runtime packaging requires DNSSD runtime bin: $dnssdBin"
     }
+    if (-not $bonjourInstaller) {
+        Write-Warning "AirPlay runtime packaging did not find a Bonjour installer under $bonjourRoot. Clean machines may need Bonjour installed separately before AirPlay is discoverable."
+    }
 }
 Copy-DirectoryIfExists -Source $vcpkgBin -Destination (Join-Path $runtimeRoot "vcpkg\bin")
 Copy-DirectoryIfExists -Source $dnssdBin -Destination (Join-Path $runtimeRoot "dnssd\Bin")
+Copy-DirectoryIfExists -Source $bonjourRoot -Destination (Join-Path $runtimeRoot "bonjour")
 Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "webview2\runtimes\win-x64\native\WebView2Loader.dll") -Destination (Join-Path $runtimeRoot "webview2\WebView2Loader.dll")
 Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "manifest.json") -Destination (Join-Path $runtimeRoot "airplay-deps-manifest.json")
 
@@ -140,8 +150,10 @@ probing and crash dump setup.
 
 Bonjour/DNS-SD note:
   This package includes dnssd.dll when the AirPlay dependency bundle provides it.
-  AirPlay discovery can still require a working Bonjour/mDNSResponder service on
-  Windows. The MSI installer is responsible for handling that service explicitly.
+  If runtime\bonjour contains a Bonjour MSI, nearcast.exe checks the local
+  Bonjour/mDNSResponder service before starting AirPlay, starts it when stopped,
+  and installs it once when missing. Existing Bonjour installations are reused
+  across NearCast updates.
 '@
 Set-Content -LiteralPath (Join-Path $packageDir "PACKAGE_README.txt") -Value $packageReadme -Encoding ASCII
 

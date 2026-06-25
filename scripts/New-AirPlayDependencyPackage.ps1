@@ -4,6 +4,8 @@ param(
     [string]$VcpkgRoot = "",
     [string]$VcpkgTriplet = "x64-windows",
     [string]$DnssdRoot = "",
+    [string]$BonjourRoot = "",
+    [string]$BonjourInstaller = "",
     [string]$WebView2Root = "",
     [string]$OutputPath = "",
     [string]$PackageName = "nearcast-airplay-deps-windows-x64",
@@ -134,6 +136,43 @@ if ([string]::IsNullOrWhiteSpace($dnssd) -or -not (Test-Path -LiteralPath (Join-
     throw "DNSSD/Bonjour SDK root was not found or is missing Include\dns_sd.h."
 }
 
+$bonjourRoot = Get-FirstExistingDirectory -Candidates @(
+    $BonjourRoot,
+    $env:NEARCAST_BONJOUR_ROOT,
+    "D:\GitDeps\bonjour",
+    "D:\GitDeps\dnssd",
+    "C:\Program Files\Bonjour"
+)
+$bonjourInstallerPath = ""
+$bonjourInstallerCandidates = @($BonjourInstaller)
+if ($bonjourRoot) {
+    $bonjourInstallerCandidates += @(
+        (Join-Path $bonjourRoot "Bonjour64.msi"),
+        (Join-Path $bonjourRoot "Bonjour.msi")
+    )
+}
+$bonjourInstallerCandidates += @(
+    "D:\GitDeps\Bonjour64.msi",
+    "D:\GitDeps\bonjour\Bonjour64.msi",
+    "D:\GitDeps\dnssd\Bonjour64.msi"
+)
+foreach ($candidate in $bonjourInstallerCandidates) {
+    if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        $bonjourInstallerPath = (Resolve-Path -LiteralPath $candidate).ProviderPath
+        break
+    }
+}
+if ([string]::IsNullOrWhiteSpace($bonjourInstallerPath) -and $bonjourRoot) {
+    $installerCandidate = Get-ChildItem -LiteralPath $bonjourRoot -Filter "*.msi" -File -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($installerCandidate) {
+        $bonjourInstallerPath = $installerCandidate.FullName
+    }
+}
+if ([string]::IsNullOrWhiteSpace($bonjourInstallerPath)) {
+    Write-Warning "Bonjour installer was not found. Pass -BonjourInstaller to make clean Windows machines auto-install Bonjour for AirPlay discovery."
+}
+
 $webview2Candidates = @($WebView2Root)
 if ($env:USERPROFILE) {
     $webview2Candidates += @(Get-ChildItem -Path (Join-Path $env:USERPROFILE ".nuget\packages\microsoft.web.webview2") -Directory -ErrorAction SilentlyContinue |
@@ -221,6 +260,10 @@ try {
     Copy-DirectoryIfExists -Source (Join-Path $dnssd "Lib") -Destination (Join-Path $dnssdOut "Lib")
     Copy-DirectoryIfExists -Source (Join-Path $dnssd "Bin") -Destination (Join-Path $dnssdOut "Bin")
 
+    if (-not [string]::IsNullOrWhiteSpace($bonjourInstallerPath)) {
+        Copy-FileIfExists -Source $bonjourInstallerPath -DestinationDirectory (Join-Path $payloadRoot "bonjour")
+    }
+
     $webview2Out = Join-Path $payloadRoot "webview2\build\native\include"
     Copy-DirectoryIfExists -Source $webview2Include -Destination $webview2Out
     $webview2Loader = Join-Path $webview2 "runtimes\win-x64\native\WebView2Loader.dll"
@@ -240,6 +283,7 @@ try {
             gstreamer = $gstreamer
             vcpkg = $vcpkgInstalled
             dnssd = $dnssd
+            bonjourInstaller = $bonjourInstallerPath
             webview2 = $webview2
         }
     }

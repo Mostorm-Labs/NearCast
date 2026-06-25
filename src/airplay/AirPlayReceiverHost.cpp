@@ -208,17 +208,30 @@ void AirPlayReceiverHost::DestroyRuntimeOutsideLock(std::unique_ptr<UxPlayRuntim
     Log::Write(L"UxPlay runtime stopped with code %d.", runtime->ExitCode());
 }
 
+bool AirPlayReceiverHost::ActiveSessionLocked() const
+{
+    return receiverPhase_ == L"authenticating" ||
+        receiverPhase_ == L"rendering" ||
+        sessionState_ == L"waitingForPassword" ||
+        sessionState_ == L"casting" ||
+        !sessionId_.empty();
+}
+
 HRESULT AirPlayReceiverHost::StopCurrentSessionOnRunThread(std::wstring_view reason)
 {
     const std::wstring reasonText(reason);
     UxPlayRuntime* runtime = nullptr;
+    bool waitForTeardown = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!runtime_) {
             return S_OK;
         }
+        waitForTeardown = ActiveSessionLocked();
         receiverPhase_ = L"stopping";
         sessionState_ = L"stopping";
+        privacyStopAwaitingTeardown_ = waitForTeardown;
+        privacyStopTeardownCompleted_ = false;
         runtime = runtime_.get();
     }
 
@@ -228,6 +241,25 @@ HRESULT AirPlayReceiverHost::StopCurrentSessionOnRunThread(std::wstring_view rea
     Log::Write(L"AirPlay StopCurrentSession requested hr=0x%08X reason=%s",
         static_cast<unsigned int>(hr),
         reasonText.c_str());
+    if (FAILED(hr) || !waitForTeardown) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        privacyStopAwaitingTeardown_ = false;
+        privacyStopTeardownCompleted_ = false;
+        return hr;
+    }
+
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!restartCv_.wait_for(lock, std::chrono::seconds(10), [this]() {
+            return privacyStopTeardownCompleted_ || shutdownRequested_;
+        })) {
+        Log::Write(L"AirPlay StopCurrentSession timed out waiting for UxPlay renderer teardown.");
+        privacyStopAwaitingTeardown_ = false;
+        privacyStopTeardownCompleted_ = false;
+        return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    }
+    privacyStopAwaitingTeardown_ = false;
+    privacyStopTeardownCompleted_ = false;
+    Log::Write(L"AirPlay StopCurrentSession observed UxPlay renderer teardown complete.");
     return hr;
 }
 #endif
@@ -343,7 +375,7 @@ HRESULT AirPlayReceiverHost::ForceStopForPrivacy(std::wstring_view reason)
     restartCv_.notify_all();
 
     std::unique_lock<std::mutex> lock(mutex_);
-    if (!restartCv_.wait_for(lock, std::chrono::seconds(8), [this]() {
+    if (!restartCv_.wait_for(lock, std::chrono::seconds(12), [this]() {
             return privacyStopCompleted_ || shutdownRequested_;
         })) {
         Log::Write(L"AirPlay ForceStopForPrivacy timed out waiting for supervisor stop.");
@@ -570,6 +602,9 @@ void AirPlayReceiverHost::HandleUxPlayEvent(const std::wstring& eventName, const
         if (shutdownRequested_) {
             return;
         }
+        if (eventName == L"cast.sessionTeardownComplete" && privacyStopAwaitingTeardown_) {
+            privacyStopTeardownCompleted_ = true;
+        }
         if (pendingUxPlayEvents_.size() >= 128) {
             pendingUxPlayEvents_.pop_front();
         }
@@ -661,6 +696,17 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
             pinVisible_ = false;
         }
         sourceCoordinator_->Release(CastSource::AirPlay, L"airplay session stopped");
+        NotifyStatusChanged();
+        return;
+    }
+    if (eventName == L"cast.sessionTeardownComplete") {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (sessionState_ == L"stopping") {
+                receiverPhase_ = RuntimeRunningLocked() ? L"ready" : L"stopped";
+                sessionState_ = L"ended";
+            }
+        }
         NotifyStatusChanged();
     }
 }

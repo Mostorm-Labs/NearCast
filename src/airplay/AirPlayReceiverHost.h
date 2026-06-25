@@ -57,6 +57,7 @@ private:
     void DestroyRuntimeOutsideLock(std::unique_ptr<UxPlayRuntime> runtime);
     void ProcessUxPlayEvent(const PendingUxPlayEvent& event);
     HRESULT StopCurrentSessionOnRunThread(std::wstring_view reason);
+    bool ActiveSessionLocked() const;
 #endif
 
     AirPlayAppOptions options_;
@@ -78,6 +79,8 @@ private:
     std::wstring pendingAirPlayName_;
     bool privacyStopRequested_ = false;
     bool privacyStopCompleted_ = false;
+    bool privacyStopAwaitingTeardown_ = false;
+    bool privacyStopTeardownCompleted_ = false;
     HRESULT privacyStopResult_ = S_OK;
     std::wstring privacyStopReason_;
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)

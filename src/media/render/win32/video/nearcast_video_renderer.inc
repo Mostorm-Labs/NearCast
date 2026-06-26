@@ -16,6 +16,7 @@ public:
                bool startFullscreen,
                bool allowSurfaceDoubleClickFullscreen,
                bool traceMediaFrames,
+               std::uint32_t maxPresentFps,
                std::function<bool()> toggleMuted,
                std::function<bool()> isMuted,
                std::function<void(OverlayMode)> onOverlayModeChanged) {
@@ -30,6 +31,9 @@ public:
         _startFullscreen = startFullscreen;
         _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
         _traceMediaFrames = traceMediaFrames;
+        _maxPresentFps = maxPresentFps;
+        _presentBudget = 0.0;
+        _lastPresentBudgetUpdate = {};
         _decoder.setTraceMediaFrames(traceMediaFrames);
         _overlayMode.store(overlayMode);
         _toggleMuted = std::move(toggleMuted);
@@ -131,6 +135,8 @@ public:
         _hasLastSurfaceClick = false;
         _surfaceMouseDown = false;
         _surfaceMouseMoved = false;
+        _presentBudget = 0.0;
+        _lastPresentBudgetUpdate = {};
         _mainHwnd = nullptr;
         _videoHwnd = nullptr;
         _windowReady = false;
@@ -190,6 +196,9 @@ public:
         _accessUnitCount = 0;
         _decodedSampleCount = 0;
         _presentCount.store(0);
+        _presentSkippedCount = 0;
+        _presentBudget = 0.0;
+        _lastPresentBudgetUpdate = {};
         _hasPresentedVideo.store(false);
         std::ostringstream out;
         out << "renderer init: video stream opened streamId=" << toHexU32(info.streamId)
@@ -335,7 +344,8 @@ private:
         if (!_decoder.initialize(_presenter.deviceManager(), _width, _height)) {
             return;
         }
-        _decoder.processAccessUnit(bytes, cursor, [this](IMFSample* sample) {
+        const bool keyframe = unit.keyframe;
+        _decoder.processAccessUnit(bytes, cursor, [this, keyframe](IMFSample* sample) {
             ++_decodedSampleCount;
             if (!_firstDecodedLogged) {
                 _firstDecodedLogged = true;
@@ -349,6 +359,9 @@ private:
                         "DXVA/NV12");
                 return;
             }
+            if (!shouldPresentSample(keyframe)) {
+                return;
+            }
             if (_presenter.present(sample, _width, _height)) {
                 const auto presented = _presentCount.fetch_add(1) + 1;
                 _hasPresentedVideo.store(true);
@@ -360,6 +373,40 @@ private:
                 }
             }
         });
+    }
+
+    bool shouldPresentSample(bool keyframe) {
+        if (_maxPresentFps == 0) {
+            return true;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (_lastPresentBudgetUpdate == std::chrono::steady_clock::time_point{}) {
+            _lastPresentBudgetUpdate = now;
+            _presentBudget = 1.0;
+        } else {
+            const auto elapsed =
+                std::chrono::duration<double>(now - _lastPresentBudgetUpdate).count();
+            _lastPresentBudgetUpdate = now;
+            _presentBudget =
+                std::min(1.0, _presentBudget + elapsed * static_cast<double>(_maxPresentFps));
+        }
+
+        if (keyframe || _presentBudget >= 1.0) {
+            if (!keyframe) {
+                _presentBudget -= 1.0;
+            } else {
+                _presentBudget = std::min(_presentBudget, 1.0);
+            }
+            return true;
+        }
+        ++_presentSkippedCount;
+        if (_traceMediaFrames && shouldLogFrameCount(_presentSkippedCount)) {
+            logLine(_log,
+                    "renderer video present skipped by fps cap skipped=" +
+                        std::to_string(_presentSkippedCount) +
+                        " maxFps=" + std::to_string(_maxPresentFps));
+        }
+        return false;
     }
 
     void requestStopCasting() {
@@ -981,6 +1028,9 @@ private:
     bool _startFullscreen = false;
     bool _allowSurfaceDoubleClickFullscreen = true;
     bool _traceMediaFrames = false;
+    std::uint32_t _maxPresentFps = 0;
+    double _presentBudget = 0.0;
+    std::chrono::steady_clock::time_point _lastPresentBudgetUpdate{};
     OverlayControls _controls;
     StatsOverlay _stats;
     std::function<bool()> _toggleMuted;
@@ -1011,6 +1061,7 @@ private:
     std::uint64_t _videoChunkCount = 0;
     std::uint64_t _accessUnitCount = 0;
     std::uint64_t _decodedSampleCount = 0;
+    std::uint64_t _presentSkippedCount = 0;
     std::uint32_t _lastLoggedSpsWidth = 0;
     std::uint32_t _lastLoggedSpsHeight = 0;
     std::uint32_t _lastLoggedSpsCodedWidth = 0;

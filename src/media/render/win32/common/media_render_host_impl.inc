@@ -110,6 +110,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             << " startFullscreen=" << (_options.startFullscreen ? "true" : "false")
             << " muteOnStreamOpen=" << (_options.muteOnStreamOpen ? "true" : "false")
             << " doubleClickFullscreen=" << (_options.allowSurfaceDoubleClickFullscreen ? "enabled" : "disabled")
+            << " maxVideoPresentFps=" << _options.maxVideoPresentFps
             << " mediaTrace=" << (_options.traceMediaFrames ? "enabled" : "disabled")
             << " audio=" << (_options.enableAudio ? "enabled" : "disabled")
             << " muted=" << (_muted.load() ? "true" : "false");
@@ -126,6 +127,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
                            _options.startFullscreen,
                            _options.allowSurfaceDoubleClickFullscreen,
                            _options.traceMediaFrames,
+                           _options.maxVideoPresentFps,
                            [this]() { return toggleMuted(); },
                            [this]() { return isMuted(); },
                            [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {
@@ -264,6 +266,7 @@ bool MediaRenderHost::ensureRendererRunning() {
                        _options.startFullscreen,
                        _options.allowSurfaceDoubleClickFullscreen,
                        _options.traceMediaFrames,
+                       _options.maxVideoPresentFps,
                        [this]() { return toggleMuted(); },
                        [this]() { return isMuted(); },
                        [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {

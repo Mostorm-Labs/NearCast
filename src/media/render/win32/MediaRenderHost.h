@@ -52,6 +52,7 @@ struct MediaRenderHostOptions {
     bool muteOnStreamOpen = true;
     bool allowSurfaceDoubleClickFullscreen = true;
     bool traceMediaFrames = false;
+    std::uint32_t maxVideoPresentFps = 0;
 };
 
 class NearcastVideoRenderer;

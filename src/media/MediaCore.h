@@ -49,7 +49,7 @@ struct MediaCoreStats {
 
 struct MediaCoreOptions {
     std::uint32_t initialBufferMs = 120;
-    std::uint32_t lateDropMs = 500;
+    std::uint32_t lateDropMs = 1200;
     std::uint32_t lateKeyframeRebaseMaxMs = 2000;
     std::uint32_t maxFutureWaitMs = 250;
     std::uint32_t maxVideoFrames = 32;

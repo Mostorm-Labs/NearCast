@@ -250,8 +250,19 @@ public:
             return false;
         }
 
-        RECT dest = {};
-        GetClientRect(_hwnd, &dest);
+        RECT client = {};
+        GetClientRect(_hwnd, &client);
+        const UINT targetWidth =
+            std::max<UINT>(1, static_cast<UINT>(client.right - client.left));
+        const UINT targetHeight =
+            std::max<UINT>(1, static_cast<UINT>(client.bottom - client.top));
+        const RECT dest =
+            calculateAspectFitRect(visibleWidth, visibleHeight, targetWidth, targetHeight);
+        if (rectNeedsLetterboxClear(dest, targetWidth, targetHeight) &&
+            _renderTargetView != nullptr) {
+            constexpr float black[] = {0.0f, 0.0f, 0.0f, 1.0f};
+            _context->ClearRenderTargetView(_renderTargetView.Get(), black);
+        }
         const RECT source = {
             0,
             0,
@@ -265,6 +276,15 @@ public:
         stream.PastFrames = 0;
         stream.FutureFrames = 0;
         stream.pInputSurface = inputView.Get();
+        const RECT output = {
+            0,
+            0,
+            static_cast<LONG>(targetWidth),
+            static_cast<LONG>(targetHeight),
+        };
+        _videoContext->VideoProcessorSetOutputTargetRect(_processor.Get(), TRUE, &output);
+        _videoContext->VideoProcessorSetStreamFrameFormat(
+            _processor.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
         _videoContext->VideoProcessorSetStreamSourceRect(_processor.Get(), 0, TRUE, &source);
         _videoContext->VideoProcessorSetStreamDestRect(_processor.Get(), 0, TRUE, &dest);
         hr = _videoContext->VideoProcessorBlt(_processor.Get(), _outputView.Get(), 0, 1, &stream);
@@ -279,10 +299,47 @@ public:
     }
 
 private:
+    static RECT calculateAspectFitRect(UINT sourceWidth,
+                                       UINT sourceHeight,
+                                       UINT targetWidth,
+                                       UINT targetHeight) {
+        RECT rect = {};
+        if (sourceWidth == 0 || sourceHeight == 0 || targetWidth == 0 || targetHeight == 0) {
+            return rect;
+        }
+
+        const double scaleX = static_cast<double>(targetWidth) / static_cast<double>(sourceWidth);
+        const double scaleY = static_cast<double>(targetHeight) / static_cast<double>(sourceHeight);
+        const double scale = std::min(scaleX, scaleY);
+        const LONG width = std::min<LONG>(
+            static_cast<LONG>(targetWidth),
+            std::max<LONG>(1, static_cast<LONG>(
+                                   std::lround(static_cast<double>(sourceWidth) * scale))));
+        const LONG height = std::min<LONG>(
+            static_cast<LONG>(targetHeight),
+            std::max<LONG>(1, static_cast<LONG>(
+                                   std::lround(static_cast<double>(sourceHeight) * scale))));
+        const LONG left = (static_cast<LONG>(targetWidth) - width) / 2;
+        const LONG top = (static_cast<LONG>(targetHeight) - height) / 2;
+
+        rect.left = left;
+        rect.top = top;
+        rect.right = left + width;
+        rect.bottom = top + height;
+        return rect;
+    }
+
+    static bool rectNeedsLetterboxClear(const RECT& dest, UINT targetWidth, UINT targetHeight) {
+        return dest.left > 0 || dest.top > 0 ||
+               dest.right < static_cast<LONG>(targetWidth) ||
+               dest.bottom < static_cast<LONG>(targetHeight);
+    }
+
     void resetLocked() {
         _processor.Reset();
         _processorEnumerator.Reset();
         _outputView.Reset();
+        _renderTargetView.Reset();
         _swapChain.Reset();
         _videoContext.Reset();
         _videoDevice.Reset();
@@ -314,6 +371,7 @@ private:
         _processor.Reset();
         _processorEnumerator.Reset();
         _outputView.Reset();
+        _renderTargetView.Reset();
         _outputViewWidth = 0;
         _outputViewHeight = 0;
         HRESULT hr = _swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
@@ -335,6 +393,7 @@ private:
         _processor.Reset();
         _processorEnumerator.Reset();
         _outputView.Reset();
+        _renderTargetView.Reset();
         _outputViewWidth = 0;
         _outputViewHeight = 0;
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC content = {};
@@ -357,6 +416,7 @@ private:
         if (failed(hr, _log, "CreateVideoProcessor")) {
             return false;
         }
+        configureVideoProcessorLocked();
         _inputWidth = inputWidth;
         _inputHeight = inputHeight;
         std::ostringstream out;
@@ -366,12 +426,43 @@ private:
         return true;
     }
 
+    void configureVideoProcessorLocked() {
+        if (_processor == nullptr || _videoContext == nullptr) {
+            return;
+        }
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE inputColor = {};
+        inputColor.Usage = 0; // Playback video.
+        inputColor.RGB_Range = 0;
+        inputColor.YCbCr_Matrix = 1; // BT.709 for 1080p HID streams.
+        inputColor.YCbCr_xvYCC = 0;
+        inputColor.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE outputColor = {};
+        outputColor.Usage = 0;
+        outputColor.RGB_Range = 0; // Full-range RGB output.
+        outputColor.YCbCr_Matrix = 1;
+        outputColor.YCbCr_xvYCC = 0;
+        outputColor.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+
+        _videoContext->VideoProcessorSetStreamAutoProcessingMode(_processor.Get(), 0, FALSE);
+        _videoContext->VideoProcessorSetStreamColorSpace(_processor.Get(), 0, &inputColor);
+        _videoContext->VideoProcessorSetOutputColorSpace(_processor.Get(), &outputColor);
+
+        D3D11_VIDEO_COLOR background = {};
+        background.RGBA.A = 1.0f;
+        _videoContext->VideoProcessorSetOutputBackgroundColor(_processor.Get(), FALSE, &background);
+        logLine(_log,
+                "renderer init: D3D11 video processor auto processing disabled; "
+                "colorSpace=input BT.709 limited, output RGB full");
+    }
+
     bool ensureOutputViewLocked() {
         if (_outputView != nullptr && _outputViewWidth == _outputWidth &&
-            _outputViewHeight == _outputHeight) {
+            _outputViewHeight == _outputHeight && _renderTargetView != nullptr) {
             return true;
         }
         _outputView.Reset();
+        _renderTargetView.Reset();
 
         ComPtr<ID3D11Texture2D> backBuffer;
         HRESULT hr = _swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
@@ -385,6 +476,10 @@ private:
         hr = _videoDevice->CreateVideoProcessorOutputView(
             backBuffer.Get(), _processorEnumerator.Get(), &outputViewDesc, &_outputView);
         if (failed(hr, _log, "CreateVideoProcessorOutputView")) {
+            return false;
+        }
+        hr = _device->CreateRenderTargetView(backBuffer.Get(), nullptr, &_renderTargetView);
+        if (failed(hr, _log, "CreateRenderTargetView(video back buffer)")) {
             return false;
         }
         _outputViewWidth = _outputWidth;
@@ -412,6 +507,7 @@ private:
     ComPtr<ID3D11VideoProcessorEnumerator> _processorEnumerator;
     ComPtr<ID3D11VideoProcessor> _processor;
     ComPtr<ID3D11VideoProcessorOutputView> _outputView;
+    ComPtr<ID3D11RenderTargetView> _renderTargetView;
 };
 
 class H264MftDecoder {
@@ -555,6 +651,8 @@ private:
         outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
         outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
         outputType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        outputType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+        outputType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
         if (_width != 0 && _height != 0) {
             MFSetAttributeSize(outputType.Get(), MF_MT_FRAME_SIZE, _width, _height);
         }

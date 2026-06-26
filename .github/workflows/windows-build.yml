@@ -37,11 +37,19 @@ jobs:
           if ($exitCode -ne 0) {
             Write-Warning "Default submodule checkout failed; retrying UxPlay through the GitHub CI mirror."
             git config --global url."https://github.com/Mostorm-Labs/NearCast-UxPlay.git".insteadOf "https://gitee.com/auditoryworks_hamedal/UxPlay.git"
-            git submodule update --init --recursive third_party/axtp-cpp-runtime third_party/uxplay
+            git submodule update --init --recursive --force third_party/axtp-cpp-runtime third_party/uxplay
             $exitCode = $LASTEXITCODE
           }
           if ($exitCode -ne 0) {
             exit $exitCode
+          }
+          foreach ($requiredPath in @(
+            "third_party/axtp-cpp-runtime/CMakeLists.txt",
+            "third_party/uxplay/uxplay.cpp"
+          )) {
+            if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
+              throw "Submodule checkout is incomplete: $requiredPath"
+            }
           }
 
       - name: Restore AirPlay dependencies

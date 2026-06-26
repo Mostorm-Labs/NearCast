@@ -749,6 +749,10 @@ struct HidAxtpRuntimeHost::Impl {
 
     void LogHidOpenOptions(const axtp::HidTransportOptions& hidOptions, std::string_view reason) const
     {
+        const auto inputReportSizeText =
+            hidOptions.inputReportSize == 0 ? std::string("auto") : std::to_string(hidOptions.inputReportSize);
+        const auto outputReportSizeText =
+            hidOptions.outputReportSize == 0 ? std::string("auto") : std::to_string(hidOptions.outputReportSize);
         std::ostringstream openLog;
         openLog << "Opening HID AXTP reason=" << reason
                 << " path=" << hidOptions.devicePath
@@ -758,8 +762,8 @@ struct HidAxtpRuntimeHost::Impl {
                 << " usage=" << axtp::mediahost::toHexU32(options.usage)
                 << " reportId=0x" << std::hex << std::uppercase << options.reportId
                 << std::dec
-                << " inputReportSize=" << options.inputReportSize
-                << " outputReportSize=" << options.outputReportSize
+                << " inputReportSize=" << inputReportSizeText
+                << " outputReportSize=" << outputReportSizeText
                 << " readBufferSize=" << options.readBufferSize
                 << " writeTimeoutMs=" << hidOptions.writeTimeoutMs;
         LogUtf8(openLog.str());
@@ -865,9 +869,6 @@ struct HidAxtpRuntimeHost::Impl {
         auto hidOptions = BuildHidTransportOptions();
         LogHidOpenOptions(hidOptions, reasonText);
         transport = std::make_unique<axtp::HidTransport>(hidOptions);
-        endpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*broker);
-        endpoint->attachTransport(*transport);
-
         transport->open();
         if (!transport->isOpen()) {
             LogUtf8("HID NA20 open failed reason=" + reasonText + "; waiting for device arrival");
@@ -880,6 +881,18 @@ struct HidAxtpRuntimeHost::Impl {
             SetState(HidRuntimeState::DeviceWaiting, "open failed reason=" + reasonText);
             return false;
         }
+        const auto& activeHidOptions = transport->options();
+        {
+            std::ostringstream negotiated;
+            negotiated << "HID AXTP report size negotiated reason=" << reasonText
+                       << " inputReportSize=" << activeHidOptions.inputReportSize
+                       << " outputReportSize=" << activeHidOptions.outputReportSize
+                       << " readBufferSize=" << activeHidOptions.readBufferSize
+                       << " preferredFrameSize=" << transport->profile().preferredFrameSize;
+            LogUtf8(negotiated.str());
+        }
+        endpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*broker);
+        endpoint->attachTransport(*transport);
         SetState(HidRuntimeState::TransportOpen, "reason=" + reasonText);
 
         SetState(HidRuntimeState::SessionOpening, "app-ready reason=" + reasonText);

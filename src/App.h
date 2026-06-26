@@ -37,8 +37,8 @@ struct HidAppOptions {
     UINT32 usagePage = 0x0081;
     UINT32 usage = 0;
     UINT32 reportId = 0x05;
-    UINT32 inputReportSize = 255;
-    UINT32 outputReportSize = 255;
+    UINT32 inputReportSize = 0;
+    UINT32 outputReportSize = 0;
     UINT32 readBufferSize = 4096;
     UINT32 maxReportsPerPoll = 32;
     UINT32 timeoutMs = 5000;

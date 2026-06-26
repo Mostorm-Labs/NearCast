@@ -469,7 +469,7 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
 
 ### 10.2 `cast.setRenderFps`
 
-`CastSetRenderFpsParams` required 字段是 `fps`。NearCast 当前支持对 HID 渲染器动态生效，不需要重启进程、HID 会话或渲染窗口；AirPlay 仍由 UxPlay native window 渲染，调用时返回 `NOT_SUPPORTED`。`fps=0` 表示取消上限，当前实现接受范围是 `0..240`。
+`CastSetRenderFpsParams` required 字段是 `fps`。NearCast 当前支持对 HID 渲染器动态生效，不需要重启进程、HID 会话或渲染窗口；AirPlay 仍由 UxPlay native window 渲染，调用时返回 `NOT_SUPPORTED`。`fps=0` 表示取消上限，当前实现接受范围是 `0..240`。启动时可以用 `--fps-cap <0..240>` 或 `--hid-fps-cap <0..240>` 设置 HID 初始 `targetRenderFps`；进程运行后，本接口会覆盖当前 cap。
 
 ```json
 {
@@ -677,7 +677,7 @@ Invoke-Cast "cast.getFlowControlState" @{ source="hid" }
 实际结果：
 
 - `hello.d.axtpVersion` 返回 `0.11.0`。
-- 初始 `targetRenderFps=25`。
+- 默认初始 `targetRenderFps=25`；若启动时传入 `--fps-cap 30`，初始快照应为 `30`。
 - `cast.setRenderFps({"source":"hid","fps":10})` 返回 `status.code=0`，响应 `targetRenderFps=10`。
 - 随后的 `cast.getFlowControlState({"source":"hid"})` 返回 `targetRenderFps=10`。
 - `fps=0` 返回 `status.code=0`，响应 `targetRenderFps=0`，表示取消 present FPS cap。

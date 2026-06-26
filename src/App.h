@@ -45,6 +45,7 @@ struct HidAppOptions {
     UINT32 websocketPort = 7010;
     UINT32 audioSampleRate = 48000;
     UINT32 audioChannels = 1;
+    UINT32 renderFpsCap = 25;
     bool enableVideo = true;
     bool enableAudio = true;
     bool startMuted = true;

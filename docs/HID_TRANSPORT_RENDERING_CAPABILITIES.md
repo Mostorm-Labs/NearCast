@@ -92,6 +92,7 @@ I-frame protection:
 Runtime control:
 
 - The HID render cap defaults to `maxVideoPresentFps = 25`.
+- `--fps-cap <0..240>` or `--hid-fps-cap <0..240>` can set the startup cap.
 - `cast.setRenderFps` can change the cap dynamically at runtime for HID.
 - `fps=0` means uncapped; accepted range is `0..240`.
 - Changing the cap updates the active renderer and resets the present limiter, without reopening the HID session, decoder, or window.
@@ -101,7 +102,7 @@ Practical conclusion:
 
 - Receiving mixed source frame rates is supported.
 - Rendering at a product-defined cap is supported.
-- The default cap is 25fps for HID and can be changed through `cast.setRenderFps`.
+- The default cap is 25fps for HID, can be set at startup through `--fps-cap`, and can be changed through `cast.setRenderFps`.
 - I-frames are protected in both queue scheduling and render FPS limiting paths.
 
 ## 3. Product Diagnostics for Slow or Abnormal Stages

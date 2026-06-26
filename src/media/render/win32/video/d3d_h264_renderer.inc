@@ -621,7 +621,7 @@ public:
             ++_notAcceptingCount;
             logLine(_log,
                     "H264 decoder input backpressure: MF_E_NOTACCEPTING, draining output");
-            drainOutput(onSample);
+            drainOutput(cursor, onSample);
             hr = _decoder->ProcessInput(0, sample.Get(), 0);
         }
         if (FAILED(hr)) {
@@ -631,7 +631,7 @@ public:
         if (logInput) {
             logLine(_log, "H264 decoder input accepted index=" + std::to_string(_inputCount));
         }
-        drainOutput(std::forward<Callback>(onSample));
+        drainOutput(cursor, std::forward<Callback>(onSample));
     }
 
 private:
@@ -677,7 +677,17 @@ private:
         return true;
     }
 
-    template <typename Callback> void drainOutput(Callback&& onSample) {
+    static std::uint64_t sampleCursorUs(IMFSample* sample, std::uint64_t fallbackCursorUs) {
+        LONGLONG sampleTime = 0;
+        if (sample != nullptr && SUCCEEDED(sample->GetSampleTime(&sampleTime)) &&
+            sampleTime >= 0) {
+            return static_cast<std::uint64_t>(sampleTime / 10);
+        }
+        return fallbackCursorUs;
+    }
+
+    template <typename Callback>
+    void drainOutput(std::uint64_t fallbackCursorUs, Callback&& onSample) {
         if (!_outputTypeSet) {
             return;
         }
@@ -746,7 +756,7 @@ private:
                         << " transformStatus=0x" << status;
                     logLine(_log, out.str());
                 }
-                onSample(output.pSample);
+                onSample(output.pSample, sampleCursorUs(output.pSample, fallbackCursorUs));
                 if (!callerProvidesSample) {
                     output.pSample->Release();
                     output.pSample = nullptr;

@@ -32,8 +32,7 @@ public:
         _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
         _traceMediaFrames = traceMediaFrames;
         _maxPresentFps = maxPresentFps;
-        _presentBudget = 0.0;
-        _lastPresentBudgetUpdate = {};
+        resetPresentLimiter();
         _decoder.setTraceMediaFrames(traceMediaFrames);
         _overlayMode.store(overlayMode);
         _toggleMuted = std::move(toggleMuted);
@@ -135,8 +134,7 @@ public:
         _hasLastSurfaceClick = false;
         _surfaceMouseDown = false;
         _surfaceMouseMoved = false;
-        _presentBudget = 0.0;
-        _lastPresentBudgetUpdate = {};
+        resetPresentLimiter();
         _mainHwnd = nullptr;
         _videoHwnd = nullptr;
         _windowReady = false;
@@ -197,8 +195,8 @@ public:
         _decodedSampleCount = 0;
         _presentCount.store(0);
         _presentSkippedCount = 0;
-        _presentBudget = 0.0;
-        _lastPresentBudgetUpdate = {};
+        _keyframeCursors.clear();
+        resetPresentLimiter();
         _hasPresentedVideo.store(false);
         std::ostringstream out;
         out << "renderer init: video stream opened streamId=" << toHexU32(info.streamId)
@@ -345,7 +343,14 @@ private:
             return;
         }
         const bool keyframe = unit.keyframe;
-        _decoder.processAccessUnit(bytes, cursor, [this, keyframe](IMFSample* sample) {
+        if (keyframe) {
+            _keyframeCursors.push_back(cursor);
+            while (_keyframeCursors.size() > 8) {
+                _keyframeCursors.pop_front();
+            }
+        }
+        _decoder.processAccessUnit(bytes, cursor, [this](IMFSample* sample,
+                                                         std::uint64_t sampleCursor) {
             ++_decodedSampleCount;
             if (!_firstDecodedLogged) {
                 _firstDecodedLogged = true;
@@ -359,7 +364,7 @@ private:
                         "DXVA/NV12");
                 return;
             }
-            if (!shouldPresentSample(keyframe)) {
+            if (!shouldPresentSample(isKeyframeCursor(sampleCursor), sampleCursor)) {
                 return;
             }
             if (_presenter.present(sample, _width, _height)) {
@@ -375,30 +380,51 @@ private:
         });
     }
 
-    bool shouldPresentSample(bool keyframe) {
+    bool isKeyframeCursor(std::uint64_t cursorUs) {
+        constexpr std::uint64_t kKeyframeCursorToleranceUs = 1000;
+        while (!_keyframeCursors.empty() &&
+               _keyframeCursors.front() + kKeyframeCursorToleranceUs < cursorUs) {
+            _keyframeCursors.pop_front();
+        }
+        for (auto it = _keyframeCursors.begin(); it != _keyframeCursors.end();) {
+            const auto keyframeCursor = *it;
+            const auto delta = keyframeCursor > cursorUs ? keyframeCursor - cursorUs
+                                                         : cursorUs - keyframeCursor;
+            if (delta <= kKeyframeCursorToleranceUs) {
+                it = _keyframeCursors.erase(it);
+                return true;
+            }
+            ++it;
+        }
+        return false;
+    }
+
+    void resetPresentLimiter() {
+        _nextPresentCursorUs = 0;
+    }
+
+    bool shouldPresentSample(bool keyframe, std::uint64_t cursorUs) {
         if (_maxPresentFps == 0) {
             return true;
         }
-        const auto now = std::chrono::steady_clock::now();
-        if (_lastPresentBudgetUpdate == std::chrono::steady_clock::time_point{}) {
-            _lastPresentBudgetUpdate = now;
-            _presentBudget = 1.0;
-        } else {
-            const auto elapsed =
-                std::chrono::duration<double>(now - _lastPresentBudgetUpdate).count();
-            _lastPresentBudgetUpdate = now;
-            _presentBudget =
-                std::min(1.0, _presentBudget + elapsed * static_cast<double>(_maxPresentFps));
+        const std::uint64_t intervalUs =
+            std::max<std::uint64_t>(1, 1000000ULL / _maxPresentFps);
+        const std::uint64_t toleranceUs = std::min<std::uint64_t>(intervalUs / 4, 8000);
+
+        if (_nextPresentCursorUs == 0 || cursorUs + intervalUs < _nextPresentCursorUs) {
+            _nextPresentCursorUs = cursorUs + intervalUs;
+            return true;
         }
 
-        if (keyframe || _presentBudget >= 1.0) {
-            if (!keyframe) {
-                _presentBudget -= 1.0;
+        if (keyframe || cursorUs + toleranceUs >= _nextPresentCursorUs) {
+            if (cursorUs > _nextPresentCursorUs + intervalUs * 4) {
+                _nextPresentCursorUs = cursorUs + intervalUs;
             } else {
-                _presentBudget = std::min(_presentBudget, 1.0);
+                _nextPresentCursorUs += intervalUs;
             }
             return true;
         }
+
         ++_presentSkippedCount;
         if (_traceMediaFrames && shouldLogFrameCount(_presentSkippedCount)) {
             logLine(_log,
@@ -1029,8 +1055,7 @@ private:
     bool _allowSurfaceDoubleClickFullscreen = true;
     bool _traceMediaFrames = false;
     std::uint32_t _maxPresentFps = 0;
-    double _presentBudget = 0.0;
-    std::chrono::steady_clock::time_point _lastPresentBudgetUpdate{};
+    std::uint64_t _nextPresentCursorUs = 0;
     OverlayControls _controls;
     StatsOverlay _stats;
     std::function<bool()> _toggleMuted;
@@ -1062,6 +1087,7 @@ private:
     std::uint64_t _accessUnitCount = 0;
     std::uint64_t _decodedSampleCount = 0;
     std::uint64_t _presentSkippedCount = 0;
+    std::deque<std::uint64_t> _keyframeCursors;
     std::uint32_t _lastLoggedSpsWidth = 0;
     std::uint32_t _lastLoggedSpsHeight = 0;
     std::uint32_t _lastLoggedSpsCodedWidth = 0;

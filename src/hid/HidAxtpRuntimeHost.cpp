@@ -1344,7 +1344,7 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.overlayMode =
             options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
         renderOptions.lazyVideoWindow = !options.debugUi;
-        renderOptions.showStatsOverlay = options.debugUi;
+        renderOptions.showStatsOverlay = true;
         renderOptions.showIdleStatusScreen = options.debugUi;
         renderOptions.startFullscreen = !options.debugUi;
         renderOptions.muteOnStreamOpen = true;

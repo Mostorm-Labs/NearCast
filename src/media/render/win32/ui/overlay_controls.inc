@@ -350,7 +350,7 @@ public:
         _hwnd = CreateWindowExW(0,
                                 className,
                                 L"",
-                                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                                WS_CHILD | WS_CLIPSIBLINGS,
                                 0,
                                 0,
                                 0,
@@ -531,8 +531,8 @@ public:
                                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                 16,
                                 16,
-                                132,
-                                42,
+                                230,
+                                124,
                                 parent,
                                 nullptr,
                                 instance,
@@ -540,24 +540,47 @@ public:
         return _hwnd != nullptr;
     }
 
+    void setVisible(bool visible) {
+        _visible = visible;
+        if (_hwnd != nullptr) {
+            ShowWindow(_hwnd, visible ? SW_SHOWNA : SW_HIDE);
+        }
+    }
+
+    bool visible() const {
+        return _visible;
+    }
+
     void layout() {
         if (_hwnd != nullptr) {
+            const int dpi = overlayDpi(_hwnd);
+            const int width = scaleOverlayPx(230, dpi);
+            const int height = scaleOverlayPx(124, dpi);
+            const int margin = scaleOverlayPx(16, dpi);
             SetWindowPos(_hwnd,
                          HWND_TOP,
-                         16,
-                         16,
-                         132,
-                         42,
-                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                         margin,
+                         margin,
+                         width,
+                         height,
+                         SWP_NOACTIVATE | (_visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+        }
+    }
+
+    void setText(std::string text) {
+        if (_text == text) {
+            return;
+        }
+        _text = std::move(text);
+        if (_hwnd != nullptr) {
+            InvalidateRect(_hwnd, nullptr, TRUE);
         }
     }
 
     void setFps(double fps, std::uint64_t frames) {
         std::ostringstream text;
-        text << std::fixed << std::setprecision(1) << fps << " FPS";
-        if (frames > 0) {
-            text << "\nframes " << frames;
-        }
+        text << "present " << std::fixed << std::setprecision(1) << fps << " fps";
+        text << "\nframes  " << frames;
         _text = text.str();
         if (_hwnd != nullptr) {
             InvalidateRect(_hwnd, nullptr, TRUE);
@@ -577,6 +600,12 @@ private:
         if (self == nullptr) {
             return DefWindowProcW(hwnd, message, wParam, lParam);
         }
+        if (message == WM_NCHITTEST) {
+            return HTTRANSPARENT;
+        }
+        if (message == WM_ERASEBKGND) {
+            return 1;
+        }
         if (message == WM_PAINT) {
             self->paint(hwnd);
             return 0;
@@ -589,25 +618,44 @@ private:
         HDC dc = BeginPaint(hwnd, &paintStruct);
         RECT client{};
         GetClientRect(hwnd, &client);
-        ScopedGdiObject brush(CreateSolidBrush(RGB(16, 18, 20)));
-        ScopedGdiObject pen(CreatePen(PS_SOLID, 1, RGB(74, 80, 88)));
+        ScopedGdiObject brush(CreateSolidBrush(RGB(11, 13, 16)));
+        ScopedGdiObject pen(CreatePen(PS_SOLID, 1, RGB(58, 64, 72)));
         const auto oldBrush = SelectObject(dc, brush.object);
         const auto oldPen = SelectObject(dc, pen.object);
-        RoundRect(dc, client.left, client.top, client.right, client.bottom, 12, 12);
+        RoundRect(dc, client.left, client.top, client.right, client.bottom, 14, 14);
         SelectObject(dc, oldPen);
         SelectObject(dc, oldBrush);
 
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(235, 240, 245));
+        SetTextColor(dc, RGB(236, 241, 246));
+        const int dpi = overlayDpi(hwnd);
+        ScopedGdiObject font(CreateFontW(-scaleOverlayPx(13, dpi),
+                                         0,
+                                         0,
+                                         0,
+                                         FW_MEDIUM,
+                                         FALSE,
+                                         FALSE,
+                                         FALSE,
+                                         DEFAULT_CHARSET,
+                                         OUT_DEFAULT_PRECIS,
+                                         CLIP_DEFAULT_PRECIS,
+                                         CLEARTYPE_QUALITY,
+                                         DEFAULT_PITCH | FF_DONTCARE,
+                                         L"Consolas"));
+        const auto oldFont = SelectObject(dc, font.object);
         RECT textRect = client;
-        textRect.left += 10;
-        textRect.top += 7;
-        textRect.right -= 10;
-        const auto wide = widen(_text.empty() ? std::string_view("0.0 FPS") : std::string_view(_text));
-        DrawTextW(dc, wide.c_str(), -1, &textRect, DT_LEFT | DT_TOP | DT_NOPREFIX);
+        textRect.left += scaleOverlayPx(12, dpi);
+        textRect.top += scaleOverlayPx(9, dpi);
+        textRect.right -= scaleOverlayPx(12, dpi);
+        textRect.bottom -= scaleOverlayPx(8, dpi);
+        const auto wide = widen(_text.empty() ? std::string_view("present 0.0 fps") : std::string_view(_text));
+        DrawTextW(dc, wide.c_str(), -1, &textRect, DT_LEFT | DT_TOP | DT_NOPREFIX | DT_EDITCONTROL);
+        SelectObject(dc, oldFont);
         EndPaint(hwnd, &paintStruct);
     }
 
     HWND _hwnd = nullptr;
-    std::string _text = "0.0 FPS";
+    bool _visible = false;
+    std::string _text = "present 0.0 fps";
 };

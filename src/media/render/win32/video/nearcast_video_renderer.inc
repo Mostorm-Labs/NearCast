@@ -43,10 +43,13 @@ public:
         _stopCastingRequested.store(false);
         _openStreamsRequested.store(false);
         _hotCornerClickTimes.clear();
+        _statsHotCornerClickTimes.clear();
+        _statsVisible.store(overlayMode == OverlayMode::Debug);
         _lastSurfaceClick = {};
         _hasLastSurfaceClick = false;
         _surfaceMouseDown = false;
         _surfaceMouseMoved = false;
+        resetOverlayStatsForStart();
         {
             std::lock_guard<std::mutex> lock(_mutex);
             _mainHwnd = nullptr;
@@ -131,6 +134,8 @@ public:
         _endSessionRequested.store(false);
         _openStreamsRequested.store(false);
         _hotCornerClickTimes.clear();
+        _statsHotCornerClickTimes.clear();
+        _statsVisible.store(false);
         _hasLastSurfaceClick = false;
         _surfaceMouseDown = false;
         _surfaceMouseMoved = false;
@@ -197,6 +202,8 @@ public:
         _presentSkippedCount = 0;
         _keyframeCursors.clear();
         resetPresentLimiter();
+        resetKeyframeStatsLocked();
+        _statsBaselineResetRequested.store(true);
         _hasPresentedVideo.store(false);
         std::ostringstream out;
         out << "renderer init: video stream opened streamId=" << toHexU32(info.streamId)
@@ -295,6 +302,10 @@ private:
         return count <= 50 || (count % 100) == 0;
     }
 
+    static std::uint64_t counterDelta(std::uint64_t current, std::uint64_t previous) {
+        return current >= previous ? current - previous : 0;
+    }
+
     void processH264Sample(const Bytes& bytes,
                            const H264AccessUnit& unit,
                            std::uint64_t cursor,
@@ -344,6 +355,17 @@ private:
         }
         const bool keyframe = unit.keyframe;
         if (keyframe) {
+            _lastKeyframeBytes = static_cast<std::uint64_t>(bytes.size());
+            if (_hasLastKeyframeCursor) {
+                _lastKeyframeIntervalMs =
+                    cursor > _lastKeyframeCursor ? (cursor - _lastKeyframeCursor) / 1000 : 0;
+                _maxKeyframeIntervalMs =
+                    std::max(_maxKeyframeIntervalMs, _lastKeyframeIntervalMs);
+            }
+            _hasLastKeyframeCursor = true;
+            _lastKeyframeCursor = cursor;
+            _maxKeyframeBytes = std::max(_maxKeyframeBytes, _lastKeyframeBytes);
+            ++_keyframeCount;
             _keyframeCursors.push_back(cursor);
             while (_keyframeCursors.size() > 8) {
                 _keyframeCursors.pop_front();
@@ -401,6 +423,25 @@ private:
 
     void resetPresentLimiter() {
         _nextPresentCursorUs = 0;
+    }
+
+    void resetOverlayStatsForStart() {
+        _lastStatsAccessUnits = 0;
+        _lastStatsDecoded = 0;
+        _lastStatsPresented = 0;
+        _lastStatsTick = 0;
+        _statsBaselineResetRequested.store(false);
+        resetKeyframeStatsLocked();
+    }
+
+    void resetKeyframeStatsLocked() {
+        _lastKeyframeBytes = 0;
+        _maxKeyframeBytes = 0;
+        _lastKeyframeIntervalMs = 0;
+        _maxKeyframeIntervalMs = 0;
+        _lastKeyframeCursor = 0;
+        _hasLastKeyframeCursor = false;
+        _keyframeCount = 0;
     }
 
     bool shouldPresentSample(bool keyframe, std::uint64_t cursorUs) {
@@ -538,6 +579,52 @@ private:
                point.y < kHotZoneSize;
     }
 
+    bool pointInTopLeftStatsHotZone(HWND hwnd, POINT point) const {
+        RECT client{};
+        if (!GetClientRect(hwnd, &client)) {
+            return false;
+        }
+        constexpr int kHotZoneSize = 96;
+        const int width = client.right - client.left;
+        return width > 0 && point.x >= 0 && point.x < kHotZoneSize && point.y >= 0 &&
+               point.y < kHotZoneSize;
+    }
+
+    void setStatsVisible(bool visible) {
+        _statsVisible.store(visible);
+        _stats.setVisible(visible);
+        if (visible) {
+            _statsBaselineResetRequested.store(true);
+            updateFpsOverlay();
+        }
+    }
+
+    void toggleStatsOverlayFromHotZone() {
+        const bool visible = !_statsVisible.load();
+        setStatsVisible(visible);
+        logLine(_log, std::string("renderer UI: stats overlay ") +
+                          (visible ? "shown" : "hidden") + " by hot corner");
+    }
+
+    bool handleStatsHotZoneClick(HWND hwnd, POINT point) {
+        if (!_overlayEnabled || !_showStatsOverlay || !pointInTopLeftStatsHotZone(hwnd, point)) {
+            _statsHotCornerClickTimes.clear();
+            return false;
+        }
+        const auto now = GetTickCount64();
+        constexpr ULONGLONG kWindowMs = 4000;
+        while (!_statsHotCornerClickTimes.empty() &&
+               now - _statsHotCornerClickTimes.front() > kWindowMs) {
+            _statsHotCornerClickTimes.pop_front();
+        }
+        _statsHotCornerClickTimes.push_back(now);
+        if (_statsHotCornerClickTimes.size() >= 8) {
+            _statsHotCornerClickTimes.clear();
+            toggleStatsOverlayFromHotZone();
+        }
+        return true;
+    }
+
     void handleProductDebugHotZoneClick(HWND hwnd, POINT point) {
         if (!isProductMode() || !pointInTopRightDebugHotZone(hwnd, point)) {
             _hotCornerClickTimes.clear();
@@ -560,6 +647,10 @@ private:
     }
 
     void handleSurfaceClick(HWND hwnd, POINT point) {
+        if (handleStatsHotZoneClick(hwnd, point)) {
+            _hasLastSurfaceClick = false;
+            return;
+        }
         if (isProductMode() && pointInTopRightDebugHotZone(hwnd, point)) {
             handleProductDebugHotZoneClick(hwnd, point);
             _hasLastSurfaceClick = false;
@@ -636,20 +727,82 @@ private:
     }
 
     void updateFpsOverlay() {
-        if (!_overlayEnabled || !_showStatsOverlay) {
+        if (!_overlayEnabled || !_showStatsOverlay || !_statsVisible.load()) {
             return;
         }
         const auto now = GetTickCount64();
-        const auto count = _presentCount.load();
-        const auto elapsed = now > _lastFpsTick ? now - _lastFpsTick : 0;
-        double fps = 0.0;
-        if (elapsed > 0) {
-            fps = static_cast<double>(count - _lastFpsCount) * 1000.0 /
-                  static_cast<double>(elapsed);
+        std::uint64_t accessUnits = 0;
+        std::uint64_t decoded = 0;
+        std::uint64_t skipped = 0;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint64_t keyframes = 0;
+        std::uint64_t lastKeyframeBytes = 0;
+        std::uint64_t maxKeyframeBytes = 0;
+        std::uint64_t lastKeyframeIntervalMs = 0;
+        std::uint64_t maxKeyframeIntervalMs = 0;
+        {
+            std::lock_guard<std::mutex> lock(_streamMutex);
+            accessUnits = _accessUnitCount;
+            decoded = _decodedSampleCount;
+            skipped = _presentSkippedCount;
+            width = _width;
+            height = _height;
+            keyframes = _keyframeCount;
+            lastKeyframeBytes = _lastKeyframeBytes;
+            maxKeyframeBytes = _maxKeyframeBytes;
+            lastKeyframeIntervalMs = _lastKeyframeIntervalMs;
+            maxKeyframeIntervalMs = _maxKeyframeIntervalMs;
         }
-        _lastFpsCount = count;
-        _lastFpsTick = now;
-        _stats.setFps(fps, count);
+        const auto presented = _presentCount.load();
+        if (_statsBaselineResetRequested.exchange(false)) {
+            _lastStatsAccessUnits = accessUnits;
+            _lastStatsDecoded = decoded;
+            _lastStatsPresented = presented;
+            _lastStatsTick = now;
+        }
+
+        const auto elapsed = now > _lastStatsTick ? now - _lastStatsTick : 0;
+        double inputFps = 0.0;
+        double decodedFps = 0.0;
+        double presentFps = 0.0;
+        if (elapsed > 0) {
+            inputFps = static_cast<double>(counterDelta(accessUnits, _lastStatsAccessUnits)) * 1000.0 /
+                       static_cast<double>(elapsed);
+            decodedFps = static_cast<double>(counterDelta(decoded, _lastStatsDecoded)) * 1000.0 /
+                         static_cast<double>(elapsed);
+            presentFps = static_cast<double>(counterDelta(presented, _lastStatsPresented)) * 1000.0 /
+                         static_cast<double>(elapsed);
+        }
+        _lastStatsAccessUnits = accessUnits;
+        _lastStatsDecoded = decoded;
+        _lastStatsPresented = presented;
+        _lastStatsTick = now;
+
+        std::ostringstream text;
+        text << std::fixed << std::setprecision(1);
+        text << "present " << presentFps << " fps";
+        if (_maxPresentFps != 0) {
+            text << " / cap " << _maxPresentFps;
+        }
+        text << "\ninput   " << inputFps << " fps";
+        text << "\ndecode  " << decodedFps << " fps";
+        text << "\nframes  " << presented << "  skip " << skipped;
+        if (width != 0 && height != 0) {
+            text << "\nsize    " << width << "x" << height;
+        } else {
+            text << "\nsize    unknown";
+        }
+        text << "\nkeyfrm  " << keyframes << "  " << lastKeyframeBytes / 1024 << "KB";
+        if (lastKeyframeIntervalMs != 0 || maxKeyframeIntervalMs != 0) {
+            text << "\nkey ms  " << lastKeyframeIntervalMs << " / " << maxKeyframeIntervalMs;
+        } else {
+            text << "\nkey ms  waiting";
+        }
+        if (maxKeyframeBytes != 0) {
+            text << "\nmax I   " << maxKeyframeBytes / 1024 << "KB";
+        }
+        _stats.setText(text.str());
     }
 
     static LRESULT CALLBACK MainWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -880,9 +1033,10 @@ private:
             }
             if (_showStatsOverlay) {
                 if (!_stats.create(mainHwnd, instance)) {
-                    logLine(_log, "renderer overlay: FPS window creation failed");
+                    logLine(_log, "renderer overlay: stats window creation failed");
                 }
-                _lastFpsTick = GetTickCount64();
+                _stats.setVisible(_statsVisible.load());
+                _lastStatsTick = GetTickCount64();
                 SetTimer(mainHwnd, kFpsTimerId, 1000, nullptr);
             }
         }
@@ -931,7 +1085,8 @@ private:
         }
         POINT clientPoint = screenPoint;
         ScreenToClient(hwnd, &clientPoint);
-        if (isProductMode() && pointInTopRightDebugHotZone(hwnd, clientPoint)) {
+        if (pointInTopLeftStatsHotZone(hwnd, clientPoint) ||
+            (isProductMode() && pointInTopRightDebugHotZone(hwnd, clientPoint))) {
             return HTCLIENT;
         }
         RECT window{};
@@ -1061,8 +1216,12 @@ private:
     std::function<bool()> _toggleMuted;
     std::function<bool()> _isMuted;
     std::function<void(OverlayMode)> _onOverlayModeChanged;
-    std::uint64_t _lastFpsCount = 0;
-    ULONGLONG _lastFpsTick = 0;
+    std::uint64_t _lastStatsAccessUnits = 0;
+    std::uint64_t _lastStatsDecoded = 0;
+    std::uint64_t _lastStatsPresented = 0;
+    std::atomic_bool _statsBaselineResetRequested{false};
+    std::atomic_bool _statsVisible{false};
+    ULONGLONG _lastStatsTick = 0;
     struct SurfaceClick {
         POINT point{};
         ULONGLONG time = 0;
@@ -1070,6 +1229,7 @@ private:
     SurfaceClick _lastSurfaceClick{};
     bool _hasLastSurfaceClick = false;
     std::deque<ULONGLONG> _hotCornerClickTimes;
+    std::deque<ULONGLONG> _statsHotCornerClickTimes;
     bool _surfaceMouseDown = false;
     bool _surfaceMouseMoved = false;
     POINT _surfaceDownScreen{};
@@ -1088,6 +1248,13 @@ private:
     std::uint64_t _decodedSampleCount = 0;
     std::uint64_t _presentSkippedCount = 0;
     std::deque<std::uint64_t> _keyframeCursors;
+    std::uint64_t _keyframeCount = 0;
+    std::uint64_t _lastKeyframeBytes = 0;
+    std::uint64_t _maxKeyframeBytes = 0;
+    std::uint64_t _lastKeyframeIntervalMs = 0;
+    std::uint64_t _maxKeyframeIntervalMs = 0;
+    std::uint64_t _lastKeyframeCursor = 0;
+    bool _hasLastKeyframeCursor = false;
     std::uint32_t _lastLoggedSpsWidth = 0;
     std::uint32_t _lastLoggedSpsHeight = 0;
     std::uint32_t _lastLoggedSpsCodedWidth = 0;

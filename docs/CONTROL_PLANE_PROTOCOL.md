@@ -2,7 +2,7 @@
 
 最后更新：2026-06-25
 
-本文档记录 NearCast 顶层 ControlPlane 在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.11.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
+本文档记录 NearCast 顶层 ControlPlane 默认在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.11.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
 
 本文不描述 HID 旧调试端口 `--hid-ws-port 7010` 上的 AXTP media bridge，也不描述 UxPlay 内部 `--airplay-ws-port`。
 
@@ -14,7 +14,14 @@
 ws://127.0.0.1:7020/
 ```
 
-ControlPlane 只监听本机回环地址。端口占用时 NearCast 记录错误，但 HID/AirPlay 接收能力继续运行。
+ControlPlane 默认只监听本机回环地址。远端调试时可以显式启动 LAN 监听：
+
+```powershell
+.\nearcast.exe --control-lan
+.\nearcast.exe --control-bind 0.0.0.0 --control-port 7020
+```
+
+远端机器连接时使用接收端真实局域网地址，例如 `ws://192.168.1.20:7020/`。`--control-bind local|localhost|loopback` 会归一化为 `127.0.0.1`，`--control-bind lan|any|all` 会归一化为 `0.0.0.0`。端口占用时 NearCast 记录错误，但 HID/AirPlay 接收能力继续运行。当前未实现鉴权，LAN 调试需要可信网络，并可能需要 Windows 防火墙放行 nearcast 或 TCP 7020。
 
 ### 1.2 AXTP JSON envelope
 
@@ -649,7 +656,7 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 
 ## 14. 当前限制与后续补充项
 
-- ControlPlane 当前只监听本机 `127.0.0.1`，未实现鉴权。
+- ControlPlane 默认监听本机 `127.0.0.1`；可通过 `--control-lan` 或 `--control-bind 0.0.0.0` 开启局域网调试监听。当前未实现鉴权。
 - 代码层已迁移到本文件第 11 节的 feature-specific event model，`cast.statusChanged` 仅在文档中作为旧方案说明出现。
 - AirPlay DNSSD/Bonjour advertising 健康度仍需接入 backend/discovery diagnostics；`discoverable=true` 不应被解释为完整 DNSSD 健康证明。
 - UVC 当前未接入默认 `--source all`，ControlPlane 的主要 active source 仍是 HID/AirPlay。

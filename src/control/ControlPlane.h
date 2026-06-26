@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 
 #include <nlohmann/json.hpp>
 
@@ -84,7 +85,7 @@ public:
     ControlPlane(const ControlPlane&) = delete;
     ControlPlane& operator=(const ControlPlane&) = delete;
 
-    HRESULT Start(std::uint16_t port, ControlPlaneServices services);
+    HRESULT Start(std::uint16_t port, std::string bindAddress, ControlPlaneServices services);
     void Stop();
     void NotifyStatusChanged();
     std::uint16_t LocalPort() const;

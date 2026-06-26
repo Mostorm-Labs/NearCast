@@ -220,6 +220,7 @@ Set-Content `
     -Encoding ASCII
 
 Copy-FileIfExists -Source (Join-Path $repoRoot "Run-nearcast-Diagnostics.ps1") -Destination (Join-Path $packageDir "Run-nearcast-Diagnostics.ps1")
+Copy-FileIfExists -Source (Join-Path $repoRoot "docs\RELEASE_OPT_IN_OPTIONS.md") -Destination (Join-Path $packageDir "OPT_IN_OPTIONS.md")
 if ($IncludeNotices) {
     foreach ($file in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
         Copy-FileIfExists -Source (Join-Path $repoRoot $file) -Destination (Join-Path $packageDir $file)

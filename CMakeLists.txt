@@ -397,6 +397,7 @@ target_link_libraries(nearcast PRIVATE
     mmdevapi
     propsys
     shell32
+    iphlpapi
 )
 
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
@@ -477,6 +478,7 @@ target_link_libraries(ControlPlaneBrokerTest PRIVATE
     axtp_json_rpc
     axtp_transport_websocket_ix
     user32
+    iphlpapi
 )
 
 add_test(NAME ControlPlaneBrokerTest COMMAND ControlPlaneBrokerTest)

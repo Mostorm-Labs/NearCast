@@ -68,6 +68,17 @@ UINT32 ParseUInt32OrKeep(const wchar_t* optionName, const std::wstring& value, U
     return parsed;
 }
 
+std::wstring NormalizeControlBindAddress(const std::wstring& value)
+{
+    if (value.empty() || value == L"local" || value == L"localhost" || value == L"loopback") {
+        return L"127.0.0.1";
+    }
+    if (value == L"lan" || value == L"any" || value == L"all") {
+        return L"0.0.0.0";
+    }
+    return value;
+}
+
 bool CommandLineHasFlag(const wchar_t* flag)
 {
     if (flag == nullptr || flag[0] == L'\0') {
@@ -401,6 +412,12 @@ AppOptions ParseCommandLine()
             }
         } else if (arg == L"--video-fps" && i + 1 < argc) {
             options.targetVideoFps = ParseVideoFpsValue(argv[++i]);
+        } else if (arg == L"--control-bind" && i + 1 < argc) {
+            options.controlBindAddress = NormalizeControlBindAddress(argv[++i]);
+        } else if (arg == L"--control-lan") {
+            options.controlBindAddress = L"0.0.0.0";
+        } else if (arg == L"--control-port" && i + 1 < argc) {
+            options.controlPort = ParseUInt32OrKeep(L"--control-port", argv[++i], options.controlPort, 65535);
         } else if (arg == L"--no-overlay") {
             options.enableOverlay = false;
             options.hid.enableOverlay = false;
@@ -572,13 +589,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         backendName = L"self-test";
     }
 
-    Log::Write(L"Starting nearcast. source='%s', UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, preview-sink='%d', overlay=%s",
+    Log::Write(L"Starting nearcast. source='%s', UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, control=ws://%s:%u/, preview-sink='%d', overlay=%s",
         SourceModeName(options.sourceMode),
         options.uvcMatch.c_str(),
         options.uacMatch.c_str(),
         backendName,
         options.preferH264 ? L"h264" : L"auto",
         options.targetVideoFps,
+        options.controlBindAddress.c_str(),
+        options.controlPort,
         static_cast<int>(options.previewSinkMode),
         options.enableOverlay ? L"enabled" : L"disabled");
     if (options.sourceMode == AppSourceMode::Hid || options.sourceMode == AppSourceMode::All) {

@@ -903,6 +903,24 @@ std::string PublishStateFromBackend(const nlohmann::json& backend)
     return "unpublished";
 }
 
+std::string WideToUtf8(const std::wstring& value)
+{
+    if (value.empty()) {
+        return {};
+    }
+
+    const int required = WideCharToMultiByte(
+        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (required <= 0) {
+        return {};
+    }
+
+    std::string result(static_cast<std::size_t>(required), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), result.data(), required, nullptr, nullptr);
+    return result;
+}
+
 } // namespace
 
 App::App() = default;
@@ -1233,7 +1251,12 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
         };
 
-        LOG_IF_FAILED(controlPlane_->Start(7020, std::move(services)), L"ControlPlane::Start");
+        LOG_IF_FAILED(
+            controlPlane_->Start(
+                static_cast<std::uint16_t>(options.controlPort),
+                WideToUtf8(options.controlBindAddress),
+                std::move(services)),
+            L"ControlPlane::Start");
         controlPlane_->NotifyStatusChanged();
     };
 

@@ -29,7 +29,20 @@ jobs:
       - name: Checkout build submodules
         run: |
           $ErrorActionPreference = "Stop"
+          $previousErrorActionPreference = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
           git submodule update --init --recursive third_party/axtp-cpp-runtime third_party/uxplay
+          $exitCode = $LASTEXITCODE
+          $ErrorActionPreference = $previousErrorActionPreference
+          if ($exitCode -ne 0) {
+            Write-Warning "Default submodule checkout failed; retrying UxPlay through the GitHub CI mirror."
+            git config --global url."https://github.com/Mostorm-Labs/NearCast-UxPlay.git".insteadOf "https://gitee.com/auditoryworks_hamedal/UxPlay.git"
+            git submodule update --init --recursive third_party/axtp-cpp-runtime third_party/uxplay
+            $exitCode = $LASTEXITCODE
+          }
+          if ($exitCode -ne 0) {
+            exit $exitCode
+          }
 
       - name: Restore AirPlay dependencies
         run: |

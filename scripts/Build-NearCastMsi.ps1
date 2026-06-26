@@ -55,6 +55,26 @@ function Escape-Xml {
     return [System.Security.SecurityElement]::Escape($Value)
 }
 
+function Get-RelativePathCompat {
+    param(
+        [string]$BasePath,
+        [string]$TargetPath
+    )
+
+    $baseFull = Resolve-FullPath $BasePath
+    $targetFull = Resolve-FullPath $TargetPath
+    if ($baseFull[-1] -ne [System.IO.Path]::DirectorySeparatorChar -and
+        $baseFull[-1] -ne [System.IO.Path]::AltDirectorySeparatorChar) {
+        $baseFull += [System.IO.Path]::DirectorySeparatorChar
+    }
+
+    $baseUri = [System.Uri]::new($baseFull)
+    $targetUri = [System.Uri]::new($targetFull)
+    $relativeUri = $baseUri.MakeRelativeUri($targetUri)
+    $relative = [System.Uri]::UnescapeDataString($relativeUri.ToString())
+    return $relative -replace '/', [System.IO.Path]::DirectorySeparatorChar
+}
+
 function Write-DirectoryXml {
     param(
         [string]$DirectoryPath,
@@ -68,7 +88,7 @@ function Write-DirectoryXml {
 
     $files = @(Get-ChildItem -LiteralPath $DirectoryPath -File | Sort-Object Name)
     foreach ($file in $files) {
-        $relative = [System.IO.Path]::GetRelativePath($script:PackageRootFull, $file.FullName)
+        $relative = Get-RelativePathCompat -BasePath $script:PackageRootFull -TargetPath $file.FullName
         $componentId = ConvertTo-WixId -Prefix "cmp" -Value $relative
         $fileId = ConvertTo-WixId -Prefix "fil" -Value $relative
         $ComponentIds.Add($componentId)
@@ -79,7 +99,7 @@ function Write-DirectoryXml {
 
     $dirs = @(Get-ChildItem -LiteralPath $DirectoryPath -Directory | Sort-Object Name)
     foreach ($dir in $dirs) {
-        $relative = [System.IO.Path]::GetRelativePath($script:PackageRootFull, $dir.FullName)
+        $relative = Get-RelativePathCompat -BasePath $script:PackageRootFull -TargetPath $dir.FullName
         $childId = ConvertTo-WixId -Prefix "dir" -Value $relative
         $xml.Add(("{0}<Directory Id=""{1}"" Name=""{2}"">" -f $pad, $childId, (Escape-Xml $dir.Name)))
         $childXml = Write-DirectoryXml -DirectoryPath $dir.FullName -DirectoryId $childId -Indent ($Indent + 2) -ComponentIds $ComponentIds

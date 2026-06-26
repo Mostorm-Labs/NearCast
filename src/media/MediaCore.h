@@ -82,6 +82,8 @@ public:
     void setRendererAutoStartEnabled(bool enabled);
     void closeWindow();
     bool debugUiActive() const;
+    void setMaxVideoPresentFps(std::uint32_t fps);
+    std::uint32_t maxVideoPresentFps() const;
 
     void openStream(const axtp::mediahost::MediaStreamInfo& info);
     void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream);

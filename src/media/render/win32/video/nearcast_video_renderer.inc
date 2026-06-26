@@ -31,7 +31,7 @@ public:
         _startFullscreen = startFullscreen;
         _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
         _traceMediaFrames = traceMediaFrames;
-        _maxPresentFps = maxPresentFps;
+        _maxPresentFps.store(maxPresentFps);
         resetPresentLimiter();
         _decoder.setTraceMediaFrames(traceMediaFrames);
         _overlayMode.store(overlayMode);
@@ -116,6 +116,20 @@ public:
         }
         if (hwnd != nullptr) {
             PostMessageW(hwnd, kUpdateOverlayModeMessage, static_cast<WPARAM>(mode), 0);
+        }
+    }
+
+    void setMaxPresentFps(std::uint32_t fps) {
+        const auto previous = _maxPresentFps.exchange(fps);
+        {
+            std::lock_guard<std::mutex> lock(_streamMutex);
+            resetPresentLimiter();
+            _statsBaselineResetRequested.store(true);
+        }
+        if (previous != fps) {
+            logLine(_log,
+                    "renderer flow-control: max present fps changed from " +
+                        std::to_string(previous) + " to " + std::to_string(fps));
         }
     }
 
@@ -445,11 +459,12 @@ private:
     }
 
     bool shouldPresentSample(bool keyframe, std::uint64_t cursorUs) {
-        if (_maxPresentFps == 0) {
+        const auto maxPresentFps = _maxPresentFps.load();
+        if (maxPresentFps == 0) {
             return true;
         }
         const std::uint64_t intervalUs =
-            std::max<std::uint64_t>(1, 1000000ULL / _maxPresentFps);
+            std::max<std::uint64_t>(1, 1000000ULL / maxPresentFps);
         const std::uint64_t toleranceUs = std::min<std::uint64_t>(intervalUs / 4, 8000);
 
         if (_nextPresentCursorUs == 0 || cursorUs + intervalUs < _nextPresentCursorUs) {
@@ -469,9 +484,9 @@ private:
         ++_presentSkippedCount;
         if (_traceMediaFrames && shouldLogFrameCount(_presentSkippedCount)) {
             logLine(_log,
-                    "renderer video present skipped by fps cap skipped=" +
+                        "renderer video present skipped by fps cap skipped=" +
                         std::to_string(_presentSkippedCount) +
-                        " maxFps=" + std::to_string(_maxPresentFps));
+                        " maxFps=" + std::to_string(maxPresentFps));
         }
         return false;
     }
@@ -782,8 +797,9 @@ private:
         std::ostringstream text;
         text << std::fixed << std::setprecision(1);
         text << "present " << presentFps << " fps";
-        if (_maxPresentFps != 0) {
-            text << " / cap " << _maxPresentFps;
+        const auto maxPresentFps = _maxPresentFps.load();
+        if (maxPresentFps != 0) {
+            text << " / cap " << maxPresentFps;
         }
         text << "\ninput   " << inputFps << " fps";
         text << "\ndecode  " << decodedFps << " fps";
@@ -1209,7 +1225,7 @@ private:
     bool _startFullscreen = false;
     bool _allowSurfaceDoubleClickFullscreen = true;
     bool _traceMediaFrames = false;
-    std::uint32_t _maxPresentFps = 0;
+    std::atomic<std::uint32_t> _maxPresentFps{0};
     std::uint64_t _nextPresentCursorUs = 0;
     OverlayControls _controls;
     StatsOverlay _stats;

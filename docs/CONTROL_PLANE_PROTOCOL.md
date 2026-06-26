@@ -469,15 +469,27 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
 
 ### 10.2 `cast.setRenderFps`
 
-`CastSetRenderFpsParams` required 字段是 `fps`。
+`CastSetRenderFpsParams` required 字段是 `fps`。NearCast 当前支持对 HID 渲染器动态生效，不需要重启进程、HID 会话或渲染窗口；AirPlay 仍由 UxPlay native window 渲染，调用时返回 `NOT_SUPPORTED`。`fps=0` 表示取消上限，当前实现接受范围是 `0..240`。
 
 ```json
 {
+  "source": "hid",
   "fps": 10
 }
 ```
 
-响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。
+响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。例如：
+
+```json
+{
+  "targetRenderFps": 10,
+  "dropMode": "drop-late",
+  "videoQueueFrames": 0,
+  "lateFrameThresholdMs": null,
+  "overlayEnabled": false,
+  "source": "hid"
+}
+```
 
 ### 10.3 `cast.setFlowPolicy`
 
@@ -614,7 +626,8 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 - 状态变化事件已迁移为 feature-specific events：`cast.sessionStateChanged`、`cast.sessionStarted`、`cast.sessionStopped`、`cast.pinCodeRequired`、`cast.pinCodeChanged`、`cast.audioChanged`、`cast.windowChanged`、`cast.backendChanged`、`cast.flowControlChanged`。
 - 旧 `cast.subscribeEvents` 仅作为兼容 shim 保留，返回 feature-specific event 列表，不再声明 `cast.statusChanged`。
 - `cast.requestKeyFrame` 不再注册为通用 `cast.*` 控制方法；HID 内部仍保留 `video.requestKeyFrame` 路径。
-- `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.setWindowState`、`cast.restartBackend`、`cast.setRenderFps`、`cast.setFlowPolicy` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
+- `cast.setRenderFps` 已接入 HID runtime，可运行时调整 HID present FPS cap；AirPlay 返回 AXTP `NOT_SUPPORTED`。
+- `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.setWindowState`、`cast.restartBackend`、`cast.setFlowPolicy` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
 
 ### 13.2 本地 smoke 验证结果（2026-06-25）
 
@@ -641,3 +654,31 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 - AirPlay DNSSD/Bonjour advertising 健康度仍需接入 backend/discovery diagnostics；`discoverable=true` 不应被解释为完整 DNSSD 健康证明。
 - UVC 当前未接入默认 `--source all`，ControlPlane 的主要 active source 仍是 HID/AirPlay。
 - 后续如果需要“一次请求多个 get method”，应优先走通用 AXTP batch，而不是恢复 `cast.statusChanged` 或扩大 `cast.getStatus` 的事实源职责。
+
+### 14.1 `cast.setRenderFps` 本地验证（2026-06-27）
+
+启动命令：
+
+```powershell
+.\build\Release\nearcast.exe --log --source hid
+```
+
+通过 `ws://127.0.0.1:7020/` 完成 hello/identify 后验证：
+
+```powershell
+Invoke-Cast "cast.getFlowControlState" @{ source="hid" }
+Invoke-Cast "cast.setRenderFps" @{ source="hid"; fps=10 }
+Invoke-Cast "cast.getFlowControlState" @{ source="hid" }
+Invoke-Cast "cast.setRenderFps" @{ source="hid"; fps=0 }
+Invoke-Cast "cast.setRenderFps" @{ source="hid"; fps=30 }
+Invoke-Cast "cast.getFlowControlState" @{ source="hid" }
+```
+
+实际结果：
+
+- `hello.d.axtpVersion` 返回 `0.11.0`。
+- 初始 `targetRenderFps=25`。
+- `cast.setRenderFps({"source":"hid","fps":10})` 返回 `status.code=0`，响应 `targetRenderFps=10`。
+- 随后的 `cast.getFlowControlState({"source":"hid"})` 返回 `targetRenderFps=10`。
+- `fps=0` 返回 `status.code=0`，响应 `targetRenderFps=0`，表示取消 present FPS cap。
+- `fps=30` 返回 `status.code=0`，随后快照返回 `targetRenderFps=30`。

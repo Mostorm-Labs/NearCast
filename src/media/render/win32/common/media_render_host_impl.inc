@@ -78,6 +78,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
     _options = options;
     _muted.store(options.startMuted);
     _overlayMode.store(options.overlayMode);
+    _maxVideoPresentFps.store(options.maxVideoPresentFps);
     if (_options.backend == RenderBackend::None) {
         return true;
     }
@@ -127,7 +128,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
                            _options.startFullscreen,
                            _options.allowSurfaceDoubleClickFullscreen,
                            _options.traceMediaFrames,
-                           _options.maxVideoPresentFps,
+                           _maxVideoPresentFps.load(),
                            [this]() { return toggleMuted(); },
                            [this]() { return isMuted(); },
                            [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {
@@ -266,7 +267,7 @@ bool MediaRenderHost::ensureRendererRunning() {
                        _options.startFullscreen,
                        _options.allowSurfaceDoubleClickFullscreen,
                        _options.traceMediaFrames,
-                       _options.maxVideoPresentFps,
+                       _maxVideoPresentFps.load(),
                        [this]() { return toggleMuted(); },
                        [this]() { return isMuted(); },
                        [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {
@@ -293,6 +294,17 @@ void MediaRenderHost::setOverlayMode(OverlayMode mode) {
 
 OverlayMode MediaRenderHost::overlayMode() const {
     return _overlayMode.load();
+}
+
+void MediaRenderHost::setMaxVideoPresentFps(std::uint32_t fps) {
+    _maxVideoPresentFps.store(fps);
+    if (_video != nullptr) {
+        _video->setMaxPresentFps(fps);
+    }
+}
+
+std::uint32_t MediaRenderHost::maxVideoPresentFps() const {
+    return _maxVideoPresentFps.load();
 }
 
 void MediaRenderHost::resetVideoDecoder(std::string_view reason) {

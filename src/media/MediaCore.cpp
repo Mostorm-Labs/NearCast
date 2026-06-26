@@ -305,6 +305,16 @@ struct MediaCore::Impl {
         return renderer.overlayMode() == nearcast::media::OverlayMode::Debug;
     }
 
+    void setMaxVideoPresentFps(std::uint32_t fps)
+    {
+        renderer.setMaxVideoPresentFps(fps);
+    }
+
+    std::uint32_t maxVideoPresentFps() const
+    {
+        return renderer.maxVideoPresentFps();
+    }
+
     void openStream(const axtp::mediahost::MediaStreamInfo& info)
     {
         if (rendererAutoStartEnabled.load()) {
@@ -835,6 +845,16 @@ void MediaCore::closeWindow()
 bool MediaCore::debugUiActive() const
 {
     return impl_->debugUiActive();
+}
+
+void MediaCore::setMaxVideoPresentFps(std::uint32_t fps)
+{
+    impl_->setMaxVideoPresentFps(fps);
+}
+
+std::uint32_t MediaCore::maxVideoPresentFps() const
+{
+    return impl_->maxVideoPresentFps();
 }
 
 void MediaCore::openStream(const axtp::mediahost::MediaStreamInfo& info)

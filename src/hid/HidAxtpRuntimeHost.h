@@ -25,6 +25,7 @@ public:
     nlohmann::json StatusSnapshot(bool includeSensitive) const;
     nlohmann::json PinCodeConfig(bool includeSensitive) const;
     nlohmann::json FlowControlState() const;
+    nlohmann::json SetRenderFpsFromControl(nlohmann::json params);
     nlohmann::json RequestKeyFrameFromControl(nlohmann::json params);
     nlohmann::json StopSessionFromControl(nlohmann::json params);
     int Run();

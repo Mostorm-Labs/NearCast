@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <memory>
 #include <optional>
@@ -139,6 +140,28 @@ std::uint32_t JsonU32Or(const nlohmann::json& body, const char* key, std::uint32
         return signedValue > 0 ? static_cast<std::uint32_t>(signedValue) : fallback;
     }
     return fallback;
+}
+
+std::optional<std::uint32_t> JsonU32Strict(const nlohmann::json& body, const char* key)
+{
+    if (!body.is_object() || !body.contains(key)) {
+        return std::nullopt;
+    }
+    const auto& value = body[key];
+    if (value.is_number_unsigned()) {
+        const auto raw = value.get<std::uint64_t>();
+        if (raw <= static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())) {
+            return static_cast<std::uint32_t>(raw);
+        }
+        return std::nullopt;
+    }
+    if (value.is_number_integer()) {
+        const auto raw = value.get<std::int64_t>();
+        if (raw >= 0 && raw <= static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
+            return static_cast<std::uint32_t>(raw);
+        }
+    }
+    return std::nullopt;
 }
 
 std::string JsonStringOr(const nlohmann::json& body, const char* key, std::string fallback)
@@ -1107,7 +1130,7 @@ struct HidAxtpRuntimeHost::Impl {
         return {
             {"supported", true},
             {"source", "hid"},
-            {"targetRenderFps", nullptr},
+            {"targetRenderFps", mediaCore.maxVideoPresentFps()},
             {"inputFps", nullptr},
             {"renderFps", nullptr},
             {"dropMode", "drop-late"},
@@ -1142,6 +1165,30 @@ struct HidAxtpRuntimeHost::Impl {
             {"seqGaps", streamStats.seqGaps},
             {"unknownChunks", streamStats.unknownChunks},
         };
+    }
+
+    nlohmann::json SetRenderFpsFromControl(nlohmann::json params)
+    {
+        constexpr std::uint32_t kMaxRuntimeRenderFps = 240;
+        const auto fps = JsonU32Strict(params, "fps");
+        if (!fps.has_value() || *fps > kMaxRuntimeRenderFps) {
+            return {
+                {"accepted", false},
+                {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                {"reason", "fps must be an integer in range 0..240"},
+            };
+        }
+
+        const auto previous = mediaCore.maxVideoPresentFps();
+        mediaCore.setMaxVideoPresentFps(*fps);
+        LogUtf8("HID flow-control render fps changed previous=" + std::to_string(previous) +
+            " targetRenderFps=" + std::to_string(*fps));
+        NotifyStatusChanged();
+
+        auto state = FlowControlState();
+        state["accepted"] = true;
+        state["previousTargetRenderFps"] = previous;
+        return state;
     }
 
     nlohmann::json StatusSnapshot(bool) const
@@ -2521,6 +2568,11 @@ nlohmann::json HidAxtpRuntimeHost::PinCodeConfig(bool includeSensitive) const
 nlohmann::json HidAxtpRuntimeHost::FlowControlState() const
 {
     return impl_->FlowControlState();
+}
+
+nlohmann::json HidAxtpRuntimeHost::SetRenderFpsFromControl(nlohmann::json params)
+{
+    return impl_->SetRenderFpsFromControl(std::move(params));
 }
 
 nlohmann::json HidAxtpRuntimeHost::RequestKeyFrameFromControl(nlohmann::json params)

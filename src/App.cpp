@@ -14,6 +14,7 @@
 #include "video/SourceReaderD3D11Player.h"
 
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <chrono>
 #include <ctime>
@@ -843,13 +844,51 @@ nlohmann::json NormalizeBackendStatus(const nlohmann::json& raw, std::string bac
 
 nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
 {
-    return {
+    nlohmann::json result = {
         {"targetRenderFps", JsonValueOrNull(raw, "targetRenderFps")},
         {"dropMode", JsonString(raw, "dropMode", "drop-late")},
         {"videoQueueFrames", raw.value("videoQueueFrames", 0)},
         {"lateFrameThresholdMs", JsonValueOrNull(raw, "lateFrameThresholdMs")},
         {"overlayEnabled", JsonBool(raw, "overlayEnabled", false)},
     };
+
+    constexpr std::array<std::string_view, 29> optionalFields = {
+        "source",
+        "inputFps",
+        "renderFps",
+        "videoQueueBytes",
+        "videoQueueDepth",
+        "droppedFrames",
+        "queueDroppedFrames",
+        "lateFrames",
+        "resyncs",
+        "lateKeyframeRebases",
+        "videoKeyframes",
+        "lastKeyframeIntervalMs",
+        "maxKeyframeIntervalMs",
+        "lastKeyframeBytes",
+        "maxKeyframeBytes",
+        "slowVideoDeliveries",
+        "lastVideoDeliveryMs",
+        "maxVideoDeliveryMs",
+        "lastLateDropMs",
+        "maxLateDropMs",
+        "lastLateKeyframeRebaseMs",
+        "maxLateKeyframeRebaseMs",
+        "lastLateDropQueueFrames",
+        "lastLateDropBytes",
+        "lastLateDropCursor",
+        "lastLateDropKeyframe",
+        "keyframeRequestCount",
+        "seqGaps",
+        "unknownChunks",
+    };
+    for (const auto field : optionalFields) {
+        if (raw.contains(field)) {
+            result[std::string(field)] = raw.at(field);
+        }
+    }
+    return result;
 }
 
 std::string PublishStateFromBackend(const nlohmann::json& backend)

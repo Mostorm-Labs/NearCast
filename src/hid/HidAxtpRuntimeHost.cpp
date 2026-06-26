@@ -1103,7 +1103,26 @@ struct HidAxtpRuntimeHost::Impl {
             {"videoQueueDepth", coreStats.maxVideoQueueFrames},
             {"lateFrameThresholdMs", nullptr},
             {"droppedFrames", coreStats.videoQueueDropped + coreStats.videoLateDropped},
+            {"queueDroppedFrames", coreStats.videoQueueDropped},
             {"lateFrames", coreStats.videoLateDropped},
+            {"resyncs", coreStats.videoResyncs},
+            {"lateKeyframeRebases", coreStats.lateKeyframeRebases},
+            {"videoKeyframes", coreStats.videoKeyframes},
+            {"lastKeyframeIntervalMs", coreStats.lastKeyframeIntervalMs},
+            {"maxKeyframeIntervalMs", coreStats.maxKeyframeIntervalMs},
+            {"lastKeyframeBytes", coreStats.lastKeyframeBytes},
+            {"maxKeyframeBytes", coreStats.maxKeyframeBytes},
+            {"slowVideoDeliveries", coreStats.slowVideoDeliveries},
+            {"lastVideoDeliveryMs", coreStats.lastVideoDeliveryMs},
+            {"maxVideoDeliveryMs", coreStats.maxVideoDeliveryMs},
+            {"lastLateDropMs", coreStats.lastLateDropMs},
+            {"maxLateDropMs", coreStats.maxLateDropMs},
+            {"lastLateKeyframeRebaseMs", coreStats.lastLateKeyframeRebaseMs},
+            {"maxLateKeyframeRebaseMs", coreStats.maxLateKeyframeRebaseMs},
+            {"lastLateDropQueueFrames", coreStats.lastLateDropQueueFrames},
+            {"lastLateDropBytes", coreStats.lastLateDropBytes},
+            {"lastLateDropCursor", coreStats.lastLateDropCursor},
+            {"lastLateDropKeyframe", coreStats.lastLateDropKeyframe},
             {"keyframeRequestCount", autoKeyFrameRequests + controlKeyFrameRequests},
             {"videoChunks", streamStats.videoChunks},
             {"audioChunks", streamStats.audioChunks},
@@ -1209,6 +1228,14 @@ struct HidAxtpRuntimeHost::Impl {
              << " coreDeliverV/A=" << current.core.videoDelivered << "/" << current.core.audioDelivered
              << " coreDropQueue/Late=" << current.core.videoQueueDropped << "/" << current.core.videoLateDropped
              << " coreResyncs=" << current.core.videoResyncs
+             << " lateKeyframeRebases=" << current.core.lateKeyframeRebases
+             << " keyframes=" << current.core.videoKeyframes
+             << " last/maxKeyframeMs=" << current.core.lastKeyframeIntervalMs << "/" << current.core.maxKeyframeIntervalMs
+             << " last/maxKeyframeBytes=" << current.core.lastKeyframeBytes << "/" << current.core.maxKeyframeBytes
+             << " slowDeliveries=" << current.core.slowVideoDeliveries
+             << " last/maxDeliveryMs=" << current.core.lastVideoDeliveryMs << "/" << current.core.maxVideoDeliveryMs
+             << " last/maxLateDropMs=" << current.core.lastLateDropMs << "/" << current.core.maxLateDropMs
+             << " last/maxLateKeyframeRebaseMs=" << current.core.lastLateKeyframeRebaseMs << "/" << current.core.maxLateKeyframeRebaseMs
              << " dropDelta=" << videoDropDelta
              << " queueFrames=" << current.core.currentVideoQueueFrames
              << " queueBytes=" << current.core.currentVideoQueueBytes

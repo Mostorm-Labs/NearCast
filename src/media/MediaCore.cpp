@@ -169,6 +169,7 @@ struct MediaCore::Impl {
             stats = {};
             assembledVideoFrames = 0;
             lastLoggedOrphanChunks = 0;
+            hasLastKeyframeTime = false;
             firstAudioChunkLogged = false;
             traceMediaFrames = renderOptions.traceMediaFrames;
             rendererAutoStartEnabled.store(true);
@@ -193,6 +194,7 @@ struct MediaCore::Impl {
             lastLoggedOrphanChunks = 0;
             waitingForVideoKeyframe = false;
             clockMapped = false;
+            hasLastKeyframeTime = false;
         }
         cv.notify_all();
         if (worker.joinable()) {
@@ -221,6 +223,7 @@ struct MediaCore::Impl {
             lastLoggedOrphanChunks = 0;
             waitingForVideoKeyframe = false;
             clockMapped = false;
+            hasLastKeyframeTime = false;
             ++stats.flushes;
         }
         cv.notify_all();
@@ -416,19 +419,37 @@ struct MediaCore::Impl {
         }
     }
 
-    void dropFrontVideoFrameLocked(bool late, std::string_view reason)
+    void dropFrontVideoFrameLocked(bool late, std::string_view reason, std::uint64_t lateByMs = 0)
     {
         if (queue.empty()) {
             return;
         }
+        const auto droppedBytes = queue.front().bytes;
+        const auto droppedCursor = queue.front().stream.cursor;
+        const auto droppedKeyframe = queue.front().keyframe;
+        const auto queueFramesBeforeDrop = queue.size();
         queuedVideoBytes -= queue.front().bytes;
         queue.pop_front();
         if (late) {
             ++stats.videoLateDropped;
+            stats.lastLateDropMs = lateByMs;
+            stats.maxLateDropMs = std::max<std::uint64_t>(stats.maxLateDropMs, lateByMs);
+            stats.lastLateDropQueueFrames = queueFramesBeforeDrop;
+            stats.lastLateDropBytes = droppedBytes;
+            stats.lastLateDropCursor = droppedCursor;
+            stats.lastLateDropKeyframe = droppedKeyframe;
         } else {
             ++stats.videoQueueDropped;
         }
         markVideoDiscontinuityLocked(reason);
+        if (late) {
+            logLine("MediaCore late video drop lateByMs=" + std::to_string(lateByMs) +
+                " queueFrames=" + std::to_string(queueFramesBeforeDrop) +
+                " bytes=" + std::to_string(droppedBytes) +
+                " cursor=" + std::to_string(droppedCursor) +
+                " keyframe=" + std::string(droppedKeyframe ? "true" : "false") +
+                " lateDrops=" + std::to_string(stats.videoLateDropped));
+        }
     }
 
     void markVideoDiscontinuityLocked(std::string_view reason)
@@ -439,6 +460,21 @@ struct MediaCore::Impl {
         waitingForVideoKeyframe = true;
         logLine("MediaCore H264 discontinuity reason=" + std::string(reason) +
             "; waiting for next keyframe");
+    }
+
+    void rebaseLateKeyframeLocked(std::uint64_t lateByMs)
+    {
+        baseCursor = queue.front().stream.cursor;
+        baseTime = std::chrono::steady_clock::now();
+        clockMapped = true;
+        ++stats.lateKeyframeRebases;
+        stats.lastLateKeyframeRebaseMs = lateByMs;
+        stats.maxLateKeyframeRebaseMs = std::max<std::uint64_t>(stats.maxLateKeyframeRebaseMs, lateByMs);
+        logLine("MediaCore H264 late keyframe rebase lateByMs=" + std::to_string(lateByMs) +
+            " queueFrames=" + std::to_string(queue.size()) +
+            " bytes=" + std::to_string(queue.front().bytes) +
+            " cursor=" + std::to_string(queue.front().stream.cursor) +
+            " rebases=" + std::to_string(stats.lateKeyframeRebases));
     }
 
     void enqueueVideoFrameLocked(AssembledVideoFrame frame)
@@ -481,6 +517,27 @@ struct MediaCore::Impl {
         queued.stream = std::move(frame.stream);
         queued.bytes = queued.stream.data.size();
         queued.keyframe = frame.unit.keyframe;
+        if (queued.keyframe) {
+            const auto now = std::chrono::steady_clock::now();
+            ++stats.videoKeyframes;
+            stats.lastKeyframeBytes = queued.bytes;
+            stats.maxKeyframeBytes = std::max<std::uint64_t>(stats.maxKeyframeBytes, queued.bytes);
+            if (hasLastKeyframeTime) {
+                const auto intervalMs = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - lastKeyframeTime).count());
+                stats.lastKeyframeIntervalMs = intervalMs;
+                stats.maxKeyframeIntervalMs = std::max<std::uint64_t>(stats.maxKeyframeIntervalMs, intervalMs);
+                if (intervalMs >= 15000 || queued.bytes >= kLargeKeyframeBytes) {
+                    logLine("MediaCore H264 keyframe intervalMs=" + std::to_string(intervalMs) +
+                        " bytes=" + std::to_string(queued.bytes) +
+                        " keyframes=" + std::to_string(stats.videoKeyframes));
+                }
+            } else if (queued.bytes >= kLargeKeyframeBytes) {
+                logLine("MediaCore H264 first large keyframe bytes=" + std::to_string(queued.bytes));
+            }
+            lastKeyframeTime = now;
+            hasLastKeyframeTime = true;
+        }
         queue.push_back(std::move(queued));
         queuedVideoBytes += queue.back().bytes;
         stats.maxVideoQueueFrames = std::max<std::uint64_t>(stats.maxVideoQueueFrames, queue.size());
@@ -542,8 +599,15 @@ struct MediaCore::Impl {
                     const auto target = targetTimeLocked(queue.front().stream.cursor);
                     const auto now = std::chrono::steady_clock::now();
                     if (now > target + std::chrono::milliseconds(options.lateDropMs)) {
-                        dropFrontVideoFrameLocked(true, "late-drop");
-                        continue;
+                        const auto lateByMs = static_cast<std::uint64_t>(
+                            std::chrono::duration_cast<std::chrono::milliseconds>(now - target).count());
+                        if (queue.front().keyframe &&
+                            lateByMs <= static_cast<std::uint64_t>(options.lateKeyframeRebaseMaxMs)) {
+                            rebaseLateKeyframeLocked(lateByMs);
+                        } else {
+                            dropFrontVideoFrameLocked(true, "late-drop", lateByMs);
+                            continue;
+                        }
                     }
 
                     if (target > now) {
@@ -565,10 +629,24 @@ struct MediaCore::Impl {
             if (resetDecoderBeforeDeliver) {
                 renderer.resetVideoDecoder("media-core-keyframe-resync");
             }
+            const auto deliverStart = std::chrono::steady_clock::now();
             renderer.onStreamChunk(axtp::mediahost::MediaKind::Video, frame.stream);
+            const auto deliverMs = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - deliverStart).count());
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 ++stats.videoDelivered;
+                stats.lastVideoDeliveryMs = deliverMs;
+                stats.maxVideoDeliveryMs = std::max<std::uint64_t>(stats.maxVideoDeliveryMs, deliverMs);
+                if (deliverMs >= kSlowVideoDeliveryMs) {
+                    ++stats.slowVideoDeliveries;
+                }
+            }
+            if (deliverMs >= kSlowVideoDeliveryMs) {
+                logLine("MediaCore slow video delivery ms=" + std::to_string(deliverMs) +
+                    " bytes=" + std::to_string(frame.bytes) +
+                    " keyframe=" + std::string(frame.keyframe ? "true" : "false"));
             }
         }
     }
@@ -602,6 +680,10 @@ struct MediaCore::Impl {
     std::atomic_bool rendererAutoStartEnabled{true};
     bool firstAudioChunkLogged = false;
     bool traceMediaFrames = false;
+    bool hasLastKeyframeTime = false;
+    std::chrono::steady_clock::time_point lastKeyframeTime{};
+    static constexpr std::uint64_t kLargeKeyframeBytes = 512ULL * 1024ULL;
+    static constexpr std::uint64_t kSlowVideoDeliveryMs = 24;
 };
 
 MediaCore::MediaCore(axtp::mediahost::LogFn log)

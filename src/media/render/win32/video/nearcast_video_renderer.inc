@@ -182,6 +182,10 @@ public:
         _firstDecodedLogged = false;
         _firstPresentLogged = false;
         _waitingLogged = false;
+        _lastLoggedSpsWidth = 0;
+        _lastLoggedSpsHeight = 0;
+        _lastLoggedSpsCodedWidth = 0;
+        _lastLoggedSpsCodedHeight = 0;
         _videoChunkCount = 0;
         _accessUnitCount = 0;
         _decodedSampleCount = 0;
@@ -302,13 +306,24 @@ private:
         if (unit.spsSize.has_value()) {
             _width = unit.spsSize->width;
             _height = unit.spsSize->height;
-            std::ostringstream out;
-            out << "renderer video SPS size=" << _width << "x" << _height;
-            if (unit.spsSize->codedWidth != 0 && unit.spsSize->codedHeight != 0 &&
-                (unit.spsSize->codedWidth != _width || unit.spsSize->codedHeight != _height)) {
-                out << " coded=" << unit.spsSize->codedWidth << "x" << unit.spsSize->codedHeight;
+            const bool spsChanged =
+                _lastLoggedSpsWidth != _width ||
+                _lastLoggedSpsHeight != _height ||
+                _lastLoggedSpsCodedWidth != unit.spsSize->codedWidth ||
+                _lastLoggedSpsCodedHeight != unit.spsSize->codedHeight;
+            if (spsChanged || _traceMediaFrames) {
+                _lastLoggedSpsWidth = _width;
+                _lastLoggedSpsHeight = _height;
+                _lastLoggedSpsCodedWidth = unit.spsSize->codedWidth;
+                _lastLoggedSpsCodedHeight = unit.spsSize->codedHeight;
+                std::ostringstream out;
+                out << "renderer video SPS size=" << _width << "x" << _height;
+                if (unit.spsSize->codedWidth != 0 && unit.spsSize->codedHeight != 0 &&
+                    (unit.spsSize->codedWidth != _width || unit.spsSize->codedHeight != _height)) {
+                    out << " coded=" << unit.spsSize->codedWidth << "x" << unit.spsSize->codedHeight;
+                }
+                logLine(_log, out.str());
             }
-            logLine(_log, out.str());
         }
         if (_width == 0 || _height == 0) {
             if (!_waitingLogged) {
@@ -996,6 +1011,10 @@ private:
     std::uint64_t _videoChunkCount = 0;
     std::uint64_t _accessUnitCount = 0;
     std::uint64_t _decodedSampleCount = 0;
+    std::uint32_t _lastLoggedSpsWidth = 0;
+    std::uint32_t _lastLoggedSpsHeight = 0;
+    std::uint32_t _lastLoggedSpsCodedWidth = 0;
+    std::uint32_t _lastLoggedSpsCodedHeight = 0;
     std::atomic<std::uint64_t> _presentCount{0};
     H264AccessUnitAssembler _assembler;
     D3DVideoPresenter _presenter;

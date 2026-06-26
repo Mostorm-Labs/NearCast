@@ -15,11 +15,28 @@ struct MediaCoreStats {
     std::uint64_t videoQueueDropped = 0;
     std::uint64_t videoLateDropped = 0;
     std::uint64_t videoResyncs = 0;
+    std::uint64_t lateKeyframeRebases = 0;
+    std::uint64_t videoKeyframes = 0;
     std::uint64_t flushes = 0;
     std::uint64_t currentVideoQueueFrames = 0;
     std::uint64_t currentVideoQueueBytes = 0;
     std::uint64_t maxVideoQueueFrames = 0;
     std::uint64_t maxVideoQueueBytes = 0;
+    std::uint64_t lastKeyframeIntervalMs = 0;
+    std::uint64_t maxKeyframeIntervalMs = 0;
+    std::uint64_t lastKeyframeBytes = 0;
+    std::uint64_t maxKeyframeBytes = 0;
+    std::uint64_t slowVideoDeliveries = 0;
+    std::uint64_t lastVideoDeliveryMs = 0;
+    std::uint64_t maxVideoDeliveryMs = 0;
+    std::uint64_t lastLateDropMs = 0;
+    std::uint64_t maxLateDropMs = 0;
+    std::uint64_t lastLateKeyframeRebaseMs = 0;
+    std::uint64_t maxLateKeyframeRebaseMs = 0;
+    std::uint64_t lastLateDropQueueFrames = 0;
+    std::uint64_t lastLateDropBytes = 0;
+    std::uint64_t lastLateDropCursor = 0;
+    bool lastLateDropKeyframe = false;
     std::uint64_t lastVideoCursor = 0;
     std::uint64_t lastAudioCursor = 0;
     std::uint64_t lastVideoAgeMs = 0;
@@ -32,7 +49,8 @@ struct MediaCoreStats {
 
 struct MediaCoreOptions {
     std::uint32_t initialBufferMs = 120;
-    std::uint32_t lateDropMs = 500;
+    std::uint32_t lateDropMs = 1200;
+    std::uint32_t lateKeyframeRebaseMaxMs = 2000;
     std::uint32_t maxFutureWaitMs = 250;
     std::uint32_t maxVideoFrames = 32;
     std::uint32_t maxVideoBytes = 16 * 1024 * 1024;
@@ -64,6 +82,8 @@ public:
     void setRendererAutoStartEnabled(bool enabled);
     void closeWindow();
     bool debugUiActive() const;
+    void setMaxVideoPresentFps(std::uint32_t fps);
+    std::uint32_t maxVideoPresentFps() const;
 
     void openStream(const axtp::mediahost::MediaStreamInfo& info);
     void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream);

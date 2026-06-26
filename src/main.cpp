@@ -68,6 +68,17 @@ UINT32 ParseUInt32OrKeep(const wchar_t* optionName, const std::wstring& value, U
     return parsed;
 }
 
+std::wstring NormalizeControlBindAddress(const std::wstring& value)
+{
+    if (value.empty() || value == L"local" || value == L"localhost" || value == L"loopback") {
+        return L"127.0.0.1";
+    }
+    if (value == L"lan" || value == L"any" || value == L"all") {
+        return L"0.0.0.0";
+    }
+    return value;
+}
+
 bool CommandLineHasFlag(const wchar_t* flag)
 {
     if (flag == nullptr || flag[0] == L'\0') {
@@ -401,6 +412,12 @@ AppOptions ParseCommandLine()
             }
         } else if (arg == L"--video-fps" && i + 1 < argc) {
             options.targetVideoFps = ParseVideoFpsValue(argv[++i]);
+        } else if (arg == L"--control-bind" && i + 1 < argc) {
+            options.controlBindAddress = NormalizeControlBindAddress(argv[++i]);
+        } else if (arg == L"--control-lan") {
+            options.controlBindAddress = L"0.0.0.0";
+        } else if (arg == L"--control-port" && i + 1 < argc) {
+            options.controlPort = ParseUInt32OrKeep(L"--control-port", argv[++i], options.controlPort, 65535);
         } else if (arg == L"--no-overlay") {
             options.enableOverlay = false;
             options.hid.enableOverlay = false;
@@ -443,6 +460,8 @@ AppOptions ParseCommandLine()
             options.hid.maxReportsPerPoll = ParseUInt32OrKeep(L"--hid-max-reports-per-poll", argv[++i], options.hid.maxReportsPerPoll, 4096);
         } else if (arg == L"--hid-timeout-ms" && i + 1 < argc) {
             options.hid.timeoutMs = ParseUInt32OrKeep(L"--hid-timeout-ms", argv[++i], options.hid.timeoutMs, 60000);
+        } else if ((arg == L"--fps-cap" || arg == L"--hid-fps-cap") && i + 1 < argc) {
+            options.hid.renderFpsCap = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.renderFpsCap, 240);
         } else if (arg == L"--hid-ws-port" && i + 1 < argc) {
             options.hid.websocketPort = ParseUInt32OrKeep(L"--hid-ws-port", argv[++i], options.hid.websocketPort, 65535);
         } else if (arg == L"--hid-audio-sample-rate" && i + 1 < argc) {
@@ -570,17 +589,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         backendName = L"self-test";
     }
 
-    Log::Write(L"Starting nearcast. source='%s', UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, preview-sink='%d', overlay=%s",
+    Log::Write(L"Starting nearcast. source='%s', UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, control=ws://%s:%u/, preview-sink='%d', overlay=%s",
         SourceModeName(options.sourceMode),
         options.uvcMatch.c_str(),
         options.uacMatch.c_str(),
         backendName,
         options.preferH264 ? L"h264" : L"auto",
         options.targetVideoFps,
+        options.controlBindAddress.c_str(),
+        options.controlPort,
         static_cast<int>(options.previewSinkMode),
         options.enableOverlay ? L"enabled" : L"disabled");
     if (options.sourceMode == AppSourceMode::Hid || options.sourceMode == AppSourceMode::All) {
-        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%u outputReportSize=%u readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        const std::wstring inputReportSizeText =
+            options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
+        const std::wstring outputReportSizeText =
+            options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
+        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u fpsCap=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),
@@ -589,11 +614,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.usagePage,
             options.hid.usage,
             options.hid.reportId,
-            options.hid.inputReportSize,
-            options.hid.outputReportSize,
+            inputReportSizeText.c_str(),
+            outputReportSizeText.c_str(),
             options.hid.readBufferSize,
             options.hid.maxReportsPerPoll,
             options.hid.timeoutMs,
+            options.hid.renderFpsCap,
             options.hid.websocketPort,
             options.hid.h264FeedMode == HidH264FeedMode::AnnexBAccessUnit ? L"annexb-access-unit" : L"stream-chunk",
             options.hid.enableVideo ? L"enabled" : L"disabled",

@@ -52,6 +52,7 @@ struct MediaRenderHostOptions {
     bool muteOnStreamOpen = true;
     bool allowSurfaceDoubleClickFullscreen = true;
     bool traceMediaFrames = false;
+    std::uint32_t maxVideoPresentFps = 0;
 };
 
 class NearcastVideoRenderer;
@@ -80,6 +81,8 @@ public:
     void closeWindow();
     void setOverlayMode(OverlayMode mode);
     OverlayMode overlayMode() const;
+    void setMaxVideoPresentFps(std::uint32_t fps);
+    std::uint32_t maxVideoPresentFps() const;
     void resetVideoDecoder(std::string_view reason);
 
     void onStreamOpened(const MediaStreamInfo& info);
@@ -94,6 +97,7 @@ private:
     std::atomic_bool _running{false};
     std::atomic_bool _muted{false};
     std::atomic<OverlayMode> _overlayMode{OverlayMode::Product};
+    std::atomic<std::uint32_t> _maxVideoPresentFps{0};
     bool _comInitialized = false;
     bool _mfStarted = false;
     std::unique_ptr<NearcastVideoRenderer> _video;

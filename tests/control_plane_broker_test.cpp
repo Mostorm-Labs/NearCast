@@ -62,6 +62,7 @@ int main()
     int pinCalls = 0;
     int setNameCalls = 0;
     int stopCalls = 0;
+    int setRenderFpsCalls = 0;
 
     nearcast::control::ControlPlaneServices services;
     services.getStatus = [&](const nlohmann::json& params) {
@@ -150,6 +151,20 @@ int main()
             {
                 {"accepted", true},
                 {"reason", "test"},
+            },
+        };
+    };
+    services.setRenderFps = [&](const nlohmann::json& params) {
+        ++setRenderFpsCalls;
+        assert(params.at("fps") == 10);
+        return nearcast::control::ControlPlaneResult{
+            axtp::ErrorCode::Success,
+            {
+                {"targetRenderFps", params.at("fps")},
+                {"dropMode", "drop-late"},
+                {"videoQueueFrames", 0},
+                {"lateFrameThresholdMs", nullptr},
+                {"overlayEnabled", false},
             },
         };
     };
@@ -245,12 +260,14 @@ int main()
         nearcast::control::kCastSetRenderFps,
         "cast.setRenderFps",
         R"({"fps":10})");
-    assert(fps.rpc.statusCode == axtp::ErrorCode::Unavailable);
+    assert(fps.rpc.statusCode == axtp::ErrorCode::Success);
+    assert(Body(fps).at("targetRenderFps") == 10);
 
     assert(statusCalls == 2);
     assert(sessionCalls == 1);
     assert(pinCalls == 1);
     assert(setNameCalls == 2);
     assert(stopCalls == 1);
+    assert(setRenderFpsCalls == 1);
     return 0;
 }

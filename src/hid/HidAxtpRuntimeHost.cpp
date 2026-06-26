@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <memory>
 #include <optional>
@@ -139,6 +140,28 @@ std::uint32_t JsonU32Or(const nlohmann::json& body, const char* key, std::uint32
         return signedValue > 0 ? static_cast<std::uint32_t>(signedValue) : fallback;
     }
     return fallback;
+}
+
+std::optional<std::uint32_t> JsonU32Strict(const nlohmann::json& body, const char* key)
+{
+    if (!body.is_object() || !body.contains(key)) {
+        return std::nullopt;
+    }
+    const auto& value = body[key];
+    if (value.is_number_unsigned()) {
+        const auto raw = value.get<std::uint64_t>();
+        if (raw <= static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())) {
+            return static_cast<std::uint32_t>(raw);
+        }
+        return std::nullopt;
+    }
+    if (value.is_number_integer()) {
+        const auto raw = value.get<std::int64_t>();
+        if (raw >= 0 && raw <= static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
+            return static_cast<std::uint32_t>(raw);
+        }
+    }
+    return std::nullopt;
 }
 
 std::string JsonStringOr(const nlohmann::json& body, const char* key, std::string fallback)
@@ -749,6 +772,10 @@ struct HidAxtpRuntimeHost::Impl {
 
     void LogHidOpenOptions(const axtp::HidTransportOptions& hidOptions, std::string_view reason) const
     {
+        const auto inputReportSizeText =
+            hidOptions.inputReportSize == 0 ? std::string("auto") : std::to_string(hidOptions.inputReportSize);
+        const auto outputReportSizeText =
+            hidOptions.outputReportSize == 0 ? std::string("auto") : std::to_string(hidOptions.outputReportSize);
         std::ostringstream openLog;
         openLog << "Opening HID AXTP reason=" << reason
                 << " path=" << hidOptions.devicePath
@@ -758,8 +785,8 @@ struct HidAxtpRuntimeHost::Impl {
                 << " usage=" << axtp::mediahost::toHexU32(options.usage)
                 << " reportId=0x" << std::hex << std::uppercase << options.reportId
                 << std::dec
-                << " inputReportSize=" << options.inputReportSize
-                << " outputReportSize=" << options.outputReportSize
+                << " inputReportSize=" << inputReportSizeText
+                << " outputReportSize=" << outputReportSizeText
                 << " readBufferSize=" << options.readBufferSize
                 << " writeTimeoutMs=" << hidOptions.writeTimeoutMs;
         LogUtf8(openLog.str());
@@ -865,9 +892,6 @@ struct HidAxtpRuntimeHost::Impl {
         auto hidOptions = BuildHidTransportOptions();
         LogHidOpenOptions(hidOptions, reasonText);
         transport = std::make_unique<axtp::HidTransport>(hidOptions);
-        endpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*broker);
-        endpoint->attachTransport(*transport);
-
         transport->open();
         if (!transport->isOpen()) {
             LogUtf8("HID NA20 open failed reason=" + reasonText + "; waiting for device arrival");
@@ -880,6 +904,18 @@ struct HidAxtpRuntimeHost::Impl {
             SetState(HidRuntimeState::DeviceWaiting, "open failed reason=" + reasonText);
             return false;
         }
+        const auto& activeHidOptions = transport->options();
+        {
+            std::ostringstream negotiated;
+            negotiated << "HID AXTP report size negotiated reason=" << reasonText
+                       << " inputReportSize=" << activeHidOptions.inputReportSize
+                       << " outputReportSize=" << activeHidOptions.outputReportSize
+                       << " readBufferSize=" << activeHidOptions.readBufferSize
+                       << " preferredFrameSize=" << transport->profile().preferredFrameSize;
+            LogUtf8(negotiated.str());
+        }
+        endpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*broker);
+        endpoint->attachTransport(*transport);
         SetState(HidRuntimeState::TransportOpen, "reason=" + reasonText);
 
         SetState(HidRuntimeState::SessionOpening, "app-ready reason=" + reasonText);
@@ -1094,7 +1130,7 @@ struct HidAxtpRuntimeHost::Impl {
         return {
             {"supported", true},
             {"source", "hid"},
-            {"targetRenderFps", nullptr},
+            {"targetRenderFps", mediaCore.maxVideoPresentFps()},
             {"inputFps", nullptr},
             {"renderFps", nullptr},
             {"dropMode", "drop-late"},
@@ -1103,13 +1139,56 @@ struct HidAxtpRuntimeHost::Impl {
             {"videoQueueDepth", coreStats.maxVideoQueueFrames},
             {"lateFrameThresholdMs", nullptr},
             {"droppedFrames", coreStats.videoQueueDropped + coreStats.videoLateDropped},
+            {"queueDroppedFrames", coreStats.videoQueueDropped},
             {"lateFrames", coreStats.videoLateDropped},
+            {"resyncs", coreStats.videoResyncs},
+            {"lateKeyframeRebases", coreStats.lateKeyframeRebases},
+            {"videoKeyframes", coreStats.videoKeyframes},
+            {"lastKeyframeIntervalMs", coreStats.lastKeyframeIntervalMs},
+            {"maxKeyframeIntervalMs", coreStats.maxKeyframeIntervalMs},
+            {"lastKeyframeBytes", coreStats.lastKeyframeBytes},
+            {"maxKeyframeBytes", coreStats.maxKeyframeBytes},
+            {"slowVideoDeliveries", coreStats.slowVideoDeliveries},
+            {"lastVideoDeliveryMs", coreStats.lastVideoDeliveryMs},
+            {"maxVideoDeliveryMs", coreStats.maxVideoDeliveryMs},
+            {"lastLateDropMs", coreStats.lastLateDropMs},
+            {"maxLateDropMs", coreStats.maxLateDropMs},
+            {"lastLateKeyframeRebaseMs", coreStats.lastLateKeyframeRebaseMs},
+            {"maxLateKeyframeRebaseMs", coreStats.maxLateKeyframeRebaseMs},
+            {"lastLateDropQueueFrames", coreStats.lastLateDropQueueFrames},
+            {"lastLateDropBytes", coreStats.lastLateDropBytes},
+            {"lastLateDropCursor", coreStats.lastLateDropCursor},
+            {"lastLateDropKeyframe", coreStats.lastLateDropKeyframe},
             {"keyframeRequestCount", autoKeyFrameRequests + controlKeyFrameRequests},
             {"videoChunks", streamStats.videoChunks},
             {"audioChunks", streamStats.audioChunks},
             {"seqGaps", streamStats.seqGaps},
             {"unknownChunks", streamStats.unknownChunks},
         };
+    }
+
+    nlohmann::json SetRenderFpsFromControl(nlohmann::json params)
+    {
+        constexpr std::uint32_t kMaxRuntimeRenderFps = 240;
+        const auto fps = JsonU32Strict(params, "fps");
+        if (!fps.has_value() || *fps > kMaxRuntimeRenderFps) {
+            return {
+                {"accepted", false},
+                {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                {"reason", "fps must be an integer in range 0..240"},
+            };
+        }
+
+        const auto previous = mediaCore.maxVideoPresentFps();
+        mediaCore.setMaxVideoPresentFps(*fps);
+        LogUtf8("HID flow-control render fps changed previous=" + std::to_string(previous) +
+            " targetRenderFps=" + std::to_string(*fps));
+        NotifyStatusChanged();
+
+        auto state = FlowControlState();
+        state["accepted"] = true;
+        state["previousTargetRenderFps"] = previous;
+        return state;
     }
 
     nlohmann::json StatusSnapshot(bool) const
@@ -1209,6 +1288,14 @@ struct HidAxtpRuntimeHost::Impl {
              << " coreDeliverV/A=" << current.core.videoDelivered << "/" << current.core.audioDelivered
              << " coreDropQueue/Late=" << current.core.videoQueueDropped << "/" << current.core.videoLateDropped
              << " coreResyncs=" << current.core.videoResyncs
+             << " lateKeyframeRebases=" << current.core.lateKeyframeRebases
+             << " keyframes=" << current.core.videoKeyframes
+             << " last/maxKeyframeMs=" << current.core.lastKeyframeIntervalMs << "/" << current.core.maxKeyframeIntervalMs
+             << " last/maxKeyframeBytes=" << current.core.lastKeyframeBytes << "/" << current.core.maxKeyframeBytes
+             << " slowDeliveries=" << current.core.slowVideoDeliveries
+             << " last/maxDeliveryMs=" << current.core.lastVideoDeliveryMs << "/" << current.core.maxVideoDeliveryMs
+             << " last/maxLateDropMs=" << current.core.lastLateDropMs << "/" << current.core.maxLateDropMs
+             << " last/maxLateKeyframeRebaseMs=" << current.core.lastLateKeyframeRebaseMs << "/" << current.core.maxLateKeyframeRebaseMs
              << " dropDelta=" << videoDropDelta
              << " queueFrames=" << current.core.currentVideoQueueFrames
              << " queueBytes=" << current.core.currentVideoQueueBytes
@@ -1304,12 +1391,13 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.overlayMode =
             options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
         renderOptions.lazyVideoWindow = !options.debugUi;
-        renderOptions.showStatsOverlay = options.debugUi;
+        renderOptions.showStatsOverlay = true;
         renderOptions.showIdleStatusScreen = options.debugUi;
         renderOptions.startFullscreen = !options.debugUi;
         renderOptions.muteOnStreamOpen = true;
         renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
         renderOptions.traceMediaFrames = options.debugUi;
+        renderOptions.maxVideoPresentFps = options.renderFpsCap;
         if (!mediaCore.start(renderOptions)) {
             Log::Write(L"HID MediaCore failed to start.");
             LogFailure("media-render-start", axtp::ErrorCode::InternalError);
@@ -2480,6 +2568,11 @@ nlohmann::json HidAxtpRuntimeHost::PinCodeConfig(bool includeSensitive) const
 nlohmann::json HidAxtpRuntimeHost::FlowControlState() const
 {
     return impl_->FlowControlState();
+}
+
+nlohmann::json HidAxtpRuntimeHost::SetRenderFpsFromControl(nlohmann::json params)
+{
+    return impl_->SetRenderFpsFromControl(std::move(params));
 }
 
 nlohmann::json HidAxtpRuntimeHost::RequestKeyFrameFromControl(nlohmann::json params)

@@ -2,7 +2,7 @@
 
 最后更新：2026-06-25
 
-本文档记录 NearCast 顶层 ControlPlane 在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.11.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
+本文档记录 NearCast 顶层 ControlPlane 默认在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.11.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
 
 本文不描述 HID 旧调试端口 `--hid-ws-port 7010` 上的 AXTP media bridge，也不描述 UxPlay 内部 `--airplay-ws-port`。
 
@@ -14,7 +14,14 @@
 ws://127.0.0.1:7020/
 ```
 
-ControlPlane 只监听本机回环地址。端口占用时 NearCast 记录错误，但 HID/AirPlay 接收能力继续运行。
+ControlPlane 默认只监听本机回环地址。远端调试时可以显式启动 LAN 监听：
+
+```powershell
+.\nearcast.exe --control-lan
+.\nearcast.exe --control-bind 0.0.0.0 --control-port 7020
+```
+
+远端机器连接时使用接收端真实局域网地址，例如 `ws://192.168.1.20:7020/`。`--control-bind local|localhost|loopback` 会归一化为 `127.0.0.1`，`--control-bind lan|any|all` 会归一化为 `0.0.0.0`。端口占用时 NearCast 记录错误，但 HID/AirPlay 接收能力继续运行。当前未实现鉴权，LAN 调试需要可信网络，并可能需要 Windows 防火墙放行 nearcast 或 TCP 7020。
 
 ### 1.2 AXTP JSON envelope
 
@@ -469,15 +476,27 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
 
 ### 10.2 `cast.setRenderFps`
 
-`CastSetRenderFpsParams` required 字段是 `fps`。
+`CastSetRenderFpsParams` required 字段是 `fps`。NearCast 当前支持对 HID 渲染器动态生效，不需要重启进程、HID 会话或渲染窗口；AirPlay 仍由 UxPlay native window 渲染，调用时返回 `NOT_SUPPORTED`。`fps=0` 表示取消上限，当前实现接受范围是 `0..240`。启动时可以用 `--fps-cap <0..240>` 或 `--hid-fps-cap <0..240>` 设置 HID 初始 `targetRenderFps`；进程运行后，本接口会覆盖当前 cap。
 
 ```json
 {
+  "source": "hid",
   "fps": 10
 }
 ```
 
-响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。
+响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。例如：
+
+```json
+{
+  "targetRenderFps": 10,
+  "dropMode": "drop-late",
+  "videoQueueFrames": 0,
+  "lateFrameThresholdMs": null,
+  "overlayEnabled": false,
+  "source": "hid"
+}
+```
 
 ### 10.3 `cast.setFlowPolicy`
 
@@ -614,7 +633,8 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 - 状态变化事件已迁移为 feature-specific events：`cast.sessionStateChanged`、`cast.sessionStarted`、`cast.sessionStopped`、`cast.pinCodeRequired`、`cast.pinCodeChanged`、`cast.audioChanged`、`cast.windowChanged`、`cast.backendChanged`、`cast.flowControlChanged`。
 - 旧 `cast.subscribeEvents` 仅作为兼容 shim 保留，返回 feature-specific event 列表，不再声明 `cast.statusChanged`。
 - `cast.requestKeyFrame` 不再注册为通用 `cast.*` 控制方法；HID 内部仍保留 `video.requestKeyFrame` 路径。
-- `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.setWindowState`、`cast.restartBackend`、`cast.setRenderFps`、`cast.setFlowPolicy` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
+- `cast.setRenderFps` 已接入 HID runtime，可运行时调整 HID present FPS cap；AirPlay 返回 AXTP `NOT_SUPPORTED`。
+- `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.setWindowState`、`cast.restartBackend`、`cast.setFlowPolicy` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
 
 ### 13.2 本地 smoke 验证结果（2026-06-25）
 
@@ -636,8 +656,36 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 
 ## 14. 当前限制与后续补充项
 
-- ControlPlane 当前只监听本机 `127.0.0.1`，未实现鉴权。
+- ControlPlane 默认监听本机 `127.0.0.1`；可通过 `--control-lan` 或 `--control-bind 0.0.0.0` 开启局域网调试监听。当前未实现鉴权。
 - 代码层已迁移到本文件第 11 节的 feature-specific event model，`cast.statusChanged` 仅在文档中作为旧方案说明出现。
 - AirPlay DNSSD/Bonjour advertising 健康度仍需接入 backend/discovery diagnostics；`discoverable=true` 不应被解释为完整 DNSSD 健康证明。
 - UVC 当前未接入默认 `--source all`，ControlPlane 的主要 active source 仍是 HID/AirPlay。
 - 后续如果需要“一次请求多个 get method”，应优先走通用 AXTP batch，而不是恢复 `cast.statusChanged` 或扩大 `cast.getStatus` 的事实源职责。
+
+### 14.1 `cast.setRenderFps` 本地验证（2026-06-27）
+
+启动命令：
+
+```powershell
+.\build\Release\nearcast.exe --log --source hid
+```
+
+通过 `ws://127.0.0.1:7020/` 完成 hello/identify 后验证：
+
+```powershell
+Invoke-Cast "cast.getFlowControlState" @{ source="hid" }
+Invoke-Cast "cast.setRenderFps" @{ source="hid"; fps=10 }
+Invoke-Cast "cast.getFlowControlState" @{ source="hid" }
+Invoke-Cast "cast.setRenderFps" @{ source="hid"; fps=0 }
+Invoke-Cast "cast.setRenderFps" @{ source="hid"; fps=30 }
+Invoke-Cast "cast.getFlowControlState" @{ source="hid" }
+```
+
+实际结果：
+
+- `hello.d.axtpVersion` 返回 `0.11.0`。
+- 默认初始 `targetRenderFps=25`；若启动时传入 `--fps-cap 30`，初始快照应为 `30`。
+- `cast.setRenderFps({"source":"hid","fps":10})` 返回 `status.code=0`，响应 `targetRenderFps=10`。
+- 随后的 `cast.getFlowControlState({"source":"hid"})` 返回 `targetRenderFps=10`。
+- `fps=0` 返回 `status.code=0`，响应 `targetRenderFps=0`，表示取消 present FPS cap。
+- `fps=30` 返回 `status.code=0`，随后快照返回 `targetRenderFps=30`。

@@ -14,6 +14,7 @@
 #include "video/SourceReaderD3D11Player.h"
 
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <chrono>
 #include <ctime>
@@ -843,13 +844,51 @@ nlohmann::json NormalizeBackendStatus(const nlohmann::json& raw, std::string bac
 
 nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
 {
-    return {
+    nlohmann::json result = {
         {"targetRenderFps", JsonValueOrNull(raw, "targetRenderFps")},
         {"dropMode", JsonString(raw, "dropMode", "drop-late")},
         {"videoQueueFrames", raw.value("videoQueueFrames", 0)},
         {"lateFrameThresholdMs", JsonValueOrNull(raw, "lateFrameThresholdMs")},
         {"overlayEnabled", JsonBool(raw, "overlayEnabled", false)},
     };
+
+    constexpr std::array<std::string_view, 29> optionalFields = {
+        "source",
+        "inputFps",
+        "renderFps",
+        "videoQueueBytes",
+        "videoQueueDepth",
+        "droppedFrames",
+        "queueDroppedFrames",
+        "lateFrames",
+        "resyncs",
+        "lateKeyframeRebases",
+        "videoKeyframes",
+        "lastKeyframeIntervalMs",
+        "maxKeyframeIntervalMs",
+        "lastKeyframeBytes",
+        "maxKeyframeBytes",
+        "slowVideoDeliveries",
+        "lastVideoDeliveryMs",
+        "maxVideoDeliveryMs",
+        "lastLateDropMs",
+        "maxLateDropMs",
+        "lastLateKeyframeRebaseMs",
+        "maxLateKeyframeRebaseMs",
+        "lastLateDropQueueFrames",
+        "lastLateDropBytes",
+        "lastLateDropCursor",
+        "lastLateDropKeyframe",
+        "keyframeRequestCount",
+        "seqGaps",
+        "unknownChunks",
+    };
+    for (const auto field : optionalFields) {
+        if (raw.contains(field)) {
+            result[std::string(field)] = raw.at(field);
+        }
+    }
+    return result;
 }
 
 std::string PublishStateFromBackend(const nlohmann::json& backend)
@@ -862,6 +901,24 @@ std::string PublishStateFromBackend(const nlohmann::json& backend)
         return "published";
     }
     return "unpublished";
+}
+
+std::string WideToUtf8(const std::wstring& value)
+{
+    if (value.empty()) {
+        return {};
+    }
+
+    const int required = WideCharToMultiByte(
+        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (required <= 0) {
+        return {};
+    }
+
+    std::string result(static_cast<std::size_t>(required), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), result.data(), required, nullptr, nullptr);
+    return result;
 }
 
 } // namespace
@@ -1166,14 +1223,40 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 flowForSource(requestedSource(params)),
             };
         };
-        services.setRenderFps = [](const nlohmann::json&) {
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        services.setRenderFps = [this, requestedSource](const nlohmann::json& params) {
+            const CastSource target = requestedSource(params);
+            if (target == CastSource::Hid && hidHost_) {
+                const nlohmann::json raw = hidHost_->SetRenderFpsFromControl(params);
+                if (!JsonBool(raw, "accepted", false)) {
+                    return nearcast::control::ControlPlaneResult{
+                        static_cast<axtp::ErrorCode>(raw.value("statusCode",
+                            static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument))),
+                        nlohmann::json::object(),
+                    };
+                }
+                return nearcast::control::ControlPlaneResult{
+                    axtp::ErrorCode::Success,
+                    NormalizeFlowControlState(raw),
+                };
+            }
+            if (target == CastSource::AirPlay && airPlayHost_) {
+                return nearcast::control::ControlPlaneResult{
+                    axtp::ErrorCode::NotSupported,
+                    nlohmann::json::object(),
+                };
+            }
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
         };
         services.setFlowPolicy = [](const nlohmann::json&) {
             return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
         };
 
-        LOG_IF_FAILED(controlPlane_->Start(7020, std::move(services)), L"ControlPlane::Start");
+        LOG_IF_FAILED(
+            controlPlane_->Start(
+                static_cast<std::uint16_t>(options.controlPort),
+                WideToUtf8(options.controlBindAddress),
+                std::move(services)),
+            L"ControlPlane::Start");
         controlPlane_->NotifyStatusChanged();
     };
 

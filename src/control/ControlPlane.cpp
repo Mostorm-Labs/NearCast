@@ -1,8 +1,11 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <windows.h>
+
 #include "control/ControlPlane.h"
 
 #include "Log.h"
-
-#include <windows.h>
 
 #include <atomic>
 #include <chrono>
@@ -10,6 +13,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <stdexcept>
@@ -35,6 +39,62 @@ std::string NowIsoUtc()
     char buffer[32] = {};
     std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &utc);
     return buffer;
+}
+
+std::vector<std::string> LocalLanIpv4Addresses()
+{
+    constexpr ULONG kFlags = GAA_FLAG_SKIP_ANYCAST |
+        GAA_FLAG_SKIP_MULTICAST |
+        GAA_FLAG_SKIP_DNS_SERVER |
+        GAA_FLAG_SKIP_FRIENDLY_NAME;
+
+    ULONG bufferSize = 15 * 1024;
+    std::vector<unsigned char> buffer(bufferSize);
+    IP_ADAPTER_ADDRESSES* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+    ULONG result = GetAdaptersAddresses(AF_INET, kFlags, nullptr, adapters, &bufferSize);
+    if (result == ERROR_BUFFER_OVERFLOW) {
+        buffer.resize(bufferSize);
+        adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+        result = GetAdaptersAddresses(AF_INET, kFlags, nullptr, adapters, &bufferSize);
+    }
+    if (result != NO_ERROR) {
+        return {};
+    }
+
+    std::vector<std::string> addresses;
+    for (auto* adapter = adapters; adapter != nullptr; adapter = adapter->Next) {
+        if (adapter->OperStatus != IfOperStatusUp ||
+            adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK ||
+            adapter->FirstUnicastAddress == nullptr) {
+            continue;
+        }
+
+        for (auto* unicast = adapter->FirstUnicastAddress; unicast != nullptr; unicast = unicast->Next) {
+            const auto* socketAddress = unicast->Address.lpSockaddr;
+            if (socketAddress == nullptr || socketAddress->sa_family != AF_INET) {
+                continue;
+            }
+
+            const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(socketAddress);
+            const auto raw = ntohl(ipv4->sin_addr.s_addr);
+            const unsigned int firstOctet = (raw >> 24) & 0xFF;
+            const unsigned int secondOctet = (raw >> 16) & 0xFF;
+            if (firstOctet == 0 ||
+                firstOctet == 127 ||
+                firstOctet >= 224 ||
+                (firstOctet == 169 && secondOctet == 254)) {
+                continue;
+            }
+
+            std::ostringstream text;
+            text << ((raw >> 24) & 0xFF) << '.'
+                << ((raw >> 16) & 0xFF) << '.'
+                << ((raw >> 8) & 0xFF) << '.'
+                << (raw & 0xFF);
+            addresses.push_back(text.str());
+        }
+    }
+    return addresses;
 }
 
 axtp::Bytes BytesFromJson(const nlohmann::json& value)
@@ -253,17 +313,21 @@ void RegisterControlPlaneMethods(axtp::BasicBroker<>& broker, ControlPlaneServic
 }
 
 struct ControlPlane::Impl {
-    HRESULT Start(std::uint16_t requestedPort, ControlPlaneServices nextServices)
+    HRESULT Start(std::uint16_t requestedPort, std::string requestedAddress, ControlPlaneServices nextServices)
     {
         if (running.load()) {
             return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
         }
+        if (requestedAddress.empty()) {
+            requestedAddress = "127.0.0.1";
+        }
 
+        bindAddress = std::move(requestedAddress);
         services = std::move(nextServices);
         broker = std::make_unique<axtp::BasicBroker<>>();
         RegisterControlPlaneMethods(*broker, services);
 
-        transport = std::make_unique<axtp::WebSocketTransport>(requestedPort, "127.0.0.1");
+        transport = std::make_unique<axtp::WebSocketTransport>(requestedPort, bindAddress.c_str());
         endpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*broker);
         endpoint->attachTransport(*transport);
         adapter = std::make_unique<axtp::WebSocketJsonRpcAdapter>(*endpoint, *transport);
@@ -271,7 +335,7 @@ struct ControlPlane::Impl {
         transport->open();
 
         if (transport->localPort() == 0) {
-            Log::Write(L"Cast ControlPlane WebSocket failed to listen on ws://127.0.0.1:%u/; casting receivers continue.",
+            Log::Write(L"Cast ControlPlane WebSocket failed to listen on requested address; port=%u. Casting receivers continue.",
                 static_cast<unsigned int>(requestedPort));
             adapter.reset();
             endpoint.reset();
@@ -282,8 +346,21 @@ struct ControlPlane::Impl {
 
         running.store(true);
         worker = std::thread([this]() { Run(); });
-        Log::Write(L"Cast ControlPlane WebSocket listening on ws://127.0.0.1:%u/",
+        Log::Write(L"Cast ControlPlane WebSocket listening on ws://%S:%u/",
+            bindAddress.c_str(),
             static_cast<unsigned int>(transport->localPort()));
+        if (bindAddress == "0.0.0.0") {
+            const auto lanAddresses = LocalLanIpv4Addresses();
+            if (lanAddresses.empty()) {
+                Log::Write(L"Cast ControlPlane LAN debugging is enabled, but no active LAN IPv4 address was found.");
+            } else {
+                for (const auto& address : lanAddresses) {
+                    Log::Write(L"Cast ControlPlane LAN debug URL: ws://%S:%u/",
+                        address.c_str(),
+                        static_cast<unsigned int>(transport->localPort()));
+                }
+            }
+        }
         return S_OK;
     }
 
@@ -458,6 +535,7 @@ struct ControlPlane::Impl {
     std::unique_ptr<axtp::WebSocketTransport> transport;
     std::unique_ptr<axtp::AxtpEndpoint<axtp::BasicBroker<>>> endpoint;
     std::unique_ptr<axtp::WebSocketJsonRpcAdapter> adapter;
+    std::string bindAddress = "127.0.0.1";
     std::thread worker;
     std::atomic_bool running{false};
     std::atomic_bool pendingStatusChanged{false};
@@ -474,9 +552,9 @@ ControlPlane::~ControlPlane()
     Stop();
 }
 
-HRESULT ControlPlane::Start(std::uint16_t port, ControlPlaneServices services)
+HRESULT ControlPlane::Start(std::uint16_t port, std::string bindAddress, ControlPlaneServices services)
 {
-    return impl_->Start(port, std::move(services));
+    return impl_->Start(port, std::move(bindAddress), std::move(services));
 }
 
 void ControlPlane::Stop()

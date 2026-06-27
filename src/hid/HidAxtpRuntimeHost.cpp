@@ -343,6 +343,10 @@ constexpr GUID kGuidDeviceInterfaceHid = {
     {0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30},
 };
 
+constexpr auto kProductStatsSummaryInterval = std::chrono::minutes(5);
+constexpr auto kProductStatsCheckInterval = std::chrono::seconds(5);
+constexpr auto kIdleReadTimeoutSummaryInterval = std::chrono::minutes(5);
+
 std::wstring UpperAscii(std::wstring_view value)
 {
     std::wstring output(value);
@@ -355,6 +359,16 @@ std::wstring UpperAscii(std::wstring_view value)
 bool IsNa20HotplugPath(std::wstring_view path)
 {
     return UpperAscii(path).find(L"VID_0581&PID_2581") != std::wstring::npos;
+}
+
+bool StartsWith(std::string_view value, std::string_view prefix)
+{
+    return value.size() >= prefix.size() && value.substr(0, prefix.size()) == prefix;
+}
+
+bool IsRoutineStreamTrace(std::string_view line)
+{
+    return StartsWith(line, "video STREAM ") || StartsWith(line, "audio STREAM ");
 }
 
 } // namespace
@@ -375,6 +389,7 @@ struct HidAxtpRuntimeHost::Impl {
         std::uint64_t traceReadErrors = 0;
         std::uint64_t traceWriteErrors = 0;
         std::uint64_t traceDroppedReportIds = 0;
+        std::uint64_t autoKeyFrameFailures = 0;
     };
 
     void SetState(HidRuntimeState next, std::string_view detail = {})
@@ -410,6 +425,14 @@ struct HidAxtpRuntimeHost::Impl {
     bool ProductMode() const
     {
         return !options.debugUi;
+    }
+
+    void LogMediaTrace(std::string_view line) const
+    {
+        if (ProductMode() && IsRoutineStreamTrace(line)) {
+            return;
+        }
+        LogUtf8(line);
     }
 
     void ArmProductStopLatch(std::string_view reason)
@@ -597,11 +620,12 @@ struct HidAxtpRuntimeHost::Impl {
         mediaOptions.streamSink = &mediaCore;
 
         registry = std::make_unique<axtp::mediahost::MediaStreamRegistry>(
-            mediaOptions, [](std::string_view line) { LogUtf8(line); });
+            mediaOptions, [this](std::string_view line) { LogMediaTrace(line); });
         pullCoordinator = std::make_unique<axtp::mediahost::MediaPullCoordinator>(
-            *registry, "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
+            *registry, "", std::chrono::milliseconds(options.timeoutMs),
+            [this](std::string_view line) { LogMediaTrace(line); });
         closeCoordinator = std::make_unique<axtp::mediahost::MediaCloseCoordinator>(
-            "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
+            "", std::chrono::milliseconds(options.timeoutMs), [this](std::string_view line) { LogMediaTrace(line); });
 
         axtp::mediahost::installMediaHostHandlers(*broker, *registry);
         broker->registerEventHandler([this](const axtp::BrokerContext&, const axtp::RpcPayload& event) {
@@ -673,13 +697,24 @@ struct HidAxtpRuntimeHost::Impl {
 
     void OnHidReportTrace(const axtp::HidReportTrace& trace)
     {
+        std::lock_guard<std::mutex> traceLock(hidTraceMutex);
         switch (trace.kind) {
         case axtp::HidReportTraceKind::ReadTimeout: {
             const auto total = traceReadTimeouts.fetch_add(1) + 1;
             const auto consecutive = consecutiveReadTimeouts.fetch_add(1) + 1;
-            if (consecutive == 1 || (consecutive % 10) == 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!idleReadTimeoutActive) {
+                idleReadTimeoutActive = true;
+                lastIdleReadTimeoutSummary = now;
                 std::ostringstream line;
-                line << "HID trace read-timeout total=" << total
+                line << "HID idle read timeout started total=" << total
+                     << " consecutive=" << consecutive
+                     << " timeoutMs=" << trace.timeoutMs;
+                LogUtf8(line.str());
+            } else if (now - lastIdleReadTimeoutSummary >= kIdleReadTimeoutSummaryInterval) {
+                lastIdleReadTimeoutSummary = now;
+                std::ostringstream line;
+                line << "HID idle read timeout summary total=" << total
                      << " consecutive=" << consecutive
                      << " timeoutMs=" << trace.timeoutMs;
                 LogUtf8(line.str());
@@ -688,6 +723,7 @@ struct HidAxtpRuntimeHost::Impl {
         }
         case axtp::HidReportTraceKind::ReadError: {
             consecutiveReadTimeouts.store(0);
+            idleReadTimeoutActive = false;
             const auto total = traceReadErrors.fetch_add(1) + 1;
             if (total <= 5 || (total % 20) == 0) {
                 std::ostringstream line;
@@ -713,6 +749,7 @@ struct HidAxtpRuntimeHost::Impl {
         }
         case axtp::HidReportTraceKind::DroppedReportId: {
             consecutiveReadTimeouts.store(0);
+            idleReadTimeoutActive = false;
             const auto total = traceDroppedReportIds.fetch_add(1) + 1;
             if (total <= 10 || (total % 50) == 0) {
                 std::ostringstream line;
@@ -726,12 +763,29 @@ struct HidAxtpRuntimeHost::Impl {
         }
         case axtp::HidReportTraceKind::ReadReport:
         case axtp::HidReportTraceKind::AcceptedReport:
+            LogIdleReadTimeoutRecovered();
             consecutiveReadTimeouts.store(0);
             break;
         case axtp::HidReportTraceKind::WriteFrame:
         case axtp::HidReportTraceKind::WriteReport:
             break;
         }
+    }
+
+    void LogIdleReadTimeoutRecovered()
+    {
+        if (!idleReadTimeoutActive) {
+            return;
+        }
+        const auto consecutive = consecutiveReadTimeouts.load();
+        const auto total = traceReadTimeouts.load();
+        if (consecutive != 0) {
+            std::ostringstream line;
+            line << "HID idle read timeout recovered consecutive=" << consecutive
+                 << " total=" << total;
+            LogUtf8(line.str());
+        }
+        idleReadTimeoutActive = false;
     }
 
     void ResetProtocolSessionObjects()
@@ -1116,6 +1170,7 @@ struct HidAxtpRuntimeHost::Impl {
         snapshot.traceReadErrors = traceReadErrors.load();
         snapshot.traceWriteErrors = traceWriteErrors.load();
         snapshot.traceDroppedReportIds = traceDroppedReportIds.load();
+        snapshot.autoKeyFrameFailures = autoKeyFrameFailures;
         return snapshot;
     }
 
@@ -1255,6 +1310,7 @@ struct HidAxtpRuntimeHost::Impl {
         auto current = CaptureRuntimeStats(now);
         if (!lastRuntimeStats.valid) {
             lastRuntimeStats = current;
+            nextProductStatsSummary = now + kProductStatsSummaryInterval;
             return;
         }
 
@@ -1265,6 +1321,41 @@ struct HidAxtpRuntimeHost::Impl {
         const auto videoDropDelta = DeltaCounter(
             current.core.videoQueueDropped + current.core.videoLateDropped,
             lastRuntimeStats.core.videoQueueDropped + lastRuntimeStats.core.videoLateDropped);
+        const auto videoResyncDelta = DeltaCounter(current.core.videoResyncs, lastRuntimeStats.core.videoResyncs);
+        const auto seqGapDelta = DeltaCounter(current.streams.seqGaps, lastRuntimeStats.streams.seqGaps);
+        const auto unknownChunkDelta =
+            DeltaCounter(current.streams.unknownChunks, lastRuntimeStats.streams.unknownChunks);
+        const auto readErrorDelta = std::max(
+            DeltaCounter(current.hid.readErrors, lastRuntimeStats.hid.readErrors),
+            DeltaCounter(current.traceReadErrors, lastRuntimeStats.traceReadErrors));
+        const auto writeErrorDelta = std::max(
+            DeltaCounter(current.hid.writeErrors, lastRuntimeStats.hid.writeErrors),
+            DeltaCounter(current.traceWriteErrors, lastRuntimeStats.traceWriteErrors));
+        const auto droppedReportIdDelta = std::max(
+            DeltaCounter(current.hid.droppedReportId, lastRuntimeStats.hid.droppedReportId),
+            DeltaCounter(current.traceDroppedReportIds, lastRuntimeStats.traceDroppedReportIds));
+        const auto autoKeyFrameFailureDelta =
+            DeltaCounter(current.autoKeyFrameFailures, lastRuntimeStats.autoKeyFrameFailures);
+        const bool hasAnomalyDelta =
+            videoDropDelta > 0 ||
+            videoResyncDelta > 0 ||
+            seqGapDelta > 0 ||
+            unknownChunkDelta > 0 ||
+            readErrorDelta > 0 ||
+            writeErrorDelta > 0 ||
+            droppedReportIdDelta > 0 ||
+            autoKeyFrameFailureDelta > 0;
+
+        bool shouldLogStats = options.debugUi || hasAnomalyDelta;
+        if (!options.debugUi && now >= nextProductStatsSummary) {
+            shouldLogStats = true;
+            nextProductStatsSummary = now + kProductStatsSummaryInterval;
+        }
+
+        if (!shouldLogStats) {
+            MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
+            return;
+        }
 
         std::ostringstream line;
         line << "HID runtime stats:"
@@ -1278,6 +1369,15 @@ struct HidAxtpRuntimeHost::Impl {
              << " hidReadErr/s=" << PerSecond(DeltaCounter(current.hid.readErrors, lastRuntimeStats.hid.readErrors), elapsedSeconds)
              << " hidWriteErr/s=" << PerSecond(DeltaCounter(current.hid.writeErrors, lastRuntimeStats.hid.writeErrors), elapsedSeconds)
              << " hidTimeout/s=" << PerSecond(DeltaCounter(current.readTimeouts, lastRuntimeStats.readTimeouts), elapsedSeconds)
+             << " anomalyDelta drop/resync/seqGap/unknown/readErr/writeErr/reportId/keyframeFail="
+             << videoDropDelta << "/"
+             << videoResyncDelta << "/"
+             << seqGapDelta << "/"
+             << unknownChunkDelta << "/"
+             << readErrorDelta << "/"
+             << writeErrorDelta << "/"
+             << droppedReportIdDelta << "/"
+             << autoKeyFrameFailureDelta
              << " axtpVideoChunks/s=" << PerSecond(DeltaCounter(current.streams.videoChunks, lastRuntimeStats.streams.videoChunks), elapsedSeconds)
              << " axtpAudioChunks/s=" << PerSecond(DeltaCounter(current.streams.audioChunks, lastRuntimeStats.streams.audioChunks), elapsedSeconds)
              << " axtpVideoBps=" << PerSecond(DeltaCounter(current.streams.videoBytes, lastRuntimeStats.streams.videoBytes), elapsedSeconds)
@@ -1364,6 +1464,9 @@ struct HidAxtpRuntimeHost::Impl {
         traceWriteErrors.store(0);
         traceDroppedReportIds.store(0);
         consecutiveReadTimeouts.store(0);
+        idleReadTimeoutActive = false;
+        lastIdleReadTimeoutSummary = {};
+        nextProductStatsSummary = {};
         autoKeyFrameRequests = 0;
         autoKeyFrameFailures = 0;
         autoKeyFrameUnsupported = false;
@@ -1513,8 +1616,8 @@ struct HidAxtpRuntimeHost::Impl {
             TryOpenNa20Session("hotplug-listener-ready", SourceProbeMode::QueryOnly);
         }
         auto nextUiUpdate = std::chrono::steady_clock::now();
-        const auto statsLogInterval = options.debugUi ? std::chrono::seconds(1) : std::chrono::seconds(60);
-        auto nextStatsLog = nextUiUpdate + statsLogInterval;
+        const auto statsCheckInterval = options.debugUi ? std::chrono::seconds(1) : kProductStatsCheckInterval;
+        auto nextStatsCheck = nextUiUpdate + statsCheckInterval;
         bool rendererClosedLogged = false;
         while (!stopRequested.load()) {
             const auto now = std::chrono::steady_clock::now();
@@ -1572,9 +1675,9 @@ struct HidAxtpRuntimeHost::Impl {
                 UpdateRendererStatus();
                 nextUiUpdate = now + std::chrono::milliseconds(250);
             }
-            if (now >= nextStatsLog) {
+            if (now >= nextStatsCheck) {
                 LogRuntimeStats(now);
-                nextStatsLog = now + statsLogInterval;
+                nextStatsCheck = now + statsCheckInterval;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -2471,6 +2574,10 @@ struct HidAxtpRuntimeHost::Impl {
     std::atomic<std::uint64_t> traceDroppedReportIds{0};
     std::atomic<std::uint64_t> consecutiveReadTimeouts{0};
     RuntimeStatsSnapshot lastRuntimeStats;
+    std::mutex hidTraceMutex;
+    bool idleReadTimeoutActive = false;
+    std::chrono::steady_clock::time_point lastIdleReadTimeoutSummary;
+    std::chrono::steady_clock::time_point nextProductStatsSummary;
     bool hasLastAutoKeyFrameRequest = false;
     std::chrono::steady_clock::time_point lastAutoKeyFrameRequest;
     std::uint64_t autoKeyFrameRequests = 0;

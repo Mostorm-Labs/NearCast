@@ -1546,6 +1546,12 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - 视频线程、音频线程不要同步刷盘。
 - 高频 stats 可以先聚合，再由低优先级线程写出。
 
+当前方向：
+
+- NearCast 继续保留自己的 `Log` 抽象、checkpoint 语义和 product/debug 分层，不把业务代码直接迁到第三方日志库。
+- 如果后续要引日志库，优先只把它当作 `Log` 的后端实现，而不是改变 NearCast 现有日志模型、flush 策略和 crash 诊断边界。
+- 强渲染路径优先保证可控性：日志级别、是否格式化、是否入队、是否 flush、是否允许丢弃低优先级日志，都由 NearCast 自己决定。
+
 需要覆盖的 checkpoint：
 
 - 进程启动。
@@ -1565,6 +1571,33 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - stop 开始。
 - stop 完成。
 - 崩溃 handler 触发。
+
+日志系统演进 roadmap：
+
+P0（先控噪声和热路径风险）：
+
+- 完成 HID product 日志治理：默认 product 模式不持续输出 `video STREAM`，只保留异常相关 stream 日志；`--debug` 继续保留 stream trace。
+- 完成 HID runtime stats 降频与条件触发：product 模式只在异常增量或 5 分钟摘要时输出，`--debug` 保持 1 秒一条。
+- 完成 idle read-timeout 聚合：只输出 `started` / 低频 `summary` / `recovered`，不再在空闲期持续刷屏。
+- 在现有 `Log` 上补正式日志级别：至少区分 `error` / `warn` / `info` / `debug` / `trace`，并让 `--debug` 直接提升日志详细度。
+- 给日志队列增加容量上限和 dropped counter，避免异常刷日志时内存无限增长；优先丢弃低优先级 debug/trace，不丢 crash/checkpoint/error。
+- 给热路径日志点补“先判断 level 再格式化”的能力，避免关闭的 debug/trace 仍然在 render/HID/audio 线程做字符串拼接。
+
+P1（把日志从“能用”做成“长期可维护”）：
+
+- 增加 category/source 维度，例如 `app`、`hid`、`airplay`、`control`、`media`、`audio`、`render`，后续过滤不再只靠字符串前缀。
+- 增加日志文件轮转和保留策略，避免 `--log` 长跑时单文件无限增长；同时保持 crash/checkpoint 语义不变。
+- 把普通异步日志、checkpoint、崩溃/terminate 日志的 sink/flush 策略显式分层，避免后续演进时所有日志都走最重路径。
+- 增加轻量结构化字段约定，优先让新日志带 `source`、`session`、`client`、`state`、`reason` 之类 key-value 信息，便于后续 ControlPlane 和发布诊断复用。
+- 形成一份“必须打的状态事件日志”基线：启动/退出、source 抢占、APP_READY、stream open/close、renderer start/stop、AirPlay advertise/connect/disconnect、ControlPlane listen/connect/stop、drop/resync/seq gap/keyframe fail。
+
+P2（诊断产品化和后端可替换）：
+
+- 新增更细的 CLI 日志开关，例如 `--log-level`、`--log-category`、`--trace-stream`、`--trace-render`，避免长期滥用 `--debug`。
+- 让 ControlPlane 暴露日志运行状态，例如当前日志文件路径、日志级别、category filter、最近 dropped log lines 计数，方便远端调试。
+- 把适合机器读取的 drop/resync/seq gap/read-timeout/keyframe request 指标从纯字符串日志中逐步抽成 snapshot/metrics，日志继续保留事件语义。
+- 只有在现有 `Log` 的 rotation/sink/filter 成本开始明显高于收益时，才考虑把底层文件 sink 替换为第三方后端；优先候选是 `spdlog`，但仍保持 NearCast 自己的 `Log` API 和 checkpoint 语义。
+- 把日志、dump、版本、关键 runtime option、最后 checkpoint 关联进统一发布诊断闭环，降低 field issue 回收成本。
 
 ### 8.2 性能目标
 
@@ -1636,6 +1669,8 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - AirPlay 真机长稳回归：发现、连接、4 位数字 password、默认静音、stop/reconnect、10 分钟镜像播放、两台 iOS/macOS 交替投屏。
 - ControlPlane 4A 硬化：`cast.getStatus` 快照准确、`cast.statusChanged` 事件低频可靠、PIN/session/active source/DNSSD 状态可观测。
 - Release smoke：同一个 release ZIP 在干净 Windows 上验证 HID、AirPlay dependency runtime、Bonjour/mDNSResponder 状态和日志可诊断性。
+- 日志 P0：完成 HID product 日志治理 1/2/3/4，默认 product 模式压低 `video STREAM`、runtime stats 和 idle read-timeout 噪声，同时保留异常和 checkpoint 证据。
+- 日志 P0：在现有 `Log` 上增加正式日志级别、`--debug` 绑定详细度、队列容量上限和 dropped counter，先解决长期运行时的热路径与内存风险。
 
 ### P1：重要
 
@@ -1645,6 +1680,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - AirPlay dependency packaging 和 CI/release 文档继续收敛：依赖包校验、runtime 路径、诊断脚本、第三方许可。
 - Hosted 3G：UI 和 AirPlay native window 稳定后，把 GStreamer `d3d11videosink` 绑定到 NearCast 管理的 hosted video HWND，保留 native window fallback。
 - Render 3H：Hosted HWND 验证后，把 `SourceReaderD3D11Player` 的独立 D3D11 presenter 合并到 `MediaRenderHost`，旧路径只保留显式 fallback。
+- 日志 P1：增加 category/source、日志轮转保留、sink/flush 语义分层、轻量结构化字段和“必须打”的状态事件日志基线。
 
 ### P2：后续增强
 
@@ -1657,6 +1693,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - 阶段 1 到 5 稳定后，再研究 encoded packet 级接管，让 AirPlay 进入 NearCast 自己的 decode/render 链路。
 - 补齐 UVC/HID/AirPlay 共用的 `cast.*` 控制协议文档。
 - 在统一 `ControlPlane` / `FlowController` 稳定后，研究更自动化的压力自适应流控。
+- 日志 P2：新增 `--log-level` / `--log-category` / `--trace-stream` 之类更细的日志开关，把 dropped log lines、日志路径和日志级别接入 ControlPlane，并视维护成本再评估 `Log` 后端是否需要切到 `spdlog`。
 
 ## 十二、开放问题
 
@@ -1682,8 +1719,10 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 5. 回归 HID/AirPlay product 隐私仲裁：AirPlay 密码弹窗阶段不踢 HID，sessionStarted 后踢 HID；HID 再来时 stop AirPlay current session。
 6. 回归 HID product/NA20/NT10：启动 receiving 自动续拉、NA20 拔插、NT10 断流、stop 后等待下一次 source event。
 7. 硬化 ControlPlane 4A：状态字段、事件节流、订阅客户端、错误返回、协议文档和 JSON 示例。
-8. 实现 AirPlay 原生 UI/PIN 小窗 3E，让 HID 和 AirPlay 的产品控制视觉与基础命令一致。
-9. 实现 ControlPlane 4B 的确定性命令：静音、窗口状态、PIN policy/rotate，保持 source capability 返回结构化。
-10. UI 和控制稳定后，再做 Hosted 3G：NearCast hosted AirPlay video HWND。
-11. Hosted HWND 稳定后，再做 Render 3H：UVC 渲染合并到 `MediaRenderHost`。
-12. 最后推进 ControlPlane 4C FlowController、自动压力策略和远期 encoded packet 级接管。
+8. 完成日志 P0：HID product 日志治理、日志级别、`--debug` 绑定详细度、队列上限和 dropped counter，确保长期运行日志量和热路径风险先降下来。
+9. 实现 AirPlay 原生 UI/PIN 小窗 3E，让 HID 和 AirPlay 的产品控制视觉与基础命令一致。
+10. 实现 ControlPlane 4B 的确定性命令：静音、窗口状态、PIN policy/rotate，保持 source capability 返回结构化。
+11. UI 和控制稳定后，再做 Hosted 3G：NearCast hosted AirPlay video HWND。
+12. Hosted HWND 稳定后，再做 Render 3H：UVC 渲染合并到 `MediaRenderHost`。
+13. 再推进日志 P1：category/source、轮转保留、sink 分层和结构化字段，为长期发布和远端调试打底。
+14. 最后推进 ControlPlane 4C FlowController、自动压力策略和远期 encoded packet 级接管。

@@ -81,6 +81,9 @@ public:
         }
         if (options.debug) {
             argvStorage_.push_back("-d");
+            if (!options.tracePackets) {
+                argvStorage_.push_back("1");
+            }
         }
 
         argv_.clear();

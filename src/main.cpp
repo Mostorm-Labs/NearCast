@@ -505,6 +505,9 @@ AppOptions ParseCommandLine()
             options.airplay.websocketPort = ParseUInt32OrKeep(L"--airplay-ws-port", argv[++i], options.airplay.websocketPort, 65535);
         } else if (arg == L"--airplay-debug") {
             options.airplay.debug = true;
+        } else if (arg == L"--airplay-trace-packets") {
+            options.airplay.debug = true;
+            options.airplay.tracePackets = true;
         } else if (arg == L"--version") {
             // Handled before app startup; accepted here so it is not reported as unknown.
         } else if (arg == L"--log") {
@@ -635,14 +638,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.autoKeyframeOnDrop ? L"true" : L"false");
     }
     if (options.sourceMode == AppSourceMode::AirPlay || options.sourceMode == AppSourceMode::All) {
-        Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u debug=%s",
+        Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u debug=%s packetTrace=%s",
             options.airplay.name.c_str(),
             SetText(options.airplay.pin),
             SetText(options.airplay.password),
             options.airplay.enableAudio ? L"enabled" : L"disabled",
             options.airplay.videoSink.c_str(),
             options.airplay.websocketPort,
-            options.airplay.debug ? L"true" : L"false");
+            options.airplay.debug ? L"true" : L"false",
+            options.airplay.tracePackets ? L"true" : L"false");
     }
 
     int exitCode = 0;

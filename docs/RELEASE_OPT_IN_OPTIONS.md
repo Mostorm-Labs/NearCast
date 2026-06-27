@@ -109,12 +109,14 @@ If `--source` is omitted, it behaves like `all`, but legacy UVC is not started b
 .\nearcast.exe --airplay-password 1234
 .\nearcast.exe --airplay-no-audio
 .\nearcast.exe --airplay-debug
+.\nearcast.exe --airplay-trace-packets
 ```
 
 - `--airplay-name` sets the advertised receiver name at startup.
 - `--airplay-password` sets a fixed 4-digit AirPlay password. Without it, NearCast/UxPlay can show a random 4-digit password toast.
 - `--airplay-no-audio` disables AirPlay audio.
-- `--airplay-debug` enables verbose UxPlay/GStreamer diagnostics and is noisy; avoid it for long-running production use unless collecting evidence.
+- `--airplay-debug` enables UxPlay/GStreamer discovery, session, and renderer diagnostics while suppressing per-packet RTP trace data.
+- `--airplay-trace-packets` also enables packet-level UxPlay RTP trace logging. Use it only for short captures because it is intentionally noisy and can affect runtime performance through formatting and file logging.
 
 AirPlay discovery requires Bonjour/mDNSResponder. Release packages bundle Bonjour installers under `runtime\bonjour` when available; NearCast starts an existing Bonjour service or installs it once if missing.
 

@@ -458,6 +458,8 @@ AppOptions ParseCommandLine()
             options.hid.readBufferSize = ParseUInt32OrKeep(L"--hid-read-buffer-size", argv[++i], options.hid.readBufferSize, 1024 * 1024);
         } else if (arg == L"--hid-max-reports-per-poll" && i + 1 < argc) {
             options.hid.maxReportsPerPoll = ParseUInt32OrKeep(L"--hid-max-reports-per-poll", argv[++i], options.hid.maxReportsPerPoll, 4096);
+        } else if (arg == L"--hid-max-video-frames" && i + 1 < argc) {
+            options.hid.maxVideoFrames = ParseUInt32OrKeep(L"--hid-max-video-frames", argv[++i], options.hid.maxVideoFrames, 4096);
         } else if (arg == L"--hid-timeout-ms" && i + 1 < argc) {
             options.hid.timeoutMs = ParseUInt32OrKeep(L"--hid-timeout-ms", argv[++i], options.hid.timeoutMs, 60000);
         } else if ((arg == L"--fps-cap" || arg == L"--hid-fps-cap") && i + 1 < argc) {
@@ -612,7 +614,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u timeoutMs=%u fpsCap=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u maxVideoFrames=%u timeoutMs=%u fpsCap=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),
@@ -625,6 +627,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             outputReportSizeText.c_str(),
             options.hid.readBufferSize,
             options.hid.maxReportsPerPoll,
+            options.hid.maxVideoFrames,
             options.hid.timeoutMs,
             options.hid.renderFpsCap,
             options.hid.websocketPort,

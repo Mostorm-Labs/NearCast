@@ -531,8 +531,8 @@ public:
                                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                 16,
                                 16,
-                                230,
-                                124,
+                                300,
+                                220,
                                 parent,
                                 nullptr,
                                 instance,
@@ -554,8 +554,8 @@ public:
     void layout() {
         if (_hwnd != nullptr) {
             const int dpi = overlayDpi(_hwnd);
-            const int width = scaleOverlayPx(230, dpi);
-            const int height = scaleOverlayPx(124, dpi);
+            const int width = scaleOverlayPx(300, dpi);
+            const int height = scaleOverlayPx(220, dpi);
             const int margin = scaleOverlayPx(16, dpi);
             SetWindowPos(_hwnd,
                          HWND_TOP,

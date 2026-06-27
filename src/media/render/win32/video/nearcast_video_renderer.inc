@@ -202,6 +202,11 @@ public:
         }
     }
 
+    void setStatsOverlayExtraText(std::string text) {
+        std::lock_guard<std::mutex> lock(_statsTextMutex);
+        _statsOverlayExtraText = std::move(text);
+    }
+
     void onStreamOpened(const MediaStreamInfo& info) {
         if (info.kind != MediaKind::Video) {
             return;
@@ -863,6 +868,14 @@ private:
         if (maxKeyframeBytes != 0) {
             text << "\nmax I   " << maxKeyframeBytes / 1024 << "KB";
         }
+        std::string extraText;
+        {
+            std::lock_guard<std::mutex> lock(_statsTextMutex);
+            extraText = _statsOverlayExtraText;
+        }
+        if (!extraText.empty()) {
+            text << "\n" << extraText;
+        }
         _stats.setText(text.str());
     }
 
@@ -1281,6 +1294,8 @@ private:
     std::uint64_t _nextPresentCursorUs = 0;
     OverlayControls _controls;
     StatsOverlay _stats;
+    std::mutex _statsTextMutex;
+    std::string _statsOverlayExtraText;
     std::function<bool()> _toggleMuted;
     std::function<bool()> _isMuted;
     std::function<void(OverlayMode)> _onOverlayModeChanged;

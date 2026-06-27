@@ -192,6 +192,12 @@ void MediaRenderHost::setStatusText(std::string text) {
     }
 }
 
+void MediaRenderHost::setStatsOverlayExtraText(std::string text) {
+    if (_video != nullptr) {
+        _video->setStatsOverlayExtraText(std::move(text));
+    }
+}
+
 void MediaRenderHost::setMuted(bool muted) {
     if (!_options.enableAudio) {
         logLine("renderer audio muted request ignored: audio disabled");

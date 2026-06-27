@@ -64,7 +64,8 @@ public:
     MediaCore(const MediaCore&) = delete;
     MediaCore& operator=(const MediaCore&) = delete;
 
-    bool start(const nearcast::media::MediaRenderHostOptions& renderOptions);
+    bool start(const nearcast::media::MediaRenderHostOptions& renderOptions,
+               MediaCoreOptions coreOptions = {});
     void stop();
     bool running() const;
     bool hasVideoWindow() const;
@@ -72,6 +73,7 @@ public:
     MediaCoreStats stats() const;
 
     void setStatusText(std::string text);
+    void setStatsOverlayExtraText(std::string text);
     void setMuted(bool muted);
     bool isMuted() const;
     bool toggleMuted();
@@ -84,6 +86,7 @@ public:
     bool debugUiActive() const;
     void setMaxVideoPresentFps(std::uint32_t fps);
     std::uint32_t maxVideoPresentFps() const;
+    std::uint32_t maxVideoFrames() const;
 
     void openStream(const axtp::mediahost::MediaStreamInfo& info);
     void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream);

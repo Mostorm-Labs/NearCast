@@ -72,9 +72,12 @@ Set at startup:
 .\nearcast.exe --fps-cap 30
 .\nearcast.exe --hid-fps-cap 30
 .\nearcast.exe --fps-cap 0
+.\nearcast.exe --hid-max-video-frames 16
 ```
 
 `0` means uncapped. The accepted range is `0..240`. This caps HID presentation; it does not force the sender upload frame rate. At runtime, `cast.setRenderFps` can change the same cap without restarting NearCast.
+
+`--hid-max-video-frames <0..4096>` sets the HID MediaCore video queue frame limit at startup. The default is `32`. `0` disables the frame-count limit while leaving byte limits, late-drop, and keyframe resync behavior active. `cast.getFlowControlState` reports this as `videoQueueLimitFrames`; the left-top stats overlay also shows the current queue, limit, and observed max when enabled.
 
 ## Source Selection
 

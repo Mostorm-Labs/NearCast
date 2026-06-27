@@ -155,10 +155,12 @@ struct MediaCore::Impl {
     {
     }
 
-    bool start(const nearcast::media::MediaRenderHostOptions& renderOptions)
+    bool start(const nearcast::media::MediaRenderHostOptions& renderOptions,
+               MediaCoreOptions coreOptions)
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
+            options = coreOptions;
             workerStop = false;
             queue.clear();
             queuedVideoBytes = 0;
@@ -252,6 +254,11 @@ struct MediaCore::Impl {
         renderer.setStatusText(std::move(text));
     }
 
+    void setStatsOverlayExtraText(std::string text)
+    {
+        renderer.setStatsOverlayExtraText(std::move(text));
+    }
+
     void setMuted(bool muted)
     {
         renderer.setMuted(muted);
@@ -313,6 +320,12 @@ struct MediaCore::Impl {
     std::uint32_t maxVideoPresentFps() const
     {
         return renderer.maxVideoPresentFps();
+    }
+
+    std::uint32_t maxVideoFrames() const
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return options.maxVideoFrames;
     }
 
     void openStream(const axtp::mediahost::MediaStreamInfo& info)
@@ -762,9 +775,10 @@ MediaCore::~MediaCore()
     stop();
 }
 
-bool MediaCore::start(const nearcast::media::MediaRenderHostOptions& renderOptions)
+bool MediaCore::start(const nearcast::media::MediaRenderHostOptions& renderOptions,
+                      MediaCoreOptions coreOptions)
 {
-    return impl_->start(renderOptions);
+    return impl_->start(renderOptions, coreOptions);
 }
 
 void MediaCore::stop()
@@ -795,6 +809,11 @@ MediaCoreStats MediaCore::stats() const
 void MediaCore::setStatusText(std::string text)
 {
     impl_->setStatusText(std::move(text));
+}
+
+void MediaCore::setStatsOverlayExtraText(std::string text)
+{
+    impl_->setStatsOverlayExtraText(std::move(text));
 }
 
 void MediaCore::setMuted(bool muted)
@@ -855,6 +874,11 @@ void MediaCore::setMaxVideoPresentFps(std::uint32_t fps)
 std::uint32_t MediaCore::maxVideoPresentFps() const
 {
     return impl_->maxVideoPresentFps();
+}
+
+std::uint32_t MediaCore::maxVideoFrames() const
+{
+    return impl_->maxVideoFrames();
 }
 
 void MediaCore::openStream(const axtp::mediahost::MediaStreamInfo& info)

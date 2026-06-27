@@ -469,10 +469,14 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
   "targetRenderFps": 10,
   "dropMode": "drop-late",
   "videoQueueFrames": 0,
+  "videoQueueLimitFrames": 32,
+  "maxObservedVideoQueueFrames": 0,
   "lateFrameThresholdMs": 120,
   "overlayEnabled": false
 }
 ```
+
+HID may include queue diagnostics. `videoQueueFrames` is the current queue length, `videoQueueLimitFrames` is the configured MediaCore frame-count limit, and `maxObservedVideoQueueFrames` is the maximum observed queue length since MediaCore start. Legacy `videoQueueDepth` may still appear for compatibility; new clients should prefer `maxObservedVideoQueueFrames`.
 
 ### 10.2 `cast.setRenderFps`
 
@@ -492,6 +496,8 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
   "targetRenderFps": 10,
   "dropMode": "drop-late",
   "videoQueueFrames": 0,
+  "videoQueueLimitFrames": 32,
+  "maxObservedVideoQueueFrames": 0,
   "lateFrameThresholdMs": null,
   "overlayEnabled": false,
   "source": "hid"
@@ -500,7 +506,7 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
 
 ### 10.3 `cast.setFlowPolicy`
 
-`CastSetFlowPolicyParams` 没有 required 字段。实现可以接受 `targetRenderFps`、`dropMode`、`videoQueueDepth`、`lateFrameThresholdMs`、`overlayEnabled` 等 optional 字段。响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。
+`CastSetFlowPolicyParams` 没有 required 字段。实现可以接受 `targetRenderFps`、`dropMode`、`videoQueueLimitFrames`、`lateFrameThresholdMs`、`overlayEnabled` 等 optional 字段。响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。`videoQueueDepth` 是旧字段名，后续策略写入不应再优先使用。
 
 ## 11. 事件模型
 
@@ -651,7 +657,7 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 - 无 HID/AirPlay 投屏流时，`cast.getStatus.result.window` 与 `cast.getWindowState.result` 均返回 `hasWindow=false`、`visible=false`、`fullscreen=false`。
 - `cast.getBackendStatus({"source":"hid"})` 返回 `backendType="hid-axtp"`、`state="device-waiting"`、`connected=false`。
 - `cast.getBackendStatus({"source":"airplay"})` 返回 `backendType="uxplay"`、`state="ready"`、`discoverable=true`、`displayName="nearcast-cp-smoke"`。
-- `cast.getFlowControlState` 返回 required 字段：`targetRenderFps`、`dropMode`、`videoQueueFrames`、`lateFrameThresholdMs`、`overlayEnabled`。
+- `cast.getFlowControlState` 返回 required 字段：`targetRenderFps`、`dropMode`、`videoQueueFrames`、`lateFrameThresholdMs`、`overlayEnabled`；HID 还会返回 `videoQueueLimitFrames` 和 `maxObservedVideoQueueFrames` 诊断字段。
 - `cast.subscribeEvents` 兼容 shim 返回 `cast.sessionStarted` 等 feature-specific events，且不包含 `cast.statusChanged`。
 
 ## 14. 当前限制与后续补充项

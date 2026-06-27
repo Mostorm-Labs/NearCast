@@ -41,6 +41,7 @@ struct HidAppOptions {
     UINT32 outputReportSize = 0;
     UINT32 readBufferSize = 4096;
     UINT32 maxReportsPerPoll = 32;
+    UINT32 maxVideoFrames = 32;
     UINT32 timeoutMs = 5000;
     UINT32 websocketPort = 7010;
     UINT32 audioSampleRate = 48000;

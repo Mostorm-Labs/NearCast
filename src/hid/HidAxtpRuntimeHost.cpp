@@ -1186,6 +1186,7 @@ struct HidAxtpRuntimeHost::Impl {
     nlohmann::json FlowControlState() const
     {
         const auto coreStats = mediaCore.stats();
+        const auto videoQueueLimitFrames = mediaCore.maxVideoFrames();
         axtp::mediahost::MediaStreamStats streamStats;
         if (registry) {
             streamStats = registry->stats();
@@ -1201,6 +1202,8 @@ struct HidAxtpRuntimeHost::Impl {
             {"videoQueueFrames", coreStats.currentVideoQueueFrames},
             {"videoQueueBytes", coreStats.currentVideoQueueBytes},
             {"videoQueueDepth", coreStats.maxVideoQueueFrames},
+            {"videoQueueLimitFrames", videoQueueLimitFrames},
+            {"maxObservedVideoQueueFrames", coreStats.maxVideoQueueFrames},
             {"lateFrameThresholdMs", nullptr},
             {"droppedFrames", coreStats.videoQueueDropped + coreStats.videoLateDropped},
             {"queueDroppedFrames", coreStats.videoQueueDropped},
@@ -1229,6 +1232,24 @@ struct HidAxtpRuntimeHost::Impl {
             {"seqGaps", streamStats.seqGaps},
             {"unknownChunks", streamStats.unknownChunks},
         };
+    }
+
+    void UpdateFlowStatsOverlay(const MediaCoreStats& coreStats)
+    {
+        std::ostringstream text;
+        text << "queue  " << coreStats.currentVideoQueueFrames
+             << "/" << mediaCore.maxVideoFrames()
+             << " max " << coreStats.maxVideoQueueFrames
+             << "\ndrop   " << coreStats.videoQueueDropped
+             << "/" << coreStats.videoLateDropped
+             << " rs " << coreStats.videoResyncs
+             << "\nslow   " << coreStats.lastVideoDeliveryMs
+             << "/" << coreStats.maxVideoDeliveryMs
+             << " n " << coreStats.slowVideoDeliveries;
+        if (coreStats.hasAvDelta) {
+            text << "\nav     " << coreStats.lastAvDeltaUs / 1000 << " ms";
+        }
+        mediaCore.setStatsOverlayExtraText(text.str());
     }
 
     nlohmann::json SetRenderFpsFromControl(nlohmann::json params)
@@ -1320,6 +1341,7 @@ struct HidAxtpRuntimeHost::Impl {
         if (!lastRuntimeStats.valid) {
             lastRuntimeStats = current;
             nextProductStatsSummary = now + kProductStatsSummaryInterval;
+            UpdateFlowStatsOverlay(current.core);
             return;
         }
 
@@ -1366,6 +1388,7 @@ struct HidAxtpRuntimeHost::Impl {
         }
 
         if (!shouldLogStats) {
+            UpdateFlowStatsOverlay(current.core);
             MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
             MaybeRecoverSilentAudioStream(current, now);
             return;
@@ -1426,6 +1449,7 @@ struct HidAxtpRuntimeHost::Impl {
         }
         line << " autoKeyframeOk/Fail=" << autoKeyFrameRequests << "/" << autoKeyFrameFailures;
         LogUtf8(line.str(), statsLogLevel, Log::LogCategory::Hid);
+        UpdateFlowStatsOverlay(current.core);
 
         MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
         MaybeRecoverSilentAudioStream(current, now);
@@ -1632,7 +1656,9 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
         renderOptions.traceMediaFrames = options.debugUi;
         renderOptions.maxVideoPresentFps = options.renderFpsCap;
-        if (!mediaCore.start(renderOptions)) {
+        MediaCoreOptions coreOptions;
+        coreOptions.maxVideoFrames = options.maxVideoFrames;
+        if (!mediaCore.start(renderOptions, coreOptions)) {
             Log::Write(L"HID MediaCore failed to start.");
             LogFailure("media-render-start", axtp::ErrorCode::InternalError);
             return E_FAIL;

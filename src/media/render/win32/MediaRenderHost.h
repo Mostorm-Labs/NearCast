@@ -49,6 +49,7 @@ struct MediaRenderHostOptions {
     bool showStatsOverlay = true;
     bool showIdleStatusScreen = true;
     bool startFullscreen = false;
+    bool deferShowUntilFirstPresent = false;
     bool muteOnStreamOpen = true;
     bool allowSurfaceDoubleClickFullscreen = true;
     bool traceMediaFrames = false;

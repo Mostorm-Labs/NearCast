@@ -14,6 +14,7 @@ public:
                bool showStatsOverlay,
                bool showIdleStatusScreen,
                bool startFullscreen,
+               bool deferShowUntilFirstPresent,
                bool allowSurfaceDoubleClickFullscreen,
                bool traceMediaFrames,
                std::uint32_t maxPresentFps,
@@ -23,12 +24,20 @@ public:
         if (_thread.joinable()) {
             _thread.join();
         }
+        {
+            std::lock_guard<std::mutex> lock(_streamMutex);
+            _assembler.reset();
+            _decoder.reset();
+            _presenter.reset();
+        }
         _backend = backend;
         _feedMode = feedMode;
         _overlayEnabled = overlayEnabled;
         _showStatsOverlay = showStatsOverlay;
         _showIdleStatusScreen = showIdleStatusScreen;
         _startFullscreen = startFullscreen;
+        _deferShowUntilFirstPresent =
+            deferShowUntilFirstPresent && backend == RenderBackend::MfD3d11;
         _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
         _traceMediaFrames = traceMediaFrames;
         _maxPresentFps.store(maxPresentFps);
@@ -39,6 +48,7 @@ public:
         _isMuted = std::move(isMuted);
         _onOverlayModeChanged = std::move(onOverlayModeChanged);
         _muted.store(_isMuted ? _isMuted() : false);
+        _windowShown.store(false);
         _endSessionRequested.store(false);
         _stopCastingRequested.store(false);
         _openStreamsRequested.store(false);
@@ -144,6 +154,7 @@ public:
         _assembler.reset();
         _presenter.reset();
         _hasPresentedVideo.store(false);
+        _windowShown.store(false);
         _stopCastingRequested.store(false);
         _endSessionRequested.store(false);
         _openStreamsRequested.store(false);
@@ -225,7 +236,9 @@ public:
             << " h264FeedMode=" << h264FeedModeName(_feedMode);
         logLine(_log, out.str());
         setStatusText("NearCast video stream opened. Waiting for SPS/keyframe...");
-        requestRaiseWindowOnce();
+        if (!_deferShowUntilFirstPresent) {
+            requestRaiseWindowOnce();
+        }
     }
 
     void onStreamChunk(const StreamPayload& stream) {
@@ -412,6 +425,7 @@ private:
                 } else if (_traceMediaFrames && shouldLogFrameCount(presented)) {
                     logLine(_log, "presented video frames=" + std::to_string(presented));
                 }
+                showWindowAfterFirstPresent();
             }
         });
     }
@@ -566,6 +580,37 @@ private:
                      0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         SetForegroundWindow(hwnd);
+    }
+
+    void showWindowNow(HWND hwnd) {
+        if (hwnd == nullptr || !IsWindow(hwnd)) {
+            return;
+        }
+        const bool firstShow = !_windowShown.exchange(true);
+        if (_startFullscreen) {
+            ShowWindow(hwnd, SW_MAXIMIZE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        UpdateWindow(hwnd);
+        raiseWindowOnce(hwnd);
+        if (firstShow && _deferShowUntilFirstPresent) {
+            logLine(_log, "renderer window shown after first present");
+        }
+    }
+
+    void showWindowAfterFirstPresent() {
+        if (!_deferShowUntilFirstPresent || _windowShown.load()) {
+            return;
+        }
+        HWND hwnd = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            hwnd = _mainHwnd;
+        }
+        if (hwnd != nullptr) {
+            PostMessageW(hwnd, kShowWindowMessage, 0, 0);
+        }
     }
 
     void requestRaiseWindowOnce() {
@@ -889,6 +934,9 @@ private:
         case kRaiseWindowOnceMessage:
             self->raiseWindowOnce(hwnd);
             return 0;
+        case kShowWindowMessage:
+            self->showWindowNow(hwnd);
+            return 0;
         case WM_GETMINMAXINFO:
             if (lParam != 0) {
                 auto* minMaxInfo = reinterpret_cast<MINMAXINFO*>(lParam);
@@ -1057,9 +1105,11 @@ private:
             }
         }
         resizeChild();
-        ShowWindow(mainHwnd, _startFullscreen ? SW_MAXIMIZE : SW_SHOW);
-        UpdateWindow(mainHwnd);
-        raiseWindowOnce(mainHwnd);
+        if (_deferShowUntilFirstPresent) {
+            logLine(_log, "renderer init: deferring Win32 window show until first present");
+        } else {
+            showWindowNow(mainHwnd);
+        }
         logLine(_log, "renderer init: Win32 main/video child windows ready");
 
         MSG message = {};
@@ -1207,6 +1257,7 @@ private:
     H264FeedMode _feedMode = H264FeedMode::StreamChunk;
     std::atomic_bool _running{false};
     std::atomic_bool _hasPresentedVideo{false};
+    std::atomic_bool _windowShown{false};
     std::atomic_bool _stopCastingRequested{false};
     std::atomic_bool _endSessionRequested{false};
     std::atomic_bool _openStreamsRequested{false};
@@ -1223,6 +1274,7 @@ private:
     bool _showStatsOverlay = true;
     bool _showIdleStatusScreen = true;
     bool _startFullscreen = false;
+    bool _deferShowUntilFirstPresent = false;
     bool _allowSurfaceDoubleClickFullscreen = true;
     bool _traceMediaFrames = false;
     std::atomic<std::uint32_t> _maxPresentFps{0};

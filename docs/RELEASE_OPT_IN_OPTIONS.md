@@ -79,6 +79,34 @@ Set at startup:
 
 `--hid-max-video-frames <0..4096>` sets the HID MediaCore video queue frame limit at startup. The default is `32`. `0` disables the frame-count limit while leaving byte limits, late-drop, and keyframe resync behavior active. `cast.getFlowControlState` reports this as `videoQueueLimitFrames`; the left-top stats overlay also shows the current queue, limit, and observed max when enabled.
 
+## HID Realtime Flow Control
+
+Default HID flow policy:
+
+```text
+mode=conservative
+maxQueueLatencyMs=800
+catchUpTriggerMs=1200
+catchUpRecoveryBufferMs=30
+hidDrainMode=adaptive
+audioOverflowMode=drop-and-summarize
+```
+
+`conservative` is an intentional behavior change from the old queue-preserving strategy. When HID video or USB report queues fall clearly behind, NearCast may jump to a newer keyframe and reset the video decoder clock so latency can recover instead of growing forever. Use `off` only for A/B comparison or emergency rollback.
+
+Set at startup:
+
+```powershell
+.\nearcast.exe --hid-flow-mode off
+.\nearcast.exe --hid-flow-mode conservative
+.\nearcast.exe --hid-flow-mode realtime
+.\nearcast.exe --hid-max-queue-latency-ms 800
+.\nearcast.exe --hid-catch-up-trigger-ms 1200
+.\nearcast.exe --hid-catch-up-recovery-buffer-ms 30
+```
+
+At runtime, `cast.setFlowPolicy` can update HID `mode`, `targetRenderFps`, `videoQueueLimitFrames`, `maxQueueLatencyMs`, `catchUpTriggerMs`, and `catchUpRecoveryBufferMs`. `cast.setRenderFps` remains the short form for `targetRenderFps`. AirPlay and UVC do not use this HID MediaCore policy.
+
 ## Source Selection
 
 ```powershell

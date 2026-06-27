@@ -478,6 +478,8 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
 
 HID may include queue diagnostics. `videoQueueFrames` is the current queue length, `videoQueueLimitFrames` is the configured MediaCore frame-count limit, and `maxObservedVideoQueueFrames` is the maximum observed queue length since MediaCore start. Legacy `videoQueueDepth` may still appear for compatibility; new clients should prefer `maxObservedVideoQueueFrames`.
 
+HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` / `realtime`), `maxQueueLatencyMs`, `catchUpTriggerMs`, `catchUpRecoveryBufferMs`, `queueLatencyMs`, `frontLateMs`, `queueSpanMs`, `catchUps`, `lastCatchUpDroppedFrames`, `waitingForVideoKeyframe`, `hidQueuedReports`, `hidDrainMode`, and `lastHidDrainPasses`. These fields are diagnostics and runtime policy state, not required fields for generic clients.
+
 ### 10.2 `cast.setRenderFps`
 
 `CastSetRenderFpsParams` required 字段是 `fps`。NearCast 当前支持对 HID 渲染器动态生效，不需要重启进程、HID 会话或渲染窗口；AirPlay 仍由 UxPlay native window 渲染，调用时返回 `NOT_SUPPORTED`。`fps=0` 表示取消上限，当前实现接受范围是 `0..240`。启动时可以用 `--fps-cap <0..240>` 或 `--hid-fps-cap <0..240>` 设置 HID 初始 `targetRenderFps`；进程运行后，本接口会覆盖当前 cap。
@@ -506,7 +508,29 @@ HID may include queue diagnostics. `videoQueueFrames` is the current queue lengt
 
 ### 10.3 `cast.setFlowPolicy`
 
-`CastSetFlowPolicyParams` 没有 required 字段。实现可以接受 `targetRenderFps`、`dropMode`、`videoQueueLimitFrames`、`lateFrameThresholdMs`、`overlayEnabled` 等 optional 字段。响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。`videoQueueDepth` 是旧字段名，后续策略写入不应再优先使用。
+`CastSetFlowPolicyParams` 没有 required 字段。HID 当前接受 `mode`、`targetRenderFps`、`videoQueueLimitFrames`、`maxQueueLatencyMs`、`catchUpTriggerMs`、`catchUpRecoveryBufferMs` 等 optional 字段。响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。`videoQueueDepth` 是旧字段名，后续策略写入不应再优先使用。
+
+HID `mode` 可取：
+
+- `off`：尽量复现旧队列策略，用于 A/B 对比或紧急回退。
+- `conservative`：默认值；明显落后时追到较新的 keyframe，避免延迟不可恢复。
+- `realtime`：更积极按 `maxQueueLatencyMs` 追实时，优先低延迟。
+
+示例：
+
+```json
+{
+  "source": "hid",
+  "mode": "realtime",
+  "targetRenderFps": 0,
+  "videoQueueLimitFrames": 16,
+  "maxQueueLatencyMs": 500,
+  "catchUpTriggerMs": 900,
+  "catchUpRecoveryBufferMs": 20
+}
+```
+
+AirPlay 与 UVC 当前不使用 HID MediaCore flow policy，调用时返回 AXTP `NOT_SUPPORTED` 或 `UNAVAILABLE`。
 
 ## 11. 事件模型
 
@@ -640,7 +664,8 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 - 旧 `cast.subscribeEvents` 仅作为兼容 shim 保留，返回 feature-specific event 列表，不再声明 `cast.statusChanged`。
 - `cast.requestKeyFrame` 不再注册为通用 `cast.*` 控制方法；HID 内部仍保留 `video.requestKeyFrame` 路径。
 - `cast.setRenderFps` 已接入 HID runtime，可运行时调整 HID present FPS cap；AirPlay 返回 AXTP `NOT_SUPPORTED`。
-- `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.setWindowState`、`cast.restartBackend`、`cast.setFlowPolicy` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
+- `cast.setFlowPolicy` 已接入 HID runtime，可运行时调整 HID flow mode、队列帧数上限、队列时延预算和 catch-up 参数；AirPlay/UVC 返回 AXTP `NOT_SUPPORTED` 或 `UNAVAILABLE`。
+- `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.setWindowState`、`cast.restartBackend` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
 
 ### 13.2 本地 smoke 验证结果（2026-06-25）
 
@@ -657,7 +682,7 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 - 无 HID/AirPlay 投屏流时，`cast.getStatus.result.window` 与 `cast.getWindowState.result` 均返回 `hasWindow=false`、`visible=false`、`fullscreen=false`。
 - `cast.getBackendStatus({"source":"hid"})` 返回 `backendType="hid-axtp"`、`state="device-waiting"`、`connected=false`。
 - `cast.getBackendStatus({"source":"airplay"})` 返回 `backendType="uxplay"`、`state="ready"`、`discoverable=true`、`displayName="nearcast-cp-smoke"`。
-- `cast.getFlowControlState` 返回 required 字段：`targetRenderFps`、`dropMode`、`videoQueueFrames`、`lateFrameThresholdMs`、`overlayEnabled`；HID 还会返回 `videoQueueLimitFrames` 和 `maxObservedVideoQueueFrames` 诊断字段。
+- `cast.getFlowControlState` 返回 required 字段：`targetRenderFps`、`dropMode`、`videoQueueFrames`、`lateFrameThresholdMs`、`overlayEnabled`；HID 还会返回 `mode`、`videoQueueLimitFrames`、`maxObservedVideoQueueFrames`、`queueLatencyMs`、`catchUps` 和 `hidQueuedReports` 等诊断字段。
 - `cast.subscribeEvents` 兼容 shim 返回 `cast.sessionStarted` 等 feature-specific events，且不包含 `cast.statusChanged`。
 
 ## 14. 当前限制与后续补充项

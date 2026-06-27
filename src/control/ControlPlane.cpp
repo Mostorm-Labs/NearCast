@@ -335,7 +335,7 @@ struct ControlPlane::Impl {
         transport->open();
 
         if (transport->localPort() == 0) {
-            Log::Write(L"Cast ControlPlane WebSocket failed to listen on requested address; port=%u. Casting receivers continue.",
+            Log::Write(Log::LogLevel::Warn, Log::LogCategory::Control, L"Cast ControlPlane WebSocket failed to listen on requested address; port=%u. Casting receivers continue.",
                 static_cast<unsigned int>(requestedPort));
             adapter.reset();
             endpoint.reset();
@@ -346,16 +346,16 @@ struct ControlPlane::Impl {
 
         running.store(true);
         worker = std::thread([this]() { Run(); });
-        Log::Write(L"Cast ControlPlane WebSocket listening on ws://%S:%u/",
+        Log::Write(Log::LogLevel::Info, Log::LogCategory::Control, L"Cast ControlPlane WebSocket listening on ws://%S:%u/",
             bindAddress.c_str(),
             static_cast<unsigned int>(transport->localPort()));
         if (bindAddress == "0.0.0.0") {
             const auto lanAddresses = LocalLanIpv4Addresses();
             if (lanAddresses.empty()) {
-                Log::Write(L"Cast ControlPlane LAN debugging is enabled, but no active LAN IPv4 address was found.");
+                Log::Write(Log::LogLevel::Warn, Log::LogCategory::Control, L"Cast ControlPlane LAN debugging is enabled, but no active LAN IPv4 address was found.");
             } else {
                 for (const auto& address : lanAddresses) {
-                    Log::Write(L"Cast ControlPlane LAN debug URL: ws://%S:%u/",
+                    Log::Write(Log::LogLevel::Info, Log::LogCategory::Control, L"Cast ControlPlane LAN debug URL: ws://%S:%u/",
                         address.c_str(),
                         static_cast<unsigned int>(transport->localPort()));
                 }
@@ -379,7 +379,7 @@ struct ControlPlane::Impl {
         endpoint.reset();
         broker.reset();
         transport.reset();
-        Log::Write(L"Cast ControlPlane WebSocket stopped.");
+        Log::Write(Log::LogLevel::Info, Log::LogCategory::Control, L"Cast ControlPlane WebSocket stopped.");
     }
 
     void NotifyStatusChanged()

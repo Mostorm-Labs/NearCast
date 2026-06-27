@@ -566,6 +566,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     Log::Checkpoint(L"ParseCommandLine");
     const AppOptions options = ParseCommandLine();
+    if (options.hid.debugUi) {
+        Log::SetMinimumLevel(Log::LogLevel::Debug);
+        Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Log level raised to debug by --debug.");
+    }
     Log::Write(L"nearcast build git='%s' built='%s'", NEARCAST_GIT_SHA, NEARCAST_BUILD_TIME_UTC);
 
     HANDLE singleInstanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\MostormLabs.NearCast.Instance");

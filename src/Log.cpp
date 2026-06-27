@@ -3,6 +3,7 @@
 #include <shlobj.h>
 #include <strsafe.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -17,18 +18,43 @@
 
 namespace {
 
+struct PendingLogLine {
+    std::string text;
+    Log::LogLevel level = Log::LogLevel::Info;
+    bool mandatory = false;
+};
+
+constexpr std::size_t kDefaultQueueLimit = 8192;
+constexpr std::uint64_t kDefaultMaxSegmentBytes = 10ull * 1024ull * 1024ull;
+constexpr std::size_t kDefaultRetainedSegments = 5;
+
 std::mutex g_logMutex;
 std::mutex g_logFileMutex;
 std::condition_variable g_flushCondition;
 HANDLE g_logFile = INVALID_HANDLE_VALUE;
 std::wstring g_logFilePath;
+std::wstring g_logDirectory;
+std::wstring g_logFilePrefix;
+std::uint64_t g_logSegmentBytes = 0;
+std::size_t g_logSegmentIndex = 0;
 std::wstring g_lastCheckpoint;
 thread_local std::wstring g_threadCheckpoint;
 std::atomic_bool g_logInitialized { false };
+std::atomic<int> g_minimumLevel { static_cast<int>(Log::LogLevel::Info) };
+std::atomic<std::uint64_t> g_droppedLineCount { 0 };
 std::thread g_flushThread;
-std::vector<std::string> g_pendingLogLines;
+std::vector<PendingLogLine> g_pendingLogLines;
+std::uint64_t g_droppedSinceLastSummary = 0;
 bool g_flushThreadStop = false;
 bool g_fileLoggingEnabled = false;
+std::size_t g_queueLimit = kDefaultQueueLimit;
+std::uint64_t g_maxSegmentBytes = kDefaultMaxSegmentBytes;
+std::size_t g_retainedSegments = kDefaultRetainedSegments;
+
+#if defined(NEARCAST_LOG_TESTING)
+bool g_hasTestOptions = false;
+Log::TestOptions g_testOptions;
+#endif
 
 bool DirectoryExists(const std::wstring& path)
 {
@@ -154,8 +180,14 @@ std::wstring LocalAppDataDirectory()
     return EnvironmentDirectory(L"LOCALAPPDATA");
 }
 
-std::wstring BuildLogFileName()
+std::wstring BuildLogFilePrefix()
 {
+#if defined(NEARCAST_LOG_TESTING)
+    if (g_hasTestOptions && !g_testOptions.filePrefix.empty()) {
+        return g_testOptions.filePrefix;
+    }
+#endif
+
     SYSTEMTIME now = {};
     GetLocalTime(&now);
 
@@ -163,7 +195,7 @@ std::wstring BuildLogFileName()
     StringCchPrintfW(
         name,
         ARRAYSIZE(name),
-        L"nearcast-%04u%02u%02u-%02u%02u%02u-%lu.log",
+        L"nearcast-%04u%02u%02u-%02u%02u%02u-%lu",
         now.wYear,
         now.wMonth,
         now.wDay,
@@ -172,6 +204,22 @@ std::wstring BuildLogFileName()
         now.wSecond,
         GetCurrentProcessId());
     return name;
+}
+
+std::wstring BuildSegmentFileName(const std::wstring& prefix, std::size_t segmentIndex)
+{
+    wchar_t suffix[32] = {};
+    StringCchPrintfW(suffix, ARRAYSIZE(suffix), L"-%03zu.log", segmentIndex);
+    return prefix + suffix;
+}
+
+std::wstring BuildSegmentPath(std::size_t segmentIndex)
+{
+    const std::wstring fileName = BuildSegmentFileName(g_logFilePrefix, segmentIndex);
+    if (g_logDirectory.empty()) {
+        return fileName;
+    }
+    return g_logDirectory + L"\\" + fileName;
 }
 
 void AddLogPathCandidate(std::vector<std::wstring>& candidates, const std::wstring& directory, const std::wstring& fileName)
@@ -256,16 +304,133 @@ HANDLE TryOpenFallbackLogFile(const std::wstring& fileName, std::wstring& path)
     return INVALID_HANDLE_VALUE;
 }
 
-HANDLE OpenLogFile(std::wstring& path)
+HANDLE OpenLogFileForCurrentProcess(std::wstring& path)
 {
-    const std::wstring fileName = BuildLogFileName();
+    g_logFilePrefix = BuildLogFilePrefix();
+    g_logSegmentIndex = 0;
+    g_logSegmentBytes = 0;
 
+#if defined(NEARCAST_LOG_TESTING)
+    if (g_hasTestOptions && !g_testOptions.directory.empty()) {
+        g_logDirectory = TrimTrailingSlashes(g_testOptions.directory);
+        path = BuildSegmentPath(g_logSegmentIndex);
+        return TryOpenLogFileCandidate(path, path);
+    }
+#endif
+
+    const std::wstring fileName = BuildSegmentFileName(g_logFilePrefix, g_logSegmentIndex);
     HANDLE file = TryOpenPrimaryLogFile(fileName, path);
-    if (file != INVALID_HANDLE_VALUE) {
-        return file;
+    if (file == INVALID_HANDLE_VALUE) {
+        file = TryOpenFallbackLogFile(fileName, path);
     }
 
-    return TryOpenFallbackLogFile(fileName, path);
+    if (file != INVALID_HANDLE_VALUE) {
+        g_logDirectory = DirectoryName(path);
+    } else {
+        g_logDirectory.clear();
+    }
+    return file;
+}
+
+bool RotateLogFileIfNeededLocked(std::size_t nextLineBytes)
+{
+    if (g_logFile == INVALID_HANDLE_VALUE || g_maxSegmentBytes == 0) {
+        return false;
+    }
+
+    if (g_logSegmentBytes == 0 || g_logSegmentBytes + nextLineBytes <= g_maxSegmentBytes) {
+        return true;
+    }
+
+    CloseHandle(g_logFile);
+    g_logFile = INVALID_HANDLE_VALUE;
+
+    ++g_logSegmentIndex;
+    std::wstring nextPath = BuildSegmentPath(g_logSegmentIndex);
+    g_logFile = TryOpenLogFileCandidate(nextPath, nextPath);
+    if (g_logFile == INVALID_HANDLE_VALUE) {
+        g_logFilePath.clear();
+        g_logSegmentBytes = 0;
+        return false;
+    }
+
+    g_logFilePath = nextPath;
+    g_logSegmentBytes = 0;
+
+    if (g_retainedSegments > 0 && g_logSegmentIndex >= g_retainedSegments) {
+        const std::wstring expiredPath = BuildSegmentPath(g_logSegmentIndex - g_retainedSegments);
+        DeleteFileW(expiredPath.c_str());
+    }
+
+    return true;
+}
+
+const wchar_t* LevelName(Log::LogLevel level)
+{
+    switch (level) {
+    case Log::LogLevel::Error:
+        return L"ERROR";
+    case Log::LogLevel::Warn:
+        return L"WARN";
+    case Log::LogLevel::Info:
+        return L"INFO";
+    case Log::LogLevel::Debug:
+        return L"DEBUG";
+    case Log::LogLevel::Trace:
+        return L"TRACE";
+    default:
+        return L"INFO";
+    }
+}
+
+const wchar_t* CategoryName(Log::LogCategory category)
+{
+    switch (category) {
+    case Log::LogCategory::General:
+        return L"general";
+    case Log::LogCategory::App:
+        return L"app";
+    case Log::LogCategory::Hid:
+        return L"hid";
+    case Log::LogCategory::AirPlay:
+        return L"airplay";
+    case Log::LogCategory::Control:
+        return L"control";
+    case Log::LogCategory::Media:
+        return L"media";
+    case Log::LogCategory::Audio:
+        return L"audio";
+    case Log::LogCategory::Render:
+        return L"render";
+    case Log::LogCategory::Network:
+        return L"network";
+    default:
+        return L"general";
+    }
+}
+
+std::wstring BuildDecoratedLine(Log::LogLevel level, Log::LogCategory category, const wchar_t* message)
+{
+    SYSTEMTIME now = {};
+    GetLocalTime(&now);
+
+    wchar_t line[2300] = {};
+    StringCchPrintfW(
+        line,
+        ARRAYSIZE(line),
+        L"%04u-%02u-%02u %02u:%02u:%02u.%03u [tid:%lu] [%s] [%s] %s",
+        now.wYear,
+        now.wMonth,
+        now.wDay,
+        now.wHour,
+        now.wMinute,
+        now.wSecond,
+        now.wMilliseconds,
+        GetCurrentThreadId(),
+        LevelName(level),
+        CategoryName(category),
+        message != nullptr ? message : L"");
+    return line;
 }
 
 std::string WideToUtf8Line(const wchar_t* text)
@@ -288,20 +453,96 @@ std::string WideToUtf8Line(const wchar_t* text)
     return result;
 }
 
-void QueueLineLocked(const wchar_t* line)
+bool IsDebugTraceLevel(Log::LogLevel level)
+{
+    return level == Log::LogLevel::Debug || level == Log::LogLevel::Trace;
+}
+
+void RecordDroppedLineLocked()
+{
+    ++g_droppedSinceLastSummary;
+    g_droppedLineCount.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool DropOneQueuedLineLocked(bool preferDebugTrace)
+{
+    auto it = std::find_if(g_pendingLogLines.begin(), g_pendingLogLines.end(), [preferDebugTrace](const PendingLogLine& line) {
+        if (line.mandatory) {
+            return false;
+        }
+        return preferDebugTrace ? IsDebugTraceLevel(line.level) : line.level == Log::LogLevel::Info;
+    });
+
+    if (it == g_pendingLogLines.end()) {
+        return false;
+    }
+
+    g_pendingLogLines.erase(it);
+    RecordDroppedLineLocked();
+    return true;
+}
+
+bool MakeRoomForLineLocked(bool mandatory)
+{
+    if (g_queueLimit == 0 || g_pendingLogLines.size() < g_queueLimit) {
+        return true;
+    }
+
+    if (DropOneQueuedLineLocked(true) || DropOneQueuedLineLocked(false)) {
+        return true;
+    }
+
+    if (mandatory) {
+        return true;
+    }
+
+    return false;
+}
+
+void QueueDroppedSummaryIfPossibleLocked()
+{
+    if (g_droppedSinceLastSummary == 0 || g_logFile == INVALID_HANDLE_VALUE) {
+        return;
+    }
+
+    if (!MakeRoomForLineLocked(true)) {
+        return;
+    }
+
+    wchar_t message[256] = {};
+    StringCchPrintfW(
+        message,
+        ARRAYSIZE(message),
+        L"Log queue throttled. droppedSinceLastSummary=%llu totalDropped=%llu",
+        static_cast<unsigned long long>(g_droppedSinceLastSummary),
+        static_cast<unsigned long long>(g_droppedLineCount.load(std::memory_order_relaxed)));
+    const std::wstring line = BuildDecoratedLine(Log::LogLevel::Warn, Log::LogCategory::General, message);
+    g_pendingLogLines.push_back({ WideToUtf8Line(line.c_str()), Log::LogLevel::Warn, true });
+    g_droppedSinceLastSummary = 0;
+}
+
+void QueueLineLocked(const wchar_t* line, Log::LogLevel level, bool mandatory)
 {
     if (g_logFile == INVALID_HANDLE_VALUE) {
         return;
     }
 
-    g_pendingLogLines.push_back(WideToUtf8Line(line));
+    QueueDroppedSummaryIfPossibleLocked();
+
+    if (!MakeRoomForLineLocked(mandatory)) {
+        RecordDroppedLineLocked();
+        return;
+    }
+
+    g_pendingLogLines.push_back({ WideToUtf8Line(line), level, mandatory });
 }
 
 void DrainPendingLines(bool forceFlush)
 {
-    std::vector<std::string> lines;
+    std::vector<PendingLogLine> lines;
     {
         std::lock_guard<std::mutex> lock(g_logMutex);
+        QueueDroppedSummaryIfPossibleLocked();
         lines.swap(g_pendingLogLines);
     }
 
@@ -315,11 +556,16 @@ void DrainPendingLines(bool forceFlush)
     }
 
     for (const auto& line : lines) {
+        if (!RotateLogFileIfNeededLocked(line.text.size())) {
+            break;
+        }
         DWORD written = 0;
-        WriteFile(g_logFile, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+        if (WriteFile(g_logFile, line.text.data(), static_cast<DWORD>(line.text.size()), &written, nullptr)) {
+            g_logSegmentBytes += written;
+        }
     }
 
-    if (forceFlush) {
+    if (forceFlush && g_logFile != INVALID_HANDLE_VALUE) {
         FlushFileBuffers(g_logFile);
     }
 }
@@ -371,7 +617,7 @@ void FlushNow()
     DrainPendingLines(true);
 }
 
-void WriteLineLocked(const wchar_t* line)
+void WriteLineLocked(const wchar_t* line, Log::LogLevel level, bool mandatory)
 {
 #if defined(_DEBUG)
     OutputDebugStringW(line);
@@ -382,40 +628,31 @@ void WriteLineLocked(const wchar_t* line)
         OutputDebugStringW(L"\r\n");
     }
 #endif
-    QueueLineLocked(line);
+    QueueLineLocked(line, level, mandatory);
 }
 
-void WriteRaw(const wchar_t* format, va_list args, bool forceFlush)
+void WriteMessage(Log::LogLevel level, Log::LogCategory category, const wchar_t* message, bool forceFlush, bool mandatory)
 {
-    wchar_t message[2048] = {};
-    StringCchVPrintfW(message, ARRAYSIZE(message), format, args);
-
-    SYSTEMTIME now = {};
-    GetLocalTime(&now);
-
-    wchar_t line[2300] = {};
-    StringCchPrintfW(
-        line,
-        ARRAYSIZE(line),
-        L"%04u-%02u-%02u %02u:%02u:%02u.%03u [tid:%lu] %s",
-        now.wYear,
-        now.wMonth,
-        now.wDay,
-        now.wHour,
-        now.wMinute,
-        now.wSecond,
-        now.wMilliseconds,
-        GetCurrentThreadId(),
-        message);
-
+    const std::wstring line = BuildDecoratedLine(level, category, message);
     {
         std::lock_guard<std::mutex> lock(g_logMutex);
-        WriteLineLocked(line);
+        WriteLineLocked(line.c_str(), level, mandatory);
     }
 
     if (forceFlush) {
         FlushNow();
     }
+}
+
+void WriteRaw(Log::LogLevel level, Log::LogCategory category, const wchar_t* format, va_list args, bool forceFlush, bool mandatory, bool bypassFilter)
+{
+    if (!bypassFilter && !Log::Enabled(level, category)) {
+        return;
+    }
+
+    wchar_t message[2048] = {};
+    StringCchVPrintfW(message, ARRAYSIZE(message), format, args);
+    WriteMessage(level, category, message, forceFlush, mandatory);
 }
 
 std::wstring LastCheckpoint()
@@ -429,54 +666,88 @@ std::wstring LastThreadCheckpoint()
     return g_threadCheckpoint;
 }
 
+void ResetRuntimeStateForFreshInitializeLocked()
+{
+    g_pendingLogLines.clear();
+    g_droppedSinceLastSummary = 0;
+    g_droppedLineCount.store(0, std::memory_order_relaxed);
+    g_flushThreadStop = false;
+    g_logFilePath.clear();
+    g_logDirectory.clear();
+    g_logFilePrefix.clear();
+    g_logSegmentBytes = 0;
+    g_logSegmentIndex = 0;
+}
+
+void ApplyTestOptionsLocked()
+{
+#if defined(NEARCAST_LOG_TESTING)
+    if (!g_hasTestOptions) {
+        g_queueLimit = kDefaultQueueLimit;
+        g_maxSegmentBytes = kDefaultMaxSegmentBytes;
+        g_retainedSegments = kDefaultRetainedSegments;
+        return;
+    }
+
+    g_queueLimit = std::max<std::size_t>(1, g_testOptions.queueLimit);
+    g_maxSegmentBytes = std::max<std::uint64_t>(1, g_testOptions.maxSegmentBytes);
+    g_retainedSegments = std::max<std::size_t>(1, g_testOptions.retainedSegments);
+#else
+    g_queueLimit = kDefaultQueueLimit;
+    g_maxSegmentBytes = kDefaultMaxSegmentBytes;
+    g_retainedSegments = kDefaultRetainedSegments;
+#endif
+}
+
 } // namespace
 
 namespace Log {
 
 void Initialize(bool enableFileLogging)
 {
+    bool initializedNow = false;
+    bool fileLoggingEnabled = false;
+    std::wstring logFilePath;
     {
         std::lock_guard<std::mutex> lock(g_logMutex);
-        if (g_logInitialized.load()) {
-            if (enableFileLogging && !g_fileLoggingEnabled) {
-                g_fileLoggingEnabled = true;
-                g_logFile = OpenLogFile(g_logFilePath);
-                wchar_t line[2300] = {};
-                if (g_logFile != INVALID_HANDLE_VALUE) {
-                    StringCchPrintfW(line, ARRAYSIZE(line), L"Log file: %s", g_logFilePath.c_str());
-                } else {
-                    StringCchCopyW(line, ARRAYSIZE(line), L"Log file could not be opened; falling back to OutputDebugStringW only.");
-                }
-                WriteLineLocked(line);
-                StartFlushThreadLocked();
-            }
+        if (!g_logInitialized.load()) {
+            ResetRuntimeStateForFreshInitializeLocked();
+            ApplyTestOptionsLocked();
+            g_fileLoggingEnabled = enableFileLogging;
+            g_logInitialized.store(true);
+            initializedNow = true;
+        } else if (enableFileLogging && !g_fileLoggingEnabled) {
+            g_fileLoggingEnabled = true;
+            initializedNow = true;
+        } else {
             return;
         }
 
-        g_fileLoggingEnabled = enableFileLogging;
         if (g_fileLoggingEnabled) {
-            g_logFile = OpenLogFile(g_logFilePath);
+            std::lock_guard<std::mutex> fileLock(g_logFileMutex);
+            if (g_logFile == INVALID_HANDLE_VALUE) {
+                g_logFile = OpenLogFileForCurrentProcess(g_logFilePath);
+            }
         } else {
+            std::lock_guard<std::mutex> fileLock(g_logFileMutex);
             g_logFile = INVALID_HANDLE_VALUE;
             g_logFilePath.clear();
         }
-        g_logInitialized.store(true);
-
-        wchar_t line[2300] = {};
-        if (!g_fileLoggingEnabled) {
-            StringCchCopyW(line, ARRAYSIZE(line), L"File logging disabled. Pass --log to enable nearcast log files.");
-        } else if (g_logFile != INVALID_HANDLE_VALUE) {
-            StringCchPrintfW(line, ARRAYSIZE(line), L"Log file: %s", g_logFilePath.c_str());
-        } else {
-            StringCchCopyW(line, ARRAYSIZE(line), L"Log file could not be opened; falling back to OutputDebugStringW only.");
-        }
-
-        WriteLineLocked(line);
+        fileLoggingEnabled = g_fileLoggingEnabled;
+        logFilePath = g_logFilePath;
     }
 
-    FlushNow();
+    if (!fileLoggingEnabled) {
+        WriteMessage(LogLevel::Info, LogCategory::General, L"File logging disabled. Pass --log to enable nearcast log files.", true, false);
+    } else if (!logFilePath.empty()) {
+        std::wstring message = L"Log file: ";
+        message += logFilePath;
+        WriteMessage(LogLevel::Info, LogCategory::General, message.c_str(), true, false);
+    } else {
+        WriteMessage(LogLevel::Warn, LogCategory::General, L"Log file could not be opened; falling back to OutputDebugStringW only.", true, true);
+    }
 
-    {
+    if (initializedNow) {
         std::lock_guard<std::mutex> lock(g_logMutex);
         StartFlushThreadLocked();
     }
@@ -485,7 +756,7 @@ void Initialize(bool enableFileLogging)
 void Shutdown()
 {
     if (g_logInitialized.load()) {
-        Write(L"Log shutdown.");
+        Write(LogLevel::Info, LogCategory::General, L"Log shutdown.");
     }
 
     StopFlushThread();
@@ -497,18 +768,39 @@ void Shutdown()
             CloseHandle(g_logFile);
             g_logFile = INVALID_HANDLE_VALUE;
         }
+        g_logFilePath.clear();
+        g_logDirectory.clear();
+        g_logFilePrefix.clear();
+        g_logSegmentBytes = 0;
+        g_logSegmentIndex = 0;
     }
 
     std::lock_guard<std::mutex> lock(g_logMutex);
+    g_pendingLogLines.clear();
+    g_droppedSinceLastSummary = 0;
     g_fileLoggingEnabled = false;
-    g_logFilePath.clear();
     g_logInitialized.store(false);
 }
 
 std::wstring FilePath()
 {
-    std::lock_guard<std::mutex> lock(g_logMutex);
+    std::lock_guard<std::mutex> lock(g_logFileMutex);
     return g_logFilePath;
+}
+
+void SetMinimumLevel(LogLevel level)
+{
+    g_minimumLevel.store(static_cast<int>(level), std::memory_order_relaxed);
+}
+
+LogLevel MinimumLevel()
+{
+    return static_cast<LogLevel>(g_minimumLevel.load(std::memory_order_relaxed));
+}
+
+bool Enabled(LogLevel level, LogCategory)
+{
+    return static_cast<int>(level) <= g_minimumLevel.load(std::memory_order_relaxed);
 }
 
 void Checkpoint(const wchar_t* format, ...)
@@ -529,8 +821,22 @@ void Checkpoint(const wchar_t* format, ...)
         g_lastCheckpoint = message;
     }
 
-    Write(L"Checkpoint: %s", message);
-    FlushNow();
+    wchar_t checkpoint[2100] = {};
+    StringCchPrintfW(checkpoint, ARRAYSIZE(checkpoint), L"Checkpoint: %s", message);
+    WriteMessage(LogLevel::Info, LogCategory::General, checkpoint, true, true);
+}
+
+void Write(LogLevel level, LogCategory category, const wchar_t* format, ...)
+{
+    if (!g_logInitialized.load()) {
+        Initialize();
+    }
+
+    const bool mandatory = level == LogLevel::Error || level == LogLevel::Warn;
+    va_list args;
+    va_start(args, format);
+    WriteRaw(level, category, format, args, false, mandatory, false);
+    va_end(args);
 }
 
 void Write(const wchar_t* format, ...)
@@ -541,7 +847,7 @@ void Write(const wchar_t* format, ...)
 
     va_list args;
     va_start(args, format);
-    WriteRaw(format, args, false);
+    WriteRaw(LogLevel::Info, LogCategory::General, format, args, false, false, false);
     va_end(args);
 }
 
@@ -549,22 +855,24 @@ LONG WINAPI UnhandledExceptionFilter(EXCEPTION_POINTERS* exceptionPointers)
 {
     const std::wstring threadCheckpoint = LastThreadCheckpoint();
     if (!threadCheckpoint.empty()) {
-        Write(L"Last checkpoint on crashing thread: %s", threadCheckpoint.c_str());
+        Write(LogLevel::Error, LogCategory::General, L"Last checkpoint on crashing thread: %s", threadCheckpoint.c_str());
     }
 
     const std::wstring checkpoint = LastCheckpoint();
     if (!checkpoint.empty()) {
-        Write(L"Last checkpoint in process: %s", checkpoint.c_str());
+        Write(LogLevel::Error, LogCategory::General, L"Last checkpoint in process: %s", checkpoint.c_str());
     }
 
     if (exceptionPointers != nullptr && exceptionPointers->ExceptionRecord != nullptr) {
         Write(
+            LogLevel::Error,
+            LogCategory::General,
             L"Unhandled exception: code=0x%08X flags=0x%08X address=0x%p",
             static_cast<unsigned int>(exceptionPointers->ExceptionRecord->ExceptionCode),
             static_cast<unsigned int>(exceptionPointers->ExceptionRecord->ExceptionFlags),
             exceptionPointers->ExceptionRecord->ExceptionAddress);
     } else {
-        Write(L"Unhandled exception: <no exception record>");
+        Write(LogLevel::Error, LogCategory::General, L"Unhandled exception: <no exception record>");
     }
 
     FlushNow();
@@ -576,18 +884,47 @@ void TerminateHandler()
 {
     const std::wstring threadCheckpoint = LastThreadCheckpoint();
     if (!threadCheckpoint.empty()) {
-        Write(L"Last checkpoint on terminating thread: %s", threadCheckpoint.c_str());
+        Write(LogLevel::Error, LogCategory::General, L"Last checkpoint on terminating thread: %s", threadCheckpoint.c_str());
     }
 
     const std::wstring checkpoint = LastCheckpoint();
     if (!checkpoint.empty()) {
-        Write(L"Last checkpoint in process: %s", checkpoint.c_str());
+        Write(LogLevel::Error, LogCategory::General, L"Last checkpoint in process: %s", checkpoint.c_str());
     }
 
-    Write(L"std::terminate called.");
+    Write(LogLevel::Error, LogCategory::General, L"std::terminate called.");
     FlushNow();
     Shutdown();
     std::abort();
 }
+
+#if defined(NEARCAST_LOG_TESTING)
+void ConfigureForTesting(const TestOptions& options)
+{
+    std::lock_guard<std::mutex> lock(g_logMutex);
+    g_hasTestOptions = true;
+    g_testOptions = options;
+    ApplyTestOptionsLocked();
+    g_droppedLineCount.store(0, std::memory_order_relaxed);
+    g_droppedSinceLastSummary = 0;
+    g_pendingLogLines.clear();
+}
+
+void FlushForTesting()
+{
+    FlushNow();
+}
+
+std::uint64_t DroppedLineCountForTesting()
+{
+    return g_droppedLineCount.load(std::memory_order_relaxed);
+}
+
+std::size_t PendingLineCountForTesting()
+{
+    std::lock_guard<std::mutex> lock(g_logMutex);
+    return g_pendingLogLines.size();
+}
+#endif
 
 } // namespace Log

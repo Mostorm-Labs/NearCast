@@ -452,6 +452,30 @@ target_link_libraries(HidAxtpWebSocketControlTest PRIVATE
 
 add_test(NAME HidAxtpWebSocketControlTest COMMAND HidAxtpWebSocketControlTest)
 
+add_executable(LogTest
+    tests/log_test.cpp
+    src/Log.cpp
+)
+
+target_compile_features(LogTest PRIVATE cxx_std_17)
+target_include_directories(LogTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(LogTest PRIVATE
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    NEARCAST_LOG_TESTING=1
+)
+target_link_libraries(LogTest PRIVATE
+    shell32
+)
+
+add_test(NAME LogTest COMMAND LogTest)
+
 add_executable(ControlPlaneBrokerTest
     tests/control_plane_broker_test.cpp
     src/control/ControlPlane.cpp

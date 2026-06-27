@@ -82,10 +82,16 @@ std::string Narrow(const std::wstring& value)
     return output;
 }
 
-void LogUtf8(std::string_view line)
+void LogUtf8(
+    std::string_view line,
+    Log::LogLevel level = Log::LogLevel::Info,
+    Log::LogCategory category = Log::LogCategory::Hid)
 {
+    if (!Log::Enabled(level, category)) {
+        return;
+    }
     const std::wstring wide = Widen(line);
-    Log::Write(L"%s", wide.c_str());
+    Log::Write(level, category, L"%s", wide.c_str());
 }
 
 const char* ErrorName(axtp::ErrorCode code)
@@ -432,7 +438,8 @@ struct HidAxtpRuntimeHost::Impl {
         if (ProductMode() && IsRoutineStreamTrace(line)) {
             return;
         }
-        LogUtf8(line);
+        const auto level = IsRoutineStreamTrace(line) ? Log::LogLevel::Debug : Log::LogLevel::Info;
+        LogUtf8(line, level, Log::LogCategory::Media);
     }
 
     void ArmProductStopLatch(std::string_view reason)
@@ -1351,6 +1358,10 @@ struct HidAxtpRuntimeHost::Impl {
             shouldLogStats = true;
             nextProductStatsSummary = now + kProductStatsSummaryInterval;
         }
+        const auto statsLogLevel = options.debugUi ? Log::LogLevel::Debug : Log::LogLevel::Info;
+        if (!Log::Enabled(statsLogLevel, Log::LogCategory::Hid)) {
+            shouldLogStats = false;
+        }
 
         if (!shouldLogStats) {
             MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
@@ -1411,7 +1422,7 @@ struct HidAxtpRuntimeHost::Impl {
             line << "(unsupported)";
         }
         line << " autoKeyframeOk/Fail=" << autoKeyFrameRequests << "/" << autoKeyFrameFailures;
-        LogUtf8(line.str());
+        LogUtf8(line.str(), statsLogLevel, Log::LogCategory::Hid);
 
         MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
         lastRuntimeStats = current;

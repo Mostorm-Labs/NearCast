@@ -41,7 +41,13 @@ inline std::wstring HResultToString(HRESULT hr)
 
 inline void LogHResult(const wchar_t* context, HRESULT hr)
 {
-    Log::Write(L"%s failed: 0x%08X (%s)", context, static_cast<unsigned int>(hr), HResultToString(hr).c_str());
+    Log::Write(
+        Log::LogLevel::Error,
+        Log::LogCategory::General,
+        L"%s failed: 0x%08X (%s)",
+        context,
+        static_cast<unsigned int>(hr),
+        HResultToString(hr).c_str());
 }
 
 inline HRESULT HResultFromLastError()

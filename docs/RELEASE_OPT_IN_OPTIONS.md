@@ -120,8 +120,16 @@ AirPlay discovery requires Bonjour/mDNSResponder. Release packages bundle Bonjou
 
 ## Diagnostic Launcher
 
+Common HID + AirPlay diagnostic startup with uncapped HID rendering:
+
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --source all
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
 ```
 
 The diagnostic launcher sets up dependency probing and crash dump collection around `nearcast.exe`. Use it for structured issue reports or clean-machine AirPlay dependency checks.
+
+If launching `nearcast.exe` directly from the release directory, use the equivalent command:
+
+```powershell
+.\nearcast.exe --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
+```

@@ -6,7 +6,13 @@ param(
     [string]$DestinationRoot = "",
     [switch]$Force,
     [switch]$RequireSha256,
-    [string]$GitHubToken = $env:NEARCAST_AIRPLAY_DEPS_TOKEN
+    [string]$GitHubToken = $(
+        if (-not [string]::IsNullOrWhiteSpace($env:NEARCAST_AIRPLAY_DEPS_TOKEN)) {
+            $env:NEARCAST_AIRPLAY_DEPS_TOKEN
+        } else {
+            $env:GITHUB_TOKEN
+        }
+    )
 )
 
 $ErrorActionPreference = "Stop"
@@ -58,6 +64,59 @@ function Copy-DirectoryContents {
     }
 }
 
+function New-GitHubApiHeaders {
+    param([string]$Token)
+
+    return @{
+        "Authorization" = "Bearer $Token"
+        "Accept" = "application/vnd.github+json"
+        "X-GitHub-Api-Version" = "2022-11-28"
+        "User-Agent" = "NearCast-AirPlay-Dependency-Restore"
+    }
+}
+
+function Resolve-GitHubReleaseAssetApiUrl {
+    param(
+        [string]$DownloadUrl,
+        [string]$Token
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Token)) {
+        return ""
+    }
+
+    try {
+        $uri = [System.Uri]::new($DownloadUrl)
+    } catch {
+        return ""
+    }
+
+    if ($uri.Host -ne "github.com") {
+        return ""
+    }
+
+    $segments = @($uri.AbsolutePath.Trim('/').Split('/'))
+    if ($segments.Count -lt 6 -or $segments[2] -ne "releases" -or $segments[3] -ne "download") {
+        return ""
+    }
+
+    $owner = $segments[0]
+    $repo = $segments[1]
+    $tag = [System.Uri]::UnescapeDataString($segments[4])
+    $assetName = [System.Uri]::UnescapeDataString(($segments[5..($segments.Length - 1)] -join "/"))
+    $escapedTag = [System.Uri]::EscapeDataString($tag)
+    $releaseUrl = "https://api.github.com/repos/$owner/$repo/releases/tags/$escapedTag"
+
+    Write-Host "Resolving GitHub release asset through API: $owner/$repo tag=$tag asset=$assetName"
+    $release = Invoke-RestMethod -Uri $releaseUrl -Headers (New-GitHubApiHeaders -Token $Token)
+    $matches = @($release.assets | Where-Object { $_.name -eq $assetName })
+    if ($matches.Count -eq 0) {
+        throw "GitHub release asset was not found through API. Repo=$owner/$repo Tag=$tag Asset=$assetName"
+    }
+
+    return $matches[0].url
+}
+
 $repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
 if ([string]::IsNullOrWhiteSpace($DestinationRoot)) {
     $DestinationRoot = Join-Path $repoRoot "third_party\prebuilt\airplay"
@@ -86,12 +145,19 @@ try {
 
         $archive = Join-Path $workRoot "nearcast-airplay-deps-windows-x64.zip"
         Write-Host "Downloading AirPlay dependencies from $Url"
+        $downloadUrl = $Url
         $headers = @{}
         if (-not [string]::IsNullOrWhiteSpace($GitHubToken)) {
             $headers["Authorization"] = "Bearer $GitHubToken"
             $headers["Accept"] = "application/octet-stream"
+            $headers["User-Agent"] = "NearCast-AirPlay-Dependency-Restore"
+            $githubAssetApiUrl = Resolve-GitHubReleaseAssetApiUrl -DownloadUrl $Url -Token $GitHubToken
+            if (-not [string]::IsNullOrWhiteSpace($githubAssetApiUrl)) {
+                $downloadUrl = $githubAssetApiUrl
+                Write-Host "Downloading GitHub release asset through API."
+            }
         }
-        Invoke-WebRequest -Uri $Url -OutFile $archive -Headers $headers
+        Invoke-WebRequest -Uri $downloadUrl -OutFile $archive -Headers $headers
     } else {
         $archive = Resolve-FullPath $archive
     }

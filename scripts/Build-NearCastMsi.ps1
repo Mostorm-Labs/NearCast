@@ -131,21 +131,30 @@ $msiPath = Join-Path $OutputRoot ("NearCast-{0}-windows-x64.msi" -f $safeVersion
 
 $componentIds = New-Object System.Collections.Generic.List[string]
 $directoryXml = Write-DirectoryXml -DirectoryPath $PackageRootFull -DirectoryId "INSTALLFOLDER" -Indent 8 -ComponentIds $componentIds
+$componentIds.Add("cmp_RemoveLegacyNearCastExe")
 $componentIds.Add("cmp_StartMenuShortcut")
 
 $featureRefs = $componentIds | ForEach-Object { "      <ComponentRef Id=""$_"" />" }
 
 $wxs = New-Object System.Collections.Generic.List[string]
 $wxs.Add('<?xml version="1.0" encoding="UTF-8"?>')
-$wxs.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">')
+$wxs.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">')
 $wxs.Add(('  <Package Name="{0}" Manufacturer="{1}" Version="{2}" UpgradeCode="{3}" Scope="perMachine">' -f (Escape-Xml $ProductName), (Escape-Xml $Manufacturer), $msiVersion, $UpgradeCode))
-$wxs.Add('    <MajorUpgrade DowngradeErrorMessage="A newer version of NearCast is already installed." />')
+$wxs.Add('    <MajorUpgrade DowngradeErrorMessage="A newer version of NearCast is already installed." Schedule="afterInstallExecute" />')
+$wxs.Add('    <util:CloseApplication Id="CloseNearCastBeforeInstall" Target="nearcast.exe" Description="NearCast" CloseMessage="yes" ElevatedCloseMessage="yes" TerminateProcess="1" Timeout="10" RebootPrompt="no" />')
+$wxs.Add('    <InstallExecuteSequence>')
+$wxs.Add('      <Custom Action="Wix4CloseApplications_X64" After="InstallInitialize" Condition="VersionNT &gt; 400" />')
+$wxs.Add('    </InstallExecuteSequence>')
 $wxs.Add('    <MediaTemplate EmbedCab="yes" />')
 $wxs.Add('    <StandardDirectory Id="ProgramFiles64Folder">')
 $wxs.Add('      <Directory Id="INSTALLFOLDER" Name="NearCast">')
 foreach ($line in $directoryXml) {
     $wxs.Add($line)
 }
+$wxs.Add('        <Component Id="cmp_RemoveLegacyNearCastExe" Guid="*">')
+$wxs.Add('          <RemoveFile Id="RemoveLegacyNearCastExe" Name="nearcast.exe" On="install" />')
+$wxs.Add('          <RegistryValue Root="HKLM" Key="Software\NearCast" Name="LegacyExeCleanup" Type="integer" Value="1" KeyPath="yes" />')
+$wxs.Add('        </Component>')
 $wxs.Add('      </Directory>')
 $wxs.Add('    </StandardDirectory>')
 $wxs.Add('    <StandardDirectory Id="ProgramMenuFolder">')
@@ -177,7 +186,7 @@ if (-not $wix) {
     throw "wix.exe was not found. Install WiX Toolset with: dotnet tool install --global wix"
 }
 
-& $wix.Source build $wxsPath -arch x64 -out $msiPath
+& $wix.Source build $wxsPath -arch x64 -ext WixToolset.Util.wixext -out $msiPath
 if ($LASTEXITCODE -ne 0) {
     throw "WiX build failed with exit code $LASTEXITCODE"
 }

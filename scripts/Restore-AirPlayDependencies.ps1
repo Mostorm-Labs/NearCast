@@ -6,7 +6,13 @@ param(
     [string]$DestinationRoot = "",
     [switch]$Force,
     [switch]$RequireSha256,
-    [string]$GitHubToken = $env:NEARCAST_AIRPLAY_DEPS_TOKEN
+    [string]$GitHubToken = $(
+        if (-not [string]::IsNullOrWhiteSpace($env:NEARCAST_AIRPLAY_DEPS_TOKEN)) {
+            $env:NEARCAST_AIRPLAY_DEPS_TOKEN
+        } else {
+            $env:GITHUB_TOKEN
+        }
+    )
 )
 
 $ErrorActionPreference = "Stop"

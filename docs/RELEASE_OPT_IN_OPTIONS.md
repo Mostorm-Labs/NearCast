@@ -1,51 +1,86 @@
-# NearCast Opt-in Runtime Options
+# NearCast Opt-in 启动参数
 
-This file documents NearCast options that are useful for field diagnostics but are not part of the quiet default product mode. Keep these options explicit because some of them expose local control surfaces or increase logging.
+本文记录 NearCast 中适合现场诊断、联调和发布验证使用的显式启动参数。这些参数不属于安静的默认产品模式，因为其中一部分会打开本地控制面、增加日志量，或改变 HID 实时流控策略。
 
-## Default Startup
+发布包会把本文复制到根目录 `OPT_IN_OPTIONS.md`，方便测试人员不进入源码仓库也能查命令。
+
+## 1. 默认启动
 
 ```powershell
 .\nearcast.exe
 ```
 
-Without `--source`, NearCast starts all compiled production receivers except legacy UVC. Current release builds include HID and AirPlay when AirPlay dependencies are bundled.
+不传 `--source` 时，NearCast 会启动当前构建中可用的生产 receiver。当前 release 构建在 AirPlay runtime 已打包时包含 HID 和 AirPlay；旧 UVC 不会作为默认入口自动启动。
 
-## File Logging
+## 2. 通用诊断启动命令
+
+推荐现场优先使用诊断 launcher，它会围绕 `nearcast.exe` 设置依赖探测和 crash dump 收集：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
+```
+
+如果直接从 release 目录启动 `nearcast.exe`，使用等价命令：
+
+```powershell
+.\nearcast.exe --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
+```
+
+这组命令适合 HID + AirPlay 常规联调：
+
+- `--log` 打开文件日志。
+- `--airplay-debug` 打开 AirPlay/UxPlay/GStreamer 诊断，但不打开逐包 RTP trace。
+- `--fps-cap 0` 取消 HID present FPS cap，方便判断是否被渲染限速影响。
+- `--airplay-name "nearcast"` 固定 AirPlay 广播名称，便于搜索和复现。
+
+## 3. 文件日志
 
 ```powershell
 .\nearcast.exe --log
 ```
 
-Writes `nearcast-YYYYMMDD-HHMMSS-PID.log` beside `nearcast.exe`, or falls back to `%LOCALAPPDATA%\nearcast\logs`. Use this for production issue reports. Normal product runs may omit it to reduce disk activity.
+日志优先写到 `nearcast.exe` 同目录，文件名类似：
 
-## ControlPlane WebSocket
+```text
+nearcast-YYYYMMDD-HHMMSS-PID.log
+```
 
-Default:
+如果 exe 目录不可写，会 fallback 到：
+
+```text
+%LOCALAPPDATA%\nearcast\logs
+```
+
+生产问题回收时建议打开 `--log`。日常安静运行可以不打开，以减少磁盘写入。
+
+## 4. ControlPlane WebSocket
+
+默认地址：
 
 ```text
 ws://127.0.0.1:7020/
 ```
 
-The unified ControlPlane is local-only by default. It uses the AXTP WebSocket JSON profile, not plain JSON-RPC 2.0.
+统一 ControlPlane 默认只监听本机。协议使用 AXTP WebSocket JSON profile，不是纯 JSON-RPC 2.0。
 
-Enable LAN debugging explicitly:
+显式打开 LAN 调试：
 
 ```powershell
 .\nearcast.exe --control-lan
 .\nearcast.exe --control-bind 0.0.0.0 --control-port 7020
 ```
 
-When LAN debugging is enabled, the log prints usable URLs such as:
+打开 LAN 调试后，日志会打印可用地址，例如：
 
 ```text
 Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 ```
 
-Connect from another machine with the printed LAN IP, not `0.0.0.0`. Windows Firewall may need to allow `nearcast.exe` or TCP port `7020`.
+从另一台机器连接时应使用日志打印的 LAN IP，不要使用 `0.0.0.0`。Windows Firewall 可能需要放行 `nearcast.exe` 或 TCP `7020`。
 
-Security note: the ControlPlane is currently unauthenticated. Use LAN listening only on a trusted network and turn it off for normal production use.
+安全说明：当前 ControlPlane 尚未做认证。只在可信网络中打开 LAN 监听，正常生产使用应保持关闭。
 
-Useful control methods include:
+常用控制方法：
 
 - `cast.getStatus`
 - `cast.getSession`
@@ -56,32 +91,41 @@ Useful control methods include:
 - `cast.setAirPlayName`
 - `cast.stopSession`
 
-See `docs/CONTROL_PLANE_PROTOCOL.md` in the source repository for full message examples.
+完整消息示例见源码仓库中的 `docs/CONTROL_PLANE_PROTOCOL.md`。
 
-## HID Render FPS Cap
+## 5. HID 渲染 FPS Cap
 
-Default HID present cap:
+默认 HID present cap：
 
 ```text
 25 fps
 ```
 
-Set at startup:
+启动时设置：
 
 ```powershell
 .\nearcast.exe --fps-cap 30
 .\nearcast.exe --hid-fps-cap 30
 .\nearcast.exe --fps-cap 0
-.\nearcast.exe --hid-max-video-frames 16
 ```
 
-`0` means uncapped. The accepted range is `0..240`. This caps HID presentation; it does not force the sender upload frame rate. At runtime, `cast.setRenderFps` can change the same cap without restarting NearCast.
+`0` 表示 uncapped。接受范围是 `0..240`。这个参数限制的是 HID 接收端 present 速度，不会强制发送端上传帧率。运行时也可以通过 `cast.setRenderFps` 修改同一个 cap，无需重启 NearCast。
 
-`--hid-max-video-frames <0..4096>` sets the HID MediaCore video queue frame limit at startup. The default is `32`. `0` disables the frame-count limit while leaving byte limits, late-drop, and keyframe resync behavior active. `cast.getFlowControlState` reports this as `videoQueueLimitFrames`; the left-top stats overlay also shows the current queue, limit, and observed max when enabled.
+## 6. HID 视频队列上限
 
-## HID Realtime Flow Control
+```powershell
+.\nearcast.exe --hid-max-video-frames 16
+.\nearcast.exe --hid-max-video-frames 32
+.\nearcast.exe --hid-max-video-frames 0
+```
 
-Default HID flow policy:
+`--hid-max-video-frames <0..4096>` 设置 HID MediaCore video queue 的帧数上限。默认值是 `32`。
+
+`0` 表示禁用按帧数计算的上限，但仍保留 byte limit、late drop、keyframe resync 等 MediaCore 策略。`cast.getFlowControlState` 会把它报告为 `videoQueueLimitFrames`；左上角 stats overlay 打开时也会显示当前 queue、limit 和 max observed queue。
+
+## 7. HID Realtime Flow Control
+
+默认 HID flow policy：
 
 ```text
 mode=conservative
@@ -92,9 +136,111 @@ hidDrainMode=adaptive
 audioOverflowMode=drop-and-summarize
 ```
 
-`conservative` is an intentional behavior change from the old queue-preserving strategy. When HID video or USB report queues fall clearly behind, NearCast may jump to a newer keyframe and reset the video decoder clock so latency can recover instead of growing forever. Use `off` only for A/B comparison or emergency rollback.
+`conservative` 是有意改变旧版本“尽量保队列”的策略。当 HID 视频队列或 USB report 队列明显落后时，NearCast 会尝试跳到更新的 keyframe，并重置 video decoder clock，让延迟可以恢复，而不是越挂越大。
 
-Set at startup:
+`off` 只建议用于 A/B 对比或紧急回退。
+
+### 7.1 Flow mode 的差异
+
+`--hid-flow-mode` 决定 MediaCore 何时主动追实时：
+
+| mode | 行为 | 适用场景 |
+| --- | --- | --- |
+| `off` | 关闭 realtime catch-up。仍保留队列帧数上限、byte limit、late drop、keyframe resync 等基础保护，但不会因为 `queueLatencyMs` / `queueSpanMs` 达到预算就主动跳到最新 keyframe。 | 和旧策略做 A/B 对比，或遇到新策略兼容问题时临时回退。 |
+| `conservative` | 默认模式。只有明显落后时才 catch-up：`frontLateMs >= catchUpTriggerMs`，或队列里已有后续 keyframe 且 `queueSpanMs >= catchUpTriggerMs`。 | 日常推荐。优先保留画面连续性，只在延迟已经不可接受时追实时。 |
+| `realtime` | 更激进。使用 `maxQueueLatencyMs` 作为预算：`frontLateMs >= maxQueueLatencyMs`，或队列里已有后续 keyframe 且 `queueSpanMs >= maxQueueLatencyMs`。 | 低延迟优先，允许更多跳帧/重同步。适合弱性能机器或希望投屏延迟尽快恢复的测试。 |
+
+几个关键观测值会出现在左上角 stats overlay 的 `lat q/f/s` 行，也会进入 `cast.getFlowControlState`：
+
+- `queueLatencyMs`：当前队列时延摘要，等于 `max(frontLateMs, queueSpanMs)`。
+- `frontLateMs`：队列最旧视频帧相对 MediaCore clock 已经迟到多久。大于 0 说明播放已经落后。
+- `queueSpanMs`：队列最新帧和最旧帧之间的媒体时间跨度。它增长说明队列里已经攒出延迟，即使最旧帧还没迟到。
+
+### 7.2 时延参数如何触发
+
+#### `maxQueueLatencyMs=800`
+
+这个参数主要给 `realtime` mode 使用，表示“接收端最多愿意保留约多少毫秒的视频队列时延”。
+
+触发条件：
+
+- `--hid-flow-mode realtime` 时，如果 `frontLateMs >= 800`，MediaCore 会尝试 catch-up。
+- `--hid-flow-mode realtime` 时，如果队列里存在后续 keyframe，且 `queueSpanMs >= 800`，MediaCore 也会尝试 catch-up。
+- `--hid-flow-mode conservative` 不用这个值作为主要触发阈值，它使用 `catchUpTriggerMs`。
+- `--hid-flow-mode off` 不用这个值触发 realtime catch-up。
+
+触发后行为：
+
+- MediaCore 会优先跳到队列中最新 keyframe。
+- 丢弃该 keyframe 之前的旧视频帧。
+- 重置 video decoder，并把新的 base cursor/base time 放到当前时间之后 `catchUpRecoveryBufferMs`。
+- 如果队列里没有 keyframe，会丢弃旧 non-keyframe，进入等待 keyframe 状态，并 best-effort 请求 keyframe。
+
+调参建议：
+
+- 降低到 `400..600`：更低延迟，但更容易 catch-up，画面连续性会下降。
+- 保持 `800`：当前 realtime 默认值，偏低延迟。
+- 提高到 `1000..1500`：更少跳帧，但在低性能 PC 上可能更容易看到延迟变大。
+- 设置为 `0`：realtime mode 下禁用基于 `maxQueueLatencyMs` 的自动 catch-up，不建议作为常规配置。
+
+#### `catchUpTriggerMs=1200`
+
+这个参数主要给默认 `conservative` mode 使用，表示“只有落后到比较明显时才主动追实时”。
+
+触发条件：
+
+- `--hid-flow-mode conservative` 时，如果 `frontLateMs >= 1200`，MediaCore 会尝试 catch-up。
+- `--hid-flow-mode conservative` 时，如果队列里存在后续 keyframe，且 `queueSpanMs >= 1200`，MediaCore 会尝试 catch-up。
+- `--hid-flow-mode realtime` 使用 `maxQueueLatencyMs`，不是这个值。
+- `--hid-flow-mode off` 不用这个值触发 realtime catch-up。
+
+调参建议：
+
+- 降低到 `800..1000`：更早追实时，适合现场观察到 `queueLatencyMs` 经常接近 1 秒的机器。
+- 保持 `1200`：默认 conservative 策略，兼顾连续性和可恢复性。
+- 提高到 `1500..2000`：更保守，少跳帧，但延迟恢复会更慢。
+- 设置为 `0`：conservative mode 下禁用基于 trigger 的自动 catch-up，不建议作为常规配置。
+
+#### `catchUpRecoveryBufferMs=30`
+
+这个参数不是触发阈值，而是 catch-up 成功跳到新 keyframe 后给 decoder/presenter 留出的恢复缓冲。
+
+作用方式：
+
+- catch-up 到 keyframe 后，MediaCore 会重设 clock。
+- 新 base time 会放在当前时间之后 `30ms`。
+- 这给 decoder reset、keyframe 解码和第一帧 present 留一点余量，避免刚追上实时又马上因为 target time 太紧而继续 late/drop。
+
+调参建议：
+
+- 降低到 `0..15`：更激进，追实时更贴近当前时间，但 decoder/GPU 稍慢时更容易再次 late。
+- 保持 `30`：默认值，给一帧左右的恢复空间。
+- 提高到 `50..100`：更稳，适合 keyframe 很大或 PC 解码/present 偶发慢的情况，但会多保留一点点延迟。
+
+### 7.3 和 HID adaptive drain 的关系
+
+`hidDrainMode=adaptive` 处理的是 MediaCore 之前的 HID report backlog。它和 MediaCore 队列 catch-up 是两层：
+
+- HID transport backlog 高时，NearCast 会增加每轮 drain passes。
+- `hidQueuedReports < 256`：通常 `drain=1`。
+- `hidQueuedReports >= 256`：提升到 `drain=4`。
+- `hidQueuedReports >= 1024`：提升到 `drain=8`。
+- `hidQueuedReports >= 2048`：提升到 `drain=16`，并额外请求 MediaCore catch-up。
+
+如果左上角 overlay 里 `hid q` 持续很高，说明积压发生在 MediaCore 之前。此时单纯调大 `--hid-max-video-frames` 通常不能解决根因，应该优先看 USB/HID drain、发送端码率、report size 和 PC 调度。
+
+### 7.4 如何按现象调参
+
+| 现象 | 优先尝试 |
+| --- | --- |
+| 延迟越挂越大，`lat q/f/s` 持续接近或超过 1200ms | 保持默认 `conservative`，确认 `catch` 是否增长；如果 catch 很少，尝试 `--hid-catch-up-trigger-ms 900`。 |
+| 希望低延迟优先，能接受偶发跳帧 | 使用 `--hid-flow-mode realtime --hid-max-queue-latency-ms 600` 或默认 `800`。 |
+| 画面经常跳、`catch` 频繁增长 | 提高 `catchUpTriggerMs` 或 `maxQueueLatencyMs`，例如 1200 -> 1500；同时检查 keyframe 间隔和 PC 性能。 |
+| catch-up 后马上又 late/drop | 提高 `catchUpRecoveryBufferMs`，例如 30 -> 50 或 80。 |
+| `hid q` 很高但 `queue` 不一定高 | 优先看 HID/USB 层和发送端码率；不要只调大 MediaCore 队列。 |
+| 想和旧版本行为对比 | 使用 `--hid-flow-mode off`。 |
+
+启动时设置：
 
 ```powershell
 .\nearcast.exe --hid-flow-mode off
@@ -105,9 +251,18 @@ Set at startup:
 .\nearcast.exe --hid-catch-up-recovery-buffer-ms 30
 ```
 
-At runtime, `cast.setFlowPolicy` can update HID `mode`, `targetRenderFps`, `videoQueueLimitFrames`, `maxQueueLatencyMs`, `catchUpTriggerMs`, and `catchUpRecoveryBufferMs`. `cast.setRenderFps` remains the short form for `targetRenderFps`. AirPlay and UVC do not use this HID MediaCore policy.
+运行时，`cast.setFlowPolicy` 可更新 HID 的：
 
-## Source Selection
+- `mode`
+- `targetRenderFps`
+- `videoQueueLimitFrames`
+- `maxQueueLatencyMs`
+- `catchUpTriggerMs`
+- `catchUpRecoveryBufferMs`
+
+`cast.setRenderFps` 仍是 `targetRenderFps` 的简化入口。AirPlay 和 UVC 不使用这套 HID MediaCore policy。
+
+## 8. Source 选择
 
 ```powershell
 .\nearcast.exe --source all
@@ -116,9 +271,9 @@ At runtime, `cast.setFlowPolicy` can update HID `mode`, `targetRenderFps`, `vide
 .\nearcast.exe --source uvc
 ```
 
-If `--source` is omitted, it behaves like `all`, but legacy UVC is not started by default. Use `--source uvc` only for explicit UVC diagnostics.
+不传 `--source` 时行为接近 `all`，但 legacy UVC 不会默认启动。只有明确做 UVC 诊断时才使用 `--source uvc`。
 
-## HID Diagnostics
+## 9. HID 诊断参数
 
 ```powershell
 .\nearcast.exe --debug
@@ -127,12 +282,12 @@ If `--source` is omitted, it behaves like `all`, but legacy UVC is not started b
 .\nearcast.exe --hid-no-auto-keyframe-on-drop
 ```
 
-- `--debug` keeps the HID render/debug UI visible and enables more frequent diagnostics.
-- `--hid-ws-port 7010` enables the legacy HID AXTP media bridge on localhost.
-- `--hid-ws-port 0` disables that legacy HID WebSocket port.
-- `--hid-no-auto-keyframe-on-drop` disables best-effort keyframe recovery requests after drop bursts.
+- `--debug` 保持 HID render/debug UI 可见，并提高诊断输出频率。
+- `--hid-ws-port 7010` 打开旧 HID AXTP media bridge，仅监听 localhost。
+- `--hid-ws-port 0` 关闭旧 HID WebSocket 端口。
+- `--hid-no-auto-keyframe-on-drop` 关闭 drop burst 后的 best-effort keyframe recovery request。
 
-## AirPlay Diagnostics
+## 10. AirPlay 诊断参数
 
 ```powershell
 .\nearcast.exe --source airplay --airplay-name nearcast
@@ -143,26 +298,10 @@ If `--source` is omitted, it behaves like `all`, but legacy UVC is not started b
 .\nearcast.exe --airplay-trace-packets
 ```
 
-- `--airplay-name` sets the advertised receiver name at startup.
-- `--airplay-password` sets a fixed 4-digit AirPlay password. Without it, NearCast/UxPlay can show a random 4-digit password toast.
-- `--airplay-no-audio` disables AirPlay audio.
-- `--airplay-debug` enables UxPlay/GStreamer discovery, session, and renderer diagnostics while suppressing per-packet RTP trace data.
-- `--airplay-trace-packets` also enables packet-level UxPlay RTP trace logging. Use it only for short captures because it is intentionally noisy and can affect runtime performance through formatting and file logging.
+- `--airplay-name` 设置启动时广播的 receiver 名称。
+- `--airplay-password` 设置固定 4 位 AirPlay password。不传时，NearCast/UxPlay 可显示随机 4 位 password toast。
+- `--airplay-no-audio` 关闭 AirPlay audio。
+- `--airplay-debug` 打开 UxPlay/GStreamer discovery、session 和 renderer 诊断，同时抑制逐包 RTP trace。
+- `--airplay-trace-packets` 额外打开 packet 级 UxPlay RTP trace。它会非常吵，也可能因为格式化和文件日志影响运行性能，只适合短时间抓包。
 
-AirPlay discovery requires Bonjour/mDNSResponder. Release packages bundle Bonjour installers under `runtime\bonjour` when available; NearCast starts an existing Bonjour service or installs it once if missing.
-
-## Diagnostic Launcher
-
-Common HID + AirPlay diagnostic startup with uncapped HID rendering:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
-```
-
-The diagnostic launcher sets up dependency probing and crash dump collection around `nearcast.exe`. Use it for structured issue reports or clean-machine AirPlay dependency checks.
-
-If launching `nearcast.exe` directly from the release directory, use the equivalent command:
-
-```powershell
-.\nearcast.exe --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
-```
+AirPlay discovery 依赖 Bonjour/mDNSResponder。Release 包在可用时会把 Bonjour installer 放到 `runtime\bonjour`；NearCast 会优先启动已有 Bonjour service，缺失时再执行一次安装。

@@ -1,6 +1,6 @@
 # NearCast 详细测试用例
 
-本文基于当前 [ROADMAP.MD](D:/GitRepos/castreciever-demo/ROADMAP.MD) 的最新排期整理，目标是把“当前必须测什么”和“后续阶段接入后再打开什么用例”说清楚。它不是历史设计说明，而是可执行的测试清单。
+本文基于当前 [ROADMAP.MD](D:/GitRepos/castreciever-demo/docs/ROADMAP.MD) 的最新排期整理，目标是把“当前必须测什么”和“后续阶段接入后再打开什么用例”说清楚。它不是历史设计说明，而是可执行的测试清单。
 
 ## 1. 适用范围
 
@@ -38,7 +38,7 @@
 
 - 启动命令
 - `nearcast-*.log`
-- `Run-nearcast-Diagnostics.ps1` 输出
+- `scripts\Run-nearcast-Diagnostics.ps1` 输出
 - 如有崩溃，保留 `.dmp`
 - Windows 事件查看器中的应用错误
 - 任务管理器或性能监视器中的 CPU / GPU / 内存 / handle / thread 变化
@@ -57,7 +57,7 @@
 优先用诊断脚本启动：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -ExePath .\build\Release\nearcast.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Run-nearcast-Diagnostics.ps1 -ExePath .\build\Release\nearcast.exe
 ```
 
 如需直接运行：

@@ -219,7 +219,7 @@ Set-Content `
         -SymbolsSha256 $(if ($IncludeSymbols) { $pdbHash } else { "" })) `
     -Encoding ASCII
 
-Copy-FileIfExists -Source (Join-Path $repoRoot "Run-nearcast-Diagnostics.ps1") -Destination (Join-Path $packageDir "Run-nearcast-Diagnostics.ps1")
+Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Run-nearcast-Diagnostics.ps1") -Destination (Join-Path $packageDir "Run-nearcast-Diagnostics.ps1")
 Copy-FileIfExists -Source (Join-Path $repoRoot "docs\RELEASE_OPT_IN_OPTIONS.md") -Destination (Join-Path $packageDir "OPT_IN_OPTIONS.md")
 if ($IncludeNotices) {
     foreach ($file in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
@@ -227,10 +227,19 @@ if ($IncludeNotices) {
     }
 }
 if ($IncludeDocs) {
-    foreach ($file in @("README.md", "ROADMAP.MD")) {
+    foreach ($file in @("README.md")) {
         Copy-FileIfExists -Source (Join-Path $repoRoot $file) -Destination (Join-Path $packageDir $file)
     }
-    Copy-DirectoryIfExists -Source (Join-Path $repoRoot "docs") -Destination (Join-Path $packageDir "docs")
+    $docsDestination = Join-Path $packageDir "docs"
+    foreach ($file in @(
+        "CONTROL_PLANE_PROTOCOL.md",
+        "HID_TRANSPORT_RENDERING_CAPABILITIES.md",
+        "RELEASE_OPT_IN_OPTIONS.md",
+        "ROADMAP.MD",
+        "TEST_CASES_SMOKE.md"
+    )) {
+        Copy-FileIfExists -Source (Join-Path $repoRoot "docs\$file") -Destination (Join-Path $docsDestination $file)
+    }
 }
 if ($IncludeConfig) {
     Copy-DirectoryIfExists -Source (Join-Path $repoRoot "config") -Destination (Join-Path $packageDir "config")

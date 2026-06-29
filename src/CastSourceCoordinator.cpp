@@ -35,7 +35,7 @@ void CastSourceCoordinator::SetPrivacyMode(CastPrivacyMode mode)
         }
         callback = statusChanged_;
     }
-    Log::Write(L"Cast source coordinator privacy mode=%s",
+    Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Cast source coordinator privacy mode=%s",
         mode == CastPrivacyMode::Debug ? L"debug" : L"product");
     if (callback) {
         callback();
@@ -78,7 +78,7 @@ bool CastSourceCoordinator::RequestActivate(CastSource source, std::wstring_view
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (privacyMode_ == CastPrivacyMode::Debug) {
-            Log::Write(L"Cast source activation accepted in debug mode. source=%s reason=%s",
+            Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Cast source activation accepted in debug mode. source=%s reason=%s",
                 SourceName(source),
                 reasonText.c_str());
             return true;
@@ -87,7 +87,7 @@ bool CastSourceCoordinator::RequestActivate(CastSource source, std::wstring_view
             activeSource_ = source;
             callback = statusChanged_;
             activatedWithoutPreempt = true;
-            Log::Write(L"Cast source active=%s reason=%s",
+            Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Cast source active=%s reason=%s",
                 SourceName(source),
                 reasonText.c_str());
         } else {
@@ -104,29 +104,29 @@ bool CastSourceCoordinator::RequestActivate(CastSource source, std::wstring_view
         return true;
     }
 
-    Log::Write(L"Cast source preempt request new=%s old=%s reason=%s",
+    Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Cast source preempt request new=%s old=%s reason=%s",
         SourceName(source),
         SourceName(oldSource),
         reasonText.c_str());
 
     HRESULT stopHr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     if (oldStop) {
-        Log::Write(L"Cast source stopping old=%s for new=%s.",
+        Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Cast source stopping old=%s for new=%s.",
             SourceName(oldSource),
             SourceName(source));
         stopHr = oldStop(reason);
-        Log::Write(L"Cast source stop old=%s completed hr=0x%08X.",
+        Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Cast source stop old=%s completed hr=0x%08X.",
             SourceName(oldSource),
             static_cast<unsigned int>(stopHr));
     }
     if (FAILED(stopHr)) {
-        Log::Write(L"Cast source arbitration failed stopping old source=%s hr=0x%08X. Stopping new source as privacy fallback.",
+        Log::Write(Log::LogLevel::Warn, Log::LogCategory::App, L"Cast source arbitration failed stopping old source=%s hr=0x%08X. Stopping new source as privacy fallback.",
             SourceName(oldSource),
             static_cast<unsigned int>(stopHr));
         if (newStop) {
             const HRESULT newHr = newStop(L"arbitration-failure");
             if (FAILED(newHr)) {
-                Log::Write(L"Cast source arbitration fallback failed stopping new source=%s hr=0x%08X.",
+                Log::Write(Log::LogLevel::Error, Log::LogCategory::App, L"Cast source arbitration fallback failed stopping new source=%s hr=0x%08X.",
                     SourceName(source),
                     static_cast<unsigned int>(newHr));
             }
@@ -143,7 +143,7 @@ bool CastSourceCoordinator::RequestActivate(CastSource source, std::wstring_view
         activeSource_ = source;
         callback = statusChanged_;
     }
-    Log::Write(L"Cast source active=%s after preempting %s.",
+    Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Cast source active=%s after preempting %s.",
         SourceName(source),
         SourceName(oldSource));
     if (callback) {
@@ -164,7 +164,7 @@ void CastSourceCoordinator::Release(CastSource source, std::wstring_view reason)
         if (activeSource_ == source) {
             activeSource_ = CastSource::None;
             callback = statusChanged_;
-            Log::Write(L"Cast source released source=%s reason=%s",
+            Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Cast source released source=%s reason=%s",
                 SourceName(source),
                 reasonText.c_str());
         }

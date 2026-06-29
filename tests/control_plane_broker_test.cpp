@@ -63,6 +63,7 @@ int main()
     int setNameCalls = 0;
     int stopCalls = 0;
     int setRenderFpsCalls = 0;
+    int setFlowPolicyCalls = 0;
 
     nearcast::control::ControlPlaneServices services;
     services.getStatus = [&](const nlohmann::json& params) {
@@ -168,6 +169,25 @@ int main()
             },
         };
     };
+    services.setFlowPolicy = [&](const nlohmann::json& params) {
+        ++setFlowPolicyCalls;
+        assert(params.at("mode") == "realtime");
+        assert(params.at("maxQueueLatencyMs") == 500);
+        return nearcast::control::ControlPlaneResult{
+            axtp::ErrorCode::Success,
+            {
+                {"mode", params.at("mode")},
+                {"targetRenderFps", 0},
+                {"dropMode", "drop-late"},
+                {"videoQueueFrames", 0},
+                {"videoQueueLimitFrames", 16},
+                {"maxQueueLatencyMs", params.at("maxQueueLatencyMs")},
+                {"catchUpTriggerMs", 900},
+                {"lateFrameThresholdMs", nullptr},
+                {"overlayEnabled", false},
+            },
+        };
+    };
     services.setAudio = [](const nlohmann::json&) {
         return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
     };
@@ -263,11 +283,21 @@ int main()
     assert(fps.rpc.statusCode == axtp::ErrorCode::Success);
     assert(Body(fps).at("targetRenderFps") == 10);
 
+    auto flowPolicy = Dispatch(
+        broker,
+        nearcast::control::kCastSetFlowPolicy,
+        "cast.setFlowPolicy",
+        R"({"mode":"realtime","maxQueueLatencyMs":500})");
+    assert(flowPolicy.rpc.statusCode == axtp::ErrorCode::Success);
+    assert(Body(flowPolicy).at("mode") == "realtime");
+    assert(Body(flowPolicy).at("maxQueueLatencyMs") == 500);
+
     assert(statusCalls == 2);
     assert(sessionCalls == 1);
     assert(pinCalls == 1);
     assert(setNameCalls == 2);
     assert(stopCalls == 1);
     assert(setRenderFpsCalls == 1);
+    assert(setFlowPolicyCalls == 1);
     return 0;
 }

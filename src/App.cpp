@@ -852,16 +852,31 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         {"overlayEnabled", JsonBool(raw, "overlayEnabled", false)},
     };
 
-    constexpr std::array<std::string_view, 29> optionalFields = {
+    constexpr std::array<std::string_view, 48> optionalFields = {
         "source",
+        "mode",
         "inputFps",
         "renderFps",
         "videoQueueBytes",
         "videoQueueDepth",
+        "videoQueueLimitFrames",
+        "maxQueueLatencyMs",
+        "catchUpTriggerMs",
+        "catchUpRecoveryBufferMs",
+        "queueLatencyMs",
+        "frontLateMs",
+        "queueSpanMs",
+        "maxObservedVideoQueueFrames",
         "droppedFrames",
         "queueDroppedFrames",
         "lateFrames",
         "resyncs",
+        "catchUps",
+        "lastCatchUpDroppedFrames",
+        "lastCatchUpDroppedBytes",
+        "lastCatchUpLateMs",
+        "lastCatchUpQueueSpanMs",
+        "waitingForVideoKeyframe",
         "lateKeyframeRebases",
         "videoKeyframes",
         "lastKeyframeIntervalMs",
@@ -880,6 +895,10 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "lastLateDropCursor",
         "lastLateDropKeyframe",
         "keyframeRequestCount",
+        "hidQueuedReports",
+        "hidDrainMode",
+        "lastHidDrainPasses",
+        "maxObservedHidDrainPasses",
         "seqGaps",
         "unknownChunks",
     };
@@ -1247,8 +1266,29 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             }
             return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
         };
-        services.setFlowPolicy = [](const nlohmann::json&) {
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        services.setFlowPolicy = [this, requestedSource](const nlohmann::json& params) {
+            const CastSource target = requestedSource(params);
+            if (target == CastSource::Hid && hidHost_) {
+                const nlohmann::json raw = hidHost_->SetFlowPolicyFromControl(params);
+                if (!JsonBool(raw, "accepted", false)) {
+                    return nearcast::control::ControlPlaneResult{
+                        static_cast<axtp::ErrorCode>(raw.value("statusCode",
+                            static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument))),
+                        nlohmann::json::object(),
+                    };
+                }
+                return nearcast::control::ControlPlaneResult{
+                    axtp::ErrorCode::Success,
+                    NormalizeFlowControlState(raw),
+                };
+            }
+            if (target == CastSource::AirPlay && airPlayHost_) {
+                return nearcast::control::ControlPlaneResult{
+                    axtp::ErrorCode::NotSupported,
+                    nlohmann::json{{"notApplicable", true}, {"source", "airplay"}},
+                };
+            }
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
         };
 
         LOG_IF_FAILED(

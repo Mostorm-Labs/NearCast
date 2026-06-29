@@ -16,6 +16,7 @@ struct UxPlayRuntimeOptions {
     bool enableAudio = true;
     bool startMuted = true;
     bool debug = false;
+    bool tracePackets = false;
     LogCallback logCallback = nullptr;
     void* logUserdata = nullptr;
     EventCallback eventCallback = nullptr;

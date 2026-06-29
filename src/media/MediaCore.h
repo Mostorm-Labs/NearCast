@@ -7,6 +7,12 @@
 
 #include "media/render/win32/MediaRenderHost.h"
 
+enum class MediaCoreFlowMode {
+    Off,
+    Conservative,
+    Realtime,
+};
+
 struct MediaCoreStats {
     std::uint64_t videoReceived = 0;
     std::uint64_t audioReceived = 0;
@@ -45,6 +51,15 @@ struct MediaCoreStats {
     bool hasVideoCursor = false;
     bool hasAudioCursor = false;
     bool hasAvDelta = false;
+    std::uint64_t queueLatencyMs = 0;
+    std::uint64_t frontLateMs = 0;
+    std::uint64_t queueSpanMs = 0;
+    std::uint64_t catchUps = 0;
+    std::uint64_t lastCatchUpDroppedFrames = 0;
+    std::uint64_t lastCatchUpDroppedBytes = 0;
+    std::uint64_t lastCatchUpLateMs = 0;
+    std::uint64_t lastCatchUpQueueSpanMs = 0;
+    bool waitingForVideoKeyframe = false;
 };
 
 struct MediaCoreOptions {
@@ -54,6 +69,10 @@ struct MediaCoreOptions {
     std::uint32_t maxFutureWaitMs = 250;
     std::uint32_t maxVideoFrames = 32;
     std::uint32_t maxVideoBytes = 16 * 1024 * 1024;
+    MediaCoreFlowMode flowMode = MediaCoreFlowMode::Off;
+    std::uint32_t maxQueueLatencyMs = 0;
+    std::uint32_t catchUpTriggerMs = 0;
+    std::uint32_t catchUpRecoveryBufferMs = 0;
 };
 
 class MediaCore final : public axtp::mediahost::IMediaStreamSink {
@@ -64,7 +83,8 @@ public:
     MediaCore(const MediaCore&) = delete;
     MediaCore& operator=(const MediaCore&) = delete;
 
-    bool start(const nearcast::media::MediaRenderHostOptions& renderOptions);
+    bool start(const nearcast::media::MediaRenderHostOptions& renderOptions,
+               MediaCoreOptions coreOptions = {});
     void stop();
     bool running() const;
     bool hasVideoWindow() const;
@@ -72,6 +92,7 @@ public:
     MediaCoreStats stats() const;
 
     void setStatusText(std::string text);
+    void setStatsOverlayExtraText(std::string text);
     void setMuted(bool muted);
     bool isMuted() const;
     bool toggleMuted();
@@ -84,6 +105,10 @@ public:
     bool debugUiActive() const;
     void setMaxVideoPresentFps(std::uint32_t fps);
     std::uint32_t maxVideoPresentFps() const;
+    std::uint32_t maxVideoFrames() const;
+    MediaCoreOptions flowOptions() const;
+    void updateFlowOptions(const MediaCoreOptions& options);
+    void requestCatchUp(std::string reason);
 
     void openStream(const axtp::mediahost::MediaStreamInfo& info);
     void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream);

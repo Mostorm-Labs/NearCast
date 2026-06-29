@@ -28,6 +28,12 @@ enum class HidH264FeedMode {
     AnnexBAccessUnit,
 };
 
+enum class HidFlowMode {
+    Off,
+    Conservative,
+    Realtime,
+};
+
 struct HidAppOptions {
     std::wstring path;
     std::wstring serial;
@@ -41,6 +47,11 @@ struct HidAppOptions {
     UINT32 outputReportSize = 0;
     UINT32 readBufferSize = 4096;
     UINT32 maxReportsPerPoll = 32;
+    UINT32 maxVideoFrames = 32;
+    HidFlowMode flowMode = HidFlowMode::Conservative;
+    UINT32 maxQueueLatencyMs = 800;
+    UINT32 catchUpTriggerMs = 1200;
+    UINT32 catchUpRecoveryBufferMs = 30;
     UINT32 timeoutMs = 5000;
     UINT32 websocketPort = 7010;
     UINT32 audioSampleRate = 48000;

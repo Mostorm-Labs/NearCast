@@ -109,6 +109,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             << " statsOverlay=" << (_options.showStatsOverlay ? "enabled" : "disabled")
             << " idleStatusScreen=" << (_options.showIdleStatusScreen ? "enabled" : "disabled")
             << " startFullscreen=" << (_options.startFullscreen ? "true" : "false")
+            << " deferShowUntilFirstPresent=" << (_options.deferShowUntilFirstPresent ? "true" : "false")
             << " muteOnStreamOpen=" << (_options.muteOnStreamOpen ? "true" : "false")
             << " doubleClickFullscreen=" << (_options.allowSurfaceDoubleClickFullscreen ? "enabled" : "disabled")
             << " maxVideoPresentFps=" << _options.maxVideoPresentFps
@@ -126,6 +127,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
                            _options.showStatsOverlay,
                            _options.showIdleStatusScreen,
                            _options.startFullscreen,
+                           _options.deferShowUntilFirstPresent,
                            _options.allowSurfaceDoubleClickFullscreen,
                            _options.traceMediaFrames,
                            _maxVideoPresentFps.load(),
@@ -187,6 +189,12 @@ bool MediaRenderHost::hasVideoWindow() const {
 void MediaRenderHost::setStatusText(std::string text) {
     if (_video != nullptr) {
         _video->setStatusText(std::move(text));
+    }
+}
+
+void MediaRenderHost::setStatsOverlayExtraText(std::string text) {
+    if (_video != nullptr) {
+        _video->setStatsOverlayExtraText(std::move(text));
     }
 }
 
@@ -265,6 +273,7 @@ bool MediaRenderHost::ensureRendererRunning() {
                        _options.showStatsOverlay,
                        _options.showIdleStatusScreen,
                        _options.startFullscreen,
+                       _options.deferShowUntilFirstPresent,
                        _options.allowSurfaceDoubleClickFullscreen,
                        _options.traceMediaFrames,
                        _maxVideoPresentFps.load(),

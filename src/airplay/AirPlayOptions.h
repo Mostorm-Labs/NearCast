@@ -13,4 +13,5 @@ struct AirPlayAppOptions {
     bool enableAudio = true;
     bool startMuted = true;
     bool debug = false;
+    bool tracePackets = false;
 };

@@ -516,9 +516,10 @@ public:
         }
         const UINT32 available = _bufferFrames > padding ? _bufferFrames - padding : 0;
         if (available == 0) {
-            logLine(_log, "WASAPI render buffer full; dropping PCM chunk");
+            noteOverflowDrop();
             return;
         }
+        noteOverflowRecovered();
         if (frames > available) {
             frames = available;
         }
@@ -582,7 +583,52 @@ private:
         _conversionLogged = false;
         _formatMismatchLogged = false;
         _resamplerProcessFailureLogged = false;
+        _overflowActive = false;
+        _overflowDropsSinceSummary = 0;
+        _overflowDropsTotal = 0;
         _bufferFrames = 0;
+    }
+
+    void noteOverflowDrop() {
+        ++_overflowDropsTotal;
+        ++_overflowDropsSinceSummary;
+        const auto now = std::chrono::steady_clock::now();
+        if (!_overflowActive) {
+            _overflowActive = true;
+            _overflowStarted = now;
+            _overflowLastSummary = now;
+            logLine(_log, "WASAPI render buffer full started; dropping PCM chunks");
+            return;
+        }
+        if (now - _overflowLastSummary >= std::chrono::seconds(5)) {
+            const auto activeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - _overflowStarted).count();
+            logLine(_log,
+                    "WASAPI render buffer full summary activeMs=" +
+                        std::to_string(activeMs) +
+                        " dropsSinceSummary=" +
+                        std::to_string(_overflowDropsSinceSummary) +
+                        " totalDrops=" + std::to_string(_overflowDropsTotal));
+            _overflowDropsSinceSummary = 0;
+            _overflowLastSummary = now;
+        }
+    }
+
+    void noteOverflowRecovered() {
+        if (!_overflowActive) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const auto activeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - _overflowStarted).count();
+        logLine(_log,
+                "WASAPI render buffer full recovered activeMs=" +
+                    std::to_string(activeMs) +
+                    " dropsSinceSummary=" +
+                    std::to_string(_overflowDropsSinceSummary) +
+                    " totalDrops=" + std::to_string(_overflowDropsTotal));
+        _overflowActive = false;
+        _overflowDropsSinceSummary = 0;
     }
 
     void manualConvertAndWrite(const Byte* data, std::size_t size, const PcmFormat& sourceFormat) {
@@ -663,6 +709,11 @@ private:
     bool _conversionLogged = false;
     bool _formatMismatchLogged = false;
     bool _resamplerProcessFailureLogged = false;
+    bool _overflowActive = false;
+    std::uint64_t _overflowDropsSinceSummary = 0;
+    std::uint64_t _overflowDropsTotal = 0;
+    std::chrono::steady_clock::time_point _overflowStarted;
+    std::chrono::steady_clock::time_point _overflowLastSummary;
     PcmResampler _resampler;
     ComPtr<IMMDeviceEnumerator> _deviceEnumerator;
     ComPtr<DefaultRenderDeviceNotifier> _deviceNotifier;

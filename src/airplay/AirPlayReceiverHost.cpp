@@ -137,6 +137,7 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
     runtimeOptions.enableAudio = options_.enableAudio;
     runtimeOptions.startMuted = options_.startMuted;
     runtimeOptions.debug = options_.debug;
+    runtimeOptions.tracePackets = options_.tracePackets;
     runtimeOptions.logCallback = UxPlayLogCallbackWithHost;
     runtimeOptions.logUserdata = this;
     runtimeOptions.eventCallback = UxPlayEventCallback;
@@ -145,11 +146,14 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
     Log::Write(
         L"AirPlay runtime mode: UxPlay native window=enabled, name='%s', videoSink='%s', "
         L"auth=%s, audioStartMuted=%s, noHostNameSuffix=enabled, fullscreen=enabled, "
-        L"nohold=enabled, sharedTexture=disabled, NearCast hosted HWND=disabled.",
+        L"nohold=enabled, debug=%s, packetTrace=%s, sharedTexture=disabled, "
+        L"NearCast hosted HWND=disabled.",
         options_.name.c_str(),
         options_.videoSink.c_str(),
         effectivePassword.empty() ? L"UxPlay password toast(random 4-digit)" : L"UxPlay password(fixed 4-digit)",
-        options_.startMuted ? L"true" : L"false");
+        options_.startMuted ? L"true" : L"false",
+        options_.debug ? L"true" : L"false",
+        options_.tracePackets ? L"true" : L"false");
 
     runtime_ = std::make_unique<UxPlayRuntime>();
     const HRESULT startHr = runtime_->Start(runtimeOptions);
@@ -298,7 +302,7 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
     sessionState_ = L"idle";
     pinRequired_ = true;
     Log::Checkpoint(L"AirPlayReceiverHost::Initialize");
-    Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s startMuted=%s videoSink='%s' wsPort=%u debug=%s",
+    Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s startMuted=%s videoSink='%s' wsPort=%u debug=%s packetTrace=%s",
         options_.name.c_str(),
         SetText(options_.pin),
         SetText(options_.password),
@@ -306,7 +310,8 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
         options_.startMuted ? L"true" : L"false",
         options_.videoSink.c_str(),
         options_.websocketPort,
-        options_.debug ? L"true" : L"false");
+        options_.debug ? L"true" : L"false",
+        options_.tracePackets ? L"true" : L"false");
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     if (!options_.pin.empty() && !IsFourDigitCode(options_.pin)) {
@@ -610,6 +615,13 @@ bool AirPlayReceiverHost::ShouldForwardUxPlayLog(int level, const char* message)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (options_.debug) {
+        if (!options_.tracePackets) {
+            const std::string_view text(message != nullptr ? message : "");
+            if (text.find("raop_rtp audio:") != std::string_view::npos ||
+                text.find("raop_rtp video:") != std::string_view::npos) {
+                return false;
+            }
+        }
         return true;
     }
 

@@ -82,10 +82,16 @@ std::string Narrow(const std::wstring& value)
     return output;
 }
 
-void LogUtf8(std::string_view line)
+void LogUtf8(
+    std::string_view line,
+    Log::LogLevel level = Log::LogLevel::Info,
+    Log::LogCategory category = Log::LogCategory::Hid)
 {
+    if (!Log::Enabled(level, category)) {
+        return;
+    }
     const std::wstring wide = Widen(line);
-    Log::Write(L"%s", wide.c_str());
+    Log::Write(level, category, L"%s", wide.c_str());
 }
 
 const char* ErrorName(axtp::ErrorCode code)
@@ -192,6 +198,60 @@ nearcast::media::H264FeedMode ToRenderFeedMode(HidH264FeedMode mode)
     return mode == HidH264FeedMode::AnnexBAccessUnit
         ? nearcast::media::H264FeedMode::AnnexBAccessUnit
         : nearcast::media::H264FeedMode::StreamChunk;
+}
+
+MediaCoreFlowMode ToMediaCoreFlowMode(HidFlowMode mode)
+{
+    switch (mode) {
+    case HidFlowMode::Off:
+        return MediaCoreFlowMode::Off;
+    case HidFlowMode::Realtime:
+        return MediaCoreFlowMode::Realtime;
+    case HidFlowMode::Conservative:
+    default:
+        return MediaCoreFlowMode::Conservative;
+    }
+}
+
+HidFlowMode ToHidFlowMode(MediaCoreFlowMode mode)
+{
+    switch (mode) {
+    case MediaCoreFlowMode::Off:
+        return HidFlowMode::Off;
+    case MediaCoreFlowMode::Realtime:
+        return HidFlowMode::Realtime;
+    case MediaCoreFlowMode::Conservative:
+    default:
+        return HidFlowMode::Conservative;
+    }
+}
+
+const char* HidFlowModeName(HidFlowMode mode)
+{
+    switch (mode) {
+    case HidFlowMode::Off:
+        return "off";
+    case HidFlowMode::Conservative:
+        return "conservative";
+    case HidFlowMode::Realtime:
+        return "realtime";
+    default:
+        return "conservative";
+    }
+}
+
+std::optional<HidFlowMode> HidFlowModeFromString(std::string_view value)
+{
+    if (value == "off") {
+        return HidFlowMode::Off;
+    }
+    if (value == "conservative") {
+        return HidFlowMode::Conservative;
+    }
+    if (value == "realtime") {
+        return HidFlowMode::Realtime;
+    }
+    return std::nullopt;
 }
 
 const char* DefaultSourceForKind(axtp::mediahost::MediaKind kind)
@@ -343,6 +403,12 @@ constexpr GUID kGuidDeviceInterfaceHid = {
     {0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30},
 };
 
+constexpr auto kProductStatsSummaryInterval = std::chrono::minutes(5);
+constexpr auto kProductStatsCheckInterval = std::chrono::seconds(5);
+constexpr auto kIdleReadTimeoutSummaryInterval = std::chrono::minutes(5);
+constexpr auto kSilentAudioRecoveryGrace = std::chrono::seconds(8);
+constexpr auto kSilentAudioRecoveryCooldown = std::chrono::seconds(20);
+
 std::wstring UpperAscii(std::wstring_view value)
 {
     std::wstring output(value);
@@ -355,6 +421,16 @@ std::wstring UpperAscii(std::wstring_view value)
 bool IsNa20HotplugPath(std::wstring_view path)
 {
     return UpperAscii(path).find(L"VID_0581&PID_2581") != std::wstring::npos;
+}
+
+bool StartsWith(std::string_view value, std::string_view prefix)
+{
+    return value.size() >= prefix.size() && value.substr(0, prefix.size()) == prefix;
+}
+
+bool IsRoutineStreamTrace(std::string_view line)
+{
+    return StartsWith(line, "video STREAM ") || StartsWith(line, "audio STREAM ");
 }
 
 } // namespace
@@ -375,6 +451,7 @@ struct HidAxtpRuntimeHost::Impl {
         std::uint64_t traceReadErrors = 0;
         std::uint64_t traceWriteErrors = 0;
         std::uint64_t traceDroppedReportIds = 0;
+        std::uint64_t autoKeyFrameFailures = 0;
     };
 
     void SetState(HidRuntimeState next, std::string_view detail = {})
@@ -410,6 +487,25 @@ struct HidAxtpRuntimeHost::Impl {
     bool ProductMode() const
     {
         return !options.debugUi;
+    }
+
+    HidFlowMode CurrentFlowMode() const
+    {
+        return static_cast<HidFlowMode>(flowModeValue.load(std::memory_order_relaxed));
+    }
+
+    void StoreFlowMode(HidFlowMode mode)
+    {
+        flowModeValue.store(static_cast<int>(mode), std::memory_order_relaxed);
+    }
+
+    void LogMediaTrace(std::string_view line) const
+    {
+        if (ProductMode() && IsRoutineStreamTrace(line)) {
+            return;
+        }
+        const auto level = IsRoutineStreamTrace(line) ? Log::LogLevel::Debug : Log::LogLevel::Info;
+        LogUtf8(line, level, Log::LogCategory::Media);
     }
 
     void ArmProductStopLatch(std::string_view reason)
@@ -597,11 +693,12 @@ struct HidAxtpRuntimeHost::Impl {
         mediaOptions.streamSink = &mediaCore;
 
         registry = std::make_unique<axtp::mediahost::MediaStreamRegistry>(
-            mediaOptions, [](std::string_view line) { LogUtf8(line); });
+            mediaOptions, [this](std::string_view line) { LogMediaTrace(line); });
         pullCoordinator = std::make_unique<axtp::mediahost::MediaPullCoordinator>(
-            *registry, "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
+            *registry, "", std::chrono::milliseconds(options.timeoutMs),
+            [this](std::string_view line) { LogMediaTrace(line); });
         closeCoordinator = std::make_unique<axtp::mediahost::MediaCloseCoordinator>(
-            "", std::chrono::milliseconds(options.timeoutMs), [](std::string_view line) { LogUtf8(line); });
+            "", std::chrono::milliseconds(options.timeoutMs), [this](std::string_view line) { LogMediaTrace(line); });
 
         axtp::mediahost::installMediaHostHandlers(*broker, *registry);
         broker->registerEventHandler([this](const axtp::BrokerContext&, const axtp::RpcPayload& event) {
@@ -673,13 +770,24 @@ struct HidAxtpRuntimeHost::Impl {
 
     void OnHidReportTrace(const axtp::HidReportTrace& trace)
     {
+        std::lock_guard<std::mutex> traceLock(hidTraceMutex);
         switch (trace.kind) {
         case axtp::HidReportTraceKind::ReadTimeout: {
             const auto total = traceReadTimeouts.fetch_add(1) + 1;
             const auto consecutive = consecutiveReadTimeouts.fetch_add(1) + 1;
-            if (consecutive == 1 || (consecutive % 10) == 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!idleReadTimeoutActive) {
+                idleReadTimeoutActive = true;
+                lastIdleReadTimeoutSummary = now;
                 std::ostringstream line;
-                line << "HID trace read-timeout total=" << total
+                line << "HID idle read timeout started total=" << total
+                     << " consecutive=" << consecutive
+                     << " timeoutMs=" << trace.timeoutMs;
+                LogUtf8(line.str());
+            } else if (now - lastIdleReadTimeoutSummary >= kIdleReadTimeoutSummaryInterval) {
+                lastIdleReadTimeoutSummary = now;
+                std::ostringstream line;
+                line << "HID idle read timeout summary total=" << total
                      << " consecutive=" << consecutive
                      << " timeoutMs=" << trace.timeoutMs;
                 LogUtf8(line.str());
@@ -688,6 +796,7 @@ struct HidAxtpRuntimeHost::Impl {
         }
         case axtp::HidReportTraceKind::ReadError: {
             consecutiveReadTimeouts.store(0);
+            idleReadTimeoutActive = false;
             const auto total = traceReadErrors.fetch_add(1) + 1;
             if (total <= 5 || (total % 20) == 0) {
                 std::ostringstream line;
@@ -713,6 +822,7 @@ struct HidAxtpRuntimeHost::Impl {
         }
         case axtp::HidReportTraceKind::DroppedReportId: {
             consecutiveReadTimeouts.store(0);
+            idleReadTimeoutActive = false;
             const auto total = traceDroppedReportIds.fetch_add(1) + 1;
             if (total <= 10 || (total % 50) == 0) {
                 std::ostringstream line;
@@ -726,12 +836,29 @@ struct HidAxtpRuntimeHost::Impl {
         }
         case axtp::HidReportTraceKind::ReadReport:
         case axtp::HidReportTraceKind::AcceptedReport:
+            LogIdleReadTimeoutRecovered();
             consecutiveReadTimeouts.store(0);
             break;
         case axtp::HidReportTraceKind::WriteFrame:
         case axtp::HidReportTraceKind::WriteReport:
             break;
         }
+    }
+
+    void LogIdleReadTimeoutRecovered()
+    {
+        if (!idleReadTimeoutActive) {
+            return;
+        }
+        const auto consecutive = consecutiveReadTimeouts.load();
+        const auto total = traceReadTimeouts.load();
+        if (consecutive != 0) {
+            std::ostringstream line;
+            line << "HID idle read timeout recovered consecutive=" << consecutive
+                 << " total=" << total;
+            LogUtf8(line.str());
+        }
+        idleReadTimeoutActive = false;
     }
 
     void ResetProtocolSessionObjects()
@@ -1116,20 +1243,28 @@ struct HidAxtpRuntimeHost::Impl {
         snapshot.traceReadErrors = traceReadErrors.load();
         snapshot.traceWriteErrors = traceWriteErrors.load();
         snapshot.traceDroppedReportIds = traceDroppedReportIds.load();
+        snapshot.autoKeyFrameFailures = autoKeyFrameFailures;
         return snapshot;
     }
 
     nlohmann::json FlowControlState() const
     {
         const auto coreStats = mediaCore.stats();
+        const auto flowOptions = mediaCore.flowOptions();
+        const auto videoQueueLimitFrames = flowOptions.maxVideoFrames;
         axtp::mediahost::MediaStreamStats streamStats;
         if (registry) {
             streamStats = registry->stats();
+        }
+        axtp::HidTransportStats hidStats;
+        if (transport) {
+            hidStats = transport->stats();
         }
 
         return {
             {"supported", true},
             {"source", "hid"},
+            {"mode", HidFlowModeName(ToHidFlowMode(flowOptions.flowMode))},
             {"targetRenderFps", mediaCore.maxVideoPresentFps()},
             {"inputFps", nullptr},
             {"renderFps", nullptr},
@@ -1137,11 +1272,25 @@ struct HidAxtpRuntimeHost::Impl {
             {"videoQueueFrames", coreStats.currentVideoQueueFrames},
             {"videoQueueBytes", coreStats.currentVideoQueueBytes},
             {"videoQueueDepth", coreStats.maxVideoQueueFrames},
+            {"videoQueueLimitFrames", videoQueueLimitFrames},
+            {"maxQueueLatencyMs", flowOptions.maxQueueLatencyMs},
+            {"catchUpTriggerMs", flowOptions.catchUpTriggerMs},
+            {"catchUpRecoveryBufferMs", flowOptions.catchUpRecoveryBufferMs},
+            {"queueLatencyMs", coreStats.queueLatencyMs},
+            {"frontLateMs", coreStats.frontLateMs},
+            {"queueSpanMs", coreStats.queueSpanMs},
+            {"maxObservedVideoQueueFrames", coreStats.maxVideoQueueFrames},
             {"lateFrameThresholdMs", nullptr},
             {"droppedFrames", coreStats.videoQueueDropped + coreStats.videoLateDropped},
             {"queueDroppedFrames", coreStats.videoQueueDropped},
             {"lateFrames", coreStats.videoLateDropped},
             {"resyncs", coreStats.videoResyncs},
+            {"catchUps", coreStats.catchUps},
+            {"lastCatchUpDroppedFrames", coreStats.lastCatchUpDroppedFrames},
+            {"lastCatchUpDroppedBytes", coreStats.lastCatchUpDroppedBytes},
+            {"lastCatchUpLateMs", coreStats.lastCatchUpLateMs},
+            {"lastCatchUpQueueSpanMs", coreStats.lastCatchUpQueueSpanMs},
+            {"waitingForVideoKeyframe", coreStats.waitingForVideoKeyframe},
             {"lateKeyframeRebases", coreStats.lateKeyframeRebases},
             {"videoKeyframes", coreStats.videoKeyframes},
             {"lastKeyframeIntervalMs", coreStats.lastKeyframeIntervalMs},
@@ -1160,11 +1309,43 @@ struct HidAxtpRuntimeHost::Impl {
             {"lastLateDropCursor", coreStats.lastLateDropCursor},
             {"lastLateDropKeyframe", coreStats.lastLateDropKeyframe},
             {"keyframeRequestCount", autoKeyFrameRequests + controlKeyFrameRequests},
+            {"hidQueuedReports", hidStats.queuedReports},
+            {"hidDrainMode", CurrentFlowMode() == HidFlowMode::Off ? "fixed" : "adaptive"},
+            {"lastHidDrainPasses", lastHidDrainPasses},
+            {"maxObservedHidDrainPasses", maxObservedHidDrainPasses},
             {"videoChunks", streamStats.videoChunks},
             {"audioChunks", streamStats.audioChunks},
             {"seqGaps", streamStats.seqGaps},
             {"unknownChunks", streamStats.unknownChunks},
         };
+    }
+
+    void UpdateFlowStatsOverlay(const MediaCoreStats& coreStats)
+    {
+        const auto flowOptions = mediaCore.flowOptions();
+        std::ostringstream text;
+        text << "queue  " << coreStats.currentVideoQueueFrames
+             << "/" << flowOptions.maxVideoFrames
+             << " max " << coreStats.maxVideoQueueFrames
+             << "\nlat    q/f/s " << coreStats.queueLatencyMs
+             << "/" << coreStats.frontLateMs
+             << "/" << coreStats.queueSpanMs << " ms"
+             << "\ndrop   " << coreStats.videoQueueDropped
+             << "/" << coreStats.videoLateDropped
+             << " rs " << coreStats.videoResyncs
+             << "\ncatch  " << coreStats.catchUps
+             << " last " << coreStats.lastCatchUpDroppedFrames
+             << "\nslow   " << coreStats.lastVideoDeliveryMs
+             << "/" << coreStats.maxVideoDeliveryMs
+             << " n " << coreStats.slowVideoDeliveries;
+        if (transport) {
+            text << "\nhid    q " << transport->stats().queuedReports
+                 << " drain " << lastHidDrainPasses;
+        }
+        if (coreStats.hasAvDelta) {
+            text << "\nav     " << coreStats.lastAvDeltaUs / 1000 << " ms";
+        }
+        mediaCore.setStatsOverlayExtraText(text.str());
     }
 
     nlohmann::json SetRenderFpsFromControl(nlohmann::json params)
@@ -1188,6 +1369,101 @@ struct HidAxtpRuntimeHost::Impl {
         auto state = FlowControlState();
         state["accepted"] = true;
         state["previousTargetRenderFps"] = previous;
+        return state;
+    }
+
+    nlohmann::json SetFlowPolicyFromControl(nlohmann::json params)
+    {
+        constexpr std::uint32_t kMaxRuntimeRenderFps = 240;
+        constexpr std::uint32_t kMaxVideoFrames = 4096;
+        constexpr std::uint32_t kMaxLatencyMs = 60000;
+        constexpr std::uint32_t kMaxRecoveryMs = 5000;
+
+        auto nextOptions = mediaCore.flowOptions();
+        const auto previousOptions = nextOptions;
+        const auto previousFps = mediaCore.maxVideoPresentFps();
+        std::uint32_t nextFps = previousFps;
+
+        if (params.contains("mode")) {
+            if (!params["mode"].is_string()) {
+                return {
+                    {"accepted", false},
+                    {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                    {"reason", "mode must be off, conservative, or realtime"},
+                };
+            }
+            const auto mode = HidFlowModeFromString(params["mode"].get<std::string>());
+            if (!mode.has_value()) {
+                return {
+                    {"accepted", false},
+                    {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                    {"reason", "mode must be off, conservative, or realtime"},
+                };
+            }
+            nextOptions.flowMode = ToMediaCoreFlowMode(*mode);
+        }
+
+        auto applyU32 = [&](const char* key, std::uint32_t maxValue, std::uint32_t& target) -> std::optional<nlohmann::json> {
+            const auto value = JsonU32Strict(params, key);
+            if (!value.has_value()) {
+                return std::nullopt;
+            }
+            if (*value > maxValue) {
+                return nlohmann::json{
+                    {"accepted", false},
+                    {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                    {"reason", std::string(key) + " is out of range"},
+                };
+            }
+            target = *value;
+            return std::nullopt;
+        };
+
+        if (auto error = applyU32("targetRenderFps", kMaxRuntimeRenderFps, nextFps)) {
+            return *error;
+        }
+        if (auto error = applyU32("fps", kMaxRuntimeRenderFps, nextFps)) {
+            return *error;
+        }
+        if (auto error = applyU32("videoQueueLimitFrames", kMaxVideoFrames, nextOptions.maxVideoFrames)) {
+            return *error;
+        }
+        if (auto error = applyU32("maxVideoFrames", kMaxVideoFrames, nextOptions.maxVideoFrames)) {
+            return *error;
+        }
+        if (auto error = applyU32("maxQueueLatencyMs", kMaxLatencyMs, nextOptions.maxQueueLatencyMs)) {
+            return *error;
+        }
+        if (auto error = applyU32("catchUpTriggerMs", kMaxLatencyMs, nextOptions.catchUpTriggerMs)) {
+            return *error;
+        }
+        if (auto error = applyU32("catchUpRecoveryBufferMs", kMaxRecoveryMs, nextOptions.catchUpRecoveryBufferMs)) {
+            return *error;
+        }
+
+        mediaCore.updateFlowOptions(nextOptions);
+        mediaCore.setMaxVideoPresentFps(nextFps);
+        StoreFlowMode(ToHidFlowMode(nextOptions.flowMode));
+
+        LogUtf8("HID flow policy changed previousMode=" +
+            std::string(HidFlowModeName(ToHidFlowMode(previousOptions.flowMode))) +
+            " mode=" + HidFlowModeName(ToHidFlowMode(nextOptions.flowMode)) +
+            " previousTargetRenderFps=" + std::to_string(previousFps) +
+            " targetRenderFps=" + std::to_string(nextFps) +
+            " maxVideoFrames=" + std::to_string(nextOptions.maxVideoFrames) +
+            " maxQueueLatencyMs=" + std::to_string(nextOptions.maxQueueLatencyMs) +
+            " catchUpTriggerMs=" + std::to_string(nextOptions.catchUpTriggerMs) +
+            " catchUpRecoveryBufferMs=" + std::to_string(nextOptions.catchUpRecoveryBufferMs));
+        NotifyStatusChanged();
+
+        auto state = FlowControlState();
+        state["accepted"] = true;
+        state["previousMode"] = HidFlowModeName(ToHidFlowMode(previousOptions.flowMode));
+        state["previousTargetRenderFps"] = previousFps;
+        state["previousVideoQueueLimitFrames"] = previousOptions.maxVideoFrames;
+        state["previousMaxQueueLatencyMs"] = previousOptions.maxQueueLatencyMs;
+        state["previousCatchUpTriggerMs"] = previousOptions.catchUpTriggerMs;
+        state["previousCatchUpRecoveryBufferMs"] = previousOptions.catchUpRecoveryBufferMs;
         return state;
     }
 
@@ -1255,6 +1531,8 @@ struct HidAxtpRuntimeHost::Impl {
         auto current = CaptureRuntimeStats(now);
         if (!lastRuntimeStats.valid) {
             lastRuntimeStats = current;
+            nextProductStatsSummary = now + kProductStatsSummaryInterval;
+            UpdateFlowStatsOverlay(current.core);
             return;
         }
 
@@ -1265,6 +1543,47 @@ struct HidAxtpRuntimeHost::Impl {
         const auto videoDropDelta = DeltaCounter(
             current.core.videoQueueDropped + current.core.videoLateDropped,
             lastRuntimeStats.core.videoQueueDropped + lastRuntimeStats.core.videoLateDropped);
+        const auto videoResyncDelta = DeltaCounter(current.core.videoResyncs, lastRuntimeStats.core.videoResyncs);
+        const auto seqGapDelta = DeltaCounter(current.streams.seqGaps, lastRuntimeStats.streams.seqGaps);
+        const auto unknownChunkDelta =
+            DeltaCounter(current.streams.unknownChunks, lastRuntimeStats.streams.unknownChunks);
+        const auto readErrorDelta = std::max(
+            DeltaCounter(current.hid.readErrors, lastRuntimeStats.hid.readErrors),
+            DeltaCounter(current.traceReadErrors, lastRuntimeStats.traceReadErrors));
+        const auto writeErrorDelta = std::max(
+            DeltaCounter(current.hid.writeErrors, lastRuntimeStats.hid.writeErrors),
+            DeltaCounter(current.traceWriteErrors, lastRuntimeStats.traceWriteErrors));
+        const auto droppedReportIdDelta = std::max(
+            DeltaCounter(current.hid.droppedReportId, lastRuntimeStats.hid.droppedReportId),
+            DeltaCounter(current.traceDroppedReportIds, lastRuntimeStats.traceDroppedReportIds));
+        const auto autoKeyFrameFailureDelta =
+            DeltaCounter(current.autoKeyFrameFailures, lastRuntimeStats.autoKeyFrameFailures);
+        const bool hasAnomalyDelta =
+            videoDropDelta > 0 ||
+            videoResyncDelta > 0 ||
+            seqGapDelta > 0 ||
+            unknownChunkDelta > 0 ||
+            readErrorDelta > 0 ||
+            writeErrorDelta > 0 ||
+            droppedReportIdDelta > 0 ||
+            autoKeyFrameFailureDelta > 0;
+
+        bool shouldLogStats = options.debugUi || hasAnomalyDelta;
+        if (!options.debugUi && now >= nextProductStatsSummary) {
+            shouldLogStats = true;
+            nextProductStatsSummary = now + kProductStatsSummaryInterval;
+        }
+        const auto statsLogLevel = options.debugUi ? Log::LogLevel::Debug : Log::LogLevel::Info;
+        if (!Log::Enabled(statsLogLevel, Log::LogCategory::Hid)) {
+            shouldLogStats = false;
+        }
+
+        if (!shouldLogStats) {
+            UpdateFlowStatsOverlay(current.core);
+            MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
+            MaybeRecoverSilentAudioStream(current, now);
+            return;
+        }
 
         std::ostringstream line;
         line << "HID runtime stats:"
@@ -1278,6 +1597,15 @@ struct HidAxtpRuntimeHost::Impl {
              << " hidReadErr/s=" << PerSecond(DeltaCounter(current.hid.readErrors, lastRuntimeStats.hid.readErrors), elapsedSeconds)
              << " hidWriteErr/s=" << PerSecond(DeltaCounter(current.hid.writeErrors, lastRuntimeStats.hid.writeErrors), elapsedSeconds)
              << " hidTimeout/s=" << PerSecond(DeltaCounter(current.readTimeouts, lastRuntimeStats.readTimeouts), elapsedSeconds)
+             << " anomalyDelta drop/resync/seqGap/unknown/readErr/writeErr/reportId/keyframeFail="
+             << videoDropDelta << "/"
+             << videoResyncDelta << "/"
+             << seqGapDelta << "/"
+             << unknownChunkDelta << "/"
+             << readErrorDelta << "/"
+             << writeErrorDelta << "/"
+             << droppedReportIdDelta << "/"
+             << autoKeyFrameFailureDelta
              << " axtpVideoChunks/s=" << PerSecond(DeltaCounter(current.streams.videoChunks, lastRuntimeStats.streams.videoChunks), elapsedSeconds)
              << " axtpAudioChunks/s=" << PerSecond(DeltaCounter(current.streams.audioChunks, lastRuntimeStats.streams.audioChunks), elapsedSeconds)
              << " axtpVideoBps=" << PerSecond(DeltaCounter(current.streams.videoBytes, lastRuntimeStats.streams.videoBytes), elapsedSeconds)
@@ -1311,9 +1639,11 @@ struct HidAxtpRuntimeHost::Impl {
             line << "(unsupported)";
         }
         line << " autoKeyframeOk/Fail=" << autoKeyFrameRequests << "/" << autoKeyFrameFailures;
-        LogUtf8(line.str());
+        LogUtf8(line.str(), statsLogLevel, Log::LogCategory::Hid);
+        UpdateFlowStatsOverlay(current.core);
 
         MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
+        MaybeRecoverSilentAudioStream(current, now);
         lastRuntimeStats = current;
     }
 
@@ -1352,6 +1682,119 @@ struct HidAxtpRuntimeHost::Impl {
         }
     }
 
+    std::optional<axtp::mediahost::ActiveMediaStream> ActiveStreamForKind(axtp::mediahost::MediaKind kind) const
+    {
+        if (!registry) {
+            return std::nullopt;
+        }
+        for (const auto& stream : registry->activeStreamsSnapshot()) {
+            if (stream.kind == kind) {
+                return stream;
+            }
+        }
+        return std::nullopt;
+    }
+
+    void ResetSilentAudioWatch(std::string_view reason)
+    {
+        if (silentAudioWatchActive) {
+            LogUtf8("HID silent audio watchdog reset reason=" + std::string(reason));
+        }
+        silentAudioWatchActive = false;
+        silentAudioStreamId = 0;
+        silentAudioWatchStarted = {};
+        silentAudioStartVideoChunks = 0;
+        silentAudioStartAudioChunks = 0;
+        silentAudioStartCoreAudioReceived = 0;
+    }
+
+    void MaybeRecoverSilentAudioStream(
+        const RuntimeStatsSnapshot& current,
+        std::chrono::steady_clock::time_point now)
+    {
+        if (!ProductMode() || !options.enableAudio || !endpoint || !transport || !transport->isOpen()) {
+            ResetSilentAudioWatch("not-active");
+            return;
+        }
+        if (runtimeState != HidRuntimeState::Rendering) {
+            ResetSilentAudioWatch("not-rendering");
+            return;
+        }
+
+        const auto audioStream = ActiveStreamForKind(axtp::mediahost::MediaKind::Audio);
+        if (!audioStream.has_value()) {
+            ResetSilentAudioWatch("audio-stream-closed");
+            return;
+        }
+        if (!ActiveStreamForKind(axtp::mediahost::MediaKind::Video).has_value()) {
+            ResetSilentAudioWatch("video-stream-closed");
+            return;
+        }
+
+        if (!silentAudioWatchActive || silentAudioStreamId != audioStream->streamId) {
+            silentAudioWatchActive = true;
+            silentAudioStreamId = audioStream->streamId;
+            silentAudioWatchStarted = now;
+            silentAudioStartVideoChunks = current.streams.videoChunks;
+            silentAudioStartAudioChunks = current.streams.audioChunks;
+            silentAudioStartCoreAudioReceived = current.core.audioReceived;
+            LogUtf8("HID silent audio watchdog armed streamId=" +
+                axtp::mediahost::toHexU32(audioStream->streamId));
+            return;
+        }
+
+        if (current.streams.audioChunks > silentAudioStartAudioChunks ||
+            current.core.audioReceived > silentAudioStartCoreAudioReceived) {
+            ResetSilentAudioWatch("audio-flowing");
+            return;
+        }
+        if (now - silentAudioWatchStarted < kSilentAudioRecoveryGrace) {
+            return;
+        }
+        if (current.core.videoDelivered == 0) {
+            return;
+        }
+        if (current.streams.videoChunks <= silentAudioStartVideoChunks) {
+            return;
+        }
+        if (current.streams.audioChunks != silentAudioStartAudioChunks) {
+            ResetSilentAudioWatch("audio-changed");
+            return;
+        }
+        if (lastSilentAudioRecovery.time_since_epoch().count() != 0 &&
+            now - lastSilentAudioRecovery < kSilentAudioRecoveryCooldown) {
+            return;
+        }
+
+        lastSilentAudioRecovery = now;
+        LogUtf8("HID silent audio watchdog reopening audio stream streamId=" +
+            axtp::mediahost::toHexU32(audioStream->streamId) +
+            " videoChunks=" + std::to_string(current.streams.videoChunks) +
+            " audioChunks=" + std::to_string(current.streams.audioChunks));
+
+        const nlohmann::json closeParams{
+            {"streamId", audioStream->streamId},
+            {"peerRole", "transmitter"},
+            {"reason", "silent-audio-recovery"},
+        };
+        const bool wasMuted = mediaCore.isMuted();
+        const auto closeResult = CloseStream(axtp::mediahost::MediaKind::Audio, closeParams);
+        LogUtf8(std::string("HID silent audio watchdog close status=") + ErrorName(closeResult.status));
+
+        const auto openResult = OpenStream(
+            axtp::mediahost::MediaKind::Audio,
+            DefaultOpenParams(axtp::mediahost::MediaKind::Audio));
+        std::ostringstream line;
+        line << "HID silent audio watchdog reopen status=" << ErrorName(openResult.status);
+        if (openResult.body.is_object() && openResult.body.contains("streamId")) {
+            line << " streamId=" << axtp::mediahost::toHexU32(openResult.body.value("streamId", 0U));
+        }
+        mediaCore.setMuted(wasMuted);
+        line << " restoredMuted=" << (wasMuted ? "true" : "false");
+        LogUtf8(line.str());
+        ResetSilentAudioWatch("reopen-attempted");
+    }
+
     HRESULT Initialize(const HidAppOptions& nextOptions)
     {
         options = nextOptions;
@@ -1364,10 +1807,19 @@ struct HidAxtpRuntimeHost::Impl {
         traceWriteErrors.store(0);
         traceDroppedReportIds.store(0);
         consecutiveReadTimeouts.store(0);
+        idleReadTimeoutActive = false;
+        lastIdleReadTimeoutSummary = {};
+        nextProductStatsSummary = {};
         autoKeyFrameRequests = 0;
         autoKeyFrameFailures = 0;
         autoKeyFrameUnsupported = false;
         hasLastAutoKeyFrameRequest = false;
+        lastHidDrainPasses = 1;
+        maxObservedHidDrainPasses = 1;
+        lastHidBacklogCatchUp = {};
+        StoreFlowMode(options.flowMode);
+        ResetSilentAudioWatch("initialize");
+        lastSilentAudioRecovery = {};
         lastObservedActiveStreams = 0;
         preferredVideoMaxDataSize = 0;
         preferredAudioMaxDataSize = 0;
@@ -1394,11 +1846,18 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.showStatsOverlay = true;
         renderOptions.showIdleStatusScreen = options.debugUi;
         renderOptions.startFullscreen = !options.debugUi;
+        renderOptions.deferShowUntilFirstPresent = !options.debugUi;
         renderOptions.muteOnStreamOpen = true;
         renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
         renderOptions.traceMediaFrames = options.debugUi;
         renderOptions.maxVideoPresentFps = options.renderFpsCap;
-        if (!mediaCore.start(renderOptions)) {
+        MediaCoreOptions coreOptions;
+        coreOptions.maxVideoFrames = options.maxVideoFrames;
+        coreOptions.flowMode = ToMediaCoreFlowMode(options.flowMode);
+        coreOptions.maxQueueLatencyMs = options.maxQueueLatencyMs;
+        coreOptions.catchUpTriggerMs = options.catchUpTriggerMs;
+        coreOptions.catchUpRecoveryBufferMs = options.catchUpRecoveryBufferMs;
+        if (!mediaCore.start(renderOptions, coreOptions)) {
             Log::Write(L"HID MediaCore failed to start.");
             LogFailure("media-render-start", axtp::ErrorCode::InternalError);
             return E_FAIL;
@@ -1513,8 +1972,8 @@ struct HidAxtpRuntimeHost::Impl {
             TryOpenNa20Session("hotplug-listener-ready", SourceProbeMode::QueryOnly);
         }
         auto nextUiUpdate = std::chrono::steady_clock::now();
-        const auto statsLogInterval = options.debugUi ? std::chrono::seconds(1) : std::chrono::seconds(60);
-        auto nextStatsLog = nextUiUpdate + statsLogInterval;
+        const auto statsCheckInterval = options.debugUi ? std::chrono::seconds(1) : kProductStatsCheckInterval;
+        auto nextStatsCheck = nextUiUpdate + statsCheckInterval;
         bool rendererClosedLogged = false;
         while (!stopRequested.load()) {
             const auto now = std::chrono::steady_clock::now();
@@ -1526,7 +1985,7 @@ struct HidAxtpRuntimeHost::Impl {
             HandleControlKeyFrameRequest();
             HandleNa20DisconnectRequest();
             HandleNa20ArrivalRequest();
-            PollHid(64);
+            PollHidAdaptive();
             PollWebSocket();
             if (closeCoordinator && endpoint) {
                 closeCoordinator->poll(*endpoint);
@@ -1572,9 +2031,9 @@ struct HidAxtpRuntimeHost::Impl {
                 UpdateRendererStatus();
                 nextUiUpdate = now + std::chrono::milliseconds(250);
             }
-            if (now >= nextStatsLog) {
+            if (now >= nextStatsCheck) {
                 LogRuntimeStats(now);
-                nextStatsLog = now + statsLogInterval;
+                nextStatsCheck = now + statsCheckInterval;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -1806,7 +2265,7 @@ struct HidAxtpRuntimeHost::Impl {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options.timeoutMs);
         endpoint->sendRpcRequest(std::move(request));
         while (std::chrono::steady_clock::now() < deadline) {
-            PollHid(64);
+            PollHidAdaptive();
             if (auto response = endpoint->tryTakeRpcResponse(requestId)) {
                 return response;
             }
@@ -2339,6 +2798,48 @@ struct HidAxtpRuntimeHost::Impl {
         }
     }
 
+    void PollHidAdaptive()
+    {
+        std::size_t passes = 1;
+        std::uint64_t queuedReports = 0;
+        if (transport) {
+            queuedReports = transport->stats().queuedReports;
+        }
+
+        const auto flowMode = CurrentFlowMode();
+        if (flowMode != HidFlowMode::Off) {
+            if (queuedReports >= 2048) {
+                passes = 16;
+            } else if (queuedReports >= 1024) {
+                passes = 8;
+            } else if (queuedReports >= 256) {
+                passes = 4;
+            }
+        }
+
+        lastHidDrainPasses = static_cast<std::uint32_t>(passes);
+        maxObservedHidDrainPasses = std::max(maxObservedHidDrainPasses, lastHidDrainPasses);
+
+        for (std::size_t pass = 0; pass < passes; ++pass) {
+            PollHid(64);
+        }
+
+        if (flowMode == HidFlowMode::Off || queuedReports < 2048) {
+            return;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        if (lastHidBacklogCatchUp.time_since_epoch().count() != 0 &&
+            now - lastHidBacklogCatchUp < std::chrono::seconds(1)) {
+            return;
+        }
+        lastHidBacklogCatchUp = now;
+        mediaCore.requestCatchUp("hid-report-backlog");
+        LogUtf8("HID adaptive drain requested catch-up queuedReports=" +
+            std::to_string(queuedReports) +
+            " passes=" + std::to_string(passes));
+    }
+
     void StartWebSocket()
     {
         wsBroker = std::make_unique<axtp::BasicBroker<>>();
@@ -2471,6 +2972,11 @@ struct HidAxtpRuntimeHost::Impl {
     std::atomic<std::uint64_t> traceDroppedReportIds{0};
     std::atomic<std::uint64_t> consecutiveReadTimeouts{0};
     RuntimeStatsSnapshot lastRuntimeStats;
+    std::atomic<int> flowModeValue{static_cast<int>(HidFlowMode::Conservative)};
+    std::mutex hidTraceMutex;
+    bool idleReadTimeoutActive = false;
+    std::chrono::steady_clock::time_point lastIdleReadTimeoutSummary;
+    std::chrono::steady_clock::time_point nextProductStatsSummary;
     bool hasLastAutoKeyFrameRequest = false;
     std::chrono::steady_clock::time_point lastAutoKeyFrameRequest;
     std::uint64_t autoKeyFrameRequests = 0;
@@ -2481,7 +2987,17 @@ struct HidAxtpRuntimeHost::Impl {
     std::size_t lastObservedActiveStreams = 0;
     std::uint32_t preferredVideoMaxDataSize = 0;
     std::uint32_t preferredAudioMaxDataSize = 0;
+    bool silentAudioWatchActive = false;
+    std::uint32_t silentAudioStreamId = 0;
+    std::chrono::steady_clock::time_point silentAudioWatchStarted;
+    std::chrono::steady_clock::time_point lastSilentAudioRecovery;
+    std::uint64_t silentAudioStartVideoChunks = 0;
+    std::uint64_t silentAudioStartAudioChunks = 0;
+    std::uint64_t silentAudioStartCoreAudioReceived = 0;
     bool productStopLatch = false;
+    std::uint32_t lastHidDrainPasses = 1;
+    std::uint32_t maxObservedHidDrainPasses = 1;
+    std::chrono::steady_clock::time_point lastHidBacklogCatchUp;
     std::mutex deviceEventMutex;
     bool na20DisconnectRequested = false;
     std::string na20DisconnectReason;
@@ -2573,6 +3089,11 @@ nlohmann::json HidAxtpRuntimeHost::FlowControlState() const
 nlohmann::json HidAxtpRuntimeHost::SetRenderFpsFromControl(nlohmann::json params)
 {
     return impl_->SetRenderFpsFromControl(std::move(params));
+}
+
+nlohmann::json HidAxtpRuntimeHost::SetFlowPolicyFromControl(nlohmann::json params)
+{
+    return impl_->SetFlowPolicyFromControl(std::move(params));
 }
 
 nlohmann::json HidAxtpRuntimeHost::RequestKeyFrameFromControl(nlohmann::json params)

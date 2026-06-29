@@ -84,6 +84,22 @@ jobs:
             -RequireAirPlayRuntime
           .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
 
+      - name: Check package docs
+        run: |
+          $ErrorActionPreference = "Stop"
+          $packageRoot = "dist\NearCast-${{ github.ref_name }}-windows-x64"
+          if (-not (Test-Path -LiteralPath (Join-Path $packageRoot "OPT_IN_OPTIONS.md") -PathType Leaf)) {
+            throw "OPT_IN_OPTIONS.md is missing from package root."
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $packageRoot "Run-nearcast-Diagnostics.ps1") -PathType Leaf)) {
+            throw "Run-nearcast-Diagnostics.ps1 is missing from package root."
+          }
+          foreach ($removedDoc in @("docs\thread-compression.md", "docs\UXPLAY_INTEGRATION.md")) {
+            if (Test-Path -LiteralPath (Join-Path $packageRoot $removedDoc)) {
+              throw "Removed development doc was packaged: $removedDoc"
+            }
+          }
+
       - name: Install WiX
         run: |
           $ErrorActionPreference = "Continue"

@@ -1,22 +1,49 @@
 # nearcast 后续路线图
 
-最后更新：2026-06-24
+最后更新：2026-06-29
 
 本文档用于记录 `nearcast` 后续的主要研发规划。当前重点收敛为六条主线：
 
 1. 继续把 HID/AXTP 作为产品主路径做长稳、热插拔、崩溃回归和隐私抢占验证。
 2. AirPlay/UxPlay 已进入同进程最小可用阶段，下一步重点是 mDNS/DNSSD 发现可靠性、真机长稳、认证/音频/抢占回归。
 3. HID product UI 已先落地 UxPlay 风格原生 overlay；后续再把同一套状态模型、PIN 小窗和控制语义接到 AirPlay。
-4. 统一 WebSocket `ControlPlane` 已有 `cast.*` 初版，只读状态面和少量确定命令先跑起来；后续补事件可靠性、控制命令和 FlowController。
+4. 统一 WebSocket `ControlPlane` 已有 `cast.*` 初版，HID 的 `cast.setFlowPolicy` / realtime flow 已可用；后续补事件可靠性、确定性命令和跨 source FlowController 抽象。
 5. UI 和最小产品逻辑稳定后，再做 NearCast hosted AirPlay video HWND，以及将 UVC 旧 `SourceReaderD3D11Player` 渲染路径收敛到 `MediaRenderHost`。
-6. 最后收束发布、诊断、clean-machine Bonjour/mDNSResponder 安装验证，以及远期 encoded packet 级接管研究。
+6. 最后收束发布、诊断、日志 P2、clean-machine Bonjour/mDNSResponder 安装验证、发布文档白名单，以及远期 encoded packet 级接管研究。
+
+## 当前优先级总表（2026-06-29 代码核对）
+
+这张表按当前仓库实现情况重新排序。状态含义：`已实现待回归` 表示代码已落地但需要真机/发布验证；`部分完成` 表示已有骨架或局部能力；`未开始` 表示 roadmap 已定义但当前代码里还没有对应实现。
+
+| 优先级 | 任务 | 当前状态 | 代码核对结论 | 下一步实现/验证 | 验收标准 |
+| --- | --- | --- | --- | --- | --- |
+| P0-1 | AirPlay mDNS/DNSSD 发现可靠性 | 部分完成，当前最高阻断 | 已有 Bonjour service 检查、`dnssd.dll` 路径探测、AirPlay runtime 启动日志和 UxPlay DNSSD 日志转发；`AirPlayReceiverHost::StatusSnapshot()` 仍只有粗粒度 `discoverable=running`，没有 DNSSD advertising 状态、last callback、conflict、republish 计数和网络变化自愈。 | 实现 advertising 状态模型、DNSSD callback/错误观测、network/Bonjour 变化 debounce、自愈重发布，并接入 `cast.getBackendStatus` / `cast.backendChanged` / `cast.getStatus`。 | iOS/macOS 能稳定发现；断网/切网/睡眠恢复/Bonjour restart 后能受控恢复；服务名冲突能被日志和状态面解释。 |
+| P0-2 | ControlPlane 4A 状态面硬化 | 部分完成，基础可用 | `cast.getStatus`、`cast.subscribeEvents`、`cast.getPinCodeConfig`、`cast.getBackendStatus`、`cast.getFlowControlState` 已有；PIN/session/audio/window/backend/flow 有统一快照；feature-specific events 已替代旧聚合 `cast.statusChanged`，但 AirPlay DNSSD advertising 缺失，事件可靠性、节流、字段准确性和真机 smoke 仍需回归。 | 补 DNSSD/PIN/session/active source 事件覆盖，固化 JSON 示例和 runtime smoke，确认事件低频可靠。 | 外部软件不看日志也能判断 receiver、session、PIN、active source、AirPlay advertise 是否正常。 |
+| P0-3 | HID/AirPlay 隐私抢占回归 | 已实现待回归 | `CastSourceCoordinator` 已实现 product 新源抢占旧源、debug 不踢；AirPlay 只有 `cast.sessionStarted` 后才 `RequestActivate`，PIN 阶段不应抢占 HID。 | 真机交替投屏，覆盖 AirPlay PIN required、sessionStarted、HID 再来、AirPlay stop/reconnect。 | 任意时刻 product 只有一个 source 正在显示/拉流；被抢占 source 不残留后台投屏。 |
+| P0-4 | HID/AXTP product 长稳和性能回归 | 已实现待回归 | HID product lifecycle、lazy window、默认静音、NA20 热插拔、stop/close/sender disconnect 清理、product overlay、日志降噪已落地；HID realtime flow-control、`--hid-flow-mode`、`--hid-max-video-frames`、队列时延预算、catch-up、adaptive drain、WASAPI overflow 摘要和左上角 flow overlay 已实现。 | 跑 1080p25/30 长稳、NA20/NT10 1024 report size、拔插/断流/抢占；对比 `--hid-flow-mode conservative`、`realtime`、`off` 和 `--fps-cap 0/30/60`。 | `hidQueuedReports`、`queueLatencyMs`、`catchUps`、`coreDropQueue/Late`、`seqGaps`、`resyncs` 不持续增长；无窗口卡死、无后台残留、无日志风暴。 |
+| P0-5 | AirPlay 真机长稳 | 部分完成 | 进程内 UxPlay native window、4 位 password、默认静音、`StopCurrentSession`、PIN/session event 映射已有；真实发现、连接、音频、断开重连和多设备交替仍缺完整回归。 | 两台 iOS/macOS 覆盖发现、连接、PIN、默认静音、stop/reconnect、10 分钟镜像播放。 | AirPlay 能作为 release opt-in 功能稳定使用；失败能从 DNSSD/RAOP/GStreamer/native HWND 日志定位。 |
+| P0-6 | Release clean-machine smoke | 部分完成 | release runtime 路径探测、AirPlay 依赖打包脚本、Bonjour installer 检查、中文 opt-in 启动命令文档、`OPT_IN_OPTIONS.md` 包内容检查和 docs 白名单打包已落地；干净机器 Bonjour/mDNSResponder、runtime DLL 和防火墙/网络环境仍需验证。 | 在干净 Windows 上跑 release ZIP，验证 HID、AirPlay dependency runtime、Bonjour service、日志路径、诊断脚本和包内文档。 | 同一个 ZIP 能明确报告依赖状态；AirPlay discovery 失败时能给出可行动诊断；发布包不携带旧开发线程文档或全量 docs 噪声。 |
+| P0-7 | 日志 P0/P1 回归 | 已实现待回归 | `LogLevel`、`LogCategory`、`SetMinimumLevel`、`Enabled`、bounded queue、dropped summary、10 MiB/5 segment rotation、checkpoint/crash flush、`LogTest` 已落地；HID 热路径已开始使用 `Enabled`。 | 保持 `LogTest` 和 HID 长跑回归，观察 product/debug 日志量、rotation、dropped summary。 | 长跑不无限涨日志/内存；`--debug` 能恢复 debug 日志；checkpoint/crash 仍强制落盘。 |
+| P1-1 | AirPlay 原生 UI/PIN 小窗 | 未开始 | HID product overlay 已是 UxPlay 风格原生 UI；AirPlay 仍主要使用 UxPlay native window/PIN 行为，NearCast 侧没有统一 PIN 小窗和 AirPlay 控制层。 | 实现 NearCast 原生 PIN 小窗、mute/stop/fullscreen 控制入口，接 AirPlay PIN/session/audio 状态。 | HID/AirPlay 视觉和基础命令一致；不引入 WebView2/Electron 作为默认产品路径。 |
+| P1-2 | `CastUiState` / `CastUiCommand` 抽象 | 未开始 | 当前 HID overlay 直接挂在 `MediaRenderHost`，AirPlay 状态在 `AirPlayReceiverHost`，尚无跨 source UI 状态/命令模型。 | 定义 UI 状态与命令 adapter，先覆盖 HID/AirPlay，UVC 在 Render 3H 后接入。 | UI 不再按 source 各自拼控件；mute/stop/window/PIN 状态有统一输入。 |
+| P1-3 | ControlPlane 4B 确定性命令 | 部分完成 | `cast.stopSession`、`cast.setAirPlayName` 可用；`cast.setMuted`、`cast.setWindowState`、`cast.setPinCodeConfig`、`cast.setPinCode` 仍返回 `NotSupported`。 | 实现 muted、window state、PIN policy/rotate 的 source adapter；不支持项保持结构化 unsupported/notApplicable。 | 外部软件能统一停止、静音、窗口控制和 PIN 管理；HID/AirPlay 行为与 UI 一致。 |
+| P1-4 | AirPlay dependency packaging / CI / license | 部分完成 | AUTO/ON 构建、runtime 目录、诊断启动文档已有；第三方许可、依赖包校验、CI clean build 和 release smoke 仍需收敛。 | 固化依赖清单、许可说明、CI/release 验证和失败提示。 | 用户能区分 HID-only 与 AirPlay opt-in 包；缺依赖时失败可诊断。 |
+| P1-5 | Hosted 3G：AirPlay hosted video HWND | 未开始 | UxPlay `feature/native-window-overlay` 已具备 GStreamer `d3d11videosink` 绑定 video child HWND 的基线；NearCast 尚未管理 AirPlay video HWND。 | UI/ControlPlane 稳定后，把 UxPlay video HWND 交给 NearCast 管理，保留 native window fallback。 | AirPlay 画面在 NearCast 管理的窗口生命周期内显示，播放稳定性不低于 native window。 |
+| P1-6 | Render 3H：UVC 渲染合并到 `MediaRenderHost` | 未开始 | UVC 仍走 `App -> MainWindow -> SourceReaderD3D11Player` 独立 D3D11 presenter；HID 走 `MediaCore/MediaRenderHost`。 | Hosted HWND 稳定后，选择 H.264 access-unit 或 external NV12 sample present 入口，逐步合并 UVC render。 | UVC/HID 共用窗口、present、overlay、stats、生命周期，旧路径仅显式 fallback。 |
+| P2-1 | ControlPlane 4C / FlowController | 部分完成 | HID 侧 `cast.setFlowPolicy` 已能调整 `mode`、`targetRenderFps`、`videoQueueLimitFrames`、`maxQueueLatencyMs`、`catchUpTriggerMs`、`catchUpRecoveryBufferMs`；AirPlay 返回 `notApplicable`，UVC `unavailable`。尚无跨 source 的 `FlowPolicy` / `FlowSnapshot` / `FlowActuator` 抽象。 | 抽象 FlowController 和 source actuator，把 HID 现有策略纳入统一模型；后续再接 AirPlay native/hosted 可控点，UVC 最小支持。 | `cast.setFlowPolicy` 能结构化说明支持、忽略或降级项；压力策略和 source 能力可观测。 |
+| P2-2 | 日志 P2 和诊断产品化 | 未开始 | 日志 P0/P1 已完成；尚无 `--log-level`、`--log-category`、`--trace-stream`、`--trace-render`，ControlPlane 也未暴露日志状态。 | 增加 CLI 细粒度开关、ControlPlane logging status、metrics snapshot。 | 现场调试能远端获取日志路径、level、category、dropped 计数和关键 counters。 |
+| P2-3 | `cast.*` 协议文档和外部 SDK 形态 | 部分完成 | `docs/CONTROL_PLANE_PROTOCOL.md` 已有方法表、事件表、flow 示例和本地验证记录；`ControlPlaneBrokerTest` 覆盖部分方法。仍缺外部 SDK/客户端形态、版本化 schema、完整错误码和 source capability 示例回归。 | 固化协议版本、错误码、source capability 示例和最小客户端脚本。 | 外部控制软件可按文档接入，不需要读 C++ 代码猜字段。 |
+| P2-4 | AirPlay encoded packet 级接管研究 | 未开始 | 当前明确不走 shared texture，AirPlay 保持 UxPlay/GStreamer decode/render/sync。 | 只有 AirPlay、UI、ControlPlane、hosted window 都稳定后，再研究 packet 输出边界。 | 明确 UxPlay core 与 NearCast MediaCore 的责任边界、风险和 PoC 验收。 |
+
+已完成但继续作为回归基线的能力：HID product lifecycle、HID UxPlay 风格 product overlay、HID realtime flow-control 首版、AirPlay 2A/2B native window 最小集成、source selection / privacy arbitration 代码层、日志 P0/P1 基础设施、release opt-in 启动命令中文文档和包内容白名单。
 
 ## 一、整体方向
 
-`nearcast` 当前已经不是单纯的 UVC/UAC 接收 PoC，而是在往一个更完整的 Windows 原生投屏接收端演进。项目里目前主要有两条接收路径：
+`nearcast` 当前已经不是单纯的 UVC/UAC 接收 PoC，而是在往一个更完整的 Windows 原生投屏接收端演进。项目里目前主要有三条接收路径：
 
 - UVC/UAC 路径：USB 视频走 UVC H.264，音频走 UAC PCM，当前仍通过旧 `SourceReaderD3D11Player` / `MainWindow` 路径做 Media Foundation、DXVA、D3D11、WASAPI 播放。
 - HID/AXTP 路径：通过 HID 做传输，通过 AXTP 做会话、RPC 和 STREAM 分发，再把 H.264/AAC 等媒体数据送入 `MediaCore`，由 `MediaCore` 负责队列、时钟、丢帧、解码和渲染。
+- AirPlay/UxPlay 路径：NearCast 进程内启动 UxPlay runtime，UxPlay/GStreamer 负责 AirPlay/RAOP/FairPlay/DNSSD、decode、clock 和 native window 渲染，NearCast 负责入口、日志、状态、抢占、发布和逐步统一 UI/ControlPlane。
 
 下一阶段的目标不只是“能看到画面”，而是要做到：
 
@@ -38,58 +65,35 @@
 - 未来统一 WebSocket control plane 应放在 NearCast 层作为 source-agnostic API，不把 HID、AirPlay、UVC 的底层指标强行伪装成同一种实现；每个 source 通过 adapter 暴露可观测状态和可执行控制点。
 - HID/AXTP 接收链路要和 UI、音频尽量解耦，某个模块出问题不应该直接拖垮整个接收。
 - 所有性能问题都要能通过日志、统计指标和 A/B 测试复现，而不是只凭肉眼感受。
-- 到阶段 4 再实现 WebSocket 控制命令；届时命令要足够通用，后续能同时控制 HID/AXTP、UVC/UAC 和 AirPlay 接收模式。
+- WebSocket 控制面已经提前落地基础版；新增命令要足够通用，后续能同时控制 HID/AXTP、UVC/UAC 和 AirPlay 接收模式。
 - UxPlay 迁入要分阶段进行，先保证 AirPlay native window 行为一致，再逐步接入 nearcast 的日志、最小窗口优先级、UI、control plane、流控和 hosted window 显示；更远期若要统一渲染内核，应研究 encoded packet 级接管。
 - UxPlay 最新 Windows UI/渲染基线以 `feature/native-window-overlay` 为准：Win32 主窗口、GStreamer `d3d11videosink` 通过 `GstVideoOverlay` 绑定到 video child HWND；UxPlay 现有 WebView2 控制层和 PIN 小窗只作为 NearCast 复刻 UI 时的视觉/交互参考。NearCast 第一版 UI 使用原生 Win32/Direct2D/GDI 实现，不引入 WebView2 overlay 作为默认产品路径。
 
-### 当前实现进度盘点（2026-06-24）
+### 当前实现进度盘点（2026-06-29）
 
 以当前仓库代码为准，实际进度判断如下：
 
 - 默认构建开关已调整为 `NEARCAST_ENABLE_AIRPLAY_UXPLAY=AUTO`。依赖存在时，同一个 `build\Release\nearcast.exe` 可以同时包含 HID + AirPlay；依赖缺失时自动降级为 HID/UVC-only。`OFF` 只作为显式 HID/UVC-only 构建保留。
-- HID/AXTP 已有较完整的接收链路：`HidAxtpRuntimeHost` 负责 HID transport、AXTP session、receiver-pull stream；`MediaCore` 负责 H.264 access-unit 装配、队列上限、late drop、关键帧恢复和 stats；`MediaRenderHost` 负责 Windows 原生 D3D11/WASAPI 渲染。
-- HID product lifecycle 已实现：无流不显示窗口、收到流后默认最大化/类全屏显示、product 不显示 FPS、不双击切全屏、每条新流默认静音、stop 后关流/flush/mute/关窗，NA20 热插拔会清 HID/AXTP 会话并等待下一次真实 source event。仍需要 HID 真机长稳和热插拔回归。
+- HID/AXTP 已有较完整的接收链路：`HidAxtpRuntimeHost` 负责 HID transport、AXTP session、receiver-pull stream；`MediaCore` 负责 H.264 access-unit 装配、队列上限、late drop、关键帧恢复、realtime catch-up 和 stats；`MediaRenderHost` 负责 Windows 原生 D3D11/WASAPI 渲染。
+- HID product lifecycle 已实现：无流不显示窗口、收到流后默认最大化/类全屏显示、product 默认隐藏 stats overlay、不双击切全屏、每条新流默认静音、stop 后关流/flush/mute/关窗，NA20 热插拔会清 HID/AXTP 会话并等待下一次真实 source event。HID `conservative` realtime flow-control 默认启用，支持 `off/conservative/realtime`、队列时延预算、catch-up、adaptive HID drain、WASAPI overflow 摘要和 left-top flow overlay。仍需要 HID 真机长稳和热插拔回归。
 - UVC/UAC 路径保留为诊断和 smoke，不再是当前发布阻断主线；但它的旧 `App -> MainWindow -> SourceReaderD3D11Player` 渲染实现尚未合并到 `MediaRenderHost`，后续需要作为 render 底座统一项处理。
-- AirPlay 2A/2B 已完成代码层集成：`third_party/uxplay` 基于 `feature/native-window-overlay` 派生分支，NearCast 侧有 `UxPlayRuntime` wrapper，UxPlay 暴露 embedded entry/stop hooks，`native_window.cpp` 已纳入构建，shared texture 路线保持禁用。
+- AirPlay 2A/2B 已完成代码层集成：`third_party/uxplay` 当前跟随 `codex/native-window-overlay-embedded` 子模块分支，基线来自 `feature/native-window-overlay`，NearCast 侧有 `UxPlayRuntime` wrapper，UxPlay 暴露 embedded entry/stop hooks，`native_window.cpp` 已纳入构建，shared texture 路线保持禁用。
 - AirPlay runtime 已按产品参数启动：`-n <name>`、`-pw`、`-nh`、`-fs`、`-nohold`、默认 `-amute`；UxPlay 内部 WebSocket 默认不启用，只有显式 `--airplay-ws-port` 才打开。每个新 AirPlay session 默认静音，AirPlay 只有在 `cast.sessionStarted` 后才触发 HID 隐私抢占。
 - AirPlay native window 已能跑通基本启动和本机 smoke，日志覆盖 DNSSD/RAOP/GStreamer/native HWND。当前新增待办是 mDNS/DNSSD 发现可靠性：测试中仍出现 iOS/macOS 偶发搜索不到服务，需要做持续注册状态观测、自愈重发布和 clean-machine Bonjour/mDNSResponder 验证。
 - UI 方面，HID product overlay 已替换为 UxPlay 风格的原生 Win32/GDI+ pill toolbar；`src/ui/OverlayControls.*` 仍属于旧 UVC/legacy 路径。统一 `CastUiState` / `CastUiCommand` / AirPlay PIN 小窗还未完成。
 - 最小 source selection / privacy arbitration 已落地：`--source all` 和不传 `--source` 会启动 HID + AUTO/ON 编译进来的 AirPlay，UVC 默认不启动；product 模式使用“新源抢占旧源”，debug 模式不踢下线。该能力仍需 HID/AirPlay 交替真机长稳。
-- 统一 WebSocket `ControlPlane` 已有基础实现：`src/control/ControlPlane.*` 监听 `127.0.0.1:7020`，只暴露 `cast.*`，初步支持 `cast.getStatus`、`cast.getPinCodeConfig`、`cast.setAirPlayName`、`cast.subscribeEvents`、`cast.getFlowControlState`、`cast.requestKeyFrame`、`cast.stopSession`，`cast.setRenderFps` 和 `cast.setFlowPolicy` 目前只注册并返回 unsupported。4A 需要补齐事件可靠性和状态准确性验证；4B/4C 尚未完成。
-- 单实例保护、AirPlay 依赖打包脚本、release ZIP runtime 目录探测已经落地；Bonjour/mDNSResponder 的安装/修复和干净机器发现验证仍是发布阻断风险。
+- 统一 WebSocket `ControlPlane` 已有基础实现：`src/control/ControlPlane.*` 监听 `127.0.0.1:7020`，只暴露 `cast.*`，支持 `cast.getStatus`、`cast.getPinCodeConfig`、`cast.getBackendStatus`、`cast.setAirPlayName`、`cast.subscribeEvents`、`cast.getFlowControlState`、`cast.requestKeyFrame`、`cast.stopSession`。`cast.setRenderFps` 和 `cast.setFlowPolicy` 已能作用于 HID `MediaCore`；AirPlay/UVC 对 flow policy 返回 `notApplicable` / `unavailable`。4A 仍需补齐事件可靠性和状态准确性验证；4B 的 muted/window/PIN 确定命令尚未完成；4C 的跨 source FlowController 抽象尚未完成。
+- 日志 P0/P1 已完成代码层落地：`LogLevel` / `LogCategory` / `Log::Enabled`、`--debug` 提升到 debug level、8192 行有界队列、dropped summary、10 MiB/5 segment 文件轮转、checkpoint/crash/terminate 强 flush、`LogTest` 和 HID 热路径局部 `Enabled` 保护已经存在。后续只保留回归和 P2 诊断产品化。
+- 单实例保护、AirPlay 依赖打包脚本、release ZIP runtime 目录探测、通用 opt-in 启动命令中文文档、发布包根目录 `OPT_IN_OPTIONS.md` 和 docs 白名单复制已经落地；Bonjour/mDNSResponder 的安装/修复和干净机器发现验证仍是发布阻断风险。
 
-### 阶段顺序修正
+### 排期说明
 
-从当前状态看，后续阶段顺序应调整为：
+后续执行顺序以文档开头的“当前优先级总表”为准，阶段章节只保留背景、缺口和验收细节，不再重复维护第二套 backlog。
 
-1. 阶段 1：HID/AXTP 默认路径已进入产品化回归期，重点是长稳、热插拔、stop/close/sender disconnect 和崩溃复现。
-2. 阶段 2：AirPlay/UxPlay native window 已能启动和投屏，下一步优先补 mDNS/DNSSD 发现可靠性和真机长稳，而不是先做 hosted HWND。
-3. 阶段 3：HID product lifecycle、source selection、隐私仲裁和 HID 新 overlay 已完成代码层落地；后续先补 AirPlay 原生 UI/PIN 小窗，再做旧 UI 清理。
-4. 阶段 4：统一 WebSocket `ControlPlane` 4A 已提前落地基础版，协议名固定为 `cast.*`；后续按状态面硬化、确定性命令、FlowController 三步继续。
-5. 阶段 3 后置：UI 控制与 UxPlay 模型替换稳定后，再验证 NearCast hosted video HWND，并合并 UVC 旧渲染逻辑到 `MediaRenderHost`。这两项是后续统一窗口/render 底座工作，不阻塞当前最小产品版本。
-6. 阶段 5：统一打包、发布、诊断矩阵、clean-machine Bonjour/mDNSResponder 验证和更自动化的压力策略。
-7. 阶段 6：只有前面稳定后，才研究 encoded packet 级接管；不走 shared texture/decoded-frame D3D11 桥接。
+两个架构决策仍保持不变：
 
-旧的“手动 WebSocket 流控”草案已从阶段 1、阶段 2、阶段 3 移除。它只在阶段 4C 作为 `ControlPlane` / `FlowController` 的最后子迭代出现，不再作为 AirPlay 集成、UI 替换或 mDNS 修复的前置任务。
-
-### 唯一执行顺序
-
-后续按下面这张清单推进。每一步都应该能单独提交、单独验证；没有通过当前步，不进入下一步。
-
-0. 持续基线：默认 `AUTO` 构建在有依赖时产出 HID+AirPlay 合一版本，缺依赖时能降级；HID tests、ControlPlane tests 和 release smoke 继续通过。
-1. 已完成代码层，继续回归：HID product lifecycle、默认静音、lazy window、无 FPS、NA20 热插拔、stop/close/sender disconnect 清理。
-2. 已完成代码层，继续回归：AirPlay 2A/2B native window、4 位数字 password、默认静音、UxPlay embedded runtime、`-nh/-fs/-nohold`、内部 WS 默认关闭。
-3. 当前 P0 TODO：AirPlay mDNS/DNSSD 发现可靠性。补持续注册状态观测、自愈重发布、network/Bonjour 变化监听、clean-machine Bonjour/mDNSResponder 验证。
-4. 当前 P0 回归：HID/AirPlay product 隐私仲裁。AirPlay PIN required 不抢占 HID，只有 `cast.sessionStarted` 后抢占；AirPlay 停止后 HID 不应残留后台投屏。
-5. 已完成代码层，继续回归：HID UxPlay 风格 product overlay；后续只做边缘/清晰度微调和性能 A/B。
-6. 进行中：ControlPlane 4A 基础版硬化。固定 `cast.*` 协议，补状态准确性、事件订阅可靠性、AirPlay DNSSD/PIN/session 状态暴露。
-7. 未开始：AirPlay UI 3E。把 NearCast 原生 UI/PIN 小窗接到 AirPlay native window 模式，不引入 WebView2 overlay。
-8. 未开始：ControlPlane 4B。补确定性命令，例如 `cast.setMuted`、`cast.setWindowState`、PIN policy/rotate 等，语义不确定的命令继续返回 unsupported。
-9. 未开始：ControlPlane 4C。补 `FlowController`，让 `cast.setRenderFps` 和 `cast.setFlowPolicy` 从 unsupported 进入可控策略。
-10. 未开始：Hosted 3G。把 GStreamer `d3d11videosink` 绑定到 NearCast 管理的 hosted video HWND，保留 UxPlay native window fallback。
-11. 未开始：Render 3H。把 UVC 的旧 `SourceReaderD3D11Player` 渲染逻辑合并到 `MediaRenderHost`，保留旧路径作为临时 fallback。
-12. 持续发布：AirPlay 依赖包、release ZIP、诊断脚本、Bonjour/mDNSResponder 安装/修复和干净机器发现验证。
-13. 远期 6：只有前面稳定后，才研究 encoded packet 级接管；不走 shared texture/decoded-frame D3D11 桥接。
+- HID 专项 realtime flow-control 已先落地，用于解决 HID 长挂延迟不可恢复；跨 source `FlowController` 抽象仍放在 AirPlay discovery、真机长稳、UI 和基础控制稳定之后。
+- 远期 encoded packet 级接管只有在 AirPlay、hosted window、统一 UI 和统一控制面稳定后再研究；当前不走 shared texture / decoded-frame D3D11 桥接路线。
 
 ## 三、Windows 实测路径：HID Media Streaming、AirPlay、UVC Smoke
 
@@ -103,7 +107,7 @@
 实测优先级固定为：
 
 1. HID/AXTP media streaming：当前最重要的实际使用路径，作为 P0 必测。
-2. AirPlay：下一条要打通的新能力，作为 P1 必测。
+2. AirPlay：已进入 opt-in 产品化路径，discovery、真机长稳和认证/音频/抢占回归作为 P0 必测。
 3. UVC/UAC：当前没有实际使用场景，只保留 P2 冒烟测试，确认没有明显破坏默认程序启动和窗口渲染即可。
 
 下一步 Windows 实测要把三条路径分开验证，不要混在一次测试里判断。每次测试都要保存：
@@ -200,13 +204,13 @@ AirPlay 构建通过标准：
 所有实测优先用诊断脚本启动，这样能收集启动前崩溃、DLL 缺失、dump 和日志尾部：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -ExePath .\build\Release\nearcast.exe --video-backend self-test
+powershell -ExecutionPolicy Bypass -File .\scripts\Run-nearcast-Diagnostics.ps1 -ExePath .\build\Release\nearcast.exe --video-backend self-test
 ```
 
 Release zip 场景：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\Run-nearcast-Diagnostics.ps1
 ```
 
 每个 case 至少保存：
@@ -616,9 +620,9 @@ HID/AXTP 阶段完成的最低标准：
 
 2B 已建立诊断和验证路径，并完成本机 runtime smoke：
 
-- `Run-nearcast-Diagnostics.ps1 -AirPlay` 能为 AirPlay smoke 预置 GStreamer、DNSSD 和 vcpkg runtime `PATH`，并打印关键 DLL 探测结果。
+- `scripts\Run-nearcast-Diagnostics.ps1 -AirPlay` 能为 AirPlay smoke 预置 GStreamer、DNSSD 和 vcpkg runtime `PATH`，并打印关键 DLL 探测结果。
 - NearCast/UxPlay 日志能覆盖 runtime 模式、DNSSD 初始化、DNSSD RAOP/AirPlay 注册成功、RAOP 端口、native HWND 和 `GstVideoOverlay` sink 绑定。
-- 本机 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -AirPlay ... -ObserveSeconds 12 -StopAfterObservation` 已通过；进程在观察窗口内保持运行，脚本清理后没有新增 crash dump。
+- 本机 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Run-nearcast-Diagnostics.ps1 -AirPlay ... -ObserveSeconds 12 -StopAfterObservation` 已通过；进程在观察窗口内保持运行，脚本清理后没有新增 crash dump。
 
 但当前还没完成，需要进入后续阶段处理：
 
@@ -678,8 +682,8 @@ HID/AXTP 阶段完成的最低标准：
 - 检查并改造 UxPlay DNSSD 注册 callback 处理：不能只在注册后短暂 pump 一次，需要有持续 callback pump 或等效 watch，确保 conflict/error/reconfirm 能被日志和状态面捕获。
 - 新增 `AirPlayDiscoveryWatchdog` 或同等轻量机制：定期检查 advertising 状态，不对每个周期重启 runtime，只在明确 DNSSD error、Bonjour service restart、网络接口变化或长时间 callback 异常时 debounce republish。
 - 监听 Windows 网络变化和 Bonjour/mDNSResponder service 状态变化；网络接口变更、从公网/专用网络切换、睡眠恢复后，允许受控重发布 RAOP/AirPlay service。
-- 将 DNSSD advertising 状态接入 `AirPlayReceiverHost::StatusSnapshot()` 和 `cast.getStatus`，并通过 `cast.statusChanged` 在注册成功、冲突、重发布、失败时发事件。
-- 扩展 `Run-nearcast-Diagnostics.ps1 -AirPlay`：打印 Bonjour/mDNSResponder service 状态、`dnssd.dll` 来源、UDP 5353/mDNS 基础环境提示、当前发布名和 RAOP/AirPlay 端口；缺失只报警，不在脚本层直接失败。
+- 将 DNSSD advertising 状态接入 `AirPlayReceiverHost::StatusSnapshot()`、`cast.getBackendStatus` 和 `cast.getStatus`，并通过 feature-specific backend/discovery event 在注册成功、冲突、重发布、失败时发事件。
+- 扩展 `scripts\Run-nearcast-Diagnostics.ps1 -AirPlay`：打印 Bonjour/mDNSResponder service 状态、`dnssd.dll` 来源、UDP 5353/mDNS 基础环境提示、当前发布名和 RAOP/AirPlay 端口；缺失只报警，不在脚本层直接失败。
 - 发布侧补 clean-machine 验证：release ZIP 能带 `dnssd.dll`，但 Bonjour/mDNSResponder service 安装/修复仍需要 installer 或文档明确；发现失败时先能从日志判断是 service 缺失、注册冲突、接口不可见还是 runtime 未发布。
 
 验收：
@@ -1116,7 +1120,8 @@ AirPlay UI 验收：
 
 - `ControlPlane` 监听 `ws://127.0.0.1:7020/`，端口占用时记录错误并让接收能力继续运行。
 - 注册 `cast.getStatus`、`cast.getPinCodeConfig`、`cast.setAirPlayName`、`cast.subscribeEvents`、`cast.getFlowControlState`、`cast.requestKeyFrame`、`cast.stopSession`。
-- `cast.setRenderFps` 和 `cast.setFlowPolicy` 已注册，但本阶段返回 `unsupported`。
+- `cast.setRenderFps` 已注册并可作用于 HID `MediaCore` present fps；AirPlay/UVC 暂不支持。
+- `cast.setFlowPolicy` 已注册并可作用于 HID `MediaCore` flow options，包括 `mode`、`targetRenderFps`、`videoQueueLimitFrames`、`maxQueueLatencyMs`、`catchUpTriggerMs`、`catchUpRecoveryBufferMs`；AirPlay/UVC 暂返回 `notApplicable` / `unavailable`。
 - `cast.getPinCodeConfig({includeSensitive:true})` 可以按需返回 AirPlay 当前 4 位密码；默认状态快照必须脱敏。
 - `cast.setAirPlayName({displayName, apply:"immediate"})` 走 AirPlay 受控 restart/republish，不让 App supervisor 退出。
 - HID `cast.requestKeyFrame` 支持当前视频流；AirPlay 返回 `unsupported`。
@@ -1125,7 +1130,7 @@ AirPlay UI 验收：
 待补：
 
 - 把 AirPlay DNSSD/advertising 状态接入 `cast.getStatus`，支撑 2.3.1 的 mDNS 发现可靠性排障。
-- `cast.statusChanged` 需要覆盖 HID source/stream、AirPlay PIN、AirPlay session、AirPlay name、active source、DNSSD advertising 变化，并做低频/去抖。
+- feature-specific events 需要覆盖 HID source/stream、AirPlay PIN、AirPlay session、AirPlay name、active source、DNSSD advertising 变化，并做低频/去抖。
 - 建立 control plane runtime smoke：identify 后调用 `cast.getStatus`、订阅事件、触发 HID/AirPlay start/stop/抢占，确认 snapshot 与实际一致。
 - 补齐协议文档和 JSON 示例，明确只有 `cast.*`，不提供 `nearcast.*` 别名。
 
@@ -1153,28 +1158,28 @@ AirPlay UI 验收：
 - HID/UVC 不支持 PIN 时返回结构化 unsupported。
 - AirPlay PIN 状态能和 UxPlay PIN required/accepted/hidden 事件一致。
 
-### 4.4 迭代 4C：FlowController 和手动流控
+### 4.4 迭代 4C：FlowController 和跨 source 手动流控
 
-最后再接流控。这里才承接旧的 `cast.setRenderFps`、`cast.setFlowPolicy` 草案。
+HID 专项 realtime flow-control 已经提前落地，解决的是 HID 长挂延迟不可恢复和现场可观测问题。4C 后续要做的是把现有 HID policy 收束成跨 source 的 `FlowPolicy` / `FlowSnapshot` / `FlowActuator` 模型，并给 AirPlay/UVC 暴露各自真实支持的可控点。
 
 任务：
 
 - 新增 `FlowPolicy`。
 - 新增 `FlowSnapshot`。
 - 新增 `FlowActuator`。
-- `cast.setRenderFps` 作为 `cast.setFlowPolicy` 的简化入口。
-- HID actuator 映射到 `MediaCore` target fps、queue limit、late drop、keyframe request。
+- 保留 `cast.setRenderFps` 作为 `cast.setFlowPolicy` 的简化入口。
+- HID actuator 基于当前已实现的 `MediaCore` target fps、queue limit、queue latency budget、catch-up、keyframe request、adaptive drain。
 - AirPlay actuator 第一版只映射 GStreamer queue/sink、native/hosted video HWND 和接收端生命周期中确定可控的部分。
 
 验收：
 
-- HID 设置目标渲染 fps 后，输入仍持续消费，队列和延迟不持续增长。
+- HID 设置目标渲染 fps、队列上限和 catch-up 参数后，输入仍持续消费，队列和延迟不持续增长。
 - AirPlay 设置 flow policy 时，只对当前支持的 GStreamer/native HWND 控制点生效，不支持项有结构化返回。
 - 统一控制面异常时，各 source 能回到自己的稳定默认行为。
 
-## 八、参考资料：AirPlay/UxPlay 集成细节
+## 八、AirPlay/UxPlay 参考资料
 
-本节不是执行顺序。真正的执行顺序只看“唯一执行顺序”和阶段 1 到阶段 4 的主线章节。这里保留 AirPlay 集成时需要反复查的边界、依赖、验收和控制面设计。
+本节不是执行顺序。真正的执行顺序只看文档开头的“当前优先级总表”。这里保留 AirPlay 集成时需要反复查的边界、依赖、验收和控制面设计。
 
 ### 目标
 
@@ -1205,7 +1210,7 @@ AirPlay UI 验收：
 - 统一 WebSocket 控制。
 - 逐步接入 NearCast native/hosted window 显示；不走 decoded-frame 级 D3D11 桥接。
 
-### 4.1 UxPlay 基线审计
+### 8.1 UxPlay 基线审计
 
 在迁移前，需要先记录 UxPlay 当前行为：
 
@@ -1233,7 +1238,7 @@ AirPlay UI 验收：
 - 静音/取消静音测试。
 - 弱网络或抖动模拟测试，如果后续有条件。
 
-### 4.2 源码导入范围
+### 8.2 源码导入范围
 
 源码导入原则：
 
@@ -1252,7 +1257,7 @@ AirPlay UI 验收：
 - 哪些 Bonjour/OpenSSL/libplist 查找逻辑需要独立 CMake 模块。
 - 哪些全局变量需要收束到 `AirPlayReceiverHost` 生命周期里。
 
-### 4.3 MSVC 进程内集成
+### 8.3 MSVC 进程内集成
 
 当前选择的方向是 MSVC 进程内集成，而不是 sidecar helper 进程。
 
@@ -1275,7 +1280,7 @@ AirPlay UI 验收：
 
 缺少关键依赖时，CMake 应该给出明确错误，不能在编译中后段才出现不可读的 include/link 失败。
 
-### 4.4 nearcast 运行时集成
+### 8.4 nearcast 运行时集成
 
 新增 AirPlay source mode：
 
@@ -1306,7 +1311,7 @@ nearcast.exe --source airplay --airplay-ws-port 7011
 - stop casting、窗口关闭、初始化失败、sender 断开都走同一套清理路径。
 - 日志记录 AirPlay name、PIN/密码模式、音频开关、video sink、WebSocket 端口、依赖路径和最后状态。
 
-### 阶段 4 参考：ControlPlane、诊断和流控统一
+### 8.5 ControlPlane、诊断和流控参考
 
 本节只是在阶段 4 开工时看的设计备忘，不在阶段 2 AirPlay 集成、阶段 3 UI 替换时执行。UxPlay 迁入 NearCast 后，不应立即改变 UxPlay 的默认行为。先保留原行为，再逐步接入 NearCast 的诊断；真正的跨 source 统一控制放在 AirPlay native/hosted window 播放和统一 UI 稳定之后推进，并且阶段 4 内部也要按只读状态面、确定性命令、FlowController/手动流控的顺序做。shared texture 路径因性能问题不纳入 NearCast 集成计划。
 
@@ -1354,8 +1359,8 @@ WebSocket 私有方法固定使用 `cast.*` 命名，不提供 `nearcast.*` 别�
 - `cast.stopSession`
 - `cast.setMuted`（后续 4B）
 - `cast.setWindowState`（后续 4B）
-- `cast.setRenderFps`（当前注册但 unsupported，后续 4C）
-- `cast.setFlowPolicy`（当前注册但 unsupported，后续 4C）
+- `cast.setRenderFps`（HID 当前可用；AirPlay/UVC 后续 4C）
+- `cast.setFlowPolicy`（HID 当前可用；AirPlay/UVC 后续 4C 只接真实支持项）
 
 返回格式建议统一：
 
@@ -1377,7 +1382,7 @@ AirPlay 模式的手动降帧能力不在第一版强行实现。等 UxPlay 原�
 - GStreamer pipeline clock。
 - 协议层是否可以请求关键帧。
 
-### 参考：UI 和渲染统一边界
+### 8.6 UI 和渲染统一边界
 
 第一版 AirPlay 模式可以保留 UxPlay/GStreamer 原窗口行为，优先保证投屏功能。后续不再把 NearCast 旧三按钮 overlay 作为 AirPlay 目标，而是按阶段 3.6 的路线接入 UxPlay 稳定 UI 模型的原生实现。
 
@@ -1393,7 +1398,7 @@ AirPlay 模式的手动降帧能力不在第一版强行实现。等 UxPlay 原�
 - UVC/HID/AirPlay 三条路径使用同一套 `CastUiState` / `CastUiCommand`、NearCast 原生窗口、UxPlay 风格控制层和 stats；HID/UVC 继续走 NearCast D3D11 present，AirPlay 在 packet 级接管前保持 GStreamer video HWND。
 - AirPlay 第一阶段不为了统一 UI 而牺牲 UxPlay 已经可用的播放稳定性。
 
-### 参考：许可、打包和发布
+### 8.7 许可、打包和发布
 
 AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 
@@ -1404,7 +1409,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - Release zip 需要包含运行所需 GStreamer DLL、插件目录、Bonjour/OpenSSL/libplist DLL。
 - CI 需要在缺少 AirPlay 依赖时能构建 UVC/HID 默认路径；启用 AirPlay 构建时依赖缺失要明确失败。
 
-### 参考：AirPlay 验收标准
+### 8.8 AirPlay 验收标准
 
 迁入完成前需要做 A/B 对比：
 
@@ -1435,106 +1440,15 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - 新流控在过载情况下比旧行为更不容易积累延迟。
 - 日志能解释为什么发生掉帧或卡顿。
 
-### 参考：AirPlay 集成细节与主线映射
+### 8.9 主线映射说明
 
-下面只记录细节，不重新定义阶段。主线顺序仍然是：AirPlay 先跑起来，再接 NearCast hosted window，再做原生 UI，最后做统一 ControlPlane。短期不抽掉 GStreamer，因为 GStreamer 在 UxPlay 中承担的不只是显示窗口，还包括解码、缓冲、clock、A/V sync、硬件加速适配和异常恢复。
+AirPlay 具体执行顺序不在本参考章节重复维护。当前权威排期以文档开头的“当前优先级总表”为准；本章只保留 AirPlay 依赖、边界和验收参考。
 
-细节 A（对应主线 AirPlay 2A）：适配 `feature/native-window-overlay` 的 MSVC opt-in 构建和运行边界。
-
-- 以当前 submodule 分支为准重新梳理 NearCast CMake：`nearcast_uxplay_renderers` 必须包含 `native_window.cpp`，并继续排除 shared texture 作为 NearCast 路线。
-- 重新定义 embedded runtime wrapper 边界。当前分支没有 `uxplay_runtime.cpp/.h`，NearCast 不能再假设旧 wrapper 存在；需要在 UxPlay fork 中补可复用 runtime API，或在 NearCast 侧新增不污染 submodule 的适配层。
-- `AirPlayReceiverHost` 第一版只负责 options、日志桥、Start/Join/Destroy 生命周期，不急着抽象 UI 或统一 control plane。
-- 默认构建使用 `NEARCAST_ENABLE_AIRPLAY_UXPLAY=AUTO`；依赖齐全时启用 AirPlay target，依赖缺失时保留 HID/UVC-only 构建，`ON` 仅用于强制 AirPlay 必须可用的验证场景。
-
-细节 A 验收：
-
-- 默认构建和 HID tests 继续通过。
-- 缺少 AirPlay 依赖时，CMake 明确提示缺 GStreamer、OpenSSL、libplist 或 Bonjour。
-- 依赖齐全时，默认 AUTO 或 `cmake -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON` 都能生成并链接带 AirPlay 的 `nearcast.exe`。
-- `nearcast.exe --source airplay --airplay-name nearcast --airplay-debug` 能进入 UxPlay runtime，而不是 `ERROR_NOT_SUPPORTED` 或链接失败。
-
-细节 B（对应主线 AirPlay 2B）：验证 UxPlay 原生 AirPlay 发现、连接和 native window 渲染。
-
-- 第一版使用 UxPlay 自己的 native window 行为，不接 NearCast 主窗口，不改 UI，不做 unified WebSocket。
-- 验证 DNSSD/Bonjour advertising、RAOP session、4 位数字 password auth、音频开关、stop/shutdown、断开重连。
-- 验证 `d3d11videosink` + `GstVideoOverlay` + UxPlay native `video_hwnd` 能稳定显示。
-- UxPlay 自带 WebView2 overlay 只作为基线观察对象，用来记录视觉、状态、PIN 和按钮语义；不作为 NearCast UI 实现目标。
-
-细节 B 验收：
-
-- iPhone/macOS 能发现 NearCast AirPlay receiver。
-- 能连接并显示 1080p 镜像，至少连续运行 10 分钟无崩溃和明显资源泄漏。
-- 默认随机密码 toast 认证路径通过；`--airplay-password 1234` 和 `--airplay-pin 1234` 作为固定密码路径也能映射到 UxPlay `-pw 1234`。
-- 静音、停止投屏、断开重连、进程退出都能从日志判断阶段和结果。
-- AirPlay 卡顿、黑屏、断开能从日志看出发生在 discovery、RAOP、GStreamer、native HWND、video sink present 还是 control。
-
-细节 C（对应阶段 3 后置 Hosted 3G）：接入 NearCast hosted video HWND。
-
-- 由 NearCast 创建宿主窗口或 video child HWND，将 GStreamer `d3d11videosink` 通过 `GstVideoOverlay` 绑定到 NearCast 管理的 video HWND。
-- UxPlay/GStreamer 继续负责 AirPlay 协议、解密、解包、解码和 A/V sync。
-- NearCast 统一处理窗口生命周期：投屏开始显示窗口，投屏结束进入待机或隐藏窗口，退出时干净停止 runtime。
-- 不新增 AirPlay decoded-frame presenter，不走 shared texture，不把 decoded texture 接进 `MediaCore`。
-
-细节 C 验收：
-
-- NearCast hosted window 路径下，GStreamer `d3d11videosink` 能绑定到 NearCast 管理的 video HWND。
-- resize、全屏/恢复、DPI 缩放下视频区域正确，不拉伸变形，不残留黑屏。
-- 断开投屏后 GStreamer pipeline、video HWND 和相关窗口资源能释放或回到待机。
-- UxPlay native window 路径和 NearCast hosted video HWND 路径至少保留一个稳定 fallback。
-
-细节 D（对应主线 MVP 3A 到 UI 3F）：统一 HID/AirPlay 产品 UI，UVC 跟随后置 Render 3H 接入。
-
-- AirPlay native window 播放链路稳定后，先按阶段 3 的 UI 路线落地；hosted HWND 不再作为 UI 前置条件。
-- 先审计 UxPlay 稳定 UI 的窗口生命周期、控制条、PIN、状态提示、DPI 和性能影响。
-- 抽象 `CastUiState` / `CastUiCommand`，让 HID 和 AirPlay 先共用 UI 状态模型；UVC 在 Render 3H 后接入同一模型。
-- 使用 NearCast 原生 Win32/Direct2D/GDI 复刻 UxPlay 风格控制条、状态提示和 PIN 小窗，不引入 WebView2 overlay。
-- 先替换 HID product overlay，再接入 AirPlay UI；期间保留旧 UI 和 `--no-overlay` 回退。
-
-细节 D 验收：
-
-- AirPlay 和 HID 使用一致的 NearCast 窗口视觉和基础控制；UVC 在 Render 3H 后接入。
-- 静音按钮能控制 HID 本地静音和 AirPlay mirror audio；UVC 在 Render 3H 后补齐。
-- 停止按钮能停止当前投屏但不必退出整个进程。
-- PIN 小窗能跟随 UxPlay PIN required/accepted/hidden 事件正确显示和隐藏。
-- UI 接入后，AirPlay 原播放稳定性没有倒退。
-
-细节 E（对应主线 ControlPlane 4A 到 4C）：统一 NearCast WebSocket 控制面和流控策略。
-
-4A 已提前落地基础版，用于支持状态查询、事件和少量确定性控制。后续执行顺序仍然是：先硬化状态面和事件，再补确定性控制命令，最后才是 FlowController 和手动流控。
-
-- 在 NearCast 中新增统一 `ControlPlane`，对外提供 WebSocket JSON-RPC/status/event API，对内连接 HID、AirPlay、UVC 的 source adapter。
-- `cast.getStatus` 返回统一 `ControlSnapshot`，包括 source、receiver、session、client、PIN/auth、audio、window/UI、video、flow、lastError。
-- `cast.getPinCodeConfig` 暴露 AirPlay PIN/密码状态；明文只在本地调用且显式 `includeSensitive=true` 时返回。
-- `cast.subscribeEvents` 向外部软件推送 receiver ready、client connected/disconnected、PIN required/accepted/hidden、casting started/stopped、DNSSD advertising、error、flow policy changed。
-- 在 `ControlPlane` 下新增统一 `FlowController`，对上接 `cast.setRenderFps`、`cast.setFlowPolicy` 和自动压力策略，对下接 source-specific `FlowActuator`。
-- HID/AXTP actuator 映射到 `MediaCore` 的 target fps、queue limit、late drop、keyframe request 和 audio consume 策略。
-- AirPlay actuator 映射到 GStreamer queue/sink、native/hosted video HWND、NearCast native overlay 状态和接收端生命周期。
-- 保留 source 默认策略作为 fallback；统一控制面异常时可以回到 HID 当前策略或 UxPlay 默认策略。
-
-细节 E 验收：
-
-- 外部软件只通过 NearCast WebSocket API 就能获取当前投屏状态、client、PIN/auth、音频、窗口/UI、视频和 flow 状态。
-- AirPlay PIN required/accepted/hidden 能通过 status 和 event 两条路径对外可见。
-- 同一套 `cast.setMuted`、`cast.stopSession`、`cast.setWindowState` 能作用于 HID、UVC 和 AirPlay，unsupported/notApplicable 字段有结构化返回。
-- 同一套 `cast.setFlowPolicy` 能作用于 HID、UVC 和 AirPlay，unsupported/notApplicable 字段有结构化返回。
-- AirPlay 过载时优先通过 GStreamer queue/sink 的 leaky/drop/max-lateness 策略降压。
-
-细节 F（远期实验，对应主线阶段 6）：研究 encoded packet 级接管。
-
-- 只有在 AirPlay、hosted window、统一 UI 和统一 ControlPlane 都稳定后，才考虑让 UxPlay 输出 H.264/H.265/AAC/ALAC packet 给 NearCast。
-- 目标边界是 UxPlay core 只负责 AirPlay 协议、鉴权、解密、解包和 session；NearCast 负责 stream 管理、decode、buffer、clock、A/V sync、render、audio output。
-- 需要新增明确接口，例如 `onVideoPacket`、`onAudioPacket`、`onStreamFormatChanged`、`onSessionStateChanged`。
-- 这一步会把 GStreamer 的播放器职责逐步迁移到 NearCast，风险包括解码兼容性、音视频同步、jitter buffer、硬件加速选择和异常恢复。
-
-细节 F 验收：
-
-- encoded packet 路径能在实验参数下打开，不影响默认 native/hosted window 路径。
-- H.264 镜像视频能进入 NearCast 自己的 decoder/render 链路。
-- 音频格式、clock 映射和 A/V sync 有可观测指标。
+长期边界仍然是：短期保留 UxPlay/GStreamer 负责 AirPlay 解码、缓冲、clock 和 A/V sync；只有在 AirPlay、hosted window、统一 UI 和统一 ControlPlane 都稳定后，才研究 encoded packet 级接管。
 
 ## 九、通用诊断和性能工作
 
-### 8.1 日志策略
+### 9.1 日志策略
 
 日志要有用，但不能拖慢渲染。
 
@@ -1545,6 +1459,12 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - 每 5 秒定期 flush 一次。
 - 视频线程、音频线程不要同步刷盘。
 - 高频 stats 可以先聚合，再由低优先级线程写出。
+
+当前方向：
+
+- NearCast 继续保留自己的 `Log` 抽象、checkpoint 语义和 product/debug 分层，不把业务代码直接迁到第三方日志库。
+- 如果后续要引日志库，优先只把它当作 `Log` 的后端实现，而不是改变 NearCast 现有日志模型、flush 策略和 crash 诊断边界。
+- 强渲染路径优先保证可控性：日志级别、是否格式化、是否入队、是否 flush、是否允许丢弃低优先级日志，都由 NearCast 自己决定。
 
 需要覆盖的 checkpoint：
 
@@ -1566,7 +1486,34 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - stop 完成。
 - 崩溃 handler 触发。
 
-### 8.2 性能目标
+日志系统演进 roadmap：
+
+P0（先控噪声和热路径风险）：状态为已完成代码层，后续只做回归。
+
+- 已完成 HID product 日志治理：默认 product 模式不持续输出 routine `video STREAM` / `audio STREAM`，只保留异常相关 stream 日志；`--debug` 继续保留 stream trace。
+- 已完成 HID runtime stats 降频与条件触发：product 模式只在异常增量或 5 分钟摘要时输出，`--debug` 保持 1 秒一条。
+- 已完成 idle read-timeout 聚合：只输出 `started` / 低频 `summary` / `recovered`，不再在空闲期持续刷屏。
+- 已完成正式日志级别：`error` / `warn` / `info` / `debug` / `trace`，并让 `--debug` 直接提升到 debug 详细度。
+- 已完成日志队列容量上限和 dropped counter：默认 8192 行，优先丢弃低优先级 debug/trace，再丢 info；warn/error/checkpoint/crash/terminate 不丢，并在恢复后输出节流摘要。
+- 已完成首批热路径“先判断 level 再格式化”：`Log::Enabled(...)` 已提供，HID media trace/runtime stats 已迁移；后续触碰 render/audio/media 高频点时继续按这个模式迁移。
+
+P1（把日志从“能用”做成“长期可维护”）：状态为已完成代码层，后续随新日志点持续执行约定。
+
+- 已完成 category/source 维度：`general`、`app`、`hid`、`airplay`、`control`、`media`、`audio`、`render`、`network` 已进入 `LogCategory` 和日志前缀。
+- 已完成日志文件轮转和保留策略：默认单 segment 10 MiB，当前进程保留 5 个 segment，`Log::FilePath()` 返回 active segment。
+- 已完成普通异步日志、checkpoint、崩溃/terminate 日志的 sink/flush 语义分层：普通日志异步入队，checkpoint/crash/terminate 强 flush，shutdown drain 剩余队列。
+- 已形成轻量结构化字段约定：新增/触碰日志优先使用 `source=... session=... state=... reason=...` 风格；旧日志不做一次性批量改写。
+- 已开始落地“必须打的状态事件日志”基线：启动/退出、source 抢占、stream open/close、renderer start/stop/first frame、AirPlay session/PIN、ControlPlane listen/stop、drop/resync/seq gap/keyframe fail 等关键事件已有覆盖；后续补 AirPlay advertise 可靠状态事件和协议文档示例。
+
+P2（诊断产品化和后端可替换）：
+
+- 新增更细的 CLI 日志开关，例如 `--log-level`、`--log-category`、`--trace-stream`、`--trace-render`，避免长期滥用 `--debug`。
+- 让 ControlPlane 暴露日志运行状态，例如当前日志文件路径、日志级别、category filter、最近 dropped log lines 计数，方便远端调试。
+- 把适合机器读取的 drop/resync/seq gap/read-timeout/keyframe request 指标从纯字符串日志中逐步抽成 snapshot/metrics，日志继续保留事件语义。
+- 只有在现有 `Log` 的 rotation/sink/filter 成本开始明显高于收益时，才考虑把底层文件 sink 替换为第三方后端；优先候选是 `spdlog`，但仍保持 NearCast 自己的 `Log` API 和 checkpoint 语义。
+- 把日志、dump、版本、关键 runtime option、最后 checkpoint 关联进统一发布诊断闭环，降低 field issue 回收成本。
+
+### 9.2 性能目标
 
 短期目标：
 
@@ -1590,7 +1537,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - 自动根据压力调整 drop 策略。
 - 更清晰地区分 transport 卡顿、decode 卡顿和 render 卡顿。
 
-### 8.3 测试矩阵
+### 9.3 测试矩阵
 
 每个重要版本建议优先套在 HID streaming 主路径和 HID/AirPlay 交替抢占场景上测试。AirPlay 在 `AUTO` 依赖齐全时进入同一个 `build\Release\nearcast.exe`，旧 `build-airplay` 只作为兼容测试目录；UVC/UAC 只保留 self-test 和可选设备 smoke。
 
@@ -1614,7 +1561,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 
 - 每次 push 能构建 Windows x64 Release。
 - tag 发布能生成 zip。
-- zip 中包含 exe、pdb、README、ROADMAP、config、必要脚本。
+- 默认 zip 保持轻量：包含 exe、`Run-nearcast-Diagnostics.ps1`、`OPT_IN_OPTIONS.md`、`VERSION.txt` 和 runtime 依赖；symbols zip 单独携带 PDB。显式 `-IncludeDocs` 时只复制白名单文档到 `docs\`，其中包括 `docs\ROADMAP.MD`。
 - 版本号和 tag 对应清楚。
 - 重要版本保留性能对比记录。
 
@@ -1626,39 +1573,7 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - `--no-overlay` 启动路径测试。
 - 日志路径和 flush 策略测试。
 
-## 十一、优先级 backlog
-
-### P0：最优先
-
-- AirPlay mDNS/DNSSD 发现可靠性：持续 callback pump、advertising 状态面、自愈重发布、网络/Bonjour 变化监听、clean-machine Bonjour/mDNSResponder 验证。
-- HID/AirPlay 交替投屏隐私仲裁回归：AirPlay PIN required 不抢占 HID，`cast.sessionStarted` 后抢占；HID 抢占 AirPlay 时只 stop current session，不重启 runtime。
-- HID/AXTP product 长稳回归：1080p25 30 分钟、stop casting、ESC/window close、sender disconnect、NA20 热插拔、NT10 断流后窗口关闭并后台等待。
-- AirPlay 真机长稳回归：发现、连接、4 位数字 password、默认静音、stop/reconnect、10 分钟镜像播放、两台 iOS/macOS 交替投屏。
-- ControlPlane 4A 硬化：`cast.getStatus` 快照准确、`cast.statusChanged` 事件低频可靠、PIN/session/active source/DNSSD 状态可观测。
-- Release smoke：同一个 release ZIP 在干净 Windows 上验证 HID、AirPlay dependency runtime、Bonjour/mDNSResponder 状态和日志可诊断性。
-
-### P1：重要
-
-- AirPlay 原生 UI/PIN 小窗：接入 NearCast 原生 UI 状态模型，覆盖 mute、stop、fullscreen/windowed、PIN required/accepted/hidden。
-- `CastUiState` / `CastUiCommand` 抽象：从 HID product overlay 推广到 AirPlay native window，UVC 在 Render 3H 后接入。
-- ControlPlane 4B：补 `cast.setMuted`、`cast.setWindowState`、PIN policy/rotate 等确定性命令，保持 unsupported/notApplicable 结构化返回。
-- AirPlay dependency packaging 和 CI/release 文档继续收敛：依赖包校验、runtime 路径、诊断脚本、第三方许可。
-- Hosted 3G：UI 和 AirPlay native window 稳定后，把 GStreamer `d3d11videosink` 绑定到 NearCast 管理的 hosted video HWND，保留 native window fallback。
-- Render 3H：Hosted HWND 验证后，把 `SourceReaderD3D11Player` 的独立 D3D11 presenter 合并到 `MediaRenderHost`，旧路径只保留显式 fallback。
-
-### P2：后续增强
-
-- UVC/UAC 产品功能优先级仍只做 self-test 和可选设备 smoke，除非后续重新出现实际使用场景；render 合并属于共享基础设施工作，不再作为 UVC 功能扩展处理。
-- 增加更丰富的画面诊断视图或 debug overlay。
-- 在 `ControlPlane` 下抽象 `FlowPolicy`、`FlowSnapshot`、`FlowActuator`，让 HID、UVC、AirPlay 通过 source adapter 接入统一流控。
-- 阶段 4C 让 `cast.setRenderFps` 和 `cast.setFlowPolicy` 从 unsupported 进入可用状态，并让返回结果说明每个 source 支持、忽略或降级的控制项。
-- 增加关键帧请求防抖和计数。
-- 增加长时间运行的 handle/thread/memory 观察方法。
-- 阶段 1 到 5 稳定后，再研究 encoded packet 级接管，让 AirPlay 进入 NearCast 自己的 decode/render 链路。
-- 补齐 UVC/HID/AirPlay 共用的 `cast.*` 控制协议文档。
-- 在统一 `ControlPlane` / `FlowController` 稳定后，研究更自动化的压力自适应流控。
-
-## 十二、开放问题
+## 十一、开放问题
 
 这些问题后续需要边做边定。UI 方向已在阶段 3.6 收敛为：HID、UVC 和 AirPlay 共用 UI 状态模型，按 source 适配命令，产品视觉跟随 UxPlay 稳定 UI，技术实现保持 NearCast 原生路径。
 
@@ -1670,20 +1585,3 @@ AirPlay 模式会引入第三方依赖，必须在文档和发布包中明确：
 - Render 3H 首版应该优先复用 H.264 access-unit 进入 `MediaRenderHost`，还是先增加 external NV12 sample present 入口承接现有 SourceReader 输出？
 - AirPlay native/hosted window 阶段的 `FlowActuator` 首版应该优先控制 GStreamer queue leaky 策略、sink/window 生命周期，还是只暴露状态观测和 stop/mute/fullscreen 等确定能力？
 - UxPlay 的全局状态要拆到什么粒度，才能安全封装进 `AirPlayReceiverHost`？
-
-## 十三、建议的近期执行顺序
-
-建议接下来按这个顺序做：
-
-1. 复现并记录 AirPlay 搜不到服务的场景：同一台机器、同一网络、同一 release，保存完整 `nearcast-*.log`、诊断脚本输出、Bonjour/mDNSResponder service 状态。
-2. 实现 2.3.1 AirPlay mDNS/DNSSD 发现可靠性：持续 callback pump、advertising 状态快照、错误/冲突/重发布日志、network/Bonjour 变化 debounce。
-3. 把 DNSSD advertising 状态接入 `cast.getStatus` 和 `cast.statusChanged`，让外部软件能判断 AirPlay 是否真的在发布。
-4. 做 clean-machine AirPlay discovery 验证：区分 ZIP 内 `dnssd.dll`、Bonjour/mDNSResponder service 安装、网络防火墙/私有网络这些问题。
-5. 回归 HID/AirPlay product 隐私仲裁：AirPlay 密码弹窗阶段不踢 HID，sessionStarted 后踢 HID；HID 再来时 stop AirPlay current session。
-6. 回归 HID product/NA20/NT10：启动 receiving 自动续拉、NA20 拔插、NT10 断流、stop 后等待下一次 source event。
-7. 硬化 ControlPlane 4A：状态字段、事件节流、订阅客户端、错误返回、协议文档和 JSON 示例。
-8. 实现 AirPlay 原生 UI/PIN 小窗 3E，让 HID 和 AirPlay 的产品控制视觉与基础命令一致。
-9. 实现 ControlPlane 4B 的确定性命令：静音、窗口状态、PIN policy/rotate，保持 source capability 返回结构化。
-10. UI 和控制稳定后，再做 Hosted 3G：NearCast hosted AirPlay video HWND。
-11. Hosted HWND 稳定后，再做 Render 3H：UVC 渲染合并到 `MediaRenderHost`。
-12. 最后推进 ControlPlane 4C FlowController、自动压力策略和远期 encoded packet 级接管。

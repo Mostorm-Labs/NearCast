@@ -137,9 +137,10 @@ $featureRefs = $componentIds | ForEach-Object { "      <ComponentRef Id=""$_"" /
 
 $wxs = New-Object System.Collections.Generic.List[string]
 $wxs.Add('<?xml version="1.0" encoding="UTF-8"?>')
-$wxs.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">')
+$wxs.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">')
 $wxs.Add(('  <Package Name="{0}" Manufacturer="{1}" Version="{2}" UpgradeCode="{3}" Scope="perMachine">' -f (Escape-Xml $ProductName), (Escape-Xml $Manufacturer), $msiVersion, $UpgradeCode))
 $wxs.Add('    <MajorUpgrade DowngradeErrorMessage="A newer version of NearCast is already installed." />')
+$wxs.Add('    <util:CloseApplication Id="CloseNearCastBeforeInstall" Target="nearcast.exe" Description="NearCast" CloseMessage="yes" ElevatedCloseMessage="yes" TerminateProcess="1" Timeout="10" RebootPrompt="no" />')
 $wxs.Add('    <MediaTemplate EmbedCab="yes" />')
 $wxs.Add('    <StandardDirectory Id="ProgramFiles64Folder">')
 $wxs.Add('      <Directory Id="INSTALLFOLDER" Name="NearCast">')
@@ -177,7 +178,7 @@ if (-not $wix) {
     throw "wix.exe was not found. Install WiX Toolset with: dotnet tool install --global wix"
 }
 
-& $wix.Source build $wxsPath -arch x64 -out $msiPath
+& $wix.Source build $wxsPath -arch x64 -ext WixToolset.Util.wixext -out $msiPath
 if ($LASTEXITCODE -ne 0) {
     throw "WiX build failed with exit code $LASTEXITCODE"
 }

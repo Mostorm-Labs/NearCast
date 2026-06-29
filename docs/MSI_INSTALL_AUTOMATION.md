@@ -1,13 +1,12 @@
-# NearCast MSI Install Automation
+# NearCast MSI 安装自动化说明
 
-`scripts\Install-NearCastMsi.ps1` is the CI/operator wrapper around `msiexec`.
-It resolves paths, handles optional elevation, monitors MSI progress, writes a
-verbose MSI log, writes a JSON result file, and validates the installed
-`nearcast.exe` version after MSI exits.
+`scripts\Install-NearCastMsi.ps1` 是面向 CI 和运维集成的 MSI 安装包装脚本。它封装了 `msiexec` 调用，负责解析绝对路径、处理可选提权、监控 MSI 安装过程、写入详细 MSI 日志、输出 JSON 结果文件，并在 MSI 退出后校验安装目录中的 `nearcast.exe` 版本。
 
-## CI Usage
+这份脚本只放在源码仓库中，当前不随 NearCast 发布主包一起分发。
 
-Run from an elevated PowerShell session:
+## CI 调用
+
+CI 环境建议在已经提权的 PowerShell 会话中执行：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `
@@ -19,13 +18,11 @@ powershell -NoProfile -ExecutionPolicy Bypass `
   -JsonOnly
 ```
 
-CI should treat `success: true` in the JSON result as the business success
-condition. A plain MSI exit code of `0` is not enough by itself; the wrapper also
-checks the installed executable version.
+CI 不应只根据 `msiexec` 返回 `0` 判断安装成功。业务成功条件应以 JSON 结果中的 `success: true` 为准，因为脚本还会额外检查安装后的 `nearcast.exe` 版本是否符合预期。
 
-## Operator Usage With UAC
+## 运维交互提权
 
-For an interactive desktop session, add `-Elevate` to request UAC elevation:
+如果是在有桌面的交互式运维环境中执行，可以添加 `-Elevate` 让脚本通过 UAC 请求管理员权限：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `
@@ -35,32 +32,67 @@ powershell -NoProfile -ExecutionPolicy Bypass `
   -Elevate
 ```
 
-If the UAC prompt is cancelled, the script exits with `740` and reports
-`UserCancelledOrElevationFailed`.
+如果用户取消 UAC 授权，脚本会以退出码 `740` 结束，并在 JSON 中返回 `UserCancelledOrElevationFailed`。
 
-## Exit Codes
+## 提权和窗口行为
 
-- `0`: install succeeded and installed `nearcast.exe` passed version validation.
-- `2`: MSI reported success or reboot-required, but post-install validation failed.
-- `3`: invalid arguments, such as a missing MSI path.
-- `740`: elevation is required, missing, cancelled, or failed.
-- Other non-zero values are the original `msiexec` exit code when possible.
-- `3010` from MSI is treated as success only when validation passes; JSON sets
-  `rebootRequired: true`.
+`-Elevate` 适合人工运维场景，不适合无人值守的 CI 或上位机自动化集成。
 
-## Result Fields
+当脚本在非管理员 PowerShell 中使用 `-Elevate` 时，Windows 会通过 UAC 启动一个新的 elevated PowerShell 进程。这个过程中可能出现 UAC 授权窗口，也可能短暂出现新的 PowerShell 窗口。这是 Windows 提权模型的正常行为，脚本不能在普通权限进程内静默绕过。
 
-Important JSON fields:
+如果上位机或服务代码中调用该脚本，推荐调用方进程本身已经以管理员权限运行，然后不要传 `-Elevate`。这种模式下脚本会在当前进程链路中执行，内部启动的 `msiexec` 使用隐藏窗口，调用方可以通过 stdout、`-ResultPath` 和退出码接收结果。
 
-- `success`: final business success flag.
-- `reason`: normalized reason, for example `Success`,
-  `ElevationRequired`, `NearCastExeWasNotReplaced`,
-  `InstallCompletedButValidationFailed`, or `MsiExecFailed`.
-- `msiexecExitCode`: raw Windows Installer process exit code.
-- `logSummary.nearcastFileDecision`: MSI decision for the main executable, such
-  as `To be installed; Won't patch; No existing file`.
-- `installedExe.productVersion` / `installedExe.fileVersion`: installed file
-  version resource.
-- `validation.versionMatched`: whether installed `nearcast.exe` matched
-  `-ExpectedVersion` or the MSI product version found in the log.
+推荐的自动化模型：
 
+```text
+上位机/服务进程已具备管理员权限
+  -> powershell.exe -NoProfile -ExecutionPolicy Bypass -File Install-NearCastMsi.ps1 ... -JsonOnly
+  -> 读取 stdout JSON / result.json / exit code
+```
+
+不推荐的自动化模型：
+
+```text
+普通权限进程
+  -> Install-NearCastMsi.ps1 -Elevate
+  -> 依赖交互式 UAC
+```
+
+如果从 C#、C++、Node.js 等代码中调用，请使用隐藏窗口和输出重定向，例如等价于 `CreateNoWindow=true`、`UseShellExecute=false`、重定向 stdout/stderr。不要在服务进程中依赖 `-Elevate`，因为 Windows 服务通常运行在 Session 0，无法可靠完成交互式 UAC。
+
+## 退出码
+
+- `0`：安装成功，并且安装后的 `nearcast.exe` 通过版本校验。
+- `2`：MSI 返回成功或需要重启，但安装后版本校验失败。
+- `3`：参数错误，例如 MSI 路径不存在。
+- `740`：需要提权、权限不足、UAC 被取消或提权失败。
+- 其它非零值：优先保留原始 `msiexec` 退出码。
+- `3010`：MSI 表示需要重启；只有版本校验也通过时才按成功处理，JSON 中会设置 `rebootRequired: true`。
+
+## JSON 结果字段
+
+上位机或 CI 重点读取这些字段：
+
+- `success`：最终业务成功标记。
+- `reason`：归一化原因，例如 `Success`、`ElevationRequired`、`NearCastExeWasNotReplaced`、`InstallCompletedButValidationFailed`、`MsiExecFailed`。
+- `msiexecExitCode`：原始 Windows Installer 进程退出码。
+- `logSummary.nearcastFileDecision`：MSI 对主程序文件的处理决策，例如 `To be installed; Won't patch; No existing file`。
+- `installedExe.productVersion` / `installedExe.fileVersion`：安装后 `nearcast.exe` 的 Windows 版本资源。
+- `validation.versionMatched`：安装后的 `nearcast.exe` 是否匹配 `-ExpectedVersion`，或者是否匹配安装日志中解析出的 MSI 产品版本。
+
+## 常见失败原因
+
+- `ElevationRequired`：当前 PowerShell 不是管理员，且没有传入 `-Elevate`。
+- `UserCancelledOrElevationFailed`：请求 UAC 提权时被用户取消，或系统拒绝提权。
+- `NearCastExeWasNotReplaced`：MSI 日志显示主程序没有被覆盖，需要查看 `logSummary.nearcastFileDecision`。
+- `InstallCompletedButValidationFailed`：MSI 流程成功，但安装目录中的 `nearcast.exe` 版本不符合预期。
+- `AnotherInstallInProgress`：系统中已有其它 Windows Installer 安装任务正在运行。
+
+## 推荐判断逻辑
+
+上位机推荐按以下顺序判断：
+
+1. 读取脚本退出码；非 `0` 时进入失败处理。
+2. 解析 `-ResultPath` 指向的 JSON 文件，或者直接解析脚本 stdout。
+3. 只有 `success` 为 `true` 才认为安装业务成功。
+4. 失败时展示 `reason`、`error`、`msiexecExitCode` 和 `logSummary.failureLines`。

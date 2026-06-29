@@ -1,0 +1,29 @@
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @NEARCAST_RC_FILE_VERSION@
+ PRODUCTVERSION @NEARCAST_RC_PRODUCT_VERSION@
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "MostormLabs\0"
+            VALUE "FileDescription", "NearCast receiver runtime\0"
+            VALUE "FileVersion", "@NEARCAST_RC_FILE_VERSION_STRING@\0"
+            VALUE "InternalName", "nearcast.exe\0"
+            VALUE "OriginalFilename", "nearcast.exe\0"
+            VALUE "ProductName", "NearCast\0"
+            VALUE "ProductVersion", "@NEARCAST_RC_STRING_VERSION@\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

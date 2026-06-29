@@ -131,6 +131,7 @@ $msiPath = Join-Path $OutputRoot ("NearCast-{0}-windows-x64.msi" -f $safeVersion
 
 $componentIds = New-Object System.Collections.Generic.List[string]
 $directoryXml = Write-DirectoryXml -DirectoryPath $PackageRootFull -DirectoryId "INSTALLFOLDER" -Indent 8 -ComponentIds $componentIds
+$componentIds.Add("cmp_RemoveLegacyNearCastExe")
 $componentIds.Add("cmp_StartMenuShortcut")
 
 $featureRefs = $componentIds | ForEach-Object { "      <ComponentRef Id=""$_"" />" }
@@ -150,6 +151,10 @@ $wxs.Add('      <Directory Id="INSTALLFOLDER" Name="NearCast">')
 foreach ($line in $directoryXml) {
     $wxs.Add($line)
 }
+$wxs.Add('        <Component Id="cmp_RemoveLegacyNearCastExe" Guid="*">')
+$wxs.Add('          <RemoveFile Id="RemoveLegacyNearCastExe" Name="nearcast.exe" On="install" />')
+$wxs.Add('          <RegistryValue Root="HKLM" Key="Software\NearCast" Name="LegacyExeCleanup" Type="integer" Value="1" KeyPath="yes" />')
+$wxs.Add('        </Component>')
 $wxs.Add('      </Directory>')
 $wxs.Add('    </StandardDirectory>')
 $wxs.Add('    <StandardDirectory Id="ProgramMenuFolder">')

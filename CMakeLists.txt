@@ -4,7 +4,7 @@ if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
 endif()
 
-project(nearcast LANGUAGES C CXX)
+project(nearcast LANGUAGES C CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "nearcast is a Windows-only PoC. Configure it on Windows 10/11 with Visual Studio 2022.")
@@ -35,6 +35,28 @@ execute_process(
 if(NOT NEARCAST_VERSION)
     set(NEARCAST_VERSION "unknown")
 endif()
+
+set(NEARCAST_VERSION_MAJOR 0)
+set(NEARCAST_VERSION_MINOR 1)
+set(NEARCAST_VERSION_PATCH 0)
+set(NEARCAST_VERSION_BUILD 0)
+if(NEARCAST_VERSION MATCHES "^[vV]?([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+    set(NEARCAST_VERSION_MAJOR "${CMAKE_MATCH_1}")
+    set(NEARCAST_VERSION_MINOR "${CMAKE_MATCH_2}")
+    set(NEARCAST_VERSION_PATCH "${CMAKE_MATCH_3}")
+elseif(NEARCAST_VERSION MATCHES "([0-9]+)")
+    set(NEARCAST_VERSION_MAJOR "${CMAKE_MATCH_1}")
+endif()
+set(NEARCAST_RC_FILE_VERSION "${NEARCAST_VERSION_MAJOR},${NEARCAST_VERSION_MINOR},${NEARCAST_VERSION_PATCH},${NEARCAST_VERSION_BUILD}")
+set(NEARCAST_RC_PRODUCT_VERSION "${NEARCAST_RC_FILE_VERSION}")
+set(NEARCAST_RC_FILE_VERSION_STRING "${NEARCAST_VERSION_MAJOR}.${NEARCAST_VERSION_MINOR}.${NEARCAST_VERSION_PATCH}.${NEARCAST_VERSION_BUILD}")
+set(NEARCAST_RC_STRING_VERSION "${NEARCAST_VERSION}")
+
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/nearcast.rc.in
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/nearcast.rc
+    @ONLY
+)
 
 string(TIMESTAMP NEARCAST_BUILD_TIME_UTC "%Y-%m-%dT%H:%M:%SZ" UTC)
 
@@ -339,6 +361,7 @@ add_executable(nearcast WIN32
     src/video/SelfTestVideoPlayer.cpp
     src/audio/WasapiPcmRelay.cpp
     src/ui/OverlayControls.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/nearcast.rc
 )
 
 target_compile_features(nearcast PRIVATE cxx_std_17)

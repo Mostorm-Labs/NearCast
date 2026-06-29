@@ -128,20 +128,6 @@ jobs:
             -OutputRoot dist `
             -Version "${{ github.ref_name }}"
 
-      - name: Upload MSI to Mosapi CMS
-        uses: Mostorm-Labs/mosapi-action@v1.0.0
-        with:
-          token: ${{ secrets.MOSAPI_TOKEN }}
-          folder-id: ${{ env.MOSAPI_FOLDER_ID }}
-          product-id: ${{ env.MOSAPI_PRODUCT_ID }}
-          version: ${{ github.ref_name }}
-          product-slug: ${{ env.MOSAPI_PRODUCT_SLUG }}
-          project-name: NearCast
-          wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}
-          artifacts: |
-            dist/NearCast-*-windows-x64.msi
-            dist/NearCast-*-windows-x64.msi.sha256
-
       - name: Check formatting
         run: |
           $ErrorActionPreference = "Stop"
@@ -155,5 +141,40 @@ jobs:
             dist/NearCast-${{ github.ref_name }}-windows-x64.zip.sha256
             dist/NearCast-${{ github.ref_name }}-windows-x64-symbols.zip
             dist/NearCast-${{ github.ref_name }}-windows-x64-symbols.zip.sha256
+            dist/NearCast-*-windows-x64.msi
+            dist/NearCast-*-windows-x64.msi.sha256
+
+  upload_msi_to_mosapi:
+    name: Upload Windows MSI To Mosapi CMS
+    runs-on: ubuntu-latest
+    needs: release
+
+    steps:
+      - name: Download MSI release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "NearCast-*-windows-x64.msi" \
+            --pattern "NearCast-*-windows-x64.msi.sha256" \
+            --dir dist
+          ls -la dist
+          test -n "$(find dist -maxdepth 1 -name 'NearCast-*-windows-x64.msi' -print -quit)"
+          test -n "$(find dist -maxdepth 1 -name 'NearCast-*-windows-x64.msi.sha256' -print -quit)"
+
+      - name: Upload MSI to Mosapi CMS
+        uses: Mostorm-Labs/mosapi-action@v1.0.0
+        with:
+          token: ${{ secrets.MOSAPI_TOKEN }}
+          folder-id: ${{ env.MOSAPI_FOLDER_ID }}
+          product-id: ${{ env.MOSAPI_PRODUCT_ID }}
+          version: ${{ github.ref_name }}
+          product-slug: ${{ env.MOSAPI_PRODUCT_SLUG }}
+          project-name: NearCast
+          wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}
+          artifacts: |
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256

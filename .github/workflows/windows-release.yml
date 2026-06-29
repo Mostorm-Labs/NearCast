@@ -13,6 +13,9 @@ env:
   NEARCAST_AIRPLAY_DEPS_SHA256: ${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
   NEARCAST_AIRPLAY_DEPS_TOKEN: ${{ secrets.NEARCAST_AIRPLAY_DEPS_TOKEN }}
   GITHUB_TOKEN: ${{ github.token }}
+  MOSAPI_FOLDER_ID: "546"
+  MOSAPI_PRODUCT_ID: "626"
+  MOSAPI_PRODUCT_SLUG: nearcast-rx-windows
 
 jobs:
   release:
@@ -124,6 +127,20 @@ jobs:
             -PackageRoot "dist\NearCast-${{ github.ref_name }}-windows-x64" `
             -OutputRoot dist `
             -Version "${{ github.ref_name }}"
+
+      - name: Upload MSI to Mosapi CMS
+        uses: Mostorm-Labs/mosapi-action@v1.0.0
+        with:
+          token: ${{ secrets.MOSAPI_TOKEN }}
+          folder-id: ${{ env.MOSAPI_FOLDER_ID }}
+          product-id: ${{ env.MOSAPI_PRODUCT_ID }}
+          version: ${{ github.ref_name }}
+          product-slug: ${{ env.MOSAPI_PRODUCT_SLUG }}
+          project-name: NearCast
+          wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}
+          artifacts: |
+            dist/NearCast-*-windows-x64.msi
+            dist/NearCast-*-windows-x64.msi.sha256
 
       - name: Check formatting
         run: |

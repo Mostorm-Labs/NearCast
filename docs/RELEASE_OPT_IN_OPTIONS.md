@@ -14,20 +14,24 @@
 
 ## 2. 静默安装和升级
 
-MSI 支持标准 Windows Installer 静默安装。运维或 CI 可以使用：
+MSI 支持标准 Windows Installer 静默安装。运维或 CI 建议先把 MSI 和日志路径解析成绝对路径，再调用 `msiexec`：
 
 ```powershell
-msiexec /i .\NearCast-0.1.34-windows-x64.msi /qn /norestart /L*V .\nearcast-upgrade.log
+$msi = (Resolve-Path .\NearCast-0.1.40-windows-x64.msi).Path
+$log = Join-Path (Get-Location) "nearcast-upgrade.log"
+msiexec /i $msi /qn /norestart /L*V $log
 ```
 
-从包含新版本 MSI 的目录执行时，把文件名替换成当前版本即可。`/qn` 表示无界面，`/norestart` 表示安装器不主动重启系统，`/L*V` 会写详细安装日志。
+从包含新版本 MSI 的目录执行时，把文件名替换成当前版本即可。`/qn` 表示无界面，`/norestart` 表示安装器不主动重启系统，`/L*V` 会写详细安装日志。避免直接把 `.\xxx.msi` 传给 `msiexec`；Windows Installer service 可能在服务端执行阶段重新解析相对路径，导致路径错误。
 
 当前 MSI 会在安装、升级或卸载前处理正在运行的 `nearcast.exe`：先发送关闭消息，最多等待约 10 秒；如果进程仍未退出，安装器会终止它，以避免静默升级卡在文件占用状态。
 
 静默卸载：
 
 ```powershell
-msiexec /x .\NearCast-0.1.34-windows-x64.msi /qn /norestart /L*V .\nearcast-uninstall.log
+$msi = (Resolve-Path .\NearCast-0.1.40-windows-x64.msi).Path
+$log = Join-Path (Get-Location) "nearcast-uninstall.log"
+msiexec /x $msi /qn /norestart /L*V $log
 ```
 
 ## 3. 通用诊断启动命令

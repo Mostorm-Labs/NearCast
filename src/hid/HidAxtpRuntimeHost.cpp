@@ -417,6 +417,7 @@ constexpr GUID kGuidDeviceInterfaceHid = {
 constexpr auto kProductStatsSummaryInterval = std::chrono::minutes(5);
 constexpr auto kProductStatsCheckInterval = std::chrono::seconds(5);
 constexpr auto kIdleReadTimeoutSummaryInterval = std::chrono::minutes(5);
+constexpr auto kAutoKeyFrameFailureBackoff = std::chrono::seconds(10);
 constexpr auto kSilentAudioRecoveryGrace = std::chrono::seconds(8);
 constexpr auto kSilentAudioRecoveryCooldown = std::chrono::seconds(20);
 
@@ -486,6 +487,7 @@ struct HidAxtpRuntimeHost::Impl {
         std::uint64_t disconnectCleanups = 0;
         std::uint64_t openFailures = 0;
         std::uint64_t openSuccesses = 0;
+        std::uint64_t reconnects = 0;
         std::uint64_t readErrors = 0;
         std::uint64_t writeErrors = 0;
         std::uint64_t readTimeouts = 0;
@@ -526,6 +528,8 @@ struct HidAxtpRuntimeHost::Impl {
             ++deviceHealth.openFailures;
         } else if (kind == "open-ok") {
             ++deviceHealth.openSuccesses;
+        } else if (kind == "reconnect") {
+            ++deviceHealth.reconnects;
         } else if (kind == "read-error") {
             ++deviceHealth.readErrors;
         } else if (kind == "write-error") {
@@ -901,7 +905,11 @@ struct HidAxtpRuntimeHost::Impl {
                      << " message=" << trace.message;
                 LogUtf8(line.str());
             }
-            RequestNa20DisconnectCleanup("hid-read-error");
+            if (IsNa20ReconnectPending()) {
+                LogUtf8("HID trace read-error folded into pending NA20 reconnect");
+            } else {
+                RequestNa20DisconnectCleanup("hid-read-error");
+            }
             break;
         }
         case axtp::HidReportTraceKind::WriteError: {
@@ -914,7 +922,7 @@ struct HidAxtpRuntimeHost::Impl {
                      << " message=" << trace.message;
                 LogUtf8(line.str());
             }
-            RequestNa20DisconnectCleanup("hid-write-error");
+            RequestNa20Reconnect("hid-write-error");
             break;
         }
         case axtp::HidReportTraceKind::DroppedReportId: {
@@ -1046,6 +1054,37 @@ struct HidAxtpRuntimeHost::Impl {
         LogUtf8("HID NA20 arrival requested reason=" + std::string(reason));
     }
 
+    void RequestNa20Reconnect(std::string_view reason)
+    {
+        if (!initialized || shutdownStarted.load() || stopRequested.load()) {
+            return;
+        }
+        bool clearedReadErrorDisconnect = false;
+        {
+            std::lock_guard<std::mutex> lock(deviceEventMutex);
+            if (na20DisconnectRequested && na20DisconnectReason == "hid-read-error") {
+                na20DisconnectRequested = false;
+                na20DisconnectReason.clear();
+                clearedReadErrorDisconnect = true;
+            }
+            if (na20ReconnectRequested) {
+                return;
+            }
+            na20ReconnectRequested = true;
+            na20ReconnectReason = std::string(reason);
+        }
+        if (clearedReadErrorDisconnect) {
+            LogUtf8("HID NA20 reconnect superseded pending read-error cleanup");
+        }
+        LogUtf8("HID NA20 reconnect requested reason=" + std::string(reason));
+    }
+
+    bool IsNa20ReconnectPending()
+    {
+        std::lock_guard<std::mutex> lock(deviceEventMutex);
+        return na20ReconnectRequested;
+    }
+
     void CleanupNa20Session(std::string_view reason)
     {
         const std::string reasonText(reason);
@@ -1092,6 +1131,54 @@ struct HidAxtpRuntimeHost::Impl {
             na20DisconnectReason.clear();
         }
         CleanupNa20Session(reason);
+        return true;
+    }
+
+    bool HandleNa20ReconnectRequest()
+    {
+        std::string reason;
+        {
+            std::lock_guard<std::mutex> lock(deviceEventMutex);
+            if (!na20ReconnectRequested) {
+                return false;
+            }
+            reason = na20ReconnectReason.empty() ? "na20-reconnect" : na20ReconnectReason;
+            na20ReconnectRequested = false;
+            na20ReconnectReason.clear();
+        }
+
+        RecordDeviceEvent("reconnect", reason);
+        LogUtf8("HID reconnecting NA20 session reason=" + reason);
+        SetState(HidRuntimeState::Stopping, "na20 reconnect reason=" + reason);
+
+        if (pullCoordinator) {
+            pullCoordinator->clearAll(reason);
+        }
+        CloseActiveStreamsLocal(reason);
+        mediaCore.flush();
+        mediaCore.setMuted(true);
+
+        if (transport && transport->isOpen()) {
+            transport->close();
+        }
+        transport.reset();
+        ResetProtocolSessionObjects();
+        lastRuntimeStats = {};
+        hasLastAutoKeyFrameRequest = false;
+        suppressAutoKeyFrameUntil = std::chrono::steady_clock::now() + kAutoKeyFrameFailureBackoff;
+        autoKeyFrameUnsupported = false;
+        mediaCore.setStatusText("Reconnecting NA20 HID session...");
+
+        if (ProductMode()) {
+            mediaCore.setRendererAutoStartEnabled(false);
+        }
+
+        if (!TryOpenNa20Session(reason, SourceProbeMode::AllowPull)) {
+            LogUtf8("HID NA20 reconnect open failed reason=" + reason);
+            return true;
+        }
+
+        LogUtf8("HID NA20 reconnect completed reason=" + reason);
         return true;
     }
 
@@ -1425,6 +1512,7 @@ struct HidAxtpRuntimeHost::Impl {
             {"hidDisconnectCleanups", deviceHealth.disconnectCleanups},
             {"hidOpenFailures", deviceHealth.openFailures},
             {"hidOpenSuccesses", deviceHealth.openSuccesses},
+            {"hidReconnects", deviceHealth.reconnects},
             {"hidReadErrors", deviceHealth.readErrors},
             {"hidWriteErrors", deviceHealth.writeErrors},
             {"hidReadTimeouts", deviceHealth.readTimeouts},
@@ -1480,6 +1568,7 @@ struct HidAxtpRuntimeHost::Impl {
              << "\niface  " << health.hotplugRemovals
              << "/" << health.hotplugArrivals
              << "\nclean  " << health.disconnectCleanups
+             << "\nreconn " << health.reconnects
              << "\nhiderr r/w/t/id " << health.readErrors
              << "/" << health.writeErrors
              << "/" << health.readTimeouts
@@ -1688,9 +1777,9 @@ struct HidAxtpRuntimeHost::Impl {
         const auto readErrorDelta = std::max(
             DeltaCounter(current.hid.readErrors, lastRuntimeStats.hid.readErrors),
             DeltaCounter(current.traceReadErrors, lastRuntimeStats.traceReadErrors));
-        const auto writeErrorDelta = std::max(
-            DeltaCounter(current.hid.writeErrors, lastRuntimeStats.hid.writeErrors),
-            DeltaCounter(current.traceWriteErrors, lastRuntimeStats.traceWriteErrors));
+        const auto writeErrorDelta =
+            std::max(DeltaCounter(current.hid.writeErrors, lastRuntimeStats.hid.writeErrors),
+                DeltaCounter(current.traceWriteErrors, lastRuntimeStats.traceWriteErrors));
         const auto droppedReportIdDelta = std::max(
             DeltaCounter(current.hid.droppedReportId, lastRuntimeStats.hid.droppedReportId),
             DeltaCounter(current.traceDroppedReportIds, lastRuntimeStats.traceDroppedReportIds));
@@ -1733,7 +1822,7 @@ struct HidAxtpRuntimeHost::Impl {
              << " hidQueued=" << current.hid.queuedReports
              << " hidDroppedReportId/s=" << PerSecond(DeltaCounter(current.hid.droppedReportId, lastRuntimeStats.hid.droppedReportId), elapsedSeconds)
              << " hidReadErr/s=" << PerSecond(DeltaCounter(current.hid.readErrors, lastRuntimeStats.hid.readErrors), elapsedSeconds)
-             << " hidWriteErr/s=" << PerSecond(DeltaCounter(current.hid.writeErrors, lastRuntimeStats.hid.writeErrors), elapsedSeconds)
+             << " hidWriteErr/s=" << PerSecond(writeErrorDelta, elapsedSeconds)
              << " hidTimeout/s=" << PerSecond(DeltaCounter(current.readTimeouts, lastRuntimeStats.readTimeouts), elapsedSeconds)
              << " anomalyDelta drop/resync/seqGap/unknown/readErr/writeErr/reportId/keyframeFail="
              << videoDropDelta << "/"
@@ -1794,6 +1883,11 @@ struct HidAxtpRuntimeHost::Impl {
             return;
         }
 
+        if (suppressAutoKeyFrameUntil.time_since_epoch().count() != 0 && now < suppressAutoKeyFrameUntil) {
+            LogUtf8("HID auto keyframe skipped by failure backoff dropDelta=" + std::to_string(videoDropDelta));
+            return;
+        }
+
         if (hasLastAutoKeyFrameRequest && now - lastAutoKeyFrameRequest < kKeyFrameDebounce) {
             LogUtf8("HID auto keyframe skipped by debounce dropDelta=" + std::to_string(videoDropDelta));
             return;
@@ -1817,6 +1911,15 @@ struct HidAxtpRuntimeHost::Impl {
             }
             LogUtf8("HID auto keyframe failed reason=drop-burst dropDelta=" +
                 std::to_string(videoDropDelta) + " status=" + ErrorName(result.status));
+            if (result.status == axtp::ErrorCode::RpcResponseTimeout ||
+                result.status == axtp::ErrorCode::Timeout) {
+                suppressAutoKeyFrameUntil = std::chrono::steady_clock::now() + kAutoKeyFrameFailureBackoff;
+                LogUtf8("HID auto keyframe backoff armed reason=" +
+                    std::string(ErrorName(result.status)) +
+                    " durationMs=" +
+                    std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        kAutoKeyFrameFailureBackoff).count()));
+            }
         }
     }
 
@@ -1952,6 +2055,7 @@ struct HidAxtpRuntimeHost::Impl {
         autoKeyFrameFailures = 0;
         autoKeyFrameUnsupported = false;
         hasLastAutoKeyFrameRequest = false;
+        suppressAutoKeyFrameUntil = {};
         lastHidDrainPasses = 1;
         maxObservedHidDrainPasses = 1;
         lastHidBacklogCatchUp = {};
@@ -2125,6 +2229,7 @@ struct HidAxtpRuntimeHost::Impl {
             HandlePrivacyProtocolClose();
             HandleControlKeyFrameRequest();
             HandleNa20DisconnectRequest();
+            HandleNa20ReconnectRequest();
             HandleNa20ArrivalRequest();
             PollHidAdaptive();
             PollWebSocket();
@@ -3120,6 +3225,7 @@ struct HidAxtpRuntimeHost::Impl {
     std::chrono::steady_clock::time_point nextProductStatsSummary;
     bool hasLastAutoKeyFrameRequest = false;
     std::chrono::steady_clock::time_point lastAutoKeyFrameRequest;
+    std::chrono::steady_clock::time_point suppressAutoKeyFrameUntil;
     std::uint64_t autoKeyFrameRequests = 0;
     std::uint64_t autoKeyFrameFailures = 0;
     std::uint64_t controlKeyFrameRequests = 0;
@@ -3144,6 +3250,8 @@ struct HidAxtpRuntimeHost::Impl {
     std::mutex deviceEventMutex;
     bool na20DisconnectRequested = false;
     std::string na20DisconnectReason;
+    bool na20ReconnectRequested = false;
+    std::string na20ReconnectReason;
     bool na20ArrivalRequested = false;
     std::string na20ArrivalReason;
     HWND hotplugWindow = nullptr;

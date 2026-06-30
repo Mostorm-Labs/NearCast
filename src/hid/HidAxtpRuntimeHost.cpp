@@ -1251,7 +1251,7 @@ struct HidAxtpRuntimeHost::Impl {
     {
         const auto coreStats = mediaCore.stats();
         const auto flowOptions = mediaCore.flowOptions();
-        const auto videoQueueLimitFrames = flowOptions.maxVideoFrames;
+        const auto videoQueueLimitFrames = mediaCore.maxVideoFrames();
         axtp::mediahost::MediaStreamStats streamStats;
         if (registry) {
             streamStats = registry->stats();
@@ -1274,7 +1274,6 @@ struct HidAxtpRuntimeHost::Impl {
             {"videoQueueDepth", coreStats.maxVideoQueueFrames},
             {"videoQueueLimitFrames", videoQueueLimitFrames},
             {"maxQueueLatencyMs", flowOptions.maxQueueLatencyMs},
-            {"catchUpTriggerMs", flowOptions.catchUpTriggerMs},
             {"catchUpRecoveryBufferMs", flowOptions.catchUpRecoveryBufferMs},
             {"queueLatencyMs", coreStats.queueLatencyMs},
             {"frontLateMs", coreStats.frontLateMs},
@@ -1323,9 +1322,10 @@ struct HidAxtpRuntimeHost::Impl {
     void UpdateFlowStatsOverlay(const MediaCoreStats& coreStats)
     {
         const auto flowOptions = mediaCore.flowOptions();
+        const auto videoQueueLimitFrames = mediaCore.maxVideoFrames();
         std::ostringstream text;
         text << "queue  " << coreStats.currentVideoQueueFrames
-             << "/" << flowOptions.maxVideoFrames
+             << "/" << videoQueueLimitFrames
              << " max " << coreStats.maxVideoQueueFrames
              << "\nlat    q/f/s " << coreStats.queueLatencyMs
              << "/" << coreStats.frontLateMs
@@ -1382,6 +1382,7 @@ struct HidAxtpRuntimeHost::Impl {
         auto nextOptions = mediaCore.flowOptions();
         const auto previousOptions = nextOptions;
         const auto previousFps = mediaCore.maxVideoPresentFps();
+        const auto previousEffectiveMaxVideoFrames = mediaCore.maxVideoFrames();
         std::uint32_t nextFps = previousFps;
 
         if (params.contains("mode")) {
@@ -1431,18 +1432,18 @@ struct HidAxtpRuntimeHost::Impl {
         if (auto error = applyU32("maxVideoFrames", kMaxVideoFrames, nextOptions.maxVideoFrames)) {
             return *error;
         }
-        if (auto error = applyU32("maxQueueLatencyMs", kMaxLatencyMs, nextOptions.maxQueueLatencyMs)) {
+        if (auto error = applyU32("catchUpTriggerMs", kMaxLatencyMs, nextOptions.maxQueueLatencyMs)) {
             return *error;
         }
-        if (auto error = applyU32("catchUpTriggerMs", kMaxLatencyMs, nextOptions.catchUpTriggerMs)) {
+        if (auto error = applyU32("maxQueueLatencyMs", kMaxLatencyMs, nextOptions.maxQueueLatencyMs)) {
             return *error;
         }
         if (auto error = applyU32("catchUpRecoveryBufferMs", kMaxRecoveryMs, nextOptions.catchUpRecoveryBufferMs)) {
             return *error;
         }
 
-        mediaCore.updateFlowOptions(nextOptions);
         mediaCore.setMaxVideoPresentFps(nextFps);
+        mediaCore.updateFlowOptions(nextOptions);
         StoreFlowMode(ToHidFlowMode(nextOptions.flowMode));
 
         LogUtf8("HID flow policy changed previousMode=" +
@@ -1450,9 +1451,8 @@ struct HidAxtpRuntimeHost::Impl {
             " mode=" + HidFlowModeName(ToHidFlowMode(nextOptions.flowMode)) +
             " previousTargetRenderFps=" + std::to_string(previousFps) +
             " targetRenderFps=" + std::to_string(nextFps) +
-            " maxVideoFrames=" + std::to_string(nextOptions.maxVideoFrames) +
+            " configuredMaxVideoFrames=" + std::to_string(nextOptions.maxVideoFrames) +
             " maxQueueLatencyMs=" + std::to_string(nextOptions.maxQueueLatencyMs) +
-            " catchUpTriggerMs=" + std::to_string(nextOptions.catchUpTriggerMs) +
             " catchUpRecoveryBufferMs=" + std::to_string(nextOptions.catchUpRecoveryBufferMs));
         NotifyStatusChanged();
 
@@ -1460,9 +1460,8 @@ struct HidAxtpRuntimeHost::Impl {
         state["accepted"] = true;
         state["previousMode"] = HidFlowModeName(ToHidFlowMode(previousOptions.flowMode));
         state["previousTargetRenderFps"] = previousFps;
-        state["previousVideoQueueLimitFrames"] = previousOptions.maxVideoFrames;
+        state["previousVideoQueueLimitFrames"] = previousEffectiveMaxVideoFrames;
         state["previousMaxQueueLatencyMs"] = previousOptions.maxQueueLatencyMs;
-        state["previousCatchUpTriggerMs"] = previousOptions.catchUpTriggerMs;
         state["previousCatchUpRecoveryBufferMs"] = previousOptions.catchUpRecoveryBufferMs;
         return state;
     }
@@ -1855,7 +1854,6 @@ struct HidAxtpRuntimeHost::Impl {
         coreOptions.maxVideoFrames = options.maxVideoFrames;
         coreOptions.flowMode = ToMediaCoreFlowMode(options.flowMode);
         coreOptions.maxQueueLatencyMs = options.maxQueueLatencyMs;
-        coreOptions.catchUpTriggerMs = options.catchUpTriggerMs;
         coreOptions.catchUpRecoveryBufferMs = options.catchUpRecoveryBufferMs;
         if (!mediaCore.start(renderOptions, coreOptions)) {
             Log::Write(L"HID MediaCore failed to start.");

@@ -67,11 +67,10 @@ struct MediaCoreOptions {
     std::uint32_t lateDropMs = 1200;
     std::uint32_t lateKeyframeRebaseMaxMs = 2000;
     std::uint32_t maxFutureWaitMs = 250;
-    std::uint32_t maxVideoFrames = 32;
+    std::uint32_t maxVideoFrames = 0;
     std::uint32_t maxVideoBytes = 16 * 1024 * 1024;
     MediaCoreFlowMode flowMode = MediaCoreFlowMode::Off;
     std::uint32_t maxQueueLatencyMs = 0;
-    std::uint32_t catchUpTriggerMs = 0;
     std::uint32_t catchUpRecoveryBufferMs = 0;
 };
 

@@ -196,6 +196,7 @@ public:
     }
 
     bool present(IMFSample* sample, UINT visibleWidth, UINT visibleHeight) {
+        const auto presentStart = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lock(_mutex);
         if (_swapChain == nullptr || _videoDevice == nullptr || _videoContext == nullptr) {
             logLine(_log, "renderer present failed: D3D11 swap chain is not ready");
@@ -287,13 +288,42 @@ public:
             _processor.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
         _videoContext->VideoProcessorSetStreamSourceRect(_processor.Get(), 0, TRUE, &source);
         _videoContext->VideoProcessorSetStreamDestRect(_processor.Get(), 0, TRUE, &dest);
+        const auto bltStart = std::chrono::steady_clock::now();
         hr = _videoContext->VideoProcessorBlt(_processor.Get(), _outputView.Get(), 0, 1, &stream);
+        const auto bltMs = elapsedMsSince(bltStart);
         if (failed(hr, _log, "ID3D11VideoContext::VideoProcessorBlt")) {
             return false;
         }
-        hr = _swapChain->Present(1, 0);
+        const auto swapPresentStart = std::chrono::steady_clock::now();
+        hr = _swapChain->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+        const auto swapPresentMs = elapsedMsSince(swapPresentStart);
+        const auto totalMs = elapsedMsSince(presentStart);
+        ++_presentAttempts;
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+            ++_presentBusySkips;
+            if (shouldLogCounter(_presentBusySkips)) {
+                logLine(_log,
+                        "renderer present skipped: dxgi busy skips=" +
+                            std::to_string(_presentBusySkips) +
+                            " attempts=" + std::to_string(_presentAttempts) +
+                            " bltMs=" + std::to_string(bltMs) +
+                            " presentMs=" + std::to_string(swapPresentMs) +
+                            " totalMs=" + std::to_string(totalMs));
+            }
+            return false;
+        }
         if (failed(hr, _log, "IDXGISwapChain1::Present")) {
             return false;
+        }
+        if (totalMs >= kSlowPresentMs || bltMs >= kSlowPresentStageMs ||
+            swapPresentMs >= kSlowPresentStageMs) {
+            ++_slowPresents;
+            logLine(_log,
+                    "renderer slow present totalMs=" + std::to_string(totalMs) +
+                        " bltMs=" + std::to_string(bltMs) +
+                        " presentMs=" + std::to_string(swapPresentMs) +
+                        " slowPresents=" + std::to_string(_slowPresents) +
+                        " attempts=" + std::to_string(_presentAttempts));
         }
         return true;
     }
@@ -355,6 +385,9 @@ private:
         _outputHeight = 0;
         _outputViewWidth = 0;
         _outputViewHeight = 0;
+        _presentAttempts = 0;
+        _presentBusySkips = 0;
+        _slowPresents = 0;
     }
 
     void resizeLocked() {
@@ -508,6 +541,11 @@ private:
     ComPtr<ID3D11VideoProcessor> _processor;
     ComPtr<ID3D11VideoProcessorOutputView> _outputView;
     ComPtr<ID3D11RenderTargetView> _renderTargetView;
+    std::uint64_t _presentAttempts = 0;
+    std::uint64_t _presentBusySkips = 0;
+    std::uint64_t _slowPresents = 0;
+    static constexpr std::uint64_t kSlowPresentMs = 24;
+    static constexpr std::uint64_t kSlowPresentStageMs = 16;
 };
 
 class H264MftDecoder {
@@ -530,6 +568,9 @@ public:
         _needMoreInputCount = 0;
         _streamChangeCount = 0;
         _notAcceptingCount = 0;
+        _slowProcessInputs = 0;
+        _slowProcessOutputs = 0;
+        _slowOutputDrains = 0;
     }
 
     bool
@@ -616,22 +657,41 @@ public:
             _streamingStarted = true;
         }
 
+        const auto processInputStart = std::chrono::steady_clock::now();
         hr = _decoder->ProcessInput(0, sample.Get(), 0);
+        auto processInputMs = elapsedMsSince(processInputStart);
         if (hr == MF_E_NOTACCEPTING) {
             ++_notAcceptingCount;
             logLine(_log,
                     "H264 decoder input backpressure: MF_E_NOTACCEPTING, draining output");
             drainOutput(cursor, onSample);
+            const auto retryInputStart = std::chrono::steady_clock::now();
             hr = _decoder->ProcessInput(0, sample.Get(), 0);
+            processInputMs += elapsedMsSince(retryInputStart);
         }
         if (FAILED(hr)) {
             logLine(_log, "H264 decoder ProcessInput failed: " + hresultToString(hr));
             return;
         }
+        if (processInputMs >= kSlowDecoderStageMs) {
+            ++_slowProcessInputs;
+            logLine(_log,
+                    "H264 decoder slow ProcessInput ms=" + std::to_string(processInputMs) +
+                        " bytes=" + std::to_string(accessUnit.size()) +
+                        " slowInputs=" + std::to_string(_slowProcessInputs));
+        }
         if (logInput) {
             logLine(_log, "H264 decoder input accepted index=" + std::to_string(_inputCount));
         }
+        const auto drainStart = std::chrono::steady_clock::now();
         drainOutput(cursor, std::forward<Callback>(onSample));
+        const auto drainMs = elapsedMsSince(drainStart);
+        if (drainMs >= kSlowDecoderDrainMs) {
+            ++_slowOutputDrains;
+            logLine(_log,
+                    "H264 decoder slow output drain ms=" + std::to_string(drainMs) +
+                        " slowDrains=" + std::to_string(_slowOutputDrains));
+        }
     }
 
 private:
@@ -715,10 +775,20 @@ private:
             }
 
             DWORD status = 0;
+            const auto processOutputStart = std::chrono::steady_clock::now();
             HRESULT hr = _decoder->ProcessOutput(0, 1, &output, &status);
+            const auto processOutputMs = elapsedMsSince(processOutputStart);
             ++_outputPollCount;
             if (output.pEvents != nullptr) {
                 output.pEvents->Release();
+            }
+            if (processOutputMs >= kSlowDecoderStageMs) {
+                ++_slowProcessOutputs;
+                logLine(_log,
+                        "H264 decoder slow ProcessOutput ms=" +
+                            std::to_string(processOutputMs) +
+                            " outputPoll=" + std::to_string(_outputPollCount) +
+                            " slowOutputs=" + std::to_string(_slowProcessOutputs));
             }
             if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
                 ++_needMoreInputCount;
@@ -777,5 +847,10 @@ private:
     std::uint64_t _needMoreInputCount = 0;
     std::uint64_t _streamChangeCount = 0;
     std::uint64_t _notAcceptingCount = 0;
+    std::uint64_t _slowProcessInputs = 0;
+    std::uint64_t _slowProcessOutputs = 0;
+    std::uint64_t _slowOutputDrains = 0;
     bool _traceMediaFrames = false;
+    static constexpr std::uint64_t kSlowDecoderStageMs = 16;
+    static constexpr std::uint64_t kSlowDecoderDrainMs = 24;
 };

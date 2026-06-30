@@ -182,7 +182,6 @@ int main()
                 {"videoQueueFrames", 0},
                 {"videoQueueLimitFrames", 16},
                 {"maxQueueLatencyMs", params.at("maxQueueLatencyMs")},
-                {"catchUpTriggerMs", 900},
                 {"lateFrameThresholdMs", nullptr},
                 {"overlayEnabled", false},
             },

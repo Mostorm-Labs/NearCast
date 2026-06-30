@@ -495,7 +495,7 @@ AppOptions ParseCommandLine()
         } else if (arg == L"--hid-max-queue-latency-ms" && i + 1 < argc) {
             options.hid.maxQueueLatencyMs = ParseUInt32OrKeep(L"--hid-max-queue-latency-ms", argv[++i], options.hid.maxQueueLatencyMs, 60000);
         } else if (arg == L"--hid-catch-up-trigger-ms" && i + 1 < argc) {
-            options.hid.catchUpTriggerMs = ParseUInt32OrKeep(L"--hid-catch-up-trigger-ms", argv[++i], options.hid.catchUpTriggerMs, 60000);
+            options.hid.maxQueueLatencyMs = ParseUInt32OrKeep(L"--hid-catch-up-trigger-ms", argv[++i], options.hid.maxQueueLatencyMs, 60000);
         } else if (arg == L"--hid-catch-up-recovery-buffer-ms" && i + 1 < argc) {
             options.hid.catchUpRecoveryBufferMs = ParseUInt32OrKeep(L"--hid-catch-up-recovery-buffer-ms", argv[++i], options.hid.catchUpRecoveryBufferMs, 5000);
         } else if (arg == L"--hid-timeout-ms" && i + 1 < argc) {
@@ -652,7 +652,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u maxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpTriggerMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),
@@ -668,7 +668,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.maxVideoFrames,
             HidFlowModeName(options.hid.flowMode),
             options.hid.maxQueueLatencyMs,
-            options.hid.catchUpTriggerMs,
             options.hid.catchUpRecoveryBufferMs,
             options.hid.timeoutMs,
             options.hid.renderFpsCap,

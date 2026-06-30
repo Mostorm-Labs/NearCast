@@ -852,7 +852,7 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         {"overlayEnabled", JsonBool(raw, "overlayEnabled", false)},
     };
 
-    constexpr std::array<std::string_view, 48> optionalFields = {
+    constexpr std::array<std::string_view, 47> optionalFields = {
         "source",
         "mode",
         "inputFps",
@@ -861,7 +861,6 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "videoQueueDepth",
         "videoQueueLimitFrames",
         "maxQueueLatencyMs",
-        "catchUpTriggerMs",
         "catchUpRecoveryBufferMs",
         "queueLatencyMs",
         "frontLateMs",

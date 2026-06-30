@@ -351,7 +351,7 @@ struct MediaCore::Impl {
     std::uint32_t maxVideoFrames() const
     {
         std::lock_guard<std::mutex> lock(mutex);
-        return options.maxVideoFrames;
+        return effectiveMaxVideoFramesLocked();
     }
 
     MediaCoreOptions flowOptions() const
@@ -362,20 +362,20 @@ struct MediaCore::Impl {
 
     void updateFlowOptions(MediaCoreOptions nextOptions)
     {
+        std::uint32_t effectiveMaxFrames = 0;
         {
             std::lock_guard<std::mutex> lock(mutex);
             options.maxVideoFrames = nextOptions.maxVideoFrames;
             options.flowMode = nextOptions.flowMode;
             options.maxQueueLatencyMs = nextOptions.maxQueueLatencyMs;
-            options.catchUpTriggerMs = nextOptions.catchUpTriggerMs;
             options.catchUpRecoveryBufferMs = nextOptions.catchUpRecoveryBufferMs;
             dropOldFramesIfNeededLocked();
+            effectiveMaxFrames = effectiveMaxVideoFramesLocked();
         }
         cv.notify_all();
         logLine("MediaCore flow policy updated mode=" + std::string(FlowModeName(nextOptions.flowMode)) +
-            " maxVideoFrames=" + std::to_string(nextOptions.maxVideoFrames) +
             " maxQueueLatencyMs=" + std::to_string(nextOptions.maxQueueLatencyMs) +
-            " catchUpTriggerMs=" + std::to_string(nextOptions.catchUpTriggerMs) +
+            " maxVideoFrames=" + std::to_string(effectiveMaxFrames) +
             " catchUpRecoveryBufferMs=" + std::to_string(nextOptions.catchUpRecoveryBufferMs));
     }
 
@@ -500,7 +500,7 @@ struct MediaCore::Impl {
 
     void dropOldFramesIfNeededLocked()
     {
-        const auto maxFrames = static_cast<std::size_t>(options.maxVideoFrames);
+        const auto maxFrames = static_cast<std::size_t>(effectiveMaxVideoFramesLocked());
         const auto maxBytes = static_cast<std::uint64_t>(options.maxVideoBytes);
         while (!queue.empty() &&
                ((maxFrames > 0 && queue.size() > maxFrames) ||
@@ -741,6 +741,28 @@ struct MediaCore::Impl {
         return DurationMs(now - target);
     }
 
+    std::uint32_t effectiveMaxVideoFramesLocked() const
+    {
+        if (options.maxQueueLatencyMs == 0) {
+            return options.maxVideoFrames;
+        }
+
+        constexpr std::uint32_t kFallbackQueueFps = 120;
+        const auto fps = std::max(renderer.maxVideoPresentFps(), kFallbackQueueFps);
+
+        const std::uint64_t framesForBudget =
+            (static_cast<std::uint64_t>(options.maxQueueLatencyMs) * fps + 999ULL) / 1000ULL;
+        const auto derived = static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(
+                std::numeric_limits<std::uint32_t>::max(),
+                std::max<std::uint64_t>(2ULL, framesForBudget + 2ULL)));
+
+        if (options.maxVideoFrames == 0) {
+            return derived;
+        }
+        return std::max<std::uint32_t>(2, std::min(options.maxVideoFrames, derived));
+    }
+
     bool hasLaterKeyframeLocked() const
     {
         if (queue.size() < 2) {
@@ -768,24 +790,11 @@ struct MediaCore::Impl {
         if (externalRequest) {
             return true;
         }
-
-        if (options.flowMode == MediaCoreFlowMode::Realtime) {
-            if (options.maxQueueLatencyMs == 0) {
-                return false;
-            }
-            return frontLateMs >= options.maxQueueLatencyMs ||
-                (hasLaterKeyframeLocked() && queueSpanMs >= options.maxQueueLatencyMs);
+        if (options.maxQueueLatencyMs == 0) {
+            return false;
         }
-
-        if (options.catchUpTriggerMs != 0 && frontLateMs >= options.catchUpTriggerMs) {
-            return true;
-        }
-        if (options.catchUpTriggerMs != 0 &&
-            hasLaterKeyframeLocked() &&
-            queueSpanMs >= options.catchUpTriggerMs) {
-            return true;
-        }
-        return false;
+        return frontLateMs >= options.maxQueueLatencyMs ||
+            (hasLaterKeyframeLocked() && queueSpanMs >= options.maxQueueLatencyMs);
     }
 
     bool catchUpToLatestKeyframeLocked(std::string_view reason,
@@ -917,9 +926,7 @@ struct MediaCore::Impl {
                     if (shouldCatchUpLocked(frontLateMs, queueSpanMs, externalCatchUpRequest)) {
                         const std::string reason = externalCatchUpRequest
                             ? externalCatchUpReason
-                            : (options.flowMode == MediaCoreFlowMode::Realtime
-                                ? "queue-latency-budget"
-                                : "catch-up-trigger");
+                            : "queue-latency-budget";
                         if (catchUpToLatestKeyframeLocked(reason, frontLateMs, queueSpanMs)) {
                             resetDecoderBeforeDeliver = true;
                         }

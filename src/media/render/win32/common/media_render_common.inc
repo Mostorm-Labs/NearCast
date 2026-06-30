@@ -37,6 +37,17 @@ bool failed(HRESULT hr, const LogFn& log, std::string_view stage) {
     return true;
 }
 
+std::uint64_t elapsedMsSince(std::chrono::steady_clock::time_point start) {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count());
+}
+
+bool shouldLogCounter(std::uint64_t count) {
+    return count <= 10 || (count % 100) == 0;
+}
+
 std::wstring widen(std::string_view value) {
     if (value.empty()) {
         return {};

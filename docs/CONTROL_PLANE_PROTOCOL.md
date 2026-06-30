@@ -469,16 +469,17 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
   "targetRenderFps": 10,
   "dropMode": "drop-late",
   "videoQueueFrames": 0,
-  "videoQueueLimitFrames": 32,
+  "videoQueueLimitFrames": 122,
+  "maxQueueLatencyMs": 1000,
   "maxObservedVideoQueueFrames": 0,
   "lateFrameThresholdMs": 120,
   "overlayEnabled": false
 }
 ```
 
-HID may include queue diagnostics. `videoQueueFrames` is the current queue length, `videoQueueLimitFrames` is the configured MediaCore frame-count limit, and `maxObservedVideoQueueFrames` is the maximum observed queue length since MediaCore start. Legacy `videoQueueDepth` may still appear for compatibility; new clients should prefer `maxObservedVideoQueueFrames`.
+HID may include queue diagnostics. `videoQueueFrames` is the current queue length, `videoQueueLimitFrames` is the current effective MediaCore frame-count guard, and `maxObservedVideoQueueFrames` is the maximum observed queue length since MediaCore start. With the current default `maxVideoFrames=0`, the guard is auto-derived from `maxQueueLatencyMs` as an internal memory/abnormal-pressure guard; clients should use `maxQueueLatencyMs`, `queueLatencyMs`, `frontLateMs`, and `queueSpanMs` as the primary latency policy fields. Legacy `videoQueueDepth` may still appear for compatibility; new clients should prefer `maxObservedVideoQueueFrames`.
 
-HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` / `realtime`), `maxQueueLatencyMs`, `catchUpTriggerMs`, `catchUpRecoveryBufferMs`, `queueLatencyMs`, `frontLateMs`, `queueSpanMs`, `catchUps`, `lastCatchUpDroppedFrames`, `waitingForVideoKeyframe`, `hidQueuedReports`, `hidDrainMode`, and `lastHidDrainPasses`. These fields are diagnostics and runtime policy state, not required fields for generic clients.
+HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` / `realtime`), `maxQueueLatencyMs`, `catchUpRecoveryBufferMs`, `queueLatencyMs`, `frontLateMs`, `queueSpanMs`, `catchUps`, `lastCatchUpDroppedFrames`, `waitingForVideoKeyframe`, `hidQueuedReports`, `hidDrainMode`, `lastHidDrainPasses`, `hidPlugRemovals`, `hidPlugArrivals`, `hidHotplugRemovals`, and `hidHotplugArrivals`. These fields are diagnostics and runtime policy state, not required fields for generic clients. `catchUpTriggerMs` is accepted only as an input compatibility alias for `maxQueueLatencyMs`; it is not returned as a separate policy field.
 
 ### 10.2 `cast.setRenderFps`
 
@@ -498,7 +499,8 @@ HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` /
   "targetRenderFps": 10,
   "dropMode": "drop-late",
   "videoQueueFrames": 0,
-  "videoQueueLimitFrames": 32,
+  "videoQueueLimitFrames": 122,
+  "maxQueueLatencyMs": 1000,
   "maxObservedVideoQueueFrames": 0,
   "lateFrameThresholdMs": null,
   "overlayEnabled": false,
@@ -508,7 +510,7 @@ HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` /
 
 ### 10.3 `cast.setFlowPolicy`
 
-`CastSetFlowPolicyParams` 没有 required 字段。HID 当前接受 `mode`、`targetRenderFps`、`videoQueueLimitFrames`、`maxQueueLatencyMs`、`catchUpTriggerMs`、`catchUpRecoveryBufferMs` 等 optional 字段。响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。`videoQueueDepth` 是旧字段名，后续策略写入不应再优先使用。
+`CastSetFlowPolicyParams` 没有 required 字段。HID 当前接受 `mode`、`targetRenderFps`、`videoQueueLimitFrames`、`maxQueueLatencyMs`、`catchUpRecoveryBufferMs` 等 optional 字段。`catchUpTriggerMs` 仍接受为兼容别名，写入 `maxQueueLatencyMs`，但响应中不再作为独立字段返回。响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。`videoQueueDepth` 是旧字段名，后续策略写入不应再优先使用。
 
 HID `mode` 可取：
 
@@ -525,7 +527,6 @@ HID `mode` 可取：
   "targetRenderFps": 0,
   "videoQueueLimitFrames": 16,
   "maxQueueLatencyMs": 500,
-  "catchUpTriggerMs": 900,
   "catchUpRecoveryBufferMs": 20
 }
 ```

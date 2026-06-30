@@ -141,9 +141,9 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 .\nearcast.exe --hid-max-video-frames 0
 ```
 
-`--hid-max-video-frames <0..4096>` 设置 HID MediaCore video queue 的帧数上限。默认值是 `32`。
+`--hid-max-video-frames <0..4096>` 设置 HID MediaCore video queue 的显式帧数 guard。当前默认值是 `0`，表示不使用固定帧数作为主流控，而是按 `maxQueueLatencyMs` 自动派生内部 guard；仍保留 byte limit、late drop、keyframe resync 等 MediaCore 策略。
 
-`0` 表示禁用按帧数计算的上限，但仍保留 byte limit、late drop、keyframe resync 等 MediaCore 策略。`cast.getFlowControlState` 会把它报告为 `videoQueueLimitFrames`；左上角 stats overlay 打开时也会显示当前 queue、limit 和 max observed queue。
+`cast.getFlowControlState` 会把当前有效 guard 报告为 `videoQueueLimitFrames`。左上角 stats overlay 打开时也会显示当前 queue、guard 和 max observed queue。这个 guard 不是主要延迟预算；主要预算看 `maxQueueLatencyMs` 和 overlay 的 `lat q/f/s`。
 
 ## 8. HID Realtime Flow Control
 
@@ -151,8 +151,8 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 
 ```text
 mode=conservative
-maxQueueLatencyMs=800
-catchUpTriggerMs=1200
+maxVideoFrames=0
+maxQueueLatencyMs=1000
 catchUpRecoveryBufferMs=30
 hidDrainMode=adaptive
 audioOverflowMode=drop-and-summarize
@@ -169,8 +169,8 @@ audioOverflowMode=drop-and-summarize
 | mode | 行为 | 适用场景 |
 | --- | --- | --- |
 | `off` | 关闭 realtime catch-up。仍保留队列帧数上限、byte limit、late drop、keyframe resync 等基础保护，但不会因为 `queueLatencyMs` / `queueSpanMs` 达到预算就主动跳到最新 keyframe。 | 和旧策略做 A/B 对比，或遇到新策略兼容问题时临时回退。 |
-| `conservative` | 默认模式。只有明显落后时才 catch-up：`frontLateMs >= catchUpTriggerMs`，或队列里已有后续 keyframe 且 `queueSpanMs >= catchUpTriggerMs`。 | 日常推荐。优先保留画面连续性，只在延迟已经不可接受时追实时。 |
-| `realtime` | 更激进。使用 `maxQueueLatencyMs` 作为预算：`frontLateMs >= maxQueueLatencyMs`，或队列里已有后续 keyframe 且 `queueSpanMs >= maxQueueLatencyMs`。 | 低延迟优先，允许更多跳帧/重同步。适合弱性能机器或希望投屏延迟尽快恢复的测试。 |
+| `conservative` | 默认模式。使用 `maxQueueLatencyMs` 作为唯一视频延迟预算：`frontLateMs >= maxQueueLatencyMs`，或队列里已有后续 keyframe 且 `queueSpanMs >= maxQueueLatencyMs` 时 catch-up。 | 日常推荐。优先保留画面连续性，只在延迟已经不可接受时追实时。 |
+| `realtime` | 同样使用 `maxQueueLatencyMs`，但整体调参倾向低延迟，通常会配更小预算。 | 低延迟优先，允许更多跳帧/重同步。适合弱性能机器或希望投屏延迟尽快恢复的测试。 |
 
 几个关键观测值会出现在左上角 stats overlay 的 `lat q/f/s` 行，也会进入 `cast.getFlowControlState`：
 
@@ -180,15 +180,14 @@ audioOverflowMode=drop-and-summarize
 
 ### 8.2 时延参数如何触发
 
-#### `maxQueueLatencyMs=800`
+#### `maxQueueLatencyMs=1000`
 
-这个参数主要给 `realtime` mode 使用，表示“接收端最多愿意保留约多少毫秒的视频队列时延”。
+这个参数是 HID realtime flow-control 的唯一视频延迟预算，表示“接收端最多愿意保留约多少毫秒的视频队列时延”。`conservative` 和 `realtime` 都使用它；差异主要来自用户选择的预算大小和使用场景。
 
 触发条件：
 
-- `--hid-flow-mode realtime` 时，如果 `frontLateMs >= 800`，MediaCore 会尝试 catch-up。
-- `--hid-flow-mode realtime` 时，如果队列里存在后续 keyframe，且 `queueSpanMs >= 800`，MediaCore 也会尝试 catch-up。
-- `--hid-flow-mode conservative` 不用这个值作为主要触发阈值，它使用 `catchUpTriggerMs`。
+- `--hid-flow-mode conservative` 或 `realtime` 时，如果 `frontLateMs >= maxQueueLatencyMs`，MediaCore 会尝试 catch-up。
+- `--hid-flow-mode conservative` 或 `realtime` 时，如果队列里存在后续 keyframe，且 `queueSpanMs >= maxQueueLatencyMs`，MediaCore 也会尝试 catch-up。
 - `--hid-flow-mode off` 不用这个值触发 realtime catch-up。
 
 触发后行为：
@@ -201,27 +200,15 @@ audioOverflowMode=drop-and-summarize
 调参建议：
 
 - 降低到 `400..600`：更低延迟，但更容易 catch-up，画面连续性会下降。
-- 保持 `800`：当前 realtime 默认值，偏低延迟。
+- 保持 `1000`：当前默认值，兼顾延迟可恢复和画面连续性。
 - 提高到 `1000..1500`：更少跳帧，但在低性能 PC 上可能更容易看到延迟变大。
-- 设置为 `0`：realtime mode 下禁用基于 `maxQueueLatencyMs` 的自动 catch-up，不建议作为常规配置。
+- 设置为 `0`：禁用基于 `maxQueueLatencyMs` 的自动 catch-up，不建议作为常规配置。
 
-#### `catchUpTriggerMs=1200`
+#### `catchUpTriggerMs` 兼容别名
 
-这个参数主要给默认 `conservative` mode 使用，表示“只有落后到比较明显时才主动追实时”。
+`--hid-catch-up-trigger-ms` 和 ControlPlane 字段 `catchUpTriggerMs` 仍然接受，但现在只是 `maxQueueLatencyMs` 的兼容别名。它不会作为第二个独立阈值保存或返回，避免同一套策略出现两个时间预算。
 
-触发条件：
-
-- `--hid-flow-mode conservative` 时，如果 `frontLateMs >= 1200`，MediaCore 会尝试 catch-up。
-- `--hid-flow-mode conservative` 时，如果队列里存在后续 keyframe，且 `queueSpanMs >= 1200`，MediaCore 会尝试 catch-up。
-- `--hid-flow-mode realtime` 使用 `maxQueueLatencyMs`，不是这个值。
-- `--hid-flow-mode off` 不用这个值触发 realtime catch-up。
-
-调参建议：
-
-- 降低到 `800..1000`：更早追实时，适合现场观察到 `queueLatencyMs` 经常接近 1 秒的机器。
-- 保持 `1200`：默认 conservative 策略，兼顾连续性和可恢复性。
-- 提高到 `1500..2000`：更保守，少跳帧，但延迟恢复会更慢。
-- 设置为 `0`：conservative mode 下禁用基于 trigger 的自动 catch-up，不建议作为常规配置。
+如果同一次 `cast.setFlowPolicy` 请求里同时传 `catchUpTriggerMs` 和 `maxQueueLatencyMs`，新字段 `maxQueueLatencyMs` 优先；命令行按参数出现顺序解析，后出现的值覆盖前面的值。
 
 #### `catchUpRecoveryBufferMs=30`
 
@@ -255,9 +242,9 @@ audioOverflowMode=drop-and-summarize
 
 | 现象 | 优先尝试 |
 | --- | --- |
-| 延迟越挂越大，`lat q/f/s` 持续接近或超过 1200ms | 保持默认 `conservative`，确认 `catch` 是否增长；如果 catch 很少，尝试 `--hid-catch-up-trigger-ms 900`。 |
-| 希望低延迟优先，能接受偶发跳帧 | 使用 `--hid-flow-mode realtime --hid-max-queue-latency-ms 600` 或默认 `800`。 |
-| 画面经常跳、`catch` 频繁增长 | 提高 `catchUpTriggerMs` 或 `maxQueueLatencyMs`，例如 1200 -> 1500；同时检查 keyframe 间隔和 PC 性能。 |
+| 延迟越挂越大，`lat q/f/s` 持续接近或超过 1000ms | 保持默认 `conservative`，确认 `catch` 是否增长；如果 catch 很少，尝试 `--hid-max-queue-latency-ms 800`。 |
+| 希望低延迟优先，能接受偶发跳帧 | 使用 `--hid-flow-mode realtime --hid-max-queue-latency-ms 600`。 |
+| 画面经常跳、`catch` 频繁增长 | 提高 `maxQueueLatencyMs`，例如 1000 -> 1500；同时检查 keyframe 间隔和 PC 性能。 |
 | catch-up 后马上又 late/drop | 提高 `catchUpRecoveryBufferMs`，例如 30 -> 50 或 80。 |
 | `hid q` 很高但 `queue` 不一定高 | 优先看 HID/USB 层和发送端码率；不要只调大 MediaCore 队列。 |
 | 想和旧版本行为对比 | 使用 `--hid-flow-mode off`。 |
@@ -268,8 +255,7 @@ audioOverflowMode=drop-and-summarize
 .\nearcast.exe --hid-flow-mode off
 .\nearcast.exe --hid-flow-mode conservative
 .\nearcast.exe --hid-flow-mode realtime
-.\nearcast.exe --hid-max-queue-latency-ms 800
-.\nearcast.exe --hid-catch-up-trigger-ms 1200
+.\nearcast.exe --hid-max-queue-latency-ms 1000
 .\nearcast.exe --hid-catch-up-recovery-buffer-ms 30
 ```
 
@@ -279,7 +265,7 @@ audioOverflowMode=drop-and-summarize
 - `targetRenderFps`
 - `videoQueueLimitFrames`
 - `maxQueueLatencyMs`
-- `catchUpTriggerMs`
+- `catchUpTriggerMs`，兼容别名，写入 `maxQueueLatencyMs`
 - `catchUpRecoveryBufferMs`
 
 `cast.setRenderFps` 仍是 `targetRenderFps` 的简化入口。AirPlay 和 UVC 不使用这套 HID MediaCore policy。

@@ -391,6 +391,17 @@ double PerSecond(std::uint64_t delta, double elapsedSeconds)
     return elapsedSeconds > 0.0 ? static_cast<double>(delta) / elapsedSeconds : 0.0;
 }
 
+std::uint64_t AgeSeconds(
+    std::chrono::steady_clock::time_point eventTime,
+    std::chrono::steady_clock::time_point now)
+{
+    if (eventTime.time_since_epoch().count() == 0 || now < eventTime) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(now - eventTime).count());
+}
+
 enum class SourceProbeMode {
     AllowPull,
     QueryOnly,
@@ -433,6 +444,19 @@ bool IsRoutineStreamTrace(std::string_view line)
     return StartsWith(line, "video STREAM ") || StartsWith(line, "audio STREAM ");
 }
 
+std::string ShortOverlayText(std::string_view value, std::size_t maxLength = 36)
+{
+    if (value.size() <= maxLength) {
+        return std::string(value);
+    }
+    if (maxLength <= 3) {
+        return std::string(value.substr(0, maxLength));
+    }
+    std::string output(value.substr(0, maxLength - 3));
+    output += "...";
+    return output;
+}
+
 } // namespace
 
 struct HidAxtpRuntimeHost::Impl {
@@ -454,6 +478,25 @@ struct HidAxtpRuntimeHost::Impl {
         std::uint64_t autoKeyFrameFailures = 0;
     };
 
+    struct DeviceHealthSnapshot {
+        std::uint64_t plugArrivals = 0;
+        std::uint64_t plugRemovals = 0;
+        std::uint64_t hotplugArrivals = 0;
+        std::uint64_t hotplugRemovals = 0;
+        std::uint64_t disconnectCleanups = 0;
+        std::uint64_t openFailures = 0;
+        std::uint64_t openSuccesses = 0;
+        std::uint64_t readErrors = 0;
+        std::uint64_t writeErrors = 0;
+        std::uint64_t readTimeouts = 0;
+        std::uint64_t droppedReportIds = 0;
+        std::chrono::steady_clock::time_point lastPlugArrivalTime{};
+        std::chrono::steady_clock::time_point lastPlugRemovalTime{};
+        std::chrono::steady_clock::time_point lastEventTime{};
+        std::string lastEventKind;
+        std::string lastEventReason;
+    };
+
     void SetState(HidRuntimeState next, std::string_view detail = {})
     {
         runtimeState = next;
@@ -465,6 +508,57 @@ struct HidAxtpRuntimeHost::Impl {
         const auto text = line.str();
         LogUtf8(text);
         NotifyStatusChanged();
+    }
+
+    void RecordDeviceEvent(std::string_view kind, std::string_view reason, bool updateLast = true)
+    {
+        std::lock_guard<std::mutex> lock(deviceHealthMutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (kind == "arrival") {
+            ++deviceHealth.hotplugArrivals;
+            RecordPhysicalHotplugLocked(deviceHealth.lastPlugArrivalTime, deviceHealth.plugArrivals, now);
+        } else if (kind == "remove") {
+            ++deviceHealth.hotplugRemovals;
+            RecordPhysicalHotplugLocked(deviceHealth.lastPlugRemovalTime, deviceHealth.plugRemovals, now);
+        } else if (kind == "disconnect") {
+            ++deviceHealth.disconnectCleanups;
+        } else if (kind == "open-failed") {
+            ++deviceHealth.openFailures;
+        } else if (kind == "open-ok") {
+            ++deviceHealth.openSuccesses;
+        } else if (kind == "read-error") {
+            ++deviceHealth.readErrors;
+        } else if (kind == "write-error") {
+            ++deviceHealth.writeErrors;
+        } else if (kind == "read-timeout") {
+            ++deviceHealth.readTimeouts;
+        } else if (kind == "report-id") {
+            ++deviceHealth.droppedReportIds;
+        }
+        if (updateLast) {
+            deviceHealth.lastEventTime = now;
+            deviceHealth.lastEventKind.assign(kind);
+            deviceHealth.lastEventReason.assign(reason);
+        }
+    }
+
+    void RecordPhysicalHotplugLocked(
+        std::chrono::steady_clock::time_point& lastTime,
+        std::uint64_t& counter,
+        std::chrono::steady_clock::time_point now)
+    {
+        constexpr auto kPhysicalHotplugCoalesceWindow = std::chrono::seconds(2);
+        const bool firstEvent = lastTime.time_since_epoch().count() == 0;
+        if (firstEvent || now - lastTime > kPhysicalHotplugCoalesceWindow) {
+            ++counter;
+        }
+        lastTime = now;
+    }
+
+    DeviceHealthSnapshot CaptureDeviceHealth() const
+    {
+        std::lock_guard<std::mutex> lock(deviceHealthMutex);
+        return deviceHealth;
     }
 
     void SetStatusChangedCallback(StatusChangedCallback callback)
@@ -773,6 +867,7 @@ struct HidAxtpRuntimeHost::Impl {
         std::lock_guard<std::mutex> traceLock(hidTraceMutex);
         switch (trace.kind) {
         case axtp::HidReportTraceKind::ReadTimeout: {
+            RecordDeviceEvent("read-timeout", "hid-read-timeout", false);
             const auto total = traceReadTimeouts.fetch_add(1) + 1;
             const auto consecutive = consecutiveReadTimeouts.fetch_add(1) + 1;
             const auto now = std::chrono::steady_clock::now();
@@ -795,6 +890,7 @@ struct HidAxtpRuntimeHost::Impl {
             break;
         }
         case axtp::HidReportTraceKind::ReadError: {
+            RecordDeviceEvent("read-error", trace.message.empty() ? "hid-read-error" : trace.message);
             consecutiveReadTimeouts.store(0);
             idleReadTimeoutActive = false;
             const auto total = traceReadErrors.fetch_add(1) + 1;
@@ -809,6 +905,7 @@ struct HidAxtpRuntimeHost::Impl {
             break;
         }
         case axtp::HidReportTraceKind::WriteError: {
+            RecordDeviceEvent("write-error", trace.message.empty() ? "hid-write-error" : trace.message);
             const auto total = traceWriteErrors.fetch_add(1) + 1;
             if (total <= 5 || (total % 20) == 0) {
                 std::ostringstream line;
@@ -821,6 +918,7 @@ struct HidAxtpRuntimeHost::Impl {
             break;
         }
         case axtp::HidReportTraceKind::DroppedReportId: {
+            RecordDeviceEvent("report-id", "dropped-report-id");
             consecutiveReadTimeouts.store(0);
             idleReadTimeoutActive = false;
             const auto total = traceDroppedReportIds.fetch_add(1) + 1;
@@ -951,6 +1049,7 @@ struct HidAxtpRuntimeHost::Impl {
     void CleanupNa20Session(std::string_view reason)
     {
         const std::string reasonText(reason);
+        RecordDeviceEvent("disconnect", reasonText);
         LogUtf8("HID cleaning NA20 session reason=" + reasonText);
         SetState(HidRuntimeState::Stopping, "na20 disconnect reason=" + reasonText);
 
@@ -1021,6 +1120,7 @@ struct HidAxtpRuntimeHost::Impl {
         transport = std::make_unique<axtp::HidTransport>(hidOptions);
         transport->open();
         if (!transport->isOpen()) {
+            RecordDeviceEvent("open-failed", reasonText);
             LogUtf8("HID NA20 open failed reason=" + reasonText + "; waiting for device arrival");
             transport.reset();
             ResetProtocolSessionObjects();
@@ -1032,6 +1132,7 @@ struct HidAxtpRuntimeHost::Impl {
             return false;
         }
         const auto& activeHidOptions = transport->options();
+        RecordDeviceEvent("open-ok", reasonText);
         {
             std::ostringstream negotiated;
             negotiated << "HID AXTP report size negotiated reason=" << reasonText
@@ -1138,8 +1239,10 @@ struct HidAxtpRuntimeHost::Impl {
             arrival ? L"arrival" : L"remove",
             path.c_str());
         if (arrival) {
+            RecordDeviceEvent("arrival", "device-arrival");
             RequestNa20Arrival("device-arrival");
         } else {
+            RecordDeviceEvent("remove", "device-remove");
             RequestNa20DisconnectCleanup("device-remove");
         }
     }
@@ -1260,6 +1363,8 @@ struct HidAxtpRuntimeHost::Impl {
         if (transport) {
             hidStats = transport->stats();
         }
+        const auto deviceHealth = CaptureDeviceHealth();
+        const auto now = std::chrono::steady_clock::now();
 
         return {
             {"supported", true},
@@ -1312,6 +1417,21 @@ struct HidAxtpRuntimeHost::Impl {
             {"hidDrainMode", CurrentFlowMode() == HidFlowMode::Off ? "fixed" : "adaptive"},
             {"lastHidDrainPasses", lastHidDrainPasses},
             {"maxObservedHidDrainPasses", maxObservedHidDrainPasses},
+            {"hidConnected", transport && transport->isOpen()},
+            {"hidPlugArrivals", deviceHealth.plugArrivals},
+            {"hidPlugRemovals", deviceHealth.plugRemovals},
+            {"hidHotplugArrivals", deviceHealth.hotplugArrivals},
+            {"hidHotplugRemovals", deviceHealth.hotplugRemovals},
+            {"hidDisconnectCleanups", deviceHealth.disconnectCleanups},
+            {"hidOpenFailures", deviceHealth.openFailures},
+            {"hidOpenSuccesses", deviceHealth.openSuccesses},
+            {"hidReadErrors", deviceHealth.readErrors},
+            {"hidWriteErrors", deviceHealth.writeErrors},
+            {"hidReadTimeouts", deviceHealth.readTimeouts},
+            {"hidDroppedReportIds", deviceHealth.droppedReportIds},
+            {"hidLastDeviceEvent", deviceHealth.lastEventKind.empty() ? nullptr : nlohmann::json(deviceHealth.lastEventKind)},
+            {"hidLastDeviceReason", deviceHealth.lastEventReason.empty() ? nullptr : nlohmann::json(deviceHealth.lastEventReason)},
+            {"hidLastDeviceEventAgeSec", AgeSeconds(deviceHealth.lastEventTime, now)},
             {"videoChunks", streamStats.videoChunks},
             {"audioChunks", streamStats.audioChunks},
             {"seqGaps", streamStats.seqGaps},
@@ -1323,9 +1443,14 @@ struct HidAxtpRuntimeHost::Impl {
     {
         const auto flowOptions = mediaCore.flowOptions();
         const auto videoQueueLimitFrames = mediaCore.maxVideoFrames();
+        const auto videoQueueLimitText = flowOptions.maxVideoFrames == 0
+            ? std::string("auto(") + std::to_string(videoQueueLimitFrames) + ")"
+            : std::to_string(videoQueueLimitFrames);
+        const auto health = CaptureDeviceHealth();
+        const auto now = std::chrono::steady_clock::now();
         std::ostringstream text;
         text << "queue  " << coreStats.currentVideoQueueFrames
-             << "/" << videoQueueLimitFrames
+             << "/" << videoQueueLimitText
              << " max " << coreStats.maxVideoQueueFrames
              << "\nlat    q/f/s " << coreStats.queueLatencyMs
              << "/" << coreStats.frontLateMs
@@ -1342,9 +1467,23 @@ struct HidAxtpRuntimeHost::Impl {
             text << "\nhid    q " << transport->stats().queuedReports
                  << " drain " << lastHidDrainPasses;
         }
+        text << "\nav     ";
         if (coreStats.hasAvDelta) {
-            text << "\nav     " << coreStats.lastAvDeltaUs / 1000 << " ms";
+            text << coreStats.lastAvDeltaUs / 1000 << " ms";
+        } else {
+            text << "n/a";
         }
+        text << "\n--------------------"
+             << "\ndev    " << ((transport && transport->isOpen()) ? "ok" : "lost")
+             << "\nplug   " << health.plugRemovals
+             << "/" << health.plugArrivals
+             << "\niface  " << health.hotplugRemovals
+             << "/" << health.hotplugArrivals
+             << "\nclean  " << health.disconnectCleanups
+             << "\nhiderr r/w/t/id " << health.readErrors
+             << "/" << health.writeErrors
+             << "/" << health.readTimeouts
+             << "/" << health.droppedReportIds;
         mediaCore.setStatsOverlayExtraText(text.str());
     }
 
@@ -1816,6 +1955,10 @@ struct HidAxtpRuntimeHost::Impl {
         lastHidDrainPasses = 1;
         maxObservedHidDrainPasses = 1;
         lastHidBacklogCatchUp = {};
+        {
+            std::lock_guard<std::mutex> lock(deviceHealthMutex);
+            deviceHealth = {};
+        }
         StoreFlowMode(options.flowMode);
         ResetSilentAudioWatch("initialize");
         lastSilentAudioRecovery = {};
@@ -2996,6 +3139,8 @@ struct HidAxtpRuntimeHost::Impl {
     std::uint32_t lastHidDrainPasses = 1;
     std::uint32_t maxObservedHidDrainPasses = 1;
     std::chrono::steady_clock::time_point lastHidBacklogCatchUp;
+    mutable std::mutex deviceHealthMutex;
+    DeviceHealthSnapshot deviceHealth;
     std::mutex deviceEventMutex;
     bool na20DisconnectRequested = false;
     std::string na20DisconnectReason;

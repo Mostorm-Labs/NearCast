@@ -852,7 +852,7 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         {"overlayEnabled", JsonBool(raw, "overlayEnabled", false)},
     };
 
-    constexpr std::array<std::string_view, 47> optionalFields = {
+    constexpr std::array<std::string_view, 62> optionalFields = {
         "source",
         "mode",
         "inputFps",
@@ -898,6 +898,21 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "hidDrainMode",
         "lastHidDrainPasses",
         "maxObservedHidDrainPasses",
+        "hidConnected",
+        "hidPlugArrivals",
+        "hidPlugRemovals",
+        "hidHotplugArrivals",
+        "hidHotplugRemovals",
+        "hidDisconnectCleanups",
+        "hidOpenFailures",
+        "hidOpenSuccesses",
+        "hidReadErrors",
+        "hidWriteErrors",
+        "hidReadTimeouts",
+        "hidDroppedReportIds",
+        "hidLastDeviceEvent",
+        "hidLastDeviceReason",
+        "hidLastDeviceEventAgeSec",
         "seqGaps",
         "unknownChunks",
     };

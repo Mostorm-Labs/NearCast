@@ -99,9 +99,8 @@ HID 当前默认启用 `conservative` realtime flow-control，用来避免长时
 
 ```text
 mode=conservative
-maxVideoFrames=32
-maxQueueLatencyMs=800
-catchUpTriggerMs=1200
+maxVideoFrames=0
+maxQueueLatencyMs=1000
 catchUpRecoveryBufferMs=30
 hidDrainMode=adaptive
 audioOverflowMode=drop-and-summarize
@@ -114,12 +113,13 @@ audioOverflowMode=drop-and-summarize
 .\nearcast.exe --hid-flow-mode conservative
 .\nearcast.exe --hid-flow-mode realtime
 .\nearcast.exe --hid-max-video-frames 16
-.\nearcast.exe --hid-max-queue-latency-ms 800
-.\nearcast.exe --hid-catch-up-trigger-ms 1200
+.\nearcast.exe --hid-max-queue-latency-ms 1000
 .\nearcast.exe --hid-catch-up-recovery-buffer-ms 30
 ```
 
-左上角 stats overlay 和 `cast.getFlowControlState` 会暴露队列、catch-up、drop、resync、HID drain 和 A/V delta 等观测字段。字段含义和异常判断见 [docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md](docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md)。
+`maxVideoFrames=0` 表示默认不使用固定帧数作为主流控，而是按 `maxQueueLatencyMs` 派生一个内部 guard。旧参数 `--hid-catch-up-trigger-ms` 仍可用，但现在只是 `--hid-max-queue-latency-ms` 的兼容别名。
+
+左上角 stats overlay 和 `cast.getFlowControlState` 会暴露队列、catch-up、drop、resync、HID drain、A/V delta、HID plug/iface 稳定性等观测字段。字段含义和异常判断见 [docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md](docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md)。
 
 ## ControlPlane
 

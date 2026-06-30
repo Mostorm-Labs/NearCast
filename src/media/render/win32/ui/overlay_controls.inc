@@ -555,7 +555,7 @@ public:
         if (_hwnd != nullptr) {
             const int dpi = overlayDpi(_hwnd);
             const int width = scaleOverlayPx(300, dpi);
-            const int height = scaleOverlayPx(220, dpi);
+            const int height = scaleOverlayPx(preferredHeightPx(), dpi);
             const int margin = scaleOverlayPx(16, dpi);
             SetWindowPos(_hwnd,
                          HWND_TOP,
@@ -573,6 +573,7 @@ public:
         }
         _text = std::move(text);
         if (_hwnd != nullptr) {
+            layout();
             InvalidateRect(_hwnd, nullptr, TRUE);
         }
     }
@@ -583,11 +584,21 @@ public:
         text << "\nframes  " << frames;
         _text = text.str();
         if (_hwnd != nullptr) {
+            layout();
             InvalidateRect(_hwnd, nullptr, TRUE);
         }
     }
 
 private:
+    int preferredHeightPx() const {
+        const auto lineCount = static_cast<int>(std::count(_text.begin(), _text.end(), '\n')) + 1;
+        constexpr int kPaddingPx = 22;
+        constexpr int kLineHeightPx = 16;
+        constexpr int kMinHeightPx = 56;
+        constexpr int kMaxHeightPx = 420;
+        return std::clamp(kPaddingPx + lineCount * kLineHeightPx, kMinHeightPx, kMaxHeightPx);
+    }
+
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
         StatsOverlay* self = nullptr;
         if (message == WM_NCCREATE) {

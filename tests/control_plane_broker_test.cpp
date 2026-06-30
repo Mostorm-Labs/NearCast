@@ -142,6 +142,11 @@ int main()
                 {"videoQueueFrames", 1},
                 {"lateFrameThresholdMs", nullptr},
                 {"overlayEnabled", false},
+                {"hidConnected", true},
+                {"hidPlugRemovals", 1},
+                {"hidPlugArrivals", 1},
+                {"hidReadTimeouts", 3},
+                {"hidLastDeviceEvent", "open-ok"},
             },
         };
     };
@@ -250,6 +255,11 @@ int main()
         "cast.getFlowControlState",
         R"({})");
     assert(Body(flow).at("videoQueueFrames") == 1);
+    assert(Body(flow).at("hidConnected") == true);
+    assert(Body(flow).at("hidPlugRemovals") == 1);
+    assert(Body(flow).at("hidPlugArrivals") == 1);
+    assert(Body(flow).at("hidReadTimeouts") == 3);
+    assert(Body(flow).at("hidLastDeviceEvent") == "open-ok");
 
     auto stop = Dispatch(
         broker,

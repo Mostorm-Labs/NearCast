@@ -24,7 +24,7 @@ stats overlay 的诊断口径。它的目标是让现场测试时能快速回答
 | `key ms` | 当前测试常见约 500-2000ms。 | `last/max` 超过 3000-5000ms，尤其同时出现 queue 增长或等待 keyframe。 | 发送端 IDR 太稀、keyframe request 未被响应、码流中断、编码器 GOP 配置。 |
 | `max I` | 随分辨率/码率变化，但不应长期过大。 | 持续超过约 512KB；接近或超过 1MB。 | 高码率、复杂画面 I 帧突刺、1024 report size 设备的 HID 带宽压力、解码/present 突刺。 |
 | `queue` | current 会波动并回落，max 不反复顶到 limit。 | current 长期超过 limit 的 50% 要关注；超过 80% 或 max 反复到 limit 是异常。 | MediaCore 消费不及输入、解码/渲染慢、render cap 过低、HID burst/backlog。 |
-| `lat q/f/s` | 低于当前 flow policy 预算。默认 conservative 约 1200ms 触发 catch-up；realtime 默认 800ms。 | `q` 接近或超过预算；`f>0` 表示最旧帧已经迟到；`s` 持续增长表示队列里已经攒出延迟。 | MediaCore backlog、解码/渲染跟不上、HID burst、render cap 过低、flow policy 太宽。 |
+| `lat q/f/s` | 低于当前 flow policy 预算。默认 `maxQueueLatencyMs=1000`，`conservative` 和 `realtime` 都使用这个预算触发 catch-up。 | `q` 接近或超过预算；`f>0` 表示最旧帧已经迟到；`s` 持续增长表示队列里已经攒出延迟。 | MediaCore backlog、解码/渲染跟不上、HID burst、render cap 过低、flow policy 太宽。 |
 | `drop` | 稳态应为 `0/0 rs 0`，压力恢复时少量增长可接受。 | queue drop、late drop、resync 持续增长。 | 持续过载、队列上限过小、late scheduling、keyframe 缺失、H.264 discontinuity、decoder reset 压力。 |
 | `catch` | 稳态为 0，压力下偶发增长可接受。 | 持续增长，且每次 `last` 丢很多帧。 | 机器或链路反复落后；发送码率/分辨率过高；keyframe 太稀；flow policy 对当前硬件太激进。 |
 | `slow` | `last` 较低，`n` 不增长。 | `n` 持续增长；`max` 反复超过 50-100ms。 | 解码/GPU/present stall、大 I 帧、CPU 压力、窗口/合成器卡顿、renderer 同步工作太重。 |
@@ -156,15 +156,23 @@ size    1920x1080
 keyfrm  656  192KB
 key ms  968 / 987
 max I   349KB
-queue  13/32 max 15
+queue  13/auto(122) max 15
 lat    q/f/s 394/0/394 ms
 drop   0/0 rs 0
 catch  0 last 0
 slow   1/48 n 0
+hid    q 0 drain 1
+av     12 ms
+--------------------
+dev    ok
+plug   0/0
+iface  0/0
+clean  0
+hiderr r/w/t/id 0/0/0/0
 ```
 
 这个样例整体健康：`present/input/decode` 都在 30fps 左右，`queueLatencyMs=394ms`
-低于默认实时预算，没有 drop、catch-up、resync，`slow n=0` 表示没有跨过慢投递计数阈值。
+低于默认实时预算，没有 drop、catch-up、resync，`slow n=0` 表示没有跨过慢投递计数阈值；`av=12ms` 表示当前观测到的音视频 cursor 间隔很小；`plug=0/0`、`clean=0` 表示本次进程内没有 HID 物理热插拔或自动清理。
 
 字段细节：
 
@@ -178,13 +186,19 @@ slow   1/48 n 0
 | `keyfrm <count> <lastKB>KB` | renderer 看到的 keyframe 总数，以及最近一次 keyframe 大小。catch-up/resync 依赖 keyframe。 | count 应按 GOP 节奏增长。3-5 秒没有新 keyframe 要关注。最近 keyframe 大于约 512KB 是压力信号，大于约 1MB 是强风险。 | sender GOP/IDR policy、keyframe request、码率过高、大 I 帧 burst、HID bandwidth。 |
 | `key ms <last> / <max>` | keyframe 间隔，单位 ms。左边是最近间隔，右边是当前 renderer session 最大间隔。`waiting` 表示还没观测到完整间隔。 | 当前测试常见 500-2000ms。超过 3000-5000ms，尤其伴随 queue 增长或 waiting keyframe，是异常。 | sender IDR 太稀、keyframe request 未生效、stream interruption、encoder GOP config。 |
 | `max I <KB>KB` | 当前 renderer session 观测到的最大 keyframe 大小。 | 与分辨率/码率相关。HID 下持续超过约 512KB 要关注，接近或超过 1MB 可能造成 1024 report size 设备明显卡顿。 | 高码率、复杂画面 I-frame burst、HID/USB throughput、decoder/presenter spikes。 |
-| `queue <current>/<limit> max <max>` | MediaCore video queue 帧数。`current` 是当前深度，`limit` 是配置上限，`max` 是本次 MediaCore start 后观测到的最高深度。默认 limit 是 32；0 表示禁用按帧数上限，但 byte limit、late drop、keyframe resync 仍存在。 | current 应波动并回落。长期超过 limit 的 50% 要关注；长期超过 80% 或 max 反复到 limit 是异常。 | 输入快于消费、decode/present 慢、render cap 过低、HID/report burst。 |
-| `lat q/f/s <q>/<f>/<s> ms` | MediaCore timing summary。`q=queueLatencyMs=max(frontLateMs, queueSpanMs)`；`f=frontLateMs`，最旧 queued frame 相对 MediaCore clock 迟到多久；`s=queueSpanMs`，队列中新旧帧的 media-time 跨度。 | 默认 conservative 下约 1200ms 可触发 catch-up；realtime 使用 `maxQueueLatencyMs`，默认 800ms。`f>0` 表示播放已迟到；`s` 增长但 `f=0` 表示还没迟到但已开始缓存延迟。 | MediaCore backlog、decode/render 跟不上、HID burst、render cap 太低、flow policy 太宽。 |
+| `queue <current>/<limit> max <max>` | MediaCore video queue 帧数。`current` 是当前深度，`limit` 是当前有效帧数 guard，`max` 是本次 MediaCore start 后观测到的最高深度。默认 `maxVideoFrames=0`，overlay 可显示自动派生 guard，例如 `auto(122)`；这个 guard 是内存/异常保护，不是主要延迟预算。 | current 应波动并回落。默认策略下优先看 `lat q/f/s` 是否接近 `maxQueueLatencyMs`。如果显式设置了 `--hid-max-video-frames`，长期超过显式 limit 的 50% 要关注，超过 80% 或 max 反复到 limit 是异常。 | 输入快于消费、decode/present 慢、render cap 过低、HID/report burst。 |
+| `lat q/f/s <q>/<f>/<s> ms` | MediaCore timing summary。`q=queueLatencyMs=max(frontLateMs, queueSpanMs)`；`f=frontLateMs`，最旧 queued frame 相对 MediaCore clock 迟到多久；`s=queueSpanMs`，队列中新旧帧的 media-time 跨度。 | 默认 `maxQueueLatencyMs=1000`，`conservative` 和 `realtime` 都使用这个预算触发 catch-up；`f>0` 表示播放已迟到；`s` 增长但 `f=0` 表示还没迟到但已开始缓存延迟。 | MediaCore backlog、decode/render 跟不上、HID burst、render cap 太低、flow policy 太宽。 |
 | `drop <queue>/<late> rs <resyncs>` | queue drop、late drop、H.264 resync 次数。queue drop 来自队列压力、catch-up 或 waiting-for-keyframe 清理；late drop 来自帧已明显迟到；`rs` 是围绕 keyframe 的时基/decoder reset。 | 稳态应为 `0/0 rs 0`。catch-up 压力恢复时少量增长可接受。持续增长是异常。 | 持续过载、queue limit 太小、late scheduling、keyframe 缺失、H.264 discontinuity、decoder reset pressure。 |
-| `catch <count> last <frames>` | MediaCore catch-up 次数，以及最近一次 catch-up 丢掉的帧数。catch-up 会跳到较新的 keyframe，避免延迟不可恢复。 | 稳态为 0 或只在压力时偶发。conservative 下频繁增长说明反复超过 `catchUpTriggerMs`；realtime 下频繁增长说明反复超过 `maxQueueLatencyMs`。 | PC 性能不足、HID report backlog、sender 码率/分辨率过高、keyframe 太稀、flow policy 对当前硬件过激。 |
+| `catch <count> last <frames>` | MediaCore catch-up 次数，以及最近一次 catch-up 丢掉的帧数。catch-up 会跳到较新的 keyframe，避免延迟不可恢复。 | 稳态为 0 或只在压力时偶发。频繁增长说明反复超过 `maxQueueLatencyMs`，或 HID backlog 触发了额外 catch-up 请求。 | PC 性能不足、HID report backlog、sender 码率/分辨率过高、keyframe 太稀、flow policy 对当前硬件过激。 |
 | `slow <last>/<max> n <count>` | MediaCore 到 renderer 的同步 video delivery 耗时。`last` 是最近一次，`max` 是最大值，`n` 是超过慢阈值的次数。当前慢阈值是 50ms；keyframe 40ms+ 也会写日志。 | `last` 应较低，`n` 应不增长。单次 40-50ms 可能只是大 keyframe。`n` 持续增长或 `max` 反复超过 50-100ms 是异常。 | decoder/GPU stall、D3D11 present stall、大 keyframe、CPU pressure、window/compositor stall、renderer 同步工作太重。 |
 | `hid q <reports> drain <passes>` | 可选行。`q` 是 transport 中等待处理的 HID reports；`drain` 是最近 poll cycle 的 adaptive drain pass 数。 | 健康时通常 `q` 接近 0、`drain=1`。`q>=256` 提升到 4 passes，`q>=1024` 提升到 8 passes，`q>=2048` 提升到 16 passes 并请求 MediaCore catch-up。持续超过这些阈值是异常。 | USB/HID drain 不够快、PC 调度 stall、sender burst 太大、1024 report size 设备高码率压力、transport thread starvation。 |
-| `av <ms> ms` | 可选行。音频和视频 cursor 都存在时显示，值为 `lastVideoCursor - lastAudioCursor`，单位 ms。它目前主要是观测字段，HID 尚未实现完整 audio-master sync loop。 | 应保持小且有界。绝对值持续超过 100-200ms 要关注，超过 500ms 是明显异常。 | audio path lag/drop、video catch-up 未同步 audio、audio chunk 缺失、sender cursor mismatch、WASAPI buffering、A/V sync 策略缺口。 |
+| `av <ms> ms` / `av n/a` | 音频和视频 cursor 都存在时显示 `lastVideoCursor - lastAudioCursor`，单位 ms；尚未同时观测到音频和视频 cursor 时显示 `n/a`。它目前是观测字段，用来直观看当前音视频间隔；HID 尚未实现完整 audio-master sync loop。 | 应保持小且有界。绝对值持续超过 100-200ms 要关注，超过 500ms 是明显异常。持续单向扩大说明音视频时基或消费速度可能在漂移。长期 `n/a` 说明音频或视频至少一路没有进入可观测状态。 | audio path lag/drop、video catch-up 未同步 audio、audio chunk 缺失、sender cursor mismatch、WASAPI buffering、A/V sync 策略缺口。 |
+| `--------------------` | 视觉分隔线。上方是渲染/队列/音视频间隔等 flow control 诊断；下方是 HID 传输与设备稳定性诊断。 | 无异常含义。 | 用于避免把媒体流控问题和下位机/USB 稳定性问题混读。 |
+| `dev <ok/lost>` | HID 下位机连接状态摘要。`ok` 表示当前 transport 打开；`lost` 表示当前没有打开的 HID transport。 | 挂机测试中应长期 `ok`。投屏中变成 `lost` 是强异常。 | USB 口/线材/供电、下位机固件复位、Windows HID 设备重枚举、transport open/close。 |
+| `plug <remove>/<arrival>` | 物理插拔视角的 NA20/NT10 hotplug 次数。NearCast 会把 2 秒内同方向的多个 HID collection 事件合并为一次物理 remove/arrival。 | 挂机测试中应保持 `0/0` 或只在用户主动拔插时变化。一次物理拔插通常应变成 `1/1`。任何非预期增长都说明设备发生过断连、重枚举或热插拔事件。 | USB 断连重连、下位机复位、Hub/线材/供电问题。 |
+| `iface <remove>/<arrival>` | Windows HID device-interface/collection 事件次数。NA20 在 Windows 下通常有多个 collection，例如 `Col01` 到 `Col04`，一次物理插拔可能产生 `4/4`。 | 用于底层诊断。一次 NA20 物理插拔看到 `4/4` 通常正常；明显多于或少于预期时要看日志里的 HID path。 | Windows HID 枚举、collection 数变化、驱动/设备重枚举、热插拔消息重复或丢失。 |
+| `clean <count>` | 因 remove、read/write error 等原因触发的 HID session cleanup 次数。 | 应保持 0。增长说明 NearCast 曾主动清理并重建 HID 会话，可能对应画面消失、黑屏或短暂中断。 | 设备移除、HID read/write error、transport 异常、自动恢复路径。 |
+| `hiderr r/w/t/id <read>/<write>/<timeout>/<reportId>` | HID transport 错误计数。`r/w` 是 read/write error；`t` 是 read timeout；`id` 是 report id 不连续或不符合预期。 | `r/w/id` 稳态应为 0；增长通常意味着真实链路异常。`t` 在无流空闲时可少量出现，但投屏中持续增长要关注。 | USB/HID 链路抖动、下位机响应慢、report size/报告 ID 不匹配、transport thread 被饿死、设备断连前兆。 |
 
 ## 5. Product 诊断能力
 

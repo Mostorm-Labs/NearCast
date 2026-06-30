@@ -12,7 +12,29 @@
 
 不传 `--source` 时，NearCast 会启动当前构建中可用的生产 receiver。当前 release 构建在 AirPlay runtime 已打包时包含 HID 和 AirPlay；旧 UVC 不会作为默认入口自动启动。
 
-## 2. 通用诊断启动命令
+## 2. 静默安装和升级
+
+MSI 支持标准 Windows Installer 静默安装。运维或 CI 建议先把 MSI 和日志路径解析成绝对路径，再调用 `msiexec`：
+
+```powershell
+$msi = (Resolve-Path .\NearCast-0.1.40-windows-x64.msi).Path
+$log = Join-Path (Get-Location) "nearcast-upgrade.log"
+msiexec /i $msi /qn /norestart /L*V $log
+```
+
+从包含新版本 MSI 的目录执行时，把文件名替换成当前版本即可。`/qn` 表示无界面，`/norestart` 表示安装器不主动重启系统，`/L*V` 会写详细安装日志。避免直接把 `.\xxx.msi` 传给 `msiexec`；Windows Installer service 可能在服务端执行阶段重新解析相对路径，导致路径错误。
+
+当前 MSI 会在安装、升级或卸载前处理正在运行的 `nearcast.exe`：先发送关闭消息，最多等待约 10 秒；如果进程仍未退出，安装器会终止它，以避免静默升级卡在文件占用状态。
+
+静默卸载：
+
+```powershell
+$msi = (Resolve-Path .\NearCast-0.1.40-windows-x64.msi).Path
+$log = Join-Path (Get-Location) "nearcast-uninstall.log"
+msiexec /x $msi /qn /norestart /L*V $log
+```
+
+## 3. 通用诊断启动命令
 
 推荐现场优先使用诊断 launcher，它会围绕 `nearcast.exe` 设置依赖探测和 crash dump 收集：
 
@@ -33,7 +55,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.p
 - `--fps-cap 0` 取消 HID present FPS cap，方便判断是否被渲染限速影响。
 - `--airplay-name "nearcast"` 固定 AirPlay 广播名称，便于搜索和复现。
 
-## 3. 文件日志
+## 4. 文件日志
 
 ```powershell
 .\nearcast.exe --log
@@ -53,7 +75,7 @@ nearcast-YYYYMMDD-HHMMSS-PID.log
 
 生产问题回收时建议打开 `--log`。日常安静运行可以不打开，以减少磁盘写入。
 
-## 4. ControlPlane WebSocket
+## 5. ControlPlane WebSocket
 
 默认地址：
 
@@ -93,7 +115,7 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 
 完整消息示例见源码仓库中的 `docs/CONTROL_PLANE_PROTOCOL.md`。
 
-## 5. HID 渲染 FPS Cap
+## 6. HID 渲染 FPS Cap
 
 默认 HID present cap：
 
@@ -111,7 +133,7 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 
 `0` 表示 uncapped。接受范围是 `0..240`。这个参数限制的是 HID 接收端 present 速度，不会强制发送端上传帧率。运行时也可以通过 `cast.setRenderFps` 修改同一个 cap，无需重启 NearCast。
 
-## 6. HID 视频队列上限
+## 7. HID 视频队列上限
 
 ```powershell
 .\nearcast.exe --hid-max-video-frames 16
@@ -123,7 +145,7 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 
 `0` 表示禁用按帧数计算的上限，但仍保留 byte limit、late drop、keyframe resync 等 MediaCore 策略。`cast.getFlowControlState` 会把它报告为 `videoQueueLimitFrames`；左上角 stats overlay 打开时也会显示当前 queue、limit 和 max observed queue。
 
-## 7. HID Realtime Flow Control
+## 8. HID Realtime Flow Control
 
 默认 HID flow policy：
 
@@ -140,7 +162,7 @@ audioOverflowMode=drop-and-summarize
 
 `off` 只建议用于 A/B 对比或紧急回退。
 
-### 7.1 Flow mode 的差异
+### 8.1 Flow mode 的差异
 
 `--hid-flow-mode` 决定 MediaCore 何时主动追实时：
 
@@ -156,7 +178,7 @@ audioOverflowMode=drop-and-summarize
 - `frontLateMs`：队列最旧视频帧相对 MediaCore clock 已经迟到多久。大于 0 说明播放已经落后。
 - `queueSpanMs`：队列最新帧和最旧帧之间的媒体时间跨度。它增长说明队列里已经攒出延迟，即使最旧帧还没迟到。
 
-### 7.2 时延参数如何触发
+### 8.2 时延参数如何触发
 
 #### `maxQueueLatencyMs=800`
 
@@ -217,7 +239,7 @@ audioOverflowMode=drop-and-summarize
 - 保持 `30`：默认值，给一帧左右的恢复空间。
 - 提高到 `50..100`：更稳，适合 keyframe 很大或 PC 解码/present 偶发慢的情况，但会多保留一点点延迟。
 
-### 7.3 和 HID adaptive drain 的关系
+### 8.3 和 HID adaptive drain 的关系
 
 `hidDrainMode=adaptive` 处理的是 MediaCore 之前的 HID report backlog。它和 MediaCore 队列 catch-up 是两层：
 
@@ -229,7 +251,7 @@ audioOverflowMode=drop-and-summarize
 
 如果左上角 overlay 里 `hid q` 持续很高，说明积压发生在 MediaCore 之前。此时单纯调大 `--hid-max-video-frames` 通常不能解决根因，应该优先看 USB/HID drain、发送端码率、report size 和 PC 调度。
 
-### 7.4 如何按现象调参
+### 8.4 如何按现象调参
 
 | 现象 | 优先尝试 |
 | --- | --- |
@@ -262,7 +284,7 @@ audioOverflowMode=drop-and-summarize
 
 `cast.setRenderFps` 仍是 `targetRenderFps` 的简化入口。AirPlay 和 UVC 不使用这套 HID MediaCore policy。
 
-## 8. Source 选择
+## 9. Source 选择
 
 ```powershell
 .\nearcast.exe --source all
@@ -273,7 +295,7 @@ audioOverflowMode=drop-and-summarize
 
 不传 `--source` 时行为接近 `all`，但 legacy UVC 不会默认启动。只有明确做 UVC 诊断时才使用 `--source uvc`。
 
-## 9. HID 诊断参数
+## 10. HID 诊断参数
 
 ```powershell
 .\nearcast.exe --debug
@@ -287,7 +309,7 @@ audioOverflowMode=drop-and-summarize
 - `--hid-ws-port 0` 关闭旧 HID WebSocket 端口。
 - `--hid-no-auto-keyframe-on-drop` 关闭 drop burst 后的 best-effort keyframe recovery request。
 
-## 10. AirPlay 诊断参数
+## 11. AirPlay 诊断参数
 
 ```powershell
 .\nearcast.exe --source airplay --airplay-name nearcast

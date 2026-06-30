@@ -8,10 +8,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   NEARCAST_AIRPLAY_DEPS_URL: ${{ vars.NEARCAST_AIRPLAY_DEPS_URL }}
   NEARCAST_AIRPLAY_DEPS_SHA256: ${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
   NEARCAST_AIRPLAY_DEPS_TOKEN: ${{ secrets.NEARCAST_AIRPLAY_DEPS_TOKEN }}
+  GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
   build:

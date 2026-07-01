@@ -1,0 +1,1167 @@
+[CmdletBinding()]
+param(
+    [ValidateSet("GitHub", "Mosapi", "Auto")]
+    [string]$Source = "GitHub",
+
+    [string]$DownloadDir = (Get-Location).ProviderPath,
+    [string]$InstallDir = "$env:ProgramFiles\NearCast",
+    [string]$GitHubRepo = "Mostorm-Labs/NearCast",
+    [string]$MosapiToken = $env:MOSAPI_TOKEN,
+    [string]$MosapiEndpoint = "https://mosapi-admin.auditoryworks.co/v1/upload",
+    [int]$MosapiProductId = 626,
+    [string]$MosapiProductSlug = "nearcast-rx-windows",
+
+    [switch]$Elevate,
+    [switch]$JsonOnly,
+    [switch]$NoProgress,
+    [switch]$ForceDownload,
+
+    [ValidateRange(1, 30)]
+    [int]$PollSeconds = 1
+)
+
+$ErrorActionPreference = "Stop"
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {
+}
+
+function Join-ProcessArguments {
+    param([string[]]$Arguments)
+
+    $quoted = foreach ($argument in $Arguments) {
+        if ($null -eq $argument) {
+            '""'
+        } elseif ($argument -notmatch '[\s"]') {
+            $argument
+        } else {
+            '"' + ($argument -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        }
+    }
+    return ($quoted -join " ")
+}
+
+function ConvertTo-PowerShellSingleQuotedString {
+    param([string]$Value)
+    return "'" + ($Value -replace "'", "''") + "'"
+}
+
+function Resolve-FullPath {
+    param([string]$PathValue)
+    return [System.IO.Path]::GetFullPath($PathValue)
+}
+
+function Test-IsAdministrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Write-ProgressLine {
+    param([string]$Message)
+    if (-not $script:QuietProgress) {
+        Write-Host ("[{0}] {1}" -f (Get-Date).ToString("HH:mm:ss"), $Message)
+    }
+}
+
+function ConvertTo-JsonText {
+    param($Value)
+    return ($Value | ConvertTo-Json -Depth 12)
+}
+
+function Save-Result {
+    param($Result)
+
+    $json = ConvertTo-JsonText $Result
+    if (-not [string]::IsNullOrWhiteSpace($Result.resultPath)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Result.resultPath) | Out-Null
+        Set-Content -LiteralPath $Result.resultPath -Value $json -Encoding UTF8
+    }
+    Write-Output $json
+}
+
+function Normalize-Version {
+    param([string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return ""
+    }
+    $clean = $Value.Trim().TrimStart("v", "V")
+    $match = [regex]::Match($clean, '(\d+\.\d+\.\d+)')
+    if ($match.Success) {
+        return $match.Groups[1].Value
+    }
+    return $clean
+}
+
+function New-BaseResult {
+    return [ordered]@{
+        success = $false
+        reason = ""
+        source = ""
+        version = ""
+        msiPath = ""
+        sha256Matched = $false
+        downloadSkipped = $false
+        installResult = $null
+        logPath = ""
+        resultPath = ""
+        error = ""
+        startedAtUtc = $script:StartedAtUtc
+        finishedAtUtc = ""
+        durationSeconds = $null
+        download = $null
+    }
+}
+
+function Complete-Result {
+    param(
+        $Result,
+        [string]$Reason,
+        [string]$ErrorMessage = "",
+        [int]$ExitCode = 1
+    )
+
+    $finished = Get-Date
+    $Result.success = $false
+    $Result.reason = $Reason
+    $Result.error = $ErrorMessage
+    $Result.finishedAtUtc = $finished.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    $Result.durationSeconds = [Math]::Round(($finished - $script:Started).TotalSeconds, 3)
+    Save-Result $Result
+    exit $ExitCode
+}
+
+function Invoke-RestJson {
+    param(
+        [string]$Uri,
+        [hashtable]$Headers = @{}
+    )
+
+    $params = @{
+        Uri = $Uri
+        Headers = $Headers
+        Method = "GET"
+        ErrorAction = "Stop"
+    }
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        $params.UseBasicParsing = $true
+    }
+    return Invoke-RestMethod @params
+}
+
+function Get-FileNameFromUrl {
+    param([string]$Url)
+
+    $uri = [Uri]$Url
+    $name = [System.IO.Path]::GetFileName($uri.AbsolutePath)
+    if ([string]::IsNullOrWhiteSpace($name)) {
+        throw "Cannot determine file name from URL: $Url"
+    }
+    return [Uri]::UnescapeDataString($name)
+}
+
+function Get-FileNameFromPathOrUrl {
+    param([string]$Value)
+
+    if ($Value -match '^https?://') {
+        return Get-FileNameFromUrl -Url $Value
+    }
+
+    $withoutQuery = ($Value -split '\?', 2)[0]
+    $name = [System.IO.Path]::GetFileName($withoutQuery)
+    if ([string]::IsNullOrWhiteSpace($name)) {
+        throw "Cannot determine file name from value: $Value"
+    }
+    return $name
+}
+
+function Resolve-UriReference {
+    param(
+        [string]$BaseUri,
+        [string]$Value
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return ""
+    }
+    if ($Value -match '^https?://') {
+        return $Value
+    }
+    $base = New-Object -TypeName System.Uri -ArgumentList $BaseUri
+    $resolved = New-Object -TypeName System.Uri -ArgumentList $base, $Value
+    return $resolved.AbsoluteUri
+}
+
+function Find-ObjectStringValue {
+    param(
+        $Object,
+        [string[]]$Names
+    )
+
+    if ($null -eq $Object) {
+        return ""
+    }
+    foreach ($name in $Names) {
+        $property = $Object.PSObject.Properties[$name]
+        if ($null -ne $property -and -not [string]::IsNullOrWhiteSpace([string]$property.Value)) {
+            return [string]$property.Value
+        }
+    }
+    return ""
+}
+
+function Get-GitHubLatestPackage {
+    param([string]$Repository)
+
+    Write-ProgressLine "Resolving latest NearCast release from GitHub repo $Repository..."
+    $headers = @{
+        "User-Agent" = "NearCast-LatestInstaller"
+        "Accept" = "application/vnd.github+json"
+    }
+    $release = Invoke-RestJson -Uri "https://api.github.com/repos/$Repository/releases/latest" -Headers $headers
+    $assets = @($release.assets)
+    $msiAsset = $assets |
+        Where-Object { $_.name -match '^NearCast-.+-windows-x64\.msi$' } |
+        Sort-Object -Property name |
+        Select-Object -First 1
+    if ($null -eq $msiAsset) {
+        throw "Latest GitHub release does not contain NearCast-*-windows-x64.msi."
+    }
+
+    $shaAsset = $assets |
+        Where-Object { $_.name -eq "$($msiAsset.name).sha256" } |
+        Select-Object -First 1
+    if ($null -eq $shaAsset) {
+        $shaAsset = $assets |
+            Where-Object { $_.name -match '^NearCast-.+-windows-x64\.msi\.sha256$' } |
+            Sort-Object -Property name |
+            Select-Object -First 1
+    }
+    if ($null -eq $shaAsset) {
+        throw "Latest GitHub release does not contain a matching .msi.sha256 asset."
+    }
+
+    $version = Normalize-Version $release.tag_name
+    if ([string]::IsNullOrWhiteSpace($version) -and $msiAsset.name -match '^NearCast-(.+)-windows-x64\.msi$') {
+        $version = Normalize-Version $matches[1]
+    }
+
+    return [ordered]@{
+        source = "GitHub"
+        version = $version
+        releaseName = [string]$release.name
+        releaseTag = [string]$release.tag_name
+        msiName = [string]$msiAsset.name
+        msiUrl = [string]$msiAsset.browser_download_url
+        sha256Name = [string]$shaAsset.name
+        sha256Url = [string]$shaAsset.browser_download_url
+    }
+}
+
+function Get-MosapiUpdatesUri {
+    param([string]$Endpoint)
+
+    $builder = [UriBuilder]$Endpoint
+    $path = $builder.Path.TrimEnd("/")
+    if ($path -match '/upload$') {
+        $path = $path.Substring(0, $path.Length - "/upload".Length)
+    }
+    $builder.Path = ($path.TrimEnd("/") + "/updates")
+    $builder.Query = ""
+    return $builder.Uri.AbsoluteUri
+}
+
+function Get-MosapiUpdateList {
+    param(
+        [string]$UpdatesUri,
+        [string]$Token
+    )
+
+    $headers = @{}
+    if (-not [string]::IsNullOrWhiteSpace($Token)) {
+        $headers["Authorization"] = "Bearer $Token"
+    }
+    $response = Invoke-RestJson -Uri $UpdatesUri -Headers $headers
+    if ($null -ne $response.data) {
+        return @($response.data)
+    }
+    if ($null -ne $response.updates) {
+        return @($response.updates)
+    }
+    if ($response -is [System.Array]) {
+        return @($response)
+    }
+    return @($response)
+}
+
+function Test-MosapiUpdateMatchesProduct {
+    param(
+        $Update,
+        [int]$ProductId,
+        [string]$ProductSlug
+    )
+
+    $candidateIds = @(
+        $Update.productId,
+        $Update.product_id,
+        $Update.product.id
+    ) | Where-Object { $null -ne $_ -and "$_" -ne "" }
+
+    $candidateSlugs = @(
+        $Update.productSlug,
+        $Update.product_slug,
+        $Update.slug,
+        $Update.product.slug
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }
+
+    $idMatches = $false
+    foreach ($id in $candidateIds) {
+        if ([int]$id -eq $ProductId) {
+            $idMatches = $true
+            break
+        }
+    }
+
+    $slugMatches = $false
+    foreach ($slug in $candidateSlugs) {
+        if ([string]$slug -eq $ProductSlug) {
+            $slugMatches = $true
+            break
+        }
+    }
+
+    if ($idMatches -or $slugMatches) {
+        return $true
+    }
+
+    return ($candidateIds.Count -eq 0 -and $candidateSlugs.Count -eq 0)
+}
+
+function Get-MosapiSortKey {
+    param($Update)
+
+    $dateValue = Find-ObjectStringValue -Object $Update -Names @("publishedAt", "published_at", "releaseDate", "release_date", "createdAt", "created_at", "updatedAt", "updated_at", "date")
+    $versionValue = Find-ObjectStringValue -Object $Update -Names @("version", "name", "title")
+
+    $ticks = 0
+    if (-not [string]::IsNullOrWhiteSpace($dateValue)) {
+        try {
+            $ticks = ([DateTimeOffset]::Parse($dateValue)).UtcTicks
+        } catch {
+            $ticks = 0
+        }
+    }
+
+    $version = Normalize-Version $versionValue
+    $versionKey = "000000.000000.000000"
+    if ($version -match '^(\d+)\.(\d+)\.(\d+)') {
+        $versionKey = "{0:D6}.{1:D6}.{2:D6}" -f [int]$matches[1], [int]$matches[2], [int]$matches[3]
+    }
+
+    return "{0:D20}-{1}" -f $ticks, $versionKey
+}
+
+function Get-MosapiOtaFiles {
+    param($Update)
+
+    $otaFiles = $Update.otaFiles
+    if ($null -eq $otaFiles) {
+        $otaFiles = $Update.ota_files
+    }
+    if ($null -eq $otaFiles) {
+        $otaFiles = $Update.files
+    }
+    if ($null -eq $otaFiles) {
+        $otaFiles = $Update.assets
+    }
+    return @($otaFiles)
+}
+
+function Get-MosapiFileUrl {
+    param(
+        $File,
+        [string]$BaseUri
+    )
+
+    if ($File -is [string]) {
+        return Resolve-UriReference -BaseUri $BaseUri -Value $File
+    }
+
+    $value = Find-ObjectStringValue -Object $File -Names @("url", "downloadUrl", "download_url", "src", "path", "fileUrl", "file_url")
+    return Resolve-UriReference -BaseUri $BaseUri -Value $value
+}
+
+function Get-MosapiFileName {
+    param(
+        $File,
+        [string]$Url
+    )
+
+    if ($File -is [string]) {
+        return Get-FileNameFromPathOrUrl -Value $File
+    }
+
+    $name = Find-ObjectStringValue -Object $File -Names @("name", "fileName", "file_name", "filename", "originalName", "original_name")
+    if (-not [string]::IsNullOrWhiteSpace($name)) {
+        return $name
+    }
+    return Get-FileNameFromUrl -Url $Url
+}
+
+function Get-MosapiLatestPackage {
+    param(
+        [string]$Endpoint,
+        [string]$Token,
+        [int]$ProductId,
+        [string]$ProductSlug
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Token)) {
+        throw "Mosapi token is required. Pass -MosapiToken or set MOSAPI_TOKEN."
+    }
+
+    $updatesUri = Get-MosapiUpdatesUri -Endpoint $Endpoint
+    Write-ProgressLine "Resolving latest NearCast update from Mosapi $updatesUri..."
+    $updates = Get-MosapiUpdateList -UpdatesUri $updatesUri -Token $Token
+    $matchingUpdates = @($updates | Where-Object { Test-MosapiUpdateMatchesProduct -Update $_ -ProductId $ProductId -ProductSlug $ProductSlug })
+    if ($matchingUpdates.Count -eq 0) {
+        throw "Mosapi did not return updates matching product id $ProductId or slug $ProductSlug."
+    }
+
+    $latest = $matchingUpdates |
+        Sort-Object -Property @{ Expression = { Get-MosapiSortKey -Update $_ }; Descending = $true } |
+        Select-Object -First 1
+
+    $otaFiles = Get-MosapiOtaFiles -Update $latest
+    if ($otaFiles.Count -eq 0) {
+        throw "Latest Mosapi update does not contain otaFiles."
+    }
+
+    $fileInfos = foreach ($file in $otaFiles) {
+        $url = Get-MosapiFileUrl -File $file -BaseUri $Endpoint
+        if (-not [string]::IsNullOrWhiteSpace($url)) {
+            [pscustomobject]@{
+                file = $file
+                url = $url
+                name = Get-MosapiFileName -File $file -Url $url
+            }
+        }
+    }
+
+    $msiFile = @($fileInfos | Where-Object { $_.name -match '\.msi$' -and $_.name -notmatch '\.sha256$' } | Sort-Object -Property name | Select-Object -First 1)
+    if ($msiFile.Count -eq 0) {
+        throw "Latest Mosapi update does not contain an MSI in otaFiles."
+    }
+    $msiFile = $msiFile[0]
+
+    $shaFile = @($fileInfos | Where-Object { $_.name -eq "$($msiFile.name).sha256" } | Select-Object -First 1)
+    if ($shaFile.Count -eq 0) {
+        $shaFile = @($fileInfos | Where-Object { $_.name -match '\.msi\.sha256$' } | Sort-Object -Property name | Select-Object -First 1)
+    }
+    if ($shaFile.Count -eq 0) {
+        throw "Latest Mosapi update does not contain an MSI .sha256 in otaFiles."
+    }
+    $shaFile = $shaFile[0]
+
+    $version = Normalize-Version (Find-ObjectStringValue -Object $latest -Names @("version", "name", "title"))
+    if ([string]::IsNullOrWhiteSpace($version) -and $msiFile.name -match 'NearCast-(.+)-windows-x64\.msi') {
+        $version = Normalize-Version $matches[1]
+    }
+
+    return [ordered]@{
+        source = "Mosapi"
+        version = $version
+        updateId = Find-ObjectStringValue -Object $latest -Names @("id", "_id", "uuid")
+        msiName = [string]$msiFile.name
+        msiUrl = [string]$msiFile.url
+        sha256Name = [string]$shaFile.name
+        sha256Url = [string]$shaFile.url
+    }
+}
+
+function Resolve-LatestPackage {
+    param(
+        [string]$RequestedSource,
+        [string]$Repository,
+        [string]$Token,
+        [string]$Endpoint,
+        [int]$ProductId,
+        [string]$ProductSlug
+    )
+
+    if ($RequestedSource -eq "GitHub") {
+        return Get-GitHubLatestPackage -Repository $Repository
+    }
+
+    if ($RequestedSource -eq "Mosapi") {
+        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($Token)) {
+        try {
+            return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug
+        } catch {
+            Write-ProgressLine "Mosapi lookup failed in Auto mode, falling back to GitHub: $($_.Exception.Message)"
+        }
+    }
+
+    return Get-GitHubLatestPackage -Repository $Repository
+}
+
+function Invoke-FileDownload {
+    param(
+        [string]$Uri,
+        [string]$OutFile,
+        [hashtable]$Headers = @{}
+    )
+
+    $params = @{
+        Uri = $Uri
+        OutFile = $OutFile
+        ErrorAction = "Stop"
+    }
+    if ($Headers.Count -gt 0) {
+        $params["Headers"] = $Headers
+    }
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        $params.UseBasicParsing = $true
+    }
+    Invoke-WebRequest @params
+}
+
+function Read-ExpectedSha256 {
+    param([string]$Sha256Path)
+
+    if (-not (Test-Path -LiteralPath $Sha256Path -PathType Leaf)) {
+        throw "SHA256 file was not found: $Sha256Path"
+    }
+
+    $content = (Get-Content -LiteralPath $Sha256Path -Raw).Trim()
+    $match = [regex]::Match($content, '(?i)\b([a-f0-9]{64})\b')
+    if (-not $match.Success) {
+        throw "SHA256 file does not contain a valid SHA256 hash: $Sha256Path"
+    }
+    return $match.Groups[1].Value.ToUpperInvariant()
+}
+
+function Test-MsiSha256 {
+    param(
+        [string]$MsiPath,
+        [string]$Sha256Path
+    )
+
+    $expected = Read-ExpectedSha256 -Sha256Path $Sha256Path
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $MsiPath).Hash.ToUpperInvariant()
+    return [ordered]@{
+        matched = ($actual -eq $expected)
+        expected = $expected
+        actual = $actual
+    }
+}
+
+function Get-DownloadedPackagePaths {
+    param(
+        $Package,
+        [string]$Directory
+    )
+
+    $msiName = $Package.msiName
+    $shaName = $Package.sha256Name
+    if ([string]::IsNullOrWhiteSpace($msiName)) {
+        $msiName = Get-FileNameFromUrl -Url $Package.msiUrl
+    }
+    if ([string]::IsNullOrWhiteSpace($shaName)) {
+        $shaName = "$msiName.sha256"
+    }
+
+    return [ordered]@{
+        msiPath = Join-Path $Directory $msiName
+        sha256Path = Join-Path $Directory $shaName
+    }
+}
+
+function Save-PackageFiles {
+    param(
+        $Package,
+        [string]$Directory,
+        [hashtable]$Headers = @{},
+        [switch]$Force
+    )
+
+    New-Item -ItemType Directory -Force -Path $Directory | Out-Null
+    $paths = Get-DownloadedPackagePaths -Package $Package -Directory $Directory
+    $msiExists = Test-Path -LiteralPath $paths.msiPath -PathType Leaf
+    $shaExists = Test-Path -LiteralPath $paths.sha256Path -PathType Leaf
+    $skipped = ($msiExists -and $shaExists -and -not $Force)
+
+    if ($skipped) {
+        Write-ProgressLine "Installer package already exists, skipping download: $($paths.msiPath)"
+    } else {
+        Write-ProgressLine "Downloading MSI from $($Package.msiUrl)"
+        Invoke-FileDownload -Uri $Package.msiUrl -OutFile $paths.msiPath -Headers $Headers
+        Write-ProgressLine "Downloading SHA256 from $($Package.sha256Url)"
+        Invoke-FileDownload -Uri $Package.sha256Url -OutFile $paths.sha256Path -Headers $Headers
+    }
+
+    return [ordered]@{
+        msiPath = $paths.msiPath
+        sha256Path = $paths.sha256Path
+        downloadSkipped = $skipped
+    }
+}
+
+function Get-ExecutableInfo {
+    param([string]$ExePath)
+
+    $info = [ordered]@{
+        path = $ExePath
+        exists = $false
+        versionOutput = ""
+        productVersion = ""
+        fileVersion = ""
+        fileBuildPart = $null
+        sha256 = ""
+    }
+
+    if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
+        return $info
+    }
+
+    $info.exists = $true
+    try {
+        $info.versionOutput = (& $ExePath --version 2>&1 | Out-String).Trim()
+    } catch {
+        $info.versionOutput = $_.Exception.Message
+    }
+
+    try {
+        $versionInfo = (Get-Item -LiteralPath $ExePath).VersionInfo
+        $info.productVersion = $versionInfo.ProductVersion
+        $info.fileVersion = $versionInfo.FileVersion
+        $info.fileBuildPart = $versionInfo.FileBuildPart
+    } catch {
+    }
+
+    try {
+        $info.sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $ExePath).Hash
+    } catch {
+    }
+
+    return $info
+}
+
+function Get-LogSummary {
+    param([string]$Path)
+
+    $summary = [ordered]@{
+        exists = $false
+        msiStatusCode = $null
+        mainEngineExitCode = $null
+        productVersion = ""
+        productMessage = ""
+        nearcastFileDecision = ""
+        closeApplicationSeen = $false
+        closeApplicationResult = ""
+        removeFilesSeen = $false
+        cleanupComponentSeen = $false
+        removeExistingProductsSeen = $false
+        insufficientPrivileges = $false
+        userCancelled = $false
+        anotherInstallInProgress = $false
+        fileNotReplaced = $false
+        returnValue3Seen = $false
+        failureLines = @()
+    }
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return $summary
+    }
+
+    $summary.exists = $true
+    $lines = @(Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue)
+    $failures = New-Object System.Collections.Generic.List[string]
+
+    foreach ($line in $lines) {
+        if ($line -match 'Installation success or error status:\s*(\d+)') {
+            $summary.msiStatusCode = [int]$matches[1]
+        }
+        if ($line -match 'MainEngineThread is returning\s+(-?\d+)') {
+            $summary.mainEngineExitCode = [int]$matches[1]
+        }
+        if ($line -match 'Product Version:\s*([0-9]+\.[0-9]+\.[0-9]+)') {
+            $summary.productVersion = $matches[1]
+        }
+        if ($line -match 'Product:\s*NearCast\s*--\s*(.+)$') {
+            $summary.productMessage = $matches[1].Trim()
+        }
+        if ($line -match 'Wix4CloseApplications') {
+            $summary.closeApplicationSeen = $true
+            if ($line -match 'Return value\s+(\d+)') {
+                $summary.closeApplicationResult = $matches[1]
+            }
+        }
+        if ($line -match 'Doing action:\s*RemoveFiles|Action start .*RemoveFiles') {
+            $summary.removeFilesSeen = $true
+        }
+        if ($line -match 'cmp_RemoveLegacyNearCastExe|RemoveLegacyNearCastExe') {
+            $summary.cleanupComponentSeen = $true
+        }
+        if ($line -match 'RemoveExistingProducts') {
+            $summary.removeExistingProductsSeen = $true
+        }
+        if ($line -match 'File:\s*.*\\NearCast\\nearcast\.exe;\s*(.+)$') {
+            $summary.nearcastFileDecision = $matches[1].Trim()
+            if ($line -match "Won't Overwrite") {
+                $summary.fileNotReplaced = $true
+            }
+        }
+        if ($line -match 'insufficient privileges|Error 1925') {
+            $summary.insufficientPrivileges = $true
+        }
+        if ($line -match 'User cancelled|User canceled|error status:\s*1602') {
+            $summary.userCancelled = $true
+        }
+        if ($line -match 'another installation is already in progress|error status:\s*1618') {
+            $summary.anotherInstallInProgress = $true
+        }
+        if ($line -match 'Return value 3') {
+            $summary.returnValue3Seen = $true
+        }
+
+        $isNoise = $line -match 'Note:\s*1:\s*2228'
+        $looksBad = $line -match '(?i)(installation failed|error status:\s*[1-9]\d*|Return value 3|insufficient privileges|Error 1925|Won''t Overwrite.*nearcast\.exe)'
+        if ($looksBad -and -not $isNoise) {
+            $failures.Add($line)
+        }
+    }
+
+    if ($failures.Count -gt 0) {
+        $start = [Math]::Max(0, $failures.Count - 20)
+        $summary.failureLines = @($failures.GetRange($start, $failures.Count - $start))
+    }
+
+    return $summary
+}
+
+function Get-FailureReason {
+    param(
+        [int]$ExitCode,
+        $LogSummary,
+        $Validation
+    )
+
+    if ($ExitCode -eq 0 -or $ExitCode -eq 3010) {
+        if ($Validation.versionMatched) {
+            if ($ExitCode -eq 3010) {
+                return "SuccessRebootRequired"
+            }
+            return "Success"
+        }
+        return "InstallCompletedButValidationFailed"
+    }
+
+    if ($ExitCode -eq 740 -or $LogSummary.insufficientPrivileges) {
+        return "ElevationRequiredOrInsufficientPrivileges"
+    }
+    if ($ExitCode -eq 1602 -or $LogSummary.userCancelled) {
+        return "UserCancelled"
+    }
+    if ($ExitCode -eq 1618 -or $LogSummary.anotherInstallInProgress) {
+        return "AnotherInstallInProgress"
+    }
+    if ($ExitCode -eq 1619) {
+        return "MsiPackageCouldNotBeOpened"
+    }
+    if ($ExitCode -eq 1638) {
+        return "AnotherVersionAlreadyInstalled"
+    }
+    if ($LogSummary.fileNotReplaced) {
+        return "NearCastExeWasNotReplaced"
+    }
+    if ($LogSummary.returnValue3Seen) {
+        return "MsiFatalActionFailure"
+    }
+    return "MsiExecFailed"
+}
+
+function Test-VersionMatch {
+    param(
+        $ExecutableInfo,
+        [string]$Expected,
+        [string]$MsiProductVersion
+    )
+
+    $expectedClean = Normalize-Version $Expected
+    if ([string]::IsNullOrWhiteSpace($expectedClean)) {
+        $expectedClean = Normalize-Version $MsiProductVersion
+    }
+
+    $result = [ordered]@{
+        expectedVersion = $expectedClean
+        versionMatched = $false
+        message = ""
+    }
+
+    if (-not $ExecutableInfo.exists) {
+        $result.message = "Installed nearcast.exe was not found."
+        return $result
+    }
+
+    if ([string]::IsNullOrWhiteSpace($expectedClean)) {
+        $hasAnyVersion = -not [string]::IsNullOrWhiteSpace($ExecutableInfo.productVersion) -or
+            -not [string]::IsNullOrWhiteSpace($ExecutableInfo.fileVersion) -or
+            -not [string]::IsNullOrWhiteSpace($ExecutableInfo.versionOutput)
+        $result.versionMatched = $hasAnyVersion
+        $result.message = if ($hasAnyVersion) { "Executable exists and exposes version data." } else { "Executable exists but exposes no version data." }
+        return $result
+    }
+
+    $versionOutput = [string]$ExecutableInfo.versionOutput
+    $productVersion = [string]$ExecutableInfo.productVersion
+    $fileVersion = [string]$ExecutableInfo.fileVersion
+    $expectedWithPrefix = "v$expectedClean"
+    $match = $false
+
+    if ($productVersion -eq $expectedClean -or $productVersion -eq $expectedWithPrefix) {
+        $match = $true
+    }
+    if ($fileVersion -eq $expectedClean -or $fileVersion -eq "$expectedClean.0" -or $fileVersion.StartsWith("$expectedClean.")) {
+        $match = $true
+    }
+    if ($versionOutput -match [regex]::Escape($expectedWithPrefix) -or $versionOutput -match [regex]::Escape($expectedClean)) {
+        $match = $true
+    }
+
+    $result.versionMatched = $match
+    $result.message = if ($match) {
+        "Installed nearcast.exe matches expected version $expectedClean."
+    } else {
+        "Installed nearcast.exe does not match expected version $expectedClean."
+    }
+    return $result
+}
+
+function Get-LatestInstallerPhase {
+    param([string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return ""
+    }
+
+    $tail = @(Get-Content -LiteralPath $Path -Tail 80 -ErrorAction SilentlyContinue)
+    for ($index = $tail.Count - 1; $index -ge 0; --$index) {
+        $line = $tail[$index]
+        if ($line -match 'File:\s*.*\\NearCast\\nearcast\.exe;\s*(.+)$') {
+            return "nearcast.exe: $($matches[1].Trim())"
+        }
+        if ($line -match 'Product:\s*NearCast\s*--\s*(.+)$') {
+            return "NearCast: $($matches[1].Trim())"
+        }
+        if ($line -match 'Doing action:\s*([A-Za-z0-9_]+)') {
+            return "MSI action: $($matches[1])"
+        }
+        if ($line -match 'Action start .*:\s*([A-Za-z0-9_]+)\.') {
+            return "MSI action: $($matches[1])"
+        }
+    }
+    return ""
+}
+
+function New-InstallResult {
+    param(
+        [string]$MsiPath,
+        [string]$LogPath,
+        [string]$ResultPath,
+        [string]$InstallDirectory
+    )
+
+    return [ordered]@{
+        success = $false
+        reason = ""
+        error = ""
+        startedAtUtc = $script:StartedAtUtc
+        finishedAtUtc = ""
+        durationSeconds = $null
+        isAdministrator = $script:IsAdmin
+        elevatedRequested = [bool]$Elevate
+        msiPath = $MsiPath
+        logPath = $LogPath
+        resultPath = $ResultPath
+        installDir = $InstallDirectory
+        msiexecExitCode = $null
+        rebootRequired = $false
+        logSummary = $null
+        installedExe = $null
+        validation = $null
+    }
+}
+
+function Invoke-ElevatedSelf {
+    param(
+        $Result,
+        [string]$MsiPath,
+        [string]$Sha256Path,
+        [string]$LogPath,
+        [string]$ResultPath,
+        [string]$ResolvedInstallDir
+    )
+
+    $scriptPath = $PSCommandPath
+    if ([string]::IsNullOrWhiteSpace($scriptPath)) {
+        throw "Cannot elevate because PSCommandPath is empty."
+    }
+
+    $scriptInvocation = @(
+        "&",
+        (ConvertTo-PowerShellSingleQuotedString $scriptPath),
+        "-Source", (ConvertTo-PowerShellSingleQuotedString $Result.source),
+        "-DownloadDir", (ConvertTo-PowerShellSingleQuotedString (Split-Path -Parent $MsiPath)),
+        "-InstallDir", (ConvertTo-PowerShellSingleQuotedString $ResolvedInstallDir),
+        "-GitHubRepo", (ConvertTo-PowerShellSingleQuotedString $GitHubRepo),
+        "-MosapiEndpoint", (ConvertTo-PowerShellSingleQuotedString $MosapiEndpoint),
+        "-MosapiProductId", [string]$MosapiProductId,
+        "-MosapiProductSlug", (ConvertTo-PowerShellSingleQuotedString $MosapiProductSlug),
+        "-PollSeconds", [string]$PollSeconds
+    )
+    if ($JsonOnly) {
+        $scriptInvocation += "-JsonOnly"
+    }
+    if ($NoProgress) {
+        $scriptInvocation += "-NoProgress"
+    }
+
+    $commands = @(
+        '$ErrorActionPreference = ''Stop''',
+        ('$env:NEARCAST_LATEST_INSTALL_RESOLVED = {0}' -f (ConvertTo-PowerShellSingleQuotedString "1")),
+        ('$env:NEARCAST_LATEST_SOURCE = {0}' -f (ConvertTo-PowerShellSingleQuotedString $Result.source)),
+        ('$env:NEARCAST_LATEST_VERSION = {0}' -f (ConvertTo-PowerShellSingleQuotedString $Result.version)),
+        ('$env:NEARCAST_LATEST_MSI_PATH = {0}' -f (ConvertTo-PowerShellSingleQuotedString $MsiPath)),
+        ('$env:NEARCAST_LATEST_SHA256_PATH = {0}' -f (ConvertTo-PowerShellSingleQuotedString $Sha256Path)),
+        ('$env:NEARCAST_LATEST_LOG_PATH = {0}' -f (ConvertTo-PowerShellSingleQuotedString $LogPath)),
+        ('$env:NEARCAST_LATEST_RESULT_PATH = {0}' -f (ConvertTo-PowerShellSingleQuotedString $ResultPath)),
+        ('$env:NEARCAST_LATEST_DOWNLOAD_SKIPPED = {0}' -f (ConvertTo-PowerShellSingleQuotedString ([string][bool]$Result.downloadSkipped))),
+        ($scriptInvocation -join " ")
+    )
+    $args = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ($commands -join "; "))
+
+    Write-ProgressLine "Requesting elevation through UAC..."
+    try {
+        $process = Start-Process -FilePath powershell.exe -ArgumentList (Join-ProcessArguments $args) -Verb RunAs -Wait -PassThru
+    } catch {
+        $installResult = New-InstallResult -MsiPath $MsiPath -LogPath $LogPath -ResultPath $ResultPath -InstallDirectory $ResolvedInstallDir
+        $installResult.reason = "UserCancelledOrElevationFailed"
+        $installResult.error = $_.Exception.Message
+        $installResult.finishedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        $Result.installResult = $installResult
+        Complete-Result -Result $Result -Reason "UserCancelledOrElevationFailed" -ErrorMessage $_.Exception.Message -ExitCode 740
+    }
+
+    if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
+        Get-Content -LiteralPath $ResultPath -Raw
+    }
+    exit $process.ExitCode
+}
+
+function Invoke-NearCastMsiInstall {
+    param(
+        $TopLevelResult,
+        [string]$MsiPath,
+        [string]$Sha256Path,
+        [string]$LogPath,
+        [string]$ResultPath,
+        [string]$ResolvedInstallDir,
+        [string]$ExpectedVersion
+    )
+
+    if (-not $script:IsAdmin) {
+        $installResult = New-InstallResult -MsiPath $MsiPath -LogPath $LogPath -ResultPath $ResultPath -InstallDirectory $ResolvedInstallDir
+        if ($Elevate) {
+            $TopLevelResult.installResult = $installResult
+            Invoke-ElevatedSelf -Result $TopLevelResult -MsiPath $MsiPath -Sha256Path $Sha256Path -LogPath $LogPath -ResultPath $ResultPath -ResolvedInstallDir $ResolvedInstallDir
+        }
+
+        $installResult.reason = "ElevationRequired"
+        $installResult.error = "NearCast MSI is per-machine and requires an elevated PowerShell session. Re-run as administrator or pass -Elevate for an interactive UAC prompt."
+        $installResult.finishedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        $TopLevelResult.installResult = $installResult
+        Complete-Result -Result $TopLevelResult -Reason "ElevationRequired" -ErrorMessage $installResult.error -ExitCode 740
+    }
+
+    $installResult = New-InstallResult -MsiPath $MsiPath -LogPath $LogPath -ResultPath $ResultPath -InstallDirectory $ResolvedInstallDir
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LogPath) | Out-Null
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ResultPath) | Out-Null
+    Remove-Item -LiteralPath $LogPath -Force -ErrorAction SilentlyContinue
+
+    Write-ProgressLine "Starting NearCast MSI install."
+    Write-ProgressLine "MSI: $MsiPath"
+    Write-ProgressLine "Log: $LogPath"
+
+    $msiArgs = @("/i", $MsiPath, "/qn", "/norestart", "/L*V", $LogPath)
+    $msiProcess = Start-Process -FilePath msiexec.exe -ArgumentList (Join-ProcessArguments $msiArgs) -PassThru -WindowStyle Hidden
+    $lastPhase = ""
+
+    while (-not $msiProcess.HasExited) {
+        Start-Sleep -Seconds $PollSeconds
+        $phase = Get-LatestInstallerPhase -Path $LogPath
+        if (-not [string]::IsNullOrWhiteSpace($phase) -and $phase -ne $lastPhase) {
+            Write-ProgressLine $phase
+            $lastPhase = $phase
+        }
+        try {
+            $msiProcess.Refresh()
+        } catch {
+            break
+        }
+    }
+
+    $msiProcess.WaitForExit()
+    $exitCode = $msiProcess.ExitCode
+    $finished = Get-Date
+
+    $logSummary = Get-LogSummary -Path $LogPath
+    $exePath = Join-Path $ResolvedInstallDir "nearcast.exe"
+    $installedExe = Get-ExecutableInfo -ExePath $exePath
+    $validation = Test-VersionMatch -ExecutableInfo $installedExe -Expected $ExpectedVersion -MsiProductVersion $logSummary.productVersion
+    $reason = Get-FailureReason -ExitCode $exitCode -LogSummary $logSummary -Validation $validation
+
+    $installResult.msiexecExitCode = $exitCode
+    $installResult.rebootRequired = ($exitCode -eq 3010)
+    $installResult.logSummary = $logSummary
+    $installResult.installedExe = $installedExe
+    $installResult.validation = $validation
+    $installResult.reason = $reason
+    $installResult.success = (($exitCode -eq 0 -or $exitCode -eq 3010) -and $validation.versionMatched)
+    $installResult.finishedAtUtc = $finished.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    $installResult.durationSeconds = [Math]::Round(($finished - $script:Started).TotalSeconds, 3)
+
+    return $installResult
+}
+
+$script:QuietProgress = [bool]($JsonOnly -or $NoProgress)
+$script:PreviousProgressPreference = $ProgressPreference
+if ($script:QuietProgress) {
+    $ProgressPreference = "SilentlyContinue"
+}
+$script:Started = Get-Date
+$script:StartedAtUtc = $script:Started.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+$script:IsAdmin = Test-IsAdministrator
+
+$result = New-BaseResult
+
+try {
+    $resolvedInstallDir = Resolve-FullPath $InstallDir
+    $installResolvedPackage = ($env:NEARCAST_LATEST_INSTALL_RESOLVED -eq "1")
+
+    if ($installResolvedPackage) {
+        $msiPath = Resolve-FullPath $env:NEARCAST_LATEST_MSI_PATH
+        $sha256Path = Resolve-FullPath $env:NEARCAST_LATEST_SHA256_PATH
+        $logPath = Resolve-FullPath $env:NEARCAST_LATEST_LOG_PATH
+        $resultPath = Resolve-FullPath $env:NEARCAST_LATEST_RESULT_PATH
+        $versionForFiles = Normalize-Version $env:NEARCAST_LATEST_VERSION
+
+        $result.source = [string]$env:NEARCAST_LATEST_SOURCE
+        $result.version = $versionForFiles
+        $result.msiPath = $msiPath
+        $result.logPath = $logPath
+        $result.resultPath = $resultPath
+        $result.downloadSkipped = ([string]$env:NEARCAST_LATEST_DOWNLOAD_SKIPPED -eq "True")
+        $result.download = [ordered]@{
+            msiUrl = ""
+            sha256Url = ""
+            sha256Path = $sha256Path
+            forceDownload = $false
+            reusedResolvedPackage = $true
+        }
+
+        Write-ProgressLine "Using resolved NearCast MSI from non-elevated process: $msiPath"
+    } else {
+        $resolvedDownloadDir = Resolve-FullPath $DownloadDir
+        New-Item -ItemType Directory -Force -Path $resolvedDownloadDir | Out-Null
+
+        $package = Resolve-LatestPackage `
+            -RequestedSource $Source `
+            -Repository $GitHubRepo `
+            -Token $MosapiToken `
+            -Endpoint $MosapiEndpoint `
+            -ProductId $MosapiProductId `
+            -ProductSlug $MosapiProductSlug
+
+        Write-ProgressLine ("Latest NearCast version resolved: {0} ({1})" -f $package.version, $package.source)
+        Write-ProgressLine "Download URL: $($package.msiUrl)"
+
+        $downloadHeaders = @{}
+        if ($package.source -eq "Mosapi" -and -not [string]::IsNullOrWhiteSpace($MosapiToken)) {
+            $downloadHeaders["Authorization"] = "Bearer $MosapiToken"
+        }
+
+        $download = Save-PackageFiles -Package $package -Directory $resolvedDownloadDir -Headers $downloadHeaders -Force:$ForceDownload
+        $msiPath = Resolve-FullPath $download.msiPath
+        $sha256Path = Resolve-FullPath $download.sha256Path
+        $versionForFiles = Normalize-Version $package.version
+        if ([string]::IsNullOrWhiteSpace($versionForFiles) -and [System.IO.Path]::GetFileName($msiPath) -match '^NearCast-(.+)-windows-x64\.msi$') {
+            $versionForFiles = Normalize-Version $matches[1]
+        }
+        if ([string]::IsNullOrWhiteSpace($versionForFiles)) {
+            $versionForFiles = Get-Date -Format "yyyyMMdd-HHmmss"
+        }
+
+        $logPath = Resolve-FullPath (Join-Path $resolvedDownloadDir "nearcast-install-$versionForFiles.log")
+        $resultPath = Resolve-FullPath (Join-Path $resolvedDownloadDir "nearcast-install-$versionForFiles.result.json")
+
+        $result.source = [string]$package.source
+        $result.version = $versionForFiles
+        $result.msiPath = $msiPath
+        $result.logPath = $logPath
+        $result.resultPath = $resultPath
+        $result.downloadSkipped = [bool]$download.downloadSkipped
+        $result.download = [ordered]@{
+            msiUrl = [string]$package.msiUrl
+            sha256Url = [string]$package.sha256Url
+            sha256Path = $sha256Path
+            forceDownload = [bool]$ForceDownload
+            reusedResolvedPackage = $false
+        }
+    }
+
+    Write-ProgressLine "Validating SHA256..."
+    $sha = Test-MsiSha256 -MsiPath $msiPath -Sha256Path $sha256Path
+    $result.sha256Matched = [bool]$sha.matched
+    $result.download.sha256Expected = $sha.expected
+    $result.download.sha256Actual = $sha.actual
+
+    if (-not $sha.matched) {
+        Complete-Result -Result $result -Reason "Sha256Mismatch" -ErrorMessage "Downloaded MSI SHA256 does not match $sha256Path." -ExitCode 4
+    }
+    Write-ProgressLine "SHA256 validation passed."
+
+    $install = Invoke-NearCastMsiInstall `
+        -TopLevelResult $result `
+        -MsiPath $msiPath `
+        -Sha256Path $sha256Path `
+        -LogPath $logPath `
+        -ResultPath $resultPath `
+        -ResolvedInstallDir $resolvedInstallDir `
+        -ExpectedVersion $versionForFiles
+
+    $result.installResult = $install
+    $result.success = [bool]$install.success
+    $result.reason = [string]$install.reason
+    $result.finishedAtUtc = $install.finishedAtUtc
+    $result.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
+
+    if ($result.success) {
+        Write-ProgressLine "NearCast install completed successfully."
+        Save-Result $result
+        exit 0
+    }
+
+    Write-ProgressLine ("NearCast install failed: {0}" -f $result.reason)
+    Save-Result $result
+    if ($install.msiexecExitCode -eq 0 -or $install.msiexecExitCode -eq 3010) {
+        exit 2
+    }
+    exit $install.msiexecExitCode
+} catch {
+    Complete-Result -Result $result -Reason "UnhandledError" -ErrorMessage $_.Exception.Message -ExitCode 1
+}

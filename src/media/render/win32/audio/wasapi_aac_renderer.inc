@@ -444,7 +444,10 @@ public:
         _endpointChangeRequested.store(false);
     }
 
-    void writePcmConverted(const Byte* data, std::size_t size, const PcmFormat& sourceFormat) {
+    void writePcmConverted(const Byte* data,
+                           std::size_t size,
+                           const PcmFormat& sourceFormat,
+                           std::uint64_t cursor) {
         if (data == nullptr || size == 0) {
             return;
         }
@@ -452,7 +455,7 @@ public:
             return;
         }
         if (samePcmFormat(sourceFormat, _mixPcmFormat)) {
-            writePcm(data, size);
+            writePcm(data, size, cursor);
             return;
         }
         if (!supportedPcmForRenderConversion(sourceFormat) ||
@@ -470,7 +473,7 @@ public:
         std::vector<Byte> converted;
         if (!_resampler.matches(sourceFormat, _mixPcmFormat) &&
             !_resampler.initialize(sourceFormat, _mixPcmFormat, _log)) {
-            manualConvertAndWrite(data, size, sourceFormat);
+            manualConvertAndWrite(data, size, sourceFormat, cursor);
             return;
         }
         if (!_resampler.process(data, size, converted, _log)) {
@@ -482,16 +485,16 @@ public:
                             " mix=" + describePcmFormat(_mixPcmFormat));
             }
             _resampler.reset();
-            manualConvertAndWrite(data, size, sourceFormat);
+            manualConvertAndWrite(data, size, sourceFormat, cursor);
             return;
         }
         _resamplerProcessFailureLogged = false;
         if (!converted.empty()) {
-            writePcm(converted.data(), converted.size());
+            writePcm(converted.data(), converted.size(), cursor);
         }
     }
 
-    void writePcm(const Byte* data, std::size_t size) {
+    void writePcm(const Byte* data, std::size_t size, std::uint64_t cursor) {
         if (_endpointChangeRequested.load()) {
             initialize();
         }
@@ -516,7 +519,7 @@ public:
         }
         const UINT32 available = _bufferFrames > padding ? _bufferFrames - padding : 0;
         if (available == 0) {
-            noteOverflowDrop();
+            noteOverflowDrop(_bufferFrames, padding, available, frames, cursor);
             return;
         }
         noteOverflowRecovered();
@@ -589,7 +592,11 @@ private:
         _bufferFrames = 0;
     }
 
-    void noteOverflowDrop() {
+    void noteOverflowDrop(UINT32 bufferFrames,
+                          UINT32 padding,
+                          UINT32 available,
+                          UINT32 frames,
+                          std::uint64_t cursor) {
         ++_overflowDropsTotal;
         ++_overflowDropsSinceSummary;
         const auto now = std::chrono::steady_clock::now();
@@ -597,7 +604,14 @@ private:
             _overflowActive = true;
             _overflowStarted = now;
             _overflowLastSummary = now;
-            logLine(_log, "WASAPI render buffer full started; dropping PCM chunks");
+            logLine(_log,
+                    "WASAPI render buffer full started; dropping PCM chunks"
+                    " bufferFrames=" +
+                        std::to_string(bufferFrames) +
+                        " padding=" + std::to_string(padding) +
+                        " available=" + std::to_string(available) +
+                        " frames=" + std::to_string(frames) +
+                        " cursor=" + std::to_string(cursor));
             return;
         }
         if (now - _overflowLastSummary >= std::chrono::seconds(5)) {
@@ -631,7 +645,10 @@ private:
         _overflowDropsSinceSummary = 0;
     }
 
-    void manualConvertAndWrite(const Byte* data, std::size_t size, const PcmFormat& sourceFormat) {
+    void manualConvertAndWrite(const Byte* data,
+                               std::size_t size,
+                               const PcmFormat& sourceFormat,
+                               std::uint64_t cursor) {
         const auto inputBytesPerSample = bytesPerSample(sourceFormat);
         const auto outputBytesPerSample = bytesPerSample(_mixPcmFormat);
         if (sourceFormat.sampleRate != _mixPcmFormat.sampleRate ||
@@ -684,7 +701,7 @@ private:
                 writeFloatToPcmSample(outputFrame, _mixPcmFormat, outChannel, sample);
             }
         }
-        writePcm(converted.data(), converted.size());
+        writePcm(converted.data(), converted.size(), cursor);
     }
 
     void requestEndpointReopenIfNeeded(HRESULT hr) {

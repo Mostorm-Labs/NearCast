@@ -108,11 +108,12 @@ public:
             if (inputSize == 0) {
                 continue;
             }
+            const auto cursor = stream.cursor;
             _decoder.processFrame(
                 inputData,
                 inputSize,
-                stream.cursor,
-                [this](const Byte* data, std::size_t size, const PcmFormat& format) {
+                cursor,
+                [this, cursor](const Byte* data, std::size_t size, const PcmFormat& format) {
                     ++_pcmChunkCount;
                     _pcmBytes += size;
                     if (_traceMediaFrames && (_pcmChunkCount == 1 || (_pcmChunkCount % 100) == 0)) {
@@ -122,7 +123,7 @@ public:
                                     " format=" + describePcmFormat(format) +
                                     " totalBytes=" + std::to_string(_pcmBytes));
                     }
-                    _wasapi.writePcmConverted(data, size, format);
+                    _wasapi.writePcmConverted(data, size, format, cursor);
                 });
         }
     }

@@ -1,13 +1,13 @@
 [CmdletBinding()]
 param(
     [ValidateSet("GitHub", "Mosapi", "Auto")]
-    [string]$Source = "GitHub",
+    [string]$Source = "Mosapi",
 
     [string]$DownloadDir = (Get-Location).ProviderPath,
     [string]$InstallDir = "$env:ProgramFiles\NearCast",
     [string]$GitHubRepo = "Mostorm-Labs/NearCast",
     [string]$MosapiToken = $env:MOSAPI_TOKEN,
-    [string]$MosapiEndpoint = "https://mosapi-admin.auditoryworks.co/v1/upload",
+    [string]$MosapiEndpoint = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?fields=version&fields=state&fields=type&populate[otaFiles][populate][0]=file&populate[descriptions][populate][0]=%2A&populate[0]=otaFiles.file&populate[1]=descriptions&populate[otaFiles][populate]=%2A&populate[descriptions][populate]=%2A&sort=version:desc&filters[state][$eq]=alpha&filters[version][$gte]=v0.1.0&limit=1',
     [int]$MosapiProductId = 626,
     [string]$MosapiProductSlug = "nearcast-rx-windows",
 
@@ -211,6 +211,61 @@ function Find-ObjectStringValue {
     return ""
 }
 
+function Get-ObjectPropertyValue {
+    param(
+        $Object,
+        [string]$Name
+    )
+
+    if ($null -eq $Object) {
+        return $null
+    }
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) {
+        return $null
+    }
+    return $property.Value
+}
+
+function Expand-MosapiAttributes {
+    param($Object)
+
+    if ($null -eq $Object -or $Object -is [string]) {
+        return $Object
+    }
+
+    $attributes = Get-ObjectPropertyValue -Object $Object -Name "attributes"
+    if ($null -eq $attributes) {
+        return $Object
+    }
+
+    if ($null -ne (Get-ObjectPropertyValue -Object $Object -Name "id") -and
+        $null -eq (Get-ObjectPropertyValue -Object $attributes -Name "id")) {
+        Add-Member -InputObject $attributes -NotePropertyName "id" -NotePropertyValue $Object.id -Force
+    }
+    return $attributes
+}
+
+function Get-MosapiFileAttributes {
+    param($File)
+
+    if ($null -eq $File -or $File -is [string]) {
+        return $File
+    }
+
+    $fileNode = Get-ObjectPropertyValue -Object $File -Name "file"
+    if ($null -eq $fileNode) {
+        return Expand-MosapiAttributes -Object $File
+    }
+
+    $dataNode = Get-ObjectPropertyValue -Object $fileNode -Name "data"
+    if ($null -eq $dataNode) {
+        return Expand-MosapiAttributes -Object $fileNode
+    }
+
+    return Expand-MosapiAttributes -Object $dataNode
+}
+
 function Get-GitHubLatestPackage {
     param([string]$Repository)
 
@@ -264,6 +319,9 @@ function Get-MosapiUpdatesUri {
 
     $builder = [UriBuilder]$Endpoint
     $path = $builder.Path.TrimEnd("/")
+    if ($path -match '/updates(/|$)') {
+        return $builder.Uri.AbsoluteUri
+    }
     if ($path -match '/upload$') {
         $path = $path.Substring(0, $path.Length - "/upload".Length)
     }
@@ -284,15 +342,15 @@ function Get-MosapiUpdateList {
     }
     $response = Invoke-RestJson -Uri $UpdatesUri -Headers $headers
     if ($null -ne $response.data) {
-        return @($response.data)
+        return @($response.data | ForEach-Object { Expand-MosapiAttributes -Object $_ })
     }
     if ($null -ne $response.updates) {
-        return @($response.updates)
+        return @($response.updates | ForEach-Object { Expand-MosapiAttributes -Object $_ })
     }
     if ($response -is [System.Array]) {
-        return @($response)
+        return @($response | ForEach-Object { Expand-MosapiAttributes -Object $_ })
     }
-    return @($response)
+    return @(Expand-MosapiAttributes -Object $response)
 }
 
 function Test-MosapiUpdateMatchesProduct {
@@ -388,7 +446,11 @@ function Get-MosapiFileUrl {
         return Resolve-UriReference -BaseUri $BaseUri -Value $File
     }
 
-    $value = Find-ObjectStringValue -Object $File -Names @("url", "downloadUrl", "download_url", "src", "path", "fileUrl", "file_url")
+    $fileAttributes = Get-MosapiFileAttributes -File $File
+    $value = Find-ObjectStringValue -Object $fileAttributes -Names @("url", "downloadUrl", "download_url", "src", "path", "fileUrl", "file_url")
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        $value = Find-ObjectStringValue -Object $File -Names @("url", "downloadUrl", "download_url", "src", "path", "fileUrl", "file_url")
+    }
     return Resolve-UriReference -BaseUri $BaseUri -Value $value
 }
 
@@ -402,7 +464,11 @@ function Get-MosapiFileName {
         return Get-FileNameFromPathOrUrl -Value $File
     }
 
-    $name = Find-ObjectStringValue -Object $File -Names @("name", "fileName", "file_name", "filename", "originalName", "original_name")
+    $fileAttributes = Get-MosapiFileAttributes -File $File
+    $name = Find-ObjectStringValue -Object $fileAttributes -Names @("name", "fileName", "file_name", "filename", "originalName", "original_name")
+    if ([string]::IsNullOrWhiteSpace($name)) {
+        $name = Find-ObjectStringValue -Object $File -Names @("name", "fileName", "file_name", "filename", "originalName", "original_name", "type")
+    }
     if (-not [string]::IsNullOrWhiteSpace($name)) {
         return $name
     }
@@ -416,10 +482,6 @@ function Get-MosapiLatestPackage {
         [int]$ProductId,
         [string]$ProductSlug
     )
-
-    if ([string]::IsNullOrWhiteSpace($Token)) {
-        throw "Mosapi token is required. Pass -MosapiToken or set MOSAPI_TOKEN."
-    }
 
     $updatesUri = Get-MosapiUpdatesUri -Endpoint $Endpoint
     Write-ProgressLine "Resolving latest NearCast update from Mosapi $updatesUri..."
@@ -498,12 +560,10 @@ function Resolve-LatestPackage {
         return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($Token)) {
-        try {
-            return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug
-        } catch {
-            Write-ProgressLine "Mosapi lookup failed in Auto mode, falling back to GitHub: $($_.Exception.Message)"
-        }
+    try {
+        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug
+    } catch {
+        Write-ProgressLine "Mosapi lookup failed in Auto mode, falling back to GitHub: $($_.Exception.Message)"
     }
 
     return Get-GitHubLatestPackage -Repository $Repository
@@ -1091,10 +1151,6 @@ try {
         Write-ProgressLine "Download URL: $($package.msiUrl)"
 
         $downloadHeaders = @{}
-        if ($package.source -eq "Mosapi" -and -not [string]::IsNullOrWhiteSpace($MosapiToken)) {
-            $downloadHeaders["Authorization"] = "Bearer $MosapiToken"
-        }
-
         $download = Save-PackageFiles -Package $package -Directory $resolvedDownloadDir -Headers $downloadHeaders -Force:$ForceDownload
         $msiPath = Resolve-FullPath $download.msiPath
         $sha256Path = Resolve-FullPath $download.sha256Path

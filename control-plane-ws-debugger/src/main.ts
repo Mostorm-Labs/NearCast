@@ -268,134 +268,136 @@ if (!app) {
 
 app.innerHTML = `
   <main class="app-shell">
-    <section class="topbar">
-      <div>
-        <div class="eyebrow">NearCast ControlPlane</div>
-        <h1>WebSocket Debugger</h1>
-      </div>
-      <div class="connection-summary">
-        <span class="status-dot" id="statusDot"></span>
+    <section class="debug-window">
+      <section class="topbar">
         <div>
-          <strong id="statusText">Disconnected</strong>
-          <span id="statusDetail">AXTP JSON profile, not JSON-RPC</span>
+          <div class="eyebrow">NearCast ControlPlane</div>
+          <h1>WebSocket Debugger</h1>
         </div>
-      </div>
-    </section>
-
-    <section class="connect-strip" aria-label="Connection controls">
-      <label class="field url-field">
-        <span>Endpoint</span>
-        <input id="endpointInput" spellcheck="false" value="${DEFAULT_URL}" />
-      </label>
-      <label class="field event-mask-field">
-        <span>Event masks</span>
-        <input id="eventMasksInput" spellcheck="false" value="${DEFAULT_EVENT_MASKS}" />
-      </label>
-      <label class="field seed-field">
-        <span>Seed</span>
-        <input id="seedInput" type="number" min="0" step="1" value="1" />
-      </label>
-      <button class="primary-action" id="connectButton" title="Open WebSocket connection">
-        ${iconMarkup("plug")}
-        <span>Connect</span>
-      </button>
-      <button class="icon-button" id="disconnectButton" title="Close WebSocket connection" disabled>
-        ${iconMarkup("unplug")}
-      </button>
-    </section>
-
-    <section class="dashboard">
-      <aside class="panel command-panel">
-        <div class="panel-header">
+        <div class="connection-summary">
+          <span class="status-dot" id="statusDot"></span>
           <div>
-            <h2>Requests</h2>
-            <p>AXTP op 7 templates from the ControlPlane protocol.</p>
-          </div>
-          <button class="icon-button" id="sendEditedButton" title="Send edited request" disabled>
-            ${iconMarkup("send")}
-          </button>
-        </div>
-        <div class="request-editor">
-          <label class="field">
-            <span>Method</span>
-            <input id="methodInput" spellcheck="false" value="cast.getStatus" />
-          </label>
-          <label class="field json-field">
-            <span>Params</span>
-            <textarea id="paramsInput" spellcheck="false">{}</textarea>
-          </label>
-        </div>
-        <div class="template-groups" id="templateGroups"></div>
-      </aside>
-
-      <section class="panel telemetry-panel">
-        <div class="panel-header">
-          <div>
-            <h2>Telemetry</h2>
-            <p>Hello, identified, responses, and feature-specific events.</p>
-          </div>
-          <div class="toolbar">
-            <button class="icon-button" id="copyLogsButton" title="Copy visible logs">
-              ${iconMarkup("copy")}
-            </button>
-            <button class="icon-button" id="clearLogsButton" title="Clear logs">
-              ${iconMarkup("erase")}
-            </button>
+            <strong id="statusText">Disconnected</strong>
+            <span id="statusDetail">AXTP JSON profile, not JSON-RPC</span>
           </div>
         </div>
-        <div class="metrics">
-          <div class="metric">
-            <span>SID</span>
-            <strong id="sidMetric">-</strong>
-          </div>
-          <div class="metric">
-            <span>Requests</span>
-            <strong id="requestMetric">0</strong>
-          </div>
-          <div class="metric">
-            <span>Events</span>
-            <strong id="eventMetric">0</strong>
-          </div>
-          <div class="metric">
-            <span>Failures</span>
-            <strong id="failureMetric">0</strong>
-          </div>
-        </div>
-        <div class="filter-row" role="tablist" aria-label="Log filters">
-          ${filterButtonMarkup("all", "All", true)}
-          ${filterButtonMarkup("response", "Responses")}
-          ${filterButtonMarkup("event", "Events")}
-          ${filterButtonMarkup("error", "Errors")}
-          ${filterButtonMarkup("raw", "Raw")}
-        </div>
-        <div class="log-list" id="logList" aria-live="polite"></div>
       </section>
 
-      <aside class="panel inspector-panel">
-        <div class="panel-header">
-          <div>
-            <h2>Inspector</h2>
-            <p>Last selected message and raw AXTP sender.</p>
+      <section class="connect-strip" aria-label="Connection controls">
+        <label class="field url-field">
+          <span>Endpoint</span>
+          <input id="endpointInput" spellcheck="false" value="${DEFAULT_URL}" />
+        </label>
+        <label class="field event-mask-field">
+          <span>Event masks</span>
+          <input id="eventMasksInput" spellcheck="false" value="${DEFAULT_EVENT_MASKS}" />
+        </label>
+        <label class="field seed-field">
+          <span>Seed</span>
+          <input id="seedInput" type="number" min="0" step="1" value="1" />
+        </label>
+        <button class="primary-action" id="connectButton" title="Open WebSocket connection">
+          ${iconMarkup("plug")}
+          <span>Connect</span>
+        </button>
+        <button class="icon-button" id="disconnectButton" title="Close WebSocket connection" disabled>
+          ${iconMarkup("unplug")}
+        </button>
+      </section>
+
+      <section class="dashboard">
+        <aside class="panel command-panel">
+          <div class="panel-header">
+            <div>
+              <h2>Requests</h2>
+              <p>AXTP op 7 templates from the ControlPlane protocol.</p>
+            </div>
+            <button class="icon-button" id="sendEditedButton" title="Send edited request" disabled>
+              ${iconMarkup("send")}
+            </button>
           </div>
-          <button class="icon-button" id="copySelectedButton" title="Copy selected payload" disabled>
-            ${iconMarkup("copy")}
-          </button>
-        </div>
-        <div class="selected-view" id="selectedView">
-          <div class="empty-state">
-            ${iconMarkup("eye")}
-            <span>Select a log row to inspect JSON.</span>
+          <div class="request-editor">
+            <label class="field">
+              <span>Method</span>
+              <input id="methodInput" spellcheck="false" value="cast.getStatus" />
+            </label>
+            <label class="field json-field">
+              <span>Params</span>
+              <textarea id="paramsInput" spellcheck="false">{}</textarea>
+            </label>
           </div>
-        </div>
-        <div class="raw-sender">
-          <div class="section-label">Raw frame</div>
-          <textarea id="rawInput" spellcheck="false"></textarea>
-          <button class="secondary-action" id="sendRawButton" disabled>
-            ${iconMarkup("terminal")}
-            <span>Send Raw JSON</span>
-          </button>
-        </div>
-      </aside>
+          <div class="template-groups" id="templateGroups"></div>
+        </aside>
+
+        <section class="panel telemetry-panel">
+          <div class="panel-header">
+            <div>
+              <h2>Telemetry</h2>
+              <p>Hello, identified, responses, and feature-specific events.</p>
+            </div>
+            <div class="toolbar">
+              <button class="icon-button" id="copyLogsButton" title="Copy visible logs">
+                ${iconMarkup("copy")}
+              </button>
+              <button class="icon-button" id="clearLogsButton" title="Clear logs">
+                ${iconMarkup("erase")}
+              </button>
+            </div>
+          </div>
+          <div class="metrics">
+            <div class="metric">
+              <span>SID</span>
+              <strong id="sidMetric">-</strong>
+            </div>
+            <div class="metric">
+              <span>Requests</span>
+              <strong id="requestMetric">0</strong>
+            </div>
+            <div class="metric">
+              <span>Events</span>
+              <strong id="eventMetric">0</strong>
+            </div>
+            <div class="metric">
+              <span>Failures</span>
+              <strong id="failureMetric">0</strong>
+            </div>
+          </div>
+          <div class="filter-row" role="tablist" aria-label="Log filters">
+            ${filterButtonMarkup("all", "All", true)}
+            ${filterButtonMarkup("response", "Responses")}
+            ${filterButtonMarkup("event", "Events")}
+            ${filterButtonMarkup("error", "Errors")}
+            ${filterButtonMarkup("raw", "Raw")}
+          </div>
+          <div class="log-list" id="logList" aria-live="polite"></div>
+        </section>
+
+        <aside class="panel inspector-panel">
+          <div class="panel-header">
+            <div>
+              <h2>Inspector</h2>
+              <p>Last selected message and raw AXTP sender.</p>
+            </div>
+            <button class="icon-button" id="copySelectedButton" title="Copy selected payload" disabled>
+              ${iconMarkup("copy")}
+            </button>
+          </div>
+          <div class="selected-view" id="selectedView">
+            <div class="empty-state">
+              ${iconMarkup("eye")}
+              <span>Select a log row to inspect JSON.</span>
+            </div>
+          </div>
+          <div class="raw-sender">
+            <div class="section-label">Raw frame</div>
+            <textarea id="rawInput" spellcheck="false"></textarea>
+            <button class="secondary-action" id="sendRawButton" disabled>
+              ${iconMarkup("terminal")}
+              <span>Send Raw JSON</span>
+            </button>
+          </div>
+        </aside>
+      </section>
     </section>
   </main>
 `;
@@ -795,7 +797,7 @@ function renderTemplates(): void {
         return;
       }
       setEditor(template);
-      if (isIdentified()) {
+      if (isIdentified() && shouldAutoSendTemplate(template)) {
         sendRequest(template.method, template.params);
       }
     });
@@ -820,6 +822,11 @@ function setEditor(template: RequestTemplate): void {
   methodInput.value = template.method;
   paramsInput.value = prettyJson(template.params);
   refreshRequestPreview();
+}
+
+function shouldAutoSendTemplate(template: RequestTemplate): boolean {
+  const methodName = template.method.split(".").at(-1) ?? template.method;
+  return !methodName.startsWith("set");
 }
 
 function refreshRequestPreview(): void {

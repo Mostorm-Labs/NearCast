@@ -338,6 +338,96 @@ private:
         return current >= previous ? current - previous : 0;
     }
 
+    struct KeyframeSlowPathContext {
+        std::uint64_t cursor = 0;
+        std::uint64_t bytes = 0;
+        std::uint64_t sinceKeyframeMs = 0;
+    };
+
+    struct AccessUnitPresentStats {
+        std::uint64_t samples = 0;
+        std::uint64_t maxTotalMs = 0;
+        std::uint64_t maxBltMs = 0;
+        std::uint64_t maxPresentMs = 0;
+
+        void observe(const D3DVideoPresentTiming& timing) {
+            ++samples;
+            maxTotalMs = std::max(maxTotalMs, timing.totalMs);
+            maxBltMs = std::max(maxBltMs, timing.bltMs);
+            maxPresentMs = std::max(maxPresentMs, timing.presentMs);
+        }
+    };
+
+    std::optional<KeyframeSlowPathContext> keyframeSlowPathContext(std::uint64_t cursorUs) const {
+        constexpr std::uint64_t kKeyframeSlowPathWindowUs = 1000000;
+        if (!_hasLastKeyframeCursor || cursorUs < _lastKeyframeCursor) {
+            return std::nullopt;
+        }
+        const auto sinceKeyframeUs = cursorUs - _lastKeyframeCursor;
+        if (sinceKeyframeUs > kKeyframeSlowPathWindowUs) {
+            return std::nullopt;
+        }
+        return KeyframeSlowPathContext{
+            _lastKeyframeCursor,
+            _lastKeyframeBytes,
+            sinceKeyframeUs / 1000,
+        };
+    }
+
+    void logKeyframeSlowDecoderDrain(const H264DecoderSlowEvent& event,
+                                     const AccessUnitPresentStats& presentStats) {
+        const auto context = keyframeSlowPathContext(event.cursor);
+        if (!context.has_value()) {
+            return;
+        }
+        std::ostringstream out;
+        out << "renderer keyframe slow path type=decoder-drain"
+            << " keyframeCursor=" << context->cursor
+            << " keyframeBytes=" << context->bytes
+            << " sampleCursor=" << event.cursor
+            << " sinceKeyframeMs=" << context->sinceKeyframeMs
+            << " accessUnitBytes=" << event.accessUnitBytes
+            << " decoderDrainMs=" << event.drainMs
+            << " decoderOutputMs=" << event.maxProcessOutputMs
+            << " decoderOutputCalls=" << event.processOutputCalls
+            << " decoderOutputSamples=" << event.outputSamples
+            << " presentSamples=" << presentStats.samples
+            << " presentTotalMs=" << presentStats.maxTotalMs
+            << " bltMs=" << presentStats.maxBltMs
+            << " presentMs=" << presentStats.maxPresentMs
+            << " slowDrains=" << event.slowDrains;
+        logLine(_log, out.str());
+    }
+
+    void logKeyframeSlowPresent(std::uint64_t sampleCursor,
+                                bool sampleKeyframe,
+                                const H264DecoderOutputTiming& decoderTiming,
+                                const D3DVideoPresentTiming& presentTiming) {
+        if (!presentTiming.slow) {
+            return;
+        }
+        const auto context = keyframeSlowPathContext(sampleCursor);
+        if (!context.has_value()) {
+            return;
+        }
+        std::ostringstream out;
+        out << "renderer keyframe slow path type=present"
+            << " keyframeCursor=" << context->cursor
+            << " keyframeBytes=" << context->bytes
+            << " sampleCursor=" << sampleCursor
+            << " sinceKeyframeMs=" << context->sinceKeyframeMs
+            << " sampleKeyframe=" << (sampleKeyframe ? "true" : "false")
+            << " decoderOutputMs=" << decoderTiming.processOutputMs
+            << " decoderOutputPoll=" << decoderTiming.outputPoll
+            << " decoderOutputSample=" << decoderTiming.outputSample
+            << " presentTotalMs=" << presentTiming.totalMs
+            << " bltMs=" << presentTiming.bltMs
+            << " presentMs=" << presentTiming.presentMs
+            << " slowPresents=" << presentTiming.slowPresents
+            << " attempts=" << presentTiming.attempts;
+        logLine(_log, out.str());
+    }
+
     void processH264Sample(const Bytes& bytes,
                            const H264AccessUnit& unit,
                            std::uint64_t cursor,
@@ -403,8 +493,10 @@ private:
                 _keyframeCursors.pop_front();
             }
         }
-        _decoder.processAccessUnit(bytes, cursor, [this](IMFSample* sample,
-                                                         std::uint64_t sampleCursor) {
+        AccessUnitPresentStats presentStats;
+        _decoder.processAccessUnit(bytes, cursor, [this, &presentStats](IMFSample* sample,
+                                                         std::uint64_t sampleCursor,
+                                                         const H264DecoderOutputTiming& decoderTiming) {
             ++_decodedSampleCount;
             if (!_firstDecodedLogged) {
                 _firstDecodedLogged = true;
@@ -418,10 +510,15 @@ private:
                         "DXVA/NV12");
                 return;
             }
-            if (!shouldPresentSample(isKeyframeCursor(sampleCursor), sampleCursor)) {
+            const bool sampleKeyframe = isKeyframeCursor(sampleCursor);
+            if (!shouldPresentSample(sampleKeyframe, sampleCursor)) {
                 return;
             }
-            if (_presenter.present(sample, _width, _height)) {
+            D3DVideoPresentTiming presentTiming;
+            const bool presentedNow = _presenter.present(sample, _width, _height, &presentTiming);
+            presentStats.observe(presentTiming);
+            if (presentedNow) {
+                logKeyframeSlowPresent(sampleCursor, sampleKeyframe, decoderTiming, presentTiming);
                 const auto presented = _presentCount.fetch_add(1) + 1;
                 _hasPresentedVideo.store(true);
                 if (!_firstPresentLogged) {
@@ -432,6 +529,8 @@ private:
                 }
                 showWindowAfterFirstPresent();
             }
+        }, [this, &presentStats](const H264DecoderSlowEvent& event) {
+            logKeyframeSlowDecoderDrain(event, presentStats);
         });
     }
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "NearCast Submodule Sync"
+  short_description: "Verify and sync NearCast submodule remotes."
+  default_prompt: "Use $nearcast-submodule-sync to verify UxPlay submodule remotes are synchronized."

@@ -1,6 +1,8 @@
 import "./styles.css";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Activity,
+  AppWindow,
   AudioLines,
   Bug,
   CircleStop,
@@ -11,15 +13,18 @@ import {
   ListTree,
   Maximize2,
   MessageSquareText,
+  Minus,
   Plug,
   Power,
   RefreshCw,
   Send,
   ShieldAlert,
+  Square,
   SquareTerminal,
   Unplug,
   WandSparkles,
-  Wifi
+  Wifi,
+  X
 } from "lucide";
 
 type SvgProps = Record<string, string | number | undefined>;
@@ -76,6 +81,7 @@ type LogEntry = {
 
 const iconNodes = {
   activity: Activity,
+  appWindow: AppWindow,
   audio: AudioLines,
   bug: Bug,
   copy: Copy,
@@ -85,16 +91,19 @@ const iconNodes = {
   list: ListTree,
   maximize: Maximize2,
   message: MessageSquareText,
+  minimize: Minus,
   plug: Plug,
   power: Power,
   refresh: RefreshCw,
   send: Send,
   shield: ShieldAlert,
+  square: Square,
   stop: CircleStop,
   terminal: SquareTerminal,
   unplug: Unplug,
   wand: WandSparkles,
-  wifi: Wifi
+  wifi: Wifi,
+  x: X
 };
 
 const DEFAULT_URL = "ws://127.0.0.1:7020/";
@@ -269,6 +278,23 @@ if (!app) {
 app.innerHTML = `
   <main class="app-shell">
     <section class="debug-window">
+      <header class="window-titlebar" id="windowTitlebar">
+        <div class="window-brand">
+          ${iconMarkup("appWindow")}
+          <span>NearCast ControlPlane WS Debugger</span>
+        </div>
+        <div class="window-controls" aria-label="Window controls">
+          <button class="window-control" id="minimizeWindowButton" title="Minimize" aria-label="Minimize">
+            ${iconMarkup("minimize")}
+          </button>
+          <button class="window-control" id="maximizeWindowButton" title="Maximize" aria-label="Maximize">
+            ${iconMarkup("square")}
+          </button>
+          <button class="window-control close" id="closeWindowButton" title="Close" aria-label="Close">
+            ${iconMarkup("x")}
+          </button>
+        </div>
+      </header>
       <section class="topbar">
         <div>
           <div class="eyebrow">NearCast ControlPlane</div>
@@ -403,6 +429,10 @@ app.innerHTML = `
 `;
 
 const endpointInput = requireElement<HTMLInputElement>("endpointInput");
+const windowTitlebar = requireElement<HTMLElement>("windowTitlebar");
+const minimizeWindowButton = requireElement<HTMLButtonElement>("minimizeWindowButton");
+const maximizeWindowButton = requireElement<HTMLButtonElement>("maximizeWindowButton");
+const closeWindowButton = requireElement<HTMLButtonElement>("closeWindowButton");
 const eventMasksInput = requireElement<HTMLInputElement>("eventMasksInput");
 const seedInput = requireElement<HTMLInputElement>("seedInput");
 const connectButton = requireElement<HTMLButtonElement>("connectButton");
@@ -451,7 +481,49 @@ rawInput.value = prettyJson({
   }
 });
 setStatus("disconnected", "Ready to connect");
+wireWindowControls();
 wireEvents();
+
+function wireWindowControls(): void {
+  if (!isTauriRuntime()) {
+    document.documentElement.classList.add("browser-preview");
+    return;
+  }
+
+  const currentWindow = getCurrentWindow();
+
+  windowTitlebar.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button")) {
+      return;
+    }
+
+    void currentWindow.startDragging();
+  });
+
+  windowTitlebar.addEventListener("dblclick", (event) => {
+    if ((event.target as HTMLElement).closest("button")) {
+      return;
+    }
+
+    void currentWindow.toggleMaximize();
+  });
+
+  minimizeWindowButton.addEventListener("click", () => {
+    void currentWindow.minimize();
+  });
+
+  maximizeWindowButton.addEventListener("click", () => {
+    void currentWindow.toggleMaximize();
+  });
+
+  closeWindowButton.addEventListener("click", () => {
+    void currentWindow.close();
+  });
+}
+
+function isTauriRuntime(): boolean {
+  return "__TAURI_INTERNALS__" in window;
+}
 
 function wireEvents(): void {
   connectButton.addEventListener("click", connect);

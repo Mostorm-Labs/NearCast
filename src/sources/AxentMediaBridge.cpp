@@ -53,6 +53,13 @@ std::optional<AxentMediaPayload> AxentMediaBridge::Convert(const axent::MediaFra
     }
 
     payload.stream = makeStreamPayload(frame);
+    payload.deviceId = frame.device_id;
+    payload.sessionId = frame.session_id;
+    payload.timestampUs = frame.timestamp_us;
+    payload.keyFrame = axent::has_flag(frame.flags, axent::MediaFrameFlag::KeyFrame);
+    payload.config = axent::has_flag(frame.flags, axent::MediaFrameFlag::Config);
+    payload.discontinuity = axent::has_flag(frame.flags, axent::MediaFrameFlag::Discontinuity);
+    payload.endOfFrame = axent::has_flag(frame.flags, axent::MediaFrameFlag::EndOfFrame);
     return payload;
 }
 

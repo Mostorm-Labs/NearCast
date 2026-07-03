@@ -62,14 +62,39 @@ int main()
         return fail("AAC audio streamId should be copied");
     }
 
+    auto flagged = makeFrame(axent::MediaKind::Video, axent::MediaCodec::H264, 4097);
+    flagged.device_id = "hid:0581:2581:NA20-SERIAL";
+    flagged.session_id = "device-session-1";
+    flagged.timestamp_us = 555000;
+    flagged.flags = axent::MediaFrameFlag::KeyFrame | axent::MediaFrameFlag::EndOfFrame;
+    const auto converted = bridge.Convert(flagged);
+    if (!converted) {
+        return fail("flagged H264 video should convert");
+    }
+    if (converted->deviceId != "hid:0581:2581:NA20-SERIAL") {
+        return fail("flagged H264 video device id should be copied");
+    }
+    if (converted->sessionId != "device-session-1") {
+        return fail("flagged H264 video session id should be copied");
+    }
+    if (converted->timestampUs != 555000) {
+        return fail("flagged H264 video timestamp should be copied");
+    }
+    if (!converted->keyFrame) {
+        return fail("flagged H264 video key frame flag should be copied");
+    }
+    if (!converted->endOfFrame) {
+        return fail("flagged H264 video end-of-frame flag should be copied");
+    }
+
     const auto unsupported = bridge.Convert(makeFrame(axent::MediaKind::Video, axent::MediaCodec::Opaque, 4097));
     if (unsupported) {
         return fail("Opaque video should drop");
     }
 
     const auto stats = bridge.Stats();
-    if (stats.videoFrames != 1) {
-        return fail("video frame count should be 1");
+    if (stats.videoFrames != 2) {
+        return fail("video frame count should be 2");
     }
     if (stats.audioFrames != 1) {
         return fail("audio frame count should be 1");

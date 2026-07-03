@@ -549,6 +549,28 @@ target_link_libraries(LogTest PRIVATE
 
 add_test(NAME LogTest COMMAND LogTest)
 
+add_executable(SourceContractCompileTest
+    tests/source_contract_compile_test.cpp
+)
+
+target_compile_features(SourceContractCompileTest PRIVATE cxx_std_17)
+target_include_directories(SourceContractCompileTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(SourceContractCompileTest PRIVATE
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(SourceContractCompileTest PRIVATE
+    axtp_sdk
+)
+
+add_test(NAME SourceContractCompileTest COMMAND SourceContractCompileTest)
+
 add_executable(ControlPlaneBrokerTest
     tests/control_plane_broker_test.cpp
     src/control/ControlPlane.cpp

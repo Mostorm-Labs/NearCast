@@ -508,6 +508,22 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     )
 
     add_test(NAME AxentBuildProofTest COMMAND AxentBuildProofTest)
+
+    add_executable(AxentMediaBridgeTest
+        tests/axent_media_bridge_test.cpp
+        src/sources/AxentMediaBridge.cpp
+    )
+
+    target_compile_features(AxentMediaBridgeTest PRIVATE cxx_std_17)
+    target_include_directories(AxentMediaBridgeTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(AxentMediaBridgeTest PRIVATE
+        axent::libaxent
+        axtp_media_profile
+    )
+
+    add_test(NAME AxentMediaBridgeTest COMMAND AxentMediaBridgeTest)
 endif()
 
 add_executable(HidAxtpWebSocketControlTest

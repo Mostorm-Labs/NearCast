@@ -66,10 +66,41 @@ Assert-FileContains `
     -Pattern 'path = third_party/IXWebSocket' `
     -Message "NearCast must track IXWebSocket as a top-level submodule."
 
+Assert-FileContains `
+    -Path $cmakeLists `
+    -Pattern 'set\(AXENT_BUILD_CONCRETE_TRANSPORT_DEPS OFF CACHE BOOL "" FORCE\)' `
+    -Message "NearCast must disable Axent concrete transport dependencies so top-level AXTP dependencies remain authoritative."
+
+Assert-FileContains `
+    -Path $cmakeLists `
+    -Pattern 'set\(AXENT_USE_EXTERNAL_AXTP_RUNTIME ON CACHE BOOL "" FORCE\)' `
+    -Message "NearCast must make Axent reuse the top-level AXTP runtime."
+
+Assert-FileContains `
+    -Path $cmakeLists `
+    -Pattern 'add_subdirectory\(third_party/axent EXCLUDE_FROM_ALL\)' `
+    -Message "NearCast must add Axent as an embedded third-party source provider."
+
+Assert-FileContains `
+    -Path $gitmodules `
+    -Pattern 'path = third_party/axent' `
+    -Message "NearCast must track Axent as a top-level submodule."
+
+Assert-FileContains `
+    -Path $gitmodules `
+    -Pattern 'url = https://github\.com/Mostorm-Labs/Axent\.git' `
+    -Message "NearCast must track the Mostorm-Labs Axent repository."
+
+Assert-FileContains `
+    -Path $gitmodules `
+    -Pattern 'branch = codex/axent-nearcast-style-foundation' `
+    -Message "NearCast must track the Axent branch with parent-runtime support."
+
 foreach ($requiredPath in @(
         "third_party/hidapi/CMakeLists.txt",
         "third_party/IXWebSocket/CMakeLists.txt",
-        "third_party/axtp-cpp-runtime/CMakeLists.txt"
+        "third_party/axtp-cpp-runtime/CMakeLists.txt",
+        "third_party/axent/CMakeLists.txt"
     )) {
     $fullPath = Join-Path $RepoRoot $requiredPath
     if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {

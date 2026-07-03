@@ -95,6 +95,18 @@ if(NOT TARGET hidapi::hidapi)
 endif()
 add_subdirectory(third_party/axtp-cpp-runtime)
 
+set(NEARCAST_ENABLE_AXENT_EMBEDDED ON CACHE BOOL "Build the experimental embedded Axent source provider.")
+
+if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+    set(AXENT_BUILD_CONCRETE_TRANSPORT_DEPS OFF CACHE BOOL "" FORCE)
+    set(AXENT_USE_EXTERNAL_AXTP_RUNTIME ON CACHE BOOL "" FORCE)
+    set(AXENT_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    add_subdirectory(third_party/axent EXCLUDE_FROM_ALL)
+    if(NOT TARGET axent::libaxent)
+        message(FATAL_ERROR "NearCast expected axent::libaxent after adding third_party/axent.")
+    endif()
+endif()
+
 set(NEARCAST_ENABLE_AIRPLAY_UXPLAY "AUTO" CACHE STRING "Build the in-process UxPlay AirPlay receiver integration: AUTO, ON, or OFF.")
 set_property(CACHE NEARCAST_ENABLE_AIRPLAY_UXPLAY PROPERTY STRINGS AUTO ON OFF)
 string(TOUPPER "${NEARCAST_ENABLE_AIRPLAY_UXPLAY}" _nearcast_airplay_mode)
@@ -484,6 +496,19 @@ target_link_libraries(HidAxtpProtocolTest PRIVATE
 )
 
 add_test(NAME HidAxtpProtocolTest COMMAND HidAxtpProtocolTest)
+
+if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+    add_executable(AxentBuildProofTest
+        tests/axent_build_proof_test.cpp
+    )
+
+    target_compile_features(AxentBuildProofTest PRIVATE cxx_std_17)
+    target_link_libraries(AxentBuildProofTest PRIVATE
+        axent::libaxent
+    )
+
+    add_test(NAME AxentBuildProofTest COMMAND AxentBuildProofTest)
+endif()
 
 add_executable(HidAxtpWebSocketControlTest
     tests/hid_axtp_websocket_control_test.cpp

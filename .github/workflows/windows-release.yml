@@ -115,6 +115,16 @@ jobs:
           if (-not (Test-Path -LiteralPath $toolsZip -PathType Leaf)) {
             throw "Installer tools zip is missing: $toolsZip"
           }
+          $toolsInspectRoot = "dist\installer-tools-inspect"
+          if (Test-Path -LiteralPath $toolsInspectRoot) {
+            Remove-Item -LiteralPath $toolsInspectRoot -Recurse -Force
+          }
+          Expand-Archive -LiteralPath $toolsZip -DestinationPath $toolsInspectRoot -Force
+          foreach ($toolsDoc in @("README.txt", "Install-NearCast-USAGE.md")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $toolsInspectRoot $toolsDoc) -PathType Leaf)) {
+              throw "Installer tools doc is missing from tools zip: $toolsDoc"
+            }
+          }
           foreach ($removedDoc in @("docs\thread-compression.md", "docs\UXPLAY_INTEGRATION.md")) {
             if (Test-Path -LiteralPath (Join-Path $packageRoot $removedDoc)) {
               throw "Removed development doc was packaged: $removedDoc"

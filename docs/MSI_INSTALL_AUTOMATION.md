@@ -20,38 +20,39 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 
 CI 不应只根据 `msiexec` 返回 `0` 判断安装成功。业务成功条件应以 JSON 结果中的 `success: true` 为准，因为脚本还会额外检查安装后的 `nearcast.exe` 版本是否符合预期。
 
-如果 MSI、日志和结果文件都放在当前目录，可以使用快捷 `-Default` 模式：
+如果要安装本地已经下载好的 MSI，可以直接传 `-MsiPath`：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `
   -File .\scripts\Install-NearCastMsi.ps1 `
-  -Default 0.1.51
+  -MsiPath .\NearCast-0.1.51-windows-x64.msi
 ```
 
-它等价于 `-MsiPath .\NearCast-0.1.51-windows-x64.msi -LogPath .\nearcast-upgrade.log -ResultPath .\nearcast-upgrade.result.json -ExpectedVersion v0.1.51`。
+如果 MSI 文件名符合 `NearCast-<version>-windows-x64.msi`，脚本会自动从文件名推断目标版本；也可以显式传 `-ExpectedVersion v0.1.51`。
 
-发布页会额外提供 `NearCast-<version>-installer-tools.zip`。它是独立安装工具包，不会被放进 NearCast 主程序安装目录。使用时把它解压到下载目录、运维工具目录或其它工作目录，不要解压到 `C:\Program Files\NearCast`。
+发布页会额外提供 `NearCast-<version>-installer-tools.zip`。它是独立安装工具包，不会被放进 NearCast 主程序安装目录。使用时把它解压到下载目录、运维工具目录或其它工作目录，不要解压到 `C:\Program Files\NearCast`。工具包中会包含 `README.txt` 和 `Install-NearCast-USAGE.md`，后者是 bat 脚本的详细使用说明。
 
 工具包里的 `Install-NearCast.bat` 封装了常用操作：
 
 ```bat
-Install-NearCast.bat -default 0.1.51
+Install-NearCast.bat -local .\NearCast-0.1.51-windows-x64.msi
 Install-NearCast.bat -list
 Install-NearCast.bat -latest
 Install-NearCast.bat -version 0.1.51
 ```
 
-其中 `-default` 安装当前目录下的指定版本 MSI，`-list` 查询线上版本列表，`-latest` 下载并安装线上最新版本，`-version` 下载并安装线上指定版本。`-list` 默认查询 10 条，可追加 `-ListLimit 20` 调整数量。
+其中 `-local` 安装指定的本地 MSI 文件，`-list` 查询线上版本列表，`-latest` 下载并安装线上最新版本，`-version` 下载并安装线上指定版本。`-list` 默认查询 10 条，可追加 `-ListLimit 20` 调整数量。
 
-`-latest` 和 `-version` 会把下载的 MSI、安装日志和 result JSON 写到当前工作目录；`-default` 会在当前目录查找 `NearCast-<version>-windows-x64.msi`。因此建议先进入一个普通工作目录再运行 bat，例如：
+`-latest` 和 `-version` 会把下载的 MSI、安装日志和 result JSON 写到当前工作目录；`-local` 会安装传入路径对应的 MSI，并默认把 `nearcast-upgrade.log` 和 `nearcast-upgrade.result.json` 写到当前工作目录。因此建议先进入一个普通工作目录再运行 bat，例如：
 
 ```bat
 cd /d C:\NearCastUpgrade
+Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi
 Install-NearCast.bat -list
 Install-NearCast.bat -version 0.1.52
 ```
 
-如果当前已安装的 NearCast 版本高于目标版本，脚本会先通过 MSI ProductCode 静默卸载当前版本，再安装目标 MSI。这个逻辑同时适用于 `-default`、`-latest` 和 `-version`，可用于把高版本回退到指定旧版本。
+如果当前已安装的 NearCast 版本高于目标版本，脚本会先通过 MSI ProductCode 静默卸载当前版本，再安装目标 MSI。这个逻辑同时适用于 `-local`、`-latest` 和 `-version`，可用于把高版本回退到指定旧版本。
 
 ## 运维交互提权
 

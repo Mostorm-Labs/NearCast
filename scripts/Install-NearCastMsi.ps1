@@ -1,6 +1,5 @@
 [CmdletBinding()]
 param(
-    [string]$Default = "",
     [string]$MsiPath = "",
 
     [string]$LogPath = "",
@@ -656,9 +655,6 @@ function Invoke-ElevatedSelf {
         "-CloseTimeoutSeconds", [string]$CloseTimeoutSeconds,
         "-PollSeconds", [string]$PollSeconds
     )
-    if (-not [string]::IsNullOrWhiteSpace($script:DefaultVersion)) {
-        $args += @("-Default", $script:DefaultVersion)
-    }
     if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
         $args += @("-ExpectedVersion", $ExpectedVersion)
     }
@@ -705,7 +701,6 @@ function New-BaseResult {
         logPath = $script:ResolvedLogPath
         resultPath = $script:ResolvedResultPath
         installDir = $script:ResolvedInstallDir
-        defaultVersion = $script:DefaultVersion
         preInstallClose = $null
         preInstallDowngrade = $null
         msiexecExitCode = $null
@@ -720,30 +715,10 @@ $script:QuietProgress = [bool]($JsonOnly -or $NoProgress)
 $script:Started = Get-Date
 $script:StartedAtUtc = $script:Started.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 $script:IsAdmin = Test-IsAdministrator
-$script:DefaultVersion = ""
 
 try {
-    if (-not [string]::IsNullOrWhiteSpace($Default)) {
-        $script:DefaultVersion = Normalize-Version $Default
-        if ([string]::IsNullOrWhiteSpace($script:DefaultVersion)) {
-            throw "Invalid -Default value: $Default"
-        }
-        if ([string]::IsNullOrWhiteSpace($MsiPath)) {
-            $MsiPath = ".\NearCast-$script:DefaultVersion-windows-x64.msi"
-        }
-        if ([string]::IsNullOrWhiteSpace($LogPath)) {
-            $LogPath = ".\nearcast-upgrade.log"
-        }
-        if ([string]::IsNullOrWhiteSpace($ResultPath)) {
-            $ResultPath = ".\nearcast-upgrade.result.json"
-        }
-        if ([string]::IsNullOrWhiteSpace($ExpectedVersion)) {
-            $ExpectedVersion = "v$script:DefaultVersion"
-        }
-    }
-
     if ([string]::IsNullOrWhiteSpace($MsiPath)) {
-        throw "Either -MsiPath or -Default must be supplied."
+        throw "-MsiPath must be supplied."
     }
 
     $script:ResolvedMsiPath = Resolve-FullPath $MsiPath

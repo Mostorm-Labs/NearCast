@@ -220,10 +220,6 @@ Set-Content `
     -Encoding ASCII
 
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Run-nearcast-Diagnostics.ps1") -Destination (Join-Path $packageDir "Run-nearcast-Diagnostics.ps1")
-Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Install-NearCast.bat") -Destination (Join-Path $packageDir "Install-NearCast.bat")
-Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Install-NearCast.ps1") -Destination (Join-Path $packageDir "Install-NearCast.ps1")
-Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Install-NearCastMsi.ps1") -Destination (Join-Path $packageDir "Install-NearCastMsi.ps1")
-Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Install-LatestNearCast.ps1") -Destination (Join-Path $packageDir "Install-LatestNearCast.ps1")
 Copy-FileIfExists -Source (Join-Path $repoRoot "docs\RELEASE_OPT_IN_OPTIONS.md") -Destination (Join-Path $packageDir "OPT_IN_OPTIONS.md")
 if ($IncludeNotices) {
     foreach ($file in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
@@ -298,12 +294,6 @@ NearCast Windows x64 package
 
 Run:
   nearcast.exe --log --source all --airplay-name nearcast
-
-Install helper:
-  Install-NearCast.bat -default 0.1.51
-  Install-NearCast.bat -list
-  Install-NearCast.bat -latest
-  Install-NearCast.bat -version 0.1.51
 
 AirPlay runtime dependencies are bundled under runtime\ and are added by
 nearcast.exe at startup. Use Run-nearcast-Diagnostics.ps1 for dependency

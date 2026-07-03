@@ -140,7 +140,7 @@ $wxs = New-Object System.Collections.Generic.List[string]
 $wxs.Add('<?xml version="1.0" encoding="UTF-8"?>')
 $wxs.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">')
 $wxs.Add(('  <Package Name="{0}" Manufacturer="{1}" Version="{2}" UpgradeCode="{3}" Scope="perMachine">' -f (Escape-Xml $ProductName), (Escape-Xml $Manufacturer), $msiVersion, $UpgradeCode))
-$wxs.Add('    <MajorUpgrade DowngradeErrorMessage="A newer version of NearCast is already installed." Schedule="afterInstallExecute" />')
+$wxs.Add('    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallExecute" />')
 $wxs.Add('    <util:CloseApplication Id="CloseNearCastBeforeInstall" Target="nearcast.exe" Description="NearCast" CloseMessage="yes" ElevatedCloseMessage="yes" TerminateProcess="1" Timeout="10" RebootPrompt="no" />')
 $wxs.Add('    <InstallExecuteSequence>')
 $wxs.Add('      <Custom Action="Wix4CloseApplications_X64" After="InstallInitialize" Condition="VersionNT &gt; 400" />')

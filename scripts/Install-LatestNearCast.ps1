@@ -104,6 +104,50 @@ function Normalize-Version {
     return $clean
 }
 
+function Get-VersionFromMsiFileName {
+    param([string]$Path)
+
+    $name = Split-Path -Leaf $Path
+    if ($name -match '^NearCast-(.+)-windows-x64\.msi$') {
+        return Normalize-Version $matches[1]
+    }
+    return ""
+}
+
+function ConvertTo-VersionObject {
+    param([string]$Value)
+
+    $clean = Normalize-Version $Value
+    if ([string]::IsNullOrWhiteSpace($clean)) {
+        return $null
+    }
+
+    $match = [regex]::Match($clean, '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?')
+    if (-not $match.Success) {
+        return $null
+    }
+
+    $major = [int]$match.Groups[1].Value
+    $minor = [int]$match.Groups[2].Value
+    $build = [int]$match.Groups[3].Value
+    $revision = if ($match.Groups[4].Success) { [int]$match.Groups[4].Value } else { 0 }
+    return [System.Version]::new($major, $minor, $build, $revision)
+}
+
+function Compare-VersionValues {
+    param(
+        [string]$Left,
+        [string]$Right
+    )
+
+    $leftVersion = ConvertTo-VersionObject $Left
+    $rightVersion = ConvertTo-VersionObject $Right
+    if ($null -eq $leftVersion -or $null -eq $rightVersion) {
+        return $null
+    }
+    return $leftVersion.CompareTo($rightVersion)
+}
+
 function New-BaseResult {
     return [ordered]@{
         success = $false
@@ -1181,6 +1225,157 @@ function Stop-NearCastBeforeInstall {
     return $result
 }
 
+function Get-NearCastInstalledProducts {
+    $registryPaths = @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    )
+
+    $products = foreach ($registryPath in $registryPaths) {
+        $items = @(Get-ItemProperty -Path $registryPath -ErrorAction SilentlyContinue)
+        foreach ($item in $items) {
+            $displayName = [string]$item.DisplayName
+            if ([string]::IsNullOrWhiteSpace($displayName) -or $displayName -notlike "NearCast*") {
+                continue
+            }
+
+            $productCode = ""
+            if ([string]$item.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') {
+                $productCode = [string]$item.PSChildName
+            } elseif ([string]$item.UninstallString -match '\{[0-9A-Fa-f-]{36}\}') {
+                $productCode = $matches[0]
+            } elseif ([string]$item.QuietUninstallString -match '\{[0-9A-Fa-f-]{36}\}') {
+                $productCode = $matches[0]
+            }
+
+            [pscustomobject]@{
+                displayName = $displayName
+                displayVersion = [string]$item.DisplayVersion
+                publisher = [string]$item.Publisher
+                installLocation = [string]$item.InstallLocation
+                productCode = $productCode
+                uninstallString = [string]$item.UninstallString
+                quietUninstallString = [string]$item.QuietUninstallString
+                registryKey = [string]$item.PSPath
+            }
+        }
+    }
+
+    return @(
+        $products |
+            Sort-Object -Property productCode, displayName, displayVersion -Unique |
+            Sort-Object -Property `
+                @{ Expression = { if ($_.displayName -eq "NearCast") { 0 } else { 1 } } },
+                @{ Expression = {
+                    $version = ConvertTo-VersionObject $_.displayVersion
+                    if ($null -eq $version) { [System.Version]::new(0, 0, 0, 0) } else { $version }
+                }; Descending = $true }
+    )
+}
+
+function Invoke-PreInstallDowngradeUninstall {
+    param(
+        [string]$TargetVersion,
+        [string]$InstallLogPath
+    )
+
+    $targetClean = Normalize-Version $TargetVersion
+    $result = [ordered]@{
+        attempted = $false
+        needed = $false
+        success = $true
+        targetVersion = $targetClean
+        skippedReason = ""
+        installedProducts = @()
+        uninstallAttempts = @()
+        errors = @()
+    }
+
+    $targetVersionObject = ConvertTo-VersionObject $targetClean
+    if ($null -eq $targetVersionObject) {
+        $result.skippedReason = "TargetVersionUnavailable"
+        return $result
+    }
+
+    $products = @(Get-NearCastInstalledProducts)
+    $result.installedProducts = @($products)
+    if ($products.Count -eq 0) {
+        $result.skippedReason = "NoInstalledNearCast"
+        return $result
+    }
+
+    $newerProducts = New-Object System.Collections.Generic.List[object]
+    foreach ($product in $products) {
+        $comparison = Compare-VersionValues -Left $product.displayVersion -Right $targetClean
+        if ($null -ne $comparison -and $comparison -gt 0) {
+            $newerProducts.Add($product)
+        }
+    }
+
+    if ($newerProducts.Count -eq 0) {
+        $result.skippedReason = "InstalledVersionNotNewer"
+        return $result
+    }
+
+    $result.needed = $true
+    $result.attempted = $true
+
+    $logDirectory = Split-Path -Parent $InstallLogPath
+    $baseName = [System.IO.Path]::GetFileNameWithoutExtension($InstallLogPath)
+    foreach ($product in $newerProducts) {
+        $safeVersion = Normalize-Version $product.displayVersion
+        if ([string]::IsNullOrWhiteSpace($safeVersion)) {
+            $safeVersion = "unknown"
+        }
+        $safeCode = if ([string]::IsNullOrWhiteSpace($product.productCode)) {
+            "no-product-code"
+        } else {
+            ($product.productCode -replace '[{}]', '' -replace '[^0-9A-Za-z-]', '')
+        }
+        $uninstallLogPath = Join-Path $logDirectory ("{0}-downgrade-uninstall-{1}-{2}.log" -f $baseName, $safeVersion, $safeCode)
+        $attempt = [ordered]@{
+            displayName = $product.displayName
+            installedVersion = $product.displayVersion
+            targetVersion = $targetClean
+            productCode = $product.productCode
+            logPath = $uninstallLogPath
+            exitCode = $null
+            success = $false
+            error = ""
+        }
+
+        if ([string]::IsNullOrWhiteSpace($product.productCode)) {
+            $attempt.error = "Cannot find MSI product code for installed NearCast."
+            $result.errors += $attempt.error
+            $result.uninstallAttempts += $attempt
+            $result.success = $false
+            continue
+        }
+
+        Write-ProgressLine ("Installed NearCast {0} is newer than target {1}; uninstalling before downgrade." -f $product.displayVersion, $targetClean)
+        Remove-Item -LiteralPath $uninstallLogPath -Force -ErrorAction SilentlyContinue
+        $msiArgs = @("/x", $product.productCode, "/qn", "/norestart", "/L*V", $uninstallLogPath)
+        try {
+            $process = Start-Process -FilePath msiexec.exe -ArgumentList (Join-ProcessArguments $msiArgs) -Wait -PassThru -WindowStyle Hidden
+            $attempt.exitCode = $process.ExitCode
+            $attempt.success = ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3010)
+            if (-not $attempt.success) {
+                $attempt.error = "msiexec uninstall failed with exit code $($process.ExitCode)."
+                $result.errors += $attempt.error
+                $result.success = $false
+            }
+        } catch {
+            $attempt.error = $_.Exception.Message
+            $result.errors += $attempt.error
+            $result.success = $false
+        }
+
+        $result.uninstallAttempts += $attempt
+    }
+
+    return $result
+}
+
 function New-InstallResult {
     param(
         [string]$MsiPath,
@@ -1203,6 +1398,7 @@ function New-InstallResult {
         resultPath = $ResultPath
         installDir = $InstallDirectory
         preInstallClose = $null
+        preInstallDowngrade = $null
         msiexecExitCode = $null
         rebootRequired = $false
         logSummary = $null
@@ -1295,6 +1491,10 @@ function Invoke-NearCastMsiInstall {
         [string]$ExpectedVersion
     )
 
+    if ([string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+        $ExpectedVersion = Get-VersionFromMsiFileName -Path $MsiPath
+    }
+
     if (-not $script:IsAdmin) {
         $installResult = New-InstallResult -MsiPath $MsiPath -LogPath $LogPath -ResultPath $ResultPath -InstallDirectory $ResolvedInstallDir
         if ($Elevate) {
@@ -1319,6 +1519,16 @@ function Invoke-NearCastMsiInstall {
     if ($preInstallClose.stillRunning) {
         $installResult.reason = "NearCastStillRunning"
         $installResult.error = "nearcast.exe is still running after pre-install close attempts."
+        $installResult.finishedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        $installResult.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
+        return $installResult
+    }
+
+    $preInstallDowngrade = Invoke-PreInstallDowngradeUninstall -TargetVersion $ExpectedVersion -InstallLogPath $LogPath
+    $installResult.preInstallDowngrade = $preInstallDowngrade
+    if (-not $preInstallDowngrade.success) {
+        $installResult.reason = "DowngradeUninstallFailed"
+        $installResult.error = ($preInstallDowngrade.errors -join "; ")
         $installResult.finishedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         $installResult.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
         return $installResult
@@ -1510,6 +1720,9 @@ try {
     Save-Result $result
     if ($install.reason -eq "NearCastStillRunning") {
         exit 5
+    }
+    if ($install.reason -eq "DowngradeUninstallFailed") {
+        exit 6
     }
     if ($install.msiexecExitCode -eq 0 -or $install.msiexecExitCode -eq 3010) {
         exit 2

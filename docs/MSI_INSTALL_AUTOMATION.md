@@ -30,7 +30,9 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 
 它等价于 `-MsiPath .\NearCast-0.1.51-windows-x64.msi -LogPath .\nearcast-upgrade.log -ResultPath .\nearcast-upgrade.result.json -ExpectedVersion v0.1.51`。
 
-也可以使用批处理入口封装常用操作：
+发布页会额外提供 `NearCast-<version>-installer-tools.zip`。它是独立安装工具包，不会被放进 NearCast 主程序安装目录。使用时把它解压到下载目录、运维工具目录或其它工作目录，不要解压到 `C:\Program Files\NearCast`。
+
+工具包里的 `Install-NearCast.bat` 封装了常用操作：
 
 ```bat
 Install-NearCast.bat -default 0.1.51
@@ -40,6 +42,16 @@ Install-NearCast.bat -version 0.1.51
 ```
 
 其中 `-default` 安装当前目录下的指定版本 MSI，`-list` 查询线上版本列表，`-latest` 下载并安装线上最新版本，`-version` 下载并安装线上指定版本。`-list` 默认查询 10 条，可追加 `-ListLimit 20` 调整数量。
+
+`-latest` 和 `-version` 会把下载的 MSI、安装日志和 result JSON 写到当前工作目录；`-default` 会在当前目录查找 `NearCast-<version>-windows-x64.msi`。因此建议先进入一个普通工作目录再运行 bat，例如：
+
+```bat
+cd /d C:\NearCastUpgrade
+Install-NearCast.bat -list
+Install-NearCast.bat -version 0.1.52
+```
+
+如果当前已安装的 NearCast 版本高于目标版本，脚本会先通过 MSI ProductCode 静默卸载当前版本，再安装目标 MSI。这个逻辑同时适用于 `-default`、`-latest` 和 `-version`，可用于把高版本回退到指定旧版本。
 
 ## 运维交互提权
 
@@ -65,6 +77,8 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 
 安装前脚本会直接强制结束所有 `nearcast.exe` 进程，并等待进程稳定消失后再启动 `msiexec`。这是为了避免 HID 投屏中窗口关闭后又被会话状态拉起，导致 MSI 无法替换文件。需要保留旧行为时可传 `-SkipCloseNearCast`。`scripts\Install-LatestNearCast.ps1` 拉取 mosapi/GitHub 包后也使用同一套安装前关闭逻辑。
 
+安装前如果检测到已安装版本高于目标版本，脚本会把降级预卸载结果写入 JSON 的 `preInstallDowngrade` 字段。预卸载失败时不会继续安装，`reason` 为 `DowngradeUninstallFailed`。
+
 推荐的自动化模型：
 
 ```text
@@ -89,6 +103,7 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 - `2`：MSI 返回成功或需要重启，但安装后版本校验失败。
 - `3`：参数错误，例如 MSI 路径不存在。
 - `5`：安装前无法结束正在运行的 `nearcast.exe`。
+- `6`：降级安装前静默卸载已安装高版本失败。
 - `740`：需要提权、权限不足、UAC 被取消或提权失败。
 - 其它非零值：优先保留原始 `msiexec` 退出码。
 - `3010`：MSI 表示需要重启；只有版本校验也通过时才按成功处理，JSON 中会设置 `rebootRequired: true`。
@@ -100,6 +115,7 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 - `success`：最终业务成功标记。
 - `reason`：归一化原因，例如 `Success`、`ElevationRequired`、`NearCastExeWasNotReplaced`、`InstallCompletedButValidationFailed`、`MsiExecFailed`。
 - `msiexecExitCode`：原始 Windows Installer 进程退出码。
+- `preInstallDowngrade`：降级安装前是否检测到高版本、是否执行预卸载、卸载日志路径和卸载退出码。
 - `logSummary.nearcastFileDecision`：MSI 对主程序文件的处理决策，例如 `To be installed; Won't patch; No existing file`。
 - `installedExe.productVersion` / `installedExe.fileVersion`：安装后 `nearcast.exe` 的 Windows 版本资源。
 - `validation.versionMatched`：安装后的 `nearcast.exe` 是否匹配 `-ExpectedVersion`，或者是否匹配安装日志中解析出的 MSI 产品版本。
@@ -109,6 +125,7 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 - `ElevationRequired`：当前 PowerShell 不是管理员，且没有传入 `-Elevate`。
 - `UserCancelledOrElevationFailed`：请求 UAC 提权时被用户取消，或系统拒绝提权。
 - `NearCastExeWasNotReplaced`：MSI 日志显示主程序没有被覆盖，需要查看 `logSummary.nearcastFileDecision`。
+- `DowngradeUninstallFailed`：目标版本低于当前已安装版本，但安装前静默卸载当前版本失败，需要查看 `preInstallDowngrade.uninstallAttempts` 中的退出码和卸载日志。
 - `InstallCompletedButValidationFailed`：MSI 流程成功，但安装目录中的 `nearcast.exe` 版本不符合预期。
 - `AnotherInstallInProgress`：系统中已有其它 Windows Installer 安装任务正在运行。
 

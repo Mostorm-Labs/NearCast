@@ -18,7 +18,7 @@ Blocked locally:
 
 Verified commits:
 - NearCast: `d51fbe9ad66a9414a289a07f4be65f6def7f2341`
-- Axent submodule: `18302ef5961bc0ef20a161fa49fbe21b40f2e2a9`
+- Axent submodule: `373f04e27226ff9f5a864a632ca4b4596ea84192`
 - Runtime submodule: `a8fb8e374ffd9b53a53238ea6f3bb5bcd87c9039`
 
 Required follow-up:

@@ -96,13 +96,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.p
 .\build\Release\nearcast.exe --source uvc --video-backend self-test
 ```
 
-Experimental Axent embedded provider:
+Axent embedded HID provider:
 
 ```powershell
 .\build\Release\nearcast.exe --source hid --hid-provider axent-embedded --log
 ```
 
-This provider links `libaxent` in-process and uses Axent's current mock device/session path. It is for integration validation only; production HID still uses `--hid-provider legacy` until Axent's real HID/AXTP adapter passes hardware regression.
+This provider links `libaxent` in-process and is the default HID path. Axent owns the AXTP HID stream and publishes encoded media frames to NearCast's `MediaCore`. The legacy HID runtime source remains in the repository for rollback reference, but it is no longer compiled into the production `nearcast` target. A Windows hardware smoke must still pass before this replacement is treated as fully validated for release.
 
 ## HID Realtime Flow Control
 

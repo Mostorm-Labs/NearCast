@@ -1,11 +1,18 @@
 #include <type_traits>
 
-#include "hid/HidAxtpRuntimeHost.h"
 #include "sources/NearCastSource.h"
+
+#if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
+#include "sources/EmbeddedAxentSource.h"
+#endif
 
 int main()
 {
-    static_assert(std::is_base_of_v<nearcast::sources::INearCastSource, HidAxtpRuntimeHost>);
-    static_assert(!std::is_abstract_v<HidAxtpRuntimeHost>);
+#if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
+    static_assert(std::is_base_of_v<nearcast::sources::INearCastSource, nearcast::sources::EmbeddedAxentSource>);
+    static_assert(!std::is_abstract_v<nearcast::sources::EmbeddedAxentSource>);
+#else
+    static_assert(std::has_virtual_destructor_v<nearcast::sources::INearCastSource>);
+#endif
     return 0;
 }

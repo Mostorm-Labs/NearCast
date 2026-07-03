@@ -101,21 +101,22 @@ const wchar_t* HidFlowModeName(HidFlowMode mode)
 const wchar_t* HidProviderModeName(HidProviderMode provider)
 {
     switch (provider) {
-    case HidProviderMode::Legacy:
-        return L"legacy";
     case HidProviderMode::AxentEmbedded:
         return L"axent-embedded";
+    case HidProviderMode::LegacyUnavailable:
+        return L"legacy-unavailable";
     default:
-        return L"legacy";
+        return L"axent-embedded";
     }
 }
 
 HidProviderMode ParseHidProviderModeOrKeep(const std::wstring& value, HidProviderMode current)
 {
     if (value == L"legacy") {
-        return HidProviderMode::Legacy;
+        Log::Write(L"Legacy HID provider is unavailable/removed; using Axent embedded HID provider.");
+        return HidProviderMode::AxentEmbedded;
     }
-    if (value == L"axent-embedded") {
+    if (value == L"axent" || value == L"axent-embedded") {
         return HidProviderMode::AxentEmbedded;
     }
 

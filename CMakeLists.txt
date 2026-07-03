@@ -388,7 +388,6 @@ add_executable(nearcast WIN32
     src/control/ControlPlane.cpp
     src/airplay/AirPlayReceiverHost.cpp
     src/MainWindow.cpp
-    src/hid/HidAxtpRuntimeHost.cpp
     src/media/MediaCore.cpp
     src/media/render/win32/MediaRenderHost.cpp
     src/device/UvcDeviceEnumerator.cpp
@@ -435,8 +434,6 @@ target_include_directories(nearcast PRIVATE
 target_link_libraries(nearcast PRIVATE
     axtp_sdk
     axtp_json_rpc
-    axtp_transport_hidapi
-    axtp_transport_websocket_ix
     axtp_stream
     axtp_media_profile
     mfplat
@@ -493,6 +490,13 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
 endif()
 
 enable_testing()
+
+add_test(
+    NAME AxentHidBoundaryTest
+    COMMAND ${CMAKE_COMMAND}
+        -DNEARCAST_REPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/verify_axent_hid_boundary.cmake
+)
 
 add_executable(HidAxtpProtocolTest
     tests/hid_axtp_protocol_test.cpp
@@ -639,6 +643,10 @@ target_compile_definitions(SourceContractCompileTest PRIVATE
 target_link_libraries(SourceContractCompileTest PRIVATE
     axtp_sdk
 )
+if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+    target_compile_definitions(SourceContractCompileTest PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)
+    target_link_libraries(SourceContractCompileTest PRIVATE axent::libaxent)
+endif()
 
 add_test(NAME SourceContractCompileTest COMMAND SourceContractCompileTest)
 

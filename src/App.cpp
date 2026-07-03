@@ -7,7 +7,6 @@
 #include "audio/IAudioPlayer.h"
 #include "audio/WasapiPcmRelay.h"
 #include "control/ControlPlane.h"
-#include "hid/HidAxtpRuntimeHost.h"
 #if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
 #include "sources/EmbeddedAxentSource.h"
 #endif
@@ -986,19 +985,15 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
     auto startHid = [&]() -> HRESULT {
         Log::Checkpoint(L"App::Initialize HID source mode");
 #if !defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
-        if (options.hid.provider == HidProviderMode::AxentEmbedded) {
-            Log::Write(L"Axent embedded HID provider was requested but this build was not compiled with NEARCAST_ENABLE_AXENT_EMBEDDED=ON.");
-            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-        }
+        Log::Write(L"HID source mode requires NEARCAST_ENABLE_AXENT_EMBEDDED=ON; legacy HID provider has been removed.");
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 #endif
 #if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
-        if (options.hid.provider == HidProviderMode::AxentEmbedded) {
-            hidSource_ = std::make_unique<nearcast::sources::EmbeddedAxentSource>();
-        } else
-#endif
-        {
-            hidSource_ = std::make_unique<HidAxtpRuntimeHost>();
+        if (options.hid.provider == HidProviderMode::LegacyUnavailable) {
+            Log::Write(L"Legacy HID provider is unavailable; using Axent embedded HID provider.");
         }
+        hidSource_ = std::make_unique<nearcast::sources::EmbeddedAxentSource>();
+#endif
         hidSource_->SetSourceCoordinator(sourceCoordinator_.get());
         const HRESULT hr = hidSource_->Initialize(options.hid);
         if (FAILED(hr)) {

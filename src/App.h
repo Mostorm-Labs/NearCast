@@ -10,11 +10,11 @@
 
 class AirPlayReceiverHost;
 class CastSourceCoordinator;
-class HidAxtpRuntimeHost;
 class MainWindow;
 class IVideoPlayer;
 class IAudioPlayer;
 namespace nearcast::control { class ControlPlane; }
+namespace nearcast::sources { class INearCastSource; }
 
 enum class AppSourceMode {
     All,
@@ -94,7 +94,7 @@ private:
     std::unique_ptr<IAudioPlayer> audioPlayer_;
     std::unique_ptr<CastSourceCoordinator> sourceCoordinator_;
     std::unique_ptr<nearcast::control::ControlPlane> controlPlane_;
-    std::unique_ptr<HidAxtpRuntimeHost> hidHost_;
+    std::unique_ptr<nearcast::sources::INearCastSource> hidSource_;
     std::unique_ptr<AirPlayReceiverHost> airPlayHost_;
     std::unique_ptr<MainWindow> mainWindow_;
     AppSourceMode sourceMode_ = AppSourceMode::All;

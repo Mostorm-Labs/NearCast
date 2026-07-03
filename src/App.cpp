@@ -976,16 +976,16 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 
     auto startHid = [&]() -> HRESULT {
         Log::Checkpoint(L"App::Initialize HID AXTP source mode");
-        hidHost_ = std::make_unique<HidAxtpRuntimeHost>();
-        hidHost_->SetSourceCoordinator(sourceCoordinator_.get());
-        const HRESULT hr = hidHost_->Initialize(options.hid);
+        hidSource_ = std::make_unique<HidAxtpRuntimeHost>();
+        hidSource_->SetSourceCoordinator(sourceCoordinator_.get());
+        const HRESULT hr = hidSource_->Initialize(options.hid);
         if (FAILED(hr)) {
             LogHResult(L"HidAxtpRuntimeHost::Initialize", hr);
-            hidHost_.reset();
+            hidSource_.reset();
             return hr;
         }
         sourceCoordinator_->RegisterSource(CastSource::Hid, [this](std::wstring_view reason) {
-            return hidHost_ ? hidHost_->ForceStopForPrivacy(reason) : S_OK;
+            return hidSource_ ? hidSource_->ForceStopForPrivacy(reason) : S_OK;
         });
         return S_OK;
     };
@@ -1024,8 +1024,8 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         if (sourceCoordinator_) {
             sourceCoordinator_->SetStatusChangedCallback(notifyControl);
         }
-        if (hidHost_) {
-            hidHost_->SetStatusChangedCallback(notifyControl);
+        if (hidSource_) {
+            hidSource_->SetStatusChangedCallback(notifyControl);
         }
         if (airPlayHost_) {
             airPlayHost_->SetStatusChangedCallback(notifyControl);
@@ -1039,7 +1039,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             if (active != CastSource::None) {
                 return active;
             }
-            if (hidHost_) {
+            if (hidSource_) {
                 return CastSource::Hid;
             }
             if (airPlayHost_) {
@@ -1052,8 +1052,8 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             return requested != CastSource::None ? requested : fallbackSource();
         };
         auto snapshotForSource = [this](CastSource source, bool includeSensitive) {
-            if (source == CastSource::Hid && hidHost_) {
-                return hidHost_->StatusSnapshot(includeSensitive);
+            if (source == CastSource::Hid && hidSource_) {
+                return hidSource_->StatusSnapshot(includeSensitive);
             }
             if (source == CastSource::AirPlay && airPlayHost_) {
                 return airPlayHost_->StatusSnapshot(includeSensitive);
@@ -1065,8 +1065,8 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             return NormalizeBackendStatus(raw, source == CastSource::AirPlay ? "uxplay" : "hid-axtp");
         };
         auto flowForSource = [this, snapshotForSource](CastSource source) {
-            if (source == CastSource::Hid && hidHost_) {
-                return NormalizeFlowControlState(hidHost_->FlowControlState());
+            if (source == CastSource::Hid && hidSource_) {
+                return NormalizeFlowControlState(hidSource_->FlowControlState());
             }
             if (source == CastSource::AirPlay && airPlayHost_) {
                 return NormalizeFlowControlState(airPlayHost_->FlowControlState());
@@ -1092,7 +1092,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             nlohmann::json protocols = nlohmann::json::array();
             nlohmann::json backends = nlohmann::json::object();
 
-            if (hidHost_) {
+            if (hidSource_) {
                 protocols.push_back("hid");
                 backends["hid"] = backendForSource(CastSource::Hid);
             }
@@ -1144,8 +1144,8 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         };
         services.stopSession = [this, requestedSource](const nlohmann::json& params) {
             const CastSource target = requestedSource(params);
-            if (target == CastSource::Hid && hidHost_) {
-                const nlohmann::json raw = hidHost_->StopSessionFromControl(params);
+            if (target == CastSource::Hid && hidSource_) {
+                const nlohmann::json raw = hidSource_->StopSessionFromControl(params);
                 return nearcast::control::ControlPlaneResult{
                     axtp::ErrorCode::Success,
                     {
@@ -1258,8 +1258,8 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         };
         services.setRenderFps = [this, requestedSource](const nlohmann::json& params) {
             const CastSource target = requestedSource(params);
-            if (target == CastSource::Hid && hidHost_) {
-                const nlohmann::json raw = hidHost_->SetRenderFpsFromControl(params);
+            if (target == CastSource::Hid && hidSource_) {
+                const nlohmann::json raw = hidSource_->SetRenderFpsFromControl(params);
                 if (!JsonBool(raw, "accepted", false)) {
                     return nearcast::control::ControlPlaneResult{
                         static_cast<axtp::ErrorCode>(raw.value("statusCode",
@@ -1282,8 +1282,8 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         };
         services.setFlowPolicy = [this, requestedSource](const nlohmann::json& params) {
             const CastSource target = requestedSource(params);
-            if (target == CastSource::Hid && hidHost_) {
-                const nlohmann::json raw = hidHost_->SetFlowPolicyFromControl(params);
+            if (target == CastSource::Hid && hidSource_) {
+                const nlohmann::json raw = hidSource_->SetFlowPolicyFromControl(params);
                 if (!JsonBool(raw, "accepted", false)) {
                     return nearcast::control::ControlPlaneResult{
                         static_cast<axtp::ErrorCode>(raw.value("statusCode",
@@ -1427,7 +1427,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 
 int App::Run()
 {
-    if (sourceMode_ == AppSourceMode::All && hidHost_ && airPlayHost_) {
+    if (sourceMode_ == AppSourceMode::All && hidSource_ && airPlayHost_) {
         Log::Checkpoint(L"Entering source=all supervisor loop with HID and AirPlay receivers");
         std::atomic_bool hostExited{false};
         std::atomic_int exitCode{0};
@@ -1452,15 +1452,15 @@ int App::Run()
         std::thread hidThread;
         std::thread airPlayThread;
         try {
-            hidThread = std::thread([&]() { runHost(L"HID", [this]() { return hidHost_->Run(); }); });
+            hidThread = std::thread([&]() { runHost(L"HID", [this]() { return hidSource_->Run(); }); });
             airPlayThread = std::thread([&]() { runHost(L"AirPlay", [this]() { return airPlayHost_->Run(); }); });
         } catch (const std::system_error& ex) {
             Log::Write(
                 L"source=all supervisor failed to start receiver thread: code=%d message=%S",
                 ex.code().value(),
                 ex.what());
-            if (hidHost_) {
-                hidHost_->Shutdown();
+            if (hidSource_) {
+                hidSource_->Shutdown();
             }
             if (airPlayHost_) {
                 airPlayHost_->Shutdown();
@@ -1474,8 +1474,8 @@ int App::Run()
             return static_cast<int>(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY));
         } catch (const std::exception& ex) {
             Log::Write(L"source=all supervisor failed to start receiver thread: %S", ex.what());
-            if (hidHost_) {
-                hidHost_->Shutdown();
+            if (hidSource_) {
+                hidSource_->Shutdown();
             }
             if (airPlayHost_) {
                 airPlayHost_->Shutdown();
@@ -1489,8 +1489,8 @@ int App::Run()
             return static_cast<int>(E_FAIL);
         } catch (...) {
             Log::Write(L"source=all supervisor failed to start receiver thread with an unknown exception.");
-            if (hidHost_) {
-                hidHost_->Shutdown();
+            if (hidSource_) {
+                hidSource_->Shutdown();
             }
             if (airPlayHost_) {
                 airPlayHost_->Shutdown();
@@ -1509,8 +1509,8 @@ int App::Run()
         }
 
         Log::Write(L"source=all supervisor stopping remaining receivers after one receiver exited.");
-        if (hidHost_) {
-            hidHost_->Shutdown();
+        if (hidSource_) {
+            hidSource_->Shutdown();
         }
         if (airPlayHost_) {
             airPlayHost_->Shutdown();
@@ -1529,14 +1529,14 @@ int App::Run()
         return airPlayHost_->Run();
     }
 
-    if (sourceMode_ == AppSourceMode::Hid && hidHost_) {
+    if (sourceMode_ == AppSourceMode::Hid && hidSource_) {
         Log::Write(L"Entering HID AXTP runtime loop.");
-        return hidHost_->Run();
+        return hidSource_->Run();
     }
 
-    if (sourceMode_ == AppSourceMode::All && hidHost_) {
+    if (sourceMode_ == AppSourceMode::All && hidSource_) {
         Log::Write(L"Entering source=all supervisor loop with HID receiver only.");
-        return hidHost_->Run();
+        return hidSource_->Run();
     }
 
     if (sourceMode_ == AppSourceMode::All && airPlayHost_) {
@@ -1569,10 +1569,10 @@ void App::Shutdown()
         controlPlane_->Stop();
         controlPlane_.reset();
     }
-    if (hidHost_) {
+    if (hidSource_) {
         Log::Write(L"Stopping HID AXTP runtime host.");
-        hidHost_->Shutdown();
-        hidHost_.reset();
+        hidSource_->Shutdown();
+        hidSource_.reset();
     }
 
     if (airPlayHost_) {

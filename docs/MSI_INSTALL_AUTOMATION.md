@@ -20,6 +20,27 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 
 CI 不应只根据 `msiexec` 返回 `0` 判断安装成功。业务成功条件应以 JSON 结果中的 `success: true` 为准，因为脚本还会额外检查安装后的 `nearcast.exe` 版本是否符合预期。
 
+如果 MSI、日志和结果文件都放在当前目录，可以使用快捷 `-Default` 模式：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\scripts\Install-NearCastMsi.ps1 `
+  -Default 0.1.51
+```
+
+它等价于 `-MsiPath .\NearCast-0.1.51-windows-x64.msi -LogPath .\nearcast-upgrade.log -ResultPath .\nearcast-upgrade.result.json -ExpectedVersion v0.1.51`。
+
+也可以使用批处理入口封装常用操作：
+
+```bat
+Install-NearCast.bat -default 0.1.51
+Install-NearCast.bat -list
+Install-NearCast.bat -latest
+Install-NearCast.bat -version 0.1.51
+```
+
+其中 `-default` 安装当前目录下的指定版本 MSI，`-list` 查询线上版本列表，`-latest` 下载并安装线上最新版本，`-version` 下载并安装线上指定版本。`-list` 默认查询 10 条，可追加 `-ListLimit 20` 调整数量。
+
 ## 运维交互提权
 
 如果是在有桌面的交互式运维环境中执行，可以添加 `-Elevate` 让脚本通过 UAC 请求管理员权限：
@@ -41,6 +62,8 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 当脚本在非管理员 PowerShell 中使用 `-Elevate` 时，Windows 会通过 UAC 启动一个新的 elevated PowerShell 进程。这个过程中可能出现 UAC 授权窗口，也可能短暂出现新的 PowerShell 窗口。这是 Windows 提权模型的正常行为，脚本不能在普通权限进程内静默绕过。
 
 如果上位机或服务代码中调用该脚本，推荐调用方进程本身已经以管理员权限运行，然后不要传 `-Elevate`。这种模式下脚本会在当前进程链路中执行，内部启动的 `msiexec` 使用隐藏窗口，调用方可以通过 stdout、`-ResultPath` 和退出码接收结果。
+
+安装前脚本会直接强制结束所有 `nearcast.exe` 进程，并等待进程稳定消失后再启动 `msiexec`。这是为了避免 HID 投屏中窗口关闭后又被会话状态拉起，导致 MSI 无法替换文件。需要保留旧行为时可传 `-SkipCloseNearCast`。`scripts\Install-LatestNearCast.ps1` 拉取 mosapi/GitHub 包后也使用同一套安装前关闭逻辑。
 
 推荐的自动化模型：
 
@@ -65,6 +88,7 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 - `0`：安装成功，并且安装后的 `nearcast.exe` 通过版本校验。
 - `2`：MSI 返回成功或需要重启，但安装后版本校验失败。
 - `3`：参数错误，例如 MSI 路径不存在。
+- `5`：安装前无法结束正在运行的 `nearcast.exe`。
 - `740`：需要提权、权限不足、UAC 被取消或提权失败。
 - 其它非零值：优先保留原始 `msiexec` 退出码。
 - `3010`：MSI 表示需要重启；只有版本校验也通过时才按成功处理，JSON 中会设置 `rebootRequired: true`。

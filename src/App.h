@@ -34,6 +34,11 @@ enum class HidFlowMode {
     Realtime,
 };
 
+enum class HidSilentAudioPolicy {
+    Observe,
+    Recover,
+};
+
 struct HidAppOptions {
     std::wstring path;
     std::wstring serial;
@@ -56,6 +61,7 @@ struct HidAppOptions {
     UINT32 audioSampleRate = 48000;
     UINT32 audioChannels = 1;
     UINT32 renderFpsCap = 25;
+    HidSilentAudioPolicy silentAudioPolicy = HidSilentAudioPolicy::Observe;
     bool enableVideo = true;
     bool enableAudio = true;
     bool startMuted = true;

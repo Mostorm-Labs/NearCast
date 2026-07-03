@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$MsiPath,
+    [string]$Default = "",
+    [string]$MsiPath = "",
 
     [string]$LogPath = "",
     [string]$ResultPath = "",
@@ -11,6 +11,10 @@ param(
     [switch]$Elevate,
     [switch]$JsonOnly,
     [switch]$NoProgress,
+    [switch]$SkipCloseNearCast,
+
+    [ValidateRange(3, 120)]
+    [int]$CloseTimeoutSeconds = 20,
 
     [ValidateRange(1, 30)]
     [int]$PollSeconds = 1
@@ -338,6 +342,108 @@ function Get-LatestInstallerPhase {
     return ""
 }
 
+function Get-NearCastProcessSnapshot {
+    $processes = @(Get-Process -Name "nearcast" -ErrorAction SilentlyContinue)
+    foreach ($process in $processes) {
+        $path = ""
+        try {
+            $path = [string]$process.MainModule.FileName
+        } catch {
+        }
+        [pscustomobject]@{
+            id = $process.Id
+            path = $path
+            mainWindowHandle = $process.MainWindowHandle.ToInt64()
+            mainWindowTitle = [string]$process.MainWindowTitle
+            responding = $process.Responding
+        }
+    }
+}
+
+function Wait-NearCastProcessesExit {
+    param(
+        [DateTime]$Deadline,
+        [int]$StableMilliseconds = 1000
+    )
+
+    $emptySince = $null
+    do {
+        $remaining = @(Get-NearCastProcessSnapshot)
+        if ($remaining.Count -eq 0) {
+            if ($null -eq $emptySince) {
+                $emptySince = Get-Date
+            }
+            if (((Get-Date) - $emptySince).TotalMilliseconds -ge $StableMilliseconds) {
+                return $true
+            }
+        } else {
+            $emptySince = $null
+        }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $Deadline)
+
+    return (@(Get-NearCastProcessSnapshot).Count -eq 0)
+}
+
+function Stop-NearCastBeforeInstall {
+    param([int]$TimeoutSeconds)
+
+    $result = [ordered]@{
+        attempted = $true
+        skipped = $false
+        found = $false
+        killAttempted = $false
+        killed = $false
+        stillRunning = $false
+        initialProcesses = @()
+        killedProcessIds = @()
+        remainingProcesses = @()
+        errors = @()
+    }
+
+    if ($SkipCloseNearCast) {
+        $result.attempted = $false
+        $result.skipped = $true
+        return $result
+    }
+
+    $initial = @(Get-NearCastProcessSnapshot)
+    $result.initialProcesses = @($initial)
+    if ($initial.Count -eq 0) {
+        return $result
+    }
+
+    $result.found = $true
+    Write-ProgressLine ("Killing running NearCast before install. processes={0}" -f $initial.Count)
+
+    $forceDeadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        $remaining = @(Get-NearCastProcessSnapshot)
+        if ($remaining.Count -eq 0) {
+            break
+        }
+
+        foreach ($snapshot in $remaining) {
+            try {
+                $result.killAttempted = $true
+                Stop-Process -Id $snapshot.id -Force -ErrorAction Stop
+                $result.killed = $true
+                $result.killedProcessIds += $snapshot.id
+            } catch {
+                $result.errors += ("Stop-Process pid={0}: {1}" -f $snapshot.id, $_.Exception.Message)
+            }
+        }
+
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $forceDeadline)
+
+    Wait-NearCastProcessesExit -Deadline (Get-Date).AddSeconds(2) -StableMilliseconds 1000 | Out-Null
+    $final = @(Get-NearCastProcessSnapshot)
+    $result.remainingProcesses = @($final)
+    $result.stillRunning = ($final.Count -gt 0)
+    return $result
+}
+
 function Invoke-ElevatedSelf {
     $scriptPath = $PSCommandPath
     if ([string]::IsNullOrWhiteSpace($scriptPath)) {
@@ -352,10 +458,17 @@ function Invoke-ElevatedSelf {
         "-LogPath", $script:ResolvedLogPath,
         "-ResultPath", $script:ResolvedResultPath,
         "-InstallDir", $script:ResolvedInstallDir,
+        "-CloseTimeoutSeconds", [string]$CloseTimeoutSeconds,
         "-PollSeconds", [string]$PollSeconds
     )
+    if (-not [string]::IsNullOrWhiteSpace($script:DefaultVersion)) {
+        $args += @("-Default", $script:DefaultVersion)
+    }
     if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
         $args += @("-ExpectedVersion", $ExpectedVersion)
+    }
+    if ($SkipCloseNearCast) {
+        $args += "-SkipCloseNearCast"
     }
     if ($JsonOnly) {
         $args += "-JsonOnly"
@@ -397,6 +510,8 @@ function New-BaseResult {
         logPath = $script:ResolvedLogPath
         resultPath = $script:ResolvedResultPath
         installDir = $script:ResolvedInstallDir
+        defaultVersion = $script:DefaultVersion
+        preInstallClose = $null
         msiexecExitCode = $null
         rebootRequired = $false
         logSummary = $null
@@ -409,8 +524,32 @@ $script:QuietProgress = [bool]($JsonOnly -or $NoProgress)
 $script:Started = Get-Date
 $script:StartedAtUtc = $script:Started.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 $script:IsAdmin = Test-IsAdministrator
+$script:DefaultVersion = ""
 
 try {
+    if (-not [string]::IsNullOrWhiteSpace($Default)) {
+        $script:DefaultVersion = Normalize-Version $Default
+        if ([string]::IsNullOrWhiteSpace($script:DefaultVersion)) {
+            throw "Invalid -Default value: $Default"
+        }
+        if ([string]::IsNullOrWhiteSpace($MsiPath)) {
+            $MsiPath = ".\NearCast-$script:DefaultVersion-windows-x64.msi"
+        }
+        if ([string]::IsNullOrWhiteSpace($LogPath)) {
+            $LogPath = ".\nearcast-upgrade.log"
+        }
+        if ([string]::IsNullOrWhiteSpace($ResultPath)) {
+            $ResultPath = ".\nearcast-upgrade.result.json"
+        }
+        if ([string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+            $ExpectedVersion = "v$script:DefaultVersion"
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($MsiPath)) {
+        throw "Either -MsiPath or -Default must be supplied."
+    }
+
     $script:ResolvedMsiPath = Resolve-FullPath $MsiPath
     if (-not (Test-Path -LiteralPath $script:ResolvedMsiPath -PathType Leaf)) {
         throw "MSI was not found: $script:ResolvedMsiPath"
@@ -460,6 +599,17 @@ $result = New-BaseResult
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:ResolvedLogPath) | Out-Null
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:ResolvedResultPath) | Out-Null
 Remove-Item -LiteralPath $script:ResolvedLogPath -Force -ErrorAction SilentlyContinue
+
+$preInstallClose = Stop-NearCastBeforeInstall -TimeoutSeconds $CloseTimeoutSeconds
+$result.preInstallClose = $preInstallClose
+if ($preInstallClose.stillRunning) {
+    $result.reason = "NearCastStillRunning"
+    $result.error = "nearcast.exe is still running after pre-install close attempts."
+    $result.finishedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    $result.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
+    Save-Result $result
+    exit 5
+}
 
 Write-ProgressLine "Starting NearCast MSI install."
 Write-ProgressLine "MSI: $script:ResolvedMsiPath"

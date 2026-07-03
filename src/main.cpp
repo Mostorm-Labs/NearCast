@@ -84,6 +84,21 @@ HidFlowMode ParseHidFlowModeOrKeep(const std::wstring& value, HidFlowMode curren
     return current;
 }
 
+HidSilentAudioPolicy ParseHidSilentAudioPolicyOrKeep(
+    const std::wstring& value,
+    HidSilentAudioPolicy current)
+{
+    if (value == L"observe") {
+        return HidSilentAudioPolicy::Observe;
+    }
+    if (value == L"recover") {
+        return HidSilentAudioPolicy::Recover;
+    }
+
+    Log::Write(L"Unknown --hid-silent-audio-policy value ignored: %s", value.c_str());
+    return current;
+}
+
 const wchar_t* HidFlowModeName(HidFlowMode mode)
 {
     switch (mode) {
@@ -95,6 +110,17 @@ const wchar_t* HidFlowModeName(HidFlowMode mode)
         return L"realtime";
     default:
         return L"conservative";
+    }
+}
+
+const wchar_t* HidSilentAudioPolicyName(HidSilentAudioPolicy policy)
+{
+    switch (policy) {
+    case HidSilentAudioPolicy::Recover:
+        return L"recover";
+    case HidSilentAudioPolicy::Observe:
+    default:
+        return L"observe";
     }
 }
 
@@ -502,6 +528,9 @@ AppOptions ParseCommandLine()
             options.hid.timeoutMs = ParseUInt32OrKeep(L"--hid-timeout-ms", argv[++i], options.hid.timeoutMs, 60000);
         } else if ((arg == L"--fps-cap" || arg == L"--hid-fps-cap") && i + 1 < argc) {
             options.hid.renderFpsCap = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.renderFpsCap, 240);
+        } else if (arg == L"--hid-silent-audio-policy" && i + 1 < argc) {
+            options.hid.silentAudioPolicy =
+                ParseHidSilentAudioPolicyOrKeep(argv[++i], options.hid.silentAudioPolicy);
         } else if (arg == L"--hid-ws-port" && i + 1 < argc) {
             options.hid.websocketPort = ParseUInt32OrKeep(L"--hid-ws-port", argv[++i], options.hid.websocketPort, 65535);
         } else if (arg == L"--hid-audio-sample-rate" && i + 1 < argc) {
@@ -652,7 +681,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),
@@ -671,6 +700,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.catchUpRecoveryBufferMs,
             options.hid.timeoutMs,
             options.hid.renderFpsCap,
+            HidSilentAudioPolicyName(options.hid.silentAudioPolicy),
             options.hid.websocketPort,
             options.hid.h264FeedMode == HidH264FeedMode::AnnexBAccessUnit ? L"annexb-access-unit" : L"stream-chunk",
             options.hid.enableVideo ? L"enabled" : L"disabled",

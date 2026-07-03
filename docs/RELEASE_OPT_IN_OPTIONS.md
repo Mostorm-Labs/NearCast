@@ -158,6 +158,15 @@ hidDrainMode=adaptive
 audioOverflowMode=drop-and-summarize
 ```
 
+NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音频包。NearCast 默认把这种情况视为正常静音源，而不是音频链路故障：
+
+```powershell
+.\nearcast.exe --hid-silent-audio-policy observe
+.\nearcast.exe --hid-silent-audio-policy recover
+```
+
+`observe` 是默认值。视频仍在流动但音频 chunk 长时间不增长时，只打印一条 `HID silent audio observed without recovery`，并保持 audio stream 打开。`recover` 保留旧行为，会在 silent-audio grace/cooldown 之后重开 audio stream，主要用于旧设备或 A/B 诊断。
+
 `conservative` 是有意改变旧版本“尽量保队列”的策略。当 HID 视频队列或 USB report 队列明显落后时，NearCast 会尝试跳到更新的 keyframe，并重置 video decoder clock，让延迟可以恢复，而不是越挂越大。
 
 `off` 只建议用于 A/B 对比或紧急回退。

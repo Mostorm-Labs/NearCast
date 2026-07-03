@@ -240,6 +240,17 @@ const char* HidFlowModeName(HidFlowMode mode)
     }
 }
 
+const char* HidSilentAudioPolicyName(HidSilentAudioPolicy policy)
+{
+    switch (policy) {
+    case HidSilentAudioPolicy::Recover:
+        return "recover";
+    case HidSilentAudioPolicy::Observe:
+    default:
+        return "observe";
+    }
+}
+
 std::optional<HidFlowMode> HidFlowModeFromString(std::string_view value)
 {
     if (value == "off") {
@@ -1553,6 +1564,7 @@ struct HidAxtpRuntimeHost::Impl {
             {"hidLastDeviceEvent", deviceHealth.lastEventKind.empty() ? nullptr : nlohmann::json(deviceHealth.lastEventKind)},
             {"hidLastDeviceReason", deviceHealth.lastEventReason.empty() ? nullptr : nlohmann::json(deviceHealth.lastEventReason)},
             {"hidLastDeviceEventAgeSec", AgeSeconds(deviceHealth.lastEventTime, now)},
+            {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
             {"videoChunks", streamStats.videoChunks},
             {"audioChunks", streamStats.audioChunks},
             {"seqGaps", streamStats.seqGaps},
@@ -1755,6 +1767,7 @@ struct HidAxtpRuntimeHost::Impl {
                 {"enabled", options.enableAudio},
                 {"muted", mediaCore.isMuted()},
                 {"effectivePlayback", options.enableAudio && !mediaCore.isMuted()},
+                {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
             }},
             {"window", {
                 {"hasWindow", hasVideoWindow},
@@ -2021,6 +2034,7 @@ struct HidAxtpRuntimeHost::Impl {
         silentAudioStartVideoChunks = 0;
         silentAudioStartAudioChunks = 0;
         silentAudioStartCoreAudioReceived = 0;
+        silentAudioObserved = false;
     }
 
     void MaybeRecoverSilentAudioStream(
@@ -2076,6 +2090,17 @@ struct HidAxtpRuntimeHost::Impl {
             ResetSilentAudioWatch("audio-changed");
             return;
         }
+        if (options.silentAudioPolicy == HidSilentAudioPolicy::Observe) {
+            if (!silentAudioObserved) {
+                silentAudioObserved = true;
+                LogUtf8("HID silent audio observed without recovery streamId=" +
+                    axtp::mediahost::toHexU32(audioStream->streamId) +
+                    " videoChunks=" + std::to_string(current.streams.videoChunks) +
+                    " audioChunks=" + std::to_string(current.streams.audioChunks) +
+                    " policy=" + HidSilentAudioPolicyName(options.silentAudioPolicy));
+            }
+            return;
+        }
         if (lastSilentAudioRecovery.time_since_epoch().count() != 0 &&
             now - lastSilentAudioRecovery < kSilentAudioRecoveryCooldown) {
             return;
@@ -2085,7 +2110,8 @@ struct HidAxtpRuntimeHost::Impl {
         LogUtf8("HID silent audio watchdog reopening audio stream streamId=" +
             axtp::mediahost::toHexU32(audioStream->streamId) +
             " videoChunks=" + std::to_string(current.streams.videoChunks) +
-            " audioChunks=" + std::to_string(current.streams.audioChunks));
+            " audioChunks=" + std::to_string(current.streams.audioChunks) +
+            " policy=" + HidSilentAudioPolicyName(options.silentAudioPolicy));
 
         const nlohmann::json closeParams{
             {"streamId", audioStream->streamId},
@@ -3317,6 +3343,7 @@ struct HidAxtpRuntimeHost::Impl {
     std::uint64_t silentAudioStartVideoChunks = 0;
     std::uint64_t silentAudioStartAudioChunks = 0;
     std::uint64_t silentAudioStartCoreAudioReceived = 0;
+    bool silentAudioObserved = false;
     bool productStopLatch = false;
     std::uint32_t lastHidDrainPasses = 1;
     std::uint32_t maxObservedHidDrainPasses = 1;

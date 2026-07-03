@@ -386,6 +386,15 @@ std::uint64_t DeltaCounter(std::uint64_t current, std::uint64_t previous)
     return current >= previous ? current - previous : 0;
 }
 
+std::int64_t DeltaCursorUs(std::uint64_t current, std::uint64_t previous)
+{
+    constexpr auto kMax = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    if (current >= previous) {
+        return static_cast<std::int64_t>(std::min(current - previous, kMax));
+    }
+    return -static_cast<std::int64_t>(std::min(previous - current, kMax));
+}
+
 double PerSecond(std::uint64_t delta, double elapsedSeconds)
 {
     return elapsedSeconds > 0.0 ? static_cast<double>(delta) / elapsedSeconds : 0.0;
@@ -478,6 +487,28 @@ struct HidAxtpRuntimeHost::Impl {
         std::uint64_t traceDroppedReportIds = 0;
         std::uint64_t autoKeyFrameFailures = 0;
     };
+
+    struct RuntimeCursorWindowSnapshot {
+        bool valid = false;
+        std::chrono::steady_clock::time_point time;
+        std::uint64_t videoCursor = 0;
+        std::uint64_t audioCursor = 0;
+        bool hasVideoCursor = false;
+        bool hasAudioCursor = false;
+    };
+
+    static RuntimeCursorWindowSnapshot MakeRuntimeCursorWindowSnapshot(
+        const RuntimeStatsSnapshot& snapshot)
+    {
+        return RuntimeCursorWindowSnapshot{
+            true,
+            snapshot.time,
+            snapshot.core.lastVideoCursor,
+            snapshot.core.lastAudioCursor,
+            snapshot.core.hasVideoCursor,
+            snapshot.core.hasAudioCursor,
+        };
+    }
 
     struct DeviceHealthSnapshot {
         std::uint64_t plugArrivals = 0;
@@ -1109,6 +1140,7 @@ struct HidAxtpRuntimeHost::Impl {
         transport.reset();
         ResetProtocolSessionObjects();
         lastRuntimeStats = {};
+        lastRuntimeCursorWindowStats = {};
         hasLastAutoKeyFrameRequest = false;
         autoKeyFrameUnsupported = false;
         mediaCore.setStatusText("Waiting for NA20 HID device arrival...");
@@ -1164,6 +1196,7 @@ struct HidAxtpRuntimeHost::Impl {
         transport.reset();
         ResetProtocolSessionObjects();
         lastRuntimeStats = {};
+        lastRuntimeCursorWindowStats = {};
         hasLastAutoKeyFrameRequest = false;
         suppressAutoKeyFrameUntil = std::chrono::steady_clock::now() + kAutoKeyFrameFailureBackoff;
         autoKeyFrameUnsupported = false;
@@ -1758,6 +1791,7 @@ struct HidAxtpRuntimeHost::Impl {
         auto current = CaptureRuntimeStats(now);
         if (!lastRuntimeStats.valid) {
             lastRuntimeStats = current;
+            lastRuntimeCursorWindowStats = MakeRuntimeCursorWindowSnapshot(current);
             nextProductStatsSummary = now + kProductStatsSummaryInterval;
             UpdateFlowStatsOverlay(current.core);
             return;
@@ -1785,6 +1819,28 @@ struct HidAxtpRuntimeHost::Impl {
             DeltaCounter(current.traceDroppedReportIds, lastRuntimeStats.traceDroppedReportIds));
         const auto autoKeyFrameFailureDelta =
             DeltaCounter(current.autoKeyFrameFailures, lastRuntimeStats.autoKeyFrameFailures);
+        if (!lastRuntimeCursorWindowStats.valid) {
+            lastRuntimeCursorWindowStats = MakeRuntimeCursorWindowSnapshot(current);
+        }
+        if ((current.core.hasVideoCursor && !lastRuntimeCursorWindowStats.hasVideoCursor) ||
+            (current.core.hasAudioCursor && !lastRuntimeCursorWindowStats.hasAudioCursor)) {
+            lastRuntimeCursorWindowStats = MakeRuntimeCursorWindowSnapshot(current);
+        }
+        const auto cursorWindowElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            current.time - lastRuntimeCursorWindowStats.time).count();
+        const bool cursorWindowReady = cursorWindowElapsedMs >=
+            std::chrono::duration_cast<std::chrono::milliseconds>(kProductStatsSummaryInterval).count();
+        const auto wallDeltaUs = std::max<std::int64_t>(0, cursorWindowElapsedMs) * 1000;
+        const bool hasVideoCursorDelta =
+            current.core.hasVideoCursor && lastRuntimeCursorWindowStats.hasVideoCursor;
+        const bool hasAudioCursorDelta =
+            current.core.hasAudioCursor && lastRuntimeCursorWindowStats.hasAudioCursor;
+        const auto videoCursorDeltaUs = hasVideoCursorDelta
+            ? DeltaCursorUs(current.core.lastVideoCursor, lastRuntimeCursorWindowStats.videoCursor)
+            : 0;
+        const auto audioCursorDeltaUs = hasAudioCursorDelta
+            ? DeltaCursorUs(current.core.lastAudioCursor, lastRuntimeCursorWindowStats.audioCursor)
+            : 0;
         const bool hasAnomalyDelta =
             videoDropDelta > 0 ||
             videoResyncDelta > 0 ||
@@ -1795,7 +1851,7 @@ struct HidAxtpRuntimeHost::Impl {
             droppedReportIdDelta > 0 ||
             autoKeyFrameFailureDelta > 0;
 
-        bool shouldLogStats = options.debugUi || hasAnomalyDelta;
+        bool shouldLogStats = options.debugUi || hasAnomalyDelta || cursorWindowReady;
         if (!options.debugUi && now >= nextProductStatsSummary) {
             shouldLogStats = true;
             nextProductStatsSummary = now + kProductStatsSummaryInterval;
@@ -1858,6 +1914,21 @@ struct HidAxtpRuntimeHost::Impl {
              << " maxQueueBytes=" << current.core.maxVideoQueueBytes
              << " lastVideoAgeMs=" << current.core.lastVideoAgeMs
              << " lastAudioAgeMs=" << current.core.lastAudioAgeMs;
+        if (current.core.hasVideoCursor) {
+            line << " lastVideoCursor=" << current.core.lastVideoCursor;
+        }
+        if (current.core.hasAudioCursor) {
+            line << " lastAudioCursor=" << current.core.lastAudioCursor;
+        }
+        if (cursorWindowReady) {
+            line << " wallDeltaUs=" << wallDeltaUs;
+            if (hasVideoCursorDelta) {
+                line << " videoCursorDeltaUs=" << videoCursorDeltaUs;
+            }
+            if (hasAudioCursorDelta) {
+                line << " audioCursorDeltaUs=" << audioCursorDeltaUs;
+            }
+        }
         if (current.core.hasAvDelta) {
             line << " avDeltaUs=" << current.core.lastAvDeltaUs;
         }
@@ -1871,6 +1942,9 @@ struct HidAxtpRuntimeHost::Impl {
 
         MaybeRequestDropBurstKeyFrame(videoDropDelta, now);
         MaybeRecoverSilentAudioStream(current, now);
+        if (cursorWindowReady) {
+            lastRuntimeCursorWindowStats = MakeRuntimeCursorWindowSnapshot(current);
+        }
         lastRuntimeStats = current;
     }
 
@@ -2043,6 +2117,7 @@ struct HidAxtpRuntimeHost::Impl {
         shutdownStarted.store(false);
         runtimeState = HidRuntimeState::Disconnected;
         lastRuntimeStats = {};
+        lastRuntimeCursorWindowStats = {};
         traceReadTimeouts.store(0);
         traceReadErrors.store(0);
         traceWriteErrors.store(0);
@@ -3218,6 +3293,7 @@ struct HidAxtpRuntimeHost::Impl {
     std::atomic<std::uint64_t> traceDroppedReportIds{0};
     std::atomic<std::uint64_t> consecutiveReadTimeouts{0};
     RuntimeStatsSnapshot lastRuntimeStats;
+    RuntimeCursorWindowSnapshot lastRuntimeCursorWindowStats;
     std::atomic<int> flowModeValue{static_cast<int>(HidFlowMode::Conservative)};
     std::mutex hidTraceMutex;
     bool idleReadTimeoutActive = false;

@@ -71,6 +71,39 @@ void drawReceiverIdleScreen(HDC dc, const RECT& client, std::string_view statusT
     DrawTextW(dc, footerText.c_str(), -1, &footer, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 }
 
+struct D3DVideoPresentTiming {
+    bool slow = false;
+    bool busy = false;
+    std::uint64_t totalMs = 0;
+    std::uint64_t bltMs = 0;
+    std::uint64_t presentMs = 0;
+    std::uint64_t attempts = 0;
+    std::uint64_t slowPresents = 0;
+    std::uint64_t busySkips = 0;
+};
+
+struct H264DecoderOutputTiming {
+    std::uint64_t processOutputMs = 0;
+    std::uint64_t outputPoll = 0;
+    std::uint64_t outputSample = 0;
+};
+
+struct H264DecoderDrainStats {
+    std::uint64_t processOutputCalls = 0;
+    std::uint64_t maxProcessOutputMs = 0;
+    std::uint64_t outputSamples = 0;
+};
+
+struct H264DecoderSlowEvent {
+    std::uint64_t cursor = 0;
+    std::uint64_t accessUnitBytes = 0;
+    std::uint64_t drainMs = 0;
+    std::uint64_t maxProcessOutputMs = 0;
+    std::uint64_t processOutputCalls = 0;
+    std::uint64_t outputSamples = 0;
+    std::uint64_t slowDrains = 0;
+};
+
 class D3DVideoPresenter {
 public:
     explicit D3DVideoPresenter(LogFn log) : _log(std::move(log)) {}
@@ -195,8 +228,14 @@ public:
         resetLocked();
     }
 
-    bool present(IMFSample* sample, UINT visibleWidth, UINT visibleHeight) {
+    bool present(IMFSample* sample,
+                 UINT visibleWidth,
+                 UINT visibleHeight,
+                 D3DVideoPresentTiming* timing = nullptr) {
         const auto presentStart = std::chrono::steady_clock::now();
+        if (timing != nullptr) {
+            *timing = {};
+        }
         std::lock_guard<std::mutex> lock(_mutex);
         if (_swapChain == nullptr || _videoDevice == nullptr || _videoContext == nullptr) {
             logLine(_log, "renderer present failed: D3D11 swap chain is not ready");
@@ -299,8 +338,18 @@ public:
         const auto swapPresentMs = elapsedMsSince(swapPresentStart);
         const auto totalMs = elapsedMsSince(presentStart);
         ++_presentAttempts;
+        if (timing != nullptr) {
+            timing->totalMs = totalMs;
+            timing->bltMs = bltMs;
+            timing->presentMs = swapPresentMs;
+            timing->attempts = _presentAttempts;
+        }
         if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
             ++_presentBusySkips;
+            if (timing != nullptr) {
+                timing->busy = true;
+                timing->busySkips = _presentBusySkips;
+            }
             if (shouldLogCounter(_presentBusySkips)) {
                 logLine(_log,
                         "renderer present skipped: dxgi busy skips=" +
@@ -318,6 +367,10 @@ public:
         if (totalMs >= kSlowPresentMs || bltMs >= kSlowPresentStageMs ||
             swapPresentMs >= kSlowPresentStageMs) {
             ++_slowPresents;
+            if (timing != nullptr) {
+                timing->slow = true;
+                timing->slowPresents = _slowPresents;
+            }
             logLine(_log,
                     "renderer slow present totalMs=" + std::to_string(totalMs) +
                         " bltMs=" + std::to_string(bltMs) +
@@ -614,8 +667,11 @@ public:
         return setOutputType();
     }
 
-    template <typename Callback>
-    void processAccessUnit(const Bytes& accessUnit, std::uint64_t cursor, Callback&& onSample) {
+    template <typename Callback, typename SlowDrainCallback>
+    void processAccessUnit(const Bytes& accessUnit,
+                           std::uint64_t cursor,
+                           Callback&& onSample,
+                           SlowDrainCallback&& onSlowDrain) {
         if (_decoder == nullptr || accessUnit.empty()) {
             return;
         }
@@ -684,13 +740,22 @@ public:
             logLine(_log, "H264 decoder input accepted index=" + std::to_string(_inputCount));
         }
         const auto drainStart = std::chrono::steady_clock::now();
-        drainOutput(cursor, std::forward<Callback>(onSample));
+        const auto drainStats = drainOutput(cursor, std::forward<Callback>(onSample));
         const auto drainMs = elapsedMsSince(drainStart);
         if (drainMs >= kSlowDecoderDrainMs) {
             ++_slowOutputDrains;
             logLine(_log,
                     "H264 decoder slow output drain ms=" + std::to_string(drainMs) +
                         " slowDrains=" + std::to_string(_slowOutputDrains));
+            H264DecoderSlowEvent event;
+            event.cursor = cursor;
+            event.accessUnitBytes = static_cast<std::uint64_t>(accessUnit.size());
+            event.drainMs = drainMs;
+            event.maxProcessOutputMs = drainStats.maxProcessOutputMs;
+            event.processOutputCalls = drainStats.processOutputCalls;
+            event.outputSamples = drainStats.outputSamples;
+            event.slowDrains = _slowOutputDrains;
+            onSlowDrain(event);
         }
     }
 
@@ -747,9 +812,10 @@ private:
     }
 
     template <typename Callback>
-    void drainOutput(std::uint64_t fallbackCursorUs, Callback&& onSample) {
+    H264DecoderDrainStats drainOutput(std::uint64_t fallbackCursorUs, Callback&& onSample) {
+        H264DecoderDrainStats stats;
         if (!_outputTypeSet) {
-            return;
+            return stats;
         }
         MFT_OUTPUT_STREAM_INFO streamInfo = {};
         _decoder->GetOutputStreamInfo(0, &streamInfo);
@@ -762,13 +828,13 @@ private:
             if (callerProvidesSample) {
                 HRESULT hr = MFCreateSample(&outputSample);
                 if (failed(hr, _log, "MFCreateSample(video output)")) {
-                    return;
+                    return stats;
                 }
                 ComPtr<IMFMediaBuffer> outputBuffer;
                 hr = MFCreateMemoryBuffer(
                     streamInfo.cbSize == 0 ? 4 * 1024 * 1024 : streamInfo.cbSize, &outputBuffer);
                 if (failed(hr, _log, "MFCreateMemoryBuffer(video output)")) {
-                    return;
+                    return stats;
                 }
                 outputSample->AddBuffer(outputBuffer.Get());
                 output.pSample = outputSample.Get();
@@ -779,6 +845,8 @@ private:
             HRESULT hr = _decoder->ProcessOutput(0, 1, &output, &status);
             const auto processOutputMs = elapsedMsSince(processOutputStart);
             ++_outputPollCount;
+            ++stats.processOutputCalls;
+            stats.maxProcessOutputMs = std::max(stats.maxProcessOutputMs, processOutputMs);
             if (output.pEvents != nullptr) {
                 output.pEvents->Release();
             }
@@ -799,7 +867,7 @@ private:
                         << " outputPoll=" << _outputPollCount;
                     logLine(_log, out.str());
                 }
-                return;
+                return stats;
             }
             if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
                 ++_streamChangeCount;
@@ -813,10 +881,11 @@ private:
             }
             if (FAILED(hr)) {
                 logLine(_log, "H264 decoder ProcessOutput failed: " + hresultToString(hr));
-                return;
+                return stats;
             }
             if (output.pSample != nullptr) {
                 ++_outputSampleCount;
+                ++stats.outputSamples;
                 if (_traceMediaFrames && shouldLog(_outputSampleCount)) {
                     std::ostringstream out;
                     out << "H264 decoder output sample index=" << _outputSampleCount
@@ -826,7 +895,12 @@ private:
                         << " transformStatus=0x" << status;
                     logLine(_log, out.str());
                 }
-                onSample(output.pSample, sampleCursorUs(output.pSample, fallbackCursorUs));
+                const H264DecoderOutputTiming timing{
+                    processOutputMs,
+                    _outputPollCount,
+                    _outputSampleCount,
+                };
+                onSample(output.pSample, sampleCursorUs(output.pSample, fallbackCursorUs), timing);
                 if (!callerProvidesSample) {
                     output.pSample->Release();
                     output.pSample = nullptr;

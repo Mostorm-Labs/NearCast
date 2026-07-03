@@ -28,6 +28,11 @@ enum class HidH264FeedMode {
     AnnexBAccessUnit,
 };
 
+enum class HidProviderMode {
+    Legacy,
+    AxentEmbedded,
+};
+
 enum class HidFlowMode {
     Off,
     Conservative,
@@ -63,6 +68,7 @@ struct HidAppOptions {
     bool debugUi = false;
     bool autoKeyframeOnDrop = true;
     HidH264FeedMode h264FeedMode = HidH264FeedMode::StreamChunk;
+    HidProviderMode provider = HidProviderMode::Legacy;
 };
 
 struct AppOptions {

@@ -8,6 +8,9 @@
 #include "audio/WasapiPcmRelay.h"
 #include "control/ControlPlane.h"
 #include "hid/HidAxtpRuntimeHost.h"
+#if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
+#include "sources/EmbeddedAxentSource.h"
+#endif
 #include "video/IVideoPlayer.h"
 #include "video/MfCapturePreviewPlayer.h"
 #include "video/SelfTestVideoPlayer.h"
@@ -852,8 +855,10 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         {"overlayEnabled", JsonBool(raw, "overlayEnabled", false)},
     };
 
-    constexpr std::array<std::string_view, 62> optionalFields = {
+    constexpr std::array<std::string_view, 68> optionalFields = {
         "source",
+        "provider",
+        "mediaLease",
         "mode",
         "inputFps",
         "renderFps",
@@ -913,6 +918,10 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "hidLastDeviceEvent",
         "hidLastDeviceReason",
         "hidLastDeviceEventAgeSec",
+        "bridgeVideoFrames",
+        "bridgeAudioFrames",
+        "bridgeUnsupportedKindDrops",
+        "bridgeUnsupportedCodecDrops",
         "seqGaps",
         "unknownChunks",
     };
@@ -975,12 +984,25 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
     sourceCoordinator_->SetPrivacyMode(options.hid.debugUi ? CastPrivacyMode::Debug : CastPrivacyMode::Product);
 
     auto startHid = [&]() -> HRESULT {
-        Log::Checkpoint(L"App::Initialize HID AXTP source mode");
-        hidSource_ = std::make_unique<HidAxtpRuntimeHost>();
+        Log::Checkpoint(L"App::Initialize HID source mode");
+#if !defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
+        if (options.hid.provider == HidProviderMode::AxentEmbedded) {
+            Log::Write(L"Axent embedded HID provider was requested but this build was not compiled with NEARCAST_ENABLE_AXENT_EMBEDDED=ON.");
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        }
+#endif
+#if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
+        if (options.hid.provider == HidProviderMode::AxentEmbedded) {
+            hidSource_ = std::make_unique<nearcast::sources::EmbeddedAxentSource>();
+        } else
+#endif
+        {
+            hidSource_ = std::make_unique<HidAxtpRuntimeHost>();
+        }
         hidSource_->SetSourceCoordinator(sourceCoordinator_.get());
         const HRESULT hr = hidSource_->Initialize(options.hid);
         if (FAILED(hr)) {
-            LogHResult(L"HidAxtpRuntimeHost::Initialize", hr);
+            LogHResult(L"HID source Initialize", hr);
             hidSource_.reset();
             return hr;
         }
@@ -1530,7 +1552,7 @@ int App::Run()
     }
 
     if (sourceMode_ == AppSourceMode::Hid && hidSource_) {
-        Log::Write(L"Entering HID AXTP runtime loop.");
+        Log::Write(L"Entering HID source runtime loop.");
         return hidSource_->Run();
     }
 
@@ -1570,7 +1592,7 @@ void App::Shutdown()
         controlPlane_.reset();
     }
     if (hidSource_) {
-        Log::Write(L"Stopping HID AXTP runtime host.");
+        Log::Write(L"Stopping HID source runtime host.");
         hidSource_->Shutdown();
         hidSource_.reset();
     }

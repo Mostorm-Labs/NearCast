@@ -98,6 +98,31 @@ const wchar_t* HidFlowModeName(HidFlowMode mode)
     }
 }
 
+const wchar_t* HidProviderModeName(HidProviderMode provider)
+{
+    switch (provider) {
+    case HidProviderMode::Legacy:
+        return L"legacy";
+    case HidProviderMode::AxentEmbedded:
+        return L"axent-embedded";
+    default:
+        return L"legacy";
+    }
+}
+
+HidProviderMode ParseHidProviderModeOrKeep(const std::wstring& value, HidProviderMode current)
+{
+    if (value == L"legacy") {
+        return HidProviderMode::Legacy;
+    }
+    if (value == L"axent-embedded") {
+        return HidProviderMode::AxentEmbedded;
+    }
+
+    Log::Write(L"Unknown --hid-provider value ignored: %s", value.c_str());
+    return current;
+}
+
 std::wstring NormalizeControlBindAddress(const std::wstring& value)
 {
     if (value.empty() || value == L"local" || value == L"localhost" || value == L"loopback") {
@@ -468,6 +493,8 @@ AppOptions ParseCommandLine()
             options.hid.serial = argv[++i];
         } else if ((arg == L"--hid-dump-dir" || arg == L"--dump-dir") && i + 1 < argc) {
             options.hid.dumpDir = argv[++i];
+        } else if (arg == L"--hid-provider" && i + 1 < argc) {
+            options.hid.provider = ParseHidProviderModeOrKeep(argv[++i], options.hid.provider);
         } else if ((arg == L"--hid-vid" || arg == L"--vid") && i + 1 < argc) {
             options.hid.vid = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.vid, 0xFFFF);
         } else if ((arg == L"--hid-pid" || arg == L"--pid") && i + 1 < argc) {
@@ -652,7 +679,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+            HidProviderModeName(options.hid.provider),
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),

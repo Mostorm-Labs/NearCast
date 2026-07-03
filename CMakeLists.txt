@@ -460,6 +460,15 @@ target_link_libraries(nearcast PRIVATE
     iphlpapi
 )
 
+if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+    target_sources(nearcast PRIVATE
+        src/sources/AxentMediaBridge.cpp
+        src/sources/EmbeddedAxentSource.cpp
+    )
+    target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)
+    target_link_libraries(nearcast PRIVATE axent::libaxent)
+endif()
+
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AIRPLAY_UXPLAY=1)
     target_compile_definitions(nearcast PRIVATE
@@ -524,6 +533,32 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     )
 
     add_test(NAME AxentMediaBridgeTest COMMAND AxentMediaBridgeTest)
+
+    add_executable(EmbeddedAxentSourceTest
+        tests/embedded_axent_source_test.cpp
+        src/sources/EmbeddedAxentSource.cpp
+        src/sources/AxentMediaBridge.cpp
+    )
+
+    target_compile_features(EmbeddedAxentSourceTest PRIVATE cxx_std_17)
+    target_include_directories(EmbeddedAxentSourceTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(EmbeddedAxentSourceTest PRIVATE
+        UNICODE
+        _UNICODE
+        WINVER=0x0A00
+        _WIN32_WINNT=0x0A00
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+        NEARCAST_ENABLE_AXENT_EMBEDDED=1
+    )
+    target_link_libraries(EmbeddedAxentSourceTest PRIVATE
+        axent::libaxent
+        axtp_media_profile
+    )
+
+    add_test(NAME EmbeddedAxentSourceTest COMMAND EmbeddedAxentSourceTest)
 endif()
 
 add_executable(HidAxtpWebSocketControlTest

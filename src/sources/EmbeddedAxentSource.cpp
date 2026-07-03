@@ -1,8 +1,13 @@
 #include "sources/EmbeddedAxentSource.h"
 
+#include <chrono>
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <thread>
 #include <utility>
 
+#include "axent/adapters/axtp_adapter.hpp"
 #include "core/protocol/generated/axtp_ids_generated.h"
 
 namespace nearcast::sources {
@@ -11,6 +16,7 @@ namespace {
 
 constexpr char kProviderName[] = "axent-embedded";
 constexpr char kClientId[] = "nearcast";
+constexpr auto kMediaPollDelay = std::chrono::milliseconds(2);
 
 bool LeaseAcquired(const axent::SessionLease& lease)
 {
@@ -32,18 +38,103 @@ HRESULT AcquireMediaLease(axent::AxentHost& host, axent::SessionLease& lease)
     return LeaseAcquired(lease) ? S_OK : HRESULT_FROM_WIN32(ERROR_BUSY);
 }
 
+void StopMediaThread(std::thread& mediaThread)
+{
+    if (mediaThread.joinable()) {
+        mediaThread.join();
+    }
+}
+
+nearcast::media::H264FeedMode ToRenderFeedMode(HidH264FeedMode mode)
+{
+    return mode == HidH264FeedMode::AnnexBAccessUnit
+        ? nearcast::media::H264FeedMode::AnnexBAccessUnit
+        : nearcast::media::H264FeedMode::StreamChunk;
+}
+
+MediaCoreFlowMode ToMediaCoreFlowMode(HidFlowMode mode)
+{
+    switch (mode) {
+    case HidFlowMode::Off:
+        return MediaCoreFlowMode::Off;
+    case HidFlowMode::Realtime:
+        return MediaCoreFlowMode::Realtime;
+    case HidFlowMode::Conservative:
+    default:
+        return MediaCoreFlowMode::Conservative;
+    }
+}
+
+axent::AxentHostOptions DefaultHostOptions()
+{
+    axent::AxentHostOptions hostOptions;
+    hostOptions.enable_mock_adapter = false;
+    hostOptions.enable_axtp_adapter = true;
+    hostOptions.axtp = axent::AxtpAdapter::na20_defaults();
+    return hostOptions;
+}
+
 } // namespace
 
 EmbeddedAxentSource::EmbeddedAxentSource() = default;
+
+EmbeddedAxentSource::EmbeddedAxentSource(axent::AxentHostOptions options)
+    : hostOptionsOverride_(std::move(options))
+{
+}
 
 EmbeddedAxentSource::~EmbeddedAxentSource()
 {
     Shutdown();
 }
 
-HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions&)
+void EmbeddedAxentSource::SetMediaPayloadSinkForTest(MediaPayloadSink sink)
 {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaPayloadSink_ = std::move(sink);
+}
+
+void EmbeddedAxentSource::DisableMediaCoreForTest()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    startMediaCore_ = false;
+}
+
+bool EmbeddedAxentSource::InjectMediaFrameForTest(axent::MediaFrame frame)
+{
+    std::string sessionId;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!LeaseAcquired(lease_)) {
+            return false;
+        }
+        sessionId = lease_.session_id;
+    }
+    return host_.publish_media_frame(sessionId, std::move(frame));
+}
+
+bool EmbeddedAxentSource::WaitForConsumedFramesForTest(std::uint64_t minimum,
+                                                       std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, timeout, [this, minimum]() {
+        return consumedFrames_ >= minimum || stopping_;
+    }) && consumedFrames_ >= minimum;
+}
+
+HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
+{
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
     StatusChangedCallback callback;
+    std::thread staleMediaThread;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (initialized_ && mediaThread_.joinable() && !mediaConsumer_) {
+            staleMediaThread = std::move(mediaThread_);
+        }
+    }
+    StopMediaThread(staleMediaThread);
+
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (initialized_) {
@@ -52,13 +143,29 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions&)
                 if (FAILED(hr)) {
                     return hr;
                 }
+                axent::MediaRelayOptions relayOptions;
+                relayOptions.max_frames = 64;
+                mediaConsumer_ = host_.create_media_consumer(lease_.session_id, relayOptions);
+                if (!mediaConsumer_) {
+                    host_.release_session(lease_.session_id, "media-consumer-unavailable");
+                    lease_ = {};
+                    return E_FAIL;
+                }
+                if (!mediaCore_ && !StartMediaCoreLocked(options)) {
+                    StopMediaLoopLocked();
+                    host_.release_session(lease_.session_id, "media-core-start-failed");
+                    lease_ = {};
+                    return E_FAIL;
+                }
+                stopping_ = false;
+                mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
             }
             callback = statusChanged_;
         } else {
             stopping_ = false;
 
-            axent::AxentHostOptions hostOptions;
-            hostOptions.enable_mock_adapter = true;
+            axent::AxentHostOptions hostOptions =
+                hostOptionsOverride_.has_value() ? *hostOptionsOverride_ : DefaultHostOptions();
             if (!host_.start(hostOptions)) {
                 stopping_ = true;
                 return E_FAIL;
@@ -71,7 +178,28 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions&)
                 return hr;
             }
 
+            axent::MediaRelayOptions relayOptions;
+            relayOptions.max_frames = 64;
+            mediaConsumer_ = host_.create_media_consumer(lease_.session_id, relayOptions);
+            if (!mediaConsumer_) {
+                host_.release_session(lease_.session_id, "media-consumer-unavailable");
+                lease_ = {};
+                host_.stop();
+                stopping_ = true;
+                return E_FAIL;
+            }
+
+            if (!StartMediaCoreLocked(options)) {
+                StopMediaLoopLocked();
+                host_.release_session(lease_.session_id, "media-core-start-failed");
+                lease_ = {};
+                host_.stop();
+                stopping_ = true;
+                return E_FAIL;
+            }
+
             initialized_ = true;
+            mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
             callback = statusChanged_;
         }
     }
@@ -180,18 +308,39 @@ nlohmann::json EmbeddedAxentSource::RequestKeyFrameFromControl(nlohmann::json)
 
 nlohmann::json EmbeddedAxentSource::StopSessionFromControl(nlohmann::json params)
 {
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
     const std::string reason = params.is_object() ? params.value("reason", "control-stop") : "control-stop";
     StatusChangedCallback callback;
+    std::thread mediaThread;
+    std::string sessionId;
+    bool shouldCleanupMedia = false;
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (LeaseAcquired(lease_)) {
-            host_.release_session(lease_.session_id, reason);
+            sessionId = lease_.session_id;
             lease_ = {};
+            StopMediaLoopLocked();
+            mediaThread = std::move(mediaThread_);
+            shouldCleanupMedia = true;
         }
         callback = statusChanged_;
     }
 
+    if (!sessionId.empty()) {
+        host_.release_session(sessionId, reason);
+    }
+    StopMediaThread(mediaThread);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (shouldCleanupMedia) {
+            mediaConsumer_.reset();
+            if (mediaCore_) {
+                mediaCore_->stop();
+                mediaCore_.reset();
+            }
+        }
+    }
     NotifyStatusChanged(std::move(callback));
     return {
         {"accepted", true},
@@ -210,22 +359,49 @@ int EmbeddedAxentSource::Run()
 
 void EmbeddedAxentSource::Shutdown()
 {
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
     StatusChangedCallback callback;
+    std::thread mediaThread;
+    std::string sessionId;
+    bool stopHost = false;
+    bool shouldCleanupMedia = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stopping_ && !initialized_ && !LeaseAcquired(lease_) && !host_.running()) {
+        if (stopping_ && !initialized_ && !LeaseAcquired(lease_) && !host_.running() &&
+            !mediaThread_.joinable()) {
             cv_.notify_all();
             return;
         }
 
         stopping_ = true;
         if (LeaseAcquired(lease_)) {
-            host_.release_session(lease_.session_id, "shutdown");
+            sessionId = lease_.session_id;
             lease_ = {};
         }
-        host_.stop();
+        StopMediaLoopLocked();
+        stopHost = host_.running();
         initialized_ = false;
         callback = statusChanged_;
+        mediaThread = std::move(mediaThread_);
+        shouldCleanupMedia = true;
+    }
+
+    if (!sessionId.empty()) {
+        host_.release_session(sessionId, "shutdown");
+    }
+    if (stopHost) {
+        host_.stop();
+    }
+    StopMediaThread(mediaThread);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (shouldCleanupMedia) {
+            mediaConsumer_.reset();
+            if (mediaCore_) {
+                mediaCore_->stop();
+                mediaCore_.reset();
+            }
+        }
     }
 
     cv_.notify_all();
@@ -270,6 +446,110 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"bridgeUnsupportedKindDrops", bridgeStats.unsupportedKindDrops},
         {"bridgeUnsupportedCodecDrops", bridgeStats.unsupportedCodecDrops},
     };
+}
+
+void EmbeddedAxentSource::MediaLoop()
+{
+    for (;;) {
+        axent::MediaConsumer* consumer = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopping_ || !mediaConsumer_) {
+                break;
+            }
+            consumer = mediaConsumer_.get();
+        }
+
+        auto frame = consumer->read();
+        if (!frame.has_value()) {
+            std::this_thread::sleep_for(kMediaPollDelay);
+            continue;
+        }
+
+        std::optional<AxentMediaPayload> payload;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            payload = bridge_.Convert(*frame);
+        }
+        if (!payload.has_value()) {
+            continue;
+        }
+
+        PushMediaPayload(*payload);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++consumedFrames_;
+        }
+        cv_.notify_all();
+    }
+
+    cv_.notify_all();
+}
+
+void EmbeddedAxentSource::StopMediaLoopLocked()
+{
+    stopping_ = true;
+    cv_.notify_all();
+}
+
+bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
+{
+    if (!startMediaCore_) {
+        mediaCore_.reset();
+        return true;
+    }
+
+    mediaCore_ = std::make_unique<MediaCore>();
+    mediaCore_->setRendererAutoStartEnabled(true);
+
+    nearcast::media::MediaRenderHostOptions renderOptions;
+    renderOptions.backend = nearcast::media::RenderBackend::MfD3d11;
+    renderOptions.h264FeedMode = ToRenderFeedMode(options.h264FeedMode);
+    renderOptions.enableVideo = options.enableVideo;
+    renderOptions.enableAudio = options.enableAudio;
+    renderOptions.startMuted = options.startMuted;
+    renderOptions.overlayEnabled = options.enableOverlay;
+    renderOptions.overlayMode =
+        options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
+    renderOptions.lazyVideoWindow = !options.debugUi;
+    renderOptions.showStatsOverlay = true;
+    renderOptions.showIdleStatusScreen = options.debugUi;
+    renderOptions.startFullscreen = !options.debugUi;
+    renderOptions.deferShowUntilFirstPresent = !options.debugUi;
+    renderOptions.muteOnStreamOpen = true;
+    renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
+    renderOptions.traceMediaFrames = options.debugUi;
+    renderOptions.maxVideoPresentFps = options.renderFpsCap;
+
+    MediaCoreOptions coreOptions;
+    coreOptions.maxVideoFrames = options.maxVideoFrames;
+    coreOptions.flowMode = ToMediaCoreFlowMode(options.flowMode);
+    coreOptions.maxQueueLatencyMs = options.maxQueueLatencyMs;
+    coreOptions.catchUpRecoveryBufferMs = options.catchUpRecoveryBufferMs;
+    if (!mediaCore_->start(renderOptions, coreOptions)) {
+        mediaCore_.reset();
+        return false;
+    }
+    mediaCore_->setStatusText("Embedded Axent receiver starting...");
+    return true;
+}
+
+void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
+{
+    MediaPayloadSink sink;
+    MediaCore* mediaCore = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sink = mediaPayloadSink_;
+        mediaCore = mediaCore_.get();
+    }
+
+    if (mediaCore) {
+        mediaCore->pushFrame(payload.kind, payload.stream);
+    }
+    if (sink) {
+        sink(payload);
+    }
 }
 
 nlohmann::json EmbeddedAxentSource::UnsupportedControlResult(const char* reason) const

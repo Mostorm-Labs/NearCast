@@ -5,10 +5,16 @@
 
 #include <windows.h>
 
+#include <chrono>
 #include <condition_variable>
+#include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <thread>
 
 #include "axent/host/axent_host.hpp"
+#include "media/MediaCore.h"
 
 class CastSourceCoordinator;
 
@@ -17,9 +23,16 @@ namespace nearcast::sources {
 class EmbeddedAxentSource final : public INearCastSource {
 public:
     using StatusChangedCallback = INearCastSource::StatusChangedCallback;
+    using MediaPayloadSink = std::function<void(const AxentMediaPayload&)>;
 
     EmbeddedAxentSource();
+    explicit EmbeddedAxentSource(axent::AxentHostOptions options);
     ~EmbeddedAxentSource() override;
+
+    void SetMediaPayloadSinkForTest(MediaPayloadSink sink);
+    void DisableMediaCoreForTest();
+    bool InjectMediaFrameForTest(axent::MediaFrame frame);
+    bool WaitForConsumedFramesForTest(std::uint64_t minimum, std::chrono::milliseconds timeout);
 
     HRESULT Initialize(const HidAppOptions& options) override;
     void SetSourceCoordinator(CastSourceCoordinator* coordinator) override;
@@ -39,7 +52,12 @@ private:
     void NotifyStatusChanged(StatusChangedCallback callback) const;
     nlohmann::json FlowControlStateLocked() const;
     nlohmann::json UnsupportedControlResult(const char* reason) const;
+    void MediaLoop();
+    void StopMediaLoopLocked();
+    bool StartMediaCoreLocked(const HidAppOptions& options);
+    void PushMediaPayload(const AxentMediaPayload& payload);
 
+    std::mutex lifecycleMutex_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     bool initialized_ = false;
@@ -49,6 +67,13 @@ private:
     axent::AxentHost host_;
     axent::SessionLease lease_;
     AxentMediaBridge bridge_;
+    std::optional<axent::AxentHostOptions> hostOptionsOverride_;
+    std::unique_ptr<MediaCore> mediaCore_;
+    std::unique_ptr<axent::MediaConsumer> mediaConsumer_;
+    std::thread mediaThread_;
+    MediaPayloadSink mediaPayloadSink_;
+    std::uint64_t consumedFrames_ = 0;
+    bool startMediaCore_ = true;
 };
 
 } // namespace nearcast::sources

@@ -538,6 +538,8 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         tests/embedded_axent_source_test.cpp
         src/sources/EmbeddedAxentSource.cpp
         src/sources/AxentMediaBridge.cpp
+        src/media/MediaCore.cpp
+        src/media/render/win32/MediaRenderHost.cpp
     )
 
     target_compile_features(EmbeddedAxentSourceTest PRIVATE cxx_std_17)
@@ -556,6 +558,24 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_link_libraries(EmbeddedAxentSourceTest PRIVATE
         axent::libaxent
         axtp_media_profile
+        mfplat
+        mf
+        mfreadwrite
+        mfuuid
+        wmcodecdspuuid
+        d3d11
+        dxgi
+        user32
+        gdi32
+        gdiplus
+        ole32
+        oleaut32
+        uuid
+        avrt
+        advapi32
+        mmdevapi
+        propsys
+        shell32
     )
 
     add_test(NAME EmbeddedAxentSourceTest COMMAND EmbeddedAxentSourceTest)

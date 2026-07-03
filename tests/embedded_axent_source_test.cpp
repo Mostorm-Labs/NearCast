@@ -1,6 +1,9 @@
 #include "sources/EmbeddedAxentSource.h"
 
+#include <chrono>
 #include <iostream>
+#include <mutex>
+#include <vector>
 
 namespace {
 
@@ -10,14 +13,45 @@ int fail(const char* message)
     return 1;
 }
 
+axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
+                                 std::uint64_t sequenceId,
+                                 std::uint64_t cursor)
+{
+    axent::MediaFrame frame;
+    frame.stream_id = streamId;
+    frame.kind = axent::MediaKind::Video;
+    frame.codec = axent::MediaCodec::H264;
+    frame.sequence_id = sequenceId;
+    frame.cursor = cursor;
+    frame.timestamp_us = cursor;
+    frame.flags = axent::MediaFrameFlag::KeyFrame | axent::MediaFrameFlag::EndOfFrame;
+    frame.payload = {0x00, 0x00, 0x01, 0x65};
+    return frame;
+}
+
 } // namespace
 
 int main()
 {
+    using namespace std::chrono_literals;
+
     HidAppOptions options;
     options.provider = HidProviderMode::AxentEmbedded;
 
-    nearcast::sources::EmbeddedAxentSource source;
+    axent::AxentHostOptions hostOptions;
+    hostOptions.enable_mock_adapter = true;
+    hostOptions.enable_axtp_adapter = false;
+
+    nearcast::sources::EmbeddedAxentSource source(hostOptions);
+    std::mutex payloadMutex;
+    std::vector<nearcast::sources::AxentMediaPayload> payloads;
+    source.SetMediaPayloadSinkForTest(
+        [&](const nearcast::sources::AxentMediaPayload& payload) {
+            std::lock_guard<std::mutex> lock(payloadMutex);
+            payloads.push_back(payload);
+        });
+    source.DisableMediaCoreForTest();
+
     if (FAILED(source.Initialize(options))) {
         return fail("Embedded Axent source should initialize");
     }
@@ -46,6 +80,21 @@ int main()
         !flow.contains("bridgeUnsupportedCodecDrops")) {
         return fail("flow should expose bridge stats using bridge* field names");
     }
+    if (!source.InjectMediaFrameForTest(makeAxentFrame(0x1001, 1, 1000))) {
+        return fail("test frame injection should succeed");
+    }
+    if (!source.WaitForConsumedFramesForTest(1, 1000ms)) {
+        return fail("media loop should consume the injected frame");
+    }
+    {
+        std::lock_guard<std::mutex> lock(payloadMutex);
+        if (payloads.size() != 1) {
+            return fail("media payload sink should receive one payload");
+        }
+        if (payloads.front().kind != axtp::mediahost::MediaKind::Video) {
+            return fail("media payload should be video");
+        }
+    }
 
     const auto stopped = source.StopSessionFromControl({});
     if (stopped.at("accepted") != true) {
@@ -62,6 +111,24 @@ int main()
     const auto reinitializedFlow = source.FlowControlState();
     if (reinitializedFlow.at("mediaLease") != true) {
         return fail("reinitialize should reacquire a media lease");
+    }
+    std::thread controlStopThread([&source]() {
+        (void)source.StopSessionFromControl({{"reason", "concurrent-test"}});
+    });
+    std::thread shutdownThread([&source]() {
+        source.Shutdown();
+    });
+    controlStopThread.join();
+    shutdownThread.join();
+    if (source.FlowControlState().at("mediaLease") != false) {
+        return fail("concurrent stop and shutdown should release the media lease");
+    }
+    const auto concurrentStoppedStatus = source.StatusSnapshot(false);
+    if (concurrentStoppedStatus.at("backend").at("state") != "stopped") {
+        return fail("concurrent shutdown should leave backend stopped");
+    }
+    if (concurrentStoppedStatus.at("backend").at("connected") != false) {
+        return fail("concurrent shutdown should leave backend disconnected");
     }
 
     source.Shutdown();

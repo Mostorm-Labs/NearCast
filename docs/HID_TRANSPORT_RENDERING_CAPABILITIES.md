@@ -43,9 +43,8 @@ stats overlay 的诊断口径。它的目标是让现场测试时能快速回答
 
 ## 1. 当前子模块基线
 
-- `third_party/axtp-cpp-runtime`: `b8f927223476c3c9a89cbeea1a038668cf81a03c`
-- `third_party/hidapi`: `c3509c11174fe80ff59a47119433a7db5299af85`
-- `third_party/IXWebSocket`: `2efe037c9cc96fd536774f17bdb5215161ee5087`
+- `third_party/axent`: owns `axtp-cpp-runtime`, `hidapi`, and `IXWebSocket`
+  concrete transport dependencies for the HID/AXTP path.
 - `third_party/uxplay`: `5adbd94883c3256b77d8e250d356e3eefc7a13b3`
 
 ## 2. HID Report Size 自适应

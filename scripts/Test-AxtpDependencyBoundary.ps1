@@ -33,13 +33,18 @@ $gitmodules = Join-Path $RepoRoot ".gitmodules"
 
 Assert-FileContains `
     -Path $cmakeLists `
-    -Pattern 'add_subdirectory\(third_party/IXWebSocket EXCLUDE_FROM_ALL\)' `
-    -Message "NearCast must add IXWebSocket before axtp-cpp-runtime."
+    -Pattern 'set\(AXENT_BUILD_CONCRETE_TRANSPORT_DEPS ON CACHE BOOL "" FORCE\)' `
+    -Message "NearCast must let Axent provide concrete transport dependencies."
 
 Assert-FileContains `
     -Path $cmakeLists `
-    -Pattern 'add_subdirectory\(third_party/hidapi EXCLUDE_FROM_ALL\)' `
-    -Message "NearCast must add hidapi before axtp-cpp-runtime."
+    -Pattern 'NearCast production HID requires NEARCAST_ENABLE_AXENT_EMBEDDED=ON' `
+    -Message "NearCast must fail configure if Axent embedded mode is disabled."
+
+Assert-FileContains `
+    -Path $cmakeLists `
+    -Pattern 'set\(AXENT_USE_EXTERNAL_AXTP_RUNTIME OFF CACHE BOOL "" FORCE\)' `
+    -Message "NearCast must let Axent provide the AXTP runtime dependency tree."
 
 Assert-FileContains `
     -Path $cmakeLists `
@@ -48,33 +53,33 @@ Assert-FileContains `
 
 Assert-FileContains `
     -Path $cmakeLists `
-    -Pattern 'NearCast owns concrete AXTP transport dependencies' `
-    -Message "NearCast must keep a CMake guard for concrete AXTP transport dependency ownership."
+    -Pattern 'NearCast expects Axent to provide cpp-runtime AXTP API targets' `
+    -Message "NearCast must verify AXTP API targets are available after adding Axent."
+
+Assert-FileContains `
+    -Path $cmakeLists `
+    -Pattern 'NearCast expects Axent to provide concrete AXTP transport targets' `
+    -Message "NearCast must verify Axent provides concrete transport targets."
 
 Assert-FileDoesNotContain `
     -Path $cmakeLists `
-    -Pattern 'set\(AXTP_CPP_RUNTIME_TOOLS_FETCH_DEPS ON' `
-    -Message "NearCast must not enable cpp-runtime tool dependency fetching."
+    -Pattern 'add_subdirectory\(third_party/axtp-cpp-runtime' `
+    -Message "NearCast must not add cpp-runtime directly; Axent owns that dependency."
 
-Assert-FileContains `
+Assert-FileDoesNotContain `
+    -Path $gitmodules `
+    -Pattern 'path = third_party/axtp-cpp-runtime' `
+    -Message "NearCast must not track cpp-runtime as a duplicate top-level submodule."
+
+Assert-FileDoesNotContain `
     -Path $gitmodules `
     -Pattern 'path = third_party/hidapi' `
-    -Message "NearCast must track hidapi as a top-level submodule."
+    -Message "NearCast must not track hidapi as a duplicate top-level submodule."
 
-Assert-FileContains `
+Assert-FileDoesNotContain `
     -Path $gitmodules `
     -Pattern 'path = third_party/IXWebSocket' `
-    -Message "NearCast must track IXWebSocket as a top-level submodule."
-
-Assert-FileContains `
-    -Path $cmakeLists `
-    -Pattern 'set\(AXENT_BUILD_CONCRETE_TRANSPORT_DEPS OFF CACHE BOOL "" FORCE\)' `
-    -Message "NearCast must disable Axent concrete transport dependencies so top-level AXTP dependencies remain authoritative."
-
-Assert-FileContains `
-    -Path $cmakeLists `
-    -Pattern 'set\(AXENT_USE_EXTERNAL_AXTP_RUNTIME ON CACHE BOOL "" FORCE\)' `
-    -Message "NearCast must make Axent reuse the top-level AXTP runtime."
+    -Message "NearCast must not track IXWebSocket as a duplicate top-level submodule."
 
 Assert-FileContains `
     -Path $cmakeLists `
@@ -93,14 +98,14 @@ Assert-FileContains `
 
 Assert-FileContains `
     -Path $gitmodules `
-    -Pattern 'branch = codex/axent-nearcast-style-foundation' `
-    -Message "NearCast must track the Axent branch with parent-runtime support."
+    -Pattern 'branch = codex/axent-hid-media-relay' `
+    -Message "NearCast must track the Axent branch with HID media relay support."
 
 foreach ($requiredPath in @(
-        "third_party/hidapi/CMakeLists.txt",
-        "third_party/IXWebSocket/CMakeLists.txt",
-        "third_party/axtp-cpp-runtime/CMakeLists.txt",
-        "third_party/axent/CMakeLists.txt"
+        "third_party/axent/CMakeLists.txt",
+        "third_party/axent/third_party/axtp-cpp-runtime/CMakeLists.txt",
+        "third_party/axent/third_party/hidapi/CMakeLists.txt",
+        "third_party/axent/third_party/IXWebSocket/CMakeLists.txt"
     )) {
     $fullPath = Join-Path $RepoRoot $requiredPath
     if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {

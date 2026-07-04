@@ -14,10 +14,10 @@ NearCast 是一个 Windows 原生投屏接收端工程。当前主线目标是�
 
 不传 `--source` 时，NearCast 会启动当前构建中可用的生产 receiver：HID 加上已编译并可用的 AirPlay。UVC 不会作为默认入口自动启动。
 
-NearCast 显式拥有 AXTP concrete transport 依赖：`third_party/hidapi` 和
-`third_party/IXWebSocket`。`axtp-cpp-runtime` 在本工程中只负责核心协议栈、SDK、
-stream/profile 以及 transport 抽象，HID/WebSocket 这类具体 transport 所需第三方库由
-NearCast 顶层 CMake 先构建并提供给 runtime。
+NearCast 把 HID/AXTP 的连接管理交给 `third_party/axent`。Axent 负责提供
+`axtp-cpp-runtime` 以及 HID/WebSocket concrete transport target，NearCast 只消费
+`axent::libaxent` 和 Axent 带入的 AXTP API target。NearCast 顶层不再重复跟踪
+`axtp-cpp-runtime`、`hidapi` 或 `IXWebSocket`。
 
 ## 快速运行
 

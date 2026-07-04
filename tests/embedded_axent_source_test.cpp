@@ -80,6 +80,20 @@ int main()
         !flow.contains("bridgeUnsupportedCodecDrops")) {
         return fail("flow should expose bridge stats using bridge* field names");
     }
+    if (!flow.contains("relayPublishedFrames") ||
+        !flow.contains("relayQueuedFrames") ||
+        !flow.contains("relayQueueLimitFrames") ||
+        !flow.contains("mediaCoreVideoReceived") ||
+        !flow.contains("transportOpen") ||
+        !flow.contains("consumedFrames")) {
+        return fail("flow should expose embedded Axent observability fields");
+    }
+    if (flow.at("relayQueueLimitFrames") != 64) {
+        return fail("flow should report the relay frame limit");
+    }
+    if (flow.at("videoQueueDepth") != flow.at("maxObservedVideoQueueFrames")) {
+        return fail("legacy videoQueueDepth should mirror maxObservedVideoQueueFrames");
+    }
     if (!source.InjectMediaFrameForTest(makeAxentFrame(0x1001, 1, 1000))) {
         return fail("test frame injection should succeed");
     }
@@ -94,6 +108,26 @@ int main()
         if (payloads.front().kind != axtp::mediahost::MediaKind::Video) {
             return fail("media payload should be video");
         }
+    }
+    const auto afterFrameFlow = source.FlowControlState();
+    if (afterFrameFlow.at("bridgeVideoFrames") != 1) {
+        return fail("flow should count bridge video frames");
+    }
+    if (afterFrameFlow.at("relayPublishedFrames") != 1) {
+        return fail("flow should count relay published frames");
+    }
+    if (afterFrameFlow.at("relayReadFrames") != 1) {
+        return fail("flow should count relay read frames");
+    }
+    if (afterFrameFlow.at("consumedFrames") != 1) {
+        return fail("flow should count consumed frames");
+    }
+    const auto afterFrameStatus = source.StatusSnapshot(false);
+    if (afterFrameStatus.at("session").at("receiverPhase") != "rendering") {
+        return fail("status should enter rendering phase after media is consumed");
+    }
+    if (afterFrameStatus.at("session").at("activeStreams") != 1) {
+        return fail("status should report active HID media stream activity");
     }
 
     const auto stopped = source.StopSessionFromControl({});

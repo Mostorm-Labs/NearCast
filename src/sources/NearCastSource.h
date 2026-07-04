@@ -2,6 +2,10 @@
 
 #include <windows.h>
 
+#ifdef ERROR
+#undef ERROR
+#endif
+
 #include <functional>
 #include <string_view>
 

@@ -69,6 +69,7 @@ endif()
 set(AXENT_BUILD_CONCRETE_TRANSPORT_DEPS ON CACHE BOOL "" FORCE)
 set(AXENT_USE_EXTERNAL_AXTP_RUNTIME OFF CACHE BOOL "" FORCE)
 set(AXENT_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(AXTP_CPP_RUNTIME_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/axent EXCLUDE_FROM_ALL)
 if(NOT TARGET axent::libaxent)
     message(FATAL_ERROR "NearCast expected axent::libaxent after adding third_party/axent.")
@@ -407,6 +408,7 @@ target_include_directories(nearcast PRIVATE
 target_link_libraries(nearcast PRIVATE
     axtp_sdk
     axtp_json_rpc
+    axtp::transport_websocket_ix
     axtp_stream
     axtp_media_profile
     mfplat
@@ -517,6 +519,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         src/sources/AxentMediaBridge.cpp
         src/media/MediaCore.cpp
         src/media/render/win32/MediaRenderHost.cpp
+        src/Log.cpp
     )
 
     target_compile_features(EmbeddedAxentSourceTest PRIVATE cxx_std_17)
@@ -647,7 +650,7 @@ target_compile_definitions(ControlPlaneBrokerTest PRIVATE
 target_link_libraries(ControlPlaneBrokerTest PRIVATE
     axtp_sdk
     axtp_json_rpc
-    axtp_transport_websocket_ix
+    axtp::transport_websocket_ix
     user32
     iphlpapi
 )

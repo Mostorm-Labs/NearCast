@@ -1,12 +1,16 @@
 #include "sources/EmbeddedAxentSource.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
+#include "Log.h"
 #include "axent/adapters/axtp_adapter.hpp"
 #include "core/protocol/generated/axtp_ids_generated.h"
 
@@ -17,6 +21,64 @@ namespace {
 constexpr char kProviderName[] = "axent-embedded";
 constexpr char kClientId[] = "nearcast";
 constexpr auto kMediaPollDelay = std::chrono::milliseconds(2);
+constexpr auto kStatsTickInterval = std::chrono::seconds(1);
+constexpr auto kProductStatsSummaryInterval = std::chrono::seconds(30);
+constexpr std::size_t kRelayMaxFrames = 64;
+
+std::wstring Widen(std::string_view value)
+{
+    if (value.empty()) {
+        return {};
+    }
+
+    const int required = MultiByteToWideChar(
+        CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0);
+    if (required <= 0) {
+        return std::wstring(value.begin(), value.end());
+    }
+
+    std::wstring output(static_cast<std::size_t>(required), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, value.data(), static_cast<int>(value.size()), output.data(), required);
+    return output;
+}
+
+void LogUtf8(std::string_view line,
+             Log::LogLevel level = Log::LogLevel::Info,
+             Log::LogCategory category = Log::LogCategory::Hid)
+{
+    if (!Log::Enabled(level, category)) {
+        return;
+    }
+    const std::wstring wide = Widen(line);
+    Log::Write(level, category, L"%s", wide.c_str());
+}
+
+std::uint64_t DeltaCounter(std::uint64_t current, std::uint64_t previous)
+{
+    return current >= previous ? current - previous : current;
+}
+
+std::uint64_t PerSecond(std::uint64_t delta, double elapsedSeconds)
+{
+    if (elapsedSeconds <= 0.0) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>((static_cast<double>(delta) / elapsedSeconds) + 0.5);
+}
+
+const char* FlowModeName(MediaCoreFlowMode mode)
+{
+    switch (mode) {
+    case MediaCoreFlowMode::Off:
+        return "off";
+    case MediaCoreFlowMode::Realtime:
+        return "realtime";
+    case MediaCoreFlowMode::Conservative:
+    default:
+        return "conservative";
+    }
+}
 
 bool LeaseAcquired(const axent::SessionLease& lease)
 {
@@ -138,6 +200,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (initialized_) {
+            options_ = options;
             if (!LeaseAcquired(lease_)) {
                 const HRESULT hr = AcquireMediaLease(host_, lease_);
                 if (FAILED(hr)) {
@@ -158,11 +221,16 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                     return E_FAIL;
                 }
                 stopping_ = false;
+                hasLastRuntimeStats_ = false;
+                LogRuntimeStatsLocked(std::chrono::steady_clock::now());
                 mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
             }
             callback = statusChanged_;
         } else {
             stopping_ = false;
+            options_ = options;
+            hasLastRuntimeStats_ = false;
+            nextProductStatsSummary_ = {};
 
             axent::AxentHostOptions hostOptions =
                 hostOptionsOverride_.has_value() ? *hostOptionsOverride_ : DefaultHostOptions();
@@ -199,6 +267,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
             }
 
             initialized_ = true;
+            LogRuntimeStatsLocked(std::chrono::steady_clock::now());
             mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
             callback = statusChanged_;
         }
@@ -230,42 +299,57 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     const bool acquired = LeaseAcquired(lease_);
-    const char* state = initialized_ ? "ready" : "stopped";
+    const auto bridgeStats = bridge_.Stats();
+    MediaCoreStats coreStats;
+    if (mediaCore_) {
+        coreStats = mediaCore_->stats();
+    }
+    const bool rendering = acquired &&
+        (consumedFrames_ != 0 || coreStats.videoReceived != 0 || coreStats.audioReceived != 0);
+    const char* receiverPhase = !initialized_ ? "stopped" : (rendering ? "rendering" : (acquired ? "ready" : "idle"));
+    const char* sessionState = rendering ? "casting" : (acquired ? "ready" : "idle");
+    const std::uint32_t activeStreams =
+        (bridgeStats.videoFrames != 0 ? 1U : 0U) + (bridgeStats.audioFrames != 0 ? 1U : 0U);
     const auto flow = FlowControlStateLocked();
+    const auto transport = host_.transport_diagnostics();
 
     return {
         {"receiver", {
             {"role", "receiver"},
             {"protocols", nlohmann::json::array({"hid"})},
             {"state", initialized_ ? "ready" : "disabled"},
-            {"receiverPhase", state},
+            {"receiverPhase", receiverPhase},
         }},
         {"session", {
             {"protocol", "hid"},
             {"provider", kProviderName},
             {"sessionId", acquired ? nlohmann::json(lease_.session_id) : nlohmann::json(nullptr)},
-            {"receiverPhase", state},
-            {"sessionState", state},
-            {"activeStreams", 0},
+            {"deviceId", acquired ? nlohmann::json(lease_.device_id) : nlohmann::json(nullptr)},
+            {"receiverPhase", receiverPhase},
+            {"sessionState", sessionState},
+            {"activeStreams", activeStreams},
         }},
         {"pinCode", PinCodeConfig(false)},
         {"audio", {
-            {"enabled", false},
-            {"muted", true},
-            {"effectivePlayback", false},
+            {"enabled", options_.enableAudio},
+            {"muted", mediaCore_ ? mediaCore_->isMuted() : options_.startMuted},
+            {"effectivePlayback", options_.enableAudio && !(mediaCore_ ? mediaCore_->isMuted() : options_.startMuted)},
         }},
         {"window", {
-            {"hasWindow", false},
-            {"visible", false},
-            {"mode", "hidden"},
-            {"fullscreen", false},
+            {"hasWindow", mediaCore_ ? mediaCore_->hasVideoWindow() : false},
+            {"visible", mediaCore_ ? mediaCore_->hasVideoWindow() : false},
+            {"mode", options_.debugUi ? "windowed" : "fullscreen"},
+            {"fullscreen", !options_.debugUi && mediaCore_ && mediaCore_->hasVideoWindow()},
             {"alwaysOnTop", false},
         }},
         {"backend", {
             {"backendType", kProviderName},
-            {"state", state},
+            {"state", receiverPhase},
             {"connected", acquired},
             {"deviceId", lease_.device_id},
+            {"sessionId", acquired ? nlohmann::json(lease_.session_id) : nlohmann::json(nullptr)},
+            {"hostRunning", host_.running()},
+            {"transportOpen", transport.open},
         }},
         {"flowControl", flow},
     };
@@ -340,6 +424,12 @@ nlohmann::json EmbeddedAxentSource::StopSessionFromControl(nlohmann::json params
                 mediaCore_.reset();
             }
         }
+        hasLastRuntimeStats_ = false;
+        lastConsumedFrames_ = 0;
+        lastBridgeStats_ = {};
+        lastRelayStats_ = {};
+        lastTransportDiagnostics_ = {};
+        lastCoreStats_ = {};
     }
     NotifyStatusChanged(std::move(callback));
     return {
@@ -402,6 +492,12 @@ void EmbeddedAxentSource::Shutdown()
                 mediaCore_.reset();
             }
         }
+        hasLastRuntimeStats_ = false;
+        lastConsumedFrames_ = 0;
+        lastBridgeStats_ = {};
+        lastRelayStats_ = {};
+        lastTransportDiagnostics_ = {};
+        lastCoreStats_ = {};
     }
 
     cv_.notify_all();
@@ -418,38 +514,120 @@ void EmbeddedAxentSource::NotifyStatusChanged(StatusChangedCallback callback) co
 nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
 {
     const auto bridgeStats = bridge_.Stats();
+    const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
+    const axent::TransportDiagnostics transport = host_.transport_diagnostics();
+    MediaCoreStats coreStats;
+    MediaCoreOptions coreOptions;
+    std::uint32_t targetRenderFps = options_.renderFpsCap;
+    std::uint32_t effectiveVideoQueueLimit = options_.maxVideoFrames;
+    if (mediaCore_) {
+        coreStats = mediaCore_->stats();
+        coreOptions = mediaCore_->flowOptions();
+        targetRenderFps = mediaCore_->maxVideoPresentFps();
+        effectiveVideoQueueLimit = mediaCore_->maxVideoFrames();
+    } else {
+        coreOptions.flowMode = ToMediaCoreFlowMode(options_.flowMode);
+        coreOptions.maxVideoFrames = options_.maxVideoFrames;
+        coreOptions.maxQueueLatencyMs = options_.maxQueueLatencyMs;
+        coreOptions.catchUpRecoveryBufferMs = options_.catchUpRecoveryBufferMs;
+    }
+    const auto droppedFrames = coreStats.videoQueueDropped + coreStats.videoLateDropped;
     return {
         {"supported", true},
         {"source", "hid"},
         {"provider", kProviderName},
-        {"mode", "relay-bounded"},
+        {"mode", FlowModeName(coreOptions.flowMode)},
         {"mediaLease", LeaseAcquired(lease_)},
-        {"dropMode", "relay-bounded"},
-        {"targetRenderFps", nullptr},
+        {"dropMode", "relay-bounded+media-core"},
+        {"targetRenderFps", targetRenderFps},
         {"inputFps", nullptr},
         {"renderFps", nullptr},
-        {"videoQueueFrames", 0},
-        {"videoQueueBytes", 0},
-        {"videoQueueDepth", 0},
-        {"videoQueueLimitFrames", 64},
-        {"maxQueueLatencyMs", nullptr},
-        {"catchUpRecoveryBufferMs", nullptr},
-        {"queueLatencyMs", 0},
-        {"frontLateMs", 0},
-        {"queueSpanMs", 0},
+        {"overlayEnabled", options_.enableOverlay},
+        {"videoQueueFrames", coreStats.currentVideoQueueFrames},
+        {"videoQueueBytes", coreStats.currentVideoQueueBytes},
+        {"videoQueueDepth", coreStats.maxVideoQueueFrames},
+        {"videoQueueLimitFrames", effectiveVideoQueueLimit},
+        {"maxObservedVideoQueueFrames", coreStats.maxVideoQueueFrames},
+        {"maxQueueLatencyMs", coreOptions.maxQueueLatencyMs},
+        {"catchUpRecoveryBufferMs", coreOptions.catchUpRecoveryBufferMs},
+        {"queueLatencyMs", coreStats.queueLatencyMs},
+        {"frontLateMs", coreStats.frontLateMs},
+        {"queueSpanMs", coreStats.queueSpanMs},
         {"lateFrameThresholdMs", nullptr},
-        {"droppedFrames", 0},
-        {"queueDroppedFrames", 0},
-        {"lateFrames", 0},
+        {"droppedFrames", droppedFrames},
+        {"queueDroppedFrames", coreStats.videoQueueDropped},
+        {"lateFrames", coreStats.videoLateDropped},
+        {"resyncs", coreStats.videoResyncs},
+        {"catchUps", coreStats.catchUps},
+        {"lastCatchUpDroppedFrames", coreStats.lastCatchUpDroppedFrames},
+        {"lastCatchUpDroppedBytes", coreStats.lastCatchUpDroppedBytes},
+        {"lastCatchUpLateMs", coreStats.lastCatchUpLateMs},
+        {"lastCatchUpQueueSpanMs", coreStats.lastCatchUpQueueSpanMs},
+        {"waitingForVideoKeyframe", coreStats.waitingForVideoKeyframe},
+        {"lateKeyframeRebases", coreStats.lateKeyframeRebases},
+        {"videoKeyframes", coreStats.videoKeyframes},
+        {"lastKeyframeIntervalMs", coreStats.lastKeyframeIntervalMs},
+        {"maxKeyframeIntervalMs", coreStats.maxKeyframeIntervalMs},
+        {"lastKeyframeBytes", coreStats.lastKeyframeBytes},
+        {"maxKeyframeBytes", coreStats.maxKeyframeBytes},
+        {"slowVideoDeliveries", coreStats.slowVideoDeliveries},
+        {"lastVideoDeliveryMs", coreStats.lastVideoDeliveryMs},
+        {"maxVideoDeliveryMs", coreStats.maxVideoDeliveryMs},
+        {"lastLateDropMs", coreStats.lastLateDropMs},
+        {"maxLateDropMs", coreStats.maxLateDropMs},
+        {"lastLateKeyframeRebaseMs", coreStats.lastLateKeyframeRebaseMs},
+        {"maxLateKeyframeRebaseMs", coreStats.maxLateKeyframeRebaseMs},
+        {"lastLateDropQueueFrames", coreStats.lastLateDropQueueFrames},
+        {"lastLateDropBytes", coreStats.lastLateDropBytes},
+        {"lastLateDropCursor", coreStats.lastLateDropCursor},
+        {"lastLateDropKeyframe", coreStats.lastLateDropKeyframe},
+        {"mediaCoreVideoReceived", coreStats.videoReceived},
+        {"mediaCoreAudioReceived", coreStats.audioReceived},
+        {"mediaCoreVideoDelivered", coreStats.videoDelivered},
+        {"mediaCoreAudioDelivered", coreStats.audioDelivered},
+        {"lastVideoAgeMs", coreStats.lastVideoAgeMs},
+        {"lastAudioAgeMs", coreStats.lastAudioAgeMs},
+        {"lastVideoCursor", coreStats.hasVideoCursor ? nlohmann::json(coreStats.lastVideoCursor) : nlohmann::json(nullptr)},
+        {"lastAudioCursor", coreStats.hasAudioCursor ? nlohmann::json(coreStats.lastAudioCursor) : nlohmann::json(nullptr)},
+        {"avDeltaUs", coreStats.hasAvDelta ? nlohmann::json(coreStats.lastAvDeltaUs) : nlohmann::json(nullptr)},
+        {"relayPublishedFrames", relayStats.published_frames},
+        {"relayReadFrames", relayStats.read_frames},
+        {"relayDroppedFrames", relayStats.dropped_frames},
+        {"relayDroppedBytes", relayStats.dropped_bytes},
+        {"relayQueuedFrames", relayStats.queued_frames},
+        {"relayQueuedBytes", relayStats.queued_bytes},
+        {"relayQueueLimitFrames", kRelayMaxFrames},
+        {"consumedFrames", consumedFrames_},
         {"bridgeVideoFrames", bridgeStats.videoFrames},
         {"bridgeAudioFrames", bridgeStats.audioFrames},
         {"bridgeUnsupportedKindDrops", bridgeStats.unsupportedKindDrops},
         {"bridgeUnsupportedCodecDrops", bridgeStats.unsupportedCodecDrops},
+        {"hidConnected", transport.open},
+        {"hidQueuedReports", transport.queued_reports},
+        {"hidReadReports", transport.read_reports},
+        {"hidWriteReports", transport.write_reports},
+        {"hidReadErrors", transport.read_errors},
+        {"hidWriteErrors", transport.write_errors},
+        {"hidDroppedReportIds", transport.dropped_reports},
+        {"hidLastDeviceEvent", transport.last_event},
+        {"transportOpen", transport.open},
+        {"transportQueuedReports", transport.queued_reports},
+        {"transportReadReports", transport.read_reports},
+        {"transportWriteReports", transport.write_reports},
+        {"transportReadErrors", transport.read_errors},
+        {"transportWriteErrors", transport.write_errors},
+        {"transportDroppedReports", transport.dropped_reports},
+        {"transportNegotiatedInputReportSize", transport.negotiated_input_report_size},
+        {"transportNegotiatedOutputReportSize", transport.negotiated_output_report_size},
+        {"transportReadBufferSize", transport.read_buffer_size},
+        {"transportPreferredFrameSize", transport.preferred_frame_size},
+        {"transportLastEvent", transport.last_event},
     };
 }
 
 void EmbeddedAxentSource::MediaLoop()
 {
+    auto nextStatsTick = std::chrono::steady_clock::now() + kStatsTickInterval;
     for (;;) {
         axent::MediaConsumer* consumer = nullptr;
         {
@@ -462,6 +640,12 @@ void EmbeddedAxentSource::MediaLoop()
 
         auto frame = consumer->read();
         if (!frame.has_value()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= nextStatsTick) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                LogRuntimeStatsLocked(now);
+                nextStatsTick = now + kStatsTickInterval;
+            }
             std::this_thread::sleep_for(kMediaPollDelay);
             continue;
         }
@@ -479,6 +663,11 @@ void EmbeddedAxentSource::MediaLoop()
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ++consumedFrames_;
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= nextStatsTick) {
+                LogRuntimeStatsLocked(now);
+                nextStatsTick = now + kStatsTickInterval;
+            }
         }
         cv_.notify_all();
     }
@@ -531,6 +720,7 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
         return false;
     }
     mediaCore_->setStatusText("Embedded Axent receiver starting...");
+    UpdateStatsOverlayLocked();
     return true;
 }
 
@@ -550,6 +740,163 @@ void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
     if (sink) {
         sink(payload);
     }
+}
+
+void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
+{
+    if (!mediaCore_) {
+        return;
+    }
+
+    const bool acquired = LeaseAcquired(lease_);
+    const auto bridgeStats = bridge_.Stats();
+    const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
+    const axent::TransportDiagnostics transport = host_.transport_diagnostics();
+    const MediaCoreStats coreStats = mediaCore_->stats();
+
+    std::ostringstream status;
+    status << "Embedded Axent HID\n";
+    status << "sid: " << (acquired ? lease_.session_id : std::string("<none>")) << "\n";
+    status << "device: " << (acquired ? lease_.device_id : std::string("<none>")) << "\n";
+    status << "bridge v/a: " << bridgeStats.videoFrames << "/" << bridgeStats.audioFrames
+           << " drops kind/codec: " << bridgeStats.unsupportedKindDrops << "/"
+           << bridgeStats.unsupportedCodecDrops << "\n";
+    status << "relay q: " << relayStats.queued_frames << "/" << kRelayMaxFrames
+           << " pub/read/drop: " << relayStats.published_frames << "/"
+           << relayStats.read_frames << "/" << relayStats.dropped_frames << "\n";
+    status << "core recv v/a: " << coreStats.videoReceived << "/" << coreStats.audioReceived
+           << " deliver: " << coreStats.videoDelivered << "/" << coreStats.audioDelivered << "\n";
+    status << "core drop q/late: " << coreStats.videoQueueDropped << "/"
+           << coreStats.videoLateDropped << " resyncs: " << coreStats.videoResyncs << "\n";
+    status << "queue: " << coreStats.currentVideoQueueFrames << " frames, "
+           << coreStats.currentVideoQueueBytes << " bytes"
+           << " lat q/f/s: " << coreStats.queueLatencyMs << "/"
+           << coreStats.frontLateMs << "/" << coreStats.queueSpanMs << " ms\n";
+    status << "last v/a age: " << coreStats.lastVideoAgeMs << "/"
+           << coreStats.lastAudioAgeMs << " ms";
+    if (coreStats.hasAvDelta) {
+        status << " av: " << coreStats.lastAvDeltaUs << " us";
+    }
+    status << "\n";
+    status << "hid open/q/read/write/err/drop: "
+           << (transport.open ? "true" : "false") << "/"
+           << transport.queued_reports << "/"
+           << transport.read_reports << "/"
+           << transport.write_reports << "/"
+           << (transport.read_errors + transport.write_errors) << "/"
+           << transport.dropped_reports;
+    if (!transport.last_event.empty()) {
+        status << "\nlast: " << transport.last_event;
+    }
+
+    mediaCore_->setStatsOverlayExtraText(status.str());
+}
+
+void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_point now)
+{
+    UpdateStatsOverlayLocked();
+
+    const auto bridgeStats = bridge_.Stats();
+    const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
+    const axent::TransportDiagnostics transport = host_.transport_diagnostics();
+    MediaCoreStats coreStats;
+    if (mediaCore_) {
+        coreStats = mediaCore_->stats();
+    }
+
+    if (!hasLastRuntimeStats_) {
+        hasLastRuntimeStats_ = true;
+        lastRuntimeStatsTime_ = now;
+        nextProductStatsSummary_ = now + kProductStatsSummaryInterval;
+        lastConsumedFrames_ = consumedFrames_;
+        lastBridgeStats_ = bridgeStats;
+        lastRelayStats_ = relayStats;
+        lastTransportDiagnostics_ = transport;
+        lastCoreStats_ = coreStats;
+        return;
+    }
+
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        now - lastRuntimeStatsTime_).count();
+    const double elapsedSeconds = static_cast<double>(std::max<std::int64_t>(1, elapsedMs)) / 1000.0;
+    const auto consumedDelta = DeltaCounter(consumedFrames_, lastConsumedFrames_);
+    const auto bridgeVideoDelta = DeltaCounter(bridgeStats.videoFrames, lastBridgeStats_.videoFrames);
+    const auto bridgeAudioDelta = DeltaCounter(bridgeStats.audioFrames, lastBridgeStats_.audioFrames);
+    const auto relayDropDelta = DeltaCounter(relayStats.dropped_frames, lastRelayStats_.dropped_frames);
+    const auto coreDropDelta = DeltaCounter(
+        coreStats.videoQueueDropped + coreStats.videoLateDropped,
+        lastCoreStats_.videoQueueDropped + lastCoreStats_.videoLateDropped);
+    const auto resyncDelta = DeltaCounter(coreStats.videoResyncs, lastCoreStats_.videoResyncs);
+    const auto transportErrorDelta =
+        DeltaCounter(transport.read_errors + transport.write_errors,
+                     lastTransportDiagnostics_.read_errors + lastTransportDiagnostics_.write_errors);
+    const auto transportDroppedDelta =
+        DeltaCounter(transport.dropped_reports, lastTransportDiagnostics_.dropped_reports);
+    const auto bridgeDropDelta =
+        DeltaCounter(bridgeStats.unsupportedKindDrops + bridgeStats.unsupportedCodecDrops,
+                     lastBridgeStats_.unsupportedKindDrops + lastBridgeStats_.unsupportedCodecDrops);
+
+    const bool hasAnomaly = relayDropDelta != 0 ||
+        coreDropDelta != 0 ||
+        resyncDelta != 0 ||
+        transportErrorDelta != 0 ||
+        transportDroppedDelta != 0 ||
+        bridgeDropDelta != 0;
+    bool shouldLog = options_.debugUi || hasAnomaly || now >= nextProductStatsSummary_;
+    const auto level = options_.debugUi ? Log::LogLevel::Debug : Log::LogLevel::Info;
+    if (!Log::Enabled(level, Log::LogCategory::Hid)) {
+        shouldLog = false;
+    }
+
+    if (shouldLog) {
+        std::ostringstream line;
+        line << "Embedded Axent runtime stats:"
+             << " initialized=" << (initialized_ ? "true" : "false")
+             << " lease=" << (LeaseAcquired(lease_) ? "true" : "false")
+             << " device=" << (LeaseAcquired(lease_) ? lease_.device_id : std::string("<none>"))
+             << " consumed/s=" << PerSecond(consumedDelta, elapsedSeconds)
+             << " bridgeV/A/s=" << PerSecond(bridgeVideoDelta, elapsedSeconds) << "/"
+             << PerSecond(bridgeAudioDelta, elapsedSeconds)
+             << " bridgeDropKind/Codec=" << bridgeStats.unsupportedKindDrops << "/"
+             << bridgeStats.unsupportedCodecDrops
+             << " relayPub/Read/Drop=" << relayStats.published_frames << "/"
+             << relayStats.read_frames << "/" << relayStats.dropped_frames
+             << " relayQueued=" << relayStats.queued_frames
+             << " hidOpen=" << (transport.open ? "true" : "false")
+             << " hidQueued=" << transport.queued_reports
+             << " hidReadReports=" << transport.read_reports
+             << " hidWriteReports=" << transport.write_reports
+             << " hidErrR/W=" << transport.read_errors << "/" << transport.write_errors
+             << " hidDroppedReportIds=" << transport.dropped_reports
+             << " coreRecvV/A=" << coreStats.videoReceived << "/" << coreStats.audioReceived
+             << " coreDeliverV/A=" << coreStats.videoDelivered << "/" << coreStats.audioDelivered
+             << " coreDropQueue/Late=" << coreStats.videoQueueDropped << "/" << coreStats.videoLateDropped
+             << " coreResyncs=" << coreStats.videoResyncs
+             << " queueFrames=" << coreStats.currentVideoQueueFrames
+             << " queueBytes=" << coreStats.currentVideoQueueBytes
+             << " queueLatencyMs=" << coreStats.queueLatencyMs
+             << " frontLateMs=" << coreStats.frontLateMs
+             << " queueSpanMs=" << coreStats.queueSpanMs
+             << " lastVideoAgeMs=" << coreStats.lastVideoAgeMs
+             << " lastAudioAgeMs=" << coreStats.lastAudioAgeMs;
+        if (coreStats.hasAvDelta) {
+            line << " avDeltaUs=" << coreStats.lastAvDeltaUs;
+        }
+        if (!transport.last_event.empty()) {
+            line << " hidLastEvent=" << transport.last_event;
+        }
+        LogUtf8(line.str(), level, Log::LogCategory::Hid);
+        if (!options_.debugUi) {
+            nextProductStatsSummary_ = now + kProductStatsSummaryInterval;
+        }
+    }
+
+    lastRuntimeStatsTime_ = now;
+    lastConsumedFrames_ = consumedFrames_;
+    lastBridgeStats_ = bridgeStats;
+    lastRelayStats_ = relayStats;
+    lastTransportDiagnostics_ = transport;
+    lastCoreStats_ = coreStats;
 }
 
 nlohmann::json EmbeddedAxentSource::UnsupportedControlResult(const char* reason) const

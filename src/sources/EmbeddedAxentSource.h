@@ -1,9 +1,13 @@
 #pragma once
 
+#include <windows.h>
+
+#ifdef ERROR
+#undef ERROR
+#endif
+
 #include "sources/AxentMediaBridge.h"
 #include "sources/NearCastSource.h"
-
-#include <windows.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -11,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 
 #include "axent/host/axent_host.hpp"
@@ -56,6 +61,8 @@ private:
     void StopMediaLoopLocked();
     bool StartMediaCoreLocked(const HidAppOptions& options);
     void PushMediaPayload(const AxentMediaPayload& payload);
+    void UpdateStatsOverlayLocked() const;
+    void LogRuntimeStatsLocked(std::chrono::steady_clock::time_point now);
 
     std::mutex lifecycleMutex_;
     mutable std::mutex mutex_;
@@ -68,11 +75,20 @@ private:
     axent::SessionLease lease_;
     AxentMediaBridge bridge_;
     std::optional<axent::AxentHostOptions> hostOptionsOverride_;
+    HidAppOptions options_;
     std::unique_ptr<MediaCore> mediaCore_;
     std::unique_ptr<axent::MediaConsumer> mediaConsumer_;
     std::thread mediaThread_;
     MediaPayloadSink mediaPayloadSink_;
     std::uint64_t consumedFrames_ = 0;
+    bool hasLastRuntimeStats_ = false;
+    std::chrono::steady_clock::time_point lastRuntimeStatsTime_;
+    std::chrono::steady_clock::time_point nextProductStatsSummary_;
+    std::uint64_t lastConsumedFrames_ = 0;
+    AxentMediaBridgeStats lastBridgeStats_;
+    axent::MediaRelayStats lastRelayStats_;
+    axent::TransportDiagnostics lastTransportDiagnostics_;
+    MediaCoreStats lastCoreStats_;
     bool startMediaCore_ = true;
 };
 

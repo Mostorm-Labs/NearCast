@@ -98,6 +98,36 @@ const wchar_t* HidFlowModeName(HidFlowMode mode)
     }
 }
 
+HidMediaDeliveryMode ParseHidMediaDeliveryModeOrKeep(const std::wstring& value, HidMediaDeliveryMode current)
+{
+    if (value == L"push") {
+        return HidMediaDeliveryMode::Push;
+    }
+    if (value == L"relay") {
+        return HidMediaDeliveryMode::Relay;
+    }
+    if (value == L"auto") {
+        return HidMediaDeliveryMode::Auto;
+    }
+
+    Log::Write(L"Unknown --hid-media-delivery value ignored: %s", value.c_str());
+    return current;
+}
+
+const wchar_t* HidMediaDeliveryModeName(HidMediaDeliveryMode mode)
+{
+    switch (mode) {
+    case HidMediaDeliveryMode::Push:
+        return L"push";
+    case HidMediaDeliveryMode::Relay:
+        return L"relay";
+    case HidMediaDeliveryMode::Auto:
+        return L"auto";
+    default:
+        return L"push";
+    }
+}
+
 const wchar_t* HidProviderModeName(HidProviderMode provider)
 {
     switch (provider) {
@@ -520,6 +550,9 @@ AppOptions ParseCommandLine()
             options.hid.maxVideoFrames = ParseUInt32OrKeep(L"--hid-max-video-frames", argv[++i], options.hid.maxVideoFrames, 4096);
         } else if (arg == L"--hid-flow-mode" && i + 1 < argc) {
             options.hid.flowMode = ParseHidFlowModeOrKeep(argv[++i], options.hid.flowMode);
+        } else if (arg == L"--hid-media-delivery" && i + 1 < argc) {
+            options.hid.mediaDeliveryMode =
+                ParseHidMediaDeliveryModeOrKeep(argv[++i], options.hid.mediaDeliveryMode);
         } else if (arg == L"--hid-max-queue-latency-ms" && i + 1 < argc) {
             options.hid.maxQueueLatencyMs = ParseUInt32OrKeep(L"--hid-max-queue-latency-ms", argv[++i], options.hid.maxQueueLatencyMs, 60000);
         } else if (arg == L"--hid-catch-up-trigger-ms" && i + 1 < argc) {
@@ -680,7 +713,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             HidProviderModeName(options.hid.provider),
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
@@ -696,6 +729,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.maxReportsPerPoll,
             options.hid.maxVideoFrames,
             HidFlowModeName(options.hid.flowMode),
+            HidMediaDeliveryModeName(options.hid.mediaDeliveryMode),
             options.hid.maxQueueLatencyMs,
             options.hid.catchUpRecoveryBufferMs,
             options.hid.timeoutMs,

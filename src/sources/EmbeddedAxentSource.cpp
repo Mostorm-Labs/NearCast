@@ -24,6 +24,8 @@ constexpr auto kMediaPollDelay = std::chrono::milliseconds(2);
 constexpr auto kStatsTickInterval = std::chrono::seconds(1);
 constexpr auto kProductStatsSummaryInterval = std::chrono::seconds(30);
 constexpr std::size_t kRelayMaxFrames = 64;
+constexpr std::size_t kSubscriptionMaxFrames = 2;
+constexpr std::size_t kSubscriptionMaxBytes = 2 * 1024 * 1024;
 
 std::wstring Widen(std::string_view value)
 {
@@ -80,6 +82,20 @@ const char* FlowModeName(MediaCoreFlowMode mode)
     }
 }
 
+const char* MediaDeliveryModeName(HidMediaDeliveryMode mode)
+{
+    switch (mode) {
+    case HidMediaDeliveryMode::Push:
+        return "push";
+    case HidMediaDeliveryMode::Relay:
+        return "relay";
+    case HidMediaDeliveryMode::Auto:
+        return "auto";
+    default:
+        return "push";
+    }
+}
+
 bool LeaseAcquired(const axent::SessionLease& lease)
 {
     return lease.acquired && !lease.session_id.empty();
@@ -127,6 +143,24 @@ MediaCoreFlowMode ToMediaCoreFlowMode(HidFlowMode mode)
     }
 }
 
+std::string Narrow(const std::wstring& value)
+{
+    if (value.empty()) {
+        return {};
+    }
+
+    const int required = WideCharToMultiByte(
+        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (required <= 0) {
+        return {};
+    }
+
+    std::string output(static_cast<std::size_t>(required), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), output.data(), required, nullptr, nullptr);
+    return output;
+}
+
 axent::AxentHostOptions DefaultHostOptions()
 {
     axent::AxentHostOptions hostOptions;
@@ -136,7 +170,46 @@ axent::AxentHostOptions DefaultHostOptions()
     return hostOptions;
 }
 
+axent::AxentHostOptions HostOptionsFromAppOptions(const HidAppOptions& options)
+{
+    axent::AxentHostOptions hostOptions = DefaultHostOptions();
+    auto& selector = hostOptions.axtp.selector;
+    selector.vendor_id = static_cast<std::uint16_t>(options.vid);
+    selector.product_id = static_cast<std::uint16_t>(options.pid);
+    selector.usage_page = static_cast<std::uint16_t>(options.usagePage);
+    selector.usage = static_cast<std::uint16_t>(options.usage);
+    selector.report_id = static_cast<std::uint8_t>(options.reportId);
+    selector.input_report_size = options.inputReportSize;
+    selector.output_report_size = options.outputReportSize;
+    selector.read_buffer_size = options.readBufferSize;
+    selector.max_reports_per_poll = options.maxReportsPerPoll;
+    selector.path = Narrow(options.path);
+    selector.serial_number = Narrow(options.serial);
+    return hostOptions;
+}
+
 } // namespace
+
+class EmbeddedAxentSource::MediaSubscriptionSink final : public axent::IMediaFrameSink {
+public:
+    explicit MediaSubscriptionSink(EmbeddedAxentSource& owner)
+        : owner_(owner)
+    {
+    }
+
+    void on_media_frame(axent::MediaFrame frame) override
+    {
+        owner_.HandleMediaFrame(std::move(frame));
+    }
+
+    void on_media_event(axent::MediaEvent event) override
+    {
+        owner_.HandleMediaEvent(event);
+    }
+
+private:
+    EmbeddedAxentSource& owner_;
+};
 
 EmbeddedAxentSource::EmbeddedAxentSource() = default;
 
@@ -191,7 +264,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
     std::thread staleMediaThread;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (initialized_ && mediaThread_.joinable() && !mediaConsumer_) {
+        if (initialized_ && mediaThread_.joinable() && !mediaConsumer_ && !mediaSubscription_) {
             staleMediaThread = std::move(mediaThread_);
         }
     }
@@ -206,22 +279,21 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                 if (FAILED(hr)) {
                     return hr;
                 }
-                axent::MediaRelayOptions relayOptions;
-                relayOptions.max_frames = 64;
-                mediaConsumer_ = host_.create_media_consumer(lease_.session_id, relayOptions);
-                if (!mediaConsumer_) {
-                    host_.release_session(lease_.session_id, "media-consumer-unavailable");
+                std::string failureReason;
+                if (!StartMediaPathLocked(options, failureReason)) {
+                    const std::string sessionId = lease_.session_id;
                     lease_ = {};
-                    return E_FAIL;
-                }
-                if (!mediaCore_ && !StartMediaCoreLocked(options)) {
-                    StopMediaLoopLocked();
-                    host_.release_session(lease_.session_id, "media-core-start-failed");
-                    lease_ = {};
+                    host_.release_session(sessionId, failureReason);
                     return E_FAIL;
                 }
                 stopping_ = false;
                 hasLastRuntimeStats_ = false;
+                lastConsumedFrames_ = consumedFrames_;
+                lastBridgeStats_ = {};
+                lastRelayStats_ = {};
+                lastSubscriptionStats_ = {};
+                lastTransportDiagnostics_ = {};
+                lastCoreStats_ = {};
                 LogRuntimeStatsLocked(std::chrono::steady_clock::now());
                 mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
             }
@@ -233,7 +305,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
             nextProductStatsSummary_ = {};
 
             axent::AxentHostOptions hostOptions =
-                hostOptionsOverride_.has_value() ? *hostOptionsOverride_ : DefaultHostOptions();
+                hostOptionsOverride_.has_value() ? *hostOptionsOverride_ : HostOptionsFromAppOptions(options);
             if (!host_.start(hostOptions)) {
                 stopping_ = true;
                 return E_FAIL;
@@ -246,21 +318,11 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                 return hr;
             }
 
-            axent::MediaRelayOptions relayOptions;
-            relayOptions.max_frames = 64;
-            mediaConsumer_ = host_.create_media_consumer(lease_.session_id, relayOptions);
-            if (!mediaConsumer_) {
-                host_.release_session(lease_.session_id, "media-consumer-unavailable");
+            std::string failureReason;
+            if (!StartMediaPathLocked(options, failureReason)) {
+                const std::string sessionId = lease_.session_id;
                 lease_ = {};
-                host_.stop();
-                stopping_ = true;
-                return E_FAIL;
-            }
-
-            if (!StartMediaCoreLocked(options)) {
-                StopMediaLoopLocked();
-                host_.release_session(lease_.session_id, "media-core-start-failed");
-                lease_ = {};
+                host_.release_session(sessionId, failureReason);
                 host_.stop();
                 stopping_ = true;
                 return E_FAIL;
@@ -418,6 +480,7 @@ nlohmann::json EmbeddedAxentSource::StopSessionFromControl(nlohmann::json params
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (shouldCleanupMedia) {
+            mediaSubscription_.reset();
             mediaConsumer_.reset();
             if (mediaCore_) {
                 mediaCore_->stop();
@@ -428,6 +491,7 @@ nlohmann::json EmbeddedAxentSource::StopSessionFromControl(nlohmann::json params
         lastConsumedFrames_ = 0;
         lastBridgeStats_ = {};
         lastRelayStats_ = {};
+        lastSubscriptionStats_ = {};
         lastTransportDiagnostics_ = {};
         lastCoreStats_ = {};
     }
@@ -486,6 +550,7 @@ void EmbeddedAxentSource::Shutdown()
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (shouldCleanupMedia) {
+            mediaSubscription_.reset();
             mediaConsumer_.reset();
             if (mediaCore_) {
                 mediaCore_->stop();
@@ -496,6 +561,7 @@ void EmbeddedAxentSource::Shutdown()
         lastConsumedFrames_ = 0;
         lastBridgeStats_ = {};
         lastRelayStats_ = {};
+        lastSubscriptionStats_ = {};
         lastTransportDiagnostics_ = {};
         lastCoreStats_ = {};
     }
@@ -515,7 +581,10 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
 {
     const auto bridgeStats = bridge_.Stats();
     const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
+    const axent::MediaDeliveryStats subscriptionStats =
+        mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
     const axent::TransportDiagnostics transport = host_.transport_diagnostics();
+    const char* deliveryMode = mediaSubscription_ ? "push" : (mediaConsumer_ ? "relay" : "off");
     MediaCoreStats coreStats;
     MediaCoreOptions coreOptions;
     std::uint32_t targetRenderFps = options_.renderFpsCap;
@@ -538,7 +607,9 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"provider", kProviderName},
         {"mode", FlowModeName(coreOptions.flowMode)},
         {"mediaLease", LeaseAcquired(lease_)},
-        {"dropMode", "relay-bounded+media-core"},
+        {"configuredDeliveryMode", MediaDeliveryModeName(options_.mediaDeliveryMode)},
+        {"deliveryMode", deliveryMode},
+        {"dropMode", mediaSubscription_ ? "push-latest+media-core" : "relay-bounded+media-core"},
         {"targetRenderFps", targetRenderFps},
         {"inputFps", nullptr},
         {"renderFps", nullptr},
@@ -597,6 +668,13 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"relayQueuedFrames", relayStats.queued_frames},
         {"relayQueuedBytes", relayStats.queued_bytes},
         {"relayQueueLimitFrames", kRelayMaxFrames},
+        {"subscriptionReceivedFrames", subscriptionStats.received_frames},
+        {"subscriptionDeliveredFrames", subscriptionStats.delivered_frames},
+        {"subscriptionDroppedFrames", subscriptionStats.dropped_frames},
+        {"subscriptionDroppedBytes", subscriptionStats.dropped_bytes},
+        {"subscriptionQueuedFrames", subscriptionStats.queued_frames},
+        {"subscriptionQueuedBytes", subscriptionStats.queued_bytes},
+        {"subscriptionQueueLimitFrames", kSubscriptionMaxFrames},
         {"consumedFrames", consumedFrames_},
         {"bridgeVideoFrames", bridgeStats.videoFrames},
         {"bridgeAudioFrames", bridgeStats.audioFrames},
@@ -630,12 +708,29 @@ void EmbeddedAxentSource::MediaLoop()
     auto nextStatsTick = std::chrono::steady_clock::now() + kStatsTickInterval;
     for (;;) {
         axent::MediaConsumer* consumer = nullptr;
+        bool subscriptionActive = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (stopping_ || !mediaConsumer_) {
+            if (stopping_ || (!mediaConsumer_ && !mediaSubscription_)) {
                 break;
             }
+            subscriptionActive = mediaSubscription_ != nullptr;
             consumer = mediaConsumer_.get();
+        }
+
+        if (subscriptionActive) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= nextStatsTick) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                LogRuntimeStatsLocked(now);
+                nextStatsTick = now + kStatsTickInterval;
+            }
+            std::this_thread::sleep_for(kStatsTickInterval / 4);
+            continue;
+        }
+
+        if (consumer == nullptr) {
+            break;
         }
 
         auto frame = consumer->read();
@@ -681,6 +776,65 @@ void EmbeddedAxentSource::StopMediaLoopLocked()
     cv_.notify_all();
 }
 
+bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std::string& failureReason)
+{
+    stopping_ = false;
+    if (!StartMediaCoreLocked(options)) {
+        StopMediaLoopLocked();
+        mediaSubscription_.reset();
+        mediaConsumer_.reset();
+        failureReason = "media-core-start-failed";
+        return false;
+    }
+
+    const bool tryPush = options.mediaDeliveryMode == HidMediaDeliveryMode::Push ||
+        options.mediaDeliveryMode == HidMediaDeliveryMode::Auto;
+    if (tryPush) {
+        axent::MediaSubscriptionOptions subscriptionOptions;
+        subscriptionOptions.delivery_mode = axent::MediaDeliveryMode::LatestDecodable;
+        subscriptionOptions.max_frames = kSubscriptionMaxFrames;
+        subscriptionOptions.max_bytes = kSubscriptionMaxBytes;
+        mediaSubscription_ = host_.subscribe_media(
+            lease_.session_id,
+            std::make_shared<MediaSubscriptionSink>(*this),
+            subscriptionOptions);
+        if (mediaSubscription_) {
+            mediaConsumer_.reset();
+            if (mediaCore_) {
+                mediaCore_->setStatusText("Embedded Axent receiver ready.");
+            }
+            return true;
+        }
+
+        if (options.mediaDeliveryMode == HidMediaDeliveryMode::Push) {
+            StopMediaLoopLocked();
+            if (mediaCore_) {
+                mediaCore_->stop();
+                mediaCore_.reset();
+            }
+            failureReason = "media-subscription-unavailable";
+            return false;
+        }
+    }
+
+    axent::MediaRelayOptions relayOptions;
+    relayOptions.max_frames = kRelayMaxFrames;
+    mediaConsumer_ = host_.create_media_consumer(lease_.session_id, relayOptions);
+    if (!mediaConsumer_) {
+        StopMediaLoopLocked();
+        if (mediaCore_) {
+            mediaCore_->stop();
+            mediaCore_.reset();
+        }
+        failureReason = "media-consumer-unavailable";
+        return false;
+    }
+    if (mediaCore_) {
+        mediaCore_->setStatusText("Embedded Axent receiver ready.");
+    }
+    return true;
+}
+
 bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
 {
     if (!startMediaCore_) {
@@ -724,6 +878,42 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
     return true;
 }
 
+void EmbeddedAxentSource::HandleMediaFrame(axent::MediaFrame frame)
+{
+    std::optional<AxentMediaPayload> payload;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_ || !mediaSubscription_) {
+            return;
+        }
+        payload = bridge_.Convert(frame);
+    }
+    if (!payload.has_value()) {
+        return;
+    }
+
+    PushMediaPayload(*payload);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++consumedFrames_;
+        const auto now = std::chrono::steady_clock::now();
+        if (!hasLastRuntimeStats_ ||
+            now - lastRuntimeStatsTime_ >= kStatsTickInterval) {
+            LogRuntimeStatsLocked(now);
+        }
+    }
+    cv_.notify_all();
+}
+
+void EmbeddedAxentSource::HandleMediaEvent(axent::MediaEvent event)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (event.kind == axent::MediaEventKind::Dropped) {
+        LogRuntimeStatsLocked(std::chrono::steady_clock::now());
+    }
+    cv_.notify_all();
+}
+
 void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
 {
     MediaPayloadSink sink;
@@ -751,16 +941,24 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
     const bool acquired = LeaseAcquired(lease_);
     const auto bridgeStats = bridge_.Stats();
     const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
+    const axent::MediaDeliveryStats subscriptionStats =
+        mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
     const axent::TransportDiagnostics transport = host_.transport_diagnostics();
     const MediaCoreStats coreStats = mediaCore_->stats();
+    const char* deliveryMode = mediaSubscription_ ? "push" : (mediaConsumer_ ? "relay" : "off");
 
     std::ostringstream status;
     status << "Embedded Axent HID\n";
+    status << "delivery: " << deliveryMode << " (configured "
+           << MediaDeliveryModeName(options_.mediaDeliveryMode) << ")\n";
     status << "sid: " << (acquired ? lease_.session_id : std::string("<none>")) << "\n";
     status << "device: " << (acquired ? lease_.device_id : std::string("<none>")) << "\n";
     status << "bridge v/a: " << bridgeStats.videoFrames << "/" << bridgeStats.audioFrames
            << " drops kind/codec: " << bridgeStats.unsupportedKindDrops << "/"
            << bridgeStats.unsupportedCodecDrops << "\n";
+    status << "push q: " << subscriptionStats.queued_frames << "/" << kSubscriptionMaxFrames
+           << " recv/del/drop: " << subscriptionStats.received_frames << "/"
+           << subscriptionStats.delivered_frames << "/" << subscriptionStats.dropped_frames << "\n";
     status << "relay q: " << relayStats.queued_frames << "/" << kRelayMaxFrames
            << " pub/read/drop: " << relayStats.published_frames << "/"
            << relayStats.read_frames << "/" << relayStats.dropped_frames << "\n";
@@ -798,7 +996,10 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
 
     const auto bridgeStats = bridge_.Stats();
     const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
+    const axent::MediaDeliveryStats subscriptionStats =
+        mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
     const axent::TransportDiagnostics transport = host_.transport_diagnostics();
+    const char* deliveryMode = mediaSubscription_ ? "push" : (mediaConsumer_ ? "relay" : "off");
     MediaCoreStats coreStats;
     if (mediaCore_) {
         coreStats = mediaCore_->stats();
@@ -811,6 +1012,7 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
         lastConsumedFrames_ = consumedFrames_;
         lastBridgeStats_ = bridgeStats;
         lastRelayStats_ = relayStats;
+        lastSubscriptionStats_ = subscriptionStats;
         lastTransportDiagnostics_ = transport;
         lastCoreStats_ = coreStats;
         return;
@@ -823,6 +1025,8 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
     const auto bridgeVideoDelta = DeltaCounter(bridgeStats.videoFrames, lastBridgeStats_.videoFrames);
     const auto bridgeAudioDelta = DeltaCounter(bridgeStats.audioFrames, lastBridgeStats_.audioFrames);
     const auto relayDropDelta = DeltaCounter(relayStats.dropped_frames, lastRelayStats_.dropped_frames);
+    const auto subscriptionDropDelta =
+        DeltaCounter(subscriptionStats.dropped_frames, lastSubscriptionStats_.dropped_frames);
     const auto coreDropDelta = DeltaCounter(
         coreStats.videoQueueDropped + coreStats.videoLateDropped,
         lastCoreStats_.videoQueueDropped + lastCoreStats_.videoLateDropped);
@@ -837,6 +1041,7 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
                      lastBridgeStats_.unsupportedKindDrops + lastBridgeStats_.unsupportedCodecDrops);
 
     const bool hasAnomaly = relayDropDelta != 0 ||
+        subscriptionDropDelta != 0 ||
         coreDropDelta != 0 ||
         resyncDelta != 0 ||
         transportErrorDelta != 0 ||
@@ -854,11 +1059,16 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
              << " initialized=" << (initialized_ ? "true" : "false")
              << " lease=" << (LeaseAcquired(lease_) ? "true" : "false")
              << " device=" << (LeaseAcquired(lease_) ? lease_.device_id : std::string("<none>"))
+             << " configuredDelivery=" << MediaDeliveryModeName(options_.mediaDeliveryMode)
+             << " delivery=" << deliveryMode
              << " consumed/s=" << PerSecond(consumedDelta, elapsedSeconds)
              << " bridgeV/A/s=" << PerSecond(bridgeVideoDelta, elapsedSeconds) << "/"
              << PerSecond(bridgeAudioDelta, elapsedSeconds)
              << " bridgeDropKind/Codec=" << bridgeStats.unsupportedKindDrops << "/"
              << bridgeStats.unsupportedCodecDrops
+             << " subRecv/Deliver/Drop=" << subscriptionStats.received_frames << "/"
+             << subscriptionStats.delivered_frames << "/" << subscriptionStats.dropped_frames
+             << " subQueued=" << subscriptionStats.queued_frames
              << " relayPub/Read/Drop=" << relayStats.published_frames << "/"
              << relayStats.read_frames << "/" << relayStats.dropped_frames
              << " relayQueued=" << relayStats.queued_frames
@@ -895,6 +1105,7 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
     lastConsumedFrames_ = consumedFrames_;
     lastBridgeStats_ = bridgeStats;
     lastRelayStats_ = relayStats;
+    lastSubscriptionStats_ = subscriptionStats;
     lastTransportDiagnostics_ = transport;
     lastCoreStats_ = coreStats;
 }

@@ -83,13 +83,29 @@ int main()
     if (!flow.contains("relayPublishedFrames") ||
         !flow.contains("relayQueuedFrames") ||
         !flow.contains("relayQueueLimitFrames") ||
+        !flow.contains("subscriptionReceivedFrames") ||
+        !flow.contains("subscriptionDeliveredFrames") ||
+        !flow.contains("subscriptionDroppedFrames") ||
+        !flow.contains("subscriptionQueuedFrames") ||
+        !flow.contains("subscriptionQueueLimitFrames") ||
+        !flow.contains("configuredDeliveryMode") ||
+        !flow.contains("deliveryMode") ||
         !flow.contains("mediaCoreVideoReceived") ||
         !flow.contains("transportOpen") ||
         !flow.contains("consumedFrames")) {
         return fail("flow should expose embedded Axent observability fields");
     }
+    if (flow.at("configuredDeliveryMode") != "push") {
+        return fail("embedded Axent should report the configured push delivery mode");
+    }
+    if (flow.at("deliveryMode") != "push") {
+        return fail("embedded Axent should prefer push media delivery");
+    }
     if (flow.at("relayQueueLimitFrames") != 64) {
         return fail("flow should report the relay frame limit");
+    }
+    if (flow.at("subscriptionQueueLimitFrames") != 2) {
+        return fail("flow should report the subscription frame limit");
     }
     if (flow.at("videoQueueDepth") != flow.at("maxObservedVideoQueueFrames")) {
         return fail("legacy videoQueueDepth should mirror maxObservedVideoQueueFrames");
@@ -113,11 +129,15 @@ int main()
     if (afterFrameFlow.at("bridgeVideoFrames") != 1) {
         return fail("flow should count bridge video frames");
     }
-    if (afterFrameFlow.at("relayPublishedFrames") != 1) {
-        return fail("flow should count relay published frames");
+    if (afterFrameFlow.at("subscriptionReceivedFrames") != 1) {
+        return fail("flow should count subscription received frames");
     }
-    if (afterFrameFlow.at("relayReadFrames") != 1) {
-        return fail("flow should count relay read frames");
+    if (afterFrameFlow.at("subscriptionDeliveredFrames") != 1) {
+        return fail("flow should count subscription delivered frames");
+    }
+    if (afterFrameFlow.at("relayPublishedFrames") != 0 ||
+        afterFrameFlow.at("relayReadFrames") != 0) {
+        return fail("push mode should not use relay counters");
     }
     if (afterFrameFlow.at("consumedFrames") != 1) {
         return fail("flow should count consumed frames");
@@ -169,6 +189,67 @@ int main()
     source.Shutdown();
     if (source.FlowControlState().at("mediaLease") != false) {
         return fail("shutdown should leave the media lease released");
+    }
+
+    HidAppOptions relayOptions = options;
+    relayOptions.mediaDeliveryMode = HidMediaDeliveryMode::Relay;
+    nearcast::sources::EmbeddedAxentSource relaySource(hostOptions);
+    std::mutex relayPayloadMutex;
+    std::vector<nearcast::sources::AxentMediaPayload> relayPayloads;
+    relaySource.SetMediaPayloadSinkForTest(
+        [&](const nearcast::sources::AxentMediaPayload& payload) {
+            std::lock_guard<std::mutex> lock(relayPayloadMutex);
+            relayPayloads.push_back(payload);
+        });
+    relaySource.DisableMediaCoreForTest();
+
+    if (FAILED(relaySource.Initialize(relayOptions))) {
+        return fail("Embedded Axent source should initialize in relay delivery mode");
+    }
+    const auto relayFlow = relaySource.FlowControlState();
+    if (relayFlow.at("configuredDeliveryMode") != "relay") {
+        return fail("flow should report the configured relay delivery mode");
+    }
+    if (relayFlow.at("deliveryMode") != "relay") {
+        return fail("relay delivery mode should use the relay media path");
+    }
+    if (relayFlow.at("subscriptionReceivedFrames") != 0 ||
+        relayFlow.at("subscriptionDeliveredFrames") != 0) {
+        return fail("relay delivery mode should not use subscription counters before media");
+    }
+    if (!relaySource.InjectMediaFrameForTest(makeAxentFrame(0x1002, 2, 2000))) {
+        return fail("relay mode test frame injection should succeed");
+    }
+    if (!relaySource.WaitForConsumedFramesForTest(1, 1000ms)) {
+        return fail("relay mode should consume the injected frame");
+    }
+    {
+        std::lock_guard<std::mutex> lock(relayPayloadMutex);
+        if (relayPayloads.size() != 1) {
+            return fail("relay mode media payload sink should receive one payload");
+        }
+        if (relayPayloads.front().kind != axtp::mediahost::MediaKind::Video) {
+            return fail("relay mode media payload should be video");
+        }
+    }
+    const auto afterRelayFrameFlow = relaySource.FlowControlState();
+    if (afterRelayFrameFlow.at("bridgeVideoFrames") != 1) {
+        return fail("relay mode flow should count bridge video frames");
+    }
+    if (afterRelayFrameFlow.at("relayPublishedFrames") != 1 ||
+        afterRelayFrameFlow.at("relayReadFrames") != 1) {
+        return fail("relay mode should publish and read through the relay counters");
+    }
+    if (afterRelayFrameFlow.at("subscriptionReceivedFrames") != 0 ||
+        afterRelayFrameFlow.at("subscriptionDeliveredFrames") != 0) {
+        return fail("relay mode should not use subscription counters after media");
+    }
+    if (afterRelayFrameFlow.at("consumedFrames") != 1) {
+        return fail("relay mode flow should count consumed frames");
+    }
+    relaySource.Shutdown();
+    if (relaySource.FlowControlState().at("mediaLease") != false) {
+        return fail("relay mode shutdown should leave the media lease released");
     }
     return 0;
 }

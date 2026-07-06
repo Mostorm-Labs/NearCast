@@ -15,6 +15,9 @@ This roadmap intentionally keeps `axentd` out of the automatic runtime selection
 - NearCast and NearSync can validate their embedded Axent integrations first.
 - A future daemon mode should be explicit, for example `embedded`, `daemon`, and later `auto`, after Axent exposes a stable daemon media data plane.
 - Only one owner should open the same HID/AXTP device at a time. Shared-device ownership belongs in a designed `axentd` mode, not in hidden fallback logic.
+- The post-validation media architecture should move from relay polling to Axent push subscriptions. See `docs/superpowers/specs/2026-07-06-axent-push-media-subscription-design.md`.
+- As of 2026-07-06, the embedded product path prefers Axent push subscriptions
+  and keeps relay polling as a fallback/transition diagnostic path.
 
 ## Architecture Boundary
 

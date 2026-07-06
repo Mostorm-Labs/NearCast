@@ -54,12 +54,17 @@ public:
     void Shutdown() override;
 
 private:
+    class MediaSubscriptionSink;
+
     void NotifyStatusChanged(StatusChangedCallback callback) const;
     nlohmann::json FlowControlStateLocked() const;
     nlohmann::json UnsupportedControlResult(const char* reason) const;
     void MediaLoop();
     void StopMediaLoopLocked();
+    bool StartMediaPathLocked(const HidAppOptions& options, std::string& failureReason);
     bool StartMediaCoreLocked(const HidAppOptions& options);
+    void HandleMediaFrame(axent::MediaFrame frame);
+    void HandleMediaEvent(axent::MediaEvent event);
     void PushMediaPayload(const AxentMediaPayload& payload);
     void UpdateStatsOverlayLocked() const;
     void LogRuntimeStatsLocked(std::chrono::steady_clock::time_point now);
@@ -78,6 +83,7 @@ private:
     HidAppOptions options_;
     std::unique_ptr<MediaCore> mediaCore_;
     std::unique_ptr<axent::MediaConsumer> mediaConsumer_;
+    axent::MediaSubscriptionPtr mediaSubscription_;
     std::thread mediaThread_;
     MediaPayloadSink mediaPayloadSink_;
     std::uint64_t consumedFrames_ = 0;
@@ -87,6 +93,7 @@ private:
     std::uint64_t lastConsumedFrames_ = 0;
     AxentMediaBridgeStats lastBridgeStats_;
     axent::MediaRelayStats lastRelayStats_;
+    axent::MediaDeliveryStats lastSubscriptionStats_;
     axent::TransportDiagnostics lastTransportDiagnostics_;
     MediaCoreStats lastCoreStats_;
     bool startMediaCore_ = true;

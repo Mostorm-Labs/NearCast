@@ -125,6 +125,9 @@ audioOverflowMode=drop-and-summarize
 .\nearcast.exe --hid-flow-mode off
 .\nearcast.exe --hid-flow-mode conservative
 .\nearcast.exe --hid-flow-mode realtime
+.\nearcast.exe --hid-media-delivery push
+.\nearcast.exe --hid-media-delivery relay
+.\nearcast.exe --hid-media-delivery auto
 .\nearcast.exe --hid-max-video-frames 16
 .\nearcast.exe --hid-max-queue-latency-ms 1000
 .\nearcast.exe --hid-catch-up-recovery-buffer-ms 30

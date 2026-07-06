@@ -43,6 +43,12 @@ enum class HidFlowMode {
     Realtime,
 };
 
+enum class HidMediaDeliveryMode {
+    Push,
+    Relay,
+    Auto,
+};
+
 struct HidAppOptions {
     std::wstring path;
     std::wstring serial;
@@ -58,6 +64,7 @@ struct HidAppOptions {
     UINT32 maxReportsPerPoll = 32;
     UINT32 maxVideoFrames = 0;
     HidFlowMode flowMode = HidFlowMode::Conservative;
+    HidMediaDeliveryMode mediaDeliveryMode = HidMediaDeliveryMode::Push;
     UINT32 maxQueueLatencyMs = 1000;
     UINT32 catchUpRecoveryBufferMs = 30;
     UINT32 timeoutMs = 5000;

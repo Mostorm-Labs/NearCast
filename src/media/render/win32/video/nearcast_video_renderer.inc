@@ -203,8 +203,11 @@ public:
     }
 
     void setStatsOverlayExtraText(std::string text) {
-        std::lock_guard<std::mutex> lock(_statsTextMutex);
-        _statsOverlayExtraText = std::move(text);
+        {
+            std::lock_guard<std::mutex> lock(_statsTextMutex);
+            _statsOverlayExtraText = std::move(text);
+        }
+        requestStatsOverlayUpdate();
     }
 
     void onStreamOpened(const MediaStreamInfo& info) {
@@ -563,6 +566,10 @@ private:
         _lastStatsPresented = 0;
         _lastStatsTick = 0;
         _statsBaselineResetRequested.store(false);
+        {
+            std::lock_guard<std::mutex> lock(_statsPendingTextMutex);
+            _statsPendingTextPosted = false;
+        }
         resetKeyframeStatsLocked();
     }
 
@@ -978,6 +985,38 @@ private:
         _stats.setText(text.str());
     }
 
+    void requestStatsOverlayUpdate() {
+        HWND hwnd = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            hwnd = _mainHwnd;
+        }
+        if (hwnd == nullptr) {
+            return;
+        }
+
+        bool shouldPost = false;
+        {
+            std::lock_guard<std::mutex> lock(_statsPendingTextMutex);
+            if (!_statsPendingTextPosted) {
+                _statsPendingTextPosted = true;
+                shouldPost = true;
+            }
+        }
+        if (shouldPost && !PostMessageW(hwnd, kUpdateStatsOverlayMessage, 0, 0)) {
+            std::lock_guard<std::mutex> lock(_statsPendingTextMutex);
+            _statsPendingTextPosted = false;
+        }
+    }
+
+    void handleStatsOverlayUpdateMessage() {
+        {
+            std::lock_guard<std::mutex> lock(_statsPendingTextMutex);
+            _statsPendingTextPosted = false;
+        }
+        updateFpsOverlay();
+    }
+
     static LRESULT CALLBACK MainWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
         NearcastVideoRenderer* self = nullptr;
         if (message == WM_NCCREATE) {
@@ -1048,6 +1087,9 @@ private:
             return 0;
         case kShowWindowMessage:
             self->showWindowNow(hwnd);
+            return 0;
+        case kUpdateStatsOverlayMessage:
+            self->handleStatsOverlayUpdateMessage();
             return 0;
         case WM_GETMINMAXINFO:
             if (lParam != 0) {
@@ -1395,6 +1437,8 @@ private:
     StatsOverlay _stats;
     std::mutex _statsTextMutex;
     std::string _statsOverlayExtraText;
+    std::mutex _statsPendingTextMutex;
+    bool _statsPendingTextPosted = false;
     std::function<bool()> _toggleMuted;
     std::function<bool()> _isMuted;
     std::function<void(OverlayMode)> _onOverlayModeChanged;

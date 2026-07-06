@@ -439,6 +439,51 @@ public:
         }
     }
 
+    void setAudioDelayMs(std::uint32_t delayMs) {
+        constexpr std::uint32_t kMaxAudioDelayMs = 1000;
+        const auto clamped = std::min(delayMs, kMaxAudioDelayMs);
+        const auto previous = _audioDelayMs.exchange(clamped);
+        if (previous == clamped) {
+            return;
+        }
+        resetDelayBuffer();
+        logLine(_log,
+                "WASAPI audio delay changed previous=" + std::to_string(previous) +
+                    " audioDelayMs=" + std::to_string(clamped));
+    }
+
+    std::uint32_t audioDelayMs() const {
+        return _audioDelayMs.load();
+    }
+
+    AudioDelayBufferStats audioDelayBufferStats() const {
+        std::lock_guard<std::mutex> lock(_delayMutex);
+        AudioDelayBufferStats stats;
+        stats.audioDelayMs = _audioDelayMs.load();
+        stats.bufferedBytes = _delayBuffer.size();
+        stats.bufferedMs = pcmBytesToMs(stats.bufferedBytes);
+        stats.actualMs = stats.bufferedMs;
+        stats.targetBytes = delayBytesForMs(stats.audioDelayMs);
+        stats.targetMs = stats.audioDelayMs;
+        stats.backlogBytes = stats.bufferedBytes > stats.targetBytes
+            ? stats.bufferedBytes - stats.targetBytes
+            : 0;
+        stats.backlogMs = pcmBytesToMs(stats.backlogBytes);
+        stats.maxBufferedBytes = maxDelayBufferBytes(stats.targetBytes);
+        stats.maxBufferedMs = pcmBytesToMs(stats.maxBufferedBytes);
+        stats.queueCapBytes = stats.maxBufferedBytes;
+        stats.queueCapMs = stats.maxBufferedMs;
+        stats.maxObservedBufferedBytes = _delayMaxObservedBufferedBytes;
+        stats.maxObservedBufferedMs = pcmBytesToMs(stats.maxObservedBufferedBytes);
+        stats.trimDrops = _delayTrimDrops;
+        stats.trimmedBytes = _delayTrimmedBytes;
+        stats.primed = _delayPrimed;
+        stats.backlogActive = stats.backlogBytes != 0;
+        stats.wasapiOverflowActive = _overflowActive;
+        stats.wasapiOverflowDropsTotal = _overflowDropsTotal;
+        return stats;
+    }
+
     void stop() {
         stopEndpoint();
         _endpointChangeRequested.store(false);
@@ -495,32 +540,102 @@ public:
     }
 
     void writePcm(const Byte* data, std::size_t size, std::uint64_t cursor) {
+        writePcmWithDelay(data, size, cursor);
+    }
+
+private:
+    struct WaveFormatDeleter {
+        void operator()(WAVEFORMATEX* value) const {
+            if (value != nullptr) {
+                CoTaskMemFree(value);
+            }
+        }
+    };
+
+    void writePcmWithDelay(const Byte* data, std::size_t size, std::uint64_t cursor) {
+        if (data == nullptr || size == 0) {
+            return;
+        }
         if (_endpointChangeRequested.load()) {
             initialize();
         }
-        if (_audioClient == nullptr || _renderClient == nullptr || _mixFormat == nullptr ||
-            size == 0) {
+        if (_audioClient == nullptr || _renderClient == nullptr || _mixFormat == nullptr) {
             return;
         }
         const auto blockAlign = _mixFormat->nBlockAlign;
         if (blockAlign == 0) {
             return;
         }
+        const auto alignedSize = (size / blockAlign) * blockAlign;
+        if (alignedSize == 0) {
+            return;
+        }
+
+        const auto delayMs = _audioDelayMs.load();
+        if (delayMs == 0) {
+            resetDelayBuffer();
+            writePcmImmediate(data, alignedSize, cursor);
+            return;
+        }
+
+        const auto delayBytes = delayBytesForMs(delayMs);
+        if (delayBytes == 0) {
+            resetDelayBuffer();
+            writePcmImmediate(data, alignedSize, cursor);
+            return;
+        }
+
+        std::lock_guard<std::mutex> lock(_delayMutex);
+        _delayBuffer.insert(_delayBuffer.end(), data, data + alignedSize);
+        _delayMaxObservedBufferedBytes = std::max<std::uint64_t>(
+            _delayMaxObservedBufferedBytes,
+            _delayBuffer.size());
+        if (_delayBuffer.size() <= delayBytes) {
+            return;
+        }
+
+        if (!_delayPrimed) {
+            _delayPrimed = true;
+            logLine(_log,
+                    "WASAPI audio delay primed audioDelayMs=" + std::to_string(delayMs) +
+                        " bufferedBytes=" + std::to_string(_delayBuffer.size()));
+        }
+
+        auto playableBytes = _delayBuffer.size() - delayBytes;
+        playableBytes -= playableBytes % blockAlign;
+        if (playableBytes != 0) {
+            const auto consumed = writePcmImmediate(_delayBuffer.data(), playableBytes, cursor);
+            if (consumed != 0) {
+                _delayBuffer.erase(_delayBuffer.begin(), _delayBuffer.begin() + consumed);
+            }
+        }
+        trimDelayBufferIfNeeded(delayBytes, cursor);
+    }
+
+    std::size_t writePcmImmediate(const Byte* data, std::size_t size, std::uint64_t cursor) {
+        if (_audioClient == nullptr || _renderClient == nullptr || _mixFormat == nullptr ||
+            size == 0) {
+            return 0;
+        }
+        const auto blockAlign = _mixFormat->nBlockAlign;
+        if (blockAlign == 0) {
+            return 0;
+        }
         UINT32 frames = static_cast<UINT32>(size / blockAlign);
         if (frames == 0) {
-            return;
+            return 0;
         }
         UINT32 padding = 0;
         HRESULT hr = _audioClient->GetCurrentPadding(&padding);
         if (FAILED(hr)) {
             logLine(_log, "WASAPI GetCurrentPadding failed: " + hresultToString(hr));
             requestEndpointReopenIfNeeded(hr);
-            return;
+            return 0;
         }
         const UINT32 available = _bufferFrames > padding ? _bufferFrames - padding : 0;
         if (available == 0) {
             noteOverflowDrop(_bufferFrames, padding, available, frames, cursor);
-            return;
+            return 0;
         }
         noteOverflowRecovered();
         if (frames > available) {
@@ -531,7 +646,7 @@ public:
         if (FAILED(hr)) {
             logLine(_log, "WASAPI GetBuffer failed: " + hresultToString(hr));
             requestEndpointReopenIfNeeded(hr);
-            return;
+            return 0;
         }
         const auto bytesToWrite = static_cast<std::size_t>(frames) * blockAlign;
         if (_muted.load()) {
@@ -543,28 +658,20 @@ public:
         if (FAILED(hr)) {
             logLine(_log, "WASAPI ReleaseBuffer failed: " + hresultToString(hr));
             requestEndpointReopenIfNeeded(hr);
-            return;
+            return 0;
         }
         if (!_started) {
             hr = _audioClient->Start();
             if (FAILED(hr)) {
                 logLine(_log, "WASAPI start failed: " + hresultToString(hr));
                 requestEndpointReopenIfNeeded(hr);
-                return;
+                return 0;
             }
             _started = true;
             logLine(_log, "WASAPI start");
         }
+        return bytesToWrite;
     }
-
-private:
-    struct WaveFormatDeleter {
-        void operator()(WAVEFORMATEX* value) const {
-            if (value != nullptr) {
-                CoTaskMemFree(value);
-            }
-        }
-    };
 
     void stopEndpoint() {
         if (_deviceEnumerator != nullptr && _deviceNotifier != nullptr) {
@@ -583,6 +690,7 @@ private:
         _mixPcmFormatValid = false;
         _endpointId.clear();
         _resampler.reset();
+        resetDelayBuffer();
         _conversionLogged = false;
         _formatMismatchLogged = false;
         _resamplerProcessFailureLogged = false;
@@ -590,6 +698,77 @@ private:
         _overflowDropsSinceSummary = 0;
         _overflowDropsTotal = 0;
         _bufferFrames = 0;
+    }
+
+    void resetDelayBuffer() {
+        std::lock_guard<std::mutex> lock(_delayMutex);
+        resetDelayBufferLocked();
+    }
+
+    void resetDelayBufferLocked() {
+        _delayBuffer.clear();
+        _delayPrimed = false;
+    }
+
+    std::size_t delayBytesForMs(std::uint32_t delayMs) const {
+        if (_mixFormat == nullptr || _mixFormat->nSamplesPerSec == 0 ||
+            _mixFormat->nBlockAlign == 0) {
+            return 0;
+        }
+        const auto frames =
+            (static_cast<std::uint64_t>(_mixFormat->nSamplesPerSec) * delayMs + 999ULL) / 1000ULL;
+        return static_cast<std::size_t>(frames * _mixFormat->nBlockAlign);
+    }
+
+    std::uint64_t pcmBytesToMs(std::uint64_t bytes) const {
+        if (_mixFormat == nullptr || _mixFormat->nSamplesPerSec == 0 ||
+            _mixFormat->nBlockAlign == 0) {
+            return 0;
+        }
+        const auto bytesPerSecond =
+            static_cast<std::uint64_t>(_mixFormat->nSamplesPerSec) * _mixFormat->nBlockAlign;
+        if (bytesPerSecond == 0) {
+            return 0;
+        }
+        return (bytes * 1000ULL) / bytesPerSecond;
+    }
+
+    std::size_t maxDelayBufferBytes(std::size_t delayBytes) const {
+        if (_mixFormat == nullptr || _mixFormat->nSamplesPerSec == 0 ||
+            _mixFormat->nBlockAlign == 0) {
+            return 0;
+        }
+        const auto oneSecondBytes =
+            static_cast<std::size_t>(_mixFormat->nSamplesPerSec) * _mixFormat->nBlockAlign;
+        return delayBytes + oneSecondBytes;
+    }
+
+    void trimDelayBufferIfNeeded(std::size_t delayBytes, std::uint64_t cursor) {
+        if (_mixFormat == nullptr || _mixFormat->nSamplesPerSec == 0 ||
+            _mixFormat->nBlockAlign == 0) {
+            return;
+        }
+        const auto maxBufferedBytes = maxDelayBufferBytes(delayBytes);
+        if (_delayBuffer.size() <= maxBufferedBytes) {
+            return;
+        }
+
+        auto dropBytes = _delayBuffer.size() - maxBufferedBytes;
+        dropBytes -= dropBytes % _mixFormat->nBlockAlign;
+        if (dropBytes == 0) {
+            return;
+        }
+        _delayBuffer.erase(_delayBuffer.begin(), _delayBuffer.begin() + dropBytes);
+        ++_delayTrimDrops;
+        _delayTrimmedBytes += dropBytes;
+        if (shouldLogCounter(_delayTrimDrops)) {
+            logLine(_log,
+                    "WASAPI audio delay buffer trimmed dropBytes=" +
+                        std::to_string(dropBytes) +
+                        " bufferedBytes=" + std::to_string(_delayBuffer.size()) +
+                        " cursor=" + std::to_string(cursor) +
+                        " trims=" + std::to_string(_delayTrimDrops));
+        }
     }
 
     void noteOverflowDrop(UINT32 bufferFrames,
@@ -717,6 +896,8 @@ private:
     LogFn _log;
     std::atomic_bool _muted{false};
     std::atomic_bool _endpointChangeRequested{false};
+    std::atomic<std::uint32_t> _audioDelayMs{250};
+    mutable std::mutex _delayMutex;
     bool _started = false;
     UINT32 _bufferFrames = 0;
     std::wstring _endpointId;
@@ -731,6 +912,11 @@ private:
     std::uint64_t _overflowDropsTotal = 0;
     std::chrono::steady_clock::time_point _overflowStarted;
     std::chrono::steady_clock::time_point _overflowLastSummary;
+    std::vector<Byte> _delayBuffer;
+    bool _delayPrimed = false;
+    std::uint64_t _delayTrimDrops = 0;
+    std::uint64_t _delayTrimmedBytes = 0;
+    std::uint64_t _delayMaxObservedBufferedBytes = 0;
     PcmResampler _resampler;
     ComPtr<IMMDeviceEnumerator> _deviceEnumerator;
     ComPtr<DefaultRenderDeviceNotifier> _deviceNotifier;

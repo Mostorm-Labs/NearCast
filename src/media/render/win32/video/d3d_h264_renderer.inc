@@ -150,6 +150,16 @@ public:
         if (failed(hr, _log, "D3D11CreateDevice")) {
             return false;
         }
+        ComPtr<ID3D10Multithread> multithread;
+        hr = _device.As(&multithread);
+        if (SUCCEEDED(hr) && multithread != nullptr) {
+            multithread->SetMultithreadProtected(TRUE);
+            logLine(_log, "renderer init: D3D11 multithread protection enabled");
+        } else {
+            logLine(_log,
+                    "renderer init: D3D11 multithread protection unavailable: " +
+                        hresultToString(hr));
+        }
 
         UINT resetToken = 0;
         hr = MFCreateDXGIDeviceManager(&resetToken, &_deviceManager);

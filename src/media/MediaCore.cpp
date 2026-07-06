@@ -272,6 +272,27 @@ struct MediaCore::Impl {
             snapshot.lastAudioAgeMs = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - lastAudioTime).count());
         }
+        const auto audioDelay = renderer.audioDelayBufferStats();
+        snapshot.audioDelayMs = audioDelay.audioDelayMs;
+        snapshot.audioDelayBufferedBytes = audioDelay.bufferedBytes;
+        snapshot.audioDelayBufferedMs = audioDelay.bufferedMs;
+        snapshot.audioDelayActualMs = audioDelay.actualMs;
+        snapshot.audioDelayTargetBytes = audioDelay.targetBytes;
+        snapshot.audioDelayTargetMs = audioDelay.targetMs;
+        snapshot.audioDelayBacklogBytes = audioDelay.backlogBytes;
+        snapshot.audioDelayBacklogMs = audioDelay.backlogMs;
+        snapshot.audioDelayMaxBufferedBytes = audioDelay.maxBufferedBytes;
+        snapshot.audioDelayMaxBufferedMs = audioDelay.maxBufferedMs;
+        snapshot.audioDelayQueueCapBytes = audioDelay.queueCapBytes;
+        snapshot.audioDelayQueueCapMs = audioDelay.queueCapMs;
+        snapshot.audioDelayMaxObservedBufferedBytes = audioDelay.maxObservedBufferedBytes;
+        snapshot.audioDelayMaxObservedBufferedMs = audioDelay.maxObservedBufferedMs;
+        snapshot.audioDelayTrimDrops = audioDelay.trimDrops;
+        snapshot.audioDelayTrimmedBytes = audioDelay.trimmedBytes;
+        snapshot.audioDelayPrimed = audioDelay.primed;
+        snapshot.audioDelayBacklogActive = audioDelay.backlogActive;
+        snapshot.audioWasapiOverflowActive = audioDelay.wasapiOverflowActive;
+        snapshot.audioWasapiOverflowDropsTotal = audioDelay.wasapiOverflowDropsTotal;
         return snapshot;
     }
 
@@ -346,6 +367,16 @@ struct MediaCore::Impl {
     std::uint32_t maxVideoPresentFps() const
     {
         return renderer.maxVideoPresentFps();
+    }
+
+    void setAudioDelayMs(std::uint32_t delayMs)
+    {
+        renderer.setAudioDelayMs(delayMs);
+    }
+
+    std::uint32_t audioDelayMs() const
+    {
+        return renderer.audioDelayMs();
     }
 
     std::uint32_t maxVideoFrames() const
@@ -1134,6 +1165,16 @@ void MediaCore::setMaxVideoPresentFps(std::uint32_t fps)
 std::uint32_t MediaCore::maxVideoPresentFps() const
 {
     return impl_->maxVideoPresentFps();
+}
+
+void MediaCore::setAudioDelayMs(std::uint32_t delayMs)
+{
+    impl_->setAudioDelayMs(delayMs);
+}
+
+std::uint32_t MediaCore::audioDelayMs() const
+{
+    return impl_->audioDelayMs();
 }
 
 std::uint32_t MediaCore::maxVideoFrames() const

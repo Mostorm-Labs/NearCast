@@ -26,6 +26,20 @@ public:
         _wasapi.setMuted(muted);
     }
 
+    void setAudioDelayMs(std::uint32_t delayMs) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _wasapi.setAudioDelayMs(delayMs);
+    }
+
+    std::uint32_t audioDelayMs() const {
+        return _wasapi.audioDelayMs();
+    }
+
+    AudioDelayBufferStats audioDelayBufferStats() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _wasapi.audioDelayBufferStats();
+    }
+
     void onStreamOpened(const MediaStreamInfo& info) {
         if (info.kind != MediaKind::Audio) {
             return;
@@ -147,7 +161,7 @@ public:
 
 private:
     LogFn _log;
-    std::mutex _mutex;
+    mutable std::mutex _mutex;
     std::atomic_bool _muted{false};
     std::uint32_t _streamId = 0;
     std::uint32_t _overrideSampleRate = 0;

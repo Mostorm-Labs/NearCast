@@ -20,6 +20,7 @@
 #include <ctime>
 #include <cwchar>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <string>
 #include <system_error>
@@ -714,6 +715,28 @@ bool JsonBool(const nlohmann::json& value, const char* key, bool fallback)
     return fallback;
 }
 
+std::uint32_t JsonU32(const nlohmann::json& value, const char* key, std::uint32_t fallback)
+{
+    if (!value.is_object()) {
+        return fallback;
+    }
+    const auto it = value.find(key);
+    if (it == value.end()) {
+        return fallback;
+    }
+    if (it->is_number_unsigned()) {
+        const auto raw = it->get<std::uint64_t>();
+        return raw <= static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())
+            ? static_cast<std::uint32_t>(raw)
+            : fallback;
+    }
+    if (it->is_number_integer()) {
+        const auto signedValue = it->get<std::int64_t>();
+        return signedValue >= 0 ? static_cast<std::uint32_t>(signedValue) : fallback;
+    }
+    return fallback;
+}
+
 nlohmann::json JsonValueOrNull(const nlohmann::json& value, const char* key)
 {
     if (value.is_object()) {
@@ -800,10 +823,15 @@ nlohmann::json NormalizeAudioState(const nlohmann::json& raw)
     const bool enabled = JsonBool(raw, "enabled", false);
     const bool muted = JsonBool(raw, "muted", false);
     const bool effectivePlayback = JsonBool(raw, "effectivePlayback", enabled && !muted);
+    const bool supportsAudioDelay = JsonBool(raw, "supportsAudioDelay", false);
     return {
         {"enabled", enabled},
         {"muted", muted},
         {"effectivePlayback", effectivePlayback},
+        {"audioDelayMs", JsonU32(raw, "audioDelayMs", supportsAudioDelay ? 250 : 0)},
+        {"supportsAudioDelay", supportsAudioDelay},
+        {"defaultAudioDelayMs", JsonU32(raw, "defaultAudioDelayMs", supportsAudioDelay ? 250 : 0)},
+        {"maxAudioDelayMs", JsonU32(raw, "maxAudioDelayMs", supportsAudioDelay ? 1000 : 0)},
     };
 }
 
@@ -852,7 +880,7 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         {"overlayEnabled", JsonBool(raw, "overlayEnabled", false)},
     };
 
-    constexpr std::array<std::string_view, 62> optionalFields = {
+    constexpr std::string_view optionalFields[] = {
         "source",
         "mode",
         "inputFps",
@@ -913,6 +941,26 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "hidLastDeviceEvent",
         "hidLastDeviceReason",
         "hidLastDeviceEventAgeSec",
+        "audioDelayMs",
+        "audioDelayBufferedBytes",
+        "audioDelayBufferedMs",
+        "audioDelayActualMs",
+        "audioDelayTargetBytes",
+        "audioDelayTargetMs",
+        "audioDelayBacklogBytes",
+        "audioDelayBacklogMs",
+        "audioDelayMaxBufferedBytes",
+        "audioDelayMaxBufferedMs",
+        "audioDelayQueueCapBytes",
+        "audioDelayQueueCapMs",
+        "audioDelayMaxObservedBufferedBytes",
+        "audioDelayMaxObservedBufferedMs",
+        "audioDelayTrimDrops",
+        "audioDelayTrimmedBytes",
+        "audioDelayPrimed",
+        "audioDelayBacklogActive",
+        "audioWasapiOverflowActive",
+        "audioWasapiOverflowDropsTotal",
         "seqGaps",
         "unknownChunks",
     };
@@ -1216,6 +1264,30 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         };
         services.setMuted = [](const nlohmann::json&) {
             return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        };
+        services.setAudioDelay = [this, requestedSource](const nlohmann::json& params) {
+            const CastSource target = requestedSource(params);
+            if (target == CastSource::Hid && hidHost_) {
+                const nlohmann::json raw = hidHost_->SetAudioDelayFromControl(params);
+                if (!JsonBool(raw, "accepted", false)) {
+                    return nearcast::control::ControlPlaneResult{
+                        static_cast<axtp::ErrorCode>(raw.value("statusCode",
+                            static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument))),
+                        nlohmann::json::object(),
+                    };
+                }
+                return nearcast::control::ControlPlaneResult{
+                    axtp::ErrorCode::Success,
+                    NormalizeAudioState(raw),
+                };
+            }
+            if (target == CastSource::AirPlay && airPlayHost_) {
+                return nearcast::control::ControlPlaneResult{
+                    axtp::ErrorCode::NotSupported,
+                    nlohmann::json{{"notApplicable", true}, {"source", "airplay"}},
+                };
+            }
+            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
         };
         services.getPinCodeConfig = [this](const nlohmann::json& params) {
             if (!airPlayHost_) {

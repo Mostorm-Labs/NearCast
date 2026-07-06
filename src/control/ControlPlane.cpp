@@ -270,6 +270,7 @@ void RegisterControlPlaneMethods(axtp::BasicBroker<>& broker, ControlPlaneServic
     RegisterService(broker, kCastGetAudio, "cast.getAudio", services.getAudio);
     RegisterService(broker, kCastSetAudio, "cast.setAudio", services.setAudio);
     RegisterService(broker, kCastSetMuted, "cast.setMuted", services.setMuted);
+    RegisterService(broker, kCastSetAudioDelay, "cast.setAudioDelay", services.setAudioDelay);
     RegisterService(broker, kCastGetPinCodeConfig, "cast.getPinCodeConfig", services.getPinCodeConfig);
     RegisterService(broker, kCastSetPinCodeConfig, "cast.setPinCodeConfig", services.setPinCodeConfig);
     RegisterService(broker, kCastSetPinCode, "cast.setPinCode", services.setPinCode);
@@ -500,7 +501,7 @@ struct ControlPlane::Impl {
             SendEvent(
                 kCastAudioChanged,
                 {
-                    {"changedFields", ChangedFields(previousAudio, currentAudio, {"enabled", "muted", "effectivePlayback"})},
+                    {"changedFields", ChangedFields(previousAudio, currentAudio, {"enabled", "muted", "effectivePlayback", "audioDelayMs"})},
                     {"state", currentAudio},
                 });
         }

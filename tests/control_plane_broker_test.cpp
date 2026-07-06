@@ -64,6 +64,7 @@ int main()
     int stopCalls = 0;
     int setRenderFpsCalls = 0;
     int setFlowPolicyCalls = 0;
+    int setAudioDelayCalls = 0;
 
     nearcast::control::ControlPlaneServices services;
     services.getStatus = [&](const nlohmann::json& params) {
@@ -130,6 +131,10 @@ int main()
                 {"enabled", true},
                 {"muted", true},
                 {"effectivePlayback", false},
+                {"audioDelayMs", 250},
+                {"supportsAudioDelay", true},
+                {"defaultAudioDelayMs", 250},
+                {"maxAudioDelayMs", 1000},
             },
         };
     };
@@ -147,6 +152,12 @@ int main()
                 {"hidPlugArrivals", 1},
                 {"hidReadTimeouts", 3},
                 {"hidLastDeviceEvent", "open-ok"},
+                {"audioDelayMs", 250},
+                {"audioDelayBufferedMs", 250},
+                {"audioDelayActualMs", 250},
+                {"audioDelayQueueCapMs", 1250},
+                {"audioDelayBacklogMs", 0},
+                {"audioDelayTrimDrops", 0},
             },
         };
     };
@@ -195,10 +206,28 @@ int main()
     services.setAudio = [](const nlohmann::json&) {
         return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
     };
+    services.setAudioDelay = [&](const nlohmann::json& params) {
+        ++setAudioDelayCalls;
+        assert(params.at("audioDelayMs") == 320);
+        return nearcast::control::ControlPlaneResult{
+            axtp::ErrorCode::Success,
+            {
+                {"enabled", true},
+                {"muted", false},
+                {"effectivePlayback", true},
+                {"audioDelayMs", params.at("audioDelayMs")},
+                {"supportsAudioDelay", true},
+                {"defaultAudioDelayMs", 250},
+                {"maxAudioDelayMs", 1000},
+            },
+        };
+    };
 
     nearcast::control::RegisterControlPlaneMethods(broker, std::move(services));
     assert(broker.registry().findMethodId("cast.getStatus").value() == nearcast::control::kCastGetStatus);
     assert(broker.registry().findMethodId("cast.getStatus").value() == 0x1612);
+    assert(broker.registry().findMethodId("cast.setAudioDelay").value() == nearcast::control::kCastSetAudioDelay);
+    assert(broker.registry().findMethodId("cast.setAudioDelay").value() == 0x1613);
     assert(!broker.registry().findMethodId("cast.requestKeyFrame").has_value());
 
     auto status = Dispatch(broker, nearcast::control::kCastGetStatus, "cast.getStatus", R"({})");
@@ -260,6 +289,12 @@ int main()
     assert(Body(flow).at("hidPlugArrivals") == 1);
     assert(Body(flow).at("hidReadTimeouts") == 3);
     assert(Body(flow).at("hidLastDeviceEvent") == "open-ok");
+    assert(Body(flow).at("audioDelayMs") == 250);
+    assert(Body(flow).at("audioDelayBufferedMs") == 250);
+    assert(Body(flow).at("audioDelayActualMs") == 250);
+    assert(Body(flow).at("audioDelayQueueCapMs") == 1250);
+    assert(Body(flow).at("audioDelayBacklogMs") == 0);
+    assert(Body(flow).at("audioDelayTrimDrops") == 0);
 
     auto stop = Dispatch(
         broker,
@@ -274,6 +309,15 @@ int main()
         "cast.setAudio",
         R"({"enabled":true})");
     assert(setAudio.rpc.statusCode == axtp::ErrorCode::NotSupported);
+
+    auto setAudioDelay = Dispatch(
+        broker,
+        nearcast::control::kCastSetAudioDelay,
+        "cast.setAudioDelay",
+        R"({"audioDelayMs":320})");
+    assert(setAudioDelay.rpc.statusCode == axtp::ErrorCode::Success);
+    assert(Body(setAudioDelay).at("audioDelayMs") == 320);
+    assert(Body(setAudioDelay).at("supportsAudioDelay") == true);
 
     auto subscribe = Dispatch(
         broker,
@@ -308,5 +352,6 @@ int main()
     assert(stopCalls == 1);
     assert(setRenderFpsCalls == 1);
     assert(setFlowPolicyCalls == 1);
+    assert(setAudioDelayCalls == 1);
     return 0;
 }

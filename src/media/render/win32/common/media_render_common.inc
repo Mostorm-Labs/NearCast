@@ -83,6 +83,7 @@ constexpr UINT kUpdateMutedMessage = WM_APP + 41;
 constexpr UINT kUpdateOverlayModeMessage = WM_APP + 42;
 constexpr UINT kRaiseWindowOnceMessage = WM_APP + 43;
 constexpr UINT kShowWindowMessage = WM_APP + 44;
+constexpr UINT kUpdateStatsOverlayMessage = WM_APP + 45;
 constexpr UINT_PTR kSelfTestTimerId = 1;
 constexpr UINT_PTR kFpsTimerId = 2;
 

@@ -537,6 +537,8 @@ AppOptions ParseCommandLine()
             options.hid.audioSampleRate = ParseUInt32OrKeep(L"--hid-audio-sample-rate", argv[++i], options.hid.audioSampleRate, 384000);
         } else if (arg == L"--hid-audio-channels" && i + 1 < argc) {
             options.hid.audioChannels = ParseUInt32OrKeep(L"--hid-audio-channels", argv[++i], options.hid.audioChannels, 16);
+        } else if (arg == L"--hid-audio-delay-ms" && i + 1 < argc) {
+            options.hid.audioDelayMs = ParseUInt32OrKeep(L"--hid-audio-delay-ms", argv[++i], options.hid.audioDelayMs, 1000);
         } else if (arg == L"--hid-h264-feed-mode" && i + 1 < argc) {
             const std::wstring value = argv[++i];
             if (value == L"stream-chunk") {
@@ -681,7 +683,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),
@@ -707,6 +709,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.enableAudio ? L"enabled" : L"disabled",
             options.hid.audioSampleRate,
             options.hid.audioChannels,
+            options.hid.audioDelayMs,
             options.hid.startMuted ? L"true" : L"false",
             options.hid.debugUi ? L"debug" : L"product",
             options.hid.autoKeyframeOnDrop ? L"true" : L"false");

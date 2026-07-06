@@ -1310,8 +1310,29 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 NormalizeWindowState(ObjectSection(snapshotForSource(requestedSource(params), false), "window")),
             };
         };
-        services.setWindowState = [](const nlohmann::json&) {
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+        services.setWindowState = [this, requestedSource](const nlohmann::json& params) {
+            const CastSource target = requestedSource(params);
+            nlohmann::json raw = nlohmann::json::object();
+            if (target == CastSource::Hid && hidHost_) {
+                raw = hidHost_->SetWindowStateFromControl(params);
+            } else if (target == CastSource::AirPlay && airPlayHost_) {
+                raw = airPlayHost_->SetWindowStateFromControl(params);
+            } else if (target == CastSource::AirPlay || target == CastSource::Hid) {
+                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+            } else {
+                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+            }
+            if (!JsonBool(raw, "accepted", false)) {
+                return nearcast::control::ControlPlaneResult{
+                    static_cast<axtp::ErrorCode>(raw.value("statusCode",
+                        static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument))),
+                    nlohmann::json::object(),
+                };
+            }
+            return nearcast::control::ControlPlaneResult{
+                axtp::ErrorCode::Success,
+                NormalizeWindowState(raw),
+            };
         };
         services.getBackendStatus = [requestedSource, backendForSource](const nlohmann::json& params) {
             return nearcast::control::ControlPlaneResult{

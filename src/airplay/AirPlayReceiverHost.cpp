@@ -2,6 +2,7 @@
 
 #include "CastSourceCoordinator.h"
 #include "Log.h"
+#include "core/protocol/generated/axtp_ids_generated.h"
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
 #include "airplay/uxplay_runtime.h"
@@ -608,6 +609,67 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
         {"publishState", SUCCEEDED(restartResult_) ? "republished" : "failed"},
         {"backendType", "uxplay"},
     };
+}
+
+nlohmann::json AirPlayReceiverHost::SetWindowStateFromControl(nlohmann::json params)
+{
+    if (!params.is_object() || !params.contains("alwaysOnTop") || !params["alwaysOnTop"].is_boolean()) {
+        return {
+            {"accepted", false},
+            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+            {"reason", "alwaysOnTop must be a boolean; true raises the AirPlay render window once"},
+        };
+    }
+
+    const bool requestRaise = params["alwaysOnTop"].get<bool>();
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+    HRESULT hr = S_OK;
+    bool running = false;
+    bool casting = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        running = RuntimeRunningLocked();
+        casting = sessionState_ == L"casting";
+        if (requestRaise) {
+            if (!runtime_) {
+                hr = HRESULT_FROM_WIN32(ERROR_NOT_READY);
+            } else {
+                hr = runtime_->RaiseWindowOnce();
+            }
+        }
+    }
+    if (requestRaise) {
+        Log::Write(L"AirPlay window raise-once requested from control plane hr=0x%08X",
+            static_cast<unsigned int>(hr));
+        NotifyStatusChanged();
+    }
+    return {
+        {"accepted", SUCCEEDED(hr)},
+        {"source", "airplay"},
+        {"action", requestRaise ? "raise-once" : "none"},
+        {"statusCode", SUCCEEDED(hr) ? static_cast<std::uint16_t>(axtp::ErrorCode::Success)
+            : static_cast<std::uint16_t>(axtp::ErrorCode::Unavailable)},
+        {"hresult", SUCCEEDED(hr) ? 0 : static_cast<unsigned int>(hr)},
+        {"hasWindow", casting},
+        {"visible", casting},
+        {"mode", "fullscreen"},
+        {"fullscreen", true},
+        {"alwaysOnTop", false},
+        {"backendRunning", running},
+    };
+#else
+    return {
+        {"accepted", false},
+        {"source", "airplay"},
+        {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::NotSupported)},
+        {"notApplicable", true},
+        {"hasWindow", false},
+        {"visible", false},
+        {"mode", "hidden"},
+        {"fullscreen", false},
+        {"alwaysOnTop", false},
+    };
+#endif
 }
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)

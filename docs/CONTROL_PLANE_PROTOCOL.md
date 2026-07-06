@@ -445,9 +445,11 @@ NearCast 当前在 HID runtime 中支持该方法，调用后会立即更新当�
 
 `CastSetWindowStateParams` 没有 required 字段。实现可以接受 `mode`、`fullscreen`、`alwaysOnTop`、`bounds`、`applyWhenNoWindow` 等 optional 字段。
 
+NearCast 当前支持 HID 渲染窗口和 AirPlay/UxPlay native 渲染窗口的远程拉起：传入 `alwaysOnTop: true` 时，接收端会执行一次“临时置顶、BringWindowToTop、SetForegroundWindow、再取消置顶”的 raise-once 动作。这个行为不是持续保持窗口置顶，因此响应中的 `alwaysOnTop` 仍为 `false`。`alwaysOnTop: false` 当前只作为 no-op 兼容输入处理。
+
 ```json
 {
-  "mode": "normal"
+  "alwaysOnTop": true
 }
 ```
 
@@ -457,8 +459,8 @@ NearCast 当前在 HID runtime 中支持该方法，调用后会立即更新当�
 {
   "hasWindow": true,
   "visible": true,
-  "mode": "normal",
-  "fullscreen": false,
+  "mode": "fullscreen",
+  "fullscreen": true,
   "alwaysOnTop": false
 }
 ```
@@ -702,7 +704,8 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 - `cast.setRenderFps` 已接入 HID runtime，可运行时调整 HID present FPS cap；AirPlay 返回 AXTP `NOT_SUPPORTED`。
 - `cast.setFlowPolicy` 已接入 HID runtime，可运行时调整 HID flow mode、队列帧数上限、队列时延预算和 catch-up 参数；AirPlay/UVC 返回 AXTP `NOT_SUPPORTED` 或 `UNAVAILABLE`。
 - `cast.setAudioDelay` 已接入 HID runtime，可运行时调整接收端音频播放偏置；AirPlay/UVC 返回 AXTP `NOT_SUPPORTED` 或 `UNAVAILABLE`。
-- `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.setWindowState`、`cast.restartBackend` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
+- `cast.setWindowState` 已接入 HID runtime 和 AirPlay/UxPlay native window，当前支持 `alwaysOnTop:true` 触发一次性拉起窗口；不表示持续置顶。
+- `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.restartBackend` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
 
 ### 13.2 本地 smoke 验证结果（2026-06-25）
 

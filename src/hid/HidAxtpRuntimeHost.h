@@ -28,6 +28,7 @@ public:
     nlohmann::json SetRenderFpsFromControl(nlohmann::json params);
     nlohmann::json SetFlowPolicyFromControl(nlohmann::json params);
     nlohmann::json SetAudioDelayFromControl(nlohmann::json params);
+    nlohmann::json SetWindowStateFromControl(nlohmann::json params);
     nlohmann::json RequestKeyFrameFromControl(nlohmann::json params);
     nlohmann::json StopSessionFromControl(nlohmann::json params);
     int Run();

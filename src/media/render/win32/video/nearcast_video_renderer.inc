@@ -117,6 +117,10 @@ public:
         }
     }
 
+    void raiseWindowOnce() {
+        requestRaiseWindowOnce();
+    }
+
     void setOverlayMode(OverlayMode mode) {
         _overlayMode.store(mode);
         HWND hwnd = nullptr;
@@ -683,14 +687,22 @@ private:
                      0,
                      0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(hwnd);
+        SetTimer(hwnd, kClearRaiseTopmostTimerId, kRaiseTopmostHoldMs, nullptr);
+    }
+
+    void clearRaiseTopmost(HWND hwnd) {
+        if (hwnd == nullptr || !IsWindow(hwnd)) {
+            return;
+        }
+        KillTimer(hwnd, kClearRaiseTopmostTimerId);
         SetWindowPos(hwnd,
                      HWND_NOTOPMOST,
                      0,
                      0,
                      0,
                      0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        SetForegroundWindow(hwnd);
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
     }
 
     void showWindowNow(HWND hwnd) {
@@ -1068,6 +1080,10 @@ private:
             self->_presenter.resize();
             return 0;
         case WM_TIMER:
+            if (wParam == kClearRaiseTopmostTimerId) {
+                self->clearRaiseTopmost(hwnd);
+                return 0;
+            }
             if (wParam == kFpsTimerId) {
                 self->updateFpsOverlay();
                 return 0;
@@ -1131,6 +1147,7 @@ private:
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY: {
+            KillTimer(hwnd, kClearRaiseTopmostTimerId);
             KillTimer(hwnd, kFpsTimerId);
             std::lock_guard<std::mutex> lock(self->_mutex);
             self->_mainHwnd = nullptr;

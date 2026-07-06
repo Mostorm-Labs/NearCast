@@ -1856,6 +1856,36 @@ struct HidAxtpRuntimeHost::Impl {
         };
     }
 
+    nlohmann::json SetWindowStateFromControl(nlohmann::json params)
+    {
+        if (!params.is_object() || !params.contains("alwaysOnTop") || !params["alwaysOnTop"].is_boolean()) {
+            return {
+                {"accepted", false},
+                {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                {"reason", "alwaysOnTop must be a boolean; true raises the HID render window once"},
+            };
+        }
+
+        const bool requestRaise = params["alwaysOnTop"].get<bool>();
+        if (requestRaise) {
+            mediaCore.raiseWindowOnce();
+            LogUtf8("HID window raise-once requested from control plane");
+            NotifyStatusChanged();
+        }
+
+        const bool hasWindow = mediaCore.hasVideoWindow();
+        return {
+            {"accepted", true},
+            {"source", "hid"},
+            {"action", requestRaise ? "raise-once" : "none"},
+            {"hasWindow", hasWindow},
+            {"visible", hasWindow},
+            {"mode", options.debugUi ? "windowed" : "fullscreen"},
+            {"fullscreen", !options.debugUi && hasWindow},
+            {"alwaysOnTop", false},
+        };
+    }
+
     nlohmann::json PinCodeConfig(bool) const
     {
         return {
@@ -3524,6 +3554,11 @@ nlohmann::json HidAxtpRuntimeHost::SetFlowPolicyFromControl(nlohmann::json param
 nlohmann::json HidAxtpRuntimeHost::SetAudioDelayFromControl(nlohmann::json params)
 {
     return impl_->SetAudioDelayFromControl(std::move(params));
+}
+
+nlohmann::json HidAxtpRuntimeHost::SetWindowStateFromControl(nlohmann::json params)
+{
+    return impl_->SetWindowStateFromControl(std::move(params));
 }
 
 nlohmann::json HidAxtpRuntimeHost::RequestKeyFrameFromControl(nlohmann::json params)

@@ -120,6 +120,7 @@ public:
     bool consumeOpenStreamsRequested();
     bool ensureRendererRunning();
     void setRendererAutoStartEnabled(bool enabled);
+    void raiseWindowOnce();
     void closeWindow();
     bool debugUiActive() const;
     void setMaxVideoPresentFps(std::uint32_t fps);

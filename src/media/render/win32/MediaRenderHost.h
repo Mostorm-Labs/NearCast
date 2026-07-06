@@ -104,6 +104,7 @@ public:
     bool consumeEndSessionRequested();
     bool consumeOpenStreamsRequested();
     bool ensureRendererRunning();
+    void raiseWindowOnce();
     void closeWindow();
     void setOverlayMode(OverlayMode mode);
     OverlayMode overlayMode() const;

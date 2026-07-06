@@ -291,6 +291,12 @@ bool MediaRenderHost::ensureRendererRunning() {
     return true;
 }
 
+void MediaRenderHost::raiseWindowOnce() {
+    if (_video != nullptr) {
+        _video->raiseWindowOnce();
+    }
+}
+
 void MediaRenderHost::closeWindow() {
     if (_video != nullptr) {
         _video->closeWindow();

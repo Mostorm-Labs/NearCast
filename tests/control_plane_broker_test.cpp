@@ -65,6 +65,7 @@ int main()
     int setRenderFpsCalls = 0;
     int setFlowPolicyCalls = 0;
     int setAudioDelayCalls = 0;
+    int setWindowStateCalls = 0;
 
     nearcast::control::ControlPlaneServices services;
     services.getStatus = [&](const nlohmann::json& params) {
@@ -222,6 +223,33 @@ int main()
             },
         };
     };
+    services.getWindowState = [](const nlohmann::json&) {
+        return nearcast::control::ControlPlaneResult{
+            axtp::ErrorCode::Success,
+            {
+                {"hasWindow", true},
+                {"visible", true},
+                {"mode", "fullscreen"},
+                {"fullscreen", true},
+                {"alwaysOnTop", false},
+            },
+        };
+    };
+    services.setWindowState = [&](const nlohmann::json& params) {
+        ++setWindowStateCalls;
+        assert(params.at("alwaysOnTop") == true);
+        return nearcast::control::ControlPlaneResult{
+            axtp::ErrorCode::Success,
+            {
+                {"accepted", true},
+                {"hasWindow", true},
+                {"visible", true},
+                {"mode", "fullscreen"},
+                {"fullscreen", true},
+                {"alwaysOnTop", false},
+            },
+        };
+    };
 
     nearcast::control::RegisterControlPlaneMethods(broker, std::move(services));
     assert(broker.registry().findMethodId("cast.getStatus").value() == nearcast::control::kCastGetStatus);
@@ -319,6 +347,23 @@ int main()
     assert(Body(setAudioDelay).at("audioDelayMs") == 320);
     assert(Body(setAudioDelay).at("supportsAudioDelay") == true);
 
+    auto windowState = Dispatch(
+        broker,
+        nearcast::control::kCastGetWindowState,
+        "cast.getWindowState",
+        R"({})");
+    assert(windowState.rpc.statusCode == axtp::ErrorCode::Success);
+    assert(Body(windowState).at("hasWindow") == true);
+
+    auto raiseWindow = Dispatch(
+        broker,
+        nearcast::control::kCastSetWindowState,
+        "cast.setWindowState",
+        R"({"alwaysOnTop":true})");
+    assert(raiseWindow.rpc.statusCode == axtp::ErrorCode::Success);
+    assert(Body(raiseWindow).at("hasWindow") == true);
+    assert(Body(raiseWindow).at("alwaysOnTop") == false);
+
     auto subscribe = Dispatch(
         broker,
         nearcast::control::kCastSubscribeEvents,
@@ -353,5 +398,6 @@ int main()
     assert(setRenderFpsCalls == 1);
     assert(setFlowPolicyCalls == 1);
     assert(setAudioDelayCalls == 1);
+    assert(setWindowStateCalls == 1);
     return 0;
 }

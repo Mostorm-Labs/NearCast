@@ -37,6 +37,7 @@ public:
     nlohmann::json FlowControlState() const;
     nlohmann::json StopSessionFromControl(nlohmann::json params);
     nlohmann::json SetAirPlayNameFromControl(nlohmann::json params);
+    nlohmann::json SetWindowStateFromControl(nlohmann::json params);
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     void HandleUxPlayEvent(const std::wstring& eventName, const std::string& payloadJson);
     bool ShouldForwardUxPlayLog(int level, const char* message) const;

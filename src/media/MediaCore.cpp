@@ -341,6 +341,11 @@ struct MediaCore::Impl {
         return renderer.ensureRendererRunning();
     }
 
+    void raiseWindowOnce()
+    {
+        renderer.raiseWindowOnce();
+    }
+
     void setRendererAutoStartEnabled(bool enabled)
     {
         const bool previous = rendererAutoStartEnabled.exchange(enabled);
@@ -1145,6 +1150,11 @@ bool MediaCore::ensureRendererRunning()
 void MediaCore::setRendererAutoStartEnabled(bool enabled)
 {
     impl_->setRendererAutoStartEnabled(enabled);
+}
+
+void MediaCore::raiseWindowOnce()
+{
+    impl_->raiseWindowOnce();
 }
 
 void MediaCore::closeWindow()

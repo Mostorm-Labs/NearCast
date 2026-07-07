@@ -110,7 +110,7 @@ const DEFAULT_URL = "ws://127.0.0.1:7020/";
 const DEFAULT_EVENT_MASKS = "cast.*";
 const MAX_LOGS = 600;
 
-const requestTemplates: RequestTemplate[] = [
+export const requestTemplates: RequestTemplate[] = [
   {
     method: "cast.getStatus",
     title: "Status snapshot",
@@ -176,6 +176,15 @@ const requestTemplates: RequestTemplate[] = [
     description: "Set muted state.",
     icon: "audio",
     params: { muted: true }
+  },
+  {
+    method: "cast.setAudioDelay",
+    title: "Set audio delay",
+    group: "Audio",
+    description: "Set HID receiver audio delay in milliseconds.",
+    icon: "audio",
+    params: { audioDelayMs: 250 },
+    caution: "Changes audio timing for the current HID session."
   },
   {
     method: "cast.getPinCodeConfig",

@@ -78,6 +78,7 @@ npm run tauri:build
 - `cast.getAudio`
 - `cast.setAudio`
 - `cast.setMuted`
+- `cast.setAudioDelay`
 - `cast.getPinCodeConfig`
 - `cast.setPinCodeConfig`
 - `cast.setPinCode`

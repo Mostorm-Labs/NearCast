@@ -1,0 +1,24 @@
+[package]
+name = "nearcast-control-plane-ws-debugger"
+version = "0.1.0"
+description = "NearCast ControlPlane WebSocket debugger"
+authors = ["NearCast contributors"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "nearcast_control_plane_ws_debugger_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# cookie 0.18.1 still calls the pre-0.3.52 time parsing API.
+time = "=0.3.44"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

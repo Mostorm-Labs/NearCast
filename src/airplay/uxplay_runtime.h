@@ -35,6 +35,7 @@ public:
     int Join();
     void Destroy();
     HRESULT StopCurrentSession();
+    HRESULT RaiseWindowOnce();
     bool Running() const;
     int ExitCode() const;
 

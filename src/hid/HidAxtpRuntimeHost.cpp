@@ -1564,6 +1564,26 @@ struct HidAxtpRuntimeHost::Impl {
             {"hidLastDeviceEvent", deviceHealth.lastEventKind.empty() ? nullptr : nlohmann::json(deviceHealth.lastEventKind)},
             {"hidLastDeviceReason", deviceHealth.lastEventReason.empty() ? nullptr : nlohmann::json(deviceHealth.lastEventReason)},
             {"hidLastDeviceEventAgeSec", AgeSeconds(deviceHealth.lastEventTime, now)},
+            {"audioDelayMs", coreStats.audioDelayMs},
+            {"audioDelayBufferedBytes", coreStats.audioDelayBufferedBytes},
+            {"audioDelayBufferedMs", coreStats.audioDelayBufferedMs},
+            {"audioDelayActualMs", coreStats.audioDelayActualMs},
+            {"audioDelayTargetBytes", coreStats.audioDelayTargetBytes},
+            {"audioDelayTargetMs", coreStats.audioDelayTargetMs},
+            {"audioDelayBacklogBytes", coreStats.audioDelayBacklogBytes},
+            {"audioDelayBacklogMs", coreStats.audioDelayBacklogMs},
+            {"audioDelayMaxBufferedBytes", coreStats.audioDelayMaxBufferedBytes},
+            {"audioDelayMaxBufferedMs", coreStats.audioDelayMaxBufferedMs},
+            {"audioDelayQueueCapBytes", coreStats.audioDelayQueueCapBytes},
+            {"audioDelayQueueCapMs", coreStats.audioDelayQueueCapMs},
+            {"audioDelayMaxObservedBufferedBytes", coreStats.audioDelayMaxObservedBufferedBytes},
+            {"audioDelayMaxObservedBufferedMs", coreStats.audioDelayMaxObservedBufferedMs},
+            {"audioDelayTrimDrops", coreStats.audioDelayTrimDrops},
+            {"audioDelayTrimmedBytes", coreStats.audioDelayTrimmedBytes},
+            {"audioDelayPrimed", coreStats.audioDelayPrimed},
+            {"audioDelayBacklogActive", coreStats.audioDelayBacklogActive},
+            {"audioWasapiOverflowActive", coreStats.audioWasapiOverflowActive},
+            {"audioWasapiOverflowDropsTotal", coreStats.audioWasapiOverflowDropsTotal},
             {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
             {"videoChunks", streamStats.videoChunks},
             {"audioChunks", streamStats.audioChunks},
@@ -1606,6 +1626,12 @@ struct HidAxtpRuntimeHost::Impl {
         } else {
             text << "n/a";
         }
+        text << "\naudbuf q " << coreStats.audioDelayBufferedMs
+             << "/" << coreStats.audioDelayQueueCapMs
+             << " d " << coreStats.audioDelayMs
+             << "/" << coreStats.audioDelayActualMs
+             << " +" << coreStats.audioDelayBacklogMs
+             << " trim " << coreStats.audioDelayTrimDrops;
         text << "\n--------------------"
              << "\ndev    " << ((transport && transport->isOpen()) ? "ok" : "lost")
              << "\nplug   " << health.plugRemovals
@@ -1767,6 +1793,10 @@ struct HidAxtpRuntimeHost::Impl {
                 {"enabled", options.enableAudio},
                 {"muted", mediaCore.isMuted()},
                 {"effectivePlayback", options.enableAudio && !mediaCore.isMuted()},
+                {"audioDelayMs", mediaCore.audioDelayMs()},
+                {"supportsAudioDelay", true},
+                {"defaultAudioDelayMs", 250},
+                {"maxAudioDelayMs", 1000},
                 {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
             }},
             {"window", {
@@ -1783,6 +1813,76 @@ struct HidAxtpRuntimeHost::Impl {
                 {"websocketPort", options.websocketPort},
             }},
             {"flowControl", FlowControlState()},
+        };
+    }
+
+    nlohmann::json SetAudioDelayFromControl(nlohmann::json params)
+    {
+        constexpr std::uint32_t kMaxAudioDelayMs = 1000;
+        if (!params.is_object() || !params.contains("audioDelayMs")) {
+            return {
+                {"accepted", false},
+                {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                {"reason", "audioDelayMs must be an integer in range 0..1000"},
+            };
+        }
+        const auto delayMs = JsonU32Strict(params, "audioDelayMs");
+        if (!delayMs.has_value() || *delayMs > kMaxAudioDelayMs) {
+            return {
+                {"accepted", false},
+                {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                {"reason", "audioDelayMs must be an integer in range 0..1000"},
+            };
+        }
+
+        const auto previous = mediaCore.audioDelayMs();
+        options.audioDelayMs = *delayMs;
+        mediaCore.setAudioDelayMs(*delayMs);
+        LogUtf8("HID audio delay changed previous=" + std::to_string(previous) +
+            " audioDelayMs=" + std::to_string(*delayMs));
+        NotifyStatusChanged();
+
+        return {
+            {"accepted", true},
+            {"enabled", options.enableAudio},
+            {"muted", mediaCore.isMuted()},
+            {"effectivePlayback", options.enableAudio && !mediaCore.isMuted()},
+            {"audioDelayMs", mediaCore.audioDelayMs()},
+            {"previousAudioDelayMs", previous},
+            {"supportsAudioDelay", true},
+            {"defaultAudioDelayMs", 250},
+            {"maxAudioDelayMs", kMaxAudioDelayMs},
+            {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
+        };
+    }
+
+    nlohmann::json SetWindowStateFromControl(nlohmann::json params)
+    {
+        if (!params.is_object() || !params.contains("alwaysOnTop") || !params["alwaysOnTop"].is_boolean()) {
+            return {
+                {"accepted", false},
+                {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                {"reason", "alwaysOnTop must be a boolean; true raises the HID render window once"},
+            };
+        }
+
+        const bool requestRaise = params["alwaysOnTop"].get<bool>();
+        if (requestRaise) {
+            mediaCore.raiseWindowOnce();
+            LogUtf8("HID window raise-once requested from control plane");
+            NotifyStatusChanged();
+        }
+
+        const bool hasWindow = mediaCore.hasVideoWindow();
+        return {
+            {"accepted", true},
+            {"source", "hid"},
+            {"action", requestRaise ? "raise-once" : "none"},
+            {"hasWindow", hasWindow},
+            {"visible", hasWindow},
+            {"mode", options.debugUi ? "windowed" : "fullscreen"},
+            {"fullscreen", !options.debugUi && hasWindow},
+            {"alwaysOnTop", false},
         };
     }
 
@@ -2186,6 +2286,7 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.enableVideo = options.enableVideo;
         renderOptions.enableAudio = options.enableAudio;
         renderOptions.startMuted = options.startMuted;
+        renderOptions.audioDelayMs = options.audioDelayMs;
         renderOptions.overlayEnabled = options.enableOverlay;
         renderOptions.overlayMode =
             options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
@@ -3448,6 +3549,16 @@ nlohmann::json HidAxtpRuntimeHost::SetRenderFpsFromControl(nlohmann::json params
 nlohmann::json HidAxtpRuntimeHost::SetFlowPolicyFromControl(nlohmann::json params)
 {
     return impl_->SetFlowPolicyFromControl(std::move(params));
+}
+
+nlohmann::json HidAxtpRuntimeHost::SetAudioDelayFromControl(nlohmann::json params)
+{
+    return impl_->SetAudioDelayFromControl(std::move(params));
+}
+
+nlohmann::json HidAxtpRuntimeHost::SetWindowStateFromControl(nlohmann::json params)
+{
+    return impl_->SetWindowStateFromControl(std::move(params));
 }
 
 nlohmann::json HidAxtpRuntimeHost::RequestKeyFrameFromControl(nlohmann::json params)

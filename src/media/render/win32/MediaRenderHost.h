@@ -54,6 +54,30 @@ struct MediaRenderHostOptions {
     bool allowSurfaceDoubleClickFullscreen = true;
     bool traceMediaFrames = false;
     std::uint32_t maxVideoPresentFps = 0;
+    std::uint32_t audioDelayMs = 250;
+};
+
+struct AudioDelayBufferStats {
+    std::uint32_t audioDelayMs = 0;
+    std::uint64_t bufferedBytes = 0;
+    std::uint64_t bufferedMs = 0;
+    std::uint64_t actualMs = 0;
+    std::uint64_t targetBytes = 0;
+    std::uint64_t targetMs = 0;
+    std::uint64_t backlogBytes = 0;
+    std::uint64_t backlogMs = 0;
+    std::uint64_t maxBufferedBytes = 0;
+    std::uint64_t maxBufferedMs = 0;
+    std::uint64_t queueCapBytes = 0;
+    std::uint64_t queueCapMs = 0;
+    std::uint64_t maxObservedBufferedBytes = 0;
+    std::uint64_t maxObservedBufferedMs = 0;
+    std::uint64_t trimDrops = 0;
+    std::uint64_t trimmedBytes = 0;
+    bool primed = false;
+    bool backlogActive = false;
+    bool wasapiOverflowActive = false;
+    std::uint64_t wasapiOverflowDropsTotal = 0;
 };
 
 class NearcastVideoRenderer;
@@ -80,11 +104,15 @@ public:
     bool consumeEndSessionRequested();
     bool consumeOpenStreamsRequested();
     bool ensureRendererRunning();
+    void raiseWindowOnce();
     void closeWindow();
     void setOverlayMode(OverlayMode mode);
     OverlayMode overlayMode() const;
     void setMaxVideoPresentFps(std::uint32_t fps);
     std::uint32_t maxVideoPresentFps() const;
+    void setAudioDelayMs(std::uint32_t delayMs);
+    std::uint32_t audioDelayMs() const;
+    AudioDelayBufferStats audioDelayBufferStats() const;
     void resetVideoDecoder(std::string_view reason);
 
     void onStreamOpened(const MediaStreamInfo& info);
@@ -100,6 +128,7 @@ private:
     std::atomic_bool _muted{false};
     std::atomic<OverlayMode> _overlayMode{OverlayMode::Product};
     std::atomic<std::uint32_t> _maxVideoPresentFps{0};
+    std::atomic<std::uint32_t> _audioDelayMs{250};
     bool _comInitialized = false;
     bool _mfStarted = false;
     std::unique_ptr<NearcastVideoRenderer> _video;

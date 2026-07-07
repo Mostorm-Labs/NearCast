@@ -76,9 +76,11 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
         return true;
     }
     _options = options;
+    _options.audioDelayMs = std::min<std::uint32_t>(_options.audioDelayMs, 1000);
     _muted.store(options.startMuted);
     _overlayMode.store(options.overlayMode);
-    _maxVideoPresentFps.store(options.maxVideoPresentFps);
+    _maxVideoPresentFps.store(_options.maxVideoPresentFps);
+    _audioDelayMs.store(_options.audioDelayMs);
     if (_options.backend == RenderBackend::None) {
         return true;
     }
@@ -115,6 +117,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             << " maxVideoPresentFps=" << _options.maxVideoPresentFps
             << " mediaTrace=" << (_options.traceMediaFrames ? "enabled" : "disabled")
             << " audio=" << (_options.enableAudio ? "enabled" : "disabled")
+            << " audioDelayMs=" << _options.audioDelayMs
             << " muted=" << (_muted.load() ? "true" : "false");
     logLine(initLog.str());
     _running.store(true);
@@ -141,6 +144,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
     if (_options.enableAudio && _options.backend == RenderBackend::MfD3d11) {
         _audio = std::make_unique<NearcastAudioRenderer>(_log);
         _audio->setTraceMediaFrames(_options.traceMediaFrames);
+        _audio->setAudioDelayMs(_audioDelayMs.load());
         if (!_audio->start(_options.startMuted)) {
             stop();
             return false;
@@ -287,6 +291,12 @@ bool MediaRenderHost::ensureRendererRunning() {
     return true;
 }
 
+void MediaRenderHost::raiseWindowOnce() {
+    if (_video != nullptr) {
+        _video->raiseWindowOnce();
+    }
+}
+
 void MediaRenderHost::closeWindow() {
     if (_video != nullptr) {
         _video->closeWindow();
@@ -314,6 +324,34 @@ void MediaRenderHost::setMaxVideoPresentFps(std::uint32_t fps) {
 
 std::uint32_t MediaRenderHost::maxVideoPresentFps() const {
     return _maxVideoPresentFps.load();
+}
+
+void MediaRenderHost::setAudioDelayMs(std::uint32_t delayMs) {
+    const auto clamped = std::min<std::uint32_t>(delayMs, 1000);
+    const auto previous = _audioDelayMs.exchange(clamped);
+    _options.audioDelayMs = clamped;
+    if (previous != clamped) {
+        logLine("renderer audio delay changed previous=" + std::to_string(previous) +
+                " audioDelayMs=" + std::to_string(clamped));
+    }
+    if (_audio != nullptr) {
+        _audio->setAudioDelayMs(clamped);
+    }
+}
+
+std::uint32_t MediaRenderHost::audioDelayMs() const {
+    return _audioDelayMs.load();
+}
+
+AudioDelayBufferStats MediaRenderHost::audioDelayBufferStats() const {
+    if (_audio != nullptr) {
+        return _audio->audioDelayBufferStats();
+    }
+    AudioDelayBufferStats stats;
+    stats.audioDelayMs = _audioDelayMs.load();
+    stats.targetMs = stats.audioDelayMs;
+    stats.actualMs = 0;
+    return stats;
 }
 
 void MediaRenderHost::resetVideoDecoder(std::string_view reason) {

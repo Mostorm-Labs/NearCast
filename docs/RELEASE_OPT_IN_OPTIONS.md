@@ -133,7 +133,31 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 
 `0` 表示 uncapped。接受范围是 `0..240`。这个参数限制的是 HID 接收端 present 速度，不会强制发送端上传帧率。运行时也可以通过 `cast.setRenderFps` 修改同一个 cap，无需重启 NearCast。
 
-## 7. HID 视频队列上限
+## 7. HID 音频 Delay
+
+```powershell
+.\nearcast.exe --hid-audio-delay-ms 0
+.\nearcast.exe --hid-audio-delay-ms 250
+.\nearcast.exe --hid-audio-delay-ms 500
+```
+
+`--hid-audio-delay-ms <0..1000>` 设置 HID 接收端音频播放偏置，单位毫秒。默认值是 `250`，表示 WASAPI 播放前会先在 NearCast 本地 FIFO 中保留约 250ms PCM 数据，让音频相对视频晚一点输出，用于补偿“音频天然更快、视频编码/解码/渲染更慢”的场景。
+
+这个参数只影响 HID runtime 的接收端播放，不会改变下位机编码时间戳，也不会影响 AirPlay/UxPlay 音频路径。`0` 表示不额外缓存音频；`1000` 是当前协议和实现允许的最大值。设置过大时会增加音频可感知延迟，设置过小时可能仍会听到音频领先视频。
+
+运行时也可以通过 ControlPlane `cast.setAudioDelay` 修改同一个值，无需重启 NearCast：
+
+```json
+{
+  "audioDelayMs": 250
+}
+```
+
+`cast.getAudio` 和 `cast.setAudioDelay` 的响应中会返回 `audioDelayMs`、`supportsAudioDelay`、`defaultAudioDelayMs` 和 `maxAudioDelayMs`。HID 支持该能力；AirPlay/UVC 当前返回 `NOT_SUPPORTED` 或 `UNAVAILABLE`。
+
+左上角 stats overlay 会显示 `audbuf q <current>/<cap> d <configured>/<actual> +<backlog> trim <trimDrops>`。其中 `q` 是本地 PCM delay FIFO 的当前队列时长/安全上限，`d` 是配置 delay/实际观测 delay。正常情况下，`actual` 应接近 `configured`，`backlog` 应接近 `0`，`trim` 应保持 `0`。如果 `q` 持续逼近 `cap`、`backlog` 持续增长或 `trim` 增长，说明音频输出侧正在积压，不能只继续调大 `--hid-audio-delay-ms`。
+
+## 8. HID 视频队列上限
 
 ```powershell
 .\nearcast.exe --hid-max-video-frames 16
@@ -145,7 +169,7 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 
 `cast.getFlowControlState` 会把当前有效 guard 报告为 `videoQueueLimitFrames`。左上角 stats overlay 打开时也会显示当前 queue、guard 和 max observed queue。这个 guard 不是主要延迟预算；主要预算看 `maxQueueLatencyMs` 和 overlay 的 `lat q/f/s`。
 
-## 8. HID Realtime Flow Control
+## 9. HID Realtime Flow Control
 
 默认 HID flow policy：
 
@@ -171,7 +195,7 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 
 `off` 只建议用于 A/B 对比或紧急回退。
 
-### 8.1 Flow mode 的差异
+### 9.1 Flow mode 的差异
 
 `--hid-flow-mode` 决定 MediaCore 何时主动追实时：
 
@@ -187,7 +211,7 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 - `frontLateMs`：队列最旧视频帧相对 MediaCore clock 已经迟到多久。大于 0 说明播放已经落后。
 - `queueSpanMs`：队列最新帧和最旧帧之间的媒体时间跨度。它增长说明队列里已经攒出延迟，即使最旧帧还没迟到。
 
-### 8.2 时延参数如何触发
+### 9.2 时延参数如何触发
 
 #### `maxQueueLatencyMs=1000`
 
@@ -235,7 +259,7 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 - 保持 `30`：默认值，给一帧左右的恢复空间。
 - 提高到 `50..100`：更稳，适合 keyframe 很大或 PC 解码/present 偶发慢的情况，但会多保留一点点延迟。
 
-### 8.3 和 HID adaptive drain 的关系
+### 9.3 和 HID adaptive drain 的关系
 
 `hidDrainMode=adaptive` 处理的是 MediaCore 之前的 HID report backlog。它和 MediaCore 队列 catch-up 是两层：
 
@@ -247,7 +271,7 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 
 如果左上角 overlay 里 `hid q` 持续很高，说明积压发生在 MediaCore 之前。此时单纯调大 `--hid-max-video-frames` 通常不能解决根因，应该优先看 USB/HID drain、发送端码率、report size 和 PC 调度。
 
-### 8.4 如何按现象调参
+### 9.4 如何按现象调参
 
 | 现象 | 优先尝试 |
 | --- | --- |

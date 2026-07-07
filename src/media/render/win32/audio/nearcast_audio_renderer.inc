@@ -6,6 +6,11 @@ public:
         _traceMediaFrames = enabled;
     }
 
+    void setMediaDiagnostics(bool enabled) {
+        _mediaDiagnostics = enabled;
+        _wasapi.setMediaDiagnostics(enabled);
+    }
+
     bool start(bool muted) {
         _muted.store(muted);
         _wasapi.setMuted(muted);
@@ -40,6 +45,11 @@ public:
         return _wasapi.audioDelayBufferStats();
     }
 
+    AudioPlaybackClockStats audioPlaybackClockStats() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _wasapi.audioPlaybackClockStats();
+    }
+
     void onStreamOpened(const MediaStreamInfo& info) {
         if (info.kind != MediaKind::Audio) {
             return;
@@ -54,6 +64,7 @@ public:
         _decoderDisabled = false;
         _pcmChunkCount = 0;
         _pcmBytes = 0;
+        _audioTimelineDebug = {};
         std::ostringstream out;
         out << "renderer init: audio stream opened streamId=" << toHexU32(info.streamId)
             << " codec=" << info.codec << " sampleRate=" << info.sampleRate
@@ -67,6 +78,9 @@ public:
             return;
         }
         auto frames = _parser.push(stream.data);
+        if (_mediaDiagnostics) {
+            noteAudioPacketForDebug(stream, frames.size());
+        }
         for (auto frame : frames) {
             const auto headerSampleRate = frame.config.sampleRate;
             const auto headerChannels = frame.config.channels;
@@ -130,6 +144,9 @@ public:
                 [this, cursor](const Byte* data, std::size_t size, const PcmFormat& format) {
                     ++_pcmChunkCount;
                     _pcmBytes += size;
+                    if (_mediaDiagnostics) {
+                        noteAudioPcmForDebug(size, format);
+                    }
                     if (_traceMediaFrames && (_pcmChunkCount == 1 || (_pcmChunkCount % 100) == 0)) {
                         logLine(_log,
                                 "audio PCM chunk index=" + std::to_string(_pcmChunkCount) +
@@ -139,6 +156,9 @@ public:
                     }
                     _wasapi.writePcmConverted(data, size, format, cursor);
                 });
+        }
+        if (_mediaDiagnostics) {
+            logAudioTimelineDebugIfDue();
         }
     }
 
@@ -156,10 +176,172 @@ public:
             _overrideSampleRate = 0;
             _overrideChannels = 0;
             _decoderDisabled = false;
+            _audioTimelineDebug = {};
         }
     }
 
 private:
+    struct AudioTimelineDebugWindow {
+        bool initialized = false;
+        std::chrono::steady_clock::time_point tick;
+        std::uint64_t packets = 0;
+        std::uint64_t streamBytes = 0;
+        std::uint64_t adtsFrames = 0;
+        std::uint64_t adtsFrameBytes = 0;
+        std::uint64_t zeroFramePackets = 0;
+        std::uint64_t seqGaps = 0;
+        std::uint64_t seqGapPackets = 0;
+        std::uint64_t cursorBackwards = 0;
+        std::uint64_t pcmChunks = 0;
+        std::uint64_t pcmFrames = 0;
+        std::uint64_t pcmBytes = 0;
+        std::uint64_t firstSeq = 0;
+        std::uint64_t lastSeq = 0;
+        std::uint64_t previousSeq = 0;
+        std::uint64_t firstCursor = 0;
+        std::uint64_t lastCursor = 0;
+        std::uint64_t previousCursor = 0;
+        std::uint64_t minFramesPerPacket = 0;
+        std::uint64_t maxFramesPerPacket = 0;
+        std::uint32_t adtsSampleRate = 0;
+        std::uint32_t pcmSampleRate = 0;
+    };
+
+    static double perPacketAverage(std::uint64_t count, std::uint64_t packets) {
+        if (packets == 0) {
+            return 0.0;
+        }
+        return static_cast<double>(count) / static_cast<double>(packets);
+    }
+
+    static std::uint64_t framesToUs(std::uint64_t frames, std::uint32_t sampleRate) {
+        if (sampleRate == 0) {
+            return 0;
+        }
+        return (frames * 1000000ULL) / sampleRate;
+    }
+
+    void noteAudioPacketForDebug(const StreamPayload& stream, std::size_t adtsFrameCount) {
+        auto& debug = _audioTimelineDebug;
+        const auto now = std::chrono::steady_clock::now();
+        if (!debug.initialized) {
+            debug.initialized = true;
+            debug.tick = now;
+            debug.firstSeq = stream.seqId;
+            debug.previousSeq = stream.seqId;
+            debug.firstCursor = stream.cursor;
+            debug.previousCursor = stream.cursor;
+            debug.minFramesPerPacket = static_cast<std::uint64_t>(adtsFrameCount);
+        } else {
+            const auto seqStep =
+                static_cast<std::uint32_t>(stream.seqId - static_cast<std::uint32_t>(debug.previousSeq));
+            if (seqStep != 1U) {
+                ++debug.seqGapPackets;
+                if (seqStep > 1U) {
+                    debug.seqGaps += static_cast<std::uint64_t>(seqStep - 1U);
+                }
+            }
+            if (stream.cursor < debug.previousCursor) {
+                ++debug.cursorBackwards;
+            }
+        }
+        debug.lastSeq = stream.seqId;
+        debug.previousSeq = stream.seqId;
+        debug.lastCursor = stream.cursor;
+        debug.previousCursor = stream.cursor;
+        ++debug.packets;
+        debug.streamBytes += stream.data.size();
+        debug.adtsFrames += static_cast<std::uint64_t>(adtsFrameCount);
+        if (adtsFrameCount == 0) {
+            ++debug.zeroFramePackets;
+        }
+        if (debug.packets == 1) {
+            debug.minFramesPerPacket = static_cast<std::uint64_t>(adtsFrameCount);
+            debug.maxFramesPerPacket = static_cast<std::uint64_t>(adtsFrameCount);
+        } else {
+            debug.minFramesPerPacket =
+                std::min<std::uint64_t>(debug.minFramesPerPacket, adtsFrameCount);
+            debug.maxFramesPerPacket =
+                std::max<std::uint64_t>(debug.maxFramesPerPacket, adtsFrameCount);
+        }
+    }
+
+    void noteAudioPcmForDebug(std::size_t size, const PcmFormat& format) {
+        auto& debug = _audioTimelineDebug;
+        ++debug.pcmChunks;
+        debug.pcmBytes += size;
+        if (format.blockAlign != 0) {
+            debug.pcmFrames += size / format.blockAlign;
+        }
+        if (format.sampleRate != 0) {
+            debug.pcmSampleRate = format.sampleRate;
+        }
+    }
+
+    void logAudioTimelineDebugIfDue() {
+        auto& debug = _audioTimelineDebug;
+        if (!debug.initialized) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const auto elapsedMs = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - debug.tick).count());
+        if (elapsedMs < 5000) {
+            return;
+        }
+
+        const auto sampleRate =
+            debug.pcmSampleRate != 0
+                ? debug.pcmSampleRate
+                : (_overrideSampleRate != 0 ? _overrideSampleRate : 48000U);
+        const auto seqDelta =
+            static_cast<std::uint32_t>(static_cast<std::uint32_t>(debug.lastSeq) -
+                                       static_cast<std::uint32_t>(debug.firstSeq));
+        const auto cursorDeltaUs =
+            debug.lastCursor >= debug.firstCursor ? debug.lastCursor - debug.firstCursor : 0;
+        const auto expectedBySeqUs = framesToUs(static_cast<std::uint64_t>(seqDelta) * 1024ULL,
+                                                sampleRate);
+        const auto expectedByAdtsUs = framesToUs(debug.adtsFrames * 1024ULL, sampleRate);
+        const auto pcmDurationUs = framesToUs(debug.pcmFrames, sampleRate);
+        const auto seqVsCursorUs =
+            static_cast<std::int64_t>(cursorDeltaUs) - static_cast<std::int64_t>(expectedBySeqUs);
+        const auto pcmVsAdtsUs =
+            static_cast<std::int64_t>(pcmDurationUs) - static_cast<std::int64_t>(expectedByAdtsUs);
+
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(2)
+            << "renderer debug audio timeline windowMs=" << elapsedMs
+            << " packets=" << debug.packets
+            << " packetsPerSec="
+            << (elapsedMs == 0 ? 0.0
+                               : static_cast<double>(debug.packets) * 1000.0 /
+                                     static_cast<double>(elapsedMs))
+            << " seqDelta=" << seqDelta
+            << " seqGapPackets=" << debug.seqGapPackets
+            << " seqGaps=" << debug.seqGaps
+            << " cursorDeltaUs=" << cursorDeltaUs
+            << " expectedBySeqUs=" << expectedBySeqUs
+            << " seqVsCursorUs=" << seqVsCursorUs
+            << " adtsFrames=" << debug.adtsFrames
+            << " adtsFramesPerPacketAvg="
+            << perPacketAverage(debug.adtsFrames, debug.packets)
+            << " adtsFramesPerPacketMin=" << debug.minFramesPerPacket
+            << " adtsFramesPerPacketMax=" << debug.maxFramesPerPacket
+            << " zeroFramePackets=" << debug.zeroFramePackets
+            << " expectedByAdtsUs=" << expectedByAdtsUs
+            << " pcmChunks=" << debug.pcmChunks
+            << " pcmFrames=" << debug.pcmFrames
+            << " pcmDurationUs=" << pcmDurationUs
+            << " pcmVsAdtsUs=" << pcmVsAdtsUs
+            << " streamBytes=" << debug.streamBytes
+            << " pcmBytes=" << debug.pcmBytes
+            << " cursorBackwards=" << debug.cursorBackwards
+            << " sampleRate=" << sampleRate;
+        logLine(_log, out.str());
+
+        debug = {};
+    }
+
     LogFn _log;
     mutable std::mutex _mutex;
     std::atomic_bool _muted{false};
@@ -169,8 +351,10 @@ private:
     bool _firstFrameLogged = false;
     bool _decoderDisabled = false;
     bool _traceMediaFrames = false;
+    bool _mediaDiagnostics = false;
     std::uint64_t _pcmChunkCount = 0;
     std::uint64_t _pcmBytes = 0;
+    AudioTimelineDebugWindow _audioTimelineDebug;
     AdtsParser _parser;
     WasapiRenderer _wasapi;
     AacMftDecoder _decoder;

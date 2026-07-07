@@ -39,6 +39,11 @@ enum class HidSilentAudioPolicy {
     Recover,
 };
 
+enum class HidAvSyncMode {
+    Independent,
+    AudioMaster,
+};
+
 struct HidAppOptions {
     std::wstring path;
     std::wstring serial;
@@ -63,11 +68,13 @@ struct HidAppOptions {
     UINT32 audioDelayMs = 250;
     UINT32 renderFpsCap = 25;
     HidSilentAudioPolicy silentAudioPolicy = HidSilentAudioPolicy::Observe;
+    HidAvSyncMode avSyncMode = HidAvSyncMode::Independent;
     bool enableVideo = true;
     bool enableAudio = true;
     bool startMuted = true;
     bool enableOverlay = true;
     bool debugUi = false;
+    bool mediaDiagnostics = false;
     bool autoKeyframeOnDrop = true;
     HidH264FeedMode h264FeedMode = HidH264FeedMode::StreamChunk;
 };

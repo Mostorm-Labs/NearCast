@@ -1,5 +1,7 @@
 #include "media/MediaCore.h"
 
+#include "media/AudioTimeline.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -47,6 +49,17 @@ const char* FlowModeName(MediaCoreFlowMode mode)
         return "realtime";
     default:
         return "off";
+    }
+}
+
+const char* AvSyncModeName(MediaCoreAvSyncMode mode)
+{
+    switch (mode) {
+    case MediaCoreAvSyncMode::AudioMaster:
+        return "audio-master";
+    case MediaCoreAvSyncMode::Independent:
+    default:
+        return "independent";
     }
 }
 
@@ -161,6 +174,111 @@ private:
     std::uint64_t maxPendingBytes_ = kDefaultMaxPendingBytes;
 };
 
+struct AudioTimelineState {
+    static constexpr std::uint32_t kDefaultSampleRate = 48000;
+    static constexpr std::uint64_t kSamplesPerPacket = 1024;
+    static constexpr std::uint64_t kDriftWindowUs = 5ULL * 60ULL * 1000000ULL;
+
+    void reset()
+    {
+        *this = {};
+    }
+
+    void open(std::uint32_t nextStreamId, std::uint32_t nextSampleRate)
+    {
+        reset();
+        streamId = nextStreamId;
+        sampleRate = nextSampleRate == 0 ? kDefaultSampleRate : nextSampleRate;
+    }
+
+    void close(std::uint32_t closingStreamId)
+    {
+        if (streamId == closingStreamId) {
+            reset();
+        }
+    }
+
+    std::uint64_t notePacket(const axtp::StreamPayload& stream)
+    {
+        if (streamId != 0 && stream.streamId != streamId) {
+            return lastMediaUs;
+        }
+
+        if (!active) {
+            active = true;
+            streamId = stream.streamId;
+            firstSeq = stream.seqId;
+            lastSeq = stream.seqId;
+            lastExtendedSeq = 0;
+            anchorCursorUs = stream.cursor;
+            firstDriftMediaUs = stream.cursor;
+            firstDriftCursorUs = stream.cursor;
+        } else {
+            lastExtendedSeq = nearcast::media::extendSeq32(stream.seqId, lastSeq, lastExtendedSeq);
+            lastSeq = stream.seqId;
+        }
+
+        const auto ptsSamples = lastExtendedSeq * kSamplesPerPacket;
+        const auto mediaUs = anchorCursorUs + nearcast::media::samplesToUs(ptsSamples, sampleRate);
+        lastMediaUs = mediaUs;
+        lastCursorUs = stream.cursor;
+        updateDrift(mediaUs, stream.cursor);
+        return mediaUs;
+    }
+
+    std::uint64_t mediaUsFromPlaybackFrames(std::uint64_t playedFrames, std::uint32_t playbackSampleRate) const
+    {
+        if (!active) {
+            return 0;
+        }
+        return anchorCursorUs + nearcast::media::samplesToUs(
+            playedFrames,
+            playbackSampleRate == 0 ? sampleRate : playbackSampleRate);
+    }
+
+private:
+    void updateDrift(std::uint64_t mediaUs, std::uint64_t cursorUs)
+    {
+        if (!hasDriftStart ||
+            mediaUs < firstDriftMediaUs ||
+            mediaUs - firstDriftMediaUs > kDriftWindowUs) {
+            hasDriftStart = true;
+            firstDriftMediaUs = mediaUs;
+            firstDriftCursorUs = cursorUs;
+            driftValid = false;
+            driftPpm = 0.0;
+            return;
+        }
+
+        const auto mediaDeltaUs = mediaUs - firstDriftMediaUs;
+        if (mediaDeltaUs < 1000000ULL) {
+            driftValid = false;
+            driftPpm = 0.0;
+            return;
+        }
+
+        const auto cursorDeltaUs = nearcast::media::deltaU64AsI64(cursorUs, firstDriftCursorUs);
+        driftPpm = nearcast::media::driftPpm(cursorDeltaUs, mediaDeltaUs);
+        driftValid = true;
+    }
+
+public:
+    std::uint32_t streamId = 0;
+    std::uint32_t sampleRate = kDefaultSampleRate;
+    bool active = false;
+    std::uint32_t firstSeq = 0;
+    std::uint32_t lastSeq = 0;
+    std::uint64_t lastExtendedSeq = 0;
+    std::uint64_t anchorCursorUs = 0;
+    std::uint64_t lastMediaUs = 0;
+    std::uint64_t lastCursorUs = 0;
+    bool hasDriftStart = false;
+    std::uint64_t firstDriftMediaUs = 0;
+    std::uint64_t firstDriftCursorUs = 0;
+    bool driftValid = false;
+    double driftPpm = 0.0;
+};
+
 } // namespace
 
 struct MediaCore::Impl {
@@ -184,10 +302,12 @@ struct MediaCore::Impl {
             waitingForVideoKeyframe = false;
             clockMapped = false;
             stats = {};
+            stats.avSyncMode = options.avSyncMode;
             assembledVideoFrames = 0;
             lastLoggedOrphanChunks = 0;
             hasLastKeyframeTime = false;
             firstAudioChunkLogged = false;
+            audioTimeline.reset();
             decoderResetPending = false;
             catchUpRequested = false;
             catchUpRequestReason.clear();
@@ -259,11 +379,13 @@ struct MediaCore::Impl {
     {
         std::lock_guard<std::mutex> lock(mutex);
         MediaCoreStats snapshot = stats;
+        snapshot.avSyncMode = options.avSyncMode;
         snapshot.currentVideoQueueFrames = queue.size();
         snapshot.currentVideoQueueBytes = queuedVideoBytes;
         snapshot.waitingForVideoKeyframe = waitingForVideoKeyframe;
         const auto now = std::chrono::steady_clock::now();
         updateQueueTimingStatsLocked(snapshot, now);
+        updateAudioPlaybackStatsLocked(snapshot);
         if (stats.hasVideoCursor) {
             snapshot.lastVideoAgeMs = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - lastVideoTime).count());
@@ -403,6 +525,7 @@ struct MediaCore::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             options.maxVideoFrames = nextOptions.maxVideoFrames;
             options.flowMode = nextOptions.flowMode;
+            options.avSyncMode = nextOptions.avSyncMode;
             options.maxQueueLatencyMs = nextOptions.maxQueueLatencyMs;
             options.catchUpRecoveryBufferMs = nextOptions.catchUpRecoveryBufferMs;
             dropOldFramesIfNeededLocked();
@@ -410,6 +533,7 @@ struct MediaCore::Impl {
         }
         cv.notify_all();
         logLine("MediaCore flow policy updated mode=" + std::string(FlowModeName(nextOptions.flowMode)) +
+            " avSyncMode=" + std::string(AvSyncModeName(nextOptions.avSyncMode)) +
             " maxQueueLatencyMs=" + std::to_string(nextOptions.maxQueueLatencyMs) +
             " maxVideoFrames=" + std::to_string(effectiveMaxFrames) +
             " catchUpRecoveryBufferMs=" + std::to_string(nextOptions.catchUpRecoveryBufferMs));
@@ -438,6 +562,11 @@ struct MediaCore::Impl {
         } else if (info.kind == axtp::mediahost::MediaKind::Audio) {
             std::lock_guard<std::mutex> lock(mutex);
             firstAudioChunkLogged = false;
+            audioTimeline.open(info.streamId, info.sampleRate);
+            stats.audioClockStatsValid = false;
+            stats.audioClockDriftPpm = 0.0;
+            stats.lastAudioMediaUs = 0;
+            stats.hasMediaAvDelta = false;
         }
         renderer.onStreamOpened(info);
     }
@@ -462,6 +591,7 @@ struct MediaCore::Impl {
                     logFirstAudioChunk = true;
                 }
                 updateCursorStatsLocked(kind, stream.cursor);
+                updateAudioTimelineStatsLocked(stream);
             }
             if (logFirstAudioChunk) {
                 std::ostringstream out;
@@ -499,6 +629,13 @@ struct MediaCore::Impl {
     {
         if (kind == axtp::mediahost::MediaKind::Video) {
             flush();
+        } else if (kind == axtp::mediahost::MediaKind::Audio) {
+            std::lock_guard<std::mutex> lock(mutex);
+            audioTimeline.close(streamId);
+            stats.audioClockStatsValid = false;
+            stats.audioClockDriftPpm = 0.0;
+            stats.audioPlaybackClockValid = false;
+            stats.audioMasterFallback = options.avSyncMode == MediaCoreAvSyncMode::AudioMaster;
         }
         renderer.onStreamClosed(kind, streamId);
     }
@@ -514,6 +651,7 @@ struct MediaCore::Impl {
     {
         if (kind == axtp::mediahost::MediaKind::Video) {
             stats.lastVideoCursor = cursor;
+            stats.lastVideoMediaUs = cursor;
             stats.hasVideoCursor = true;
             lastVideoTime = std::chrono::steady_clock::now();
         } else {
@@ -524,7 +662,41 @@ struct MediaCore::Impl {
 
         if (stats.hasVideoCursor && stats.hasAudioCursor) {
             stats.lastAvDeltaUs = CursorDeltaUs(stats.lastVideoCursor, stats.lastAudioCursor);
+            stats.latestPacketAvDeltaUs = stats.lastAvDeltaUs;
             stats.hasAvDelta = true;
+            stats.hasLatestPacketAvDelta = true;
+        }
+    }
+
+    void updateAudioTimelineStatsLocked(const axtp::StreamPayload& stream)
+    {
+        const auto mediaUs = audioTimeline.notePacket(stream);
+        stats.lastAudioMediaUs = mediaUs;
+        stats.audioClockStatsValid = audioTimeline.driftValid;
+        stats.audioClockDriftPpm = audioTimeline.driftPpm;
+        if (stats.hasVideoCursor) {
+            stats.mediaAvDeltaUs = CursorDeltaUs(stats.lastVideoMediaUs, stats.lastAudioMediaUs);
+            stats.hasMediaAvDelta = true;
+        }
+    }
+
+    void updateAudioPlaybackStatsLocked(MediaCoreStats& snapshot) const
+    {
+        const auto playback = renderer.audioPlaybackClockStats();
+        snapshot.audioPlaybackClockValid = playback.valid && audioTimeline.active;
+        snapshot.audioMasterFallback =
+            options.avSyncMode == MediaCoreAvSyncMode::AudioMaster &&
+            !snapshot.audioPlaybackClockValid;
+        if (!snapshot.audioPlaybackClockValid) {
+            return;
+        }
+
+        snapshot.audioPlaybackMediaUs =
+            audioTimeline.mediaUsFromPlaybackFrames(playback.playedFramesEstimate, playback.sampleRate);
+        if (options.avSyncMode == MediaCoreAvSyncMode::AudioMaster && snapshot.hasVideoCursor) {
+            snapshot.mediaAvDeltaUs =
+                CursorDeltaUs(snapshot.lastVideoMediaUs, snapshot.audioPlaybackMediaUs);
+            snapshot.hasMediaAvDelta = true;
         }
     }
 
@@ -744,6 +916,35 @@ struct MediaCore::Impl {
         return baseTime + std::chrono::microseconds(CursorDeltaUs(cursor, baseCursor));
     }
 
+    struct VideoTiming {
+        std::chrono::steady_clock::time_point target;
+        bool audioMaster = false;
+        bool fallback = false;
+        std::int64_t mediaDeltaUs = 0;
+    };
+
+    VideoTiming videoTimingLocked(std::uint64_t cursor, std::chrono::steady_clock::time_point now) const
+    {
+        VideoTiming timing;
+        timing.target = targetTimeLocked(cursor);
+        if (options.avSyncMode != MediaCoreAvSyncMode::AudioMaster) {
+            return timing;
+        }
+
+        const auto playback = renderer.audioPlaybackClockStats();
+        if (!playback.valid || !audioTimeline.active) {
+            timing.fallback = true;
+            return timing;
+        }
+
+        const auto audioMediaUs =
+            audioTimeline.mediaUsFromPlaybackFrames(playback.playedFramesEstimate, playback.sampleRate);
+        timing.mediaDeltaUs = CursorDeltaUs(cursor, audioMediaUs);
+        timing.target = now + std::chrono::microseconds(timing.mediaDeltaUs);
+        timing.audioMaster = true;
+        return timing;
+    }
+
     static std::uint64_t DurationMs(std::chrono::steady_clock::duration duration)
     {
         if (duration <= std::chrono::steady_clock::duration::zero()) {
@@ -770,7 +971,8 @@ struct MediaCore::Impl {
         if (queue.empty() || !clockMapped) {
             return 0;
         }
-        const auto target = targetTimeLocked(queue.front().stream.cursor);
+        const auto timing = videoTimingLocked(queue.front().stream.cursor, now);
+        const auto target = timing.target;
         if (now <= target) {
             return 0;
         }
@@ -969,7 +1171,19 @@ struct MediaCore::Impl {
                         continue;
                     }
 
-                    const auto target = targetTimeLocked(queue.front().stream.cursor);
+                    const auto timing = videoTimingLocked(queue.front().stream.cursor, now);
+                    stats.audioMasterFallback = timing.fallback;
+                    if (timing.audioMaster) {
+                        stats.audioPlaybackClockValid = true;
+                        stats.mediaAvDeltaUs = timing.mediaDeltaUs;
+                        stats.hasMediaAvDelta = true;
+                        const auto playback = renderer.audioPlaybackClockStats();
+                        stats.audioPlaybackMediaUs =
+                            audioTimeline.mediaUsFromPlaybackFrames(
+                                playback.playedFramesEstimate,
+                                playback.sampleRate);
+                    }
+                    const auto target = timing.target;
                     if (now > target + std::chrono::milliseconds(options.lateDropMs)) {
                         const auto lateByMs = static_cast<std::uint64_t>(
                             std::chrono::duration_cast<std::chrono::milliseconds>(now - target).count());
@@ -1039,6 +1253,7 @@ struct MediaCore::Impl {
     std::deque<QueuedFrame> queue;
     std::uint64_t queuedVideoBytes = 0;
     CursorH264Assembler videoAssembler;
+    AudioTimelineState audioTimeline;
     std::uint64_t assembledVideoFrames = 0;
     std::uint64_t lastLoggedOrphanChunks = 0;
     bool waitingForVideoKeyframe = false;

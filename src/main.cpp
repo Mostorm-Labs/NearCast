@@ -99,6 +99,19 @@ HidSilentAudioPolicy ParseHidSilentAudioPolicyOrKeep(
     return current;
 }
 
+HidAvSyncMode ParseHidAvSyncModeOrKeep(const std::wstring& value, HidAvSyncMode current)
+{
+    if (value == L"independent") {
+        return HidAvSyncMode::Independent;
+    }
+    if (value == L"audio-master") {
+        return HidAvSyncMode::AudioMaster;
+    }
+
+    Log::Write(L"Unknown --hid-av-sync-mode value ignored: %s", value.c_str());
+    return current;
+}
+
 const wchar_t* HidFlowModeName(HidFlowMode mode)
 {
     switch (mode) {
@@ -121,6 +134,17 @@ const wchar_t* HidSilentAudioPolicyName(HidSilentAudioPolicy policy)
     case HidSilentAudioPolicy::Observe:
     default:
         return L"observe";
+    }
+}
+
+const wchar_t* HidAvSyncModeName(HidAvSyncMode mode)
+{
+    switch (mode) {
+    case HidAvSyncMode::AudioMaster:
+        return L"audio-master";
+    case HidAvSyncMode::Independent:
+    default:
+        return L"independent";
     }
 }
 
@@ -531,6 +555,8 @@ AppOptions ParseCommandLine()
         } else if (arg == L"--hid-silent-audio-policy" && i + 1 < argc) {
             options.hid.silentAudioPolicy =
                 ParseHidSilentAudioPolicyOrKeep(argv[++i], options.hid.silentAudioPolicy);
+        } else if (arg == L"--hid-av-sync-mode" && i + 1 < argc) {
+            options.hid.avSyncMode = ParseHidAvSyncModeOrKeep(argv[++i], options.hid.avSyncMode);
         } else if (arg == L"--hid-ws-port" && i + 1 < argc) {
             options.hid.websocketPort = ParseUInt32OrKeep(L"--hid-ws-port", argv[++i], options.hid.websocketPort, 65535);
         } else if (arg == L"--hid-audio-sample-rate" && i + 1 < argc) {
@@ -558,6 +584,8 @@ AppOptions ParseCommandLine()
             options.hid.startMuted = false;
         } else if (arg == L"--debug") {
             options.hid.debugUi = true;
+        } else if (arg == L"--hid-media-diagnostics") {
+            options.hid.mediaDiagnostics = true;
         } else if (arg == L"--hid-auto-keyframe-on-drop") {
             options.hid.autoKeyframeOnDrop = true;
         } else if (arg == L"--hid-no-auto-keyframe-on-drop") {
@@ -683,7 +711,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),
@@ -703,6 +731,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.timeoutMs,
             options.hid.renderFpsCap,
             HidSilentAudioPolicyName(options.hid.silentAudioPolicy),
+            HidAvSyncModeName(options.hid.avSyncMode),
+            options.hid.mediaDiagnostics ? L"enabled" : L"disabled",
             options.hid.websocketPort,
             options.hid.h264FeedMode == HidH264FeedMode::AnnexBAccessUnit ? L"annexb-access-unit" : L"stream-chunk",
             options.hid.enableVideo ? L"enabled" : L"disabled",

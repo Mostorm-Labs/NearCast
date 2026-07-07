@@ -439,6 +439,10 @@ public:
         }
     }
 
+    void setMediaDiagnostics(bool enabled) {
+        _mediaDiagnostics = enabled;
+    }
+
     void setAudioDelayMs(std::uint32_t delayMs) {
         constexpr std::uint32_t kMaxAudioDelayMs = 1000;
         const auto clamped = std::min(delayMs, kMaxAudioDelayMs);
@@ -481,6 +485,26 @@ public:
         stats.backlogActive = stats.backlogBytes != 0;
         stats.wasapiOverflowActive = _overflowActive;
         stats.wasapiOverflowDropsTotal = _overflowDropsTotal;
+        return stats;
+    }
+
+    AudioPlaybackClockStats audioPlaybackClockStats() const {
+        AudioPlaybackClockStats stats;
+        if (_audioClient == nullptr || _mixFormat == nullptr || _mixFormat->nSamplesPerSec == 0) {
+            return stats;
+        }
+
+        UINT32 padding = 0;
+        const HRESULT hr = _audioClient->GetCurrentPadding(&padding);
+        if (FAILED(hr)) {
+            return stats;
+        }
+
+        stats.valid = _started;
+        stats.submittedFrames = _submittedFrames;
+        stats.paddingFrames = padding;
+        stats.playedFramesEstimate = _submittedFrames > padding ? _submittedFrames - padding : 0;
+        stats.sampleRate = _mixFormat->nSamplesPerSec;
         return stats;
     }
 
@@ -590,6 +614,7 @@ private:
         _delayMaxObservedBufferedBytes = std::max<std::uint64_t>(
             _delayMaxObservedBufferedBytes,
             _delayBuffer.size());
+        trimDelayBufferIfNeeded(delayBytes, cursor);
         if (_delayBuffer.size() <= delayBytes) {
             return;
         }
@@ -601,15 +626,38 @@ private:
                         " bufferedBytes=" + std::to_string(_delayBuffer.size()));
         }
 
-        auto playableBytes = _delayBuffer.size() - delayBytes;
-        playableBytes -= playableBytes % blockAlign;
-        if (playableBytes != 0) {
-            const auto consumed = writePcmImmediate(_delayBuffer.data(), playableBytes, cursor);
-            if (consumed != 0) {
-                _delayBuffer.erase(_delayBuffer.begin(), _delayBuffer.begin() + consumed);
+        drainDelayBufferPlayableBytes(delayBytes, cursor);
+        trimDelayBufferIfNeeded(delayBytes, cursor);
+    }
+
+    void drainDelayBufferPlayableBytes(std::size_t delayBytes, std::uint64_t cursor) {
+        if (_mixFormat == nullptr || _mixFormat->nBlockAlign == 0) {
+            return;
+        }
+        const auto blockAlign = static_cast<std::size_t>(_mixFormat->nBlockAlign);
+        auto maxChunkBytes = maxDelayWriteChunkBytes();
+        maxChunkBytes -= maxChunkBytes % blockAlign;
+        if (maxChunkBytes == 0) {
+            return;
+        }
+
+        while (_delayBuffer.size() > delayBytes) {
+            auto playableBytes = _delayBuffer.size() - delayBytes;
+            playableBytes -= playableBytes % blockAlign;
+            if (playableBytes == 0) {
+                return;
+            }
+
+            const auto chunkBytes = std::min(playableBytes, maxChunkBytes);
+            const auto consumed = writePcmImmediate(_delayBuffer.data(), chunkBytes, cursor);
+            if (consumed == 0) {
+                return;
+            }
+            _delayBuffer.erase(_delayBuffer.begin(), _delayBuffer.begin() + consumed);
+            if (consumed < chunkBytes) {
+                return;
             }
         }
-        trimDelayBufferIfNeeded(delayBytes, cursor);
     }
 
     std::size_t writePcmImmediate(const Byte* data, std::size_t size, std::uint64_t cursor) {
@@ -660,6 +708,7 @@ private:
             requestEndpointReopenIfNeeded(hr);
             return 0;
         }
+        _submittedFrames += frames;
         if (!_started) {
             hr = _audioClient->Start();
             if (FAILED(hr)) {
@@ -697,6 +746,7 @@ private:
         _overflowActive = false;
         _overflowDropsSinceSummary = 0;
         _overflowDropsTotal = 0;
+        _submittedFrames = 0;
         _bufferFrames = 0;
     }
 
@@ -711,6 +761,10 @@ private:
     }
 
     std::size_t delayBytesForMs(std::uint32_t delayMs) const {
+        return pcmBytesForMs(delayMs);
+    }
+
+    std::size_t pcmBytesForMs(std::uint32_t delayMs) const {
         if (_mixFormat == nullptr || _mixFormat->nSamplesPerSec == 0 ||
             _mixFormat->nBlockAlign == 0) {
             return 0;
@@ -733,14 +787,16 @@ private:
         return (bytes * 1000ULL) / bytesPerSecond;
     }
 
+    std::size_t maxDelayWriteChunkBytes() const {
+        return pcmBytesForMs(kDelayWriteChunkMs);
+    }
+
     std::size_t maxDelayBufferBytes(std::size_t delayBytes) const {
-        if (_mixFormat == nullptr || _mixFormat->nSamplesPerSec == 0 ||
-            _mixFormat->nBlockAlign == 0) {
+        const auto backlogBytes = pcmBytesForMs(kDelayBacklogBudgetMs);
+        if (backlogBytes == 0) {
             return 0;
         }
-        const auto oneSecondBytes =
-            static_cast<std::size_t>(_mixFormat->nSamplesPerSec) * _mixFormat->nBlockAlign;
-        return delayBytes + oneSecondBytes;
+        return delayBytes + backlogBytes;
     }
 
     void trimDelayBufferIfNeeded(std::size_t delayBytes, std::uint64_t cursor) {
@@ -761,7 +817,7 @@ private:
         _delayBuffer.erase(_delayBuffer.begin(), _delayBuffer.begin() + dropBytes);
         ++_delayTrimDrops;
         _delayTrimmedBytes += dropBytes;
-        if (shouldLogCounter(_delayTrimDrops)) {
+        if (_mediaDiagnostics && shouldLogCounter(_delayTrimDrops)) {
             logLine(_log,
                     "WASAPI audio delay buffer trimmed dropBytes=" +
                         std::to_string(dropBytes) +
@@ -783,17 +839,19 @@ private:
             _overflowActive = true;
             _overflowStarted = now;
             _overflowLastSummary = now;
-            logLine(_log,
-                    "WASAPI render buffer full started; dropping PCM chunks"
-                    " bufferFrames=" +
-                        std::to_string(bufferFrames) +
-                        " padding=" + std::to_string(padding) +
-                        " available=" + std::to_string(available) +
-                        " frames=" + std::to_string(frames) +
-                        " cursor=" + std::to_string(cursor));
+            if (_mediaDiagnostics) {
+                logLine(_log,
+                        "WASAPI render buffer full started; dropping PCM chunks"
+                        " bufferFrames=" +
+                            std::to_string(bufferFrames) +
+                            " padding=" + std::to_string(padding) +
+                            " available=" + std::to_string(available) +
+                            " frames=" + std::to_string(frames) +
+                            " cursor=" + std::to_string(cursor));
+            }
             return;
         }
-        if (now - _overflowLastSummary >= std::chrono::seconds(5)) {
+        if (_mediaDiagnostics && now - _overflowLastSummary >= std::chrono::seconds(5)) {
             const auto activeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 now - _overflowStarted).count();
             logLine(_log,
@@ -814,12 +872,14 @@ private:
         const auto now = std::chrono::steady_clock::now();
         const auto activeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             now - _overflowStarted).count();
-        logLine(_log,
-                "WASAPI render buffer full recovered activeMs=" +
-                    std::to_string(activeMs) +
-                    " dropsSinceSummary=" +
-                    std::to_string(_overflowDropsSinceSummary) +
-                    " totalDrops=" + std::to_string(_overflowDropsTotal));
+        if (_mediaDiagnostics) {
+            logLine(_log,
+                    "WASAPI render buffer full recovered activeMs=" +
+                        std::to_string(activeMs) +
+                        " dropsSinceSummary=" +
+                        std::to_string(_overflowDropsSinceSummary) +
+                        " totalDrops=" + std::to_string(_overflowDropsTotal));
+        }
         _overflowActive = false;
         _overflowDropsSinceSummary = 0;
     }
@@ -896,6 +956,7 @@ private:
     LogFn _log;
     std::atomic_bool _muted{false};
     std::atomic_bool _endpointChangeRequested{false};
+    bool _mediaDiagnostics = false;
     std::atomic<std::uint32_t> _audioDelayMs{250};
     mutable std::mutex _delayMutex;
     bool _started = false;
@@ -910,6 +971,7 @@ private:
     bool _overflowActive = false;
     std::uint64_t _overflowDropsSinceSummary = 0;
     std::uint64_t _overflowDropsTotal = 0;
+    std::uint64_t _submittedFrames = 0;
     std::chrono::steady_clock::time_point _overflowStarted;
     std::chrono::steady_clock::time_point _overflowLastSummary;
     std::vector<Byte> _delayBuffer;
@@ -917,6 +979,8 @@ private:
     std::uint64_t _delayTrimDrops = 0;
     std::uint64_t _delayTrimmedBytes = 0;
     std::uint64_t _delayMaxObservedBufferedBytes = 0;
+    static constexpr std::uint32_t kDelayWriteChunkMs = 20;
+    static constexpr std::uint32_t kDelayBacklogBudgetMs = 250;
     PcmResampler _resampler;
     ComPtr<IMMDeviceEnumerator> _deviceEnumerator;
     ComPtr<DefaultRenderDeviceNotifier> _deviceNotifier;

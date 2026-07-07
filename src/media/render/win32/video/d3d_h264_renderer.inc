@@ -74,12 +74,14 @@ void drawReceiverIdleScreen(HDC dc, const RECT& client, std::string_view statusT
 struct D3DVideoPresentTiming {
     bool slow = false;
     bool busy = false;
+    bool busyRecovered = false;
     std::uint64_t totalMs = 0;
     std::uint64_t bltMs = 0;
     std::uint64_t presentMs = 0;
     std::uint64_t attempts = 0;
     std::uint64_t slowPresents = 0;
     std::uint64_t busySkips = 0;
+    std::uint64_t busyRecoveredPresents = 0;
 };
 
 struct H264DecoderOutputTiming {
@@ -104,9 +106,32 @@ struct H264DecoderSlowEvent {
     std::uint64_t slowDrains = 0;
 };
 
+struct D3DVideoPresenterDebugStats {
+    std::uint64_t presentAttempts = 0;
+    std::uint64_t presentBusySkips = 0;
+    std::uint64_t slowPresents = 0;
+    std::uint64_t presentBusyRecovered = 0;
+};
+
+struct H264DecoderDebugStats {
+    std::uint64_t inputCount = 0;
+    std::uint64_t outputPollCount = 0;
+    std::uint64_t outputSampleCount = 0;
+    std::uint64_t needMoreInputCount = 0;
+    std::uint64_t streamChangeCount = 0;
+    std::uint64_t notAcceptingCount = 0;
+    std::uint64_t slowProcessInputs = 0;
+    std::uint64_t slowProcessOutputs = 0;
+    std::uint64_t slowOutputDrains = 0;
+};
+
 class D3DVideoPresenter {
 public:
     explicit D3DVideoPresenter(LogFn log) : _log(std::move(log)) {}
+
+    void setMediaDiagnostics(bool enabled) {
+        _mediaDiagnostics = enabled;
+    }
 
     bool initialize(HWND hwnd) {
         std::lock_guard<std::mutex> lock(_mutex);
@@ -228,6 +253,16 @@ public:
         return _deviceManager.Get();
     }
 
+    D3DVideoPresenterDebugStats debugStats() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return D3DVideoPresenterDebugStats{
+            _presentAttempts,
+            _presentBusySkips,
+            _slowPresents,
+            _presentBusyRecovered,
+        };
+    }
+
     void resize() {
         std::lock_guard<std::mutex> lock(_mutex);
         resizeLocked();
@@ -345,6 +380,14 @@ public:
         }
         const auto swapPresentStart = std::chrono::steady_clock::now();
         hr = _swapChain->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+        bool busyRecovered = false;
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+            Sleep(1);
+            hr = _swapChain->Present(0, 0);
+            if (SUCCEEDED(hr)) {
+                busyRecovered = true;
+            }
+        }
         const auto swapPresentMs = elapsedMsSince(swapPresentStart);
         const auto totalMs = elapsedMsSince(presentStart);
         ++_presentAttempts;
@@ -354,13 +397,28 @@ public:
             timing->presentMs = swapPresentMs;
             timing->attempts = _presentAttempts;
         }
-        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+        if (busyRecovered) {
+            ++_presentBusyRecovered;
+            if (timing != nullptr) {
+                timing->busyRecovered = true;
+                timing->busyRecoveredPresents = _presentBusyRecovered;
+            }
+            if (_mediaDiagnostics && shouldLogCounter(_presentBusyRecovered)) {
+                logLine(_log,
+                        "renderer present recovered after dxgi busy recovered=" +
+                            std::to_string(_presentBusyRecovered) +
+                            " attempts=" + std::to_string(_presentAttempts) +
+                            " bltMs=" + std::to_string(bltMs) +
+                            " presentMs=" + std::to_string(swapPresentMs) +
+                            " totalMs=" + std::to_string(totalMs));
+            }
+        } else if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
             ++_presentBusySkips;
             if (timing != nullptr) {
                 timing->busy = true;
                 timing->busySkips = _presentBusySkips;
             }
-            if (shouldLogCounter(_presentBusySkips)) {
+            if (_mediaDiagnostics && shouldLogCounter(_presentBusySkips)) {
                 logLine(_log,
                         "renderer present skipped: dxgi busy skips=" +
                             std::to_string(_presentBusySkips) +
@@ -381,12 +439,14 @@ public:
                 timing->slow = true;
                 timing->slowPresents = _slowPresents;
             }
-            logLine(_log,
-                    "renderer slow present totalMs=" + std::to_string(totalMs) +
-                        " bltMs=" + std::to_string(bltMs) +
-                        " presentMs=" + std::to_string(swapPresentMs) +
-                        " slowPresents=" + std::to_string(_slowPresents) +
-                        " attempts=" + std::to_string(_presentAttempts));
+            if (_mediaDiagnostics) {
+                logLine(_log,
+                        "renderer slow present totalMs=" + std::to_string(totalMs) +
+                            " bltMs=" + std::to_string(bltMs) +
+                            " presentMs=" + std::to_string(swapPresentMs) +
+                            " slowPresents=" + std::to_string(_slowPresents) +
+                            " attempts=" + std::to_string(_presentAttempts));
+            }
         }
         return true;
     }
@@ -450,6 +510,7 @@ private:
         _outputViewHeight = 0;
         _presentAttempts = 0;
         _presentBusySkips = 0;
+        _presentBusyRecovered = 0;
         _slowPresents = 0;
     }
 
@@ -606,7 +667,9 @@ private:
     ComPtr<ID3D11RenderTargetView> _renderTargetView;
     std::uint64_t _presentAttempts = 0;
     std::uint64_t _presentBusySkips = 0;
+    std::uint64_t _presentBusyRecovered = 0;
     std::uint64_t _slowPresents = 0;
+    bool _mediaDiagnostics = false;
     static constexpr std::uint64_t kSlowPresentMs = 24;
     static constexpr std::uint64_t kSlowPresentStageMs = 16;
 };
@@ -617,6 +680,10 @@ public:
 
     void setTraceMediaFrames(bool enabled) {
         _traceMediaFrames = enabled;
+    }
+
+    void setMediaDiagnostics(bool enabled) {
+        _mediaDiagnostics = enabled;
     }
 
     void reset() {
@@ -677,6 +744,20 @@ public:
         return setOutputType();
     }
 
+    H264DecoderDebugStats debugStats() const {
+        return H264DecoderDebugStats{
+            _inputCount,
+            _outputPollCount,
+            _outputSampleCount,
+            _needMoreInputCount,
+            _streamChangeCount,
+            _notAcceptingCount,
+            _slowProcessInputs,
+            _slowProcessOutputs,
+            _slowOutputDrains,
+        };
+    }
+
     template <typename Callback, typename SlowDrainCallback>
     void processAccessUnit(const Bytes& accessUnit,
                            std::uint64_t cursor,
@@ -728,8 +809,10 @@ public:
         auto processInputMs = elapsedMsSince(processInputStart);
         if (hr == MF_E_NOTACCEPTING) {
             ++_notAcceptingCount;
-            logLine(_log,
-                    "H264 decoder input backpressure: MF_E_NOTACCEPTING, draining output");
+            if (_mediaDiagnostics) {
+                logLine(_log,
+                        "H264 decoder input backpressure: MF_E_NOTACCEPTING, draining output");
+            }
             drainOutput(cursor, onSample);
             const auto retryInputStart = std::chrono::steady_clock::now();
             hr = _decoder->ProcessInput(0, sample.Get(), 0);
@@ -741,10 +824,13 @@ public:
         }
         if (processInputMs >= kSlowDecoderStageMs) {
             ++_slowProcessInputs;
-            logLine(_log,
-                    "H264 decoder slow ProcessInput ms=" + std::to_string(processInputMs) +
-                        " bytes=" + std::to_string(accessUnit.size()) +
-                        " slowInputs=" + std::to_string(_slowProcessInputs));
+            if (_mediaDiagnostics) {
+                logLine(_log,
+                        "H264 decoder slow ProcessInput ms=" +
+                            std::to_string(processInputMs) +
+                            " bytes=" + std::to_string(accessUnit.size()) +
+                            " slowInputs=" + std::to_string(_slowProcessInputs));
+            }
         }
         if (logInput) {
             logLine(_log, "H264 decoder input accepted index=" + std::to_string(_inputCount));
@@ -754,9 +840,11 @@ public:
         const auto drainMs = elapsedMsSince(drainStart);
         if (drainMs >= kSlowDecoderDrainMs) {
             ++_slowOutputDrains;
-            logLine(_log,
-                    "H264 decoder slow output drain ms=" + std::to_string(drainMs) +
-                        " slowDrains=" + std::to_string(_slowOutputDrains));
+            if (_mediaDiagnostics) {
+                logLine(_log,
+                        "H264 decoder slow output drain ms=" + std::to_string(drainMs) +
+                            " slowDrains=" + std::to_string(_slowOutputDrains));
+            }
             H264DecoderSlowEvent event;
             event.cursor = cursor;
             event.accessUnitBytes = static_cast<std::uint64_t>(accessUnit.size());
@@ -862,11 +950,13 @@ private:
             }
             if (processOutputMs >= kSlowDecoderStageMs) {
                 ++_slowProcessOutputs;
-                logLine(_log,
-                        "H264 decoder slow ProcessOutput ms=" +
-                            std::to_string(processOutputMs) +
-                            " outputPoll=" + std::to_string(_outputPollCount) +
-                            " slowOutputs=" + std::to_string(_slowProcessOutputs));
+                if (_mediaDiagnostics) {
+                    logLine(_log,
+                            "H264 decoder slow ProcessOutput ms=" +
+                                std::to_string(processOutputMs) +
+                                " outputPoll=" + std::to_string(_outputPollCount) +
+                                " slowOutputs=" + std::to_string(_slowProcessOutputs));
+                }
             }
             if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
                 ++_needMoreInputCount;
@@ -935,6 +1025,7 @@ private:
     std::uint64_t _slowProcessOutputs = 0;
     std::uint64_t _slowOutputDrains = 0;
     bool _traceMediaFrames = false;
+    bool _mediaDiagnostics = false;
     static constexpr std::uint64_t kSlowDecoderStageMs = 16;
     static constexpr std::uint64_t kSlowDecoderDrainMs = 24;
 };

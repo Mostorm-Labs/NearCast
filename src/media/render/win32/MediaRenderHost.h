@@ -53,6 +53,7 @@ struct MediaRenderHostOptions {
     bool muteOnStreamOpen = true;
     bool allowSurfaceDoubleClickFullscreen = true;
     bool traceMediaFrames = false;
+    bool mediaDiagnostics = false;
     std::uint32_t maxVideoPresentFps = 0;
     std::uint32_t audioDelayMs = 250;
 };
@@ -78,6 +79,14 @@ struct AudioDelayBufferStats {
     bool backlogActive = false;
     bool wasapiOverflowActive = false;
     std::uint64_t wasapiOverflowDropsTotal = 0;
+};
+
+struct AudioPlaybackClockStats {
+    bool valid = false;
+    std::uint64_t submittedFrames = 0;
+    std::uint64_t paddingFrames = 0;
+    std::uint64_t playedFramesEstimate = 0;
+    std::uint32_t sampleRate = 0;
 };
 
 class NearcastVideoRenderer;
@@ -113,6 +122,7 @@ public:
     void setAudioDelayMs(std::uint32_t delayMs);
     std::uint32_t audioDelayMs() const;
     AudioDelayBufferStats audioDelayBufferStats() const;
+    AudioPlaybackClockStats audioPlaybackClockStats() const;
     void resetVideoDecoder(std::string_view reason);
 
     void onStreamOpened(const MediaStreamInfo& info);

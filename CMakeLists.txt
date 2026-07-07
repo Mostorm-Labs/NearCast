@@ -475,6 +475,17 @@ target_link_libraries(HidAxtpWebSocketControlTest PRIVATE
 
 add_test(NAME HidAxtpWebSocketControlTest COMMAND HidAxtpWebSocketControlTest)
 
+add_executable(AudioTimelineTest
+    tests/audio_timeline_test.cpp
+)
+
+target_compile_features(AudioTimelineTest PRIVATE cxx_std_17)
+target_include_directories(AudioTimelineTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+add_test(NAME AudioTimelineTest COMMAND AudioTimelineTest)
+
 add_executable(LogTest
     tests/log_test.cpp
     src/Log.cpp

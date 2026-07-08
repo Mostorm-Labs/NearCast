@@ -108,7 +108,7 @@ jobs:
                   Copy-Item -LiteralPath $sourceExe -Destination $reusedExePath -Force
                   $debuggerExePath = (Resolve-Path -LiteralPath $reusedExePath).Path
                   $shouldBuild = $false
-                  Write-Host "Reusing ControlPlane debugger exe from $previousTag: $debuggerExePath"
+                  Write-Host "Reusing ControlPlane debugger exe from ${previousTag}: $debuggerExePath"
                 } catch {
                   Write-Warning "Failed to reuse previous ControlPlane debugger exe: $($_.Exception.Message)"
                   Write-Warning "Falling back to building ControlPlane debugger."

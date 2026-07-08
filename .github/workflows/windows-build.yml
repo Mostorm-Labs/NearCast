@@ -56,6 +56,13 @@ jobs:
             }
           }
 
+      - name: Cache AirPlay dependencies
+        if: env.NEARCAST_AIRPLAY_DEPS_SHA256 != ''
+        uses: actions/cache@v4
+        with:
+          path: third_party/prebuilt/airplay
+          key: nearcast-airplay-deps-${{ runner.os }}-${{ env.NEARCAST_AIRPLAY_DEPS_SHA256 }}
+
       - name: Restore AirPlay dependencies
         run: |
           $ErrorActionPreference = "Stop"

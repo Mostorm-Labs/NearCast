@@ -122,7 +122,7 @@ I 帧保护：
 
 运行时控制：
 
-- HID render cap 默认 `maxVideoPresentFps = 25`。
+- HID render cap 默认 `maxVideoPresentFps = 0`，即 uncapped。
 - `--fps-cap <0..240>` 或 `--hid-fps-cap <0..240>` 可设置启动 cap。
 - `cast.setRenderFps` 可在运行时动态修改 HID cap。
 - `fps=0` 表示 uncapped；接受范围是 `0..240`。
@@ -133,7 +133,7 @@ I 帧保护：
 
 - 支持混合源帧率接收。
 - 支持按产品定义的 cap 渲染。
-- HID 默认 cap 是 25fps，可通过 `--fps-cap` 启动参数或 `cast.setRenderFps` 运行时修改。
+- HID 默认 cap 是 uncapped，可通过 `--fps-cap` 启动参数或 `cast.setRenderFps` 运行时修改。
 - I-frame 在队列调度和 render FPS limiter 两层都有保护。
 
 ## 4. 左上角 HID Stats Overlay 字段说明

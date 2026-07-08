@@ -65,8 +65,8 @@ struct HidAppOptions {
     UINT32 websocketPort = 7010;
     UINT32 audioSampleRate = 48000;
     UINT32 audioChannels = 1;
-    UINT32 audioDelayMs = 250;
-    UINT32 renderFpsCap = 25;
+    UINT32 audioDelayMs = 0;
+    UINT32 renderFpsCap = 0;
     HidSilentAudioPolicy silentAudioPolicy = HidSilentAudioPolicy::Observe;
     HidAvSyncMode avSyncMode = HidAvSyncMode::Independent;
     bool enableVideo = true;

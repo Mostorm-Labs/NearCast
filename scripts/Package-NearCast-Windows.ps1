@@ -289,15 +289,20 @@ Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "webview2\runtimes\win
 Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "manifest.json") -Destination (Join-Path $runtimeRoot "airplay-deps-manifest.json")
 
 if ($IncludePackageReadme) {
-    $packageReadme = @'
+$packageReadme = @'
 NearCast Windows x64 package
 
 Run:
-  nearcast.exe --log --source all --airplay-name nearcast
+  nearcast.exe --log
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug
 
 AirPlay runtime dependencies are bundled under runtime\ and are added by
-nearcast.exe at startup. Use Run-nearcast-Diagnostics.ps1 for dependency
-probing and crash dump setup.
+nearcast.exe at startup. Run-nearcast-Diagnostics.ps1 can be used for
+dependency probing and crash dump setup.
+
+Install, run, stop, and ControlPlane WebSocket debugger tools are distributed
+separately in NearCast-<version>-script-tools.zip. Extract that zip to a normal
+working directory outside C:\Program Files\NearCast.
 
 Bonjour/DNS-SD note:
   This package includes dnssd.dll when the AirPlay dependency bundle provides it.

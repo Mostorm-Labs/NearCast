@@ -116,7 +116,7 @@ switch -Regex ($command.ToLowerInvariant()) {
         $scriptArguments += $remaining
         Invoke-InstallerScript -ScriptName "Install-LatestNearCast.ps1" -ScriptArguments $scriptArguments
     }
-    '^--?help$' {
+    '^--?(h|help)$' {
         Show-Usage
         exit 0
     }

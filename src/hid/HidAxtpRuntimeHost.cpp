@@ -1840,7 +1840,7 @@ struct HidAxtpRuntimeHost::Impl {
                 {"effectivePlayback", options.enableAudio && !mediaCore.isMuted()},
                 {"audioDelayMs", mediaCore.audioDelayMs()},
                 {"supportsAudioDelay", true},
-                {"defaultAudioDelayMs", 250},
+                {"defaultAudioDelayMs", 0},
                 {"maxAudioDelayMs", 1000},
                 {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
             }},
@@ -1895,7 +1895,7 @@ struct HidAxtpRuntimeHost::Impl {
             {"audioDelayMs", mediaCore.audioDelayMs()},
             {"previousAudioDelayMs", previous},
             {"supportsAudioDelay", true},
-            {"defaultAudioDelayMs", 250},
+            {"defaultAudioDelayMs", 0},
             {"maxAudioDelayMs", kMaxAudioDelayMs},
             {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
         };

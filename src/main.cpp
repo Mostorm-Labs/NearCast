@@ -34,7 +34,7 @@ UINT32 ParseVideoFpsValue(const std::wstring& value)
 {
     wchar_t* end = nullptr;
     const unsigned long parsed = std::wcstoul(value.c_str(), &end, 10);
-    if (value.empty() || end == value.c_str() || *end != L'\0' || parsed == 0 || parsed > 240) {
+    if (value.empty() || end == value.c_str() || *end != L'\0' || parsed > 240) {
         Log::Write(L"Invalid --video-fps value ignored: %s", value.c_str());
         return 0;
     }

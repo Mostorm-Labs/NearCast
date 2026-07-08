@@ -55,7 +55,7 @@ struct MediaRenderHostOptions {
     bool traceMediaFrames = false;
     bool mediaDiagnostics = false;
     std::uint32_t maxVideoPresentFps = 0;
-    std::uint32_t audioDelayMs = 250;
+    std::uint32_t audioDelayMs = 0;
 };
 
 struct AudioDelayBufferStats {
@@ -138,7 +138,7 @@ private:
     std::atomic_bool _muted{false};
     std::atomic<OverlayMode> _overlayMode{OverlayMode::Product};
     std::atomic<std::uint32_t> _maxVideoPresentFps{0};
-    std::atomic<std::uint32_t> _audioDelayMs{250};
+    std::atomic<std::uint32_t> _audioDelayMs{0};
     bool _comInitialized = false;
     bool _mfStarted = false;
     std::unique_ptr<NearcastVideoRenderer> _video;

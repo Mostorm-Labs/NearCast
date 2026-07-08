@@ -30,6 +30,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: control-plane-ws-debugger/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Checkout build submodules
         run: |
           $ErrorActionPreference = "Stop"
@@ -76,6 +86,15 @@ jobs:
           $ErrorActionPreference = "Stop"
           ctest --test-dir build -C Release --output-on-failure
 
+      - name: Build ControlPlane WS Debugger
+        run: |
+          $ErrorActionPreference = "Stop"
+          Push-Location control-plane-ws-debugger
+          npm ci
+          npm run test
+          npx tauri build --no-bundle
+          Pop-Location
+
       - name: Package zip
         run: |
           $ErrorActionPreference = "Stop"
@@ -86,9 +105,9 @@ jobs:
             -PackageName "NearCast-${{ github.ref_name }}-windows-x64" `
             -CreateSymbolsPackage `
             -RequireAirPlayRuntime
-          .\scripts\Package-NearCast-InstallerTools.ps1 `
+          .\scripts\Package-NearCast-ScriptTools.ps1 `
             -OutputRoot dist `
-            -PackageName "NearCast-${{ github.ref_name }}-installer-tools"
+            -PackageName "NearCast-${{ github.ref_name }}-script-tools"
           .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
 
       - name: Check package docs
@@ -101,28 +120,50 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $packageRoot "Run-nearcast-Diagnostics.ps1") -PathType Leaf)) {
             throw "Run-nearcast-Diagnostics.ps1 is missing from package root."
           }
-          foreach ($installerTool in @(
+          foreach ($scriptTool in @(
             "Install-NearCast.bat",
             "Install-NearCast.ps1",
             "Install-NearCastMsi.ps1",
-            "Install-LatestNearCast.ps1"
+            "Install-LatestNearCast.ps1",
+            "Run-NearCast.bat",
+            "Stop-NearCast.bat",
+            "Stop-NearCast.ps1"
           )) {
-            if (Test-Path -LiteralPath (Join-Path $packageRoot $installerTool)) {
-              throw "Installer tool should not be packaged into NearCast install root: $installerTool"
+            if (Test-Path -LiteralPath (Join-Path $packageRoot $scriptTool)) {
+              throw "Script tool should not be packaged into NearCast install root: $scriptTool"
             }
           }
-          $toolsZip = "dist\NearCast-${{ github.ref_name }}-installer-tools.zip"
+          $toolsZip = "dist\NearCast-${{ github.ref_name }}-script-tools.zip"
           if (-not (Test-Path -LiteralPath $toolsZip -PathType Leaf)) {
-            throw "Installer tools zip is missing: $toolsZip"
+            throw "Script tools zip is missing: $toolsZip"
           }
-          $toolsInspectRoot = "dist\installer-tools-inspect"
+          $toolsInspectRoot = "dist\script-tools-inspect"
           if (Test-Path -LiteralPath $toolsInspectRoot) {
             Remove-Item -LiteralPath $toolsInspectRoot -Recurse -Force
           }
           Expand-Archive -LiteralPath $toolsZip -DestinationPath $toolsInspectRoot -Force
-          foreach ($toolsDoc in @("README.txt", "Install-NearCast-USAGE.md")) {
-            if (-not (Test-Path -LiteralPath (Join-Path $toolsInspectRoot $toolsDoc) -PathType Leaf)) {
-              throw "Installer tools doc is missing from tools zip: $toolsDoc"
+          $toolsDirectories = @(Get-ChildItem -LiteralPath $toolsInspectRoot -Directory)
+          if ($toolsDirectories.Count -ne 0) {
+            throw "Script tools zip should be flat, but directory was found: $($toolsDirectories[0].Name)"
+          }
+          foreach ($toolFile in @(
+            "Install-NearCast.bat",
+            "Install-NearCast.ps1",
+            "Install-NearCastMsi.ps1",
+            "Install-LatestNearCast.ps1",
+            "Run-NearCast.bat",
+            "Run-nearcast-Diagnostics.ps1",
+            "Stop-NearCast.bat",
+            "Stop-NearCast.ps1",
+            "NearCast ControlPlane WS Debugger.exe",
+            "README.txt",
+            "Install-NearCast-USAGE.md",
+            "Run-NearCast-USAGE.md",
+            "Stop-NearCast-USAGE.md",
+            "ControlPlane-Ws-Debugger-USAGE.md"
+          )) {
+            if (-not (Test-Path -LiteralPath (Join-Path $toolsInspectRoot $toolFile) -PathType Leaf)) {
+              throw "Script tools file is missing from tools zip: $toolFile"
             }
           }
           foreach ($removedDoc in @("docs\thread-compression.md", "docs\UXPLAY_INTEGRATION.md")) {
@@ -168,8 +209,8 @@ jobs:
             dist/NearCast-${{ github.ref_name }}-windows-x64.zip.sha256
             dist/NearCast-${{ github.ref_name }}-windows-x64-symbols.zip
             dist/NearCast-${{ github.ref_name }}-windows-x64-symbols.zip.sha256
-            dist/NearCast-${{ github.ref_name }}-installer-tools.zip
-            dist/NearCast-${{ github.ref_name }}-installer-tools.zip.sha256
+            dist/NearCast-${{ github.ref_name }}-script-tools.zip
+            dist/NearCast-${{ github.ref_name }}-script-tools.zip.sha256
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
 

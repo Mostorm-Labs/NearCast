@@ -1,0 +1,277 @@
+[CmdletBinding()]
+param(
+    [string]$OutputRoot = "dist",
+    [string]$PackageName = "NearCast-script-tools",
+    [string]$ControlPlaneDebuggerExePath = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+function Resolve-FullPath {
+    param([string]$PathValue)
+    return [System.IO.Path]::GetFullPath($PathValue)
+}
+
+function Copy-RequiredFile {
+    param(
+        [string]$Source,
+        [string]$Destination,
+        [string]$DisplayName = ""
+    )
+
+    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) {
+        if ([string]::IsNullOrWhiteSpace($DisplayName)) {
+            $DisplayName = $Source
+        }
+        throw "Required script tool file was not found: $DisplayName ($Source)"
+    }
+
+    Copy-Item -LiteralPath $Source -Destination $Destination -Force
+}
+
+function Write-ToolFile {
+    param(
+        [string]$Path,
+        [string]$Value,
+        [System.Text.Encoding]$Encoding = [System.Text.Encoding]::UTF8
+    )
+
+    [System.IO.File]::WriteAllText($Path, $Value, $Encoding)
+}
+
+$repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
+$outputRootFull = Resolve-FullPath $OutputRoot
+$toolsRoot = Join-Path $outputRootFull $PackageName
+$zipPath = Join-Path $outputRootFull ("{0}.zip" -f $PackageName)
+
+if ([string]::IsNullOrWhiteSpace($ControlPlaneDebuggerExePath)) {
+    $ControlPlaneDebuggerExePath = Join-Path $repoRoot "control-plane-ws-debugger\src-tauri\target\release\nearcast-control-plane-ws-debugger.exe"
+}
+$ControlPlaneDebuggerExePath = Resolve-FullPath $ControlPlaneDebuggerExePath
+
+if (Test-Path -LiteralPath $toolsRoot) {
+    Remove-Item -LiteralPath $toolsRoot -Recurse -Force
+}
+New-Item -ItemType Directory -Force -Path $toolsRoot | Out-Null
+New-Item -ItemType Directory -Force -Path $outputRootFull | Out-Null
+
+foreach ($file in @(
+    "Install-NearCast.bat",
+    "Install-NearCast.ps1",
+    "Install-NearCastMsi.ps1",
+    "Install-LatestNearCast.ps1",
+    "Run-NearCast.bat",
+    "Run-nearcast-Diagnostics.ps1",
+    "Stop-NearCast.bat",
+    "Stop-NearCast.ps1"
+)) {
+    Copy-RequiredFile -Source (Join-Path $repoRoot "scripts\$file") -Destination (Join-Path $toolsRoot $file)
+}
+
+Copy-RequiredFile `
+    -Source $ControlPlaneDebuggerExePath `
+    -Destination (Join-Path $toolsRoot "NearCast ControlPlane WS Debugger.exe") `
+    -DisplayName "NearCast ControlPlane WS Debugger Tauri release exe"
+
+$readme = @'
+NearCast script tools
+
+Extract this zip to a normal working directory outside the NearCast
+installation directory. Do not extract it to C:\Program Files\NearCast.
+
+Everything is intentionally placed in this folder root, so the common tools can
+be run directly:
+
+  Install-NearCast.bat -list
+  Install-NearCast.bat -latest
+  Install-NearCast.bat -version 0.1.52
+  Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi
+
+  Run-NearCast.bat -r
+  Run-NearCast.bat -d
+  Run-NearCast.bat -r -path "C:\Program Files\NearCast" --source hid
+
+  Stop-NearCast.bat
+  Stop-NearCast.bat -DryRun
+
+  "NearCast ControlPlane WS Debugger.exe"
+
+See the *-USAGE.md files for details.
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "README.txt") -Value $readme -Encoding ([System.Text.Encoding]::ASCII)
+
+$installUsage = @'
+# NearCast install tool
+
+Run these commands from a normal working directory outside
+`C:\Program Files\NearCast`.
+
+## Commands
+
+Install a local MSI file:
+
+```bat
+Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi
+```
+
+List available online versions from Mosapi:
+
+```bat
+Install-NearCast.bat -list
+Install-NearCast.bat -list -ListLimit 20
+```
+
+Download and install the latest online version:
+
+```bat
+Install-NearCast.bat -latest
+```
+
+Download and install a specific online version:
+
+```bat
+Install-NearCast.bat -version 0.1.52
+```
+
+## Output files
+
+`-latest` and `-version` download the MSI and SHA256 file to the current
+directory. The install log and result JSON are also written there.
+
+`-local` installs the MSI path you pass in. Unless you override paths with
+PowerShell arguments, it writes:
+
+```text
+nearcast-upgrade.log
+nearcast-upgrade.result.json
+```
+
+## Extra arguments
+
+Arguments after the main command are passed to the underlying PowerShell
+installer. Common examples:
+
+```bat
+Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi -Elevate
+Install-NearCast.bat -version 0.1.52 -Elevate
+Install-NearCast.bat -latest -JsonOnly
+Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi -LogPath .\install.log -ResultPath .\install.result.json
+```
+
+## Downgrade behavior
+
+If the installed NearCast version is newer than the target version, the scripts
+first close `nearcast.exe`, then quietly uninstall the installed copy through
+MSI ProductCode, and finally install the requested MSI.
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "Install-NearCast-USAGE.md") -Value $installUsage
+
+$runUsage = @'
+# NearCast run tool
+
+`Run-NearCast.bat` starts NearCast through `Run-nearcast-Diagnostics.ps1`.
+By default it launches:
+
+```text
+C:\Program Files\NearCast\nearcast.exe
+```
+
+## Commands
+
+Regular field run:
+
+```bat
+Run-NearCast.bat -r
+```
+
+Deep HID/media diagnostics:
+
+```bat
+Run-NearCast.bat -d
+```
+
+Run a specific installed, release, or debug build:
+
+```bat
+Run-NearCast.bat -r -path "C:\Program Files\NearCast"
+Run-NearCast.bat -r -path .\build\Release --source hid
+Run-NearCast.bat -d -path .\build\Debug --hid-av-sync-mode audio-master
+Run-NearCast.bat -r -path .\build\Release\nearcast.exe --source airplay
+```
+
+## Argument behavior
+
+The bat file consumes only `-r`, `-d`, `-path`, `-h`, `--help`, and `/?`.
+All other arguments are appended to the NearCast command line after the
+explicit defaults listed near the top of the bat file, so they can override a
+single option without editing the script.
+
+`-d` is `-r` plus `--debug` and `--hid-media-diagnostics`.
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "Run-NearCast-USAGE.md") -Value $runUsage
+
+$stopUsage = @'
+# NearCast stop tool
+
+`Stop-NearCast.bat` force-stops all running `nearcast.exe` processes and waits
+until they have disappeared. This is useful before installing, rebuilding, or
+testing package replacement.
+
+## Commands
+
+Stop NearCast:
+
+```bat
+Stop-NearCast.bat
+```
+
+Only list matching processes:
+
+```bat
+Stop-NearCast.bat -DryRun
+```
+
+Tune wait behavior:
+
+```bat
+Stop-NearCast.bat -TimeoutSeconds 10 -StableMilliseconds 1500
+```
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "Stop-NearCast-USAGE.md") -Value $stopUsage
+
+$controlPlaneUsage = @'
+# NearCast ControlPlane WS Debugger
+
+Run the debugger directly from this folder:
+
+```bat
+"NearCast ControlPlane WS Debugger.exe"
+```
+
+It is the Tauri desktop debugger for NearCast ControlPlane WebSocket traffic.
+The default local endpoint is:
+
+```text
+ws://127.0.0.1:7020/
+```
+
+Start NearCast with the normal local ControlPlane listener, then open the
+debugger and connect to that URL. For LAN debugging, start NearCast with
+`--control-lan` or `--control-bind 0.0.0.0 --control-port 7020`, and connect to
+the LAN URL printed by NearCast logs.
+
+Current ControlPlane LAN mode is unauthenticated. Use it only on trusted
+networks.
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "ControlPlane-Ws-Debugger-USAGE.md") -Value $controlPlaneUsage
+
+if (Test-Path -LiteralPath $zipPath) {
+    Remove-Item -LiteralPath $zipPath -Force
+}
+Compress-Archive -Path (Join-Path $toolsRoot "*") -DestinationPath $zipPath -Force
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash
+Set-Content -LiteralPath ($zipPath + ".sha256") -Value ("{0}  {1}" -f $hash, (Split-Path -Leaf $zipPath)) -Encoding ASCII
+
+Write-Host "Created $zipPath"
+Write-Host "SHA256 $hash"
+Write-Host "PackageRoot=$toolsRoot"

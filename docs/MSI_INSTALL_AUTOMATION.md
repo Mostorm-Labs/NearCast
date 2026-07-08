@@ -30,9 +30,9 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 
 如果 MSI 文件名符合 `NearCast-<version>-windows-x64.msi`，脚本会自动从文件名推断目标版本；也可以显式传 `-ExpectedVersion v0.1.51`。
 
-发布页会额外提供 `NearCast-<version>-installer-tools.zip`。它是独立安装工具包，不会被放进 NearCast 主程序安装目录。使用时把它解压到下载目录、运维工具目录或其它工作目录，不要解压到 `C:\Program Files\NearCast`。工具包中会包含 `README.txt` 和 `Install-NearCast-USAGE.md`，后者是 bat 脚本的详细使用说明。
+发布页会额外提供 `NearCast-<version>-script-tools.zip`。它是独立脚本工具包，不会被放进 NearCast 主程序安装目录。使用时把它解压到下载目录、运维工具目录或其它工作目录，不要解压到 `C:\Program Files\NearCast`。工具包采用平铺结构，根目录直接包含安装、启动、停止 bat，PowerShell helper、使用说明，以及 `NearCast ControlPlane WS Debugger.exe`。
 
-工具包里的 `Install-NearCast.bat` 封装了常用操作：
+工具包里的 `Install-NearCast.bat` 封装了常用安装操作：
 
 ```bat
 Install-NearCast.bat -local .\NearCast-0.1.51-windows-x64.msi
@@ -53,6 +53,17 @@ Install-NearCast.bat -version 0.1.52
 ```
 
 如果当前已安装的 NearCast 版本高于目标版本，脚本会先通过 MSI ProductCode 静默卸载当前版本，再安装目标 MSI。这个逻辑同时适用于 `-local`、`-latest` 和 `-version`，可用于把高版本回退到指定旧版本。
+
+同一个 script-tools 包也包含现场运行和调试入口：
+
+```bat
+Run-NearCast.bat -r
+Run-NearCast.bat -d
+Stop-NearCast.bat
+"NearCast ControlPlane WS Debugger.exe"
+```
+
+`Run-NearCast.bat` 默认启动 `C:\Program Files\NearCast\nearcast.exe`，也可以通过 `-path <目录|nearcast.exe>` 指向 release/debug 目录；`Stop-NearCast.bat` 用于强制结束所有 `nearcast.exe` 进程；ControlPlane debugger 默认连接 `ws://127.0.0.1:7020/`。
 
 ## 运维交互提权
 

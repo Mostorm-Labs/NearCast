@@ -36,10 +36,40 @@ msiexec /x $msi /qn /norestart /L*V $log
 
 ## 3. 通用诊断启动命令
 
-推荐现场优先使用诊断 launcher，它会围绕 `nearcast.exe` 设置依赖探测和 crash dump 收集：
+推荐现场优先使用发布页里的 `NearCast-vX.Y.Z-script-tools.zip`。把它解压到 `C:\Program Files\NearCast` 之外的普通工具目录后，直接运行根目录里的 bat launcher；它会围绕 `nearcast.exe` 设置依赖探测和 crash dump 收集：
+
+```bat
+.\Run-NearCast.bat -r
+.\Run-NearCast.bat -d
+```
+
+`-r` 是常规现场运行模式，等价于打开文件日志、AirPlay 诊断、取消 HID present FPS cap 并固定 AirPlay 名称。`-d` 是深度诊断模式，会在 `-r` 基础上额外打开 `--debug` 和 `--hid-media-diagnostics`，用于定位 HID 媒体时钟、WASAPI buffer、video pipeline、keyframe slow path 等问题。额外的 `nearcast.exe` 参数可以直接追加在模式后面：
+
+```bat
+.\Run-NearCast.bat -d --hid-av-sync-mode audio-master
+.\Run-NearCast.bat -r --source hid
+.\Run-NearCast.bat -r -path .\build\Release --source hid
+.\Run-NearCast.bat -d -path "C:\Program Files\NearCast" --hid-av-sync-mode audio-master
+```
+
+不传 `-path` 时，bat 会默认启动 `C:\Program Files\NearCast\nearcast.exe`。`-path` 可以指向包含 `nearcast.exe` 和 `Run-nearcast-Diagnostics.ps1` 的 release/debug 目录，也可以直接指向某个 `nearcast.exe`。bat 顶部的 `NC_*` 变量列出了常用 CLI 默认值；额外追加的 NearCast 参数会放在默认值后面传入，所以可以临时覆盖脚本默认项。
+
+bat 后面的追加参数只面向 `nearcast.exe`。如果需要使用 `-StopAfterObservation`、`-ObserveSeconds`、`-Wait` 等 PowerShell launcher 自身参数，请直接调用 `Run-nearcast-Diagnostics.ps1`。
+
+如果需要手动结束正在运行的 NearCast，例如编译或安装前释放 `nearcast.exe` 文件占用：
+
+```bat
+.\Stop-NearCast.bat
+.\Stop-NearCast.bat -DryRun
+```
+
+`Stop-NearCast.bat` 会强制结束所有 `nearcast.exe` 进程，并等待进程稳定消失；`-DryRun` 只打印匹配到的 PID、窗口标题和路径，不会停止进程。
+
+如果需要直接调用 PowerShell launcher，对应命令是：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -DebugUi -HidMediaDiagnostics --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
 ```
 
 如果直接从 release 目录启动 `nearcast.exe`，使用等价命令：
@@ -120,7 +150,7 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 默认 HID present cap：
 
 ```text
-25 fps
+0 fps (uncapped)
 ```
 
 启动时设置：
@@ -141,7 +171,7 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 .\nearcast.exe --hid-audio-delay-ms 500
 ```
 
-`--hid-audio-delay-ms <0..1000>` 设置 HID 接收端音频播放偏置，单位毫秒。默认值是 `250`，表示 WASAPI 播放前会先在 NearCast 本地 FIFO 中保留约 250ms PCM 数据，让音频相对视频晚一点输出，用于补偿“音频天然更快、视频编码/解码/渲染更慢”的场景。
+`--hid-audio-delay-ms <0..1000>` 设置 HID 接收端音频播放偏置，单位毫秒。默认值是 `0`，表示不额外缓存音频；需要让音频相对视频晚一点输出时，可以显式设置为 `250` 或其它现场验证值。
 
 这个参数只影响 HID runtime 的接收端播放，不会改变下位机编码时间戳，也不会影响 AirPlay/UxPlay 音频路径。`0` 表示不额外缓存音频；`1000` 是当前协议和实现允许的最大值。设置过大时会增加音频可感知延迟，设置过小时可能仍会听到音频领先视频。
 
@@ -318,12 +348,14 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 
 ```powershell
 .\nearcast.exe --debug
+.\nearcast.exe --hid-media-diagnostics
 .\nearcast.exe --hid-ws-port 7010
 .\nearcast.exe --hid-ws-port 0
 .\nearcast.exe --hid-no-auto-keyframe-on-drop
 ```
 
 - `--debug` 保持 HID render/debug UI 可见，并提高诊断输出频率。
+- `--hid-media-diagnostics` 打开 HID 媒体深度定位日志，包括音频 timeline、WASAPI full/trim、视频 pipeline、DXGI busy/slow present、keyframe slow path 和 runtime cursor window 细节。默认关闭，推荐通过 `Run-NearCast.bat -d` 使用。
 - `--hid-ws-port 7010` 打开旧 HID AXTP media bridge，仅监听 localhost。
 - `--hid-ws-port 0` 关闭旧 HID WebSocket 端口。
 - `--hid-no-auto-keyframe-on-drop` 关闭 drop burst 后的 best-effort keyframe recovery request。

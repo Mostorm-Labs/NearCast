@@ -301,9 +301,9 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
   "enabled": false,
   "muted": false,
   "effectivePlayback": false,
-  "audioDelayMs": 250,
+  "audioDelayMs": 0,
   "supportsAudioDelay": true,
-  "defaultAudioDelayMs": 250,
+  "defaultAudioDelayMs": 0,
   "maxAudioDelayMs": 1000
 }
 ```
@@ -325,7 +325,7 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
   "enabled": true,
   "muted": false,
   "effectivePlayback": true,
-  "audioDelayMs": 250
+  "audioDelayMs": 0
 }
 ```
 
@@ -346,13 +346,13 @@ AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP respon
   "enabled": true,
   "muted": true,
   "effectivePlayback": false,
-  "audioDelayMs": 250
+  "audioDelayMs": 0
 }
 ```
 
 ### 6.4 `cast.setAudioDelay`
 
-`CastSetAudioDelayParams` required 字段是 `audioDelayMs`，范围是 `0..1000`，单位毫秒。`0` 表示不额外延迟音频；默认值是 `250`，用于让接收端音频播放相对视频保留一个可调偏置。
+`CastSetAudioDelayParams` required 字段是 `audioDelayMs`，范围是 `0..1000`，单位毫秒。`0` 表示不额外延迟音频；默认值是 `0`。如需让接收端音频播放相对视频保留一个可调偏置，可以显式设置为 `250` 或其它现场验证值。
 
 ```json
 {
@@ -371,7 +371,7 @@ NearCast 当前在 HID runtime 中支持该方法，调用后会立即更新当�
   "effectivePlayback": true,
   "audioDelayMs": 250,
   "supportsAudioDelay": true,
-  "defaultAudioDelayMs": 250,
+  "defaultAudioDelayMs": 0,
   "maxAudioDelayMs": 1000
 }
 ```
@@ -755,7 +755,7 @@ Invoke-Cast "cast.getFlowControlState" @{ source="hid" }
 实际结果：
 
 - `hello.d.axtpVersion` 返回 `0.11.0`。
-- 默认初始 `targetRenderFps=25`；若启动时传入 `--fps-cap 30`，初始快照应为 `30`。
+- 默认初始 `targetRenderFps=0`，表示取消 present FPS cap；若启动时传入 `--fps-cap 30`，初始快照应为 `30`。
 - `cast.setRenderFps({"source":"hid","fps":10})` 返回 `status.code=0`，响应 `targetRenderFps=10`。
 - 随后的 `cast.getFlowControlState({"source":"hid"})` 返回 `targetRenderFps=10`。
 - `fps=0` 返回 `status.code=0`，响应 `targetRenderFps=0`，表示取消 present FPS cap。

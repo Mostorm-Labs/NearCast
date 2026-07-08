@@ -50,16 +50,41 @@ jobs:
             Write-Warning "Current ref '$currentTag' is not a simple vX.Y.Z tag; building ControlPlane debugger."
           } else {
             $currentVersion = [System.Version]::Parse($currentTag.TrimStart("v"))
-            $previousTag = git tag --list "v*" |
+            $previousTags = @(git tag --list "v*" |
               Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } |
               Where-Object { [System.Version]::Parse($_.TrimStart("v")) -lt $currentVersion } |
               Sort-Object { [System.Version]::Parse($_.TrimStart("v")) } -Descending |
-              Select-Object -First 1
+              Select-Object)
+            $previousTag = ""
+            $previousAssetName = ""
+
+            foreach ($candidateTag in $previousTags) {
+              $candidateAssetName = "NearCast-$candidateTag-script-tools.zip"
+              $previousErrorActionPreference = $ErrorActionPreference
+              $ErrorActionPreference = "Continue"
+              $releaseAssets = @(gh release view $candidateTag `
+                --repo "${{ github.repository }}" `
+                --json assets `
+                --jq ".assets[].name" 2>$null)
+              $releaseViewExitCode = $LASTEXITCODE
+              $ErrorActionPreference = $previousErrorActionPreference
+              if ($releaseViewExitCode -ne 0) {
+                Write-Warning "Skipping $candidateTag because its GitHub release is unavailable."
+                $global:LASTEXITCODE = 0
+                continue
+              }
+              if ($releaseAssets -contains $candidateAssetName) {
+                $previousTag = $candidateTag
+                $previousAssetName = $candidateAssetName
+                break
+              }
+              Write-Warning "Skipping $candidateTag because $candidateAssetName is not available."
+            }
 
             if ([string]::IsNullOrWhiteSpace($previousTag)) {
-              Write-Host "No previous release tag found; building ControlPlane debugger."
+              Write-Host "No previous release with a script-tools asset found; building ControlPlane debugger."
             } else {
-              Write-Host "Previous release tag: $previousTag"
+              Write-Host "Previous reusable release tag: $previousTag"
               $debuggerInputs = @(
                 "control-plane-ws-debugger/index.html",
                 "control-plane-ws-debugger/package.json",
@@ -77,7 +102,7 @@ jobs:
               } else {
                 Write-Host "ControlPlane debugger inputs are unchanged since $previousTag; trying to reuse previous release exe."
                 try {
-                  $assetName = "NearCast-$previousTag-script-tools.zip"
+                  $assetName = $previousAssetName
                   $downloadRoot = "dist\previous-script-tools-download"
                   $inspectRoot = "dist\previous-script-tools"
                   if (Test-Path -LiteralPath $downloadRoot) {
@@ -88,10 +113,17 @@ jobs:
                   }
                   New-Item -ItemType Directory -Force -Path $downloadRoot | Out-Null
 
+                  $previousErrorActionPreference = $ErrorActionPreference
+                  $ErrorActionPreference = "Continue"
                   gh release download $previousTag `
                     --repo "${{ github.repository }}" `
                     --pattern $assetName `
                     --dir $downloadRoot
+                  $releaseDownloadExitCode = $LASTEXITCODE
+                  $ErrorActionPreference = $previousErrorActionPreference
+                  if ($releaseDownloadExitCode -ne 0) {
+                    throw "Previous script-tools asset download failed: $assetName"
+                  }
 
                   $assetPath = Join-Path $downloadRoot $assetName
                   if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
@@ -114,6 +146,7 @@ jobs:
                   Write-Warning "Falling back to building ControlPlane debugger."
                   $shouldBuild = $true
                   $debuggerExePath = $defaultDebuggerExePath
+                  $global:LASTEXITCODE = 0
                 }
               }
             }

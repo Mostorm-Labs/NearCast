@@ -391,7 +391,7 @@ NearCast 当前在 HID runtime 中支持该方法，调用后会立即更新当�
 }
 ```
 
-可选字段包括 `pinCode`、`pinDisplay`、`generatedBy`、`visibility`、`expiresAt`、`redactionRequired`、`changedFields`、`updatedAt`、`redacted`。明文 PIN 只有在授权且可见性允许时返回。
+可选字段包括 `pinCode`、`pinDisplay`、`generatedBy`、`visibility`、`expiresAt`、`redactionRequired`、`changedFields`、`updatedAt`、`redacted`。`cast.getPinCodeConfig` 和 `cast.getStatus` 默认不返回明文 PIN；显式 `includeSensitive=true` 时才会返回。事件路径中，`cast.pinCodeRequired` 和 `cast.pinCodeChanged` 可以携带明文 `pinCode`，客户端必须按 `redactionRequired=true` 处理日志和 UI 脱敏。
 
 ### 7.2 `cast.setPinCodeConfig`
 
@@ -582,8 +582,8 @@ AirPlay 与 UVC 当前不使用 HID MediaCore flow policy，调用时返回 AXTP
 | `cast.sessionStopped` | `0x1604` | `CastSessionStoppedEvent` | `receiverPhase` |
 | `cast.sessionFailed` | `0x1605` | `CastSessionFailedEvent` | `receiverPhase` |
 | `cast.audioChanged` | `0x1606` | `CastAudioChangedEvent` | `changedFields`, `state` |
-| `cast.pinCodeChanged` | `0x1607` | `CastPinCodeChangedEvent` | `changedFields`, `config` |
-| `cast.pinCodeRequired` | `0x1608` | `CastPinCodeRequiredEvent` | 无 |
+| `cast.pinCodeChanged` | `0x1607` | `CastPinCodeChangedEvent` | `changedFields`, `config`；可带 `pinCode` |
+| `cast.pinCodeRequired` | `0x1608` | `CastPinCodeRequiredEvent` | `config`, `pinCode` |
 | `cast.pinCodeAuthFailed` | `0x1609` | `CastPinCodeAuthFailedEvent` | 无 |
 | `cast.windowChanged` | `0x160A` | `CastWindowChangedEvent` | `changedFields`, `state` |
 | `cast.backendChanged` | `0x160B` | `CastBackendChangedEvent` | `changedFields`, `state` |
@@ -618,11 +618,12 @@ AirPlay 与 UVC 当前不使用 HID MediaCore flow policy，调用时返回 AXTP
 `cast.statusChanged` 旧方案把热插拔、会话变化、PIN、窗口、音频、backend、流控统计都塞进一个聚合快照事件，维护成本高，也让 `changedSections` 很难保证准确。新方案中：
 
 - HID/设备热插拔影响 backend/session 时，用 `cast.backendChanged`、`cast.sessionStateChanged` 或 `cast.sessionStopped`。
-- AirPlay PIN 弹窗用 `cast.pinCodeRequired`，PIN 配置变化用 `cast.pinCodeChanged`。
+- AirPlay PIN 弹窗用 `cast.pinCodeRequired`，事件会携带当前可输入的明文 `pinCode`；PIN 值或配置变化用 `cast.pinCodeChanged`，也可以携带新的明文 `pinCode`。
 - 投屏开始/停止用 `cast.sessionStarted` / `cast.sessionStopped`。
 - 窗口变化用 `cast.windowChanged`。
 - 音频变化用 `cast.audioChanged`。
 - 流控低频统计或策略变化用 `cast.flowControlChanged`。
+- `cast.audioChanged`、`cast.windowChanged`、`cast.backendChanged`、`cast.flowControlChanged` 不是 AirPlay 专属，HID 投屏也会使用；ControlPlane 不应因为 active source 从 AirPlay 切回 HID fallback 或从空闲切到 AirPlay 而批量发送这些事件，只有同一 active source 内的真实 feature 状态变化才发送。
 - 客户端需要重新同步世界状态时调用 `cast.getStatus`，而不是等待一个大而全的 status event。
 
 ## 12. 兼容与迁移

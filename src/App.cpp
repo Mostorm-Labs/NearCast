@@ -1077,6 +1077,20 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         }
         if (airPlayHost_) {
             airPlayHost_->SetStatusChangedCallback(notifyControl);
+            airPlayHost_->SetControlEventCallback([this](std::wstring_view eventName, nlohmann::json data) {
+                if (!controlPlane_) {
+                    return;
+                }
+                std::uint32_t eventId = 0;
+                if (eventName == L"cast.pinCodeRequired") {
+                    eventId = nearcast::control::kCastPinCodeRequired;
+                } else if (eventName == L"cast.pinCodeChanged") {
+                    eventId = nearcast::control::kCastPinCodeChanged;
+                } else {
+                    return;
+                }
+                controlPlane_->QueueEvent(eventId, std::move(data));
+            });
         }
 
         auto activeSource = [this]() {

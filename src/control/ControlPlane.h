@@ -90,6 +90,7 @@ public:
     HRESULT Start(std::uint16_t port, std::string bindAddress, ControlPlaneServices services);
     void Stop();
     void NotifyStatusChanged();
+    void QueueEvent(std::uint32_t eventId, nlohmann::json data);
     std::uint16_t LocalPort() const;
 
 private:

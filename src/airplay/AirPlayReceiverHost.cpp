@@ -286,8 +286,25 @@ bool AirPlayReceiverHost::RuntimeRunningLocked() const
 
 void AirPlayReceiverHost::NotifyStatusChanged() const
 {
-    if (statusChanged_) {
-        statusChanged_();
+    StatusChangedCallback callback;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        callback = statusChanged_;
+    }
+    if (callback) {
+        callback();
+    }
+}
+
+void AirPlayReceiverHost::QueueControlEvent(std::wstring_view eventName, nlohmann::json data)
+{
+    ControlEventCallback callback;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        callback = controlEvent_;
+    }
+    if (callback) {
+        callback(eventName, std::move(data));
     }
 }
 
@@ -360,6 +377,12 @@ void AirPlayReceiverHost::SetStatusChangedCallback(StatusChangedCallback callbac
 {
     std::lock_guard<std::mutex> lock(mutex_);
     statusChanged_ = std::move(callback);
+}
+
+void AirPlayReceiverHost::SetControlEventCallback(ControlEventCallback callback)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    controlEvent_ = std::move(callback);
 }
 
 HRESULT AirPlayReceiverHost::ForceStopForPrivacy(std::wstring_view reason)
@@ -748,6 +771,20 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
             receiverPhase_ = L"authenticating";
             sessionState_ = L"waitingForPassword";
         }
+        nlohmann::json data = {
+            {"config", PinCodeConfig(true)},
+            {"visibility", pinCode.empty() ? "hidden" : "both"},
+            {"redactionRequired", true},
+            {"source", {{"protocol", "airplay"}}},
+        };
+        if (!pinCode.empty()) {
+            data["pinCode"] = pinCode;
+        }
+        const std::string reason = payload.value("reason", std::string());
+        if (!reason.empty()) {
+            data["reason"] = reason;
+        }
+        QueueControlEvent(eventName, std::move(data));
         NotifyStatusChanged();
         return;
     }
@@ -760,6 +797,20 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
             pinVisible_ = false;
             pinRequired_ = true;
         }
+        nlohmann::json data = {
+            {"changedFields", nlohmann::json::array({"pinCode"})},
+            {"config", PinCodeConfig(true)},
+            {"redactionRequired", true},
+            {"source", {{"protocol", "airplay"}}},
+        };
+        if (!pinCode.empty()) {
+            data["pinCode"] = pinCode;
+        }
+        const std::string source = payload.value("source", std::string());
+        if (!source.empty()) {
+            data["generatedBy"] = source;
+        }
+        QueueControlEvent(eventName, std::move(data));
         NotifyStatusChanged();
         return;
     }

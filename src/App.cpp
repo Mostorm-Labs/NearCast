@@ -828,9 +828,9 @@ nlohmann::json NormalizeAudioState(const nlohmann::json& raw)
         {"enabled", enabled},
         {"muted", muted},
         {"effectivePlayback", effectivePlayback},
-        {"audioDelayMs", JsonU32(raw, "audioDelayMs", supportsAudioDelay ? 250 : 0)},
+        {"audioDelayMs", JsonU32(raw, "audioDelayMs", 0)},
         {"supportsAudioDelay", supportsAudioDelay},
-        {"defaultAudioDelayMs", JsonU32(raw, "defaultAudioDelayMs", supportsAudioDelay ? 250 : 0)},
+        {"defaultAudioDelayMs", JsonU32(raw, "defaultAudioDelayMs", 0)},
         {"maxAudioDelayMs", JsonU32(raw, "maxAudioDelayMs", supportsAudioDelay ? 1000 : 0)},
     };
 }

@@ -1,0 +1,283 @@
+@echo off
+setlocal EnableExtensions
+
+rem ---------------------------------------------------------------------------
+rem NearCast field launcher
+rem
+rem Edit the defaults below when you need a repeatable local launch profile.
+rem Extra arguments passed after -r/-d are appended last, so they can override
+rem these defaults without editing this file.
+rem ---------------------------------------------------------------------------
+
+set "DEFAULT_INSTALL_DIR=C:\Program Files\NearCast"
+
+rem General/source defaults.
+set "NC_SOURCE=all"
+set "NC_UVC_MATCH="
+set "NC_UAC_MATCH="
+set "NC_VIDEO_BACKEND=source-reader"
+set "NC_VIDEO_FORMAT=h264"
+set "NC_VIDEO_FPS=0"
+set "NC_CONTROL_BIND=127.0.0.1"
+set "NC_CONTROL_PORT=7020"
+set "NC_PREVIEW_SINK=default"
+set "NC_ENABLE_LOG=1"
+
+rem HID defaults.
+set "NC_HID_PATH="
+set "NC_HID_SERIAL="
+set "NC_HID_DUMP_DIR="
+set "NC_HID_VID=0x0581"
+set "NC_HID_PID=0x2581"
+set "NC_HID_USAGE_PAGE=0x0081"
+set "NC_HID_USAGE=0"
+set "NC_HID_REPORT_ID=0x05"
+set "NC_HID_INPUT_REPORT_SIZE=0"
+set "NC_HID_OUTPUT_REPORT_SIZE=0"
+set "NC_HID_READ_BUFFER_SIZE=4096"
+set "NC_HID_MAX_REPORTS_PER_POLL=32"
+set "NC_HID_MAX_VIDEO_FRAMES=0"
+set "NC_HID_FLOW_MODE=conservative"
+set "NC_HID_MAX_QUEUE_LATENCY_MS=1000"
+set "NC_HID_CATCH_UP_RECOVERY_BUFFER_MS=30"
+set "NC_HID_TIMEOUT_MS=5000"
+set "NC_HID_FPS_CAP=0"
+set "NC_HID_SILENT_AUDIO_POLICY=observe"
+set "NC_HID_AV_SYNC_MODE=independent"
+set "NC_HID_WS_PORT=7010"
+set "NC_HID_AUDIO_SAMPLE_RATE=48000"
+set "NC_HID_AUDIO_CHANNELS=1"
+set "NC_HID_AUDIO_DELAY_MS=0"
+set "NC_HID_H264_FEED_MODE=stream-chunk"
+set "NC_HID_MUTED=1"
+set "NC_HID_AUTO_KEYFRAME_ON_DROP=1"
+
+rem AirPlay defaults.
+set "NC_AIRPLAY_NAME=nearcast"
+set "NC_AIRPLAY_PIN="
+set "NC_AIRPLAY_PASSWORD="
+set "NC_AIRPLAY_VIDEO_SINK=d3d11videosink"
+set "NC_AIRPLAY_WS_PORT=0"
+set "NC_AIRPLAY_DEBUG=1"
+set "NC_AIRPLAY_TRACE_PACKETS=0"
+
+set "MODE=release"
+set "TARGET_PATH="
+set "ARGS_FILE="
+set "USER_ARGS_FILE=%TEMP%\nearcast-run-user-args-%RANDOM%-%RANDOM%-%RANDOM%-%RANDOM%.txt"
+if exist "%USER_ARGS_FILE%" del /q "%USER_ARGS_FILE%" >nul 2>nul
+
+if "%~1"=="" goto :run
+
+:parse_args
+if "%~1"=="" goto :run
+if /I "%~1"=="-h" goto :help
+if /I "%~1"=="--help" goto :help
+if /I "%~1"=="/?" goto :help
+if /I "%~1"=="-r" (
+    set "MODE=release"
+    shift
+    goto :parse_args
+)
+if /I "%~1"=="-d" (
+    set "MODE=debug"
+    shift
+    goto :parse_args
+)
+if /I "%~1"=="-path" (
+    if "%~2"=="" (
+        echo Missing value for -path.
+        exit /b 1
+    )
+    set "TARGET_PATH=%~2"
+    shift
+    shift
+    goto :parse_args
+)
+if /I "%~1"=="--path" (
+    if "%~2"=="" (
+        echo Missing value for --path.
+        exit /b 1
+    )
+    set "TARGET_PATH=%~2"
+    shift
+    shift
+    goto :parse_args
+)
+
+call :append_user_arg "%~1"
+shift
+goto :parse_args
+
+:run
+call :resolve_target
+if errorlevel 1 exit /b %ERRORLEVEL%
+call :resolve_launcher
+if errorlevel 1 exit /b %ERRORLEVEL%
+call :prepare_args_file
+if errorlevel 1 exit /b %ERRORLEVEL%
+call :build_default_args
+if errorlevel 1 exit /b %ERRORLEVEL%
+if exist "%USER_ARGS_FILE%" type "%USER_ARGS_FILE%" >> "%ARGS_FILE%"
+
+set "PS_LAUNCHER_ARGS="
+if /I "%MODE%"=="debug" (
+    set "PS_LAUNCHER_ARGS=-DebugUi -HidMediaDiagnostics"
+)
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "%LAUNCHER%" %PS_LAUNCHER_ARGS% -ExePath "%EXE_PATH%" -AppArgsFile "%ARGS_FILE%"
+set "LAUNCH_EXIT=%ERRORLEVEL%"
+if exist "%ARGS_FILE%" del /q "%ARGS_FILE%" >nul 2>nul
+if exist "%USER_ARGS_FILE%" del /q "%USER_ARGS_FILE%" >nul 2>nul
+exit /b %LAUNCH_EXIT%
+
+:resolve_target
+set "SCRIPT_DIR=%~dp0"
+if "%TARGET_PATH%"=="" (
+    set "TARGET_PATH=%DEFAULT_INSTALL_DIR%"
+)
+
+if exist "%TARGET_PATH%\" (
+    set "TARGET_DIR=%TARGET_PATH%"
+    set "EXE_PATH=%TARGET_PATH%\nearcast.exe"
+    goto :target_resolved
+)
+
+for %%I in ("%TARGET_PATH%") do set "TARGET_EXT=%%~xI"
+if /I "%TARGET_EXT%"==".exe" (
+    set "EXE_PATH=%TARGET_PATH%"
+    for %%I in ("%TARGET_PATH%") do set "TARGET_DIR=%%~dpI"
+    goto :target_resolved
+)
+
+if exist "%TARGET_PATH%" (
+    set "EXE_PATH=%TARGET_PATH%"
+    for %%I in ("%TARGET_PATH%") do set "TARGET_DIR=%%~dpI"
+    goto :target_resolved
+)
+
+set "TARGET_DIR=%TARGET_PATH%"
+set "EXE_PATH=%TARGET_PATH%\nearcast.exe"
+
+:target_resolved
+if not exist "%EXE_PATH%" (
+    echo nearcast.exe was not found: %EXE_PATH%
+    echo Use -path ^<directory^> or -path ^<nearcast.exe^> to select a build/package.
+    exit /b 2
+)
+exit /b 0
+
+:resolve_launcher
+set "LAUNCHER=%TARGET_DIR%\Run-nearcast-Diagnostics.ps1"
+if exist "%LAUNCHER%" exit /b 0
+
+set "LAUNCHER=%SCRIPT_DIR%Run-nearcast-Diagnostics.ps1"
+if exist "%LAUNCHER%" exit /b 0
+
+set "LAUNCHER=%SCRIPT_DIR%scripts\Run-nearcast-Diagnostics.ps1"
+if exist "%LAUNCHER%" exit /b 0
+
+echo Run-nearcast-Diagnostics.ps1 was not found next to the target, next to this bat, or under scripts\.
+exit /b 2
+
+:build_default_args
+if "%NC_ENABLE_LOG%"=="1" call :append_default_flag "--log"
+call :append_default_value "--source" "%NC_SOURCE%"
+if not "%NC_UVC_MATCH%"=="" call :append_default_value "--uvc-match" "%NC_UVC_MATCH%"
+if not "%NC_UAC_MATCH%"=="" call :append_default_value "--uac-match" "%NC_UAC_MATCH%"
+call :append_default_value "--video-backend" "%NC_VIDEO_BACKEND%"
+call :append_default_value "--video-format" "%NC_VIDEO_FORMAT%"
+call :append_default_value "--video-fps" "%NC_VIDEO_FPS%"
+call :append_default_value "--control-bind" "%NC_CONTROL_BIND%"
+call :append_default_value "--control-port" "%NC_CONTROL_PORT%"
+call :append_default_value "--preview-sink" "%NC_PREVIEW_SINK%"
+
+if not "%NC_HID_PATH%"=="" call :append_default_value "--hid-path" "%NC_HID_PATH%"
+if not "%NC_HID_SERIAL%"=="" call :append_default_value "--hid-serial" "%NC_HID_SERIAL%"
+if not "%NC_HID_DUMP_DIR%"=="" call :append_default_value "--hid-dump-dir" "%NC_HID_DUMP_DIR%"
+call :append_default_value "--hid-vid" "%NC_HID_VID%"
+call :append_default_value "--hid-pid" "%NC_HID_PID%"
+call :append_default_value "--hid-usage-page" "%NC_HID_USAGE_PAGE%"
+call :append_default_value "--hid-usage" "%NC_HID_USAGE%"
+call :append_default_value "--hid-report-id" "%NC_HID_REPORT_ID%"
+call :append_default_value "--hid-input-report-size" "%NC_HID_INPUT_REPORT_SIZE%"
+call :append_default_value "--hid-output-report-size" "%NC_HID_OUTPUT_REPORT_SIZE%"
+call :append_default_value "--hid-read-buffer-size" "%NC_HID_READ_BUFFER_SIZE%"
+call :append_default_value "--hid-max-reports-per-poll" "%NC_HID_MAX_REPORTS_PER_POLL%"
+call :append_default_value "--hid-max-video-frames" "%NC_HID_MAX_VIDEO_FRAMES%"
+call :append_default_value "--hid-flow-mode" "%NC_HID_FLOW_MODE%"
+call :append_default_value "--hid-max-queue-latency-ms" "%NC_HID_MAX_QUEUE_LATENCY_MS%"
+call :append_default_value "--hid-catch-up-recovery-buffer-ms" "%NC_HID_CATCH_UP_RECOVERY_BUFFER_MS%"
+call :append_default_value "--hid-timeout-ms" "%NC_HID_TIMEOUT_MS%"
+call :append_default_value "--fps-cap" "%NC_HID_FPS_CAP%"
+call :append_default_value "--hid-silent-audio-policy" "%NC_HID_SILENT_AUDIO_POLICY%"
+call :append_default_value "--hid-av-sync-mode" "%NC_HID_AV_SYNC_MODE%"
+call :append_default_value "--hid-ws-port" "%NC_HID_WS_PORT%"
+call :append_default_value "--hid-audio-sample-rate" "%NC_HID_AUDIO_SAMPLE_RATE%"
+call :append_default_value "--hid-audio-channels" "%NC_HID_AUDIO_CHANNELS%"
+call :append_default_value "--hid-audio-delay-ms" "%NC_HID_AUDIO_DELAY_MS%"
+call :append_default_value "--hid-h264-feed-mode" "%NC_HID_H264_FEED_MODE%"
+if "%NC_HID_MUTED%"=="1" call :append_default_flag "--hid-muted"
+if "%NC_HID_AUTO_KEYFRAME_ON_DROP%"=="1" call :append_default_flag "--hid-auto-keyframe-on-drop"
+
+call :append_default_value "--airplay-name" "%NC_AIRPLAY_NAME%"
+if not "%NC_AIRPLAY_PIN%"=="" call :append_default_value "--airplay-pin" "%NC_AIRPLAY_PIN%"
+if not "%NC_AIRPLAY_PASSWORD%"=="" call :append_default_value "--airplay-password" "%NC_AIRPLAY_PASSWORD%"
+call :append_default_value "--airplay-video-sink" "%NC_AIRPLAY_VIDEO_SINK%"
+call :append_default_value "--airplay-ws-port" "%NC_AIRPLAY_WS_PORT%"
+if "%NC_AIRPLAY_DEBUG%"=="1" call :append_default_flag "--airplay-debug"
+if "%NC_AIRPLAY_TRACE_PACKETS%"=="1" call :append_default_flag "--airplay-trace-packets"
+exit /b 0
+
+:prepare_args_file
+set "ARGS_FILE=%TEMP%\nearcast-run-args-%RANDOM%-%RANDOM%-%RANDOM%-%RANDOM%.txt"
+if exist "%ARGS_FILE%" del /q "%ARGS_FILE%" >nul 2>nul
+exit /b 0
+
+:append_default_flag
+call :write_arg_to_file "%ARGS_FILE%" "%~1"
+exit /b 0
+
+:append_default_value
+call :write_arg_to_file "%ARGS_FILE%" "%~1"
+call :write_arg_to_file "%ARGS_FILE%" "%~2"
+exit /b 0
+
+:append_user_arg
+call :write_arg_to_file "%USER_ARGS_FILE%" "%~1"
+exit /b 0
+
+:write_arg_to_file
+setlocal EnableDelayedExpansion
+set "OUT_FILE=%~1"
+set "OUT_ARG=%~2"
+>>"!OUT_FILE!" echo(!OUT_ARG!
+endlocal
+exit /b 0
+
+:help
+call :print_usage
+exit /b 0
+
+:print_usage
+echo Usage:
+echo   Run-NearCast.bat -r [-path ^<dir^|nearcast.exe^>] [nearcast args...]
+echo   Run-NearCast.bat -d [-path ^<dir^|nearcast.exe^>] [nearcast args...]
+echo.
+echo Modes:
+echo   -r    Regular field run with explicit NearCast defaults.
+echo   -d    Deep diagnostics: -r plus --debug and --hid-media-diagnostics.
+echo.
+echo Target:
+echo   -path ^<dir^|exe^>  Launch nearcast.exe from a package/build directory or exe path.
+echo                       Default: C:\Program Files\NearCast\nearcast.exe
+echo.
+echo Notes:
+echo   Extra NearCast args are appended last and can override defaults above.
+echo   Edit the NC_* variables at the top of this file for a persistent profile.
+echo.
+echo Examples:
+echo   Run-NearCast.bat -r
+echo   Run-NearCast.bat -r -path build\Release --source hid
+echo   Run-NearCast.bat -d -path build\Debug --hid-av-sync-mode audio-master
+exit /b 0

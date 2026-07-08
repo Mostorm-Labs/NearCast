@@ -116,6 +116,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             << " doubleClickFullscreen=" << (_options.allowSurfaceDoubleClickFullscreen ? "enabled" : "disabled")
             << " maxVideoPresentFps=" << _options.maxVideoPresentFps
             << " mediaTrace=" << (_options.traceMediaFrames ? "enabled" : "disabled")
+            << " mediaDiagnostics=" << (_options.mediaDiagnostics ? "enabled" : "disabled")
             << " audio=" << (_options.enableAudio ? "enabled" : "disabled")
             << " audioDelayMs=" << _options.audioDelayMs
             << " muted=" << (_muted.load() ? "true" : "false");
@@ -133,6 +134,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
                            _options.deferShowUntilFirstPresent,
                            _options.allowSurfaceDoubleClickFullscreen,
                            _options.traceMediaFrames,
+                           _options.mediaDiagnostics,
                            _maxVideoPresentFps.load(),
                            [this]() { return toggleMuted(); },
                            [this]() { return isMuted(); },
@@ -144,6 +146,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
     if (_options.enableAudio && _options.backend == RenderBackend::MfD3d11) {
         _audio = std::make_unique<NearcastAudioRenderer>(_log);
         _audio->setTraceMediaFrames(_options.traceMediaFrames);
+        _audio->setMediaDiagnostics(_options.mediaDiagnostics);
         _audio->setAudioDelayMs(_audioDelayMs.load());
         if (!_audio->start(_options.startMuted)) {
             stop();
@@ -280,6 +283,7 @@ bool MediaRenderHost::ensureRendererRunning() {
                        _options.deferShowUntilFirstPresent,
                        _options.allowSurfaceDoubleClickFullscreen,
                        _options.traceMediaFrames,
+                       _options.mediaDiagnostics,
                        _maxVideoPresentFps.load(),
                        [this]() { return toggleMuted(); },
                        [this]() { return isMuted(); },
@@ -352,6 +356,13 @@ AudioDelayBufferStats MediaRenderHost::audioDelayBufferStats() const {
     stats.targetMs = stats.audioDelayMs;
     stats.actualMs = 0;
     return stats;
+}
+
+AudioPlaybackClockStats MediaRenderHost::audioPlaybackClockStats() const {
+    if (_audio != nullptr) {
+        return _audio->audioPlaybackClockStats();
+    }
+    return {};
 }
 
 void MediaRenderHost::resetVideoDecoder(std::string_view reason) {

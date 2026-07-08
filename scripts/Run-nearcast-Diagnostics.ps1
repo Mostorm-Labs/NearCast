@@ -2,6 +2,9 @@
 param(
     [string]$ExePath = "",
     [string[]]$AppArgs = @(),
+    [string]$AppArgsFile = "",
+    [switch]$DebugUi,
+    [switch]$HidMediaDiagnostics,
     [switch]$AirPlay,
     [string]$AirPlayPrebuiltRoot = "",
     [string]$GStreamerRoot = "",
@@ -431,6 +434,21 @@ if ($ObserveSeconds -lt 1) {
 if ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
     $AppArgs = @($AppArgs) + @($RemainingArgs)
 }
+if (-not [string]::IsNullOrWhiteSpace($AppArgsFile)) {
+    try {
+        $fileArgs = @(Get-Content -LiteralPath $AppArgsFile -ErrorAction Stop)
+        $AppArgs = @($AppArgs) + $fileArgs
+    } catch {
+        Write-Launcher ("ERROR: failed to read -AppArgsFile '{0}': {1}" -f $AppArgsFile, $_.Exception.Message)
+        exit 2
+    }
+}
+if ($DebugUi) {
+    $AppArgs = @($AppArgs) + @("--debug")
+}
+if ($HidMediaDiagnostics) {
+    $AppArgs = @($AppArgs) + @("--hid-media-diagnostics")
+}
 
 $airPlayLaunch = Test-AirPlayLaunch -ExplicitAirPlay:$AirPlay.IsPresent -Arguments $AppArgs
 
@@ -445,16 +463,25 @@ Write-Launcher ("airPlayMode={0}" -f $airPlayLaunch)
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $ExePath = Join-Path $PSScriptRoot "nearcast.exe"
     if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
-        $defaultBuildExe = Join-Path (Get-Location).ProviderPath "build\Release\nearcast.exe"
-        $legacyAirPlayBuildExe = Join-Path (Get-Location).ProviderPath "build-airplay\Release\nearcast.exe"
-        if ($airPlayLaunch) {
-            if (Test-Path -LiteralPath $defaultBuildExe -PathType Leaf) {
-                $ExePath = $defaultBuildExe
-            } else {
-                $ExePath = $legacyAirPlayBuildExe
-            }
+        $currentDirectory = (Get-Location).ProviderPath
+        $scriptParentDirectory = Split-Path -Parent $PSScriptRoot
+        $defaultBuildExe = Join-Path $currentDirectory "build\Release\nearcast.exe"
+        $repoRootBuildExe = Join-Path $scriptParentDirectory "build\Release\nearcast.exe"
+        $legacyAirPlayBuildExe = Join-Path $currentDirectory "build-airplay\Release\nearcast.exe"
+        $repoRootLegacyAirPlayBuildExe = Join-Path $scriptParentDirectory "build-airplay\Release\nearcast.exe"
+        $defaultBuildCandidates = @($defaultBuildExe, $repoRootBuildExe)
+        $legacyAirPlayBuildCandidates = @($legacyAirPlayBuildExe, $repoRootLegacyAirPlayBuildExe)
+        $exeCandidates = if ($airPlayLaunch) {
+            @($defaultBuildCandidates + $legacyAirPlayBuildCandidates)
         } else {
-            $ExePath = $defaultBuildExe
+            $defaultBuildCandidates
+        }
+        $ExePath = $defaultBuildExe
+        foreach ($candidate in $exeCandidates) {
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                $ExePath = $candidate
+                break
+            }
         }
     }
 }

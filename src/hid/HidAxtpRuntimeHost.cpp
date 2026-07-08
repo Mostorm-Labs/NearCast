@@ -226,6 +226,24 @@ HidFlowMode ToHidFlowMode(MediaCoreFlowMode mode)
     }
 }
 
+MediaCoreAvSyncMode ToMediaCoreAvSyncMode(HidAvSyncMode mode)
+{
+    return mode == HidAvSyncMode::AudioMaster
+        ? MediaCoreAvSyncMode::AudioMaster
+        : MediaCoreAvSyncMode::Independent;
+}
+
+const char* MediaCoreAvSyncModeName(MediaCoreAvSyncMode mode)
+{
+    switch (mode) {
+    case MediaCoreAvSyncMode::AudioMaster:
+        return "audio-master";
+    case MediaCoreAvSyncMode::Independent:
+    default:
+        return "independent";
+    }
+}
+
 const char* HidFlowModeName(HidFlowMode mode)
 {
     switch (mode) {
@@ -1584,6 +1602,16 @@ struct HidAxtpRuntimeHost::Impl {
             {"audioDelayBacklogActive", coreStats.audioDelayBacklogActive},
             {"audioWasapiOverflowActive", coreStats.audioWasapiOverflowActive},
             {"audioWasapiOverflowDropsTotal", coreStats.audioWasapiOverflowDropsTotal},
+            {"avSyncMode", MediaCoreAvSyncModeName(coreStats.avSyncMode)},
+            {"latestPacketAvDeltaUs", coreStats.hasLatestPacketAvDelta ? nlohmann::json(coreStats.latestPacketAvDeltaUs) : nlohmann::json(nullptr)},
+            {"mediaAvDeltaUs", coreStats.hasMediaAvDelta ? nlohmann::json(coreStats.mediaAvDeltaUs) : nlohmann::json(nullptr)},
+            {"audioClockDriftPpm", coreStats.audioClockStatsValid ? nlohmann::json(coreStats.audioClockDriftPpm) : nlohmann::json(nullptr)},
+            {"audioClockStatsValid", coreStats.audioClockStatsValid},
+            {"audioPlaybackClockValid", coreStats.audioPlaybackClockValid},
+            {"audioMasterFallback", coreStats.audioMasterFallback},
+            {"audioPlaybackMediaUs", coreStats.audioPlaybackClockValid ? nlohmann::json(coreStats.audioPlaybackMediaUs) : nlohmann::json(nullptr)},
+            {"lastAudioMediaUs", coreStats.lastAudioMediaUs},
+            {"lastVideoMediaUs", coreStats.lastVideoMediaUs},
             {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
             {"videoChunks", streamStats.videoChunks},
             {"audioChunks", streamStats.audioChunks},
@@ -1620,12 +1648,29 @@ struct HidAxtpRuntimeHost::Impl {
             text << "\nhid    q " << transport->stats().queuedReports
                  << " drain " << lastHidDrainPasses;
         }
-        text << "\nav     ";
-        if (coreStats.hasAvDelta) {
-            text << coreStats.lastAvDeltaUs / 1000 << " ms";
+        text << "\nsync   " << MediaCoreAvSyncModeName(coreStats.avSyncMode);
+        if (coreStats.audioMasterFallback) {
+            text << " fallback";
+        }
+        text << "\nlatest ";
+        if (coreStats.hasLatestPacketAvDelta) {
+            text << coreStats.latestPacketAvDeltaUs / 1000 << " ms";
         } else {
             text << "n/a";
         }
+        text << "\nmedia  ";
+        if (coreStats.hasMediaAvDelta) {
+            text << coreStats.mediaAvDeltaUs / 1000 << " ms";
+        } else {
+            text << "n/a";
+        }
+        text << " drift ";
+        if (coreStats.audioClockStatsValid) {
+            text << static_cast<std::int64_t>(coreStats.audioClockDriftPpm) << " ppm";
+        } else {
+            text << "n/a";
+        }
+        text << "\nplay   " << (coreStats.audioPlaybackClockValid ? "ok" : "n/a");
         text << "\naudbuf q " << coreStats.audioDelayBufferedMs
              << "/" << coreStats.audioDelayQueueCapMs
              << " d " << coreStats.audioDelayMs
@@ -1795,7 +1840,7 @@ struct HidAxtpRuntimeHost::Impl {
                 {"effectivePlayback", options.enableAudio && !mediaCore.isMuted()},
                 {"audioDelayMs", mediaCore.audioDelayMs()},
                 {"supportsAudioDelay", true},
-                {"defaultAudioDelayMs", 250},
+                {"defaultAudioDelayMs", 0},
                 {"maxAudioDelayMs", 1000},
                 {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
             }},
@@ -1850,7 +1895,7 @@ struct HidAxtpRuntimeHost::Impl {
             {"audioDelayMs", mediaCore.audioDelayMs()},
             {"previousAudioDelayMs", previous},
             {"supportsAudioDelay", true},
-            {"defaultAudioDelayMs", 250},
+            {"defaultAudioDelayMs", 0},
             {"maxAudioDelayMs", kMaxAudioDelayMs},
             {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
         };
@@ -2027,13 +2072,13 @@ struct HidAxtpRuntimeHost::Impl {
              << " maxQueueBytes=" << current.core.maxVideoQueueBytes
              << " lastVideoAgeMs=" << current.core.lastVideoAgeMs
              << " lastAudioAgeMs=" << current.core.lastAudioAgeMs;
-        if (current.core.hasVideoCursor) {
+        if (options.mediaDiagnostics && current.core.hasVideoCursor) {
             line << " lastVideoCursor=" << current.core.lastVideoCursor;
         }
-        if (current.core.hasAudioCursor) {
+        if (options.mediaDiagnostics && current.core.hasAudioCursor) {
             line << " lastAudioCursor=" << current.core.lastAudioCursor;
         }
-        if (cursorWindowReady) {
+        if (options.mediaDiagnostics && cursorWindowReady) {
             line << " wallDeltaUs=" << wallDeltaUs;
             if (hasVideoCursorDelta) {
                 line << " videoCursorDeltaUs=" << videoCursorDeltaUs;
@@ -2042,8 +2087,26 @@ struct HidAxtpRuntimeHost::Impl {
                 line << " audioCursorDeltaUs=" << audioCursorDeltaUs;
             }
         }
-        if (current.core.hasAvDelta) {
+        if (options.mediaDiagnostics && current.core.hasAvDelta) {
             line << " avDeltaUs=" << current.core.lastAvDeltaUs;
+        }
+        if (options.mediaDiagnostics && current.core.hasLatestPacketAvDelta) {
+            line << " latestPacketAvDeltaUs=" << current.core.latestPacketAvDeltaUs;
+        }
+        if (options.mediaDiagnostics && current.core.hasMediaAvDelta) {
+            line << " mediaAvDeltaUs=" << current.core.mediaAvDeltaUs;
+        }
+        if (options.mediaDiagnostics) {
+            line << " avSyncMode=" << MediaCoreAvSyncModeName(current.core.avSyncMode)
+                 << " audioClockStatsValid=" << (current.core.audioClockStatsValid ? "true" : "false")
+                 << " audioPlaybackClockValid=" << (current.core.audioPlaybackClockValid ? "true" : "false")
+                 << " audioMasterFallback=" << (current.core.audioMasterFallback ? "true" : "false");
+            if (current.core.audioClockStatsValid) {
+                line << " audioClockDriftPpm=" << current.core.audioClockDriftPpm;
+            }
+            if (current.core.audioPlaybackClockValid) {
+                line << " audioPlaybackMediaUs=" << current.core.audioPlaybackMediaUs;
+            }
         }
         line << " autoKeyframe=" << (options.autoKeyframeOnDrop ? "enabled" : "disabled");
         if (autoKeyFrameUnsupported) {
@@ -2298,10 +2361,12 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.muteOnStreamOpen = true;
         renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
         renderOptions.traceMediaFrames = options.debugUi;
+        renderOptions.mediaDiagnostics = options.mediaDiagnostics;
         renderOptions.maxVideoPresentFps = options.renderFpsCap;
         MediaCoreOptions coreOptions;
         coreOptions.maxVideoFrames = options.maxVideoFrames;
         coreOptions.flowMode = ToMediaCoreFlowMode(options.flowMode);
+        coreOptions.avSyncMode = ToMediaCoreAvSyncMode(options.avSyncMode);
         coreOptions.maxQueueLatencyMs = options.maxQueueLatencyMs;
         coreOptions.catchUpRecoveryBufferMs = options.catchUpRecoveryBufferMs;
         if (!mediaCore.start(renderOptions, coreOptions)) {
@@ -3395,8 +3460,11 @@ struct HidAxtpRuntimeHost::Impl {
                << " maxFrames: " << coreStats.maxVideoQueueFrames
                << " last v/a age: " << coreStats.lastVideoAgeMs << "/" << coreStats.lastAudioAgeMs
                << " ms\n";
-        if (coreStats.hasAvDelta) {
-            status << "a/v cursor delta: " << coreStats.lastAvDeltaUs << " us\n";
+        if (coreStats.hasLatestPacketAvDelta) {
+            status << "latest a/v cursor delta: " << coreStats.latestPacketAvDeltaUs << " us\n";
+        }
+        if (coreStats.hasMediaAvDelta) {
+            status << "media a/v delta: " << coreStats.mediaAvDeltaUs << " us\n";
         }
         status << "auto keyframe on drop: " << (options.autoKeyframeOnDrop ? "enabled" : "disabled");
         if (autoKeyFrameUnsupported) {

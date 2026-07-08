@@ -110,7 +110,7 @@ const DEFAULT_URL = "ws://127.0.0.1:7020/";
 const DEFAULT_EVENT_MASKS = "cast.*";
 const MAX_LOGS = 600;
 
-const requestTemplates: RequestTemplate[] = [
+export const requestTemplates: RequestTemplate[] = [
   {
     method: "cast.getStatus",
     title: "Status snapshot",
@@ -176,6 +176,15 @@ const requestTemplates: RequestTemplate[] = [
     description: "Set muted state.",
     icon: "audio",
     params: { muted: true }
+  },
+  {
+    method: "cast.setAudioDelay",
+    title: "Set audio delay",
+    group: "Audio",
+    description: "Set HID receiver audio delay in milliseconds.",
+    icon: "audio",
+    params: { audioDelayMs: 250 },
+    caution: "Changes audio timing for the current HID session."
   },
   {
     method: "cast.getPinCodeConfig",
@@ -372,10 +381,6 @@ app.innerHTML = `
           </div>
           <div class="metrics">
             <div class="metric">
-              <span>SID</span>
-              <strong id="sidMetric">-</strong>
-            </div>
-            <div class="metric">
               <span>Requests</span>
               <strong id="requestMetric">0</strong>
             </div>
@@ -445,7 +450,6 @@ const paramsInput = requireElement<HTMLTextAreaElement>("paramsInput");
 const sendEditedButton = requireElement<HTMLButtonElement>("sendEditedButton");
 const templateGroups = requireElement<HTMLDivElement>("templateGroups");
 const logList = requireElement<HTMLDivElement>("logList");
-const sidMetric = requireElement<HTMLElement>("sidMetric");
 const requestMetric = requireElement<HTMLElement>("requestMetric");
 const eventMetric = requireElement<HTMLElement>("eventMetric");
 const failureMetric = requireElement<HTMLElement>("failureMetric");
@@ -1023,7 +1027,6 @@ function renderSelected(): void {
 }
 
 function renderMetrics(): void {
-  sidMetric.textContent = sid || "-";
   requestMetric.textContent = String(counts.requests);
   eventMetric.textContent = String(counts.events);
   failureMetric.textContent = String(counts.failures);

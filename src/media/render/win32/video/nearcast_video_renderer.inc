@@ -17,6 +17,7 @@ public:
                bool deferShowUntilFirstPresent,
                bool allowSurfaceDoubleClickFullscreen,
                bool traceMediaFrames,
+               bool mediaDiagnostics,
                std::uint32_t maxPresentFps,
                std::function<bool()> toggleMuted,
                std::function<bool()> isMuted,
@@ -40,8 +41,11 @@ public:
             deferShowUntilFirstPresent && backend == RenderBackend::MfD3d11;
         _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
         _traceMediaFrames = traceMediaFrames;
+        _mediaDiagnostics = mediaDiagnostics;
         _maxPresentFps.store(maxPresentFps);
         resetPresentLimiter();
+        _presenter.setMediaDiagnostics(mediaDiagnostics);
+        _decoder.setMediaDiagnostics(mediaDiagnostics);
         _decoder.setTraceMediaFrames(traceMediaFrames);
         _overlayMode.store(overlayMode);
         _toggleMuted = std::move(toggleMuted);
@@ -240,6 +244,7 @@ public:
         _keyframeCursors.clear();
         resetPresentLimiter();
         resetKeyframeStatsLocked();
+        resetVideoPipelineDebugLocked();
         _statsBaselineResetRequested.store(true);
         _hasPresentedVideo.store(false);
         std::ostringstream out;
@@ -293,6 +298,7 @@ public:
                 return;
             }
             processH264Sample(stream.data, unit, stream.cursor, "stream-chunk");
+            logVideoPipelineDebugIfDue();
             return;
         }
 
@@ -319,6 +325,7 @@ public:
         for (const auto& unit : units) {
             processH264Sample(unit.bytes, unit, stream.cursor, "annexb-au");
         }
+        logVideoPipelineDebugIfDue();
     }
 
     void onStreamClosed(MediaKind kind, std::uint32_t streamId) {
@@ -331,6 +338,7 @@ public:
             _streamId = 0;
             _assembler.reset();
             _decoder.reset();
+            resetVideoPipelineDebugLocked();
             _hasPresentedVideo.store(false);
             setStatusText("Casting stopped. AXTP session stays connected.");
         }
@@ -343,6 +351,13 @@ private:
 
     static std::uint64_t counterDelta(std::uint64_t current, std::uint64_t previous) {
         return current >= previous ? current - previous : 0;
+    }
+
+    static double ratePerSecond(std::uint64_t delta, std::uint64_t elapsedMs) {
+        if (elapsedMs == 0) {
+            return 0.0;
+        }
+        return static_cast<double>(delta) * 1000.0 / static_cast<double>(elapsedMs);
     }
 
     struct KeyframeSlowPathContext {
@@ -365,6 +380,137 @@ private:
         }
     };
 
+    struct VideoPipelineDebugWindow {
+        bool initialized = false;
+        std::chrono::steady_clock::time_point tick;
+        std::uint64_t videoChunks = 0;
+        std::uint64_t accessUnits = 0;
+        std::uint64_t decoded = 0;
+        std::uint64_t presented = 0;
+        std::uint64_t skipped = 0;
+        H264DecoderDebugStats decoder;
+        D3DVideoPresenterDebugStats presenter;
+    };
+
+    void resetVideoPipelineDebugLocked() {
+        _videoPipelineDebug = {};
+    }
+
+    void logVideoPipelineDebugIfDue() {
+        if (!_mediaDiagnostics) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const auto decoderStats = _decoder.debugStats();
+        const auto presenterStats = _presenter.debugStats();
+        const auto presented = _presentCount.load();
+        if (!_videoPipelineDebug.initialized) {
+            _videoPipelineDebug.initialized = true;
+            _videoPipelineDebug.tick = now;
+            _videoPipelineDebug.videoChunks = _videoChunkCount;
+            _videoPipelineDebug.accessUnits = _accessUnitCount;
+            _videoPipelineDebug.decoded = _decodedSampleCount;
+            _videoPipelineDebug.presented = presented;
+            _videoPipelineDebug.skipped = _presentSkippedCount;
+            _videoPipelineDebug.decoder = decoderStats;
+            _videoPipelineDebug.presenter = presenterStats;
+            return;
+        }
+        const auto elapsedMs = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - _videoPipelineDebug.tick)
+                .count());
+        if (elapsedMs < 5000) {
+            return;
+        }
+
+        const auto accessUnitsDelta =
+            counterDelta(_accessUnitCount, _videoPipelineDebug.accessUnits);
+        const auto videoChunksDelta =
+            counterDelta(_videoChunkCount, _videoPipelineDebug.videoChunks);
+        const auto decodedDelta = counterDelta(_decodedSampleCount, _videoPipelineDebug.decoded);
+        const auto presentedDelta = counterDelta(presented, _videoPipelineDebug.presented);
+        const auto skippedDelta = counterDelta(_presentSkippedCount, _videoPipelineDebug.skipped);
+        const auto decoderInputDelta =
+            counterDelta(decoderStats.inputCount, _videoPipelineDebug.decoder.inputCount);
+        const auto decoderOutputDelta =
+            counterDelta(decoderStats.outputSampleCount,
+                         _videoPipelineDebug.decoder.outputSampleCount);
+        const auto outputPollDelta =
+            counterDelta(decoderStats.outputPollCount,
+                         _videoPipelineDebug.decoder.outputPollCount);
+        const auto needMoreInputDelta =
+            counterDelta(decoderStats.needMoreInputCount,
+                         _videoPipelineDebug.decoder.needMoreInputCount);
+        const auto streamChangeDelta =
+            counterDelta(decoderStats.streamChangeCount,
+                         _videoPipelineDebug.decoder.streamChangeCount);
+        const auto notAcceptingDelta =
+            counterDelta(decoderStats.notAcceptingCount,
+                         _videoPipelineDebug.decoder.notAcceptingCount);
+        const auto slowInputDelta =
+            counterDelta(decoderStats.slowProcessInputs,
+                         _videoPipelineDebug.decoder.slowProcessInputs);
+        const auto slowOutputDelta =
+            counterDelta(decoderStats.slowProcessOutputs,
+                         _videoPipelineDebug.decoder.slowProcessOutputs);
+        const auto slowDrainDelta =
+            counterDelta(decoderStats.slowOutputDrains,
+                         _videoPipelineDebug.decoder.slowOutputDrains);
+        const auto presentAttemptsDelta =
+            counterDelta(presenterStats.presentAttempts,
+                         _videoPipelineDebug.presenter.presentAttempts);
+        const auto dxgiBusyDelta =
+            counterDelta(presenterStats.presentBusySkips,
+                         _videoPipelineDebug.presenter.presentBusySkips);
+        const auto dxgiBusyRecoveredDelta =
+            counterDelta(presenterStats.presentBusyRecovered,
+                         _videoPipelineDebug.presenter.presentBusyRecovered);
+        const auto slowPresentDelta =
+            counterDelta(presenterStats.slowPresents,
+                         _videoPipelineDebug.presenter.slowPresents);
+
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(2)
+            << "renderer debug video pipeline windowMs=" << elapsedMs
+            << " chunkFps=" << ratePerSecond(videoChunksDelta, elapsedMs)
+            << " inputAuFps=" << ratePerSecond(accessUnitsDelta, elapsedMs)
+            << " decoderInputFps=" << ratePerSecond(decoderInputDelta, elapsedMs)
+            << " decodedFps=" << ratePerSecond(decodedDelta, elapsedMs)
+            << " decoderOutputFps=" << ratePerSecond(decoderOutputDelta, elapsedMs)
+            << " presentedFps=" << ratePerSecond(presentedDelta, elapsedMs)
+            << " fpsCapSkippedPerSec=" << ratePerSecond(skippedDelta, elapsedMs)
+            << " presentAttemptsPerSec=" << ratePerSecond(presentAttemptsDelta, elapsedMs)
+            << " dxgiBusyPerSec=" << ratePerSecond(dxgiBusyDelta, elapsedMs)
+            << " dxgiBusyRecoveredPerSec="
+            << ratePerSecond(dxgiBusyRecoveredDelta, elapsedMs)
+            << " needMoreInputPerSec=" << ratePerSecond(needMoreInputDelta, elapsedMs)
+            << " outputPollsPerSec=" << ratePerSecond(outputPollDelta, elapsedMs)
+            << " notAcceptingDelta=" << notAcceptingDelta
+            << " streamChangeDelta=" << streamChangeDelta
+            << " slowInputDelta=" << slowInputDelta
+            << " slowOutputDelta=" << slowOutputDelta
+            << " slowDrainDelta=" << slowDrainDelta
+            << " slowPresentDelta=" << slowPresentDelta
+            << " totals chunks=" << _videoChunkCount
+            << " inputAu=" << _accessUnitCount
+            << " decoded=" << _decodedSampleCount
+            << " presented=" << presented
+            << " skipped=" << _presentSkippedCount
+            << " dxgiBusy=" << presenterStats.presentBusySkips
+            << " dxgiBusyRecovered=" << presenterStats.presentBusyRecovered;
+        logLine(_log, out.str());
+
+        _videoPipelineDebug.tick = now;
+        _videoPipelineDebug.videoChunks = _videoChunkCount;
+        _videoPipelineDebug.accessUnits = _accessUnitCount;
+        _videoPipelineDebug.decoded = _decodedSampleCount;
+        _videoPipelineDebug.presented = presented;
+        _videoPipelineDebug.skipped = _presentSkippedCount;
+        _videoPipelineDebug.decoder = decoderStats;
+        _videoPipelineDebug.presenter = presenterStats;
+    }
+
     std::optional<KeyframeSlowPathContext> keyframeSlowPathContext(std::uint64_t cursorUs) const {
         constexpr std::uint64_t kKeyframeSlowPathWindowUs = 1000000;
         if (!_hasLastKeyframeCursor || cursorUs < _lastKeyframeCursor) {
@@ -383,6 +529,9 @@ private:
 
     void logKeyframeSlowDecoderDrain(const H264DecoderSlowEvent& event,
                                      const AccessUnitPresentStats& presentStats) {
+        if (!_mediaDiagnostics) {
+            return;
+        }
         const auto context = keyframeSlowPathContext(event.cursor);
         if (!context.has_value()) {
             return;
@@ -410,6 +559,9 @@ private:
                                 bool sampleKeyframe,
                                 const H264DecoderOutputTiming& decoderTiming,
                                 const D3DVideoPresentTiming& presentTiming) {
+        if (!_mediaDiagnostics) {
+            return;
+        }
         if (!presentTiming.slow) {
             return;
         }
@@ -1486,6 +1638,7 @@ private:
     bool _firstDecodedLogged = false;
     bool _firstPresentLogged = false;
     bool _waitingLogged = false;
+    bool _mediaDiagnostics = false;
     std::uint64_t _videoChunkCount = 0;
     std::uint64_t _accessUnitCount = 0;
     std::uint64_t _decodedSampleCount = 0;
@@ -1503,6 +1656,7 @@ private:
     std::uint32_t _lastLoggedSpsCodedWidth = 0;
     std::uint32_t _lastLoggedSpsCodedHeight = 0;
     std::atomic<std::uint64_t> _presentCount{0};
+    VideoPipelineDebugWindow _videoPipelineDebug;
     H264AccessUnitAssembler _assembler;
     D3DVideoPresenter _presenter;
     H264MftDecoder _decoder;

@@ -1,7 +1,7 @@
 [submodule "third_party/axent"]
 	path = third_party/axent
 	url = https://github.com/Mostorm-Labs/Axent.git
-	branch = codex/axent-na20-cast-integration
+	branch = codex/axent-na20-cast-debug
 [submodule "third_party/uxplay"]
 	path = third_party/uxplay
 	url = https://gitee.com/auditoryworks_hamedal/UxPlay.git

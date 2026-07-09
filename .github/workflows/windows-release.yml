@@ -364,13 +364,18 @@ jobs:
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
 
-  upload_msi_to_mosapi:
-    name: Upload Windows MSI To Mosapi CMS
+  upload_windows_artifacts_to_mosapi:
+    name: Upload Windows Artifacts To Mosapi CMS
     runs-on: ubuntu-latest
     needs: release
 
     steps:
-      - name: Download MSI release assets
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Mosapi release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -380,12 +385,64 @@ jobs:
             --repo "${{ github.repository }}" \
             --pattern "NearCast-*-windows-x64.msi" \
             --pattern "NearCast-*-windows-x64.msi.sha256" \
+            --pattern "NearCast-${{ github.ref_name }}-script-tools.zip" \
+            --pattern "NearCast-${{ github.ref_name }}-script-tools.zip.sha256" \
             --dir dist
           ls -la dist
           test -n "$(find dist -maxdepth 1 -name 'NearCast-*-windows-x64.msi' -print -quit)"
           test -n "$(find dist -maxdepth 1 -name 'NearCast-*-windows-x64.msi.sha256' -print -quit)"
+          test -n "$(find dist -maxdepth 1 -name 'NearCast-${{ github.ref_name }}-script-tools.zip' -print -quit)"
+          test -n "$(find dist -maxdepth 1 -name 'NearCast-${{ github.ref_name }}-script-tools.zip.sha256' -print -quit)"
 
-      - name: Upload MSI to Mosapi CMS
+      - name: Generate Mosapi changelog
+        id: generate_changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+
+          current_tag="${{ github.ref_name }}"
+          previous_tag=""
+          while IFS= read -r candidate_tag; do
+            if [[ ! "$candidate_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              continue
+            fi
+            if [[ "$candidate_tag" == "$current_tag" ]]; then
+              continue
+            fi
+            highest="$(printf '%s\n%s\n' "$candidate_tag" "$current_tag" | sort -V | tail -n 1)"
+            if [[ "$highest" == "$current_tag" ]]; then
+              previous_tag="$candidate_tag"
+            fi
+          done < <(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | sort -V)
+
+          changelog_path="dist/mosapi-changelog.md"
+          if [[ -n "$previous_tag" ]]; then
+            echo "Generating changelog from $previous_tag..$current_tag"
+            git log --no-merges --pretty=format:'- %s (%h)' "$previous_tag..$current_tag" > "$changelog_path"
+            if [[ ! -s "$changelog_path" ]]; then
+              git log --first-parent --pretty=format:'- %s (%h)' "$previous_tag..$current_tag" > "$changelog_path"
+            fi
+          else
+            echo "No previous GitHub release found; generating changelog for $current_tag"
+            git log --no-merges --pretty=format:'- %s (%h)' "$current_tag" > "$changelog_path"
+          fi
+
+          if [[ ! -s "$changelog_path" ]]; then
+            echo "- Maintenance release." > "$changelog_path"
+          fi
+
+          echo "Mosapi changelog:"
+          cat "$changelog_path"
+          {
+            echo "previous-tag=$previous_tag"
+            echo "changelog<<NEARCAST_CHANGELOG_EOF"
+            cat "$changelog_path"
+            echo "NEARCAST_CHANGELOG_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload Windows artifacts to Mosapi CMS
         uses: Mostorm-Labs/mosapi-action@v1.0.0
         with:
           token: ${{ secrets.MOSAPI_TOKEN }}
@@ -394,7 +451,10 @@ jobs:
           version: ${{ github.ref_name }}
           product-slug: ${{ env.MOSAPI_PRODUCT_SLUG }}
           project-name: NearCast
+          changelog: ${{ steps.generate_changelog.outputs.changelog }}
           wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}
           artifacts: |
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
+            dist/NearCast-${{ github.ref_name }}-script-tools.zip
+            dist/NearCast-${{ github.ref_name }}-script-tools.zip.sha256

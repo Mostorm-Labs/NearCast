@@ -438,7 +438,7 @@ jobs:
           {
             echo "previous-tag=$previous_tag"
             echo "changelog<<NEARCAST_CHANGELOG_EOF"
-            cat "$changelog_path"
+            sed -e '$a\' "$changelog_path"
             echo "NEARCAST_CHANGELOG_EOF"
           } >> "$GITHUB_OUTPUT"
 

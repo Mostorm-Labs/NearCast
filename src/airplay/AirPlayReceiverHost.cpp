@@ -809,6 +809,14 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
         const std::string source = payload.value("source", std::string());
         if (!source.empty()) {
             data["generatedBy"] = source;
+            data["source"] = {
+                {"protocol", "airplay"},
+                {"generator", source},
+            };
+        }
+        const std::string reason = payload.value("reason", std::string());
+        if (!reason.empty()) {
+            data["reason"] = reason;
         }
         QueueControlEvent(eventName, std::move(data));
         NotifyStatusChanged();

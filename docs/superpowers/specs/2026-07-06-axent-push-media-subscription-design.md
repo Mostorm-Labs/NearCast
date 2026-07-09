@@ -94,8 +94,14 @@ enum class MediaDeliveryMode {
     LosslessBounded,
 };
 
+enum class MediaSubscriptionDispatch {
+    Direct,
+    AsyncQueued,
+};
+
 struct MediaSubscriptionOptions {
     MediaDeliveryMode delivery_mode = MediaDeliveryMode::LatestDecodable;
+    MediaSubscriptionDispatch dispatch = MediaSubscriptionDispatch::Direct;
     std::size_t max_frames = 2;
     std::size_t max_bytes = 2 * 1024 * 1024;
 };
@@ -134,10 +140,10 @@ public:
 }
 ```
 
-`on_media_frame` is delivered by a per-subscription worker, not by the AXTP pump
-thread. The sink may enqueue into a tiny mailbox and return; it must not decode,
-render, block on UI, or perform long synchronous work that can accumulate
-latency in its own subscription queue.
+`Direct` dispatch calls `on_media_frame` on the publisher path after Axent host
+locks have been released. `AsyncQueued` preserves the per-subscription worker
+and bounded queue behavior for compatibility and diagnostics. In both modes the
+sink must not decode, render, block on UI, or perform long synchronous work.
 
 NearCast should implement a sink that converts frames through `AxentMediaBridge`
 and immediately pushes them into `MediaCore`, or into a tiny NearCast-side
@@ -184,8 +190,9 @@ Target embedded threading:
 Rules:
 
 - AXTP pump must never wait for NearCast rendering.
-- Subscription callbacks must be short and non-blocking.
-- Per-subscriber buffering must be bounded and observable.
+- Direct subscription callbacks must be short and only push into NearCast's
+  media handoff.
+- AsyncQueued per-subscriber buffering must be bounded and observable.
 - Fanout should copy or move frame payloads according to subscriber count. A
   future shared buffer can reduce copies, but ownership clarity comes first.
 - Disconnect, stop, and unplug events must cancel subscriptions and wake any
@@ -205,10 +212,11 @@ AxtpAdapter::handle_stream_payload
 NearCast `EmbeddedAxentSource` should:
 
 - acquire a media lease;
-- create a push subscription with `LatestDecodable`;
+- create a direct push subscription with `LatestDecodable`;
 - remove the normal dependency on `MediaConsumer::read` polling;
 - keep existing relay stats visible during transition;
-- expose subscription delivery stats in `FlowControlState` and overlay.
+- expose subscription delivery stats and dispatch mode in `FlowControlState`
+  and overlay.
 
 After hardware validation, remove the polling relay from the product path or
 leave it only as compatibility/test fallback.

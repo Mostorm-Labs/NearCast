@@ -146,11 +146,13 @@ Embedded Axent push subscription update: 2026-07-06
 Implemented:
 - Axent now exposes cross-platform in-process media subscriptions through
   `AxentHost::subscribe_media`.
-- NearCast embedded Axent now prefers push delivery and keeps relay polling only
-  as a fallback path.
+- NearCast embedded Axent now prefers direct push delivery, keeps the queued
+  subscription worker as `--hid-media-delivery push-async`, and keeps relay
+  polling only as a fallback path.
 - `cast.getFlowControlState`, runtime logs, and the stats overlay now include
-  `deliveryMode`, subscription received/delivered/drop counters, subscription
-  queue depth, and the relay counters for fallback visibility.
+  `deliveryMode`, `subscriptionDispatch`, subscription received/delivered/drop
+  counters, subscription queue depth, and the relay counters for fallback
+  visibility.
 
 Verification:
 ```powershell
@@ -171,10 +173,12 @@ Result:
   release cancellation.
 
 Remaining media gate:
-- Re-run NA20 smoke and confirm `deliveryMode="push"` with the device connected.
+- Re-run NA20 smoke and confirm `deliveryMode="push"` and
+  `subscriptionDispatch="direct"` with the device connected.
 - Start a real sender stream and confirm `subscriptionReceivedFrames`,
   `subscriptionDeliveredFrames`, `bridgeVideoFrames`, `consumedFrames`, and
-  `mediaCoreVideoReceived` increase.
+  `mediaCoreVideoReceived` increase while direct subscription queued frames stay
+  at zero.
 
 NA20 connection smoke after push update: 2026-07-06
 

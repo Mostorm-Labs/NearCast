@@ -87,6 +87,8 @@ const char* MediaDeliveryModeName(HidMediaDeliveryMode mode)
     switch (mode) {
     case HidMediaDeliveryMode::Push:
         return "push";
+    case HidMediaDeliveryMode::PushAsync:
+        return "push-async";
     case HidMediaDeliveryMode::Relay:
         return "relay";
     case HidMediaDeliveryMode::Auto:
@@ -94,6 +96,25 @@ const char* MediaDeliveryModeName(HidMediaDeliveryMode mode)
     default:
         return "push";
     }
+}
+
+const char* SubscriptionDispatchName(HidMediaDeliveryMode mode, bool hasSubscription)
+{
+    if (!hasSubscription) {
+        return "none";
+    }
+    return mode == HidMediaDeliveryMode::PushAsync ? "async-queued" : "direct";
+}
+
+const char* DropModeName(bool hasSubscription, bool hasConsumer, HidMediaDeliveryMode mode)
+{
+    if (hasSubscription) {
+        return mode == HidMediaDeliveryMode::PushAsync ? "push-async-latest+media-core" : "push-direct+media-core";
+    }
+    if (hasConsumer) {
+        return "relay-bounded+media-core";
+    }
+    return "off";
 }
 
 bool LeaseAcquired(const axent::SessionLease& lease)
@@ -585,6 +606,8 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
     const axent::TransportDiagnostics transport = host_.transport_diagnostics();
     const char* deliveryMode = mediaSubscription_ ? "push" : (mediaConsumer_ ? "relay" : "off");
+    const char* subscriptionDispatch =
+        SubscriptionDispatchName(options_.mediaDeliveryMode, mediaSubscription_ != nullptr);
     MediaCoreStats coreStats;
     MediaCoreOptions coreOptions;
     std::uint32_t targetRenderFps = options_.renderFpsCap;
@@ -609,7 +632,8 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"mediaLease", LeaseAcquired(lease_)},
         {"configuredDeliveryMode", MediaDeliveryModeName(options_.mediaDeliveryMode)},
         {"deliveryMode", deliveryMode},
-        {"dropMode", mediaSubscription_ ? "push-latest+media-core" : "relay-bounded+media-core"},
+        {"subscriptionDispatch", subscriptionDispatch},
+        {"dropMode", DropModeName(mediaSubscription_ != nullptr, mediaConsumer_ != nullptr, options_.mediaDeliveryMode)},
         {"targetRenderFps", targetRenderFps},
         {"inputFps", nullptr},
         {"renderFps", nullptr},
@@ -788,10 +812,14 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
     }
 
     const bool tryPush = options.mediaDeliveryMode == HidMediaDeliveryMode::Push ||
+        options.mediaDeliveryMode == HidMediaDeliveryMode::PushAsync ||
         options.mediaDeliveryMode == HidMediaDeliveryMode::Auto;
     if (tryPush) {
         axent::MediaSubscriptionOptions subscriptionOptions;
         subscriptionOptions.delivery_mode = axent::MediaDeliveryMode::LatestDecodable;
+        subscriptionOptions.dispatch = options.mediaDeliveryMode == HidMediaDeliveryMode::PushAsync
+            ? axent::MediaSubscriptionDispatch::AsyncQueued
+            : axent::MediaSubscriptionDispatch::Direct;
         subscriptionOptions.max_frames = kSubscriptionMaxFrames;
         subscriptionOptions.max_bytes = kSubscriptionMaxBytes;
         mediaSubscription_ = host_.subscribe_media(
@@ -806,7 +834,8 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
             return true;
         }
 
-        if (options.mediaDeliveryMode == HidMediaDeliveryMode::Push) {
+        if (options.mediaDeliveryMode == HidMediaDeliveryMode::Push ||
+            options.mediaDeliveryMode == HidMediaDeliveryMode::PushAsync) {
             StopMediaLoopLocked();
             if (mediaCore_) {
                 mediaCore_->stop();
@@ -946,11 +975,14 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
     const axent::TransportDiagnostics transport = host_.transport_diagnostics();
     const MediaCoreStats coreStats = mediaCore_->stats();
     const char* deliveryMode = mediaSubscription_ ? "push" : (mediaConsumer_ ? "relay" : "off");
+    const char* subscriptionDispatch =
+        SubscriptionDispatchName(options_.mediaDeliveryMode, mediaSubscription_ != nullptr);
 
     std::ostringstream status;
     status << "Embedded Axent HID\n";
     status << "delivery: " << deliveryMode << " (configured "
-           << MediaDeliveryModeName(options_.mediaDeliveryMode) << ")\n";
+           << MediaDeliveryModeName(options_.mediaDeliveryMode)
+           << ", dispatch " << subscriptionDispatch << ")\n";
     status << "sid: " << (acquired ? lease_.session_id : std::string("<none>")) << "\n";
     status << "device: " << (acquired ? lease_.device_id : std::string("<none>")) << "\n";
     status << "bridge v/a: " << bridgeStats.videoFrames << "/" << bridgeStats.audioFrames
@@ -1000,6 +1032,8 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
         mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
     const axent::TransportDiagnostics transport = host_.transport_diagnostics();
     const char* deliveryMode = mediaSubscription_ ? "push" : (mediaConsumer_ ? "relay" : "off");
+    const char* subscriptionDispatch =
+        SubscriptionDispatchName(options_.mediaDeliveryMode, mediaSubscription_ != nullptr);
     MediaCoreStats coreStats;
     if (mediaCore_) {
         coreStats = mediaCore_->stats();
@@ -1061,6 +1095,7 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
              << " device=" << (LeaseAcquired(lease_) ? lease_.device_id : std::string("<none>"))
              << " configuredDelivery=" << MediaDeliveryModeName(options_.mediaDeliveryMode)
              << " delivery=" << deliveryMode
+             << " dispatch=" << subscriptionDispatch
              << " consumed/s=" << PerSecond(consumedDelta, elapsedSeconds)
              << " bridgeV/A/s=" << PerSecond(bridgeVideoDelta, elapsedSeconds) << "/"
              << PerSecond(bridgeAudioDelta, elapsedSeconds)

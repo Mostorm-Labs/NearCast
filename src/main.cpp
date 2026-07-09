@@ -103,6 +103,9 @@ HidMediaDeliveryMode ParseHidMediaDeliveryModeOrKeep(const std::wstring& value, 
     if (value == L"push") {
         return HidMediaDeliveryMode::Push;
     }
+    if (value == L"push-async") {
+        return HidMediaDeliveryMode::PushAsync;
+    }
     if (value == L"relay") {
         return HidMediaDeliveryMode::Relay;
     }
@@ -119,6 +122,8 @@ const wchar_t* HidMediaDeliveryModeName(HidMediaDeliveryMode mode)
     switch (mode) {
     case HidMediaDeliveryMode::Push:
         return L"push";
+    case HidMediaDeliveryMode::PushAsync:
+        return L"push-async";
     case HidMediaDeliveryMode::Relay:
         return L"relay";
     case HidMediaDeliveryMode::Auto:

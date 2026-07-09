@@ -45,6 +45,7 @@ enum class HidFlowMode {
 
 enum class HidMediaDeliveryMode {
     Push,
+    PushAsync,
     Relay,
     Auto,
 };

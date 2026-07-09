@@ -138,10 +138,11 @@ Result:
 - Diff whitespace checks passed.
 - Axent `axent_host_test.exe` passed in an MSVC `/MT` aligned temporary test
   build.
-- NearCast now accepts `--hid-media-delivery push|relay|auto` at startup.
-  `push` forces the embedded Axent subscription path, `relay` forces the old
-  relay polling path, and `auto` tries subscription first then falls back to
-  relay.
+- NearCast now accepts `--hid-media-delivery push|push-async|relay|auto` at
+  startup. `push` forces the embedded Axent direct subscription path,
+  `push-async` keeps the queued subscription worker path, `relay` forces the
+  old relay polling path, and `auto` tries direct subscription first then falls
+  back to relay.
 
 Remaining gate:
 

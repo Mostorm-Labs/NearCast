@@ -90,6 +90,7 @@ int main()
         !flow.contains("subscriptionQueueLimitFrames") ||
         !flow.contains("configuredDeliveryMode") ||
         !flow.contains("deliveryMode") ||
+        !flow.contains("subscriptionDispatch") ||
         !flow.contains("mediaCoreVideoReceived") ||
         !flow.contains("transportOpen") ||
         !flow.contains("consumedFrames")) {
@@ -100,6 +101,9 @@ int main()
     }
     if (flow.at("deliveryMode") != "push") {
         return fail("embedded Axent should prefer push media delivery");
+    }
+    if (flow.at("subscriptionDispatch") != "direct") {
+        return fail("default push delivery should use direct subscription dispatch");
     }
     if (flow.at("relayQueueLimitFrames") != 64) {
         return fail("flow should report the relay frame limit");
@@ -134,6 +138,10 @@ int main()
     }
     if (afterFrameFlow.at("subscriptionDeliveredFrames") != 1) {
         return fail("flow should count subscription delivered frames");
+    }
+    if (afterFrameFlow.at("subscriptionQueuedFrames") != 0 ||
+        afterFrameFlow.at("subscriptionQueuedBytes") != 0) {
+        return fail("direct push mode should not queue inside Axent subscription");
     }
     if (afterFrameFlow.at("relayPublishedFrames") != 0 ||
         afterFrameFlow.at("relayReadFrames") != 0) {
@@ -191,6 +199,59 @@ int main()
         return fail("shutdown should leave the media lease released");
     }
 
+    HidAppOptions pushAsyncOptions = options;
+    pushAsyncOptions.mediaDeliveryMode = HidMediaDeliveryMode::PushAsync;
+    nearcast::sources::EmbeddedAxentSource pushAsyncSource(hostOptions);
+    pushAsyncSource.DisableMediaCoreForTest();
+    if (FAILED(pushAsyncSource.Initialize(pushAsyncOptions))) {
+        return fail("Embedded Axent source should initialize in push-async delivery mode");
+    }
+    const auto pushAsyncFlow = pushAsyncSource.FlowControlState();
+    if (pushAsyncFlow.at("configuredDeliveryMode") != "push-async") {
+        return fail("flow should report the configured push-async delivery mode");
+    }
+    if (pushAsyncFlow.at("deliveryMode") != "push") {
+        return fail("push-async delivery mode should still report push delivery");
+    }
+    if (pushAsyncFlow.at("subscriptionDispatch") != "async-queued") {
+        return fail("push-async delivery mode should use async queued subscription dispatch");
+    }
+    if (!pushAsyncSource.InjectMediaFrameForTest(makeAxentFrame(0x1002, 2, 2000))) {
+        return fail("push-async mode test frame injection should succeed");
+    }
+    if (!pushAsyncSource.WaitForConsumedFramesForTest(1, 1000ms)) {
+        return fail("push-async mode should consume the injected frame");
+    }
+    const auto afterPushAsyncFrameFlow = pushAsyncSource.FlowControlState();
+    if (afterPushAsyncFrameFlow.at("subscriptionReceivedFrames") != 1 ||
+        afterPushAsyncFrameFlow.at("subscriptionDeliveredFrames") != 1) {
+        return fail("push-async mode should count subscription delivery");
+    }
+    pushAsyncSource.Shutdown();
+    if (pushAsyncSource.FlowControlState().at("mediaLease") != false) {
+        return fail("push-async mode shutdown should leave the media lease released");
+    }
+
+    HidAppOptions autoOptions = options;
+    autoOptions.mediaDeliveryMode = HidMediaDeliveryMode::Auto;
+    nearcast::sources::EmbeddedAxentSource autoSource(hostOptions);
+    autoSource.DisableMediaCoreForTest();
+    if (FAILED(autoSource.Initialize(autoOptions))) {
+        return fail("Embedded Axent source should initialize in auto delivery mode");
+    }
+    const auto autoFlow = autoSource.FlowControlState();
+    if (autoFlow.at("configuredDeliveryMode") != "auto") {
+        return fail("flow should report the configured auto delivery mode");
+    }
+    if (autoFlow.at("deliveryMode") != "push" ||
+        autoFlow.at("subscriptionDispatch") != "direct") {
+        return fail("auto delivery mode should prefer direct push delivery");
+    }
+    autoSource.Shutdown();
+    if (autoSource.FlowControlState().at("mediaLease") != false) {
+        return fail("auto mode shutdown should leave the media lease released");
+    }
+
     HidAppOptions relayOptions = options;
     relayOptions.mediaDeliveryMode = HidMediaDeliveryMode::Relay;
     nearcast::sources::EmbeddedAxentSource relaySource(hostOptions);
@@ -212,6 +273,9 @@ int main()
     }
     if (relayFlow.at("deliveryMode") != "relay") {
         return fail("relay delivery mode should use the relay media path");
+    }
+    if (relayFlow.at("subscriptionDispatch") != "none") {
+        return fail("relay delivery mode should not have subscription dispatch");
     }
     if (relayFlow.at("subscriptionReceivedFrames") != 0 ||
         relayFlow.at("subscriptionDeliveredFrames") != 0) {

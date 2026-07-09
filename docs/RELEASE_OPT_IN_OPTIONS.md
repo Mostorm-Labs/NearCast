@@ -36,10 +36,40 @@ msiexec /x $msi /qn /norestart /L*V $log
 
 ## 3. 通用诊断启动命令
 
-推荐现场优先使用诊断 launcher，它会围绕 `nearcast.exe` 设置依赖探测和 crash dump 收集：
+推荐现场优先使用发布页里的 `NearCast-vX.Y.Z-script-tools.zip`。把它解压到 `C:\Program Files\NearCast` 之外的普通工具目录后，直接运行根目录里的 bat launcher；它会围绕 `nearcast.exe` 设置依赖探测和 crash dump 收集：
+
+```bat
+.\Run-NearCast.bat -r
+.\Run-NearCast.bat -d
+```
+
+`-r` 是常规现场运行模式，等价于打开文件日志、AirPlay 诊断、取消 HID present FPS cap 并固定 AirPlay 名称。`-d` 是深度诊断模式，会在 `-r` 基础上额外打开 `--debug` 和 `--hid-media-diagnostics`，用于定位 HID 媒体时钟、WASAPI buffer、video pipeline、keyframe slow path 等问题。额外的 `nearcast.exe` 参数可以直接追加在模式后面：
+
+```bat
+.\Run-NearCast.bat -d --hid-av-sync-mode audio-master
+.\Run-NearCast.bat -r --source hid
+.\Run-NearCast.bat -r -path .\build\Release --source hid
+.\Run-NearCast.bat -d -path "C:\Program Files\NearCast" --hid-av-sync-mode audio-master
+```
+
+不传 `-path` 时，bat 会默认启动 `C:\Program Files\NearCast\nearcast.exe`。`-path` 可以指向包含 `nearcast.exe` 和 `Run-nearcast-Diagnostics.ps1` 的 release/debug 目录，也可以直接指向某个 `nearcast.exe`。bat 顶部的 `NC_*` 变量列出了常用 CLI 默认值；额外追加的 NearCast 参数会放在默认值后面传入，所以可以临时覆盖脚本默认项。
+
+bat 后面的追加参数只面向 `nearcast.exe`。如果需要使用 `-StopAfterObservation`、`-ObserveSeconds`、`-Wait` 等 PowerShell launcher 自身参数，请直接调用 `Run-nearcast-Diagnostics.ps1`。
+
+如果需要手动结束正在运行的 NearCast，例如编译或安装前释放 `nearcast.exe` 文件占用：
+
+```bat
+.\Stop-NearCast.bat
+.\Stop-NearCast.bat -DryRun
+```
+
+`Stop-NearCast.bat` 会强制结束所有 `nearcast.exe` 进程，并等待进程稳定消失；`-DryRun` 只打印匹配到的 PID、窗口标题和路径，不会停止进程。
+
+如果需要直接调用 PowerShell launcher，对应命令是：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -DebugUi -HidMediaDiagnostics --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
 ```
 
 如果直接从 release 目录启动 `nearcast.exe`，使用等价命令：
@@ -120,7 +150,7 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 默认 HID present cap：
 
 ```text
-25 fps
+0 fps (uncapped)
 ```
 
 启动时设置：
@@ -133,7 +163,31 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 
 `0` 表示 uncapped。接受范围是 `0..240`。这个参数限制的是 HID 接收端 present 速度，不会强制发送端上传帧率。运行时也可以通过 `cast.setRenderFps` 修改同一个 cap，无需重启 NearCast。
 
-## 7. HID 视频队列上限
+## 7. HID 音频 Delay
+
+```powershell
+.\nearcast.exe --hid-audio-delay-ms 0
+.\nearcast.exe --hid-audio-delay-ms 250
+.\nearcast.exe --hid-audio-delay-ms 500
+```
+
+`--hid-audio-delay-ms <0..1000>` 设置 HID 接收端音频播放偏置，单位毫秒。默认值是 `0`，表示不额外缓存音频；需要让音频相对视频晚一点输出时，可以显式设置为 `250` 或其它现场验证值。
+
+这个参数只影响 HID runtime 的接收端播放，不会改变下位机编码时间戳，也不会影响 AirPlay/UxPlay 音频路径。`0` 表示不额外缓存音频；`1000` 是当前协议和实现允许的最大值。设置过大时会增加音频可感知延迟，设置过小时可能仍会听到音频领先视频。
+
+运行时也可以通过 ControlPlane `cast.setAudioDelay` 修改同一个值，无需重启 NearCast：
+
+```json
+{
+  "audioDelayMs": 250
+}
+```
+
+`cast.getAudio` 和 `cast.setAudioDelay` 的响应中会返回 `audioDelayMs`、`supportsAudioDelay`、`defaultAudioDelayMs` 和 `maxAudioDelayMs`。HID 支持该能力；AirPlay/UVC 当前返回 `NOT_SUPPORTED` 或 `UNAVAILABLE`。
+
+左上角 stats overlay 会显示 `audbuf q <current>/<cap> d <configured>/<actual> +<backlog> trim <trimDrops>`。其中 `q` 是本地 PCM delay FIFO 的当前队列时长/安全上限，`d` 是配置 delay/实际观测 delay。正常情况下，`actual` 应接近 `configured`，`backlog` 应接近 `0`，`trim` 应保持 `0`。如果 `q` 持续逼近 `cap`、`backlog` 持续增长或 `trim` 增长，说明音频输出侧正在积压，不能只继续调大 `--hid-audio-delay-ms`。
+
+## 8. HID 视频队列上限
 
 ```powershell
 .\nearcast.exe --hid-max-video-frames 16
@@ -145,7 +199,7 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 
 `cast.getFlowControlState` 会把当前有效 guard 报告为 `videoQueueLimitFrames`。左上角 stats overlay 打开时也会显示当前 queue、guard 和 max observed queue。这个 guard 不是主要延迟预算；主要预算看 `maxQueueLatencyMs` 和 overlay 的 `lat q/f/s`。
 
-## 8. HID Realtime Flow Control
+## 9. HID Realtime Flow Control
 
 默认 HID flow policy：
 
@@ -158,11 +212,20 @@ hidDrainMode=adaptive
 audioOverflowMode=drop-and-summarize
 ```
 
+NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音频包。NearCast 默认把这种情况视为正常静音源，而不是音频链路故障：
+
+```powershell
+.\nearcast.exe --hid-silent-audio-policy observe
+.\nearcast.exe --hid-silent-audio-policy recover
+```
+
+`observe` 是默认值。视频仍在流动但音频 chunk 长时间不增长时，只打印一条 `HID silent audio observed without recovery`，并保持 audio stream 打开。`recover` 保留旧行为，会在 silent-audio grace/cooldown 之后重开 audio stream，主要用于旧设备或 A/B 诊断。
+
 `conservative` 是有意改变旧版本“尽量保队列”的策略。当 HID 视频队列或 USB report 队列明显落后时，NearCast 会尝试跳到更新的 keyframe，并重置 video decoder clock，让延迟可以恢复，而不是越挂越大。
 
 `off` 只建议用于 A/B 对比或紧急回退。
 
-### 8.1 Flow mode 的差异
+### 9.1 Flow mode 的差异
 
 `--hid-flow-mode` 决定 MediaCore 何时主动追实时：
 
@@ -178,7 +241,7 @@ audioOverflowMode=drop-and-summarize
 - `frontLateMs`：队列最旧视频帧相对 MediaCore clock 已经迟到多久。大于 0 说明播放已经落后。
 - `queueSpanMs`：队列最新帧和最旧帧之间的媒体时间跨度。它增长说明队列里已经攒出延迟，即使最旧帧还没迟到。
 
-### 8.2 时延参数如何触发
+### 9.2 时延参数如何触发
 
 #### `maxQueueLatencyMs=1000`
 
@@ -226,7 +289,7 @@ audioOverflowMode=drop-and-summarize
 - 保持 `30`：默认值，给一帧左右的恢复空间。
 - 提高到 `50..100`：更稳，适合 keyframe 很大或 PC 解码/present 偶发慢的情况，但会多保留一点点延迟。
 
-### 8.3 和 HID adaptive drain 的关系
+### 9.3 和 HID adaptive drain 的关系
 
 `hidDrainMode=adaptive` 处理的是 MediaCore 之前的 HID report backlog。它和 MediaCore 队列 catch-up 是两层：
 
@@ -238,7 +301,7 @@ audioOverflowMode=drop-and-summarize
 
 如果左上角 overlay 里 `hid q` 持续很高，说明积压发生在 MediaCore 之前。此时单纯调大 `--hid-max-video-frames` 通常不能解决根因，应该优先看 USB/HID drain、发送端码率、report size 和 PC 调度。
 
-### 8.4 如何按现象调参
+### 9.4 如何按现象调参
 
 | 现象 | 优先尝试 |
 | --- | --- |
@@ -289,12 +352,14 @@ audioOverflowMode=drop-and-summarize
 
 ```powershell
 .\nearcast.exe --debug
+.\nearcast.exe --hid-media-diagnostics
 .\nearcast.exe --hid-ws-port 7010
 .\nearcast.exe --hid-ws-port 0
 .\nearcast.exe --hid-no-auto-keyframe-on-drop
 ```
 
 - `--debug` 保持 HID render/debug UI 可见，并提高诊断输出频率。
+- `--hid-media-diagnostics` 打开 HID 媒体深度定位日志，包括音频 timeline、WASAPI full/trim、视频 pipeline、DXGI busy/slow present、keyframe slow path 和 runtime cursor window 细节。默认关闭，推荐通过 `Run-NearCast.bat -d` 使用。
 - `--hid-ws-port 7010` 打开旧 HID AXTP media bridge，仅监听 localhost。
 - `--hid-ws-port 0` 关闭旧 HID WebSocket 端口。
 - `--hid-no-auto-keyframe-on-drop` 关闭 drop burst 后的 best-effort keyframe recovery request。

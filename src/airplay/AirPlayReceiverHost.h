@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -24,6 +25,7 @@ class UxPlayRuntime;
 class AirPlayReceiverHost {
 public:
     using StatusChangedCallback = std::function<void()>;
+    using ControlEventCallback = std::function<void(std::wstring_view eventName, nlohmann::json data)>;
 
     AirPlayReceiverHost();
     ~AirPlayReceiverHost();
@@ -31,12 +33,14 @@ public:
     HRESULT Initialize(const AirPlayAppOptions& options);
     void SetSourceCoordinator(CastSourceCoordinator* coordinator);
     void SetStatusChangedCallback(StatusChangedCallback callback);
+    void SetControlEventCallback(ControlEventCallback callback);
     HRESULT ForceStopForPrivacy(std::wstring_view reason);
     nlohmann::json StatusSnapshot(bool includeSensitive) const;
     nlohmann::json PinCodeConfig(bool includeSensitive) const;
     nlohmann::json FlowControlState() const;
     nlohmann::json StopSessionFromControl(nlohmann::json params);
     nlohmann::json SetAirPlayNameFromControl(nlohmann::json params);
+    nlohmann::json SetWindowStateFromControl(nlohmann::json params);
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     void HandleUxPlayEvent(const std::wstring& eventName, const std::string& payloadJson);
     bool ShouldForwardUxPlayLog(int level, const char* message) const;
@@ -48,6 +52,7 @@ private:
     HRESULT StartRuntimeLocked();
     void MarkRuntimeStoppedLocked();
     void NotifyStatusChanged() const;
+    void QueueControlEvent(std::wstring_view eventName, nlohmann::json data);
     bool RuntimeRunningLocked() const;
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     struct PendingUxPlayEvent {
@@ -65,6 +70,7 @@ private:
     CastSourceCoordinator* sourceCoordinator_ = nullptr;
     mutable std::mutex mutex_;
     StatusChangedCallback statusChanged_;
+    ControlEventCallback controlEvent_;
     std::wstring receiverPhase_ = L"disabled";
     std::wstring sessionState_ = L"idle";
     std::wstring sessionId_;

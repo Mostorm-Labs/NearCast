@@ -226,6 +226,24 @@ HidFlowMode ToHidFlowMode(MediaCoreFlowMode mode)
     }
 }
 
+MediaCoreAvSyncMode ToMediaCoreAvSyncMode(HidAvSyncMode mode)
+{
+    return mode == HidAvSyncMode::AudioMaster
+        ? MediaCoreAvSyncMode::AudioMaster
+        : MediaCoreAvSyncMode::Independent;
+}
+
+const char* MediaCoreAvSyncModeName(MediaCoreAvSyncMode mode)
+{
+    switch (mode) {
+    case MediaCoreAvSyncMode::AudioMaster:
+        return "audio-master";
+    case MediaCoreAvSyncMode::Independent:
+    default:
+        return "independent";
+    }
+}
+
 const char* HidFlowModeName(HidFlowMode mode)
 {
     switch (mode) {
@@ -237,6 +255,17 @@ const char* HidFlowModeName(HidFlowMode mode)
         return "realtime";
     default:
         return "conservative";
+    }
+}
+
+const char* HidSilentAudioPolicyName(HidSilentAudioPolicy policy)
+{
+    switch (policy) {
+    case HidSilentAudioPolicy::Recover:
+        return "recover";
+    case HidSilentAudioPolicy::Observe:
+    default:
+        return "observe";
     }
 }
 
@@ -1553,6 +1582,37 @@ struct HidAxtpRuntimeHost::Impl {
             {"hidLastDeviceEvent", deviceHealth.lastEventKind.empty() ? nullptr : nlohmann::json(deviceHealth.lastEventKind)},
             {"hidLastDeviceReason", deviceHealth.lastEventReason.empty() ? nullptr : nlohmann::json(deviceHealth.lastEventReason)},
             {"hidLastDeviceEventAgeSec", AgeSeconds(deviceHealth.lastEventTime, now)},
+            {"audioDelayMs", coreStats.audioDelayMs},
+            {"audioDelayBufferedBytes", coreStats.audioDelayBufferedBytes},
+            {"audioDelayBufferedMs", coreStats.audioDelayBufferedMs},
+            {"audioDelayActualMs", coreStats.audioDelayActualMs},
+            {"audioDelayTargetBytes", coreStats.audioDelayTargetBytes},
+            {"audioDelayTargetMs", coreStats.audioDelayTargetMs},
+            {"audioDelayBacklogBytes", coreStats.audioDelayBacklogBytes},
+            {"audioDelayBacklogMs", coreStats.audioDelayBacklogMs},
+            {"audioDelayMaxBufferedBytes", coreStats.audioDelayMaxBufferedBytes},
+            {"audioDelayMaxBufferedMs", coreStats.audioDelayMaxBufferedMs},
+            {"audioDelayQueueCapBytes", coreStats.audioDelayQueueCapBytes},
+            {"audioDelayQueueCapMs", coreStats.audioDelayQueueCapMs},
+            {"audioDelayMaxObservedBufferedBytes", coreStats.audioDelayMaxObservedBufferedBytes},
+            {"audioDelayMaxObservedBufferedMs", coreStats.audioDelayMaxObservedBufferedMs},
+            {"audioDelayTrimDrops", coreStats.audioDelayTrimDrops},
+            {"audioDelayTrimmedBytes", coreStats.audioDelayTrimmedBytes},
+            {"audioDelayPrimed", coreStats.audioDelayPrimed},
+            {"audioDelayBacklogActive", coreStats.audioDelayBacklogActive},
+            {"audioWasapiOverflowActive", coreStats.audioWasapiOverflowActive},
+            {"audioWasapiOverflowDropsTotal", coreStats.audioWasapiOverflowDropsTotal},
+            {"avSyncMode", MediaCoreAvSyncModeName(coreStats.avSyncMode)},
+            {"latestPacketAvDeltaUs", coreStats.hasLatestPacketAvDelta ? nlohmann::json(coreStats.latestPacketAvDeltaUs) : nlohmann::json(nullptr)},
+            {"mediaAvDeltaUs", coreStats.hasMediaAvDelta ? nlohmann::json(coreStats.mediaAvDeltaUs) : nlohmann::json(nullptr)},
+            {"audioClockDriftPpm", coreStats.audioClockStatsValid ? nlohmann::json(coreStats.audioClockDriftPpm) : nlohmann::json(nullptr)},
+            {"audioClockStatsValid", coreStats.audioClockStatsValid},
+            {"audioPlaybackClockValid", coreStats.audioPlaybackClockValid},
+            {"audioMasterFallback", coreStats.audioMasterFallback},
+            {"audioPlaybackMediaUs", coreStats.audioPlaybackClockValid ? nlohmann::json(coreStats.audioPlaybackMediaUs) : nlohmann::json(nullptr)},
+            {"lastAudioMediaUs", coreStats.lastAudioMediaUs},
+            {"lastVideoMediaUs", coreStats.lastVideoMediaUs},
+            {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
             {"videoChunks", streamStats.videoChunks},
             {"audioChunks", streamStats.audioChunks},
             {"seqGaps", streamStats.seqGaps},
@@ -1588,12 +1648,35 @@ struct HidAxtpRuntimeHost::Impl {
             text << "\nhid    q " << transport->stats().queuedReports
                  << " drain " << lastHidDrainPasses;
         }
-        text << "\nav     ";
-        if (coreStats.hasAvDelta) {
-            text << coreStats.lastAvDeltaUs / 1000 << " ms";
+        text << "\nsync   " << MediaCoreAvSyncModeName(coreStats.avSyncMode);
+        if (coreStats.audioMasterFallback) {
+            text << " fallback";
+        }
+        text << "\nlatest ";
+        if (coreStats.hasLatestPacketAvDelta) {
+            text << coreStats.latestPacketAvDeltaUs / 1000 << " ms";
         } else {
             text << "n/a";
         }
+        text << "\nmedia  ";
+        if (coreStats.hasMediaAvDelta) {
+            text << coreStats.mediaAvDeltaUs / 1000 << " ms";
+        } else {
+            text << "n/a";
+        }
+        text << " drift ";
+        if (coreStats.audioClockStatsValid) {
+            text << static_cast<std::int64_t>(coreStats.audioClockDriftPpm) << " ppm";
+        } else {
+            text << "n/a";
+        }
+        text << "\nplay   " << (coreStats.audioPlaybackClockValid ? "ok" : "n/a");
+        text << "\naudbuf q " << coreStats.audioDelayBufferedMs
+             << "/" << coreStats.audioDelayQueueCapMs
+             << " d " << coreStats.audioDelayMs
+             << "/" << coreStats.audioDelayActualMs
+             << " +" << coreStats.audioDelayBacklogMs
+             << " trim " << coreStats.audioDelayTrimDrops;
         text << "\n--------------------"
              << "\ndev    " << ((transport && transport->isOpen()) ? "ok" : "lost")
              << "\nplug   " << health.plugRemovals
@@ -1755,6 +1838,11 @@ struct HidAxtpRuntimeHost::Impl {
                 {"enabled", options.enableAudio},
                 {"muted", mediaCore.isMuted()},
                 {"effectivePlayback", options.enableAudio && !mediaCore.isMuted()},
+                {"audioDelayMs", mediaCore.audioDelayMs()},
+                {"supportsAudioDelay", true},
+                {"defaultAudioDelayMs", 0},
+                {"maxAudioDelayMs", 1000},
+                {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
             }},
             {"window", {
                 {"hasWindow", hasVideoWindow},
@@ -1770,6 +1858,76 @@ struct HidAxtpRuntimeHost::Impl {
                 {"websocketPort", options.websocketPort},
             }},
             {"flowControl", FlowControlState()},
+        };
+    }
+
+    nlohmann::json SetAudioDelayFromControl(nlohmann::json params)
+    {
+        constexpr std::uint32_t kMaxAudioDelayMs = 1000;
+        if (!params.is_object() || !params.contains("audioDelayMs")) {
+            return {
+                {"accepted", false},
+                {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                {"reason", "audioDelayMs must be an integer in range 0..1000"},
+            };
+        }
+        const auto delayMs = JsonU32Strict(params, "audioDelayMs");
+        if (!delayMs.has_value() || *delayMs > kMaxAudioDelayMs) {
+            return {
+                {"accepted", false},
+                {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                {"reason", "audioDelayMs must be an integer in range 0..1000"},
+            };
+        }
+
+        const auto previous = mediaCore.audioDelayMs();
+        options.audioDelayMs = *delayMs;
+        mediaCore.setAudioDelayMs(*delayMs);
+        LogUtf8("HID audio delay changed previous=" + std::to_string(previous) +
+            " audioDelayMs=" + std::to_string(*delayMs));
+        NotifyStatusChanged();
+
+        return {
+            {"accepted", true},
+            {"enabled", options.enableAudio},
+            {"muted", mediaCore.isMuted()},
+            {"effectivePlayback", options.enableAudio && !mediaCore.isMuted()},
+            {"audioDelayMs", mediaCore.audioDelayMs()},
+            {"previousAudioDelayMs", previous},
+            {"supportsAudioDelay", true},
+            {"defaultAudioDelayMs", 0},
+            {"maxAudioDelayMs", kMaxAudioDelayMs},
+            {"silentAudioPolicy", HidSilentAudioPolicyName(options.silentAudioPolicy)},
+        };
+    }
+
+    nlohmann::json SetWindowStateFromControl(nlohmann::json params)
+    {
+        if (!params.is_object() || !params.contains("alwaysOnTop") || !params["alwaysOnTop"].is_boolean()) {
+            return {
+                {"accepted", false},
+                {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                {"reason", "alwaysOnTop must be a boolean; true raises the HID render window once"},
+            };
+        }
+
+        const bool requestRaise = params["alwaysOnTop"].get<bool>();
+        if (requestRaise) {
+            mediaCore.raiseWindowOnce();
+            LogUtf8("HID window raise-once requested from control plane");
+            NotifyStatusChanged();
+        }
+
+        const bool hasWindow = mediaCore.hasVideoWindow();
+        return {
+            {"accepted", true},
+            {"source", "hid"},
+            {"action", requestRaise ? "raise-once" : "none"},
+            {"hasWindow", hasWindow},
+            {"visible", hasWindow},
+            {"mode", options.debugUi ? "windowed" : "fullscreen"},
+            {"fullscreen", !options.debugUi && hasWindow},
+            {"alwaysOnTop", false},
         };
     }
 
@@ -1914,13 +2072,13 @@ struct HidAxtpRuntimeHost::Impl {
              << " maxQueueBytes=" << current.core.maxVideoQueueBytes
              << " lastVideoAgeMs=" << current.core.lastVideoAgeMs
              << " lastAudioAgeMs=" << current.core.lastAudioAgeMs;
-        if (current.core.hasVideoCursor) {
+        if (options.mediaDiagnostics && current.core.hasVideoCursor) {
             line << " lastVideoCursor=" << current.core.lastVideoCursor;
         }
-        if (current.core.hasAudioCursor) {
+        if (options.mediaDiagnostics && current.core.hasAudioCursor) {
             line << " lastAudioCursor=" << current.core.lastAudioCursor;
         }
-        if (cursorWindowReady) {
+        if (options.mediaDiagnostics && cursorWindowReady) {
             line << " wallDeltaUs=" << wallDeltaUs;
             if (hasVideoCursorDelta) {
                 line << " videoCursorDeltaUs=" << videoCursorDeltaUs;
@@ -1929,8 +2087,26 @@ struct HidAxtpRuntimeHost::Impl {
                 line << " audioCursorDeltaUs=" << audioCursorDeltaUs;
             }
         }
-        if (current.core.hasAvDelta) {
+        if (options.mediaDiagnostics && current.core.hasAvDelta) {
             line << " avDeltaUs=" << current.core.lastAvDeltaUs;
+        }
+        if (options.mediaDiagnostics && current.core.hasLatestPacketAvDelta) {
+            line << " latestPacketAvDeltaUs=" << current.core.latestPacketAvDeltaUs;
+        }
+        if (options.mediaDiagnostics && current.core.hasMediaAvDelta) {
+            line << " mediaAvDeltaUs=" << current.core.mediaAvDeltaUs;
+        }
+        if (options.mediaDiagnostics) {
+            line << " avSyncMode=" << MediaCoreAvSyncModeName(current.core.avSyncMode)
+                 << " audioClockStatsValid=" << (current.core.audioClockStatsValid ? "true" : "false")
+                 << " audioPlaybackClockValid=" << (current.core.audioPlaybackClockValid ? "true" : "false")
+                 << " audioMasterFallback=" << (current.core.audioMasterFallback ? "true" : "false");
+            if (current.core.audioClockStatsValid) {
+                line << " audioClockDriftPpm=" << current.core.audioClockDriftPpm;
+            }
+            if (current.core.audioPlaybackClockValid) {
+                line << " audioPlaybackMediaUs=" << current.core.audioPlaybackMediaUs;
+            }
         }
         line << " autoKeyframe=" << (options.autoKeyframeOnDrop ? "enabled" : "disabled");
         if (autoKeyFrameUnsupported) {
@@ -2021,6 +2197,7 @@ struct HidAxtpRuntimeHost::Impl {
         silentAudioStartVideoChunks = 0;
         silentAudioStartAudioChunks = 0;
         silentAudioStartCoreAudioReceived = 0;
+        silentAudioObserved = false;
     }
 
     void MaybeRecoverSilentAudioStream(
@@ -2076,6 +2253,17 @@ struct HidAxtpRuntimeHost::Impl {
             ResetSilentAudioWatch("audio-changed");
             return;
         }
+        if (options.silentAudioPolicy == HidSilentAudioPolicy::Observe) {
+            if (!silentAudioObserved) {
+                silentAudioObserved = true;
+                LogUtf8("HID silent audio observed without recovery streamId=" +
+                    axtp::mediahost::toHexU32(audioStream->streamId) +
+                    " videoChunks=" + std::to_string(current.streams.videoChunks) +
+                    " audioChunks=" + std::to_string(current.streams.audioChunks) +
+                    " policy=" + HidSilentAudioPolicyName(options.silentAudioPolicy));
+            }
+            return;
+        }
         if (lastSilentAudioRecovery.time_since_epoch().count() != 0 &&
             now - lastSilentAudioRecovery < kSilentAudioRecoveryCooldown) {
             return;
@@ -2085,7 +2273,8 @@ struct HidAxtpRuntimeHost::Impl {
         LogUtf8("HID silent audio watchdog reopening audio stream streamId=" +
             axtp::mediahost::toHexU32(audioStream->streamId) +
             " videoChunks=" + std::to_string(current.streams.videoChunks) +
-            " audioChunks=" + std::to_string(current.streams.audioChunks));
+            " audioChunks=" + std::to_string(current.streams.audioChunks) +
+            " policy=" + HidSilentAudioPolicyName(options.silentAudioPolicy));
 
         const nlohmann::json closeParams{
             {"streamId", audioStream->streamId},
@@ -2160,6 +2349,7 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.enableVideo = options.enableVideo;
         renderOptions.enableAudio = options.enableAudio;
         renderOptions.startMuted = options.startMuted;
+        renderOptions.audioDelayMs = options.audioDelayMs;
         renderOptions.overlayEnabled = options.enableOverlay;
         renderOptions.overlayMode =
             options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
@@ -2171,10 +2361,12 @@ struct HidAxtpRuntimeHost::Impl {
         renderOptions.muteOnStreamOpen = true;
         renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
         renderOptions.traceMediaFrames = options.debugUi;
+        renderOptions.mediaDiagnostics = options.mediaDiagnostics;
         renderOptions.maxVideoPresentFps = options.renderFpsCap;
         MediaCoreOptions coreOptions;
         coreOptions.maxVideoFrames = options.maxVideoFrames;
         coreOptions.flowMode = ToMediaCoreFlowMode(options.flowMode);
+        coreOptions.avSyncMode = ToMediaCoreAvSyncMode(options.avSyncMode);
         coreOptions.maxQueueLatencyMs = options.maxQueueLatencyMs;
         coreOptions.catchUpRecoveryBufferMs = options.catchUpRecoveryBufferMs;
         if (!mediaCore.start(renderOptions, coreOptions)) {
@@ -3268,8 +3460,11 @@ struct HidAxtpRuntimeHost::Impl {
                << " maxFrames: " << coreStats.maxVideoQueueFrames
                << " last v/a age: " << coreStats.lastVideoAgeMs << "/" << coreStats.lastAudioAgeMs
                << " ms\n";
-        if (coreStats.hasAvDelta) {
-            status << "a/v cursor delta: " << coreStats.lastAvDeltaUs << " us\n";
+        if (coreStats.hasLatestPacketAvDelta) {
+            status << "latest a/v cursor delta: " << coreStats.latestPacketAvDeltaUs << " us\n";
+        }
+        if (coreStats.hasMediaAvDelta) {
+            status << "media a/v delta: " << coreStats.mediaAvDeltaUs << " us\n";
         }
         status << "auto keyframe on drop: " << (options.autoKeyframeOnDrop ? "enabled" : "disabled");
         if (autoKeyFrameUnsupported) {
@@ -3317,6 +3512,7 @@ struct HidAxtpRuntimeHost::Impl {
     std::uint64_t silentAudioStartVideoChunks = 0;
     std::uint64_t silentAudioStartAudioChunks = 0;
     std::uint64_t silentAudioStartCoreAudioReceived = 0;
+    bool silentAudioObserved = false;
     bool productStopLatch = false;
     std::uint32_t lastHidDrainPasses = 1;
     std::uint32_t maxObservedHidDrainPasses = 1;
@@ -3421,6 +3617,16 @@ nlohmann::json HidAxtpRuntimeHost::SetRenderFpsFromControl(nlohmann::json params
 nlohmann::json HidAxtpRuntimeHost::SetFlowPolicyFromControl(nlohmann::json params)
 {
     return impl_->SetFlowPolicyFromControl(std::move(params));
+}
+
+nlohmann::json HidAxtpRuntimeHost::SetAudioDelayFromControl(nlohmann::json params)
+{
+    return impl_->SetAudioDelayFromControl(std::move(params));
+}
+
+nlohmann::json HidAxtpRuntimeHost::SetWindowStateFromControl(nlohmann::json params)
+{
+    return impl_->SetWindowStateFromControl(std::move(params));
 }
 
 nlohmann::json HidAxtpRuntimeHost::RequestKeyFrameFromControl(nlohmann::json params)

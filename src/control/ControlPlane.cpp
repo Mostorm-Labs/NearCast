@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <ctime>
+#include <deque>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -232,6 +233,22 @@ nlohmann::json ChangedFields(const nlohmann::json& before,
     return changed;
 }
 
+nlohmann::json ComparableFields(const nlohmann::json& value, std::initializer_list<const char*> fields)
+{
+    if (!value.is_object()) {
+        return nlohmann::json::object();
+    }
+
+    nlohmann::json comparable = nlohmann::json::object();
+    for (const char* field : fields) {
+        const auto it = value.find(field);
+        if (it != value.end()) {
+            comparable[field] = *it;
+        }
+    }
+    return comparable;
+}
+
 bool SessionIsCasting(const nlohmann::json& session)
 {
     const std::string phase = JsonString(session, "receiverPhase", "");
@@ -253,10 +270,62 @@ bool PinCodeIsRequired(const nlohmann::json& pinCode)
     if (JsonBool(pinCode, "visible", false)) {
         return true;
     }
-    if (JsonBool(pinCode, "required", false) && JsonBool(pinCode, "hasPinCode", false)) {
-        return true;
-    }
     return JsonString(pinCode, "visibility", "") == "visible";
+}
+
+nlohmann::json PinCodeChangeComparable(const nlohmann::json& pinCode)
+{
+    return ComparableFields(pinCode, {"enabled", "supported", "protocol", "required", "mode", "hasPinCode", "source", "pinCode"});
+}
+
+nlohmann::json PinCodeRequiredEventData(const nlohmann::json& status,
+                                        const nlohmann::json& pinCode,
+                                        const std::string& timestamp)
+{
+    nlohmann::json data = {
+        {"config", pinCode},
+        {"sampledAt", timestamp},
+        {"requestedAt", timestamp},
+        {"visibility", JsonBool(pinCode, "visible", false) ? "both" : "hidden"},
+        {"redactionRequired", true},
+    };
+
+    const std::string pin = JsonString(pinCode, "pinCode", "");
+    if (!pin.empty()) {
+        data["pinCode"] = pin;
+    }
+
+    const nlohmann::json session = Section(status, "session");
+    const std::string sessionId = JsonString(session, "sessionId", "");
+    if (!sessionId.empty()) {
+        data["sessionId"] = sessionId;
+    }
+
+    const std::string protocol = JsonString(session, "protocol", "");
+    if (!protocol.empty()) {
+        data["source"] = {{"protocol", protocol}};
+    }
+
+    return data;
+}
+
+nlohmann::json PinCodeChangedEventData(const nlohmann::json& previous,
+                                       const nlohmann::json& current,
+                                       const std::string& timestamp)
+{
+    nlohmann::json data = {
+        {"changedFields", ChangedFields(previous, current, {"enabled", "supported", "required", "mode", "hasPinCode", "pinCode"})},
+        {"config", current},
+        {"updatedAt", timestamp},
+        {"redactionRequired", true},
+    };
+
+    const std::string pin = JsonString(current, "pinCode", "");
+    if (!pin.empty()) {
+        data["pinCode"] = pin;
+    }
+
+    return data;
 }
 
 } // namespace
@@ -270,6 +339,7 @@ void RegisterControlPlaneMethods(axtp::BasicBroker<>& broker, ControlPlaneServic
     RegisterService(broker, kCastGetAudio, "cast.getAudio", services.getAudio);
     RegisterService(broker, kCastSetAudio, "cast.setAudio", services.setAudio);
     RegisterService(broker, kCastSetMuted, "cast.setMuted", services.setMuted);
+    RegisterService(broker, kCastSetAudioDelay, "cast.setAudioDelay", services.setAudioDelay);
     RegisterService(broker, kCastGetPinCodeConfig, "cast.getPinCodeConfig", services.getPinCodeConfig);
     RegisterService(broker, kCastSetPinCodeConfig, "cast.setPinCodeConfig", services.setPinCodeConfig);
     RegisterService(broker, kCastSetPinCode, "cast.setPinCode", services.setPinCode);
@@ -313,6 +383,11 @@ void RegisterControlPlaneMethods(axtp::BasicBroker<>& broker, ControlPlaneServic
 }
 
 struct ControlPlane::Impl {
+    struct PendingEvent {
+        std::uint32_t eventId = 0;
+        nlohmann::json data = nlohmann::json::object();
+    };
+
     HRESULT Start(std::uint16_t requestedPort, std::string requestedAddress, ControlPlaneServices nextServices)
     {
         if (running.load()) {
@@ -389,6 +464,23 @@ struct ControlPlane::Impl {
         }
     }
 
+    void QueueEvent(std::uint32_t eventId, nlohmann::json data)
+    {
+        if (!running.load()) {
+            return;
+        }
+        if (eventId == kCastPinCodeRequired || eventId == kCastPinCodeChanged) {
+            suppressNextStatusPinEvent.store(true);
+            Log::Write(Log::LogLevel::Info, Log::LogCategory::Control, L"Cast ControlPlane queued direct PIN event id=0x%04X.",
+                static_cast<unsigned int>(eventId));
+        }
+        {
+            std::lock_guard<std::mutex> lock(eventMutex);
+            pendingEvents.push_back(PendingEvent{eventId, std::move(data)});
+        }
+        pendingDirectEvent.store(true);
+    }
+
     std::uint16_t LocalPort() const
     {
         return transport ? transport->localPort() : 0;
@@ -399,6 +491,9 @@ struct ControlPlane::Impl {
         while (running.load()) {
             if (adapter && transport) {
                 adapter->poll(*transport);
+            }
+            if (pendingDirectEvent.exchange(false)) {
+                SendQueuedEvents();
             }
             if (pendingStatusChanged.exchange(false)) {
                 SendStatusChanged();
@@ -418,8 +513,15 @@ struct ControlPlane::Impl {
             return;
         }
 
-        SendFeatureEvents(result.body);
+        nlohmann::json sensitiveStatus = result.body;
+        const ControlPlaneResult sensitiveResult = services.getStatus(WithIncludeSensitive(nlohmann::json::object(), true));
+        if (sensitiveResult.statusCode == axtp::ErrorCode::Success && sensitiveResult.body.is_object()) {
+            sensitiveStatus = sensitiveResult.body;
+        }
+
+        SendFeatureEvents(result.body, sensitiveStatus);
         lastStatus = result.body;
+        lastSensitiveStatus = std::move(sensitiveStatus);
     }
 
     void SendEvent(std::uint32_t eventId, nlohmann::json data)
@@ -432,6 +534,22 @@ struct ControlPlane::Impl {
         event.meta.sourceProtocol = axtp::SourceProtocol::JsonRpc;
         event.body = BytesFromJson(std::move(data));
         adapter->sendEvent(std::move(event));
+    }
+
+    void SendQueuedEvents()
+    {
+        if (!adapter) {
+            return;
+        }
+
+        std::deque<PendingEvent> events;
+        {
+            std::lock_guard<std::mutex> lock(eventMutex);
+            events.swap(pendingEvents);
+        }
+        for (auto& event : events) {
+            SendEvent(event.eventId, std::move(event.data));
+        }
     }
 
     void SendSessionEvent(const nlohmann::json& status,
@@ -463,13 +581,13 @@ struct ControlPlane::Impl {
         SendEvent(kCastSessionStateChanged, std::move(data));
     }
 
-    void SendFeatureEvents(const nlohmann::json& status)
+    void SendFeatureEvents(const nlohmann::json& status, const nlohmann::json& sensitiveStatus)
     {
         const bool firstSnapshot = !lastStatus.is_object() || lastStatus.empty();
         const nlohmann::json previousSession = Section(lastStatus, "session");
         const nlohmann::json currentSession = Section(status, "session");
-        const nlohmann::json previousPin = Section(lastStatus, "pinCode");
-        const nlohmann::json currentPin = Section(status, "pinCode");
+        const nlohmann::json previousPin = Section(lastSensitiveStatus, "pinCode");
+        const nlohmann::json currentPin = Section(sensitiveStatus, "pinCode");
         const nlohmann::json previousAudio = Section(lastStatus, "audio");
         const nlohmann::json currentAudio = Section(status, "audio");
         const nlohmann::json previousWindow = Section(lastStatus, "window");
@@ -478,33 +596,42 @@ struct ControlPlane::Impl {
         const nlohmann::json currentBackend = Section(status, "backend");
         const nlohmann::json previousFlow = Section(lastStatus, "flowControl");
         const nlohmann::json currentFlow = Section(status, "flowControl");
+        const bool activeProtocolChanged =
+            JsonString(lastStatus, "activeProtocol", "") != JsonString(status, "activeProtocol", "");
 
-        if (firstSnapshot || previousSession != currentSession) {
+        if (firstSnapshot) {
+            return;
+        }
+
+        const bool wasPinRequired = PinCodeIsRequired(previousPin);
+        const bool isPinRequired = PinCodeIsRequired(currentPin);
+        if (previousSession != currentSession && !(isPinRequired && !SessionIsCasting(currentSession))) {
             SendSessionEvent(status, previousSession, currentSession);
         }
 
-        const bool wasPinRequired = !firstSnapshot && PinCodeIsRequired(previousPin);
-        const bool isPinRequired = PinCodeIsRequired(currentPin);
-        if (isPinRequired && !wasPinRequired) {
-            SendEvent(kCastPinCodeRequired, nlohmann::json{{"config", currentPin}, {"sampledAt", NowIsoUtc()}});
+        const bool pinChanged = PinCodeChangeComparable(previousPin) != PinCodeChangeComparable(currentPin);
+        const std::string timestamp = JsonString(status, "sampledAt", NowIsoUtc());
+        const bool suppressStatusPinEvent = suppressNextStatusPinEvent.exchange(false);
+        const bool sentPinRequired = isPinRequired && (!wasPinRequired || pinChanged);
+        if (sentPinRequired && !suppressStatusPinEvent) {
+            SendEvent(kCastPinCodeRequired, PinCodeRequiredEventData(sensitiveStatus, currentPin, timestamp));
         }
-        if (firstSnapshot || previousPin != currentPin) {
-            SendEvent(
-                kCastPinCodeChanged,
-                {
-                    {"changedFields", ChangedFields(previousPin, currentPin, {"enabled", "hasPinCode"})},
-                    {"config", currentPin},
-                });
+        if (pinChanged && !sentPinRequired && !suppressStatusPinEvent) {
+            SendEvent(kCastPinCodeChanged, PinCodeChangedEventData(previousPin, currentPin, timestamp));
         }
-        if (firstSnapshot || previousAudio != currentAudio) {
+        if (!activeProtocolChanged &&
+            ComparableFields(previousAudio, {"enabled", "muted", "effectivePlayback", "audioDelayMs"}) !=
+                ComparableFields(currentAudio, {"enabled", "muted", "effectivePlayback", "audioDelayMs"})) {
             SendEvent(
                 kCastAudioChanged,
                 {
-                    {"changedFields", ChangedFields(previousAudio, currentAudio, {"enabled", "muted", "effectivePlayback"})},
+                    {"changedFields", ChangedFields(previousAudio, currentAudio, {"enabled", "muted", "effectivePlayback", "audioDelayMs"})},
                     {"state", currentAudio},
                 });
         }
-        if (firstSnapshot || previousWindow != currentWindow) {
+        if (!activeProtocolChanged &&
+            ComparableFields(previousWindow, {"hasWindow", "visible", "mode", "fullscreen", "alwaysOnTop"}) !=
+                ComparableFields(currentWindow, {"hasWindow", "visible", "mode", "fullscreen", "alwaysOnTop"})) {
             SendEvent(
                 kCastWindowChanged,
                 {
@@ -512,7 +639,9 @@ struct ControlPlane::Impl {
                     {"state", currentWindow},
                 });
         }
-        if (firstSnapshot || previousBackend != currentBackend) {
+        if (!activeProtocolChanged &&
+            ComparableFields(previousBackend, {"backendType", "state", "discoverable", "restartInProgress", "connected", "displayName"}) !=
+                ComparableFields(currentBackend, {"backendType", "state", "discoverable", "restartInProgress", "connected", "displayName"})) {
             SendEvent(
                 kCastBackendChanged,
                 {
@@ -520,7 +649,9 @@ struct ControlPlane::Impl {
                     {"state", currentBackend},
                 });
         }
-        if (firstSnapshot || previousFlow != currentFlow) {
+        if (!activeProtocolChanged &&
+            ComparableFields(previousFlow, {"targetRenderFps", "dropMode", "lateFrameThresholdMs", "overlayEnabled", "mode", "maxQueueLatencyMs", "videoQueueLimitFrames"}) !=
+                ComparableFields(currentFlow, {"targetRenderFps", "dropMode", "lateFrameThresholdMs", "overlayEnabled", "mode", "maxQueueLatencyMs", "videoQueueLimitFrames"})) {
             SendEvent(
                 kCastFlowControlChanged,
                 {
@@ -539,7 +670,12 @@ struct ControlPlane::Impl {
     std::thread worker;
     std::atomic_bool running{false};
     std::atomic_bool pendingStatusChanged{false};
+    std::atomic_bool pendingDirectEvent{false};
+    std::atomic_bool suppressNextStatusPinEvent{false};
+    std::mutex eventMutex;
+    std::deque<PendingEvent> pendingEvents;
     nlohmann::json lastStatus = nlohmann::json::object();
+    nlohmann::json lastSensitiveStatus = nlohmann::json::object();
 };
 
 ControlPlane::ControlPlane()
@@ -565,6 +701,11 @@ void ControlPlane::Stop()
 void ControlPlane::NotifyStatusChanged()
 {
     impl_->NotifyStatusChanged();
+}
+
+void ControlPlane::QueueEvent(std::uint32_t eventId, nlohmann::json data)
+{
+    impl_->QueueEvent(eventId, std::move(data));
 }
 
 std::uint16_t ControlPlane::LocalPort() const

@@ -15,6 +15,16 @@ param(
     [switch]$JsonOnly,
     [switch]$NoProgress,
     [switch]$ForceDownload,
+    [switch]$List,
+    [string]$Version = "",
+
+    [ValidateRange(1, 100)]
+    [int]$ListLimit = 10,
+
+    [switch]$SkipCloseNearCast,
+
+    [ValidateRange(3, 120)]
+    [int]$CloseTimeoutSeconds = 20,
 
     [ValidateRange(1, 30)]
     [int]$PollSeconds = 1
@@ -92,6 +102,50 @@ function Normalize-Version {
         return $match.Groups[1].Value
     }
     return $clean
+}
+
+function Get-VersionFromMsiFileName {
+    param([string]$Path)
+
+    $name = Split-Path -Leaf $Path
+    if ($name -match '^NearCast-(.+)-windows-x64\.msi$') {
+        return Normalize-Version $matches[1]
+    }
+    return ""
+}
+
+function ConvertTo-VersionObject {
+    param([string]$Value)
+
+    $clean = Normalize-Version $Value
+    if ([string]::IsNullOrWhiteSpace($clean)) {
+        return $null
+    }
+
+    $match = [regex]::Match($clean, '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?')
+    if (-not $match.Success) {
+        return $null
+    }
+
+    $major = [int]$match.Groups[1].Value
+    $minor = [int]$match.Groups[2].Value
+    $build = [int]$match.Groups[3].Value
+    $revision = if ($match.Groups[4].Success) { [int]$match.Groups[4].Value } else { 0 }
+    return [System.Version]::new($major, $minor, $build, $revision)
+}
+
+function Compare-VersionValues {
+    param(
+        [string]$Left,
+        [string]$Right
+    )
+
+    $leftVersion = ConvertTo-VersionObject $Left
+    $rightVersion = ConvertTo-VersionObject $Right
+    if ($null -eq $leftVersion -or $null -eq $rightVersion) {
+        return $null
+    }
+    return $leftVersion.CompareTo($rightVersion)
 }
 
 function New-BaseResult {
@@ -191,6 +245,52 @@ function Resolve-UriReference {
     $base = New-Object -TypeName System.Uri -ArgumentList $BaseUri
     $resolved = New-Object -TypeName System.Uri -ArgumentList $base, $Value
     return $resolved.AbsoluteUri
+}
+
+function Set-UriQueryParameter {
+    param(
+        [string]$Uri,
+        [string]$Name,
+        [string]$Value
+    )
+
+    $base = $Uri
+    $hash = ""
+    $hashIndex = $base.IndexOf("#")
+    if ($hashIndex -ge 0) {
+        $hash = $base.Substring($hashIndex)
+        $base = $base.Substring(0, $hashIndex)
+    }
+
+    $query = ""
+    $queryIndex = $base.IndexOf("?")
+    if ($queryIndex -ge 0) {
+        $query = $base.Substring($queryIndex + 1)
+        $base = $base.Substring(0, $queryIndex)
+    }
+
+    $encodedName = [Uri]::EscapeDataString($Name)
+    $encodedValue = [Uri]::EscapeDataString($Value)
+    $found = $false
+    $parts = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($query)) {
+        foreach ($part in ($query -split "&")) {
+            if ([string]::IsNullOrWhiteSpace($part)) {
+                continue
+            }
+            $key = ($part -split "=", 2)[0]
+            if ([Uri]::UnescapeDataString($key) -eq $Name) {
+                $parts.Add(("{0}={1}" -f $encodedName, $encodedValue))
+                $found = $true
+            } else {
+                $parts.Add($part)
+            }
+        }
+    }
+    if (-not $found) {
+        $parts.Add(("{0}={1}" -f $encodedName, $encodedValue))
+    }
+    return ("{0}?{1}{2}" -f $base, ($parts -join "&"), $hash)
 }
 
 function Find-ObjectStringValue {
@@ -480,15 +580,46 @@ function Get-MosapiLatestPackage {
         [string]$Endpoint,
         [string]$Token,
         [int]$ProductId,
-        [string]$ProductSlug
+        [string]$ProductSlug,
+        [string]$Version = ""
     )
 
-    $updatesUri = Get-MosapiUpdatesUri -Endpoint $Endpoint
-    Write-ProgressLine "Resolving latest NearCast update from Mosapi $updatesUri..."
+    $requestedVersion = Normalize-Version $Version
+    $queryLimit = if ([string]::IsNullOrWhiteSpace($requestedVersion)) { "1" } else { "100" }
+    $updatesUri = Set-UriQueryParameter -Uri (Get-MosapiUpdatesUri -Endpoint $Endpoint) -Name "limit" -Value $queryLimit
+    if ([string]::IsNullOrWhiteSpace($requestedVersion)) {
+        Write-ProgressLine "Resolving latest NearCast update from Mosapi $updatesUri..."
+    } else {
+        Write-ProgressLine "Resolving NearCast version $requestedVersion from Mosapi $updatesUri..."
+    }
     $updates = Get-MosapiUpdateList -UpdatesUri $updatesUri -Token $Token
     $matchingUpdates = @($updates | Where-Object { Test-MosapiUpdateMatchesProduct -Update $_ -ProductId $ProductId -ProductSlug $ProductSlug })
     if ($matchingUpdates.Count -eq 0) {
         throw "Mosapi did not return updates matching product id $ProductId or slug $ProductSlug."
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($requestedVersion)) {
+        $matchingUpdates = @($matchingUpdates | Where-Object {
+            $candidateVersion = Normalize-Version (Find-ObjectStringValue -Object $_ -Names @("version", "name", "title"))
+            if ([string]::IsNullOrWhiteSpace($candidateVersion)) {
+                $candidateVersion = ""
+                $candidateFiles = Get-MosapiOtaFiles -Update $_
+                foreach ($candidateFile in $candidateFiles) {
+                    $candidateUrl = Get-MosapiFileUrl -File $candidateFile -BaseUri $Endpoint
+                    if (-not [string]::IsNullOrWhiteSpace($candidateUrl)) {
+                        $candidateName = Get-MosapiFileName -File $candidateFile -Url $candidateUrl
+                        if ($candidateName -match 'NearCast-(.+)-windows-x64\.msi') {
+                            $candidateVersion = Normalize-Version $matches[1]
+                            break
+                        }
+                    }
+                }
+            }
+            $candidateVersion -eq $requestedVersion
+        })
+        if ($matchingUpdates.Count -eq 0) {
+            throw "Mosapi did not return NearCast version $requestedVersion. Run -List to see available versions."
+        }
     }
 
     $latest = $matchingUpdates |
@@ -542,6 +673,65 @@ function Get-MosapiLatestPackage {
     }
 }
 
+function Get-MosapiUpdateVersions {
+    param(
+        [string]$Endpoint,
+        [string]$Token,
+        [int]$ProductId,
+        [string]$ProductSlug,
+        [int]$Limit
+    )
+
+    $updatesUri = Set-UriQueryParameter -Uri (Get-MosapiUpdatesUri -Endpoint $Endpoint) -Name "limit" -Value ([string]$Limit)
+    Write-ProgressLine "Listing NearCast updates from Mosapi $updatesUri..."
+    $updates = Get-MosapiUpdateList -UpdatesUri $updatesUri -Token $Token
+    $matchingUpdates = @($updates | Where-Object { Test-MosapiUpdateMatchesProduct -Update $_ -ProductId $ProductId -ProductSlug $ProductSlug })
+    $sortedUpdates = @(
+        $matchingUpdates |
+            Sort-Object -Property @{ Expression = { Get-MosapiSortKey -Update $_ }; Descending = $true } |
+            Select-Object -First $Limit
+    )
+
+    $items = foreach ($update in $sortedUpdates) {
+        $otaFiles = Get-MosapiOtaFiles -Update $update
+        $fileInfos = foreach ($file in $otaFiles) {
+            $url = Get-MosapiFileUrl -File $file -BaseUri $Endpoint
+            if (-not [string]::IsNullOrWhiteSpace($url)) {
+                [pscustomobject]@{
+                    name = Get-MosapiFileName -File $file -Url $url
+                    url = $url
+                }
+            }
+        }
+        $msiFile = @($fileInfos | Where-Object { $_.name -match '\.msi$' -and $_.name -notmatch '\.sha256$' } | Sort-Object -Property name | Select-Object -First 1)
+        $shaFile = @($fileInfos | Where-Object { $_.name -match '\.msi\.sha256$' } | Sort-Object -Property name | Select-Object -First 1)
+        $version = Normalize-Version (Find-ObjectStringValue -Object $update -Names @("version", "name", "title"))
+        if ([string]::IsNullOrWhiteSpace($version) -and $msiFile.Count -gt 0 -and $msiFile[0].name -match 'NearCast-(.+)-windows-x64\.msi') {
+            $version = Normalize-Version $matches[1]
+        }
+
+        [pscustomobject]@{
+            version = $version
+            rawVersion = Find-ObjectStringValue -Object $update -Names @("version", "name", "title")
+            state = Find-ObjectStringValue -Object $update -Names @("state", "status")
+            type = Find-ObjectStringValue -Object $update -Names @("type", "channel")
+            updateId = Find-ObjectStringValue -Object $update -Names @("id", "_id", "uuid")
+            publishedAt = Find-ObjectStringValue -Object $update -Names @("publishedAt", "published_at", "releaseDate", "release_date", "createdAt", "created_at", "updatedAt", "updated_at", "date")
+            msiName = if ($msiFile.Count -gt 0) { [string]$msiFile[0].name } else { "" }
+            hasSha256 = ($shaFile.Count -gt 0)
+        }
+    }
+
+    return [ordered]@{
+        success = $true
+        source = "Mosapi"
+        endpoint = $updatesUri
+        limit = $Limit
+        count = @($items).Count
+        versions = @($items)
+    }
+}
+
 function Resolve-LatestPackage {
     param(
         [string]$RequestedSource,
@@ -549,19 +739,24 @@ function Resolve-LatestPackage {
         [string]$Token,
         [string]$Endpoint,
         [int]$ProductId,
-        [string]$ProductSlug
+        [string]$ProductSlug,
+        [string]$Version = ""
     )
+
+    if (-not [string]::IsNullOrWhiteSpace($Version) -and $RequestedSource -ne "Mosapi") {
+        throw "-Version is only supported with -Source Mosapi."
+    }
 
     if ($RequestedSource -eq "GitHub") {
         return Get-GitHubLatestPackage -Repository $Repository
     }
 
     if ($RequestedSource -eq "Mosapi") {
-        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug
+        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug -Version $Version
     }
 
     try {
-        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug
+        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug -Version $Version
     } catch {
         Write-ProgressLine "Mosapi lookup failed in Auto mode, falling back to GitHub: $($_.Exception.Message)"
     }
@@ -928,6 +1123,259 @@ function Get-LatestInstallerPhase {
     return ""
 }
 
+function Get-NearCastProcessSnapshot {
+    $processes = @(Get-Process -Name "nearcast" -ErrorAction SilentlyContinue)
+    foreach ($process in $processes) {
+        $path = ""
+        try {
+            $path = [string]$process.MainModule.FileName
+        } catch {
+        }
+        [pscustomobject]@{
+            id = $process.Id
+            path = $path
+            mainWindowHandle = $process.MainWindowHandle.ToInt64()
+            mainWindowTitle = [string]$process.MainWindowTitle
+            responding = $process.Responding
+        }
+    }
+}
+
+function Wait-NearCastProcessesExit {
+    param(
+        [DateTime]$Deadline,
+        [int]$StableMilliseconds = 1000
+    )
+
+    $emptySince = $null
+    do {
+        $remaining = @(Get-NearCastProcessSnapshot)
+        if ($remaining.Count -eq 0) {
+            if ($null -eq $emptySince) {
+                $emptySince = Get-Date
+            }
+            if (((Get-Date) - $emptySince).TotalMilliseconds -ge $StableMilliseconds) {
+                return $true
+            }
+        } else {
+            $emptySince = $null
+        }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $Deadline)
+
+    return (@(Get-NearCastProcessSnapshot).Count -eq 0)
+}
+
+function Stop-NearCastBeforeInstall {
+    param([int]$TimeoutSeconds)
+
+    $result = [ordered]@{
+        attempted = $true
+        skipped = $false
+        found = $false
+        killAttempted = $false
+        killed = $false
+        stillRunning = $false
+        initialProcesses = @()
+        killedProcessIds = @()
+        remainingProcesses = @()
+        errors = @()
+    }
+
+    if ($SkipCloseNearCast) {
+        $result.attempted = $false
+        $result.skipped = $true
+        return $result
+    }
+
+    $initial = @(Get-NearCastProcessSnapshot)
+    $result.initialProcesses = @($initial)
+    if ($initial.Count -eq 0) {
+        return $result
+    }
+
+    $result.found = $true
+    Write-ProgressLine ("Killing running NearCast before install. processes={0}" -f $initial.Count)
+
+    $forceDeadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        $remaining = @(Get-NearCastProcessSnapshot)
+        if ($remaining.Count -eq 0) {
+            break
+        }
+
+        foreach ($snapshot in $remaining) {
+            try {
+                $result.killAttempted = $true
+                Stop-Process -Id $snapshot.id -Force -ErrorAction Stop
+                $result.killed = $true
+                $result.killedProcessIds += $snapshot.id
+            } catch {
+                $result.errors += ("Stop-Process pid={0}: {1}" -f $snapshot.id, $_.Exception.Message)
+            }
+        }
+
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $forceDeadline)
+
+    Wait-NearCastProcessesExit -Deadline (Get-Date).AddSeconds(2) -StableMilliseconds 1000 | Out-Null
+    $final = @(Get-NearCastProcessSnapshot)
+    $result.remainingProcesses = @($final)
+    $result.stillRunning = ($final.Count -gt 0)
+    return $result
+}
+
+function Get-NearCastInstalledProducts {
+    $registryPaths = @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    )
+
+    $products = foreach ($registryPath in $registryPaths) {
+        $items = @(Get-ItemProperty -Path $registryPath -ErrorAction SilentlyContinue)
+        foreach ($item in $items) {
+            $displayName = [string]$item.DisplayName
+            if ([string]::IsNullOrWhiteSpace($displayName) -or $displayName -notlike "NearCast*") {
+                continue
+            }
+
+            $productCode = ""
+            if ([string]$item.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') {
+                $productCode = [string]$item.PSChildName
+            } elseif ([string]$item.UninstallString -match '\{[0-9A-Fa-f-]{36}\}') {
+                $productCode = $matches[0]
+            } elseif ([string]$item.QuietUninstallString -match '\{[0-9A-Fa-f-]{36}\}') {
+                $productCode = $matches[0]
+            }
+
+            [pscustomobject]@{
+                displayName = $displayName
+                displayVersion = [string]$item.DisplayVersion
+                publisher = [string]$item.Publisher
+                installLocation = [string]$item.InstallLocation
+                productCode = $productCode
+                uninstallString = [string]$item.UninstallString
+                quietUninstallString = [string]$item.QuietUninstallString
+                registryKey = [string]$item.PSPath
+            }
+        }
+    }
+
+    return @(
+        $products |
+            Sort-Object -Property productCode, displayName, displayVersion -Unique |
+            Sort-Object -Property `
+                @{ Expression = { if ($_.displayName -eq "NearCast") { 0 } else { 1 } } },
+                @{ Expression = {
+                    $version = ConvertTo-VersionObject $_.displayVersion
+                    if ($null -eq $version) { [System.Version]::new(0, 0, 0, 0) } else { $version }
+                }; Descending = $true }
+    )
+}
+
+function Invoke-PreInstallDowngradeUninstall {
+    param(
+        [string]$TargetVersion,
+        [string]$InstallLogPath
+    )
+
+    $targetClean = Normalize-Version $TargetVersion
+    $result = [ordered]@{
+        attempted = $false
+        needed = $false
+        success = $true
+        targetVersion = $targetClean
+        skippedReason = ""
+        installedProducts = @()
+        uninstallAttempts = @()
+        errors = @()
+    }
+
+    $targetVersionObject = ConvertTo-VersionObject $targetClean
+    if ($null -eq $targetVersionObject) {
+        $result.skippedReason = "TargetVersionUnavailable"
+        return $result
+    }
+
+    $products = @(Get-NearCastInstalledProducts)
+    $result.installedProducts = @($products)
+    if ($products.Count -eq 0) {
+        $result.skippedReason = "NoInstalledNearCast"
+        return $result
+    }
+
+    $newerProducts = New-Object System.Collections.Generic.List[object]
+    foreach ($product in $products) {
+        $comparison = Compare-VersionValues -Left $product.displayVersion -Right $targetClean
+        if ($null -ne $comparison -and $comparison -gt 0) {
+            $newerProducts.Add($product)
+        }
+    }
+
+    if ($newerProducts.Count -eq 0) {
+        $result.skippedReason = "InstalledVersionNotNewer"
+        return $result
+    }
+
+    $result.needed = $true
+    $result.attempted = $true
+
+    $logDirectory = Split-Path -Parent $InstallLogPath
+    $baseName = [System.IO.Path]::GetFileNameWithoutExtension($InstallLogPath)
+    foreach ($product in $newerProducts) {
+        $safeVersion = Normalize-Version $product.displayVersion
+        if ([string]::IsNullOrWhiteSpace($safeVersion)) {
+            $safeVersion = "unknown"
+        }
+        $safeCode = if ([string]::IsNullOrWhiteSpace($product.productCode)) {
+            "no-product-code"
+        } else {
+            ($product.productCode -replace '[{}]', '' -replace '[^0-9A-Za-z-]', '')
+        }
+        $uninstallLogPath = Join-Path $logDirectory ("{0}-downgrade-uninstall-{1}-{2}.log" -f $baseName, $safeVersion, $safeCode)
+        $attempt = [ordered]@{
+            displayName = $product.displayName
+            installedVersion = $product.displayVersion
+            targetVersion = $targetClean
+            productCode = $product.productCode
+            logPath = $uninstallLogPath
+            exitCode = $null
+            success = $false
+            error = ""
+        }
+
+        if ([string]::IsNullOrWhiteSpace($product.productCode)) {
+            $attempt.error = "Cannot find MSI product code for installed NearCast."
+            $result.errors += $attempt.error
+            $result.uninstallAttempts += $attempt
+            $result.success = $false
+            continue
+        }
+
+        Write-ProgressLine ("Installed NearCast {0} is newer than target {1}; uninstalling before downgrade." -f $product.displayVersion, $targetClean)
+        Remove-Item -LiteralPath $uninstallLogPath -Force -ErrorAction SilentlyContinue
+        $msiArgs = @("/x", $product.productCode, "/qn", "/norestart", "/L*V", $uninstallLogPath)
+        try {
+            $process = Start-Process -FilePath msiexec.exe -ArgumentList (Join-ProcessArguments $msiArgs) -Wait -PassThru -WindowStyle Hidden
+            $attempt.exitCode = $process.ExitCode
+            $attempt.success = ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3010)
+            if (-not $attempt.success) {
+                $attempt.error = "msiexec uninstall failed with exit code $($process.ExitCode)."
+                $result.errors += $attempt.error
+                $result.success = $false
+            }
+        } catch {
+            $attempt.error = $_.Exception.Message
+            $result.errors += $attempt.error
+            $result.success = $false
+        }
+
+        $result.uninstallAttempts += $attempt
+    }
+
+    return $result
+}
+
 function New-InstallResult {
     param(
         [string]$MsiPath,
@@ -949,6 +1397,8 @@ function New-InstallResult {
         logPath = $LogPath
         resultPath = $ResultPath
         installDir = $InstallDirectory
+        preInstallClose = $null
+        preInstallDowngrade = $null
         msiexecExitCode = $null
         rebootRequired = $false
         logSummary = $null
@@ -982,8 +1432,15 @@ function Invoke-ElevatedSelf {
         "-MosapiEndpoint", (ConvertTo-PowerShellSingleQuotedString $MosapiEndpoint),
         "-MosapiProductId", [string]$MosapiProductId,
         "-MosapiProductSlug", (ConvertTo-PowerShellSingleQuotedString $MosapiProductSlug),
+        "-CloseTimeoutSeconds", [string]$CloseTimeoutSeconds,
         "-PollSeconds", [string]$PollSeconds
     )
+    if (-not [string]::IsNullOrWhiteSpace($Version)) {
+        $scriptInvocation += @("-Version", (ConvertTo-PowerShellSingleQuotedString $Version))
+    }
+    if ($SkipCloseNearCast) {
+        $scriptInvocation += "-SkipCloseNearCast"
+    }
     if ($JsonOnly) {
         $scriptInvocation += "-JsonOnly"
     }
@@ -1034,6 +1491,10 @@ function Invoke-NearCastMsiInstall {
         [string]$ExpectedVersion
     )
 
+    if ([string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+        $ExpectedVersion = Get-VersionFromMsiFileName -Path $MsiPath
+    }
+
     if (-not $script:IsAdmin) {
         $installResult = New-InstallResult -MsiPath $MsiPath -LogPath $LogPath -ResultPath $ResultPath -InstallDirectory $ResolvedInstallDir
         if ($Elevate) {
@@ -1052,6 +1513,26 @@ function Invoke-NearCastMsiInstall {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LogPath) | Out-Null
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ResultPath) | Out-Null
     Remove-Item -LiteralPath $LogPath -Force -ErrorAction SilentlyContinue
+
+    $preInstallClose = Stop-NearCastBeforeInstall -TimeoutSeconds $CloseTimeoutSeconds
+    $installResult.preInstallClose = $preInstallClose
+    if ($preInstallClose.stillRunning) {
+        $installResult.reason = "NearCastStillRunning"
+        $installResult.error = "nearcast.exe is still running after pre-install close attempts."
+        $installResult.finishedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        $installResult.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
+        return $installResult
+    }
+
+    $preInstallDowngrade = Invoke-PreInstallDowngradeUninstall -TargetVersion $ExpectedVersion -InstallLogPath $LogPath
+    $installResult.preInstallDowngrade = $preInstallDowngrade
+    if (-not $preInstallDowngrade.success) {
+        $installResult.reason = "DowngradeUninstallFailed"
+        $installResult.error = ($preInstallDowngrade.errors -join "; ")
+        $installResult.finishedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        $installResult.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
+        return $installResult
+    }
 
     Write-ProgressLine "Starting NearCast MSI install."
     Write-ProgressLine "MSI: $MsiPath"
@@ -1113,6 +1594,28 @@ try {
     $resolvedInstallDir = Resolve-FullPath $InstallDir
     $installResolvedPackage = ($env:NEARCAST_LATEST_INSTALL_RESOLVED -eq "1")
 
+    if ($List) {
+        $listResult = Get-MosapiUpdateVersions `
+            -Endpoint $MosapiEndpoint `
+            -Token $MosapiToken `
+            -ProductId $MosapiProductId `
+            -ProductSlug $MosapiProductSlug `
+            -Limit $ListLimit
+
+        if ($JsonOnly) {
+            Write-Output (ConvertTo-JsonText $listResult)
+        } else {
+            if ($listResult.versions.Count -eq 0) {
+                Write-Host "No NearCast versions found."
+            } else {
+                $listResult.versions |
+                    Select-Object version,state,type,updateId,msiName,hasSha256,publishedAt |
+                    Format-Table -AutoSize
+            }
+        }
+        exit 0
+    }
+
     if ($installResolvedPackage) {
         $msiPath = Resolve-FullPath $env:NEARCAST_LATEST_MSI_PATH
         $sha256Path = Resolve-FullPath $env:NEARCAST_LATEST_SHA256_PATH
@@ -1145,7 +1648,8 @@ try {
             -Token $MosapiToken `
             -Endpoint $MosapiEndpoint `
             -ProductId $MosapiProductId `
-            -ProductSlug $MosapiProductSlug
+            -ProductSlug $MosapiProductSlug `
+            -Version $Version
 
         Write-ProgressLine ("Latest NearCast version resolved: {0} ({1})" -f $package.version, $package.source)
         Write-ProgressLine "Download URL: $($package.msiUrl)"
@@ -1214,8 +1718,17 @@ try {
 
     Write-ProgressLine ("NearCast install failed: {0}" -f $result.reason)
     Save-Result $result
+    if ($install.reason -eq "NearCastStillRunning") {
+        exit 5
+    }
+    if ($install.reason -eq "DowngradeUninstallFailed") {
+        exit 6
+    }
     if ($install.msiexecExitCode -eq 0 -or $install.msiexecExitCode -eq 3010) {
         exit 2
+    }
+    if ($null -eq $install.msiexecExitCode) {
+        exit 1
     }
     exit $install.msiexecExitCode
 } catch {

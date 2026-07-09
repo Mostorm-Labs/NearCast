@@ -32,6 +32,8 @@ public:
     virtual nlohmann::json FlowControlState() const = 0;
     virtual nlohmann::json SetRenderFpsFromControl(nlohmann::json params) = 0;
     virtual nlohmann::json SetFlowPolicyFromControl(nlohmann::json params) = 0;
+    virtual nlohmann::json SetAudioDelayFromControl(nlohmann::json params) = 0;
+    virtual nlohmann::json SetWindowStateFromControl(nlohmann::json params) = 0;
     virtual nlohmann::json RequestKeyFrameFromControl(nlohmann::json params) = 0;
     virtual nlohmann::json StopSessionFromControl(nlohmann::json params) = 0;
     virtual int Run() = 0;

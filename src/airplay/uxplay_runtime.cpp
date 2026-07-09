@@ -18,6 +18,7 @@ void uxplay_embedded_set_event_callback(
     UxPlayRuntimeOptions::EventCallback callback,
     void* userdata);
 void uxplay_embedded_stop_current_session(void);
+void uxplay_embedded_raise_window_once(void);
 }
 
 namespace {
@@ -134,6 +135,15 @@ public:
         return S_OK;
     }
 
+    HRESULT RaiseWindowOnce()
+    {
+        if (!running_.load()) {
+            return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+        }
+        uxplay_embedded_raise_window_once();
+        return S_OK;
+    }
+
     bool Running() const
     {
         return running_.load();
@@ -187,6 +197,11 @@ void UxPlayRuntime::Destroy()
 HRESULT UxPlayRuntime::StopCurrentSession()
 {
     return impl_->StopCurrentSession();
+}
+
+HRESULT UxPlayRuntime::RaiseWindowOnce()
+{
+    return impl_->RaiseWindowOnce();
 }
 
 bool UxPlayRuntime::Running() const

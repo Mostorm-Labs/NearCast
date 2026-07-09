@@ -22,6 +22,7 @@ constexpr std::uint32_t kCastSetAirPlayName = static_cast<std::uint32_t>(axtp::M
 constexpr std::uint32_t kCastGetAudio = static_cast<std::uint32_t>(axtp::MethodId::CastGetAudio);
 constexpr std::uint32_t kCastSetAudio = static_cast<std::uint32_t>(axtp::MethodId::CastSetAudio);
 constexpr std::uint32_t kCastSetMuted = static_cast<std::uint32_t>(axtp::MethodId::CastSetMuted);
+constexpr std::uint32_t kCastSetAudioDelay = 0x1613;
 constexpr std::uint32_t kCastGetPinCodeConfig = static_cast<std::uint32_t>(axtp::MethodId::CastGetPinCodeConfig);
 constexpr std::uint32_t kCastSetPinCodeConfig = static_cast<std::uint32_t>(axtp::MethodId::CastSetPinCodeConfig);
 constexpr std::uint32_t kCastSetPinCode = static_cast<std::uint32_t>(axtp::MethodId::CastSetPinCode);
@@ -62,6 +63,7 @@ struct ControlPlaneServices {
     std::function<ControlPlaneResult(const nlohmann::json& params)> getAudio;
     std::function<ControlPlaneResult(const nlohmann::json& params)> setAudio;
     std::function<ControlPlaneResult(const nlohmann::json& params)> setMuted;
+    std::function<ControlPlaneResult(const nlohmann::json& params)> setAudioDelay;
     std::function<ControlPlaneResult(const nlohmann::json& params)> getPinCodeConfig;
     std::function<ControlPlaneResult(const nlohmann::json& params)> setPinCodeConfig;
     std::function<ControlPlaneResult(const nlohmann::json& params)> setPinCode;
@@ -88,6 +90,7 @@ public:
     HRESULT Start(std::uint16_t port, std::string bindAddress, ControlPlaneServices services);
     void Stop();
     void NotifyStatusChanged();
+    void QueueEvent(std::uint32_t eventId, nlohmann::json data);
     std::uint16_t LocalPort() const;
 
 private:

@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$MsiPath,
+    [string]$MsiPath = "",
 
     [string]$LogPath = "",
     [string]$ResultPath = "",
@@ -11,6 +10,10 @@ param(
     [switch]$Elevate,
     [switch]$JsonOnly,
     [switch]$NoProgress,
+    [switch]$SkipCloseNearCast,
+
+    [ValidateRange(3, 120)]
+    [int]$CloseTimeoutSeconds = 20,
 
     [ValidateRange(1, 30)]
     [int]$PollSeconds = 1
@@ -79,6 +82,201 @@ function Normalize-Version {
         return $match.Groups[1].Value
     }
     return $clean
+}
+
+function Get-VersionFromMsiFileName {
+    param([string]$Path)
+
+    $name = Split-Path -Leaf $Path
+    if ($name -match '^NearCast-(.+)-windows-x64\.msi$') {
+        return Normalize-Version $matches[1]
+    }
+    return ""
+}
+
+function ConvertTo-VersionObject {
+    param([string]$Value)
+
+    $clean = Normalize-Version $Value
+    if ([string]::IsNullOrWhiteSpace($clean)) {
+        return $null
+    }
+
+    $match = [regex]::Match($clean, '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?')
+    if (-not $match.Success) {
+        return $null
+    }
+
+    $major = [int]$match.Groups[1].Value
+    $minor = [int]$match.Groups[2].Value
+    $build = [int]$match.Groups[3].Value
+    $revision = if ($match.Groups[4].Success) { [int]$match.Groups[4].Value } else { 0 }
+    return [System.Version]::new($major, $minor, $build, $revision)
+}
+
+function Compare-VersionValues {
+    param(
+        [string]$Left,
+        [string]$Right
+    )
+
+    $leftVersion = ConvertTo-VersionObject $Left
+    $rightVersion = ConvertTo-VersionObject $Right
+    if ($null -eq $leftVersion -or $null -eq $rightVersion) {
+        return $null
+    }
+    return $leftVersion.CompareTo($rightVersion)
+}
+
+function Get-NearCastInstalledProducts {
+    $registryPaths = @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    )
+
+    $products = foreach ($registryPath in $registryPaths) {
+        $items = @(Get-ItemProperty -Path $registryPath -ErrorAction SilentlyContinue)
+        foreach ($item in $items) {
+            $displayName = [string]$item.DisplayName
+            if ([string]::IsNullOrWhiteSpace($displayName) -or $displayName -notlike "NearCast*") {
+                continue
+            }
+
+            $productCode = ""
+            if ([string]$item.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') {
+                $productCode = [string]$item.PSChildName
+            } elseif ([string]$item.UninstallString -match '\{[0-9A-Fa-f-]{36}\}') {
+                $productCode = $matches[0]
+            } elseif ([string]$item.QuietUninstallString -match '\{[0-9A-Fa-f-]{36}\}') {
+                $productCode = $matches[0]
+            }
+
+            [pscustomobject]@{
+                displayName = $displayName
+                displayVersion = [string]$item.DisplayVersion
+                publisher = [string]$item.Publisher
+                installLocation = [string]$item.InstallLocation
+                productCode = $productCode
+                uninstallString = [string]$item.UninstallString
+                quietUninstallString = [string]$item.QuietUninstallString
+                registryKey = [string]$item.PSPath
+            }
+        }
+    }
+
+    return @(
+        $products |
+            Sort-Object -Property productCode, displayName, displayVersion -Unique |
+            Sort-Object -Property `
+                @{ Expression = { if ($_.displayName -eq "NearCast") { 0 } else { 1 } } },
+                @{ Expression = {
+                    $version = ConvertTo-VersionObject $_.displayVersion
+                    if ($null -eq $version) { [System.Version]::new(0, 0, 0, 0) } else { $version }
+                }; Descending = $true }
+    )
+}
+
+function Invoke-PreInstallDowngradeUninstall {
+    param(
+        [string]$TargetVersion,
+        [string]$InstallLogPath
+    )
+
+    $targetClean = Normalize-Version $TargetVersion
+    $result = [ordered]@{
+        attempted = $false
+        needed = $false
+        success = $true
+        targetVersion = $targetClean
+        skippedReason = ""
+        installedProducts = @()
+        uninstallAttempts = @()
+        errors = @()
+    }
+
+    $targetVersionObject = ConvertTo-VersionObject $targetClean
+    if ($null -eq $targetVersionObject) {
+        $result.skippedReason = "TargetVersionUnavailable"
+        return $result
+    }
+
+    $products = @(Get-NearCastInstalledProducts)
+    $result.installedProducts = @($products)
+    if ($products.Count -eq 0) {
+        $result.skippedReason = "NoInstalledNearCast"
+        return $result
+    }
+
+    $newerProducts = New-Object System.Collections.Generic.List[object]
+    foreach ($product in $products) {
+        $comparison = Compare-VersionValues -Left $product.displayVersion -Right $targetClean
+        if ($null -ne $comparison -and $comparison -gt 0) {
+            $newerProducts.Add($product)
+        }
+    }
+
+    if ($newerProducts.Count -eq 0) {
+        $result.skippedReason = "InstalledVersionNotNewer"
+        return $result
+    }
+
+    $result.needed = $true
+    $result.attempted = $true
+
+    $logDirectory = Split-Path -Parent $InstallLogPath
+    $baseName = [System.IO.Path]::GetFileNameWithoutExtension($InstallLogPath)
+    foreach ($product in $newerProducts) {
+        $safeVersion = Normalize-Version $product.displayVersion
+        if ([string]::IsNullOrWhiteSpace($safeVersion)) {
+            $safeVersion = "unknown"
+        }
+        $safeCode = if ([string]::IsNullOrWhiteSpace($product.productCode)) {
+            "no-product-code"
+        } else {
+            ($product.productCode -replace '[{}]', '' -replace '[^0-9A-Za-z-]', '')
+        }
+        $uninstallLogPath = Join-Path $logDirectory ("{0}-downgrade-uninstall-{1}-{2}.log" -f $baseName, $safeVersion, $safeCode)
+        $attempt = [ordered]@{
+            displayName = $product.displayName
+            installedVersion = $product.displayVersion
+            targetVersion = $targetClean
+            productCode = $product.productCode
+            logPath = $uninstallLogPath
+            exitCode = $null
+            success = $false
+            error = ""
+        }
+
+        if ([string]::IsNullOrWhiteSpace($product.productCode)) {
+            $attempt.error = "Cannot find MSI product code for installed NearCast."
+            $result.errors += $attempt.error
+            $result.uninstallAttempts += $attempt
+            $result.success = $false
+            continue
+        }
+
+        Write-ProgressLine ("Installed NearCast {0} is newer than target {1}; uninstalling before downgrade." -f $product.displayVersion, $targetClean)
+        Remove-Item -LiteralPath $uninstallLogPath -Force -ErrorAction SilentlyContinue
+        $msiArgs = @("/x", $product.productCode, "/qn", "/norestart", "/L*V", $uninstallLogPath)
+        try {
+            $process = Start-Process -FilePath msiexec.exe -ArgumentList (Join-ProcessArguments $msiArgs) -Wait -PassThru -WindowStyle Hidden
+            $attempt.exitCode = $process.ExitCode
+            $attempt.success = ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3010)
+            if (-not $attempt.success) {
+                $attempt.error = "msiexec uninstall failed with exit code $($process.ExitCode)."
+                $result.errors += $attempt.error
+                $result.success = $false
+            }
+        } catch {
+            $attempt.error = $_.Exception.Message
+            $result.errors += $attempt.error
+            $result.success = $false
+        }
+
+        $result.uninstallAttempts += $attempt
+    }
+
+    return $result
 }
 
 function Get-ExecutableInfo {
@@ -338,6 +536,108 @@ function Get-LatestInstallerPhase {
     return ""
 }
 
+function Get-NearCastProcessSnapshot {
+    $processes = @(Get-Process -Name "nearcast" -ErrorAction SilentlyContinue)
+    foreach ($process in $processes) {
+        $path = ""
+        try {
+            $path = [string]$process.MainModule.FileName
+        } catch {
+        }
+        [pscustomobject]@{
+            id = $process.Id
+            path = $path
+            mainWindowHandle = $process.MainWindowHandle.ToInt64()
+            mainWindowTitle = [string]$process.MainWindowTitle
+            responding = $process.Responding
+        }
+    }
+}
+
+function Wait-NearCastProcessesExit {
+    param(
+        [DateTime]$Deadline,
+        [int]$StableMilliseconds = 1000
+    )
+
+    $emptySince = $null
+    do {
+        $remaining = @(Get-NearCastProcessSnapshot)
+        if ($remaining.Count -eq 0) {
+            if ($null -eq $emptySince) {
+                $emptySince = Get-Date
+            }
+            if (((Get-Date) - $emptySince).TotalMilliseconds -ge $StableMilliseconds) {
+                return $true
+            }
+        } else {
+            $emptySince = $null
+        }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $Deadline)
+
+    return (@(Get-NearCastProcessSnapshot).Count -eq 0)
+}
+
+function Stop-NearCastBeforeInstall {
+    param([int]$TimeoutSeconds)
+
+    $result = [ordered]@{
+        attempted = $true
+        skipped = $false
+        found = $false
+        killAttempted = $false
+        killed = $false
+        stillRunning = $false
+        initialProcesses = @()
+        killedProcessIds = @()
+        remainingProcesses = @()
+        errors = @()
+    }
+
+    if ($SkipCloseNearCast) {
+        $result.attempted = $false
+        $result.skipped = $true
+        return $result
+    }
+
+    $initial = @(Get-NearCastProcessSnapshot)
+    $result.initialProcesses = @($initial)
+    if ($initial.Count -eq 0) {
+        return $result
+    }
+
+    $result.found = $true
+    Write-ProgressLine ("Killing running NearCast before install. processes={0}" -f $initial.Count)
+
+    $forceDeadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        $remaining = @(Get-NearCastProcessSnapshot)
+        if ($remaining.Count -eq 0) {
+            break
+        }
+
+        foreach ($snapshot in $remaining) {
+            try {
+                $result.killAttempted = $true
+                Stop-Process -Id $snapshot.id -Force -ErrorAction Stop
+                $result.killed = $true
+                $result.killedProcessIds += $snapshot.id
+            } catch {
+                $result.errors += ("Stop-Process pid={0}: {1}" -f $snapshot.id, $_.Exception.Message)
+            }
+        }
+
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $forceDeadline)
+
+    Wait-NearCastProcessesExit -Deadline (Get-Date).AddSeconds(2) -StableMilliseconds 1000 | Out-Null
+    $final = @(Get-NearCastProcessSnapshot)
+    $result.remainingProcesses = @($final)
+    $result.stillRunning = ($final.Count -gt 0)
+    return $result
+}
+
 function Invoke-ElevatedSelf {
     $scriptPath = $PSCommandPath
     if ([string]::IsNullOrWhiteSpace($scriptPath)) {
@@ -352,10 +652,14 @@ function Invoke-ElevatedSelf {
         "-LogPath", $script:ResolvedLogPath,
         "-ResultPath", $script:ResolvedResultPath,
         "-InstallDir", $script:ResolvedInstallDir,
+        "-CloseTimeoutSeconds", [string]$CloseTimeoutSeconds,
         "-PollSeconds", [string]$PollSeconds
     )
     if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
         $args += @("-ExpectedVersion", $ExpectedVersion)
+    }
+    if ($SkipCloseNearCast) {
+        $args += "-SkipCloseNearCast"
     }
     if ($JsonOnly) {
         $args += "-JsonOnly"
@@ -397,6 +701,8 @@ function New-BaseResult {
         logPath = $script:ResolvedLogPath
         resultPath = $script:ResolvedResultPath
         installDir = $script:ResolvedInstallDir
+        preInstallClose = $null
+        preInstallDowngrade = $null
         msiexecExitCode = $null
         rebootRequired = $false
         logSummary = $null
@@ -411,9 +717,19 @@ $script:StartedAtUtc = $script:Started.ToUniversalTime().ToString("yyyy-MM-ddTHH
 $script:IsAdmin = Test-IsAdministrator
 
 try {
+    if ([string]::IsNullOrWhiteSpace($MsiPath)) {
+        throw "-MsiPath must be supplied."
+    }
+
     $script:ResolvedMsiPath = Resolve-FullPath $MsiPath
     if (-not (Test-Path -LiteralPath $script:ResolvedMsiPath -PathType Leaf)) {
         throw "MSI was not found: $script:ResolvedMsiPath"
+    }
+    if ([string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+        $inferredVersion = Get-VersionFromMsiFileName -Path $script:ResolvedMsiPath
+        if (-not [string]::IsNullOrWhiteSpace($inferredVersion)) {
+            $ExpectedVersion = "v$inferredVersion"
+        }
     }
 
     if ([string]::IsNullOrWhiteSpace($LogPath)) {
@@ -460,6 +776,28 @@ $result = New-BaseResult
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:ResolvedLogPath) | Out-Null
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:ResolvedResultPath) | Out-Null
 Remove-Item -LiteralPath $script:ResolvedLogPath -Force -ErrorAction SilentlyContinue
+
+$preInstallClose = Stop-NearCastBeforeInstall -TimeoutSeconds $CloseTimeoutSeconds
+$result.preInstallClose = $preInstallClose
+if ($preInstallClose.stillRunning) {
+    $result.reason = "NearCastStillRunning"
+    $result.error = "nearcast.exe is still running after pre-install close attempts."
+    $result.finishedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    $result.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
+    Save-Result $result
+    exit 5
+}
+
+$preInstallDowngrade = Invoke-PreInstallDowngradeUninstall -TargetVersion $ExpectedVersion -InstallLogPath $script:ResolvedLogPath
+$result.preInstallDowngrade = $preInstallDowngrade
+if (-not $preInstallDowngrade.success) {
+    $result.reason = "DowngradeUninstallFailed"
+    $result.error = ($preInstallDowngrade.errors -join "; ")
+    $result.finishedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    $result.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
+    Save-Result $result
+    exit 6
+}
 
 Write-ProgressLine "Starting NearCast MSI install."
 Write-ProgressLine "MSI: $script:ResolvedMsiPath"

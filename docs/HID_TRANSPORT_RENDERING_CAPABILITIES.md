@@ -123,7 +123,7 @@ I 帧保护：
 
 运行时控制：
 
-- HID render cap 默认 `maxVideoPresentFps = 25`。
+- HID render cap 默认 `maxVideoPresentFps = 0`，即 uncapped。
 - `--fps-cap <0..240>` 或 `--hid-fps-cap <0..240>` 可设置启动 cap。
 - `cast.setRenderFps` 可在运行时动态修改 HID cap。
 - `fps=0` 表示 uncapped；接受范围是 `0..240`。
@@ -134,7 +134,7 @@ I 帧保护：
 
 - 支持混合源帧率接收。
 - 支持按产品定义的 cap 渲染。
-- HID 默认 cap 是 25fps，可通过 `--fps-cap` 启动参数或 `cast.setRenderFps` 运行时修改。
+- HID 默认 cap 是 uncapped，可通过 `--fps-cap` 启动参数或 `cast.setRenderFps` 运行时修改。
 - I-frame 在队列调度和 render FPS limiter 两层都有保护。
 
 ## 4. 左上角 HID Stats Overlay 字段说明
@@ -238,10 +238,27 @@ Product log 已覆盖：
   - max queue frames/bytes
   - last video/audio age
   - optional A/V cursor delta
+- Audio delay FIFO state：
+  - `audioDelayMs`：当前配置的接收端音频播放偏置，单位 ms。
+  - `audioDelayBufferedMs` / `audioDelayActualMs`：WASAPI 播放前 NearCast 本地 PCM FIFO 当前实际缓存时长；这就是当前实际生效的音频 delay 观测值。
+  - `audioDelayQueueCapMs`：delay FIFO 的安全上限。默认实现为 `audioDelayMs + 1000ms` 的保护上限，超过后会裁掉旧 PCM。
+  - `audioDelayTargetMs`：legacy 兼容字段，语义等同于配置的 `audioDelayMs`；新排障优先看 `audioDelayMs`、`audioDelayActualMs` 和 `audioDelayQueueCapMs`。
+  - `audioDelayBacklogMs`：超过配置 delay 的额外积压；正常情况下应接近 `0`。
+  - `audioDelayMaxObservedBufferedMs`：本次运行中 FIFO 观察到的最高缓存时长。
+  - `audioDelayTrimDrops` / `audioDelayTrimmedBytes`：FIFO 超过安全上限后裁掉旧 PCM 的次数和字节数；非零说明音频输出侧曾经写不动或积压过。
+  - `audioWasapiOverflowActive` / `audioWasapiOverflowDropsTotal`：WASAPI render buffer 是否正在满，以及累计满 buffer 次数。
 - Auto keyframe request result counters。
 
 同一批 MediaCore 诊断也通过 `cast.getFlowControlState` 暴露，包括 queue drops、late drops、
-resyncs、keyframe stats、delivery timings、stream chunk counts、sequence gaps 和 unknown chunks。
+resyncs、keyframe stats、delivery timings、audio delay FIFO、stream chunk counts、sequence gaps 和 unknown chunks。
+
+左上角 stats overlay 中的 `audbuf` 行格式是：
+
+```text
+audbuf q <current>/<cap> d <configured>/<actual> +<backlog> trim <trimDrops>
+```
+
+例如 `audbuf q 250/1250 d 250/250 +0 trim 0` 表示音频 FIFO 当前缓存约 250ms，安全上限约 1250ms，配置 delay 是 250ms，实际观测 delay 也约 250ms，没有额外积压，也没有触发过裁剪。若 `q` 持续逼近 `cap`、`+<backlog>` 持续增长或 `trim` 增长，应优先检查 WASAPI 输出设备、系统音频 buffer、CPU/GPU 调度和音频线程是否被阻塞。
 
 当前缺口：
 

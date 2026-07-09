@@ -21,10 +21,35 @@ NearCast 把 HID/AXTP 的连接管理交给 `third_party/axent`。Axent 负责�
 
 ## 快速运行
 
-发布包里最推荐的现场启动命令是：
+现场最推荐使用发布页里的独立 `NearCast-vX.Y.Z-script-tools.zip`。把它解压到普通工具目录后，可直接在该目录运行：
+
+```bat
+.\Run-NearCast.bat -r
+.\Run-NearCast.bat -d
+```
+
+`-r` 是常规现场运行模式；`-d` 是深度诊断模式，会在 `-r` 基础上打开 `--debug` 和 `--hid-media-diagnostics`。如果需要追加实验参数，直接跟在模式后面：
+
+```bat
+.\Run-NearCast.bat -d --hid-av-sync-mode audio-master
+.\Run-NearCast.bat -r --source hid
+.\Run-NearCast.bat -r -path .\build\Release --source hid
+```
+
+不要把 script-tools 解压到 `C:\Program Files\NearCast`，因为安装或卸载时安装目录可能被替换。不传 `-path` 时，bat 会默认启动 `C:\Program Files\NearCast\nearcast.exe`；`-path` 可以指向包含 `nearcast.exe` 和 `Run-nearcast-Diagnostics.ps1` 的 release/debug 目录，也可以直接指向某个 `nearcast.exe`。bat 顶部列出了常用 CLI 默认值，追加在命令行末尾的 NearCast 参数会最后传入，因此可以临时覆盖脚本默认项。
+
+需要手动清掉正在运行的 NearCast 时：
+
+```bat
+.\Stop-NearCast.bat
+.\Stop-NearCast.bat -DryRun
+```
+
+如果直接运行诊断 PowerShell launcher，等价命令是：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -DebugUi -HidMediaDiagnostics --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
 ```
 
 如果直接运行 exe，等价命令是：
@@ -81,7 +106,7 @@ build\Release\nearcast.exe --log
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Run-nearcast-Diagnostics.ps1 -ExePath .\build\Release\nearcast.exe --log
 ```
 
-发布包为了方便现场使用，会把该脚本复制回包根目录，命令变成：
+Windows 主发布包为了方便基础诊断，仍会把该 PowerShell launcher 复制回包根目录，命令变成：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log
@@ -132,9 +157,13 @@ audioOverflowMode=drop-and-summarize
 .\nearcast.exe --hid-max-video-frames 16
 .\nearcast.exe --hid-max-queue-latency-ms 1000
 .\nearcast.exe --hid-catch-up-recovery-buffer-ms 30
+.\nearcast.exe --hid-audio-delay-ms 0
+.\nearcast.exe --hid-audio-delay-ms 250
 ```
 
 `maxVideoFrames=0` 表示默认不使用固定帧数作为主流控，而是按 `maxQueueLatencyMs` 派生一个内部 guard。旧参数 `--hid-catch-up-trigger-ms` 仍可用，但现在只是 `--hid-max-queue-latency-ms` 的兼容别名。
+
+`--hid-audio-delay-ms <0..1000>` 设置 HID 接收端音频播放偏置，默认 `0ms`；运行时也可以通过 ControlPlane `cast.setAudioDelay` 实时调整。
 
 左上角 stats overlay 和 `cast.getFlowControlState` 会暴露队列、catch-up、drop、resync、HID drain、A/V delta、HID plug/iface 稳定性等观测字段。字段含义和异常判断见 [docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md](docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md)。
 
@@ -166,6 +195,8 @@ Windows 发布包由 [scripts/Package-NearCast-Windows.ps1](scripts/Package-Near
 - `runtime\` 运行时依赖树
 
 PDB 会进入单独的 symbols 包。`README.md`、`docs\`、`config\` 和三方 notices 默认不进入主包，除非打包脚本显式传入对应 include 开关。`-IncludeDocs` 只复制白名单文档，包括 [docs/ROADMAP.MD](docs/ROADMAP.MD)。
+
+安装、启动、停止和 ControlPlane WebSocket 调试工具通过独立的 `NearCast-vX.Y.Z-script-tools.zip` 分发。该工具包采用平铺结构，根目录直接包含 `Install-NearCast.bat`、`Run-NearCast.bat`、`Stop-NearCast.bat` 和 `NearCast ControlPlane WS Debugger.exe`，应解压到安装目录之外的普通工作目录。
 
 GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID + AirPlay 包。相关变量：
 

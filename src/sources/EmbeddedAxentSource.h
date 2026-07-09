@@ -48,6 +48,8 @@ public:
     nlohmann::json FlowControlState() const override;
     nlohmann::json SetRenderFpsFromControl(nlohmann::json params) override;
     nlohmann::json SetFlowPolicyFromControl(nlohmann::json params) override;
+    nlohmann::json SetAudioDelayFromControl(nlohmann::json params) override;
+    nlohmann::json SetWindowStateFromControl(nlohmann::json params) override;
     nlohmann::json RequestKeyFrameFromControl(nlohmann::json params) override;
     nlohmann::json StopSessionFromControl(nlohmann::json params) override;
     int Run() override;

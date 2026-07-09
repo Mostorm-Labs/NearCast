@@ -13,6 +13,11 @@ enum class MediaCoreFlowMode {
     Realtime,
 };
 
+enum class MediaCoreAvSyncMode {
+    Independent,
+    AudioMaster,
+};
+
 struct MediaCoreStats {
     std::uint64_t videoReceived = 0;
     std::uint64_t audioReceived = 0;
@@ -48,9 +53,41 @@ struct MediaCoreStats {
     std::uint64_t lastVideoAgeMs = 0;
     std::uint64_t lastAudioAgeMs = 0;
     std::int64_t lastAvDeltaUs = 0;
+    std::int64_t latestPacketAvDeltaUs = 0;
+    std::int64_t mediaAvDeltaUs = 0;
+    double audioClockDriftPpm = 0.0;
+    std::uint64_t audioPlaybackMediaUs = 0;
+    std::uint64_t lastAudioMediaUs = 0;
+    std::uint64_t lastVideoMediaUs = 0;
+    MediaCoreAvSyncMode avSyncMode = MediaCoreAvSyncMode::Independent;
     bool hasVideoCursor = false;
     bool hasAudioCursor = false;
     bool hasAvDelta = false;
+    bool hasLatestPacketAvDelta = false;
+    bool hasMediaAvDelta = false;
+    bool audioClockStatsValid = false;
+    bool audioPlaybackClockValid = false;
+    bool audioMasterFallback = false;
+    std::uint32_t audioDelayMs = 0;
+    std::uint64_t audioDelayBufferedBytes = 0;
+    std::uint64_t audioDelayBufferedMs = 0;
+    std::uint64_t audioDelayActualMs = 0;
+    std::uint64_t audioDelayTargetBytes = 0;
+    std::uint64_t audioDelayTargetMs = 0;
+    std::uint64_t audioDelayBacklogBytes = 0;
+    std::uint64_t audioDelayBacklogMs = 0;
+    std::uint64_t audioDelayMaxBufferedBytes = 0;
+    std::uint64_t audioDelayMaxBufferedMs = 0;
+    std::uint64_t audioDelayQueueCapBytes = 0;
+    std::uint64_t audioDelayQueueCapMs = 0;
+    std::uint64_t audioDelayMaxObservedBufferedBytes = 0;
+    std::uint64_t audioDelayMaxObservedBufferedMs = 0;
+    std::uint64_t audioDelayTrimDrops = 0;
+    std::uint64_t audioDelayTrimmedBytes = 0;
+    bool audioDelayPrimed = false;
+    bool audioDelayBacklogActive = false;
+    bool audioWasapiOverflowActive = false;
+    std::uint64_t audioWasapiOverflowDropsTotal = 0;
     std::uint64_t queueLatencyMs = 0;
     std::uint64_t frontLateMs = 0;
     std::uint64_t queueSpanMs = 0;
@@ -70,6 +107,7 @@ struct MediaCoreOptions {
     std::uint32_t maxVideoFrames = 0;
     std::uint32_t maxVideoBytes = 16 * 1024 * 1024;
     MediaCoreFlowMode flowMode = MediaCoreFlowMode::Off;
+    MediaCoreAvSyncMode avSyncMode = MediaCoreAvSyncMode::Independent;
     std::uint32_t maxQueueLatencyMs = 0;
     std::uint32_t catchUpRecoveryBufferMs = 0;
 };
@@ -100,10 +138,13 @@ public:
     bool consumeOpenStreamsRequested();
     bool ensureRendererRunning();
     void setRendererAutoStartEnabled(bool enabled);
+    void raiseWindowOnce();
     void closeWindow();
     bool debugUiActive() const;
     void setMaxVideoPresentFps(std::uint32_t fps);
     std::uint32_t maxVideoPresentFps() const;
+    void setAudioDelayMs(std::uint32_t delayMs);
+    std::uint32_t audioDelayMs() const;
     std::uint32_t maxVideoFrames() const;
     MediaCoreOptions flowOptions() const;
     void updateFlowOptions(const MediaCoreOptions& options);

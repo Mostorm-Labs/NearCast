@@ -29,6 +29,157 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve ControlPlane WS Debugger
+        id: resolve_debugger
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          git fetch --tags --force
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          $currentTag = "${{ github.ref_name }}"
+          $defaultDebuggerExePath = "control-plane-ws-debugger\src-tauri\target\release\nearcast-control-plane-ws-debugger.exe"
+          $shouldBuild = $true
+          $debuggerExePath = $defaultDebuggerExePath
+
+          if ($currentTag -notmatch '^v\d+\.\d+\.\d+$') {
+            Write-Warning "Current ref '$currentTag' is not a simple vX.Y.Z tag; building ControlPlane debugger."
+          } else {
+            $currentVersion = [System.Version]::Parse($currentTag.TrimStart("v"))
+            $previousTags = @(git tag --list "v*" |
+              Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } |
+              Where-Object { [System.Version]::Parse($_.TrimStart("v")) -lt $currentVersion } |
+              Sort-Object { [System.Version]::Parse($_.TrimStart("v")) } -Descending |
+              Select-Object)
+            $previousTag = ""
+            $previousAssetName = ""
+
+            foreach ($candidateTag in $previousTags) {
+              $candidateAssetName = "NearCast-$candidateTag-script-tools.zip"
+              $previousErrorActionPreference = $ErrorActionPreference
+              $ErrorActionPreference = "Continue"
+              $releaseAssets = @(gh release view $candidateTag `
+                --repo "${{ github.repository }}" `
+                --json assets `
+                --jq ".assets[].name" 2>$null)
+              $releaseViewExitCode = $LASTEXITCODE
+              $ErrorActionPreference = $previousErrorActionPreference
+              if ($releaseViewExitCode -ne 0) {
+                Write-Warning "Skipping $candidateTag because its GitHub release is unavailable."
+                $global:LASTEXITCODE = 0
+                continue
+              }
+              if ($releaseAssets -contains $candidateAssetName) {
+                $previousTag = $candidateTag
+                $previousAssetName = $candidateAssetName
+                break
+              }
+              Write-Warning "Skipping $candidateTag because $candidateAssetName is not available."
+            }
+
+            if ([string]::IsNullOrWhiteSpace($previousTag)) {
+              Write-Host "No previous release with a script-tools asset found; building ControlPlane debugger."
+            } else {
+              Write-Host "Previous reusable release tag: $previousTag"
+              $debuggerInputs = @(
+                "control-plane-ws-debugger/index.html",
+                "control-plane-ws-debugger/package.json",
+                "control-plane-ws-debugger/package-lock.json",
+                "control-plane-ws-debugger/tsconfig.json",
+                "control-plane-ws-debugger/vite.config.ts",
+                "control-plane-ws-debugger/src",
+                "control-plane-ws-debugger/src-tauri"
+              )
+              $changedInputs = @(git diff --name-only "$previousTag..HEAD" -- @debuggerInputs)
+
+              if ($changedInputs.Count -gt 0) {
+                Write-Host "ControlPlane debugger inputs changed since $previousTag; building current debugger."
+                $changedInputs | ForEach-Object { Write-Host "  $_" }
+              } else {
+                Write-Host "ControlPlane debugger inputs are unchanged since $previousTag; trying to reuse previous release exe."
+                try {
+                  $assetName = $previousAssetName
+                  $downloadRoot = "dist\previous-script-tools-download"
+                  $inspectRoot = "dist\previous-script-tools"
+                  if (Test-Path -LiteralPath $downloadRoot) {
+                    Remove-Item -LiteralPath $downloadRoot -Recurse -Force
+                  }
+                  if (Test-Path -LiteralPath $inspectRoot) {
+                    Remove-Item -LiteralPath $inspectRoot -Recurse -Force
+                  }
+                  New-Item -ItemType Directory -Force -Path $downloadRoot | Out-Null
+
+                  $previousErrorActionPreference = $ErrorActionPreference
+                  $ErrorActionPreference = "Continue"
+                  gh release download $previousTag `
+                    --repo "${{ github.repository }}" `
+                    --pattern $assetName `
+                    --dir $downloadRoot
+                  $releaseDownloadExitCode = $LASTEXITCODE
+                  $ErrorActionPreference = $previousErrorActionPreference
+                  if ($releaseDownloadExitCode -ne 0) {
+                    throw "Previous script-tools asset download failed: $assetName"
+                  }
+
+                  $assetPath = Join-Path $downloadRoot $assetName
+                  if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
+                    throw "Previous script-tools asset was not downloaded: $assetName"
+                  }
+
+                  Expand-Archive -LiteralPath $assetPath -DestinationPath $inspectRoot -Force
+                  $sourceExe = Join-Path $inspectRoot "NearCast ControlPlane WS Debugger.exe"
+                  if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
+                    throw "Previous script-tools zip did not contain NearCast ControlPlane WS Debugger.exe"
+                  }
+
+                  $reusedExePath = "dist\reused-control-plane-debugger.exe"
+                  Copy-Item -LiteralPath $sourceExe -Destination $reusedExePath -Force
+                  $debuggerExePath = (Resolve-Path -LiteralPath $reusedExePath).Path
+                  $shouldBuild = $false
+                  Write-Host "Reusing ControlPlane debugger exe from ${previousTag}: $debuggerExePath"
+                } catch {
+                  Write-Warning "Failed to reuse previous ControlPlane debugger exe: $($_.Exception.Message)"
+                  Write-Warning "Falling back to building ControlPlane debugger."
+                  $shouldBuild = $true
+                  $debuggerExePath = $defaultDebuggerExePath
+                  $global:LASTEXITCODE = 0
+                }
+              }
+            }
+          }
+
+          "should-build=$($shouldBuild.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "debugger-exe-path=$debuggerExePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "ControlPlane debugger should-build=$($shouldBuild.ToString().ToLowerInvariant())"
+          Write-Host "ControlPlane debugger exe path=$debuggerExePath"
+
+      - name: Setup Node
+        if: steps.resolve_debugger.outputs.should-build == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: control-plane-ws-debugger/package-lock.json
+
+      - name: Setup Rust
+        if: steps.resolve_debugger.outputs.should-build == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Tauri Cargo
+        if: steps.resolve_debugger.outputs.should-build == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            control-plane-ws-debugger/src-tauri/target
+          key: tauri-cargo-${{ runner.os }}-${{ hashFiles('control-plane-ws-debugger/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            tauri-cargo-${{ runner.os }}-
 
       - name: Checkout build submodules
         run: |
@@ -64,6 +215,13 @@ jobs:
           $ErrorActionPreference = "Stop"
           .\scripts\Test-AxtpDependencyBoundary.ps1
 
+      - name: Cache AirPlay dependencies
+        if: env.NEARCAST_AIRPLAY_DEPS_SHA256 != ''
+        uses: actions/cache@v4
+        with:
+          path: third_party/prebuilt/airplay
+          key: nearcast-airplay-deps-${{ runner.os }}-${{ env.NEARCAST_AIRPLAY_DEPS_SHA256 }}
+
       - name: Restore AirPlay dependencies
         run: |
           $ErrorActionPreference = "Stop"
@@ -84,6 +242,16 @@ jobs:
           $ErrorActionPreference = "Stop"
           ctest --test-dir build -C Release --output-on-failure
 
+      - name: Build ControlPlane WS Debugger
+        if: steps.resolve_debugger.outputs.should-build == 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          Push-Location control-plane-ws-debugger
+          npm ci
+          npm run test
+          npx tauri build --no-bundle
+          Pop-Location
+
       - name: Package zip
         run: |
           $ErrorActionPreference = "Stop"
@@ -94,6 +262,10 @@ jobs:
             -PackageName "NearCast-${{ github.ref_name }}-windows-x64" `
             -CreateSymbolsPackage `
             -RequireAirPlayRuntime
+          .\scripts\Package-NearCast-ScriptTools.ps1 `
+            -OutputRoot dist `
+            -PackageName "NearCast-${{ github.ref_name }}-script-tools" `
+            -ControlPlaneDebuggerExePath "${{ steps.resolve_debugger.outputs.debugger-exe-path }}"
           .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
 
       - name: Check package docs
@@ -105,6 +277,52 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath (Join-Path $packageRoot "Run-nearcast-Diagnostics.ps1") -PathType Leaf)) {
             throw "Run-nearcast-Diagnostics.ps1 is missing from package root."
+          }
+          foreach ($scriptTool in @(
+            "Install-NearCast.bat",
+            "Install-NearCast.ps1",
+            "Install-NearCastMsi.ps1",
+            "Install-LatestNearCast.ps1",
+            "Run-NearCast.bat",
+            "Stop-NearCast.bat",
+            "Stop-NearCast.ps1"
+          )) {
+            if (Test-Path -LiteralPath (Join-Path $packageRoot $scriptTool)) {
+              throw "Script tool should not be packaged into NearCast install root: $scriptTool"
+            }
+          }
+          $toolsZip = "dist\NearCast-${{ github.ref_name }}-script-tools.zip"
+          if (-not (Test-Path -LiteralPath $toolsZip -PathType Leaf)) {
+            throw "Script tools zip is missing: $toolsZip"
+          }
+          $toolsInspectRoot = "dist\script-tools-inspect"
+          if (Test-Path -LiteralPath $toolsInspectRoot) {
+            Remove-Item -LiteralPath $toolsInspectRoot -Recurse -Force
+          }
+          Expand-Archive -LiteralPath $toolsZip -DestinationPath $toolsInspectRoot -Force
+          $toolsDirectories = @(Get-ChildItem -LiteralPath $toolsInspectRoot -Directory)
+          if ($toolsDirectories.Count -ne 0) {
+            throw "Script tools zip should be flat, but directory was found: $($toolsDirectories[0].Name)"
+          }
+          foreach ($toolFile in @(
+            "Install-NearCast.bat",
+            "Install-NearCast.ps1",
+            "Install-NearCastMsi.ps1",
+            "Install-LatestNearCast.ps1",
+            "Run-NearCast.bat",
+            "Run-nearcast-Diagnostics.ps1",
+            "Stop-NearCast.bat",
+            "Stop-NearCast.ps1",
+            "NearCast ControlPlane WS Debugger.exe",
+            "README.txt",
+            "Install-NearCast-USAGE.md",
+            "Run-NearCast-USAGE.md",
+            "Stop-NearCast-USAGE.md",
+            "ControlPlane-Ws-Debugger-USAGE.md"
+          )) {
+            if (-not (Test-Path -LiteralPath (Join-Path $toolsInspectRoot $toolFile) -PathType Leaf)) {
+              throw "Script tools file is missing from tools zip: $toolFile"
+            }
           }
           foreach ($removedDoc in @("docs\thread-compression.md", "docs\UXPLAY_INTEGRATION.md")) {
             if (Test-Path -LiteralPath (Join-Path $packageRoot $removedDoc)) {
@@ -149,16 +367,23 @@ jobs:
             dist/NearCast-${{ github.ref_name }}-windows-x64.zip.sha256
             dist/NearCast-${{ github.ref_name }}-windows-x64-symbols.zip
             dist/NearCast-${{ github.ref_name }}-windows-x64-symbols.zip.sha256
+            dist/NearCast-${{ github.ref_name }}-script-tools.zip
+            dist/NearCast-${{ github.ref_name }}-script-tools.zip.sha256
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
 
-  upload_msi_to_mosapi:
-    name: Upload Windows MSI To Mosapi CMS
+  upload_windows_artifacts_to_mosapi:
+    name: Upload Windows Artifacts To Mosapi CMS
     runs-on: ubuntu-latest
     needs: release
 
     steps:
-      - name: Download MSI release assets
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Mosapi release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -168,12 +393,64 @@ jobs:
             --repo "${{ github.repository }}" \
             --pattern "NearCast-*-windows-x64.msi" \
             --pattern "NearCast-*-windows-x64.msi.sha256" \
+            --pattern "NearCast-${{ github.ref_name }}-script-tools.zip" \
+            --pattern "NearCast-${{ github.ref_name }}-script-tools.zip.sha256" \
             --dir dist
           ls -la dist
           test -n "$(find dist -maxdepth 1 -name 'NearCast-*-windows-x64.msi' -print -quit)"
           test -n "$(find dist -maxdepth 1 -name 'NearCast-*-windows-x64.msi.sha256' -print -quit)"
+          test -n "$(find dist -maxdepth 1 -name 'NearCast-${{ github.ref_name }}-script-tools.zip' -print -quit)"
+          test -n "$(find dist -maxdepth 1 -name 'NearCast-${{ github.ref_name }}-script-tools.zip.sha256' -print -quit)"
 
-      - name: Upload MSI to Mosapi CMS
+      - name: Generate Mosapi changelog
+        id: generate_changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+
+          current_tag="${{ github.ref_name }}"
+          previous_tag=""
+          while IFS= read -r candidate_tag; do
+            if [[ ! "$candidate_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              continue
+            fi
+            if [[ "$candidate_tag" == "$current_tag" ]]; then
+              continue
+            fi
+            highest="$(printf '%s\n%s\n' "$candidate_tag" "$current_tag" | sort -V | tail -n 1)"
+            if [[ "$highest" == "$current_tag" ]]; then
+              previous_tag="$candidate_tag"
+            fi
+          done < <(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | sort -V)
+
+          changelog_path="dist/mosapi-changelog.md"
+          if [[ -n "$previous_tag" ]]; then
+            echo "Generating changelog from $previous_tag..$current_tag"
+            git log --no-merges --pretty=format:'- %s (%h)' "$previous_tag..$current_tag" > "$changelog_path"
+            if [[ ! -s "$changelog_path" ]]; then
+              git log --first-parent --pretty=format:'- %s (%h)' "$previous_tag..$current_tag" > "$changelog_path"
+            fi
+          else
+            echo "No previous GitHub release found; generating changelog for $current_tag"
+            git log --no-merges --pretty=format:'- %s (%h)' "$current_tag" > "$changelog_path"
+          fi
+
+          if [[ ! -s "$changelog_path" ]]; then
+            echo "- Maintenance release." > "$changelog_path"
+          fi
+
+          echo "Mosapi changelog:"
+          cat "$changelog_path"
+          {
+            echo "previous-tag=$previous_tag"
+            echo "changelog<<NEARCAST_CHANGELOG_EOF"
+            sed -e '$a\' "$changelog_path"
+            echo "NEARCAST_CHANGELOG_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload Windows artifacts to Mosapi CMS
         uses: Mostorm-Labs/mosapi-action@v1.0.0
         with:
           token: ${{ secrets.MOSAPI_TOKEN }}
@@ -182,7 +459,10 @@ jobs:
           version: ${{ github.ref_name }}
           product-slug: ${{ env.MOSAPI_PRODUCT_SLUG }}
           project-name: NearCast
+          changelog: ${{ steps.generate_changelog.outputs.changelog }}
           wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}
           artifacts: |
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
+            dist/NearCast-${{ github.ref_name }}-script-tools.zip
+            dist/NearCast-${{ github.ref_name }}-script-tools.zip.sha256

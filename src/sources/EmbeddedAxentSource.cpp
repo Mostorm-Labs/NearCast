@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -164,6 +165,35 @@ MediaCoreFlowMode ToMediaCoreFlowMode(HidFlowMode mode)
     }
 }
 
+MediaCoreAvSyncMode ToMediaCoreAvSyncMode(HidAvSyncMode mode)
+{
+    return mode == HidAvSyncMode::AudioMaster
+        ? MediaCoreAvSyncMode::AudioMaster
+        : MediaCoreAvSyncMode::Independent;
+}
+
+const char* MediaCoreAvSyncModeName(MediaCoreAvSyncMode mode)
+{
+    switch (mode) {
+    case MediaCoreAvSyncMode::AudioMaster:
+        return "audio-master";
+    case MediaCoreAvSyncMode::Independent:
+    default:
+        return "independent";
+    }
+}
+
+const char* HidSilentAudioPolicyName(HidSilentAudioPolicy policy)
+{
+    switch (policy) {
+    case HidSilentAudioPolicy::Recover:
+        return "recover";
+    case HidSilentAudioPolicy::Observe:
+    default:
+        return "observe";
+    }
+}
+
 std::string Narrow(const std::wstring& value)
 {
     if (value.empty()) {
@@ -207,6 +237,28 @@ axent::AxentHostOptions HostOptionsFromAppOptions(const HidAppOptions& options)
     selector.path = Narrow(options.path);
     selector.serial_number = Narrow(options.serial);
     return hostOptions;
+}
+
+std::optional<std::uint32_t> JsonU32Strict(const nlohmann::json& body, const char* key)
+{
+    if (!body.is_object() || !body.contains(key)) {
+        return std::nullopt;
+    }
+    const auto& value = body[key];
+    if (value.is_number_unsigned()) {
+        const auto raw = value.get<std::uint64_t>();
+        if (raw <= static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())) {
+            return static_cast<std::uint32_t>(raw);
+        }
+        return std::nullopt;
+    }
+    if (value.is_number_integer()) {
+        const auto raw = value.get<std::int64_t>();
+        if (raw >= 0 && raw <= static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
+            return static_cast<std::uint32_t>(raw);
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -417,6 +469,11 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
             {"enabled", options_.enableAudio},
             {"muted", mediaCore_ ? mediaCore_->isMuted() : options_.startMuted},
             {"effectivePlayback", options_.enableAudio && !(mediaCore_ ? mediaCore_->isMuted() : options_.startMuted)},
+            {"audioDelayMs", mediaCore_ ? mediaCore_->audioDelayMs() : options_.audioDelayMs},
+            {"supportsAudioDelay", true},
+            {"defaultAudioDelayMs", 0},
+            {"maxAudioDelayMs", 1000},
+            {"silentAudioPolicy", HidSilentAudioPolicyName(options_.silentAudioPolicy)},
         }},
         {"window", {
             {"hasWindow", mediaCore_ ? mediaCore_->hasVideoWindow() : false},
@@ -466,6 +523,102 @@ nlohmann::json EmbeddedAxentSource::SetRenderFpsFromControl(nlohmann::json)
 nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json)
 {
     return UnsupportedControlResult("embedded Axent source does not expose flow policy control");
+}
+
+nlohmann::json EmbeddedAxentSource::SetAudioDelayFromControl(nlohmann::json params)
+{
+    constexpr std::uint32_t kMaxAudioDelayMs = 1000;
+    if (!params.is_object() || !params.contains("audioDelayMs")) {
+        return {
+            {"accepted", false},
+            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+            {"reason", "audioDelayMs must be an integer in range 0..1000"},
+        };
+    }
+
+    const auto delayMs = JsonU32Strict(params, "audioDelayMs");
+    if (!delayMs.has_value() || *delayMs > kMaxAudioDelayMs) {
+        return {
+            {"accepted", false},
+            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+            {"reason", "audioDelayMs must be an integer in range 0..1000"},
+        };
+    }
+
+    StatusChangedCallback callback;
+    nlohmann::json response;
+    std::uint32_t previous = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        previous = mediaCore_ ? mediaCore_->audioDelayMs() : options_.audioDelayMs;
+        options_.audioDelayMs = *delayMs;
+        if (mediaCore_) {
+            mediaCore_->setAudioDelayMs(*delayMs);
+        }
+        callback = statusChanged_;
+        response = {
+            {"accepted", true},
+            {"enabled", options_.enableAudio},
+            {"muted", mediaCore_ ? mediaCore_->isMuted() : options_.startMuted},
+            {"effectivePlayback", options_.enableAudio && !(mediaCore_ ? mediaCore_->isMuted() : options_.startMuted)},
+            {"audioDelayMs", mediaCore_ ? mediaCore_->audioDelayMs() : options_.audioDelayMs},
+            {"previousAudioDelayMs", previous},
+            {"supportsAudioDelay", true},
+            {"defaultAudioDelayMs", 0},
+            {"maxAudioDelayMs", kMaxAudioDelayMs},
+            {"silentAudioPolicy", HidSilentAudioPolicyName(options_.silentAudioPolicy)},
+        };
+    }
+
+    LogUtf8("Embedded Axent audio delay changed previous=" + std::to_string(previous) +
+        " audioDelayMs=" + std::to_string(*delayMs));
+    NotifyStatusChanged(std::move(callback));
+    return response;
+}
+
+nlohmann::json EmbeddedAxentSource::SetWindowStateFromControl(nlohmann::json params)
+{
+    if (!params.is_object() || !params.contains("alwaysOnTop") || !params["alwaysOnTop"].is_boolean()) {
+        return {
+            {"accepted", false},
+            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+            {"reason", "alwaysOnTop must be a boolean; true raises the HID render window once"},
+        };
+    }
+
+    const bool requestRaise = params["alwaysOnTop"].get<bool>();
+    StatusChangedCallback callback;
+    nlohmann::json response;
+    bool accepted = true;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (requestRaise && !mediaCore_) {
+            accepted = false;
+        }
+        if (requestRaise && mediaCore_) {
+            mediaCore_->raiseWindowOnce();
+            callback = statusChanged_;
+        }
+        const bool hasWindow = mediaCore_ ? mediaCore_->hasVideoWindow() : false;
+        response = {
+            {"accepted", accepted},
+            {"source", "hid"},
+            {"action", requestRaise ? "raise-once" : "none"},
+            {"statusCode", accepted ? static_cast<std::uint16_t>(axtp::ErrorCode::Success)
+                : static_cast<std::uint16_t>(axtp::ErrorCode::Unavailable)},
+            {"hasWindow", hasWindow},
+            {"visible", hasWindow},
+            {"mode", options_.debugUi ? "windowed" : "fullscreen"},
+            {"fullscreen", !options_.debugUi && hasWindow},
+            {"alwaysOnTop", false},
+        };
+    }
+
+    if (requestRaise && accepted) {
+        LogUtf8("Embedded Axent window raise-once requested from control plane");
+        NotifyStatusChanged(std::move(callback));
+    }
+    return response;
 }
 
 nlohmann::json EmbeddedAxentSource::RequestKeyFrameFromControl(nlohmann::json)
@@ -685,6 +838,37 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"lastVideoCursor", coreStats.hasVideoCursor ? nlohmann::json(coreStats.lastVideoCursor) : nlohmann::json(nullptr)},
         {"lastAudioCursor", coreStats.hasAudioCursor ? nlohmann::json(coreStats.lastAudioCursor) : nlohmann::json(nullptr)},
         {"avDeltaUs", coreStats.hasAvDelta ? nlohmann::json(coreStats.lastAvDeltaUs) : nlohmann::json(nullptr)},
+        {"audioDelayMs", coreStats.audioDelayMs},
+        {"audioDelayBufferedBytes", coreStats.audioDelayBufferedBytes},
+        {"audioDelayBufferedMs", coreStats.audioDelayBufferedMs},
+        {"audioDelayActualMs", coreStats.audioDelayActualMs},
+        {"audioDelayTargetBytes", coreStats.audioDelayTargetBytes},
+        {"audioDelayTargetMs", coreStats.audioDelayTargetMs},
+        {"audioDelayBacklogBytes", coreStats.audioDelayBacklogBytes},
+        {"audioDelayBacklogMs", coreStats.audioDelayBacklogMs},
+        {"audioDelayMaxBufferedBytes", coreStats.audioDelayMaxBufferedBytes},
+        {"audioDelayMaxBufferedMs", coreStats.audioDelayMaxBufferedMs},
+        {"audioDelayQueueCapBytes", coreStats.audioDelayQueueCapBytes},
+        {"audioDelayQueueCapMs", coreStats.audioDelayQueueCapMs},
+        {"audioDelayMaxObservedBufferedBytes", coreStats.audioDelayMaxObservedBufferedBytes},
+        {"audioDelayMaxObservedBufferedMs", coreStats.audioDelayMaxObservedBufferedMs},
+        {"audioDelayTrimDrops", coreStats.audioDelayTrimDrops},
+        {"audioDelayTrimmedBytes", coreStats.audioDelayTrimmedBytes},
+        {"audioDelayPrimed", coreStats.audioDelayPrimed},
+        {"audioDelayBacklogActive", coreStats.audioDelayBacklogActive},
+        {"audioWasapiOverflowActive", coreStats.audioWasapiOverflowActive},
+        {"audioWasapiOverflowDropsTotal", coreStats.audioWasapiOverflowDropsTotal},
+        {"avSyncMode", MediaCoreAvSyncModeName(coreStats.avSyncMode)},
+        {"latestPacketAvDeltaUs", coreStats.hasLatestPacketAvDelta ? nlohmann::json(coreStats.latestPacketAvDeltaUs) : nlohmann::json(nullptr)},
+        {"mediaAvDeltaUs", coreStats.hasMediaAvDelta ? nlohmann::json(coreStats.mediaAvDeltaUs) : nlohmann::json(nullptr)},
+        {"audioClockDriftPpm", coreStats.audioClockStatsValid ? nlohmann::json(coreStats.audioClockDriftPpm) : nlohmann::json(nullptr)},
+        {"audioClockStatsValid", coreStats.audioClockStatsValid},
+        {"audioPlaybackClockValid", coreStats.audioPlaybackClockValid},
+        {"audioMasterFallback", coreStats.audioMasterFallback},
+        {"audioPlaybackMediaUs", coreStats.audioPlaybackClockValid ? nlohmann::json(coreStats.audioPlaybackMediaUs) : nlohmann::json(nullptr)},
+        {"lastAudioMediaUs", coreStats.lastAudioMediaUs},
+        {"lastVideoMediaUs", coreStats.lastVideoMediaUs},
+        {"silentAudioPolicy", HidSilentAudioPolicyName(options_.silentAudioPolicy)},
         {"relayPublishedFrames", relayStats.published_frames},
         {"relayReadFrames", relayStats.read_frames},
         {"relayDroppedFrames", relayStats.dropped_frames},
@@ -880,6 +1064,7 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
     renderOptions.enableVideo = options.enableVideo;
     renderOptions.enableAudio = options.enableAudio;
     renderOptions.startMuted = options.startMuted;
+    renderOptions.audioDelayMs = options.audioDelayMs;
     renderOptions.overlayEnabled = options.enableOverlay;
     renderOptions.overlayMode =
         options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
@@ -891,11 +1076,13 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
     renderOptions.muteOnStreamOpen = true;
     renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
     renderOptions.traceMediaFrames = options.debugUi;
+    renderOptions.mediaDiagnostics = options.mediaDiagnostics;
     renderOptions.maxVideoPresentFps = options.renderFpsCap;
 
     MediaCoreOptions coreOptions;
     coreOptions.maxVideoFrames = options.maxVideoFrames;
     coreOptions.flowMode = ToMediaCoreFlowMode(options.flowMode);
+    coreOptions.avSyncMode = ToMediaCoreAvSyncMode(options.avSyncMode);
     coreOptions.maxQueueLatencyMs = options.maxQueueLatencyMs;
     coreOptions.catchUpRecoveryBufferMs = options.catchUpRecoveryBufferMs;
     if (!mediaCore_->start(renderOptions, coreOptions)) {
@@ -1006,6 +1193,26 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
            << coreStats.lastAudioAgeMs << " ms";
     if (coreStats.hasAvDelta) {
         status << " av: " << coreStats.lastAvDeltaUs << " us";
+    }
+    status << "\n";
+    status << "audbuf q " << coreStats.audioDelayBufferedMs
+           << "/" << coreStats.audioDelayQueueCapMs
+           << " d " << coreStats.audioDelayMs
+           << "/" << coreStats.audioDelayActualMs
+           << " +" << coreStats.audioDelayBacklogMs
+           << " trim " << coreStats.audioDelayTrimDrops << "\n";
+    status << "sync: " << MediaCoreAvSyncModeName(coreStats.avSyncMode);
+    if (coreStats.hasLatestPacketAvDelta) {
+        status << " pktAv " << (coreStats.latestPacketAvDeltaUs / 1000) << " ms";
+    }
+    if (coreStats.hasMediaAvDelta) {
+        status << " mediaAv " << (coreStats.mediaAvDeltaUs / 1000) << " ms";
+    }
+    if (coreStats.audioClockStatsValid) {
+        status << " drift " << static_cast<std::int64_t>(coreStats.audioClockDriftPpm) << " ppm";
+    }
+    if (coreStats.audioMasterFallback) {
+        status << " fallback";
     }
     status << "\n";
     status << "hid open/q/read/write/err/drop: "
@@ -1123,9 +1330,25 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
              << " frontLateMs=" << coreStats.frontLateMs
              << " queueSpanMs=" << coreStats.queueSpanMs
              << " lastVideoAgeMs=" << coreStats.lastVideoAgeMs
-             << " lastAudioAgeMs=" << coreStats.lastAudioAgeMs;
+             << " lastAudioAgeMs=" << coreStats.lastAudioAgeMs
+             << " audioDelayMs=" << coreStats.audioDelayMs
+             << " audioDelayActualMs=" << coreStats.audioDelayActualMs
+             << " audioDelayBufferedMs=" << coreStats.audioDelayBufferedMs
+             << " audioDelayBacklogMs=" << coreStats.audioDelayBacklogMs
+             << " audioDelayTrimDrops=" << coreStats.audioDelayTrimDrops
+             << " avSyncMode=" << MediaCoreAvSyncModeName(coreStats.avSyncMode)
+             << " audioMasterFallback=" << (coreStats.audioMasterFallback ? "true" : "false");
         if (coreStats.hasAvDelta) {
             line << " avDeltaUs=" << coreStats.lastAvDeltaUs;
+        }
+        if (coreStats.hasLatestPacketAvDelta) {
+            line << " latestPacketAvDeltaUs=" << coreStats.latestPacketAvDeltaUs;
+        }
+        if (coreStats.hasMediaAvDelta) {
+            line << " mediaAvDeltaUs=" << coreStats.mediaAvDeltaUs;
+        }
+        if (coreStats.audioClockStatsValid) {
+            line << " audioClockDriftPpm=" << coreStats.audioClockDriftPpm;
         }
         if (!transport.last_event.empty()) {
             line << " hidLastEvent=" << transport.last_event;

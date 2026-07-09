@@ -98,8 +98,8 @@ Assert-FileContains `
 
 Assert-FileContains `
     -Path $gitmodules `
-    -Pattern 'branch = codex/axent-na20-cast-integration' `
-    -Message "NearCast must track the Axent branch used for NA20 cast integration."
+    -Pattern 'branch = codex/axent-na20-cast-debug' `
+    -Message "NearCast must track the Axent branch used for NA20 cast debugging."
 
 foreach ($requiredPath in @(
         "third_party/axent/CMakeLists.txt",

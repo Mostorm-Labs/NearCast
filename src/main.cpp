@@ -268,19 +268,8 @@ bool WriteTextToHandle(HANDLE handle, const std::wstring& text)
     return WriteFile(handle, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr) != FALSE;
 }
 
-void PrintVersionAndExit()
+void PrintTextAndExit(const std::wstring& text)
 {
-    std::wstring text;
-    text += L"nearcast ";
-    text += NEARCAST_VERSION;
-    text += L"\r\n";
-    text += L"git: ";
-    text += NEARCAST_GIT_SHA;
-    text += L"\r\n";
-    text += L"built: ";
-    text += NEARCAST_BUILD_TIME_UTC;
-    text += L"\r\n";
-
     HANDLE stdoutHandle = GetStdHandle(STD_OUTPUT_HANDLE);
     if (WriteTextToHandle(stdoutHandle, text)) {
         return;
@@ -294,6 +283,118 @@ void PrintVersionAndExit()
     }
 
     OutputDebugStringW(text.c_str());
+}
+
+void PrintVersionAndExit()
+{
+    std::wstring text;
+    text += L"nearcast ";
+    text += NEARCAST_VERSION;
+    text += L"\r\n";
+    text += L"git: ";
+    text += NEARCAST_GIT_SHA;
+    text += L"\r\n";
+    text += L"built: ";
+    text += NEARCAST_BUILD_TIME_UTC;
+    text += L"\r\n";
+
+    PrintTextAndExit(text);
+}
+
+void PrintHelpAndExit()
+{
+    std::wstring text;
+    text += L"nearcast ";
+    text += NEARCAST_VERSION;
+    text += LR"(
+
+Usage:
+  nearcast.exe [options]
+
+General:
+  --help, -h, /?                         Show this help text.
+  --version                              Print build version and exit.
+  --log                                  Enable UTF-8 file logging.
+  --source all|hid|airplay|uvc           Select receiver source. Default: all (HID + AirPlay; UVC is explicit).
+  --debug                                Show HID debug UI and raise diagnostic log level.
+  --no-overlay                           Disable on-screen overlay controls.
+
+Control plane:
+  --control-bind <addr|local|lan|any>    Bind WebSocket control plane. Default: 127.0.0.1.
+  --control-lan                          Shortcut for --control-bind 0.0.0.0.
+  --control-port <0..65535>              Control plane port. Default: 7020.
+
+UVC/UAC legacy diagnostics:
+  --uvc-match <text>                     Match UVC video device by name substring.
+  --uac-match <text>                     Match UAC audio device by name substring.
+  --video-backend capture|source-reader|self-test
+  --video-format auto|h264
+  --video-fps <0..240>
+  --preview-sink default|add-stream|rgb32
+
+HID device selection:
+  --hid-provider axent|axent-embedded|legacy
+                                          Select HID provider. legacy is accepted for compatibility but maps to Axent.
+  --hid-path <path>, --path <path>
+  --hid-serial <serial>
+  --hid-vid <hex|dec>, --vid <hex|dec>
+  --hid-pid <hex|dec>, --pid <hex|dec>
+  --hid-usage-page <hex|dec>, --hid-usagepage <hex|dec>, --usage-page <hex|dec>, --usagepage <hex|dec>
+  --hid-usage <hex|dec>, --usage <hex|dec>
+  --hid-report-id <0..255>
+  --hid-input-report-size <0..65535>
+  --hid-output-report-size <0..65535>
+  --hid-read-buffer-size <0..1048576>
+  --hid-max-reports-per-poll <0..4096>
+  --hid-timeout-ms <0..60000>
+  --hid-dump-dir <dir>, --dump-dir <dir>
+  --hid-debug                             Select default debug VID/PID/usage page.
+
+HID media and flow:
+  --fps-cap <0..240>, --hid-fps-cap <0..240>
+                                          HID render FPS cap. 0 means uncapped. Default: 0.
+  --hid-flow-mode off|conservative|realtime
+                                          Default: conservative.
+  --hid-media-delivery push|push-async|relay|auto
+                                          Default: push.
+  --hid-max-video-frames <0..4096>        Explicit MediaCore video frame guard. Default: 0 (auto-derived guard).
+  --hid-max-queue-latency-ms <0..60000>   Realtime catch-up latency budget. Default: 300.
+  --hid-catch-up-trigger-ms <0..60000>    Compatibility alias for --hid-max-queue-latency-ms.
+  --hid-catch-up-recovery-buffer-ms <0..5000>
+                                          Decoder/presenter recovery buffer after catch-up. Default: 20.
+  --hid-silent-audio-policy observe|recover
+  --hid-av-sync-mode independent|audio-master
+  --hid-h264-feed-mode stream-chunk|annexb-access-unit
+  --hid-media-diagnostics                 Enable detailed HID media diagnostics.
+  --hid-auto-keyframe-on-drop
+  --hid-no-auto-keyframe-on-drop
+
+HID audio/video:
+  --hid-no-video
+  --hid-no-audio
+  --hid-muted
+  --hid-unmuted
+  --hid-audio-sample-rate <0..384000>     Default: 48000.
+  --hid-audio-channels <0..16>            Default: 1.
+  --hid-audio-delay-ms <0..1000>          Receiver audio playback delay. Default: 0.
+  --hid-ws-port <0..65535>                Legacy HID AXTP media bridge port. Default: 7010.
+
+AirPlay:
+  --airplay-name <name>                   Receiver display name.
+  --airplay-pin <1234>                    Compatibility PIN, mapped to UxPlay password mode.
+  --airplay-password <1234>               Fixed UxPlay password. Mutually exclusive with --airplay-pin.
+  --airplay-no-audio
+  --airplay-video-sink <sink>             Default: d3d11videosink.
+  --airplay-ws-port <0..65535>            Embedded UxPlay control/WebSocket port.
+  --airplay-debug                         Enable UxPlay/GStreamer diagnostics.
+  --airplay-trace-packets                 Enable packet-level AirPlay trace; noisy.
+
+Notes:
+  Unknown arguments are logged and ignored. Numeric HID fields accept decimal or 0x-prefixed hex.
+  Runtime HID flow/audio/window controls are also available through the WebSocket ControlPlane.
+)";
+
+    PrintTextAndExit(text);
 }
 
 std::wstring ModuleFileName()
@@ -690,6 +791,11 @@ AppOptions ParseCommandLine()
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
+    if (CommandLineHasFlag(L"--help") || CommandLineHasFlag(L"-h") || CommandLineHasFlag(L"/?")) {
+        PrintHelpAndExit();
+        return 0;
+    }
+
     if (CommandLineHasFlag(L"--version")) {
         PrintVersionAndExit();
         return 0;

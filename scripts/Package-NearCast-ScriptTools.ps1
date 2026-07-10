@@ -207,6 +207,41 @@ explicit defaults listed near the top of the bat file, so they can override a
 single option without editing the script.
 
 `-d` is `-r` plus `--debug` and `--hid-media-diagnostics`.
+
+## Default launch profile
+
+The bat file writes an explicit field profile before appending your extra
+NearCast arguments. Important defaults:
+
+```text
+--source all
+--control-bind 127.0.0.1 --control-port 7020
+--hid-provider axent-embedded
+--hid-flow-mode conservative
+--hid-media-delivery push
+--hid-max-video-frames 0
+--hid-max-queue-latency-ms 500
+--hid-catch-up-recovery-buffer-ms 20
+--fps-cap 0
+--hid-silent-audio-policy observe
+--hid-av-sync-mode independent
+--hid-h264-feed-mode stream-chunk
+--hid-muted
+--hid-auto-keyframe-on-drop
+--airplay-name nearcast
+--airplay-video-sink d3d11videosink
+--airplay-ws-port 0
+--airplay-debug
+```
+
+To persistently change this profile, edit the `NC_*` variables near the top of
+`Run-NearCast.bat`. To make a one-off override, append the NearCast CLI option
+after `-r` or `-d`, for example:
+
+```bat
+Run-NearCast.bat -r --hid-media-delivery push-async
+Run-NearCast.bat -r --hid-max-queue-latency-ms 600
+```
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "Run-NearCast-USAGE.md") -Value $runUsage
 

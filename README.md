@@ -138,7 +138,7 @@ HID 当前默认启用 `conservative` realtime flow-control，用来避免长时
 ```text
 mode=conservative
 maxVideoFrames=0
-maxQueueLatencyMs=300
+maxQueueLatencyMs=500
 catchUpRecoveryBufferMs=20
 hidDrainMode=adaptive
 audioOverflowMode=drop-and-summarize
@@ -155,7 +155,7 @@ audioOverflowMode=drop-and-summarize
 .\nearcast.exe --hid-media-delivery relay
 .\nearcast.exe --hid-media-delivery auto
 .\nearcast.exe --hid-max-video-frames 16
-.\nearcast.exe --hid-max-queue-latency-ms 300
+.\nearcast.exe --hid-max-queue-latency-ms 500
 .\nearcast.exe --hid-catch-up-recovery-buffer-ms 20
 .\nearcast.exe --hid-audio-delay-ms 0
 .\nearcast.exe --hid-audio-delay-ms 250

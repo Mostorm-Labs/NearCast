@@ -358,7 +358,7 @@ HID media and flow:
   --hid-media-delivery push|push-async|relay|auto
                                           Default: push.
   --hid-max-video-frames <0..4096>        Explicit MediaCore video frame guard. Default: 0 (auto-derived guard).
-  --hid-max-queue-latency-ms <0..60000>   Realtime catch-up latency budget. Default: 300.
+  --hid-max-queue-latency-ms <0..60000>   Realtime catch-up latency budget. Default: 500.
   --hid-catch-up-trigger-ms <0..60000>    Compatibility alias for --hid-max-queue-latency-ms.
   --hid-catch-up-recovery-buffer-ms <0..5000>
                                           Decoder/presenter recovery buffer after catch-up. Default: 20.

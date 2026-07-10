@@ -178,7 +178,7 @@ int main()
     if (flow.at("subscriptionDispatch") != "direct") {
         return fail("default push delivery should use direct subscription dispatch");
     }
-    if (flow.at("maxQueueLatencyMs") != 300 ||
+    if (flow.at("maxQueueLatencyMs") != 500 ||
         flow.at("catchUpRecoveryBufferMs") != 20) {
         return fail("embedded Axent should use the low-latency NA20 flow defaults");
     }
@@ -271,14 +271,14 @@ int main()
         {"mode", "conservative"},
         {"fps", 0},
         {"maxVideoFrames", 0},
-        {"maxQueueLatencyMs", 300},
+        {"maxQueueLatencyMs", 500},
         {"catchUpRecoveryBufferMs", 20},
     });
     if (restoredFlow.at("accepted") != true ||
         restoredFlow.at("mode") != "conservative" ||
         restoredFlow.at("targetRenderFps") != 0 ||
         restoredFlow.at("videoQueueLimitFrames") != 0 ||
-        restoredFlow.at("maxQueueLatencyMs") != 300 ||
+        restoredFlow.at("maxQueueLatencyMs") != 500 ||
         restoredFlow.at("catchUpRecoveryBufferMs") != 20) {
         return fail("setFlowPolicy should accept fps and maxVideoFrames aliases");
     }

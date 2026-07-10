@@ -209,7 +209,7 @@ ControlPlane 兼容基线是 `v0.1.65` tag 和已安装 v0.1.65 运行态行为�
 ```text
 mode=conservative
 maxVideoFrames=0
-maxQueueLatencyMs=300
+maxQueueLatencyMs=500
 catchUpRecoveryBufferMs=20
 hidDrainMode=adaptive
 audioOverflowMode=drop-and-summarize
@@ -246,7 +246,7 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 
 ### 9.2 时延参数如何触发
 
-#### `maxQueueLatencyMs=300`
+#### `maxQueueLatencyMs=500`
 
 这个参数是 HID realtime flow-control 的唯一视频延迟预算，表示“接收端最多愿意保留约多少毫秒的视频队列时延”。`conservative` 和 `realtime` 都使用它；差异主要来自用户选择的预算大小和使用场景。
 
@@ -265,9 +265,9 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 
 调参建议：
 
-- 降低到 `150..250`：更低延迟，但更容易 catch-up，画面连续性会下降。
-- 保持 `300`：当前 embedded Axent 默认值，优先降低 NA20 投屏的可感知缓冲。
-- 提高到 `500..1000`：更少跳帧，但在低性能 PC 上可能更容易看到延迟变大。
+- 降低到 `250..400`：更低延迟，但更容易 catch-up，画面连续性会下降。
+- 保持 `500`：当前 embedded Axent 默认值，兼顾可感知缓冲和画面连续性。
+- 提高到 `800..1000`：更少跳帧，但在低性能 PC 上可能更容易看到延迟变大。
 - 设置为 `0`：禁用基于 `maxQueueLatencyMs` 的自动 catch-up，不建议作为常规配置。
 
 #### `catchUpTriggerMs` 兼容别名
@@ -308,9 +308,9 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 
 | 现象 | 优先尝试 |
 | --- | --- |
-| 延迟越挂越大，`latency now/front/span` 持续接近或超过 300ms | 保持默认 `conservative`，确认 `catch` 是否增长；如果 catch 很少，尝试 `--hid-max-queue-latency-ms 500`。 |
+| 延迟越挂越大，`latency now/front/span` 持续接近或超过 500ms | 保持默认 `conservative`，确认 `catch` 是否增长；如果 catch 很少，尝试 `--hid-max-queue-latency-ms 800`。 |
 | 希望低延迟优先，能接受偶发跳帧 | 使用 `--hid-flow-mode realtime --hid-max-queue-latency-ms 600`。 |
-| 画面经常跳、`catch` 频繁增长 | 提高 `maxQueueLatencyMs`，例如 300 -> 600；同时检查 keyframe 间隔和 PC 性能。 |
+| 画面经常跳、`catch` 频繁增长 | 提高 `maxQueueLatencyMs`，例如 500 -> 800；同时检查 keyframe 间隔和 PC 性能。 |
 | catch-up 后马上又 late/drop | 提高 `catchUpRecoveryBufferMs`，例如 20 -> 50 或 80。 |
 | `hid q` 很高但 `queue` 不一定高 | 优先看 HID/USB 层和发送端码率；不要只调大 MediaCore 队列。 |
 | 想和旧版本行为对比 | 使用 `--hid-flow-mode off`。 |
@@ -325,7 +325,7 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 .\nearcast.exe --hid-media-delivery push-async
 .\nearcast.exe --hid-media-delivery relay
 .\nearcast.exe --hid-media-delivery auto
-.\nearcast.exe --hid-max-queue-latency-ms 300
+.\nearcast.exe --hid-max-queue-latency-ms 500
 .\nearcast.exe --hid-catch-up-recovery-buffer-ms 20
 ```
 

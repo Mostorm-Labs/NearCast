@@ -517,6 +517,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         tests/embedded_axent_source_test.cpp
         src/sources/EmbeddedAxentSource.cpp
         src/sources/AxentMediaBridge.cpp
+        src/CastSourceCoordinator.cpp
         src/media/MediaCore.cpp
         src/media/render/win32/MediaRenderHost.cpp
         src/Log.cpp

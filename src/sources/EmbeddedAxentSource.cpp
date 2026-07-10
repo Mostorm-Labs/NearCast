@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "Log.h"
+#include "CastSourceCoordinator.h"
 #include "axent/adapters/axtp_adapter.hpp"
 #include "core/protocol/generated/axtp_ids_generated.h"
 
@@ -360,6 +361,33 @@ MediaCoreFlowMode ToMediaCoreFlowMode(HidFlowMode mode)
     }
 }
 
+HidFlowMode ToHidFlowMode(MediaCoreFlowMode mode)
+{
+    switch (mode) {
+    case MediaCoreFlowMode::Off:
+        return HidFlowMode::Off;
+    case MediaCoreFlowMode::Realtime:
+        return HidFlowMode::Realtime;
+    case MediaCoreFlowMode::Conservative:
+    default:
+        return HidFlowMode::Conservative;
+    }
+}
+
+std::optional<HidFlowMode> HidFlowModeFromString(std::string_view value)
+{
+    if (value == "off") {
+        return HidFlowMode::Off;
+    }
+    if (value == "conservative") {
+        return HidFlowMode::Conservative;
+    }
+    if (value == "realtime") {
+        return HidFlowMode::Realtime;
+    }
+    return std::nullopt;
+}
+
 MediaCoreAvSyncMode ToMediaCoreAvSyncMode(HidAvSyncMode mode)
 {
     return mode == HidAvSyncMode::AudioMaster
@@ -535,6 +563,126 @@ void EmbeddedAxentSource::RecordDeviceEventForTest(std::string kind, std::string
     RecordDeviceEventLocked(kind, reason);
 }
 
+bool EmbeddedAxentSource::ProductModeLocked() const
+{
+    return !options_.debugUi;
+}
+
+void EmbeddedAxentSource::ArmProductStopLatchLocked(std::string_view reason)
+{
+    if (!ProductModeLocked()) {
+        return;
+    }
+    if (productStopLatch_) {
+        if (productStopVideoStreamId_ == 0 && openedVideoStreamId_ != 0) {
+            productStopVideoStreamId_ = openedVideoStreamId_;
+        }
+        if (productStopAudioStreamId_ == 0 && openedAudioStreamId_ != 0) {
+            productStopAudioStreamId_ = openedAudioStreamId_;
+        }
+        if (productStopReason_.empty()) {
+            productStopReason_.assign(reason);
+        }
+        rendererWaitingForVideoStream_ = false;
+        ResetOpenedMediaStreamsLocked();
+        autoKeyFrameCatchUpPending_ = false;
+        pendingAutoKeyFrameRequest_.reset();
+        return;
+    }
+    productStopLatch_ = true;
+    productStopLatchLogged_ = false;
+    productStopReason_.assign(reason);
+    productStopVideoStreamId_ = openedVideoStreamId_;
+    productStopAudioStreamId_ = openedAudioStreamId_;
+    rendererWaitingForVideoStream_ = false;
+    ResetOpenedMediaStreamsLocked();
+    autoKeyFrameCatchUpPending_ = false;
+    pendingAutoKeyFrameRequest_.reset();
+    LogUtf8("Embedded Axent product stop latch armed reason=" + std::string(reason) +
+        " videoStreamId=" + std::to_string(productStopVideoStreamId_) +
+        " audioStreamId=" + std::to_string(productStopAudioStreamId_));
+}
+
+void EmbeddedAxentSource::ClearProductStopLatchLocked(std::string_view reason)
+{
+    if (!productStopLatch_) {
+        return;
+    }
+    productStopLatch_ = false;
+    productStopLatchLogged_ = false;
+    productStopReason_.clear();
+    productStopVideoStreamId_ = 0;
+    productStopAudioStreamId_ = 0;
+    rendererWaitingForVideoStream_ = options_.enableVideo;
+    LogUtf8("Embedded Axent product stop latch cleared reason=" + std::string(reason));
+}
+
+void EmbeddedAxentSource::CloseProductCastingSession(std::string_view reason, bool armLatch)
+{
+    MediaCore* mediaCore = nullptr;
+    CastSourceCoordinator* coordinator = nullptr;
+    StatusChangedCallback callback;
+    std::uint32_t videoStreamId = 0;
+    std::uint32_t audioStreamId = 0;
+    bool releaseSource = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        mediaCore = mediaCore_.get();
+        videoStreamId = openedVideoStreamId_;
+        audioStreamId = openedAudioStreamId_;
+        if (armLatch) {
+            ArmProductStopLatchLocked(reason);
+        } else {
+            ResetOpenedMediaStreamsLocked();
+        }
+        rendererWaitingForVideoStream_ = false;
+        releaseSource = ProductModeLocked();
+        coordinator = coordinator_;
+        callback = statusChanged_;
+    }
+
+    if (mediaCore) {
+        mediaCore->setRendererAutoStartEnabled(false);
+        if (videoStreamId != 0) {
+            mediaCore->closeStream(axtp::mediahost::MediaKind::Video, videoStreamId);
+        }
+        if (audioStreamId != 0) {
+            mediaCore->closeStream(axtp::mediahost::MediaKind::Audio, audioStreamId);
+        }
+        mediaCore->flush();
+        mediaCore->setMuted(true);
+        mediaCore->closeWindow();
+        mediaCore->setStatusText("Casting window closed. HID AXTP session remains open.");
+    }
+    if (releaseSource && coordinator) {
+        coordinator->Release(CastSource::Hid, Widen(reason));
+    }
+    NotifyStatusChanged(std::move(callback));
+}
+
+bool EmbeddedAxentSource::HandleRendererRequests()
+{
+    MediaCore* mediaCore = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        mediaCore = mediaCore_.get();
+    }
+    if (!mediaCore) {
+        return false;
+    }
+    if (mediaCore->consumeEndSessionRequested()) {
+        LogUtf8("Embedded Axent renderer requested product session end");
+        CloseProductCastingSession("renderer-end", true);
+        return true;
+    }
+    if (mediaCore->consumeStopCastingRequested()) {
+        LogUtf8("Embedded Axent renderer requested product casting stop");
+        CloseProductCastingSession("renderer-stop", true);
+        return true;
+    }
+    return false;
+}
+
 HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
 {
     std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
@@ -565,6 +713,11 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                     return E_FAIL;
                 }
                 stopping_ = false;
+                productStopLatch_ = false;
+                productStopLatchLogged_ = false;
+                productStopReason_.clear();
+                productStopVideoStreamId_ = 0;
+                productStopAudioStreamId_ = 0;
                 hasLastRuntimeStats_ = false;
                 lastConsumedFrames_ = consumedFrames_;
                 lastBridgeStats_ = {};
@@ -580,6 +733,11 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
         } else {
             stopping_ = false;
             options_ = options;
+            productStopLatch_ = false;
+            productStopLatchLogged_ = false;
+            productStopReason_.clear();
+            productStopVideoStreamId_ = 0;
+            productStopAudioStreamId_ = 0;
             hasLastRuntimeStats_ = false;
             overlayRates_ = {};
             nextProductStatsSummary_ = {};
@@ -647,12 +805,14 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
     if (mediaCore_) {
         coreStats = mediaCore_->stats();
     }
-    const bool rendering = acquired &&
+    const bool productSuppressed = ProductModeLocked() && productStopLatch_;
+    const bool rendering = acquired && !productSuppressed &&
         (consumedFrames_ != 0 || coreStats.videoReceived != 0 || coreStats.audioReceived != 0);
     const char* receiverPhase = !initialized_ ? "stopped" : (rendering ? "rendering" : (acquired ? "ready" : "idle"));
     const char* sessionState = rendering ? "casting" : (acquired ? "ready" : "idle");
     const std::uint32_t activeStreams =
-        (bridgeStats.videoFrames != 0 ? 1U : 0U) + (bridgeStats.audioFrames != 0 ? 1U : 0U);
+        productSuppressed ? 0U :
+            ((bridgeStats.videoFrames != 0 ? 1U : 0U) + (bridgeStats.audioFrames != 0 ? 1U : 0U));
     const auto flow = FlowControlStateLocked();
     const auto transport = host_.transport_diagnostics();
 
@@ -723,14 +883,161 @@ nlohmann::json EmbeddedAxentSource::FlowControlState() const
     return FlowControlStateLocked();
 }
 
-nlohmann::json EmbeddedAxentSource::SetRenderFpsFromControl(nlohmann::json)
+nlohmann::json EmbeddedAxentSource::SetRenderFpsFromControl(nlohmann::json params)
 {
-    return UnsupportedControlResult("embedded Axent source does not expose render FPS control");
+    constexpr std::uint32_t kMaxRuntimeRenderFps = 240;
+    const auto fps = JsonU32Strict(params, "fps");
+    if (!fps.has_value() || *fps > kMaxRuntimeRenderFps) {
+        return {
+            {"accepted", false},
+            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+            {"reason", "fps must be an integer in range 0..240"},
+        };
+    }
+
+    StatusChangedCallback callback;
+    nlohmann::json response;
+    std::uint32_t previous = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        previous = mediaCore_ ? mediaCore_->maxVideoPresentFps() : options_.renderFpsCap;
+        options_.renderFpsCap = *fps;
+        if (mediaCore_) {
+            mediaCore_->setMaxVideoPresentFps(*fps);
+        }
+        callback = statusChanged_;
+        response = FlowControlStateLocked();
+        response["accepted"] = true;
+        response["previousTargetRenderFps"] = previous;
+    }
+
+    LogUtf8("Embedded Axent flow-control render fps changed previous=" +
+        std::to_string(previous) + " targetRenderFps=" + std::to_string(*fps));
+    NotifyStatusChanged(std::move(callback));
+    return response;
 }
 
-nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json)
+nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json params)
 {
-    return UnsupportedControlResult("embedded Axent source does not expose flow policy control");
+    constexpr std::uint32_t kMaxRuntimeRenderFps = 240;
+    constexpr std::uint32_t kMaxVideoFrames = 4096;
+    constexpr std::uint32_t kMaxLatencyMs = 60000;
+    constexpr std::uint32_t kMaxRecoveryMs = 5000;
+
+    StatusChangedCallback callback;
+    nlohmann::json response;
+    MediaCoreOptions previousOptions;
+    MediaCoreOptions nextOptions;
+    std::uint32_t previousFps = 0;
+    std::uint32_t nextFps = 0;
+    std::uint32_t previousEffectiveMaxVideoFrames = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (mediaCore_) {
+            nextOptions = mediaCore_->flowOptions();
+            previousFps = mediaCore_->maxVideoPresentFps();
+            previousEffectiveMaxVideoFrames = mediaCore_->maxVideoFrames();
+        } else {
+            nextOptions.flowMode = ToMediaCoreFlowMode(options_.flowMode);
+            nextOptions.avSyncMode = ToMediaCoreAvSyncMode(options_.avSyncMode);
+            nextOptions.maxVideoFrames = options_.maxVideoFrames;
+            nextOptions.maxQueueLatencyMs = options_.maxQueueLatencyMs;
+            nextOptions.catchUpRecoveryBufferMs = options_.catchUpRecoveryBufferMs;
+            previousFps = options_.renderFpsCap;
+            previousEffectiveMaxVideoFrames = options_.maxVideoFrames;
+        }
+        previousOptions = nextOptions;
+        nextFps = previousFps;
+
+        if (params.contains("mode")) {
+            if (!params["mode"].is_string()) {
+                return {
+                    {"accepted", false},
+                    {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                    {"reason", "mode must be off, conservative, or realtime"},
+                };
+            }
+            const auto mode = HidFlowModeFromString(params["mode"].get<std::string>());
+            if (!mode.has_value()) {
+                return {
+                    {"accepted", false},
+                    {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                    {"reason", "mode must be off, conservative, or realtime"},
+                };
+            }
+            nextOptions.flowMode = ToMediaCoreFlowMode(*mode);
+        }
+
+        auto applyU32 = [&](const char* key,
+                            std::uint32_t maxValue,
+                            std::uint32_t& target) -> std::optional<nlohmann::json> {
+            const auto value = JsonU32Strict(params, key);
+            if (!value.has_value()) {
+                return std::nullopt;
+            }
+            if (*value > maxValue) {
+                return nlohmann::json{
+                    {"accepted", false},
+                    {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                    {"reason", std::string(key) + " is out of range"},
+                };
+            }
+            target = *value;
+            return std::nullopt;
+        };
+
+        if (auto error = applyU32("targetRenderFps", kMaxRuntimeRenderFps, nextFps)) {
+            return *error;
+        }
+        if (auto error = applyU32("fps", kMaxRuntimeRenderFps, nextFps)) {
+            return *error;
+        }
+        if (auto error = applyU32("videoQueueLimitFrames", kMaxVideoFrames, nextOptions.maxVideoFrames)) {
+            return *error;
+        }
+        if (auto error = applyU32("maxVideoFrames", kMaxVideoFrames, nextOptions.maxVideoFrames)) {
+            return *error;
+        }
+        if (auto error = applyU32("catchUpTriggerMs", kMaxLatencyMs, nextOptions.maxQueueLatencyMs)) {
+            return *error;
+        }
+        if (auto error = applyU32("maxQueueLatencyMs", kMaxLatencyMs, nextOptions.maxQueueLatencyMs)) {
+            return *error;
+        }
+        if (auto error = applyU32("catchUpRecoveryBufferMs", kMaxRecoveryMs, nextOptions.catchUpRecoveryBufferMs)) {
+            return *error;
+        }
+
+        options_.flowMode = ToHidFlowMode(nextOptions.flowMode);
+        options_.renderFpsCap = nextFps;
+        options_.maxVideoFrames = nextOptions.maxVideoFrames;
+        options_.maxQueueLatencyMs = nextOptions.maxQueueLatencyMs;
+        options_.catchUpRecoveryBufferMs = nextOptions.catchUpRecoveryBufferMs;
+        if (mediaCore_) {
+            mediaCore_->setMaxVideoPresentFps(nextFps);
+            mediaCore_->updateFlowOptions(nextOptions);
+        }
+
+        callback = statusChanged_;
+        response = FlowControlStateLocked();
+        response["accepted"] = true;
+        response["previousMode"] = FlowModeName(previousOptions.flowMode);
+        response["previousTargetRenderFps"] = previousFps;
+        response["previousVideoQueueLimitFrames"] = previousEffectiveMaxVideoFrames;
+        response["previousMaxQueueLatencyMs"] = previousOptions.maxQueueLatencyMs;
+        response["previousCatchUpRecoveryBufferMs"] = previousOptions.catchUpRecoveryBufferMs;
+    }
+
+    LogUtf8("Embedded Axent flow policy changed previousMode=" +
+        std::string(FlowModeName(previousOptions.flowMode)) +
+        " mode=" + FlowModeName(nextOptions.flowMode) +
+        " previousTargetRenderFps=" + std::to_string(previousFps) +
+        " targetRenderFps=" + std::to_string(nextFps) +
+        " configuredMaxVideoFrames=" + std::to_string(nextOptions.maxVideoFrames) +
+        " maxQueueLatencyMs=" + std::to_string(nextOptions.maxQueueLatencyMs) +
+        " catchUpRecoveryBufferMs=" + std::to_string(nextOptions.catchUpRecoveryBufferMs));
+    NotifyStatusChanged(std::move(callback));
+    return response;
 }
 
 nlohmann::json EmbeddedAxentSource::SetAudioDelayFromControl(nlohmann::json params)
@@ -795,7 +1102,6 @@ nlohmann::json EmbeddedAxentSource::SetWindowStateFromControl(nlohmann::json par
     }
 
     const bool requestRaise = params["alwaysOnTop"].get<bool>();
-    StatusChangedCallback callback;
     nlohmann::json response;
     bool accepted = true;
     {
@@ -805,7 +1111,6 @@ nlohmann::json EmbeddedAxentSource::SetWindowStateFromControl(nlohmann::json par
         }
         if (requestRaise && mediaCore_) {
             mediaCore_->raiseWindowOnce();
-            callback = statusChanged_;
         }
         const bool hasWindow = mediaCore_ ? mediaCore_->hasVideoWindow() : false;
         response = {
@@ -824,7 +1129,6 @@ nlohmann::json EmbeddedAxentSource::SetWindowStateFromControl(nlohmann::json par
 
     if (requestRaise && accepted) {
         LogUtf8("Embedded Axent window raise-once requested from control plane");
-        NotifyStatusChanged(std::move(callback));
     }
     return response;
 }
@@ -885,6 +1189,11 @@ nlohmann::json EmbeddedAxentSource::StopSessionFromControl(nlohmann::json params
                 mediaCore_.reset();
             }
             rendererWaitingForVideoStream_ = false;
+            productStopLatch_ = false;
+            productStopLatchLogged_ = false;
+            productStopReason_.clear();
+            productStopVideoStreamId_ = 0;
+            productStopAudioStreamId_ = 0;
             ResetOpenedMediaStreamsLocked();
             ResetKeyFrameRequestStateLocked();
         }
@@ -939,6 +1248,11 @@ void EmbeddedAxentSource::Shutdown()
         callback = statusChanged_;
         mediaThread = std::move(mediaThread_);
         shouldCleanupMedia = true;
+        productStopLatch_ = false;
+        productStopLatchLogged_ = false;
+        productStopReason_.clear();
+        productStopVideoStreamId_ = 0;
+        productStopAudioStreamId_ = 0;
     }
 
     if (!sessionId.empty()) {
@@ -1292,6 +1606,11 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         consumer = std::move(mediaConsumer_);
         mediaCore = std::move(mediaCore_);
         rendererWaitingForVideoStream_ = false;
+        productStopLatch_ = false;
+        productStopLatchLogged_ = false;
+        productStopReason_.clear();
+        productStopVideoStreamId_ = 0;
+        productStopAudioStreamId_ = 0;
         ResetOpenedMediaStreamsLocked();
         ResetKeyFrameRequestStateLocked();
         hasLastRuntimeStats_ = false;
@@ -1450,6 +1769,10 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"deliveryMode", deliveryMode},
         {"subscriptionDispatch", subscriptionDispatch},
         {"rendererWaitingForVideoStream", rendererWaitingForVideoStream_},
+        {"productStopLatched", productStopLatch_},
+        {"productStopReason", productStopLatch_ ? nlohmann::json(productStopReason_) : nlohmann::json(nullptr)},
+        {"productStopVideoStreamId", productStopVideoStreamId_},
+        {"productStopAudioStreamId", productStopAudioStreamId_},
         {"dropMode", DropModeName(mediaSubscription_ != nullptr, mediaConsumer_ != nullptr, options_.mediaDeliveryMode)},
         {"openedVideoStreamId", openedVideoStreamId_},
         {"openedAudioStreamId", openedAudioStreamId_},
@@ -1611,6 +1934,10 @@ void EmbeddedAxentSource::MediaLoop()
             std::this_thread::sleep_for(kMediaPollDelay);
             continue;
         }
+        if (HandleRendererRequests()) {
+            std::this_thread::sleep_for(kMediaPollDelay);
+            continue;
+        }
         axent::MediaConsumer* consumer = nullptr;
         bool subscriptionActive = false;
         bool hotplugWaiting = false;
@@ -1693,6 +2020,11 @@ void EmbeddedAxentSource::StopMediaLoopLocked()
 bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std::string& failureReason)
 {
     stopping_ = false;
+    productStopLatch_ = false;
+    productStopLatchLogged_ = false;
+    productStopReason_.clear();
+    productStopVideoStreamId_ = 0;
+    productStopAudioStreamId_ = 0;
     if (!StartMediaCoreLocked(options)) {
         StopMediaLoopLocked();
         mediaSubscription_.reset();
@@ -1811,6 +2143,10 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
 
 void EmbeddedAxentSource::HandleMediaFrame(axent::MediaFrame frame)
 {
+    if (HandleRendererRequests()) {
+        return;
+    }
+
     std::optional<AxentMediaPayload> payload;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1851,6 +2187,10 @@ void EmbeddedAxentSource::HandleMediaEvent(axent::MediaEvent event)
 
 void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
 {
+    if (HandleRendererRequests()) {
+        return;
+    }
+
     MediaPayloadSink sink;
     MediaCore* mediaCore = nullptr;
     std::optional<axtp::mediahost::MediaStreamInfo> streamToOpen;
@@ -1861,6 +2201,15 @@ void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
         std::lock_guard<std::mutex> lock(mutex_);
         sink = mediaPayloadSink_;
         mediaCore = mediaCore_.get();
+        if (ProductModeLocked() && productStopLatch_) {
+            if (!productStopLatchLogged_) {
+                productStopLatchLogged_ = true;
+                LogUtf8("Embedded Axent product stop latch suppressing media reason=" +
+                    (productStopReason_.empty() ? std::string("renderer-end") : productStopReason_) +
+                    " streamId=" + std::to_string(payload.stream.streamId));
+            }
+            return;
+        }
         if (mediaCore != nullptr && payload.stream.streamId != 0) {
             std::uint32_t& openedStreamId =
                 payload.kind == axtp::mediahost::MediaKind::Audio

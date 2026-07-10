@@ -117,7 +117,7 @@ public:
             hwnd = _mainHwnd;
         }
         if (hwnd != nullptr) {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            PostMessageW(hwnd, kCloseWindowMessage, 0, 0);
         }
     }
 
@@ -818,14 +818,64 @@ private:
         }
         if (IsZoomed(hwnd)) {
             ShowWindow(hwnd, SW_RESTORE);
+            clearRaiseTopmost(hwnd);
         } else {
             ShowWindow(hwnd, SW_MAXIMIZE);
+            raiseWindowOnce(hwnd);
         }
         _controls.updateMaximized(IsZoomed(hwnd));
     }
 
+    bool monitorRectForWindow(HWND hwnd, RECT& rect) const {
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO monitorInfo{};
+        monitorInfo.cbSize = sizeof(monitorInfo);
+        if (!GetMonitorInfoW(monitor, &monitorInfo)) {
+            return false;
+        }
+        rect = monitorInfo.rcMonitor;
+        return true;
+    }
+
+    void applyFullscreenRaiseOnce(HWND hwnd) {
+        if (hwnd == nullptr || !IsWindow(hwnd)) {
+            return;
+        }
+        KillTimer(hwnd, kClearRaiseTopmostTimerId);
+        RECT monitorRect{};
+        if (!monitorRectForWindow(hwnd, monitorRect)) {
+            ShowWindow(hwnd, SW_SHOW);
+            SetWindowPos(hwnd,
+                         HWND_TOPMOST,
+                         0,
+                         0,
+                         0,
+                         0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            SetForegroundWindow(hwnd);
+            SetTimer(hwnd, kClearRaiseTopmostTimerId, kRaiseTopmostHoldMs, nullptr);
+            return;
+        }
+        BringWindowToTop(hwnd);
+        SetWindowPos(hwnd,
+                     HWND_TOPMOST,
+                     monitorRect.left,
+                     monitorRect.top,
+                     monitorRect.right - monitorRect.left,
+                     monitorRect.bottom - monitorRect.top,
+                     SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+        SetForegroundWindow(hwnd);
+        SetTimer(hwnd, kClearRaiseTopmostTimerId, kRaiseTopmostHoldMs, nullptr);
+        UpdateWindow(hwnd);
+        _controls.updateMaximized(true);
+    }
+
     void raiseWindowOnce(HWND hwnd) {
         if (hwnd == nullptr || !IsWindow(hwnd)) {
+            return;
+        }
+        if (_startFullscreen || IsZoomed(hwnd)) {
+            applyFullscreenRaiseOnce(hwnd);
             return;
         }
         if (IsIconic(hwnd)) {
@@ -863,12 +913,12 @@ private:
         }
         const bool firstShow = !_windowShown.exchange(true);
         if (_startFullscreen) {
-            ShowWindow(hwnd, SW_MAXIMIZE);
+            applyFullscreenRaiseOnce(hwnd);
         } else {
             ShowWindow(hwnd, SW_SHOW);
+            UpdateWindow(hwnd);
+            raiseWindowOnce(hwnd);
         }
-        UpdateWindow(hwnd);
-        raiseWindowOnce(hwnd);
         if (firstShow && _deferShowUntilFirstPresent) {
             logLine(_log, "renderer window shown after first present");
         }
@@ -1024,7 +1074,7 @@ private:
     }
 
     void updateSurfaceDrag(HWND hwnd, POINT clientPoint) {
-        if (!_surfaceMouseDown || IsZoomed(hwnd)) {
+        if (!_surfaceMouseDown || _startFullscreen || IsZoomed(hwnd)) {
             return;
         }
         POINT screenPoint = clientPoint;
@@ -1267,6 +1317,9 @@ private:
         case kUpdateStatsOverlayMessage:
             self->handleStatsOverlayUpdateMessage();
             return 0;
+        case kCloseWindowMessage:
+            DestroyWindow(hwnd);
+            return 0;
         case WM_GETMINMAXINFO:
             if (lParam != 0) {
                 auto* minMaxInfo = reinterpret_cast<MINMAXINFO*>(lParam);
@@ -1304,6 +1357,10 @@ private:
             }
             return DefWindowProcW(hwnd, message, wParam, lParam);
         case WM_CLOSE:
+            if (self->isProductMode()) {
+                self->requestEndSession();
+                return 0;
+            }
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY: {
@@ -1477,7 +1534,7 @@ private:
     }
 
     LRESULT hitTestBorderlessWindow(HWND hwnd, POINT screenPoint) const {
-        if (IsZoomed(hwnd)) {
+        if (_startFullscreen || IsZoomed(hwnd)) {
             return HTCLIENT;
         }
         POINT clientPoint = screenPoint;

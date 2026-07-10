@@ -664,7 +664,6 @@ nlohmann::json AirPlayReceiverHost::SetWindowStateFromControl(nlohmann::json par
     if (requestRaise) {
         Log::Write(L"AirPlay window raise-once requested from control plane hr=0x%08X",
             static_cast<unsigned int>(hr));
-        NotifyStatusChanged();
     }
     return {
         {"accepted", SUCCEEDED(hr)},
@@ -838,6 +837,7 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
         return;
     }
     if (eventName == L"cast.sessionStarted") {
+        bool activated = true;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             receiverPhase_ = L"rendering";
@@ -850,8 +850,19 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
             audioMuted_ = !options_.enableAudio || options_.startMuted;
         }
         if (!sourceCoordinator_->RequestActivate(CastSource::AirPlay, L"airplay session started")) {
+            activated = false;
             Log::Write(L"AirPlay session rejected by privacy coordinator; stopping current session.");
             ForceStopForPrivacy(L"arbitration-failure");
+        }
+        if (activated) {
+            nlohmann::json data = payload.is_object() ? payload : nlohmann::json::object();
+            data["protocol"] = "airplay";
+            data["receiverPhase"] = "rendering";
+            data["sessionState"] = "casting";
+            if (!data.contains("sessionId") || data["sessionId"].is_null()) {
+                data["sessionId"] = "current";
+            }
+            QueueControlEvent(eventName, std::move(data));
         }
         NotifyStatusChanged();
         return;
@@ -866,6 +877,14 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
             pinVisible_ = false;
         }
         sourceCoordinator_->Release(CastSource::AirPlay, L"airplay session stopped");
+        nlohmann::json data = payload.is_object() ? payload : nlohmann::json::object();
+        data["protocol"] = "airplay";
+        data["receiverPhase"] = RuntimeRunningLocked() ? "ready" : "stopped";
+        data["sessionState"] = "ended";
+        if (!data.contains("sessionId") || data["sessionId"].is_null()) {
+            data["sessionId"] = "current";
+        }
+        QueueControlEvent(eventName, std::move(data));
         NotifyStatusChanged();
         return;
     }

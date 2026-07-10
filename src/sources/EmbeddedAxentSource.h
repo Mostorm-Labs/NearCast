@@ -113,6 +113,11 @@ private:
     void StopMediaLoopLocked();
     bool StartMediaPathLocked(const HidAppOptions& options, std::string& failureReason);
     bool StartMediaCoreLocked(const HidAppOptions& options);
+    bool ProductModeLocked() const;
+    void ArmProductStopLatchLocked(std::string_view reason);
+    void ClearProductStopLatchLocked(std::string_view reason);
+    bool HandleRendererRequests();
+    void CloseProductCastingSession(std::string_view reason, bool armLatch);
     bool HandleHotplugRequests();
     void RequestHotplugDisconnectLocked(std::string_view reason);
     void RequestHotplugReconnectLocked(std::string_view reason);
@@ -174,6 +179,11 @@ private:
     bool rendererWaitingForVideoStream_ = false;
     std::uint32_t openedVideoStreamId_ = 0;
     std::uint32_t openedAudioStreamId_ = 0;
+    bool productStopLatch_ = false;
+    bool productStopLatchLogged_ = false;
+    std::string productStopReason_;
+    std::uint32_t productStopVideoStreamId_ = 0;
+    std::uint32_t productStopAudioStreamId_ = 0;
     std::optional<PendingKeyFrameRequest> pendingAutoKeyFrameRequest_;
     std::chrono::steady_clock::time_point lastAutoKeyFrameRequest_;
     std::chrono::steady_clock::time_point suppressAutoKeyFrameUntil_;

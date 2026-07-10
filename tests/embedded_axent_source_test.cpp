@@ -203,6 +203,86 @@ int main()
     if (flow.at("videoQueueDepth") != flow.at("maxObservedVideoQueueFrames")) {
         return fail("legacy videoQueueDepth should mirror maxObservedVideoQueueFrames");
     }
+
+    const auto invalidRenderFps = source.SetRenderFpsFromControl({{"fps", 241}});
+    if (invalidRenderFps.at("accepted") != false) {
+        return fail("setRenderFps should reject fps above 240");
+    }
+    const auto setRenderFps = source.SetRenderFpsFromControl({{"fps", 24}});
+    if (setRenderFps.at("accepted") != true ||
+        setRenderFps.at("previousTargetRenderFps") != 0 ||
+        setRenderFps.at("targetRenderFps") != 24) {
+        return fail("setRenderFps should update the embedded Axent target FPS");
+    }
+    if (source.FlowControlState().at("targetRenderFps") != 24) {
+        return fail("setRenderFps should persist through no-media-core flow state");
+    }
+
+    const auto invalidFlowMode = source.SetFlowPolicyFromControl({{"mode", "burst"}});
+    if (invalidFlowMode.at("accepted") != false) {
+        return fail("setFlowPolicy should reject unknown flow modes");
+    }
+    const auto invalidFlowTargetFps = source.SetFlowPolicyFromControl({{"targetRenderFps", 241}});
+    if (invalidFlowTargetFps.at("accepted") != false) {
+        return fail("setFlowPolicy should reject targetRenderFps above 240");
+    }
+    const auto invalidFlowFpsAlias = source.SetFlowPolicyFromControl({{"fps", 241}});
+    if (invalidFlowFpsAlias.at("accepted") != false) {
+        return fail("setFlowPolicy should reject fps alias above 240");
+    }
+    const auto invalidFlowLatency = source.SetFlowPolicyFromControl({{"maxQueueLatencyMs", 60001}});
+    if (invalidFlowLatency.at("accepted") != false) {
+        return fail("setFlowPolicy should reject out-of-range queue latency");
+    }
+    const auto invalidFlowRecovery = source.SetFlowPolicyFromControl({{"catchUpRecoveryBufferMs", 5001}});
+    if (invalidFlowRecovery.at("accepted") != false) {
+        return fail("setFlowPolicy should reject out-of-range recovery buffer");
+    }
+    const auto flowAlias = source.SetFlowPolicyFromControl({{"catchUpTriggerMs", 900}});
+    if (flowAlias.at("accepted") != true ||
+        flowAlias.at("maxQueueLatencyMs") != 900) {
+        return fail("setFlowPolicy should accept catchUpTriggerMs as maxQueueLatencyMs alias");
+    }
+    const auto flowLatencyPrecedence = source.SetFlowPolicyFromControl({
+        {"catchUpTriggerMs", 900},
+        {"maxQueueLatencyMs", 350},
+    });
+    if (flowLatencyPrecedence.at("accepted") != true ||
+        flowLatencyPrecedence.at("maxQueueLatencyMs") != 350) {
+        return fail("setFlowPolicy should let maxQueueLatencyMs override catchUpTriggerMs alias");
+    }
+    const auto realtimeFlow = source.SetFlowPolicyFromControl({
+        {"mode", "realtime"},
+        {"targetRenderFps", 30},
+        {"videoQueueLimitFrames", 16},
+        {"maxQueueLatencyMs", 250},
+        {"catchUpRecoveryBufferMs", 15},
+    });
+    if (realtimeFlow.at("accepted") != true ||
+        realtimeFlow.at("previousTargetRenderFps") != 24 ||
+        realtimeFlow.at("mode") != "realtime" ||
+        realtimeFlow.at("targetRenderFps") != 30 ||
+        realtimeFlow.at("videoQueueLimitFrames") != 16 ||
+        realtimeFlow.at("maxQueueLatencyMs") != 250 ||
+        realtimeFlow.at("catchUpRecoveryBufferMs") != 15) {
+        return fail("setFlowPolicy should update embedded Axent flow knobs");
+    }
+    const auto restoredFlow = source.SetFlowPolicyFromControl({
+        {"mode", "conservative"},
+        {"fps", 0},
+        {"maxVideoFrames", 0},
+        {"maxQueueLatencyMs", 300},
+        {"catchUpRecoveryBufferMs", 20},
+    });
+    if (restoredFlow.at("accepted") != true ||
+        restoredFlow.at("mode") != "conservative" ||
+        restoredFlow.at("targetRenderFps") != 0 ||
+        restoredFlow.at("videoQueueLimitFrames") != 0 ||
+        restoredFlow.at("maxQueueLatencyMs") != 300 ||
+        restoredFlow.at("catchUpRecoveryBufferMs") != 20) {
+        return fail("setFlowPolicy should accept fps and maxVideoFrames aliases");
+    }
+
     if (!source.InjectMediaFrameForTest(makeAxentFrame(0x1001, 1, 1000))) {
         return fail("test frame injection should succeed");
     }

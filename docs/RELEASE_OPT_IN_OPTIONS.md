@@ -139,11 +139,14 @@ Cast ControlPlane LAN debug URL: ws://192.168.1.20:7020/
 - `cast.getBackendStatus`
 - `cast.getFlowControlState`
 - `cast.setRenderFps`
+- `cast.setFlowPolicy`
 - `cast.getPinCodeConfig`
 - `cast.setAirPlayName`
 - `cast.stopSession`
 
 完整消息示例见源码仓库中的 `docs/CONTROL_PLANE_PROTOCOL.md`。
+
+ControlPlane 兼容基线是 `v0.1.65` tag 和已安装 v0.1.65 运行态行为。HID flow/audio/window、PIN getter/event、session/backend/status 这些已可用能力不应在后续提交中回退。
 
 ## 6. HID 渲染 FPS Cap
 
@@ -329,13 +332,13 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 运行时，`cast.setFlowPolicy` 可更新 HID 的：
 
 - `mode`
-- `targetRenderFps`
-- `videoQueueLimitFrames`
+- `targetRenderFps` / `fps`
+- `videoQueueLimitFrames` / `maxVideoFrames`
 - `maxQueueLatencyMs`
 - `catchUpTriggerMs`，兼容别名，写入 `maxQueueLatencyMs`
 - `catchUpRecoveryBufferMs`
 
-`cast.setRenderFps` 仍是 `targetRenderFps` 的简化入口。AirPlay 和 UVC 不使用这套 HID MediaCore policy。
+`cast.setRenderFps` 仍是 `targetRenderFps` 的简化入口。当前 embedded Axent HID source 也恢复了这两类运行时 flow 控制能力；AirPlay 和 UVC 不使用这套 HID MediaCore policy。AirPlay 的 `cast.getFlowControlState` 只是最小成功快照，不代表 AirPlay flow policy 可控。
 
 ## 9. Source 选择
 

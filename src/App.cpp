@@ -1146,6 +1146,10 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                     eventId = nearcast::control::kCastPinCodeRequired;
                 } else if (eventName == L"cast.pinCodeChanged") {
                     eventId = nearcast::control::kCastPinCodeChanged;
+                } else if (eventName == L"cast.sessionStarted") {
+                    eventId = nearcast::control::kCastSessionStarted;
+                } else if (eventName == L"cast.sessionStopped") {
+                    eventId = nearcast::control::kCastSessionStopped;
                 } else {
                     return;
                 }
@@ -1403,9 +1407,20 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                     nlohmann::json::object(),
                 };
             }
+            nlohmann::json state = NormalizeWindowState(raw);
+            if (controlPlane_) {
+                controlPlane_->QueueEvent(
+                    nearcast::control::kCastWindowChanged,
+                    {
+                        {"changedFields", nlohmann::json::array({"raise"})},
+                        {"state", state},
+                        {"source", target == CastSource::AirPlay ? "airplay" : "hid"},
+                        {"action", JsonString(raw, "action", "raise-once")},
+                    });
+            }
             return nearcast::control::ControlPlaneResult{
                 axtp::ErrorCode::Success,
-                NormalizeWindowState(raw),
+                std::move(state),
             };
         };
         services.getBackendStatus = [requestedSource, backendForSource](const nlohmann::json& params) {

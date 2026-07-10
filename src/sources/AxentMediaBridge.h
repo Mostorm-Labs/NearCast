@@ -19,6 +19,7 @@ struct AxentMediaBridgeStats {
 struct AxentMediaPayload {
     axtp::mediahost::MediaKind kind = axtp::mediahost::MediaKind::Video;
     axtp::StreamPayload stream;
+    std::string codec;
     std::string deviceId;
     std::string sessionId;
     std::uint64_t timestampUs = 0;

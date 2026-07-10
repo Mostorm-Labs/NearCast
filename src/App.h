@@ -76,8 +76,8 @@ struct HidAppOptions {
     UINT32 maxVideoFrames = 0;
     HidFlowMode flowMode = HidFlowMode::Conservative;
     HidMediaDeliveryMode mediaDeliveryMode = HidMediaDeliveryMode::Push;
-    UINT32 maxQueueLatencyMs = 1000;
-    UINT32 catchUpRecoveryBufferMs = 30;
+    UINT32 maxQueueLatencyMs = 300;
+    UINT32 catchUpRecoveryBufferMs = 20;
     UINT32 timeoutMs = 5000;
     UINT32 websocketPort = 7010;
     UINT32 audioSampleRate = 48000;

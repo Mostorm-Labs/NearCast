@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <iomanip>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <sstream>
@@ -27,6 +30,11 @@ constexpr auto kProductStatsSummaryInterval = std::chrono::seconds(30);
 constexpr std::size_t kRelayMaxFrames = 64;
 constexpr std::size_t kSubscriptionMaxFrames = 2;
 constexpr std::size_t kSubscriptionMaxBytes = 2 * 1024 * 1024;
+constexpr std::uint64_t kAutoKeyFrameQueueLatencyMs = 300;
+constexpr auto kAutoKeyFrameMinInterval = std::chrono::seconds(3);
+constexpr auto kAutoKeyFrameFailureBackoff = std::chrono::seconds(10);
+constexpr auto kAutoKeyFrameMinMissingAge = std::chrono::seconds(3);
+constexpr auto kHotplugArrivalSettleDelay = std::chrono::seconds(2);
 
 std::wstring Widen(std::string_view value)
 {
@@ -68,6 +76,188 @@ std::uint64_t PerSecond(std::uint64_t delta, double elapsedSeconds)
         return 0;
     }
     return static_cast<std::uint64_t>((static_cast<double>(delta) / elapsedSeconds) + 0.5);
+}
+
+std::uint64_t AgeSeconds(std::chrono::steady_clock::time_point eventTime,
+                         std::chrono::steady_clock::time_point now)
+{
+    if (eventTime.time_since_epoch().count() == 0 || now < eventTime) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(now - eventTime).count());
+}
+
+std::wstring UpperAscii(std::wstring_view value)
+{
+    std::wstring output(value);
+    std::transform(output.begin(), output.end(), output.begin(), [](wchar_t ch) {
+        return (ch >= L'a' && ch <= L'z') ? static_cast<wchar_t>(ch - L'a' + L'A') : ch;
+    });
+    return output;
+}
+
+std::wstring HidHotplugNeedle(std::uint32_t vid, std::uint32_t pid)
+{
+    std::wostringstream stream;
+    stream << L"VID_" << std::uppercase << std::hex << std::setw(4) << std::setfill(L'0')
+           << static_cast<unsigned>(vid & 0xffffU)
+           << L"&PID_" << std::setw(4) << static_cast<unsigned>(pid & 0xffffU);
+    return stream.str();
+}
+
+bool IsHidHotplugPath(std::wstring_view path, std::uint32_t vid, std::uint32_t pid)
+{
+    return UpperAscii(path).find(HidHotplugNeedle(vid, pid)) != std::wstring::npos;
+}
+
+std::string ShortOverlayText(std::string_view value, std::size_t maxLength = 44)
+{
+    if (value.size() <= maxLength) {
+        return std::string(value);
+    }
+    if (maxLength <= 3) {
+        return std::string(value.substr(0, maxLength));
+    }
+    std::string output(value.substr(0, maxLength - 3));
+    output += "...";
+    return output;
+}
+
+std::string FormatFixedCompact(double value, int precision)
+{
+    std::ostringstream stream;
+    stream << std::fixed << std::setprecision(precision) << value;
+    std::string output = stream.str();
+    if (precision > 0) {
+        while (!output.empty() && output.back() == '0') {
+            output.pop_back();
+        }
+        if (!output.empty() && output.back() == '.') {
+            output.pop_back();
+        }
+    }
+    return output;
+}
+
+std::string FormatCompactCount(std::uint64_t value)
+{
+    if (value < 1000) {
+        return std::to_string(value);
+    }
+
+    constexpr const char* kUnits[] = {"k", "M", "B", "T"};
+    double scaled = static_cast<double>(value) / 1000.0;
+    std::size_t unitIndex = 0;
+    while (scaled >= 999.5 && unitIndex + 1 < std::size(kUnits)) {
+        scaled /= 1000.0;
+        ++unitIndex;
+    }
+    return FormatFixedCompact(scaled, scaled < 10.0 ? 1 : 0) + kUnits[unitIndex];
+}
+
+std::string FormatCompactSigned(double value, std::string_view suffix)
+{
+    if (!std::isfinite(value)) {
+        return "n/a";
+    }
+
+    const bool negative = value < 0.0;
+    double magnitude = std::fabs(value);
+    constexpr const char* kUnits[] = {"", "k", "M", "B"};
+    std::size_t unitIndex = 0;
+    while (magnitude >= 999.5 && unitIndex + 1 < std::size(kUnits)) {
+        magnitude /= 1000.0;
+        ++unitIndex;
+    }
+
+    const int precision = unitIndex == 0 ? 0 : (magnitude < 10.0 ? 1 : 0);
+    std::string output = negative ? "-" : "";
+    output += FormatFixedCompact(magnitude, precision);
+    output += kUnits[unitIndex];
+    output += suffix;
+    return output;
+}
+
+std::string FormatDurationMs(double milliseconds)
+{
+    if (!std::isfinite(milliseconds)) {
+        return "n/a";
+    }
+
+    const bool negative = milliseconds < 0.0;
+    double magnitude = std::fabs(milliseconds);
+    std::string output = negative ? "-" : "";
+    if (magnitude < 1000.0) {
+        output += std::to_string(static_cast<std::int64_t>(magnitude + 0.5));
+        output += "ms";
+    } else if (magnitude < 60000.0) {
+        const double seconds = magnitude / 1000.0;
+        output += FormatFixedCompact(seconds, seconds < 10.0 ? 1 : 0);
+        output += "s";
+    } else if (magnitude < 3600000.0) {
+        output += FormatFixedCompact(magnitude / 60000.0, 1);
+        output += "m";
+    } else {
+        output += FormatFixedCompact(magnitude / 3600000.0, 1);
+        output += "h";
+    }
+    return output;
+}
+
+std::string FormatDurationUs(std::int64_t microseconds)
+{
+    return FormatDurationMs(static_cast<double>(microseconds) / 1000.0);
+}
+
+constexpr GUID kGuidDeviceInterfaceHid = {
+    0x4d1e55b2,
+    0xf16f,
+    0x11cf,
+    {0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30},
+};
+
+const char* MediaKindName(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Audio ? "audio" : "video";
+}
+
+const char* DefaultSourceForKind(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Audio ? "wireless_cast_audio" : "wireless_cast_video";
+}
+
+const char* StreamProfileForKind(axtp::mediahost::MediaKind kind)
+{
+    return kind == axtp::mediahost::MediaKind::Audio ? "media.audio" : "media.video";
+}
+
+axtp::mediahost::MediaStreamInfo MakeMediaStreamInfo(const AxentMediaPayload& payload,
+                                                     const HidAppOptions& options)
+{
+    axtp::mediahost::MediaStreamInfo info;
+    info.kind = payload.kind;
+    info.streamId = payload.stream.streamId;
+    info.source = DefaultSourceForKind(payload.kind);
+    info.codec = payload.codec.empty()
+        ? (payload.kind == axtp::mediahost::MediaKind::Audio ? "aac" : "h264")
+        : payload.codec;
+    info.streamProfile = StreamProfileForKind(payload.kind);
+    info.cursorUnit = "timestampUs";
+    if (payload.kind == axtp::mediahost::MediaKind::Audio) {
+        info.sampleRate = options.audioSampleRate == 0 ? 48000 : options.audioSampleRate;
+        info.channels = options.audioChannels == 0 ? 1 : options.audioChannels;
+    }
+    info.metadata = {
+        {"deviceId", payload.deviceId},
+        {"sessionId", payload.sessionId},
+        {"timestampUs", payload.timestampUs},
+        {"keyFrame", payload.keyFrame},
+        {"config", payload.config},
+        {"discontinuity", payload.discontinuity},
+        {"endOfFrame", payload.endOfFrame},
+    };
+    return info;
 }
 
 const char* FlowModeName(MediaCoreFlowMode mode)
@@ -121,6 +311,11 @@ const char* DropModeName(bool hasSubscription, bool hasConsumer, HidMediaDeliver
 bool LeaseAcquired(const axent::SessionLease& lease)
 {
     return lease.acquired && !lease.session_id.empty();
+}
+
+bool ControlStatusAccepted(axent::ControlStatus status)
+{
+    return status == axent::ControlStatus::Ok || status == axent::ControlStatus::Accepted;
 }
 
 HRESULT AcquireMediaLease(axent::AxentHost& host, axent::SessionLease& lease)
@@ -236,6 +431,10 @@ axent::AxentHostOptions HostOptionsFromAppOptions(const HidAppOptions& options)
     selector.max_reports_per_poll = options.maxReportsPerPoll;
     selector.path = Narrow(options.path);
     selector.serial_number = Narrow(options.serial);
+    hostOptions.axtp.enable_video = options.enableVideo;
+    hostOptions.axtp.enable_audio = options.enableAudio;
+    hostOptions.axtp.audio_sample_rate = options.audioSampleRate;
+    hostOptions.axtp.audio_channels = options.audioChannels;
     return hostOptions;
 }
 
@@ -330,6 +529,12 @@ bool EmbeddedAxentSource::WaitForConsumedFramesForTest(std::uint64_t minimum,
     }) && consumedFrames_ >= minimum;
 }
 
+void EmbeddedAxentSource::RecordDeviceEventForTest(std::string kind, std::string reason)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    RecordDeviceEventLocked(kind, reason);
+}
+
 HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
 {
     std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
@@ -367,6 +572,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                 lastSubscriptionStats_ = {};
                 lastTransportDiagnostics_ = {};
                 lastCoreStats_ = {};
+                overlayRates_ = {};
                 LogRuntimeStatsLocked(std::chrono::steady_clock::now());
                 mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
             }
@@ -375,10 +581,12 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
             stopping_ = false;
             options_ = options;
             hasLastRuntimeStats_ = false;
+            overlayRates_ = {};
             nextProductStatsSummary_ = {};
 
             axent::AxentHostOptions hostOptions =
                 hostOptionsOverride_.has_value() ? *hostOptionsOverride_ : HostOptionsFromAppOptions(options);
+            activeHostOptions_ = hostOptions;
             if (!host_.start(hostOptions)) {
                 stopping_ = true;
                 return E_FAIL;
@@ -621,9 +829,25 @@ nlohmann::json EmbeddedAxentSource::SetWindowStateFromControl(nlohmann::json par
     return response;
 }
 
-nlohmann::json EmbeddedAxentSource::RequestKeyFrameFromControl(nlohmann::json)
+nlohmann::json EmbeddedAxentSource::RequestKeyFrameFromControl(nlohmann::json params)
 {
-    return UnsupportedControlResult("embedded Axent source does not expose key frame requests");
+    if (!params.is_object()) {
+        params = nlohmann::json::object();
+    }
+    std::optional<PendingKeyFrameRequest> request;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        request = BuildKeyFrameRequestLocked(params, false);
+    }
+    if (!request.has_value()) {
+        return {
+            {"accepted", false},
+            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::StreamNotOpen)},
+            {"provider", kProviderName},
+            {"reason", "video stream is not open"},
+        };
+    }
+    return SendKeyFrameRequest(*request, std::move(params));
 }
 
 nlohmann::json EmbeddedAxentSource::StopSessionFromControl(nlohmann::json params)
@@ -660,6 +884,9 @@ nlohmann::json EmbeddedAxentSource::StopSessionFromControl(nlohmann::json params
                 mediaCore_->stop();
                 mediaCore_.reset();
             }
+            rendererWaitingForVideoStream_ = false;
+            ResetOpenedMediaStreamsLocked();
+            ResetKeyFrameRequestStateLocked();
         }
         hasLastRuntimeStats_ = false;
         lastConsumedFrames_ = 0;
@@ -730,6 +957,9 @@ void EmbeddedAxentSource::Shutdown()
                 mediaCore_->stop();
                 mediaCore_.reset();
             }
+            rendererWaitingForVideoStream_ = false;
+            ResetOpenedMediaStreamsLocked();
+            ResetKeyFrameRequestStateLocked();
         }
         hasLastRuntimeStats_ = false;
         lastConsumedFrames_ = 0;
@@ -751,6 +981,434 @@ void EmbeddedAxentSource::NotifyStatusChanged(StatusChangedCallback callback) co
     }
 }
 
+LRESULT CALLBACK EmbeddedAxentSource::HotplugWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    }
+
+    auto* self = reinterpret_cast<EmbeddedAxentSource*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (self && message == WM_DEVICECHANGE) {
+        self->HandleHotplugMessage(wParam, lParam);
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
+{
+    if (wParam != DBT_DEVICEARRIVAL && wParam != DBT_DEVICEREMOVECOMPLETE) {
+        return;
+    }
+    const auto* header = reinterpret_cast<const DEV_BROADCAST_HDR*>(lParam);
+    if (!header || header->dbch_devicetype != DBT_DEVTYP_DEVICEINTERFACE) {
+        return;
+    }
+
+    const auto* device = reinterpret_cast<const DEV_BROADCAST_DEVICEINTERFACE_W*>(header);
+    const std::wstring path(device->dbcc_name);
+    std::uint32_t vid = 0;
+    std::uint32_t pid = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        vid = options_.vid;
+        pid = options_.pid;
+    }
+    if (!IsHidHotplugPath(path, vid, pid)) {
+        return;
+    }
+
+    const bool arrival = wParam == DBT_DEVICEARRIVAL;
+    Log::Write(L"Embedded Axent HID hotplug %s path=%s",
+        arrival ? L"arrival" : L"remove",
+        path.c_str());
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        RecordDeviceEventLocked(arrival ? "arrival" : "remove",
+                                arrival ? "device-arrival" : "device-remove");
+        if (arrival) {
+            RequestHotplugReconnectLocked("device-arrival");
+        } else {
+            RequestHotplugDisconnectLocked("device-remove");
+        }
+    }
+}
+
+bool EmbeddedAxentSource::CreateHotplugWindow()
+{
+    if (hotplugWindow_) {
+        return true;
+    }
+
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    constexpr const wchar_t* kClassName = L"NearCastEmbeddedAxentHotplugWindow";
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = &EmbeddedAxentSource::HotplugWndProc;
+    wc.hInstance = instance;
+    wc.lpszClassName = kClassName;
+
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        Log::Write(L"Embedded Axent hotplug window class registration failed error=%lu", GetLastError());
+        return false;
+    }
+
+    hotplugWindow_ = CreateWindowExW(
+        0,
+        kClassName,
+        L"",
+        0,
+        0,
+        0,
+        0,
+        0,
+        HWND_MESSAGE,
+        nullptr,
+        instance,
+        this);
+    if (!hotplugWindow_) {
+        Log::Write(L"Embedded Axent hotplug message window creation failed error=%lu", GetLastError());
+        return false;
+    }
+    hotplugWindowThreadId_ = GetCurrentThreadId();
+
+    DEV_BROADCAST_DEVICEINTERFACE_W filter{};
+    filter.dbcc_size = sizeof(filter);
+    filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+    filter.dbcc_classguid = kGuidDeviceInterfaceHid;
+    hotplugNotification_ = RegisterDeviceNotificationW(
+        hotplugWindow_,
+        &filter,
+        DEVICE_NOTIFY_WINDOW_HANDLE);
+    if (!hotplugNotification_) {
+        Log::Write(L"Embedded Axent hotplug notification registration failed error=%lu", GetLastError());
+        DestroyWindow(hotplugWindow_);
+        hotplugWindow_ = nullptr;
+        hotplugWindowThreadId_ = 0;
+        return false;
+    }
+
+    Log::Write(L"Embedded Axent HID hotplug listener registered.");
+    return true;
+}
+
+void EmbeddedAxentSource::DestroyHotplugWindow()
+{
+    if (hotplugNotification_) {
+        UnregisterDeviceNotification(hotplugNotification_);
+        hotplugNotification_ = nullptr;
+    }
+    if (hotplugWindow_) {
+        if (hotplugWindowThreadId_ == GetCurrentThreadId()) {
+            DestroyWindow(hotplugWindow_);
+        } else {
+            PostMessageW(hotplugWindow_, WM_CLOSE, 0, 0);
+        }
+        hotplugWindow_ = nullptr;
+        hotplugWindowThreadId_ = 0;
+    }
+}
+
+void EmbeddedAxentSource::PumpHotplugMessages()
+{
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+}
+
+void EmbeddedAxentSource::RecordDeviceEventLocked(std::string_view kind,
+                                                  std::string_view reason,
+                                                  std::uint64_t count,
+                                                  bool updateLast)
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (kind == "arrival") {
+        deviceHealth_.hotplugArrivals += count;
+        if (count != 0) {
+            RecordPhysicalHotplugLocked(deviceHealth_.lastPlugArrivalTime, deviceHealth_.plugArrivals, now);
+        }
+    } else if (kind == "remove") {
+        deviceHealth_.hotplugRemovals += count;
+        if (count != 0) {
+            RecordPhysicalHotplugLocked(deviceHealth_.lastPlugRemovalTime, deviceHealth_.plugRemovals, now);
+        }
+    } else if (kind == "disconnect") {
+        deviceHealth_.disconnectCleanups += count;
+    } else if (kind == "open-failed") {
+        deviceHealth_.openFailures += count;
+    } else if (kind == "open-ok") {
+        deviceHealth_.openSuccesses += count;
+    } else if (kind == "reconnect") {
+        deviceHealth_.reconnects += count;
+    } else if (kind == "read-error") {
+        deviceHealth_.readErrors += count;
+    } else if (kind == "write-error") {
+        deviceHealth_.writeErrors += count;
+    } else if (kind == "read-timeout") {
+        deviceHealth_.readTimeouts += count;
+    } else if (kind == "report-id") {
+        deviceHealth_.droppedReportIds += count;
+    }
+    if (updateLast) {
+        deviceHealth_.lastEventTime = now;
+        deviceHealth_.lastEventKind.assign(kind);
+        deviceHealth_.lastEventReason.assign(reason);
+    }
+}
+
+void EmbeddedAxentSource::RecordPhysicalHotplugLocked(
+    std::chrono::steady_clock::time_point& lastTime,
+    std::uint64_t& counter,
+    std::chrono::steady_clock::time_point now)
+{
+    constexpr auto kPhysicalHotplugCoalesceWindow = std::chrono::seconds(2);
+    const bool firstEvent = lastTime.time_since_epoch().count() == 0;
+    if (firstEvent || now - lastTime > kPhysicalHotplugCoalesceWindow) {
+        ++counter;
+    }
+    lastTime = now;
+}
+
+void EmbeddedAxentSource::RecordTransportHealthDeltasLocked(
+    const axent::TransportDiagnostics& current,
+    const axent::TransportDiagnostics& previous)
+{
+    const auto readErrorDelta = DeltaCounter(current.read_errors, previous.read_errors);
+    const auto writeErrorDelta = DeltaCounter(current.write_errors, previous.write_errors);
+    const auto droppedReportDelta = DeltaCounter(current.dropped_reports, previous.dropped_reports);
+    if (readErrorDelta != 0) {
+        RecordDeviceEventLocked("read-error", "transport-diagnostics", readErrorDelta);
+    }
+    if (writeErrorDelta != 0) {
+        RecordDeviceEventLocked("write-error", "transport-diagnostics", writeErrorDelta);
+    }
+    if (droppedReportDelta != 0) {
+        RecordDeviceEventLocked("report-id", "transport-diagnostics", droppedReportDelta);
+    }
+}
+
+EmbeddedAxentSource::DeviceHealthSnapshot EmbeddedAxentSource::DeviceHealthLocked() const
+{
+    return deviceHealth_;
+}
+
+void EmbeddedAxentSource::RequestHotplugDisconnectLocked(std::string_view reason)
+{
+    if (stopping_ || !initialized_) {
+        return;
+    }
+    if (hotplugDisconnectRequested_ || hotplugWaitingForArrival_) {
+        return;
+    }
+    hotplugDisconnectRequested_ = true;
+    hotplugDisconnectReason_.assign(reason);
+    LogUtf8("Embedded Axent hotplug disconnect cleanup requested reason=" + std::string(reason));
+}
+
+void EmbeddedAxentSource::RequestHotplugReconnectLocked(std::string_view reason)
+{
+    if (stopping_ || !initialized_) {
+        return;
+    }
+    if (!hotplugWaitingForArrival_) {
+        return;
+    }
+    hotplugReconnectRequested_ = true;
+    hotplugReconnectReason_.assign(reason);
+    nextHotplugReconnectAttempt_ = std::chrono::steady_clock::now() + kHotplugArrivalSettleDelay;
+    LogUtf8("Embedded Axent hotplug reconnect requested reason=" + std::string(reason) +
+        " settleMs=" + std::to_string(
+            std::chrono::duration_cast<std::chrono::milliseconds>(kHotplugArrivalSettleDelay).count()));
+}
+
+bool EmbeddedAxentSource::HandleHotplugRequests()
+{
+    std::optional<std::string> disconnectReason;
+    std::optional<std::string> reconnectReason;
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_ || !initialized_) {
+            return false;
+        }
+        if (hotplugDisconnectRequested_) {
+            disconnectReason = hotplugDisconnectReason_.empty()
+                ? std::string("device-remove")
+                : hotplugDisconnectReason_;
+            hotplugDisconnectRequested_ = false;
+            hotplugDisconnectReason_.clear();
+        } else if (hotplugReconnectRequested_ &&
+                   (nextHotplugReconnectAttempt_.time_since_epoch().count() == 0 ||
+                    now >= nextHotplugReconnectAttempt_)) {
+            reconnectReason = hotplugReconnectReason_.empty()
+                ? std::string("device-arrival")
+                : hotplugReconnectReason_;
+        }
+    }
+
+    if (disconnectReason.has_value()) {
+        CleanupHotplugDisconnect(*disconnectReason);
+        return true;
+    }
+
+    if (reconnectReason.has_value()) {
+        const bool reconnected = TryHotplugReconnect(*reconnectReason);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (reconnected) {
+            hotplugReconnectRequested_ = false;
+            hotplugReconnectReason_.clear();
+            hotplugWaitingForArrival_ = false;
+            nextHotplugReconnectAttempt_ = {};
+        } else if (!stopping_ && initialized_) {
+            hotplugWaitingForArrival_ = true;
+            nextHotplugReconnectAttempt_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        }
+        return true;
+    }
+
+    return false;
+}
+
+void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
+{
+    axent::MediaSubscriptionPtr subscription;
+    std::unique_ptr<axent::MediaConsumer> consumer;
+    std::unique_ptr<MediaCore> mediaCore;
+    std::string sessionId;
+    StatusChangedCallback callback;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        RecordDeviceEventLocked("disconnect", reason);
+        hotplugWaitingForArrival_ = true;
+        hotplugReconnectRequested_ = false;
+        hotplugReconnectReason_.clear();
+        nextHotplugReconnectAttempt_ = {};
+        if (LeaseAcquired(lease_)) {
+            sessionId = lease_.session_id;
+            lease_ = {};
+        }
+        subscription = std::move(mediaSubscription_);
+        consumer = std::move(mediaConsumer_);
+        mediaCore = std::move(mediaCore_);
+        rendererWaitingForVideoStream_ = false;
+        ResetOpenedMediaStreamsLocked();
+        ResetKeyFrameRequestStateLocked();
+        hasLastRuntimeStats_ = false;
+        lastConsumedFrames_ = consumedFrames_;
+        lastBridgeStats_ = {};
+        lastRelayStats_ = {};
+        lastSubscriptionStats_ = {};
+        lastTransportDiagnostics_ = {};
+        lastCoreStats_ = {};
+        overlayRates_ = {};
+        callback = statusChanged_;
+    }
+
+    LogUtf8("Embedded Axent cleaning hotplug session reason=" + reason);
+    if (!sessionId.empty()) {
+        host_.release_session(sessionId, reason);
+    }
+    subscription.reset();
+    consumer.reset();
+    if (mediaCore) {
+        mediaCore->stop();
+    }
+    if (host_.running()) {
+        host_.stop();
+    }
+    NotifyStatusChanged(std::move(callback));
+}
+
+bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
+{
+    axent::AxentHostOptions hostOptions;
+    HidAppOptions options;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_ || !initialized_) {
+            return false;
+        }
+        hostOptions = activeHostOptions_.has_value()
+            ? *activeHostOptions_
+            : (hostOptionsOverride_.has_value() ? *hostOptionsOverride_ : HostOptionsFromAppOptions(options_));
+        options = options_;
+        RecordDeviceEventLocked("reconnect", reason);
+    }
+
+    LogUtf8("Embedded Axent reconnecting hotplug session reason=" + reason);
+    if (host_.running()) {
+        host_.stop();
+    }
+    if (!host_.start(hostOptions)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        RecordDeviceEventLocked("open-failed", "host-start:" + reason);
+        LogUtf8("Embedded Axent hotplug host restart failed reason=" + reason);
+        return false;
+    }
+
+    axent::SessionLease lease;
+    const HRESULT acquireHr = AcquireMediaLease(host_, lease);
+    if (FAILED(acquireHr)) {
+        host_.stop();
+        std::ostringstream hrText;
+        hrText << "0x" << std::hex << std::uppercase
+               << static_cast<unsigned long>(static_cast<std::uint32_t>(acquireHr));
+        std::lock_guard<std::mutex> lock(mutex_);
+        RecordDeviceEventLocked("open-failed", "acquire:" + reason);
+        LogUtf8("Embedded Axent hotplug acquire failed reason=" + reason +
+            " hr=" + hrText.str());
+        return false;
+    }
+
+    std::string failureReason;
+    std::string releaseSessionId;
+    StatusChangedCallback callback;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_ || !initialized_) {
+            releaseSessionId = lease.session_id;
+        } else {
+            lease_ = lease;
+            stopping_ = false;
+            if (!StartMediaPathLocked(options, failureReason)) {
+                releaseSessionId = lease_.session_id;
+                lease_ = {};
+                stopping_ = false;
+                hotplugWaitingForArrival_ = true;
+            } else {
+                RecordDeviceEventLocked("open-ok", reason);
+                hotplugWaitingForArrival_ = false;
+                hasLastRuntimeStats_ = false;
+                lastConsumedFrames_ = consumedFrames_;
+                lastBridgeStats_ = {};
+                lastRelayStats_ = {};
+                lastSubscriptionStats_ = {};
+                lastTransportDiagnostics_ = {};
+                lastCoreStats_ = {};
+                overlayRates_ = {};
+                LogRuntimeStatsLocked(std::chrono::steady_clock::now());
+                callback = statusChanged_;
+            }
+        }
+    }
+
+    if (!releaseSessionId.empty()) {
+        host_.release_session(releaseSessionId, failureReason.empty() ? reason : failureReason);
+        host_.stop();
+        std::lock_guard<std::mutex> lock(mutex_);
+        RecordDeviceEventLocked("open-failed", failureReason.empty() ? "start-path:" + reason : failureReason);
+        LogUtf8("Embedded Axent hotplug media path failed reason=" +
+            (failureReason.empty() ? reason : failureReason));
+        return false;
+    }
+
+    LogUtf8("Embedded Axent hotplug session reconnect completed reason=" + reason +
+        "; waiting for media stream frames");
+    NotifyStatusChanged(std::move(callback));
+    return true;
+}
+
 nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
 {
     const auto bridgeStats = bridge_.Stats();
@@ -758,6 +1416,11 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
     const axent::MediaDeliveryStats subscriptionStats =
         mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
     const axent::TransportDiagnostics transport = host_.transport_diagnostics();
+    const auto deviceHealth = DeviceHealthLocked();
+    const auto now = std::chrono::steady_clock::now();
+    const std::uint64_t hidReadErrors = std::max(deviceHealth.readErrors, transport.read_errors);
+    const std::uint64_t hidWriteErrors = std::max(deviceHealth.writeErrors, transport.write_errors);
+    const std::uint64_t hidDroppedReportIds = std::max(deviceHealth.droppedReportIds, transport.dropped_reports);
     const char* deliveryMode = mediaSubscription_ ? "push" : (mediaConsumer_ ? "relay" : "off");
     const char* subscriptionDispatch =
         SubscriptionDispatchName(options_.mediaDeliveryMode, mediaSubscription_ != nullptr);
@@ -786,7 +1449,10 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"configuredDeliveryMode", MediaDeliveryModeName(options_.mediaDeliveryMode)},
         {"deliveryMode", deliveryMode},
         {"subscriptionDispatch", subscriptionDispatch},
+        {"rendererWaitingForVideoStream", rendererWaitingForVideoStream_},
         {"dropMode", DropModeName(mediaSubscription_ != nullptr, mediaConsumer_ != nullptr, options_.mediaDeliveryMode)},
+        {"openedVideoStreamId", openedVideoStreamId_},
+        {"openedAudioStreamId", openedAudioStreamId_},
         {"targetRenderFps", targetRenderFps},
         {"inputFps", nullptr},
         {"renderFps", nullptr},
@@ -818,6 +1484,12 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"maxKeyframeIntervalMs", coreStats.maxKeyframeIntervalMs},
         {"lastKeyframeBytes", coreStats.lastKeyframeBytes},
         {"maxKeyframeBytes", coreStats.maxKeyframeBytes},
+        {"keyframeRequestCount", autoKeyFrameRequests_ + controlKeyFrameRequests_},
+        {"autoKeyFrameRequests", autoKeyFrameRequests_},
+        {"controlKeyFrameRequests", controlKeyFrameRequests_},
+        {"keyFrameRequestFailures", keyFrameRequestFailures_},
+        {"autoKeyFrameUnsupported", autoKeyFrameUnsupported_},
+        {"autoKeyFrameCatchUpPending", autoKeyFrameCatchUpPending_},
         {"slowVideoDeliveries", coreStats.slowVideoDeliveries},
         {"lastVideoDeliveryMs", coreStats.lastVideoDeliveryMs},
         {"maxVideoDeliveryMs", coreStats.maxVideoDeliveryMs},
@@ -892,10 +1564,21 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"hidQueuedReports", transport.queued_reports},
         {"hidReadReports", transport.read_reports},
         {"hidWriteReports", transport.write_reports},
-        {"hidReadErrors", transport.read_errors},
-        {"hidWriteErrors", transport.write_errors},
-        {"hidDroppedReportIds", transport.dropped_reports},
-        {"hidLastDeviceEvent", transport.last_event},
+        {"hidPlugArrivals", deviceHealth.plugArrivals},
+        {"hidPlugRemovals", deviceHealth.plugRemovals},
+        {"hidHotplugArrivals", deviceHealth.hotplugArrivals},
+        {"hidHotplugRemovals", deviceHealth.hotplugRemovals},
+        {"hidDisconnectCleanups", deviceHealth.disconnectCleanups},
+        {"hidOpenFailures", deviceHealth.openFailures},
+        {"hidOpenSuccesses", deviceHealth.openSuccesses},
+        {"hidReconnects", deviceHealth.reconnects},
+        {"hidReadErrors", hidReadErrors},
+        {"hidWriteErrors", hidWriteErrors},
+        {"hidReadTimeouts", deviceHealth.readTimeouts},
+        {"hidDroppedReportIds", hidDroppedReportIds},
+        {"hidLastDeviceEvent", deviceHealth.lastEventKind.empty() ? nlohmann::json(nullptr) : nlohmann::json(deviceHealth.lastEventKind)},
+        {"hidLastDeviceReason", deviceHealth.lastEventReason.empty() ? nlohmann::json(nullptr) : nlohmann::json(deviceHealth.lastEventReason)},
+        {"hidLastDeviceEventAgeSec", AgeSeconds(deviceHealth.lastEventTime, now)},
         {"transportOpen", transport.open},
         {"transportQueuedReports", transport.queued_reports},
         {"transportReadReports", transport.read_reports},
@@ -908,18 +1591,33 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"transportReadBufferSize", transport.read_buffer_size},
         {"transportPreferredFrameSize", transport.preferred_frame_size},
         {"transportLastEvent", transport.last_event},
+        {"transportLastError", transport.last_error.empty() ? nlohmann::json(nullptr) : nlohmann::json(transport.last_error)},
+        {"transportActiveVideoStreamId", transport.active_video_stream_id},
+        {"transportActiveAudioStreamId", transport.active_audio_stream_id},
+        {"transportActiveMediaStreams", transport.active_media_streams},
     };
 }
 
 void EmbeddedAxentSource::MediaLoop()
 {
+    const bool hotplugRegistered = CreateHotplugWindow();
     auto nextStatsTick = std::chrono::steady_clock::now() + kStatsTickInterval;
     for (;;) {
+        if (hotplugRegistered) {
+            PumpHotplugMessages();
+        }
+        const bool handledHotplug = HandleHotplugRequests();
+        if (handledHotplug) {
+            std::this_thread::sleep_for(kMediaPollDelay);
+            continue;
+        }
         axent::MediaConsumer* consumer = nullptr;
         bool subscriptionActive = false;
+        bool hotplugWaiting = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (stopping_ || (!mediaConsumer_ && !mediaSubscription_)) {
+            hotplugWaiting = hotplugWaitingForArrival_ || hotplugReconnectRequested_;
+            if (stopping_ || (!mediaConsumer_ && !mediaSubscription_ && !hotplugWaiting)) {
                 break;
             }
             subscriptionActive = mediaSubscription_ != nullptr;
@@ -933,12 +1631,17 @@ void EmbeddedAxentSource::MediaLoop()
                 LogRuntimeStatsLocked(now);
                 nextStatsTick = now + kStatsTickInterval;
             }
+            FlushPendingKeyFrameRequest();
             std::this_thread::sleep_for(kStatsTickInterval / 4);
             continue;
         }
 
         if (consumer == nullptr) {
-            break;
+            if (!hotplugWaiting) {
+                break;
+            }
+            std::this_thread::sleep_for(kStatsTickInterval / 4);
+            continue;
         }
 
         auto frame = consumer->read();
@@ -949,6 +1652,7 @@ void EmbeddedAxentSource::MediaLoop()
                 LogRuntimeStatsLocked(now);
                 nextStatsTick = now + kStatsTickInterval;
             }
+            FlushPendingKeyFrameRequest();
             std::this_thread::sleep_for(kMediaPollDelay);
             continue;
         }
@@ -972,9 +1676,11 @@ void EmbeddedAxentSource::MediaLoop()
                 nextStatsTick = now + kStatsTickInterval;
             }
         }
+        FlushPendingKeyFrameRequest();
         cv_.notify_all();
     }
 
+    DestroyHotplugWindow();
     cv_.notify_all();
 }
 
@@ -1013,7 +1719,7 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
         if (mediaSubscription_) {
             mediaConsumer_.reset();
             if (mediaCore_) {
-                mediaCore_->setStatusText("Embedded Axent receiver ready.");
+                mediaCore_->setStatusText("Embedded Axent session ready. Waiting for media stream...");
             }
             return true;
         }
@@ -1025,6 +1731,7 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
                 mediaCore_->stop();
                 mediaCore_.reset();
             }
+            rendererWaitingForVideoStream_ = false;
             failureReason = "media-subscription-unavailable";
             return false;
         }
@@ -1039,24 +1746,29 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
             mediaCore_->stop();
             mediaCore_.reset();
         }
+        rendererWaitingForVideoStream_ = false;
         failureReason = "media-consumer-unavailable";
         return false;
     }
     if (mediaCore_) {
-        mediaCore_->setStatusText("Embedded Axent receiver ready.");
+        mediaCore_->setStatusText("Embedded Axent session ready. Waiting for media stream...");
     }
     return true;
 }
 
 bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
 {
+    ResetOpenedMediaStreamsLocked();
+    ResetKeyFrameRequestStateLocked();
     if (!startMediaCore_) {
         mediaCore_.reset();
+        rendererWaitingForVideoStream_ = false;
         return true;
     }
 
-    mediaCore_ = std::make_unique<MediaCore>();
-    mediaCore_->setRendererAutoStartEnabled(true);
+    mediaCore_ = std::make_unique<MediaCore>([](std::string_view line) {
+        LogUtf8(line, Log::LogLevel::Info, Log::LogCategory::Render);
+    });
 
     nearcast::media::MediaRenderHostOptions renderOptions;
     renderOptions.backend = nearcast::media::RenderBackend::MfD3d11;
@@ -1068,7 +1780,7 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
     renderOptions.overlayEnabled = options.enableOverlay;
     renderOptions.overlayMode =
         options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
-    renderOptions.lazyVideoWindow = !options.debugUi;
+    renderOptions.lazyVideoWindow = true;
     renderOptions.showStatsOverlay = true;
     renderOptions.showIdleStatusScreen = options.debugUi;
     renderOptions.startFullscreen = !options.debugUi;
@@ -1087,8 +1799,11 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
     coreOptions.catchUpRecoveryBufferMs = options.catchUpRecoveryBufferMs;
     if (!mediaCore_->start(renderOptions, coreOptions)) {
         mediaCore_.reset();
+        rendererWaitingForVideoStream_ = false;
         return false;
     }
+    mediaCore_->setRendererAutoStartEnabled(false);
+    rendererWaitingForVideoStream_ = options.enableVideo;
     mediaCore_->setStatusText("Embedded Axent receiver starting...");
     UpdateStatsOverlayLocked();
     return true;
@@ -1118,15 +1833,19 @@ void EmbeddedAxentSource::HandleMediaFrame(axent::MediaFrame frame)
             LogRuntimeStatsLocked(now);
         }
     }
+    FlushPendingKeyFrameRequest();
     cv_.notify_all();
 }
 
 void EmbeddedAxentSource::HandleMediaEvent(axent::MediaEvent event)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (event.kind == axent::MediaEventKind::Dropped) {
-        LogRuntimeStatsLocked(std::chrono::steady_clock::now());
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (event.kind == axent::MediaEventKind::Dropped) {
+            LogRuntimeStatsLocked(std::chrono::steady_clock::now());
+        }
     }
+    FlushPendingKeyFrameRequest();
     cv_.notify_all();
 }
 
@@ -1134,18 +1853,85 @@ void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
 {
     MediaPayloadSink sink;
     MediaCore* mediaCore = nullptr;
+    std::optional<axtp::mediahost::MediaStreamInfo> streamToOpen;
+    std::optional<std::pair<axtp::mediahost::MediaKind, std::uint32_t>> streamToClose;
+    bool enableRendererForVideoStream = false;
+    bool requestCatchUpAfterPush = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         sink = mediaPayloadSink_;
         mediaCore = mediaCore_.get();
+        if (mediaCore != nullptr && payload.stream.streamId != 0) {
+            std::uint32_t& openedStreamId =
+                payload.kind == axtp::mediahost::MediaKind::Audio
+                    ? openedAudioStreamId_
+                    : openedVideoStreamId_;
+            if (openedStreamId != payload.stream.streamId) {
+                if (openedStreamId != 0) {
+                    streamToClose = std::make_pair(payload.kind, openedStreamId);
+                }
+                streamToOpen = MakeMediaStreamInfo(payload, options_);
+                openedStreamId = payload.stream.streamId;
+                if (payload.kind == axtp::mediahost::MediaKind::Video &&
+                    rendererWaitingForVideoStream_) {
+                    rendererWaitingForVideoStream_ = false;
+                    enableRendererForVideoStream = true;
+                }
+            }
+        }
+        if (payload.kind == axtp::mediahost::MediaKind::Video &&
+            payload.keyFrame &&
+            autoKeyFrameCatchUpPending_) {
+            autoKeyFrameCatchUpPending_ = false;
+            requestCatchUpAfterPush = true;
+        }
     }
 
     if (mediaCore) {
+        if (streamToClose.has_value()) {
+            mediaCore->closeStream(streamToClose->first, streamToClose->second);
+        }
+        if (streamToOpen.has_value()) {
+            if (enableRendererForVideoStream) {
+                LogUtf8("Embedded Axent video stream detected; enabling MediaCore renderer auto-start");
+                mediaCore->setRendererAutoStartEnabled(true);
+            }
+            LogUtf8(std::string("Embedded Axent opening MediaCore ") +
+                MediaKindName(streamToOpen->kind) +
+                " streamId=" + std::to_string(streamToOpen->streamId) +
+                " codec=" + streamToOpen->codec);
+            mediaCore->openStream(*streamToOpen);
+        }
         mediaCore->pushFrame(payload.kind, payload.stream);
+        if (requestCatchUpAfterPush) {
+            mediaCore->requestCatchUp("embedded-auto-keyframe");
+            LogUtf8("Embedded Axent requested MediaCore catch-up after keyframe");
+        }
     }
     if (sink) {
         sink(payload);
     }
+}
+
+void EmbeddedAxentSource::ResetOpenedMediaStreamsLocked()
+{
+    openedVideoStreamId_ = 0;
+    openedAudioStreamId_ = 0;
+}
+
+void EmbeddedAxentSource::ResetKeyFrameRequestStateLocked()
+{
+    pendingAutoKeyFrameRequest_.reset();
+    lastAutoKeyFrameRequest_ = {};
+    suppressAutoKeyFrameUntil_ = {};
+    autoKeyFrameRequests_ = 0;
+    controlKeyFrameRequests_ = 0;
+    keyFrameRequestFailures_ = 0;
+    lastObservedKeyFrames_ = 0;
+    lastObservedKeyFrameTime_ = {};
+    autoKeyFrameUnsupported_ = false;
+    autoKeyFrameCatchUpPending_ = false;
+    hasObservedKeyFrameTime_ = false;
 }
 
 void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
@@ -1160,70 +1946,132 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
     const axent::MediaDeliveryStats subscriptionStats =
         mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
     const axent::TransportDiagnostics transport = host_.transport_diagnostics();
+    const auto deviceHealth = DeviceHealthLocked();
+    const auto now = std::chrono::steady_clock::now();
+    const std::uint64_t hidReadErrors = std::max(deviceHealth.readErrors, transport.read_errors);
+    const std::uint64_t hidWriteErrors = std::max(deviceHealth.writeErrors, transport.write_errors);
+    const std::uint64_t hidDroppedReportIds = std::max(deviceHealth.droppedReportIds, transport.dropped_reports);
     const MediaCoreStats coreStats = mediaCore_->stats();
-    const char* deliveryMode = mediaSubscription_ ? "push" : (mediaConsumer_ ? "relay" : "off");
-    const char* subscriptionDispatch =
-        SubscriptionDispatchName(options_.mediaDeliveryMode, mediaSubscription_ != nullptr);
+    const auto flowOptions = mediaCore_->flowOptions();
+    const auto videoQueueLimitFrames = mediaCore_->maxVideoFrames();
+    const std::string videoQueueLimitText = flowOptions.maxVideoFrames == 0
+        ? std::string("auto(") + std::to_string(videoQueueLimitFrames) + ")"
+        : std::to_string(videoQueueLimitFrames);
 
     std::ostringstream status;
-    status << "Embedded Axent HID\n";
-    status << "delivery: " << deliveryMode << " (configured "
-           << MediaDeliveryModeName(options_.mediaDeliveryMode)
-           << ", dispatch " << subscriptionDispatch << ")\n";
-    status << "sid: " << (acquired ? lease_.session_id : std::string("<none>")) << "\n";
-    status << "device: " << (acquired ? lease_.device_id : std::string("<none>")) << "\n";
-    status << "bridge v/a: " << bridgeStats.videoFrames << "/" << bridgeStats.audioFrames
-           << " drops kind/codec: " << bridgeStats.unsupportedKindDrops << "/"
-           << bridgeStats.unsupportedCodecDrops << "\n";
-    status << "push q: " << subscriptionStats.queued_frames << "/" << kSubscriptionMaxFrames
-           << " recv/del/drop: " << subscriptionStats.received_frames << "/"
-           << subscriptionStats.delivered_frames << "/" << subscriptionStats.dropped_frames << "\n";
-    status << "relay q: " << relayStats.queued_frames << "/" << kRelayMaxFrames
-           << " pub/read/drop: " << relayStats.published_frames << "/"
-           << relayStats.read_frames << "/" << relayStats.dropped_frames << "\n";
-    status << "core recv v/a: " << coreStats.videoReceived << "/" << coreStats.audioReceived
-           << " deliver: " << coreStats.videoDelivered << "/" << coreStats.audioDelivered << "\n";
-    status << "core drop q/late: " << coreStats.videoQueueDropped << "/"
-           << coreStats.videoLateDropped << " resyncs: " << coreStats.videoResyncs << "\n";
-    status << "queue: " << coreStats.currentVideoQueueFrames << " frames, "
-           << coreStats.currentVideoQueueBytes << " bytes"
-           << " lat q/f/s: " << coreStats.queueLatencyMs << "/"
-           << coreStats.frontLateMs << "/" << coreStats.queueSpanMs << " ms\n";
-    status << "last v/a age: " << coreStats.lastVideoAgeMs << "/"
-           << coreStats.lastAudioAgeMs << " ms";
-    if (coreStats.hasAvDelta) {
-        status << " av: " << coreStats.lastAvDeltaUs << " us";
+    status << "Embedded Axent\n";
+    status << "source fps ";
+    if (overlayRates_.valid) {
+        status << "v/a " << overlayRates_.bridgeVideoPerSec << "/"
+               << overlayRates_.bridgeAudioPerSec << " fps";
+    } else {
+        status << "collecting 1s window";
     }
     status << "\n";
-    status << "audbuf q " << coreStats.audioDelayBufferedMs
-           << "/" << coreStats.audioDelayQueueCapMs
-           << " d " << coreStats.audioDelayMs
-           << "/" << coreStats.audioDelayActualMs
-           << " +" << coreStats.audioDelayBacklogMs
-           << " trim " << coreStats.audioDelayTrimDrops << "\n";
-    status << "sync: " << MediaCoreAvSyncModeName(coreStats.avSyncMode);
-    if (coreStats.hasLatestPacketAvDelta) {
-        status << " pktAv " << (coreStats.latestPacketAvDeltaUs / 1000) << " ms";
+    status << "core fps ";
+    if (overlayRates_.valid) {
+        status << "in " << overlayRates_.coreVideoInPerSec << "/"
+               << overlayRates_.coreAudioInPerSec
+               << " out " << overlayRates_.coreVideoOutPerSec << "/"
+               << overlayRates_.coreAudioOutPerSec;
+    } else {
+        status << "collecting";
     }
+    status << "\n";
+    status << "age     v/a " << coreStats.lastVideoAgeMs << "/"
+            << coreStats.lastAudioAgeMs << " ms";
+    if (coreStats.hasLatestPacketAvDelta) {
+        status << " pktAv " << FormatDurationUs(coreStats.latestPacketAvDeltaUs);
+    }
+    status << "\n";
+    status << "av      ";
+    bool wroteAvDetail = false;
     if (coreStats.hasMediaAvDelta) {
-        status << " mediaAv " << (coreStats.mediaAvDeltaUs / 1000) << " ms";
+        status << "media " << FormatDurationUs(coreStats.mediaAvDeltaUs);
+        wroteAvDetail = true;
     }
     if (coreStats.audioClockStatsValid) {
-        status << " drift " << static_cast<std::int64_t>(coreStats.audioClockDriftPpm) << " ppm";
+        if (wroteAvDetail) {
+            status << " ";
+        }
+        status << "drift " << FormatCompactSigned(coreStats.audioClockDriftPpm, "ppm");
+        wroteAvDetail = true;
     }
     if (coreStats.audioMasterFallback) {
-        status << " fallback";
+        if (wroteAvDetail) {
+            status << " ";
+        }
+        status << "fallback";
+        wroteAvDetail = true;
+    }
+    if (!wroteAvDetail) {
+        status << "n/a";
     }
     status << "\n";
-    status << "hid open/q/read/write/err/drop: "
-           << (transport.open ? "true" : "false") << "/"
-           << transport.queued_reports << "/"
-           << transport.read_reports << "/"
-           << transport.write_reports << "/"
-           << (transport.read_errors + transport.write_errors) << "/"
-           << transport.dropped_reports;
-    if (!transport.last_event.empty()) {
-        status << "\nlast: " << transport.last_event;
+    status << "queue   " << coreStats.currentVideoQueueFrames << "/"
+           << videoQueueLimitText << " frames "
+           << (coreStats.currentVideoQueueBytes / 1024ULL) << "KB\n";
+    status << "latency now/front/span " << coreStats.queueLatencyMs << "/"
+           << coreStats.frontLateMs << "/" << coreStats.queueSpanMs << " ms\n";
+    status << "drops   q/late/resync " << coreStats.videoQueueDropped << "/"
+           << coreStats.videoLateDropped << "/" << coreStats.videoResyncs << "\n";
+    status << "keyreq  a/c/f " << autoKeyFrameRequests_ << "/"
+           << controlKeyFrameRequests_ << "/"
+           << keyFrameRequestFailures_;
+    if (autoKeyFrameUnsupported_) {
+        status << " unsupported";
+    }
+    status << "\n";
+    if (mediaSubscription_) {
+        status << "push    q/drop " << FormatCompactCount(subscriptionStats.queued_frames)
+               << "/" << FormatCompactCount(subscriptionStats.dropped_frames)
+               << " recv/deliv " << FormatCompactCount(subscriptionStats.received_frames)
+               << "/" << FormatCompactCount(subscriptionStats.delivered_frames) << "\n";
+    }
+    if (mediaConsumer_) {
+        status << "relay   q/drop " << FormatCompactCount(relayStats.queued_frames)
+               << "/" << FormatCompactCount(relayStats.dropped_frames)
+               << " pub/read " << FormatCompactCount(relayStats.published_frames)
+               << "/" << FormatCompactCount(relayStats.read_frames) << "\n";
+    }
+    status << "audio   " << (mediaCore_->isMuted() ? "muted" : "play")
+           << " target " << coreStats.audioDelayMs << "ms\n";
+    status << "audbuf  q/cap " << coreStats.audioDelayBufferedMs
+           << "/" << coreStats.audioDelayQueueCapMs
+           << "ms actual " << coreStats.audioDelayActualMs << "ms\n";
+    status << "audbuf  backlog " << coreStats.audioDelayBacklogMs
+           << "ms trim/drop " << coreStats.audioDelayTrimDrops
+           << "/" << coreStats.audioWasapiOverflowDropsTotal << "\n";
+    status << "hid     open " << (transport.open ? "yes" : "no") << "\n";
+    status << "hid     queued " << transport.queued_reports << "\n";
+    status << "hid     err/drop " << (hidReadErrors + hidWriteErrors)
+           << "/" << hidDroppedReportIds << "\n";
+    status << "plug    rem/arr " << deviceHealth.plugRemovals
+           << "/" << deviceHealth.plugArrivals << "\n";
+    status << "iface   rem/arr " << deviceHealth.hotplugRemovals
+           << "/" << deviceHealth.hotplugArrivals << "\n";
+    status << "clean   " << deviceHealth.disconnectCleanups
+           << " reconn " << deviceHealth.reconnects << "\n";
+    status << "hiderr  r/w/t/id " << hidReadErrors << "/"
+           << hidWriteErrors << "/" << deviceHealth.readTimeouts
+           << "/" << hidDroppedReportIds << "\n";
+    status << "device  " << (acquired ? lease_.device_id : std::string("<none>")) << "\n";
+    status << "streams open v/a " << openedVideoStreamId_ << "/"
+           << openedAudioStreamId_;
+    if (!deviceHealth.lastEventKind.empty()) {
+        status << "\nlast   " << deviceHealth.lastEventKind;
+        if (!deviceHealth.lastEventReason.empty()) {
+            status << " " << deviceHealth.lastEventReason;
+        }
+        status << " " << AgeSeconds(deviceHealth.lastEventTime, now) << "s";
+    } else if (!transport.last_event.empty()) {
+        status << "\nlast   " << ShortOverlayText(transport.last_event);
+    }
+    if (!transport.last_event.empty() && !deviceHealth.lastEventKind.empty()) {
+        status << "\ntrnsp  " << ShortOverlayText(transport.last_event);
+    }
+    if (!transport.last_error.empty()) {
+        status << "\nerr    " << ShortOverlayText(transport.last_error);
     }
 
     mediaCore_->setStatsOverlayExtraText(status.str());
@@ -1231,8 +2079,6 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
 
 void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_point now)
 {
-    UpdateStatsOverlayLocked();
-
     const auto bridgeStats = bridge_.Stats();
     const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
     const axent::MediaDeliveryStats subscriptionStats =
@@ -1245,6 +2091,12 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
     if (mediaCore_) {
         coreStats = mediaCore_->stats();
     }
+    if (coreStats.videoKeyframes != lastObservedKeyFrames_) {
+        lastObservedKeyFrames_ = coreStats.videoKeyframes;
+        lastObservedKeyFrameTime_ = now;
+        hasObservedKeyFrameTime_ = coreStats.videoKeyframes != 0;
+    }
+    MaybeQueueAutoKeyFrameRequestLocked(coreStats, now);
 
     if (!hasLastRuntimeStats_) {
         hasLastRuntimeStats_ = true;
@@ -1256,6 +2108,8 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
         lastSubscriptionStats_ = subscriptionStats;
         lastTransportDiagnostics_ = transport;
         lastCoreStats_ = coreStats;
+        overlayRates_ = {};
+        UpdateStatsOverlayLocked();
         return;
     }
 
@@ -1265,6 +2119,10 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
     const auto consumedDelta = DeltaCounter(consumedFrames_, lastConsumedFrames_);
     const auto bridgeVideoDelta = DeltaCounter(bridgeStats.videoFrames, lastBridgeStats_.videoFrames);
     const auto bridgeAudioDelta = DeltaCounter(bridgeStats.audioFrames, lastBridgeStats_.audioFrames);
+    const auto coreVideoInDelta = DeltaCounter(coreStats.videoReceived, lastCoreStats_.videoReceived);
+    const auto coreAudioInDelta = DeltaCounter(coreStats.audioReceived, lastCoreStats_.audioReceived);
+    const auto coreVideoOutDelta = DeltaCounter(coreStats.videoDelivered, lastCoreStats_.videoDelivered);
+    const auto coreAudioOutDelta = DeltaCounter(coreStats.audioDelivered, lastCoreStats_.audioDelivered);
     const auto relayDropDelta = DeltaCounter(relayStats.dropped_frames, lastRelayStats_.dropped_frames);
     const auto subscriptionDropDelta =
         DeltaCounter(subscriptionStats.dropped_frames, lastSubscriptionStats_.dropped_frames);
@@ -1280,6 +2138,19 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
     const auto bridgeDropDelta =
         DeltaCounter(bridgeStats.unsupportedKindDrops + bridgeStats.unsupportedCodecDrops,
                      lastBridgeStats_.unsupportedKindDrops + lastBridgeStats_.unsupportedCodecDrops);
+    RecordTransportHealthDeltasLocked(transport, lastTransportDiagnostics_);
+    const auto deviceHealth = DeviceHealthLocked();
+
+    overlayRates_.valid = true;
+    overlayRates_.windowMs = static_cast<std::uint64_t>(elapsedMs);
+    overlayRates_.consumedPerSec = PerSecond(consumedDelta, elapsedSeconds);
+    overlayRates_.bridgeVideoPerSec = PerSecond(bridgeVideoDelta, elapsedSeconds);
+    overlayRates_.bridgeAudioPerSec = PerSecond(bridgeAudioDelta, elapsedSeconds);
+    overlayRates_.coreVideoInPerSec = PerSecond(coreVideoInDelta, elapsedSeconds);
+    overlayRates_.coreAudioInPerSec = PerSecond(coreAudioInDelta, elapsedSeconds);
+    overlayRates_.coreVideoOutPerSec = PerSecond(coreVideoOutDelta, elapsedSeconds);
+    overlayRates_.coreAudioOutPerSec = PerSecond(coreAudioOutDelta, elapsedSeconds);
+    UpdateStatsOverlayLocked();
 
     const bool hasAnomaly = relayDropDelta != 0 ||
         subscriptionDropDelta != 0 ||
@@ -1318,12 +2189,28 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
              << " hidQueued=" << transport.queued_reports
              << " hidReadReports=" << transport.read_reports
              << " hidWriteReports=" << transport.write_reports
-             << " hidErrR/W=" << transport.read_errors << "/" << transport.write_errors
-             << " hidDroppedReportIds=" << transport.dropped_reports
+              << " hidErrR/W=" << transport.read_errors << "/" << transport.write_errors
+              << " hidDroppedReportIds=" << transport.dropped_reports
+              << " hidPlugRem/Arr=" << deviceHealth.plugRemovals << "/"
+              << deviceHealth.plugArrivals
+              << " hidIfaceRem/Arr=" << deviceHealth.hotplugRemovals << "/"
+              << deviceHealth.hotplugArrivals
+              << " hidCleanups=" << deviceHealth.disconnectCleanups
+              << " hidReconnects=" << deviceHealth.reconnects
+              << " hidHealthErrR/W/T/Id=" << deviceHealth.readErrors << "/"
+              << deviceHealth.writeErrors << "/" << deviceHealth.readTimeouts << "/"
+              << deviceHealth.droppedReportIds
+              << " hidStreamsV/A/Active=" << transport.active_video_stream_id << "/"
+              << transport.active_audio_stream_id << "/" << transport.active_media_streams
+             << " openedStreamsV/A=" << openedVideoStreamId_ << "/" << openedAudioStreamId_
              << " coreRecvV/A=" << coreStats.videoReceived << "/" << coreStats.audioReceived
              << " coreDeliverV/A=" << coreStats.videoDelivered << "/" << coreStats.audioDelivered
              << " coreDropQueue/Late=" << coreStats.videoQueueDropped << "/" << coreStats.videoLateDropped
              << " coreResyncs=" << coreStats.videoResyncs
+             << " keyFrames=" << coreStats.videoKeyframes
+             << " keyReqAuto/Ctrl/Fail=" << autoKeyFrameRequests_ << "/"
+             << controlKeyFrameRequests_ << "/" << keyFrameRequestFailures_
+             << " keyReqUnsupported=" << (autoKeyFrameUnsupported_ ? "true" : "false")
              << " queueFrames=" << coreStats.currentVideoQueueFrames
              << " queueBytes=" << coreStats.currentVideoQueueBytes
              << " queueLatencyMs=" << coreStats.queueLatencyMs
@@ -1353,6 +2240,9 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
         if (!transport.last_event.empty()) {
             line << " hidLastEvent=" << transport.last_event;
         }
+        if (!transport.last_error.empty()) {
+            line << " hidLastError=" << transport.last_error;
+        }
         LogUtf8(line.str(), level, Log::LogCategory::Hid);
         if (!options_.debugUi) {
             nextProductStatsSummary_ = now + kProductStatsSummaryInterval;
@@ -1366,6 +2256,148 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
     lastSubscriptionStats_ = subscriptionStats;
     lastTransportDiagnostics_ = transport;
     lastCoreStats_ = coreStats;
+}
+
+std::optional<EmbeddedAxentSource::PendingKeyFrameRequest>
+EmbeddedAxentSource::BuildKeyFrameRequestLocked(nlohmann::json params, bool automatic) const
+{
+    if (!LeaseAcquired(lease_)) {
+        return std::nullopt;
+    }
+
+    PendingKeyFrameRequest request;
+    request.sessionId = lease_.session_id;
+    request.streamId = params.value("streamId", openedVideoStreamId_);
+    request.reason = params.value("reason", automatic ? "queue-latency" : "manual");
+    request.automatic = automatic;
+    if (request.streamId == 0) {
+        return std::nullopt;
+    }
+    return request;
+}
+
+nlohmann::json EmbeddedAxentSource::SendKeyFrameRequest(PendingKeyFrameRequest request,
+                                                        nlohmann::json params)
+{
+    if (!params.is_object()) {
+        params = nlohmann::json::object();
+    }
+    params["streamId"] = request.streamId;
+    params["reason"] = request.reason;
+
+    if (request.automatic) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        autoKeyFrameCatchUpPending_ = true;
+    }
+
+    const auto result = host_.call(request.sessionId, "video.requestKeyFrame", params);
+    const bool accepted = ControlStatusAccepted(result.status);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        CompleteKeyFrameRequestLocked(request, result);
+    }
+
+    LogUtf8(std::string("Embedded Axent keyframe request ")
+        + (accepted ? "accepted" : "failed")
+        + " reason=" + request.reason
+        + " streamId=" + std::to_string(request.streamId)
+        + " controlStatus=" + axent::control_status_name(result.status));
+
+    return {
+        {"accepted", accepted},
+        {"statusCode", static_cast<std::uint16_t>(
+            accepted ? axtp::ErrorCode::Success :
+                (result.status == axent::ControlStatus::NotFound
+                    ? axtp::ErrorCode::NotSupported
+                    : axtp::ErrorCode::Unavailable))},
+        {"provider", kProviderName},
+        {"controlStatus", axent::control_status_name(result.status)},
+        {"streamId", request.streamId},
+        {"reason", request.reason},
+        {"automatic", request.automatic},
+        {"result", result.body},
+    };
+}
+
+void EmbeddedAxentSource::CompleteKeyFrameRequestLocked(const PendingKeyFrameRequest& request,
+                                                        const axent::ControlResult& result)
+{
+    const bool accepted = ControlStatusAccepted(result.status);
+    if (request.automatic) {
+        if (accepted) {
+            ++autoKeyFrameRequests_;
+        } else {
+            ++keyFrameRequestFailures_;
+            autoKeyFrameCatchUpPending_ = false;
+            if (result.status == axent::ControlStatus::NotFound) {
+                autoKeyFrameUnsupported_ = true;
+            }
+            suppressAutoKeyFrameUntil_ =
+                std::chrono::steady_clock::now() + kAutoKeyFrameFailureBackoff;
+        }
+        return;
+    }
+
+    ++controlKeyFrameRequests_;
+    if (!accepted) {
+        ++keyFrameRequestFailures_;
+    }
+}
+
+void EmbeddedAxentSource::MaybeQueueAutoKeyFrameRequestLocked(
+    const MediaCoreStats& coreStats,
+    std::chrono::steady_clock::time_point now)
+{
+    if (!options_.autoKeyframeOnDrop ||
+        autoKeyFrameUnsupported_ ||
+        pendingAutoKeyFrameRequest_.has_value() ||
+        !LeaseAcquired(lease_) ||
+        openedVideoStreamId_ == 0 ||
+        coreStats.videoKeyframes == 0 ||
+        coreStats.queueLatencyMs < kAutoKeyFrameQueueLatencyMs) {
+        return;
+    }
+
+    if (coreStats.videoKeyframes != lastObservedKeyFrames_) {
+        lastObservedKeyFrames_ = coreStats.videoKeyframes;
+        lastObservedKeyFrameTime_ = now;
+        hasObservedKeyFrameTime_ = true;
+        return;
+    }
+
+    if (!hasObservedKeyFrameTime_ ||
+        now - lastObservedKeyFrameTime_ < kAutoKeyFrameMinMissingAge) {
+        return;
+    }
+    if (lastAutoKeyFrameRequest_.time_since_epoch().count() != 0 &&
+        now - lastAutoKeyFrameRequest_ < kAutoKeyFrameMinInterval) {
+        return;
+    }
+    if (suppressAutoKeyFrameUntil_.time_since_epoch().count() != 0 &&
+        now < suppressAutoKeyFrameUntil_) {
+        return;
+    }
+
+    pendingAutoKeyFrameRequest_ = PendingKeyFrameRequest{
+        lease_.session_id,
+        openedVideoStreamId_,
+        "queue-latency",
+        true,
+    };
+    lastAutoKeyFrameRequest_ = now;
+}
+
+void EmbeddedAxentSource::FlushPendingKeyFrameRequest()
+{
+    std::optional<PendingKeyFrameRequest> request;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        request = std::move(pendingAutoKeyFrameRequest_);
+        pendingAutoKeyFrameRequest_.reset();
+    }
+    if (request.has_value()) {
+        (void)SendKeyFrameRequest(*request);
+    }
 }
 
 nlohmann::json EmbeddedAxentSource::UnsupportedControlResult(const char* reason) const

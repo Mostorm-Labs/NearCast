@@ -2,8 +2,13 @@
 
 #include <chrono>
 #include <iostream>
+#include <memory>
 #include <mutex>
+#include <string>
+#include <utility>
 #include <vector>
+
+#include "axent/core/adapter.hpp"
 
 namespace {
 
@@ -28,6 +33,65 @@ axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
     frame.payload = {0x00, 0x00, 0x01, 0x65};
     return frame;
 }
+
+struct KeyFrameAdapterState {
+    std::uint32_t calls = 0;
+    std::string lastMethod;
+    nlohmann::json lastParams;
+};
+
+class KeyFrameAdapter final : public axent::Adapter {
+public:
+    explicit KeyFrameAdapter(std::shared_ptr<KeyFrameAdapterState> state)
+        : state_(std::move(state))
+    {
+    }
+
+    axent::AdapterMetadata metadata() const override
+    {
+        return {"axtp", "Fake AXTP Adapter", true, ""};
+    }
+
+    std::vector<axent::Capability> capabilities() const override
+    {
+        return {};
+    }
+
+    std::vector<axent::DeviceSnapshot> discover() override
+    {
+        axent::DeviceSnapshot device;
+        device.id = "fake-axtp-device";
+        device.adapter = "axtp";
+        device.identity.model = "Fake NA20";
+        device.connection.online = true;
+        device.connection.transport = "hid";
+        return {device};
+    }
+
+    axent::ControlResult call(const std::string& deviceId,
+                              const std::string& method,
+                              const nlohmann::json& params) override
+    {
+        if (deviceId != "fake-axtp-device") {
+            return {axent::ControlStatus::NotFound, {{"error", "device not found"}}};
+        }
+        state_->lastMethod = method;
+        state_->lastParams = params;
+        if (method == "video.requestKeyFrame") {
+            ++state_->calls;
+            return {axent::ControlStatus::Ok, {{"keyframeRequestCount", state_->calls}}};
+        }
+        return {axent::ControlStatus::NotFound, {{"error", "method not found"}}};
+    }
+
+    axent::ControlResult start_firmware_update(const std::string&, const std::string&) override
+    {
+        return {axent::ControlStatus::Unavailable, {{"error", "unsupported"}}};
+    }
+
+private:
+    std::shared_ptr<KeyFrameAdapterState> state_;
+};
 
 } // namespace
 
@@ -91,6 +155,15 @@ int main()
         !flow.contains("configuredDeliveryMode") ||
         !flow.contains("deliveryMode") ||
         !flow.contains("subscriptionDispatch") ||
+        !flow.contains("hidPlugArrivals") ||
+        !flow.contains("hidPlugRemovals") ||
+        !flow.contains("hidHotplugArrivals") ||
+        !flow.contains("hidHotplugRemovals") ||
+        !flow.contains("hidDisconnectCleanups") ||
+        !flow.contains("hidReconnects") ||
+        !flow.contains("hidLastDeviceEvent") ||
+        !flow.contains("hidLastDeviceReason") ||
+        !flow.contains("hidLastDeviceEventAgeSec") ||
         !flow.contains("mediaCoreVideoReceived") ||
         !flow.contains("transportOpen") ||
         !flow.contains("consumedFrames")) {
@@ -105,11 +178,27 @@ int main()
     if (flow.at("subscriptionDispatch") != "direct") {
         return fail("default push delivery should use direct subscription dispatch");
     }
+    if (flow.at("maxQueueLatencyMs") != 300 ||
+        flow.at("catchUpRecoveryBufferMs") != 20) {
+        return fail("embedded Axent should use the low-latency NA20 flow defaults");
+    }
     if (flow.at("relayQueueLimitFrames") != 64) {
         return fail("flow should report the relay frame limit");
     }
     if (flow.at("subscriptionQueueLimitFrames") != 2) {
         return fail("flow should report the subscription frame limit");
+    }
+    if (flow.at("hidPlugArrivals") != 0 ||
+        flow.at("hidPlugRemovals") != 0 ||
+        flow.at("hidHotplugArrivals") != 0 ||
+        flow.at("hidHotplugRemovals") != 0 ||
+        flow.at("hidDisconnectCleanups") != 0 ||
+        flow.at("hidReconnects") != 0) {
+        return fail("embedded Axent HID health counters should start at zero");
+    }
+    if (!flow.at("hidLastDeviceEvent").is_null() ||
+        !flow.at("hidLastDeviceReason").is_null()) {
+        return fail("embedded Axent HID last event should start empty");
     }
     if (flow.at("videoQueueDepth") != flow.at("maxObservedVideoQueueFrames")) {
         return fail("legacy videoQueueDepth should mirror maxObservedVideoQueueFrames");
@@ -149,6 +238,32 @@ int main()
     }
     if (afterFrameFlow.at("consumedFrames") != 1) {
         return fail("flow should count consumed frames");
+    }
+    source.RecordDeviceEventForTest("arrival", "device-arrival");
+    source.RecordDeviceEventForTest("arrival", "device-arrival");
+    source.RecordDeviceEventForTest("remove", "device-remove");
+    source.RecordDeviceEventForTest("disconnect", "device-remove");
+    source.RecordDeviceEventForTest("reconnect", "device-arrival");
+    source.RecordDeviceEventForTest("read-error", "fake-transport");
+    source.RecordDeviceEventForTest("write-error", "fake-transport");
+    source.RecordDeviceEventForTest("report-id", "fake-transport");
+    const auto healthFlow = source.FlowControlState();
+    if (healthFlow.at("hidHotplugArrivals") != 2 ||
+        healthFlow.at("hidPlugArrivals") != 1 ||
+        healthFlow.at("hidHotplugRemovals") != 1 ||
+        healthFlow.at("hidPlugRemovals") != 1) {
+        return fail("embedded Axent HID health should debounce physical plug events");
+    }
+    if (healthFlow.at("hidDisconnectCleanups") != 1 ||
+        healthFlow.at("hidReconnects") != 1 ||
+        healthFlow.at("hidReadErrors") != 1 ||
+        healthFlow.at("hidWriteErrors") != 1 ||
+        healthFlow.at("hidDroppedReportIds") != 1) {
+        return fail("embedded Axent HID health should expose cleanup/reconnect/error counters");
+    }
+    if (healthFlow.at("hidLastDeviceEvent") != "report-id" ||
+        healthFlow.at("hidLastDeviceReason") != "fake-transport") {
+        return fail("embedded Axent HID health should expose the last device event");
     }
     const auto afterFrameStatus = source.StatusSnapshot(false);
     if (afterFrameStatus.at("session").at("receiverPhase") != "rendering") {
@@ -198,6 +313,40 @@ int main()
     if (source.FlowControlState().at("mediaLease") != false) {
         return fail("shutdown should leave the media lease released");
     }
+
+    auto keyFrameState = std::make_shared<KeyFrameAdapterState>();
+    axent::AxentHostOptions keyFrameHostOptions;
+    keyFrameHostOptions.enable_mock_adapter = false;
+    keyFrameHostOptions.enable_axtp_adapter = true;
+    keyFrameHostOptions.axtp_adapter_factory =
+        [keyFrameState](axent::AxtpAdapterConfig) -> std::unique_ptr<axent::Adapter> {
+        return std::make_unique<KeyFrameAdapter>(keyFrameState);
+    };
+    nearcast::sources::EmbeddedAxentSource keyFrameSource(keyFrameHostOptions);
+    keyFrameSource.DisableMediaCoreForTest();
+    if (FAILED(keyFrameSource.Initialize(options))) {
+        return fail("Embedded Axent source should initialize with a fake AXTP adapter");
+    }
+    const auto keyFrameResult = keyFrameSource.RequestKeyFrameFromControl({
+        {"streamId", 4097},
+        {"reason", "test"},
+    });
+    if (keyFrameResult.at("accepted") != true) {
+        return fail("embedded Axent keyframe request should be accepted");
+    }
+    if (keyFrameState->calls != 1 ||
+        keyFrameState->lastMethod != "video.requestKeyFrame" ||
+        keyFrameState->lastParams.at("streamId") != 4097 ||
+        keyFrameState->lastParams.at("reason") != "test") {
+        return fail("embedded Axent keyframe request should call the AXTP adapter");
+    }
+    const auto keyFrameFlow = keyFrameSource.FlowControlState();
+    if (keyFrameFlow.at("keyframeRequestCount") != 1 ||
+        keyFrameFlow.at("controlKeyFrameRequests") != 1 ||
+        keyFrameFlow.at("keyFrameRequestFailures") != 0) {
+        return fail("flow should expose embedded keyframe request counters");
+    }
+    keyFrameSource.Shutdown();
 
     HidAppOptions pushAsyncOptions = options;
     pushAsyncOptions.mediaDeliveryMode = HidMediaDeliveryMode::PushAsync;

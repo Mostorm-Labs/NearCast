@@ -1,5 +1,7 @@
 #include "sources/AxentMediaBridge.h"
 
+#include <cstddef>
+
 namespace nearcast::sources {
 
 namespace {
@@ -12,6 +14,76 @@ bool supportedVideoCodec(axent::MediaCodec codec)
 bool supportedAudioCodec(axent::MediaCodec codec)
 {
     return codec == axent::MediaCodec::Aac || codec == axent::MediaCodec::Pcm;
+}
+
+const char* mediaCodecName(axent::MediaCodec codec)
+{
+    switch (codec) {
+    case axent::MediaCodec::H264:
+        return "h264";
+    case axent::MediaCodec::Aac:
+        return "aac";
+    case axent::MediaCodec::Pcm:
+        return "pcm";
+    case axent::MediaCodec::Opaque:
+        return "opaque";
+    case axent::MediaCodec::Unknown:
+    default:
+        return "unknown";
+    }
+}
+
+struct H264PayloadFlags {
+    bool keyFrame = false;
+    bool config = false;
+};
+
+std::size_t findAnnexBStartCode(const axent::Bytes& bytes, std::size_t offset)
+{
+    for (std::size_t i = offset; i + 3 <= bytes.size(); ++i) {
+        if (bytes[i] == 0x00 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01) {
+            return i;
+        }
+        if (i + 4 <= bytes.size() &&
+            bytes[i] == 0x00 && bytes[i + 1] == 0x00 &&
+            bytes[i + 2] == 0x00 && bytes[i + 3] == 0x01) {
+            return i;
+        }
+    }
+    return bytes.size();
+}
+
+std::size_t annexBNalOffset(const axent::Bytes& bytes, std::size_t startCodeOffset)
+{
+    if (startCodeOffset + 4 <= bytes.size() &&
+        bytes[startCodeOffset] == 0x00 &&
+        bytes[startCodeOffset + 1] == 0x00 &&
+        bytes[startCodeOffset + 2] == 0x00 &&
+        bytes[startCodeOffset + 3] == 0x01) {
+        return startCodeOffset + 4;
+    }
+    return startCodeOffset + 3;
+}
+
+H264PayloadFlags inspectH264Payload(const axent::Bytes& bytes)
+{
+    H264PayloadFlags flags;
+    std::size_t search = 0;
+    while (search < bytes.size()) {
+        const auto start = findAnnexBStartCode(bytes, search);
+        if (start == bytes.size()) {
+            break;
+        }
+        const auto nal = annexBNalOffset(bytes, start);
+        if (nal >= bytes.size()) {
+            break;
+        }
+        const auto nalType = bytes[nal] & 0x1FU;
+        flags.keyFrame = flags.keyFrame || nalType == 5;
+        flags.config = flags.config || nalType == 7 || nalType == 8;
+        search = nal + 1;
+    }
+    return flags;
 }
 
 axtp::StreamPayload makeStreamPayload(const axent::MediaFrame& frame)
@@ -53,11 +125,17 @@ std::optional<AxentMediaPayload> AxentMediaBridge::Convert(const axent::MediaFra
     }
 
     payload.stream = makeStreamPayload(frame);
+    payload.codec = mediaCodecName(frame.codec);
     payload.deviceId = frame.device_id;
     payload.sessionId = frame.session_id;
     payload.timestampUs = frame.timestamp_us;
     payload.keyFrame = axent::has_flag(frame.flags, axent::MediaFrameFlag::KeyFrame);
     payload.config = axent::has_flag(frame.flags, axent::MediaFrameFlag::Config);
+    if (frame.kind == axent::MediaKind::Video && frame.codec == axent::MediaCodec::H264) {
+        const auto h264Flags = inspectH264Payload(frame.payload);
+        payload.keyFrame = payload.keyFrame || h264Flags.keyFrame;
+        payload.config = payload.config || h264Flags.config;
+    }
     payload.discontinuity = axent::has_flag(frame.flags, axent::MediaFrameFlag::Discontinuity);
     payload.endOfFrame = axent::has_flag(frame.flags, axent::MediaFrameFlag::EndOfFrame);
     return payload;

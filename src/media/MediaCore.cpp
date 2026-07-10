@@ -551,13 +551,13 @@ struct MediaCore::Impl {
 
     void openStream(const axtp::mediahost::MediaStreamInfo& info)
     {
-        if (rendererAutoStartEnabled.load()) {
-            ensureRendererRunning();
-        } else {
-            logLine("MediaCore openStream ignored while renderer auto-start is disabled");
-            return;
-        }
         if (info.kind == axtp::mediahost::MediaKind::Video) {
+            if (rendererAutoStartEnabled.load()) {
+                ensureRendererRunning();
+            } else {
+                logLine("MediaCore video openStream ignored while renderer auto-start is disabled");
+                return;
+            }
             flush();
         } else if (info.kind == axtp::mediahost::MediaKind::Audio) {
             std::lock_guard<std::mutex> lock(mutex);

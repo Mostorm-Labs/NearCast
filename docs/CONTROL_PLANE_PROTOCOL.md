@@ -507,7 +507,7 @@ NearCast 当前支持 HID 渲染窗口和 AirPlay/UxPlay native 渲染窗口的�
   "dropMode": "drop-late",
   "videoQueueFrames": 0,
   "videoQueueLimitFrames": 122,
-  "maxQueueLatencyMs": 1000,
+  "maxQueueLatencyMs": 300,
   "maxObservedVideoQueueFrames": 0,
   "lateFrameThresholdMs": 120,
   "overlayEnabled": false
@@ -537,7 +537,7 @@ HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` /
   "dropMode": "drop-late",
   "videoQueueFrames": 0,
   "videoQueueLimitFrames": 122,
-  "maxQueueLatencyMs": 1000,
+  "maxQueueLatencyMs": 300,
   "maxObservedVideoQueueFrames": 0,
   "lateFrameThresholdMs": null,
   "overlayEnabled": false,

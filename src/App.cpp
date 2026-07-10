@@ -958,6 +958,7 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "hidHotplugArrivals",
         "hidHotplugRemovals",
         "hidDisconnectCleanups",
+        "hidReconnects",
         "hidOpenFailures",
         "hidOpenSuccesses",
         "hidReadErrors",

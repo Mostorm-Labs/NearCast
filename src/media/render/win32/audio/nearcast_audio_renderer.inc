@@ -24,11 +24,20 @@ public:
         _decoder.reset();
         _wasapi.stop();
         _streamId = 0;
+        _mutedFrameSkipLogged = false;
+        _mutedFramesSkipped = 0;
     }
 
     void setMuted(bool muted) {
-        _muted.store(muted);
         _wasapi.setMuted(muted);
+        const bool previous = _muted.exchange(muted);
+        if (muted && !previous) {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _decoder.reset();
+            _decoderDisabled = false;
+            _wasapi.stop();
+            _mutedFrameSkipLogged = false;
+        }
     }
 
     void setAudioDelayMs(std::uint32_t delayMs) {
@@ -64,6 +73,8 @@ public:
         _decoderDisabled = false;
         _pcmChunkCount = 0;
         _pcmBytes = 0;
+        _mutedFrameSkipLogged = false;
+        _mutedFramesSkipped = 0;
         _audioTimelineDebug = {};
         std::ostringstream out;
         out << "renderer init: audio stream opened streamId=" << toHexU32(info.streamId)
@@ -110,6 +121,23 @@ public:
             }
             if (_decoderDisabled) {
                 continue;
+            }
+            if (_muted.load()) {
+                ++_mutedFramesSkipped;
+                if (!_mutedFrameSkipLogged) {
+                    _mutedFrameSkipLogged = true;
+                    logLine(_log,
+                            "renderer audio muted; skipping AAC decode and WASAPI writes");
+                }
+                continue;
+            }
+            if (_mutedFramesSkipped != 0) {
+                logLine(_log,
+                        "renderer audio unmuted; resuming AAC decode after skippedFrames=" +
+                            std::to_string(_mutedFramesSkipped));
+                _mutedFramesSkipped = 0;
+                _mutedFrameSkipLogged = false;
+                _decoder.reset();
             }
             if (!_wasapi.initialize()) {
                 return;
@@ -176,6 +204,8 @@ public:
             _overrideSampleRate = 0;
             _overrideChannels = 0;
             _decoderDisabled = false;
+            _mutedFrameSkipLogged = false;
+            _mutedFramesSkipped = 0;
             _audioTimelineDebug = {};
         }
     }
@@ -350,10 +380,12 @@ private:
     std::uint32_t _overrideChannels = 0;
     bool _firstFrameLogged = false;
     bool _decoderDisabled = false;
+    bool _mutedFrameSkipLogged = false;
     bool _traceMediaFrames = false;
     bool _mediaDiagnostics = false;
     std::uint64_t _pcmChunkCount = 0;
     std::uint64_t _pcmBytes = 0;
+    std::uint64_t _mutedFramesSkipped = 0;
     AudioTimelineDebugWindow _audioTimelineDebug;
     AdtsParser _parser;
     WasapiRenderer _wasapi;

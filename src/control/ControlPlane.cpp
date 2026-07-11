@@ -474,6 +474,11 @@ struct ControlPlane::Impl {
             Log::Write(Log::LogLevel::Info, Log::LogCategory::Control, L"Cast ControlPlane queued direct PIN event id=0x%04X.",
                 static_cast<unsigned int>(eventId));
         }
+        if (eventId == kCastSessionStarted || eventId == kCastSessionStopped) {
+            suppressNextStatusSessionEvent.store(eventId);
+            Log::Write(Log::LogLevel::Info, Log::LogCategory::Control, L"Cast ControlPlane queued direct session event id=0x%04X.",
+                static_cast<unsigned int>(eventId));
+        }
         {
             std::lock_guard<std::mutex> lock(eventMutex);
             pendingEvents.push_back(PendingEvent{eventId, std::move(data)});
@@ -554,7 +559,8 @@ struct ControlPlane::Impl {
 
     void SendSessionEvent(const nlohmann::json& status,
                           const nlohmann::json& previous,
-                          const nlohmann::json& current)
+                          const nlohmann::json& current,
+                          std::uint32_t suppressEventId = 0)
     {
         const bool hadPrevious = previous.is_object() && !previous.empty();
         const bool wasCasting = hadPrevious && SessionIsCasting(previous);
@@ -567,10 +573,16 @@ struct ControlPlane::Impl {
             if (!data.contains("sessionId") || data["sessionId"].is_null()) {
                 data["sessionId"] = "current";
             }
+            if (suppressEventId == kCastSessionStarted) {
+                return;
+            }
             SendEvent(kCastSessionStarted, std::move(data));
             return;
         }
         if (!isCasting && wasCasting) {
+            if (suppressEventId == kCastSessionStopped) {
+                return;
+            }
             SendEvent(kCastSessionStopped, nlohmann::json{{"receiverPhase", phase}});
             return;
         }
@@ -606,7 +618,11 @@ struct ControlPlane::Impl {
         const bool wasPinRequired = PinCodeIsRequired(previousPin);
         const bool isPinRequired = PinCodeIsRequired(currentPin);
         if (previousSession != currentSession && !(isPinRequired && !SessionIsCasting(currentSession))) {
-            SendSessionEvent(status, previousSession, currentSession);
+            SendSessionEvent(
+                status,
+                previousSession,
+                currentSession,
+                suppressNextStatusSessionEvent.exchange(0));
         }
 
         const bool pinChanged = PinCodeChangeComparable(previousPin) != PinCodeChangeComparable(currentPin);
@@ -672,6 +688,7 @@ struct ControlPlane::Impl {
     std::atomic_bool pendingStatusChanged{false};
     std::atomic_bool pendingDirectEvent{false};
     std::atomic_bool suppressNextStatusPinEvent{false};
+    std::atomic<std::uint32_t> suppressNextStatusSessionEvent{0};
     std::mutex eventMutex;
     std::deque<PendingEvent> pendingEvents;
     nlohmann::json lastStatus = nlohmann::json::object();

@@ -62,7 +62,8 @@ private:
     std::unique_ptr<UxPlayRuntime> TakeRuntimeForStopLocked();
     void DestroyRuntimeOutsideLock(std::unique_ptr<UxPlayRuntime> runtime);
     void ProcessUxPlayEvent(const PendingUxPlayEvent& event);
-    HRESULT StopCurrentSessionOnRunThread(std::wstring_view reason);
+    HRESULT RequestStopCurrentSession(std::wstring_view reason, bool refreshDiscovery);
+    HRESULT StopCurrentSessionOnRunThread(std::wstring_view reason, bool refreshDiscovery);
     bool ActiveSessionLocked() const;
 #endif
 
@@ -88,6 +89,7 @@ private:
     bool privacyStopCompleted_ = false;
     bool privacyStopAwaitingTeardown_ = false;
     bool privacyStopTeardownCompleted_ = false;
+    bool privacyStopRefreshDiscovery_ = false;
     HRESULT privacyStopResult_ = S_OK;
     std::wstring privacyStopReason_;
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)

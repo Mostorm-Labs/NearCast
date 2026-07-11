@@ -117,7 +117,7 @@ public:
             hwnd = _mainHwnd;
         }
         if (hwnd != nullptr) {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            PostMessageW(hwnd, kCloseWindowMessage, 0, 0);
         }
     }
 
@@ -717,10 +717,10 @@ private:
     }
 
     void resetOverlayStatsForStart() {
-        _lastStatsAccessUnits = 0;
-        _lastStatsDecoded = 0;
-        _lastStatsPresented = 0;
-        _lastStatsTick = 0;
+        _overlayRateSamples.clear();
+        _lastOverlayInputFps = 0.0;
+        _lastOverlayDecodedFps = 0.0;
+        _lastOverlayPresentFps = 0.0;
         _statsBaselineResetRequested.store(false);
         {
             std::lock_guard<std::mutex> lock(_statsPendingTextMutex);
@@ -818,14 +818,64 @@ private:
         }
         if (IsZoomed(hwnd)) {
             ShowWindow(hwnd, SW_RESTORE);
+            clearRaiseTopmost(hwnd);
         } else {
             ShowWindow(hwnd, SW_MAXIMIZE);
+            raiseWindowOnce(hwnd);
         }
         _controls.updateMaximized(IsZoomed(hwnd));
     }
 
+    bool monitorRectForWindow(HWND hwnd, RECT& rect) const {
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO monitorInfo{};
+        monitorInfo.cbSize = sizeof(monitorInfo);
+        if (!GetMonitorInfoW(monitor, &monitorInfo)) {
+            return false;
+        }
+        rect = monitorInfo.rcMonitor;
+        return true;
+    }
+
+    void applyFullscreenRaiseOnce(HWND hwnd) {
+        if (hwnd == nullptr || !IsWindow(hwnd)) {
+            return;
+        }
+        KillTimer(hwnd, kClearRaiseTopmostTimerId);
+        RECT monitorRect{};
+        if (!monitorRectForWindow(hwnd, monitorRect)) {
+            ShowWindow(hwnd, SW_SHOW);
+            SetWindowPos(hwnd,
+                         HWND_TOPMOST,
+                         0,
+                         0,
+                         0,
+                         0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            SetForegroundWindow(hwnd);
+            SetTimer(hwnd, kClearRaiseTopmostTimerId, kRaiseTopmostHoldMs, nullptr);
+            return;
+        }
+        BringWindowToTop(hwnd);
+        SetWindowPos(hwnd,
+                     HWND_TOPMOST,
+                     monitorRect.left,
+                     monitorRect.top,
+                     monitorRect.right - monitorRect.left,
+                     monitorRect.bottom - monitorRect.top,
+                     SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+        SetForegroundWindow(hwnd);
+        SetTimer(hwnd, kClearRaiseTopmostTimerId, kRaiseTopmostHoldMs, nullptr);
+        UpdateWindow(hwnd);
+        _controls.updateMaximized(true);
+    }
+
     void raiseWindowOnce(HWND hwnd) {
         if (hwnd == nullptr || !IsWindow(hwnd)) {
+            return;
+        }
+        if (_startFullscreen || IsZoomed(hwnd)) {
+            applyFullscreenRaiseOnce(hwnd);
             return;
         }
         if (IsIconic(hwnd)) {
@@ -863,12 +913,12 @@ private:
         }
         const bool firstShow = !_windowShown.exchange(true);
         if (_startFullscreen) {
-            ShowWindow(hwnd, SW_MAXIMIZE);
+            applyFullscreenRaiseOnce(hwnd);
         } else {
             ShowWindow(hwnd, SW_SHOW);
+            UpdateWindow(hwnd);
+            raiseWindowOnce(hwnd);
         }
-        UpdateWindow(hwnd);
-        raiseWindowOnce(hwnd);
         if (firstShow && _deferShowUntilFirstPresent) {
             logLine(_log, "renderer window shown after first present");
         }
@@ -930,7 +980,7 @@ private:
         _stats.setVisible(visible);
         if (visible) {
             _statsBaselineResetRequested.store(true);
-            updateFpsOverlay();
+            updateStatsOverlay(true);
         }
     }
 
@@ -1024,7 +1074,7 @@ private:
     }
 
     void updateSurfaceDrag(HWND hwnd, POINT clientPoint) {
-        if (!_surfaceMouseDown || IsZoomed(hwnd)) {
+        if (!_surfaceMouseDown || _startFullscreen || IsZoomed(hwnd)) {
             return;
         }
         POINT screenPoint = clientPoint;
@@ -1061,7 +1111,7 @@ private:
         handleSurfaceClick(hwnd, clientPoint);
     }
 
-    void updateFpsOverlay() {
+    void updateStatsOverlay(bool updateRates) {
         if (!_overlayEnabled || !_showStatsOverlay || !_statsVisible.load()) {
             return;
         }
@@ -1090,39 +1140,47 @@ private:
             maxKeyframeIntervalMs = _maxKeyframeIntervalMs;
         }
         const auto presented = _presentCount.load();
-        if (_statsBaselineResetRequested.exchange(false)) {
-            _lastStatsAccessUnits = accessUnits;
-            _lastStatsDecoded = decoded;
-            _lastStatsPresented = presented;
-            _lastStatsTick = now;
+        if (updateRates) {
+            if (_statsBaselineResetRequested.exchange(false)) {
+                _overlayRateSamples.clear();
+                _overlayRateSamples.push_back(OverlayRateSample{now, accessUnits, decoded, presented});
+                _lastOverlayInputFps = 0.0;
+                _lastOverlayDecodedFps = 0.0;
+                _lastOverlayPresentFps = 0.0;
+            } else {
+                _overlayRateSamples.push_back(OverlayRateSample{now, accessUnits, decoded, presented});
+                constexpr ULONGLONG kOverlayFpsWindowMs = 5000;
+                while (_overlayRateSamples.size() > 1 &&
+                       now - _overlayRateSamples.front().tick > kOverlayFpsWindowMs) {
+                    _overlayRateSamples.pop_front();
+                }
+                if (_overlayRateSamples.size() >= 2) {
+                    const auto& baseline = _overlayRateSamples.front();
+                    const auto elapsed = now > baseline.tick ? now - baseline.tick : 0;
+                    if (elapsed > 0) {
+                        _lastOverlayInputFps =
+                            static_cast<double>(counterDelta(accessUnits, baseline.accessUnits)) * 1000.0 /
+                            static_cast<double>(elapsed);
+                        _lastOverlayDecodedFps =
+                            static_cast<double>(counterDelta(decoded, baseline.decoded)) * 1000.0 /
+                            static_cast<double>(elapsed);
+                        _lastOverlayPresentFps =
+                            static_cast<double>(counterDelta(presented, baseline.presented)) * 1000.0 /
+                            static_cast<double>(elapsed);
+                    }
+                }
+            }
         }
-
-        const auto elapsed = now > _lastStatsTick ? now - _lastStatsTick : 0;
-        double inputFps = 0.0;
-        double decodedFps = 0.0;
-        double presentFps = 0.0;
-        if (elapsed > 0) {
-            inputFps = static_cast<double>(counterDelta(accessUnits, _lastStatsAccessUnits)) * 1000.0 /
-                       static_cast<double>(elapsed);
-            decodedFps = static_cast<double>(counterDelta(decoded, _lastStatsDecoded)) * 1000.0 /
-                         static_cast<double>(elapsed);
-            presentFps = static_cast<double>(counterDelta(presented, _lastStatsPresented)) * 1000.0 /
-                         static_cast<double>(elapsed);
-        }
-        _lastStatsAccessUnits = accessUnits;
-        _lastStatsDecoded = decoded;
-        _lastStatsPresented = presented;
-        _lastStatsTick = now;
 
         std::ostringstream text;
         text << std::fixed << std::setprecision(1);
-        text << "present " << presentFps << " fps";
+        text << "present " << _lastOverlayPresentFps << " fps";
         const auto maxPresentFps = _maxPresentFps.load();
         if (maxPresentFps != 0) {
             text << " / cap " << maxPresentFps;
         }
-        text << "\ninput   " << inputFps << " fps";
-        text << "\ndecode  " << decodedFps << " fps";
+        text << "\ninput   " << _lastOverlayInputFps << " fps";
+        text << "\ndecode  " << _lastOverlayDecodedFps << " fps";
         text << "\nframes  " << presented << "  skip " << skipped;
         if (width != 0 && height != 0) {
             text << "\nsize    " << width << "x" << height;
@@ -1178,7 +1236,7 @@ private:
             std::lock_guard<std::mutex> lock(_statsPendingTextMutex);
             _statsPendingTextPosted = false;
         }
-        updateFpsOverlay();
+        updateStatsOverlay(false);
     }
 
     static LRESULT CALLBACK MainWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -1237,7 +1295,7 @@ private:
                 return 0;
             }
             if (wParam == kFpsTimerId) {
-                self->updateFpsOverlay();
+                self->updateStatsOverlay(true);
                 return 0;
             }
             return DefWindowProcW(hwnd, message, wParam, lParam);
@@ -1258,6 +1316,9 @@ private:
             return 0;
         case kUpdateStatsOverlayMessage:
             self->handleStatsOverlayUpdateMessage();
+            return 0;
+        case kCloseWindowMessage:
+            DestroyWindow(hwnd);
             return 0;
         case WM_GETMINMAXINFO:
             if (lParam != 0) {
@@ -1296,6 +1357,10 @@ private:
             }
             return DefWindowProcW(hwnd, message, wParam, lParam);
         case WM_CLOSE:
+            if (self->isProductMode()) {
+                self->requestEndSession();
+                return 0;
+            }
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY: {
@@ -1423,7 +1488,7 @@ private:
                     logLine(_log, "renderer overlay: stats window creation failed");
                 }
                 _stats.setVisible(_statsVisible.load());
-                _lastStatsTick = GetTickCount64();
+                _statsBaselineResetRequested.store(true);
                 SetTimer(mainHwnd, kFpsTimerId, 1000, nullptr);
             }
         }
@@ -1469,7 +1534,7 @@ private:
     }
 
     LRESULT hitTestBorderlessWindow(HWND hwnd, POINT screenPoint) const {
-        if (IsZoomed(hwnd)) {
+        if (_startFullscreen || IsZoomed(hwnd)) {
             return HTCLIENT;
         }
         POINT clientPoint = screenPoint;
@@ -1611,12 +1676,18 @@ private:
     std::function<bool()> _toggleMuted;
     std::function<bool()> _isMuted;
     std::function<void(OverlayMode)> _onOverlayModeChanged;
-    std::uint64_t _lastStatsAccessUnits = 0;
-    std::uint64_t _lastStatsDecoded = 0;
-    std::uint64_t _lastStatsPresented = 0;
+    struct OverlayRateSample {
+        ULONGLONG tick = 0;
+        std::uint64_t accessUnits = 0;
+        std::uint64_t decoded = 0;
+        std::uint64_t presented = 0;
+    };
+    std::deque<OverlayRateSample> _overlayRateSamples;
+    double _lastOverlayInputFps = 0.0;
+    double _lastOverlayDecodedFps = 0.0;
+    double _lastOverlayPresentFps = 0.0;
     std::atomic_bool _statsBaselineResetRequested{false};
     std::atomic_bool _statsVisible{false};
-    ULONGLONG _lastStatsTick = 0;
     struct SurfaceClick {
         POINT point{};
         ULONGLONG time = 0;

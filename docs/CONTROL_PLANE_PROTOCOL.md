@@ -1,10 +1,12 @@
 # NearCast ControlPlane 协议实现方案
 
-最后更新：2026-06-25
+最后更新：2026-07-10
 
 本文档记录 NearCast 顶层 ControlPlane 默认在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.12.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
 
 本文不描述 HID 旧调试端口 `--hid-ws-port 7010` 上的 AXTP media bridge，也不描述 UxPlay 内部 `--airplay-ws-port`。
+
+ControlPlane 兼容基线是 `v0.1.65` tag 和已安装 v0.1.65 的运行态行为；后续实现不应回退该版本已经可用的 HID flow/audio/window、PIN getter/event、session/backend/status 能力。
 
 ## 1. 传输与会话
 
@@ -445,7 +447,7 @@ NearCast 当前在 HID runtime 中支持该方法，调用后会立即更新当�
 
 `CastSetWindowStateParams` 没有 required 字段。实现可以接受 `mode`、`fullscreen`、`alwaysOnTop`、`bounds`、`applyWhenNoWindow` 等 optional 字段。
 
-NearCast 当前支持 HID 渲染窗口和 AirPlay/UxPlay native 渲染窗口的远程拉起：传入 `alwaysOnTop: true` 时，接收端会执行一次“临时置顶、BringWindowToTop、SetForegroundWindow、再取消置顶”的 raise-once 动作。这个行为不是持续保持窗口置顶，因此响应中的 `alwaysOnTop` 仍为 `false`。`alwaysOnTop: false` 当前只作为 no-op 兼容输入处理。
+NearCast 当前支持 HID 渲染窗口和 AirPlay/UxPlay native 渲染窗口的远程拉起：传入 `alwaysOnTop: true` 时，接收端会执行一次 raise-once 动作。全屏投屏窗口会先按所在显示器的 monitor bounds 校正窗口区域，再短暂置顶并恢复为非 topmost；这不是持续保持窗口置顶，因此响应中的 `alwaysOnTop` 仍为 `false`。`alwaysOnTop: false` 当前只作为 no-op 兼容输入处理。
 
 ```json
 {
@@ -507,7 +509,7 @@ NearCast 当前支持 HID 渲染窗口和 AirPlay/UxPlay native 渲染窗口的�
   "dropMode": "drop-late",
   "videoQueueFrames": 0,
   "videoQueueLimitFrames": 122,
-  "maxQueueLatencyMs": 1000,
+  "maxQueueLatencyMs": 500,
   "maxObservedVideoQueueFrames": 0,
   "lateFrameThresholdMs": 120,
   "overlayEnabled": false
@@ -517,6 +519,8 @@ NearCast 当前支持 HID 渲染窗口和 AirPlay/UxPlay native 渲染窗口的�
 HID may include queue diagnostics. `videoQueueFrames` is the current queue length, `videoQueueLimitFrames` is the current effective MediaCore frame-count guard, and `maxObservedVideoQueueFrames` is the maximum observed queue length since MediaCore start. With the current default `maxVideoFrames=0`, the guard is auto-derived from `maxQueueLatencyMs` as an internal memory/abnormal-pressure guard; clients should use `maxQueueLatencyMs`, `queueLatencyMs`, `frontLateMs`, and `queueSpanMs` as the primary latency policy fields. Legacy `videoQueueDepth` may still appear for compatibility; new clients should prefer `maxObservedVideoQueueFrames`.
 
 HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` / `realtime`), `maxQueueLatencyMs`, `catchUpRecoveryBufferMs`, `queueLatencyMs`, `frontLateMs`, `queueSpanMs`, `catchUps`, `lastCatchUpDroppedFrames`, `waitingForVideoKeyframe`, `hidQueuedReports`, `hidDrainMode`, `lastHidDrainPasses`, `hidPlugRemovals`, `hidPlugArrivals`, `hidHotplugRemovals`, and `hidHotplugArrivals`. These fields are diagnostics and runtime policy state, not required fields for generic clients. `catchUpTriggerMs` is accepted only as an input compatibility alias for `maxQueueLatencyMs`; it is not returned as a separate policy field.
+
+AirPlay `cast.getFlowControlState` is a minimal successful snapshot for debugger/status parity. It does not mean AirPlay exposes the HID MediaCore flow policy or accepts flow setters.
 
 ### 10.2 `cast.setRenderFps`
 
@@ -537,7 +541,7 @@ HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` /
   "dropMode": "drop-late",
   "videoQueueFrames": 0,
   "videoQueueLimitFrames": 122,
-  "maxQueueLatencyMs": 1000,
+  "maxQueueLatencyMs": 500,
   "maxObservedVideoQueueFrames": 0,
   "lateFrameThresholdMs": null,
   "overlayEnabled": false,
@@ -547,7 +551,7 @@ HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` /
 
 ### 10.3 `cast.setFlowPolicy`
 
-`CastSetFlowPolicyParams` 没有 required 字段。HID 当前接受 `mode`、`targetRenderFps`、`videoQueueLimitFrames`、`maxQueueLatencyMs`、`catchUpRecoveryBufferMs` 等 optional 字段。`catchUpTriggerMs` 仍接受为兼容别名，写入 `maxQueueLatencyMs`，但响应中不再作为独立字段返回。响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。`videoQueueDepth` 是旧字段名，后续策略写入不应再优先使用。
+`CastSetFlowPolicyParams` 没有 required 字段。HID 当前接受 `mode`、`targetRenderFps`/`fps`、`videoQueueLimitFrames`/`maxVideoFrames`、`maxQueueLatencyMs`、`catchUpRecoveryBufferMs` 等 optional 字段。`catchUpTriggerMs` 仍接受为兼容别名，写入 `maxQueueLatencyMs`；同一次请求同时传 `catchUpTriggerMs` 和 `maxQueueLatencyMs` 时，`maxQueueLatencyMs` 优先。响应中不再把 `catchUpTriggerMs` 作为独立字段返回。响应仍是 `CastFlowControlState`，最小字段同 `cast.getFlowControlState`。`videoQueueDepth` 是旧字段名，后续策略写入不应再优先使用。
 
 HID `mode` 可取：
 
@@ -691,8 +695,10 @@ Invoke-Cast "cast.getStatus" @{} | ConvertTo-Json -Depth 50
 Invoke-Cast "cast.getSession" @{} | ConvertTo-Json -Depth 50
 Invoke-Cast "cast.getPinCodeConfig" @{ includeSensitive=$true } | ConvertTo-Json -Depth 50
 Invoke-Cast "cast.getWindowState" @{} | ConvertTo-Json -Depth 50
-Invoke-Cast "cast.getBackendStatus" @{} | ConvertTo-Json -Depth 50
-Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
+Invoke-Cast "cast.getBackendStatus" @{ source="hid" } | ConvertTo-Json -Depth 50
+Invoke-Cast "cast.getBackendStatus" @{ source="airplay" } | ConvertTo-Json -Depth 50
+Invoke-Cast "cast.getFlowControlState" @{ source="hid" } | ConvertTo-Json -Depth 50
+Invoke-Cast "cast.getFlowControlState" @{ source="airplay" } | ConvertTo-Json -Depth 50
 ```
 
 ## 13.1 当前实现状态（2026-06-25）
@@ -702,10 +708,10 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 - 状态变化事件已迁移为 feature-specific events：`cast.sessionStateChanged`、`cast.sessionStarted`、`cast.sessionStopped`、`cast.pinCodeRequired`、`cast.pinCodeChanged`、`cast.audioChanged`、`cast.windowChanged`、`cast.backendChanged`、`cast.flowControlChanged`。
 - 旧 `cast.subscribeEvents` 仅作为兼容 shim 保留，返回 feature-specific event 列表，不再声明 `cast.statusChanged`。
 - `cast.requestKeyFrame` 不再注册为通用 `cast.*` 控制方法；HID 内部仍保留 `video.requestKeyFrame` 路径。
-- `cast.setRenderFps` 已接入 HID runtime，可运行时调整 HID present FPS cap；AirPlay 返回 AXTP `NOT_SUPPORTED`。
-- `cast.setFlowPolicy` 已接入 HID runtime，可运行时调整 HID flow mode、队列帧数上限、队列时延预算和 catch-up 参数；AirPlay/UVC 返回 AXTP `NOT_SUPPORTED` 或 `UNAVAILABLE`。
+- `cast.setRenderFps` 已接入 HID runtime，包括 embedded Axent HID source，可运行时调整 HID present FPS cap；AirPlay 返回 AXTP `NOT_SUPPORTED`。
+- `cast.setFlowPolicy` 已接入 HID runtime，包括 embedded Axent HID source，可运行时调整 HID flow mode、队列帧数上限、队列时延预算和 catch-up 参数；AirPlay/UVC 返回 AXTP `NOT_SUPPORTED` 或 `UNAVAILABLE`。
 - `cast.setAudioDelay` 已接入 HID runtime，可运行时调整接收端音频播放偏置；AirPlay/UVC 返回 AXTP `NOT_SUPPORTED` 或 `UNAVAILABLE`。
-- `cast.setWindowState` 已接入 HID runtime 和 AirPlay/UxPlay native window，当前支持 `alwaysOnTop:true` 触发一次性拉起窗口；不表示持续置顶。
+- `cast.setWindowState` 已接入 HID runtime 和 AirPlay/UxPlay native window，当前支持 `alwaysOnTop:true` 触发一次性拉起窗口；全屏窗口会校正到 monitor bounds，但不表示持续置顶。
 - `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.restartBackend` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
 
 ### 13.2 本地 smoke 验证结果（2026-06-25）
@@ -723,7 +729,8 @@ Invoke-Cast "cast.getFlowControlState" @{} | ConvertTo-Json -Depth 50
 - 无 HID/AirPlay 投屏流时，`cast.getStatus.result.window` 与 `cast.getWindowState.result` 均返回 `hasWindow=false`、`visible=false`、`fullscreen=false`。
 - `cast.getBackendStatus({"source":"hid"})` 返回 `backendType="hid-axtp"`、`state="device-waiting"`、`connected=false`。
 - `cast.getBackendStatus({"source":"airplay"})` 返回 `backendType="uxplay"`、`state="ready"`、`discoverable=true`、`displayName="nearcast-cp-smoke"`。
-- `cast.getFlowControlState` 返回 required 字段：`targetRenderFps`、`dropMode`、`videoQueueFrames`、`lateFrameThresholdMs`、`overlayEnabled`；HID 还会返回 `mode`、`videoQueueLimitFrames`、`maxObservedVideoQueueFrames`、`queueLatencyMs`、`catchUps` 和 `hidQueuedReports` 等诊断字段。
+- `cast.getFlowControlState({"source":"hid"})` 返回 required 字段：`targetRenderFps`、`dropMode`、`videoQueueFrames`、`lateFrameThresholdMs`、`overlayEnabled`；HID 还会返回 `mode`、`videoQueueLimitFrames`、`maxObservedVideoQueueFrames`、`queueLatencyMs`、`catchUps` 和 `hidQueuedReports` 等诊断字段。
+- `cast.getFlowControlState({"source":"airplay"})` 返回最小成功快照，不代表 AirPlay flow policy 可控。
 - `cast.subscribeEvents` 兼容 shim 返回 `cast.sessionStarted` 等 feature-specific events，且不包含 `cast.statusChanged`。
 
 ## 14. 当前限制与后续补充项

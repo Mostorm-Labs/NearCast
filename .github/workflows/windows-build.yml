@@ -31,26 +31,34 @@ jobs:
           $ErrorActionPreference = "Stop"
           $previousErrorActionPreference = $ErrorActionPreference
           $ErrorActionPreference = "Continue"
-          git submodule update --init --recursive third_party/axtp-cpp-runtime third_party/uxplay
+          git submodule update --init --recursive third_party/axent third_party/uxplay
           $exitCode = $LASTEXITCODE
           $ErrorActionPreference = $previousErrorActionPreference
           if ($exitCode -ne 0) {
             Write-Warning "Default submodule checkout failed; retrying UxPlay through the GitHub CI mirror."
             git config --global url."https://github.com/Mostorm-Labs/NearCast-UxPlay.git".insteadOf "https://gitee.com/auditoryworks_hamedal/UxPlay.git"
-            git submodule update --init --recursive --force third_party/axtp-cpp-runtime third_party/uxplay
+            git submodule update --init --recursive --force third_party/axent third_party/uxplay
             $exitCode = $LASTEXITCODE
           }
           if ($exitCode -ne 0) {
             exit $exitCode
           }
           foreach ($requiredPath in @(
-            "third_party/axtp-cpp-runtime/CMakeLists.txt",
+            "third_party/axent/CMakeLists.txt",
+            "third_party/axent/third_party/axtp-cpp-runtime/CMakeLists.txt",
+            "third_party/axent/third_party/hidapi/CMakeLists.txt",
+            "third_party/axent/third_party/IXWebSocket/CMakeLists.txt",
             "third_party/uxplay/uxplay.cpp"
           )) {
             if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
               throw "Submodule checkout is incomplete: $requiredPath"
             }
           }
+
+      - name: Check AXTP dependency boundary
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\Test-AxtpDependencyBoundary.ps1
 
       - name: Cache AirPlay dependencies
         if: env.NEARCAST_AIRPLAY_DEPS_SHA256 != ''

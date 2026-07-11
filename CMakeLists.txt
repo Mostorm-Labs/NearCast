@@ -60,15 +60,25 @@ configure_file(
 
 string(TIMESTAMP NEARCAST_BUILD_TIME_UTC "%Y-%m-%dT%H:%M:%SZ" UTC)
 
-set(AXTP_CPP_RUNTIME_BUILD_SDK ON CACHE BOOL "" FORCE)
-set(AXTP_CPP_RUNTIME_BUILD_TOOLS ON CACHE BOOL "" FORCE)
-set(AXTP_CPP_RUNTIME_BUILD_MEDIAHOST OFF CACHE BOOL "" FORCE)
-set(AXTP_CPP_RUNTIME_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(AXTP_CPP_RUNTIME_BUILD_CONFORMANCE OFF CACHE BOOL "" FORCE)
-set(AXTP_CPP_RUNTIME_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-set(AXTP_BUILD_JSON_RPC ON CACHE BOOL "" FORCE)
-set(AXTP_BUILD_OPTIONAL_TRANSPORTS ON CACHE BOOL "" FORCE)
-add_subdirectory(third_party/axtp-cpp-runtime)
+set(NEARCAST_ENABLE_AXENT_EMBEDDED ON CACHE BOOL "Build the experimental embedded Axent source provider.")
+
+if(NOT NEARCAST_ENABLE_AXENT_EMBEDDED)
+    message(FATAL_ERROR "NearCast production HID requires NEARCAST_ENABLE_AXENT_EMBEDDED=ON.")
+endif()
+
+set(AXENT_BUILD_CONCRETE_TRANSPORT_DEPS ON CACHE BOOL "" FORCE)
+set(AXENT_USE_EXTERNAL_AXTP_RUNTIME OFF CACHE BOOL "" FORCE)
+set(AXENT_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/axent EXCLUDE_FROM_ALL)
+if(NOT TARGET axent::libaxent)
+    message(FATAL_ERROR "NearCast expected axent::libaxent after adding third_party/axent.")
+endif()
+if(NOT TARGET axtp::sdk OR NOT TARGET axtp::media_profile)
+    message(FATAL_ERROR "NearCast expects Axent to provide cpp-runtime AXTP API targets.")
+endif()
+if(NOT TARGET axtp::transport_hidapi OR NOT TARGET axtp::transport_websocket_ix)
+    message(FATAL_ERROR "NearCast expects Axent to provide concrete AXTP transport targets.")
+endif()
 
 set(NEARCAST_ENABLE_AIRPLAY_UXPLAY "AUTO" CACHE STRING "Build the in-process UxPlay AirPlay receiver integration: AUTO, ON, or OFF.")
 set_property(CACHE NEARCAST_ENABLE_AIRPLAY_UXPLAY PROPERTY STRINGS AUTO ON OFF)
@@ -351,7 +361,6 @@ add_executable(nearcast WIN32
     src/control/ControlPlane.cpp
     src/airplay/AirPlayReceiverHost.cpp
     src/MainWindow.cpp
-    src/hid/HidAxtpRuntimeHost.cpp
     src/media/MediaCore.cpp
     src/media/render/win32/MediaRenderHost.cpp
     src/device/UvcDeviceEnumerator.cpp
@@ -398,8 +407,7 @@ target_include_directories(nearcast PRIVATE
 target_link_libraries(nearcast PRIVATE
     axtp_sdk
     axtp_json_rpc
-    axtp_transport_hidapi
-    axtp_transport_websocket_ix
+    axtp::transport_websocket_ix
     axtp_stream
     axtp_media_profile
     mfplat
@@ -422,6 +430,15 @@ target_link_libraries(nearcast PRIVATE
     shell32
     iphlpapi
 )
+
+if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+    target_sources(nearcast PRIVATE
+        src/sources/AxentMediaBridge.cpp
+        src/sources/EmbeddedAxentSource.cpp
+    )
+    target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)
+    target_link_libraries(nearcast PRIVATE axent::libaxent)
+endif()
 
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AIRPLAY_UXPLAY=1)
@@ -448,6 +465,13 @@ endif()
 
 enable_testing()
 
+add_test(
+    NAME AxentHidBoundaryTest
+    COMMAND ${CMAKE_COMMAND}
+        -DNEARCAST_REPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/verify_axent_hid_boundary.cmake
+)
+
 add_executable(HidAxtpProtocolTest
     tests/hid_axtp_protocol_test.cpp
 )
@@ -459,6 +483,83 @@ target_link_libraries(HidAxtpProtocolTest PRIVATE
 )
 
 add_test(NAME HidAxtpProtocolTest COMMAND HidAxtpProtocolTest)
+
+if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+    add_executable(AxentBuildProofTest
+        tests/axent_build_proof_test.cpp
+    )
+
+    target_compile_features(AxentBuildProofTest PRIVATE cxx_std_17)
+    target_link_libraries(AxentBuildProofTest PRIVATE
+        axent::libaxent
+    )
+
+    add_test(NAME AxentBuildProofTest COMMAND AxentBuildProofTest)
+
+    add_executable(AxentMediaBridgeTest
+        tests/axent_media_bridge_test.cpp
+        src/sources/AxentMediaBridge.cpp
+    )
+
+    target_compile_features(AxentMediaBridgeTest PRIVATE cxx_std_17)
+    target_include_directories(AxentMediaBridgeTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(AxentMediaBridgeTest PRIVATE
+        axent::libaxent
+        axtp_media_profile
+    )
+
+    add_test(NAME AxentMediaBridgeTest COMMAND AxentMediaBridgeTest)
+
+    add_executable(EmbeddedAxentSourceTest
+        tests/embedded_axent_source_test.cpp
+        src/sources/EmbeddedAxentSource.cpp
+        src/sources/AxentMediaBridge.cpp
+        src/CastSourceCoordinator.cpp
+        src/media/MediaCore.cpp
+        src/media/render/win32/MediaRenderHost.cpp
+        src/Log.cpp
+    )
+
+    target_compile_features(EmbeddedAxentSourceTest PRIVATE cxx_std_17)
+    target_include_directories(EmbeddedAxentSourceTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(EmbeddedAxentSourceTest PRIVATE
+        UNICODE
+        _UNICODE
+        WINVER=0x0A00
+        _WIN32_WINNT=0x0A00
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+        NEARCAST_ENABLE_AXENT_EMBEDDED=1
+    )
+    target_link_libraries(EmbeddedAxentSourceTest PRIVATE
+        axent::libaxent
+        axtp_media_profile
+        mfplat
+        mf
+        mfreadwrite
+        mfuuid
+        wmcodecdspuuid
+        d3d11
+        dxgi
+        user32
+        gdi32
+        gdiplus
+        ole32
+        oleaut32
+        uuid
+        avrt
+        advapi32
+        mmdevapi
+        propsys
+        shell32
+    )
+
+    add_test(NAME EmbeddedAxentSourceTest COMMAND EmbeddedAxentSourceTest)
+endif()
 
 add_executable(HidAxtpWebSocketControlTest
     tests/hid_axtp_websocket_control_test.cpp
@@ -510,6 +611,32 @@ target_link_libraries(LogTest PRIVATE
 
 add_test(NAME LogTest COMMAND LogTest)
 
+add_executable(SourceContractCompileTest
+    tests/source_contract_compile_test.cpp
+)
+
+target_compile_features(SourceContractCompileTest PRIVATE cxx_std_17)
+target_include_directories(SourceContractCompileTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(SourceContractCompileTest PRIVATE
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(SourceContractCompileTest PRIVATE
+    axtp_sdk
+)
+if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+    target_compile_definitions(SourceContractCompileTest PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)
+    target_link_libraries(SourceContractCompileTest PRIVATE axent::libaxent)
+endif()
+
+add_test(NAME SourceContractCompileTest COMMAND SourceContractCompileTest)
+
 add_executable(ControlPlaneBrokerTest
     tests/control_plane_broker_test.cpp
     src/control/ControlPlane.cpp
@@ -534,7 +661,7 @@ target_compile_definitions(ControlPlaneBrokerTest PRIVATE
 target_link_libraries(ControlPlaneBrokerTest PRIVATE
     axtp_sdk
     axtp_json_rpc
-    axtp_transport_websocket_ix
+    axtp::transport_websocket_ix
     user32
     iphlpapi
 )

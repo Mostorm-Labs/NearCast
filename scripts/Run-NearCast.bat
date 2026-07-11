@@ -22,8 +22,10 @@ set "NC_CONTROL_BIND=127.0.0.1"
 set "NC_CONTROL_PORT=7020"
 set "NC_PREVIEW_SINK=default"
 set "NC_ENABLE_LOG=1"
+set "NC_ENABLE_OVERLAY=1"
 
 rem HID defaults.
+set "NC_HID_PROVIDER=axent-embedded"
 set "NC_HID_PATH="
 set "NC_HID_SERIAL="
 set "NC_HID_DUMP_DIR="
@@ -38,8 +40,9 @@ set "NC_HID_READ_BUFFER_SIZE=4096"
 set "NC_HID_MAX_REPORTS_PER_POLL=32"
 set "NC_HID_MAX_VIDEO_FRAMES=0"
 set "NC_HID_FLOW_MODE=conservative"
-set "NC_HID_MAX_QUEUE_LATENCY_MS=1000"
-set "NC_HID_CATCH_UP_RECOVERY_BUFFER_MS=30"
+set "NC_HID_MEDIA_DELIVERY=push"
+set "NC_HID_MAX_QUEUE_LATENCY_MS=500"
+set "NC_HID_CATCH_UP_RECOVERY_BUFFER_MS=20"
 set "NC_HID_TIMEOUT_MS=5000"
 set "NC_HID_FPS_CAP=0"
 set "NC_HID_SILENT_AUDIO_POLICY=observe"
@@ -49,11 +52,13 @@ set "NC_HID_AUDIO_SAMPLE_RATE=48000"
 set "NC_HID_AUDIO_CHANNELS=1"
 set "NC_HID_AUDIO_DELAY_MS=0"
 set "NC_HID_H264_FEED_MODE=stream-chunk"
+set "NC_HID_ENABLE_VIDEO=1"
+set "NC_HID_ENABLE_AUDIO=1"
 set "NC_HID_MUTED=1"
 set "NC_HID_AUTO_KEYFRAME_ON_DROP=1"
 
 rem AirPlay defaults.
-set "NC_AIRPLAY_NAME=nearcast"
+set "NC_AIRPLAY_NAME="
 set "NC_AIRPLAY_PIN="
 set "NC_AIRPLAY_PASSWORD="
 set "NC_AIRPLAY_VIDEO_SINK=d3d11videosink"
@@ -191,7 +196,9 @@ call :append_default_value "--video-fps" "%NC_VIDEO_FPS%"
 call :append_default_value "--control-bind" "%NC_CONTROL_BIND%"
 call :append_default_value "--control-port" "%NC_CONTROL_PORT%"
 call :append_default_value "--preview-sink" "%NC_PREVIEW_SINK%"
+if "%NC_ENABLE_OVERLAY%"=="0" call :append_default_flag "--no-overlay"
 
+call :append_default_value "--hid-provider" "%NC_HID_PROVIDER%"
 if not "%NC_HID_PATH%"=="" call :append_default_value "--hid-path" "%NC_HID_PATH%"
 if not "%NC_HID_SERIAL%"=="" call :append_default_value "--hid-serial" "%NC_HID_SERIAL%"
 if not "%NC_HID_DUMP_DIR%"=="" call :append_default_value "--hid-dump-dir" "%NC_HID_DUMP_DIR%"
@@ -206,6 +213,7 @@ call :append_default_value "--hid-read-buffer-size" "%NC_HID_READ_BUFFER_SIZE%"
 call :append_default_value "--hid-max-reports-per-poll" "%NC_HID_MAX_REPORTS_PER_POLL%"
 call :append_default_value "--hid-max-video-frames" "%NC_HID_MAX_VIDEO_FRAMES%"
 call :append_default_value "--hid-flow-mode" "%NC_HID_FLOW_MODE%"
+call :append_default_value "--hid-media-delivery" "%NC_HID_MEDIA_DELIVERY%"
 call :append_default_value "--hid-max-queue-latency-ms" "%NC_HID_MAX_QUEUE_LATENCY_MS%"
 call :append_default_value "--hid-catch-up-recovery-buffer-ms" "%NC_HID_CATCH_UP_RECOVERY_BUFFER_MS%"
 call :append_default_value "--hid-timeout-ms" "%NC_HID_TIMEOUT_MS%"
@@ -217,10 +225,12 @@ call :append_default_value "--hid-audio-sample-rate" "%NC_HID_AUDIO_SAMPLE_RATE%
 call :append_default_value "--hid-audio-channels" "%NC_HID_AUDIO_CHANNELS%"
 call :append_default_value "--hid-audio-delay-ms" "%NC_HID_AUDIO_DELAY_MS%"
 call :append_default_value "--hid-h264-feed-mode" "%NC_HID_H264_FEED_MODE%"
+if "%NC_HID_ENABLE_VIDEO%"=="0" call :append_default_flag "--hid-no-video"
+if "%NC_HID_ENABLE_AUDIO%"=="0" call :append_default_flag "--hid-no-audio"
 if "%NC_HID_MUTED%"=="1" call :append_default_flag "--hid-muted"
 if "%NC_HID_AUTO_KEYFRAME_ON_DROP%"=="1" call :append_default_flag "--hid-auto-keyframe-on-drop"
 
-call :append_default_value "--airplay-name" "%NC_AIRPLAY_NAME%"
+if not "%NC_AIRPLAY_NAME%"=="" call :append_default_value "--airplay-name" "%NC_AIRPLAY_NAME%"
 if not "%NC_AIRPLAY_PIN%"=="" call :append_default_value "--airplay-pin" "%NC_AIRPLAY_PIN%"
 if not "%NC_AIRPLAY_PASSWORD%"=="" call :append_default_value "--airplay-password" "%NC_AIRPLAY_PASSWORD%"
 call :append_default_value "--airplay-video-sink" "%NC_AIRPLAY_VIDEO_SINK%"
@@ -275,6 +285,14 @@ echo.
 echo Notes:
 echo   Extra NearCast args are appended last and can override defaults above.
 echo   Edit the NC_* variables at the top of this file for a persistent profile.
+echo.
+echo Key defaults:
+echo   --source all --control-bind 127.0.0.1 --control-port 7020
+echo   --hid-provider axent-embedded --hid-media-delivery push
+echo   --hid-flow-mode conservative --hid-max-queue-latency-ms 500
+echo   --hid-catch-up-recovery-buffer-ms 20 --fps-cap 0
+echo   AirPlay name auto-generated as nearcast-XXXX using [0-9a-z] unless NC_AIRPLAY_NAME is set.
+echo   --airplay-video-sink d3d11videosink --airplay-debug
 echo.
 echo Examples:
 echo   Run-NearCast.bat -r

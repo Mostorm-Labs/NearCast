@@ -2,6 +2,10 @@
 
 #include <windows.h>
 
+#ifdef ERROR
+#undef ERROR
+#endif
+
 #include <memory>
 #include <string>
 
@@ -10,11 +14,11 @@
 
 class AirPlayReceiverHost;
 class CastSourceCoordinator;
-class HidAxtpRuntimeHost;
 class MainWindow;
 class IVideoPlayer;
 class IAudioPlayer;
 namespace nearcast::control { class ControlPlane; }
+namespace nearcast::sources { class INearCastSource; }
 
 enum class AppSourceMode {
     All,
@@ -28,10 +32,22 @@ enum class HidH264FeedMode {
     AnnexBAccessUnit,
 };
 
+enum class HidProviderMode {
+    AxentEmbedded,
+    LegacyUnavailable,
+};
+
 enum class HidFlowMode {
     Off,
     Conservative,
     Realtime,
+};
+
+enum class HidMediaDeliveryMode {
+    Push,
+    PushAsync,
+    Relay,
+    Auto,
 };
 
 enum class HidSilentAudioPolicy {
@@ -59,8 +75,9 @@ struct HidAppOptions {
     UINT32 maxReportsPerPoll = 32;
     UINT32 maxVideoFrames = 0;
     HidFlowMode flowMode = HidFlowMode::Conservative;
-    UINT32 maxQueueLatencyMs = 1000;
-    UINT32 catchUpRecoveryBufferMs = 30;
+    HidMediaDeliveryMode mediaDeliveryMode = HidMediaDeliveryMode::Push;
+    UINT32 maxQueueLatencyMs = 500;
+    UINT32 catchUpRecoveryBufferMs = 20;
     UINT32 timeoutMs = 5000;
     UINT32 websocketPort = 7010;
     UINT32 audioSampleRate = 48000;
@@ -77,6 +94,7 @@ struct HidAppOptions {
     bool mediaDiagnostics = false;
     bool autoKeyframeOnDrop = true;
     HidH264FeedMode h264FeedMode = HidH264FeedMode::StreamChunk;
+    HidProviderMode provider = HidProviderMode::AxentEmbedded;
 };
 
 struct AppOptions {
@@ -108,7 +126,7 @@ private:
     std::unique_ptr<IAudioPlayer> audioPlayer_;
     std::unique_ptr<CastSourceCoordinator> sourceCoordinator_;
     std::unique_ptr<nearcast::control::ControlPlane> controlPlane_;
-    std::unique_ptr<HidAxtpRuntimeHost> hidHost_;
+    std::unique_ptr<nearcast::sources::INearCastSource> hidSource_;
     std::unique_ptr<AirPlayReceiverHost> airPlayHost_;
     std::unique_ptr<MainWindow> mainWindow_;
     AppSourceMode sourceMode_ = AppSourceMode::All;

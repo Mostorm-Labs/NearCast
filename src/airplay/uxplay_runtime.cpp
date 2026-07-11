@@ -18,6 +18,7 @@ void uxplay_embedded_set_event_callback(
     UxPlayRuntimeOptions::EventCallback callback,
     void* userdata);
 void uxplay_embedded_stop_current_session(void);
+void uxplay_embedded_stop_current_session_with_discovery_refresh(void);
 void uxplay_embedded_raise_window_once(void);
 }
 
@@ -126,12 +127,16 @@ public:
         uxplay_embedded_set_log_callback(nullptr, nullptr);
     }
 
-    HRESULT StopCurrentSession()
+    HRESULT StopCurrentSession(bool refreshDiscovery)
     {
         if (!running_.load()) {
             return HRESULT_FROM_WIN32(ERROR_NOT_READY);
         }
-        uxplay_embedded_stop_current_session();
+        if (refreshDiscovery) {
+            uxplay_embedded_stop_current_session_with_discovery_refresh();
+        } else {
+            uxplay_embedded_stop_current_session();
+        }
         return S_OK;
     }
 
@@ -194,9 +199,9 @@ void UxPlayRuntime::Destroy()
     impl_->Destroy();
 }
 
-HRESULT UxPlayRuntime::StopCurrentSession()
+HRESULT UxPlayRuntime::StopCurrentSession(bool refreshDiscovery)
 {
-    return impl_->StopCurrentSession();
+    return impl_->StopCurrentSession(refreshDiscovery);
 }
 
 HRESULT UxPlayRuntime::RaiseWindowOnce()

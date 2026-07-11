@@ -63,3 +63,6 @@ Desktop.ini
 .idea/
 *.swp
 *.swo
+
+# Superpowers visual companion state
+.superpowers/

@@ -1296,7 +1296,7 @@ nearcast.exe --source airplay --airplay-ws-port 7011
 
 第一版默认策略：
 
-- `--airplay-name` 默认 `nearcast`。
+- 未指定 `--airplay-name` 时，每次启动自动生成 `nearcast-XXXX`（四位 `[0-9a-z]` 随机码）。
 - `--airplay-video-sink` 默认 `d3d11videosink`。
 - AirPlay runtime 在独立线程运行 RAOP、DNSSD 和 GStreamer loop。
 - 日志桥接到 nearcast `Log::Write`。

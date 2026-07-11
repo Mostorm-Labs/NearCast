@@ -3458,7 +3458,7 @@ struct HidAxtpRuntimeHost::Impl {
         status << "queue: " << coreStats.currentVideoQueueFrames << " frames, "
                << coreStats.currentVideoQueueBytes << " bytes"
                << " maxFrames: " << coreStats.maxVideoQueueFrames
-               << " last v/a age: " << coreStats.lastVideoAgeMs << "/" << coreStats.lastAudioAgeMs
+               << " age v/a: " << coreStats.lastVideoAgeMs << "/" << coreStats.lastAudioAgeMs
                << " ms\n";
         if (coreStats.hasLatestPacketAvDelta) {
             status << "latest a/v cursor delta: " << coreStats.latestPacketAvDeltaUs << " us\n";

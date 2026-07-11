@@ -34,7 +34,7 @@ public:
     HRESULT Start(const UxPlayRuntimeOptions& options);
     int Join();
     void Destroy();
-    HRESULT StopCurrentSession();
+    HRESULT StopCurrentSession(bool refreshDiscovery = false);
     HRESULT RaiseWindowOnce();
     bool Running() const;
     int ExitCode() const;

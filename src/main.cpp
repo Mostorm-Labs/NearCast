@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <exception>
 #include <intrin.h>
+#include <random>
 #include <string>
 
 namespace {
@@ -126,6 +127,67 @@ const wchar_t* HidFlowModeName(HidFlowMode mode)
     }
 }
 
+HidMediaDeliveryMode ParseHidMediaDeliveryModeOrKeep(const std::wstring& value, HidMediaDeliveryMode current)
+{
+    if (value == L"push") {
+        return HidMediaDeliveryMode::Push;
+    }
+    if (value == L"push-async") {
+        return HidMediaDeliveryMode::PushAsync;
+    }
+    if (value == L"relay") {
+        return HidMediaDeliveryMode::Relay;
+    }
+    if (value == L"auto") {
+        return HidMediaDeliveryMode::Auto;
+    }
+
+    Log::Write(L"Unknown --hid-media-delivery value ignored: %s", value.c_str());
+    return current;
+}
+
+const wchar_t* HidMediaDeliveryModeName(HidMediaDeliveryMode mode)
+{
+    switch (mode) {
+    case HidMediaDeliveryMode::Push:
+        return L"push";
+    case HidMediaDeliveryMode::PushAsync:
+        return L"push-async";
+    case HidMediaDeliveryMode::Relay:
+        return L"relay";
+    case HidMediaDeliveryMode::Auto:
+        return L"auto";
+    default:
+        return L"push";
+    }
+}
+
+const wchar_t* HidProviderModeName(HidProviderMode provider)
+{
+    switch (provider) {
+    case HidProviderMode::AxentEmbedded:
+        return L"axent-embedded";
+    case HidProviderMode::LegacyUnavailable:
+        return L"legacy-unavailable";
+    default:
+        return L"axent-embedded";
+    }
+}
+
+HidProviderMode ParseHidProviderModeOrKeep(const std::wstring& value, HidProviderMode current)
+{
+    if (value == L"legacy") {
+        Log::Write(L"Legacy HID provider is unavailable/removed; using Axent embedded HID provider.");
+        return HidProviderMode::AxentEmbedded;
+    }
+    if (value == L"axent" || value == L"axent-embedded") {
+        return HidProviderMode::AxentEmbedded;
+    }
+
+    Log::Write(L"Unknown --hid-provider value ignored: %s", value.c_str());
+    return current;
+}
+
 const wchar_t* HidSilentAudioPolicyName(HidSilentAudioPolicy policy)
 {
     switch (policy) {
@@ -207,19 +269,8 @@ bool WriteTextToHandle(HANDLE handle, const std::wstring& text)
     return WriteFile(handle, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr) != FALSE;
 }
 
-void PrintVersionAndExit()
+void PrintTextAndExit(const std::wstring& text)
 {
-    std::wstring text;
-    text += L"nearcast ";
-    text += NEARCAST_VERSION;
-    text += L"\r\n";
-    text += L"git: ";
-    text += NEARCAST_GIT_SHA;
-    text += L"\r\n";
-    text += L"built: ";
-    text += NEARCAST_BUILD_TIME_UTC;
-    text += L"\r\n";
-
     HANDLE stdoutHandle = GetStdHandle(STD_OUTPUT_HANDLE);
     if (WriteTextToHandle(stdoutHandle, text)) {
         return;
@@ -233,6 +284,118 @@ void PrintVersionAndExit()
     }
 
     OutputDebugStringW(text.c_str());
+}
+
+void PrintVersionAndExit()
+{
+    std::wstring text;
+    text += L"nearcast ";
+    text += NEARCAST_VERSION;
+    text += L"\r\n";
+    text += L"git: ";
+    text += NEARCAST_GIT_SHA;
+    text += L"\r\n";
+    text += L"built: ";
+    text += NEARCAST_BUILD_TIME_UTC;
+    text += L"\r\n";
+
+    PrintTextAndExit(text);
+}
+
+void PrintHelpAndExit()
+{
+    std::wstring text;
+    text += L"nearcast ";
+    text += NEARCAST_VERSION;
+    text += LR"(
+
+Usage:
+  nearcast.exe [options]
+
+General:
+  --help, -h, /?                         Show this help text.
+  --version                              Print build version and exit.
+  --log                                  Enable UTF-8 file logging.
+  --source all|hid|airplay|uvc           Select receiver source. Default: all (HID + AirPlay; UVC is explicit).
+  --debug                                Show HID debug UI and raise diagnostic log level.
+  --no-overlay                           Disable on-screen overlay controls.
+
+Control plane:
+  --control-bind <addr|local|lan|any>    Bind WebSocket control plane. Default: 127.0.0.1.
+  --control-lan                          Shortcut for --control-bind 0.0.0.0.
+  --control-port <0..65535>              Control plane port. Default: 7020.
+
+UVC/UAC legacy diagnostics:
+  --uvc-match <text>                     Match UVC video device by name substring.
+  --uac-match <text>                     Match UAC audio device by name substring.
+  --video-backend capture|source-reader|self-test
+  --video-format auto|h264
+  --video-fps <0..240>
+  --preview-sink default|add-stream|rgb32
+
+HID device selection:
+  --hid-provider axent|axent-embedded|legacy
+                                          Select HID provider. legacy is accepted for compatibility but maps to Axent.
+  --hid-path <path>, --path <path>
+  --hid-serial <serial>
+  --hid-vid <hex|dec>, --vid <hex|dec>
+  --hid-pid <hex|dec>, --pid <hex|dec>
+  --hid-usage-page <hex|dec>, --hid-usagepage <hex|dec>, --usage-page <hex|dec>, --usagepage <hex|dec>
+  --hid-usage <hex|dec>, --usage <hex|dec>
+  --hid-report-id <0..255>
+  --hid-input-report-size <0..65535>
+  --hid-output-report-size <0..65535>
+  --hid-read-buffer-size <0..1048576>
+  --hid-max-reports-per-poll <0..4096>
+  --hid-timeout-ms <0..60000>
+  --hid-dump-dir <dir>, --dump-dir <dir>
+  --hid-debug                             Select default debug VID/PID/usage page.
+
+HID media and flow:
+  --fps-cap <0..240>, --hid-fps-cap <0..240>
+                                          HID render FPS cap. 0 means uncapped. Default: 0.
+  --hid-flow-mode off|conservative|realtime
+                                          Default: conservative.
+  --hid-media-delivery push|push-async|relay|auto
+                                          Default: push.
+  --hid-max-video-frames <0..4096>        Explicit MediaCore video frame guard. Default: 0 (auto-derived guard).
+  --hid-max-queue-latency-ms <0..60000>   Realtime catch-up latency budget. Default: 500.
+  --hid-catch-up-trigger-ms <0..60000>    Compatibility alias for --hid-max-queue-latency-ms.
+  --hid-catch-up-recovery-buffer-ms <0..5000>
+                                          Decoder/presenter recovery buffer after catch-up. Default: 20.
+  --hid-silent-audio-policy observe|recover
+  --hid-av-sync-mode independent|audio-master
+  --hid-h264-feed-mode stream-chunk|annexb-access-unit
+  --hid-media-diagnostics                 Enable detailed HID media diagnostics.
+  --hid-auto-keyframe-on-drop
+  --hid-no-auto-keyframe-on-drop
+
+HID audio/video:
+  --hid-no-video
+  --hid-no-audio
+  --hid-muted
+  --hid-unmuted
+  --hid-audio-sample-rate <0..384000>     Default: 48000.
+  --hid-audio-channels <0..16>            Default: 1.
+  --hid-audio-delay-ms <0..1000>          Receiver audio playback delay. Default: 0.
+  --hid-ws-port <0..65535>                Legacy HID AXTP media bridge port. Default: 7010.
+
+AirPlay:
+  --airplay-name <name>                   Receiver display name. Default: nearcast-XXXX using [0-9a-z].
+  --airplay-pin <1234>                    Compatibility PIN, mapped to UxPlay password mode.
+  --airplay-password <1234>               Fixed UxPlay password. Mutually exclusive with --airplay-pin.
+  --airplay-no-audio
+  --airplay-video-sink <sink>             Default: d3d11videosink.
+  --airplay-ws-port <0..65535>            Embedded UxPlay control/WebSocket port.
+  --airplay-debug                         Enable UxPlay/GStreamer diagnostics.
+  --airplay-trace-packets                 Enable packet-level AirPlay trace; noisy.
+
+Notes:
+  Unknown arguments are logged and ignored. Numeric HID fields accept decimal or 0x-prefixed hex.
+  Runtime HID flow/audio/window controls are also available through the WebSocket ControlPlane.
+)";
+
+    PrintTextAndExit(text);
 }
 
 std::wstring ModuleFileName()
@@ -435,6 +598,28 @@ const wchar_t* SetText(const std::wstring& value)
     return value.empty() ? L"not-set" : L"set";
 }
 
+std::wstring GenerateDefaultAirPlayName()
+{
+    constexpr wchar_t kAlphabet[] = L"0123456789abcdefghijklmnopqrstuvwxyz";
+    constexpr unsigned int kAlphabetLength = ARRAYSIZE(kAlphabet) - 1;
+    std::wstring suffix;
+    suffix.reserve(4);
+    try {
+        std::random_device randomDevice;
+        std::uniform_int_distribution<unsigned int> distribution(0, kAlphabetLength - 1);
+        for (int i = 0; i < 4; ++i) {
+            suffix.push_back(kAlphabet[distribution(randomDevice)]);
+        }
+    } catch (const std::exception&) {
+        ULONGLONG state = GetTickCount64() ^ static_cast<ULONGLONG>(GetCurrentProcessId());
+        for (int i = 0; i < 4; ++i) {
+            state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+            suffix.push_back(kAlphabet[(state >> 32) % kAlphabetLength]);
+        }
+    }
+    return L"nearcast-" + suffix;
+}
+
 AppOptions ParseCommandLine()
 {
     AppOptions options;
@@ -518,6 +703,8 @@ AppOptions ParseCommandLine()
             options.hid.serial = argv[++i];
         } else if ((arg == L"--hid-dump-dir" || arg == L"--dump-dir") && i + 1 < argc) {
             options.hid.dumpDir = argv[++i];
+        } else if (arg == L"--hid-provider" && i + 1 < argc) {
+            options.hid.provider = ParseHidProviderModeOrKeep(argv[++i], options.hid.provider);
         } else if ((arg == L"--hid-vid" || arg == L"--vid") && i + 1 < argc) {
             options.hid.vid = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.vid, 0xFFFF);
         } else if ((arg == L"--hid-pid" || arg == L"--pid") && i + 1 < argc) {
@@ -542,6 +729,9 @@ AppOptions ParseCommandLine()
             options.hid.maxVideoFrames = ParseUInt32OrKeep(L"--hid-max-video-frames", argv[++i], options.hid.maxVideoFrames, 4096);
         } else if (arg == L"--hid-flow-mode" && i + 1 < argc) {
             options.hid.flowMode = ParseHidFlowModeOrKeep(argv[++i], options.hid.flowMode);
+        } else if (arg == L"--hid-media-delivery" && i + 1 < argc) {
+            options.hid.mediaDeliveryMode =
+                ParseHidMediaDeliveryModeOrKeep(argv[++i], options.hid.mediaDeliveryMode);
         } else if (arg == L"--hid-max-queue-latency-ms" && i + 1 < argc) {
             options.hid.maxQueueLatencyMs = ParseUInt32OrKeep(L"--hid-max-queue-latency-ms", argv[++i], options.hid.maxQueueLatencyMs, 60000);
         } else if (arg == L"--hid-catch-up-trigger-ms" && i + 1 < argc) {
@@ -617,6 +807,11 @@ AppOptions ParseCommandLine()
     }
 
     LocalFree(argv);
+    if (options.airplay.name.empty()) {
+        options.airplay.name = GenerateDefaultAirPlayName();
+        Log::Write(L"AirPlay name not specified; generated receiver name '%s'.",
+            options.airplay.name.c_str());
+    }
     return options;
 }
 
@@ -624,6 +819,11 @@ AppOptions ParseCommandLine()
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
+    if (CommandLineHasFlag(L"--help") || CommandLineHasFlag(L"-h") || CommandLineHasFlag(L"/?")) {
+        PrintHelpAndExit();
+        return 0;
+    }
+
     if (CommandLineHasFlag(L"--version")) {
         PrintVersionAndExit();
         return 0;
@@ -711,7 +911,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+            HidProviderModeName(options.hid.provider),
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),
@@ -726,6 +927,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.maxReportsPerPoll,
             options.hid.maxVideoFrames,
             HidFlowModeName(options.hid.flowMode),
+            HidMediaDeliveryModeName(options.hid.mediaDeliveryMode),
             options.hid.maxQueueLatencyMs,
             options.hid.catchUpRecoveryBufferMs,
             options.hid.timeoutMs,

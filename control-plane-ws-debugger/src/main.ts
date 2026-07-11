@@ -165,17 +165,19 @@ export const requestTemplates: RequestTemplate[] = [
     method: "cast.setAudio",
     title: "Enable audio",
     group: "Audio",
-    description: "Set the audio enabled flag.",
+    description: "Probe the currently unsupported audio enable setter.",
     icon: "audio",
-    params: { enabled: true }
+    params: { enabled: true },
+    caution: "Expected to return NotSupported until runtime audio enable control is wired."
   },
   {
     method: "cast.setMuted",
     title: "Mute",
     group: "Audio",
-    description: "Set muted state.",
+    description: "Probe the currently unsupported mute setter.",
     icon: "audio",
-    params: { muted: true }
+    params: { muted: true },
+    caution: "Expected to return NotSupported until runtime mute control is wired."
   },
   {
     method: "cast.setAudioDelay",
@@ -198,18 +200,19 @@ export const requestTemplates: RequestTemplate[] = [
     method: "cast.setPinCodeConfig",
     title: "Enable PIN",
     group: "PIN",
-    description: "Set PIN options supported by the runtime.",
+    description: "Probe the currently unsupported PIN policy setter.",
     icon: "shield",
-    params: { enabled: true }
+    params: { enabled: true },
+    caution: "Expected to return NotSupported until AirPlay PIN policy control is wired."
   },
   {
     method: "cast.setPinCode",
     title: "Set PIN",
     group: "PIN",
-    description: "Write a concrete PIN code.",
+    description: "Probe the currently unsupported concrete PIN setter.",
     icon: "shield",
     params: { pinCode: "1234" },
-    caution: "Contains sensitive debug input."
+    caution: "Expected to return NotSupported; contains sensitive debug input."
   },
   {
     method: "cast.getWindowState",
@@ -221,36 +224,54 @@ export const requestTemplates: RequestTemplate[] = [
   },
   {
     method: "cast.setWindowState",
-    title: "Normal window",
+    title: "Raise HID window",
     group: "Window",
-    description: "Request normal window mode.",
+    description: "Ask HID rendering to raise the current window once.",
     icon: "maximize",
-    params: { mode: "normal" }
+    params: { source: "hid", alwaysOnTop: true },
+    caution: "One-shot raise request; it does not enable persistent always-on-top."
   },
   {
     method: "cast.getBackendStatus",
-    title: "Backend",
+    title: "HID backend",
     group: "Backend",
-    description: "Read backend state for HID or AirPlay.",
+    description: "Read HID backend state.",
     icon: "plug",
-    params: {}
+    params: { source: "hid" }
+  },
+  {
+    method: "cast.getBackendStatus",
+    title: "AirPlay backend",
+    group: "Backend",
+    description: "Read AirPlay backend state.",
+    icon: "plug",
+    params: { source: "airplay" }
   },
   {
     method: "cast.restartBackend",
     title: "Restart backend",
     group: "Backend",
-    description: "Ask the backend to restart.",
+    description: "Probe the currently unsupported backend restart setter.",
     icon: "refresh",
-    params: {},
-    caution: "May end or disrupt active receiver work."
+    params: { source: "airplay" },
+    caution: "Expected to return NotSupported until backend restart control is wired."
   },
   {
     method: "cast.getFlowControlState",
-    title: "Flow control",
+    title: "HID flow",
     group: "Flow",
-    description: "Read render cap, queue, and low-latency policy state.",
+    description: "Read HID render cap, queue, and low-latency policy state.",
     icon: "gauge",
     params: { source: "hid" }
+  },
+  {
+    method: "cast.getFlowControlState",
+    title: "AirPlay flow",
+    group: "Flow",
+    description: "Read AirPlay flow snapshot.",
+    icon: "gauge",
+    params: { source: "airplay" },
+    caution: "Snapshot only; AirPlay flow policy setters are not supported."
   },
   {
     method: "cast.setRenderFps",
@@ -272,7 +293,6 @@ export const requestTemplates: RequestTemplate[] = [
       targetRenderFps: 0,
       videoQueueLimitFrames: 16,
       maxQueueLatencyMs: 500,
-      catchUpTriggerMs: 900,
       catchUpRecoveryBufferMs: 20
     }
   }

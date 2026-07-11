@@ -14,6 +14,11 @@ NearCast 是一个 Windows 原生投屏接收端工程。当前主线目标是�
 
 不传 `--source` 时，NearCast 会启动当前构建中可用的生产 receiver：HID 加上已编译并可用的 AirPlay。UVC 不会作为默认入口自动启动。
 
+NearCast 把 HID/AXTP 的连接管理交给 `third_party/axent`。Axent 负责提供
+`axtp-cpp-runtime` 以及 HID/WebSocket concrete transport target，NearCast 只消费
+`axent::libaxent` 和 Axent 带入的 AXTP API target。NearCast 顶层不再重复跟踪
+`axtp-cpp-runtime`、`hidapi` 或 `IXWebSocket`。
+
 ## 快速运行
 
 现场最推荐使用发布页里的独立 `NearCast-vX.Y.Z-script-tools.zip`。把它解压到普通工具目录后，可直接在该目录运行：
@@ -59,6 +64,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.p
 - `--airplay-debug` 打开 AirPlay/UxPlay/GStreamer 诊断日志。
 - `--fps-cap 0` 取消 HID present FPS cap，方便判断是否被渲染限速影响。
 - `--airplay-name "nearcast"` 固定 AirPlay 广播名称，方便搜索和复现。
+- 未指定 `--airplay-name` 时，每次启动自动生成 `nearcast-XXXX`（四位 `[0-9a-z]` 随机码）。
 
 更完整的启动参数说明见 [docs/RELEASE_OPT_IN_OPTIONS.md](docs/RELEASE_OPT_IN_OPTIONS.md)。发布包会把这份文档复制为根目录下的 `OPT_IN_OPTIONS.md`。
 
@@ -116,6 +122,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.p
 .\build\Release\nearcast.exe --source uvc --video-backend self-test
 ```
 
+Axent embedded HID provider:
+
+```powershell
+.\build\Release\nearcast.exe --source hid --hid-provider axent-embedded --log
+```
+
+This provider links `libaxent` in-process and is the default HID path. Axent owns the AXTP HID stream and publishes encoded media frames to NearCast's `MediaCore`. The legacy HID runtime source remains in the repository for rollback reference, but it is no longer compiled into the production `nearcast` target. A Windows hardware smoke must still pass before this replacement is treated as fully validated for release.
+
 ## HID Realtime Flow Control
 
 HID 当前默认启用 `conservative` realtime flow-control，用来避免长时间投屏后视频队列或 HID report 队列持续积压，导致延迟越来越大且不可恢复。
@@ -125,8 +139,8 @@ HID 当前默认启用 `conservative` realtime flow-control，用来避免长时
 ```text
 mode=conservative
 maxVideoFrames=0
-maxQueueLatencyMs=1000
-catchUpRecoveryBufferMs=30
+maxQueueLatencyMs=500
+catchUpRecoveryBufferMs=20
 hidDrainMode=adaptive
 audioOverflowMode=drop-and-summarize
 ```
@@ -137,9 +151,13 @@ audioOverflowMode=drop-and-summarize
 .\nearcast.exe --hid-flow-mode off
 .\nearcast.exe --hid-flow-mode conservative
 .\nearcast.exe --hid-flow-mode realtime
+.\nearcast.exe --hid-media-delivery push
+.\nearcast.exe --hid-media-delivery push-async
+.\nearcast.exe --hid-media-delivery relay
+.\nearcast.exe --hid-media-delivery auto
 .\nearcast.exe --hid-max-video-frames 16
-.\nearcast.exe --hid-max-queue-latency-ms 1000
-.\nearcast.exe --hid-catch-up-recovery-buffer-ms 30
+.\nearcast.exe --hid-max-queue-latency-ms 500
+.\nearcast.exe --hid-catch-up-recovery-buffer-ms 20
 .\nearcast.exe --hid-audio-delay-ms 0
 .\nearcast.exe --hid-audio-delay-ms 250
 ```

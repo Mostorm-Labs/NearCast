@@ -5,7 +5,7 @@
 #include <string>
 
 struct AirPlayAppOptions {
-    std::wstring name = L"nearcast";
+    std::wstring name;
     std::wstring pin;
     std::wstring password;
     std::wstring videoSink = L"d3d11videosink";

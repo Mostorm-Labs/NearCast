@@ -58,8 +58,38 @@ Assert-FileContains `
 
 Assert-FileContains `
     -Path $cmakeLists `
-    -Pattern 'NearCast expects Axent to provide concrete AXTP transport targets' `
-    -Message "NearCast must verify Axent provides concrete transport targets."
+    -Pattern 'NearCast expected Axent to provide its AXTP control endpoint' `
+    -Message "NearCast must require the Axent-owned AXTP control endpoint."
+
+Assert-FileContains `
+    -Path $cmakeLists `
+    -Pattern 'axent::axtp_control_endpoint' `
+    -Message "NearCast production and characterization targets must link the Axent control endpoint."
+
+Assert-FileContains `
+    -Path $cmakeLists `
+    -Pattern 'NearCast expects Axent to provide its concrete HID transport target' `
+    -Message "NearCast must verify Axent provides the concrete HID transport used by its media source."
+
+Assert-FileDoesNotContain `
+    -Path $cmakeLists `
+    -Pattern 'axtp_json_rpc|axtp::transport_websocket_ix' `
+    -Message "NearCast CMake must not link cpp-runtime JSON-RPC or WebSocket control targets directly."
+
+foreach ($controlSource in @(
+        "src/control/ControlPlane.h",
+        "src/control/ControlPlane.cpp"
+    )) {
+    Assert-FileDoesNotContain `
+        -Path (Join-Path $RepoRoot $controlSource) `
+        -Pattern 'axtp::|core/runtime|json_rpc|transports/websocket' `
+        -Message "NearCast ControlPlane must use Axent contracts instead of cpp-runtime types: $controlSource"
+}
+
+Assert-FileDoesNotContain `
+    -Path (Join-Path $RepoRoot "src/App.cpp") `
+    -Pattern 'axtp::ErrorCode|axtp_ids_generated' `
+    -Message "NearCast product control handlers must return Axent control status values."
 
 Assert-FileDoesNotContain `
     -Path $cmakeLists `

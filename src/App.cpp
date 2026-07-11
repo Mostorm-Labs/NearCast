@@ -1119,6 +1119,8 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
     };
 
     auto startControlPlane = [&]() -> void {
+        using ControlStatus = nearcast::control::ControlStatus;
+
         if (controlPlane_) {
             return;
         }
@@ -1260,11 +1262,11 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             }
             status["backends"] = std::move(backends);
             status["activeProtocol"] = SourceName(activeSource());
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Success, std::move(status)};
+            return nearcast::control::ControlPlaneResult{ControlStatus::success(), std::move(status)};
         };
         services.getSession = [requestedSource, getSessionResult](const nlohmann::json& params) {
             return nearcast::control::ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 getSessionResult(requestedSource(params), params.value("includeSensitive", false)),
             };
         };
@@ -1273,7 +1275,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             if (target == CastSource::Hid && hidSource_) {
                 const nlohmann::json raw = hidSource_->StopSessionFromControl(params);
                 return nearcast::control::ControlPlaneResult{
-                    axtp::ErrorCode::Success,
+                    ControlStatus::success(),
                     {
                         {"accepted", JsonBool(raw, "accepted", false)},
                         {"receiverPhase", JsonBool(raw, "accepted", false) ? "stopping" : "idle"},
@@ -1283,7 +1285,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             if (target == CastSource::AirPlay && airPlayHost_) {
                 const nlohmann::json raw = airPlayHost_->StopSessionFromControl(params);
                 return nearcast::control::ControlPlaneResult{
-                    axtp::ErrorCode::Success,
+                    ControlStatus::success(),
                     {
                         {"accepted", JsonBool(raw, "accepted", false)},
                         {"receiverPhase", JsonBool(raw, "accepted", false) ? "stopping" : "idle"},
@@ -1291,7 +1293,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 };
             }
             return nearcast::control::ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 {
                     {"accepted", false},
                     {"receiverPhase", "idle"},
@@ -1300,11 +1302,11 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         };
         services.getAirPlayName = [this, backendForSource](const nlohmann::json&) {
             if (!airPlayHost_) {
-                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+                return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
             }
             const nlohmann::json backend = backendForSource(CastSource::AirPlay);
             return nearcast::control::ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 {
                     {"displayName", JsonValueOrNull(backend, "displayName")},
                     {"publishState", PublishStateFromBackend(backend)},
@@ -1313,18 +1315,18 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         };
         services.setAirPlayName = [this](const nlohmann::json& params) {
             if (!airPlayHost_) {
-                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+                return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
             }
             const nlohmann::json raw = airPlayHost_->SetAirPlayNameFromControl(params);
             if (!JsonBool(raw, "accepted", true)) {
                 const std::string publishState = JsonString(raw, "publishState", "failed");
-                const axtp::ErrorCode code = publishState == "busy"
-                    ? axtp::ErrorCode::Busy
-                    : (publishState == "timeout" ? axtp::ErrorCode::Timeout : axtp::ErrorCode::InternalError);
+                const ControlStatus code = publishState == "busy"
+                    ? ControlStatus::busy()
+                    : (publishState == "timeout" ? ControlStatus::timeout() : ControlStatus::internal_error());
                 return nearcast::control::ControlPlaneResult{code, nlohmann::json::object()};
             }
             return nearcast::control::ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 {
                     {"displayName", JsonValueOrNull(raw, "displayName")},
                     {"publishState", JsonString(raw, "publishState", "published")},
@@ -1333,15 +1335,15 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         };
         services.getAudio = [requestedSource, snapshotForSource](const nlohmann::json& params) {
             return nearcast::control::ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 NormalizeAudioState(ObjectSection(snapshotForSource(requestedSource(params), false), "audio")),
             };
         };
         services.setAudio = [](const nlohmann::json&) {
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+            return nearcast::control::ControlPlaneResult{ControlStatus::not_supported(), nlohmann::json::object()};
         };
         services.setMuted = [](const nlohmann::json&) {
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+            return nearcast::control::ControlPlaneResult{ControlStatus::not_supported(), nlohmann::json::object()};
         };
         services.setAudioDelay = [this, requestedSource](const nlohmann::json& params) {
             const CastSource target = requestedSource(params);
@@ -1349,42 +1351,43 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 const nlohmann::json raw = hidSource_->SetAudioDelayFromControl(params);
                 if (!JsonBool(raw, "accepted", false)) {
                     return nearcast::control::ControlPlaneResult{
-                        static_cast<axtp::ErrorCode>(raw.value("statusCode",
-                            static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument))),
+                        ControlStatus::from_protocol_code(raw.value(
+                            "statusCode",
+                            ControlStatus::invalid_argument().code)),
                         nlohmann::json::object(),
                     };
                 }
                 return nearcast::control::ControlPlaneResult{
-                    axtp::ErrorCode::Success,
+                    ControlStatus::success(),
                     NormalizeAudioState(raw),
                 };
             }
             if (target == CastSource::AirPlay && airPlayHost_) {
                 return nearcast::control::ControlPlaneResult{
-                    axtp::ErrorCode::NotSupported,
+                    ControlStatus::not_supported(),
                     nlohmann::json{{"notApplicable", true}, {"source", "airplay"}},
                 };
             }
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+            return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
         };
         services.getPinCodeConfig = [this](const nlohmann::json& params) {
             if (!airPlayHost_) {
-                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+                return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
             }
             return nearcast::control::ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 NormalizePinCodeConfig(airPlayHost_->PinCodeConfig(params.value("includeSensitive", false))),
             };
         };
         services.setPinCodeConfig = [](const nlohmann::json&) {
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+            return nearcast::control::ControlPlaneResult{ControlStatus::not_supported(), nlohmann::json::object()};
         };
         services.setPinCode = [](const nlohmann::json&) {
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+            return nearcast::control::ControlPlaneResult{ControlStatus::not_supported(), nlohmann::json::object()};
         };
         services.getWindowState = [requestedSource, snapshotForSource](const nlohmann::json& params) {
             return nearcast::control::ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 NormalizeWindowState(ObjectSection(snapshotForSource(requestedSource(params), false), "window")),
             };
         };
@@ -1396,14 +1399,15 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             } else if (target == CastSource::AirPlay && airPlayHost_) {
                 raw = airPlayHost_->SetWindowStateFromControl(params);
             } else if (target == CastSource::AirPlay || target == CastSource::Hid) {
-                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+                return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
             } else {
-                return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+                return nearcast::control::ControlPlaneResult{ControlStatus::not_supported(), nlohmann::json::object()};
             }
             if (!JsonBool(raw, "accepted", false)) {
                 return nearcast::control::ControlPlaneResult{
-                    static_cast<axtp::ErrorCode>(raw.value("statusCode",
-                        static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument))),
+                    ControlStatus::from_protocol_code(raw.value(
+                        "statusCode",
+                        ControlStatus::invalid_argument().code)),
                     nlohmann::json::object(),
                 };
             }
@@ -1419,22 +1423,22 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                     });
             }
             return nearcast::control::ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 std::move(state),
             };
         };
         services.getBackendStatus = [requestedSource, backendForSource](const nlohmann::json& params) {
             return nearcast::control::ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 backendForSource(requestedSource(params)),
             };
         };
         services.restartBackend = [](const nlohmann::json&) {
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::NotSupported, nlohmann::json::object()};
+            return nearcast::control::ControlPlaneResult{ControlStatus::not_supported(), nlohmann::json::object()};
         };
         services.getFlowControlState = [requestedSource, flowForSource](const nlohmann::json& params) {
             return nearcast::control::ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 flowForSource(requestedSource(params)),
             };
         };
@@ -1444,23 +1448,24 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 const nlohmann::json raw = hidSource_->SetRenderFpsFromControl(params);
                 if (!JsonBool(raw, "accepted", false)) {
                     return nearcast::control::ControlPlaneResult{
-                        static_cast<axtp::ErrorCode>(raw.value("statusCode",
-                            static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument))),
+                        ControlStatus::from_protocol_code(raw.value(
+                            "statusCode",
+                            ControlStatus::invalid_argument().code)),
                         nlohmann::json::object(),
                     };
                 }
                 return nearcast::control::ControlPlaneResult{
-                    axtp::ErrorCode::Success,
+                    ControlStatus::success(),
                     NormalizeFlowControlState(raw),
                 };
             }
             if (target == CastSource::AirPlay && airPlayHost_) {
                 return nearcast::control::ControlPlaneResult{
-                    axtp::ErrorCode::NotSupported,
+                    ControlStatus::not_supported(),
                     nlohmann::json::object(),
                 };
             }
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+            return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
         };
         services.setFlowPolicy = [this, requestedSource](const nlohmann::json& params) {
             const CastSource target = requestedSource(params);
@@ -1468,23 +1473,24 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 const nlohmann::json raw = hidSource_->SetFlowPolicyFromControl(params);
                 if (!JsonBool(raw, "accepted", false)) {
                     return nearcast::control::ControlPlaneResult{
-                        static_cast<axtp::ErrorCode>(raw.value("statusCode",
-                            static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument))),
+                        ControlStatus::from_protocol_code(raw.value(
+                            "statusCode",
+                            ControlStatus::invalid_argument().code)),
                         nlohmann::json::object(),
                     };
                 }
                 return nearcast::control::ControlPlaneResult{
-                    axtp::ErrorCode::Success,
+                    ControlStatus::success(),
                     NormalizeFlowControlState(raw),
                 };
             }
             if (target == CastSource::AirPlay && airPlayHost_) {
                 return nearcast::control::ControlPlaneResult{
-                    axtp::ErrorCode::NotSupported,
+                    ControlStatus::not_supported(),
                     nlohmann::json{{"notApplicable", true}, {"source", "airplay"}},
                 };
             }
-            return nearcast::control::ControlPlaneResult{axtp::ErrorCode::Unavailable, nlohmann::json::object()};
+            return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
         };
 
         LOG_IF_FAILED(

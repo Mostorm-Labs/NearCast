@@ -73,11 +73,14 @@ add_subdirectory(third_party/axent EXCLUDE_FROM_ALL)
 if(NOT TARGET axent::libaxent)
     message(FATAL_ERROR "NearCast expected axent::libaxent after adding third_party/axent.")
 endif()
+if(NOT TARGET axent::axtp_control_endpoint)
+    message(FATAL_ERROR "NearCast expected Axent to provide its AXTP control endpoint.")
+endif()
 if(NOT TARGET axtp::sdk OR NOT TARGET axtp::media_profile)
     message(FATAL_ERROR "NearCast expects Axent to provide cpp-runtime AXTP API targets.")
 endif()
-if(NOT TARGET axtp::transport_hidapi OR NOT TARGET axtp::transport_websocket_ix)
-    message(FATAL_ERROR "NearCast expects Axent to provide concrete AXTP transport targets.")
+if(NOT TARGET axtp::transport_hidapi)
+    message(FATAL_ERROR "NearCast expects Axent to provide its concrete HID transport target.")
 endif()
 
 set(NEARCAST_ENABLE_AIRPLAY_UXPLAY "AUTO" CACHE STRING "Build the in-process UxPlay AirPlay receiver integration: AUTO, ON, or OFF.")
@@ -406,10 +409,9 @@ target_include_directories(nearcast PRIVATE
 
 target_link_libraries(nearcast PRIVATE
     axtp_sdk
-    axtp_json_rpc
-    axtp::transport_websocket_ix
     axtp_stream
     axtp_media_profile
+    axent::axtp_control_endpoint
     mfplat
     mf
     mfreadwrite
@@ -659,11 +661,42 @@ target_compile_definitions(ControlPlaneBrokerTest PRIVATE
     NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}"
 )
 target_link_libraries(ControlPlaneBrokerTest PRIVATE
-    axtp_sdk
-    axtp_json_rpc
-    axtp::transport_websocket_ix
+    axent::axtp_control_endpoint
     user32
     iphlpapi
 )
 
 add_test(NAME ControlPlaneBrokerTest COMMAND ControlPlaneBrokerTest)
+
+add_executable(ControlPlaneWebSocketCharacterizationTest
+    tests/control_plane_websocket_characterization_test.cpp
+    src/control/ControlPlane.cpp
+    src/Log.cpp
+)
+
+target_compile_features(ControlPlaneWebSocketCharacterizationTest PRIVATE cxx_std_17)
+target_include_directories(ControlPlaneWebSocketCharacterizationTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(ControlPlaneWebSocketCharacterizationTest PRIVATE
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    NEARCAST_VERSION=L"${NEARCAST_VERSION}"
+    NEARCAST_GIT_SHA=L"${NEARCAST_GIT_SHA}"
+    NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}"
+)
+target_link_libraries(ControlPlaneWebSocketCharacterizationTest PRIVATE
+    axent::axtp_control_endpoint
+    ixwebsocket::ixwebsocket
+    user32
+    iphlpapi
+)
+
+add_test(
+    NAME ControlPlaneWebSocketCharacterizationTest
+    COMMAND ControlPlaneWebSocketCharacterizationTest
+)

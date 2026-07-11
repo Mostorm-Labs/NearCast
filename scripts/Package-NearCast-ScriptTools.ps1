@@ -228,11 +228,14 @@ NearCast arguments. Important defaults:
 --hid-h264-feed-mode stream-chunk
 --hid-muted
 --hid-auto-keyframe-on-drop
---airplay-name nearcast
 --airplay-video-sink d3d11videosink
 --airplay-ws-port 0
 --airplay-debug
 ```
+
+When `NC_AIRPLAY_NAME` is empty (the default), the launcher omits
+`--airplay-name` and NearCast generates `nearcast-XXXX` from `[0-9a-z]` for that process.
+Set `NC_AIRPLAY_NAME` or pass `--airplay-name` to use a fixed name.
 
 To persistently change this profile, edit the `NC_*` variables near the top of
 `Run-NearCast.bat`. To make a one-off override, append the NearCast CLI option

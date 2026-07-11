@@ -36,6 +36,9 @@ constexpr auto kAutoKeyFrameMinInterval = std::chrono::seconds(3);
 constexpr auto kAutoKeyFrameFailureBackoff = std::chrono::seconds(10);
 constexpr auto kAutoKeyFrameMinMissingAge = std::chrono::seconds(3);
 constexpr auto kHotplugArrivalSettleDelay = std::chrono::seconds(2);
+constexpr auto kReplacementStreamGap = std::chrono::milliseconds(1500);
+constexpr std::int32_t kReplacementSequenceRollback = 8;
+constexpr std::uint64_t kReplacementCursorRollbackUs = 250000;
 
 std::wstring Widen(std::string_view value)
 {
@@ -573,9 +576,11 @@ void EmbeddedAxentSource::ArmProductStopLatchLocked(std::string_view reason)
     if (!ProductModeLocked()) {
         return;
     }
+    const std::uint32_t currentVideoStreamId =
+        openedVideoStreamId_ != 0 ? openedVideoStreamId_ : coordinatedVideoStreamId_;
     if (productStopLatch_) {
-        if (productStopVideoStreamId_ == 0 && openedVideoStreamId_ != 0) {
-            productStopVideoStreamId_ = openedVideoStreamId_;
+        if (productStopVideoStreamId_ == 0 && currentVideoStreamId != 0) {
+            productStopVideoStreamId_ = currentVideoStreamId;
         }
         if (productStopAudioStreamId_ == 0 && openedAudioStreamId_ != 0) {
             productStopAudioStreamId_ = openedAudioStreamId_;
@@ -592,8 +597,10 @@ void EmbeddedAxentSource::ArmProductStopLatchLocked(std::string_view reason)
     productStopLatch_ = true;
     productStopLatchLogged_ = false;
     productStopReason_.assign(reason);
-    productStopVideoStreamId_ = openedVideoStreamId_;
+    productStopVideoStreamId_ = currentVideoStreamId;
     productStopAudioStreamId_ = openedAudioStreamId_;
+    replacementVideoGenerationPending_ = false;
+    replacementVideoGenerationReason_.clear();
     rendererWaitingForVideoStream_ = false;
     ResetOpenedMediaStreamsLocked();
     autoKeyFrameCatchUpPending_ = false;
@@ -613,6 +620,8 @@ void EmbeddedAxentSource::ClearProductStopLatchLocked(std::string_view reason)
     productStopReason_.clear();
     productStopVideoStreamId_ = 0;
     productStopAudioStreamId_ = 0;
+    replacementVideoGenerationPending_ = false;
+    replacementVideoGenerationReason_.clear();
     rendererWaitingForVideoStream_ = options_.enableVideo;
     LogUtf8("Embedded Axent product stop latch cleared reason=" + std::string(reason));
 }
@@ -790,9 +799,14 @@ void EmbeddedAxentSource::SetStatusChangedCallback(StatusChangedCallback callbac
     statusChanged_ = std::move(callback);
 }
 
-HRESULT EmbeddedAxentSource::ForceStopForPrivacy(std::wstring_view)
+HRESULT EmbeddedAxentSource::ForceStopForPrivacy(std::wstring_view reason)
 {
-    Shutdown();
+    std::string reasonText = Narrow(std::wstring(reason));
+    if (reasonText.empty()) {
+        reasonText = "privacy-preempt";
+    }
+    LogUtf8("Embedded Axent privacy preempt reason=" + reasonText);
+    CloseProductCastingSession(reasonText, true);
     return S_OK;
 }
 
@@ -2185,9 +2199,158 @@ void EmbeddedAxentSource::HandleMediaEvent(axent::MediaEvent event)
     cv_.notify_all();
 }
 
+bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload)
+{
+    const bool isVideo =
+        payload.kind == axtp::mediahost::MediaKind::Video && payload.stream.streamId != 0;
+    const std::uint32_t streamId = payload.stream.streamId;
+    CastSourceCoordinator* coordinator = nullptr;
+    bool productMode = false;
+    bool requestActivation = false;
+    const auto now = std::chrono::steady_clock::now();
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) {
+            return false;
+        }
+        coordinator = coordinator_;
+        productMode = ProductModeLocked();
+
+        if (productMode && productStopLatch_) {
+            bool newVideoStream = isVideo &&
+                (productStopVideoStreamId_ == 0 || productStopVideoStreamId_ != streamId);
+            std::uint64_t frameGapMs = 0;
+            if (isVideo && !newVideoStream && lastVideoObservation_.valid &&
+                lastVideoObservation_.streamId == streamId) {
+                if (now >= lastVideoObservation_.arrivalTime) {
+                    frameGapMs = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now - lastVideoObservation_.arrivalTime).count());
+                }
+
+                std::string generationReason;
+                if (!payload.sessionId.empty() && !lastVideoObservation_.sessionId.empty() &&
+                    payload.sessionId != lastVideoObservation_.sessionId) {
+                    generationReason = "session-changed";
+                } else if (!payload.deviceId.empty() && !lastVideoObservation_.deviceId.empty() &&
+                           payload.deviceId != lastVideoObservation_.deviceId) {
+                    generationReason = "device-changed";
+                } else {
+                    const auto sequenceDelta = static_cast<std::int32_t>(
+                        payload.stream.seqId - lastVideoObservation_.sequenceId);
+                    if (sequenceDelta <= -kReplacementSequenceRollback) {
+                        generationReason = "sequence-reset";
+                    } else if (lastVideoObservation_.cursor > payload.stream.cursor &&
+                               lastVideoObservation_.cursor - payload.stream.cursor >=
+                                   kReplacementCursorRollbackUs) {
+                        generationReason = "cursor-reset";
+                    } else if (now >= lastVideoObservation_.arrivalTime &&
+                               now - lastVideoObservation_.arrivalTime >= kReplacementStreamGap) {
+                        generationReason = "media-gap";
+                    }
+                }
+
+                if (!generationReason.empty() && !replacementVideoGenerationPending_) {
+                    replacementVideoGenerationPending_ = true;
+                    replacementVideoGenerationReason_ = generationReason;
+                    LogUtf8("Embedded Axent detected replacement HID stream generation reason=" +
+                        generationReason +
+                        " streamId=" + std::to_string(streamId) +
+                        " seq=" + std::to_string(payload.stream.seqId) +
+                        " cursor=" + std::to_string(payload.stream.cursor) +
+                        " frameGapMs=" + std::to_string(frameGapMs) +
+                        " keyFrame=" + (payload.keyFrame ? std::string("true") : std::string("false")));
+                }
+                newVideoStream = replacementVideoGenerationPending_ && payload.keyFrame;
+            }
+
+            if (isVideo) {
+                lastVideoObservation_ = {
+                    true,
+                    streamId,
+                    payload.stream.seqId,
+                    payload.stream.cursor,
+                    payload.sessionId,
+                    payload.deviceId,
+                    now,
+                };
+            }
+            if (!newVideoStream) {
+                if (!productStopLatchLogged_) {
+                    productStopLatchLogged_ = true;
+                    LogUtf8("Embedded Axent product stop latch suppressing media reason=" +
+                        (productStopReason_.empty() ? std::string("privacy-preempt") : productStopReason_) +
+                        " streamId=" + std::to_string(streamId) +
+                        (isVideo
+                            ? " seq=" + std::to_string(payload.stream.seqId) +
+                                " cursor=" + std::to_string(payload.stream.cursor)
+                            : std::string()));
+                }
+                return false;
+            }
+            const std::string clearReason = replacementVideoGenerationPending_
+                ? "replacement-video-generation-" + replacementVideoGenerationReason_
+                : "new-video-stream";
+            ClearProductStopLatchLocked(clearReason);
+        } else if (isVideo) {
+            lastVideoObservation_ = {
+                true,
+                streamId,
+                payload.stream.seqId,
+                payload.stream.cursor,
+                payload.sessionId,
+                payload.deviceId,
+                now,
+            };
+        }
+
+        if (activatingVideoStreamId_ != 0) {
+            return false;
+        }
+        if (isVideo && coordinatedVideoStreamId_ != streamId) {
+            activatingVideoStreamId_ = streamId;
+            requestActivation = true;
+        }
+    }
+
+    if (!requestActivation) {
+        if (productMode && coordinator &&
+            coordinator->ActiveSource() == CastSource::AirPlay) {
+            return false;
+        }
+        return true;
+    }
+
+    LogUtf8("Embedded Axent requesting HID source activation streamId=" +
+        std::to_string(streamId));
+    const bool activated = !coordinator ||
+        coordinator->RequestActivate(CastSource::Hid, L"embedded Axent video stream started");
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        activatingVideoStreamId_ = 0;
+        if (stopping_) {
+            return false;
+        }
+        coordinatedVideoStreamId_ = streamId;
+        if (!activated) {
+            ArmProductStopLatchLocked("arbitration-failure");
+        }
+    }
+
+    if (!activated) {
+        LogUtf8("Embedded Axent HID source activation rejected streamId=" +
+            std::to_string(streamId));
+    }
+    return activated;
+}
+
 void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
 {
     if (HandleRendererRequests()) {
+        return;
+    }
+    if (!AuthorizeMediaPayload(payload)) {
         return;
     }
 
@@ -2201,15 +2364,6 @@ void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
         std::lock_guard<std::mutex> lock(mutex_);
         sink = mediaPayloadSink_;
         mediaCore = mediaCore_.get();
-        if (ProductModeLocked() && productStopLatch_) {
-            if (!productStopLatchLogged_) {
-                productStopLatchLogged_ = true;
-                LogUtf8("Embedded Axent product stop latch suppressing media reason=" +
-                    (productStopReason_.empty() ? std::string("renderer-end") : productStopReason_) +
-                    " streamId=" + std::to_string(payload.stream.streamId));
-            }
-            return;
-        }
         if (mediaCore != nullptr && payload.stream.streamId != 0) {
             std::uint32_t& openedStreamId =
                 payload.kind == axtp::mediahost::MediaKind::Audio
@@ -2266,6 +2420,8 @@ void EmbeddedAxentSource::ResetOpenedMediaStreamsLocked()
 {
     openedVideoStreamId_ = 0;
     openedAudioStreamId_ = 0;
+    coordinatedVideoStreamId_ = 0;
+    activatingVideoStreamId_ = 0;
 }
 
 void EmbeddedAxentSource::ResetKeyFrameRequestStateLocked()

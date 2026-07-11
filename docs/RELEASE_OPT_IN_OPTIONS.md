@@ -379,6 +379,7 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 ```
 
 - `--airplay-name` 设置启动时广播的 receiver 名称。
+- 未指定 `--airplay-name` 时，每次进程启动自动生成 `nearcast-XXXX`（四位 `[0-9a-z]` 随机码）；显式名称保持不变。
 - `--airplay-password` 设置固定 4 位 AirPlay password。不传时，NearCast/UxPlay 可显示随机 4 位 password toast。
 - `--airplay-no-audio` 关闭 AirPlay audio。
 - `--airplay-debug` 打开 UxPlay/GStreamer discovery、session 和 renderer 诊断，同时抑制逐包 RTP trace。

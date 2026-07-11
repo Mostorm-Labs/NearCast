@@ -64,6 +64,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.p
 - `--airplay-debug` 打开 AirPlay/UxPlay/GStreamer 诊断日志。
 - `--fps-cap 0` 取消 HID present FPS cap，方便判断是否被渲染限速影响。
 - `--airplay-name "nearcast"` 固定 AirPlay 广播名称，方便搜索和复现。
+- 未指定 `--airplay-name` 时，每次启动自动生成 `nearcast-XXXX`（四位 `[0-9a-z]` 随机码）。
 
 更完整的启动参数说明见 [docs/RELEASE_OPT_IN_OPTIONS.md](docs/RELEASE_OPT_IN_OPTIONS.md)。发布包会把这份文档复制为根目录下的 `OPT_IN_OPTIONS.md`。
 

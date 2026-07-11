@@ -58,7 +58,7 @@ set "NC_HID_MUTED=1"
 set "NC_HID_AUTO_KEYFRAME_ON_DROP=1"
 
 rem AirPlay defaults.
-set "NC_AIRPLAY_NAME=nearcast"
+set "NC_AIRPLAY_NAME="
 set "NC_AIRPLAY_PIN="
 set "NC_AIRPLAY_PASSWORD="
 set "NC_AIRPLAY_VIDEO_SINK=d3d11videosink"
@@ -230,7 +230,7 @@ if "%NC_HID_ENABLE_AUDIO%"=="0" call :append_default_flag "--hid-no-audio"
 if "%NC_HID_MUTED%"=="1" call :append_default_flag "--hid-muted"
 if "%NC_HID_AUTO_KEYFRAME_ON_DROP%"=="1" call :append_default_flag "--hid-auto-keyframe-on-drop"
 
-call :append_default_value "--airplay-name" "%NC_AIRPLAY_NAME%"
+if not "%NC_AIRPLAY_NAME%"=="" call :append_default_value "--airplay-name" "%NC_AIRPLAY_NAME%"
 if not "%NC_AIRPLAY_PIN%"=="" call :append_default_value "--airplay-pin" "%NC_AIRPLAY_PIN%"
 if not "%NC_AIRPLAY_PASSWORD%"=="" call :append_default_value "--airplay-password" "%NC_AIRPLAY_PASSWORD%"
 call :append_default_value "--airplay-video-sink" "%NC_AIRPLAY_VIDEO_SINK%"
@@ -291,7 +291,8 @@ echo   --source all --control-bind 127.0.0.1 --control-port 7020
 echo   --hid-provider axent-embedded --hid-media-delivery push
 echo   --hid-flow-mode conservative --hid-max-queue-latency-ms 500
 echo   --hid-catch-up-recovery-buffer-ms 20 --fps-cap 0
-echo   --airplay-name nearcast --airplay-video-sink d3d11videosink --airplay-debug
+echo   AirPlay name auto-generated as nearcast-XXXX using [0-9a-z] unless NC_AIRPLAY_NAME is set.
+echo   --airplay-video-sink d3d11videosink --airplay-debug
 echo.
 echo Examples:
 echo   Run-NearCast.bat -r

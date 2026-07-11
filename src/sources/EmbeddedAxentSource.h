@@ -96,6 +96,15 @@ private:
         std::string lastEventKind;
         std::string lastEventReason;
     };
+    struct VideoStreamObservation {
+        bool valid = false;
+        std::uint32_t streamId = 0;
+        std::uint32_t sequenceId = 0;
+        std::uint64_t cursor = 0;
+        std::string sessionId;
+        std::string deviceId;
+        std::chrono::steady_clock::time_point arrivalTime;
+    };
 
     void NotifyStatusChanged(StatusChangedCallback callback) const;
     nlohmann::json FlowControlStateLocked() const;
@@ -125,6 +134,7 @@ private:
     bool TryHotplugReconnect(std::string reason);
     void HandleMediaFrame(axent::MediaFrame frame);
     void HandleMediaEvent(axent::MediaEvent event);
+    bool AuthorizeMediaPayload(const AxentMediaPayload& payload);
     void PushMediaPayload(const AxentMediaPayload& payload);
     void ResetOpenedMediaStreamsLocked();
     void ResetKeyFrameRequestStateLocked();
@@ -179,11 +189,16 @@ private:
     bool rendererWaitingForVideoStream_ = false;
     std::uint32_t openedVideoStreamId_ = 0;
     std::uint32_t openedAudioStreamId_ = 0;
+    std::uint32_t coordinatedVideoStreamId_ = 0;
+    std::uint32_t activatingVideoStreamId_ = 0;
     bool productStopLatch_ = false;
     bool productStopLatchLogged_ = false;
     std::string productStopReason_;
     std::uint32_t productStopVideoStreamId_ = 0;
     std::uint32_t productStopAudioStreamId_ = 0;
+    VideoStreamObservation lastVideoObservation_;
+    bool replacementVideoGenerationPending_ = false;
+    std::string replacementVideoGenerationReason_;
     std::optional<PendingKeyFrameRequest> pendingAutoKeyFrameRequest_;
     std::chrono::steady_clock::time_point lastAutoKeyFrameRequest_;
     std::chrono::steady_clock::time_point suppressAutoKeyFrameUntil_;

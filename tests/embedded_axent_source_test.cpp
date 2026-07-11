@@ -1,5 +1,6 @@
 #include "sources/EmbeddedAxentSource.h"
 
+#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <memory>
@@ -8,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "CastSourceCoordinator.h"
 #include "axent/core/adapter.hpp"
 
 namespace {
@@ -393,6 +395,120 @@ int main()
     if (source.FlowControlState().at("mediaLease") != false) {
         return fail("shutdown should leave the media lease released");
     }
+
+    CastSourceCoordinator sourceCoordinator;
+    sourceCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
+    nearcast::sources::EmbeddedAxentSource arbitrationSource(hostOptions);
+    std::mutex arbitrationPayloadMutex;
+    std::vector<nearcast::sources::AxentMediaPayload> arbitrationPayloads;
+    std::atomic_uint32_t airPlayStops{0};
+    arbitrationSource.SetMediaPayloadSinkForTest(
+        [&](const nearcast::sources::AxentMediaPayload& payload) {
+            std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
+            arbitrationPayloads.push_back(payload);
+        });
+    arbitrationSource.DisableMediaCoreForTest();
+    arbitrationSource.SetSourceCoordinator(&sourceCoordinator);
+    sourceCoordinator.RegisterSource(CastSource::Hid,
+        [&](std::wstring_view reason) {
+            return arbitrationSource.ForceStopForPrivacy(reason);
+        });
+    sourceCoordinator.RegisterSource(CastSource::AirPlay,
+        [&](std::wstring_view) {
+            ++airPlayStops;
+            return S_OK;
+        });
+    if (FAILED(arbitrationSource.Initialize(options))) {
+        return fail("arbitration source should initialize");
+    }
+    if (!sourceCoordinator.RequestActivate(CastSource::AirPlay, L"test AirPlay start")) {
+        return fail("AirPlay should become active before HID arbitration test");
+    }
+    if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2001, 100, 5000000)) ||
+        !arbitrationSource.WaitForConsumedFramesForTest(1, 1000ms)) {
+        return fail("first HID stream should be consumed for arbitration");
+    }
+    if (sourceCoordinator.ActiveSource() != CastSource::Hid || airPlayStops.load() != 1) {
+        return fail("new HID stream should preempt the active AirPlay session");
+    }
+    if (!sourceCoordinator.RequestActivate(CastSource::AirPlay, L"test AirPlay preempt")) {
+        return fail("AirPlay should preempt the active HID stream");
+    }
+    const auto privacyStoppedFlow = arbitrationSource.FlowControlState();
+    if (privacyStoppedFlow.at("mediaLease") != true ||
+        privacyStoppedFlow.at("productStopLatched") != true) {
+        return fail("AirPlay preemption should retain the HID lease and latch the old stream");
+    }
+    if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2001, 101, 5033333)) ||
+        !arbitrationSource.WaitForConsumedFramesForTest(2, 1000ms)) {
+        return fail("latched HID stream frame should reach the arbitration boundary");
+    }
+    {
+        std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
+        if (arbitrationPayloads.size() != 1) {
+            return fail("the preempted HID stream must not immediately take back AirPlay");
+        }
+    }
+    if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2001, 1, 0)) ||
+        !arbitrationSource.WaitForConsumedFramesForTest(3, 1000ms)) {
+        return fail("restarted same-ID HID stream should be consumed for arbitration");
+    }
+    {
+        std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
+        if (arbitrationPayloads.size() != 2) {
+            return fail("same-ID HID generation reset should resume media after preempting AirPlay");
+        }
+    }
+    if (sourceCoordinator.ActiveSource() != CastSource::Hid || airPlayStops.load() != 2 ||
+        arbitrationSource.FlowControlState().at("productStopLatched") != false) {
+        return fail("same-ID HID generation reset should clear the privacy latch and become active");
+    }
+    if (!sourceCoordinator.RequestActivate(CastSource::AirPlay, L"test AirPlay gap preempt")) {
+        return fail("AirPlay should preempt the restarted HID generation");
+    }
+    if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2001, 2, 33333)) ||
+        !arbitrationSource.WaitForConsumedFramesForTest(4, 1000ms)) {
+        return fail("continuous restarted HID frame should reach the arbitration boundary");
+    }
+    {
+        std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
+        if (arbitrationPayloads.size() != 2) {
+            return fail("continuous restarted HID generation must remain suppressed");
+        }
+    }
+    std::this_thread::sleep_for(1600ms);
+    if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2001, 3, 66666)) ||
+        !arbitrationSource.WaitForConsumedFramesForTest(5, 1000ms)) {
+        return fail("same-ID HID stream after media gap should be consumed for arbitration");
+    }
+    {
+        std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
+        if (arbitrationPayloads.size() != 3) {
+            return fail("same-ID HID keyframe after media gap should resume media");
+        }
+    }
+    if (sourceCoordinator.ActiveSource() != CastSource::Hid || airPlayStops.load() != 3 ||
+        arbitrationSource.FlowControlState().at("productStopLatched") != false) {
+        return fail("same-ID HID stream after media gap should become active");
+    }
+    if (!sourceCoordinator.RequestActivate(CastSource::AirPlay, L"test AirPlay stream-ID preempt")) {
+        return fail("AirPlay should preempt HID before replacement stream-ID test");
+    }
+    if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2002, 1, 3000)) ||
+        !arbitrationSource.WaitForConsumedFramesForTest(6, 1000ms)) {
+        return fail("replacement HID stream ID should be consumed for arbitration");
+    }
+    {
+        std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
+        if (arbitrationPayloads.size() != 4) {
+            return fail("replacement HID stream ID should resume media");
+        }
+    }
+    if (sourceCoordinator.ActiveSource() != CastSource::Hid || airPlayStops.load() != 4 ||
+        arbitrationSource.FlowControlState().at("productStopLatched") != false) {
+        return fail("replacement HID stream ID should become active");
+    }
+    arbitrationSource.Shutdown();
 
     auto keyFrameState = std::make_shared<KeyFrameAdapterState>();
     axent::AxentHostOptions keyFrameHostOptions;

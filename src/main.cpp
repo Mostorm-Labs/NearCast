@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <exception>
 #include <intrin.h>
+#include <random>
 #include <string>
 
 namespace {
@@ -380,7 +381,7 @@ HID audio/video:
   --hid-ws-port <0..65535>                Legacy HID AXTP media bridge port. Default: 7010.
 
 AirPlay:
-  --airplay-name <name>                   Receiver display name.
+  --airplay-name <name>                   Receiver display name. Default: nearcast-XXXX using [0-9a-z].
   --airplay-pin <1234>                    Compatibility PIN, mapped to UxPlay password mode.
   --airplay-password <1234>               Fixed UxPlay password. Mutually exclusive with --airplay-pin.
   --airplay-no-audio
@@ -597,6 +598,28 @@ const wchar_t* SetText(const std::wstring& value)
     return value.empty() ? L"not-set" : L"set";
 }
 
+std::wstring GenerateDefaultAirPlayName()
+{
+    constexpr wchar_t kAlphabet[] = L"0123456789abcdefghijklmnopqrstuvwxyz";
+    constexpr unsigned int kAlphabetLength = ARRAYSIZE(kAlphabet) - 1;
+    std::wstring suffix;
+    suffix.reserve(4);
+    try {
+        std::random_device randomDevice;
+        std::uniform_int_distribution<unsigned int> distribution(0, kAlphabetLength - 1);
+        for (int i = 0; i < 4; ++i) {
+            suffix.push_back(kAlphabet[distribution(randomDevice)]);
+        }
+    } catch (const std::exception&) {
+        ULONGLONG state = GetTickCount64() ^ static_cast<ULONGLONG>(GetCurrentProcessId());
+        for (int i = 0; i < 4; ++i) {
+            state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+            suffix.push_back(kAlphabet[(state >> 32) % kAlphabetLength]);
+        }
+    }
+    return L"nearcast-" + suffix;
+}
+
 AppOptions ParseCommandLine()
 {
     AppOptions options;
@@ -784,6 +807,11 @@ AppOptions ParseCommandLine()
     }
 
     LocalFree(argv);
+    if (options.airplay.name.empty()) {
+        options.airplay.name = GenerateDefaultAirPlayName();
+        Log::Write(L"AirPlay name not specified; generated receiver name '%s'.",
+            options.airplay.name.c_str());
+    }
     return options;
 }
 

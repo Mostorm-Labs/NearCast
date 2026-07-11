@@ -7,10 +7,10 @@
 
 #include "Log.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <ctime>
-#include <deque>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -18,13 +18,10 @@
 #include <string>
 #include <string_view>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <vector>
 
-#include "core/runtime/endpoint/axtp_endpoint.hpp"
-#include "json_rpc/websocket_json_rpc_adapter.hpp"
-#include "transports/websocket/ix/websocket_transport.hpp"
+#include "axent/control/axtp_control_endpoint.hpp"
 
 namespace nearcast::control {
 namespace {
@@ -98,62 +95,57 @@ std::vector<std::string> LocalLanIpv4Addresses()
     return addresses;
 }
 
-axtp::Bytes BytesFromJson(const nlohmann::json& value)
+axent::control::ControlRoute ToAxentRoute(const ControlRouteDefinition& route)
 {
-    const auto text = value.dump();
-    return axtp::Bytes(text.begin(), text.end());
+    return {
+        route.protocolId,
+        std::string(route.name),
+        route.allowPrivate,
+    };
 }
 
-nlohmann::json JsonFromBytes(const axtp::Bytes& bytes)
+const ControlRouteDefinition* FindEventRoute(std::uint32_t eventId)
 {
-    if (bytes.empty()) {
-        return nlohmann::json::object();
-    }
-    try {
-        const std::string text(bytes.begin(), bytes.end());
-        auto parsed = nlohmann::json::parse(text);
-        return parsed.is_object() ? parsed : nlohmann::json::object();
-    } catch (const std::exception&) {
-        return nlohmann::json::object();
-    }
-}
-
-void RegisterMethodName(axtp::BasicBroker<>& broker, std::uint32_t methodId, std::string_view methodName)
-{
-    broker.registry().addMethod(methodId, std::string(methodName));
-}
-
-void RegisterJson(axtp::BasicBroker<>& broker,
-                  std::uint32_t methodId,
-                  std::string_view methodName,
-                  JsonHandler handler)
-{
-    RegisterMethodName(broker, methodId, methodName);
-    broker.registerRawMethod(
-        methodId,
-        [handler = std::move(handler)](const axtp::RpcContext&, const axtp::RpcRequestView& request) {
-            ControlPlaneResult result;
-            try {
-                result = handler(JsonFromBytes(request.body));
-            } catch (const std::invalid_argument&) {
-                result.statusCode = axtp::ErrorCode::InvalidArgument;
-            } catch (const std::exception&) {
-                result.statusCode = axtp::ErrorCode::InternalError;
-            }
-
-            axtp::RpcResponseData response;
-            response.encoding = axtp::RpcEncoding::Json;
-            response.overrideEncoding = true;
-            response.statusCode = result.statusCode;
-            response.overrideStatus = true;
-            response.body = BytesFromJson(result.body.is_null() ? nlohmann::json::object() : result.body);
-            return response;
+    const auto found = std::find_if(
+        kControlPlaneEventRoutes.begin(),
+        kControlPlaneEventRoutes.end(),
+        [eventId](const ControlRouteDefinition& route) {
+            return route.protocolId == eventId;
         });
+    return found != kControlPlaneEventRoutes.end() ? &*found : nullptr;
 }
 
-ControlPlaneResult ErrorResult(axtp::ErrorCode code)
+ControlPlaneMethodBinding BindService(ControlRouteDefinition route, JsonHandler service)
 {
-    return {code, nlohmann::json::object()};
+    return {
+        route,
+        [service = std::move(service)](const axent::control::ControlRequest& request) {
+            if (!service) {
+                return ControlPlaneResult{
+                    ControlStatus::unavailable(),
+                    nlohmann::json::object(),
+                };
+            }
+            try {
+                return service(request.params);
+            } catch (const std::invalid_argument&) {
+                return ControlPlaneResult{
+                    ControlStatus::invalid_argument(),
+                    nlohmann::json::object(),
+                };
+            } catch (const std::exception&) {
+                return ControlPlaneResult{
+                    ControlStatus::internal_error(),
+                    nlohmann::json::object(),
+                };
+            } catch (...) {
+                return ControlPlaneResult{
+                    ControlStatus::internal_error(),
+                    nlohmann::json::object(),
+                };
+            }
+        },
+    };
 }
 
 bool IncludeSensitive(const nlohmann::json& params)
@@ -166,20 +158,6 @@ nlohmann::json WithIncludeSensitive(const nlohmann::json& params, bool includeSe
     nlohmann::json next = params.is_object() ? params : nlohmann::json::object();
     next["includeSensitive"] = includeSensitive;
     return next;
-}
-
-void RegisterService(axtp::BasicBroker<>& broker,
-                     std::uint32_t methodId,
-                     std::string_view methodName,
-                     std::function<ControlPlaneResult(const nlohmann::json&)> service)
-{
-    RegisterJson(
-        broker,
-        methodId,
-        methodName,
-        [service = std::move(service)](const nlohmann::json& params) {
-            return service ? service(params) : ErrorResult(axtp::ErrorCode::Unavailable);
-        });
 }
 
 nlohmann::json Section(const nlohmann::json& status, const char* key)
@@ -330,35 +308,34 @@ nlohmann::json PinCodeChangedEventData(const nlohmann::json& previous,
 
 } // namespace
 
-void RegisterControlPlaneMethods(axtp::BasicBroker<>& broker, ControlPlaneServices services)
+std::vector<ControlPlaneMethodBinding> BuildControlPlaneMethodBindings(ControlPlaneServices services)
 {
-    RegisterService(broker, kCastGetSession, "cast.getSession", services.getSession);
-    RegisterService(broker, kCastStopSession, "cast.stopSession", services.stopSession);
-    RegisterService(broker, kCastGetAirPlayName, "cast.getAirPlayName", services.getAirPlayName);
-    RegisterService(broker, kCastSetAirPlayName, "cast.setAirPlayName", services.setAirPlayName);
-    RegisterService(broker, kCastGetAudio, "cast.getAudio", services.getAudio);
-    RegisterService(broker, kCastSetAudio, "cast.setAudio", services.setAudio);
-    RegisterService(broker, kCastSetMuted, "cast.setMuted", services.setMuted);
-    RegisterService(broker, kCastSetAudioDelay, "cast.setAudioDelay", services.setAudioDelay);
-    RegisterService(broker, kCastGetPinCodeConfig, "cast.getPinCodeConfig", services.getPinCodeConfig);
-    RegisterService(broker, kCastSetPinCodeConfig, "cast.setPinCodeConfig", services.setPinCodeConfig);
-    RegisterService(broker, kCastSetPinCode, "cast.setPinCode", services.setPinCode);
-    RegisterService(broker, kCastGetWindowState, "cast.getWindowState", services.getWindowState);
-    RegisterService(broker, kCastSetWindowState, "cast.setWindowState", services.setWindowState);
-    RegisterService(broker, kCastGetBackendStatus, "cast.getBackendStatus", services.getBackendStatus);
-    RegisterService(broker, kCastRestartBackend, "cast.restartBackend", services.restartBackend);
-    RegisterService(broker, kCastGetFlowControlState, "cast.getFlowControlState", services.getFlowControlState);
-    RegisterService(broker, kCastSetRenderFps, "cast.setRenderFps", services.setRenderFps);
-    RegisterService(broker, kCastSetFlowPolicy, "cast.setFlowPolicy", services.setFlowPolicy);
-    RegisterService(broker, kCastGetStatus, "cast.getStatus", services.getStatus);
-
-    RegisterJson(
-        broker,
-        kCastSubscribeEvents,
-        "cast.subscribeEvents",
+    std::vector<ControlPlaneMethodBinding> bindings;
+    bindings.reserve(kControlPlaneMethodRoutes.size());
+    bindings.push_back(BindService(kCastGetSessionRoute, std::move(services.getSession)));
+    bindings.push_back(BindService(kCastStopSessionRoute, std::move(services.stopSession)));
+    bindings.push_back(BindService(kCastGetAirPlayNameRoute, std::move(services.getAirPlayName)));
+    bindings.push_back(BindService(kCastSetAirPlayNameRoute, std::move(services.setAirPlayName)));
+    bindings.push_back(BindService(kCastGetAudioRoute, std::move(services.getAudio)));
+    bindings.push_back(BindService(kCastSetAudioRoute, std::move(services.setAudio)));
+    bindings.push_back(BindService(kCastSetMutedRoute, std::move(services.setMuted)));
+    bindings.push_back(BindService(kCastGetPinCodeConfigRoute, std::move(services.getPinCodeConfig)));
+    bindings.push_back(BindService(kCastSetPinCodeConfigRoute, std::move(services.setPinCodeConfig)));
+    bindings.push_back(BindService(kCastSetPinCodeRoute, std::move(services.setPinCode)));
+    bindings.push_back(BindService(kCastGetWindowStateRoute, std::move(services.getWindowState)));
+    bindings.push_back(BindService(kCastSetWindowStateRoute, std::move(services.setWindowState)));
+    bindings.push_back(BindService(kCastGetBackendStatusRoute, std::move(services.getBackendStatus)));
+    bindings.push_back(BindService(kCastRestartBackendRoute, std::move(services.restartBackend)));
+    bindings.push_back(BindService(kCastGetFlowControlStateRoute, std::move(services.getFlowControlState)));
+    bindings.push_back(BindService(kCastSetRenderFpsRoute, std::move(services.setRenderFps)));
+    bindings.push_back(BindService(kCastSetFlowPolicyRoute, std::move(services.setFlowPolicy)));
+    bindings.push_back(BindService(kCastGetStatusRoute, std::move(services.getStatus)));
+    bindings.push_back(BindService(kCastSetAudioDelayRoute, std::move(services.setAudioDelay)));
+    bindings.push_back(BindService(
+        kCastSubscribeEventsRoute,
         [](const nlohmann::json&) {
             return ControlPlaneResult{
-                axtp::ErrorCode::Success,
+                ControlStatus::success(),
                 {
                     {"accepted", true},
                     {"mode", "identify-eventMasks"},
@@ -379,17 +356,14 @@ void RegisterControlPlaneMethods(axtp::BasicBroker<>& broker, ControlPlaneServic
                     })},
                 },
             };
-        });
+        }));
+    return bindings;
 }
 
 struct ControlPlane::Impl {
-    struct PendingEvent {
-        std::uint32_t eventId = 0;
-        nlohmann::json data = nlohmann::json::object();
-    };
-
     HRESULT Start(std::uint16_t requestedPort, std::string requestedAddress, ControlPlaneServices nextServices)
     {
+        std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex);
         if (running.load()) {
             return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
         }
@@ -399,31 +373,47 @@ struct ControlPlane::Impl {
 
         bindAddress = std::move(requestedAddress);
         services = std::move(nextServices);
-        broker = std::make_unique<axtp::BasicBroker<>>();
-        RegisterControlPlaneMethods(*broker, services);
+        auto nextEndpoint = std::make_shared<axent::AxtpControlEndpoint>();
+        std::vector<axent::control::RegistrationToken> nextRegistrations;
+        try {
+            auto bindings = BuildControlPlaneMethodBindings(services);
+            nextRegistrations.reserve(bindings.size());
+            for (auto& binding : bindings) {
+                nextRegistrations.push_back(nextEndpoint->register_handler(
+                    ToAxentRoute(binding.route),
+                    std::move(binding.handler)));
+            }
+        } catch (const std::exception& error) {
+            Log::Write(Log::LogLevel::Error, Log::LogCategory::Control,
+                L"Cast ControlPlane route registration failed: %S",
+                error.what());
+            services = {};
+            return E_FAIL;
+        }
 
-        transport = std::make_unique<axtp::WebSocketTransport>(requestedPort, bindAddress.c_str());
-        endpoint = std::make_unique<axtp::AxtpEndpoint<axtp::BasicBroker<>>>(*broker);
-        endpoint->attachTransport(*transport);
-        adapter = std::make_unique<axtp::WebSocketJsonRpcAdapter>(*endpoint, *transport);
-        transport->bind(*adapter);
-        transport->open();
+        {
+            std::lock_guard<std::mutex> endpointLock(endpointMutex);
+            endpoint = nextEndpoint;
+        }
+        registrations = std::move(nextRegistrations);
 
-        if (transport->localPort() == 0) {
+        const ControlStatus startStatus = nextEndpoint->start({bindAddress, requestedPort});
+        if (!startStatus.ok()) {
             Log::Write(Log::LogLevel::Warn, Log::LogCategory::Control, L"Cast ControlPlane WebSocket failed to listen on requested address; port=%u. Casting receivers continue.",
                 static_cast<unsigned int>(requestedPort));
-            adapter.reset();
-            endpoint.reset();
-            transport.reset();
-            broker.reset();
+            registrations.clear();
+            {
+                std::lock_guard<std::mutex> endpointLock(endpointMutex);
+                endpoint.reset();
+            }
+            services = {};
             return S_OK;
         }
 
         running.store(true);
-        worker = std::thread([this]() { Run(); });
         Log::Write(Log::LogLevel::Info, Log::LogCategory::Control, L"Cast ControlPlane WebSocket listening on ws://%S:%u/",
             bindAddress.c_str(),
-            static_cast<unsigned int>(transport->localPort()));
+            static_cast<unsigned int>(nextEndpoint->local_port()));
         if (bindAddress == "0.0.0.0") {
             const auto lanAddresses = LocalLanIpv4Addresses();
             if (lanAddresses.empty()) {
@@ -432,7 +422,7 @@ struct ControlPlane::Impl {
                 for (const auto& address : lanAddresses) {
                     Log::Write(Log::LogLevel::Info, Log::LogCategory::Control, L"Cast ControlPlane LAN debug URL: ws://%S:%u/",
                         address.c_str(),
-                        static_cast<unsigned int>(transport->localPort()));
+                        static_cast<unsigned int>(nextEndpoint->local_port()));
                 }
             }
         }
@@ -441,32 +431,43 @@ struct ControlPlane::Impl {
 
     void Stop()
     {
+        std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex);
         if (!running.exchange(false)) {
             return;
         }
-        if (worker.joinable()) {
-            worker.join();
+        auto current = EndpointSnapshot();
+        if (current) {
+            (void)current->stop();
         }
-        if (transport) {
-            transport->close();
+        registrations.clear();
+        {
+            std::lock_guard<std::mutex> endpointLock(endpointMutex);
+            endpoint.reset();
         }
-        adapter.reset();
-        endpoint.reset();
-        broker.reset();
-        transport.reset();
+        pendingStatusChanged.store(false);
+        services = {};
         Log::Write(Log::LogLevel::Info, Log::LogCategory::Control, L"Cast ControlPlane WebSocket stopped.");
     }
 
     void NotifyStatusChanged()
     {
-        if (running.load()) {
-            pendingStatusChanged.store(true);
+        auto current = EndpointSnapshot();
+        if (!current || !current->running() || pendingStatusChanged.exchange(true)) {
+            return;
+        }
+        const ControlStatus postStatus = current->post([this]() {
+            pendingStatusChanged.store(false);
+            SendStatusChanged();
+        });
+        if (!postStatus.ok()) {
+            pendingStatusChanged.store(false);
         }
     }
 
     void QueueEvent(std::uint32_t eventId, nlohmann::json data)
     {
-        if (!running.load()) {
+        auto current = EndpointSnapshot();
+        if (!current || !current->running()) {
             return;
         }
         if (eventId == kCastPinCodeRequired || eventId == kCastPinCodeChanged) {
@@ -479,48 +480,30 @@ struct ControlPlane::Impl {
             Log::Write(Log::LogLevel::Info, Log::LogCategory::Control, L"Cast ControlPlane queued direct session event id=0x%04X.",
                 static_cast<unsigned int>(eventId));
         }
-        {
-            std::lock_guard<std::mutex> lock(eventMutex);
-            pendingEvents.push_back(PendingEvent{eventId, std::move(data)});
-        }
-        pendingDirectEvent.store(true);
+        SendEvent(eventId, std::move(data));
     }
 
     std::uint16_t LocalPort() const
     {
-        return transport ? transport->localPort() : 0;
-    }
-
-    void Run()
-    {
-        while (running.load()) {
-            if (adapter && transport) {
-                adapter->poll(*transport);
-            }
-            if (pendingDirectEvent.exchange(false)) {
-                SendQueuedEvents();
-            }
-            if (pendingStatusChanged.exchange(false)) {
-                SendStatusChanged();
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        auto current = EndpointSnapshot();
+        return current ? current->local_port() : 0;
     }
 
     void SendStatusChanged()
     {
-        if (!adapter || !services.getStatus) {
+        auto current = EndpointSnapshot();
+        if (!current || !current->running() || !services.getStatus) {
             return;
         }
 
         const ControlPlaneResult result = services.getStatus(WithIncludeSensitive(nlohmann::json::object(), false));
-        if (result.statusCode != axtp::ErrorCode::Success || !result.body.is_object()) {
+        if (!result.status.ok() || !result.body.is_object()) {
             return;
         }
 
         nlohmann::json sensitiveStatus = result.body;
         const ControlPlaneResult sensitiveResult = services.getStatus(WithIncludeSensitive(nlohmann::json::object(), true));
-        if (sensitiveResult.statusCode == axtp::ErrorCode::Success && sensitiveResult.body.is_object()) {
+        if (sensitiveResult.status.ok() && sensitiveResult.body.is_object()) {
             sensitiveStatus = sensitiveResult.body;
         }
 
@@ -531,30 +514,12 @@ struct ControlPlane::Impl {
 
     void SendEvent(std::uint32_t eventId, nlohmann::json data)
     {
-        axtp::RpcPayload event;
-        event.encoding = axtp::RpcEncoding::Json;
-        event.op = axtp::RpcOp::Event;
-        event.methodOrEventId = eventId;
-        event.bodyEncoding = axtp::RpcBodyEncoding::None;
-        event.meta.sourceProtocol = axtp::SourceProtocol::JsonRpc;
-        event.body = BytesFromJson(std::move(data));
-        adapter->sendEvent(std::move(event));
-    }
-
-    void SendQueuedEvents()
-    {
-        if (!adapter) {
+        const auto* route = FindEventRoute(eventId);
+        auto current = EndpointSnapshot();
+        if (route == nullptr || !current || !current->running()) {
             return;
         }
-
-        std::deque<PendingEvent> events;
-        {
-            std::lock_guard<std::mutex> lock(eventMutex);
-            events.swap(pendingEvents);
-        }
-        for (auto& event : events) {
-            SendEvent(event.eventId, std::move(event.data));
-        }
+        (void)current->publish_event(ToAxentRoute(*route), std::move(data));
     }
 
     void SendSessionEvent(const nlohmann::json& status,
@@ -677,20 +642,22 @@ struct ControlPlane::Impl {
         }
     }
 
+    std::shared_ptr<axent::AxtpControlEndpoint> EndpointSnapshot() const
+    {
+        std::lock_guard<std::mutex> lock(endpointMutex);
+        return endpoint;
+    }
+
     ControlPlaneServices services;
-    std::unique_ptr<axtp::BasicBroker<>> broker;
-    std::unique_ptr<axtp::WebSocketTransport> transport;
-    std::unique_ptr<axtp::AxtpEndpoint<axtp::BasicBroker<>>> endpoint;
-    std::unique_ptr<axtp::WebSocketJsonRpcAdapter> adapter;
+    std::shared_ptr<axent::AxtpControlEndpoint> endpoint;
+    std::vector<axent::control::RegistrationToken> registrations;
     std::string bindAddress = "127.0.0.1";
-    std::thread worker;
     std::atomic_bool running{false};
     std::atomic_bool pendingStatusChanged{false};
-    std::atomic_bool pendingDirectEvent{false};
     std::atomic_bool suppressNextStatusPinEvent{false};
     std::atomic<std::uint32_t> suppressNextStatusSessionEvent{0};
-    std::mutex eventMutex;
-    std::deque<PendingEvent> pendingEvents;
+    std::mutex lifecycleMutex;
+    mutable std::mutex endpointMutex;
     nlohmann::json lastStatus = nlohmann::json::object();
     nlohmann::json lastSensitiveStatus = nlohmann::json::object();
 };

@@ -20,6 +20,24 @@ int fail(const char* message)
     return 1;
 }
 
+bool waitForFlowCounter(nearcast::sources::EmbeddedAxentSource& source,
+                        const char* field,
+                        std::uint64_t minimum,
+                        std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto flow = source.FlowControlState();
+        if (flow.value(field, std::uint64_t{0}) >= minimum) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
 axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
                                  std::uint64_t sequenceId,
                                  std::uint64_t cursor)
@@ -580,6 +598,9 @@ int main()
     }
     if (!pushAsyncSource.WaitForConsumedFramesForTest(1, 1000ms)) {
         return fail("push-async mode should consume the injected frame");
+    }
+    if (!waitForFlowCounter(pushAsyncSource, "subscriptionDeliveredFrames", 1, 1000ms)) {
+        return fail("push-async mode should finish asynchronous subscription delivery");
     }
     const auto afterPushAsyncFrameFlow = pushAsyncSource.FlowControlState();
     if (afterPushAsyncFrameFlow.at("subscriptionReceivedFrames") != 1 ||

@@ -8,6 +8,7 @@
 #include <regex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include <ixwebsocket/IXWebSocket.h>
 #include <ixwebsocket/IXWebSocketMessage.h>
@@ -146,7 +147,11 @@ Json Request(std::string sid, std::uint32_t id, const char* method, Json params)
     };
 }
 
-Json ExpectedError(std::string sid, std::uint32_t id, axtp::ErrorCode code, const char* name)
+Json ExpectedError(
+    std::string sid,
+    std::uint32_t id,
+    nearcast::control::ControlStatus status,
+    const char* name)
 {
     return {
         {"sid", std::move(sid)},
@@ -155,7 +160,7 @@ Json ExpectedError(std::string sid, std::uint32_t id, axtp::ErrorCode code, cons
             {"id", id},
             {"status", {
                 {"ok", false},
-                {"code", static_cast<std::uint16_t>(code)},
+                {"code", status.code},
                 {"msg", name},
             }},
         }},
@@ -193,16 +198,61 @@ void RequireHello(WebSocketProbe& client)
         "Hello");
 }
 
+class WorkerTrace final {
+public:
+    void BeginHandler()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        handlerThread_ = std::this_thread::get_id();
+        waitingForSnapshot_ = true;
+        snapshotObserved_ = false;
+    }
+
+    void ObserveStatusSnapshot()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!waitingForSnapshot_) {
+            return;
+        }
+        statusThread_ = std::this_thread::get_id();
+        snapshotObserved_ = true;
+        waitingForSnapshot_ = false;
+        condition_.notify_all();
+    }
+
+    void RequireSerialized()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const bool observed = condition_.wait_for(lock, 5s, [this] {
+            return snapshotObserved_;
+        });
+        Require(observed, "status diff did not run after the product handler");
+        Require(handlerThread_ == statusThread_, "handler and getStatus did not share one endpoint worker");
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    std::thread::id handlerThread_;
+    std::thread::id statusThread_;
+    bool waitingForSnapshot_ = false;
+    bool snapshotObserved_ = false;
+};
+
 nearcast::control::ControlPlaneServices MakeServices(
+    nearcast::control::ControlPlane& controlPlane,
+    WorkerTrace& workerTrace,
     std::atomic<int>& statusCalls,
     std::atomic<int>& renameCalls)
 {
     nearcast::control::ControlPlaneServices services;
-    services.getStatus = [&statusCalls](const Json& params) {
+    services.getStatus = [&statusCalls, &workerTrace](const Json& params) {
         ++statusCalls;
-        Require(params.value("includeSensitive", false), "getStatus params were not preserved");
+        Require(params.contains("includeSensitive") && params.at("includeSensitive").is_boolean(),
+                "getStatus params were not preserved");
+        workerTrace.ObserveStatusSnapshot();
         return nearcast::control::ControlPlaneResult{
-            axtp::ErrorCode::Success,
+            nearcast::control::ControlStatus::success(),
             {
                 {"receiver", {
                     {"role", "receiver"},
@@ -213,13 +263,20 @@ nearcast::control::ControlPlaneServices MakeServices(
             },
         };
     };
-    services.setAirPlayName = [&renameCalls](const Json& params) {
+    services.setAirPlayName = [&controlPlane, &workerTrace, &renameCalls](const Json& params) {
         ++renameCalls;
         if (!params.contains("displayName")) {
             throw std::invalid_argument("missing displayName");
         }
+        workerTrace.BeginHandler();
+        controlPlane.QueueEvent(
+            nearcast::control::kCastBackendChanged,
+            {{"source", "setAirPlayName"}});
+        controlPlane.NotifyStatusChanged();
+        controlPlane.NotifyStatusChanged();
+        controlPlane.NotifyStatusChanged();
         return nearcast::control::ControlPlaneResult{
-            axtp::ErrorCode::Success,
+            nearcast::control::ControlStatus::success(),
             {
                 {"displayName", params.at("displayName")},
                 {"publishState", "republished"},
@@ -237,11 +294,12 @@ int main()
         std::atomic<int> statusCalls{0};
         std::atomic<int> renameCalls{0};
         nearcast::control::ControlPlane controlPlane;
+        WorkerTrace workerTrace;
 
         const HRESULT started = controlPlane.Start(
             0,
             "127.0.0.1",
-            MakeServices(statusCalls, renameCalls));
+            MakeServices(controlPlane, workerTrace, statusCalls, renameCalls));
         Require(SUCCEEDED(started), "ControlPlane failed to start");
         const std::uint16_t port = controlPlane.LocalPort();
         Require(port != 0, "ControlPlane did not expose its ephemeral port");
@@ -260,7 +318,7 @@ int main()
                 ExpectedError(
                     beforeIdentify.at("sid").get<std::string>(),
                     1000,
-                    axtp::ErrorCode::ControlOpenRequired,
+                    nearcast::control::ControlStatus::from_protocol_code(0x0024),
                     "CONTROL_OPEN_REQUIRED"),
                 "Pre-identify error");
             Require(statusCalls.load() == 0, "Pre-identify request reached the product handler");
@@ -295,16 +353,53 @@ int main()
             first.Send(Request(firstSid, 1002, "cast.setAirPlayName", Json::object()));
             RequireJson(
                 first.TakeMessage("handler error"),
-                ExpectedError(firstSid, 1002, axtp::ErrorCode::InvalidArgument, "INVALID_ARGUMENT"),
+                ExpectedError(
+                    firstSid,
+                    1002,
+                    nearcast::control::ControlStatus::invalid_argument(),
+                    "INVALID_ARGUMENT"),
                 "Handler error");
 
-            first.Send(Request(firstSid, 1003, "cast.unknown", Json::object()));
+            first.Send(Request(
+                firstSid,
+                1003,
+                "cast.setAirPlayName",
+                {{"displayName", "NearCast Room"}}));
+            RequireJson(
+                first.TakeMessage("handler response before event"),
+                {
+                    {"sid", firstSid},
+                    {"op", 8},
+                    {"d", {
+                        {"id", 1003},
+                        {"status", {{"ok", true}, {"code", 0}}},
+                        {"result", {
+                            {"displayName", "NearCast Room"},
+                            {"publishState", "republished"},
+                        }},
+                    }},
+                },
+                "Handler response");
+            RequireJson(
+                first.TakeMessage("event after handler response"),
+                {
+                    {"sid", firstSid},
+                    {"op", 6},
+                    {"d", {
+                        {"event", "cast.backendChanged"},
+                        {"data", {{"source", "setAirPlayName"}}},
+                    }},
+                },
+                "Handler event");
+            workerTrace.RequireSerialized();
+
+            first.Send(Request(firstSid, 1004, "cast.unknown", Json::object()));
             RequireJson(
                 first.TakeMessage("unknown method error"),
                 ExpectedError(
                     firstSid,
-                    1003,
-                    axtp::ErrorCode::RpcMethodNotFound,
+                    1004,
+                    nearcast::control::ControlStatus::from_protocol_code(0x0036),
                     "RPC_METHOD_NOT_FOUND"),
                 "Unknown method error");
 
@@ -339,22 +434,47 @@ int main()
 
         reconnected.Send(Request(
             secondSid,
-            1004,
+            1005,
             "cast.getStatus",
             {{"includeSensitive", true}}));
         const Json reconnectedResponse = reconnected.TakeMessage("reconnected response");
         Require(reconnectedResponse.at("sid") == secondSid, "Reconnect response used a stale sid");
         Require(reconnectedResponse.at("op") == 8, "Reconnect response op changed");
-        Require(reconnectedResponse.at("d").at("id") == 1004, "Reconnect response id changed");
+        Require(reconnectedResponse.at("d").at("id") == 1005, "Reconnect response id changed");
         Require(reconnectedResponse.at("d").at("status") == Json({{"ok", true}, {"code", 0}}),
                 "Reconnect response status changed");
 
-        Require(statusCalls.load() == 2, "Unexpected getStatus handler call count");
-        Require(renameCalls.load() == 1, "Unexpected setAirPlayName handler call count");
+        Require(statusCalls.load() == 4, "Unexpected getStatus handler call count");
+        Require(renameCalls.load() == 2, "Unexpected setAirPlayName handler call count");
+
+        WebSocketProbe passive(port);
+        passive.Start();
+        RequireHello(passive);
+        RequireHello(reconnected);
+        const std::string sharedSid = Identify(passive, 0x1234567AU);
+        const Json broadcastIdentified = reconnected.TakeMessage("broadcast Identified");
+        Require(broadcastIdentified.at("op") == 3, "Broadcast Identified op changed");
+        Require(broadcastIdentified.at("sid") == sharedSid,
+                "Multi-client Identify no longer shares the active sid");
+
+        controlPlane.QueueEvent(
+            nearcast::control::kCastSessionIncoming,
+            {{"broadcast", true}});
+        const Json expectedBroadcast = {
+            {"sid", sharedSid},
+            {"op", 6},
+            {"d", {
+                {"event", "cast.sessionIncoming"},
+                {"data", {{"broadcast", true}}},
+            }},
+        };
+        RequireJson(reconnected.TakeMessage("first broadcast event"), expectedBroadcast, "First broadcast event");
+        RequireJson(passive.TakeMessage("second broadcast event"), expectedBroadcast, "Second broadcast event");
 
         controlPlane.Stop();
         Require(controlPlane.LocalPort() == 0, "ControlPlane retained a local port after Stop");
         reconnected.WaitForClose();
+        passive.WaitForClose();
 
         const int callsAfterStop = statusCalls.load();
         controlPlane.NotifyStatusChanged();

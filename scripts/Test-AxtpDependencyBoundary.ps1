@@ -46,10 +46,10 @@ Assert-FileContains `
     -Pattern 'set\(AXENT_USE_EXTERNAL_AXTP_RUNTIME OFF CACHE BOOL "" FORCE\)' `
     -Message "NearCast must let Axent provide the AXTP runtime dependency tree."
 
-Assert-FileContains `
+Assert-FileDoesNotContain `
     -Path $cmakeLists `
-    -Pattern 'set\(AXTP_CPP_RUNTIME_BUILD_TOOLS OFF CACHE BOOL "" FORCE\)' `
-    -Message "NearCast must not build cpp-runtime tools in the product build."
+    -Pattern 'AXTP_CPP_RUNTIME_BUILD_TOOLS' `
+    -Message "NearCast must not reference the removed cpp-runtime BUILD_TOOLS option."
 
 Assert-FileContains `
     -Path $cmakeLists `

@@ -667,3 +667,37 @@ target_link_libraries(ControlPlaneBrokerTest PRIVATE
 )
 
 add_test(NAME ControlPlaneBrokerTest COMMAND ControlPlaneBrokerTest)
+
+add_executable(ControlPlaneWebSocketCharacterizationTest
+    tests/control_plane_websocket_characterization_test.cpp
+    src/control/ControlPlane.cpp
+    src/Log.cpp
+)
+
+target_compile_features(ControlPlaneWebSocketCharacterizationTest PRIVATE cxx_std_17)
+target_include_directories(ControlPlaneWebSocketCharacterizationTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(ControlPlaneWebSocketCharacterizationTest PRIVATE
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    NEARCAST_VERSION=L"${NEARCAST_VERSION}"
+    NEARCAST_GIT_SHA=L"${NEARCAST_GIT_SHA}"
+    NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}"
+)
+target_link_libraries(ControlPlaneWebSocketCharacterizationTest PRIVATE
+    axtp_sdk
+    axtp_json_rpc
+    axtp::transport_websocket_ix
+    user32
+    iphlpapi
+)
+
+add_test(
+    NAME ControlPlaneWebSocketCharacterizationTest
+    COMMAND ControlPlaneWebSocketCharacterizationTest
+)

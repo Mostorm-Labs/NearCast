@@ -360,17 +360,27 @@ int main()
         return fail("control stop should be accepted");
     }
     const auto stoppedFlow = source.FlowControlState();
-    if (stoppedFlow.at("mediaLease") != false) {
-        return fail("control stop should release the media lease");
+    if (stoppedFlow.at("mediaLease") != true ||
+        stoppedFlow.at("productStopLatched") != true) {
+        return fail("control stop should retain the HID receiver while latching the current stream");
+    }
+    const auto stoppedStatus = source.StatusSnapshot(false);
+    if (stoppedStatus.at("session").at("activeStreams") != 0 ||
+        stoppedStatus.at("backend").at("state") == "stopped" ||
+        stoppedStatus.at("backend").at("hostRunning") != true) {
+        return fail("control stop should close the HID cast without stopping its backend");
+    }
+    std::atomic_bool receiverLoopExited{false};
+    std::thread receiverThread([&source, &receiverLoopExited]() {
+        (void)source.Run();
+        receiverLoopExited.store(true);
+    });
+    std::this_thread::sleep_for(50ms);
+    if (receiverLoopExited.load()) {
+        receiverThread.join();
+        return fail("control stop must not terminate the HID receiver loop");
     }
 
-    if (FAILED(source.Initialize(options))) {
-        return fail("Embedded Axent source should reinitialize after control stop");
-    }
-    const auto reinitializedFlow = source.FlowControlState();
-    if (reinitializedFlow.at("mediaLease") != true) {
-        return fail("reinitialize should reacquire a media lease");
-    }
     std::thread controlStopThread([&source]() {
         (void)source.StopSessionFromControl({{"reason", "concurrent-test"}});
     });
@@ -379,6 +389,10 @@ int main()
     });
     controlStopThread.join();
     shutdownThread.join();
+    receiverThread.join();
+    if (!receiverLoopExited.load()) {
+        return fail("shutdown should terminate the HID receiver loop");
+    }
     if (source.FlowControlState().at("mediaLease") != false) {
         return fail("concurrent stop and shutdown should release the media lease");
     }

@@ -1172,54 +1172,8 @@ nlohmann::json EmbeddedAxentSource::StopSessionFromControl(nlohmann::json params
 {
     std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
     const std::string reason = params.is_object() ? params.value("reason", "control-stop") : "control-stop";
-    StatusChangedCallback callback;
-    std::thread mediaThread;
-    std::string sessionId;
-    bool shouldCleanupMedia = false;
-
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (LeaseAcquired(lease_)) {
-            sessionId = lease_.session_id;
-            lease_ = {};
-            StopMediaLoopLocked();
-            mediaThread = std::move(mediaThread_);
-            shouldCleanupMedia = true;
-        }
-        callback = statusChanged_;
-    }
-
-    if (!sessionId.empty()) {
-        host_.release_session(sessionId, reason);
-    }
-    StopMediaThread(mediaThread);
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (shouldCleanupMedia) {
-            mediaSubscription_.reset();
-            mediaConsumer_.reset();
-            if (mediaCore_) {
-                mediaCore_->stop();
-                mediaCore_.reset();
-            }
-            rendererWaitingForVideoStream_ = false;
-            productStopLatch_ = false;
-            productStopLatchLogged_ = false;
-            productStopReason_.clear();
-            productStopVideoStreamId_ = 0;
-            productStopAudioStreamId_ = 0;
-            ResetOpenedMediaStreamsLocked();
-            ResetKeyFrameRequestStateLocked();
-        }
-        hasLastRuntimeStats_ = false;
-        lastConsumedFrames_ = 0;
-        lastBridgeStats_ = {};
-        lastRelayStats_ = {};
-        lastSubscriptionStats_ = {};
-        lastTransportDiagnostics_ = {};
-        lastCoreStats_ = {};
-    }
-    NotifyStatusChanged(std::move(callback));
+    LogUtf8("Embedded Axent control stop reason=" + reason);
+    CloseProductCastingSession(reason, true);
     return {
         {"accepted", true},
         {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::Success)},

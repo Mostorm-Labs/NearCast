@@ -228,7 +228,8 @@ bool AirPlayReceiverHost::ActiveSessionLocked() const
         !sessionId_.empty();
 }
 
-HRESULT AirPlayReceiverHost::StopCurrentSessionOnRunThread(std::wstring_view reason)
+HRESULT AirPlayReceiverHost::StopCurrentSessionOnRunThread(std::wstring_view reason,
+                                                           bool refreshDiscovery)
 {
     const std::wstring reasonText(reason);
     UxPlayRuntime* runtime = nullptr;
@@ -247,11 +248,13 @@ HRESULT AirPlayReceiverHost::StopCurrentSessionOnRunThread(std::wstring_view rea
     }
 
     NotifyStatusChanged();
-    Log::Write(L"AirPlay StopCurrentSession on supervisor thread reason=%s", reasonText.c_str());
-    const HRESULT hr = runtime->StopCurrentSession();
-    Log::Write(L"AirPlay StopCurrentSession requested hr=0x%08X reason=%s",
+    Log::Write(L"AirPlay StopCurrentSession on supervisor thread reason=%s refreshDiscovery=%s",
+        reasonText.c_str(), refreshDiscovery ? L"true" : L"false");
+    const HRESULT hr = runtime->StopCurrentSession(refreshDiscovery);
+    Log::Write(L"AirPlay StopCurrentSession requested hr=0x%08X reason=%s refreshDiscovery=%s",
         static_cast<unsigned int>(hr),
-        reasonText.c_str());
+        reasonText.c_str(),
+        refreshDiscovery ? L"true" : L"false");
     if (FAILED(hr) || !waitForTeardown) {
         std::lock_guard<std::mutex> lock(mutex_);
         privacyStopAwaitingTeardown_ = false;
@@ -272,6 +275,45 @@ HRESULT AirPlayReceiverHost::StopCurrentSessionOnRunThread(std::wstring_view rea
     privacyStopTeardownCompleted_ = false;
     Log::Write(L"AirPlay StopCurrentSession observed UxPlay renderer teardown complete.");
     return hr;
+}
+
+HRESULT AirPlayReceiverHost::RequestStopCurrentSession(std::wstring_view reason,
+                                                       bool refreshDiscovery)
+{
+    const std::wstring reasonText(reason);
+    if (std::this_thread::get_id() == runThreadId_) {
+        return StopCurrentSessionOnRunThread(reason, refreshDiscovery);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!runtime_ || shutdownRequested_) {
+            return S_OK;
+        }
+        receiverPhase_ = L"stopping";
+        sessionState_ = L"stopping";
+        privacyStopReason_ = reasonText;
+        privacyStopRefreshDiscovery_ = refreshDiscovery;
+        privacyStopCompleted_ = false;
+        privacyStopResult_ = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        privacyStopRequested_ = true;
+    }
+    NotifyStatusChanged();
+    restartCv_.notify_all();
+
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!restartCv_.wait_for(lock, std::chrono::seconds(12), [this]() {
+            return privacyStopCompleted_ || shutdownRequested_;
+        })) {
+        Log::Write(L"AirPlay session stop timed out waiting for supervisor stop.");
+        privacyStopRequested_ = false;
+        privacyStopRefreshDiscovery_ = false;
+        return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    }
+    if (shutdownRequested_) {
+        return S_OK;
+    }
+    return privacyStopResult_;
 }
 #endif
 
@@ -390,37 +432,7 @@ HRESULT AirPlayReceiverHost::ForceStopForPrivacy(std::wstring_view reason)
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     const std::wstring reasonText(reason);
     Log::Write(L"AirPlay ForceStopForPrivacy reason=%s", reasonText.c_str());
-    if (std::this_thread::get_id() == runThreadId_) {
-        return StopCurrentSessionOnRunThread(reason);
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!runtime_ || shutdownRequested_) {
-            return S_OK;
-        }
-        receiverPhase_ = L"stopping";
-        sessionState_ = L"stopping";
-        privacyStopReason_ = reasonText;
-        privacyStopCompleted_ = false;
-        privacyStopResult_ = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
-        privacyStopRequested_ = true;
-    }
-    NotifyStatusChanged();
-    restartCv_.notify_all();
-
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (!restartCv_.wait_for(lock, std::chrono::seconds(12), [this]() {
-            return privacyStopCompleted_ || shutdownRequested_;
-        })) {
-        Log::Write(L"AirPlay ForceStopForPrivacy timed out waiting for supervisor stop.");
-        privacyStopRequested_ = false;
-        return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
-    }
-    if (shutdownRequested_) {
-        return S_OK;
-    }
-    return privacyStopResult_;
+    return RequestStopCurrentSession(reason, true);
 #else
     UNREFERENCED_PARAMETER(reason);
     return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -517,7 +529,11 @@ nlohmann::json AirPlayReceiverHost::StatusSnapshot(bool includeSensitive) const
 nlohmann::json AirPlayReceiverHost::StopSessionFromControl(nlohmann::json params)
 {
     const std::string reason = params.value("reason", "control-stop");
-    const HRESULT hr = ForceStopForPrivacy(Utf8ToWide(reason.c_str()));
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+    const HRESULT hr = RequestStopCurrentSession(Utf8ToWide(reason.c_str()), false);
+#else
+    const HRESULT hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+#endif
     return {
         {"accepted", SUCCEEDED(hr)},
         {"statusCode", SUCCEEDED(hr) ? 0 : static_cast<unsigned int>(hr)},
@@ -915,6 +931,7 @@ int AirPlayReceiverHost::Run()
     while (true) {
         std::wstring requestedName;
         std::wstring privacyStopReason;
+        bool privacyStopRefreshDiscovery = false;
         bool hasPrivacyStopRequest = false;
         std::deque<PendingUxPlayEvent> events;
         {
@@ -928,7 +945,9 @@ int AirPlayReceiverHost::Run()
             }
             if (privacyStopRequested_) {
                 privacyStopReason = privacyStopReason_;
+                privacyStopRefreshDiscovery = privacyStopRefreshDiscovery_;
                 privacyStopRequested_ = false;
+                privacyStopRefreshDiscovery_ = false;
                 hasPrivacyStopRequest = true;
             }
             events.swap(pendingUxPlayEvents_);
@@ -939,7 +958,8 @@ int AirPlayReceiverHost::Run()
         }
 
         if (hasPrivacyStopRequest) {
-            const HRESULT hr = StopCurrentSessionOnRunThread(privacyStopReason);
+            const HRESULT hr = StopCurrentSessionOnRunThread(
+                privacyStopReason, privacyStopRefreshDiscovery);
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 privacyStopResult_ = hr;

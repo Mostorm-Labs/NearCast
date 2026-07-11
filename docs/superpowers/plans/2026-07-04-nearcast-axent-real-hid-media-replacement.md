@@ -26,49 +26,49 @@
 
 Runtime submodule:
 
-- `/Users/qing/Desktop/sources/gitee/Axent/third_party/axtp-cpp-runtime/include/sdk/axtp_client.hpp`  
+- `/Users/qing/Desktop/sources/gitee/Axent/third_party/axtp-cpp-runtime/include/sdk/axtp_client.hpp` \
   Add a minimal `setStreamHandler()` API that forwards single-session stream payloads from the runtime broker.
-- `/Users/qing/Desktop/sources/gitee/Axent/third_party/axtp-cpp-runtime/tests/sdk/sdk_smoke_test.cpp`  
+- `/Users/qing/Desktop/sources/gitee/Axent/third_party/axtp-cpp-runtime/tests/sdk/sdk_smoke_test.cpp` \
   Cover that injected stream payloads reach the SDK stream handler.
 
 Axent:
 
-- `/Users/qing/Desktop/sources/gitee/Axent/include/axent/adapters/axtp_adapter.hpp`  
+- `/Users/qing/Desktop/sources/gitee/Axent/include/axent/adapters/axtp_adapter.hpp` \
   Add media callback/configuration surface for the real AXTP adapter.
-- `/Users/qing/Desktop/sources/gitee/Axent/src/adapters/axtp_adapter.cpp`  
+- `/Users/qing/Desktop/sources/gitee/Axent/src/adapters/axtp_adapter.cpp` \
   Translate AXTP stream payloads into `axent::MediaFrame`, map codecs/kinds, and keep diagnostics.
-- `/Users/qing/Desktop/sources/gitee/Axent/include/axent/host/axent_host.hpp`  
+- `/Users/qing/Desktop/sources/gitee/Axent/include/axent/host/axent_host.hpp` \
   Add the host-to-adapter media sink glue needed by embedded consumers.
-- `/Users/qing/Desktop/sources/gitee/Axent/src/host/axent_host.cpp`  
+- `/Users/qing/Desktop/sources/gitee/Axent/src/host/axent_host.cpp` \
   Bind media leases to the AXTP adapter and publish received frames into the correct relay.
-- `/Users/qing/Desktop/sources/gitee/Axent/tests/axtp_real_adapter_test.cpp`  
+- `/Users/qing/Desktop/sources/gitee/Axent/tests/axtp_real_adapter_test.cpp` \
   Add scripted transport tests for video/audio stream frame publication.
-- `/Users/qing/Desktop/sources/gitee/Axent/tests/axent_host_test.cpp`  
+- `/Users/qing/Desktop/sources/gitee/Axent/tests/axent_host_test.cpp` \
   Cover AxentHost real adapter media relay with scripted transport.
 
 NearCast:
 
-- `/Users/qing/Desktop/sources/gitee/NearCast/third_party/axent`  
+- `/Users/qing/Desktop/sources/gitee/NearCast/third_party/axent` \
   Update submodule pointer to the Axent branch commit after Axent work passes.
 - `/Users/qing/Desktop/sources/gitee/NearCast/src/sources/AxentMediaBridge.h`
-- `/Users/qing/Desktop/sources/gitee/NearCast/src/sources/AxentMediaBridge.cpp`  
+- `/Users/qing/Desktop/sources/gitee/NearCast/src/sources/AxentMediaBridge.cpp` \
   Preserve frame metadata and expose bridge counters needed for hardware smoke.
 - `/Users/qing/Desktop/sources/gitee/NearCast/src/sources/EmbeddedAxentSource.h`
-- `/Users/qing/Desktop/sources/gitee/NearCast/src/sources/EmbeddedAxentSource.cpp`  
+- `/Users/qing/Desktop/sources/gitee/NearCast/src/sources/EmbeddedAxentSource.cpp` \
   Start Axent with the real AXTP adapter, own a NearCast `MediaCore`, create the media consumer, run the read loop, and feed `MediaCore`.
 - `/Users/qing/Desktop/sources/gitee/NearCast/src/App.h`
 - `/Users/qing/Desktop/sources/gitee/NearCast/src/App.cpp`
-- `/Users/qing/Desktop/sources/gitee/NearCast/src/main.cpp`  
+- `/Users/qing/Desktop/sources/gitee/NearCast/src/main.cpp` \
   Make Axent the default HID provider and stop constructing legacy HID in the default path.
-- `/Users/qing/Desktop/sources/gitee/NearCast/CMakeLists.txt`  
+- `/Users/qing/Desktop/sources/gitee/NearCast/CMakeLists.txt` \
   Remove legacy HID from the production `nearcast` target and remove direct concrete runtime transport links.
 - `/Users/qing/Desktop/sources/gitee/NearCast/tests/axent_media_bridge_test.cpp`
 - `/Users/qing/Desktop/sources/gitee/NearCast/tests/embedded_axent_source_test.cpp`
-- `/Users/qing/Desktop/sources/gitee/NearCast/tests/cmake/verify_axent_hid_boundary.cmake`  
+- `/Users/qing/Desktop/sources/gitee/NearCast/tests/cmake/verify_axent_hid_boundary.cmake` \
   Automated boundary and bridge tests.
-- `/Users/qing/Desktop/sources/gitee/NearCast/docs/superpowers/specs/2026-07-04-nearcast-axent-real-hid-media-replacement-design.md`  
+- `/Users/qing/Desktop/sources/gitee/NearCast/docs/superpowers/specs/2026-07-04-nearcast-axent-real-hid-media-replacement-design.md` \
   Keep as design reference; do not rewrite unless implementation reveals a real design correction.
-- `/Users/qing/Desktop/sources/gitee/NearCast/docs/hardware/axent-hid-media-smoke-2026-07-04.md`  
+- `/Users/qing/Desktop/sources/gitee/NearCast/docs/hardware/axent-hid-media-smoke-2026-07-04.md` \
   Add hardware smoke record during final validation.
 
 ---

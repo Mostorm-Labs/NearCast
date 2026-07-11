@@ -226,4 +226,3 @@ This design does not implement:
 - Removal of NearCast `MediaCore`.
 - Migration of AirPlay/UVC into the new source contract.
 - Authentication or authorization changes to NearCast ControlPlane.
-

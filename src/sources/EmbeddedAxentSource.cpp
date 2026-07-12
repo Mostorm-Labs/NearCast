@@ -221,46 +221,43 @@ constexpr GUID kGuidDeviceInterfaceHid = {
     {0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30},
 };
 
-const char* MediaKindName(axtp::mediahost::MediaKind kind)
+const char* MediaKindName(nearcast::media::EncodedMediaKind kind)
 {
-    return kind == axtp::mediahost::MediaKind::Audio ? "audio" : "video";
+    return kind == nearcast::media::EncodedMediaKind::Audio ? "audio" : "video";
 }
 
-const char* DefaultSourceForKind(axtp::mediahost::MediaKind kind)
+const char* DefaultSourceForKind(nearcast::media::EncodedMediaKind kind)
 {
-    return kind == axtp::mediahost::MediaKind::Audio ? "wireless_cast_audio" : "wireless_cast_video";
+    return kind == nearcast::media::EncodedMediaKind::Audio
+        ? "wireless_cast_audio"
+        : "wireless_cast_video";
 }
 
-const char* StreamProfileForKind(axtp::mediahost::MediaKind kind)
+const char* StreamProfileForKind(nearcast::media::EncodedMediaKind kind)
 {
-    return kind == axtp::mediahost::MediaKind::Audio ? "media.audio" : "media.video";
+    return kind == nearcast::media::EncodedMediaKind::Audio ? "media.audio" : "media.video";
 }
 
-axtp::mediahost::MediaStreamInfo MakeMediaStreamInfo(const AxentMediaPayload& payload,
-                                                     const HidAppOptions& options)
+nearcast::media::EncodedMediaDescriptor MakeEncodedMediaDescriptor(
+    const AxentMediaPayload& payload,
+    const HidAppOptions& options)
 {
-    axtp::mediahost::MediaStreamInfo info;
+    nearcast::media::EncodedMediaDescriptor info;
+    info.key.sessionId = payload.sessionId;
+    info.key.streamId = payload.stream.streamId;
+    info.key.generation = payload.generation;
+    info.deviceId = payload.deviceId;
     info.kind = payload.kind;
-    info.streamId = payload.stream.streamId;
     info.source = DefaultSourceForKind(payload.kind);
     info.codec = payload.codec.empty()
-        ? (payload.kind == axtp::mediahost::MediaKind::Audio ? "aac" : "h264")
+        ? (payload.kind == nearcast::media::EncodedMediaKind::Audio ? "aac" : "h264")
         : payload.codec;
     info.streamProfile = StreamProfileForKind(payload.kind);
     info.cursorUnit = "timestampUs";
-    if (payload.kind == axtp::mediahost::MediaKind::Audio) {
+    if (payload.kind == nearcast::media::EncodedMediaKind::Audio) {
         info.sampleRate = options.audioSampleRate == 0 ? 48000 : options.audioSampleRate;
         info.channels = options.audioChannels == 0 ? 1 : options.audioChannels;
     }
-    info.metadata = {
-        {"deviceId", payload.deviceId},
-        {"sessionId", payload.sessionId},
-        {"timestampUs", payload.timestampUs},
-        {"keyFrame", payload.keyFrame},
-        {"config", payload.config},
-        {"discontinuity", payload.discontinuity},
-        {"endOfFrame", payload.endOfFrame},
-    };
     return info;
 }
 
@@ -653,10 +650,10 @@ void EmbeddedAxentSource::CloseProductCastingSession(std::string_view reason, bo
     if (mediaCore) {
         mediaCore->setRendererAutoStartEnabled(false);
         if (videoStreamId != 0) {
-            mediaCore->closeStream(axtp::mediahost::MediaKind::Video, videoStreamId);
+            mediaCore->closeStream(nearcast::media::EncodedMediaKind::Video, videoStreamId);
         }
         if (audioStreamId != 0) {
-            mediaCore->closeStream(axtp::mediahost::MediaKind::Audio, audioStreamId);
+            mediaCore->closeStream(nearcast::media::EncodedMediaKind::Audio, audioStreamId);
         }
         mediaCore->flush();
         mediaCore->setMuted(true);
@@ -2156,7 +2153,7 @@ void EmbeddedAxentSource::HandleMediaEvent(axent::MediaEvent event)
 bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload)
 {
     const bool isVideo =
-        payload.kind == axtp::mediahost::MediaKind::Video && payload.stream.streamId != 0;
+        payload.kind == nearcast::media::EncodedMediaKind::Video && payload.stream.streamId != 0;
     const std::uint32_t streamId = payload.stream.streamId;
     CastSourceCoordinator* coordinator = nullptr;
     bool productMode = false;
@@ -2310,8 +2307,8 @@ void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
 
     MediaPayloadSink sink;
     MediaCore* mediaCore = nullptr;
-    std::optional<axtp::mediahost::MediaStreamInfo> streamToOpen;
-    std::optional<std::pair<axtp::mediahost::MediaKind, std::uint32_t>> streamToClose;
+    std::optional<nearcast::media::EncodedMediaDescriptor> streamToOpen;
+    std::optional<std::pair<nearcast::media::EncodedMediaKind, std::uint32_t>> streamToClose;
     bool enableRendererForVideoStream = false;
     bool requestCatchUpAfterPush = false;
     {
@@ -2320,23 +2317,23 @@ void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
         mediaCore = mediaCore_.get();
         if (mediaCore != nullptr && payload.stream.streamId != 0) {
             std::uint32_t& openedStreamId =
-                payload.kind == axtp::mediahost::MediaKind::Audio
+                payload.kind == nearcast::media::EncodedMediaKind::Audio
                     ? openedAudioStreamId_
                     : openedVideoStreamId_;
             if (openedStreamId != payload.stream.streamId) {
                 if (openedStreamId != 0) {
                     streamToClose = std::make_pair(payload.kind, openedStreamId);
                 }
-                streamToOpen = MakeMediaStreamInfo(payload, options_);
+                streamToOpen = MakeEncodedMediaDescriptor(payload, options_);
                 openedStreamId = payload.stream.streamId;
-                if (payload.kind == axtp::mediahost::MediaKind::Video &&
+                if (payload.kind == nearcast::media::EncodedMediaKind::Video &&
                     rendererWaitingForVideoStream_) {
                     rendererWaitingForVideoStream_ = false;
                     enableRendererForVideoStream = true;
                 }
             }
         }
-        if (payload.kind == axtp::mediahost::MediaKind::Video &&
+        if (payload.kind == nearcast::media::EncodedMediaKind::Video &&
             payload.keyFrame &&
             autoKeyFrameCatchUpPending_) {
             autoKeyFrameCatchUpPending_ = false;
@@ -2355,7 +2352,7 @@ void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
             }
             LogUtf8(std::string("Embedded Axent opening MediaCore ") +
                 MediaKindName(streamToOpen->kind) +
-                " streamId=" + std::to_string(streamToOpen->streamId) +
+                " streamId=" + std::to_string(streamToOpen->key.streamId) +
                 " codec=" + streamToOpen->codec);
             mediaCore->openStream(*streamToOpen);
         }

@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "media/EncodedMedia.h"
 #include "media/render/win32/MediaRenderHost.h"
 
 enum class MediaCoreFlowMode {
@@ -112,10 +113,10 @@ struct MediaCoreOptions {
     std::uint32_t catchUpRecoveryBufferMs = 0;
 };
 
-class MediaCore final : public axtp::mediahost::IMediaStreamSink {
+class MediaCore final {
 public:
-    explicit MediaCore(axtp::mediahost::LogFn log = {});
-    ~MediaCore() override;
+    explicit MediaCore(nearcast::media::EncodedMediaLogFn log = {});
+    ~MediaCore();
 
     MediaCore(const MediaCore&) = delete;
     MediaCore& operator=(const MediaCore&) = delete;
@@ -150,13 +151,10 @@ public:
     void updateFlowOptions(const MediaCoreOptions& options);
     void requestCatchUp(std::string reason);
 
-    void openStream(const axtp::mediahost::MediaStreamInfo& info);
-    void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream);
-    void closeStream(axtp::mediahost::MediaKind kind, std::uint32_t streamId);
-
-    void onStreamOpened(const axtp::mediahost::MediaStreamInfo& info) override;
-    void onStreamChunk(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream) override;
-    void onStreamClosed(axtp::mediahost::MediaKind kind, std::uint32_t streamId) override;
+    void openStream(const nearcast::media::EncodedMediaDescriptor& info);
+    void pushFrame(nearcast::media::EncodedMediaKind kind,
+                   const nearcast::media::EncodedMediaChunk& stream);
+    void closeStream(nearcast::media::EncodedMediaKind kind, std::uint32_t streamId);
 
 private:
     struct Impl;

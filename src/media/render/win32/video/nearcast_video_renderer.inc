@@ -223,7 +223,7 @@ public:
             return;
         }
         std::lock_guard<std::mutex> lock(_streamMutex);
-        _streamId = info.streamId;
+        _streamId = info.key.streamId;
         _width = info.width;
         _height = info.height;
         _assembler.reset();
@@ -248,7 +248,7 @@ public:
         _statsBaselineResetRequested.store(true);
         _hasPresentedVideo.store(false);
         std::ostringstream out;
-        out << "renderer init: video stream opened streamId=" << toHexU32(info.streamId)
+        out << "renderer init: video stream opened streamId=" << toHexU32(info.key.streamId)
             << " codec=" << info.codec << " size=" << _width << "x" << _height
             << " h264FeedMode=" << h264FeedModeName(_feedMode);
         logLine(_log, out.str());

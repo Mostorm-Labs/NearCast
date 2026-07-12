@@ -64,7 +64,7 @@ public:
             return;
         }
         std::lock_guard<std::mutex> lock(_mutex);
-        _streamId = info.streamId;
+        _streamId = info.key.streamId;
         _overrideSampleRate = info.sampleRate;
         _overrideChannels = info.channels;
         _parser.reset();
@@ -77,7 +77,7 @@ public:
         _mutedFramesSkipped = 0;
         _audioTimelineDebug = {};
         std::ostringstream out;
-        out << "renderer init: audio stream opened streamId=" << toHexU32(info.streamId)
+        out << "renderer init: audio stream opened streamId=" << toHexU32(info.key.streamId)
             << " codec=" << info.codec << " sampleRate=" << info.sampleRate
             << " channels=" << info.channels;
         logLine(_log, out.str());

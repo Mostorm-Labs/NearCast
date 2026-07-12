@@ -76,8 +76,11 @@ endif()
 if(NOT TARGET axent::axtp_control_endpoint)
     message(FATAL_ERROR "NearCast expected Axent to provide its AXTP control endpoint.")
 endif()
-if(NOT TARGET axtp::sdk OR NOT TARGET axtp::media_profile)
-    message(FATAL_ERROR "NearCast expects Axent to provide cpp-runtime AXTP API targets.")
+if(NOT TARGET axtp::sdk)
+    message(FATAL_ERROR "NearCast expects Axent to provide the cpp-runtime AXTP SDK used by remaining generated IDs.")
+endif()
+if(NOT TARGET axtp::media_profile)
+    message(FATAL_ERROR "NearCast legacy 7010 characterization tests require the cpp-runtime media profile.")
 endif()
 if(NOT TARGET axtp::transport_hidapi)
     message(FATAL_ERROR "NearCast expects Axent to provide its concrete HID transport target.")
@@ -409,8 +412,6 @@ target_include_directories(nearcast PRIVATE
 
 target_link_libraries(nearcast PRIVATE
     axtp_sdk
-    axtp_stream
-    axtp_media_profile
     axent::axtp_control_endpoint
     mfplat
     mf
@@ -509,7 +510,6 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     )
     target_link_libraries(AxentMediaBridgeTest PRIVATE
         axent::libaxent
-        axtp_media_profile
     )
 
     add_test(NAME AxentMediaBridgeTest COMMAND AxentMediaBridgeTest)
@@ -539,7 +539,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     )
     target_link_libraries(EmbeddedAxentSourceTest PRIVATE
         axent::libaxent
-        axtp_media_profile
+        axtp_sdk
         mfplat
         mf
         mfreadwrite
@@ -628,9 +628,6 @@ target_compile_definitions(SourceContractCompileTest PRIVATE
     _WIN32_WINNT=0x0A00
     WIN32_LEAN_AND_MEAN
     NOMINMAX
-)
-target_link_libraries(SourceContractCompileTest PRIVATE
-    axtp_sdk
 )
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_compile_definitions(SourceContractCompileTest PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)

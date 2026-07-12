@@ -26,7 +26,7 @@ axent::MediaFrame makeFrame(axent::MediaKind kind,
     return frame;
 }
 
-bool sameBytes(const axtp::Bytes& lhs, const axent::Bytes& rhs)
+bool sameBytes(const nearcast::media::EncodedMediaBytes& lhs, const axent::Bytes& rhs)
 {
     return lhs.size() == rhs.size() &&
         std::equal(lhs.begin(), lhs.end(), rhs.begin(), rhs.end());
@@ -42,7 +42,7 @@ int main()
     if (!video) {
         return fail("H264 video should convert");
     }
-    if (video->kind != axtp::mediahost::MediaKind::Video) {
+    if (video->kind != nearcast::media::EncodedMediaKind::Video) {
         return fail("H264 video kind should be Video");
     }
     if (video->stream.streamId != 4097) {
@@ -77,7 +77,7 @@ int main()
     if (!audio) {
         return fail("AAC audio should convert");
     }
-    if (audio->kind != axtp::mediahost::MediaKind::Audio) {
+    if (audio->kind != nearcast::media::EncodedMediaKind::Audio) {
         return fail("AAC audio kind should be Audio");
     }
     if (audio->stream.streamId != 8193) {
@@ -129,6 +129,7 @@ int main()
     auto flagged = makeFrame(axent::MediaKind::Video, axent::MediaCodec::H264, 4097);
     flagged.device_id = "hid:0581:2581:NA20-SERIAL";
     flagged.session_id = "device-session-1";
+    flagged.generation = 23;
     flagged.timestamp_us = 555000;
     flagged.flags = axent::MediaFrameFlag::KeyFrame | axent::MediaFrameFlag::EndOfFrame;
     flagged.payload = {
@@ -145,6 +146,9 @@ int main()
     }
     if (converted->sessionId != "device-session-1") {
         return fail("flagged H264 video session id should be copied");
+    }
+    if (converted->generation != 23) {
+        return fail("flagged H264 video generation should be copied");
     }
     if (converted->timestampUs != 555000) {
         return fail("flagged H264 video timestamp should be copied");
@@ -164,7 +168,7 @@ int main()
     sequenceBeforeWrap.flags = axent::MediaFrameFlag::Discontinuity;
     const auto beforeWrap = bridge.Convert(sequenceBeforeWrap);
     auto sequenceAfterWrap = sequenceBeforeWrap;
-    sequenceAfterWrap.sequence_id = 0;
+    sequenceAfterWrap.sequence_id = 0x100000000ULL;
     sequenceAfterWrap.flags = axent::MediaFrameFlag::None;
     const auto afterWrap = bridge.Convert(sequenceAfterWrap);
     if (!beforeWrap || !afterWrap ||

@@ -41,7 +41,8 @@ bool waitForFlowCounter(nearcast::sources::EmbeddedAxentSource& source,
 axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
                                  std::uint64_t sequenceId,
                                  std::uint64_t cursor,
-                                 bool keyFrame = true)
+                                 bool keyFrame = true,
+                                 std::uint64_t generation = 0)
 {
     axent::MediaFrame frame;
     frame.stream_id = streamId;
@@ -50,6 +51,7 @@ axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
     frame.sequence_id = sequenceId;
     frame.cursor = cursor;
     frame.timestamp_us = cursor;
+    frame.generation = generation;
     frame.flags = axent::MediaFrameFlag::EndOfFrame;
     if (keyFrame) {
         frame.flags |= axent::MediaFrameFlag::KeyFrame;
@@ -325,7 +327,7 @@ int main()
         return fail("setFlowPolicy should accept fps and maxVideoFrames aliases");
     }
 
-    if (!source.InjectMediaFrameForTest(makeAxentFrame(0x1001, 1, 1000))) {
+    if (!source.InjectMediaFrameForTest(makeAxentFrame(0x1001, 1, 1000, true, 17))) {
         return fail("test frame injection should succeed");
     }
     if (!source.WaitForConsumedFramesForTest(1, 1000ms)) {
@@ -336,8 +338,11 @@ int main()
         if (payloads.size() != 1) {
             return fail("media payload sink should receive one payload");
         }
-        if (payloads.front().kind != axtp::mediahost::MediaKind::Video) {
+        if (payloads.front().kind != nearcast::media::EncodedMediaKind::Video) {
             return fail("media payload should be video");
+        }
+        if (payloads.front().generation != 17) {
+            return fail("media payload should preserve the Axent stream generation");
         }
     }
     const auto afterFrameFlow = source.FlowControlState();
@@ -798,7 +803,7 @@ int main()
         if (relayPayloads.size() != 1) {
             return fail("relay mode media payload sink should receive one payload");
         }
-        if (relayPayloads.front().kind != axtp::mediahost::MediaKind::Video) {
+        if (relayPayloads.front().kind != nearcast::media::EncodedMediaKind::Video) {
             return fail("relay mode media payload should be video");
         }
     }

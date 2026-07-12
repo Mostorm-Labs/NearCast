@@ -1,5 +1,4 @@
 #include "media/render/win32/MediaRenderHost.h"
-#include "profiles/media/format.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -44,11 +43,22 @@
 
 namespace nearcast::media {
 
-using axtp::Byte;
-using axtp::Bytes;
-using axtp::mediahost::toHexU32;
+using Byte = EncodedMediaByte;
+using Bytes = EncodedMediaBytes;
+using LogFn = EncodedMediaLogFn;
+using MediaKind = EncodedMediaKind;
+using MediaStreamInfo = EncodedMediaDescriptor;
+using StreamPayload = EncodedMediaChunk;
 
 namespace {
+
+std::string toHexU32(std::uint32_t value)
+{
+    std::ostringstream out;
+    out << "0x" << std::uppercase << std::hex
+        << std::setw(8) << std::setfill('0') << value;
+    return out.str();
+}
 
 #include "media/render/win32/common/media_render_common.inc"
 #include "media/render/win32/ui/overlay_controls.inc"

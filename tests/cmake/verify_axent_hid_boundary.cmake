@@ -67,6 +67,14 @@ foreach(_nearcast_command IN LISTS _nearcast_commands)
         endif()
     elseif(_nearcast_command MATCHES "^target_link_libraries")
         set(_found_nearcast_link_block TRUE)
+        if(_nearcast_command MATCHES "(^|[^A-Za-z0-9_:])axtp_media_profile([^A-Za-z0-9_:]|$)" OR
+                _nearcast_command MATCHES "(^|[^A-Za-z0-9_:])axtp::media_profile([^A-Za-z0-9_:]|$)")
+            list(APPEND _violations "production nearcast target must not link the cpp-runtime media profile")
+        endif()
+        if(_nearcast_command MATCHES "(^|[^A-Za-z0-9_:])axtp_stream([^A-Za-z0-9_:]|$)" OR
+                _nearcast_command MATCHES "(^|[^A-Za-z0-9_:])axtp::stream([^A-Za-z0-9_:]|$)")
+            list(APPEND _violations "production nearcast target must not link the cpp-runtime Host stream target")
+        endif()
         if(_nearcast_command MATCHES "(^|[^A-Za-z0-9_:-])axtp_transport_hidapi([^A-Za-z0-9_:-]|$)")
             list(APPEND _violations "production nearcast target must not link axtp_transport_hidapi")
         endif()
@@ -83,15 +91,54 @@ if(NOT _found_nearcast_link_block)
     list(APPEND _violations "production nearcast link block was not found")
 endif()
 
+# Runtime media targets remain temporarily available only to the two exact
+# 7010 characterization tests. Every production and non-legacy test target is
+# forbidden from regaining those direct dependencies.
+set(_legacy_7010_test_targets
+    HidAxtpProtocolTest
+    HidAxtpWebSocketControlTest
+)
+string(REGEX MATCHALL "target_link_libraries[ \t\r\n]*\\([ \t\r\n]*[A-Za-z0-9_.:+-]+([ \t\r\n]|\\))[^)]*\\)" _target_link_commands "${_cmake_without_comments}")
+foreach(_target_link_command IN LISTS _target_link_commands)
+    if(NOT _target_link_command MATCHES "^target_link_libraries[ \t\r\n]*\\([ \t\r\n]*([A-Za-z0-9_.:+-]+)")
+        list(APPEND _violations "could not identify a target_link_libraries owner while checking runtime media boundaries")
+        continue()
+    endif()
+
+    set(_link_target "${CMAKE_MATCH_1}")
+    if(_link_target IN_LIST _legacy_7010_test_targets)
+        continue()
+    endif()
+
+    if(_target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp_media_profile([^A-Za-z0-9_:]|$)" OR
+            _target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp::media_profile([^A-Za-z0-9_:]|$)")
+        list(APPEND _violations "${_link_target} must not link the cpp-runtime media profile; only the exact 7010 legacy tests are exempt")
+    endif()
+    if(_target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp_stream([^A-Za-z0-9_:]|$)" OR
+            _target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp::stream([^A-Za-z0-9_:]|$)")
+        list(APPEND _violations "${_link_target} must not link the cpp-runtime Host stream target; only the exact 7010 legacy tests are exempt")
+    endif()
+endforeach()
+
+set(_legacy_7010_source_allowlist
+    "src/hid/HidAxtpRuntimeHost.cpp"
+    "src/hid/HidAxtpRuntimeHost.h"
+)
+set(_legacy_7010_test_source_allowlist
+    "tests/hid_axtp_protocol_test.cpp"
+    "tests/hid_axtp_websocket_control_test.cpp"
+)
+
 file(GLOB_RECURSE _production_source_files
     "${NEARCAST_REPO_ROOT}/src/*.cpp"
     "${NEARCAST_REPO_ROOT}/src/*.h"
+    "${NEARCAST_REPO_ROOT}/src/*.hpp"
+    "${NEARCAST_REPO_ROOT}/src/*.inc"
 )
 foreach(_source_file IN LISTS _production_source_files)
     file(RELATIVE_PATH _relative_source_file "${NEARCAST_REPO_ROOT}" "${_source_file}")
     string(REPLACE "\\" "/" _relative_source_file "${_relative_source_file}")
-    if(_relative_source_file STREQUAL "src/hid/HidAxtpRuntimeHost.cpp" OR
-            _relative_source_file STREQUAL "src/hid/HidAxtpRuntimeHost.h")
+    if(_relative_source_file IN_LIST _legacy_7010_source_allowlist)
         continue()
     endif()
 
@@ -100,6 +147,40 @@ foreach(_source_file IN LISTS _production_source_files)
     if(_source_without_comments MATCHES "transports/hidapi/hid_transport\\.hpp")
         list(APPEND _violations "${_relative_source_file} must not include transports/hidapi/hid_transport.hpp")
     endif()
+    if(_source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"]profiles/media/" OR
+            _source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"]stream/")
+        list(APPEND _violations "${_relative_source_file} must not include cpp-runtime media/Host stream headers")
+    endif()
+    if(_source_without_comments MATCHES "axtp::mediahost::" OR
+            _source_without_comments MATCHES "axtp::stream::" OR
+            _source_without_comments MATCHES "axtp::StreamPayload")
+        list(APPEND _violations "${_relative_source_file} must use NearCast encoded-media DTOs instead of cpp-runtime media types")
+    endif()
+endforeach()
+
+file(GLOB_RECURSE _test_source_files
+    "${NEARCAST_REPO_ROOT}/tests/*.cpp"
+    "${NEARCAST_REPO_ROOT}/tests/*.h"
+    "${NEARCAST_REPO_ROOT}/tests/*.hpp"
+)
+foreach(_source_file IN LISTS _test_source_files)
+    file(RELATIVE_PATH _relative_source_file "${NEARCAST_REPO_ROOT}" "${_source_file}")
+    string(REPLACE "\\" "/" _relative_source_file "${_relative_source_file}")
+    if(_relative_source_file IN_LIST _legacy_7010_test_source_allowlist)
+        continue()
+    endif()
+
+    file(READ "${_source_file}" _source_text)
+    _strip_cpp_comments("${_source_text}" _source_without_comments)
+    if(_source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"]profiles/media/" OR
+            _source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"]stream/")
+        list(APPEND _violations "${_relative_source_file} must not include cpp-runtime media/Host stream headers")
+    endif()
+    if(_source_without_comments MATCHES "axtp::mediahost::" OR
+            _source_without_comments MATCHES "axtp::stream::" OR
+            _source_without_comments MATCHES "axtp::StreamPayload")
+        list(APPEND _violations "${_relative_source_file} must test NearCast encoded-media DTOs instead of cpp-runtime media types")
+    endif()
 endforeach()
 
 if(_violations)
@@ -107,4 +188,4 @@ if(_violations)
     message(FATAL_ERROR "Axent HID production boundary violations:\n  - ${_violation_text}")
 endif()
 
-message(STATUS "Axent HID production boundary verified.")
+message(STATUS "Axent HID and runtime media production boundaries verified.")

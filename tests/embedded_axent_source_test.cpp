@@ -42,7 +42,8 @@ axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
                                  std::uint64_t sequenceId,
                                  std::uint64_t cursor,
                                  bool keyFrame = true,
-                                 std::uint64_t generation = 0)
+                                 std::uint64_t generation = 0,
+                                 std::string sessionId = {})
 {
     axent::MediaFrame frame;
     frame.stream_id = streamId;
@@ -52,6 +53,7 @@ axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
     frame.cursor = cursor;
     frame.timestamp_us = cursor;
     frame.generation = generation;
+    frame.session_id = std::move(sessionId);
     frame.flags = axent::MediaFrameFlag::EndOfFrame;
     if (keyFrame) {
         frame.flags |= axent::MediaFrameFlag::KeyFrame;
@@ -64,7 +66,8 @@ axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
 
 axent::MediaFrame makeAxentAudioFrame(std::uint32_t streamId,
                                       std::uint64_t sequenceId,
-                                      std::uint64_t cursor)
+                                      std::uint64_t cursor,
+                                      std::uint64_t generation = 0)
 {
     axent::MediaFrame frame;
     frame.stream_id = streamId;
@@ -73,9 +76,35 @@ axent::MediaFrame makeAxentAudioFrame(std::uint32_t streamId,
     frame.sequence_id = sequenceId;
     frame.cursor = cursor;
     frame.timestamp_us = cursor;
+    frame.generation = generation;
     frame.flags = axent::MediaFrameFlag::EndOfFrame;
     frame.payload = {0x11, 0x90};
     return frame;
+}
+
+axent::MediaStreamEvent makeOpenedStreamEvent(std::uint32_t streamId,
+                                               std::uint64_t generation,
+                                               axent::MediaKind kind,
+                                               axent::MediaCodec codec)
+{
+    axent::MediaStreamDescriptor descriptor;
+    descriptor.key.stream_id = streamId;
+    descriptor.key.generation = generation;
+    descriptor.kind = kind;
+    descriptor.codec = codec;
+    descriptor.source = kind == axent::MediaKind::Audio
+        ? "wireless_cast_audio"
+        : "wireless_cast_video";
+    descriptor.stream_profile = kind == axent::MediaKind::Audio
+        ? "media.audio"
+        : "media.video";
+    descriptor.cursor_unit = "timestampUs";
+    if (kind == axent::MediaKind::Audio) {
+        descriptor.transport_format = "adts";
+        descriptor.sample_rate = 48000;
+        descriptor.channels = 1;
+    }
+    return {axent::MediaStreamEventKind::Opened, std::move(descriptor)};
 }
 
 struct KeyFrameAdapterState {
@@ -174,6 +203,8 @@ int main()
     if (status.at("backend").at("connected") != true) {
         return fail("backend should be connected after initialize");
     }
+    const auto activeMediaSessionId =
+        status.at("session").at("sessionId").get<std::string>();
 
     const auto flow = source.FlowControlState();
     if (flow.at("provider") != "axent-embedded") {
@@ -181,6 +212,10 @@ int main()
     }
     if (flow.at("mediaLease") != true) {
         return fail("flow should report an acquired media lease");
+    }
+    if (flow.at("mediaLifecycleShadowEnabled") != false ||
+        flow.at("mediaLifecycleShadowAvailable") != false) {
+        return fail("media lifecycle shadow should remain opt-in by default");
     }
     if (!flow.contains("bridgeVideoFrames") ||
         !flow.contains("bridgeAudioFrames") ||
@@ -327,7 +362,8 @@ int main()
         return fail("setFlowPolicy should accept fps and maxVideoFrames aliases");
     }
 
-    if (!source.InjectMediaFrameForTest(makeAxentFrame(0x1001, 1, 1000, true, 17))) {
+    if (!source.InjectMediaFrameForTest(
+            makeAxentFrame(0x1001, 1, 1000, true, 17, "media-session-17"))) {
         return fail("test frame injection should succeed");
     }
     if (!source.WaitForConsumedFramesForTest(1, 1000ms)) {
@@ -341,7 +377,13 @@ int main()
         if (payloads.front().kind != nearcast::media::EncodedMediaKind::Video) {
             return fail("media payload should be video");
         }
-        if (payloads.front().generation != 17) {
+        if (payloads.front().stream.key.streamId != 0x1001) {
+            return fail("media payload should preserve the Axent stream id in its key");
+        }
+        if (payloads.front().stream.key.sessionId != activeMediaSessionId) {
+            return fail("media payload key should carry the active Axent media lease session id");
+        }
+        if (payloads.front().stream.key.generation != 17) {
             return fail("media payload should preserve the Axent stream generation");
         }
     }
@@ -457,6 +499,8 @@ int main()
 
     CastSourceCoordinator activationCoordinator;
     activationCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
+    HidAppOptions shadowOptions = options;
+    shadowOptions.mediaLifecycleShadow = true;
     nearcast::sources::EmbeddedAxentSource activationSource(hostOptions);
     std::mutex activationPayloadMutex;
     std::vector<nearcast::sources::AxentMediaPayload> activationPayloads;
@@ -477,14 +521,35 @@ int main()
             ++activationAirPlayStops;
             return S_OK;
         });
-    if (FAILED(activationSource.Initialize(options))) {
+    if (FAILED(activationSource.Initialize(shadowOptions))) {
         return fail("activation characterization source should initialize");
     }
     if (!activationCoordinator.RequestActivate(CastSource::AirPlay,
             L"test non-video activation guard")) {
         return fail("AirPlay should become active before activation guard tests");
     }
-    if (!activationSource.InjectMediaFrameForTest(makeAxentAudioFrame(0x3001, 1, 1000)) ||
+    if (!activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3001, 11, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
+        !activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3003, 21, axent::MediaKind::Video, axent::MediaCodec::H264))) {
+        return fail("media lifecycle shadow should accept audio and video Opened events");
+    }
+    const auto openedShadowFlow = activationSource.FlowControlState();
+    if (openedShadowFlow.at("mediaLifecycleShadowEnabled") != true ||
+        openedShadowFlow.at("mediaLifecycleShadowAvailable") != true ||
+        openedShadowFlow.at("mediaLifecycleShadowOpenedEvents") != 2 ||
+        openedShadowFlow.at("mediaLifecycleShadowActiveStreams") != 2 ||
+        activationCoordinator.ActiveSource() != CastSource::AirPlay ||
+        activationAirPlayStops.load() != 0) {
+        return fail("Opened lifecycle events must remain shadow-only and not activate HID");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (!activationPayloads.empty()) {
+            return fail("Opened lifecycle events must not produce product media payloads");
+        }
+    }
+    if (!activationSource.InjectMediaFrameForTest(makeAxentAudioFrame(0x3001, 1, 1000, 11)) ||
         !activationSource.WaitForConsumedFramesForTest(1, 1000ms)) {
         return fail("audio frame should reach the product arbitration boundary");
     }
@@ -511,11 +576,11 @@ int main()
         activationAirPlayStops.load() != 0) {
         return fail("non-video, zero-ID, and unsupported frames must not activate HID");
     }
-    if (!activationSource.InjectMediaFrameForTest(makeAxentFrame(0x3003, 1, 4000)) ||
+    if (!activationSource.InjectMediaFrameForTest(makeAxentFrame(0x3003, 1, 4000, true, 21)) ||
         !activationSource.WaitForConsumedFramesForTest(3, 1000ms)) {
         return fail("first valid video should reach product arbitration");
     }
-    if (!activationSource.InjectMediaFrameForTest(makeAxentFrame(0x3003, 2, 5000)) ||
+    if (!activationSource.InjectMediaFrameForTest(makeAxentFrame(0x3003, 2, 5000, true, 21)) ||
         !activationSource.WaitForConsumedFramesForTest(4, 1000ms)) {
         return fail("second frame from the active video stream should be consumed");
     }
@@ -529,7 +594,50 @@ int main()
         activationAirPlayStops.load() != 1) {
         return fail("the first valid video frame should preempt AirPlay exactly once");
     }
+    const auto matchedShadowFlow = activationSource.FlowControlState();
+    if (matchedShadowFlow.at("mediaLifecycleShadowContractFrames") != 3 ||
+        matchedShadowFlow.at("mediaLifecycleShadowLegacyFrames") != 5 ||
+        matchedShadowFlow.at("mediaLifecycleShadowContractMatchedFrames") != 3 ||
+        matchedShadowFlow.at("mediaLifecycleShadowLegacyMatchedFrames") != 3 ||
+        matchedShadowFlow.at("mediaLifecycleShadowContractUnboundFrames") != 0 ||
+        matchedShadowFlow.at("mediaLifecycleShadowLegacyUnboundFrames") != 2) {
+        return fail("lifecycle shadow should reconcile descriptor-bound frames without changing legacy delivery");
+    }
+    if (!activationCoordinator.RequestActivate(CastSource::AirPlay,
+            L"test shadow-only same-ID generation")) {
+        return fail("AirPlay should preempt HID before the shadow generation test");
+    }
+    if (activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("AirPlay preemption should latch the active legacy HID stream");
+    }
+    if (!activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3003, 22, axent::MediaKind::Video, axent::MediaCodec::H264))) {
+        return fail("same-ID replacement generation should reach lifecycle shadow");
+    }
+    const auto reopenedShadowFlow = activationSource.FlowControlState();
+    if (reopenedShadowFlow.at("mediaLifecycleShadowOpenedEvents") != 3 ||
+        reopenedShadowFlow.at("mediaLifecycleShadowClosedEvents") != 1 ||
+        reopenedShadowFlow.at("mediaLifecycleShadowActiveStreams") != 2 ||
+        reopenedShadowFlow.at("productStopLatched") != true ||
+        activationCoordinator.ActiveSource() != CastSource::AirPlay ||
+        activationAirPlayStops.load() != 1) {
+        return fail("same-ID lifecycle generation must update only shadow state while privacy remains latched");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 2) {
+            return fail("same-ID lifecycle generation must not create a product payload");
+        }
+    }
     activationSource.Shutdown();
+    const auto terminalShadowFlow = activationSource.FlowControlState();
+    if (terminalShadowFlow.at("mediaLifecycleShadowAvailable") != false ||
+        terminalShadowFlow.at("mediaLifecycleShadowClosedEvents") != 3 ||
+        terminalShadowFlow.at("mediaLifecycleShadowSubscriptionClosedEvents") != 1 ||
+        terminalShadowFlow.at("mediaLifecycleShadowSubscriptionClosedWithActiveStreams") != 0 ||
+        terminalShadowFlow.at("mediaLifecycleShadowActiveStreams") != 0) {
+        return fail("shutdown should preserve a clean Closed-to-SubscriptionClosed shadow snapshot");
+    }
 
     CastSourceCoordinator sourceCoordinator;
     sourceCoordinator.SetPrivacyMode(CastPrivacyMode::Product);

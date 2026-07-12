@@ -107,7 +107,7 @@ Assert-FileContains `
 
 Assert-FileDoesNotContain `
     -Path $cmakeLists `
-    -Pattern '(?s)target_link_libraries\s*\(\s*(?:nearcast|AxentMediaBridgeTest|EmbeddedAxentSourceTest)\b[^)]*(?:axtp_media_profile|axtp::media_profile|axtp_stream|axtp::stream)' `
+    -Pattern '(?s)target_link_libraries\s*\(\s*(?:nearcast|AxentMediaBridgeTest|AxentMediaLifecycleShadowTest|EmbeddedAxentSourceTest)\b[^)]*(?:axtp_media_profile|axtp::media_profile|axtp_stream|axtp::stream)' `
     -Message "NearCast production media targets must not link cpp-runtime media profile or Host stream targets."
 
 Assert-FileContains `

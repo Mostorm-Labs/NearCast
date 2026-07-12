@@ -8,6 +8,7 @@
 #endif
 
 #include "sources/AxentMediaBridge.h"
+#include "sources/AxentMediaLifecycleShadow.h"
 #include "sources/NearCastSource.h"
 
 #include <chrono>
@@ -39,6 +40,7 @@ public:
     void SetMediaPayloadSinkForTest(MediaPayloadSink sink);
     void DisableMediaCoreForTest();
     bool InjectMediaFrameForTest(axent::MediaFrame frame);
+    bool InjectMediaStreamEventForTest(axent::MediaStreamEvent event);
     bool WaitForConsumedFramesForTest(std::uint64_t minimum, std::chrono::milliseconds timeout);
     void RecordDeviceEventForTest(std::string kind, std::string reason);
 
@@ -121,6 +123,9 @@ private:
     void MediaLoop();
     void StopMediaLoopLocked();
     bool StartMediaPathLocked(const HidAppOptions& options, std::string& failureReason);
+    void StartMediaLifecycleShadowLocked(
+        const HidAppOptions& options,
+        const axent::MediaSubscriptionOptions& subscriptionOptions);
     bool StartMediaCoreLocked(const HidAppOptions& options);
     bool ProductModeLocked() const;
     void ArmProductStopLatchLocked(std::string_view reason);
@@ -172,6 +177,9 @@ private:
     std::unique_ptr<MediaCore> mediaCore_;
     std::unique_ptr<axent::MediaConsumer> mediaConsumer_;
     axent::MediaSubscriptionPtr mediaSubscription_;
+    std::shared_ptr<AxentMediaLifecycleShadow> mediaLifecycleShadow_;
+    axent::MediaStreamSubscriptionPtr mediaLifecycleShadowSubscription_;
+    AxentMediaLifecycleShadowStats lastMediaLifecycleShadowStats_;
     std::thread mediaThread_;
     MediaPayloadSink mediaPayloadSink_;
     std::uint64_t consumedFrames_ = 0;

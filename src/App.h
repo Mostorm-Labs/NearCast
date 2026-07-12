@@ -92,6 +92,7 @@ struct HidAppOptions {
     bool enableOverlay = true;
     bool debugUi = false;
     bool mediaDiagnostics = false;
+    bool mediaLifecycleShadow = false;
     bool autoKeyframeOnDrop = true;
     HidH264FeedMode h264FeedMode = HidH264FeedMode::StreamChunk;
     HidProviderMode provider = HidProviderMode::AxentEmbedded;

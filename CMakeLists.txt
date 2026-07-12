@@ -437,6 +437,7 @@ target_link_libraries(nearcast PRIVATE
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_sources(nearcast PRIVATE
         src/sources/AxentMediaBridge.cpp
+        src/sources/AxentMediaLifecycleShadow.cpp
         src/sources/EmbeddedAxentSource.cpp
     )
     target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)
@@ -514,10 +515,26 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
 
     add_test(NAME AxentMediaBridgeTest COMMAND AxentMediaBridgeTest)
 
+    add_executable(AxentMediaLifecycleShadowTest
+        tests/axent_media_lifecycle_shadow_test.cpp
+        src/sources/AxentMediaLifecycleShadow.cpp
+    )
+
+    target_compile_features(AxentMediaLifecycleShadowTest PRIVATE cxx_std_17)
+    target_include_directories(AxentMediaLifecycleShadowTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(AxentMediaLifecycleShadowTest PRIVATE
+        axent::libaxent
+    )
+
+    add_test(NAME AxentMediaLifecycleShadowTest COMMAND AxentMediaLifecycleShadowTest)
+
     add_executable(EmbeddedAxentSourceTest
         tests/embedded_axent_source_test.cpp
         src/sources/EmbeddedAxentSource.cpp
         src/sources/AxentMediaBridge.cpp
+        src/sources/AxentMediaLifecycleShadow.cpp
         src/CastSourceCoordinator.cpp
         src/media/MediaCore.cpp
         src/media/render/win32/MediaRenderHost.cpp

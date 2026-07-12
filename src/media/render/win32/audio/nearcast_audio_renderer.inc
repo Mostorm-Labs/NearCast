@@ -85,7 +85,7 @@ public:
 
     void onStreamChunk(const StreamPayload& stream) {
         std::lock_guard<std::mutex> lock(_mutex);
-        if (_streamId == 0 || stream.streamId != _streamId) {
+        if (_streamId == 0 || stream.key.streamId != _streamId) {
             return;
         }
         auto frames = _parser.push(stream.data);
@@ -108,7 +108,7 @@ public:
             if (!_firstFrameLogged) {
                 _firstFrameLogged = true;
                 logLine(_log,
-                        "first audio frame streamId=" + toHexU32(stream.streamId) +
+                        "first audio frame streamId=" + toHexU32(stream.key.streamId) +
                             " adtsSampleRate=" + std::to_string(headerSampleRate) +
                             " adtsChannels=" + std::to_string(headerChannels) +
                             " decodeSampleRate=" + std::to_string(frame.config.sampleRate) +

@@ -96,7 +96,8 @@ public:
         }
 
         if (pending_.has_value() &&
-            (pending_->streamId != stream.streamId || pending_->cursor != stream.cursor)) {
+            (pending_->key.streamId != stream.key.streamId ||
+             pending_->cursor != stream.cursor)) {
             flushPending(&ready);
         }
 
@@ -201,13 +202,13 @@ struct AudioTimelineState {
 
     std::uint64_t notePacket(const nearcast::media::EncodedMediaChunk& stream)
     {
-        if (streamId != 0 && stream.streamId != streamId) {
+        if (streamId != 0 && stream.key.streamId != streamId) {
             return lastMediaUs;
         }
 
         if (!active) {
             active = true;
-            streamId = stream.streamId;
+            streamId = stream.key.streamId;
             firstSeq = stream.seqId;
             lastSeq = stream.seqId;
             lastExtendedSeq = 0;
@@ -598,7 +599,7 @@ struct MediaCore::Impl {
             if (logFirstAudioChunk) {
                 std::ostringstream out;
                 out << "MediaCore first audio chunk streamId=0x"
-                    << std::hex << std::uppercase << stream.streamId
+                    << std::hex << std::uppercase << stream.key.streamId
                     << std::dec
                     << " seq=" << stream.seqId
                     << " bytes=" << stream.data.size()
@@ -856,7 +857,8 @@ struct MediaCore::Impl {
         if (traceMediaFrames && ShouldLogFrameCount(assembledVideoFrames)) {
             std::ostringstream out;
             out << "MediaCore H264 access unit index=" << assembledVideoFrames
-                << " streamId=0x" << std::hex << std::uppercase << frame.stream.streamId
+                << " streamId=0x" << std::hex << std::uppercase
+                << frame.stream.key.streamId
                 << std::dec
                 << " cursor=" << frame.stream.cursor
                 << " chunks=" << frame.chunks

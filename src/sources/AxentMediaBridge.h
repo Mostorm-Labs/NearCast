@@ -21,8 +21,6 @@ struct AxentMediaPayload {
     nearcast::media::EncodedMediaChunk stream;
     std::string codec;
     std::string deviceId;
-    std::string sessionId;
-    std::uint64_t generation = 0;
     std::uint64_t timestampUs = 0;
     bool keyFrame = false;
     bool config = false;

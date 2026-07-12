@@ -45,7 +45,7 @@ int main()
     if (video->kind != nearcast::media::EncodedMediaKind::Video) {
         return fail("H264 video kind should be Video");
     }
-    if (video->stream.streamId != 4097) {
+    if (video->stream.key.streamId != 4097) {
         return fail("H264 video streamId should be copied");
     }
     if (video->stream.seqId != 7) {
@@ -80,7 +80,7 @@ int main()
     if (audio->kind != nearcast::media::EncodedMediaKind::Audio) {
         return fail("AAC audio kind should be Audio");
     }
-    if (audio->stream.streamId != 8193) {
+    if (audio->stream.key.streamId != 8193) {
         return fail("AAC audio streamId should be copied");
     }
     if (audio->codec != "aac") {
@@ -144,10 +144,13 @@ int main()
     if (converted->deviceId != "hid:0581:2581:NA20-SERIAL") {
         return fail("flagged H264 video device id should be copied");
     }
-    if (converted->sessionId != "device-session-1") {
+    if (converted->stream.key.sessionId != "device-session-1") {
         return fail("flagged H264 video session id should be copied");
     }
-    if (converted->generation != 23) {
+    if (converted->stream.key.streamId != 4097) {
+        return fail("flagged H264 video stream id should be copied into the stream key");
+    }
+    if (converted->stream.key.generation != 23) {
         return fail("flagged H264 video generation should be copied");
     }
     if (converted->timestampUs != 555000) {

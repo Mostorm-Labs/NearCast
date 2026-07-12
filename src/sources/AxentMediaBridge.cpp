@@ -89,7 +89,9 @@ H264PayloadFlags inspectH264Payload(const axent::Bytes& bytes)
 nearcast::media::EncodedMediaChunk makeEncodedMediaChunk(const axent::MediaFrame& frame)
 {
     nearcast::media::EncodedMediaChunk stream;
-    stream.streamId = frame.stream_id;
+    stream.key.sessionId = frame.session_id;
+    stream.key.streamId = frame.stream_id;
+    stream.key.generation = frame.generation;
     stream.seqId = static_cast<std::uint32_t>(frame.sequence_id);
     stream.cursor = frame.cursor;
     stream.data = frame.payload;
@@ -127,8 +129,6 @@ std::optional<AxentMediaPayload> AxentMediaBridge::Convert(const axent::MediaFra
     payload.stream = makeEncodedMediaChunk(frame);
     payload.codec = mediaCodecName(frame.codec);
     payload.deviceId = frame.device_id;
-    payload.sessionId = frame.session_id;
-    payload.generation = frame.generation;
     payload.timestampUs = frame.timestamp_us;
     payload.keyFrame = axent::has_flag(frame.flags, axent::MediaFrameFlag::KeyFrame);
     payload.config = axent::has_flag(frame.flags, axent::MediaFrameFlag::Config);

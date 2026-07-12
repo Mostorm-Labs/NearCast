@@ -42,7 +42,8 @@ axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
                                  std::uint64_t sequenceId,
                                  std::uint64_t cursor,
                                  bool keyFrame = true,
-                                 std::uint64_t generation = 0)
+                                 std::uint64_t generation = 0,
+                                 std::string sessionId = {})
 {
     axent::MediaFrame frame;
     frame.stream_id = streamId;
@@ -52,6 +53,7 @@ axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
     frame.cursor = cursor;
     frame.timestamp_us = cursor;
     frame.generation = generation;
+    frame.session_id = std::move(sessionId);
     frame.flags = axent::MediaFrameFlag::EndOfFrame;
     if (keyFrame) {
         frame.flags |= axent::MediaFrameFlag::KeyFrame;
@@ -174,6 +176,8 @@ int main()
     if (status.at("backend").at("connected") != true) {
         return fail("backend should be connected after initialize");
     }
+    const auto activeMediaSessionId =
+        status.at("session").at("sessionId").get<std::string>();
 
     const auto flow = source.FlowControlState();
     if (flow.at("provider") != "axent-embedded") {
@@ -327,7 +331,8 @@ int main()
         return fail("setFlowPolicy should accept fps and maxVideoFrames aliases");
     }
 
-    if (!source.InjectMediaFrameForTest(makeAxentFrame(0x1001, 1, 1000, true, 17))) {
+    if (!source.InjectMediaFrameForTest(
+            makeAxentFrame(0x1001, 1, 1000, true, 17, "media-session-17"))) {
         return fail("test frame injection should succeed");
     }
     if (!source.WaitForConsumedFramesForTest(1, 1000ms)) {
@@ -341,7 +346,13 @@ int main()
         if (payloads.front().kind != nearcast::media::EncodedMediaKind::Video) {
             return fail("media payload should be video");
         }
-        if (payloads.front().generation != 17) {
+        if (payloads.front().stream.key.streamId != 0x1001) {
+            return fail("media payload should preserve the Axent stream id in its key");
+        }
+        if (payloads.front().stream.key.sessionId != activeMediaSessionId) {
+            return fail("media payload key should carry the active Axent media lease session id");
+        }
+        if (payloads.front().stream.key.generation != 17) {
             return fail("media payload should preserve the Axent stream generation");
         }
     }

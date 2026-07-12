@@ -24,7 +24,7 @@ struct EncodedStreamKey {
 };
 
 struct EncodedMediaChunk {
-    std::uint32_t streamId = 0;
+    EncodedStreamKey key;
     std::uint32_t seqId = 0;
     std::uint64_t cursor = 0;
     EncodedMediaBytes data;

@@ -243,9 +243,7 @@ nearcast::media::EncodedMediaDescriptor MakeEncodedMediaDescriptor(
     const HidAppOptions& options)
 {
     nearcast::media::EncodedMediaDescriptor info;
-    info.key.sessionId = payload.sessionId;
-    info.key.streamId = payload.stream.streamId;
-    info.key.generation = payload.generation;
+    info.key = payload.stream.key;
     info.deviceId = payload.deviceId;
     info.kind = payload.kind;
     info.source = DefaultSourceForKind(payload.kind);
@@ -2153,8 +2151,9 @@ void EmbeddedAxentSource::HandleMediaEvent(axent::MediaEvent event)
 bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload)
 {
     const bool isVideo =
-        payload.kind == nearcast::media::EncodedMediaKind::Video && payload.stream.streamId != 0;
-    const std::uint32_t streamId = payload.stream.streamId;
+        payload.kind == nearcast::media::EncodedMediaKind::Video &&
+        payload.stream.key.streamId != 0;
+    const std::uint32_t streamId = payload.stream.key.streamId;
     CastSourceCoordinator* coordinator = nullptr;
     bool productMode = false;
     bool requestActivation = false;
@@ -2181,8 +2180,9 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
                 }
 
                 std::string generationReason;
-                if (!payload.sessionId.empty() && !lastVideoObservation_.sessionId.empty() &&
-                    payload.sessionId != lastVideoObservation_.sessionId) {
+                if (!payload.stream.key.sessionId.empty() &&
+                    !lastVideoObservation_.sessionId.empty() &&
+                    payload.stream.key.sessionId != lastVideoObservation_.sessionId) {
                     generationReason = "session-changed";
                 } else if (!payload.deviceId.empty() && !lastVideoObservation_.deviceId.empty() &&
                            payload.deviceId != lastVideoObservation_.deviceId) {
@@ -2222,7 +2222,7 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
                     streamId,
                     payload.stream.seqId,
                     payload.stream.cursor,
-                    payload.sessionId,
+                    payload.stream.key.sessionId,
                     payload.deviceId,
                     now,
                 };
@@ -2250,7 +2250,7 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
                 streamId,
                 payload.stream.seqId,
                 payload.stream.cursor,
-                payload.sessionId,
+                payload.stream.key.sessionId,
                 payload.deviceId,
                 now,
             };
@@ -2315,17 +2315,17 @@ void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
         std::lock_guard<std::mutex> lock(mutex_);
         sink = mediaPayloadSink_;
         mediaCore = mediaCore_.get();
-        if (mediaCore != nullptr && payload.stream.streamId != 0) {
+        if (mediaCore != nullptr && payload.stream.key.streamId != 0) {
             std::uint32_t& openedStreamId =
                 payload.kind == nearcast::media::EncodedMediaKind::Audio
                     ? openedAudioStreamId_
                     : openedVideoStreamId_;
-            if (openedStreamId != payload.stream.streamId) {
+            if (openedStreamId != payload.stream.key.streamId) {
                 if (openedStreamId != 0) {
                     streamToClose = std::make_pair(payload.kind, openedStreamId);
                 }
                 streamToOpen = MakeEncodedMediaDescriptor(payload, options_);
-                openedStreamId = payload.stream.streamId;
+                openedStreamId = payload.stream.key.streamId;
                 if (payload.kind == nearcast::media::EncodedMediaKind::Video &&
                     rendererWaitingForVideoStream_) {
                     rendererWaitingForVideoStream_ = false;

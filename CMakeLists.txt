@@ -578,6 +578,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     )
 
     add_test(NAME EmbeddedAxentSourceTest COMMAND EmbeddedAxentSourceTest)
+    set_tests_properties(EmbeddedAxentSourceTest PROPERTIES TIMEOUT 30)
 endif()
 
 add_executable(HidAxtpWebSocketControlTest

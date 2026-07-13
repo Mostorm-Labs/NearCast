@@ -2,9 +2,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstring>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -36,6 +40,118 @@ bool waitForFlowCounter(nearcast::sources::EmbeddedAxentSource& source,
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+}
+
+bool waitForActiveSource(CastSourceCoordinator& coordinator,
+                         CastSource expected,
+                         std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        if (coordinator.ActiveSource() == expected) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+bool flowCounterRemains(nearcast::sources::EmbeddedAxentSource& source,
+                        const char* field,
+                        std::uint64_t expected,
+                        std::chrono::milliseconds duration)
+{
+    const auto deadline = std::chrono::steady_clock::now() + duration;
+    do {
+        if (source.FlowControlState().value(field, std::uint64_t{0}) != expected) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    return true;
+}
+
+bool sendHotplugRemoval(std::uint32_t vid,
+                        std::uint32_t pid,
+                        std::chrono::milliseconds timeout)
+{
+    constexpr wchar_t kHotplugWindowClass[] = L"NearCastEmbeddedAxentHotplugWindow";
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    HWND hotplugWindow = nullptr;
+    do {
+        HWND candidate = nullptr;
+        while ((candidate = FindWindowExW(
+                    HWND_MESSAGE, candidate, kHotplugWindowClass, nullptr)) != nullptr) {
+            DWORD processId = 0;
+            GetWindowThreadProcessId(candidate, &processId);
+            if (processId == GetCurrentProcessId()) {
+                hotplugWindow = candidate;
+                break;
+            }
+        }
+        if (hotplugWindow != nullptr) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    if (hotplugWindow == nullptr) {
+        return false;
+    }
+
+    std::wostringstream path;
+    path << L"\\\\?\\hid#vid_" << std::hex << std::setw(4) << std::setfill(L'0')
+         << (vid & 0xffffU) << L"&pid_" << std::setw(4) << (pid & 0xffffU)
+         << L"#nearcast-hotplug-test";
+    const std::wstring pathText = path.str();
+    const std::size_t notificationSize =
+        offsetof(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name) +
+        ((pathText.size() + 1) * sizeof(wchar_t));
+    std::vector<std::byte> notificationStorage(notificationSize);
+    auto* notification = reinterpret_cast<DEV_BROADCAST_DEVICEINTERFACE_W*>(
+        notificationStorage.data());
+    notification->dbcc_size = static_cast<DWORD>(notificationSize);
+    notification->dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+    std::memcpy(notification->dbcc_name,
+                pathText.c_str(),
+                (pathText.size() + 1) * sizeof(wchar_t));
+
+    SendMessageW(hotplugWindow,
+                 WM_DEVICECHANGE,
+                 DBT_DEVICEREMOVECOMPLETE,
+                 reinterpret_cast<LPARAM>(notification));
+    return true;
+}
+
+bool waitForHotplugTeardown(nearcast::sources::EmbeddedAxentSource& source,
+                            std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    nlohmann::json lastFlow;
+    nlohmann::json lastStatus;
+    do {
+        lastFlow = source.FlowControlState();
+        lastStatus = source.StatusSnapshot(false);
+        if (lastFlow.value("hidDisconnectCleanups", std::uint64_t{0}) >= 1 &&
+            lastFlow.value("mediaLifecycleShadowSubscriptionClosedEvents", std::uint64_t{0}) >= 1 &&
+            lastFlow.value("mediaLifecycleShadowActiveStreams", std::uint64_t{1}) == 0 &&
+            lastFlow.value("mediaLease", true) == false &&
+            lastStatus.at("session").value("activeStreams", 1U) == 0) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    std::cerr << "hotplug teardown state cleanup="
+              << lastFlow.value("hidDisconnectCleanups", std::uint64_t{0})
+              << " subscriptionClosed="
+              << lastFlow.value("mediaLifecycleShadowSubscriptionClosedEvents", std::uint64_t{0})
+              << " shadowActive="
+              << lastFlow.value("mediaLifecycleShadowActiveStreams", std::uint64_t{0})
+              << " mediaLease=" << lastFlow.value("mediaLease", false)
+              << " sessionActive="
+              << lastStatus.at("session").value("activeStreams", 0U) << '\n';
+    return false;
 }
 
 axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
@@ -105,6 +221,16 @@ axent::MediaStreamEvent makeOpenedStreamEvent(std::uint32_t streamId,
         descriptor.channels = 1;
     }
     return {axent::MediaStreamEventKind::Opened, std::move(descriptor)};
+}
+
+axent::MediaStreamEvent makeClosedStreamEvent(std::uint32_t streamId,
+                                               std::uint64_t generation,
+                                               axent::MediaKind kind,
+                                               axent::MediaCodec codec)
+{
+    auto event = makeOpenedStreamEvent(streamId, generation, kind, codec);
+    event.kind = axent::MediaStreamEventKind::Closed;
+    return event;
 }
 
 struct KeyFrameAdapterState {
@@ -496,6 +622,39 @@ int main()
     if (source.FlowControlState().at("mediaLease") != false) {
         return fail("shutdown should leave the media lease released");
     }
+    if (FAILED(source.Initialize(options))) {
+        return fail("Embedded Axent source should reinitialize after shutdown");
+    }
+    const auto restartedStatus = source.StatusSnapshot(false);
+    if (restartedStatus.at("session").at("receiverPhase") != "ready" ||
+        restartedStatus.at("session").at("sessionState") != "ready" ||
+        restartedStatus.at("session").at("activeStreams") != 0) {
+        return fail("a restarted media epoch must remain ready with zero streams before its first video frame");
+    }
+    const auto restartedFlow = source.FlowControlState();
+    if (restartedFlow.at("consumedFrames") == 0 ||
+        restartedFlow.at("bridgeVideoFrames") == 0) {
+        return fail("restart characterization requires cumulative media counters from the previous epoch");
+    }
+    source.Shutdown();
+
+    HidAppOptions audioOnlyOptions = options;
+    audioOnlyOptions.enableVideo = false;
+    if (FAILED(source.Initialize(audioOnlyOptions))) {
+        return fail("audio-only Embedded Axent source should initialize");
+    }
+    if (!source.InjectMediaFrameForTest(
+            makeAxentAudioFrame(0x1002, 1, 2000, 18)) ||
+        !source.WaitForConsumedFramesForTest(2, 1000ms)) {
+        return fail("audio-only Embedded Axent source should consume audio");
+    }
+    const auto audioOnlyStatus = source.StatusSnapshot(false);
+    if (audioOnlyStatus.at("session").at("receiverPhase") != "rendering" ||
+        audioOnlyStatus.at("session").at("sessionState") != "casting" ||
+        audioOnlyStatus.at("session").at("activeStreams") != 1) {
+        return fail("audio-only mode should preserve its delivered-stream status compatibility");
+    }
+    source.Shutdown();
 
     CastSourceCoordinator activationCoordinator;
     activationCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
@@ -603,41 +762,651 @@ int main()
         matchedShadowFlow.at("mediaLifecycleShadowLegacyUnboundFrames") != 2) {
         return fail("lifecycle shadow should reconcile descriptor-bound frames without changing legacy delivery");
     }
-    if (!activationCoordinator.RequestActivate(CastSource::AirPlay,
-            L"test shadow-only same-ID generation")) {
-        return fail("AirPlay should preempt HID before the shadow generation test");
-    }
-    if (activationSource.FlowControlState().at("productStopLatched") != true) {
-        return fail("AirPlay preemption should latch the active legacy HID stream");
-    }
     if (!activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
             0x3003, 22, axent::MediaKind::Video, axent::MediaCodec::H264))) {
-        return fail("same-ID replacement generation should reach lifecycle shadow");
+        return fail("same-ID replacement generation should reach the lifecycle gate");
+    }
+    if (!waitForFlowCounter(activationSource,
+            "mediaLifecycleReplacementActions",
+            1,
+            1000ms)) {
+        return fail("same-ID replacement generation should be reconciled by the media loop");
     }
     const auto reopenedShadowFlow = activationSource.FlowControlState();
     if (reopenedShadowFlow.at("mediaLifecycleShadowOpenedEvents") != 3 ||
         reopenedShadowFlow.at("mediaLifecycleShadowClosedEvents") != 1 ||
         reopenedShadowFlow.at("mediaLifecycleShadowActiveStreams") != 2 ||
-        reopenedShadowFlow.at("productStopLatched") != true ||
-        activationCoordinator.ActiveSource() != CastSource::AirPlay ||
+        reopenedShadowFlow.at("mediaLifecycleTerminalActions") != 0 ||
+        reopenedShadowFlow.at("productStopLatched") != false ||
+        activationCoordinator.ActiveSource() != CastSource::Hid ||
         activationAirPlayStops.load() != 1) {
-        return fail("same-ID lifecycle generation must update only shadow state while privacy remains latched");
+        return fail("replacement Opened must retire only the old generation without releasing HID");
     }
     {
         std::lock_guard<std::mutex> lock(activationPayloadMutex);
         if (activationPayloads.size() != 2) {
-            return fail("same-ID lifecycle generation must not create a product payload");
+            return fail("replacement Opened must not create a product payload");
         }
     }
-    activationSource.Shutdown();
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 3, 6000, false, 21)) ||
+        !activationSource.WaitForConsumedFramesForTest(5, 1000ms)) {
+        return fail("a late frame from the replaced generation should reach the lifecycle gate");
+    }
+    if (!waitForFlowCounter(activationSource,
+            "mediaLifecycleStaleFrameDrops",
+            1,
+            1000ms)) {
+        return fail("the lifecycle gate should count the replaced generation frame as stale");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 1, 7000, false, 22)) ||
+        !activationSource.WaitForConsumedFramesForTest(6, 1000ms)) {
+        return fail("the replacement generation non-keyframe should reach product gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 2) {
+            return fail("replacement Opened must wait for a valid video keyframe");
+        }
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 2, 8000, true, 22)) ||
+        !activationSource.WaitForConsumedFramesForTest(7, 1000ms)) {
+        return fail("the replacement generation keyframe should reach product gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 3 ||
+            activationPayloads.back().stream.key.generation != 22) {
+            return fail("the first valid replacement keyframe should resume product delivery");
+        }
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::Hid ||
+        activationSource.FlowControlState().at("productStopLatched") != false) {
+        return fail("the replacement keyframe should keep HID active without a stop latch");
+    }
+
+    if (!activationSource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x3003, 21, axent::MediaKind::Video, axent::MediaCodec::H264))) {
+        return fail("a stale video Closed event should be accepted as an idempotent update");
+    }
+    if (!flowCounterRemains(activationSource,
+            "mediaLifecycleTerminalActions",
+            0,
+            400ms) ||
+        activationCoordinator.ActiveSource() != CastSource::Hid) {
+        return fail("a stale Closed must not close or release the active replacement generation");
+    }
+
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentAudioFrame(0x3001, 2, 9000, 11)) ||
+        !activationSource.WaitForConsumedFramesForTest(8, 1000ms)) {
+        return fail("active audio should reach product delivery before its terminal event");
+    }
+    if (!activationSource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x3001, 11, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
+        !waitForFlowCounter(activationSource,
+            "mediaLifecycleTerminalActions",
+            1,
+            1000ms)) {
+        return fail("the exact audio Closed should be drained by the media loop");
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::Hid ||
+        activationSource.FlowControlState().at("productStopLatched") != false) {
+        return fail("audio Closed must not close video or release HID");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 3, 10000, true, 22)) ||
+        !activationSource.WaitForConsumedFramesForTest(9, 1000ms)) {
+        return fail("video should continue after the exact audio Closed");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 5 ||
+            activationPayloads.back().kind != nearcast::media::EncodedMediaKind::Video) {
+            return fail("audio Closed must leave the active video delivery intact");
+        }
+    }
+
+    if (!activationSource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x3003, 22, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !waitForFlowCounter(activationSource,
+            "mediaLifecycleTerminalActions",
+            2,
+            1000ms) ||
+        !waitForActiveSource(activationCoordinator, CastSource::None, 1000ms)) {
+        return fail("the exact video Closed should asynchronously close product casting and release HID");
+    }
+    const auto closedFlow = activationSource.FlowControlState();
+    if (closedFlow.at("productStopLatched") != true ||
+        closedFlow.at("productStopReason") != "media-source-closed" ||
+        activationSource.StatusSnapshot(false).at("session").at("activeStreams") != 0) {
+        return fail("video Closed should leave the receiver ready with terminal product gating armed");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 4, 11000, true, 22)) ||
+        !activationSource.WaitForConsumedFramesForTest(10, 1000ms) ||
+        !waitForFlowCounter(activationSource,
+            "mediaLifecycleStaleFrameDrops",
+            2,
+            1000ms)) {
+        return fail("a frame queued after exact Closed should be dropped as stale");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 5) {
+            return fail("a closed generation must not deliver late product frames");
+        }
+    }
+
+    if (!activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3003, 23, axent::MediaKind::Video, axent::MediaCodec::H264))) {
+        return fail("a post-terminal video Opened should reach the lifecycle gate");
+    }
+    if (!flowCounterRemains(activationSource,
+            "mediaLifecycleTerminalActions",
+            2,
+            100ms) ||
+        activationCoordinator.ActiveSource() != CastSource::None ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("Opened must only cache the new descriptor and must not activate HID");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 1, 12000, false, 23)) ||
+        !activationSource.WaitForConsumedFramesForTest(11, 1000ms)) {
+        return fail("the post-terminal non-keyframe should reach product gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 5) {
+            return fail("the reopened generation must wait for a valid video keyframe");
+        }
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::None ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("a reopened non-keyframe must not activate HID or clear terminal gating");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 2, 13000, true, 23)) ||
+        !activationSource.WaitForConsumedFramesForTest(12, 1000ms) ||
+        !waitForActiveSource(activationCoordinator, CastSource::Hid, 1000ms)) {
+        return fail("the first valid reopened video keyframe should reactivate HID");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 6 ||
+            activationPayloads.back().stream.key.generation != 23) {
+            return fail("the first valid reopened keyframe should resume product delivery");
+        }
+    }
+    if (activationSource.FlowControlState().at("productStopLatched") != false) {
+        return fail("the first valid reopened keyframe should clear terminal product gating");
+    }
+
+    if (!activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3003, 24, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !waitForFlowCounter(activationSource,
+            "mediaLifecycleReplacementActions",
+            2,
+            1000ms)) {
+        return fail("a second same-ID replacement should be reconciled before terminal close");
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::Hid) {
+        return fail("replacement Opened must keep the old product session until new media is valid");
+    }
+    if (!activationSource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x3003, 24, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !waitForFlowCounter(activationSource,
+            "mediaLifecycleTerminalActions",
+            3,
+            1000ms) ||
+        !waitForActiveSource(activationCoordinator, CastSource::None, 1000ms)) {
+        return fail("terminal Closed before a replacement keyframe must close the old product session");
+    }
+    const auto replacementTerminalFlow = activationSource.FlowControlState();
+    if (replacementTerminalFlow.at("productStopLatched") != true ||
+        replacementTerminalFlow.at("productStopReason") != "media-source-closed") {
+        return fail("replacement terminal close should arm the same product terminal gate");
+    }
+
+    if (!activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3001, 25, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
+        !activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3003, 25, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 100, 5000000, true, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(13, 1000ms) ||
+        !waitForActiveSource(activationCoordinator, CastSource::Hid, 1000ms)) {
+        return fail("a descriptor-backed generation should activate before privacy arbitration testing");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentAudioFrame(0x3001, 100, 5000000, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(14, 1000ms)) {
+        return fail("descriptor-backed audio should join the active HID generation before privacy preemption");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 8 ||
+            activationPayloads.back().kind != nearcast::media::EncodedMediaKind::Audio ||
+            activationPayloads.back().stream.key.generation != 25) {
+            return fail("the active descriptor generation should deliver its audio before privacy preemption");
+        }
+    }
+    if (!activationCoordinator.RequestActivate(CastSource::AirPlay,
+            L"test descriptor-backed privacy preempt")) {
+        return fail("AirPlay should preempt the descriptor-backed HID generation");
+    }
+    if (activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("privacy preempt should latch a descriptor-backed HID generation");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentAudioFrame(0x3001, 101, 5033333, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(15, 1000ms)) {
+        return fail("same-generation audio should reach privacy gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 8) {
+            return fail("same-generation audio must remain suppressed after AirPlay preempts HID");
+        }
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::AirPlay ||
+        activationAirPlayStops.load() != 1 ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("same-generation audio must preserve descriptor privacy arbitration");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 101, 5033333, true, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(16, 1000ms)) {
+        return fail("a continuous descriptor-backed frame should reach privacy gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 8) {
+            return fail("continuous media without a new descriptor must not take back AirPlay");
+        }
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::AirPlay ||
+        activationAirPlayStops.load() != 1 ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("continuous descriptor-backed media should preserve the privacy latch");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 1, 0, false, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(17, 1000ms)) {
+        return fail("a descriptor-backed sequence reset non-keyframe should reach privacy gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 8) {
+            return fail("a descriptor-backed sequence reset must still wait for a keyframe");
+        }
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 2, 33333, true, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(18, 1000ms)) {
+        return fail("a descriptor-backed sequence reset keyframe should reach privacy gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 8) {
+            return fail("a same-generation sequence reset keyframe must not take back AirPlay");
+        }
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::AirPlay ||
+        activationAirPlayStops.load() != 1 ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("a same-generation sequence reset must preserve descriptor privacy arbitration");
+    }
+
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 20, 1000000, true, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(19, 1000ms) ||
+        !activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 21, 0, false, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(20, 1000ms) ||
+        !activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 22, 33333, true, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(21, 1000ms)) {
+        return fail("descriptor-backed cursor rollback frames should reach privacy gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 8) {
+            return fail("a same-generation cursor rollback keyframe must not take back AirPlay");
+        }
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::AirPlay ||
+        activationAirPlayStops.load() != 1 ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("a same-generation cursor rollback must preserve descriptor privacy arbitration");
+    }
+
+    std::this_thread::sleep_for(1600ms);
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 23, 66666, false, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(22, 1000ms) ||
+        !activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 24, 99999, true, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(23, 1000ms)) {
+        return fail("descriptor-backed media-gap frames should reach privacy gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 8) {
+            return fail("a same-generation keyframe after a media gap must not take back AirPlay");
+        }
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::AirPlay ||
+        activationAirPlayStops.load() != 1 ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("a same-generation media gap must preserve descriptor privacy arbitration");
+    }
+
+    activationCoordinator.Release(CastSource::AirPlay,
+        L"test AirPlay ended while descriptor privacy latch remains armed");
+    if (activationCoordinator.ActiveSource() != CastSource::None ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("ending AirPlay must not clear the latched HID descriptor generation");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 25, 133332, true, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(24, 1000ms)) {
+        return fail("an old-generation keyframe should reach privacy gating after AirPlay ends");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 8) {
+            return fail("an old-generation keyframe must not reactivate HID after AirPlay ends");
+        }
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::None ||
+        activationAirPlayStops.load() != 1 ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("the HID descriptor latch must outlive the preempting AirPlay session");
+    }
+    if (!activationCoordinator.RequestActivate(CastSource::AirPlay,
+            L"test AirPlay active before descriptor replacement")) {
+        return fail("AirPlay should reactivate before the real HID descriptor replacement");
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::AirPlay ||
+        activationAirPlayStops.load() != 1 ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("reactivating AirPlay must retain the old HID descriptor latch");
+    }
+
+    if (!activationSource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x3003, 25, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3003, 26, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !waitForFlowCounter(activationSource,
+            "mediaLifecycleReplacementActions",
+            3,
+            1000ms)) {
+        return fail("a real descriptor close/open should establish a replacement generation");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 26, 166665, true, 25)) ||
+        !activationSource.WaitForConsumedFramesForTest(25, 1000ms) ||
+        !waitForFlowCounter(activationSource,
+            "mediaLifecycleStaleFrameDrops",
+            3,
+            1000ms)) {
+        return fail("the descriptor replacement should reject a late old-generation keyframe");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 1, 199998, false, 26)) ||
+        !activationSource.WaitForConsumedFramesForTest(26, 1000ms)) {
+        return fail("the replacement descriptor non-keyframe should reach privacy gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 8) {
+            return fail("a replacement descriptor must still wait for its first keyframe");
+        }
+    }
+    if (activationCoordinator.ActiveSource() != CastSource::AirPlay ||
+        activationAirPlayStops.load() != 1 ||
+        activationSource.FlowControlState().at("productStopLatched") != true) {
+        return fail("a replacement descriptor non-keyframe must not take back AirPlay");
+    }
+    if (!activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 2, 233331, true, 26)) ||
+        !activationSource.WaitForConsumedFramesForTest(27, 1000ms) ||
+        !waitForActiveSource(activationCoordinator, CastSource::Hid, 1000ms)) {
+        return fail("the replacement descriptor first keyframe should reactivate HID");
+    }
+    {
+        std::lock_guard<std::mutex> lock(activationPayloadMutex);
+        if (activationPayloads.size() != 9 ||
+            activationPayloads.back().stream.key.generation != 26) {
+            return fail("only the replacement descriptor keyframe should resume product delivery");
+        }
+    }
+    if (activationAirPlayStops.load() != 2 ||
+        activationSource.FlowControlState().at("productStopLatched") != false) {
+        return fail("the replacement descriptor keyframe should clear privacy gating and preempt AirPlay once");
+    }
+
+    if (!activationSource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x3003, 26, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3003, 27, axent::MediaKind::Video, axent::MediaCodec::H264))) {
+        return fail("shutdown race should establish a pending replacement generation");
+    }
+    std::atomic_bool pendingFrameStarted{false};
+    std::atomic_bool pendingFrameExited{false};
+    std::atomic_bool concurrentShutdownExited{false};
+    const auto concurrentShutdownStart = std::chrono::steady_clock::now();
+    std::thread pendingFrameThread([&activationSource,
+                                    &pendingFrameStarted,
+                                    &pendingFrameExited]() {
+        pendingFrameStarted.store(true);
+        (void)activationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3003, 1, 0, true, 27));
+        pendingFrameExited.store(true);
+    });
+    while (!pendingFrameStarted.load()) {
+        std::this_thread::yield();
+    }
+    std::thread concurrentShutdownThread([&activationSource,
+                                          &concurrentShutdownExited]() {
+        activationSource.Shutdown();
+        concurrentShutdownExited.store(true);
+    });
+    concurrentShutdownThread.join();
+    pendingFrameThread.join();
+    const auto concurrentShutdownElapsed = std::chrono::steady_clock::now() -
+        concurrentShutdownStart;
+    if (!pendingFrameExited.load() || !concurrentShutdownExited.load() ||
+        concurrentShutdownElapsed > 5s) {
+        return fail("shutdown must abort a lifecycle-gated frame waiter without deadlock");
+    }
+    if (activationSource.FlowControlState().at("mediaLease") != false) {
+        return fail("concurrent lifecycle shutdown should release the Axent media lease");
+    }
     const auto terminalShadowFlow = activationSource.FlowControlState();
     if (terminalShadowFlow.at("mediaLifecycleShadowAvailable") != false ||
-        terminalShadowFlow.at("mediaLifecycleShadowClosedEvents") != 3 ||
+        terminalShadowFlow.at("mediaLifecycleShadowOpenedEvents") != 9 ||
+        terminalShadowFlow.at("mediaLifecycleShadowClosedEvents") != 9 ||
         terminalShadowFlow.at("mediaLifecycleShadowSubscriptionClosedEvents") != 1 ||
         terminalShadowFlow.at("mediaLifecycleShadowSubscriptionClosedWithActiveStreams") != 0 ||
         terminalShadowFlow.at("mediaLifecycleShadowActiveStreams") != 0) {
         return fail("shutdown should preserve a clean Closed-to-SubscriptionClosed shadow snapshot");
     }
+
+    CastSourceCoordinator hotplugCoordinator;
+    hotplugCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
+    HidAppOptions hotplugOptions = shadowOptions;
+    hotplugOptions.vid = 0xbeef;
+    hotplugOptions.pid = 0xcafe;
+    nearcast::sources::EmbeddedAxentSource hotplugSource(hostOptions);
+    hotplugSource.DisableMediaCoreForTest();
+    hotplugSource.SetSourceCoordinator(&hotplugCoordinator);
+    hotplugCoordinator.RegisterSource(CastSource::Hid,
+        [&](std::wstring_view reason) {
+            return hotplugSource.ForceStopForPrivacy(reason);
+        });
+    if (FAILED(hotplugSource.Initialize(hotplugOptions))) {
+        return fail("hotplug teardown source should initialize");
+    }
+    if (!hotplugSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3201, 51, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
+        !hotplugSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3202, 52, axent::MediaKind::Video, axent::MediaCodec::H264))) {
+        return fail("hotplug teardown source should accept active audio/video descriptors");
+    }
+    std::this_thread::sleep_for(100ms);
+    if (!hotplugSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3202, 1, 1000, true, 52)) ||
+        !hotplugSource.WaitForConsumedFramesForTest(1, 1000ms) ||
+        !hotplugSource.InjectMediaFrameForTest(
+            makeAxentAudioFrame(0x3201, 1, 1000, 51)) ||
+        !hotplugSource.WaitForConsumedFramesForTest(2, 1000ms) ||
+        !waitForActiveSource(hotplugCoordinator, CastSource::Hid, 1000ms)) {
+        return fail("hotplug teardown source should activate an audio/video HID product session");
+    }
+    const auto hotplugActiveStatus = hotplugSource.StatusSnapshot(false);
+    if (hotplugActiveStatus.at("session").at("activeStreams") != 2) {
+        return fail("hotplug teardown precondition should expose two active product streams");
+    }
+    if (!sendHotplugRemoval(hotplugOptions.vid, hotplugOptions.pid, 1000ms)) {
+        return fail("hotplug teardown should find the listener and deliver a removal message");
+    }
+    if (!waitForHotplugTeardown(hotplugSource, 5000ms)) {
+        return fail("hotplug teardown should reach a zero-stream SubscriptionClosed stable state");
+    }
+    if (!waitForActiveSource(hotplugCoordinator, CastSource::None, 1000ms)) {
+        return fail("hotplug teardown should release HID product ownership");
+    }
+    const auto hotplugTerminalFlow = hotplugSource.FlowControlState();
+    if (hotplugTerminalFlow.at("mediaLifecycleShadowAvailable") != false ||
+        hotplugTerminalFlow.at("mediaLifecycleShadowOpenedEvents") != 2 ||
+        hotplugTerminalFlow.at("mediaLifecycleShadowClosedEvents") != 2 ||
+        hotplugTerminalFlow.at("mediaLifecycleShadowSubscriptionClosedEvents") != 1 ||
+        hotplugTerminalFlow.at("mediaLifecycleShadowSubscriptionClosedWithActiveStreams") != 0 ||
+        hotplugTerminalFlow.at("mediaLifecycleShadowActiveStreams") != 0) {
+        return fail("hotplug teardown must preserve Closed-before-SubscriptionClosed ordering");
+    }
+    const auto hotplugTerminalStatus = hotplugSource.StatusSnapshot(false);
+    if (hotplugTerminalStatus.at("session").at("activeStreams") != 0 ||
+        hotplugTerminalStatus.at("backend").at("connected") != false ||
+        hotplugTerminalStatus.at("backend").at("hostRunning") != false ||
+        hotplugTerminalStatus.at("window").at("hasWindow") != false ||
+        hotplugTerminalStatus.at("window").at("visible") != false) {
+        return fail("hotplug teardown should release the session and expose a closed product window");
+    }
+    hotplugSource.Shutdown();
+
+    CastSourceCoordinator interleavedCoordinator;
+    interleavedCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
+    nearcast::sources::EmbeddedAxentSource interleavedSource(hostOptions);
+    std::mutex interleavedPayloadMutex;
+    std::vector<nearcast::sources::AxentMediaPayload> interleavedPayloads;
+    interleavedSource.SetMediaPayloadSinkForTest(
+        [&](const nearcast::sources::AxentMediaPayload& payload) {
+            std::lock_guard<std::mutex> lock(interleavedPayloadMutex);
+            interleavedPayloads.push_back(payload);
+        });
+    interleavedSource.DisableMediaCoreForTest();
+    interleavedSource.SetSourceCoordinator(&interleavedCoordinator);
+    interleavedCoordinator.RegisterSource(CastSource::Hid,
+        [&](std::wstring_view reason) {
+            return interleavedSource.ForceStopForPrivacy(reason);
+        });
+    if (FAILED(interleavedSource.Initialize(shadowOptions))) {
+        return fail("interleaved lifecycle source should initialize");
+    }
+    if (!interleavedSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3101, 31, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
+        !interleavedSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3102, 41, axent::MediaKind::Video, axent::MediaCodec::H264))) {
+        return fail("interleaved lifecycle source should accept initial descriptors");
+    }
+    std::this_thread::sleep_for(100ms);
+    if (!interleavedSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3102, 1, 1000, true, 41)) ||
+        !interleavedSource.WaitForConsumedFramesForTest(1, 1000ms) ||
+        !interleavedSource.InjectMediaFrameForTest(
+            makeAxentAudioFrame(0x3101, 1, 1000, 31)) ||
+        !interleavedSource.WaitForConsumedFramesForTest(2, 1000ms)) {
+        return fail("interleaved lifecycle source should deliver its initial audio and video");
+    }
+    if (interleavedCoordinator.ActiveSource() != CastSource::Hid) {
+        return fail("interleaved lifecycle source should activate HID before replacement");
+    }
+    {
+        std::lock_guard<std::mutex> lock(interleavedPayloadMutex);
+        if (interleavedPayloads.size() != 2) {
+            return fail("interleaved lifecycle source should deliver both initial streams");
+        }
+    }
+
+    if (!interleavedSource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x3102, 41, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !interleavedSource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x3101, 31, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
+        !interleavedSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3102, 42, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !interleavedSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3101, 32, axent::MediaKind::Audio, axent::MediaCodec::Aac))) {
+        return fail("interleaved close/open batch should reach the lifecycle gate");
+    }
+    if (!waitForFlowCounter(interleavedSource,
+            "mediaLifecycleReplacementActions",
+            2,
+            1000ms)) {
+        return fail("interleaved video and audio generations should both reconcile as replacements");
+    }
+    const auto interleavedReplacementFlow = interleavedSource.FlowControlState();
+    if (interleavedReplacementFlow.at("mediaLifecycleTerminalActions") != 0 ||
+        interleavedReplacementFlow.at("productStopLatched") != false ||
+        interleavedCoordinator.ActiveSource() != CastSource::Hid) {
+        return fail("interleaved replacement batch must not terminal-close or release HID");
+    }
+    if (interleavedReplacementFlow.at("mediaLifecycleShadowOpenedEvents") != 4 ||
+        interleavedReplacementFlow.at("mediaLifecycleShadowClosedEvents") != 2 ||
+        interleavedReplacementFlow.at("mediaLifecycleShadowActiveStreams") != 2) {
+        return fail("interleaved replacement shadow should retain one active audio/video generation");
+    }
+    if (!interleavedSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3102, 2, 2000, true, 41)) ||
+        !interleavedSource.WaitForConsumedFramesForTest(3, 1000ms) ||
+        !waitForFlowCounter(interleavedSource,
+            "mediaLifecycleStaleFrameDrops",
+            1,
+            1000ms)) {
+        return fail("interleaved replacement should discard a late old video frame");
+    }
+    if (!interleavedSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3102, 1, 3000, false, 42)) ||
+        !interleavedSource.WaitForConsumedFramesForTest(4, 1000ms)) {
+        return fail("interleaved replacement non-keyframe should reach product gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(interleavedPayloadMutex);
+        if (interleavedPayloads.size() != 2) {
+            return fail("interleaved replacement should wait for a new video keyframe");
+        }
+    }
+    if (!interleavedSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3102, 2, 4000, true, 42)) ||
+        !interleavedSource.WaitForConsumedFramesForTest(5, 1000ms)) {
+        return fail("interleaved replacement keyframe should reach product delivery");
+    }
+    {
+        std::lock_guard<std::mutex> lock(interleavedPayloadMutex);
+        if (interleavedPayloads.size() != 3 ||
+            interleavedPayloads.back().stream.key.generation != 42) {
+            return fail("interleaved replacement keyframe should resume the new video generation");
+        }
+    }
+    if (interleavedCoordinator.ActiveSource() != CastSource::Hid ||
+        interleavedSource.FlowControlState().at("productStopLatched") != false) {
+        return fail("interleaved replacement keyframe should preserve active HID ownership");
+    }
+    interleavedSource.Shutdown();
 
     CastSourceCoordinator sourceCoordinator;
     sourceCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
@@ -873,6 +1642,9 @@ int main()
 
     HidAppOptions relayOptions = options;
     relayOptions.mediaDeliveryMode = HidMediaDeliveryMode::Relay;
+    relayOptions.mediaLifecycleShadow = true;
+    CastSourceCoordinator relayCoordinator;
+    relayCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
     nearcast::sources::EmbeddedAxentSource relaySource(hostOptions);
     std::mutex relayPayloadMutex;
     std::vector<nearcast::sources::AxentMediaPayload> relayPayloads;
@@ -882,6 +1654,11 @@ int main()
             relayPayloads.push_back(payload);
         });
     relaySource.DisableMediaCoreForTest();
+    relaySource.SetSourceCoordinator(&relayCoordinator);
+    relayCoordinator.RegisterSource(CastSource::Hid,
+        [&](std::wstring_view reason) {
+            return relaySource.ForceStopForPrivacy(reason);
+        });
 
     if (FAILED(relaySource.Initialize(relayOptions))) {
         return fail("Embedded Axent source should initialize in relay delivery mode");
@@ -900,7 +1677,13 @@ int main()
         relayFlow.at("subscriptionDeliveredFrames") != 0) {
         return fail("relay delivery mode should not use subscription counters before media");
     }
-    if (!relaySource.InjectMediaFrameForTest(makeAxentFrame(0x1002, 2, 2000))) {
+    if (!relaySource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x1002, 61, axent::MediaKind::Video, axent::MediaCodec::H264))) {
+        return fail("relay mode should accept the initial video descriptor");
+    }
+    std::this_thread::sleep_for(100ms);
+    if (!relaySource.InjectMediaFrameForTest(
+            makeAxentFrame(0x1002, 2, 2000, true, 61))) {
         return fail("relay mode test frame injection should succeed");
     }
     if (!relaySource.WaitForConsumedFramesForTest(1, 1000ms)) {
@@ -914,6 +1697,12 @@ int main()
         if (relayPayloads.front().kind != nearcast::media::EncodedMediaKind::Video) {
             return fail("relay mode media payload should be video");
         }
+        if (relayPayloads.front().stream.key.generation != 61) {
+            return fail("relay mode media payload should preserve descriptor generation");
+        }
+    }
+    if (relayCoordinator.ActiveSource() != CastSource::Hid) {
+        return fail("relay mode first descriptor-backed video should activate HID");
     }
     const auto afterRelayFrameFlow = relaySource.FlowControlState();
     if (afterRelayFrameFlow.at("bridgeVideoFrames") != 1) {
@@ -929,6 +1718,123 @@ int main()
     }
     if (afterRelayFrameFlow.at("consumedFrames") != 1) {
         return fail("relay mode flow should count consumed frames");
+    }
+
+    if (!relaySource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x1002, 61, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !relaySource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x1002, 62, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !waitForFlowCounter(relaySource,
+            "mediaLifecycleReplacementActions",
+            1,
+            1000ms)) {
+        return fail("relay mode close/open pair should reconcile as a replacement");
+    }
+    const auto relayReplacementFlow = relaySource.FlowControlState();
+    if (relayReplacementFlow.at("mediaLifecycleTerminalActions") != 0 ||
+        relayReplacementFlow.at("productStopLatched") != false ||
+        relayCoordinator.ActiveSource() != CastSource::Hid) {
+        return fail("relay mode replacement must not terminal-close or release HID");
+    }
+    if (!relaySource.InjectMediaFrameForTest(
+            makeAxentFrame(0x1002, 3, 3000, true, 61)) ||
+        !relaySource.WaitForConsumedFramesForTest(2, 1000ms) ||
+        !waitForFlowCounter(relaySource,
+            "mediaLifecycleStaleFrameDrops",
+            1,
+            1000ms)) {
+        return fail("relay mode replacement should discard a late old-generation frame");
+    }
+    if (!relaySource.InjectMediaFrameForTest(
+            makeAxentFrame(0x1002, 1, 4000, false, 62)) ||
+        !relaySource.WaitForConsumedFramesForTest(3, 1000ms)) {
+        return fail("relay mode replacement non-keyframe should reach product gating");
+    }
+    {
+        std::lock_guard<std::mutex> lock(relayPayloadMutex);
+        if (relayPayloads.size() != 1) {
+            return fail("relay mode replacement should suppress old and non-key frames");
+        }
+    }
+    if (!relaySource.InjectMediaFrameForTest(
+            makeAxentFrame(0x1002, 2, 5000, true, 62)) ||
+        !relaySource.WaitForConsumedFramesForTest(4, 1000ms)) {
+        return fail("relay mode replacement keyframe should reach product delivery");
+    }
+    {
+        std::lock_guard<std::mutex> lock(relayPayloadMutex);
+        if (relayPayloads.size() != 2 ||
+            relayPayloads.back().stream.key.generation != 62) {
+            return fail("relay mode keyframe should resume the replacement generation");
+        }
+    }
+    if (relayCoordinator.ActiveSource() != CastSource::Hid ||
+        relaySource.FlowControlState().at("productStopLatched") != false) {
+        return fail("relay mode replacement keyframe should preserve HID ownership");
+    }
+
+    const auto differentIdTerminalStart = std::chrono::steady_clock::now();
+    if (!relaySource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x1002, 62, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !relaySource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x1003, 71, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !waitForFlowCounter(relaySource,
+            "mediaLifecycleTerminalActions",
+            1,
+            1000ms) ||
+        !waitForActiveSource(relayCoordinator, CastSource::None, 1000ms)) {
+        return fail("different-ID relay close/open must terminal-close and release the old HID stream");
+    }
+    if (std::chrono::steady_clock::now() - differentIdTerminalStart > 1s) {
+        return fail("different-ID relay close/open should terminate the old stream within one second");
+    }
+    const auto differentIdFlow = relaySource.FlowControlState();
+    if (differentIdFlow.at("mediaLifecycleReplacementActions") != 1 ||
+        differentIdFlow.at("productStopLatched") != true ||
+        differentIdFlow.at("productStopReason") != "media-source-closed") {
+        return fail("different-ID Opened must cache without suppressing the old terminal close");
+    }
+    {
+        std::lock_guard<std::mutex> lock(relayPayloadMutex);
+        if (relayPayloads.size() != 2) {
+            return fail("different-ID Opened must not create a relay product payload");
+        }
+    }
+    if (!relaySource.InjectMediaFrameForTest(
+            makeAxentFrame(0x1003, 1, 6000, true, 71)) ||
+        !relaySource.WaitForConsumedFramesForTest(5, 1000ms) ||
+        !waitForActiveSource(relayCoordinator, CastSource::Hid, 1000ms)) {
+        return fail("different-ID relay first keyframe should reactivate HID");
+    }
+    {
+        std::lock_guard<std::mutex> lock(relayPayloadMutex);
+        if (relayPayloads.size() != 3 ||
+            relayPayloads.back().stream.key.streamId != 0x1003 ||
+            relayPayloads.back().stream.key.generation != 71) {
+            return fail("different-ID relay keyframe should deliver the cached new generation");
+        }
+    }
+    if (relaySource.FlowControlState().at("productStopLatched") != false) {
+        return fail("different-ID relay first keyframe should clear terminal product gating");
+    }
+
+    const auto relayTerminalStart = std::chrono::steady_clock::now();
+    if (!relaySource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+            0x1003, 71, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !waitForFlowCounter(relaySource,
+            "mediaLifecycleTerminalActions",
+            2,
+            1000ms) ||
+        !waitForActiveSource(relayCoordinator, CastSource::None, 1000ms)) {
+        return fail("relay mode standalone Closed should terminal-close and release HID");
+    }
+    if (std::chrono::steady_clock::now() - relayTerminalStart > 1s) {
+        return fail("relay mode standalone Closed should terminate within one second");
+    }
+    const auto relayTerminalFlow = relaySource.FlowControlState();
+    if (relayTerminalFlow.at("productStopLatched") != true ||
+        relayTerminalFlow.at("productStopReason") != "media-source-closed") {
+        return fail("relay mode standalone Closed should arm terminal product gating");
     }
     relaySource.Shutdown();
     if (relaySource.FlowControlState().at("mediaLease") != false) {

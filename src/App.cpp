@@ -7,6 +7,7 @@
 #include "audio/IAudioPlayer.h"
 #include "audio/WasapiPcmRelay.h"
 #include "control/ControlPlane.h"
+#include "control/FlowControlDiagnostics.h"
 #if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
 #include "sources/EmbeddedAxentSource.h"
 #endif
@@ -980,6 +981,11 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "relayQueuedBytes",
         "relayQueueLimitFrames",
         "consumedFrames",
+        "mediaLifecycleGateAvailable",
+        "mediaLifecycleTerminalActions",
+        "mediaLifecycleReplacementActions",
+        "mediaLifecycleStaleFrameDrops",
+        "mediaLifecycleAwaitingVideoKeyFrame",
         "transportOpen",
         "transportQueuedReports",
         "transportReadReports",
@@ -992,6 +998,17 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "transportReadBufferSize",
         "transportPreferredFrameSize",
         "transportLastEvent",
+        "transportLastError",
+        "transportActiveVideoStreamId",
+        "transportActiveAudioStreamId",
+        "transportActiveMediaStreams",
+        "transportLastMediaSourceEventId",
+        "transportLastMediaSourceEventName",
+        "transportLastMediaSourceEventSource",
+        "transportLastMediaSourceEventState",
+        "transportLastMediaSourceEventReason",
+        "transportLastMediaSourceEventHasActiveStreamId",
+        "transportLastMediaSourceEventActiveStreamId",
         "audioDelayMs",
         "audioDelayBufferedBytes",
         "audioDelayBufferedMs",
@@ -1020,6 +1037,7 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
             result[std::string(field)] = raw.at(field);
         }
     }
+    nearcast::control::detail::CopyMediaLifecycleShadowFlowFields(raw, result);
     return result;
 }
 

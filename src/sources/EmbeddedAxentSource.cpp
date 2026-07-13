@@ -18,7 +18,7 @@
 #include "Log.h"
 #include "CastSourceCoordinator.h"
 #include "axent/adapters/axtp_adapter.hpp"
-#include "core/protocol/generated/axtp_ids_generated.h"
+#include "axent/control/control_contract.hpp"
 #include "sources/AxentMediaLifecycleShadow.h"
 
 namespace nearcast::sources {
@@ -329,6 +329,24 @@ axent::StreamKey ToAxentStreamKey(const nearcast::media::EncodedStreamKey& key)
 bool ControlStatusAccepted(axent::ControlStatus status)
 {
     return status == axent::ControlStatus::Ok || status == axent::ControlStatus::Accepted;
+}
+
+constexpr std::uint16_t AxentStatusCode(axent::control::ControlStatus status) noexcept
+{
+    return static_cast<std::uint16_t>(status.code);
+}
+
+axent::control::ControlStatus ProtocolStatusForHostStatus(axent::ControlStatus status) noexcept
+{
+    switch (status) {
+    case axent::ControlStatus::Ok:
+    case axent::ControlStatus::Accepted:
+        return axent::control::ControlStatus::success();
+    case axent::ControlStatus::NotFound:
+        return axent::control::ControlStatus::not_supported();
+    default:
+        return axent::control::ControlStatus::unavailable();
+    }
 }
 
 HRESULT AcquireMediaLease(axent::AxentHost& host, axent::SessionLease& lease)
@@ -1198,7 +1216,7 @@ nlohmann::json EmbeddedAxentSource::SetRenderFpsFromControl(nlohmann::json param
     if (!fps.has_value() || *fps > kMaxRuntimeRenderFps) {
         return {
             {"accepted", false},
-            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+            {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
             {"reason", "fps must be an integer in range 0..240"},
         };
     }
@@ -1261,7 +1279,7 @@ nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json para
             if (!params["mode"].is_string()) {
                 return {
                     {"accepted", false},
-                    {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                    {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
                     {"reason", "mode must be off, conservative, or realtime"},
                 };
             }
@@ -1269,7 +1287,7 @@ nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json para
             if (!mode.has_value()) {
                 return {
                     {"accepted", false},
-                    {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                    {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
                     {"reason", "mode must be off, conservative, or realtime"},
                 };
             }
@@ -1286,7 +1304,7 @@ nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json para
             if (*value > maxValue) {
                 return nlohmann::json{
                     {"accepted", false},
-                    {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+                    {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
                     {"reason", std::string(key) + " is out of range"},
                 };
             }
@@ -1354,7 +1372,7 @@ nlohmann::json EmbeddedAxentSource::SetAudioDelayFromControl(nlohmann::json para
     if (!params.is_object() || !params.contains("audioDelayMs")) {
         return {
             {"accepted", false},
-            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+            {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
             {"reason", "audioDelayMs must be an integer in range 0..1000"},
         };
     }
@@ -1363,7 +1381,7 @@ nlohmann::json EmbeddedAxentSource::SetAudioDelayFromControl(nlohmann::json para
     if (!delayMs.has_value() || *delayMs > kMaxAudioDelayMs) {
         return {
             {"accepted", false},
-            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+            {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
             {"reason", "audioDelayMs must be an integer in range 0..1000"},
         };
     }
@@ -1404,7 +1422,7 @@ nlohmann::json EmbeddedAxentSource::SetWindowStateFromControl(nlohmann::json par
     if (!params.is_object() || !params.contains("alwaysOnTop") || !params["alwaysOnTop"].is_boolean()) {
         return {
             {"accepted", false},
-            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+            {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
             {"reason", "alwaysOnTop must be a boolean; true raises the HID render window once"},
         };
     }
@@ -1425,8 +1443,9 @@ nlohmann::json EmbeddedAxentSource::SetWindowStateFromControl(nlohmann::json par
             {"accepted", accepted},
             {"source", "hid"},
             {"action", requestRaise ? "raise-once" : "none"},
-            {"statusCode", accepted ? static_cast<std::uint16_t>(axtp::ErrorCode::Success)
-                : static_cast<std::uint16_t>(axtp::ErrorCode::Unavailable)},
+            {"statusCode", accepted
+                ? AxentStatusCode(axent::control::ControlStatus::success())
+                : AxentStatusCode(axent::control::ControlStatus::unavailable())},
             {"hasWindow", hasWindow},
             {"visible", hasWindow},
             {"mode", options_.debugUi ? "windowed" : "fullscreen"},
@@ -1454,7 +1473,7 @@ nlohmann::json EmbeddedAxentSource::RequestKeyFrameFromControl(nlohmann::json pa
     if (!request.has_value()) {
         return {
             {"accepted", false},
-            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::StreamNotOpen)},
+            {"statusCode", AxentStatusCode(axent::control::ControlStatus::stream_not_open())},
             {"provider", kProviderName},
             {"reason", "video stream is not open"},
         };
@@ -1470,7 +1489,7 @@ nlohmann::json EmbeddedAxentSource::StopSessionFromControl(nlohmann::json params
     CloseProductCastingSession(reason, true);
     return {
         {"accepted", true},
-        {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::Success)},
+        {"statusCode", AxentStatusCode(axent::control::ControlStatus::success())},
         {"provider", kProviderName},
         {"reason", reason},
     };
@@ -3503,11 +3522,7 @@ nlohmann::json EmbeddedAxentSource::SendKeyFrameRequest(PendingKeyFrameRequest r
 
     return {
         {"accepted", accepted},
-        {"statusCode", static_cast<std::uint16_t>(
-            accepted ? axtp::ErrorCode::Success :
-                (result.status == axent::ControlStatus::NotFound
-                    ? axtp::ErrorCode::NotSupported
-                    : axtp::ErrorCode::Unavailable))},
+        {"statusCode", AxentStatusCode(ProtocolStatusForHostStatus(result.status))},
         {"provider", kProviderName},
         {"controlStatus", axent::control_status_name(result.status)},
         {"streamId", request.streamId},
@@ -3602,7 +3617,7 @@ nlohmann::json EmbeddedAxentSource::UnsupportedControlResult(const char* reason)
 {
     return {
         {"accepted", false},
-        {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::NotSupported)},
+        {"statusCode", AxentStatusCode(axent::control::ControlStatus::not_supported())},
         {"provider", kProviderName},
         {"reason", reason},
     };

@@ -35,7 +35,38 @@ function Remove-CppComments {
     return [regex]::Replace($withoutBlocks, '(?m)//[^\r\n]*', '')
 }
 
-function Assert-SourceTreeDoesNotUseRuntimeMedia {
+function Assert-CMakeTargetsDoNotLinkCppRuntime {
+    param(
+        [string]$Path,
+        [string[]]$AllowedTargets
+    )
+
+    $allowed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($target in $AllowedTargets) {
+        $null = $allowed.Add($target)
+    }
+
+    $text = Get-Content -LiteralPath $Path -Raw
+    $withoutComments = [regex]::Replace($text, '(?m)#[^\r\n]*', '')
+    $commands = [regex]::Matches(
+        $withoutComments,
+        '(?s)target_link_libraries\s*\(\s*([A-Za-z0-9_.:+-]+)\b(.*?)\)'
+    )
+
+    foreach ($command in $commands) {
+        $target = $command.Groups[1].Value
+        if ($allowed.Contains($target)) {
+            continue
+        }
+
+        $dependencies = $command.Groups[2].Value
+        if ($dependencies -cmatch '(?<![A-Za-z0-9_:])axtp_[A-Za-z0-9_]+|(?<![A-Za-z0-9_:])axtp::[A-Za-z0-9_]+') {
+            throw "NearCast target '$target' must not link cpp-runtime targets directly."
+        }
+    }
+}
+
+function Assert-SourceTreeDoesNotUseCppRuntime {
     param(
         [string]$Root,
         [string[]]$SearchRoots,
@@ -43,15 +74,14 @@ function Assert-SourceTreeDoesNotUseRuntimeMedia {
     )
 
     $normalizedRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
-    $allowed = @{}
+    $allowed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($relativePath in $AllowedRelativePaths) {
-        $allowed[$relativePath.Replace('\', '/')] = $true
+        $null = $allowed.Add($relativePath.Replace('\', '/'))
     }
 
     $patterns = @(
-        '(?m)#\s*include\s*[<"](?:profiles/media|stream)/',
-        '\baxtp::(?:mediahost|stream)::',
-        '\baxtp::StreamPayload\b'
+        '(?m)#\s*include\s*[<"](?:axtp_[A-Za-z0-9_]+\.(?:h|hpp)|core/(?:protocol|runtime|support)/|json_rpc/|profiles/|sdk/|stream/|transports/)',
+        '\baxtp::'
     )
 
     foreach ($searchRoot in $SearchRoots) {
@@ -60,11 +90,11 @@ function Assert-SourceTreeDoesNotUseRuntimeMedia {
             Where-Object { $_.Extension -in @('.cpp', '.h', '.hpp', '.inc') } |
             ForEach-Object {
                 $relativePath = $_.FullName.Substring($normalizedRoot.Length).TrimStart('\', '/').Replace('\', '/')
-                if (-not $allowed.ContainsKey($relativePath)) {
+                if (-not $allowed.Contains($relativePath)) {
                     $text = Remove-CppComments (Get-Content -LiteralPath $_.FullName -Raw)
                     foreach ($pattern in $patterns) {
-                        if ($text -match $pattern) {
-                            throw "NearCast production code/test must use encoded-media DTOs instead of cpp-runtime media types: $relativePath"
+                        if ($text -cmatch $pattern) {
+                            throw "NearCast production code/test must use Axent contracts instead of cpp-runtime APIs: $relativePath"
                         }
                     }
                 }
@@ -97,18 +127,20 @@ Assert-FileDoesNotContain `
 
 Assert-FileContains `
     -Path $cmakeLists `
-    -Pattern 'NearCast expects Axent to provide the cpp-runtime AXTP SDK used by remaining generated IDs' `
-    -Message "NearCast must keep the AXTP SDK explicit while production sources still use generated IDs."
+    -Pattern 'NearCast expected Axent to provide its public control status contract' `
+    -Message "NearCast must require the Axent control contract instead of cpp-runtime generated IDs."
 
 Assert-FileContains `
     -Path $cmakeLists `
-    -Pattern 'NearCast legacy 7010 characterization tests require the cpp-runtime media profile' `
+    -Pattern 'NearCast legacy 7010 characterization tests require cpp-runtime SDK and media profile targets' `
     -Message "NearCast must document that the remaining media profile requirement belongs only to legacy 7010 tests."
 
-Assert-FileDoesNotContain `
+Assert-CMakeTargetsDoNotLinkCppRuntime `
     -Path $cmakeLists `
-    -Pattern '(?s)target_link_libraries\s*\(\s*(?:nearcast|AxentMediaBridgeTest|AxentMediaLifecycleShadowTest|EmbeddedAxentSourceTest)\b[^)]*(?:axtp_media_profile|axtp::media_profile|axtp_stream|axtp::stream)' `
-    -Message "NearCast production media targets must not link cpp-runtime media profile or Host stream targets."
+    -AllowedTargets @(
+        "HidAxtpProtocolTest",
+        "HidAxtpWebSocketControlTest"
+    )
 
 Assert-FileContains `
     -Path $cmakeLists `
@@ -122,8 +154,8 @@ Assert-FileContains `
 
 Assert-FileContains `
     -Path $cmakeLists `
-    -Pattern 'NearCast expects Axent to provide its concrete HID transport target' `
-    -Message "NearCast must verify Axent provides the concrete HID transport used by its media source."
+    -Pattern 'axent::control_contract' `
+    -Message "NearCast production code must link the Axent control status contract explicitly."
 
 Assert-FileDoesNotContain `
     -Path $cmakeLists `
@@ -197,7 +229,7 @@ foreach ($requiredPath in @(
     }
 }
 
-Assert-SourceTreeDoesNotUseRuntimeMedia `
+Assert-SourceTreeDoesNotUseCppRuntime `
     -Root $RepoRoot `
     -SearchRoots @("src", "tests") `
     -AllowedRelativePaths @(

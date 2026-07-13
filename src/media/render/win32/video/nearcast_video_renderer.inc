@@ -223,7 +223,7 @@ public:
             return;
         }
         std::lock_guard<std::mutex> lock(_streamMutex);
-        _streamId = info.streamId;
+        _streamId = info.key.streamId;
         _width = info.width;
         _height = info.height;
         _assembler.reset();
@@ -248,7 +248,7 @@ public:
         _statsBaselineResetRequested.store(true);
         _hasPresentedVideo.store(false);
         std::ostringstream out;
-        out << "renderer init: video stream opened streamId=" << toHexU32(info.streamId)
+        out << "renderer init: video stream opened streamId=" << toHexU32(info.key.streamId)
             << " codec=" << info.codec << " size=" << _width << "x" << _height
             << " h264FeedMode=" << h264FeedModeName(_feedMode);
         logLine(_log, out.str());
@@ -263,13 +263,13 @@ public:
             return;
         }
         std::lock_guard<std::mutex> lock(_streamMutex);
-        if (_streamId == 0 || stream.streamId != _streamId) {
+        if (_streamId == 0 || stream.key.streamId != _streamId) {
             return;
         }
         if (!_firstChunkLogged) {
             _firstChunkLogged = true;
             logLine(_log,
-                    "first video chunk streamId=" + toHexU32(stream.streamId) +
+                    "first video chunk streamId=" + toHexU32(stream.key.streamId) +
                         " bytes=" + std::to_string(stream.data.size()));
         }
         ++_videoChunkCount;
@@ -277,7 +277,7 @@ public:
             const auto unit = inspectH264AccessUnit(stream.data);
             if (_traceMediaFrames && shouldLogFrameCount(_videoChunkCount)) {
                 std::ostringstream out;
-                out << "renderer video chunk streamId=" << toHexU32(stream.streamId)
+                out << "renderer video chunk streamId=" << toHexU32(stream.key.streamId)
                     << " seq=" << stream.seqId
                     << " chunkIndex=" << _videoChunkCount
                     << " bytes=" << stream.data.size()
@@ -291,7 +291,7 @@ public:
             if (unit.nalCount == 0) {
                 logLine(_log,
                         "renderer video chunk dropped: missing Annex-B start code"
-                            " streamId=" + toHexU32(stream.streamId) +
+                            " streamId=" + toHexU32(stream.key.streamId) +
                             " seq=" + std::to_string(stream.seqId) +
                             " bytes=" + std::to_string(stream.data.size()) +
                             " cursor=" + std::to_string(stream.cursor));
@@ -305,7 +305,7 @@ public:
         auto units = _assembler.pushChunk(stream.data);
         if (_traceMediaFrames && shouldLogFrameCount(_videoChunkCount)) {
             std::ostringstream out;
-            out << "renderer video chunk streamId=" << toHexU32(stream.streamId)
+            out << "renderer video chunk streamId=" << toHexU32(stream.key.streamId)
                 << " seq=" << stream.seqId
                 << " chunkIndex=" << _videoChunkCount
                 << " bytes=" << stream.data.size()

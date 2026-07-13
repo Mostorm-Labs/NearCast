@@ -1,5 +1,6 @@
 #include "sources/AxentMediaBridge.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 
@@ -25,6 +26,12 @@ axent::MediaFrame makeFrame(axent::MediaKind kind,
     return frame;
 }
 
+bool sameBytes(const nearcast::media::EncodedMediaBytes& lhs, const axent::Bytes& rhs)
+{
+    return lhs.size() == rhs.size() &&
+        std::equal(lhs.begin(), lhs.end(), rhs.begin(), rhs.end());
+}
+
 } // namespace
 
 int main()
@@ -35,10 +42,10 @@ int main()
     if (!video) {
         return fail("H264 video should convert");
     }
-    if (video->kind != axtp::mediahost::MediaKind::Video) {
+    if (video->kind != nearcast::media::EncodedMediaKind::Video) {
         return fail("H264 video kind should be Video");
     }
-    if (video->stream.streamId != 4097) {
+    if (video->stream.key.streamId != 4097) {
         return fail("H264 video streamId should be copied");
     }
     if (video->stream.seqId != 7) {
@@ -50,30 +57,79 @@ int main()
     if (video->stream.data.size() != 4) {
         return fail("H264 video data size should be copied");
     }
+    if (!sameBytes(video->stream.data, makeFrame(
+            axent::MediaKind::Video,
+            axent::MediaCodec::H264,
+            4097).payload)) {
+        return fail("H264 video payload bytes should be copied without rewriting Annex-B");
+    }
     if (video->codec != "h264") {
         return fail("H264 video codec should be named h264");
     }
     if (!video->keyFrame) {
-        return fail("H264 IDR payload should be detected as a key frame");
+        return fail("three-byte Annex-B IDR should be detected as a key frame");
+    }
+    if (video->config) {
+        return fail("IDR-only H264 payload should not be classified as config");
     }
 
     const auto audio = bridge.Convert(makeFrame(axent::MediaKind::Audio, axent::MediaCodec::Aac, 8193));
     if (!audio) {
         return fail("AAC audio should convert");
     }
-    if (audio->kind != axtp::mediahost::MediaKind::Audio) {
+    if (audio->kind != nearcast::media::EncodedMediaKind::Audio) {
         return fail("AAC audio kind should be Audio");
     }
-    if (audio->stream.streamId != 8193) {
+    if (audio->stream.key.streamId != 8193) {
         return fail("AAC audio streamId should be copied");
     }
     if (audio->codec != "aac") {
         return fail("AAC audio codec should be named aac");
     }
 
+    auto fourByteConfig = makeFrame(axent::MediaKind::Video, axent::MediaCodec::H264, 4098);
+    fourByteConfig.flags = axent::MediaFrameFlag::None;
+    fourByteConfig.payload = {
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42,
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE,
+    };
+    const auto fourByteConfigPayload = bridge.Convert(fourByteConfig);
+    if (!fourByteConfigPayload) {
+        return fail("four-byte Annex-B SPS/PPS should convert");
+    }
+    if (fourByteConfigPayload->keyFrame) {
+        return fail("SPS/PPS-only payload should not be classified as a key frame");
+    }
+    if (!fourByteConfigPayload->config) {
+        return fail("four-byte Annex-B SPS/PPS should be detected as config");
+    }
+
+    auto inferredIdrExplicitConfig = makeFrame(
+        axent::MediaKind::Video,
+        axent::MediaCodec::H264,
+        4099);
+    inferredIdrExplicitConfig.flags = axent::MediaFrameFlag::Config;
+    const auto inferredIdrExplicitConfigPayload = bridge.Convert(inferredIdrExplicitConfig);
+    if (!inferredIdrExplicitConfigPayload ||
+        !inferredIdrExplicitConfigPayload->keyFrame ||
+        !inferredIdrExplicitConfigPayload->config) {
+        return fail("H264 content inference should OR an IDR with an explicit config flag");
+    }
+
+    auto inferredConfigExplicitKey = fourByteConfig;
+    inferredConfigExplicitKey.stream_id = 4100;
+    inferredConfigExplicitKey.flags = axent::MediaFrameFlag::KeyFrame;
+    const auto inferredConfigExplicitKeyPayload = bridge.Convert(inferredConfigExplicitKey);
+    if (!inferredConfigExplicitKeyPayload ||
+        !inferredConfigExplicitKeyPayload->keyFrame ||
+        !inferredConfigExplicitKeyPayload->config) {
+        return fail("H264 content inference should OR SPS/PPS with an explicit key-frame flag");
+    }
+
     auto flagged = makeFrame(axent::MediaKind::Video, axent::MediaCodec::H264, 4097);
     flagged.device_id = "hid:0581:2581:NA20-SERIAL";
     flagged.session_id = "device-session-1";
+    flagged.generation = 23;
     flagged.timestamp_us = 555000;
     flagged.flags = axent::MediaFrameFlag::KeyFrame | axent::MediaFrameFlag::EndOfFrame;
     flagged.payload = {
@@ -88,8 +144,14 @@ int main()
     if (converted->deviceId != "hid:0581:2581:NA20-SERIAL") {
         return fail("flagged H264 video device id should be copied");
     }
-    if (converted->sessionId != "device-session-1") {
+    if (converted->stream.key.sessionId != "device-session-1") {
         return fail("flagged H264 video session id should be copied");
+    }
+    if (converted->stream.key.streamId != 4097) {
+        return fail("flagged H264 video stream id should be copied into the stream key");
+    }
+    if (converted->stream.key.generation != 23) {
+        return fail("flagged H264 video generation should be copied");
     }
     if (converted->timestampUs != 555000) {
         return fail("flagged H264 video timestamp should be copied");
@@ -104,17 +166,34 @@ int main()
         return fail("flagged H264 video end-of-frame flag should be copied");
     }
 
+    auto sequenceBeforeWrap = makeFrame(axent::MediaKind::Audio, axent::MediaCodec::Pcm, 8194);
+    sequenceBeforeWrap.sequence_id = 0xFFFFFFFFULL;
+    sequenceBeforeWrap.flags = axent::MediaFrameFlag::Discontinuity;
+    const auto beforeWrap = bridge.Convert(sequenceBeforeWrap);
+    auto sequenceAfterWrap = sequenceBeforeWrap;
+    sequenceAfterWrap.sequence_id = 0x100000000ULL;
+    sequenceAfterWrap.flags = axent::MediaFrameFlag::None;
+    const auto afterWrap = bridge.Convert(sequenceAfterWrap);
+    if (!beforeWrap || !afterWrap ||
+        beforeWrap->stream.seqId != 0xFFFFFFFFU ||
+        afterWrap->stream.seqId != 0U) {
+        return fail("32-bit media sequence wrap should be preserved by the bridge");
+    }
+    if (!beforeWrap->discontinuity || afterWrap->discontinuity) {
+        return fail("discontinuity should reflect only the explicit frame flag");
+    }
+
     const auto unsupported = bridge.Convert(makeFrame(axent::MediaKind::Video, axent::MediaCodec::Opaque, 4097));
     if (unsupported) {
         return fail("Opaque video should drop");
     }
 
     const auto stats = bridge.Stats();
-    if (stats.videoFrames != 2) {
-        return fail("video frame count should be 2");
+    if (stats.videoFrames != 5) {
+        return fail("video frame count should include all supported H264 variants");
     }
-    if (stats.audioFrames != 1) {
-        return fail("audio frame count should be 1");
+    if (stats.audioFrames != 3) {
+        return fail("audio frame count should include AAC and wrapped PCM sequences");
     }
     if (stats.unsupportedCodecDrops != 1) {
         return fail("unsupported codec drops should be 1");

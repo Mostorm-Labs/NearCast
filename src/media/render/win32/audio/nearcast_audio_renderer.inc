@@ -64,7 +64,7 @@ public:
             return;
         }
         std::lock_guard<std::mutex> lock(_mutex);
-        _streamId = info.streamId;
+        _streamId = info.key.streamId;
         _overrideSampleRate = info.sampleRate;
         _overrideChannels = info.channels;
         _parser.reset();
@@ -77,7 +77,7 @@ public:
         _mutedFramesSkipped = 0;
         _audioTimelineDebug = {};
         std::ostringstream out;
-        out << "renderer init: audio stream opened streamId=" << toHexU32(info.streamId)
+        out << "renderer init: audio stream opened streamId=" << toHexU32(info.key.streamId)
             << " codec=" << info.codec << " sampleRate=" << info.sampleRate
             << " channels=" << info.channels;
         logLine(_log, out.str());
@@ -85,7 +85,7 @@ public:
 
     void onStreamChunk(const StreamPayload& stream) {
         std::lock_guard<std::mutex> lock(_mutex);
-        if (_streamId == 0 || stream.streamId != _streamId) {
+        if (_streamId == 0 || stream.key.streamId != _streamId) {
             return;
         }
         auto frames = _parser.push(stream.data);
@@ -108,7 +108,7 @@ public:
             if (!_firstFrameLogged) {
                 _firstFrameLogged = true;
                 logLine(_log,
-                        "first audio frame streamId=" + toHexU32(stream.streamId) +
+                        "first audio frame streamId=" + toHexU32(stream.key.streamId) +
                             " adtsSampleRate=" + std::to_string(headerSampleRate) +
                             " adtsChannels=" + std::to_string(headerChannels) +
                             " decodeSampleRate=" + std::to_string(frame.config.sampleRate) +

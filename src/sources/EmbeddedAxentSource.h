@@ -8,6 +8,7 @@
 #endif
 
 #include "sources/AxentMediaBridge.h"
+#include "sources/AxentMediaLifecycleShadow.h"
 #include "sources/NearCastSource.h"
 
 #include <chrono>
@@ -39,6 +40,7 @@ public:
     void SetMediaPayloadSinkForTest(MediaPayloadSink sink);
     void DisableMediaCoreForTest();
     bool InjectMediaFrameForTest(axent::MediaFrame frame);
+    bool InjectMediaStreamEventForTest(axent::MediaStreamEvent event);
     bool WaitForConsumedFramesForTest(std::uint64_t minimum, std::chrono::milliseconds timeout);
     void RecordDeviceEventForTest(std::string kind, std::string reason);
 
@@ -60,6 +62,7 @@ public:
 
 private:
     class MediaSubscriptionSink;
+    class MediaLifecycleGate;
     struct OverlayRates {
         bool valid = false;
         std::uint64_t windowMs = 0;
@@ -121,6 +124,12 @@ private:
     void MediaLoop();
     void StopMediaLoopLocked();
     bool StartMediaPathLocked(const HidAppOptions& options, std::string& failureReason);
+    void StartMediaLifecycleShadowLocked(
+        const HidAppOptions& options,
+        const axent::MediaSubscriptionOptions& subscriptionOptions);
+    void HandlePendingMediaLifecycleActions();
+    void HandleMediaLifecycleOpened(const axent::MediaStreamDescriptor& descriptor);
+    void HandleMediaLifecycleClosed(const axent::MediaStreamDescriptor& descriptor);
     bool StartMediaCoreLocked(const HidAppOptions& options);
     bool ProductModeLocked() const;
     void ArmProductStopLatchLocked(std::string_view reason);
@@ -130,12 +139,15 @@ private:
     bool HandleHotplugRequests();
     void RequestHotplugDisconnectLocked(std::string_view reason);
     void RequestHotplugReconnectLocked(std::string_view reason);
+    void CloseProductCastingSessionDispatchLocked(std::string_view reason, bool armLatch);
     void CleanupHotplugDisconnect(std::string reason);
     bool TryHotplugReconnect(std::string reason);
     void HandleMediaFrame(axent::MediaFrame frame);
     void HandleMediaEvent(axent::MediaEvent event);
     bool AuthorizeMediaPayload(const AxentMediaPayload& payload);
-    void PushMediaPayload(const AxentMediaPayload& payload);
+    void PushMediaPayload(
+        const AxentMediaPayload& payload,
+        const std::shared_ptr<MediaLifecycleGate>& expectedGate);
     void ResetOpenedMediaStreamsLocked();
     void ResetKeyFrameRequestStateLocked();
     void UpdateStatsOverlayLocked() const;
@@ -157,6 +169,7 @@ private:
     DeviceHealthSnapshot DeviceHealthLocked() const;
 
     std::mutex lifecycleMutex_;
+    std::recursive_mutex mediaDispatchMutex_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     bool initialized_ = false;
@@ -172,6 +185,10 @@ private:
     std::unique_ptr<MediaCore> mediaCore_;
     std::unique_ptr<axent::MediaConsumer> mediaConsumer_;
     axent::MediaSubscriptionPtr mediaSubscription_;
+    std::shared_ptr<AxentMediaLifecycleShadow> mediaLifecycleShadow_;
+    axent::MediaStreamSubscriptionPtr mediaLifecycleShadowSubscription_;
+    std::shared_ptr<MediaLifecycleGate> mediaLifecycleGate_;
+    AxentMediaLifecycleShadowStats lastMediaLifecycleShadowStats_;
     std::thread mediaThread_;
     MediaPayloadSink mediaPayloadSink_;
     std::uint64_t consumedFrames_ = 0;
@@ -191,6 +208,14 @@ private:
     std::uint32_t openedAudioStreamId_ = 0;
     std::uint32_t coordinatedVideoStreamId_ = 0;
     std::uint32_t activatingVideoStreamId_ = 0;
+    std::optional<axent::MediaStreamDescriptor> cachedVideoDescriptor_;
+    std::optional<axent::MediaStreamDescriptor> cachedAudioDescriptor_;
+    std::optional<axent::StreamKey> deliveredVideoStreamKey_;
+    std::optional<axent::StreamKey> deliveredAudioStreamKey_;
+    std::optional<axent::StreamKey> videoResumeStreamKey_;
+    std::uint64_t mediaLifecycleTerminalActions_ = 0;
+    std::uint64_t mediaLifecycleReplacementActions_ = 0;
+    std::uint64_t mediaLifecycleStaleFrameDrops_ = 0;
     bool productStopLatch_ = false;
     bool productStopLatchLogged_ = false;
     std::string productStopReason_;

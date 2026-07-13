@@ -6,14 +6,9 @@
 #include <string>
 #include <string_view>
 
-#include "profiles/media/media_types.hpp"
+#include "media/EncodedMedia.h"
 
 namespace nearcast::media {
-
-using LogFn = axtp::mediahost::LogFn;
-using MediaKind = axtp::mediahost::MediaKind;
-using MediaStreamInfo = axtp::mediahost::MediaStreamInfo;
-using StreamPayload = axtp::StreamPayload;
 
 enum class RenderBackend {
     None,
@@ -94,7 +89,7 @@ class NearcastAudioRenderer;
 
 class MediaRenderHost final {
 public:
-    explicit MediaRenderHost(LogFn log = {});
+    explicit MediaRenderHost(EncodedMediaLogFn log = {});
     ~MediaRenderHost();
 
     MediaRenderHost(const MediaRenderHost&) = delete;
@@ -125,15 +120,15 @@ public:
     AudioPlaybackClockStats audioPlaybackClockStats() const;
     void resetVideoDecoder(std::string_view reason);
 
-    void onStreamOpened(const MediaStreamInfo& info);
-    void onStreamChunk(MediaKind kind, const StreamPayload& stream);
-    void onStreamClosed(MediaKind kind, std::uint32_t streamId);
+    void onStreamOpened(const EncodedMediaDescriptor& info);
+    void onStreamChunk(EncodedMediaKind kind, const EncodedMediaChunk& stream);
+    void onStreamClosed(EncodedMediaKind kind, std::uint32_t streamId);
 
 private:
     void logLine(std::string_view line) const;
 
     MediaRenderHostOptions _options;
-    LogFn _log;
+    EncodedMediaLogFn _log;
     std::atomic_bool _running{false};
     std::atomic_bool _muted{false};
     std::atomic<OverlayMode> _overlayMode{OverlayMode::Product};

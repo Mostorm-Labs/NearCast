@@ -76,8 +76,11 @@ endif()
 if(NOT TARGET axent::axtp_control_endpoint)
     message(FATAL_ERROR "NearCast expected Axent to provide its AXTP control endpoint.")
 endif()
-if(NOT TARGET axtp::sdk OR NOT TARGET axtp::media_profile)
-    message(FATAL_ERROR "NearCast expects Axent to provide cpp-runtime AXTP API targets.")
+if(NOT TARGET axtp::sdk)
+    message(FATAL_ERROR "NearCast expects Axent to provide the cpp-runtime AXTP SDK used by remaining generated IDs.")
+endif()
+if(NOT TARGET axtp::media_profile)
+    message(FATAL_ERROR "NearCast legacy 7010 characterization tests require the cpp-runtime media profile.")
 endif()
 if(NOT TARGET axtp::transport_hidapi)
     message(FATAL_ERROR "NearCast expects Axent to provide its concrete HID transport target.")
@@ -409,8 +412,6 @@ target_include_directories(nearcast PRIVATE
 
 target_link_libraries(nearcast PRIVATE
     axtp_sdk
-    axtp_stream
-    axtp_media_profile
     axent::axtp_control_endpoint
     mfplat
     mf
@@ -436,6 +437,7 @@ target_link_libraries(nearcast PRIVATE
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_sources(nearcast PRIVATE
         src/sources/AxentMediaBridge.cpp
+        src/sources/AxentMediaLifecycleShadow.cpp
         src/sources/EmbeddedAxentSource.cpp
     )
     target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)
@@ -509,15 +511,30 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     )
     target_link_libraries(AxentMediaBridgeTest PRIVATE
         axent::libaxent
-        axtp_media_profile
     )
 
     add_test(NAME AxentMediaBridgeTest COMMAND AxentMediaBridgeTest)
+
+    add_executable(AxentMediaLifecycleShadowTest
+        tests/axent_media_lifecycle_shadow_test.cpp
+        src/sources/AxentMediaLifecycleShadow.cpp
+    )
+
+    target_compile_features(AxentMediaLifecycleShadowTest PRIVATE cxx_std_17)
+    target_include_directories(AxentMediaLifecycleShadowTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(AxentMediaLifecycleShadowTest PRIVATE
+        axent::libaxent
+    )
+
+    add_test(NAME AxentMediaLifecycleShadowTest COMMAND AxentMediaLifecycleShadowTest)
 
     add_executable(EmbeddedAxentSourceTest
         tests/embedded_axent_source_test.cpp
         src/sources/EmbeddedAxentSource.cpp
         src/sources/AxentMediaBridge.cpp
+        src/sources/AxentMediaLifecycleShadow.cpp
         src/CastSourceCoordinator.cpp
         src/media/MediaCore.cpp
         src/media/render/win32/MediaRenderHost.cpp
@@ -539,7 +556,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     )
     target_link_libraries(EmbeddedAxentSourceTest PRIVATE
         axent::libaxent
-        axtp_media_profile
+        axtp_sdk
         mfplat
         mf
         mfreadwrite
@@ -561,6 +578,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     )
 
     add_test(NAME EmbeddedAxentSourceTest COMMAND EmbeddedAxentSourceTest)
+    set_tests_properties(EmbeddedAxentSourceTest PROPERTIES TIMEOUT 30)
 endif()
 
 add_executable(HidAxtpWebSocketControlTest
@@ -628,9 +646,6 @@ target_compile_definitions(SourceContractCompileTest PRIVATE
     _WIN32_WINNT=0x0A00
     WIN32_LEAN_AND_MEAN
     NOMINMAX
-)
-target_link_libraries(SourceContractCompileTest PRIVATE
-    axtp_sdk
 )
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_compile_definitions(SourceContractCompileTest PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)

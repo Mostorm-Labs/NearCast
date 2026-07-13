@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "control/ControlPlane.h"
+#include "control/FlowControlDiagnostics.h"
 
 namespace {
 
@@ -43,6 +44,39 @@ nlohmann::json Body(const nearcast::control::ControlPlaneResult& result)
 int main()
 {
     using ControlStatus = nearcast::control::ControlStatus;
+
+    {
+        nlohmann::json disabledRaw = {
+            {"mediaLifecycleShadowEnabled", false},
+            {"mediaLifecycleShadowOpenedEvents", 1},
+        };
+        nlohmann::json disabledResult = nlohmann::json::object();
+        nearcast::control::detail::CopyMediaLifecycleShadowFlowFields(
+            disabledRaw,
+            disabledResult);
+        assert(disabledResult.empty());
+
+        nlohmann::json enabledRaw = nlohmann::json::object();
+        std::uint64_t value = 0;
+        for (const auto field : nearcast::control::detail::kMediaLifecycleShadowFlowFields) {
+            enabledRaw[std::string(field)] = ++value;
+        }
+        enabledRaw["mediaLifecycleShadowEnabled"] = true;
+        enabledRaw["mediaLifecycleShadowFutureCounter"] = 1000;
+        enabledRaw["unrelatedInternalField"] = 2000;
+
+        nlohmann::json enabledResult = nlohmann::json::object();
+        nearcast::control::detail::CopyMediaLifecycleShadowFlowFields(
+            enabledRaw,
+            enabledResult);
+        assert(enabledResult.size() ==
+               nearcast::control::detail::kMediaLifecycleShadowFlowFields.size());
+        for (const auto field : nearcast::control::detail::kMediaLifecycleShadowFlowFields) {
+            assert(enabledResult.at(field) == enabledRaw.at(field));
+        }
+        assert(!enabledResult.contains("mediaLifecycleShadowFutureCounter"));
+        assert(!enabledResult.contains("unrelatedInternalField"));
+    }
 
     int statusCalls = 0;
     int sessionCalls = 0;

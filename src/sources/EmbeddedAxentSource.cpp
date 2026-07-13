@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <iomanip>
 #include <iterator>
 #include <limits>
@@ -18,6 +19,7 @@
 #include "CastSourceCoordinator.h"
 #include "axent/adapters/axtp_adapter.hpp"
 #include "core/protocol/generated/axtp_ids_generated.h"
+#include "sources/AxentMediaLifecycleShadow.h"
 
 namespace nearcast::sources {
 
@@ -27,6 +29,7 @@ constexpr char kProviderName[] = "axent-embedded";
 constexpr char kClientId[] = "nearcast";
 constexpr auto kMediaPollDelay = std::chrono::milliseconds(2);
 constexpr auto kStatsTickInterval = std::chrono::seconds(1);
+constexpr auto kSubscriptionPollDelay = std::chrono::milliseconds(250);
 constexpr auto kProductStatsSummaryInterval = std::chrono::seconds(30);
 constexpr std::size_t kRelayMaxFrames = 64;
 constexpr std::size_t kSubscriptionMaxFrames = 2;
@@ -221,46 +224,41 @@ constexpr GUID kGuidDeviceInterfaceHid = {
     {0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30},
 };
 
-const char* MediaKindName(axtp::mediahost::MediaKind kind)
+const char* MediaKindName(nearcast::media::EncodedMediaKind kind)
 {
-    return kind == axtp::mediahost::MediaKind::Audio ? "audio" : "video";
+    return kind == nearcast::media::EncodedMediaKind::Audio ? "audio" : "video";
 }
 
-const char* DefaultSourceForKind(axtp::mediahost::MediaKind kind)
+const char* DefaultSourceForKind(nearcast::media::EncodedMediaKind kind)
 {
-    return kind == axtp::mediahost::MediaKind::Audio ? "wireless_cast_audio" : "wireless_cast_video";
+    return kind == nearcast::media::EncodedMediaKind::Audio
+        ? "wireless_cast_audio"
+        : "wireless_cast_video";
 }
 
-const char* StreamProfileForKind(axtp::mediahost::MediaKind kind)
+const char* StreamProfileForKind(nearcast::media::EncodedMediaKind kind)
 {
-    return kind == axtp::mediahost::MediaKind::Audio ? "media.audio" : "media.video";
+    return kind == nearcast::media::EncodedMediaKind::Audio ? "media.audio" : "media.video";
 }
 
-axtp::mediahost::MediaStreamInfo MakeMediaStreamInfo(const AxentMediaPayload& payload,
-                                                     const HidAppOptions& options)
+nearcast::media::EncodedMediaDescriptor MakeEncodedMediaDescriptor(
+    const AxentMediaPayload& payload,
+    const HidAppOptions& options)
 {
-    axtp::mediahost::MediaStreamInfo info;
+    nearcast::media::EncodedMediaDescriptor info;
+    info.key = payload.stream.key;
+    info.deviceId = payload.deviceId;
     info.kind = payload.kind;
-    info.streamId = payload.stream.streamId;
     info.source = DefaultSourceForKind(payload.kind);
     info.codec = payload.codec.empty()
-        ? (payload.kind == axtp::mediahost::MediaKind::Audio ? "aac" : "h264")
+        ? (payload.kind == nearcast::media::EncodedMediaKind::Audio ? "aac" : "h264")
         : payload.codec;
     info.streamProfile = StreamProfileForKind(payload.kind);
     info.cursorUnit = "timestampUs";
-    if (payload.kind == axtp::mediahost::MediaKind::Audio) {
+    if (payload.kind == nearcast::media::EncodedMediaKind::Audio) {
         info.sampleRate = options.audioSampleRate == 0 ? 48000 : options.audioSampleRate;
         info.channels = options.audioChannels == 0 ? 1 : options.audioChannels;
     }
-    info.metadata = {
-        {"deviceId", payload.deviceId},
-        {"sessionId", payload.sessionId},
-        {"timestampUs", payload.timestampUs},
-        {"keyFrame", payload.keyFrame},
-        {"config", payload.config},
-        {"discontinuity", payload.discontinuity},
-        {"endOfFrame", payload.endOfFrame},
-    };
     return info;
 }
 
@@ -315,6 +313,17 @@ const char* DropModeName(bool hasSubscription, bool hasConsumer, HidMediaDeliver
 bool LeaseAcquired(const axent::SessionLease& lease)
 {
     return lease.acquired && !lease.session_id.empty();
+}
+
+bool IsTerminalMediaSourceState(std::string_view state)
+{
+    return state == "idle" || state == "stopped" || state == "unavailable" ||
+        state == "failed";
+}
+
+axent::StreamKey ToAxentStreamKey(const nearcast::media::EncodedStreamKey& key)
+{
+    return {key.sessionId, key.streamId, key.generation};
 }
 
 bool ControlStatusAccepted(axent::ControlStatus status)
@@ -514,6 +523,273 @@ private:
     EmbeddedAxentSource& owner_;
 };
 
+class EmbeddedAxentSource::MediaLifecycleGate final : public axent::IMediaStreamSink {
+public:
+    struct Action {
+        std::uint64_t revision = 0;
+        axent::MediaStreamEvent event;
+        std::chrono::steady_clock::time_point not_before;
+    };
+
+    MediaLifecycleGate(std::condition_variable& wake,
+                       std::shared_ptr<AxentMediaLifecycleShadow> shadow)
+        : wake_(wake), shadow_(std::move(shadow))
+    {
+    }
+
+    void on_media_stream_event(axent::MediaStreamEvent event) override
+    {
+        if (shadow_) {
+            shadow_->on_media_stream_event(event);
+        }
+
+        bool queued = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (closed_) {
+                return;
+            }
+            Slot* slot = slot_for_kind(event.descriptor.kind);
+            if (slot == nullptr || event.descriptor.key.stream_id == 0 ||
+                event.descriptor.key.generation == 0) {
+                return;
+            }
+
+            slot->seen_lifecycle = true;
+            if (event.kind == axent::MediaStreamEventKind::Opened) {
+                if (slot->active.has_value() &&
+                    slot->active->key == event.descriptor.key) {
+                    return;
+                }
+                if (slot->active.has_value()) {
+                    axent::MediaStreamEvent replaced{
+                        axent::MediaStreamEventKind::Closed,
+                        *slot->active,
+                    };
+                    queue_locked(std::move(replaced));
+                    slot->active.reset();
+                    slot->had_terminal = true;
+                }
+
+                const bool wait_for_owner = slot->had_terminal;
+                slot->active = event.descriptor;
+                const std::uint64_t revision = queue_locked(std::move(event));
+                slot->available_after_revision = wait_for_owner ? revision : 0;
+                queued = true;
+            } else if (slot->active.has_value() &&
+                       slot->active->key == event.descriptor.key) {
+                queue_locked(std::move(event));
+                slot->active.reset();
+                slot->available_after_revision = 0;
+                slot->had_terminal = true;
+                queued = true;
+            }
+        }
+        if (queued) {
+            state_changed_.notify_all();
+            wake_.notify_all();
+        }
+    }
+
+    void on_media_stream_frame(axent::MediaFrame frame) override
+    {
+        if (shadow_) {
+            shadow_->on_media_stream_frame(std::move(frame));
+        }
+    }
+
+    void on_media_delivery_event(axent::MediaDeliveryEvent event) override
+    {
+        if (shadow_) {
+            shadow_->on_media_delivery_event(event);
+        }
+        if (event.kind == axent::MediaDeliveryEventKind::SubscriptionClosed) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                closed_ = true;
+            }
+            state_changed_.notify_all();
+            wake_.notify_all();
+        }
+    }
+
+    std::vector<Action> drain_actions()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<Action> actions;
+        std::deque<Action> retained;
+        const auto now = std::chrono::steady_clock::now();
+        actions.reserve(pending_.size());
+        for (std::size_t index = 0; index < pending_.size(); ++index) {
+            if (action_ready_locked(index, now)) {
+                actions.push_back(std::move(pending_[index]));
+            } else {
+                retained.push_back(std::move(pending_[index]));
+            }
+        }
+        pending_.swap(retained);
+        return actions;
+    }
+
+    void acknowledge(std::uint64_t revision)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            acknowledged_revision_ = std::max(acknowledged_revision_, revision);
+        }
+        state_changed_.notify_all();
+    }
+
+    void abort()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closed_ = true;
+        }
+        state_changed_.notify_all();
+        wake_.notify_all();
+    }
+
+    bool has_ready_actions() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        for (std::size_t index = 0; index < pending_.size(); ++index) {
+            if (action_ready_locked(index, now)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool accepts(const axent::MediaFrame& frame) const
+    {
+        return accepts(axent::stream_key(frame), frame.kind);
+    }
+
+    bool wait_until_ready(const axent::MediaFrame& frame)
+    {
+        const axent::StreamKey key = axent::stream_key(frame);
+        std::unique_lock<std::mutex> lock(mutex_);
+        const auto resolved = [this, &key, &frame]() {
+            const Slot* slot = slot_for_kind(frame.kind);
+            return closed_ || slot == nullptr || !slot->seen_lifecycle ||
+                !slot->active.has_value() || slot->active->key != key ||
+                slot->available_after_revision == 0 ||
+                acknowledged_revision_ >= slot->available_after_revision;
+        };
+        state_changed_.wait(lock, resolved);
+        if (closed_) {
+            return false;
+        }
+        const Slot* slot = slot_for_kind(frame.kind);
+        if (slot == nullptr || !slot->seen_lifecycle) {
+            return true;
+        }
+        return slot->active.has_value() && slot->active->key == key &&
+            (slot->available_after_revision == 0 ||
+             acknowledged_revision_ >= slot->available_after_revision);
+    }
+
+    bool accepts(const axent::StreamKey& key, axent::MediaKind kind) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_) {
+            return false;
+        }
+        const Slot* slot = slot_for_kind(kind);
+        if (slot == nullptr || !slot->seen_lifecycle) {
+            // Keep the compatibility facade usable for adapters and tests
+            // which do not publish descriptor lifecycle provenance.
+            return true;
+        }
+        if (!slot->active.has_value() ||
+            slot->active->key != key) {
+            return false;
+        }
+        return slot->available_after_revision == 0 ||
+            acknowledged_revision_ >= slot->available_after_revision;
+    }
+
+private:
+    struct Slot {
+        bool seen_lifecycle = false;
+        bool had_terminal = false;
+        std::optional<axent::MediaStreamDescriptor> active;
+        std::uint64_t available_after_revision = 0;
+    };
+
+    Slot* slot_for_kind(axent::MediaKind kind)
+    {
+        if (kind == axent::MediaKind::Video) {
+            return &video_;
+        }
+        if (kind == axent::MediaKind::Audio) {
+            return &audio_;
+        }
+        return nullptr;
+    }
+
+    const Slot* slot_for_kind(axent::MediaKind kind) const
+    {
+        if (kind == axent::MediaKind::Video) {
+            return &video_;
+        }
+        if (kind == axent::MediaKind::Audio) {
+            return &audio_;
+        }
+        return nullptr;
+    }
+
+    std::uint64_t queue_locked(axent::MediaStreamEvent event)
+    {
+        const std::uint64_t revision = ++last_revision_;
+        const auto notBefore = event.kind == axent::MediaStreamEventKind::Closed
+            ? std::chrono::steady_clock::now() + kTerminalCoalesceDelay
+            : std::chrono::steady_clock::time_point{};
+        pending_.push_back({revision, std::move(event), notBefore});
+        return revision;
+    }
+
+    bool action_ready_locked(
+        std::size_t index,
+        std::chrono::steady_clock::time_point now) const
+    {
+        const auto& action = pending_[index];
+        if (action.event.kind != axent::MediaStreamEventKind::Closed) {
+            return true;
+        }
+        for (std::size_t candidate = index + 1;
+             candidate < pending_.size();
+             ++candidate) {
+            const auto& next = pending_[candidate].event;
+            if (next.kind != axent::MediaStreamEventKind::Opened ||
+                next.descriptor.kind != action.event.descriptor.kind) {
+                continue;
+            }
+            // Any following Opened of the same kind makes this Closed ready
+            // so owner dispatch preserves Closed-before-Opened ordering. The
+            // owner suppresses product teardown only for a same-ID generation
+            // replacement; a different stream ID remains a real terminal.
+            return true;
+        }
+        return now >= action.not_before;
+    }
+
+    static constexpr auto kTerminalCoalesceDelay = std::chrono::milliseconds(250);
+
+    std::condition_variable& wake_;
+    std::shared_ptr<AxentMediaLifecycleShadow> shadow_;
+    mutable std::mutex mutex_;
+    std::condition_variable state_changed_;
+    Slot video_;
+    Slot audio_;
+    std::deque<Action> pending_;
+    std::uint64_t last_revision_ = 0;
+    std::uint64_t acknowledged_revision_ = 0;
+    bool closed_ = false;
+};
+
 EmbeddedAxentSource::EmbeddedAxentSource() = default;
 
 EmbeddedAxentSource::EmbeddedAxentSource(axent::AxentHostOptions options)
@@ -549,6 +825,19 @@ bool EmbeddedAxentSource::InjectMediaFrameForTest(axent::MediaFrame frame)
         sessionId = lease_.session_id;
     }
     return host_.publish_media_frame(sessionId, std::move(frame));
+}
+
+bool EmbeddedAxentSource::InjectMediaStreamEventForTest(axent::MediaStreamEvent event)
+{
+    std::string sessionId;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!LeaseAcquired(lease_)) {
+            return false;
+        }
+        sessionId = lease_.session_id;
+    }
+    return host_.publish_media_stream_event(sessionId, std::move(event));
 }
 
 bool EmbeddedAxentSource::WaitForConsumedFramesForTest(std::uint64_t minimum,
@@ -628,6 +917,14 @@ void EmbeddedAxentSource::ClearProductStopLatchLocked(std::string_view reason)
 
 void EmbeddedAxentSource::CloseProductCastingSession(std::string_view reason, bool armLatch)
 {
+    std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
+    CloseProductCastingSessionDispatchLocked(reason, armLatch);
+}
+
+void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
+    std::string_view reason,
+    bool armLatch)
+{
     MediaCore* mediaCore = nullptr;
     CastSourceCoordinator* coordinator = nullptr;
     StatusChangedCallback callback;
@@ -653,10 +950,10 @@ void EmbeddedAxentSource::CloseProductCastingSession(std::string_view reason, bo
     if (mediaCore) {
         mediaCore->setRendererAutoStartEnabled(false);
         if (videoStreamId != 0) {
-            mediaCore->closeStream(axtp::mediahost::MediaKind::Video, videoStreamId);
+            mediaCore->closeStream(nearcast::media::EncodedMediaKind::Video, videoStreamId);
         }
         if (audioStreamId != 0) {
-            mediaCore->closeStream(axtp::mediahost::MediaKind::Audio, audioStreamId);
+            mediaCore->closeStream(nearcast::media::EncodedMediaKind::Audio, audioStreamId);
         }
         mediaCore->flush();
         mediaCore->setMuted(true);
@@ -814,19 +1111,16 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     const bool acquired = LeaseAcquired(lease_);
-    const auto bridgeStats = bridge_.Stats();
-    MediaCoreStats coreStats;
-    if (mediaCore_) {
-        coreStats = mediaCore_->stats();
-    }
     const bool productSuppressed = ProductModeLocked() && productStopLatch_;
+    const bool videoActive = deliveredVideoStreamKey_.has_value();
+    const bool audioActive = deliveredAudioStreamKey_.has_value();
     const bool rendering = acquired && !productSuppressed &&
-        (consumedFrames_ != 0 || coreStats.videoReceived != 0 || coreStats.audioReceived != 0);
+        (videoActive || (!options_.enableVideo && audioActive));
     const char* receiverPhase = !initialized_ ? "stopped" : (rendering ? "rendering" : (acquired ? "ready" : "idle"));
     const char* sessionState = rendering ? "casting" : (acquired ? "ready" : "idle");
-    const std::uint32_t activeStreams =
-        productSuppressed ? 0U :
-            ((bridgeStats.videoFrames != 0 ? 1U : 0U) + (bridgeStats.audioFrames != 0 ? 1U : 0U));
+    const std::uint32_t activeStreams = rendering
+        ? ((videoActive ? 1U : 0U) + (audioActive ? 1U : 0U))
+        : 0U;
     const auto flow = FlowControlStateLocked();
     const auto transport = host_.transport_diagnostics();
 
@@ -1192,8 +1486,12 @@ int EmbeddedAxentSource::Run()
 void EmbeddedAxentSource::Shutdown()
 {
     std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
+    std::unique_lock<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     StatusChangedCallback callback;
     std::thread mediaThread;
+    axent::MediaStreamSubscriptionPtr lifecycleShadowSubscription;
+    std::shared_ptr<AxentMediaLifecycleShadow> lifecycleShadow;
+    std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     std::string sessionId;
     bool stopHost = false;
     bool shouldCleanupMedia = false;
@@ -1215,6 +1513,9 @@ void EmbeddedAxentSource::Shutdown()
         initialized_ = false;
         callback = statusChanged_;
         mediaThread = std::move(mediaThread_);
+        lifecycleShadowSubscription = std::move(mediaLifecycleShadowSubscription_);
+        lifecycleShadow = std::move(mediaLifecycleShadow_);
+        lifecycleGate = std::move(mediaLifecycleGate_);
         shouldCleanupMedia = true;
         productStopLatch_ = false;
         productStopLatchLogged_ = false;
@@ -1223,6 +1524,12 @@ void EmbeddedAxentSource::Shutdown()
         productStopAudioStreamId_ = 0;
     }
 
+    if (lifecycleGate) {
+        lifecycleGate->abort();
+    }
+    // Axent cancellation joins legacy callbacks. They may need the dispatch
+    // mutex to observe this invalidated epoch, so never hold it across release.
+    dispatchLock.unlock();
     if (!sessionId.empty()) {
         host_.release_session(sessionId, "shutdown");
     }
@@ -1230,8 +1537,15 @@ void EmbeddedAxentSource::Shutdown()
         host_.stop();
     }
     StopMediaThread(mediaThread);
+    lifecycleShadowSubscription.reset();
+    lifecycleGate.reset();
+    const AxentMediaLifecycleShadowStats terminalLifecycleShadowStats = lifecycleShadow
+        ? lifecycleShadow->stats()
+        : AxentMediaLifecycleShadowStats{};
+    lifecycleShadow.reset();
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        lastMediaLifecycleShadowStats_ = terminalLifecycleShadowStats;
         if (shouldCleanupMedia) {
             mediaSubscription_.reset();
             mediaConsumer_.reset();
@@ -1554,10 +1868,15 @@ bool EmbeddedAxentSource::HandleHotplugRequests()
 
 void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
 {
+    std::unique_lock<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     axent::MediaSubscriptionPtr subscription;
+    axent::MediaStreamSubscriptionPtr lifecycleShadowSubscription;
+    std::shared_ptr<AxentMediaLifecycleShadow> lifecycleShadow;
+    std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     std::unique_ptr<axent::MediaConsumer> consumer;
     std::unique_ptr<MediaCore> mediaCore;
     std::string sessionId;
+    CastSourceCoordinator* coordinator = nullptr;
     StatusChangedCallback callback;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1571,6 +1890,9 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
             lease_ = {};
         }
         subscription = std::move(mediaSubscription_);
+        lifecycleShadowSubscription = std::move(mediaLifecycleShadowSubscription_);
+        lifecycleShadow = std::move(mediaLifecycleShadow_);
+        lifecycleGate = std::move(mediaLifecycleGate_);
         consumer = std::move(mediaConsumer_);
         mediaCore = std::move(mediaCore_);
         rendererWaitingForVideoStream_ = false;
@@ -1589,20 +1911,40 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         lastTransportDiagnostics_ = {};
         lastCoreStats_ = {};
         overlayRates_ = {};
+        coordinator = coordinator_;
         callback = statusChanged_;
     }
 
     LogUtf8("Embedded Axent cleaning hotplug session reason=" + reason);
+    if (lifecycleGate) {
+        lifecycleGate->abort();
+    }
+    // Cancellation waits for legacy callbacks. Release the dispatch barrier
+    // after invalidating the path, before asking Axent to join those callbacks.
+    dispatchLock.unlock();
     if (!sessionId.empty()) {
         host_.release_session(sessionId, reason);
     }
     subscription.reset();
+    lifecycleShadowSubscription.reset();
+    lifecycleGate.reset();
+    const AxentMediaLifecycleShadowStats terminalLifecycleShadowStats = lifecycleShadow
+        ? lifecycleShadow->stats()
+        : AxentMediaLifecycleShadowStats{};
+    lifecycleShadow.reset();
     consumer.reset();
     if (mediaCore) {
         mediaCore->stop();
     }
     if (host_.running()) {
         host_.stop();
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        lastMediaLifecycleShadowStats_ = terminalLifecycleShadowStats;
+    }
+    if (coordinator) {
+        coordinator->Release(CastSource::Hid, Widen(reason));
     }
     NotifyStatusChanged(std::move(callback));
 }
@@ -1702,6 +2044,9 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
     const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
     const axent::MediaDeliveryStats subscriptionStats =
         mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
+    const AxentMediaLifecycleShadowStats lifecycleShadowStats = mediaLifecycleShadow_
+        ? mediaLifecycleShadow_->stats()
+        : lastMediaLifecycleShadowStats_;
     const axent::TransportDiagnostics transport = host_.transport_diagnostics();
     const auto deviceHealth = DeviceHealthLocked();
     const auto now = std::chrono::steady_clock::now();
@@ -1727,6 +2072,8 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         coreOptions.catchUpRecoveryBufferMs = options_.catchUpRecoveryBufferMs;
     }
     const auto droppedFrames = coreStats.videoQueueDropped + coreStats.videoLateDropped;
+    const bool hasMediaSourceEvent = transport.last_media_source_event_id != 0 ||
+        !transport.last_media_source_event_name.empty();
     return {
         {"supported", true},
         {"source", "hid"},
@@ -1846,6 +2193,39 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"subscriptionQueuedFrames", subscriptionStats.queued_frames},
         {"subscriptionQueuedBytes", subscriptionStats.queued_bytes},
         {"subscriptionQueueLimitFrames", kSubscriptionMaxFrames},
+        {"mediaLifecycleGateAvailable", mediaLifecycleGate_ != nullptr &&
+            mediaLifecycleShadowSubscription_ != nullptr},
+        {"mediaLifecycleTerminalActions", mediaLifecycleTerminalActions_},
+        {"mediaLifecycleReplacementActions", mediaLifecycleReplacementActions_},
+        {"mediaLifecycleStaleFrameDrops", mediaLifecycleStaleFrameDrops_},
+        {"mediaLifecycleAwaitingVideoKeyFrame", videoResumeStreamKey_.has_value()},
+        {"mediaLifecycleShadowEnabled", options_.mediaLifecycleShadow},
+        {"mediaLifecycleShadowAvailable", options_.mediaLifecycleShadow &&
+            mediaLifecycleShadow_ != nullptr && mediaLifecycleShadowSubscription_ != nullptr},
+        {"mediaLifecycleShadowOpenedEvents", lifecycleShadowStats.openedEvents},
+        {"mediaLifecycleShadowClosedEvents", lifecycleShadowStats.closedEvents},
+        {"mediaLifecycleShadowDuplicateOpenedEvents", lifecycleShadowStats.duplicateOpenedEvents},
+        {"mediaLifecycleShadowUnknownClosedEvents", lifecycleShadowStats.unknownClosedEvents},
+        {"mediaLifecycleShadowStaleClosedEvents", lifecycleShadowStats.staleClosedEvents},
+        {"mediaLifecycleShadowContractFrames", lifecycleShadowStats.contractFrames},
+        {"mediaLifecycleShadowLegacyFrames", lifecycleShadowStats.legacyFrames},
+        {"mediaLifecycleShadowContractMatchedFrames", lifecycleShadowStats.contractMatchedFrames},
+        {"mediaLifecycleShadowLegacyMatchedFrames", lifecycleShadowStats.legacyMatchedFrames},
+        {"mediaLifecycleShadowContractUnboundFrames", lifecycleShadowStats.contractUnboundFrames},
+        {"mediaLifecycleShadowLegacyUnboundFrames", lifecycleShadowStats.legacyUnboundFrames},
+        {"mediaLifecycleShadowContractFramesWithoutDescriptor", lifecycleShadowStats.contractFramesWithoutDescriptor},
+        {"mediaLifecycleShadowLegacyFramesWithoutDescriptor", lifecycleShadowStats.legacyFramesWithoutDescriptor},
+        {"mediaLifecycleShadowContractStaleFrames", lifecycleShadowStats.contractStaleFrames},
+        {"mediaLifecycleShadowLegacyStaleFrames", lifecycleShadowStats.legacyStaleFrames},
+        {"mediaLifecycleShadowContractKindCodecMismatches", lifecycleShadowStats.contractKindCodecMismatches},
+        {"mediaLifecycleShadowLegacyKindCodecMismatches", lifecycleShadowStats.legacyKindCodecMismatches},
+        {"mediaLifecycleShadowDeliveryDropEvents", lifecycleShadowStats.deliveryDropEvents},
+        {"mediaLifecycleShadowDroppedFrames", lifecycleShadowStats.droppedFrames},
+        {"mediaLifecycleShadowDroppedBytes", lifecycleShadowStats.droppedBytes},
+        {"mediaLifecycleShadowSubscriptionClosedEvents", lifecycleShadowStats.subscriptionClosedEvents},
+        {"mediaLifecycleShadowSubscriptionClosedWithActiveStreams", lifecycleShadowStats.subscriptionClosedWithActiveStreams},
+        {"mediaLifecycleShadowActiveStreams", lifecycleShadowStats.activeStreams},
+        {"mediaLifecycleShadowFrameCountMismatchKeys", lifecycleShadowStats.frameCountMismatchKeys},
         {"consumedFrames", consumedFrames_},
         {"bridgeVideoFrames", bridgeStats.videoFrames},
         {"bridgeAudioFrames", bridgeStats.audioFrames},
@@ -1883,6 +2263,19 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"transportPreferredFrameSize", transport.preferred_frame_size},
         {"transportLastEvent", transport.last_event},
         {"transportLastError", transport.last_error.empty() ? nlohmann::json(nullptr) : nlohmann::json(transport.last_error)},
+        {"transportLastMediaSourceEventId", hasMediaSourceEvent
+            ? nlohmann::json(transport.last_media_source_event_id)
+            : nlohmann::json(nullptr)},
+        {"transportLastMediaSourceEventName", transport.last_media_source_event_name},
+        {"transportLastMediaSourceEventSource", transport.last_media_source_event_source},
+        {"transportLastMediaSourceEventState", transport.last_media_source_event_state},
+        {"transportLastMediaSourceEventReason", transport.last_media_source_event_reason},
+        {"transportLastMediaSourceEventHasActiveStreamId",
+            transport.last_media_source_event_has_active_stream_id},
+        {"transportLastMediaSourceEventActiveStreamId",
+            transport.last_media_source_event_has_active_stream_id
+                ? nlohmann::json(transport.last_media_source_event_active_stream_id)
+                : nlohmann::json(nullptr)},
         {"transportActiveVideoStreamId", transport.active_video_stream_id},
         {"transportActiveAudioStreamId", transport.active_audio_stream_id},
         {"transportActiveMediaStreams", transport.active_media_streams},
@@ -1897,6 +2290,7 @@ void EmbeddedAxentSource::MediaLoop()
         if (hotplugRegistered) {
             PumpHotplugMessages();
         }
+        HandlePendingMediaLifecycleActions();
         const bool handledHotplug = HandleHotplugRequests();
         if (handledHotplug) {
             std::this_thread::sleep_for(kMediaPollDelay);
@@ -1927,7 +2321,11 @@ void EmbeddedAxentSource::MediaLoop()
                 nextStatsTick = now + kStatsTickInterval;
             }
             FlushPendingKeyFrameRequest();
-            std::this_thread::sleep_for(kStatsTickInterval / 4);
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait_for(lock, kSubscriptionPollDelay, [this]() {
+                return stopping_ ||
+                    (mediaLifecycleGate_ && mediaLifecycleGate_->has_ready_actions());
+            });
             continue;
         }
 
@@ -1952,16 +2350,33 @@ void EmbeddedAxentSource::MediaLoop()
             continue;
         }
 
+        // Relay delivery and lifecycle action handling share this worker, so
+        // reconcile an Opened/Closed that raced the read before classifying
+        // the frame. Push delivery performs the equivalent wait in its
+        // independent callback thread.
+        HandlePendingMediaLifecycleActions();
+
         std::optional<AxentMediaPayload> payload;
+        std::shared_ptr<AxentMediaLifecycleShadow> lifecycleShadow;
+        std::shared_ptr<MediaLifecycleGate> lifecycleGate;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            lifecycleShadow = mediaLifecycleShadow_;
+            lifecycleGate = mediaLifecycleGate_;
             payload = bridge_.Convert(*frame);
+        }
+        if (lifecycleShadow) {
+            lifecycleShadow->observe_legacy_frame(*frame);
         }
         if (!payload.has_value()) {
             continue;
         }
-
-        PushMediaPayload(*payload);
+        if (!lifecycleGate || lifecycleGate->accepts(*frame)) {
+            PushMediaPayload(*payload, lifecycleGate);
+        } else {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++mediaLifecycleStaleFrameDrops_;
+        }
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ++consumedFrames_;
@@ -1993,6 +2408,14 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
     productStopReason_.clear();
     productStopVideoStreamId_ = 0;
     productStopAudioStreamId_ = 0;
+    cachedVideoDescriptor_.reset();
+    cachedAudioDescriptor_.reset();
+    deliveredVideoStreamKey_.reset();
+    deliveredAudioStreamKey_.reset();
+    videoResumeStreamKey_.reset();
+    mediaLifecycleTerminalActions_ = 0;
+    mediaLifecycleReplacementActions_ = 0;
+    mediaLifecycleStaleFrameDrops_ = 0;
     if (!StartMediaCoreLocked(options)) {
         StopMediaLoopLocked();
         mediaSubscription_.reset();
@@ -2001,23 +2424,25 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
         return false;
     }
 
+    axent::MediaSubscriptionOptions subscriptionOptions;
+    subscriptionOptions.delivery_mode = axent::MediaDeliveryMode::LatestDecodable;
+    subscriptionOptions.dispatch = options.mediaDeliveryMode == HidMediaDeliveryMode::PushAsync
+        ? axent::MediaSubscriptionDispatch::AsyncQueued
+        : axent::MediaSubscriptionDispatch::Direct;
+    subscriptionOptions.max_frames = kSubscriptionMaxFrames;
+    subscriptionOptions.max_bytes = kSubscriptionMaxBytes;
+
     const bool tryPush = options.mediaDeliveryMode == HidMediaDeliveryMode::Push ||
         options.mediaDeliveryMode == HidMediaDeliveryMode::PushAsync ||
         options.mediaDeliveryMode == HidMediaDeliveryMode::Auto;
     if (tryPush) {
-        axent::MediaSubscriptionOptions subscriptionOptions;
-        subscriptionOptions.delivery_mode = axent::MediaDeliveryMode::LatestDecodable;
-        subscriptionOptions.dispatch = options.mediaDeliveryMode == HidMediaDeliveryMode::PushAsync
-            ? axent::MediaSubscriptionDispatch::AsyncQueued
-            : axent::MediaSubscriptionDispatch::Direct;
-        subscriptionOptions.max_frames = kSubscriptionMaxFrames;
-        subscriptionOptions.max_bytes = kSubscriptionMaxBytes;
         mediaSubscription_ = host_.subscribe_media(
             lease_.session_id,
             std::make_shared<MediaSubscriptionSink>(*this),
             subscriptionOptions);
         if (mediaSubscription_) {
             mediaConsumer_.reset();
+            StartMediaLifecycleShadowLocked(options, subscriptionOptions);
             if (mediaCore_) {
                 mediaCore_->setStatusText("Embedded Axent session ready. Waiting for media stream...");
             }
@@ -2053,7 +2478,44 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
     if (mediaCore_) {
         mediaCore_->setStatusText("Embedded Axent session ready. Waiting for media stream...");
     }
+    StartMediaLifecycleShadowLocked(options, subscriptionOptions);
     return true;
+}
+
+void EmbeddedAxentSource::StartMediaLifecycleShadowLocked(
+    const HidAppOptions& options,
+    const axent::MediaSubscriptionOptions& subscriptionOptions)
+{
+    mediaLifecycleShadowSubscription_.reset();
+    mediaLifecycleGate_.reset();
+    mediaLifecycleShadow_.reset();
+    lastMediaLifecycleShadowStats_ = {};
+
+    std::shared_ptr<AxentMediaLifecycleShadow> shadow;
+    if (options.mediaLifecycleShadow) {
+        shadow = std::make_shared<AxentMediaLifecycleShadow>();
+    }
+    auto gate = std::make_shared<MediaLifecycleGate>(cv_, shadow);
+    auto lifecycleOptions = subscriptionOptions;
+    // Lifecycle ordering must be visible before an independently queued
+    // legacy push callback can deliver frames from the new source state.
+    lifecycleOptions.dispatch = axent::MediaSubscriptionDispatch::Direct;
+    auto subscription = host_.subscribe_media_stream(
+        lease_.session_id,
+        gate,
+        lifecycleOptions);
+    mediaLifecycleShadow_ = shadow;
+    mediaLifecycleGate_ = std::move(gate);
+    mediaLifecycleShadowSubscription_ = std::move(subscription);
+    if (!mediaLifecycleShadowSubscription_) {
+        mediaLifecycleGate_.reset();
+        LogUtf8("Embedded Axent media lifecycle gate unavailable; legacy media path remains active",
+            Log::LogLevel::Warn);
+        return;
+    }
+
+    LogUtf8(std::string("Embedded Axent media lifecycle gate enabled shadow=") +
+        (options.mediaLifecycleShadow ? "true" : "false") + " dispatch=direct");
 }
 
 bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
@@ -2109,6 +2571,176 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
     return true;
 }
 
+void EmbeddedAxentSource::HandlePendingMediaLifecycleActions()
+{
+    std::shared_ptr<MediaLifecycleGate> gate;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        gate = mediaLifecycleGate_;
+    }
+    if (!gate) {
+        return;
+    }
+
+    auto actions = gate->drain_actions();
+    for (std::size_t index = 0; index < actions.size(); ++index) {
+        const auto& action = actions[index];
+        bool replacementClose = false;
+        if (action.event.kind == axent::MediaStreamEventKind::Closed) {
+            for (std::size_t candidate = index + 1;
+                 candidate < actions.size();
+                 ++candidate) {
+                const auto& next = actions[candidate].event;
+                if (next.descriptor.kind != action.event.descriptor.kind) {
+                    continue;
+                }
+                replacementClose = next.kind == axent::MediaStreamEventKind::Opened &&
+                    next.descriptor.key.stream_id ==
+                        action.event.descriptor.key.stream_id &&
+                    next.descriptor.key != action.event.descriptor.key;
+                break;
+            }
+        }
+
+        if (!replacementClose) {
+            if (action.event.kind == axent::MediaStreamEventKind::Opened) {
+                HandleMediaLifecycleOpened(action.event.descriptor);
+            } else {
+                HandleMediaLifecycleClosed(action.event.descriptor);
+            }
+        }
+        gate->acknowledge(action.revision);
+    }
+}
+
+void EmbeddedAxentSource::HandleMediaLifecycleOpened(
+    const axent::MediaStreamDescriptor& descriptor)
+{
+    std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
+    MediaCore* mediaCore = nullptr;
+    std::optional<std::pair<nearcast::media::EncodedMediaKind, std::uint32_t>> streamToClose;
+    bool replacement = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) {
+            return;
+        }
+        mediaCore = mediaCore_.get();
+        if (descriptor.kind == axent::MediaKind::Video) {
+            replacement = cachedVideoDescriptor_.has_value() &&
+                cachedVideoDescriptor_->key != descriptor.key;
+            if (replacement) {
+                const std::uint32_t previousId = deliveredVideoStreamKey_.has_value()
+                    ? deliveredVideoStreamKey_->stream_id
+                    : openedVideoStreamId_;
+                if (previousId != 0) {
+                    streamToClose = std::make_pair(
+                        nearcast::media::EncodedMediaKind::Video, previousId);
+                }
+                deliveredVideoStreamKey_.reset();
+                openedVideoStreamId_ = 0;
+                videoResumeStreamKey_ = descriptor.key;
+                autoKeyFrameCatchUpPending_ = false;
+                pendingAutoKeyFrameRequest_.reset();
+                ++mediaLifecycleReplacementActions_;
+            } else if (productStopLatch_) {
+                videoResumeStreamKey_ = descriptor.key;
+            }
+            cachedVideoDescriptor_ = descriptor;
+        } else if (descriptor.kind == axent::MediaKind::Audio) {
+            replacement = cachedAudioDescriptor_.has_value() &&
+                cachedAudioDescriptor_->key != descriptor.key;
+            if (replacement) {
+                const std::uint32_t previousId = deliveredAudioStreamKey_.has_value()
+                    ? deliveredAudioStreamKey_->stream_id
+                    : openedAudioStreamId_;
+                if (previousId != 0) {
+                    streamToClose = std::make_pair(
+                        nearcast::media::EncodedMediaKind::Audio, previousId);
+                }
+                deliveredAudioStreamKey_.reset();
+                openedAudioStreamId_ = 0;
+                ++mediaLifecycleReplacementActions_;
+            }
+            cachedAudioDescriptor_ = descriptor;
+        } else {
+            return;
+        }
+    }
+
+    if (mediaCore && streamToClose.has_value()) {
+        mediaCore->closeStream(streamToClose->first, streamToClose->second);
+    }
+    LogUtf8(std::string("Embedded Axent media lifecycle Opened kind=") +
+        (descriptor.kind == axent::MediaKind::Audio ? "audio" : "video") +
+        " streamId=" + std::to_string(descriptor.key.stream_id) +
+        " generation=" + std::to_string(descriptor.key.generation) +
+        " replacement=" + (replacement ? "true" : "false"));
+}
+
+void EmbeddedAxentSource::HandleMediaLifecycleClosed(
+    const axent::MediaStreamDescriptor& descriptor)
+{
+    std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
+    MediaCore* mediaCore = nullptr;
+    StatusChangedCallback callback;
+    std::uint32_t audioStreamId = 0;
+    bool closeProduct = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) {
+            return;
+        }
+        if (descriptor.kind == axent::MediaKind::Video) {
+            const bool awaitingReplacement = videoResumeStreamKey_.has_value() &&
+                *videoResumeStreamKey_ == descriptor.key;
+            if (cachedVideoDescriptor_.has_value() &&
+                cachedVideoDescriptor_->key == descriptor.key) {
+                cachedVideoDescriptor_.reset();
+            }
+            if (awaitingReplacement) {
+                videoResumeStreamKey_.reset();
+            }
+            closeProduct = (deliveredVideoStreamKey_.has_value() &&
+                *deliveredVideoStreamKey_ == descriptor.key) ||
+                (awaitingReplacement && coordinatedVideoStreamId_ != 0);
+            if (closeProduct) {
+                deliveredVideoStreamKey_.reset();
+                ++mediaLifecycleTerminalActions_;
+            }
+        } else if (descriptor.kind == axent::MediaKind::Audio) {
+            if (cachedAudioDescriptor_.has_value() &&
+                cachedAudioDescriptor_->key == descriptor.key) {
+                cachedAudioDescriptor_.reset();
+            }
+            if (deliveredAudioStreamKey_.has_value() &&
+                *deliveredAudioStreamKey_ == descriptor.key) {
+                audioStreamId = deliveredAudioStreamKey_->stream_id;
+                deliveredAudioStreamKey_.reset();
+                openedAudioStreamId_ = 0;
+                mediaCore = mediaCore_.get();
+                callback = statusChanged_;
+                ++mediaLifecycleTerminalActions_;
+            }
+        }
+    }
+
+    LogUtf8(std::string("Embedded Axent media lifecycle Closed kind=") +
+        (descriptor.kind == axent::MediaKind::Audio ? "audio" : "video") +
+        " streamId=" + std::to_string(descriptor.key.stream_id) +
+        " generation=" + std::to_string(descriptor.key.generation) +
+        " matchedProduct=" + ((closeProduct || audioStreamId != 0) ? "true" : "false"));
+
+    if (closeProduct) {
+        CloseProductCastingSessionDispatchLocked("media-source-closed", true);
+        return;
+    }
+    if (mediaCore && audioStreamId != 0) {
+        mediaCore->closeStream(nearcast::media::EncodedMediaKind::Audio, audioStreamId);
+        NotifyStatusChanged(std::move(callback));
+    }
+}
+
 void EmbeddedAxentSource::HandleMediaFrame(axent::MediaFrame frame)
 {
     if (HandleRendererRequests()) {
@@ -2116,18 +2748,30 @@ void EmbeddedAxentSource::HandleMediaFrame(axent::MediaFrame frame)
     }
 
     std::optional<AxentMediaPayload> payload;
+    std::shared_ptr<AxentMediaLifecycleShadow> lifecycleShadow;
+    std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_ || !mediaSubscription_) {
             return;
         }
+        lifecycleShadow = mediaLifecycleShadow_;
+        lifecycleGate = mediaLifecycleGate_;
         payload = bridge_.Convert(frame);
+    }
+    if (lifecycleShadow) {
+        lifecycleShadow->observe_legacy_frame(frame);
     }
     if (!payload.has_value()) {
         return;
     }
 
-    PushMediaPayload(*payload);
+    if (!lifecycleGate || lifecycleGate->wait_until_ready(frame)) {
+        PushMediaPayload(*payload, lifecycleGate);
+    } else {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++mediaLifecycleStaleFrameDrops_;
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ++consumedFrames_;
@@ -2156,8 +2800,9 @@ void EmbeddedAxentSource::HandleMediaEvent(axent::MediaEvent event)
 bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload)
 {
     const bool isVideo =
-        payload.kind == axtp::mediahost::MediaKind::Video && payload.stream.streamId != 0;
-    const std::uint32_t streamId = payload.stream.streamId;
+        payload.kind == nearcast::media::EncodedMediaKind::Video &&
+        payload.stream.key.streamId != 0;
+    const std::uint32_t streamId = payload.stream.key.streamId;
     CastSourceCoordinator* coordinator = nullptr;
     bool productMode = false;
     bool requestActivation = false;
@@ -2165,13 +2810,43 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stopping_) {
+        if (stopping_ || !LeaseAcquired(lease_)) {
             return false;
         }
         coordinator = coordinator_;
         productMode = ProductModeLocked();
 
+        const axent::StreamKey payloadKey = ToAxentStreamKey(payload.stream.key);
+        if (isVideo && videoResumeStreamKey_.has_value() &&
+            (*videoResumeStreamKey_ != payloadKey || !payload.keyFrame)) {
+            return false;
+        }
+
         if (productMode && productStopLatch_) {
+            if (videoResumeStreamKey_.has_value()) {
+                const bool descriptorResume = isVideo &&
+                    videoResumeStreamKey_.has_value() &&
+                    *videoResumeStreamKey_ == payloadKey && payload.keyFrame;
+                if (!descriptorResume) {
+                    if (!productStopLatchLogged_) {
+                        productStopLatchLogged_ = true;
+                        LogUtf8("Embedded Axent descriptor lifecycle suppressing media while product stop is latched");
+                    }
+                    return false;
+                }
+                ClearProductStopLatchLocked("descriptor-video-generation");
+            } else {
+            if (cachedVideoDescriptor_.has_value()) {
+                if (!productStopLatchLogged_) {
+                    productStopLatchLogged_ = true;
+                    LogUtf8("Embedded Axent descriptor lifecycle suppressing current video generation "
+                        "while product stop is latched streamId=" +
+                        std::to_string(cachedVideoDescriptor_->key.stream_id) +
+                        " generation=" +
+                        std::to_string(cachedVideoDescriptor_->key.generation));
+                }
+                return false;
+            }
             bool newVideoStream = isVideo &&
                 (productStopVideoStreamId_ == 0 || productStopVideoStreamId_ != streamId);
             std::uint64_t frameGapMs = 0;
@@ -2184,8 +2859,9 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
                 }
 
                 std::string generationReason;
-                if (!payload.sessionId.empty() && !lastVideoObservation_.sessionId.empty() &&
-                    payload.sessionId != lastVideoObservation_.sessionId) {
+                if (!payload.stream.key.sessionId.empty() &&
+                    !lastVideoObservation_.sessionId.empty() &&
+                    payload.stream.key.sessionId != lastVideoObservation_.sessionId) {
                     generationReason = "session-changed";
                 } else if (!payload.deviceId.empty() && !lastVideoObservation_.deviceId.empty() &&
                            payload.deviceId != lastVideoObservation_.deviceId) {
@@ -2225,7 +2901,7 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
                     streamId,
                     payload.stream.seqId,
                     payload.stream.cursor,
-                    payload.sessionId,
+                    payload.stream.key.sessionId,
                     payload.deviceId,
                     now,
                 };
@@ -2247,13 +2923,14 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
                 ? "replacement-video-generation-" + replacementVideoGenerationReason_
                 : "new-video-stream";
             ClearProductStopLatchLocked(clearReason);
+            }
         } else if (isVideo) {
             lastVideoObservation_ = {
                 true,
                 streamId,
                 payload.stream.seqId,
                 payload.stream.cursor,
-                payload.sessionId,
+                payload.stream.key.sessionId,
                 payload.deviceId,
                 now,
             };
@@ -2299,9 +2976,33 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
     return activated;
 }
 
-void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
+void EmbeddedAxentSource::PushMediaPayload(
+    const AxentMediaPayload& payload,
+    const std::shared_ptr<MediaLifecycleGate>& expectedGate)
 {
     if (HandleRendererRequests()) {
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
+    std::shared_ptr<MediaLifecycleGate> lifecycleGate;
+    bool pathMatches = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        lifecycleGate = mediaLifecycleGate_;
+        pathMatches = LeaseAcquired(lease_) &&
+            payload.stream.key.sessionId == lease_.session_id &&
+            (mediaSubscription_ != nullptr || mediaConsumer_ != nullptr) &&
+            lifecycleGate == expectedGate;
+    }
+    const axent::StreamKey payloadKey = ToAxentStreamKey(payload.stream.key);
+    const axent::MediaKind payloadKind =
+        payload.kind == nearcast::media::EncodedMediaKind::Audio
+            ? axent::MediaKind::Audio
+            : axent::MediaKind::Video;
+    if (!pathMatches ||
+        (lifecycleGate && !lifecycleGate->accepts(payloadKey, payloadKind))) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++mediaLifecycleStaleFrameDrops_;
         return;
     }
     if (!AuthorizeMediaPayload(payload)) {
@@ -2310,33 +3011,42 @@ void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
 
     MediaPayloadSink sink;
     MediaCore* mediaCore = nullptr;
-    std::optional<axtp::mediahost::MediaStreamInfo> streamToOpen;
-    std::optional<std::pair<axtp::mediahost::MediaKind, std::uint32_t>> streamToClose;
+    std::optional<nearcast::media::EncodedMediaDescriptor> streamToOpen;
+    std::optional<std::pair<nearcast::media::EncodedMediaKind, std::uint32_t>> streamToClose;
     bool enableRendererForVideoStream = false;
     bool requestCatchUpAfterPush = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         sink = mediaPayloadSink_;
         mediaCore = mediaCore_.get();
-        if (mediaCore != nullptr && payload.stream.streamId != 0) {
+        if (payload.kind == nearcast::media::EncodedMediaKind::Video) {
+            deliveredVideoStreamKey_ = payloadKey;
+            if (videoResumeStreamKey_.has_value() &&
+                *videoResumeStreamKey_ == payloadKey && payload.keyFrame) {
+                videoResumeStreamKey_.reset();
+            }
+        } else {
+            deliveredAudioStreamKey_ = payloadKey;
+        }
+        if (mediaCore != nullptr && payload.stream.key.streamId != 0) {
             std::uint32_t& openedStreamId =
-                payload.kind == axtp::mediahost::MediaKind::Audio
+                payload.kind == nearcast::media::EncodedMediaKind::Audio
                     ? openedAudioStreamId_
                     : openedVideoStreamId_;
-            if (openedStreamId != payload.stream.streamId) {
+            if (openedStreamId != payload.stream.key.streamId) {
                 if (openedStreamId != 0) {
                     streamToClose = std::make_pair(payload.kind, openedStreamId);
                 }
-                streamToOpen = MakeMediaStreamInfo(payload, options_);
-                openedStreamId = payload.stream.streamId;
-                if (payload.kind == axtp::mediahost::MediaKind::Video &&
+                streamToOpen = MakeEncodedMediaDescriptor(payload, options_);
+                openedStreamId = payload.stream.key.streamId;
+                if (payload.kind == nearcast::media::EncodedMediaKind::Video &&
                     rendererWaitingForVideoStream_) {
                     rendererWaitingForVideoStream_ = false;
                     enableRendererForVideoStream = true;
                 }
             }
         }
-        if (payload.kind == axtp::mediahost::MediaKind::Video &&
+        if (payload.kind == nearcast::media::EncodedMediaKind::Video &&
             payload.keyFrame &&
             autoKeyFrameCatchUpPending_) {
             autoKeyFrameCatchUpPending_ = false;
@@ -2355,7 +3065,7 @@ void EmbeddedAxentSource::PushMediaPayload(const AxentMediaPayload& payload)
             }
             LogUtf8(std::string("Embedded Axent opening MediaCore ") +
                 MediaKindName(streamToOpen->kind) +
-                " streamId=" + std::to_string(streamToOpen->streamId) +
+                " streamId=" + std::to_string(streamToOpen->key.streamId) +
                 " codec=" + streamToOpen->codec);
             mediaCore->openStream(*streamToOpen);
         }
@@ -2376,6 +3086,9 @@ void EmbeddedAxentSource::ResetOpenedMediaStreamsLocked()
     openedAudioStreamId_ = 0;
     coordinatedVideoStreamId_ = 0;
     activatingVideoStreamId_ = 0;
+    deliveredVideoStreamKey_.reset();
+    deliveredAudioStreamKey_.reset();
+    videoResumeStreamKey_.reset();
 }
 
 void EmbeddedAxentSource::ResetKeyFrameRequestStateLocked()
@@ -2597,6 +3310,32 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
     const auto bridgeDropDelta =
         DeltaCounter(bridgeStats.unsupportedKindDrops + bridgeStats.unsupportedCodecDrops,
                      lastBridgeStats_.unsupportedKindDrops + lastBridgeStats_.unsupportedCodecDrops);
+    const bool mediaSourceEventChanged =
+        transport.last_media_source_event_id != lastTransportDiagnostics_.last_media_source_event_id ||
+        transport.last_media_source_event_name != lastTransportDiagnostics_.last_media_source_event_name ||
+        transport.last_media_source_event_source != lastTransportDiagnostics_.last_media_source_event_source ||
+        transport.last_media_source_event_state != lastTransportDiagnostics_.last_media_source_event_state ||
+        transport.last_media_source_event_reason != lastTransportDiagnostics_.last_media_source_event_reason ||
+        transport.last_media_source_event_has_active_stream_id !=
+            lastTransportDiagnostics_.last_media_source_event_has_active_stream_id ||
+        transport.last_media_source_event_active_stream_id !=
+            lastTransportDiagnostics_.last_media_source_event_active_stream_id;
+    if (mediaSourceEventChanged &&
+        (IsTerminalMediaSourceState(transport.last_media_source_event_state) ||
+         transport.last_media_source_event_reason == "source_disconnected")) {
+        std::ostringstream eventLine;
+        eventLine << "Embedded Axent terminal media source event: id="
+                  << transport.last_media_source_event_id
+                  << " name=" << transport.last_media_source_event_name
+                  << " source=" << transport.last_media_source_event_source
+                  << " state=" << transport.last_media_source_event_state
+                  << " reason=" << transport.last_media_source_event_reason;
+        if (transport.last_media_source_event_has_active_stream_id) {
+            eventLine << " activeStreamId="
+                      << transport.last_media_source_event_active_stream_id;
+        }
+        LogUtf8(eventLine.str());
+    }
     RecordTransportHealthDeltasLocked(transport, lastTransportDiagnostics_);
     const auto deviceHealth = DeviceHealthLocked();
 

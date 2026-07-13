@@ -86,10 +86,12 @@ H264PayloadFlags inspectH264Payload(const axent::Bytes& bytes)
     return flags;
 }
 
-axtp::StreamPayload makeStreamPayload(const axent::MediaFrame& frame)
+nearcast::media::EncodedMediaChunk makeEncodedMediaChunk(const axent::MediaFrame& frame)
 {
-    axtp::StreamPayload stream;
-    stream.streamId = frame.stream_id;
+    nearcast::media::EncodedMediaChunk stream;
+    stream.key.sessionId = frame.session_id;
+    stream.key.streamId = frame.stream_id;
+    stream.key.generation = frame.generation;
     stream.seqId = static_cast<std::uint32_t>(frame.sequence_id);
     stream.cursor = frame.cursor;
     stream.data = frame.payload;
@@ -108,7 +110,7 @@ std::optional<AxentMediaPayload> AxentMediaBridge::Convert(const axent::MediaFra
             ++stats_.unsupportedCodecDrops;
             return std::nullopt;
         }
-        payload.kind = axtp::mediahost::MediaKind::Video;
+        payload.kind = nearcast::media::EncodedMediaKind::Video;
         ++stats_.videoFrames;
         break;
     case axent::MediaKind::Audio:
@@ -116,7 +118,7 @@ std::optional<AxentMediaPayload> AxentMediaBridge::Convert(const axent::MediaFra
             ++stats_.unsupportedCodecDrops;
             return std::nullopt;
         }
-        payload.kind = axtp::mediahost::MediaKind::Audio;
+        payload.kind = nearcast::media::EncodedMediaKind::Audio;
         ++stats_.audioFrames;
         break;
     default:
@@ -124,10 +126,9 @@ std::optional<AxentMediaPayload> AxentMediaBridge::Convert(const axent::MediaFra
         return std::nullopt;
     }
 
-    payload.stream = makeStreamPayload(frame);
+    payload.stream = makeEncodedMediaChunk(frame);
     payload.codec = mediaCodecName(frame.codec);
     payload.deviceId = frame.device_id;
-    payload.sessionId = frame.session_id;
     payload.timestampUs = frame.timestamp_us;
     payload.keyFrame = axent::has_flag(frame.flags, axent::MediaFrameFlag::KeyFrame);
     payload.config = axent::has_flag(frame.flags, axent::MediaFrameFlag::Config);

@@ -19,8 +19,8 @@
 namespace {
 
 namespace media_core_h264 {
-using axtp::Byte;
-using axtp::Bytes;
+using Byte = nearcast::media::EncodedMediaByte;
+using Bytes = nearcast::media::EncodedMediaBytes;
 #include "media/render/win32/video/h264_bitstream.inc"
 } // namespace media_core_h264
 
@@ -64,7 +64,7 @@ const char* AvSyncModeName(MediaCoreAvSyncMode mode)
 }
 
 struct AssembledVideoFrame {
-    axtp::StreamPayload stream;
+    nearcast::media::EncodedMediaChunk stream;
     std::size_t chunks = 0;
     std::uint32_t firstSeq = 0;
     std::uint32_t lastSeq = 0;
@@ -87,7 +87,8 @@ public:
         maxPendingBytes_ = bytes == 0 ? kDefaultMaxPendingBytes : bytes;
     }
 
-    std::vector<AssembledVideoFrame> push(const axtp::StreamPayload& stream)
+    std::vector<AssembledVideoFrame> push(
+        const nearcast::media::EncodedMediaChunk& stream)
     {
         std::vector<AssembledVideoFrame> ready;
         if (stream.data.empty()) {
@@ -95,7 +96,8 @@ public:
         }
 
         if (pending_.has_value() &&
-            (pending_->streamId != stream.streamId || pending_->cursor != stream.cursor)) {
+            (pending_->key.streamId != stream.key.streamId ||
+             pending_->cursor != stream.cursor)) {
             flushPending(&ready);
         }
 
@@ -125,7 +127,7 @@ public:
     }
 
 private:
-    void startPending(const axtp::StreamPayload& stream)
+    void startPending(const nearcast::media::EncodedMediaChunk& stream)
     {
         const auto unit = media_core_h264::inspectH264AccessUnit(stream.data);
         if (unit.nalCount == 0) {
@@ -138,7 +140,7 @@ private:
         pendingLastSeq_ = stream.seqId;
     }
 
-    void appendPending(const axtp::StreamPayload& stream)
+    void appendPending(const nearcast::media::EncodedMediaChunk& stream)
     {
         pending_->data.insert(pending_->data.end(), stream.data.begin(), stream.data.end());
         ++pendingChunks_;
@@ -166,7 +168,7 @@ private:
 
     static constexpr std::uint64_t kDefaultMaxPendingBytes = 8ULL * 1024ULL * 1024ULL;
 
-    std::optional<axtp::StreamPayload> pending_;
+    std::optional<nearcast::media::EncodedMediaChunk> pending_;
     std::size_t pendingChunks_ = 0;
     std::uint32_t pendingFirstSeq_ = 0;
     std::uint32_t pendingLastSeq_ = 0;
@@ -198,15 +200,15 @@ struct AudioTimelineState {
         }
     }
 
-    std::uint64_t notePacket(const axtp::StreamPayload& stream)
+    std::uint64_t notePacket(const nearcast::media::EncodedMediaChunk& stream)
     {
-        if (streamId != 0 && stream.streamId != streamId) {
+        if (streamId != 0 && stream.key.streamId != streamId) {
             return lastMediaUs;
         }
 
         if (!active) {
             active = true;
-            streamId = stream.streamId;
+            streamId = stream.key.streamId;
             firstSeq = stream.seqId;
             lastSeq = stream.seqId;
             lastExtendedSeq = 0;
@@ -282,7 +284,7 @@ public:
 } // namespace
 
 struct MediaCore::Impl {
-    explicit Impl(axtp::mediahost::LogFn nextLog)
+    explicit Impl(nearcast::media::EncodedMediaLogFn nextLog)
         : log(std::move(nextLog))
         , renderer(log)
     {
@@ -549,9 +551,9 @@ struct MediaCore::Impl {
         cv.notify_all();
     }
 
-    void openStream(const axtp::mediahost::MediaStreamInfo& info)
+    void openStream(const nearcast::media::EncodedMediaDescriptor& info)
     {
-        if (info.kind == axtp::mediahost::MediaKind::Video) {
+        if (info.kind == nearcast::media::EncodedMediaKind::Video) {
             if (rendererAutoStartEnabled.load()) {
                 ensureRendererRunning();
             } else {
@@ -559,10 +561,10 @@ struct MediaCore::Impl {
                 return;
             }
             flush();
-        } else if (info.kind == axtp::mediahost::MediaKind::Audio) {
+        } else if (info.kind == nearcast::media::EncodedMediaKind::Audio) {
             std::lock_guard<std::mutex> lock(mutex);
             firstAudioChunkLogged = false;
-            audioTimeline.open(info.streamId, info.sampleRate);
+            audioTimeline.open(info.key.streamId, info.sampleRate);
             stats.audioClockStatsValid = false;
             stats.audioClockDriftPpm = 0.0;
             stats.lastAudioMediaUs = 0;
@@ -571,7 +573,8 @@ struct MediaCore::Impl {
         renderer.onStreamOpened(info);
     }
 
-    void pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream)
+    void pushFrame(nearcast::media::EncodedMediaKind kind,
+                   const nearcast::media::EncodedMediaChunk& stream)
     {
         if (!renderer.running()) {
             if (!rendererAutoStartEnabled.load()) {
@@ -579,7 +582,7 @@ struct MediaCore::Impl {
             }
             ensureRendererRunning();
         }
-        if (kind == axtp::mediahost::MediaKind::Audio) {
+        if (kind == nearcast::media::EncodedMediaKind::Audio) {
             bool logFirstAudioChunk = false;
             std::uint64_t audioIndex = 0;
             {
@@ -596,7 +599,7 @@ struct MediaCore::Impl {
             if (logFirstAudioChunk) {
                 std::ostringstream out;
                 out << "MediaCore first audio chunk streamId=0x"
-                    << std::hex << std::uppercase << stream.streamId
+                    << std::hex << std::uppercase << stream.key.streamId
                     << std::dec
                     << " seq=" << stream.seqId
                     << " bytes=" << stream.data.size()
@@ -625,11 +628,11 @@ struct MediaCore::Impl {
         cv.notify_one();
     }
 
-    void closeStream(axtp::mediahost::MediaKind kind, std::uint32_t streamId)
+    void closeStream(nearcast::media::EncodedMediaKind kind, std::uint32_t streamId)
     {
-        if (kind == axtp::mediahost::MediaKind::Video) {
+        if (kind == nearcast::media::EncodedMediaKind::Video) {
             flush();
-        } else if (kind == axtp::mediahost::MediaKind::Audio) {
+        } else if (kind == nearcast::media::EncodedMediaKind::Audio) {
             std::lock_guard<std::mutex> lock(mutex);
             audioTimeline.close(streamId);
             stats.audioClockStatsValid = false;
@@ -647,9 +650,10 @@ struct MediaCore::Impl {
         }
     }
 
-    void updateCursorStatsLocked(axtp::mediahost::MediaKind kind, std::uint64_t cursor)
+    void updateCursorStatsLocked(nearcast::media::EncodedMediaKind kind,
+                                 std::uint64_t cursor)
     {
-        if (kind == axtp::mediahost::MediaKind::Video) {
+        if (kind == nearcast::media::EncodedMediaKind::Video) {
             stats.lastVideoCursor = cursor;
             stats.lastVideoMediaUs = cursor;
             stats.hasVideoCursor = true;
@@ -668,7 +672,7 @@ struct MediaCore::Impl {
         }
     }
 
-    void updateAudioTimelineStatsLocked(const axtp::StreamPayload& stream)
+    void updateAudioTimelineStatsLocked(const nearcast::media::EncodedMediaChunk& stream)
     {
         const auto mediaUs = audioTimeline.notePacket(stream);
         stats.lastAudioMediaUs = mediaUs;
@@ -701,7 +705,7 @@ struct MediaCore::Impl {
     }
 
     struct QueuedFrame {
-        axtp::StreamPayload stream;
+        nearcast::media::EncodedMediaChunk stream;
         std::size_t bytes = 0;
         bool keyframe = false;
     };
@@ -853,7 +857,8 @@ struct MediaCore::Impl {
         if (traceMediaFrames && ShouldLogFrameCount(assembledVideoFrames)) {
             std::ostringstream out;
             out << "MediaCore H264 access unit index=" << assembledVideoFrames
-                << " streamId=0x" << std::hex << std::uppercase << frame.stream.streamId
+                << " streamId=0x" << std::hex << std::uppercase
+                << frame.stream.key.streamId
                 << std::dec
                 << " cursor=" << frame.stream.cursor
                 << " chunks=" << frame.chunks
@@ -1222,7 +1227,7 @@ struct MediaCore::Impl {
                 renderer.resetVideoDecoder("media-core-keyframe-resync");
             }
             const auto deliverStart = std::chrono::steady_clock::now();
-            renderer.onStreamChunk(axtp::mediahost::MediaKind::Video, frame.stream);
+            renderer.onStreamChunk(nearcast::media::EncodedMediaKind::Video, frame.stream);
             const auto deliverMs = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - deliverStart).count());
@@ -1243,7 +1248,7 @@ struct MediaCore::Impl {
         }
     }
 
-    axtp::mediahost::LogFn log;
+    nearcast::media::EncodedMediaLogFn log;
     nearcast::media::MediaRenderHost renderer;
     MediaCoreOptions options;
 
@@ -1276,7 +1281,7 @@ struct MediaCore::Impl {
     static constexpr std::uint64_t kSlowVideoDeliveryMs = 50;
 };
 
-MediaCore::MediaCore(axtp::mediahost::LogFn log)
+MediaCore::MediaCore(nearcast::media::EncodedMediaLogFn log)
     : impl_(std::make_unique<Impl>(std::move(log)))
 {
 }
@@ -1422,32 +1427,18 @@ void MediaCore::requestCatchUp(std::string reason)
     impl_->requestCatchUp(std::move(reason));
 }
 
-void MediaCore::openStream(const axtp::mediahost::MediaStreamInfo& info)
+void MediaCore::openStream(const nearcast::media::EncodedMediaDescriptor& info)
 {
     impl_->openStream(info);
 }
 
-void MediaCore::pushFrame(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream)
+void MediaCore::pushFrame(nearcast::media::EncodedMediaKind kind,
+                          const nearcast::media::EncodedMediaChunk& stream)
 {
     impl_->pushFrame(kind, stream);
 }
 
-void MediaCore::closeStream(axtp::mediahost::MediaKind kind, std::uint32_t streamId)
+void MediaCore::closeStream(nearcast::media::EncodedMediaKind kind, std::uint32_t streamId)
 {
     impl_->closeStream(kind, streamId);
-}
-
-void MediaCore::onStreamOpened(const axtp::mediahost::MediaStreamInfo& info)
-{
-    openStream(info);
-}
-
-void MediaCore::onStreamChunk(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream)
-{
-    pushFrame(kind, stream);
-}
-
-void MediaCore::onStreamClosed(axtp::mediahost::MediaKind kind, std::uint32_t streamId)
-{
-    closeStream(kind, streamId);
 }

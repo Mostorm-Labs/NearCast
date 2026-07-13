@@ -76,14 +76,8 @@ endif()
 if(NOT TARGET axent::axtp_control_endpoint)
     message(FATAL_ERROR "NearCast expected Axent to provide its AXTP control endpoint.")
 endif()
-if(NOT TARGET axtp::sdk)
-    message(FATAL_ERROR "NearCast expects Axent to provide the cpp-runtime AXTP SDK used by remaining generated IDs.")
-endif()
-if(NOT TARGET axtp::media_profile)
-    message(FATAL_ERROR "NearCast legacy 7010 characterization tests require the cpp-runtime media profile.")
-endif()
-if(NOT TARGET axtp::transport_hidapi)
-    message(FATAL_ERROR "NearCast expects Axent to provide its concrete HID transport target.")
+if(NOT TARGET axent::control_contract)
+    message(FATAL_ERROR "NearCast expected Axent to provide its public control status contract.")
 endif()
 
 set(NEARCAST_ENABLE_AIRPLAY_UXPLAY "AUTO" CACHE STRING "Build the in-process UxPlay AirPlay receiver integration: AUTO, ON, or OFF.")
@@ -411,7 +405,7 @@ target_include_directories(nearcast PRIVATE
 )
 
 target_link_libraries(nearcast PRIVATE
-    axtp_sdk
+    axent::control_contract
     axent::axtp_control_endpoint
     mfplat
     mf
@@ -475,6 +469,10 @@ add_test(
         -DNEARCAST_REPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/verify_axent_hid_boundary.cmake
 )
+
+if(NOT TARGET axtp::sdk OR NOT TARGET axtp::media_profile)
+    message(FATAL_ERROR "NearCast legacy 7010 characterization tests require cpp-runtime SDK and media profile targets.")
+endif()
 
 add_executable(HidAxtpProtocolTest
     tests/hid_axtp_protocol_test.cpp
@@ -556,7 +554,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     )
     target_link_libraries(EmbeddedAxentSourceTest PRIVATE
         axent::libaxent
-        axtp_sdk
+        axent::control_contract
         mfplat
         mf
         mfreadwrite
@@ -647,6 +645,7 @@ target_compile_definitions(SourceContractCompileTest PRIVATE
     WIN32_LEAN_AND_MEAN
     NOMINMAX
 )
+target_link_libraries(SourceContractCompileTest PRIVATE axent::control_contract)
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_compile_definitions(SourceContractCompileTest PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)
     target_link_libraries(SourceContractCompileTest PRIVATE axent::libaxent)

@@ -130,7 +130,7 @@ Axent embedded HID provider:
 .\build\Release\nearcast.exe --source hid --hid-provider axent-embedded --log
 ```
 
-This provider links `libaxent` in-process and is the default HID path. Axent owns the AXTP HID stream and publishes encoded media frames to NearCast's `MediaCore`. The legacy HID runtime source is isolated behind the default-OFF `NEARCAST_BUILD_LEGACY_7010` option for one deprecation cycle; it is not compiled or linked by the normal production build. The legacy option and `--hid-ws-port` are deprecated and must not be used with the Axent provider. The product control surface is the 7020 ControlPlane.
+This provider links `libaxent` in-process and is the HID path. Axent owns the AXTP HID stream and publishes encoded media frames to NearCast's `MediaCore`. The retired HID 7010 runtime provider is no longer built or shipped. The product control surface is the Axent-backed 7020 ControlPlane.
 
 ## HID Realtime Flow Control
 

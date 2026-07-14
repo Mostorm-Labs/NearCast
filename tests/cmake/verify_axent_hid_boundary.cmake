@@ -106,21 +106,11 @@ if(NOT _found_nearcast_control_contract)
     list(APPEND _violations "production nearcast target must link axent::control_contract explicitly")
 endif()
 
-if(NOT _cmake_without_comments MATCHES "option[ \t\r\n]*\\([ \t\r\n]*NEARCAST_BUILD_LEGACY_7010[^)]*[ \t\r\n]OFF[ \t\r\n]*\\)")
-    list(APPEND _violations "NEARCAST_BUILD_LEGACY_7010 must be an explicit default-OFF option")
+# The retired 7010 provider must not leave any runtime media dependency in a
+# NearCast target.
+if(_cmake_without_comments MATCHES "NEARCAST_BUILD_LEGACY_7010|nearcast_legacy_7010|HidAxtpRuntimeHost|HidAxtpProtocolTest|HidAxtpWebSocketControlTest")
+    list(APPEND _violations "retired HID 7010 targets, sources, and build options must not remain")
 endif()
-if(NOT _cmake_without_comments MATCHES "add_library[ \t\r\n]*\\([ \t\r\n]*nearcast_legacy_7010[ \t\r\n]+STATIC")
-    list(APPEND _violations "nearcast_legacy_7010 static target is missing")
-endif()
-
-# Runtime media targets remain temporarily available only to the exact
-# deprecated 7010 target and its two characterization tests. Every production
-# and non-legacy test target is forbidden from regaining those dependencies.
-set(_legacy_7010_link_targets
-    nearcast_legacy_7010
-    HidAxtpProtocolTest
-    HidAxtpWebSocketControlTest
-)
 string(REGEX MATCHALL "target_link_libraries[ \t\r\n]*\\([ \t\r\n]*[A-Za-z0-9_.:+-]+([ \t\r\n]|\\))[^)]*\\)" _target_link_commands "${_cmake_without_comments}")
 foreach(_target_link_command IN LISTS _target_link_commands)
     if(NOT _target_link_command MATCHES "^target_link_libraries[ \t\r\n]*\\([ \t\r\n]*([A-Za-z0-9_.:+-]+)")
@@ -129,10 +119,6 @@ foreach(_target_link_command IN LISTS _target_link_commands)
     endif()
 
     set(_link_target "${CMAKE_MATCH_1}")
-    if(_link_target IN_LIST _legacy_7010_link_targets)
-        continue()
-    endif()
-
     if(_target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp_[A-Za-z0-9_]+([^A-Za-z0-9_]|$)" OR
             _target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp::[A-Za-z0-9_]+([^A-Za-z0-9_]|$)")
         list(APPEND _violations "${_link_target} must not link cpp-runtime targets directly")
@@ -144,22 +130,13 @@ foreach(_target_link_command IN LISTS _target_link_commands)
 
     if(_target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp_media_profile([^A-Za-z0-9_:]|$)" OR
             _target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp::media_profile([^A-Za-z0-9_:]|$)")
-        list(APPEND _violations "${_link_target} must not link the cpp-runtime media profile; only the exact 7010 legacy targets are exempt")
+        list(APPEND _violations "${_link_target} must not link the retired cpp-runtime media profile")
     endif()
     if(_target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp_stream([^A-Za-z0-9_:]|$)" OR
             _target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp::stream([^A-Za-z0-9_:]|$)")
-        list(APPEND _violations "${_link_target} must not link the cpp-runtime Host stream target; only the exact 7010 legacy targets are exempt")
+        list(APPEND _violations "${_link_target} must not link the cpp-runtime Host stream target")
     endif()
 endforeach()
-
-set(_legacy_7010_source_allowlist
-    "src/hid/HidAxtpRuntimeHost.cpp"
-    "src/hid/HidAxtpRuntimeHost.h"
-)
-set(_legacy_7010_test_source_allowlist
-    "tests/hid_axtp_protocol_test.cpp"
-    "tests/hid_axtp_websocket_control_test.cpp"
-)
 
 file(GLOB_RECURSE _production_source_files
     "${NEARCAST_REPO_ROOT}/src/*.cpp"
@@ -170,10 +147,6 @@ file(GLOB_RECURSE _production_source_files
 foreach(_source_file IN LISTS _production_source_files)
     file(RELATIVE_PATH _relative_source_file "${NEARCAST_REPO_ROOT}" "${_source_file}")
     string(REPLACE "\\" "/" _relative_source_file "${_relative_source_file}")
-    if(_relative_source_file IN_LIST _legacy_7010_source_allowlist)
-        continue()
-    endif()
-
     file(READ "${_source_file}" _source_text)
     _strip_cpp_comments("${_source_text}" _source_without_comments)
     if(_source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"](axtp_[A-Za-z0-9_]+\\.(h|hpp)|core/(protocol|runtime|support)/|json_rpc/|profiles/|sdk/|stream/|transports/)" OR
@@ -190,10 +163,6 @@ file(GLOB_RECURSE _test_source_files
 foreach(_source_file IN LISTS _test_source_files)
     file(RELATIVE_PATH _relative_source_file "${NEARCAST_REPO_ROOT}" "${_source_file}")
     string(REPLACE "\\" "/" _relative_source_file "${_relative_source_file}")
-    if(_relative_source_file IN_LIST _legacy_7010_test_source_allowlist)
-        continue()
-    endif()
-
     file(READ "${_source_file}" _source_text)
     _strip_cpp_comments("${_source_text}" _source_without_comments)
     if(_source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"](axtp_[A-Za-z0-9_]+\\.(h|hpp)|core/(protocol|runtime|support)/|json_rpc/|profiles/|sdk/|stream/|transports/)" OR
@@ -202,9 +171,19 @@ foreach(_source_file IN LISTS _test_source_files)
     endif()
 endforeach()
 
+foreach(_removed_path IN ITEMS
+        "src/hid/HidAxtpRuntimeHost.cpp"
+        "src/hid/HidAxtpRuntimeHost.h"
+        "tests/hid_axtp_protocol_test.cpp"
+        "tests/hid_axtp_websocket_control_test.cpp")
+    if(EXISTS "${NEARCAST_REPO_ROOT}/${_removed_path}")
+        list(APPEND _violations "retired HID 7010 source still exists: ${_removed_path}")
+    endif()
+endforeach()
+
 if(_violations)
     string(REPLACE ";" "\n  - " _violation_text "${_violations}")
     message(FATAL_ERROR "Axent HID production boundary violations:\n  - ${_violation_text}")
 endif()
 
-message(STATUS "Axent HID and runtime media production boundaries verified.")
+message(STATUS "Axent HID boundary and retired runtime media dependencies verified.")

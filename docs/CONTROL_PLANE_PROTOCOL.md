@@ -4,7 +4,7 @@
 
 本文档记录 NearCast 顶层 ControlPlane 默认在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.12.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
 
-本文不描述默认关闭且已 deprecated 的 HID 旧调试端口 `--hid-ws-port 7010`（仅 `NEARCAST_BUILD_LEGACY_7010=ON` 的 legacy provider 可用）上的 AXTP media bridge，也不描述 UxPlay 内部 `--airplay-ws-port`。
+已退役的 HID 7010 AXTP media bridge 不再属于产品接口。本文也不描述 UxPlay 内部 `--airplay-ws-port`。
 
 ControlPlane 兼容基线是 `v0.1.65` tag 和已安装 v0.1.65 的运行态行为；后续实现不应回退该版本已经可用的 HID flow/audio/window、PIN getter/event、session/backend/status 能力。
 

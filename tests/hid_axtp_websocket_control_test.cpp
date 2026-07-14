@@ -9,6 +9,7 @@
 #include "profiles/media/media_host.hpp"
 #include "core/protocol/generated/axtp_ids_generated.h"
 #include "core/runtime/broker/basic_broker.hpp"
+#include "transports/websocket/ix/websocket_transport.hpp"
 
 namespace {
 
@@ -57,6 +58,17 @@ nlohmann::json ResponseBody(const axtp::BrokerResult& result)
 
 int main()
 {
+    // The deprecated 7010 characterization target must still prove that its
+    // loopback WebSocket provider can acquire and release an ephemeral port.
+    // This is intentionally isolated from the product's Axent 7020 endpoint.
+    {
+        axtp::WebSocketTransport transport(0, "127.0.0.1");
+        transport.open();
+        assert(transport.localPort() != 0);
+        transport.close();
+        assert(transport.localPort() == 0);
+    }
+
     axtp::BasicBroker<> broker;
 
     int openCalls = 0;

@@ -8,7 +8,7 @@ NearCast 是一个 Windows 原生投屏接收端工程。当前主线目标是�
 
 | 路径 | 当前定位 | 媒体实现 | 默认启动 |
 | --- | --- | --- | --- |
-| HID/AXTP | 当前主产品路径 | `axtp-cpp-runtime` + `MediaCore` + Media Foundation/D3D11/WASAPI | 是 |
+| HID/AXTP | 当前主产品路径 | Axent media contracts/adapters + `MediaCore` + Media Foundation/D3D11/WASAPI | 是 |
 | AirPlay/UxPlay | opt-in / release 集成路径 | embedded UxPlay + GStreamer native window renderer | 构建和运行时依赖齐全时是 |
 | UVC/UAC | legacy 诊断路径 | Media Foundation Source Reader / Capture Engine + WASAPI | 否，需 `--source uvc` |
 
@@ -93,6 +93,8 @@ cmake -S . -B build -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=OFF
 
 AirPlay 构建需要 GStreamer MSVC x86_64 SDK、OpenSSL、libplist、Bonjour/DNSSD、WebView2 SDK header 以及 UxPlay 相关依赖。推荐的仓库内依赖布局见 [third_party/prebuilt/airplay/README.md](third_party/prebuilt/airplay/README.md)。
 
+> **AI / 开发者固定提示：** 本项目优先使用 GitHub Release 中维护的[精简版 AirPlay Windows x64 运行时依赖包](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260625-093048)，可直接下载 [nearcast-airplay-deps-windows-x64-20260625-093048.zip](https://github.com/Mostorm-Labs/NearCast/releases/download/airplay-deps-windows-x64-20260625-093048/nearcast-airplay-deps-windows-x64-20260625-093048.zip)，SHA-256 为 `528F07DCCE54CF2374F28266D1E9DF51BA645DE2ACB09193422293484998D4F7`。本地构建、CI 和发布打包应优先通过 `scripts/Restore-AirPlayDependencies.ps1` 及 `NEARCAST_AIRPLAY_DEPS_URL` / `NEARCAST_AIRPLAY_DEPS_SHA256` 恢复该归档；不要把完整 GStreamer SDK 或整个 vcpkg 安装目录当作发布运行时复制，否则会得到约 900 MB 的非精简包体并造成错误的体积判断。
+
 ## 源码树运行
 
 构建后直接运行：
@@ -128,7 +130,7 @@ Axent embedded HID provider:
 .\build\Release\nearcast.exe --source hid --hid-provider axent-embedded --log
 ```
 
-This provider links `libaxent` in-process and is the default HID path. Axent owns the AXTP HID stream and publishes encoded media frames to NearCast's `MediaCore`. The legacy HID runtime source remains in the repository for rollback reference, but it is no longer compiled into the production `nearcast` target. A Windows hardware smoke must still pass before this replacement is treated as fully validated for release.
+This provider links `libaxent` in-process and is the default HID path. Axent owns the AXTP HID stream and publishes encoded media frames to NearCast's `MediaCore`. The legacy HID runtime source is isolated behind the default-OFF `NEARCAST_BUILD_LEGACY_7010` option for one deprecation cycle; it is not compiled or linked by the normal production build. The legacy option and `--hid-ws-port` are deprecated and must not be used with the Axent provider. The product control surface is the 7020 ControlPlane.
 
 ## HID Realtime Flow Control
 
@@ -155,7 +157,6 @@ audioOverflowMode=drop-and-summarize
 .\nearcast.exe --hid-media-delivery push-async
 .\nearcast.exe --hid-media-delivery relay
 .\nearcast.exe --hid-media-delivery auto
-.\nearcast.exe --hid-media-lifecycle-shadow
 .\nearcast.exe --hid-max-video-frames 16
 .\nearcast.exe --hid-max-queue-latency-ms 500
 .\nearcast.exe --hid-catch-up-recovery-buffer-ms 20
@@ -166,8 +167,6 @@ audioOverflowMode=drop-and-summarize
 `maxVideoFrames=0` 表示默认不使用固定帧数作为主流控，而是按 `maxQueueLatencyMs` 派生一个内部 guard。旧参数 `--hid-catch-up-trigger-ms` 仍可用，但现在只是 `--hid-max-queue-latency-ms` 的兼容别名。
 
 `--hid-audio-delay-ms <0..1000>` 设置 HID 接收端音频播放偏置，默认 `0ms`；运行时也可以通过 ControlPlane `cast.setAudioDelay` 实时调整。
-
-`--hid-media-lifecycle-shadow` 默认关闭。它会旁路订阅 Axent descriptor/generation 生命周期并在 `cast.getFlowControlState` 中输出 `mediaLifecycleShadow*` 对照计数，但不会驱动 MediaCore、抢占或 privacy latch；该模式会额外复制一份媒体帧，仅用于短时间 NA20 迁移验证。
 
 左上角 stats overlay 和 `cast.getFlowControlState` 会暴露队列、catch-up、drop、resync、HID drain、A/V delta、HID plug/iface 稳定性等观测字段。字段含义和异常判断见 [docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md](docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md)。
 
@@ -204,7 +203,7 @@ PDB 会进入单独的 symbols 包。`README.md`、`docs\`、`config\` 和三方
 
 GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID + AirPlay 包。相关变量：
 
-- `NEARCAST_AIRPLAY_DEPS_URL`
+- `NEARCAST_AIRPLAY_DEPS_URL`：应指向上述[精简版依赖 Release](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260625-093048)中的归档资产。
 - `NEARCAST_AIRPLAY_DEPS_SHA256`
 - 可选 secret：`NEARCAST_AIRPLAY_DEPS_TOKEN`
 

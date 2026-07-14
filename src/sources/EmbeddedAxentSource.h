@@ -8,7 +8,6 @@
 #endif
 
 #include "sources/AxentMediaBridge.h"
-#include "sources/AxentMediaLifecycleShadow.h"
 #include "sources/NearCastSource.h"
 
 #include <chrono>
@@ -124,8 +123,7 @@ private:
     void MediaLoop();
     void StopMediaLoopLocked();
     bool StartMediaPathLocked(const HidAppOptions& options, std::string& failureReason);
-    void StartMediaLifecycleShadowLocked(
-        const HidAppOptions& options,
+    void StartMediaLifecycleGateLocked(
         const axent::MediaSubscriptionOptions& subscriptionOptions);
     void HandlePendingMediaLifecycleActions();
     void HandleMediaLifecycleOpened(const axent::MediaStreamDescriptor& descriptor);
@@ -185,10 +183,8 @@ private:
     std::unique_ptr<MediaCore> mediaCore_;
     std::unique_ptr<axent::MediaConsumer> mediaConsumer_;
     axent::MediaSubscriptionPtr mediaSubscription_;
-    std::shared_ptr<AxentMediaLifecycleShadow> mediaLifecycleShadow_;
-    axent::MediaStreamSubscriptionPtr mediaLifecycleShadowSubscription_;
+    axent::MediaStreamSubscriptionPtr mediaLifecycleSubscription_;
     std::shared_ptr<MediaLifecycleGate> mediaLifecycleGate_;
-    AxentMediaLifecycleShadowStats lastMediaLifecycleShadowStats_;
     std::thread mediaThread_;
     MediaPayloadSink mediaPayloadSink_;
     std::uint64_t consumedFrames_ = 0;

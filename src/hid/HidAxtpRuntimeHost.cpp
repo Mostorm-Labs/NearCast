@@ -30,6 +30,7 @@
 #include <nlohmann/json.hpp>
 
 #include "media/MediaCore.h"
+#include "core/protocol/generated/axtp_ids_generated.h"
 #include "core/protocol/generated/registry_lookup.h"
 #include "core/protocol/wire/websocket_json_rpc/outbound/json_rpc_encoder.hpp"
 #include "core/runtime/broker/basic_broker.hpp"
@@ -340,6 +341,61 @@ std::optional<axtp::mediahost::MediaKind> KindFromSourceStateEvent(std::uint16_t
     }
     return std::nullopt;
 }
+
+// The deprecated 7010 provider predates NearCast's Axent-owned encoded-media
+// contract. Keep this conversion local to the optional legacy target so the
+// production provider never regains cpp-runtime media types.
+class LegacyMediaSink final : public axtp::mediahost::IMediaStreamSink {
+public:
+    explicit LegacyMediaSink(MediaCore& mediaCore)
+        : mediaCore_(mediaCore)
+    {
+    }
+
+    void onStreamOpened(const axtp::mediahost::MediaStreamInfo& info) override
+    {
+        nearcast::media::EncodedMediaDescriptor descriptor;
+        descriptor.key.streamId = info.streamId;
+        descriptor.kind = ToKind(info.kind);
+        descriptor.source = info.source;
+        descriptor.codec = info.codec;
+        descriptor.streamProfile = info.streamProfile;
+        descriptor.cursorUnit = info.cursorUnit;
+        descriptor.sampleRate = info.sampleRate;
+        descriptor.channels = info.channels;
+        descriptor.width = info.width;
+        descriptor.height = info.height;
+        if (info.metadata.is_object()) {
+            descriptor.transportFormat = info.metadata.value("transportFormat", std::string{});
+        }
+        mediaCore_.openStream(descriptor);
+    }
+
+    void onStreamChunk(axtp::mediahost::MediaKind kind, const axtp::StreamPayload& stream) override
+    {
+        nearcast::media::EncodedMediaChunk chunk;
+        chunk.key.streamId = stream.streamId;
+        chunk.seqId = stream.seqId;
+        chunk.cursor = stream.cursor;
+        chunk.data.assign(stream.data.begin(), stream.data.end());
+        mediaCore_.pushFrame(ToKind(kind), chunk);
+    }
+
+    void onStreamClosed(axtp::mediahost::MediaKind kind, std::uint32_t streamId) override
+    {
+        mediaCore_.closeStream(ToKind(kind), streamId);
+    }
+
+private:
+    static nearcast::media::EncodedMediaKind ToKind(axtp::mediahost::MediaKind kind)
+    {
+        return kind == axtp::mediahost::MediaKind::Video
+            ? nearcast::media::EncodedMediaKind::Video
+            : nearcast::media::EncodedMediaKind::Audio;
+    }
+
+    MediaCore& mediaCore_;
+};
 
 struct AppReadyResult {
     bool ok = false;
@@ -848,7 +904,7 @@ struct HidAxtpRuntimeHost::Impl {
         mediaOptions.audioSampleRate = options.audioSampleRate;
         mediaOptions.audioChannels = options.audioChannels;
         mediaOptions.dumpDir = options.dumpDir;
-        mediaOptions.streamSink = &mediaCore;
+        mediaOptions.streamSink = &legacyMediaSink;
 
         registry = std::make_unique<axtp::mediahost::MediaStreamRegistry>(
             mediaOptions, [this](std::string_view line) { LogMediaTrace(line); });
@@ -3549,6 +3605,7 @@ struct HidAxtpRuntimeHost::Impl {
     std::string sid;
 
     MediaCore mediaCore;
+    LegacyMediaSink legacyMediaSink{mediaCore};
     std::unique_ptr<axtp::BasicBroker<>> broker;
     std::unique_ptr<axtp::mediahost::MediaStreamRegistry> registry;
     std::unique_ptr<axtp::mediahost::MediaPullCoordinator> pullCoordinator;

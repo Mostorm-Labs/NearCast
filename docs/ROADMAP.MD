@@ -74,7 +74,7 @@
 以当前仓库代码为准，实际进度判断如下：
 
 - 默认构建开关已调整为 `NEARCAST_ENABLE_AIRPLAY_UXPLAY=AUTO`。依赖存在时，同一个 `build\Release\nearcast.exe` 可以同时包含 HID + AirPlay；依赖缺失时自动降级为 HID/UVC-only。`OFF` 只作为显式 HID/UVC-only 构建保留。
-- HID/AXTP 已有较完整的接收链路：`HidAxtpRuntimeHost` 负责 HID transport、AXTP session、receiver-pull stream；`MediaCore` 负责 H.264 access-unit 装配、队列上限、late drop、关键帧恢复、realtime catch-up 和 stats；`MediaRenderHost` 负责 Windows 原生 D3D11/WASAPI 渲染。
+- HID/AXTP 当前发布链路由 Axent embedded provider 负责 HID transport、AXTP session 和 receiver-pull stream；`MediaCore` 负责 H.264 access-unit 装配、队列上限、late drop、关键帧恢复、realtime catch-up 和 stats；`MediaRenderHost` 负责 Windows 原生 D3D11/WASAPI 渲染。旧 `HidAxtpRuntimeHost` 仅在默认 OFF 的 `NEARCAST_BUILD_LEGACY_7010` 过渡 target 中保留。
 - HID product lifecycle 已实现：无流不显示窗口、收到流后默认最大化/类全屏显示、product 默认隐藏 stats overlay、不双击切全屏、每条新流默认静音、stop 后关流/flush/mute/关窗，NA20 热插拔会清 HID/AXTP 会话并等待下一次真实 source event。HID `conservative` realtime flow-control 默认启用，支持 `off/conservative/realtime`、队列时延预算、catch-up、adaptive HID drain、WASAPI overflow 摘要和 left-top flow overlay。仍需要 HID 真机长稳和热插拔回归。
 - UVC/UAC 路径保留为诊断和 smoke，不再是当前发布阻断主线；但它的旧 `App -> MainWindow -> SourceReaderD3D11Player` 渲染实现尚未合并到 `MediaRenderHost`，后续需要作为 render 底座统一项处理。
 - AirPlay 2A/2B 已完成代码层集成：`third_party/uxplay` 当前跟随 `codex/native-window-overlay-embedded` 子模块分支，基线来自 `feature/native-window-overlay`，NearCast 侧有 `UxPlayRuntime` wrapper，UxPlay 暴露 embedded entry/stop hooks，`native_window.cpp` 已纳入构建，shared texture 路线保持禁用。
@@ -1108,7 +1108,7 @@ AirPlay UI 验收：
 
 当前仓库有两套不同用途的 WebSocket：
 
-- HID 旧 `--hid-ws-port 7010`：仍是 AXTP 标准 media control bridge，用于实验室调试，不承诺作为统一产品控制面。
+- HID 旧 `--hid-ws-port 7010`：deprecated，仅在 `NEARCAST_BUILD_LEGACY_7010=ON` 且选择 legacy provider 时作为过渡实验室 bridge；不承诺作为统一产品控制面，后续发布周期确认消费者后退役。
 - UxPlay 内部 `--airplay-ws-port`：默认关闭，只作为 AirPlay 内部调试入口。
 - NearCast 顶层 `ControlPlane`：固定监听 `127.0.0.1:7020`，只暴露 `cast.*`，这是后续外部软件应该使用的统一控制面。
 

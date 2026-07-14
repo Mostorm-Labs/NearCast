@@ -356,7 +356,6 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 ```powershell
 .\nearcast.exe --debug
 .\nearcast.exe --hid-media-diagnostics
-.\nearcast.exe --hid-media-lifecycle-shadow
 .\nearcast.exe --hid-ws-port 7010
 .\nearcast.exe --hid-ws-port 0
 .\nearcast.exe --hid-no-auto-keyframe-on-drop
@@ -364,7 +363,6 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 
 - `--debug` 保持 HID render/debug UI 可见，并提高诊断输出频率。
 - `--hid-media-diagnostics` 打开 HID 媒体深度定位日志，包括音频 timeline、WASAPI full/trim、视频 pipeline、DXGI busy/slow present、keyframe slow path 和 runtime cursor window 细节。默认关闭，推荐通过 `Run-NearCast.bat -d` 使用。
-- `--hid-media-lifecycle-shadow` 旁路订阅 Axent 的 `Opened/Closed`、完整 StreamKey 和 generation，并在 `cast.getFlowControlState` 暴露 `mediaLifecycleShadow*` 对照计数。它不驱动 MediaCore、不触发 HID 抢占，也不清 privacy latch；默认关闭，且会额外复制一份媒体帧，只应在短时间 NA20 shadow smoke 中显式启用。
 - `--hid-ws-port 7010` 打开旧 HID AXTP media bridge，仅监听 localhost。
 - `--hid-ws-port 0` 关闭旧 HID WebSocket 端口。
 - `--hid-no-auto-keyframe-on-drop` 关闭 drop burst 后的 best-effort keyframe recovery request。

@@ -155,7 +155,6 @@ audioOverflowMode=drop-and-summarize
 .\nearcast.exe --hid-media-delivery push-async
 .\nearcast.exe --hid-media-delivery relay
 .\nearcast.exe --hid-media-delivery auto
-.\nearcast.exe --hid-media-lifecycle-shadow
 .\nearcast.exe --hid-max-video-frames 16
 .\nearcast.exe --hid-max-queue-latency-ms 500
 .\nearcast.exe --hid-catch-up-recovery-buffer-ms 20
@@ -166,8 +165,6 @@ audioOverflowMode=drop-and-summarize
 `maxVideoFrames=0` 表示默认不使用固定帧数作为主流控，而是按 `maxQueueLatencyMs` 派生一个内部 guard。旧参数 `--hid-catch-up-trigger-ms` 仍可用，但现在只是 `--hid-max-queue-latency-ms` 的兼容别名。
 
 `--hid-audio-delay-ms <0..1000>` 设置 HID 接收端音频播放偏置，默认 `0ms`；运行时也可以通过 ControlPlane `cast.setAudioDelay` 实时调整。
-
-`--hid-media-lifecycle-shadow` 默认关闭。它会旁路订阅 Axent descriptor/generation 生命周期并在 `cast.getFlowControlState` 中输出 `mediaLifecycleShadow*` 对照计数，但不会驱动 MediaCore、抢占或 privacy latch；该模式会额外复制一份媒体帧，仅用于短时间 NA20 迁移验证。
 
 左上角 stats overlay 和 `cast.getFlowControlState` 会暴露队列、catch-up、drop、resync、HID drain、A/V delta、HID plug/iface 稳定性等观测字段。字段含义和异常判断见 [docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md](docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md)。
 

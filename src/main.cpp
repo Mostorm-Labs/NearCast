@@ -367,7 +367,6 @@ HID media and flow:
   --hid-av-sync-mode independent|audio-master
   --hid-h264-feed-mode stream-chunk|annexb-access-unit
   --hid-media-diagnostics                 Enable detailed HID media diagnostics.
-  --hid-media-lifecycle-shadow             Compare Axent stream lifecycle with the existing frame path.
   --hid-auto-keyframe-on-drop
   --hid-no-auto-keyframe-on-drop
 
@@ -777,8 +776,6 @@ AppOptions ParseCommandLine()
             options.hid.debugUi = true;
         } else if (arg == L"--hid-media-diagnostics") {
             options.hid.mediaDiagnostics = true;
-        } else if (arg == L"--hid-media-lifecycle-shadow") {
-            options.hid.mediaLifecycleShadow = true;
         } else if (arg == L"--hid-auto-keyframe-on-drop") {
             options.hid.autoKeyframeOnDrop = true;
         } else if (arg == L"--hid-no-auto-keyframe-on-drop") {
@@ -914,7 +911,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s mediaLifecycleShadow=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s wsPort=%u h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             HidProviderModeName(options.hid.provider),
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
@@ -931,7 +928,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.maxVideoFrames,
             HidFlowModeName(options.hid.flowMode),
             HidMediaDeliveryModeName(options.hid.mediaDeliveryMode),
-            options.hid.mediaLifecycleShadow ? L"enabled" : L"disabled",
             options.hid.maxQueueLatencyMs,
             options.hid.catchUpRecoveryBufferMs,
             options.hid.timeoutMs,

@@ -19,7 +19,6 @@
 #include "CastSourceCoordinator.h"
 #include "axent/adapters/axtp_adapter.hpp"
 #include "axent/control/control_contract.hpp"
-#include "sources/AxentMediaLifecycleShadow.h"
 
 namespace nearcast::sources {
 
@@ -549,18 +548,13 @@ public:
         std::chrono::steady_clock::time_point not_before;
     };
 
-    MediaLifecycleGate(std::condition_variable& wake,
-                       std::shared_ptr<AxentMediaLifecycleShadow> shadow)
-        : wake_(wake), shadow_(std::move(shadow))
+    explicit MediaLifecycleGate(std::condition_variable& wake)
+        : wake_(wake)
     {
     }
 
     void on_media_stream_event(axent::MediaStreamEvent event) override
     {
-        if (shadow_) {
-            shadow_->on_media_stream_event(event);
-        }
-
         bool queued = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -609,18 +603,10 @@ public:
         }
     }
 
-    void on_media_stream_frame(axent::MediaFrame frame) override
-    {
-        if (shadow_) {
-            shadow_->on_media_stream_frame(std::move(frame));
-        }
-    }
+    void on_media_stream_frame(axent::MediaFrame) override {}
 
     void on_media_delivery_event(axent::MediaDeliveryEvent event) override
     {
-        if (shadow_) {
-            shadow_->on_media_delivery_event(event);
-        }
         if (event.kind == axent::MediaDeliveryEventKind::SubscriptionClosed) {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -797,7 +783,6 @@ private:
     static constexpr auto kTerminalCoalesceDelay = std::chrono::milliseconds(250);
 
     std::condition_variable& wake_;
-    std::shared_ptr<AxentMediaLifecycleShadow> shadow_;
     mutable std::mutex mutex_;
     std::condition_variable state_changed_;
     Slot video_;
@@ -1508,8 +1493,7 @@ void EmbeddedAxentSource::Shutdown()
     std::unique_lock<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     StatusChangedCallback callback;
     std::thread mediaThread;
-    axent::MediaStreamSubscriptionPtr lifecycleShadowSubscription;
-    std::shared_ptr<AxentMediaLifecycleShadow> lifecycleShadow;
+    axent::MediaStreamSubscriptionPtr lifecycleSubscription;
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     std::string sessionId;
     bool stopHost = false;
@@ -1532,8 +1516,7 @@ void EmbeddedAxentSource::Shutdown()
         initialized_ = false;
         callback = statusChanged_;
         mediaThread = std::move(mediaThread_);
-        lifecycleShadowSubscription = std::move(mediaLifecycleShadowSubscription_);
-        lifecycleShadow = std::move(mediaLifecycleShadow_);
+        lifecycleSubscription = std::move(mediaLifecycleSubscription_);
         lifecycleGate = std::move(mediaLifecycleGate_);
         shouldCleanupMedia = true;
         productStopLatch_ = false;
@@ -1556,15 +1539,10 @@ void EmbeddedAxentSource::Shutdown()
         host_.stop();
     }
     StopMediaThread(mediaThread);
-    lifecycleShadowSubscription.reset();
+    lifecycleSubscription.reset();
     lifecycleGate.reset();
-    const AxentMediaLifecycleShadowStats terminalLifecycleShadowStats = lifecycleShadow
-        ? lifecycleShadow->stats()
-        : AxentMediaLifecycleShadowStats{};
-    lifecycleShadow.reset();
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        lastMediaLifecycleShadowStats_ = terminalLifecycleShadowStats;
         if (shouldCleanupMedia) {
             mediaSubscription_.reset();
             mediaConsumer_.reset();
@@ -1889,8 +1867,7 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
 {
     std::unique_lock<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     axent::MediaSubscriptionPtr subscription;
-    axent::MediaStreamSubscriptionPtr lifecycleShadowSubscription;
-    std::shared_ptr<AxentMediaLifecycleShadow> lifecycleShadow;
+    axent::MediaStreamSubscriptionPtr lifecycleSubscription;
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     std::unique_ptr<axent::MediaConsumer> consumer;
     std::unique_ptr<MediaCore> mediaCore;
@@ -1909,8 +1886,7 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
             lease_ = {};
         }
         subscription = std::move(mediaSubscription_);
-        lifecycleShadowSubscription = std::move(mediaLifecycleShadowSubscription_);
-        lifecycleShadow = std::move(mediaLifecycleShadow_);
+        lifecycleSubscription = std::move(mediaLifecycleSubscription_);
         lifecycleGate = std::move(mediaLifecycleGate_);
         consumer = std::move(mediaConsumer_);
         mediaCore = std::move(mediaCore_);
@@ -1945,22 +1921,14 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         host_.release_session(sessionId, reason);
     }
     subscription.reset();
-    lifecycleShadowSubscription.reset();
+    lifecycleSubscription.reset();
     lifecycleGate.reset();
-    const AxentMediaLifecycleShadowStats terminalLifecycleShadowStats = lifecycleShadow
-        ? lifecycleShadow->stats()
-        : AxentMediaLifecycleShadowStats{};
-    lifecycleShadow.reset();
     consumer.reset();
     if (mediaCore) {
         mediaCore->stop();
     }
     if (host_.running()) {
         host_.stop();
-    }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        lastMediaLifecycleShadowStats_ = terminalLifecycleShadowStats;
     }
     if (coordinator) {
         coordinator->Release(CastSource::Hid, Widen(reason));
@@ -2063,9 +2031,6 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
     const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
     const axent::MediaDeliveryStats subscriptionStats =
         mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
-    const AxentMediaLifecycleShadowStats lifecycleShadowStats = mediaLifecycleShadow_
-        ? mediaLifecycleShadow_->stats()
-        : lastMediaLifecycleShadowStats_;
     const axent::TransportDiagnostics transport = host_.transport_diagnostics();
     const auto deviceHealth = DeviceHealthLocked();
     const auto now = std::chrono::steady_clock::now();
@@ -2213,38 +2178,11 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"subscriptionQueuedBytes", subscriptionStats.queued_bytes},
         {"subscriptionQueueLimitFrames", kSubscriptionMaxFrames},
         {"mediaLifecycleGateAvailable", mediaLifecycleGate_ != nullptr &&
-            mediaLifecycleShadowSubscription_ != nullptr},
+            mediaLifecycleSubscription_ != nullptr},
         {"mediaLifecycleTerminalActions", mediaLifecycleTerminalActions_},
         {"mediaLifecycleReplacementActions", mediaLifecycleReplacementActions_},
         {"mediaLifecycleStaleFrameDrops", mediaLifecycleStaleFrameDrops_},
         {"mediaLifecycleAwaitingVideoKeyFrame", videoResumeStreamKey_.has_value()},
-        {"mediaLifecycleShadowEnabled", options_.mediaLifecycleShadow},
-        {"mediaLifecycleShadowAvailable", options_.mediaLifecycleShadow &&
-            mediaLifecycleShadow_ != nullptr && mediaLifecycleShadowSubscription_ != nullptr},
-        {"mediaLifecycleShadowOpenedEvents", lifecycleShadowStats.openedEvents},
-        {"mediaLifecycleShadowClosedEvents", lifecycleShadowStats.closedEvents},
-        {"mediaLifecycleShadowDuplicateOpenedEvents", lifecycleShadowStats.duplicateOpenedEvents},
-        {"mediaLifecycleShadowUnknownClosedEvents", lifecycleShadowStats.unknownClosedEvents},
-        {"mediaLifecycleShadowStaleClosedEvents", lifecycleShadowStats.staleClosedEvents},
-        {"mediaLifecycleShadowContractFrames", lifecycleShadowStats.contractFrames},
-        {"mediaLifecycleShadowLegacyFrames", lifecycleShadowStats.legacyFrames},
-        {"mediaLifecycleShadowContractMatchedFrames", lifecycleShadowStats.contractMatchedFrames},
-        {"mediaLifecycleShadowLegacyMatchedFrames", lifecycleShadowStats.legacyMatchedFrames},
-        {"mediaLifecycleShadowContractUnboundFrames", lifecycleShadowStats.contractUnboundFrames},
-        {"mediaLifecycleShadowLegacyUnboundFrames", lifecycleShadowStats.legacyUnboundFrames},
-        {"mediaLifecycleShadowContractFramesWithoutDescriptor", lifecycleShadowStats.contractFramesWithoutDescriptor},
-        {"mediaLifecycleShadowLegacyFramesWithoutDescriptor", lifecycleShadowStats.legacyFramesWithoutDescriptor},
-        {"mediaLifecycleShadowContractStaleFrames", lifecycleShadowStats.contractStaleFrames},
-        {"mediaLifecycleShadowLegacyStaleFrames", lifecycleShadowStats.legacyStaleFrames},
-        {"mediaLifecycleShadowContractKindCodecMismatches", lifecycleShadowStats.contractKindCodecMismatches},
-        {"mediaLifecycleShadowLegacyKindCodecMismatches", lifecycleShadowStats.legacyKindCodecMismatches},
-        {"mediaLifecycleShadowDeliveryDropEvents", lifecycleShadowStats.deliveryDropEvents},
-        {"mediaLifecycleShadowDroppedFrames", lifecycleShadowStats.droppedFrames},
-        {"mediaLifecycleShadowDroppedBytes", lifecycleShadowStats.droppedBytes},
-        {"mediaLifecycleShadowSubscriptionClosedEvents", lifecycleShadowStats.subscriptionClosedEvents},
-        {"mediaLifecycleShadowSubscriptionClosedWithActiveStreams", lifecycleShadowStats.subscriptionClosedWithActiveStreams},
-        {"mediaLifecycleShadowActiveStreams", lifecycleShadowStats.activeStreams},
-        {"mediaLifecycleShadowFrameCountMismatchKeys", lifecycleShadowStats.frameCountMismatchKeys},
         {"consumedFrames", consumedFrames_},
         {"bridgeVideoFrames", bridgeStats.videoFrames},
         {"bridgeAudioFrames", bridgeStats.audioFrames},
@@ -2376,16 +2314,11 @@ void EmbeddedAxentSource::MediaLoop()
         HandlePendingMediaLifecycleActions();
 
         std::optional<AxentMediaPayload> payload;
-        std::shared_ptr<AxentMediaLifecycleShadow> lifecycleShadow;
         std::shared_ptr<MediaLifecycleGate> lifecycleGate;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            lifecycleShadow = mediaLifecycleShadow_;
             lifecycleGate = mediaLifecycleGate_;
             payload = bridge_.Convert(*frame);
-        }
-        if (lifecycleShadow) {
-            lifecycleShadow->observe_legacy_frame(*frame);
         }
         if (!payload.has_value()) {
             continue;
@@ -2461,7 +2394,7 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
             subscriptionOptions);
         if (mediaSubscription_) {
             mediaConsumer_.reset();
-            StartMediaLifecycleShadowLocked(options, subscriptionOptions);
+            StartMediaLifecycleGateLocked(subscriptionOptions);
             if (mediaCore_) {
                 mediaCore_->setStatusText("Embedded Axent session ready. Waiting for media stream...");
             }
@@ -2497,24 +2430,17 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
     if (mediaCore_) {
         mediaCore_->setStatusText("Embedded Axent session ready. Waiting for media stream...");
     }
-    StartMediaLifecycleShadowLocked(options, subscriptionOptions);
+    StartMediaLifecycleGateLocked(subscriptionOptions);
     return true;
 }
 
-void EmbeddedAxentSource::StartMediaLifecycleShadowLocked(
-    const HidAppOptions& options,
+void EmbeddedAxentSource::StartMediaLifecycleGateLocked(
     const axent::MediaSubscriptionOptions& subscriptionOptions)
 {
-    mediaLifecycleShadowSubscription_.reset();
+    mediaLifecycleSubscription_.reset();
     mediaLifecycleGate_.reset();
-    mediaLifecycleShadow_.reset();
-    lastMediaLifecycleShadowStats_ = {};
 
-    std::shared_ptr<AxentMediaLifecycleShadow> shadow;
-    if (options.mediaLifecycleShadow) {
-        shadow = std::make_shared<AxentMediaLifecycleShadow>();
-    }
-    auto gate = std::make_shared<MediaLifecycleGate>(cv_, shadow);
+    auto gate = std::make_shared<MediaLifecycleGate>(cv_);
     auto lifecycleOptions = subscriptionOptions;
     // Lifecycle ordering must be visible before an independently queued
     // legacy push callback can deliver frames from the new source state.
@@ -2523,18 +2449,16 @@ void EmbeddedAxentSource::StartMediaLifecycleShadowLocked(
         lease_.session_id,
         gate,
         lifecycleOptions);
-    mediaLifecycleShadow_ = shadow;
     mediaLifecycleGate_ = std::move(gate);
-    mediaLifecycleShadowSubscription_ = std::move(subscription);
-    if (!mediaLifecycleShadowSubscription_) {
+    mediaLifecycleSubscription_ = std::move(subscription);
+    if (!mediaLifecycleSubscription_) {
         mediaLifecycleGate_.reset();
         LogUtf8("Embedded Axent media lifecycle gate unavailable; legacy media path remains active",
             Log::LogLevel::Warn);
         return;
     }
 
-    LogUtf8(std::string("Embedded Axent media lifecycle gate enabled shadow=") +
-        (options.mediaLifecycleShadow ? "true" : "false") + " dispatch=direct");
+    LogUtf8("Embedded Axent media lifecycle gate enabled dispatch=direct");
 }
 
 bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
@@ -2767,19 +2691,14 @@ void EmbeddedAxentSource::HandleMediaFrame(axent::MediaFrame frame)
     }
 
     std::optional<AxentMediaPayload> payload;
-    std::shared_ptr<AxentMediaLifecycleShadow> lifecycleShadow;
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_ || !mediaSubscription_) {
             return;
         }
-        lifecycleShadow = mediaLifecycleShadow_;
         lifecycleGate = mediaLifecycleGate_;
         payload = bridge_.Convert(frame);
-    }
-    if (lifecycleShadow) {
-        lifecycleShadow->observe_legacy_frame(frame);
     }
     if (!payload.has_value()) {
         return;

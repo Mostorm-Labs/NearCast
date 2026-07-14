@@ -134,8 +134,7 @@ bool waitForHotplugTeardown(nearcast::sources::EmbeddedAxentSource& source,
         lastFlow = source.FlowControlState();
         lastStatus = source.StatusSnapshot(false);
         if (lastFlow.value("hidDisconnectCleanups", std::uint64_t{0}) >= 1 &&
-            lastFlow.value("mediaLifecycleShadowSubscriptionClosedEvents", std::uint64_t{0}) >= 1 &&
-            lastFlow.value("mediaLifecycleShadowActiveStreams", std::uint64_t{1}) == 0 &&
+            lastFlow.value("mediaLifecycleGateAvailable", true) == false &&
             lastFlow.value("mediaLease", true) == false &&
             lastStatus.at("session").value("activeStreams", 1U) == 0) {
             return true;
@@ -144,10 +143,8 @@ bool waitForHotplugTeardown(nearcast::sources::EmbeddedAxentSource& source,
     } while (std::chrono::steady_clock::now() < deadline);
     std::cerr << "hotplug teardown state cleanup="
               << lastFlow.value("hidDisconnectCleanups", std::uint64_t{0})
-              << " subscriptionClosed="
-              << lastFlow.value("mediaLifecycleShadowSubscriptionClosedEvents", std::uint64_t{0})
-              << " shadowActive="
-              << lastFlow.value("mediaLifecycleShadowActiveStreams", std::uint64_t{0})
+              << " lifecycleGateAvailable="
+              << lastFlow.value("mediaLifecycleGateAvailable", false)
               << " mediaLease=" << lastFlow.value("mediaLease", false)
               << " sessionActive="
               << lastStatus.at("session").value("activeStreams", 0U) << '\n';
@@ -339,9 +336,8 @@ int main()
     if (flow.at("mediaLease") != true) {
         return fail("flow should report an acquired media lease");
     }
-    if (flow.at("mediaLifecycleShadowEnabled") != false ||
-        flow.at("mediaLifecycleShadowAvailable") != false) {
-        return fail("media lifecycle shadow should remain opt-in by default");
+    if (flow.at("mediaLifecycleGateAvailable") != true) {
+        return fail("descriptor lifecycle gate should be available by default");
     }
     if (!flow.contains("bridgeVideoFrames") ||
         !flow.contains("bridgeAudioFrames") ||
@@ -658,8 +654,7 @@ int main()
 
     CastSourceCoordinator activationCoordinator;
     activationCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
-    HidAppOptions shadowOptions = options;
-    shadowOptions.mediaLifecycleShadow = true;
+    HidAppOptions lifecycleOptions = options;
     nearcast::sources::EmbeddedAxentSource activationSource(hostOptions);
     std::mutex activationPayloadMutex;
     std::vector<nearcast::sources::AxentMediaPayload> activationPayloads;
@@ -680,7 +675,7 @@ int main()
             ++activationAirPlayStops;
             return S_OK;
         });
-    if (FAILED(activationSource.Initialize(shadowOptions))) {
+    if (FAILED(activationSource.Initialize(lifecycleOptions))) {
         return fail("activation characterization source should initialize");
     }
     if (!activationCoordinator.RequestActivate(CastSource::AirPlay,
@@ -691,16 +686,15 @@ int main()
             0x3001, 11, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
         !activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
             0x3003, 21, axent::MediaKind::Video, axent::MediaCodec::H264))) {
-        return fail("media lifecycle shadow should accept audio and video Opened events");
+        return fail("media lifecycle gate should accept audio and video Opened events");
     }
-    const auto openedShadowFlow = activationSource.FlowControlState();
-    if (openedShadowFlow.at("mediaLifecycleShadowEnabled") != true ||
-        openedShadowFlow.at("mediaLifecycleShadowAvailable") != true ||
-        openedShadowFlow.at("mediaLifecycleShadowOpenedEvents") != 2 ||
-        openedShadowFlow.at("mediaLifecycleShadowActiveStreams") != 2 ||
+    const auto openedLifecycleFlow = activationSource.FlowControlState();
+    if (openedLifecycleFlow.at("mediaLifecycleGateAvailable") != true ||
+        openedLifecycleFlow.at("mediaLifecycleTerminalActions") != 0 ||
+        openedLifecycleFlow.at("mediaLifecycleReplacementActions") != 0 ||
         activationCoordinator.ActiveSource() != CastSource::AirPlay ||
         activationAirPlayStops.load() != 0) {
-        return fail("Opened lifecycle events must remain shadow-only and not activate HID");
+        return fail("Opened lifecycle events must cache descriptors without activating HID");
     }
     {
         std::lock_guard<std::mutex> lock(activationPayloadMutex);
@@ -753,15 +747,6 @@ int main()
         activationAirPlayStops.load() != 1) {
         return fail("the first valid video frame should preempt AirPlay exactly once");
     }
-    const auto matchedShadowFlow = activationSource.FlowControlState();
-    if (matchedShadowFlow.at("mediaLifecycleShadowContractFrames") != 3 ||
-        matchedShadowFlow.at("mediaLifecycleShadowLegacyFrames") != 5 ||
-        matchedShadowFlow.at("mediaLifecycleShadowContractMatchedFrames") != 3 ||
-        matchedShadowFlow.at("mediaLifecycleShadowLegacyMatchedFrames") != 3 ||
-        matchedShadowFlow.at("mediaLifecycleShadowContractUnboundFrames") != 0 ||
-        matchedShadowFlow.at("mediaLifecycleShadowLegacyUnboundFrames") != 2) {
-        return fail("lifecycle shadow should reconcile descriptor-bound frames without changing legacy delivery");
-    }
     if (!activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
             0x3003, 22, axent::MediaKind::Video, axent::MediaCodec::H264))) {
         return fail("same-ID replacement generation should reach the lifecycle gate");
@@ -772,12 +757,9 @@ int main()
             1000ms)) {
         return fail("same-ID replacement generation should be reconciled by the media loop");
     }
-    const auto reopenedShadowFlow = activationSource.FlowControlState();
-    if (reopenedShadowFlow.at("mediaLifecycleShadowOpenedEvents") != 3 ||
-        reopenedShadowFlow.at("mediaLifecycleShadowClosedEvents") != 1 ||
-        reopenedShadowFlow.at("mediaLifecycleShadowActiveStreams") != 2 ||
-        reopenedShadowFlow.at("mediaLifecycleTerminalActions") != 0 ||
-        reopenedShadowFlow.at("productStopLatched") != false ||
+    const auto reopenedLifecycleFlow = activationSource.FlowControlState();
+    if (reopenedLifecycleFlow.at("mediaLifecycleTerminalActions") != 0 ||
+        reopenedLifecycleFlow.at("productStopLatched") != false ||
         activationCoordinator.ActiveSource() != CastSource::Hid ||
         activationAirPlayStops.load() != 1) {
         return fail("replacement Opened must retire only the old generation without releasing HID");
@@ -1226,19 +1208,15 @@ int main()
     if (activationSource.FlowControlState().at("mediaLease") != false) {
         return fail("concurrent lifecycle shutdown should release the Axent media lease");
     }
-    const auto terminalShadowFlow = activationSource.FlowControlState();
-    if (terminalShadowFlow.at("mediaLifecycleShadowAvailable") != false ||
-        terminalShadowFlow.at("mediaLifecycleShadowOpenedEvents") != 9 ||
-        terminalShadowFlow.at("mediaLifecycleShadowClosedEvents") != 9 ||
-        terminalShadowFlow.at("mediaLifecycleShadowSubscriptionClosedEvents") != 1 ||
-        terminalShadowFlow.at("mediaLifecycleShadowSubscriptionClosedWithActiveStreams") != 0 ||
-        terminalShadowFlow.at("mediaLifecycleShadowActiveStreams") != 0) {
-        return fail("shutdown should preserve a clean Closed-to-SubscriptionClosed shadow snapshot");
+    const auto terminalLifecycleFlow = activationSource.FlowControlState();
+    if (terminalLifecycleFlow.at("mediaLifecycleGateAvailable") != false ||
+        activationSource.StatusSnapshot(false).at("session").at("activeStreams") != 0) {
+        return fail("shutdown should release the descriptor lifecycle gate and active streams");
     }
 
     CastSourceCoordinator hotplugCoordinator;
     hotplugCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
-    HidAppOptions hotplugOptions = shadowOptions;
+    HidAppOptions hotplugOptions = lifecycleOptions;
     hotplugOptions.vid = 0xbeef;
     hotplugOptions.pid = 0xcafe;
     nearcast::sources::EmbeddedAxentSource hotplugSource(hostOptions);
@@ -1281,13 +1259,10 @@ int main()
         return fail("hotplug teardown should release HID product ownership");
     }
     const auto hotplugTerminalFlow = hotplugSource.FlowControlState();
-    if (hotplugTerminalFlow.at("mediaLifecycleShadowAvailable") != false ||
-        hotplugTerminalFlow.at("mediaLifecycleShadowOpenedEvents") != 2 ||
-        hotplugTerminalFlow.at("mediaLifecycleShadowClosedEvents") != 2 ||
-        hotplugTerminalFlow.at("mediaLifecycleShadowSubscriptionClosedEvents") != 1 ||
-        hotplugTerminalFlow.at("mediaLifecycleShadowSubscriptionClosedWithActiveStreams") != 0 ||
-        hotplugTerminalFlow.at("mediaLifecycleShadowActiveStreams") != 0) {
-        return fail("hotplug teardown must preserve Closed-before-SubscriptionClosed ordering");
+    if (hotplugTerminalFlow.at("mediaLifecycleGateAvailable") != false ||
+        hotplugTerminalFlow.at("mediaLease") != false ||
+        hotplugTerminalFlow.at("transportActiveMediaStreams") != 0) {
+        return fail("hotplug teardown must release the descriptor lifecycle and transport state");
     }
     const auto hotplugTerminalStatus = hotplugSource.StatusSnapshot(false);
     if (hotplugTerminalStatus.at("session").at("activeStreams") != 0 ||
@@ -1315,7 +1290,7 @@ int main()
         [&](std::wstring_view reason) {
             return interleavedSource.ForceStopForPrivacy(reason);
         });
-    if (FAILED(interleavedSource.Initialize(shadowOptions))) {
+    if (FAILED(interleavedSource.Initialize(lifecycleOptions))) {
         return fail("interleaved lifecycle source should initialize");
     }
     if (!interleavedSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
@@ -1364,11 +1339,6 @@ int main()
         interleavedReplacementFlow.at("productStopLatched") != false ||
         interleavedCoordinator.ActiveSource() != CastSource::Hid) {
         return fail("interleaved replacement batch must not terminal-close or release HID");
-    }
-    if (interleavedReplacementFlow.at("mediaLifecycleShadowOpenedEvents") != 4 ||
-        interleavedReplacementFlow.at("mediaLifecycleShadowClosedEvents") != 2 ||
-        interleavedReplacementFlow.at("mediaLifecycleShadowActiveStreams") != 2) {
-        return fail("interleaved replacement shadow should retain one active audio/video generation");
     }
     if (!interleavedSource.InjectMediaFrameForTest(
             makeAxentFrame(0x3102, 2, 2000, true, 41)) ||
@@ -1642,7 +1612,6 @@ int main()
 
     HidAppOptions relayOptions = options;
     relayOptions.mediaDeliveryMode = HidMediaDeliveryMode::Relay;
-    relayOptions.mediaLifecycleShadow = true;
     CastSourceCoordinator relayCoordinator;
     relayCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
     nearcast::sources::EmbeddedAxentSource relaySource(hostOptions);

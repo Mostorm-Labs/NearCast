@@ -10,7 +10,6 @@
 #include <cstdlib>
 #include <exception>
 #include <intrin.h>
-#include <optional>
 #include <random>
 #include <string>
 
@@ -168,8 +167,6 @@ const wchar_t* HidProviderModeName(HidProviderMode provider)
     switch (provider) {
     case HidProviderMode::AxentEmbedded:
         return L"axent-embedded";
-    case HidProviderMode::Legacy:
-        return L"legacy";
     default:
         return L"axent-embedded";
     }
@@ -177,47 +174,12 @@ const wchar_t* HidProviderModeName(HidProviderMode provider)
 
 HidProviderMode ParseHidProviderModeOrKeep(const std::wstring& value, HidProviderMode current)
 {
-    if (value == L"legacy") {
-        Log::Write(L"--hid-provider legacy is deprecated and requires the optional 7010 legacy build.");
-        return HidProviderMode::Legacy;
-    }
     if (value == L"axent" || value == L"axent-embedded") {
         return HidProviderMode::AxentEmbedded;
     }
 
     Log::Write(L"Unknown --hid-provider value ignored: %s", value.c_str());
     return current;
-}
-
-struct Legacy7010ValidationError {
-    HRESULT code = E_INVALIDARG;
-    std::wstring message;
-};
-
-std::optional<Legacy7010ValidationError> ValidateLegacy7010Options(const AppOptions& options)
-{
-#if defined(NEARCAST_BUILD_LEGACY_7010)
-    if (options.hid.websocketPortExplicit && options.hid.provider != HidProviderMode::Legacy) {
-        return Legacy7010ValidationError{
-            E_INVALIDARG,
-            L"--hid-ws-port is deprecated and is available only with --hid-provider legacy; "
-            L"the Axent provider uses the 7020 ControlPlane."};
-    }
-#else
-    if (options.hid.provider == HidProviderMode::Legacy) {
-        return Legacy7010ValidationError{
-            HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
-            L"--hid-provider legacy is deprecated and unavailable in this build "
-            L"(NEARCAST_BUILD_LEGACY_7010=OFF); use --hid-provider axent-embedded."};
-    }
-    if (options.hid.websocketPortExplicit) {
-        return Legacy7010ValidationError{
-            HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
-            L"--hid-ws-port is deprecated and unavailable in this build "
-            L"(NEARCAST_BUILD_LEGACY_7010=OFF); use the 7020 ControlPlane."};
-    }
-#endif
-    return std::nullopt;
 }
 
 const wchar_t* HidSilentAudioPolicyName(HidSilentAudioPolicy policy)
@@ -366,8 +328,7 @@ UVC/UAC legacy diagnostics:
   --preview-sink default|add-stream|rgb32
 
 HID device selection:
-  --hid-provider axent|axent-embedded|legacy
-                                          legacy is deprecated and requires NEARCAST_BUILD_LEGACY_7010=ON.
+  --hid-provider axent|axent-embedded      Select the Axent in-process provider. Default: axent-embedded.
   --hid-path <path>, --path <path>
   --hid-serial <serial>
   --hid-vid <hex|dec>, --vid <hex|dec>
@@ -410,8 +371,6 @@ HID audio/video:
   --hid-audio-sample-rate <0..384000>     Default: 48000.
   --hid-audio-channels <0..16>            Default: 1.
   --hid-audio-delay-ms <0..1000>          Receiver audio playback delay. Default: 0.
-  --hid-ws-port <0..65535>                Deprecated legacy-only AXTP bridge port (default 7010 when enabled).
-
 AirPlay:
   --airplay-name <name>                   Receiver display name. Default: nearcast-XXXX using [0-9a-z].
   --airplay-pin <1234>                    Compatibility PIN, mapped to UxPlay password mode.
@@ -652,15 +611,22 @@ std::wstring GenerateDefaultAirPlayName()
     return L"nearcast-" + suffix;
 }
 
-AppOptions ParseCommandLine()
-{
+struct ParsedCommandLine {
     AppOptions options;
+    bool valid = true;
+};
+
+ParsedCommandLine ParseCommandLine()
+{
+    ParsedCommandLine parsed;
+    AppOptions& options = parsed.options;
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv == nullptr) {
         LogHResult(L"CommandLineToArgvW", HResultFromLastError());
-        return options;
+        parsed.valid = false;
+        return parsed;
     }
 
     for (int i = 1; i < argc; ++i) {
@@ -736,7 +702,13 @@ AppOptions ParseCommandLine()
         } else if ((arg == L"--hid-dump-dir" || arg == L"--dump-dir") && i + 1 < argc) {
             options.hid.dumpDir = argv[++i];
         } else if (arg == L"--hid-provider" && i + 1 < argc) {
-            options.hid.provider = ParseHidProviderModeOrKeep(argv[++i], options.hid.provider);
+            const std::wstring value = argv[++i];
+            if (value == L"legacy") {
+                parsed.valid = false;
+                Log::Write(L"--hid-provider legacy has been removed; use axent-embedded and the 7020 ControlPlane.");
+            } else {
+                options.hid.provider = ParseHidProviderModeOrKeep(value, options.hid.provider);
+            }
         } else if ((arg == L"--hid-vid" || arg == L"--vid") && i + 1 < argc) {
             options.hid.vid = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.vid, 0xFFFF);
         } else if ((arg == L"--hid-pid" || arg == L"--pid") && i + 1 < argc) {
@@ -780,11 +752,12 @@ AppOptions ParseCommandLine()
         } else if (arg == L"--hid-av-sync-mode" && i + 1 < argc) {
             options.hid.avSyncMode = ParseHidAvSyncModeOrKeep(argv[++i], options.hid.avSyncMode);
         } else if (arg == L"--hid-ws-port" && i + 1 < argc) {
-            options.hid.websocketPortExplicit = true;
-            options.hid.websocketPort = ParseUInt32OrKeep(L"--hid-ws-port", argv[++i], options.hid.websocketPort, 65535);
+            ++i;
+            parsed.valid = false;
+            Log::Write(L"--hid-ws-port has been removed; use the Axent-backed 7020 ControlPlane.");
         } else if (arg == L"--hid-ws-port") {
-            options.hid.websocketPortExplicit = true;
-            Log::Write(L"--hid-ws-port requires a value; the deprecated legacy option is unavailable without one.");
+            parsed.valid = false;
+            Log::Write(L"--hid-ws-port has been removed; use the Axent-backed 7020 ControlPlane.");
         } else if (arg == L"--hid-audio-sample-rate" && i + 1 < argc) {
             options.hid.audioSampleRate = ParseUInt32OrKeep(L"--hid-audio-sample-rate", argv[++i], options.hid.audioSampleRate, 384000);
         } else if (arg == L"--hid-audio-channels" && i + 1 < argc) {
@@ -848,7 +821,7 @@ AppOptions ParseCommandLine()
         Log::Write(L"AirPlay name not specified; generated receiver name '%s'.",
             options.airplay.name.c_str());
     }
-    return options;
+    return parsed;
 }
 
 } // namespace
@@ -903,16 +876,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     Log::Write(L"MFStartup succeeded. MF_VERSION=0x%08X", static_cast<unsigned int>(MF_VERSION));
 
     Log::Checkpoint(L"ParseCommandLine");
-    const AppOptions options = ParseCommandLine();
-    if (const auto validationError = ValidateLegacy7010Options(options)) {
-        Log::Write(Log::LogLevel::Error, Log::LogCategory::App, L"%s", validationError->message.c_str());
-        Log::Checkpoint(L"MFShutdown after legacy 7010 option validation");
+    const ParsedCommandLine parsedCommandLine = ParseCommandLine();
+    if (!parsedCommandLine.valid) {
+        Log::Checkpoint(L"MFShutdown after command-line validation");
         LOG_IF_FAILED(MFShutdown(), L"MFShutdown");
-        Log::Checkpoint(L"CoUninitialize after legacy 7010 option validation");
+        Log::Checkpoint(L"CoUninitialize after command-line validation");
         CoUninitialize();
         Log::Shutdown();
-        return static_cast<int>(validationError->code);
+        return static_cast<int>(E_INVALIDARG);
     }
+    const AppOptions& options = parsedCommandLine.options;
     if (options.hid.debugUi) {
         Log::SetMinimumLevel(Log::LogLevel::Debug);
         Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Log level raised to debug by --debug.");
@@ -956,7 +929,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s wsPort=%u wsPortExplicit=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             HidProviderModeName(options.hid.provider),
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
@@ -980,8 +953,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             HidSilentAudioPolicyName(options.hid.silentAudioPolicy),
             HidAvSyncModeName(options.hid.avSyncMode),
             options.hid.mediaDiagnostics ? L"enabled" : L"disabled",
-            options.hid.websocketPort,
-            options.hid.websocketPortExplicit ? L"true" : L"false",
             options.hid.h264FeedMode == HidH264FeedMode::AnnexBAccessUnit ? L"annexb-access-unit" : L"stream-chunk",
             options.hid.enableVideo ? L"enabled" : L"disabled",
             options.hid.enableAudio ? L"enabled" : L"disabled",

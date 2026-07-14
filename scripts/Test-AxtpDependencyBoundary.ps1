@@ -105,6 +105,7 @@ function Assert-SourceTreeDoesNotUseCppRuntime {
 $cmakeLists = Join-Path $RepoRoot "CMakeLists.txt"
 $gitmodules = Join-Path $RepoRoot ".gitmodules"
 $runNearCast = Join-Path $RepoRoot "scripts/Run-NearCast.bat"
+$mainSource = Join-Path $RepoRoot "src/main.cpp"
 
 Assert-FileContains `
     -Path $cmakeLists `
@@ -121,11 +122,6 @@ Assert-FileContains `
     -Pattern 'set\(AXENT_USE_EXTERNAL_AXTP_RUNTIME OFF CACHE BOOL "" FORCE\)' `
     -Message "NearCast must let Axent provide the AXTP runtime dependency tree."
 
-Assert-FileContains `
-    -Path $cmakeLists `
-    -Pattern '(?s)option\(NEARCAST_BUILD_LEGACY_7010.*?OFF\)' `
-    -Message "NearCast must make the deprecated 7010 provider an explicit default-OFF build option."
-
 Assert-FileDoesNotContain `
     -Path $cmakeLists `
     -Pattern 'AXTP_CPP_RUNTIME_BUILD_TOOLS' `
@@ -136,33 +132,39 @@ Assert-FileContains `
     -Pattern 'NearCast expected Axent to provide its public control status contract' `
     -Message "NearCast must require the Axent control contract instead of cpp-runtime generated IDs."
 
-Assert-FileContains `
-    -Path $cmakeLists `
-    -Pattern 'NEARCAST_BUILD_LEGACY_7010=ON requires cpp-runtime target' `
-    -Message "NearCast must keep cpp-runtime requirements inside the optional legacy 7010 target."
-
-Assert-FileContains `
-    -Path $cmakeLists `
-    -Pattern 'add_library\(nearcast_legacy_7010 STATIC' `
-    -Message "NearCast must isolate the deprecated Host in nearcast_legacy_7010."
-
-Assert-FileContains `
-    -Path $runNearCast `
-    -Pattern 'set "NC_HID_WS_PORT="' `
-    -Message "Run-NearCast must not enable the deprecated 7010 port by default."
-
 Assert-FileDoesNotContain `
     -Path $runNearCast `
-    -Pattern '(?m)^\s*call :append_default_value "--hid-ws-port"' `
-    -Message "Run-NearCast must not unconditionally pass the deprecated 7010 port."
+    -Pattern 'NC_HID_WS_PORT|--hid-ws-port' `
+    -Message "Run-NearCast must not expose the removed HID 7010 port."
+
+Assert-FileDoesNotContain `
+    -Path $mainSource `
+    -Pattern 'NEARCAST_BUILD_LEGACY_7010|HidProviderMode::Legacy|ValidateLegacy7010Options|websocketPortExplicit' `
+    -Message "NearCast CLI must not retain the HID 7010 implementation or option state."
+
+Assert-FileContains `
+    -Path $mainSource `
+    -Pattern '--hid-ws-port has been removed; use the Axent-backed 7020 ControlPlane' `
+    -Message "The removed HID 7010 port must fail fast instead of falling through to unknown-argument handling."
+
+Assert-FileContains `
+    -Path $mainSource `
+    -Pattern '(?s)arg == L"--hid-ws-port".{0,160}parsed\.valid = false' `
+    -Message "The removed HID 7010 port tombstone must invalidate startup."
+
+Assert-FileContains `
+    -Path $mainSource `
+    -Pattern '(?s)value == L"legacy".{0,160}parsed\.valid = false' `
+    -Message "The removed legacy HID provider tombstone must invalidate startup."
+
+Assert-FileDoesNotContain `
+    -Path $cmakeLists `
+    -Pattern 'NEARCAST_BUILD_LEGACY_7010|nearcast_legacy_7010|HidAxtpRuntimeHost|HidAxtpProtocolTest|HidAxtpWebSocketControlTest|axtp::media_profile|axtp::stream' `
+    -Message "NearCast must not retain the removed HID 7010 provider or runtime media targets."
 
 Assert-CMakeTargetsDoNotLinkCppRuntime `
     -Path $cmakeLists `
-    -AllowedTargets @(
-        "nearcast_legacy_7010",
-        "HidAxtpProtocolTest",
-        "HidAxtpWebSocketControlTest"
-    )
+    -AllowedTargets @()
 
 Assert-FileContains `
     -Path $cmakeLists `
@@ -249,11 +251,17 @@ foreach ($requiredPath in @(
 Assert-SourceTreeDoesNotUseCppRuntime `
     -Root $RepoRoot `
     -SearchRoots @("src", "tests") `
-    -AllowedRelativePaths @(
+    -AllowedRelativePaths @()
+
+foreach ($removedPath in @(
         "src/hid/HidAxtpRuntimeHost.cpp",
         "src/hid/HidAxtpRuntimeHost.h",
         "tests/hid_axtp_protocol_test.cpp",
         "tests/hid_axtp_websocket_control_test.cpp"
-    )
+    )) {
+    if (Test-Path -LiteralPath (Join-Path $RepoRoot $removedPath)) {
+        throw "Removed HID 7010 source unexpectedly exists: $removedPath"
+    }
+}
 
 Write-Host "AXTP dependency boundary check passed."

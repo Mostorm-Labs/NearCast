@@ -62,10 +62,6 @@ string(TIMESTAMP NEARCAST_BUILD_TIME_UTC "%Y-%m-%dT%H:%M:%SZ" UTC)
 
 set(NEARCAST_ENABLE_AXENT_EMBEDDED ON CACHE BOOL "Build the experimental embedded Axent source provider.")
 
-option(NEARCAST_BUILD_LEGACY_7010
-    "Build the deprecated HID 7010 runtime provider and characterization tests"
-    OFF)
-
 if(NOT NEARCAST_ENABLE_AXENT_EMBEDDED)
     message(FATAL_ERROR "NearCast production HID requires NEARCAST_ENABLE_AXENT_EMBEDDED=ON.")
 endif()
@@ -441,54 +437,6 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_link_libraries(nearcast PRIVATE axent::libaxent)
 endif()
 
-if(NEARCAST_BUILD_LEGACY_7010)
-    foreach(_legacy_7010_target IN ITEMS
-            axtp::sdk
-            axtp::json_rpc
-            axtp::media_profile
-            axtp::transport_hidapi
-            axtp::transport_websocket_ix)
-        if(NOT TARGET ${_legacy_7010_target})
-            message(FATAL_ERROR
-                "NEARCAST_BUILD_LEGACY_7010=ON requires cpp-runtime target ${_legacy_7010_target}.")
-        endif()
-    endforeach()
-
-    add_library(nearcast_legacy_7010 STATIC
-        src/hid/HidAxtpRuntimeHost.cpp
-    )
-    target_compile_features(nearcast_legacy_7010 PRIVATE cxx_std_17)
-    set_property(TARGET nearcast_legacy_7010 PROPERTY
-        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
-    )
-    target_compile_options(nearcast_legacy_7010 PRIVATE
-        $<$<CXX_COMPILER_ID:MSVC>:/bigobj>
-        $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/Zi>
-    )
-    target_compile_definitions(nearcast_legacy_7010 PRIVATE
-        UNICODE
-        _UNICODE
-        WINVER=0x0A00
-        _WIN32_WINNT=0x0A00
-        WIN32_LEAN_AND_MEAN
-        NOMINMAX
-        NEARCAST_BUILD_LEGACY_7010=1
-    )
-    target_include_directories(nearcast_legacy_7010 PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_link_libraries(nearcast_legacy_7010 PRIVATE
-        axtp::sdk
-        axtp::json_rpc
-        axtp::media_profile
-        axtp::transport_hidapi
-        axtp::transport_websocket_ix
-    )
-
-    target_compile_definitions(nearcast PRIVATE NEARCAST_BUILD_LEGACY_7010=1)
-    target_link_libraries(nearcast PRIVATE nearcast_legacy_7010)
-endif()
-
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AIRPLAY_UXPLAY=1)
     target_compile_definitions(nearcast PRIVATE
@@ -520,20 +468,6 @@ add_test(
         -DNEARCAST_REPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/verify_axent_hid_boundary.cmake
 )
-
-if(NEARCAST_BUILD_LEGACY_7010)
-    add_executable(HidAxtpProtocolTest
-        tests/hid_axtp_protocol_test.cpp
-    )
-
-    target_compile_features(HidAxtpProtocolTest PRIVATE cxx_std_17)
-    target_link_libraries(HidAxtpProtocolTest PRIVATE
-        axtp::sdk
-        axtp::media_profile
-    )
-
-    add_test(NAME HidAxtpProtocolTest COMMAND HidAxtpProtocolTest)
-endif()
 
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     add_executable(AxentBuildProofTest
@@ -610,25 +544,6 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
 
     add_test(NAME EmbeddedAxentSourceTest COMMAND EmbeddedAxentSourceTest)
     set_tests_properties(EmbeddedAxentSourceTest PROPERTIES TIMEOUT 30)
-endif()
-
-if(NEARCAST_BUILD_LEGACY_7010)
-    add_executable(HidAxtpWebSocketControlTest
-        tests/hid_axtp_websocket_control_test.cpp
-    )
-
-    target_compile_features(HidAxtpWebSocketControlTest PRIVATE cxx_std_17)
-    target_include_directories(HidAxtpWebSocketControlTest PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_link_libraries(HidAxtpWebSocketControlTest PRIVATE
-        axtp::sdk
-        axtp::media_profile
-        axtp::json_rpc
-        axtp::transport_websocket_ix
-    )
-
-    add_test(NAME HidAxtpWebSocketControlTest COMMAND HidAxtpWebSocketControlTest)
 endif()
 
 add_executable(AudioTimelineTest

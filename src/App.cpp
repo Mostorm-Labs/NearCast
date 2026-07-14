@@ -10,9 +10,6 @@
 #if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
 #include "sources/EmbeddedAxentSource.h"
 #endif
-#if defined(NEARCAST_BUILD_LEGACY_7010)
-#include "hid/HidAxtpRuntimeHost.h"
-#endif
 #include "video/IVideoPlayer.h"
 #include "video/MfCapturePreviewPlayer.h"
 #include "video/SelfTestVideoPlayer.h"
@@ -1087,19 +1084,6 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         Log::Write(L"App::Initialize skipped because app is already initialized.");
         return S_OK;
     }
-
-#if defined(NEARCAST_BUILD_LEGACY_7010)
-    if (options.hid.websocketPortExplicit && options.hid.provider != HidProviderMode::Legacy) {
-        Log::Write(L"--hid-ws-port is only valid with the deprecated legacy 7010 provider.");
-        return E_INVALIDARG;
-    }
-#else
-    if (options.hid.provider == HidProviderMode::Legacy || options.hid.websocketPortExplicit) {
-        Log::Write(L"Legacy 7010 options are unavailable in this build; use the Axent provider and 7020 ControlPlane.");
-        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-    }
-#endif
-
     sourceMode_ = options.sourceMode;
     sourceCoordinator_ = std::make_unique<CastSourceCoordinator>();
     sourceCoordinator_->SetPrivacyMode(options.hid.debugUi ? CastPrivacyMode::Debug : CastPrivacyMode::Product);
@@ -1111,20 +1095,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 #endif
 #if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
-#if defined(NEARCAST_BUILD_LEGACY_7010)
-        if (options.hid.provider == HidProviderMode::Legacy) {
-            Log::Write(L"Starting deprecated legacy HID 7010 provider.");
-            hidSource_ = std::make_unique<HidAxtpRuntimeHost>();
-        } else {
-            hidSource_ = std::make_unique<nearcast::sources::EmbeddedAxentSource>();
-        }
-#else
-        if (options.hid.provider == HidProviderMode::Legacy) {
-            Log::Write(L"Legacy HID provider is unavailable; rebuild with NEARCAST_BUILD_LEGACY_7010=ON.");
-            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-        }
         hidSource_ = std::make_unique<nearcast::sources::EmbeddedAxentSource>();
-#endif
 #endif
         hidSource_->SetSourceCoordinator(sourceCoordinator_.get());
         const HRESULT hr = hidSource_->Initialize(options.hid);

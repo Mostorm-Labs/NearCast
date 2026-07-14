@@ -231,8 +231,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           cmake -S . -B build -A x64 `
-            -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `
-            -DNEARCAST_BUILD_LEGACY_7010=OFF
+            -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
 
       - name: Build
         run: |

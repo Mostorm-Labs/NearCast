@@ -75,7 +75,18 @@ jobs:
       - name: Configure
         run: |
           $ErrorActionPreference = "Stop"
-          cmake -S . -B build -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
+          cmake -S . -B build -A x64 `
+            -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `
+            -DNEARCAST_BUILD_LEGACY_7010=OFF
+          foreach ($forbiddenProject in @(
+            "build\nearcast_legacy_7010.vcxproj",
+            "build\HidAxtpProtocolTest.vcxproj",
+            "build\HidAxtpWebSocketControlTest.vcxproj"
+          )) {
+            if (Test-Path -LiteralPath $forbiddenProject) {
+              throw "Default-OFF build unexpectedly generated legacy project: $forbiddenProject"
+            }
+          }
 
       - name: Build
         run: |
@@ -86,6 +97,32 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           ctest --test-dir build -C Release --output-on-failure
+
+      - name: Configure legacy 7010 compatibility
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake -S . -B build-legacy-7010 -A x64 `
+            -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=OFF `
+            -DNEARCAST_BUILD_LEGACY_7010=ON
+          foreach ($requiredProject in @(
+            "build-legacy-7010\nearcast_legacy_7010.vcxproj",
+            "build-legacy-7010\HidAxtpProtocolTest.vcxproj",
+            "build-legacy-7010\HidAxtpWebSocketControlTest.vcxproj"
+          )) {
+            if (-not (Test-Path -LiteralPath $requiredProject -PathType Leaf)) {
+              throw "Legacy compatibility build is missing project: $requiredProject"
+            }
+          }
+
+      - name: Build legacy 7010 compatibility
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake --build build-legacy-7010 --config Release --parallel
+
+      - name: Test legacy 7010 compatibility
+        run: |
+          $ErrorActionPreference = "Stop"
+          ctest --test-dir build-legacy-7010 -C Release --output-on-failure
 
       - name: Package
         run: |

@@ -34,7 +34,7 @@ enum class HidH264FeedMode {
 
 enum class HidProviderMode {
     AxentEmbedded,
-    LegacyUnavailable,
+    Legacy,
 };
 
 enum class HidFlowMode {
@@ -80,6 +80,7 @@ struct HidAppOptions {
     UINT32 catchUpRecoveryBufferMs = 20;
     UINT32 timeoutMs = 5000;
     UINT32 websocketPort = 7010;
+    bool websocketPortExplicit = false;
     UINT32 audioSampleRate = 48000;
     UINT32 audioChannels = 1;
     UINT32 audioDelayMs = 0;

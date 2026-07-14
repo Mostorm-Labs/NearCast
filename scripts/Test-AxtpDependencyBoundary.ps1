@@ -104,6 +104,7 @@ function Assert-SourceTreeDoesNotUseCppRuntime {
 
 $cmakeLists = Join-Path $RepoRoot "CMakeLists.txt"
 $gitmodules = Join-Path $RepoRoot ".gitmodules"
+$runNearCast = Join-Path $RepoRoot "scripts/Run-NearCast.bat"
 
 Assert-FileContains `
     -Path $cmakeLists `
@@ -120,6 +121,11 @@ Assert-FileContains `
     -Pattern 'set\(AXENT_USE_EXTERNAL_AXTP_RUNTIME OFF CACHE BOOL "" FORCE\)' `
     -Message "NearCast must let Axent provide the AXTP runtime dependency tree."
 
+Assert-FileContains `
+    -Path $cmakeLists `
+    -Pattern '(?s)option\(NEARCAST_BUILD_LEGACY_7010.*?OFF\)' `
+    -Message "NearCast must make the deprecated 7010 provider an explicit default-OFF build option."
+
 Assert-FileDoesNotContain `
     -Path $cmakeLists `
     -Pattern 'AXTP_CPP_RUNTIME_BUILD_TOOLS' `
@@ -132,12 +138,28 @@ Assert-FileContains `
 
 Assert-FileContains `
     -Path $cmakeLists `
-    -Pattern 'NearCast legacy 7010 characterization tests require cpp-runtime SDK and media profile targets' `
-    -Message "NearCast must document that the remaining media profile requirement belongs only to legacy 7010 tests."
+    -Pattern 'NEARCAST_BUILD_LEGACY_7010=ON requires cpp-runtime target' `
+    -Message "NearCast must keep cpp-runtime requirements inside the optional legacy 7010 target."
+
+Assert-FileContains `
+    -Path $cmakeLists `
+    -Pattern 'add_library\(nearcast_legacy_7010 STATIC' `
+    -Message "NearCast must isolate the deprecated Host in nearcast_legacy_7010."
+
+Assert-FileContains `
+    -Path $runNearCast `
+    -Pattern 'set "NC_HID_WS_PORT="' `
+    -Message "Run-NearCast must not enable the deprecated 7010 port by default."
+
+Assert-FileDoesNotContain `
+    -Path $runNearCast `
+    -Pattern '(?m)^\s*call :append_default_value "--hid-ws-port"' `
+    -Message "Run-NearCast must not unconditionally pass the deprecated 7010 port."
 
 Assert-CMakeTargetsDoNotLinkCppRuntime `
     -Path $cmakeLists `
     -AllowedTargets @(
+        "nearcast_legacy_7010",
         "HidAxtpProtocolTest",
         "HidAxtpWebSocketControlTest"
     )
@@ -156,11 +178,6 @@ Assert-FileContains `
     -Path $cmakeLists `
     -Pattern 'axent::control_contract' `
     -Message "NearCast production code must link the Axent control status contract explicitly."
-
-Assert-FileDoesNotContain `
-    -Path $cmakeLists `
-    -Pattern 'axtp_json_rpc|axtp::transport_websocket_ix' `
-    -Message "NearCast CMake must not link cpp-runtime JSON-RPC or WebSocket control targets directly."
 
 foreach ($controlSource in @(
         "src/control/ControlPlane.h",

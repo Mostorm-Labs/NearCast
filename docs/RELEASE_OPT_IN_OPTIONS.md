@@ -356,15 +356,16 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 ```powershell
 .\nearcast.exe --debug
 .\nearcast.exe --hid-media-diagnostics
-.\nearcast.exe --hid-ws-port 7010
-.\nearcast.exe --hid-ws-port 0
+.\nearcast.exe --hid-provider legacy --hid-ws-port 7010
+.\nearcast.exe --hid-provider legacy --hid-ws-port 0
 .\nearcast.exe --hid-no-auto-keyframe-on-drop
 ```
 
 - `--debug` 保持 HID render/debug UI 可见，并提高诊断输出频率。
 - `--hid-media-diagnostics` 打开 HID 媒体深度定位日志，包括音频 timeline、WASAPI full/trim、视频 pipeline、DXGI busy/slow present、keyframe slow path 和 runtime cursor window 细节。默认关闭，推荐通过 `Run-NearCast.bat -d` 使用。
-- `--hid-ws-port 7010` 打开旧 HID AXTP media bridge，仅监听 localhost。
-- `--hid-ws-port 0` 关闭旧 HID WebSocket 端口。
+- `--hid-provider legacy` 和 `--hid-ws-port` 仅在以 `-DNEARCAST_BUILD_LEGACY_7010=ON` 构建时可用；两者均已 deprecated，保留一个发布周期用于迁移旧实验室消费者。
+- `--hid-ws-port 7010` 打开旧 HID AXTP media bridge，仅监听 localhost；它必须与 `--hid-provider legacy` 一起使用。
+- `--hid-ws-port 0` 关闭旧 HID WebSocket 端口；它同样不能与 Axent provider 混用。
 - `--hid-no-auto-keyframe-on-drop` 关闭 drop burst 后的 best-effort keyframe recovery request。
 
 ## 11. AirPlay 诊断参数

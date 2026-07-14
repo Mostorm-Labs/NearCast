@@ -106,10 +106,18 @@ if(NOT _found_nearcast_control_contract)
     list(APPEND _violations "production nearcast target must link axent::control_contract explicitly")
 endif()
 
-# Runtime media targets remain temporarily available only to the two exact
-# 7010 characterization tests. Every production and non-legacy test target is
-# forbidden from regaining those direct dependencies.
-set(_legacy_7010_test_targets
+if(NOT _cmake_without_comments MATCHES "option[ \t\r\n]*\\([ \t\r\n]*NEARCAST_BUILD_LEGACY_7010[^)]*[ \t\r\n]OFF[ \t\r\n]*\\)")
+    list(APPEND _violations "NEARCAST_BUILD_LEGACY_7010 must be an explicit default-OFF option")
+endif()
+if(NOT _cmake_without_comments MATCHES "add_library[ \t\r\n]*\\([ \t\r\n]*nearcast_legacy_7010[ \t\r\n]+STATIC")
+    list(APPEND _violations "nearcast_legacy_7010 static target is missing")
+endif()
+
+# Runtime media targets remain temporarily available only to the exact
+# deprecated 7010 target and its two characterization tests. Every production
+# and non-legacy test target is forbidden from regaining those dependencies.
+set(_legacy_7010_link_targets
+    nearcast_legacy_7010
     HidAxtpProtocolTest
     HidAxtpWebSocketControlTest
 )
@@ -121,7 +129,7 @@ foreach(_target_link_command IN LISTS _target_link_commands)
     endif()
 
     set(_link_target "${CMAKE_MATCH_1}")
-    if(_link_target IN_LIST _legacy_7010_test_targets)
+    if(_link_target IN_LIST _legacy_7010_link_targets)
         continue()
     endif()
 
@@ -136,11 +144,11 @@ foreach(_target_link_command IN LISTS _target_link_commands)
 
     if(_target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp_media_profile([^A-Za-z0-9_:]|$)" OR
             _target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp::media_profile([^A-Za-z0-9_:]|$)")
-        list(APPEND _violations "${_link_target} must not link the cpp-runtime media profile; only the exact 7010 legacy tests are exempt")
+        list(APPEND _violations "${_link_target} must not link the cpp-runtime media profile; only the exact 7010 legacy targets are exempt")
     endif()
     if(_target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp_stream([^A-Za-z0-9_:]|$)" OR
             _target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp::stream([^A-Za-z0-9_:]|$)")
-        list(APPEND _violations "${_link_target} must not link the cpp-runtime Host stream target; only the exact 7010 legacy tests are exempt")
+        list(APPEND _violations "${_link_target} must not link the cpp-runtime Host stream target; only the exact 7010 legacy targets are exempt")
     endif()
 endforeach()
 

@@ -55,6 +55,7 @@ string(REGEX MATCHALL "(add_executable|target_sources|target_link_libraries)[ \t
 set(_violations "")
 set(_found_nearcast_executable FALSE)
 set(_found_nearcast_link_block FALSE)
+set(_found_nearcast_control_contract FALSE)
 foreach(_nearcast_command IN LISTS _nearcast_commands)
     if(_nearcast_command MATCHES "^add_executable")
         set(_found_nearcast_executable TRUE)
@@ -67,6 +68,13 @@ foreach(_nearcast_command IN LISTS _nearcast_commands)
         endif()
     elseif(_nearcast_command MATCHES "^target_link_libraries")
         set(_found_nearcast_link_block TRUE)
+        if(_nearcast_command MATCHES "(^|[^A-Za-z0-9_:])axent::control_contract([^A-Za-z0-9_:]|$)")
+            set(_found_nearcast_control_contract TRUE)
+        endif()
+        if(_nearcast_command MATCHES "(^|[^A-Za-z0-9_:])axtp_[A-Za-z0-9_]+([^A-Za-z0-9_]|$)" OR
+                _nearcast_command MATCHES "(^|[^A-Za-z0-9_:])axtp::[A-Za-z0-9_]+([^A-Za-z0-9_]|$)")
+            list(APPEND _violations "production nearcast target must not link cpp-runtime targets directly")
+        endif()
         if(_nearcast_command MATCHES "(^|[^A-Za-z0-9_:])axtp_media_profile([^A-Za-z0-9_:]|$)" OR
                 _nearcast_command MATCHES "(^|[^A-Za-z0-9_:])axtp::media_profile([^A-Za-z0-9_:]|$)")
             list(APPEND _violations "production nearcast target must not link the cpp-runtime media profile")
@@ -81,6 +89,10 @@ foreach(_nearcast_command IN LISTS _nearcast_commands)
         if(_nearcast_command MATCHES "(^|[^A-Za-z0-9_:-])axtp_transport_websocket_ix([^A-Za-z0-9_:-]|$)")
             list(APPEND _violations "production nearcast target must not link axtp_transport_websocket_ix")
         endif()
+        if(_nearcast_command MATCHES "(^|[^A-Za-z0-9_:-])axtp_transport_[A-Za-z0-9_]+([^A-Za-z0-9_:-]|$)" OR
+                _nearcast_command MATCHES "(^|[^A-Za-z0-9_:-])axtp::transport_[A-Za-z0-9_]+([^A-Za-z0-9_:-]|$)")
+            list(APPEND _violations "production nearcast target must not link concrete cpp-runtime transports")
+        endif()
     endif()
 endforeach()
 
@@ -89,6 +101,9 @@ if(NOT _found_nearcast_executable)
 endif()
 if(NOT _found_nearcast_link_block)
     list(APPEND _violations "production nearcast link block was not found")
+endif()
+if(NOT _found_nearcast_control_contract)
+    list(APPEND _violations "production nearcast target must link axent::control_contract explicitly")
 endif()
 
 # Runtime media targets remain temporarily available only to the two exact
@@ -108,6 +123,15 @@ foreach(_target_link_command IN LISTS _target_link_commands)
     set(_link_target "${CMAKE_MATCH_1}")
     if(_link_target IN_LIST _legacy_7010_test_targets)
         continue()
+    endif()
+
+    if(_target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp_[A-Za-z0-9_]+([^A-Za-z0-9_]|$)" OR
+            _target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp::[A-Za-z0-9_]+([^A-Za-z0-9_]|$)")
+        list(APPEND _violations "${_link_target} must not link cpp-runtime targets directly")
+    endif()
+    if(_target_link_command MATCHES "(^|[^A-Za-z0-9_:-])axtp_transport_[A-Za-z0-9_]+([^A-Za-z0-9_:-]|$)" OR
+            _target_link_command MATCHES "(^|[^A-Za-z0-9_:-])axtp::transport_[A-Za-z0-9_]+([^A-Za-z0-9_:-]|$)")
+        list(APPEND _violations "${_link_target} must not link concrete cpp-runtime transports directly")
     endif()
 
     if(_target_link_command MATCHES "(^|[^A-Za-z0-9_:])axtp_media_profile([^A-Za-z0-9_:]|$)" OR
@@ -144,17 +168,9 @@ foreach(_source_file IN LISTS _production_source_files)
 
     file(READ "${_source_file}" _source_text)
     _strip_cpp_comments("${_source_text}" _source_without_comments)
-    if(_source_without_comments MATCHES "transports/hidapi/hid_transport\\.hpp")
-        list(APPEND _violations "${_relative_source_file} must not include transports/hidapi/hid_transport.hpp")
-    endif()
-    if(_source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"]profiles/media/" OR
-            _source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"]stream/")
-        list(APPEND _violations "${_relative_source_file} must not include cpp-runtime media/Host stream headers")
-    endif()
-    if(_source_without_comments MATCHES "axtp::mediahost::" OR
-            _source_without_comments MATCHES "axtp::stream::" OR
-            _source_without_comments MATCHES "axtp::StreamPayload")
-        list(APPEND _violations "${_relative_source_file} must use NearCast encoded-media DTOs instead of cpp-runtime media types")
+    if(_source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"](axtp_[A-Za-z0-9_]+\\.(h|hpp)|core/(protocol|runtime|support)/|json_rpc/|profiles/|sdk/|stream/|transports/)" OR
+            _source_without_comments MATCHES "axtp::")
+        list(APPEND _violations "${_relative_source_file} must use Axent contracts instead of cpp-runtime APIs")
     endif()
 endforeach()
 
@@ -172,14 +188,9 @@ foreach(_source_file IN LISTS _test_source_files)
 
     file(READ "${_source_file}" _source_text)
     _strip_cpp_comments("${_source_text}" _source_without_comments)
-    if(_source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"]profiles/media/" OR
-            _source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"]stream/")
-        list(APPEND _violations "${_relative_source_file} must not include cpp-runtime media/Host stream headers")
-    endif()
-    if(_source_without_comments MATCHES "axtp::mediahost::" OR
-            _source_without_comments MATCHES "axtp::stream::" OR
-            _source_without_comments MATCHES "axtp::StreamPayload")
-        list(APPEND _violations "${_relative_source_file} must test NearCast encoded-media DTOs instead of cpp-runtime media types")
+    if(_source_without_comments MATCHES "#[ \t]*include[ \t]*[<\"](axtp_[A-Za-z0-9_]+\\.(h|hpp)|core/(protocol|runtime|support)/|json_rpc/|profiles/|sdk/|stream/|transports/)" OR
+            _source_without_comments MATCHES "axtp::")
+        list(APPEND _violations "${_relative_source_file} must test Axent contracts instead of cpp-runtime APIs")
     endif()
 endforeach()
 

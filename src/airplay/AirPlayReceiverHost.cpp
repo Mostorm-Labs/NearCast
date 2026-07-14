@@ -2,7 +2,7 @@
 
 #include "CastSourceCoordinator.h"
 #include "Log.h"
-#include "core/protocol/generated/axtp_ids_generated.h"
+#include "axent/control/control_contract.hpp"
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
 #include "airplay/uxplay_runtime.h"
@@ -27,6 +27,11 @@ const wchar_t* EnabledText(bool enabled)
 const wchar_t* SetText(const std::wstring& value)
 {
     return value.empty() ? L"not-set" : L"set";
+}
+
+constexpr std::uint16_t AxentStatusCode(axent::control::ControlStatus status) noexcept
+{
+    return static_cast<std::uint16_t>(status.code);
 }
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
@@ -655,7 +660,7 @@ nlohmann::json AirPlayReceiverHost::SetWindowStateFromControl(nlohmann::json par
     if (!params.is_object() || !params.contains("alwaysOnTop") || !params["alwaysOnTop"].is_boolean()) {
         return {
             {"accepted", false},
-            {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::InvalidArgument)},
+            {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
             {"reason", "alwaysOnTop must be a boolean; true raises the AirPlay render window once"},
         };
     }
@@ -685,8 +690,9 @@ nlohmann::json AirPlayReceiverHost::SetWindowStateFromControl(nlohmann::json par
         {"accepted", SUCCEEDED(hr)},
         {"source", "airplay"},
         {"action", requestRaise ? "raise-once" : "none"},
-        {"statusCode", SUCCEEDED(hr) ? static_cast<std::uint16_t>(axtp::ErrorCode::Success)
-            : static_cast<std::uint16_t>(axtp::ErrorCode::Unavailable)},
+        {"statusCode", SUCCEEDED(hr)
+            ? AxentStatusCode(axent::control::ControlStatus::success())
+            : AxentStatusCode(axent::control::ControlStatus::unavailable())},
         {"hresult", SUCCEEDED(hr) ? 0 : static_cast<unsigned int>(hr)},
         {"hasWindow", casting},
         {"visible", casting},
@@ -699,7 +705,7 @@ nlohmann::json AirPlayReceiverHost::SetWindowStateFromControl(nlohmann::json par
     return {
         {"accepted", false},
         {"source", "airplay"},
-        {"statusCode", static_cast<std::uint16_t>(axtp::ErrorCode::NotSupported)},
+        {"statusCode", AxentStatusCode(axent::control::ControlStatus::not_supported())},
         {"notApplicable", true},
         {"hasWindow", false},
         {"visible", false},

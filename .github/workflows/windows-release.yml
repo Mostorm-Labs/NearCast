@@ -162,24 +162,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: control-plane-ws-debugger/package-lock.json
 
       - name: Setup Rust
         if: steps.resolve_debugger.outputs.should-build == 'true'
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Tauri Cargo
-        if: steps.resolve_debugger.outputs.should-build == 'true'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            control-plane-ws-debugger/src-tauri/target
-          key: tauri-cargo-${{ runner.os }}-${{ hashFiles('control-plane-ws-debugger/src-tauri/Cargo.lock') }}
-          restore-keys: |
-            tauri-cargo-${{ runner.os }}-
 
       - name: Checkout build submodules
         run: |
@@ -214,13 +200,6 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           .\scripts\Test-AxtpDependencyBoundary.ps1
-
-      - name: Cache AirPlay dependencies
-        if: env.NEARCAST_AIRPLAY_DEPS_SHA256 != ''
-        uses: actions/cache@v4
-        with:
-          path: third_party/prebuilt/airplay
-          key: nearcast-airplay-deps-${{ runner.os }}-${{ env.NEARCAST_AIRPLAY_DEPS_SHA256 }}
 
       - name: Restore AirPlay dependencies
         run: |

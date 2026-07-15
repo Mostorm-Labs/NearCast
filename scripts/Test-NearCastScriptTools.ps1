@@ -115,3 +115,4 @@ exit /b %NEARCAST_SCRIPT_TEST_RUN_EXIT%
 }
 
 Write-Host 'NearCast script tool checks passed.'
+exit 0

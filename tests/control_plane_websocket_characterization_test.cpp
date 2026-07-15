@@ -118,6 +118,15 @@ public:
         }
     }
 
+    bool HasMessageFor(std::chrono::milliseconds timeout)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        condition_.wait_for(lock, timeout, [this] {
+            return !messages_.empty() || closed_;
+        });
+        return !messages_.empty();
+    }
+
     void WaitForClose()
     {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -450,12 +459,15 @@ int main()
         WebSocketProbe passive(port);
         passive.Start();
         RequireHello(passive);
-        RequireHello(reconnected);
+        Require(!reconnected.HasMessageFor(250ms),
+                "Existing client received another client's Hello");
         const std::string sharedSid = Identify(passive, 0x1234567AU);
-        const Json broadcastIdentified = reconnected.TakeMessage("broadcast Identified");
-        Require(broadcastIdentified.at("op") == 3, "Broadcast Identified op changed");
-        Require(broadcastIdentified.at("sid") == sharedSid,
-                "Multi-client Identify no longer shares the active sid");
+        Require(sharedSid == secondSid,
+                "Additional client did not join the active shared sid");
+        Require(!passive.HasMessageFor(250ms),
+                "Identify produced more than one Identified response");
+        Require(!reconnected.HasMessageFor(250ms),
+                "Existing client received another client's Identified response");
 
         controlPlane.QueueEvent(
             nearcast::control::kCastSessionIncoming,

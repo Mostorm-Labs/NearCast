@@ -2,7 +2,8 @@
 param(
     [string]$OutputRoot = "dist",
     [string]$PackageName = "NearCast-script-tools",
-    [string]$ControlPlaneDebuggerExePath = ""
+    [string]$ControlPlaneDebuggerExePath = "",
+    [string]$AxtpctlExePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,6 +50,11 @@ if ([string]::IsNullOrWhiteSpace($ControlPlaneDebuggerExePath)) {
 }
 $ControlPlaneDebuggerExePath = Resolve-FullPath $ControlPlaneDebuggerExePath
 
+if ([string]::IsNullOrWhiteSpace($AxtpctlExePath)) {
+    $AxtpctlExePath = Join-Path $repoRoot "build\script-tools\Release\axtpctl.exe"
+}
+$AxtpctlExePath = Resolve-FullPath $AxtpctlExePath
+
 if (Test-Path -LiteralPath $toolsRoot) {
     Remove-Item -LiteralPath $toolsRoot -Recurse -Force
 }
@@ -58,12 +64,17 @@ New-Item -ItemType Directory -Force -Path $outputRootFull | Out-Null
 foreach ($file in @(
     "Install-NearCast.bat",
     "Install-NearCast.ps1",
+    "InstallRun-NearCast.bat",
+    "InstallRun-NearCast.ps1",
     "Install-NearCastMsi.ps1",
     "Install-LatestNearCast.ps1",
     "Run-NearCast.bat",
     "Run-nearcast-Diagnostics.ps1",
     "Stop-NearCast.bat",
-    "Stop-NearCast.ps1"
+    "Stop-NearCast.ps1",
+    "Restart-NearCast.bat",
+    "Restart-NearCast.ps1",
+    "Test-NearCastScriptTools.ps1"
 )) {
     Copy-RequiredFile -Source (Join-Path $repoRoot "scripts\$file") -Destination (Join-Path $toolsRoot $file)
 }
@@ -72,6 +83,11 @@ Copy-RequiredFile `
     -Source $ControlPlaneDebuggerExePath `
     -Destination (Join-Path $toolsRoot "NearCast ControlPlane WS Debugger.exe") `
     -DisplayName "NearCast ControlPlane WS Debugger Tauri release exe"
+
+Copy-RequiredFile `
+    -Source $AxtpctlExePath `
+    -Destination (Join-Path $toolsRoot "axtpctl.exe") `
+    -DisplayName "Axent axtpctl CLI"
 
 $readme = @'
 NearCast script tools
@@ -86,6 +102,7 @@ be run directly:
   Install-NearCast.bat -latest
   Install-NearCast.bat -version 0.1.52
   Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi
+  InstallRun-NearCast.bat -latest -- --airplay-name "Room"
 
   Run-NearCast.bat -r
   Run-NearCast.bat -d
@@ -93,6 +110,10 @@ be run directly:
 
   Stop-NearCast.bat
   Stop-NearCast.bat -DryRun
+  Restart-NearCast.bat --airplay-name "Room"
+
+  axtpctl.exe --help
+  axtpctl.exe -t mock ping
 
   "NearCast ControlPlane WS Debugger.exe"
 
@@ -165,6 +186,27 @@ first close `nearcast.exe`, then quietly uninstall the installed copy through
 MSI ProductCode, and finally install the requested MSI.
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "Install-NearCast-USAGE.md") -Value $installUsage
+
+$installRunUsage = @'
+# NearCast install-and-run tool
+
+`InstallRun-NearCast.bat` installs a package and starts NearCast only when the
+installation succeeds. It waits for the installer and the launcher's startup
+diagnostics, but it does not wait for `nearcast.exe` to exit.
+
+```bat
+InstallRun-NearCast.bat -latest -- --airplay-name "Room"
+InstallRun-NearCast.bat -latest -Elevate --airplay-name "Room"
+InstallRun-NearCast.bat -local .\NearCast-0.1.71-windows-x64.msi -- --source hid
+```
+
+Use `--` to separate installer options from NearCast options. For convenience,
+the first `--xxx`, `-r`, `-d`, or `-path` also starts the NearCast argument
+section. `-InstallDir` becomes the launch `-path` unless an explicit Run
+`-path` is supplied. `-list` is intentionally rejected because it does not
+install a runnable version.
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "InstallRun-NearCast-USAGE.md") -Value $installRunUsage
 
 $runUsage = @'
 # NearCast run tool
@@ -276,6 +318,37 @@ Stop-NearCast.bat -TimeoutSeconds 10 -StableMilliseconds 1500
 ```
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "Stop-NearCast-USAGE.md") -Value $stopUsage
+
+$restartUsage = @'
+# NearCast restart tool
+
+`Restart-NearCast.bat` stops all NearCast processes first. If stopping fails,
+it returns the stop exit code and does not start a replacement process.
+
+```bat
+Restart-NearCast.bat
+Restart-NearCast.bat -d --airplay-name "Room"
+Restart-NearCast.bat -r -path "C:\Program Files\NearCast"
+```
+
+With no arguments it starts the release profile. All arguments are passed to
+`Run-NearCast.bat`.
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "Restart-NearCast-USAGE.md") -Value $restartUsage
+
+$axtpctlUsage = @'
+# axtpctl
+
+`axtpctl.exe` is the Axent-owned AXTP command-line tool included for device
+diagnostics and firmware workflows. It is not part of the NearCast product
+installation.
+
+```bat
+axtpctl.exe --help
+axtpctl.exe -t mock ping
+```
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "Axtpctl-USAGE.md") -Value $axtpctlUsage
 
 $controlPlaneUsage = @'
 # NearCast ControlPlane WS Debugger

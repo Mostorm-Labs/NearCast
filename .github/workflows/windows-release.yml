@@ -201,6 +201,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           .\scripts\Test-AxtpDependencyBoundary.ps1
 
+      - name: Check script tools
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\Test-NearCastScriptTools.ps1
+
       - name: Restore AirPlay dependencies
         run: |
           $ErrorActionPreference = "Stop"
@@ -216,6 +221,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           cmake --build build --config Release --parallel
+          cmake --build build --config Release --target nearcast_script_tools_axtpctl --parallel
 
       - name: Test
         run: |
@@ -245,7 +251,8 @@ jobs:
           .\scripts\Package-NearCast-ScriptTools.ps1 `
             -OutputRoot dist `
             -PackageName "NearCast-${{ github.ref_name }}-script-tools" `
-            -ControlPlaneDebuggerExePath "${{ steps.resolve_debugger.outputs.debugger-exe-path }}"
+            -ControlPlaneDebuggerExePath "${{ steps.resolve_debugger.outputs.debugger-exe-path }}" `
+            -AxtpctlExePath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe"
           .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
 
       - name: Check package docs
@@ -261,11 +268,16 @@ jobs:
           foreach ($scriptTool in @(
             "Install-NearCast.bat",
             "Install-NearCast.ps1",
+            "InstallRun-NearCast.bat",
+            "InstallRun-NearCast.ps1",
             "Install-NearCastMsi.ps1",
             "Install-LatestNearCast.ps1",
             "Run-NearCast.bat",
             "Stop-NearCast.bat",
-            "Stop-NearCast.ps1"
+            "Stop-NearCast.ps1",
+            "Restart-NearCast.bat",
+            "Restart-NearCast.ps1",
+            "axtpctl.exe"
           )) {
             if (Test-Path -LiteralPath (Join-Path $packageRoot $scriptTool)) {
               throw "Script tool should not be packaged into NearCast install root: $scriptTool"
@@ -293,11 +305,18 @@ jobs:
             "Run-nearcast-Diagnostics.ps1",
             "Stop-NearCast.bat",
             "Stop-NearCast.ps1",
+            "Restart-NearCast.bat",
+            "Restart-NearCast.ps1",
+            "Test-NearCastScriptTools.ps1",
+            "axtpctl.exe",
             "NearCast ControlPlane WS Debugger.exe",
             "README.txt",
             "Install-NearCast-USAGE.md",
+            "InstallRun-NearCast-USAGE.md",
             "Run-NearCast-USAGE.md",
             "Stop-NearCast-USAGE.md",
+            "Restart-NearCast-USAGE.md",
+            "Axtpctl-USAGE.md",
             "ControlPlane-Ws-Debugger-USAGE.md"
           )) {
             if (-not (Test-Path -LiteralPath (Join-Path $toolsInspectRoot $toolFile) -PathType Leaf)) {

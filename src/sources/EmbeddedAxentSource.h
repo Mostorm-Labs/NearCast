@@ -9,6 +9,7 @@
 
 #include "sources/AxentMediaBridge.h"
 #include "sources/NearCastSource.h"
+#include "airplay/AirPlayOverlayStatus.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -46,6 +47,7 @@ public:
     HRESULT Initialize(const HidAppOptions& options) override;
     void SetSourceCoordinator(CastSourceCoordinator* coordinator) override;
     void SetStatusChangedCallback(StatusChangedCallback callback) override;
+    void SetAirPlayOverlayStatus(AirPlayOverlayStatus status);
     HRESULT ForceStopForPrivacy(std::wstring_view reason) override;
     nlohmann::json StatusSnapshot(bool includeSensitive) const override;
     nlohmann::json PinCodeConfig(bool includeSensitive) const override;
@@ -198,6 +200,7 @@ private:
     axent::TransportDiagnostics lastTransportDiagnostics_;
     MediaCoreStats lastCoreStats_;
     mutable OverlayRates overlayRates_;
+    AirPlayOverlayStatus airPlayOverlayStatus_;
     bool startMediaCore_ = true;
     bool rendererWaitingForVideoStream_ = false;
     std::uint32_t openedVideoStreamId_ = 0;

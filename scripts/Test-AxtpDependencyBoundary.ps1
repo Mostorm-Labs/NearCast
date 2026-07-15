@@ -106,6 +106,19 @@ $cmakeLists = Join-Path $RepoRoot "CMakeLists.txt"
 $gitmodules = Join-Path $RepoRoot ".gitmodules"
 $runNearCast = Join-Path $RepoRoot "scripts/Run-NearCast.bat"
 $mainSource = Join-Path $RepoRoot "src/main.cpp"
+$nearcastAgents = Join-Path $RepoRoot "AGENTS.md"
+$nearcastBoundaries = Join-Path $RepoRoot "docs/architecture/LAYER_BOUNDARIES.md"
+$nearcastReadme = Join-Path $RepoRoot "README.md"
+
+foreach ($requiredDoc in @($nearcastAgents, $nearcastBoundaries, $nearcastReadme)) {
+    if (-not (Test-Path -LiteralPath $requiredDoc -PathType Leaf)) {
+        throw "NearCast layer-boundary entry document is missing: $requiredDoc"
+    }
+}
+Assert-FileContains -Path $nearcastAgents -Pattern 'docs/architecture/LAYER_BOUNDARIES\.md' `
+    -Message "NearCast AGENTS.md must point to the layer-boundary document."
+Assert-FileContains -Path $nearcastReadme -Pattern 'docs/architecture/LAYER_BOUNDARIES\.md' `
+    -Message "NearCast README must link the layer-boundary document."
 
 Assert-FileContains `
     -Path $cmakeLists `

@@ -1,0 +1,117 @@
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$scriptDir = $PSScriptRoot
+
+foreach ($bat in @('Install-NearCast.bat', 'InstallRun-NearCast.bat', 'Restart-NearCast.bat', 'Run-NearCast.bat', 'Stop-NearCast.bat')) {
+    $path = Join-Path $scriptDir $bat
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing script: $bat" }
+    $text = Get-Content -LiteralPath $path -Raw
+    if ($text -match '(?im)^\s*pause\s*$') { throw "Interactive pause remains in $bat" }
+}
+
+$installRun = Get-Content -LiteralPath (Join-Path $scriptDir 'InstallRun-NearCast.ps1') -Raw
+foreach ($needle in @("-local", "-latest", "-version", "-list is not valid", "--", "InstallDir", "Run-NearCast.bat")) {
+    if ($installRun.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        throw "InstallRun helper is missing required behavior: $needle"
+    }
+}
+
+$restart = Get-Content -LiteralPath (Join-Path $scriptDir 'Restart-NearCast.ps1') -Raw
+if ($restart.IndexOf('Stop-NearCast.ps1', [System.StringComparison]::OrdinalIgnoreCase) -lt 0 -or
+    $restart.IndexOf('Run-NearCast.bat', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    throw 'Restart helper does not compose Stop and Run.'
+}
+
+function Assert-LinesEqual {
+    param([string[]]$Actual, [string[]]$Expected, [string]$Name)
+    if (($Actual -join "`n") -ne ($Expected -join "`n")) {
+        throw "$Name mismatch. Expected '$($Expected -join '|')', got '$($Actual -join '|')'."
+    }
+}
+
+$testRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-script-tools-{0}" -f [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
+try {
+    foreach ($file in @('InstallRun-NearCast.bat', 'InstallRun-NearCast.ps1', 'Restart-NearCast.bat', 'Restart-NearCast.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $scriptDir $file) -Destination $testRoot -Force
+    }
+
+    @'
+[CmdletBinding()]
+param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
+Set-Content -LiteralPath $env:NEARCAST_SCRIPT_TEST_INSTALL_LOG -Value $Arguments -Encoding UTF8
+exit [int]$env:NEARCAST_SCRIPT_TEST_INSTALL_EXIT
+'@ | Set-Content -LiteralPath (Join-Path $testRoot 'Install-NearCast.ps1') -Encoding UTF8
+
+    @'
+[CmdletBinding()]
+param()
+exit [int]$env:NEARCAST_SCRIPT_TEST_STOP_EXIT
+'@ | Set-Content -LiteralPath (Join-Path $testRoot 'Stop-NearCast.ps1') -Encoding UTF8
+
+    @'
+@echo off
+setlocal EnableExtensions
+if exist "%NEARCAST_SCRIPT_TEST_RUN_LOG%" del /q "%NEARCAST_SCRIPT_TEST_RUN_LOG%"
+:write
+if "%~1"=="" goto :done
+>>"%NEARCAST_SCRIPT_TEST_RUN_LOG%" echo(%~1
+shift
+goto :write
+:done
+exit /b %NEARCAST_SCRIPT_TEST_RUN_EXIT%
+'@ | Set-Content -LiteralPath (Join-Path $testRoot 'Run-NearCast.bat') -Encoding ASCII
+
+    $env:NEARCAST_SCRIPT_TEST_INSTALL_LOG = Join-Path $testRoot 'install.args'
+    $env:NEARCAST_SCRIPT_TEST_RUN_LOG = Join-Path $testRoot 'run.args'
+    $env:NEARCAST_SCRIPT_TEST_INSTALL_EXIT = '0'
+    $env:NEARCAST_SCRIPT_TEST_RUN_EXIT = '0'
+    $env:NEARCAST_SCRIPT_TEST_STOP_EXIT = '0'
+
+    Push-Location $testRoot
+    try {
+        & cmd.exe /d /c 'InstallRun-NearCast.bat -latest -InstallDir "C:\NearCast Test" -Elevate -- --airplay-name "Room A"' *> $null
+        if ($LASTEXITCODE -ne 0) { throw "InstallRun success case returned $LASTEXITCODE." }
+        Assert-LinesEqual (Get-Content $env:NEARCAST_SCRIPT_TEST_RUN_LOG) @('-r', '-path', 'C:\NearCast Test', '--airplay-name', 'Room A') 'InstallRun mapped path'
+
+        & cmd.exe /d /c 'InstallRun-NearCast.bat -latest -InstallDir C:\Install -- -d -path C:\Explicit --source hid' *> $null
+        if ($LASTEXITCODE -ne 0) { throw "InstallRun explicit path case returned $LASTEXITCODE." }
+        Assert-LinesEqual (Get-Content $env:NEARCAST_SCRIPT_TEST_RUN_LOG) @('-d', '-path', 'C:\Explicit', '--source', 'hid') 'InstallRun explicit path'
+
+        $env:NEARCAST_SCRIPT_TEST_INSTALL_EXIT = '7'
+        Remove-Item -LiteralPath $env:NEARCAST_SCRIPT_TEST_RUN_LOG -Force -ErrorAction SilentlyContinue
+        & cmd.exe /d /c 'InstallRun-NearCast.bat -latest -- --airplay-name Room' *> $null
+        if ($LASTEXITCODE -ne 7 -or (Test-Path -LiteralPath $env:NEARCAST_SCRIPT_TEST_RUN_LOG)) {
+            throw 'InstallRun did not preserve the install failure exit code or incorrectly started NearCast.'
+        }
+
+        $env:NEARCAST_SCRIPT_TEST_INSTALL_EXIT = '0'
+        & cmd.exe /d /c 'Restart-NearCast.bat' *> $null
+        if ($LASTEXITCODE -ne 0) { throw "Restart success case returned $LASTEXITCODE." }
+        Assert-LinesEqual (Get-Content $env:NEARCAST_SCRIPT_TEST_RUN_LOG) @('-r') 'Restart default mode'
+
+        $env:NEARCAST_SCRIPT_TEST_STOP_EXIT = '9'
+        Remove-Item -LiteralPath $env:NEARCAST_SCRIPT_TEST_RUN_LOG -Force -ErrorAction SilentlyContinue
+        & cmd.exe /d /c 'Restart-NearCast.bat --airplay-name Room' *> $null
+        if ($LASTEXITCODE -ne 9 -or (Test-Path -LiteralPath $env:NEARCAST_SCRIPT_TEST_RUN_LOG)) {
+            throw 'Restart did not preserve the stop failure exit code or incorrectly started NearCast.'
+        }
+    } finally {
+        Pop-Location
+    }
+} finally {
+    foreach ($name in @(
+        'NEARCAST_SCRIPT_TEST_INSTALL_LOG',
+        'NEARCAST_SCRIPT_TEST_RUN_LOG',
+        'NEARCAST_SCRIPT_TEST_INSTALL_EXIT',
+        'NEARCAST_SCRIPT_TEST_RUN_EXIT',
+        'NEARCAST_SCRIPT_TEST_STOP_EXIT'
+    )) {
+        Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+    }
+    Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host 'NearCast script tool checks passed.'

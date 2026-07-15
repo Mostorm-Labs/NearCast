@@ -1099,6 +1099,13 @@ void EmbeddedAxentSource::SetStatusChangedCallback(StatusChangedCallback callbac
     statusChanged_ = std::move(callback);
 }
 
+void EmbeddedAxentSource::SetAirPlayOverlayStatus(AirPlayOverlayStatus status)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    airPlayOverlayStatus_ = std::move(status);
+    UpdateStatsOverlayLocked();
+}
+
 HRESULT EmbeddedAxentSource::ForceStopForPrivacy(std::wstring_view reason)
 {
     std::string reasonText = Narrow(std::wstring(reason));
@@ -3069,6 +3076,7 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
         : std::to_string(videoQueueLimitFrames);
 
     std::ostringstream status;
+    status << FormatAirPlayOverlayText(airPlayOverlayStatus_) << "\n";
     status << "Embedded Axent\n";
     status << "source fps ";
     if (overlayRates_.valid) {

@@ -306,3 +306,20 @@ audbuf q <current>/<cap> d <configured>/<actual> +<backlog> trim <trimDrops>
 
 主要剩余工作是 **生产级 renderer-stage 可观测性**：把现在只在可视 overlay 里看到的
 renderer FPS/present 统计，沉淀到 product logs 和 ControlPlane 中。
+
+## AirPlay status lines in the HID overlay
+
+When the AirPlay receiver is present, the first two lines of the HID stats
+overlay are sourced from the UxPlay `airplay.registrationChanged` event:
+
+```text
+airplay ready port 50123
+mdns    nearcast-ab12 pin 4837
+```
+
+The port is the effective AirPlay service port, and the mDNS value is the name
+successfully returned by Bonjour/DNS-SD (not merely the requested name). The PIN
+is shown only when a valid four-digit code is currently available locally; it is
+`----` while stopped, unavailable, or not authenticated. A failed registration
+reports the receiver phase and hides the PIN without changing the AirPlay wire
+protocol or ControlPlane redaction rules.

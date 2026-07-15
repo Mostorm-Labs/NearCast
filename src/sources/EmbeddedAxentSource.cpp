@@ -492,6 +492,7 @@ axent::AxentHostOptions HostOptionsFromAppOptions(const HidAppOptions& options)
     hostOptions.axtp.enable_audio = options.enableAudio;
     hostOptions.axtp.audio_sample_rate = options.audioSampleRate;
     hostOptions.axtp.audio_channels = options.audioChannels;
+    hostOptions.axtp.video_frame_rate = options.videoFrameRate;
     return hostOptions;
 }
 
@@ -515,6 +516,69 @@ std::optional<std::uint32_t> JsonU32Strict(const nlohmann::json& body, const cha
         }
     }
     return std::nullopt;
+}
+
+nlohmann::json VideoStreamParamsStateJson(const axent::VideoStreamParamsState& state)
+{
+    nlohmann::json result = {
+        {"state", axent::video_stream_params_phase_name(state.phase)},
+        {"phase", axent::video_stream_params_phase_name(state.phase)},
+        {"rollbackApplied", state.rollback_applied},
+        {"changedFields", state.changed_fields},
+    };
+    if (!state.session_id.empty()) {
+        result["sessionId"] = state.session_id;
+    }
+    if (!state.source.empty()) {
+        result["source"] = state.source;
+    }
+    if (state.desired_frame_rate.has_value()) {
+        result["desiredFrameRate"] = *state.desired_frame_rate;
+    }
+    if (state.effective_frame_rate.has_value()) {
+        result["effectiveFrameRate"] = *state.effective_frame_rate;
+    }
+    if (!state.stream_profile.empty()) {
+        result["streamProfile"] = state.stream_profile;
+    }
+    if (!state.reconfigure_id.empty()) {
+        result["reconfigureId"] = state.reconfigure_id;
+    }
+    if (state.previous_stream_id.has_value()) {
+        result["previousStreamId"] = *state.previous_stream_id;
+    }
+    if (state.active_stream_id.has_value()) {
+        result["activeStreamId"] = *state.active_stream_id;
+    }
+    if (state.last_error.has_value()) {
+        result["lastError"] = {
+            {"code", state.last_error->code},
+            {"message", state.last_error->message},
+        };
+    }
+    return result;
+}
+
+nlohmann::json VideoStreamParamsResultJson(const axent::VideoStreamParamsResult& result)
+{
+    nlohmann::json body = {
+        {"accepted", result.accepted},
+        {"state", axent::video_stream_params_state_name(result.state.state)},
+        {"sourceVideo", VideoStreamParamsStateJson(result.state)},
+    };
+    if (!result.state.session_id.empty()) {
+        body["sessionId"] = result.state.session_id;
+    }
+    if (!result.state.reconfigure_id.empty()) {
+        body["reconfigureId"] = result.state.reconfigure_id;
+    }
+    if (result.state.previous_stream_id.has_value()) {
+        body["previousStreamId"] = *result.state.previous_stream_id;
+    }
+    if (result.state.active_stream_id.has_value()) {
+        body["activeStreamId"] = *result.state.active_stream_id;
+    }
+    return body;
 }
 
 } // namespace
@@ -1053,6 +1117,9 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
 
             axent::AxentHostOptions hostOptions =
                 hostOptionsOverride_.has_value() ? *hostOptionsOverride_ : HostOptionsFromAppOptions(options);
+            if (options.videoFrameRate.has_value()) {
+                hostOptions.axtp.video_frame_rate = options.videoFrameRate;
+            }
             activeHostOptions_ = hostOptions;
             if (!host_.start(hostOptions)) {
                 stopping_ = true;
@@ -1233,6 +1300,131 @@ nlohmann::json EmbeddedAxentSource::SetRenderFpsFromControl(nlohmann::json param
         std::to_string(previous) + " targetRenderFps=" + std::to_string(*fps));
     NotifyStatusChanged(std::move(callback));
     return response;
+}
+
+nlohmann::json EmbeddedAxentSource::SetVideoStreamParamsFromControl(nlohmann::json params)
+{
+    constexpr std::uint32_t kMediaBitrateUnsupported = 0x0806;
+    if (!params.is_object()) {
+        return {
+            {"accepted", false},
+            {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
+            {"reason", "params must be an object"},
+        };
+    }
+
+    if (params.contains("bitrateKbps")) {
+        return {
+            {"accepted", false},
+            {"statusCode", kMediaBitrateUnsupported},
+            {"reason", "bitrateKbps is not supported by this NearCast release"},
+        };
+    }
+
+    bool resetFrameRate = false;
+    if (params.contains("resetFields")) {
+        if (!params["resetFields"].is_array()) {
+            return {
+                {"accepted", false},
+                {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
+                {"reason", "resetFields must be an array of field names"},
+            };
+        }
+        for (const auto& field : params["resetFields"]) {
+            if (!field.is_string()) {
+                return {
+                    {"accepted", false},
+                    {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
+                    {"reason", "resetFields entries must be strings"},
+                };
+            }
+            const std::string name = field.get<std::string>();
+            if (name == "bitrateKbps") {
+                return {
+                    {"accepted", false},
+                    {"statusCode", kMediaBitrateUnsupported},
+                    {"reason", "bitrateKbps is not supported by this NearCast release"},
+                };
+            }
+            if (name != "frameRate") {
+                return {
+                    {"accepted", false},
+                    {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
+                    {"reason", "resetFields only supports frameRate"},
+                };
+            }
+            resetFrameRate = true;
+        }
+    }
+
+    std::optional<std::uint32_t> frameRate;
+    if (params.contains("frameRate")) {
+        frameRate = JsonU32Strict(params, "frameRate");
+        if (!frameRate.has_value() || *frameRate == 0) {
+            return {
+                {"accepted", false},
+                {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
+                {"reason", "frameRate must be an integer in range 1..4294967295"},
+            };
+        }
+    }
+    if (frameRate.has_value() && resetFrameRate) {
+        return {
+            {"accepted", false},
+            {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
+            {"reason", "frameRate cannot be set and reset in the same request"},
+        };
+    }
+    if (!frameRate.has_value() && !resetFrameRate) {
+        return {
+            {"accepted", false},
+            {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_argument())},
+            {"reason", "frameRate or resetFields=[frameRate] is required"},
+        };
+    }
+
+    std::string sessionId;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!LeaseAcquired(lease_)) {
+            return {
+                {"accepted", false},
+                {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_state())},
+                {"reason", "no active HID media session"},
+            };
+        }
+        sessionId = lease_.session_id;
+        if (params.contains("sessionId")) {
+            if (!params["sessionId"].is_string() ||
+                params["sessionId"].get<std::string>() != sessionId) {
+                return {
+                    {"accepted", false},
+                    {"statusCode", AxentStatusCode(axent::control::ControlStatus::invalid_state())},
+                    {"reason", "sessionId does not match the active HID session"},
+                };
+            }
+        }
+    }
+
+    axent::VideoStreamParamsRequest request;
+    request.frame_rate = frameRate;
+    request.reset_frame_rate = resetFrameRate;
+    const axent::VideoStreamParamsResult result =
+        host_.set_video_stream_params(sessionId, request);
+
+    StatusChangedCallback callback;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (lease_.session_id == sessionId) {
+            videoStreamParamsState_ = result.state;
+            callback = statusChanged_;
+        }
+    }
+    NotifyStatusChanged(std::move(callback));
+
+    nlohmann::json body = VideoStreamParamsResultJson(result);
+    body["statusCode"] = result.status_code;
+    return body;
 }
 
 nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json params)
@@ -1501,6 +1693,7 @@ void EmbeddedAxentSource::Shutdown()
     StatusChangedCallback callback;
     std::thread mediaThread;
     axent::MediaStreamSubscriptionPtr lifecycleSubscription;
+    axent::VideoStreamParamsSubscriptionPtr videoParamsSubscription;
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     std::string sessionId;
     bool stopHost = false;
@@ -1524,6 +1717,8 @@ void EmbeddedAxentSource::Shutdown()
         callback = statusChanged_;
         mediaThread = std::move(mediaThread_);
         lifecycleSubscription = std::move(mediaLifecycleSubscription_);
+        videoParamsSubscription = std::move(videoStreamParamsSubscription_);
+        videoStreamParamsState_ = {};
         lifecycleGate = std::move(mediaLifecycleGate_);
         shouldCleanupMedia = true;
         productStopLatch_ = false;
@@ -1539,6 +1734,7 @@ void EmbeddedAxentSource::Shutdown()
     // Axent cancellation joins legacy callbacks. They may need the dispatch
     // mutex to observe this invalidated epoch, so never hold it across release.
     dispatchLock.unlock();
+    videoParamsSubscription.reset();
     if (!sessionId.empty()) {
         host_.release_session(sessionId, "shutdown");
     }
@@ -1875,6 +2071,7 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
     std::unique_lock<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     axent::MediaSubscriptionPtr subscription;
     axent::MediaStreamSubscriptionPtr lifecycleSubscription;
+    axent::VideoStreamParamsSubscriptionPtr videoParamsSubscription;
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     std::unique_ptr<axent::MediaConsumer> consumer;
     std::unique_ptr<MediaCore> mediaCore;
@@ -1894,6 +2091,8 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         }
         subscription = std::move(mediaSubscription_);
         lifecycleSubscription = std::move(mediaLifecycleSubscription_);
+        videoParamsSubscription = std::move(videoStreamParamsSubscription_);
+        videoStreamParamsState_ = {};
         lifecycleGate = std::move(mediaLifecycleGate_);
         consumer = std::move(mediaConsumer_);
         mediaCore = std::move(mediaCore_);
@@ -1924,6 +2123,7 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
     // Cancellation waits for legacy callbacks. Release the dispatch barrier
     // after invalidating the path, before asking Axent to join those callbacks.
     dispatchLock.unlock();
+    videoParamsSubscription.reset();
     if (!sessionId.empty()) {
         host_.release_session(sessionId, reason);
     }
@@ -2069,6 +2269,7 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"supported", true},
         {"source", "hid"},
         {"provider", kProviderName},
+        {"sourceVideo", VideoStreamParamsStateJson(videoStreamParamsState_)},
         {"mode", FlowModeName(coreOptions.flowMode)},
         {"mediaLease", LeaseAcquired(lease_)},
         {"configuredDeliveryMode", MediaDeliveryModeName(options_.mediaDeliveryMode)},
@@ -2375,6 +2576,8 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
     mediaLifecycleTerminalActions_ = 0;
     mediaLifecycleReplacementActions_ = 0;
     mediaLifecycleStaleFrameDrops_ = 0;
+    videoStreamParamsSubscription_.reset();
+    videoStreamParamsState_ = {};
     if (!StartMediaCoreLocked(options)) {
         StopMediaLoopLocked();
         mediaSubscription_.reset();
@@ -2402,6 +2605,7 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
         if (mediaSubscription_) {
             mediaConsumer_.reset();
             StartMediaLifecycleGateLocked(subscriptionOptions);
+            StartVideoStreamParamsSubscriptionLocked();
             if (mediaCore_) {
                 mediaCore_->setStatusText("Embedded Axent session ready. Waiting for media stream...");
             }
@@ -2438,7 +2642,33 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
         mediaCore_->setStatusText("Embedded Axent session ready. Waiting for media stream...");
     }
     StartMediaLifecycleGateLocked(subscriptionOptions);
+    StartVideoStreamParamsSubscriptionLocked();
     return true;
+}
+
+void EmbeddedAxentSource::StartVideoStreamParamsSubscriptionLocked()
+{
+    videoStreamParamsSubscription_.reset();
+    videoStreamParamsState_ = host_.video_stream_params_state(lease_.session_id);
+    const std::string sessionId = lease_.session_id;
+    videoStreamParamsSubscription_ = host_.subscribe_video_stream_params(
+        sessionId,
+        [this, sessionId](const axent::VideoStreamParamsState& state) {
+            StatusChangedCallback callback;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (stopping_ || lease_.session_id != sessionId) {
+                    return;
+                }
+                videoStreamParamsState_ = state;
+                callback = statusChanged_;
+            }
+            NotifyStatusChanged(std::move(callback));
+        });
+    if (!videoStreamParamsSubscription_) {
+        LogUtf8("Embedded Axent video stream parameter state subscription unavailable",
+            Log::LogLevel::Warn);
+    }
 }
 
 void EmbeddedAxentSource::StartMediaLifecycleGateLocked(

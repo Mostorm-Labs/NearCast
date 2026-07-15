@@ -35,6 +35,7 @@ NearCast 把 HID/AXTP 的连接管理交给 `third_party/axent`。Axent 负责�
 ```bat
 .\Run-NearCast.bat -d --hid-av-sync-mode audio-master
 .\Run-NearCast.bat -r --source hid
+.\Run-NearCast.bat -r --source hid --hid-video-frame-rate 15
 .\Run-NearCast.bat -r -path .\build\Release --source hid
 ```
 
@@ -164,11 +165,14 @@ audioOverflowMode=drop-and-summarize
 .\nearcast.exe --hid-catch-up-recovery-buffer-ms 20
 .\nearcast.exe --hid-audio-delay-ms 0
 .\nearcast.exe --hid-audio-delay-ms 250
+.\nearcast.exe --hid-video-frame-rate 15
 ```
 
 `maxVideoFrames=0` 表示默认不使用固定帧数作为主流控，而是按 `maxQueueLatencyMs` 派生一个内部 guard。旧参数 `--hid-catch-up-trigger-ms` 仍可用，但现在只是 `--hid-max-queue-latency-ms` 的兼容别名。
 
 `--hid-audio-delay-ms <0..1000>` 设置 HID 接收端音频播放偏置，默认 `0ms`；运行时也可以通过 ControlPlane `cast.setAudioDelay` 实时调整。
+
+`--hid-video-frame-rate <1..4294967295>` 设置 NT10/source encoder 在 `video.openStream` 中使用的目标帧率，并在 AXTP 重连后的新 session 继续应用。运行时使用 7020 ControlPlane 的 `cast.setVideoStreamParams` 修改或重置；活动视频会由 Axent 只重建视频 stream，音频保持不变。这个参数不同于只限制接收端本地渲染的 `--hid-fps-cap`。
 
 左上角 stats overlay 和 `cast.getFlowControlState` 会暴露队列、catch-up、drop、resync、HID drain、A/V delta、HID plug/iface 稳定性等观测字段。字段含义和异常判断见 [docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md](docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md)。
 

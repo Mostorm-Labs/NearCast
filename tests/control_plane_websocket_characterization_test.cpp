@@ -202,7 +202,7 @@ void RequireHello(WebSocketProbe& client)
         {
             {"sid", ""},
             {"op", 0},
-            {"d", {{"axtpVersion", "0.12.0"}}},
+            {"d", {{"axtpVersion", "0.13.0"}}},
         },
         "Hello");
 }
@@ -252,23 +252,73 @@ nearcast::control::ControlPlaneServices MakeServices(
     nearcast::control::ControlPlane& controlPlane,
     WorkerTrace& workerTrace,
     std::atomic<int>& statusCalls,
-    std::atomic<int>& renameCalls)
+    std::atomic<int>& renameCalls,
+    std::atomic<int>& videoParamsCalls,
+    std::atomic<int>& videoParamsPhase)
 {
     nearcast::control::ControlPlaneServices services;
-    services.getStatus = [&statusCalls, &workerTrace](const Json& params) {
+    services.getStatus = [&statusCalls, &workerTrace, &videoParamsPhase](const Json& params) {
         ++statusCalls;
         Require(params.contains("includeSensitive") && params.at("includeSensitive").is_boolean(),
                 "getStatus params were not preserved");
         workerTrace.ObserveStatusSnapshot();
+        Json body = {
+            {"receiver", {
+                {"role", "receiver"},
+                {"state", "ready"},
+                {"receiverPhase", "idle"},
+            }},
+            {"sampledAt", "2026-07-12T00:00:00Z"},
+        };
+        if (videoParamsPhase.load() != 0) {
+            body["flowControl"] = {
+                {"targetRenderFps", nullptr},
+                {"dropMode", "drop-late"},
+                {"videoQueueFrames", 1},
+                {"lateFrameThresholdMs", nullptr},
+                {"overlayEnabled", false},
+                {"sourceVideo", {
+                    {"sessionId", "hid-session-1"},
+                    {"source", "wireless_cast"},
+                    {"desiredFrameRate", 15},
+                    {"effectiveFrameRate", 30},
+                    {"streamProfile", "media.video"},
+                    {"reconfigureId", "vr-1"},
+                    {"state", "closing"},
+                    {"phase", "closing"},
+                    {"previousStreamId", 4097},
+                    {"rollbackApplied", false},
+                    {"changedFields", Json::array({"frameRate"})},
+                }},
+            };
+        }
+        return nearcast::control::ControlPlaneResult{
+            nearcast::control::ControlStatus::success(),
+            std::move(body),
+        };
+    };
+    services.setVideoStreamParams = [
+        &controlPlane,
+        &videoParamsCalls,
+        &videoParamsPhase](const Json& params) {
+        ++videoParamsCalls;
+        Require(params.at("frameRate") == 15, "frameRate request was not preserved");
+        videoParamsPhase.store(1);
+        controlPlane.NotifyStatusChanged();
         return nearcast::control::ControlPlaneResult{
             nearcast::control::ControlStatus::success(),
             {
-                {"receiver", {
-                    {"role", "receiver"},
-                    {"state", "ready"},
-                    {"receiverPhase", "idle"},
+                {"accepted", true},
+                {"state", "pending"},
+                {"sessionId", "hid-session-1"},
+                {"reconfigureId", "vr-1"},
+                {"previousStreamId", 4097},
+                {"sourceVideo", {
+                    {"sessionId", "hid-session-1"},
+                    {"desiredFrameRate", 15},
+                    {"state", "closing"},
+                    {"phase", "closing"},
                 }},
-                {"sampledAt", "2026-07-12T00:00:00Z"},
             },
         };
     };
@@ -302,13 +352,21 @@ int main()
     try {
         std::atomic<int> statusCalls{0};
         std::atomic<int> renameCalls{0};
+        std::atomic<int> videoParamsCalls{0};
+        std::atomic<int> videoParamsPhase{0};
         nearcast::control::ControlPlane controlPlane;
         WorkerTrace workerTrace;
 
         const HRESULT started = controlPlane.Start(
             0,
             "127.0.0.1",
-            MakeServices(controlPlane, workerTrace, statusCalls, renameCalls));
+            MakeServices(
+                controlPlane,
+                workerTrace,
+                statusCalls,
+                renameCalls,
+                videoParamsCalls,
+                videoParamsPhase));
         Require(SUCCEEDED(started), "ControlPlane failed to start");
         const std::uint16_t port = controlPlane.LocalPort();
         Require(port != 0, "ControlPlane did not expose its ephemeral port");
@@ -402,6 +460,52 @@ int main()
                 "Handler event");
             workerTrace.RequireSerialized();
 
+            first.Send(Request(
+                firstSid,
+                1014,
+                "cast.setVideoStreamParams",
+                {{"frameRate", 15}}));
+            RequireJson(
+                first.TakeMessage("video params pending response"),
+                {
+                    {"sid", firstSid},
+                    {"op", 8},
+                    {"d", {
+                        {"id", 1014},
+                        {"status", {{"ok", true}, {"code", 0}}},
+                        {"result", {
+                            {"accepted", true},
+                            {"state", "pending"},
+                            {"sessionId", "hid-session-1"},
+                            {"reconfigureId", "vr-1"},
+                            {"previousStreamId", 4097},
+                            {"sourceVideo", {
+                                {"sessionId", "hid-session-1"},
+                                {"desiredFrameRate", 15},
+                                {"state", "closing"},
+                                {"phase", "closing"},
+                            }},
+                        }},
+                    }},
+                },
+                "Video params pending response");
+            const Json videoParamsEvent = first.TakeMessage("video params state event");
+            Require(videoParamsEvent.at("sid") == firstSid,
+                    "Video params event used the wrong sid");
+            Require(videoParamsEvent.at("op") == 6,
+                    "Video params event used the wrong op");
+            const Json& videoParamsData = videoParamsEvent.at("d").at("data");
+            Require(videoParamsEvent.at("d").at("event") == "cast.flowControlChanged",
+                    "Video params emitted the wrong event");
+            Require(videoParamsData.at("reason") == "videoStreamReconfigure",
+                    "Video params event omitted its reason");
+            Require(videoParamsData.at("reconfigureId") == "vr-1",
+                    "Video params event omitted its operation id");
+            Require(videoParamsData.at("sourceVideo").at("phase") == "closing",
+                    "Video params event omitted its phase");
+            Require(videoParamsData.at("state").at("sourceVideo").at("desiredFrameRate") == 15,
+                    "Video params event omitted sourceVideo from flow state");
+
             first.Send(Request(firstSid, 1004, "cast.unknown", Json::object()));
             RequireJson(
                 first.TakeMessage("unknown method error"),
@@ -453,8 +557,9 @@ int main()
         Require(reconnectedResponse.at("d").at("status") == Json({{"ok", true}, {"code", 0}}),
                 "Reconnect response status changed");
 
-        Require(statusCalls.load() == 4, "Unexpected getStatus handler call count");
+        Require(statusCalls.load() == 6, "Unexpected getStatus handler call count");
         Require(renameCalls.load() == 2, "Unexpected setAirPlayName handler call count");
+        Require(videoParamsCalls.load() == 1, "Unexpected setVideoStreamParams handler call count");
 
         WebSocketProbe passive(port);
         passive.Start();

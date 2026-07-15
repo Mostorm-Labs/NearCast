@@ -23,6 +23,8 @@ param(
 
     [switch]$SkipCloseNearCast,
 
+    [string]$ResultPath = "",
+
     [ValidateRange(3, 120)]
     [int]$CloseTimeoutSeconds = 20,
 
@@ -1667,7 +1669,11 @@ try {
         }
 
         $logPath = Resolve-FullPath (Join-Path $resolvedDownloadDir "nearcast-install-$versionForFiles.log")
-        $resultPath = Resolve-FullPath (Join-Path $resolvedDownloadDir "nearcast-install-$versionForFiles.result.json")
+        if ([string]::IsNullOrWhiteSpace($ResultPath)) {
+            $resultPath = Resolve-FullPath (Join-Path $resolvedDownloadDir "nearcast-install-$versionForFiles.result.json")
+        } else {
+            $resultPath = Resolve-FullPath $ResultPath
+        }
 
         $result.source = [string]$package.source
         $result.version = $versionForFiles

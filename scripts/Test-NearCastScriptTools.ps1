@@ -18,6 +18,11 @@ foreach ($needle in @("-local", "-latest", "-version", "-list is not valid", "--
     }
 }
 
+$latestInstaller = Get-Command (Join-Path $scriptDir 'Install-LatestNearCast.ps1')
+if (-not $latestInstaller.Parameters.ContainsKey('ResultPath')) {
+    throw 'Install-LatestNearCast.ps1 must accept ResultPath for InstallRun result propagation.'
+}
+
 $restart = Get-Content -LiteralPath (Join-Path $scriptDir 'Restart-NearCast.ps1') -Raw
 if ($restart.IndexOf('Stop-NearCast.ps1', [System.StringComparison]::OrdinalIgnoreCase) -lt 0 -or
     $restart.IndexOf('Run-NearCast.bat', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {

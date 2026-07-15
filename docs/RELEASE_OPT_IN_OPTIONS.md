@@ -166,6 +166,20 @@ ControlPlane 兼容基线是 `v0.1.65` tag 和已安装 v0.1.65 运行态行为�
 
 `0` 表示 uncapped。接受范围是 `0..240`。这个参数限制的是 HID 接收端 present 速度，不会强制发送端上传帧率。运行时也可以通过 `cast.setRenderFps` 修改同一个 cap，无需重启 NearCast。
 
+### 6.1 HID source encoder 帧率
+
+```powershell
+.\nearcast.exe --hid-video-frame-rate 15
+```
+
+`--hid-video-frame-rate <1..4294967295>` 进入 NT10/source encoder 的 `video.openStream.frameRate`，首次投屏和 AXTP 拔插重连后的新 session 都会应用。`0`、缺失值、负数、非数字和溢出值会使启动失败。运行中可以通过 7020 ControlPlane 调用 `cast.setVideoStreamParams`：
+
+```json
+{"frameRate": 15}
+```
+
+恢复 source/profile 默认值使用 `{"resetFields":["frameRate"]}`。活动视频会先 close 并等待 terminal，再以新参数 open；音频不重启。本选项与 `--hid-fps-cap` / `cast.setRenderFps` 的接收端 renderer cap 无关。
+
 ## 7. HID 音频 Delay
 
 ```powershell

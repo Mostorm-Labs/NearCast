@@ -50,6 +50,7 @@ int main()
     int setNameCalls = 0;
     int stopCalls = 0;
     int setRenderFpsCalls = 0;
+    int setVideoStreamParamsCalls = 0;
     int setFlowPolicyCalls = 0;
     int setAudioDelayCalls = 0;
     int setWindowStateCalls = 0;
@@ -173,6 +174,26 @@ int main()
             },
         };
     };
+    services.setVideoStreamParams = [&](const nlohmann::json& params) {
+        ++setVideoStreamParamsCalls;
+        assert(params.at("frameRate") == 15);
+        return nearcast::control::ControlPlaneResult{
+            ControlStatus::success(),
+            {
+                {"accepted", true},
+                {"state", "pending"},
+                {"sessionId", "hid-session-1"},
+                {"reconfigureId", "vr-1"},
+                {"previousStreamId", 4097},
+                {"sourceVideo", {
+                    {"sessionId", "hid-session-1"},
+                    {"desiredFrameRate", 15},
+                    {"state", "closing"},
+                    {"phase", "closing"},
+                }},
+            },
+        };
+    };
     services.setFlowPolicy = [&](const nlohmann::json& params) {
         ++setFlowPolicyCalls;
         assert(params.at("mode") == "realtime");
@@ -250,6 +271,7 @@ int main()
     }
     assert(nearcast::control::kCastGetStatusRoute.protocolId == 0x1612);
     assert(nearcast::control::kCastSetAudioDelayRoute.protocolId == 0x1613);
+    assert(nearcast::control::kCastSetVideoStreamParamsRoute.protocolId == 0x1614);
     assert(nearcast::control::kCastSubscribeEventsRoute.protocolId == 0x7F23);
     assert(nearcast::control::kCastSubscribeEventsRoute.allowPrivate);
     assert(std::none_of(
@@ -391,12 +413,24 @@ int main()
     assert(Body(flowPolicy).at("mode") == "realtime");
     assert(Body(flowPolicy).at("maxQueueLatencyMs") == 500);
 
+    auto videoParams = Dispatch(
+        bindings,
+        nearcast::control::kCastSetVideoStreamParams,
+        "cast.setVideoStreamParams",
+        R"({"frameRate":15})");
+    assert(videoParams.status == ControlStatus::success());
+    assert(Body(videoParams).at("accepted") == true);
+    assert(Body(videoParams).at("state") == "pending");
+    assert(Body(videoParams).at("reconfigureId") == "vr-1");
+    assert(Body(videoParams).at("sourceVideo").at("desiredFrameRate") == 15);
+
     assert(statusCalls == 2);
     assert(sessionCalls == 1);
     assert(pinCalls == 1);
     assert(setNameCalls == 2);
     assert(stopCalls == 1);
     assert(setRenderFpsCalls == 1);
+    assert(setVideoStreamParamsCalls == 1);
     assert(setFlowPolicyCalls == 1);
     assert(setAudioDelayCalls == 1);
     assert(setWindowStateCalls == 1);

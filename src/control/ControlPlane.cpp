@@ -332,6 +332,9 @@ std::vector<ControlPlaneMethodBinding> BuildControlPlaneMethodBindings(ControlPl
     bindings.push_back(BindService(kCastGetStatusRoute, std::move(services.getStatus)));
     bindings.push_back(BindService(kCastSetAudioDelayRoute, std::move(services.setAudioDelay)));
     bindings.push_back(BindService(
+        kCastSetVideoStreamParamsRoute,
+        std::move(services.setVideoStreamParams)));
+    bindings.push_back(BindService(
         kCastSubscribeEventsRoute,
         [](const nlohmann::json&) {
             return ControlPlaneResult{
@@ -631,14 +634,24 @@ struct ControlPlane::Impl {
                 });
         }
         if (!activeProtocolChanged &&
-            ComparableFields(previousFlow, {"targetRenderFps", "dropMode", "lateFrameThresholdMs", "overlayEnabled", "mode", "maxQueueLatencyMs", "videoQueueLimitFrames"}) !=
-                ComparableFields(currentFlow, {"targetRenderFps", "dropMode", "lateFrameThresholdMs", "overlayEnabled", "mode", "maxQueueLatencyMs", "videoQueueLimitFrames"})) {
-            SendEvent(
-                kCastFlowControlChanged,
-                {
-                    {"changedFields", ChangedFields(previousFlow, currentFlow, {"targetRenderFps", "dropMode", "videoQueueFrames", "lateFrameThresholdMs", "overlayEnabled"})},
-                    {"state", currentFlow},
-                });
+            ComparableFields(previousFlow, {"targetRenderFps", "dropMode", "lateFrameThresholdMs", "overlayEnabled", "mode", "maxQueueLatencyMs", "videoQueueLimitFrames", "sourceVideo"}) !=
+                ComparableFields(currentFlow, {"targetRenderFps", "dropMode", "lateFrameThresholdMs", "overlayEnabled", "mode", "maxQueueLatencyMs", "videoQueueLimitFrames", "sourceVideo"})) {
+            const bool sourceVideoChanged =
+                Section(previousFlow, "sourceVideo") != Section(currentFlow, "sourceVideo");
+            nlohmann::json data = {
+                {"changedFields", ChangedFields(previousFlow, currentFlow, {"targetRenderFps", "dropMode", "videoQueueFrames", "lateFrameThresholdMs", "overlayEnabled", "sourceVideo"})},
+                {"state", currentFlow},
+            };
+            if (sourceVideoChanged) {
+                const nlohmann::json sourceVideo = Section(currentFlow, "sourceVideo");
+                data["reason"] = "videoStreamReconfigure";
+                data["sourceVideo"] = sourceVideo;
+                const std::string reconfigureId = JsonString(sourceVideo, "reconfigureId", "");
+                if (!reconfigureId.empty()) {
+                    data["reconfigureId"] = reconfigureId;
+                }
+            }
+            SendEvent(kCastFlowControlChanged, std::move(data));
         }
     }
 

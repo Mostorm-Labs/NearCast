@@ -7,6 +7,7 @@
 #endif
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "airplay/AirPlayOptions.h"
@@ -82,6 +83,7 @@ struct HidAppOptions {
     UINT32 audioChannels = 1;
     UINT32 audioDelayMs = 0;
     UINT32 renderFpsCap = 0;
+    std::optional<UINT32> videoFrameRate;
     HidSilentAudioPolicy silentAudioPolicy = HidSilentAudioPolicy::Observe;
     HidAvSyncMode avSyncMode = HidAvSyncMode::Independent;
     bool enableVideo = true;

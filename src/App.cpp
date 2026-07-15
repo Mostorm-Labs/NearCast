@@ -1150,7 +1150,16 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             hidSource_->SetStatusChangedCallback(notifyControl);
         }
         if (airPlayHost_) {
-            airPlayHost_->SetStatusChangedCallback(notifyControl);
+            auto publishAirPlayOverlay = [this, notifyControl]() {
+                if (airPlayHost_ && hidSource_) {
+                    auto* embedded = dynamic_cast<nearcast::sources::EmbeddedAxentSource*>(hidSource_.get());
+                    if (embedded != nullptr) {
+                        embedded->SetAirPlayOverlayStatus(airPlayHost_->OverlayStatusSnapshot());
+                    }
+                }
+                notifyControl();
+            };
+            airPlayHost_->SetStatusChangedCallback(publishAirPlayOverlay);
             airPlayHost_->SetControlEventCallback([this](std::wstring_view eventName, nlohmann::json data) {
                 if (!controlPlane_) {
                     return;
@@ -1169,6 +1178,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 }
                 controlPlane_->QueueEvent(eventId, std::move(data));
             });
+            publishAirPlayOverlay();
         }
 
         auto activeSource = [this]() {
@@ -1768,6 +1778,10 @@ void App::Shutdown()
         Log::Write(L"Stopping Cast ControlPlane.");
         controlPlane_->Stop();
         controlPlane_.reset();
+    }
+    if (airPlayHost_) {
+        airPlayHost_->SetStatusChangedCallback({});
+        airPlayHost_->SetControlEventCallback({});
     }
     if (hidSource_) {
         Log::Write(L"Stopping HID source runtime host.");

@@ -60,6 +60,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           .\scripts\Test-AxtpDependencyBoundary.ps1
 
+      - name: Check script tools
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\Test-NearCastScriptTools.ps1
+
       - name: Restore AirPlay dependencies
         run: |
           $ErrorActionPreference = "Stop"
@@ -75,6 +80,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           cmake --build build --config Release --parallel
+          cmake --build build --config Release --target nearcast_script_tools_axtpctl --parallel
 
       - name: Test
         run: |

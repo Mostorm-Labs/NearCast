@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "airplay/AirPlayOverlayStatus.h"
 #include "airplay/AirPlayOptions.h"
 
 class CastSourceCoordinator;
@@ -35,6 +36,7 @@ public:
     void SetStatusChangedCallback(StatusChangedCallback callback);
     void SetControlEventCallback(ControlEventCallback callback);
     HRESULT ForceStopForPrivacy(std::wstring_view reason);
+    AirPlayOverlayStatus OverlayStatusSnapshot() const;
     nlohmann::json StatusSnapshot(bool includeSensitive) const;
     nlohmann::json PinCodeConfig(bool includeSensitive) const;
     nlohmann::json FlowControlState() const;
@@ -77,6 +79,10 @@ private:
     std::wstring sessionId_;
     std::wstring sourceName_;
     std::wstring currentPinCode_;
+    std::string registrationState_ = "stopped";
+    std::string registeredServiceName_;
+    std::uint16_t registeredServicePort_ = 0;
+    int registrationErrorCode_ = 0;
     bool pinVisible_ = false;
     bool pinRequired_ = true;
     bool audioMuted_ = true;

@@ -60,13 +60,6 @@ jobs:
           $ErrorActionPreference = "Stop"
           .\scripts\Test-AxtpDependencyBoundary.ps1
 
-      - name: Cache AirPlay dependencies
-        if: env.NEARCAST_AIRPLAY_DEPS_SHA256 != ''
-        uses: actions/cache@v4
-        with:
-          path: third_party/prebuilt/airplay
-          key: nearcast-airplay-deps-${{ runner.os }}-${{ env.NEARCAST_AIRPLAY_DEPS_SHA256 }}
-
       - name: Restore AirPlay dependencies
         run: |
           $ErrorActionPreference = "Stop"
@@ -122,6 +115,7 @@ jobs:
           git diff --check
 
       - name: Upload Artifact
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: NearCast-windows-x64-Release
@@ -130,4 +124,4 @@ jobs:
             dist/NearCast-windows-x64-Release.zip.sha256
             dist/NearCast-windows-x64-Release-symbols.zip
             dist/NearCast-windows-x64-Release-symbols.zip.sha256
-          retention-days: 14
+          retention-days: 3

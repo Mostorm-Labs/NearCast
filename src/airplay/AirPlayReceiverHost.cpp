@@ -34,7 +34,6 @@ constexpr std::uint16_t AxentStatusCode(axent::control::ControlStatus status) no
     return static_cast<std::uint16_t>(status.code);
 }
 
-#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
 bool IsFourDigitCode(const std::wstring& value)
 {
     if (value.size() != 4) {
@@ -47,7 +46,6 @@ bool IsFourDigitCode(const std::wstring& value)
     }
     return true;
 }
-#endif
 
 std::string WideToUtf8(const std::wstring& value)
 {
@@ -162,12 +160,17 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
         options_.tracePackets ? L"true" : L"false");
 
     runtime_ = std::make_unique<UxPlayRuntime>();
+    registrationState_ = "registering";
+    registeredServiceName_.clear();
+    registeredServicePort_ = 0;
+    registrationErrorCode_ = 0;
     const HRESULT startHr = runtime_->Start(runtimeOptions);
     if (FAILED(startHr)) {
         Log::Write(L"UxPlayRuntime::Start failed: 0x%08X.", static_cast<unsigned int>(startHr));
         runtime_.reset();
         receiverPhase_ = L"failed";
         sessionState_ = L"failed";
+        registrationState_ = "failed";
         return startHr;
     }
 
@@ -194,7 +197,12 @@ void AirPlayReceiverHost::MarkRuntimeStoppedLocked()
     sessionState_ = L"ended";
     sessionId_.clear();
     sourceName_.clear();
+    currentPinCode_.clear();
     pinVisible_ = false;
+    registrationState_ = "stopped";
+    registeredServiceName_.clear();
+    registeredServicePort_ = 0;
+    registrationErrorCode_ = 0;
     restartInProgress_ = false;
 }
 
@@ -210,7 +218,12 @@ std::unique_ptr<UxPlayRuntime> AirPlayReceiverHost::TakeRuntimeForStopLocked()
     sessionState_ = L"stopping";
     sessionId_.clear();
     sourceName_.clear();
+    currentPinCode_.clear();
     pinVisible_ = false;
+    registrationState_ = "stopped";
+    registeredServiceName_.clear();
+    registeredServicePort_ = 0;
+    registrationErrorCode_ = 0;
     pendingUxPlayEvents_.clear();
     return std::move(runtime_);
 }
@@ -442,6 +455,25 @@ HRESULT AirPlayReceiverHost::ForceStopForPrivacy(std::wstring_view reason)
     UNREFERENCED_PARAMETER(reason);
     return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 #endif
+}
+
+AirPlayOverlayStatus AirPlayReceiverHost::OverlayStatusSnapshot() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::wstring configuredPin =
+        !options_.password.empty() ? options_.password : options_.pin;
+    const std::wstring effectivePin = !currentPinCode_.empty() ? currentPinCode_ : configuredPin;
+    const bool running = RuntimeRunningLocked();
+
+    AirPlayOverlayStatus status;
+    status.state = WideToUtf8(receiverPhase_);
+    status.registrationState = registrationState_;
+    status.serviceName = registeredServiceName_;
+    status.servicePort = registeredServicePort_;
+    status.registrationErrorCode = registrationErrorCode_;
+    status.pinCode = WideToUtf8(effectivePin);
+    status.pinAvailable = running && pinRequired_ && IsFourDigitCode(effectivePin);
+    return status;
 }
 
 nlohmann::json AirPlayReceiverHost::PinCodeConfig(bool includeSensitive) const
@@ -780,6 +812,24 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
         } catch (const std::exception&) {
             payload = nlohmann::json::object();
         }
+    }
+
+    if (eventName == L"airplay.registrationChanged") {
+        const std::string state = payload.value("state", std::string("failed"));
+        const std::string serviceName = payload.value("serviceName", std::string());
+        const int port = payload.value("port", 0);
+        const int errorCode = payload.value("errorCode", 0);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            registrationState_ = state;
+            registeredServiceName_ = serviceName;
+            registeredServicePort_ = port > 0 && port <= 65535
+                ? static_cast<std::uint16_t>(port)
+                : 0;
+            registrationErrorCode_ = errorCode;
+        }
+        NotifyStatusChanged();
+        return;
     }
 
     if (eventName == L"cast.pinCodeRequired") {

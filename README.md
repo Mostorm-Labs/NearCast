@@ -1,5 +1,7 @@
 # NearCast
 
+开发或修改代码前先阅读 [NearCast / Axent / cpp-runtime 分层边界](docs/architecture/LAYER_BOUNDARIES.md)。
+
 NearCast 是一个 Windows 原生投屏接收端工程。当前主线目标是把 HID/AXTP、AirPlay 和旧 UVC/UAC 诊断路径逐步收敛到同一个进程、同一套诊断、同一套控制面和同一套发布包。
 
 项目仍处在快速演进阶段。现在最重要的产品路径是 HID/AXTP；AirPlay 已通过 UxPlay/GStreamer opt-in 集成进入同一个可执行文件；UVC/UAC 保留为 legacy 诊断路径。
@@ -246,3 +248,11 @@ GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID
 - 强渲染路径避免 Electron、Chromium、WebView、Qt、ImGui 等重运行时。
 - AirPlay 短期保留 UxPlay/GStreamer 的协议、解码、clock 和 A/V sync 能力，先稳定产品行为，再逐步接入统一 UI、ControlPlane 和 FlowPolicy。
 - 日志策略由 NearCast 自己控制：业务代码保留 `Log` facade，第三方日志库即使引入也只作为后端候选。
+
+## Script tools quick reference
+
+The release `script-tools` archive also contains `InstallRun-NearCast.bat`
+(`-latest`/`-local`/`-version` followed by optional NearCast arguments),
+`Restart-NearCast.bat`, and the Axent-owned `axtpctl.exe` diagnostic tool.
+These batch files return their PowerShell exit code directly and do not wait
+for the long-running `nearcast.exe` process after startup.

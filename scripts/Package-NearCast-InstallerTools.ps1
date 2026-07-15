@@ -2,7 +2,8 @@
 param(
     [string]$OutputRoot = "dist",
     [string]$PackageName = "NearCast-script-tools",
-    [string]$ControlPlaneDebuggerExePath = ""
+    [string]$ControlPlaneDebuggerExePath = "",
+    [string]$AxtpctlExePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +16,9 @@ $scriptToolsArgs = @{
 }
 if (-not [string]::IsNullOrWhiteSpace($ControlPlaneDebuggerExePath)) {
     $scriptToolsArgs.ControlPlaneDebuggerExePath = $ControlPlaneDebuggerExePath
+}
+if (-not [string]::IsNullOrWhiteSpace($AxtpctlExePath)) {
+    $scriptToolsArgs.AxtpctlExePath = $AxtpctlExePath
 }
 
 & (Join-Path $PSScriptRoot "Package-NearCast-ScriptTools.ps1") @scriptToolsArgs

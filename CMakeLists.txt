@@ -359,6 +359,7 @@ add_executable(nearcast WIN32
     src/App.cpp
     src/CastSourceCoordinator.cpp
     src/control/ControlPlane.cpp
+    src/airplay/AirPlayOverlayStatus.cpp
     src/airplay/AirPlayReceiverHost.cpp
     src/MainWindow.cpp
     src/media/MediaCore.cpp
@@ -460,6 +461,22 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     endif()
 endif()
 
+# axtpctl is an Axent-owned CLI. Keep it out of the NearCast product target and
+# expose only an explicit copy target for the separately packaged script tools.
+if(TARGET axtpctl)
+    add_custom_target(nearcast_script_tools_axtpctl
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${CMAKE_BINARY_DIR}/script-tools/$<CONFIG>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:axtpctl>"
+            "${CMAKE_BINARY_DIR}/script-tools/$<CONFIG>/axtpctl.exe"
+        DEPENDS axtpctl
+        VERBATIM
+    )
+else()
+    message(FATAL_ERROR "NearCast requires Axent-owned axtpctl for the script-tools package.")
+endif()
+
 enable_testing()
 
 add_test(
@@ -498,6 +515,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
 
     add_executable(EmbeddedAxentSourceTest
         tests/embedded_axent_source_test.cpp
+        src/airplay/AirPlayOverlayStatus.cpp
         src/sources/EmbeddedAxentSource.cpp
         src/sources/AxentMediaBridge.cpp
         src/CastSourceCoordinator.cpp
@@ -545,6 +563,16 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     add_test(NAME EmbeddedAxentSourceTest COMMAND EmbeddedAxentSourceTest)
     set_tests_properties(EmbeddedAxentSourceTest PROPERTIES TIMEOUT 30)
 endif()
+
+add_executable(AirPlayOverlayStatusTest
+    tests/airplay_overlay_status_test.cpp
+    src/airplay/AirPlayOverlayStatus.cpp
+)
+target_compile_features(AirPlayOverlayStatusTest PRIVATE cxx_std_17)
+target_include_directories(AirPlayOverlayStatusTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME AirPlayOverlayStatusTest COMMAND AirPlayOverlayStatusTest)
 
 add_executable(AudioTimelineTest
     tests/audio_timeline_test.cpp

@@ -2824,6 +2824,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
     std::optional<std::pair<nearcast::media::EncodedMediaKind, std::uint32_t>> streamToClose;
+    std::optional<PendingKeyFrameRequest> lifecycleKeyFrameRequest;
     bool replacement = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2850,6 +2851,21 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
                 ++mediaLifecycleReplacementActions_;
             } else if (productStopLatch_) {
                 videoResumeStreamKey_ = descriptor.key;
+                // A terminal source event latches product delivery until the
+                // replacement generation proves it is usable.  After HID
+                // hotplug/reconnect, NA20 may resume with delta frames and
+                // wait for the receiver to request an IDR.  Without this
+                // request every frame is correctly gated, but the renderer
+                // can never be reopened.  Request one keyframe for this new
+                // generation before releasing the lifecycle handler lock.
+                if (!lease_.session_id.empty()) {
+                    lifecycleKeyFrameRequest = PendingKeyFrameRequest{
+                        lease_.session_id,
+                        descriptor.key.stream_id,
+                        "lifecycle-reopen",
+                        true,
+                    };
+                }
             }
             cachedVideoDescriptor_ = descriptor;
         } else if (descriptor.kind == axent::MediaKind::Audio) {
@@ -2875,6 +2891,9 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
 
     if (mediaCore && streamToClose.has_value()) {
         mediaCore->closeStream(streamToClose->first, streamToClose->second);
+    }
+    if (lifecycleKeyFrameRequest.has_value()) {
+        (void)SendKeyFrameRequest(*lifecycleKeyFrameRequest);
     }
     LogUtf8(std::string("Embedded Axent media lifecycle Opened kind=") +
         (descriptor.kind == axent::MediaKind::Audio ? "audio" : "video") +

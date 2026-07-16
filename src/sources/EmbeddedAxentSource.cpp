@@ -2390,6 +2390,10 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"mediaLifecycleTerminalActions", mediaLifecycleTerminalActions_},
         {"mediaLifecycleReplacementActions", mediaLifecycleReplacementActions_},
         {"mediaLifecycleStaleFrameDrops", mediaLifecycleStaleFrameDrops_},
+        {"mediaLifecycleVideoOpened", mediaLifecycleVideoOpened_},
+        {"mediaLifecycleAudioOpened", mediaLifecycleAudioOpened_},
+        {"mediaLifecycleVideoClosed", mediaLifecycleVideoClosed_},
+        {"mediaLifecycleAudioClosed", mediaLifecycleAudioClosed_},
         {"mediaLifecycleAwaitingVideoKeyFrame", videoResumeStreamKey_.has_value()},
         {"consumedFrames", consumedFrames_},
         {"bridgeVideoFrames", bridgeStats.videoFrames},
@@ -2576,6 +2580,10 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
     mediaLifecycleTerminalActions_ = 0;
     mediaLifecycleReplacementActions_ = 0;
     mediaLifecycleStaleFrameDrops_ = 0;
+    mediaLifecycleVideoOpened_ = 0;
+    mediaLifecycleAudioOpened_ = 0;
+    mediaLifecycleVideoClosed_ = 0;
+    mediaLifecycleAudioClosed_ = 0;
     videoStreamParamsSubscription_.reset();
     videoStreamParamsState_ = {};
     if (!StartMediaCoreLocked(options)) {
@@ -2765,6 +2773,23 @@ void EmbeddedAxentSource::HandlePendingMediaLifecycleActions()
     auto actions = gate->drain_actions();
     for (std::size_t index = 0; index < actions.size(); ++index) {
         const auto& action = actions[index];
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const bool opened = action.event.kind == axent::MediaStreamEventKind::Opened;
+            if (action.event.descriptor.kind == axent::MediaKind::Video) {
+                if (opened) {
+                    ++mediaLifecycleVideoOpened_;
+                } else {
+                    ++mediaLifecycleVideoClosed_;
+                }
+            } else if (action.event.descriptor.kind == axent::MediaKind::Audio) {
+                if (opened) {
+                    ++mediaLifecycleAudioOpened_;
+                } else {
+                    ++mediaLifecycleAudioClosed_;
+                }
+            }
+        }
         bool replacementClose = false;
         if (action.event.kind == axent::MediaStreamEventKind::Closed) {
             for (std::size_t candidate = index + 1;
@@ -3304,10 +3329,9 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
     const std::string videoQueueLimitText = flowOptions.maxVideoFrames == 0
         ? std::string("auto(") + std::to_string(videoQueueLimitFrames) + ")"
         : std::to_string(videoQueueLimitFrames);
+    constexpr std::string_view kOverlayDivider = "----------------";
 
     std::ostringstream status;
-    status << FormatAirPlayOverlayText(airPlayOverlayStatus_) << "\n";
-    status << "Embedded Axent\n";
     status << "source fps ";
     if (overlayRates_.valid) {
         status << "v/a " << overlayRates_.bridgeVideoPerSec << "/"
@@ -3326,6 +3350,12 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
         status << "collecting";
     }
     status << "\n";
+    status << "stream  reopen v/a "
+           << (mediaLifecycleVideoOpened_ == 0 ? 0 : mediaLifecycleVideoOpened_ - 1)
+           << "/"
+           << (mediaLifecycleAudioOpened_ == 0 ? 0 : mediaLifecycleAudioOpened_ - 1)
+           << " close v/a " << mediaLifecycleVideoClosed_
+           << "/" << mediaLifecycleAudioClosed_ << "\n";
     status << "age     v/a " << coreStats.lastVideoAgeMs << "/"
             << coreStats.lastAudioAgeMs << " ms";
     if (coreStats.hasLatestPacketAvDelta) {
@@ -3390,9 +3420,10 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
     status << "audbuf  backlog " << coreStats.audioDelayBacklogMs
            << "ms trim/drop " << coreStats.audioDelayTrimDrops
            << "/" << coreStats.audioWasapiOverflowDropsTotal << "\n";
-    status << "hid     open " << (transport.open ? "yes" : "no") << "\n";
-    status << "hid     queued " << transport.queued_reports << "\n";
-    status << "hid     err/drop " << (hidReadErrors + hidWriteErrors)
+    status << kOverlayDivider << "\n";
+    status << "hid     open " << (transport.open ? "yes" : "no")
+           << " queued " << transport.queued_reports
+           << " err/drop " << (hidReadErrors + hidWriteErrors)
            << "/" << hidDroppedReportIds << "\n";
     status << "plug    rem/arr " << deviceHealth.plugRemovals
            << "/" << deviceHealth.plugArrivals << "\n";
@@ -3421,6 +3452,8 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
     if (!transport.last_error.empty()) {
         status << "\nerr    " << ShortOverlayText(transport.last_error);
     }
+    status << "\n" << kOverlayDivider << "\n";
+    status << FormatAirPlayOverlayText(airPlayOverlayStatus_);
 
     mediaCore_->setStatsOverlayExtraText(status.str());
 }

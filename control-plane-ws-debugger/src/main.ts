@@ -282,6 +282,24 @@ export const requestTemplates: RequestTemplate[] = [
     params: { source: "hid", fps: 10 }
   },
   {
+    method: "cast.setVideoStreamParams",
+    title: "Set encoder FPS",
+    group: "Flow",
+    description: "Reconfigure the HID encoder frame rate; audio and video streams are reopened together.",
+    icon: "gauge",
+    params: { frameRate: 10 },
+    caution: "Closes and reopens the active HID audio/video streams; use only when a short media interruption is acceptable."
+  },
+  {
+    method: "cast.setVideoStreamParams",
+    title: "Reset encoder FPS",
+    group: "Flow",
+    description: "Restore the HID encoder frame rate to the source/profile default.",
+    icon: "refresh",
+    params: { resetFields: ["frameRate"] },
+    caution: "Closes and reopens the active HID audio/video streams."
+  },
+  {
     method: "cast.setFlowPolicy",
     title: "Realtime policy",
     group: "Flow",

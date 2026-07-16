@@ -555,8 +555,17 @@ public:
         if (_hwnd != nullptr) {
             const int dpi = overlayDpi(_hwnd);
             const int width = scaleOverlayPx(300, dpi);
-            const int height = scaleOverlayPx(preferredHeightPx(), dpi);
             const int margin = scaleOverlayPx(16, dpi);
+            const int desiredHeight = scaleOverlayPx(preferredHeightPx(), dpi);
+            int availableHeight = desiredHeight;
+            RECT parentClient{};
+            const HWND parent = GetParent(_hwnd);
+            if (parent != nullptr && GetClientRect(parent, &parentClient)) {
+                availableHeight = std::max(
+                    scaleOverlayPx(56, dpi),
+                    static_cast<int>(parentClient.bottom - parentClient.top) - margin * 2);
+            }
+            const int height = std::min(desiredHeight, availableHeight);
             SetWindowPos(_hwnd,
                          HWND_TOP,
                          margin,
@@ -595,7 +604,7 @@ private:
         constexpr int kPaddingPx = 22;
         constexpr int kLineHeightPx = 16;
         constexpr int kMinHeightPx = 56;
-        constexpr int kMaxHeightPx = 420;
+        constexpr int kMaxHeightPx = 640;
         return std::clamp(kPaddingPx + lineCount * kLineHeightPx, kMinHeightPx, kMaxHeightPx);
     }
 

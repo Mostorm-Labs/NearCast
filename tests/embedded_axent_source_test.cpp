@@ -368,6 +368,10 @@ int main()
         !flow.contains("hidLastDeviceEvent") ||
         !flow.contains("hidLastDeviceReason") ||
         !flow.contains("hidLastDeviceEventAgeSec") ||
+        !flow.contains("mediaLifecycleVideoOpened") ||
+        !flow.contains("mediaLifecycleAudioOpened") ||
+        !flow.contains("mediaLifecycleVideoClosed") ||
+        !flow.contains("mediaLifecycleAudioClosed") ||
         !flow.contains("mediaCoreVideoReceived") ||
         !flow.contains("transportOpen") ||
         !flow.contains("consumedFrames")) {
@@ -399,6 +403,12 @@ int main()
         flow.at("hidDisconnectCleanups") != 0 ||
         flow.at("hidReconnects") != 0) {
         return fail("embedded Axent HID health counters should start at zero");
+    }
+    if (flow.at("mediaLifecycleVideoOpened") != 0 ||
+        flow.at("mediaLifecycleAudioOpened") != 0 ||
+        flow.at("mediaLifecycleVideoClosed") != 0 ||
+        flow.at("mediaLifecycleAudioClosed") != 0) {
+        return fail("media lifecycle open/close counters should start at zero");
     }
     if (!flow.at("hidLastDeviceEvent").is_null() ||
         !flow.at("hidLastDeviceReason").is_null()) {
@@ -735,6 +745,16 @@ int main()
             0x3003, 21, axent::MediaKind::Video, axent::MediaCodec::H264))) {
         return fail("media lifecycle gate should accept audio and video Opened events");
     }
+    if (!waitForFlowCounter(activationSource,
+            "mediaLifecycleAudioOpened",
+            1,
+            1000ms) ||
+        !waitForFlowCounter(activationSource,
+            "mediaLifecycleVideoOpened",
+            1,
+            1000ms)) {
+        return fail("media lifecycle gate should count initial audio/video Opened events");
+    }
     const auto openedLifecycleFlow = activationSource.FlowControlState();
     if (openedLifecycleFlow.at("mediaLifecycleGateAvailable") != true ||
         openedLifecycleFlow.at("mediaLifecycleTerminalActions") != 0 ||
@@ -806,6 +826,8 @@ int main()
     }
     const auto reopenedLifecycleFlow = activationSource.FlowControlState();
     if (reopenedLifecycleFlow.at("mediaLifecycleTerminalActions") != 0 ||
+        reopenedLifecycleFlow.at("mediaLifecycleVideoOpened") != 2 ||
+        reopenedLifecycleFlow.at("mediaLifecycleVideoClosed") != 1 ||
         reopenedLifecycleFlow.at("productStopLatched") != false ||
         activationCoordinator.ActiveSource() != CastSource::Hid ||
         activationAirPlayStops.load() != 1) {

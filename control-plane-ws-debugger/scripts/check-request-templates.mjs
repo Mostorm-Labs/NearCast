@@ -48,6 +48,12 @@ assert.deepEqual(videoStreamTemplate.params, { frameRate: 10 });
 assert.match(videoStreamTemplate.description, /encoder frame rate/i);
 assert.match(videoStreamTemplate.caution ?? "", /audio\/video streams/i);
 
+const resetVideoStreamTemplate = requestTemplates.find(
+  (item) => item.method === "cast.setVideoStreamParams" && item.title === "Reset encoder FPS"
+);
+assert.ok(resetVideoStreamTemplate, "reset encoder FPS request template should exist");
+assert.deepEqual(resetVideoStreamTemplate.params, { resetFields: ["frameRate"] });
+
 function findMatchingBracket(text, start) {
   assert.equal(text[start], "[", "requestTemplates should be initialized with an array literal");
 

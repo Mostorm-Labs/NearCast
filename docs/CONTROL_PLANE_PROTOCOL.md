@@ -521,6 +521,12 @@ HID may include queue diagnostics. `videoQueueFrames` is the current queue lengt
 
 HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` / `realtime`), `maxQueueLatencyMs`, `catchUpRecoveryBufferMs`, `queueLatencyMs`, `frontLateMs`, `queueSpanMs`, `catchUps`, `lastCatchUpDroppedFrames`, `waitingForVideoKeyframe`, `hidQueuedReports`, `hidDrainMode`, `lastHidDrainPasses`, `hidPlugRemovals`, `hidPlugArrivals`, `hidHotplugRemovals`, and `hidHotplugArrivals`. These fields are diagnostics and runtime policy state, not required fields for generic clients. `catchUpTriggerMs` is accepted only as an input compatibility alias for `maxQueueLatencyMs`; it is not returned as a separate policy field.
 
+HID lifecycle diagnostics also include `mediaLifecycleVideoOpened`,
+`mediaLifecycleAudioOpened`, `mediaLifecycleVideoClosed`, and
+`mediaLifecycleAudioClosed`. The overlay derives its per-kind reopen count by
+subtracting the first Opened event; Closed counts include same-ID generation
+replacement fences.
+
 AirPlay `cast.getFlowControlState` is a minimal successful snapshot for debugger/status parity. It does not mean AirPlay exposes the HID MediaCore flow policy or accepts flow setters.
 
 ### 10.2 `cast.setRenderFps`

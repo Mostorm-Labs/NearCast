@@ -323,3 +323,13 @@ is shown only when a valid four-digit code is currently available locally; it is
 `----` while stopped, unavailable, or not authenticated. A failed registration
 reports the receiver phase and hides the PIN without changing the AirPlay wire
 protocol or ControlPlane redaction rules.
+
+The debug overlay is ordered by diagnostic distance from the user-visible
+result: media flow and A/V timing first, HID device/transport health second,
+and AirPlay registration last. The sections are separated by a dashed rule;
+the HID queue and error/drop counters share one line so hotplug and transport
+health remain visible without pushing the AirPlay lines out of the panel.
+The media section also reports `stream reopen v/a <video>/<audio> close v/a
+<video>/<audio>`. Reopen counts exclude the first successful Opened event;
+close counts include every Axent lifecycle Closed event, including a close that
+is coalesced with a same-ID replacement before product dispatch.

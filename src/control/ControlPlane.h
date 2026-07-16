@@ -42,9 +42,10 @@ inline constexpr ControlRouteDefinition kCastSetRenderFpsRoute{0x1610, "cast.set
 inline constexpr ControlRouteDefinition kCastSetFlowPolicyRoute{0x1611, "cast.setFlowPolicy"};
 inline constexpr ControlRouteDefinition kCastGetStatusRoute{0x1612, "cast.getStatus"};
 inline constexpr ControlRouteDefinition kCastSetAudioDelayRoute{0x1613, "cast.setAudioDelay"};
+inline constexpr ControlRouteDefinition kCastSetVideoStreamParamsRoute{0x1614, "cast.setVideoStreamParams"};
 inline constexpr ControlRouteDefinition kCastSubscribeEventsRoute{0x7F23, "cast.subscribeEvents", true};
 
-inline constexpr std::array<ControlRouteDefinition, 20> kControlPlaneMethodRoutes = {
+inline constexpr std::array<ControlRouteDefinition, 21> kControlPlaneMethodRoutes = {
     kCastGetSessionRoute,
     kCastStopSessionRoute,
     kCastGetAirPlayNameRoute,
@@ -64,6 +65,7 @@ inline constexpr std::array<ControlRouteDefinition, 20> kControlPlaneMethodRoute
     kCastSetFlowPolicyRoute,
     kCastGetStatusRoute,
     kCastSetAudioDelayRoute,
+    kCastSetVideoStreamParamsRoute,
     kCastSubscribeEventsRoute,
 };
 
@@ -103,6 +105,7 @@ inline constexpr std::uint32_t kCastGetAudio = kCastGetAudioRoute.protocolId;
 inline constexpr std::uint32_t kCastSetAudio = kCastSetAudioRoute.protocolId;
 inline constexpr std::uint32_t kCastSetMuted = kCastSetMutedRoute.protocolId;
 inline constexpr std::uint32_t kCastSetAudioDelay = kCastSetAudioDelayRoute.protocolId;
+inline constexpr std::uint32_t kCastSetVideoStreamParams = kCastSetVideoStreamParamsRoute.protocolId;
 inline constexpr std::uint32_t kCastGetPinCodeConfig = kCastGetPinCodeConfigRoute.protocolId;
 inline constexpr std::uint32_t kCastSetPinCodeConfig = kCastSetPinCodeConfigRoute.protocolId;
 inline constexpr std::uint32_t kCastSetPinCode = kCastSetPinCodeRoute.protocolId;
@@ -150,6 +153,7 @@ struct ControlPlaneServices {
     std::function<ControlPlaneResult(const nlohmann::json& params)> restartBackend;
     std::function<ControlPlaneResult(const nlohmann::json& params)> getFlowControlState;
     std::function<ControlPlaneResult(const nlohmann::json& params)> setRenderFps;
+    std::function<ControlPlaneResult(const nlohmann::json& params)> setVideoStreamParams;
     std::function<ControlPlaneResult(const nlohmann::json& params)> setFlowPolicy;
     std::function<ControlPlaneResult(const nlohmann::json& params)> getStatus;
 };

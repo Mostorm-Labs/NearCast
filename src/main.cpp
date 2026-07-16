@@ -6,10 +6,12 @@
 #include <mfapi.h>
 #include <shellapi.h>
 
+#include <cerrno>
 #include <cstring>
 #include <cstdlib>
 #include <exception>
 #include <intrin.h>
+#include <limits>
 #include <random>
 #include <string>
 
@@ -52,6 +54,29 @@ bool ParseUInt32Value(const std::wstring& value, UINT32 maxValue, UINT32* out)
     wchar_t* end = nullptr;
     const unsigned long parsed = std::wcstoul(value.c_str(), &end, 0);
     if (value.empty() || end == value.c_str() || *end != L'\0' || parsed > maxValue) {
+        return false;
+    }
+
+    *out = static_cast<UINT32>(parsed);
+    return true;
+}
+
+bool ParsePositiveUInt32Decimal(const std::wstring& value, UINT32* out)
+{
+    if (out == nullptr || value.empty()) {
+        return false;
+    }
+    for (const wchar_t ch : value) {
+        if (ch < L'0' || ch > L'9') {
+            return false;
+        }
+    }
+
+    wchar_t* end = nullptr;
+    errno = 0;
+    const unsigned long parsed = std::wcstoul(value.c_str(), &end, 10);
+    if (errno == ERANGE || end == value.c_str() || *end != L'\0' || parsed == 0 ||
+        parsed > static_cast<unsigned long>(std::numeric_limits<UINT32>::max())) {
         return false;
     }
 
@@ -345,6 +370,8 @@ HID device selection:
   --hid-debug                             Select default debug VID/PID/usage page.
 
 HID media and flow:
+  --hid-video-frame-rate <1..4294967295>
+                                          NT10/source encoder FPS for HID openStream.
   --fps-cap <0..240>, --hid-fps-cap <0..240>
                                           HID render FPS cap. 0 means uncapped. Default: 0.
   --hid-flow-mode off|conservative|realtime
@@ -744,6 +771,14 @@ ParsedCommandLine ParseCommandLine()
             options.hid.catchUpRecoveryBufferMs = ParseUInt32OrKeep(L"--hid-catch-up-recovery-buffer-ms", argv[++i], options.hid.catchUpRecoveryBufferMs, 5000);
         } else if (arg == L"--hid-timeout-ms" && i + 1 < argc) {
             options.hid.timeoutMs = ParseUInt32OrKeep(L"--hid-timeout-ms", argv[++i], options.hid.timeoutMs, 60000);
+        } else if (arg == L"--hid-video-frame-rate") {
+            UINT32 value = 0;
+            if (i + 1 >= argc || !ParsePositiveUInt32Decimal(argv[++i], &value)) {
+                Log::Write(L"--hid-video-frame-rate requires an integer in range 1..4294967295.");
+                parsed.valid = false;
+            } else {
+                options.hid.videoFrameRate = value;
+            }
         } else if ((arg == L"--fps-cap" || arg == L"--hid-fps-cap") && i + 1 < argc) {
             options.hid.renderFpsCap = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.renderFpsCap, 240);
         } else if (arg == L"--hid-silent-audio-policy" && i + 1 < argc) {

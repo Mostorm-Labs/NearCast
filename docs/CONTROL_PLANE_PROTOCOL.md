@@ -1,8 +1,8 @@
 # NearCast ControlPlane 协议实现方案
 
-最后更新：2026-07-10
+最后更新：2026-07-16
 
-本文档记录 NearCast 顶层 ControlPlane 默认在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.12.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
+本文档记录 NearCast 顶层 ControlPlane 默认在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.13.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
 
 已退役的 HID 7010 AXTP media bridge 不再属于产品接口。本文也不描述 UxPlay 内部 `--airplay-ws-port`。
 
@@ -55,7 +55,7 @@ ControlPlane 默认只监听本机回环地址。远端调试时可以显式启�
   "sid": "",
   "op": 0,
   "d": {
-    "axtpVersion": "0.11.0"
+    "axtpVersion": "0.13.0"
   }
 }
 ```
@@ -145,7 +145,7 @@ ControlPlane 默认只监听本机回环地址。远端调试时可以显式启�
 2. 持续变化必须通过 feature-specific events 表达，例如 `cast.sessionStarted`、`cast.pinCodeRequired`、`cast.windowChanged`。
 3. 每个 method response 和 event payload 默认只保证 AXTP schema required 字段。可选字段可以在实现有可靠数据时返回，但客户端不能依赖它们一定存在。
 4. 业务失败优先通过 AXTP response `status.ok=false` 和错误码表达，不再用旧的 `{ supported:false, reason, capability }` wrapper 伪装成成功 result。
-5. `cast.statusChanged` 不属于 AXTP `spec/v0.12.0` 的正式事件。旧 build 如果仍发送它，只能作为 legacy 兼容信号，新客户端不应订阅或依赖。
+5. `cast.statusChanged` 不属于 AXTP `spec/v0.13.0` 的正式事件。旧 build 如果仍发送它，只能作为 legacy 兼容信号，新客户端不应订阅或依赖。
 
 ## 3. 方法列表
 
@@ -170,6 +170,7 @@ ControlPlane 默认只监听本机回环地址。远端调试时可以显式启�
 | `cast.setFlowPolicy` | `0x1611` | `CastFlowControlState` | `targetRenderFps`, `dropMode`, `videoQueueFrames`, `lateFrameThresholdMs`, `overlayEnabled` |
 | `cast.getStatus` | `0x1612` | `CastStatus` | `receiver`, `sampledAt` |
 | `cast.setAudioDelay` | `0x1613` | `CastAudioState` | `enabled`, `muted`, `effectivePlayback`, `audioDelayMs` |
+| `cast.setVideoStreamParams` | `0x1614` | `CastSetVideoStreamParamsResult` | `accepted`, `state`, `sourceVideo` |
 
 旧版 `cast.subscribeEvents` 不再作为正式 `cast` feature。事件订阅应通过 identify 的 `eventMasks` 或底层 AXTP 订阅机制表达；如果运行时仍保留 `cast.subscribeEvents` 兼容入口，它只能返回 feature-specific event 列表，不得继续声明 `cast.statusChanged`。
 
@@ -520,6 +521,12 @@ HID may include queue diagnostics. `videoQueueFrames` is the current queue lengt
 
 HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` / `realtime`), `maxQueueLatencyMs`, `catchUpRecoveryBufferMs`, `queueLatencyMs`, `frontLateMs`, `queueSpanMs`, `catchUps`, `lastCatchUpDroppedFrames`, `waitingForVideoKeyframe`, `hidQueuedReports`, `hidDrainMode`, `lastHidDrainPasses`, `hidPlugRemovals`, `hidPlugArrivals`, `hidHotplugRemovals`, and `hidHotplugArrivals`. These fields are diagnostics and runtime policy state, not required fields for generic clients. `catchUpTriggerMs` is accepted only as an input compatibility alias for `maxQueueLatencyMs`; it is not returned as a separate policy field.
 
+HID lifecycle diagnostics also include `mediaLifecycleVideoOpened`,
+`mediaLifecycleAudioOpened`, `mediaLifecycleVideoClosed`, and
+`mediaLifecycleAudioClosed`. The overlay derives its per-kind reopen count by
+subtracting the first Opened event; Closed counts include same-ID generation
+replacement fences.
+
 AirPlay `cast.getFlowControlState` is a minimal successful snapshot for debugger/status parity. It does not mean AirPlay exposes the HID MediaCore flow policy or accepts flow setters.
 
 ### 10.2 `cast.setRenderFps`
@@ -573,6 +580,51 @@ HID `mode` 可取：
 ```
 
 AirPlay 与 UVC 当前不使用 HID MediaCore flow policy，调用时返回 AXTP `NOT_SUPPORTED` 或 `UNAVAILABLE`。
+
+### 10.4 `cast.setVideoStreamParams`
+
+此方法配置 NT10/source encoder 的目标帧率，不是本地渲染帧率。HID 请求立即返回 `pending`；活动视频流由 Axent 按 `video.closeStream(reason=encodingReconfigure)`、等待 terminal、再携带新 `frameRate` 调用 `video.openStream` 的顺序异步重建。音频流不重启。无活动视频流时直接 open。
+
+```json
+{
+  "source": "hid",
+  "frameRate": 15
+}
+```
+
+重置为 source/profile 默认值：
+
+```json
+{
+  "source": "hid",
+  "resetFields": ["frameRate"]
+}
+```
+
+成功响应示例：
+
+```json
+{
+  "accepted": true,
+  "state": "pending",
+  "sessionId": "hid-session-1",
+  "reconfigureId": "vr-1",
+  "previousStreamId": 4097,
+  "sourceVideo": {
+    "sessionId": "hid-session-1",
+    "source": "wireless_cast",
+    "desiredFrameRate": 15,
+    "state": "closing",
+    "phase": "closing",
+    "rollbackApplied": false,
+    "changedFields": ["frameRate"]
+  }
+}
+```
+
+最终 `closing`、`opening`、`streaming`、`rolledBack` 或 `failed` 状态通过 `cast.flowControlChanged` 发布，也可在 `cast.getFlowControlState` / `cast.getStatus.flowControl.sourceVideo` 中恢复查询。可选 `sessionId` 必须匹配当前 HID session。空请求、`frameRate=0`、set/reset 冲突和非法 reset 字段返回 `INVALID_ARGUMENT`；本版本不支持 `bitrateKbps`，返回 `MEDIA_BITRATE_UNSUPPORTED (0x0806)`；AirPlay 返回 `NOT_SUPPORTED`。
+
+启动参数 `--hid-video-frame-rate <1..4294967295>` 为首次 open 和每次 AXTP 重连的新 session 设置默认 encoder 帧率。它与 `--hid-fps-cap` / `cast.setRenderFps` 的本地 renderer cap 是两套独立控制。
 
 ## 11. 事件模型
 
@@ -632,9 +684,9 @@ AirPlay 与 UVC 当前不使用 HID MediaCore flow policy，调用时返回 AXTP
 
 ## 12. 兼容与迁移
 
-- 旧版 NearCast 本地 `0x7F20` 到 `0x7F28` method ID 不是 AXTP `spec/v0.12.0` 的 cast domain 合同 ID。新实现应按第 3 节的 `0x1601` 到 `0x1613` 对齐；旧 ID 只能作为兼容桥接。
+- 旧版 NearCast 本地 `0x7F20` 到 `0x7F28` method ID 不是 AXTP `spec/v0.13.0` 的 cast domain 合同 ID。新实现应按第 3 节的 `0x1601` 到 `0x1614` 对齐；旧 ID 只能作为兼容桥接。
 - 旧版 `cast.requestKeyFrame` 不属于当前正式 cast 控制面。若 HID 调试路径仍需要它，应放在 HID/flow-control 扩展或调试 API 中，不应作为通用 `cast.*` 必填能力。
-- 旧版 ControlPlane 文档中的 `activeSource`、`sources.hid`、`sources.airplay`、`supported`、`notApplicable`、`reason`、`capability` 等聚合/兼容字段不属于 AXTP `spec/v0.12.0` required 字段。新实现不应把它们作为正式协议必填输出。
+- 旧版 ControlPlane 文档中的 `activeSource`、`sources.hid`、`sources.airplay`、`supported`、`notApplicable`、`reason`、`capability` 等聚合/兼容字段不属于 AXTP `spec/v0.13.0` required 字段。新实现不应把它们作为正式协议必填输出。
 - 旧版 `cast.subscribeEvents` 可以保留为兼容 shim，但返回事件列表必须是 feature-specific events，不能再声明 `cast.statusChanged`。
 - 当前运行时如果还没有实现某个正式 method，应返回 AXTP error status，例如 `UNAVAILABLE` 或 `UNSUPPORTED`，而不是返回一个非 schema 的成功 result。
 - Optional 字段不是禁止返回；它们只是不应成为跨端实现的最低依赖。下游 SDK 和 UI 应按 required 字段建立基础状态机，再按能力使用 optional 字段。
@@ -701,9 +753,9 @@ Invoke-Cast "cast.getFlowControlState" @{ source="hid" } | ConvertTo-Json -Depth
 Invoke-Cast "cast.getFlowControlState" @{ source="airplay" } | ConvertTo-Json -Depth 50
 ```
 
-## 13.1 当前实现状态（2026-06-25）
+## 13.1 当前实现状态（2026-07-16）
 
-- NearCast ControlPlane 已切换到 AXTP `spec/v0.12.0` 的正式 `cast.*` method ID：`0x1601` 到 `0x1613`。
+- NearCast ControlPlane 已切换到 AXTP `spec/v0.13.0` 的正式 `cast.*` method ID：`0x1601` 到 `0x1614`。
 - `cast.getStatus` 返回快照，不再作为事件聚合模型；代码层不再发送 `cast.statusChanged`。
 - 状态变化事件已迁移为 feature-specific events：`cast.sessionStateChanged`、`cast.sessionStarted`、`cast.sessionStopped`、`cast.pinCodeRequired`、`cast.pinCodeChanged`、`cast.audioChanged`、`cast.windowChanged`、`cast.backendChanged`、`cast.flowControlChanged`。
 - 旧 `cast.subscribeEvents` 仅作为兼容 shim 保留，返回 feature-specific event 列表，不再声明 `cast.statusChanged`。
@@ -711,6 +763,7 @@ Invoke-Cast "cast.getFlowControlState" @{ source="airplay" } | ConvertTo-Json -D
 - `cast.setRenderFps` 已接入 HID runtime，包括 embedded Axent HID source，可运行时调整 HID present FPS cap；AirPlay 返回 AXTP `NOT_SUPPORTED`。
 - `cast.setFlowPolicy` 已接入 HID runtime，包括 embedded Axent HID source，可运行时调整 HID flow mode、队列帧数上限、队列时延预算和 catch-up 参数；AirPlay/UVC 返回 AXTP `NOT_SUPPORTED` 或 `UNAVAILABLE`。
 - `cast.setAudioDelay` 已接入 HID runtime，可运行时调整接收端音频播放偏置；AirPlay/UVC 返回 AXTP `NOT_SUPPORTED` 或 `UNAVAILABLE`。
+- `cast.setVideoStreamParams` 已通过 Axent 接入 NT10/source encoder `frameRate` 重配置；活动视频异步 close/terminal/open，AirPlay 返回 `NOT_SUPPORTED`，`bitrateKbps` 返回 `MEDIA_BITRATE_UNSUPPORTED`。
 - `cast.setWindowState` 已接入 HID runtime 和 AirPlay/UxPlay native window，当前支持 `alwaysOnTop:true` 触发一次性拉起窗口；全屏窗口会校正到 monitor bounds，但不表示持续置顶。
 - `cast.setAudio`、`cast.setMuted`、`cast.setPinCodeConfig`、`cast.setPinCode`、`cast.restartBackend` 当前返回 AXTP `NOT_SUPPORTED`，等待后续迭代接入真实控制能力。
 

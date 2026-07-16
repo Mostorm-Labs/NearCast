@@ -480,6 +480,16 @@ endif()
 enable_testing()
 
 add_test(
+    NAME NearCastCliVideoFrameRateValidationTest
+    COMMAND powershell.exe
+        -NoProfile
+        -ExecutionPolicy Bypass
+        -File ${CMAKE_CURRENT_SOURCE_DIR}/tests/nearcast_cli_frame_rate_test.ps1
+        -NearCastExe $<TARGET_FILE:nearcast>
+)
+set_tests_properties(NearCastCliVideoFrameRateValidationTest PROPERTIES TIMEOUT 30)
+
+add_test(
     NAME AxentHidBoundaryTest
     COMMAND ${CMAKE_COMMAND}
         -DNEARCAST_REPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}

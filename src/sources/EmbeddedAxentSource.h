@@ -53,6 +53,7 @@ public:
     nlohmann::json PinCodeConfig(bool includeSensitive) const override;
     nlohmann::json FlowControlState() const override;
     nlohmann::json SetRenderFpsFromControl(nlohmann::json params) override;
+    nlohmann::json SetVideoStreamParamsFromControl(nlohmann::json params) override;
     nlohmann::json SetFlowPolicyFromControl(nlohmann::json params) override;
     nlohmann::json SetAudioDelayFromControl(nlohmann::json params) override;
     nlohmann::json SetWindowStateFromControl(nlohmann::json params) override;
@@ -125,6 +126,7 @@ private:
     void MediaLoop();
     void StopMediaLoopLocked();
     bool StartMediaPathLocked(const HidAppOptions& options, std::string& failureReason);
+    void StartVideoStreamParamsSubscriptionLocked();
     void StartMediaLifecycleGateLocked(
         const axent::MediaSubscriptionOptions& subscriptionOptions);
     void HandlePendingMediaLifecycleActions();
@@ -186,6 +188,8 @@ private:
     std::unique_ptr<axent::MediaConsumer> mediaConsumer_;
     axent::MediaSubscriptionPtr mediaSubscription_;
     axent::MediaStreamSubscriptionPtr mediaLifecycleSubscription_;
+    axent::VideoStreamParamsSubscriptionPtr videoStreamParamsSubscription_;
+    axent::VideoStreamParamsState videoStreamParamsState_;
     std::shared_ptr<MediaLifecycleGate> mediaLifecycleGate_;
     std::thread mediaThread_;
     MediaPayloadSink mediaPayloadSink_;
@@ -215,6 +219,10 @@ private:
     std::uint64_t mediaLifecycleTerminalActions_ = 0;
     std::uint64_t mediaLifecycleReplacementActions_ = 0;
     std::uint64_t mediaLifecycleStaleFrameDrops_ = 0;
+    std::uint64_t mediaLifecycleVideoOpened_ = 0;
+    std::uint64_t mediaLifecycleAudioOpened_ = 0;
+    std::uint64_t mediaLifecycleVideoClosed_ = 0;
+    std::uint64_t mediaLifecycleAudioClosed_ = 0;
     bool productStopLatch_ = false;
     bool productStopLatchLogged_ = false;
     std::string productStopReason_;

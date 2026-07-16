@@ -38,6 +38,22 @@ assert.deepEqual(template.params, { audioDelayMs: 250 });
 assert.match(template.description, /audio delay/i);
 assert.match(template.caution ?? "", /audio timing|current HID session/i);
 
+const videoStreamTemplate = requestTemplates.find(
+  (item) => item.method === "cast.setVideoStreamParams"
+);
+assert.ok(videoStreamTemplate, "cast.setVideoStreamParams request template should exist");
+assert.equal(videoStreamTemplate.group, "Flow");
+assert.equal(videoStreamTemplate.title, "Set encoder FPS");
+assert.deepEqual(videoStreamTemplate.params, { frameRate: 10 });
+assert.match(videoStreamTemplate.description, /encoder frame rate/i);
+assert.match(videoStreamTemplate.caution ?? "", /audio\/video streams/i);
+
+const resetVideoStreamTemplate = requestTemplates.find(
+  (item) => item.method === "cast.setVideoStreamParams" && item.title === "Reset encoder FPS"
+);
+assert.ok(resetVideoStreamTemplate, "reset encoder FPS request template should exist");
+assert.deepEqual(resetVideoStreamTemplate.params, { resetFields: ["frameRate"] });
+
 function findMatchingBracket(text, start) {
   assert.equal(text[start], "[", "requestTemplates should be initialized with an array literal");
 

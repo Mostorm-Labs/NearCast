@@ -884,6 +884,7 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
 
     constexpr std::string_view optionalFields[] = {
         "source",
+        "sourceVideo",
         "provider",
         "mediaLease",
         "mode",
@@ -1488,6 +1489,33 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 };
             }
             return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
+        };
+        services.setVideoStreamParams = [this, requestedSource](const nlohmann::json& params) {
+            const CastSource target = requestedSource(params);
+            if (target == CastSource::Hid && hidSource_) {
+                nlohmann::json raw = hidSource_->SetVideoStreamParamsFromControl(params);
+                const ControlStatus status = ControlStatus::from_protocol_code(raw.value(
+                    "statusCode",
+                    ControlStatus::invalid_argument().code));
+                raw.erase("statusCode");
+                if (!status.ok()) {
+                    return nearcast::control::ControlPlaneResult{status, std::move(raw)};
+                }
+                return nearcast::control::ControlPlaneResult{
+                    ControlStatus::success(),
+                    std::move(raw),
+                };
+            }
+            if (target == CastSource::AirPlay && airPlayHost_) {
+                return nearcast::control::ControlPlaneResult{
+                    ControlStatus::not_supported(),
+                    nlohmann::json{{"notApplicable", true}, {"source", "airplay"}},
+                };
+            }
+            return nearcast::control::ControlPlaneResult{
+                ControlStatus::unavailable(),
+                nlohmann::json::object(),
+            };
         };
         services.setFlowPolicy = [this, requestedSource](const nlohmann::json& params) {
             const CastSource target = requestedSource(params);

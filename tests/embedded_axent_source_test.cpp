@@ -339,6 +339,9 @@ int main()
     if (flow.at("mediaLifecycleGateAvailable") != true) {
         return fail("descriptor lifecycle gate should be available by default");
     }
+    if (!flow.contains("sourceVideo") || flow.at("sourceVideo").at("state") != "idle") {
+        return fail("flow should expose the Axent source video parameter state");
+    }
     if (!flow.contains("bridgeVideoFrames") ||
         !flow.contains("bridgeAudioFrames") ||
         !flow.contains("bridgeUnsupportedKindDrops") ||
@@ -365,6 +368,10 @@ int main()
         !flow.contains("hidLastDeviceEvent") ||
         !flow.contains("hidLastDeviceReason") ||
         !flow.contains("hidLastDeviceEventAgeSec") ||
+        !flow.contains("mediaLifecycleVideoOpened") ||
+        !flow.contains("mediaLifecycleAudioOpened") ||
+        !flow.contains("mediaLifecycleVideoClosed") ||
+        !flow.contains("mediaLifecycleAudioClosed") ||
         !flow.contains("mediaCoreVideoReceived") ||
         !flow.contains("transportOpen") ||
         !flow.contains("consumedFrames")) {
@@ -397,6 +404,12 @@ int main()
         flow.at("hidReconnects") != 0) {
         return fail("embedded Axent HID health counters should start at zero");
     }
+    if (flow.at("mediaLifecycleVideoOpened") != 0 ||
+        flow.at("mediaLifecycleAudioOpened") != 0 ||
+        flow.at("mediaLifecycleVideoClosed") != 0 ||
+        flow.at("mediaLifecycleAudioClosed") != 0) {
+        return fail("media lifecycle open/close counters should start at zero");
+    }
     if (!flow.at("hidLastDeviceEvent").is_null() ||
         !flow.at("hidLastDeviceReason").is_null()) {
         return fail("embedded Axent HID last event should start empty");
@@ -417,6 +430,50 @@ int main()
     }
     if (source.FlowControlState().at("targetRenderFps") != 24) {
         return fail("setRenderFps should persist through no-media-core flow state");
+    }
+
+    const auto emptyVideoParams = source.SetVideoStreamParamsFromControl(nlohmann::json::object());
+    if (emptyVideoParams.at("accepted") != false || emptyVideoParams.at("statusCode") != 0x000A) {
+        return fail("setVideoStreamParams should reject an empty request");
+    }
+    const auto zeroVideoFrameRate = source.SetVideoStreamParamsFromControl({{"frameRate", 0}});
+    if (zeroVideoFrameRate.at("accepted") != false || zeroVideoFrameRate.at("statusCode") != 0x000A) {
+        return fail("setVideoStreamParams should reject frameRate zero");
+    }
+    const auto conflictingVideoFrameRate = source.SetVideoStreamParamsFromControl({
+        {"frameRate", 15},
+        {"resetFields", nlohmann::json::array({"frameRate"})},
+    });
+    if (conflictingVideoFrameRate.at("accepted") != false ||
+        conflictingVideoFrameRate.at("statusCode") != 0x000A) {
+        return fail("setVideoStreamParams should reject set/reset conflicts");
+    }
+    const auto unsupportedBitrate = source.SetVideoStreamParamsFromControl({{"bitrateKbps", 6000}});
+    if (unsupportedBitrate.at("accepted") != false || unsupportedBitrate.at("statusCode") != 0x0806) {
+        return fail("setVideoStreamParams should report MEDIA_BITRATE_UNSUPPORTED");
+    }
+    const auto unsupportedBitrateReset = source.SetVideoStreamParamsFromControl({
+        {"resetFields", nlohmann::json::array({"bitrateKbps"})},
+    });
+    if (unsupportedBitrateReset.at("accepted") != false ||
+        unsupportedBitrateReset.at("statusCode") != 0x0806) {
+        return fail("setVideoStreamParams should reject bitrate reset with the typed error");
+    }
+    const auto mismatchedVideoSession = source.SetVideoStreamParamsFromControl({
+        {"sessionId", "not-the-active-session"},
+        {"frameRate", 15},
+    });
+    if (mismatchedVideoSession.at("accepted") != false ||
+        mismatchedVideoSession.at("statusCode") != 0x0004) {
+        return fail("setVideoStreamParams should reject a mismatched HID session");
+    }
+    const auto unavailableVideoParams = source.SetVideoStreamParamsFromControl({
+        {"sessionId", activeMediaSessionId},
+        {"frameRate", 15},
+    });
+    if (unavailableVideoParams.at("accepted") != false ||
+        unavailableVideoParams.at("statusCode") != 0x000F) {
+        return fail("setVideoStreamParams should forward a valid request to Axent");
     }
 
     const auto invalidFlowMode = source.SetFlowPolicyFromControl({{"mode", "burst"}});
@@ -688,6 +745,16 @@ int main()
             0x3003, 21, axent::MediaKind::Video, axent::MediaCodec::H264))) {
         return fail("media lifecycle gate should accept audio and video Opened events");
     }
+    if (!waitForFlowCounter(activationSource,
+            "mediaLifecycleAudioOpened",
+            1,
+            1000ms) ||
+        !waitForFlowCounter(activationSource,
+            "mediaLifecycleVideoOpened",
+            1,
+            1000ms)) {
+        return fail("media lifecycle gate should count initial audio/video Opened events");
+    }
     const auto openedLifecycleFlow = activationSource.FlowControlState();
     if (openedLifecycleFlow.at("mediaLifecycleGateAvailable") != true ||
         openedLifecycleFlow.at("mediaLifecycleTerminalActions") != 0 ||
@@ -759,6 +826,8 @@ int main()
     }
     const auto reopenedLifecycleFlow = activationSource.FlowControlState();
     if (reopenedLifecycleFlow.at("mediaLifecycleTerminalActions") != 0 ||
+        reopenedLifecycleFlow.at("mediaLifecycleVideoOpened") != 2 ||
+        reopenedLifecycleFlow.at("mediaLifecycleVideoClosed") != 1 ||
         reopenedLifecycleFlow.at("productStopLatched") != false ||
         activationCoordinator.ActiveSource() != CastSource::Hid ||
         activationAirPlayStops.load() != 1) {
@@ -1521,17 +1590,25 @@ int main()
     arbitrationSource.Shutdown();
 
     auto keyFrameState = std::make_shared<KeyFrameAdapterState>();
+    auto configuredVideoFrameRate = std::make_shared<std::optional<std::uint32_t>>();
     axent::AxentHostOptions keyFrameHostOptions;
     keyFrameHostOptions.enable_mock_adapter = false;
     keyFrameHostOptions.enable_axtp_adapter = true;
     keyFrameHostOptions.axtp_adapter_factory =
-        [keyFrameState](axent::AxtpAdapterConfig) -> std::unique_ptr<axent::Adapter> {
+        [keyFrameState, configuredVideoFrameRate](
+            axent::AxtpAdapterConfig config) -> std::unique_ptr<axent::Adapter> {
+        *configuredVideoFrameRate = config.video_frame_rate;
         return std::make_unique<KeyFrameAdapter>(keyFrameState);
     };
     nearcast::sources::EmbeddedAxentSource keyFrameSource(keyFrameHostOptions);
     keyFrameSource.DisableMediaCoreForTest();
-    if (FAILED(keyFrameSource.Initialize(options))) {
+    HidAppOptions configuredFrameRateOptions = options;
+    configuredFrameRateOptions.videoFrameRate = 25;
+    if (FAILED(keyFrameSource.Initialize(configuredFrameRateOptions))) {
         return fail("Embedded Axent source should initialize with a fake AXTP adapter");
+    }
+    if (!configuredVideoFrameRate->has_value() || **configuredVideoFrameRate != 25) {
+        return fail("--hid-video-frame-rate should reach the Axent adapter configuration");
     }
     const auto keyFrameResult = keyFrameSource.RequestKeyFrameFromControl({
         {"streamId", 4097},

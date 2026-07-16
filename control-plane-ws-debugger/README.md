@@ -88,7 +88,13 @@ npm run tauri:build
 - `cast.restartBackend`
 - `cast.getFlowControlState`
 - `cast.setRenderFps`
+- `cast.setVideoStreamParams`
 - `cast.setFlowPolicy`
+
+`cast.setVideoStreamParams` accepts `{ "frameRate": 10 }` for the HID
+encoder. On an active stream, NearCast closes and reopens the audio and video
+streams together; expect a short media interruption and observe
+`cast.flowControlChanged` for `closing`, `opening`, and the final state.
 
 ## Notes
 

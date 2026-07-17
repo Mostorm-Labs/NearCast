@@ -130,8 +130,12 @@ private:
     void StartMediaLifecycleGateLocked(
         const axent::MediaSubscriptionOptions& subscriptionOptions);
     void HandlePendingMediaLifecycleActions();
-    void HandleMediaLifecycleOpened(const axent::MediaStreamDescriptor& descriptor);
-    void HandleMediaLifecycleClosed(const axent::MediaStreamDescriptor& descriptor);
+    void HandleMediaLifecycleOpened(
+        const axent::MediaStreamDescriptor& descriptor,
+        axent::MediaStreamEventReason reason);
+    void HandleMediaLifecycleClosed(
+        const axent::MediaStreamDescriptor& descriptor,
+        axent::MediaStreamEventReason reason);
     bool StartMediaCoreLocked(const HidAppOptions& options);
     bool ProductModeLocked() const;
     void ArmProductStopLatchLocked(std::string_view reason);
@@ -216,6 +220,7 @@ private:
     std::optional<axent::StreamKey> deliveredVideoStreamKey_;
     std::optional<axent::StreamKey> deliveredAudioStreamKey_;
     std::optional<axent::StreamKey> videoResumeStreamKey_;
+    std::optional<axent::StreamKey> sessionRecoveryStreamKey_;
     std::uint64_t mediaLifecycleTerminalActions_ = 0;
     std::uint64_t mediaLifecycleReplacementActions_ = 0;
     std::uint64_t mediaLifecycleStaleFrameDrops_ = 0;
@@ -244,6 +249,9 @@ private:
     bool hasObservedKeyFrameTime_ = false;
     DeviceHealthSnapshot deviceHealth_;
     bool hotplugWaitingForArrival_ = false;
+    bool hotplugExpectedPresent_ = true;
+    std::uint64_t hotplugEventEpoch_ = 0;
+    std::uint64_t hotplugReconnectEpoch_ = 0;
     bool hotplugDisconnectRequested_ = false;
     std::string hotplugDisconnectReason_;
     bool hotplugReconnectRequested_ = false;

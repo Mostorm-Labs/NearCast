@@ -73,9 +73,10 @@ bool flowCounterRemains(nearcast::sources::EmbeddedAxentSource& source,
     return true;
 }
 
-bool sendHotplugRemoval(std::uint32_t vid,
-                        std::uint32_t pid,
-                        std::chrono::milliseconds timeout)
+bool sendHotplugEvent(std::uint32_t vid,
+                      std::uint32_t pid,
+                      WPARAM event,
+                      std::chrono::milliseconds timeout)
 {
     constexpr wchar_t kHotplugWindowClass[] = L"NearCastEmbeddedAxentHotplugWindow";
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -119,9 +120,23 @@ bool sendHotplugRemoval(std::uint32_t vid,
 
     SendMessageW(hotplugWindow,
                  WM_DEVICECHANGE,
-                 DBT_DEVICEREMOVECOMPLETE,
+                 event,
                  reinterpret_cast<LPARAM>(notification));
     return true;
+}
+
+bool sendHotplugRemoval(std::uint32_t vid,
+                        std::uint32_t pid,
+                        std::chrono::milliseconds timeout)
+{
+    return sendHotplugEvent(vid, pid, DBT_DEVICEREMOVECOMPLETE, timeout);
+}
+
+bool sendHotplugArrival(std::uint32_t vid,
+                        std::uint32_t pid,
+                        std::chrono::milliseconds timeout)
+{
+    return sendHotplugEvent(vid, pid, DBT_DEVICEARRIVAL, timeout);
 }
 
 bool waitForHotplugTeardown(nearcast::sources::EmbeddedAxentSource& source,
@@ -198,7 +213,9 @@ axent::MediaFrame makeAxentAudioFrame(std::uint32_t streamId,
 axent::MediaStreamEvent makeOpenedStreamEvent(std::uint32_t streamId,
                                                std::uint64_t generation,
                                                axent::MediaKind kind,
-                                               axent::MediaCodec codec)
+                                               axent::MediaCodec codec,
+                                               axent::MediaStreamEventReason reason =
+                                                   axent::MediaStreamEventReason::Unspecified)
 {
     axent::MediaStreamDescriptor descriptor;
     descriptor.key.stream_id = streamId;
@@ -217,15 +234,17 @@ axent::MediaStreamEvent makeOpenedStreamEvent(std::uint32_t streamId,
         descriptor.sample_rate = 48000;
         descriptor.channels = 1;
     }
-    return {axent::MediaStreamEventKind::Opened, std::move(descriptor)};
+    return {axent::MediaStreamEventKind::Opened, std::move(descriptor), reason};
 }
 
 axent::MediaStreamEvent makeClosedStreamEvent(std::uint32_t streamId,
                                                std::uint64_t generation,
                                                axent::MediaKind kind,
-                                               axent::MediaCodec codec)
+                                               axent::MediaCodec codec,
+                                               axent::MediaStreamEventReason reason =
+                                                   axent::MediaStreamEventReason::Unspecified)
 {
-    auto event = makeOpenedStreamEvent(streamId, generation, kind, codec);
+    auto event = makeOpenedStreamEvent(streamId, generation, kind, codec, reason);
     event.kind = axent::MediaStreamEventKind::Closed;
     return event;
 }
@@ -1283,6 +1302,69 @@ int main()
         return fail("shutdown should release the descriptor lifecycle gate and active streams");
     }
 
+    CastSourceCoordinator recoveryCoordinator;
+    recoveryCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
+    nearcast::sources::EmbeddedAxentSource recoverySource(hostOptions);
+    std::mutex recoveryPayloadMutex;
+    std::vector<nearcast::sources::AxentMediaPayload> recoveryPayloads;
+    std::atomic_uint32_t recoveryAirPlayStops{0};
+    recoverySource.SetMediaPayloadSinkForTest(
+        [&](const nearcast::sources::AxentMediaPayload& payload) {
+            std::lock_guard<std::mutex> lock(recoveryPayloadMutex);
+            recoveryPayloads.push_back(payload);
+        });
+    recoverySource.DisableMediaCoreForTest();
+    recoverySource.SetSourceCoordinator(&recoveryCoordinator);
+    recoveryCoordinator.RegisterSource(CastSource::Hid,
+        [&](std::wstring_view reason) {
+            return recoverySource.ForceStopForPrivacy(reason);
+        });
+    recoveryCoordinator.RegisterSource(CastSource::AirPlay,
+        [&](std::wstring_view) {
+            ++recoveryAirPlayStops;
+            return S_OK;
+        });
+    if (FAILED(recoverySource.Initialize(lifecycleOptions)) ||
+        !recoveryCoordinator.RequestActivate(CastSource::AirPlay,
+            L"session-recovery AirPlay guard")) {
+        return fail("session recovery AirPlay guard source should initialize");
+    }
+    if (!recoverySource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3011, 31, axent::MediaKind::Audio, axent::MediaCodec::Aac,
+            axent::MediaStreamEventReason::SessionRecovery)) ||
+        !recoverySource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3012, 31, axent::MediaKind::Video, axent::MediaCodec::H264,
+            axent::MediaStreamEventReason::SessionRecovery))) {
+        return fail("session recovery lifecycle should be accepted while AirPlay is active");
+    }
+    if (!waitForFlowCounter(recoverySource, "mediaLifecycleVideoOpened", 1, 1000ms)) {
+        return fail("session recovery lifecycle should reach the product gate");
+    }
+    if (!recoverySource.InjectMediaFrameForTest(makeAxentFrame(0x3012, 1, 1000, true, 31)) ||
+        !recoverySource.WaitForConsumedFramesForTest(1, 1000ms)) {
+        return fail("session recovery keyframe should be consumed while AirPlay is active");
+    }
+    {
+        std::lock_guard<std::mutex> lock(recoveryPayloadMutex);
+        if (!recoveryPayloads.empty() || recoveryCoordinator.ActiveSource() != CastSource::AirPlay ||
+            recoveryAirPlayStops.load() != 0) {
+            return fail("background SessionRecovery must not reclaim an active AirPlay source");
+        }
+    }
+    recoveryCoordinator.Release(CastSource::AirPlay, L"session-recovery guard released");
+    if (!recoverySource.InjectMediaFrameForTest(makeAxentFrame(0x3012, 2, 2000, true, 31)) ||
+        !recoverySource.WaitForConsumedFramesForTest(2, 1000ms) ||
+        !waitForActiveSource(recoveryCoordinator, CastSource::Hid, 1000ms)) {
+        return fail("SessionRecovery should activate HID after AirPlay releases");
+    }
+    {
+        std::lock_guard<std::mutex> lock(recoveryPayloadMutex);
+        if (recoveryPayloads.size() != 1 || recoveryPayloads.back().stream.key.generation != 31) {
+            return fail("SessionRecovery keyframe should resume the cached generation after handoff");
+        }
+    }
+    recoverySource.Shutdown();
+
     CastSourceCoordinator hotplugCoordinator;
     hotplugCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
     HidAppOptions hotplugOptions = lifecycleOptions;
@@ -1321,6 +1403,15 @@ int main()
     if (!sendHotplugRemoval(hotplugOptions.vid, hotplugOptions.pid, 1000ms)) {
         return fail("hotplug teardown should find the listener and deliver a removal message");
     }
+    // Queue an arrival before the media loop has completed removal cleanup.
+    // The latest expected-presence epoch must survive cleanup and schedule a
+    // single reconnect instead of dropping this arrival.
+    if (!sendHotplugArrival(hotplugOptions.vid, hotplugOptions.pid, 1000ms)) {
+        return fail("hotplug arrival before cleanup should be retained");
+    }
+    if (!sendHotplugArrival(hotplugOptions.vid, hotplugOptions.pid, 1000ms)) {
+        return fail("duplicate hotplug arrival should be accepted without extending reconnect state");
+    }
     if (!waitForHotplugTeardown(hotplugSource, 5000ms)) {
         return fail("hotplug teardown should reach a zero-stream SubscriptionClosed stable state");
     }
@@ -1340,6 +1431,10 @@ int main()
         hotplugTerminalStatus.at("window").at("hasWindow") != false ||
         hotplugTerminalStatus.at("window").at("visible") != false) {
         return fail("hotplug teardown should release the session and expose a closed product window");
+    }
+    if (!waitForFlowCounter(hotplugSource, "hidReconnects", 1, 3000ms) ||
+        hotplugSource.FlowControlState().at("mediaLease") != true) {
+        return fail("arrival-before-cleanup should schedule one reconnect after the settle window");
     }
     hotplugSource.Shutdown();
 

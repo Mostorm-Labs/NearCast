@@ -5,6 +5,12 @@ on:
     tags:
       - "v*"
 
+concurrency:
+  # A tag is immutable, but this also prevents an accidental duplicate run
+  # from competing for the same release assets.
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -162,10 +168,24 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: control-plane-ws-debugger/package-lock.json
 
       - name: Setup Rust
         if: steps.resolve_debugger.outputs.should-build == 'true'
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache ControlPlane debugger build
+        if: steps.resolve_debugger.outputs.should-build == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            control-plane-ws-debugger/src-tauri/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: nearcast-debugger-${{ runner.os }}-${{ hashFiles('control-plane-ws-debugger/package-lock.json', 'control-plane-ws-debugger/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            nearcast-debugger-${{ runner.os }}-
 
       - name: Checkout build submodules
         run: |
@@ -205,6 +225,12 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           .\scripts\Test-NearCastScriptTools.ps1
+
+      - name: Cache AirPlay dependencies
+        uses: actions/cache@v4
+        with:
+          path: third_party/prebuilt/airplay
+          key: nearcast-airplay-${{ runner.os }}-${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
 
       - name: Restore AirPlay dependencies
         run: |

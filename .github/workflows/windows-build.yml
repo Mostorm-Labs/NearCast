@@ -2,7 +2,19 @@ name: Windows Build
 
 on:
   pull_request:
+    # Documentation-only changes do not need a native rebuild.  Promotion
+    # PRs are handled by the source PR and the tag release workflow below.
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "third_party/axent/docs/**"
   workflow_dispatch:
+
+concurrency:
+  # A new push to the same PR supersedes the older build.  This avoids paying
+  # for several six-minute Windows jobs while a branch is being iterated.
+  group: windows-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -16,6 +28,16 @@ env:
 jobs:
   build:
     name: Build Windows x64 Release
+    # The feature PR into codex-develop is the validation point.  A
+    # codex-develop -> main promotion and the matching main -> codex-develop
+    # back-merge contain no new source changes, so the tag/release workflow
+    # (or the source PR) provides the required full build once instead of
+    # repeating it for both bookkeeping PRs.
+    if: >-
+      github.event_name != 'pull_request' || !(
+        (github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'codex-develop') ||
+        (github.event.pull_request.base.ref == 'codex-develop' && github.event.pull_request.head.ref == 'main')
+      )
     runs-on: windows-2022
 
     defaults:
@@ -64,6 +86,12 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           .\scripts\Test-NearCastScriptTools.ps1
+
+      - name: Cache AirPlay dependencies
+        uses: actions/cache@v4
+        with:
+          path: third_party/prebuilt/airplay
+          key: nearcast-airplay-${{ runner.os }}-${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
 
       - name: Restore AirPlay dependencies
         run: |
@@ -131,3 +159,17 @@ jobs:
             dist/NearCast-windows-x64-Release-symbols.zip
             dist/NearCast-windows-x64-Release-symbols.zip.sha256
           retention-days: 3
+
+  promotion_notice:
+    name: Promotion build delegated
+    if: >-
+      github.event_name == 'pull_request' && (
+        (github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'codex-develop') ||
+        (github.event.pull_request.base.ref == 'codex-develop' && github.event.pull_request.head.ref == 'main')
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain delegated validation
+        run: |
+          echo "Skipping duplicate Windows build for a branch promotion/back-merge PR."
+          echo "The source feature PR and the immutable release tag carry the full Windows gates."

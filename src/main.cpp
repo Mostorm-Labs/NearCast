@@ -30,7 +30,7 @@ namespace {
 #endif
 
 constexpr UINT32 kDebugHidVid = 0x0581;
-constexpr UINT32 kDebugHidPid = 0x2581;
+constexpr UINT32 kDebugHidPid = 0x2582;
 constexpr UINT32 kDebugHidUsagePage = 0x0081;
 
 UINT32 ParseVideoFpsValue(const std::wstring& value)

@@ -20,6 +20,10 @@
 #include "axent/adapters/axtp_adapter.hpp"
 #include "axent/control/control_contract.hpp"
 
+#ifndef NEARCAST_VERSION
+#define NEARCAST_VERSION L"unknown"
+#endif
+
 namespace nearcast::sources {
 
 namespace {
@@ -3454,6 +3458,8 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
     }
     status << "\n" << kOverlayDivider << "\n";
     status << FormatAirPlayOverlayText(airPlayOverlayStatus_);
+    status << "\n" << kOverlayDivider << "\n";
+    status << "version " << Narrow(NEARCAST_VERSION);
 
     mediaCore_->setStatsOverlayExtraText(status.str());
 }

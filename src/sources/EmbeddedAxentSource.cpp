@@ -41,7 +41,7 @@ constexpr std::uint64_t kAutoKeyFrameQueueLatencyMs = 300;
 constexpr auto kAutoKeyFrameMinInterval = std::chrono::seconds(3);
 constexpr auto kAutoKeyFrameFailureBackoff = std::chrono::seconds(10);
 constexpr auto kAutoKeyFrameMinMissingAge = std::chrono::seconds(3);
-constexpr auto kHotplugArrivalSettleDelay = std::chrono::seconds(2);
+constexpr auto kHotplugArrivalSettleDelay = std::chrono::milliseconds(250);
 constexpr auto kReplacementStreamGap = std::chrono::milliseconds(1500);
 constexpr std::int32_t kReplacementSequenceRollback = 8;
 constexpr std::uint64_t kReplacementCursorRollbackUs = 250000;
@@ -645,6 +645,7 @@ public:
                     axent::MediaStreamEvent replaced{
                         axent::MediaStreamEventKind::Closed,
                         *slot->active,
+                        event.reason,
                     };
                     queue_locked(std::move(replaced));
                     slot->active.reset();
@@ -1077,6 +1078,14 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
         std::lock_guard<std::mutex> lock(mutex_);
         if (initialized_) {
             options_ = options;
+            hotplugExpectedPresent_ = true;
+            ++hotplugEventEpoch_;
+            hotplugReconnectRequested_ = false;
+            hotplugReconnectReason_.clear();
+            hotplugReconnectEpoch_ = 0;
+            nextHotplugReconnectAttempt_ = {};
+            hotplugWaitingForArrival_ = false;
+            hotplugDisconnectRequested_ = false;
             if (!LeaseAcquired(lease_)) {
                 const HRESULT hr = AcquireMediaLease(host_, lease_);
                 if (FAILED(hr)) {
@@ -1110,6 +1119,14 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
         } else {
             stopping_ = false;
             options_ = options;
+            hotplugExpectedPresent_ = true;
+            ++hotplugEventEpoch_;
+            hotplugReconnectRequested_ = false;
+            hotplugReconnectReason_.clear();
+            hotplugReconnectEpoch_ = 0;
+            nextHotplugReconnectAttempt_ = {};
+            hotplugWaitingForArrival_ = false;
+            hotplugDisconnectRequested_ = false;
             productStopLatch_ = false;
             productStopLatchLogged_ = false;
             productStopReason_.clear();
@@ -1827,8 +1844,23 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
         RecordDeviceEventLocked(arrival ? "arrival" : "remove",
                                 arrival ? "device-arrival" : "device-remove");
         if (arrival) {
-            RequestHotplugReconnectLocked("device-arrival");
+            const bool newlyPresent = !hotplugExpectedPresent_;
+            const bool shouldSchedule = newlyPresent ||
+                hotplugWaitingForArrival_ || hotplugDisconnectRequested_;
+            hotplugExpectedPresent_ = true;
+            if (newlyPresent) {
+                ++hotplugEventEpoch_;
+            }
+            if (shouldSchedule) {
+                RequestHotplugReconnectLocked("device-arrival");
+            }
         } else {
+            hotplugExpectedPresent_ = false;
+            ++hotplugEventEpoch_;
+            hotplugReconnectRequested_ = false;
+            hotplugReconnectReason_.clear();
+            hotplugReconnectEpoch_ = 0;
+            nextHotplugReconnectAttempt_ = {};
             RequestHotplugDisconnectLocked("device-remove");
         }
     }
@@ -2011,12 +2043,14 @@ void EmbeddedAxentSource::RequestHotplugReconnectLocked(std::string_view reason)
     if (stopping_ || !initialized_) {
         return;
     }
-    if (!hotplugWaitingForArrival_) {
+    if (!hotplugExpectedPresent_ || hotplugReconnectRequested_) {
         return;
     }
     hotplugReconnectRequested_ = true;
     hotplugReconnectReason_.assign(reason);
-    nextHotplugReconnectAttempt_ = std::chrono::steady_clock::now() + kHotplugArrivalSettleDelay;
+    hotplugReconnectEpoch_ = hotplugEventEpoch_;
+    nextHotplugReconnectAttempt_ = std::chrono::steady_clock::now() +
+        kHotplugArrivalSettleDelay;
     LogUtf8("Embedded Axent hotplug reconnect requested reason=" + std::string(reason) +
         " settleMs=" + std::to_string(
             std::chrono::duration_cast<std::chrono::milliseconds>(kHotplugArrivalSettleDelay).count()));
@@ -2038,12 +2072,20 @@ bool EmbeddedAxentSource::HandleHotplugRequests()
                 : hotplugDisconnectReason_;
             hotplugDisconnectRequested_ = false;
             hotplugDisconnectReason_.clear();
-        } else if (hotplugReconnectRequested_ &&
+        } else if (hotplugReconnectRequested_ && hotplugExpectedPresent_ &&
+                   hotplugReconnectEpoch_ == hotplugEventEpoch_ &&
                    (nextHotplugReconnectAttempt_.time_since_epoch().count() == 0 ||
                     now >= nextHotplugReconnectAttempt_)) {
             reconnectReason = hotplugReconnectReason_.empty()
                 ? std::string("device-arrival")
                 : hotplugReconnectReason_;
+        } else if (hotplugReconnectRequested_ &&
+                   (!hotplugExpectedPresent_ ||
+                    hotplugReconnectEpoch_ != hotplugEventEpoch_)) {
+            hotplugReconnectRequested_ = false;
+            hotplugReconnectReason_.clear();
+            hotplugReconnectEpoch_ = 0;
+            nextHotplugReconnectAttempt_ = {};
         }
     }
 
@@ -2056,13 +2098,26 @@ bool EmbeddedAxentSource::HandleHotplugRequests()
         const bool reconnected = TryHotplugReconnect(*reconnectReason);
         std::lock_guard<std::mutex> lock(mutex_);
         if (reconnected) {
-            hotplugReconnectRequested_ = false;
-            hotplugReconnectReason_.clear();
-            hotplugWaitingForArrival_ = false;
-            nextHotplugReconnectAttempt_ = {};
+            if (hotplugExpectedPresent_ &&
+                hotplugReconnectEpoch_ == hotplugEventEpoch_) {
+                hotplugReconnectRequested_ = false;
+                hotplugReconnectReason_.clear();
+                hotplugReconnectEpoch_ = 0;
+                hotplugWaitingForArrival_ = false;
+                nextHotplugReconnectAttempt_ = {};
+            }
         } else if (!stopping_ && initialized_) {
-            hotplugWaitingForArrival_ = true;
-            nextHotplugReconnectAttempt_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            if (hotplugExpectedPresent_ &&
+                hotplugReconnectEpoch_ == hotplugEventEpoch_) {
+                hotplugWaitingForArrival_ = true;
+                nextHotplugReconnectAttempt_ = std::chrono::steady_clock::now() +
+                    std::chrono::seconds(1);
+            } else {
+                hotplugReconnectRequested_ = false;
+                hotplugReconnectReason_.clear();
+                hotplugReconnectEpoch_ = 0;
+                nextHotplugReconnectAttempt_ = {};
+            }
         }
         return true;
     }
@@ -2086,9 +2141,15 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         std::lock_guard<std::mutex> lock(mutex_);
         RecordDeviceEventLocked("disconnect", reason);
         hotplugWaitingForArrival_ = true;
-        hotplugReconnectRequested_ = false;
-        hotplugReconnectReason_.clear();
-        nextHotplugReconnectAttempt_ = {};
+        if (!hotplugExpectedPresent_) {
+            hotplugReconnectRequested_ = false;
+            hotplugReconnectReason_.clear();
+            hotplugReconnectEpoch_ = 0;
+            nextHotplugReconnectAttempt_ = {};
+        } else if (!hotplugReconnectRequested_ ||
+                   hotplugReconnectEpoch_ != hotplugEventEpoch_) {
+            RequestHotplugReconnectLocked("device-arrival");
+        }
         if (LeaseAcquired(lease_)) {
             sessionId = lease_.session_id;
             lease_ = {};
@@ -2813,9 +2874,9 @@ void EmbeddedAxentSource::HandlePendingMediaLifecycleActions()
 
         if (!replacementClose) {
             if (action.event.kind == axent::MediaStreamEventKind::Opened) {
-                HandleMediaLifecycleOpened(action.event.descriptor);
+                HandleMediaLifecycleOpened(action.event.descriptor, action.event.reason);
             } else {
-                HandleMediaLifecycleClosed(action.event.descriptor);
+                HandleMediaLifecycleClosed(action.event.descriptor, action.event.reason);
             }
         }
         gate->acknowledge(action.revision);
@@ -2823,7 +2884,8 @@ void EmbeddedAxentSource::HandlePendingMediaLifecycleActions()
 }
 
 void EmbeddedAxentSource::HandleMediaLifecycleOpened(
-    const axent::MediaStreamDescriptor& descriptor)
+    const axent::MediaStreamDescriptor& descriptor,
+    axent::MediaStreamEventReason reason)
 {
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
@@ -2833,6 +2895,14 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_) {
             return;
+        }
+        if (reason == axent::MediaStreamEventReason::SessionRecovery &&
+            descriptor.kind == axent::MediaKind::Video) {
+            sessionRecoveryStreamKey_ = descriptor.key;
+            if (coordinator_ != nullptr &&
+                coordinator_->ActiveSource() == CastSource::AirPlay) {
+                LogUtf8("Embedded Axent keeping SessionRecovery in background while AirPlay is active");
+            }
         }
         mediaCore = mediaCore_.get();
         if (descriptor.kind == axent::MediaKind::Video) {
@@ -2888,7 +2958,8 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
 }
 
 void EmbeddedAxentSource::HandleMediaLifecycleClosed(
-    const axent::MediaStreamDescriptor& descriptor)
+    const axent::MediaStreamDescriptor& descriptor,
+    axent::MediaStreamEventReason reason)
 {
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
@@ -2899,6 +2970,12 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_) {
             return;
+        }
+        if (reason == axent::MediaStreamEventReason::SessionRecovery &&
+            descriptor.kind == axent::MediaKind::Video &&
+            sessionRecoveryStreamKey_.has_value() &&
+            *sessionRecoveryStreamKey_ == descriptor.key) {
+            sessionRecoveryStreamKey_.reset();
         }
         if (descriptor.kind == axent::MediaKind::Video) {
             const bool awaitingReplacement = videoResumeStreamKey_.has_value() &&
@@ -3021,6 +3098,20 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
         productMode = ProductModeLocked();
 
         const axent::StreamKey payloadKey = ToAxentStreamKey(payload.stream.key);
+        const bool sessionRecoveryFrame = isVideo &&
+            sessionRecoveryStreamKey_.has_value() &&
+            *sessionRecoveryStreamKey_ == payloadKey;
+        if (sessionRecoveryFrame && coordinator != nullptr &&
+            coordinator->ActiveSource() == CastSource::AirPlay) {
+            // A silent-session recovery is transport maintenance, not a new
+            // user source.  Keep the generation queued until AirPlay releases
+            // the product arbitration slot; otherwise its first keyframe
+            // would immediately preempt an active AirPlay session.
+            return false;
+        }
+        if (sessionRecoveryFrame && payload.keyFrame) {
+            sessionRecoveryStreamKey_.reset();
+        }
         if (isVideo && videoResumeStreamKey_.has_value() &&
             (*videoResumeStreamKey_ != payloadKey || !payload.keyFrame)) {
             return false;
@@ -3293,6 +3384,7 @@ void EmbeddedAxentSource::ResetOpenedMediaStreamsLocked()
     deliveredVideoStreamKey_.reset();
     deliveredAudioStreamKey_.reset();
     videoResumeStreamKey_.reset();
+    sessionRecoveryStreamKey_.reset();
 }
 
 void EmbeddedAxentSource::ResetKeyFrameRequestStateLocked()

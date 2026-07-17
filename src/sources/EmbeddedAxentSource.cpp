@@ -3033,6 +3033,13 @@ void EmbeddedAxentSource::HandleMediaFrame(axent::MediaFrame frame)
         return;
     }
 
+    // Push subscriptions deliver frames independently of the media-loop
+    // worker.  Drain lifecycle actions before waiting on the frame gate so a
+    // reopen generation can acknowledge its Closed -> Opened transition;
+    // otherwise the first frame of a replacement stream can wait forever and
+    // never reach MediaCore.
+    HandlePendingMediaLifecycleActions();
+
     std::optional<AxentMediaPayload> payload;
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     {

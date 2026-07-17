@@ -1013,6 +1013,12 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
         } else {
             ResetOpenedMediaStreamsLocked();
         }
+        // Debug/diagnostic mode skips the product stop latch, but the closed
+        // MediaCore stream IDs must still be invalidated. A same-ID reopen
+        // otherwise looks already open and receives no new renderer open.
+        if (!ProductModeLocked()) {
+            ResetOpenedMediaStreamsLocked();
+        }
         rendererWaitingForVideoStream_ = false;
         releaseSource = ProductModeLocked();
         coordinator = coordinator_;
@@ -2906,6 +2912,10 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
         }
         mediaCore = mediaCore_.get();
         if (descriptor.kind == axent::MediaKind::Video) {
+            // A source stop closes MediaCore before the next generation is
+            // opened. Re-arm the first-frame renderer gate so a same-ID
+            // reopen is treated as a fresh product stream.
+            rendererWaitingForVideoStream_ = options_.enableVideo;
             replacement = cachedVideoDescriptor_.has_value() &&
                 cachedVideoDescriptor_->key != descriptor.key;
             if (replacement) {

@@ -65,7 +65,7 @@ struct HidAppOptions {
     std::wstring serial;
     std::wstring dumpDir;
     UINT32 vid = 0x0581;
-    UINT32 pid = 0x2581;
+    UINT32 pid = 0x2582;
     UINT32 usagePage = 0x0081;
     UINT32 usage = 0;
     UINT32 reportId = 0x05;

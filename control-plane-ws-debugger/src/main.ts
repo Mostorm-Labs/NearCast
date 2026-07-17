@@ -224,12 +224,12 @@ export const requestTemplates: RequestTemplate[] = [
   },
   {
     method: "cast.setWindowState",
-    title: "Raise HID window",
+    title: "Raise current window",
     group: "Window",
-    description: "Ask HID rendering to raise the current window once.",
+    description: "Ask the active receiver window to raise once, regardless of source.",
     icon: "maximize",
-    params: { source: "hid", alwaysOnTop: true },
-    caution: "One-shot raise request; it does not enable persistent always-on-top."
+    params: { alwaysOnTop: true },
+    caution: "One-shot global raise request; it does not enable persistent always-on-top."
   },
   {
     method: "cast.getBackendStatus",

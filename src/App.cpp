@@ -16,6 +16,7 @@
 #include "video/SourceReaderD3D11Player.h"
 
 #include <atomic>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <chrono>
@@ -1414,41 +1415,98 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 NormalizeWindowState(ObjectSection(snapshotForSource(requestedSource(params), false), "window")),
             };
         };
-        services.setWindowState = [this, requestedSource](const nlohmann::json& params) {
-            const CastSource target = requestedSource(params);
-            nlohmann::json raw = nlohmann::json::object();
-            if (target == CastSource::Hid && hidSource_) {
-                raw = hidSource_->SetWindowStateFromControl(params);
-            } else if (target == CastSource::AirPlay && airPlayHost_) {
-                raw = airPlayHost_->SetWindowStateFromControl(params);
-            } else if (target == CastSource::AirPlay || target == CastSource::Hid) {
-                return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
+        services.setWindowState = [this, activeSource, fallbackSource](const nlohmann::json& params) {
+            const bool explicitSource = params.is_object() && params.contains("source");
+            std::vector<CastSource> targets;
+            const auto addTarget = [&targets](CastSource target) {
+                if (target == CastSource::Hid || target == CastSource::AirPlay) {
+                    if (std::find(targets.begin(), targets.end(), target) == targets.end()) {
+                        targets.push_back(target);
+                    }
+                }
+            };
+
+            if (explicitSource) {
+                addTarget(SourceFromControlParam(params, activeSource()));
             } else {
-                return nearcast::control::ControlPlaneResult{ControlStatus::not_supported(), nlohmann::json::object()};
+                // A source-less raise is a product-wide window action. Try
+                // the active source first, then the configured fallback and
+                // finally the other provider if the first one has no window.
+                addTarget(activeSource());
+                addTarget(fallbackSource());
+                addTarget(CastSource::Hid);
+                addTarget(CastSource::AirPlay);
             }
-            if (!JsonBool(raw, "accepted", false)) {
-                return nearcast::control::ControlPlaneResult{
-                    ControlStatus::from_protocol_code(raw.value(
+
+            nlohmann::json acceptedWithoutWindow = nlohmann::json::object();
+            CastSource acceptedWithoutWindowSource = CastSource::None;
+            for (const CastSource target : targets) {
+                nlohmann::json raw = nlohmann::json::object();
+                if (target == CastSource::Hid && hidSource_) {
+                    raw = hidSource_->SetWindowStateFromControl(params);
+                } else if (target == CastSource::AirPlay && airPlayHost_) {
+                    raw = airPlayHost_->SetWindowStateFromControl(params);
+                } else {
+                    continue;
+                }
+
+                if (!JsonBool(raw, "accepted", false)) {
+                    const ControlStatus status = ControlStatus::from_protocol_code(raw.value(
                         "statusCode",
-                        ControlStatus::invalid_argument().code)),
-                    nlohmann::json::object(),
+                        ControlStatus::invalid_argument().code));
+                    if (explicitSource || status.code == ControlStatus::invalid_argument().code) {
+                        return nearcast::control::ControlPlaneResult{
+                            status,
+                            nlohmann::json::object(),
+                        };
+                    }
+                    continue;
+                }
+
+                const bool requestRaise = JsonBool(params, "alwaysOnTop", false);
+                if (!explicitSource && requestRaise && !JsonBool(raw, "hasWindow", false)) {
+                    if (acceptedWithoutWindow.empty()) {
+                        acceptedWithoutWindow = std::move(raw);
+                        acceptedWithoutWindowSource = target;
+                    }
+                    continue;
+                }
+
+                nlohmann::json state = NormalizeWindowState(raw);
+                if (controlPlane_) {
+                    controlPlane_->QueueEvent(
+                        nearcast::control::kCastWindowChanged,
+                        {
+                            {"changedFields", nlohmann::json::array({"raise"})},
+                            {"state", state},
+                            {"source", target == CastSource::AirPlay ? "airplay" : "hid"},
+                            {"action", JsonString(raw, "action", "raise-once")},
+                        });
+                }
+                return nearcast::control::ControlPlaneResult{
+                    ControlStatus::success(),
+                    std::move(state),
                 };
             }
-            nlohmann::json state = NormalizeWindowState(raw);
-            if (controlPlane_) {
-                controlPlane_->QueueEvent(
-                    nearcast::control::kCastWindowChanged,
-                    {
-                        {"changedFields", nlohmann::json::array({"raise"})},
-                        {"state", state},
-                        {"source", target == CastSource::AirPlay ? "airplay" : "hid"},
-                        {"action", JsonString(raw, "action", "raise-once")},
-                    });
+
+            if (!acceptedWithoutWindow.empty()) {
+                nlohmann::json state = NormalizeWindowState(acceptedWithoutWindow);
+                if (controlPlane_) {
+                    controlPlane_->QueueEvent(
+                        nearcast::control::kCastWindowChanged,
+                        {
+                            {"changedFields", nlohmann::json::array({"raise"})},
+                            {"state", state},
+                            {"source", acceptedWithoutWindowSource == CastSource::AirPlay ? "airplay" : "hid"},
+                            {"action", JsonString(acceptedWithoutWindow, "action", "raise-once")},
+                        });
+                }
+                return nearcast::control::ControlPlaneResult{
+                    ControlStatus::success(),
+                    std::move(state),
+                };
             }
-            return nearcast::control::ControlPlaneResult{
-                ControlStatus::success(),
-                std::move(state),
-            };
+            return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
         };
         services.getBackendStatus = [requestedSource, backendForSource](const nlohmann::json& params) {
             return nearcast::control::ControlPlaneResult{

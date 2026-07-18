@@ -43,6 +43,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($env:NEARCAST_SCRIPT_TOOLS_GUI_UTF8 -eq "1") {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+}
 try {
     [Net.ServicePointManager]::SecurityProtocol =
         [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12

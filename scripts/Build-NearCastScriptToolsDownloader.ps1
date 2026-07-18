@@ -7,6 +7,9 @@ Builds the single-file NearCast Tools Manager WinForms executable.
 
 .EXAMPLE
 .\scripts\Build-NearCastScriptToolsDownloader.ps1 -OutputPath '.\dist\NearCast Tools Manager.exe'
+
+.EXAMPLE
+.\scripts\Build-NearCastScriptToolsDownloader.ps1 -OutputPath '.\tools\windows\NearCastToolsManager.exe'
 #>
 [CmdletBinding()]
 param(

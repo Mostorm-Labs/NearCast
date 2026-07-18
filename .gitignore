@@ -46,6 +46,9 @@ ipch/
 *.res
 *.tlog
 *.lastbuildstate
+
+# Deliberately versioned, self-contained operator utility.
+!/tools/windows/NearCastToolsManager.exe
 *.log
 
 # Test and package artifacts

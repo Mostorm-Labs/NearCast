@@ -23,11 +23,34 @@ The source of truth is
 plus the PowerShell and batch resources embedded by
 [`scripts/Build-NearCastScriptToolsDownloader.ps1`](../../scripts/Build-NearCastScriptToolsDownloader.ps1).
 
+## NearCast Feedback Uploader
+
+[`NearCastFeedbackUploader.exe`](NearCastFeedbackUploader.exe) is a separate
+single-file GUI for collecting `nearcast-*.log` files from the default
+`C:\Program Files\NearCast` installation and submitting them to Mosapi. It
+uses `developer@auditoryworks.tech` as the initial email, asks for confirmation
+before upload, and supports a local ZIP-only dry run. The implementation and
+no-pause BAT wrapper are [Upload-NearCastLogs.ps1](../../scripts/Upload-NearCastLogs.ps1)
+and [Upload-NearCastLogs.bat](../../scripts/Upload-NearCastLogs.bat).
+The uploader reads `HTTPS_PROXY`/`HTTP_PROXY` when present, then falls back to
+the Windows system proxy.
+
+Rebuild the single-file uploader with:
+
+```powershell
+.\scripts\Build-NearCastFeedbackUploader.ps1 `
+  -OutputPath '.\tools\windows\NearCastFeedbackUploader.exe'
+```
+
+- File version: `1.0.0.0`
+- Size: `37888` bytes
+- SHA-256: `5CA4A5A3AF29B1F32E564AE6D44AB9B3AB7ACCCE98E7E65C017D449AEB815C47`
+
 ## Checked-in binary
 
 - File version: `1.1.0.0`
-- Size: `158208` bytes
-- SHA-256: `BB07B8A73717AC18BDBAB29D09E3D0339BCE9F195A7DDD834B748607BF3A3D02`
+- Size: `182784` bytes
+- SHA-256: `F6918FF105FB7975F0D43AB6B68CD68536E7B8F7EACA2570000D4A278839954F`
 
 After rebuilding, run the existing syntax, network, download and script-tools
 tests before replacing the tracked executable.

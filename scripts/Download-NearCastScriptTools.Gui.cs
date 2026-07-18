@@ -35,6 +35,8 @@ namespace NearCast.Tools
         public string DownloadDirectory;
         public string NearCastTarget;
         public string RunArguments;
+        public string FeedbackEmail;
+        public string FeedbackMessage;
         public int ListLimit;
         public bool Force;
     }
@@ -46,6 +48,7 @@ namespace NearCast.Tools
         private const string RunBatchResource = "NearCast.RunNearCast.bat";
         private const string DiagnosticsResource = "NearCast.RunDiagnostics.ps1";
         private const string StopScriptResource = "NearCast.StopNearCast.ps1";
+        private const string UploadLogsResource = "NearCast.UploadNearCastLogs.ps1";
 
         private readonly RadioButton latestMode = new RadioButton();
         private readonly RadioButton versionMode = new RadioButton();
@@ -66,6 +69,9 @@ namespace NearCast.Tools
         private readonly TextBox runArguments = new TextBox();
         private readonly Button runNearCastButton = new Button();
         private readonly Button stopNearCastButton = new Button();
+        private readonly TextBox feedbackEmail = new TextBox();
+        private readonly TextBox feedbackMessage = new TextBox();
+        private readonly Button uploadLogsButton = new Button();
         private readonly TextBox logText = new TextBox();
         private readonly ProgressBar progress = new ProgressBar();
         private readonly ToolStripStatusLabel statusLabel = new ToolStripStatusLabel();
@@ -92,6 +98,8 @@ namespace NearCast.Tools
             nearCastTarget.Text = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 "NearCast");
+            feedbackEmail.Text = "developer@auditoryworks.tech";
+            feedbackMessage.Text = "NearCast diagnostic log upload.";
             UpdateControls();
         }
 
@@ -101,9 +109,10 @@ namespace NearCast.Tools
             root.Dock = DockStyle.Fill;
             root.Padding = new Padding(12, 10, 12, 8);
             root.ColumnCount = 1;
-            root.RowCount = 6;
+            root.RowCount = 7;
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 124F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -214,7 +223,7 @@ namespace NearCast.Tools
             localGrid.Dock = DockStyle.Top;
             localGrid.AutoSize = true;
             localGrid.ColumnCount = 5;
-            localGrid.RowCount = 2;
+            localGrid.RowCount = 4;
             localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -239,6 +248,21 @@ namespace NearCast.Tools
             localGrid.Controls.Add(runNearCastButton, 3, 1);
             localGrid.Controls.Add(stopNearCastButton, 4, 1);
 
+            localGrid.Controls.Add(NewLabel("反馈邮箱："), 0, 2);
+            feedbackEmail.Dock = DockStyle.Fill;
+            localGrid.Controls.Add(feedbackEmail, 1, 2);
+            localGrid.SetColumnSpan(feedbackEmail, 3);
+            ConfigureActionButton(uploadLogsButton, "上传 NearCast 日志");
+            localGrid.Controls.Add(uploadLogsButton, 4, 2);
+
+            localGrid.Controls.Add(NewLabel("反馈内容："), 0, 3);
+            feedbackMessage.Dock = DockStyle.Fill;
+            feedbackMessage.Multiline = true;
+            feedbackMessage.Height = 42;
+            feedbackMessage.ScrollBars = ScrollBars.Vertical;
+            localGrid.Controls.Add(feedbackMessage, 1, 3);
+            localGrid.SetColumnSpan(feedbackMessage, 4);
+
             GroupBox logGroup = new GroupBox();
             logGroup.Text = "运行日志";
             logGroup.Dock = DockStyle.Fill;
@@ -249,19 +273,19 @@ namespace NearCast.Tools
             logText.ScrollBars = ScrollBars.Vertical;
             logText.BackColor = SystemColors.Window;
             logGroup.Controls.Add(logText);
-            root.Controls.Add(logGroup, 0, 3);
+            root.Controls.Add(logGroup, 0, 4);
 
             progress.Dock = DockStyle.Fill;
             progress.Height = 6;
             progress.Style = ProgressBarStyle.Blocks;
             progress.MarqueeAnimationSpeed = 0;
-            root.Controls.Add(progress, 0, 4);
+            root.Controls.Add(progress, 0, 5);
 
             StatusStrip status = new StatusStrip();
             status.SizingGrip = false;
             statusLabel.Text = "就绪";
             status.Items.Add(statusLabel);
-            root.Controls.Add(status, 0, 5);
+            root.Controls.Add(status, 0, 6);
         }
 
         private static Label NewLabel(string text)
@@ -324,6 +348,7 @@ namespace NearCast.Tools
             installRunButton.Click += InstallRunButtonClick;
             runNearCastButton.Click += delegate { StartOperation("run"); };
             stopNearCastButton.Click += StopNearCastButtonClick;
+            uploadLogsButton.Click += delegate { StartOperation("upload-logs"); };
             releasesGrid.SelectionChanged += ReleasesGridSelectionChanged;
             worker.DoWork += WorkerDoWork;
             worker.RunWorkerCompleted += WorkerCompleted;
@@ -350,6 +375,9 @@ namespace NearCast.Tools
             runArguments.Enabled = enabled;
             runNearCastButton.Enabled = enabled;
             stopNearCastButton.Enabled = enabled;
+            feedbackEmail.Enabled = enabled;
+            feedbackMessage.Enabled = enabled;
+            uploadLogsButton.Enabled = enabled;
             AcceptButton = queryButton;
         }
 
@@ -467,6 +495,8 @@ namespace NearCast.Tools
             request.DownloadDirectory = downloadDirectory.Text.Trim();
             request.NearCastTarget = nearCastTarget.Text.Trim();
             request.RunArguments = runArguments.Text;
+            request.FeedbackEmail = feedbackEmail.Text.Trim();
+            request.FeedbackMessage = feedbackMessage.Text;
             request.ListLimit = Decimal.ToInt32(listLimit.Value);
             request.Force = forceCheck.Checked;
 
@@ -485,6 +515,13 @@ namespace NearCast.Tools
                 String.IsNullOrWhiteSpace(request.NearCastTarget)) {
                 MessageBox.Show(this, "请填写 NearCast 安装或运行路径。", "缺少 NearCast 路径", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 nearCastTarget.Focus();
+                return;
+            }
+            if (operation == "upload-logs" &&
+                (String.IsNullOrWhiteSpace(request.FeedbackEmail) ||
+                 !System.Text.RegularExpressions.Regex.IsMatch(request.FeedbackEmail, "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"))) {
+                MessageBox.Show(this, "请输入有效的反馈邮箱。", "缺少有效邮箱", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                feedbackEmail.Focus();
                 return;
             }
             if (operation == "run" && !File.Exists(ResolveNearCastExecutable(request.NearCastTarget))) {
@@ -514,6 +551,7 @@ namespace NearCast.Tools
             case "msi-install-run": return "安装并运行 NearCast";
             case "run": return "运行 NearCast";
             case "stop": return "停止 NearCast";
+            case "upload-logs": return "上传 NearCast 日志";
             default: return "执行操作";
             }
         }
@@ -577,6 +615,24 @@ namespace NearCast.Tools
                         this,
                         result.Operation == "msi-install-run" ? "NearCast 安装成功并已启动。" : "NearCast 安装成功。",
                         "NearCast 安装完成",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                    return;
+                }
+
+                if (result.Operation == "upload-logs") {
+                    Dictionary<string, object> root = ParseJsonObject(result.JsonOutput);
+                    bool dryRun = GetBoolean(root, "dryRun");
+                    string archivePath = GetString(root, "archivePath");
+                    string uploadId = GetString(root, "uploadId");
+                    AppendLog(dryRun
+                        ? "日志 ZIP 已生成：" + archivePath
+                        : "日志已上传，Mosapi 文件 ID：" + uploadId);
+                    statusLabel.Text = dryRun ? "日志 ZIP 已生成" : "NearCast 日志上传完成";
+                    MessageBox.Show(
+                        this,
+                        dryRun ? "日志 ZIP 已生成：\r\n" + archivePath : "NearCast 日志已上传到 Mosapi。\r\n文件 ID：" + uploadId,
+                        "NearCast 日志",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
                     return;
@@ -760,6 +816,9 @@ namespace NearCast.Tools
             if (request.Operation == "stop") {
                 return RunStop(false);
             }
+            if (request.Operation == "upload-logs") {
+                return RunUploadLogs(request);
+            }
             throw new InvalidOperationException("Unknown operation: " + request.Operation);
         }
 
@@ -878,6 +937,29 @@ namespace NearCast.Tools
                     arguments.Add("-DryRun");
                 }
                 return RunPowerShell(arguments, "stop");
+            } finally {
+                DeleteOperationDirectory(root);
+            }
+        }
+
+        private static ScriptResult RunUploadLogs(OperationRequest request)
+        {
+            string root = CreateOperationDirectory();
+            try {
+                string script = Path.Combine(root, "Upload-NearCastLogs.ps1");
+                ExtractResource(UploadLogsResource, script);
+                List<string> arguments = NewPowerShellArguments(script);
+                arguments.Add("-InstallDir");
+                arguments.Add(ResolveInstallDirectory(request.NearCastTarget));
+                arguments.Add("-Email");
+                arguments.Add(request.FeedbackEmail);
+                arguments.Add("-Message");
+                arguments.Add(request.FeedbackMessage ?? String.Empty);
+                arguments.Add("-JsonOnly");
+                arguments.Add("-NoProgress");
+                ScriptResult result = RunPowerShell(arguments, request.Operation);
+                result.JsonOutput = result.StandardOutput;
+                return result;
             } finally {
                 DeleteOperationDirectory(root);
             }
@@ -1070,7 +1152,8 @@ namespace NearCast.Tools
                 ResourceContains(InstallScriptResource, "Invoke-NearCastMsiInstall") &&
                 ResourceContains(RunBatchResource, "NEARCAST_GUI_TARGET_PATH") &&
                 ResourceContains(DiagnosticsResource, "AppArgsFile") &&
-                ResourceContains(StopScriptResource, "Get-NearCastProcessSnapshot");
+                ResourceContains(StopScriptResource, "Get-NearCastProcessSnapshot") &&
+                ResourceContains(UploadLogsResource, "Invoke-MosapiUpload");
         }
 
         private static bool ResourceContains(string resourceName, string marker)

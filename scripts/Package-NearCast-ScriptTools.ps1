@@ -3,7 +3,8 @@ param(
     [string]$OutputRoot = "dist",
     [string]$PackageName = "NearCast-script-tools",
     [string]$ControlPlaneDebuggerExePath = "",
-    [string]$AxtpctlExePath = ""
+    [string]$AxtpctlExePath = "",
+    [string]$FeedbackUploaderExePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -55,6 +56,11 @@ if ([string]::IsNullOrWhiteSpace($AxtpctlExePath)) {
 }
 $AxtpctlExePath = Resolve-FullPath $AxtpctlExePath
 
+if ([string]::IsNullOrWhiteSpace($FeedbackUploaderExePath)) {
+    $FeedbackUploaderExePath = Join-Path $repoRoot "build\script-tools\Release\NearCastFeedbackUploader.exe"
+}
+$FeedbackUploaderExePath = Resolve-FullPath $FeedbackUploaderExePath
+
 if (Test-Path -LiteralPath $toolsRoot) {
     Remove-Item -LiteralPath $toolsRoot -Recurse -Force
 }
@@ -74,7 +80,10 @@ foreach ($file in @(
     "Stop-NearCast.ps1",
     "Restart-NearCast.bat",
     "Restart-NearCast.ps1",
-    "Test-NearCastScriptTools.ps1"
+    "Upload-NearCastLogs.bat",
+    "Upload-NearCastLogs.ps1",
+    "Test-NearCastScriptTools.ps1",
+    "Test-NearCastLogUpload.ps1"
 )) {
     Copy-RequiredFile -Source (Join-Path $repoRoot "scripts\$file") -Destination (Join-Path $toolsRoot $file)
 }
@@ -88,6 +97,11 @@ Copy-RequiredFile `
     -Source $AxtpctlExePath `
     -Destination (Join-Path $toolsRoot "axtpctl.exe") `
     -DisplayName "Axent axtpctl CLI"
+
+Copy-RequiredFile `
+    -Source $FeedbackUploaderExePath `
+    -Destination (Join-Path $toolsRoot "NearCastFeedbackUploader.exe") `
+    -DisplayName "NearCast feedback uploader GUI"
 
 $readme = @'
 NearCast script tools
@@ -112,8 +126,12 @@ be run directly:
   Stop-NearCast.bat -DryRun
   Restart-NearCast.bat --airplay-name "Room"
 
+  Upload-NearCastLogs.bat
+
   axtpctl.exe --help
   axtpctl.exe -t mock ping
+
+  NearCastFeedbackUploader.exe
 
   "NearCast ControlPlane WS Debugger.exe"
 
@@ -335,6 +353,39 @@ With no arguments it starts the release profile. All arguments are passed to
 `Run-NearCast.bat`.
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "Restart-NearCast-USAGE.md") -Value $restartUsage
+
+$uploadLogsUsage = @'
+# NearCast log upload tool
+
+`Upload-NearCastLogs.bat` collects `nearcast-*.log` from the default
+`C:\Program Files\NearCast` installation and submits a Mosapi diagnostic
+feedback. It uses `developer@auditoryworks.tech` by default and returns the
+PowerShell exit code without pausing.
+
+Upload the logs:
+
+```bat
+Upload-NearCastLogs.bat
+```
+
+Use another installation directory or email:
+
+```bat
+Upload-NearCastLogs.bat -InstallDir "D:\NearCast" -Email developer@auditoryworks.tech
+```
+
+Create a local ZIP without network access:
+
+```bat
+Upload-NearCastLogs.bat -DryRun -OutputZip .\nearcast-diagnostic.zip
+```
+
+The upload includes only the collected log archive and a small manifest. Review
+the logs before uploading if the machine may contain sensitive diagnostic data.
+
+The same workflow is available as the single-file `NearCastFeedbackUploader.exe`.
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "Upload-NearCastLogs-USAGE.md") -Value $uploadLogsUsage
 
 $axtpctlUsage = @'
 # axtpctl

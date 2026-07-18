@@ -1,0 +1,61 @@
+# NearCast 日志上传方案
+
+NearCast 日志上传分为三个层次：
+
+```text
+Upload-NearCastLogs.bat
+  -> Upload-NearCastLogs.ps1
+      -> POST /v1/upload
+      -> POST /v1/feedbacks (attachment id)
+```
+
+## 收集范围
+
+默认安装目录是 `C:\Program Files\NearCast`。脚本收集该目录及其 `logs`
+子目录中的 `nearcast-*.log`。如果安装目录没有日志，则使用 NearCast 的
+Windows fallback 目录 `%LOCALAPPDATA%\nearcast\logs`。原始日志不会被修改。
+
+脚本生成临时 ZIP，包含日志和 `manifest.json`。默认总大小上限为 50 MB，超出
+部分会按文件顺序截断并记录在 manifest 中。成功上传后临时 ZIP 自动删除；使用
+`-OutputZip`、`-KeepArchive` 或 `-DryRun` 可以保留它。
+
+## Mosapi 请求
+
+第一步上传附件：
+
+```http
+POST https://mosapi.auditoryworks.co/v1/upload
+Content-Type: multipart/form-data
+```
+
+字段为 `files=<diagnostic ZIP>` 和：
+
+```json
+{"name":"nearcast-diagnostic-<timestamp>.zip","folder":"diagnostic"}
+```
+
+脚本从返回 JSON 中递归读取文件 `id`。第二步提交：
+
+```http
+POST https://mosapi.auditoryworks.co/v1/feedbacks
+Content-Type: application/json
+```
+
+请求体使用 `data.client.email`、`data.content.message`、`data.content.attachments[0].id`
+和 `data.application.connect[0].id=2`，并带有 NearCast 版本和 UTC 毫秒时间戳。
+`MOSAPI_TOKEN` 存在时才发送 Bearer header；未设置时保持匿名请求行为。
+
+## 使用方式
+
+脚本和 BAT 都不暂停，返回 PowerShell 的退出码：
+
+```bat
+Upload-NearCastLogs.bat
+Upload-NearCastLogs.bat -Email developer@auditoryworks.tech -Message "HID stopped after hotplug."
+Upload-NearCastLogs.bat -DryRun -OutputZip .\nearcast-diagnostic.zip
+```
+
+默认邮箱是 `developer@auditoryworks.tech`。独立的
+`tools/windows/NearCastFeedbackUploader.exe` 和 NearCast Tools Manager 的
+“上传 NearCast 日志”按钮均调用同一 PowerShell 实现；GUI 上传前会明确提示
+日志可能包含设备和运行诊断信息。

@@ -1,0 +1,418 @@
+<#
+.SYNOPSIS
+Collects NearCast runtime logs and submits a diagnostic feedback to Mosapi.
+
+.DESCRIPTION
+The default source is the NearCast installation directory and its logs
+subdirectory. If no installation-directory logs exist and the application used
+its non-writable-directory fallback, %LOCALAPPDATA%\nearcast\logs is included.
+The archive is uploaded to
+/v1/upload and the returned file id is attached to /v1/feedbacks.
+
+.EXAMPLE
+.\scripts\Upload-NearCastLogs.ps1 -DryRun -OutputZip .\nearcast-logs.zip
+
+.EXAMPLE
+.\scripts\Upload-NearCastLogs.ps1 -Email developer@auditoryworks.tech -Message 'HID stopped after hotplug.'
+#>
+[CmdletBinding()]
+param(
+    [string]$InstallDir = (Join-Path ${env:ProgramFiles} 'NearCast'),
+    [string]$Email = 'developer@auditoryworks.tech',
+    [string]$Message = 'NearCast diagnostic log upload.',
+    [string]$ApiBaseUrl = 'https://mosapi.auditoryworks.co/v1',
+    [string]$MosapiToken = $env:MOSAPI_TOKEN,
+    [ValidateRange(1MB, 200MB)]
+    [int64]$MaxBytes = 50MB,
+    [string]$OutputZip = '',
+    [switch]$KeepArchive,
+    [switch]$DryRun,
+    [switch]$JsonOnly,
+    [switch]$NoProgress
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+try {
+    Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
+} catch {
+    throw "The Windows PowerShell System.Net.Http assembly could not be loaded: $($_.Exception.Message)"
+}
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol =
+        [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {
+}
+
+function Write-ProgressLine {
+    param([string]$Text)
+    if (-not $NoProgress -and -not $JsonOnly) {
+        Write-Host ("[nearcast-log-upload] {0}" -f $Text)
+    }
+}
+
+function Resolve-FullPath {
+    param([Parameter(Mandatory = $true)][string]$PathValue)
+    return [System.IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($PathValue))
+}
+
+function Get-LogDirectories {
+    param([string]$ApplicationDirectory)
+
+    $result = New-Object System.Collections.Generic.List[string]
+    foreach ($candidate in @(
+        $ApplicationDirectory,
+        (Join-Path $ApplicationDirectory 'logs')
+    )) {
+        if ([string]::IsNullOrWhiteSpace($candidate)) {
+            continue
+        }
+        $full = Resolve-FullPath $candidate
+        if (-not $result.Contains($full)) {
+            $result.Add($full)
+        }
+    }
+    return $result.ToArray()
+}
+
+function Get-NearCastLogFiles {
+    param([string]$ApplicationDirectory)
+
+    $seen = @{}
+    $items = New-Object System.Collections.Generic.List[object]
+    foreach ($directory in @(Get-LogDirectories -ApplicationDirectory $ApplicationDirectory)) {
+        if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+            continue
+        }
+        foreach ($item in @(Get-ChildItem -LiteralPath $directory -Filter 'nearcast-*.log' -File -ErrorAction SilentlyContinue)) {
+            $full = (Resolve-Path -LiteralPath $item.FullName).ProviderPath
+            $key = $full.ToLowerInvariant()
+            if (-not $seen.ContainsKey($key)) {
+                $seen[$key] = $true
+                $items.Add($item)
+            }
+        }
+    }
+    if ($items.Count -eq 0) {
+        $fallback = Join-Path ${env:LOCALAPPDATA} 'nearcast\logs'
+        if (Test-Path -LiteralPath $fallback -PathType Container) {
+            foreach ($item in @(Get-ChildItem -LiteralPath $fallback -Filter 'nearcast-*.log' -File -ErrorAction SilentlyContinue)) {
+                $full = (Resolve-Path -LiteralPath $item.FullName).ProviderPath
+                $key = $full.ToLowerInvariant()
+                if (-not $seen.ContainsKey($key)) {
+                    $seen[$key] = $true
+                    $items.Add($item)
+                }
+            }
+        }
+    }
+    return @($items | Sort-Object LastWriteTime, FullName -Descending)
+}
+
+function Copy-FilePrefix {
+    param(
+        [Parameter(Mandatory = $true)][string]$Source,
+        [Parameter(Mandatory = $true)][string]$Destination,
+        [Parameter(Mandatory = $true)][int64]$MaximumBytes
+    )
+
+    $inputStream = $null
+    $outputStream = $null
+    $copied = [int64]0
+    try {
+        $inputStream = [System.IO.File]::Open($Source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        $outputStream = [System.IO.File]::Create($Destination)
+        $buffer = New-Object byte[] (1024 * 1024)
+        while ($copied -lt $MaximumBytes) {
+            $remaining = $MaximumBytes - $copied
+            $requested = if ($remaining -gt $buffer.Length) { $buffer.Length } else { [int]$remaining }
+            $read = $inputStream.Read($buffer, 0, $requested)
+            if ($read -le 0) {
+                break
+            }
+            $outputStream.Write($buffer, 0, $read)
+            $copied += $read
+        }
+    } finally {
+        if ($null -ne $outputStream) { $outputStream.Dispose() }
+        if ($null -ne $inputStream) { $inputStream.Dispose() }
+    }
+    return $copied
+}
+
+function Get-ApplicationVersion {
+    param([string]$ApplicationDirectory)
+
+    $versionFile = Join-Path $ApplicationDirectory 'VERSION.txt'
+    if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
+        $value = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($value)) {
+            return $value
+        }
+    }
+    $exe = Join-Path $ApplicationDirectory 'nearcast.exe'
+    if (Test-Path -LiteralPath $exe -PathType Leaf) {
+        $value = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
+        if (-not [string]::IsNullOrWhiteSpace($value)) {
+            return $value
+        }
+    }
+    return 'unknown'
+}
+
+function New-DiagnosticArchive {
+    param(
+        [string]$ApplicationDirectory,
+        [string]$ArchivePath,
+        [int64]$ByteLimit
+    )
+
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('nearcast-log-upload-' + [Guid]::NewGuid().ToString('N'))
+    $staging = Join-Path $root 'logs'
+    New-Item -ItemType Directory -Force -Path $staging | Out-Null
+    try {
+        $files = @(Get-NearCastLogFiles -ApplicationDirectory $ApplicationDirectory)
+        if ($files.Count -eq 0) {
+            throw "No nearcast-*.log files were found under '$ApplicationDirectory' or the local NearCast fallback log directory."
+        }
+
+        $remaining = $ByteLimit
+        $manifestFiles = @()
+        $index = 0
+        foreach ($file in $files) {
+            if ($remaining -le 0) {
+                $manifestFiles += [pscustomobject]@{ name = $file.Name; source = $file.FullName; bytes = 0; truncated = $true; omitted = $true }
+                continue
+            }
+            $index++
+            $prefix = if ($file.FullName.StartsWith($ApplicationDirectory, [StringComparison]::OrdinalIgnoreCase)) { 'install' } else { 'fallback' }
+            $safeName = ('{0:D3}-{1}-{2}' -f $index, $prefix, $file.Name)
+            $destination = Join-Path $staging $safeName
+            $copied = Copy-FilePrefix -Source $file.FullName -Destination $destination -MaximumBytes $remaining
+            $truncated = $copied -lt $file.Length
+            $remaining -= $copied
+            $manifestFiles += [pscustomobject]@{
+                name = $safeName
+                source = $file.FullName
+                bytes = $copied
+                originalBytes = $file.Length
+                lastWriteUtc = $file.LastWriteTimeUtc.ToString('o')
+                truncated = $truncated
+                omitted = $false
+            }
+        }
+
+        $manifest = [ordered]@{
+            format = 'nearcast-diagnostic-logs-v1'
+            createdUtc = [DateTime]::UtcNow.ToString('o')
+            installDir = $ApplicationDirectory
+            applicationVersion = Get-ApplicationVersion -ApplicationDirectory $ApplicationDirectory
+            maxBytes = $ByteLimit
+            files = @($manifestFiles)
+        }
+        $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $staging 'manifest.json') -Encoding UTF8
+
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archiveDirectory = Split-Path -Parent $ArchivePath
+        New-Item -ItemType Directory -Force -Path $archiveDirectory | Out-Null
+        if (Test-Path -LiteralPath $ArchivePath -PathType Leaf) {
+            Remove-Item -LiteralPath $ArchivePath -Force
+        }
+        Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $ArchivePath -CompressionLevel Optimal
+        return [pscustomobject]@{
+            archivePath = $ArchivePath
+            fileCount = @($manifestFiles | Where-Object { -not $_.omitted }).Count
+            totalBytes = [int64](($manifestFiles | Measure-Object -Property bytes -Sum).Sum)
+            truncatedCount = @($manifestFiles | Where-Object { $_.truncated }).Count
+        }
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function New-HttpClient {
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.UseProxy = $true
+    $handler.Proxy = [System.Net.WebRequest]::DefaultWebProxy
+    $client = New-Object System.Net.Http.HttpClient($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds(60)
+    if (-not [string]::IsNullOrWhiteSpace($MosapiToken)) {
+        $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $MosapiToken)
+    }
+    return $client
+}
+
+function Read-HttpResponse {
+    param([System.Net.Http.HttpResponseMessage]$Response)
+    $body = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    if (-not $Response.IsSuccessStatusCode) {
+        throw ("Mosapi returned HTTP {0}: {1}" -f [int]$Response.StatusCode, $body)
+    }
+    if ([string]::IsNullOrWhiteSpace($body)) {
+        return $null
+    }
+    try { return ($body | ConvertFrom-Json) } catch { return $body }
+}
+
+function Find-FirstObjectId {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [System.Collections.IDictionary]) {
+        if ($Value.Contains('id') -and -not [string]::IsNullOrWhiteSpace([string]$Value['id'])) {
+            return $Value['id']
+        }
+        foreach ($item in $Value.Values) {
+            $found = Find-FirstObjectId -Value $item
+            if ($null -ne $found) { return $found }
+        }
+        return $null
+    }
+    if ($Value -is [psobject] -and -not ($Value -is [string]) -and
+        -not ($Value -is [System.Collections.IEnumerable])) {
+        $idProperty = $Value.PSObject.Properties['id']
+        if ($null -ne $idProperty -and -not [string]::IsNullOrWhiteSpace([string]$idProperty.Value)) {
+            return $idProperty.Value
+        }
+        foreach ($property in $Value.PSObject.Properties) {
+            $found = Find-FirstObjectId -Value $property.Value
+            if ($null -ne $found) { return $found }
+        }
+        return $null
+    }
+    if ($Value -is [System.Collections.IEnumerable] -and -not ($Value -is [string])) {
+        foreach ($item in $Value) {
+            $found = Find-FirstObjectId -Value $item
+            if ($null -ne $found) { return $found }
+        }
+    }
+    return $null
+}
+
+function Invoke-MosapiUpload {
+    param([string]$ArchivePath)
+    $client = New-HttpClient
+    $fileStream = $null
+    $multipart = $null
+    try {
+        $fileName = [IO.Path]::GetFileName($ArchivePath)
+        $fileStream = [IO.File]::OpenRead($ArchivePath)
+        $multipart = New-Object System.Net.Http.MultipartFormDataContent
+        $fileContent = New-Object System.Net.Http.StreamContent($fileStream)
+        $multipart.Add($fileContent, 'files', $fileName)
+        $metadata = @{ name = $fileName; folder = 'diagnostic' } | ConvertTo-Json -Compress
+        $metadataContent = New-Object System.Net.Http.StringContent($metadata, [Text.Encoding]::UTF8, 'application/json')
+        $multipart.Add($metadataContent, 'fileInfo')
+        $response = $client.PostAsync(($ApiBaseUrl.TrimEnd('/') + '/upload'), $multipart).GetAwaiter().GetResult()
+        $parsed = Read-HttpResponse -Response $response
+        $id = Find-FirstObjectId -Value $parsed
+        if ($null -eq $id) {
+            throw ('Mosapi upload response did not contain a file id: ' + ($parsed | ConvertTo-Json -Depth 8 -Compress))
+        }
+        return [pscustomobject]@{ id = $id; response = $parsed }
+    } finally {
+        if ($null -ne $multipart) { $multipart.Dispose() }
+        if ($null -ne $fileStream) { $fileStream.Dispose() }
+        if ($null -ne $client) { $client.Dispose() }
+    }
+}
+
+function Invoke-MosapiFeedback {
+    param(
+        [object]$AttachmentId,
+        [string]$ApplicationDirectory,
+        [string]$ApplicationVersion,
+        [string]$FeedbackMessage
+    )
+    $titleText = ($FeedbackMessage -replace '\s+', ' ').Trim()
+    if ($titleText.Length -gt 50) { $titleText = $titleText.Substring(0, 50) }
+    if ([string]::IsNullOrWhiteSpace($titleText)) { $titleText = 'NearCast diagnostic logs' }
+    $payload = [ordered]@{
+        data = [ordered]@{
+            appVersion = ('NearCast ' + $ApplicationVersion)
+            client = [ordered]@{ name = 'Unknown'; email = $Email; phone = 'Unknown'; location = 'Unknown' }
+            equipment = [ordered]@{
+                category = 'PC'
+                manufacture = ''
+                model = [ordered]@{ name = $env:COMPUTERNAME }
+                software = [ordered]@{ systemVersion = [Environment]::OSVersion.VersionString; systemType = 'Windows'; language = 'Unknown'; region = 'Unknown' }
+            }
+            content = [ordered]@{
+                title = ('NearCast diagnostic logs: ' + $titleText)
+                message = $FeedbackMessage
+                attachments = @([ordered]@{ id = $AttachmentId })
+            }
+            application = [ordered]@{ connect = @([ordered]@{ id = 2 }) }
+            timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        }
+    }
+    $json = $payload | ConvertTo-Json -Depth 12 -Compress
+    $client = New-HttpClient
+    try {
+        $content = New-Object System.Net.Http.StringContent($json, [Text.Encoding]::UTF8, 'application/json')
+        $response = $client.PostAsync(($ApiBaseUrl.TrimEnd('/') + '/feedbacks'), $content).GetAwaiter().GetResult()
+        return Read-HttpResponse -Response $response
+    } finally {
+        if ($null -ne $client) { $client.Dispose() }
+    }
+}
+
+$archiveWasPreserved = $false
+$archivePath = ''
+try {
+    if ([string]::IsNullOrWhiteSpace($Email) -or $Email -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') {
+        throw "Email is invalid: $Email"
+    }
+    $applicationDirectory = Resolve-FullPath $InstallDir
+    if (-not (Test-Path -LiteralPath $applicationDirectory -PathType Container)) {
+        throw "NearCast install directory was not found: $applicationDirectory"
+    }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    if ([string]::IsNullOrWhiteSpace($OutputZip)) {
+        $archivePath = Join-Path ([IO.Path]::GetTempPath()) ('nearcast-diagnostic-' + $stamp + '.zip')
+    } else {
+        $archivePath = Resolve-FullPath $OutputZip
+    }
+    Write-ProgressLine ("Collecting logs from {0}." -f $applicationDirectory)
+    $archiveInfo = New-DiagnosticArchive -ApplicationDirectory $applicationDirectory -ArchivePath $archivePath -ByteLimit $MaxBytes
+    $archiveWasPreserved = $KeepArchive.IsPresent -or $DryRun.IsPresent -or
+        -not [string]::IsNullOrWhiteSpace($OutputZip)
+    $version = Get-ApplicationVersion -ApplicationDirectory $applicationDirectory
+    $result = [ordered]@{
+        success = $true
+        dryRun = $DryRun.IsPresent
+        installDir = $applicationDirectory
+        applicationVersion = $version
+        archivePath = if ($archiveWasPreserved) { $archivePath } else { '' }
+        fileCount = $archiveInfo.fileCount
+        totalBytes = $archiveInfo.totalBytes
+        truncatedCount = $archiveInfo.truncatedCount
+        email = $Email
+    }
+
+    if ($DryRun) {
+        Write-ProgressLine ("Dry-run archive created: {0}" -f $archivePath)
+    } else {
+        Write-ProgressLine 'Uploading diagnostic archive to Mosapi.'
+        $upload = Invoke-MosapiUpload -ArchivePath $archivePath
+        Write-ProgressLine 'Submitting feedback with the uploaded archive.'
+        $feedback = Invoke-MosapiFeedback -AttachmentId $upload.id -ApplicationDirectory $applicationDirectory -ApplicationVersion $version -FeedbackMessage $Message
+        $result.uploadId = [string]$upload.id
+        $feedbackId = Find-FirstObjectId -Value $feedback
+        if ($null -ne $feedbackId) { $result.feedbackId = [string]$feedbackId }
+        $result.feedbackResponse = $feedback
+        Write-ProgressLine 'Diagnostic feedback submitted.'
+    }
+
+    if ($JsonOnly) { $result | ConvertTo-Json -Depth 12 } else { $result | ConvertTo-Json -Depth 12 }
+    exit 0
+} catch {
+    $failure = [ordered]@{ success = $false; error = $_.Exception.Message; archivePath = if ($archiveWasPreserved) { $archivePath } else { '' } }
+    if ($JsonOnly) { $failure | ConvertTo-Json -Depth 8 } else { Write-Error $_.Exception.Message }
+    exit 1
+} finally {
+    if (-not $archiveWasPreserved -and -not [string]::IsNullOrWhiteSpace($archivePath)) {
+        Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+    }
+}

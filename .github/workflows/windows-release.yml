@@ -248,6 +248,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           cmake --build build --config Release --parallel
           cmake --build build --config Release --target nearcast_script_tools_axtpctl --parallel
+          .\scripts\Build-NearCastFeedbackUploader.ps1 `
+            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe"
 
       - name: Test
         run: |
@@ -278,7 +280,8 @@ jobs:
             -OutputRoot dist `
             -PackageName "NearCast-${{ github.ref_name }}-script-tools" `
             -ControlPlaneDebuggerExePath "${{ steps.resolve_debugger.outputs.debugger-exe-path }}" `
-            -AxtpctlExePath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe"
+            -AxtpctlExePath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe" `
+            -FeedbackUploaderExePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe"
           .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
 
       - name: Check package docs
@@ -303,7 +306,10 @@ jobs:
             "Stop-NearCast.ps1",
             "Restart-NearCast.bat",
             "Restart-NearCast.ps1",
-            "axtpctl.exe"
+            "Upload-NearCastLogs.bat",
+            "Upload-NearCastLogs.ps1",
+            "axtpctl.exe",
+            "NearCastFeedbackUploader.exe"
           )) {
             if (Test-Path -LiteralPath (Join-Path $packageRoot $scriptTool)) {
               throw "Script tool should not be packaged into NearCast install root: $scriptTool"
@@ -333,8 +339,12 @@ jobs:
             "Stop-NearCast.ps1",
             "Restart-NearCast.bat",
             "Restart-NearCast.ps1",
+            "Upload-NearCastLogs.bat",
+            "Upload-NearCastLogs.ps1",
             "Test-NearCastScriptTools.ps1",
+            "Test-NearCastLogUpload.ps1",
             "axtpctl.exe",
+            "NearCastFeedbackUploader.exe",
             "NearCast ControlPlane WS Debugger.exe",
             "README.txt",
             "Install-NearCast-USAGE.md",
@@ -342,6 +352,7 @@ jobs:
             "Run-NearCast-USAGE.md",
             "Stop-NearCast-USAGE.md",
             "Restart-NearCast-USAGE.md",
+            "Upload-NearCastLogs-USAGE.md",
             "Axtpctl-USAGE.md",
             "ControlPlane-Ws-Debugger-USAGE.md"
           )) {

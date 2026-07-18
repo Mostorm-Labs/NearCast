@@ -29,6 +29,13 @@ NearCast 把 HID/AXTP 的连接管理交给 `third_party/axent`。Axent 负责�
 NearCast MSI 或 release 包；源码、重建方法和校验信息见
 [`tools/windows/README.md`](tools/windows/README.md)。
 
+同一目录还提供独立的
+[`NearCastFeedbackUploader.exe`](tools/windows/NearCastFeedbackUploader.exe)，以及
+无暂停的日志上传脚本 [Upload-NearCastLogs.bat](scripts/Upload-NearCastLogs.bat)。
+它默认收集 `C:\Program Files\NearCast` 下的 `nearcast-*.log`，使用
+`developer@auditoryworks.tech` 作为邮箱；Tools Manager 的本机控制区也提供相同的
+上传入口。
+
 现场最推荐使用发布页里的独立 `NearCast-vX.Y.Z-script-tools.zip`。把它解压到普通工具目录后，可直接在该目录运行：
 
 ```bat
@@ -225,6 +232,7 @@ GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID
 - [docs/RELEASE_OPT_IN_OPTIONS.md](docs/RELEASE_OPT_IN_OPTIONS.md)：现场启动参数和诊断命令。
 - [docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md](docs/HID_TRANSPORT_RENDERING_CAPABILITIES.md)：HID/渲染观测字段、异常阈值和排障结论。
 - [docs/CONTROL_PLANE_PROTOCOL.md](docs/CONTROL_PLANE_PROTOCOL.md)：顶层 ControlPlane 协议。
+- [docs/NEARCAST_LOG_UPLOAD.md](docs/NEARCAST_LOG_UPLOAD.md)：日志收集、Mosapi 上传和隐私边界。
 - [docs/TEST_CASES_DETAILED.md](docs/TEST_CASES_DETAILED.md)：详细测试用例。
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：三方依赖和许可证说明。
 

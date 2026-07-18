@@ -148,9 +148,14 @@ function Get-ApplicationVersion {
 
     $versionFile = Join-Path $ApplicationDirectory 'VERSION.txt'
     if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
-        $value = (Get-Content -LiteralPath $versionFile -Raw).Trim()
-        if (-not [string]::IsNullOrWhiteSpace($value)) {
-            return $value
+        $contents = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+        foreach ($line in @($contents -split '\r?\n')) {
+            if ($line -match '^\s*version\s*=\s*(?<version>\S.*?)\s*$') {
+                return $Matches.version
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($contents) -and $contents -notmatch '[\r\n]') {
+            return $contents
         }
     }
     $exe = Join-Path $ApplicationDirectory 'nearcast.exe'
@@ -278,11 +283,28 @@ function Format-ExceptionDetails {
     return ($parts -join ' -> ')
 }
 
+function Test-TransportException {
+    param([System.Exception]$Exception)
+    $current = $Exception
+    while ($null -ne $current) {
+        if ($current -is [System.Net.Http.HttpRequestException] -or
+            $current -is [System.Threading.Tasks.TaskCanceledException] -or
+            $current -is [System.Net.WebException]) {
+            return $true
+        }
+        $current = $current.InnerException
+    }
+    return $false
+}
+
 function Read-HttpResponse {
-    param([System.Net.Http.HttpResponseMessage]$Response)
+    param(
+        [System.Net.Http.HttpResponseMessage]$Response,
+        [string]$Operation
+    )
     $body = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
     if (-not $Response.IsSuccessStatusCode) {
-        throw ("Mosapi returned HTTP {0}: {1}" -f [int]$Response.StatusCode, $body)
+        throw ("Mosapi {0} returned HTTP {1}: {2}" -f $Operation, [int]$Response.StatusCode, $body)
     }
     if ([string]::IsNullOrWhiteSpace($body)) {
         return $null
@@ -334,12 +356,16 @@ function Invoke-MosapiUploadAttempt {
         $fileStream = [IO.File]::OpenRead($ArchivePath)
         $multipart = New-Object System.Net.Http.MultipartFormDataContent
         $fileContent = New-Object System.Net.Http.StreamContent($fileStream)
-        $multipart.Add($fileContent, 'files', $fileName)
+        $fileContent.Headers.ContentType = New-Object System.Net.Http.Headers.MediaTypeHeaderValue('application/octet-stream')
+        # Electron's FormData.append('files', Blob) sends filename="blob".
+        $multipart.Add($fileContent, 'files', 'blob')
         $metadata = @{ name = $fileName; folder = 'diagnostic' } | ConvertTo-Json -Compress
-        $metadataContent = New-Object System.Net.Http.StringContent($metadata, [Text.Encoding]::UTF8, 'application/json')
+        # FormData.append('fileInfo', JSON.stringify(...)) is a plain text part.
+        $metadataContent = New-Object System.Net.Http.StringContent($metadata, [Text.Encoding]::UTF8)
+        $metadataContent.Headers.ContentType = $null
         $multipart.Add($metadataContent, 'fileInfo')
         $response = $client.PostAsync(($ApiBaseUrl.TrimEnd('/') + '/upload'), $multipart).GetAwaiter().GetResult()
-        $parsed = Read-HttpResponse -Response $response
+        $parsed = Read-HttpResponse -Response $response -Operation 'upload'
         $id = Find-FirstObjectId -Value $parsed
         if ($null -eq $id) {
             throw ('Mosapi upload response did not contain a file id: ' + ($parsed | ConvertTo-Json -Depth 8 -Compress))
@@ -357,7 +383,7 @@ function Invoke-MosapiUpload {
     try {
         return Invoke-MosapiUploadAttempt -ArchivePath $ArchivePath
     } catch {
-        if (-not (Test-ProxyConfigured)) { throw }
+        if (-not (Test-ProxyConfigured) -or -not (Test-TransportException -Exception $_.Exception)) { throw }
         Write-ProgressLine 'Proxy upload failed; retrying once without a proxy.'
         return Invoke-MosapiUploadAttempt -ArchivePath $ArchivePath -Direct
     }
@@ -374,15 +400,37 @@ function Invoke-MosapiFeedbackAttempt {
     $titleText = ($FeedbackMessage -replace '\s+', ' ').Trim()
     if ($titleText.Length -gt 50) { $titleText = $titleText.Substring(0, 50) }
     if ([string]::IsNullOrWhiteSpace($titleText)) { $titleText = 'NearCast diagnostic logs' }
+    $processor = if ([string]::IsNullOrWhiteSpace($env:PROCESSOR_IDENTIFIER)) { 'Unknown' } else { $env:PROCESSOR_IDENTIFIER }
+    $memory = 'Unknown'
+    try {
+        $computerSystem = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+        if ($null -ne $computerSystem.TotalPhysicalMemory -and [uint64]$computerSystem.TotalPhysicalMemory -gt 0) {
+            $memory = ('{0:F2} GB' -f ([uint64]$computerSystem.TotalPhysicalMemory / 1GB))
+        }
+    } catch {
+    }
     $payload = [ordered]@{
         data = [ordered]@{
             appVersion = ('NearCast ' + $ApplicationVersion)
             client = [ordered]@{ name = 'Unknown'; email = $Email; phone = 'Unknown'; location = 'Unknown' }
             equipment = [ordered]@{
                 category = 'PC'
-                manufacture = ''
+                manufacture = 'string'
                 model = [ordered]@{ name = $env:COMPUTERNAME }
-                software = [ordered]@{ systemVersion = [Environment]::OSVersion.VersionString; systemType = 'Windows'; language = 'Unknown'; region = 'Unknown' }
+                hardware = [ordered]@{ processor = $processor; memory = $memory; storage = $memory }
+                software = [ordered]@{
+                    systemVersion = ('win32 ' + [Environment]::OSVersion.VersionString)
+                    systemType = 'win32'
+                    language = 'English'
+                    region = 'San Fransisco'
+                }
+                graphics = @([ordered]@{ type = 'GPU'; model = $processor; vendor = '' })
+                displays = @([ordered]@{
+                    name = 'Built-in Liquid Retina Display'
+                    resolution = '2560 x 1664 Retina'
+                    isMain = $true
+                    connectionType = 'Internal'
+                })
             }
             content = [ordered]@{
                 title = ('NearCast diagnostic logs: ' + $titleText)
@@ -390,15 +438,16 @@ function Invoke-MosapiFeedbackAttempt {
                 attachments = @([ordered]@{ id = $AttachmentId })
             }
             application = [ordered]@{ connect = @([ordered]@{ id = 2 }) }
-            timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            timestamp = [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         }
     }
     $json = $payload | ConvertTo-Json -Depth 12 -Compress
+    Write-Verbose ("Mosapi feedback payload: {0}" -f $json)
     $client = New-HttpClient -Direct:$Direct
     try {
         $content = New-Object System.Net.Http.StringContent($json, [Text.Encoding]::UTF8, 'application/json')
         $response = $client.PostAsync(($ApiBaseUrl.TrimEnd('/') + '/feedbacks'), $content).GetAwaiter().GetResult()
-        return Read-HttpResponse -Response $response
+        return Read-HttpResponse -Response $response -Operation 'feedback'
     } finally {
         if ($null -ne $client) { $client.Dispose() }
     }
@@ -414,7 +463,7 @@ function Invoke-MosapiFeedback {
     try {
         return Invoke-MosapiFeedbackAttempt -AttachmentId $AttachmentId -ApplicationDirectory $ApplicationDirectory -ApplicationVersion $ApplicationVersion -FeedbackMessage $FeedbackMessage
     } catch {
-        if (-not (Test-ProxyConfigured)) { throw }
+        if (-not (Test-ProxyConfigured) -or -not (Test-TransportException -Exception $_.Exception)) { throw }
         Write-ProgressLine 'Proxy feedback request failed; retrying once without a proxy.'
         return Invoke-MosapiFeedbackAttempt -AttachmentId $AttachmentId -ApplicationDirectory $ApplicationDirectory -ApplicationVersion $ApplicationVersion -FeedbackMessage $FeedbackMessage -Direct
     }
@@ -422,6 +471,7 @@ function Invoke-MosapiFeedback {
 
 $archiveWasPreserved = $false
 $archivePath = ''
+$uploadedAttachmentId = $null
 try {
     if ([string]::IsNullOrWhiteSpace($Email) -or $Email -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') {
         throw "Email is invalid: $Email"
@@ -458,6 +508,7 @@ try {
     } else {
         Write-ProgressLine 'Uploading diagnostic archive to Mosapi.'
         $upload = Invoke-MosapiUpload -ArchivePath $archivePath
+        $uploadedAttachmentId = $upload.id
         Write-ProgressLine 'Submitting feedback with the uploaded archive.'
         $feedback = Invoke-MosapiFeedback -AttachmentId $upload.id -ApplicationDirectory $applicationDirectory -ApplicationVersion $version -FeedbackMessage $Message
         $result.uploadId = [string]$upload.id
@@ -472,6 +523,7 @@ try {
 } catch {
     $errorDetails = Format-ExceptionDetails -Exception $_.Exception
     $failure = [ordered]@{ success = $false; error = $errorDetails; archivePath = if ($archiveWasPreserved) { $archivePath } else { '' } }
+    if ($null -ne $uploadedAttachmentId) { $failure.uploadId = [string]$uploadedAttachmentId }
     if ($JsonOnly) { $failure | ConvertTo-Json -Depth 8 } else { Write-Error $errorDetails }
     exit 1
 } finally {

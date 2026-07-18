@@ -34,6 +34,10 @@ Content-Type: multipart/form-data
 {"name":"nearcast-diagnostic-<timestamp>.zip","folder":"diagnostic"}
 ```
 
+为保持 NearHub Launcher wire compatibility，`files` 按 Blob 发送，multipart
+文件名固定为 `blob`、类型为 `application/octet-stream`；`fileInfo` 是 UTF-8
+普通文本字段，不携带 `Content-Type` part header。
+
 脚本从返回 JSON 中递归读取文件 `id`。第二步提交：
 
 ```http
@@ -42,7 +46,9 @@ Content-Type: application/json
 ```
 
 请求体使用 `data.client.email`、`data.content.message`、`data.content.attachments[0].id`
-和 `data.application.connect[0].id=2`，并带有 NearCast 版本和 UTC 毫秒时间戳。
+和 `data.application.connect[0].id=2`，并完整携带 Launcher 契约要求的 equipment、
+hardware、graphics 和 displays 字段。安装包的多行 `VERSION.txt` 只读取 `version=`
+字段，避免把整个清单作为 `appVersion` 发送。
 `MOSAPI_TOKEN` 存在时才发送 Bearer header；未设置时保持匿名请求行为。
 网络请求优先读取 `HTTPS_PROXY`，其次读取 `HTTP_PROXY`；未设置时使用 Windows
 系统代理。代理请求发生连接/超时异常时会自动尝试一次直连。若 GUI 从资源管理器

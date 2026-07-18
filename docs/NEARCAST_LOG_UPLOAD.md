@@ -45,8 +45,8 @@ Content-Type: application/json
 和 `data.application.connect[0].id=2`，并带有 NearCast 版本和 UTC 毫秒时间戳。
 `MOSAPI_TOKEN` 存在时才发送 Bearer header；未设置时保持匿名请求行为。
 网络请求优先读取 `HTTPS_PROXY`，其次读取 `HTTP_PROXY`；未设置时使用 Windows
-系统代理。若 GUI 从资源管理器启动，请先在系统环境变量中配置代理，或从设置了
-这些变量的终端启动工具。
+系统代理。代理请求发生连接/超时异常时会自动尝试一次直连。若 GUI 从资源管理器
+启动，请先在系统环境变量中配置代理，或从设置了这些变量的终端启动工具。
 
 ## 使用方式
 
@@ -56,6 +56,7 @@ Content-Type: application/json
 Upload-NearCastLogs.bat
 Upload-NearCastLogs.bat -Email developer@auditoryworks.tech -Message "HID stopped after hotplug."
 Upload-NearCastLogs.bat -DryRun -OutputZip .\nearcast-diagnostic.zip
+Upload-NearCastLogs.bat -NoProxy
 ```
 
 默认邮箱是 `developer@auditoryworks.tech`。独立的

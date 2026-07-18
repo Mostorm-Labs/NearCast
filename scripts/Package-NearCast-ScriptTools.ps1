@@ -380,6 +380,12 @@ Create a local ZIP without network access:
 Upload-NearCastLogs.bat -DryRun -OutputZip .\nearcast-diagnostic.zip
 ```
 
+Force a direct connection when the machine has a stale system proxy:
+
+```bat
+Upload-NearCastLogs.bat -NoProxy
+```
+
 The upload includes only the collected log archive and a small manifest. Review
 the logs before uploading if the machine may contain sensitive diagnostic data.
 

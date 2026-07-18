@@ -27,6 +27,7 @@ param(
     [string]$OutputZip = '',
     [switch]$KeepArchive,
     [switch]$DryRun,
+    [switch]$NoProxy,
     [switch]$JsonOnly,
     [switch]$NoProgress
 )
@@ -232,19 +233,32 @@ function New-DiagnosticArchive {
     }
 }
 
+function Test-ProxyConfigured {
+    if ($NoProxy) { return $false }
+    return (-not [string]::IsNullOrWhiteSpace($env:HTTPS_PROXY)) -or
+        (-not [string]::IsNullOrWhiteSpace($env:HTTP_PROXY)) -or
+        ($null -ne [System.Net.WebRequest]::DefaultWebProxy)
+}
+
 function New-HttpClient {
+    param([switch]$Direct)
+    [System.Net.ServicePointManager]::Expect100Continue = $false
     $handler = New-Object System.Net.Http.HttpClientHandler
     $proxyValue = if (-not [string]::IsNullOrWhiteSpace($env:HTTPS_PROXY)) { $env:HTTPS_PROXY } else { $env:HTTP_PROXY }
-    if (-not [string]::IsNullOrWhiteSpace($proxyValue)) {
+    if (-not $Direct -and -not $NoProxy -and -not [string]::IsNullOrWhiteSpace($proxyValue)) {
         $proxyUri = New-Object System.Uri($proxyValue)
         $handler.Proxy = New-Object System.Net.WebProxy($proxyUri)
         $handler.UseProxy = $true
-    } else {
+    } elseif (-not $Direct -and -not $NoProxy) {
         $handler.Proxy = [System.Net.WebRequest]::DefaultWebProxy
         $handler.UseProxy = $null -ne $handler.Proxy
+    } else {
+        $handler.Proxy = $null
+        $handler.UseProxy = $false
     }
     $client = New-Object System.Net.Http.HttpClient($handler)
-    $client.Timeout = [TimeSpan]::FromSeconds(60)
+    $client.Timeout = [TimeSpan]::FromSeconds(90)
+    $client.DefaultRequestHeaders.ExpectContinue = $false
     if (-not [string]::IsNullOrWhiteSpace($MosapiToken)) {
         $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $MosapiToken)
     }
@@ -310,9 +324,9 @@ function Find-FirstObjectId {
     return $null
 }
 
-function Invoke-MosapiUpload {
-    param([string]$ArchivePath)
-    $client = New-HttpClient
+function Invoke-MosapiUploadAttempt {
+    param([string]$ArchivePath, [switch]$Direct)
+    $client = New-HttpClient -Direct:$Direct
     $fileStream = $null
     $multipart = $null
     try {
@@ -338,12 +352,24 @@ function Invoke-MosapiUpload {
     }
 }
 
-function Invoke-MosapiFeedback {
+function Invoke-MosapiUpload {
+    param([string]$ArchivePath)
+    try {
+        return Invoke-MosapiUploadAttempt -ArchivePath $ArchivePath
+    } catch {
+        if (-not (Test-ProxyConfigured)) { throw }
+        Write-ProgressLine 'Proxy upload failed; retrying once without a proxy.'
+        return Invoke-MosapiUploadAttempt -ArchivePath $ArchivePath -Direct
+    }
+}
+
+function Invoke-MosapiFeedbackAttempt {
     param(
         [object]$AttachmentId,
         [string]$ApplicationDirectory,
         [string]$ApplicationVersion,
-        [string]$FeedbackMessage
+        [string]$FeedbackMessage,
+        [switch]$Direct
     )
     $titleText = ($FeedbackMessage -replace '\s+', ' ').Trim()
     if ($titleText.Length -gt 50) { $titleText = $titleText.Substring(0, 50) }
@@ -368,13 +394,29 @@ function Invoke-MosapiFeedback {
         }
     }
     $json = $payload | ConvertTo-Json -Depth 12 -Compress
-    $client = New-HttpClient
+    $client = New-HttpClient -Direct:$Direct
     try {
         $content = New-Object System.Net.Http.StringContent($json, [Text.Encoding]::UTF8, 'application/json')
         $response = $client.PostAsync(($ApiBaseUrl.TrimEnd('/') + '/feedbacks'), $content).GetAwaiter().GetResult()
         return Read-HttpResponse -Response $response
     } finally {
         if ($null -ne $client) { $client.Dispose() }
+    }
+}
+
+function Invoke-MosapiFeedback {
+    param(
+        [object]$AttachmentId,
+        [string]$ApplicationDirectory,
+        [string]$ApplicationVersion,
+        [string]$FeedbackMessage
+    )
+    try {
+        return Invoke-MosapiFeedbackAttempt -AttachmentId $AttachmentId -ApplicationDirectory $ApplicationDirectory -ApplicationVersion $ApplicationVersion -FeedbackMessage $FeedbackMessage
+    } catch {
+        if (-not (Test-ProxyConfigured)) { throw }
+        Write-ProgressLine 'Proxy feedback request failed; retrying once without a proxy.'
+        return Invoke-MosapiFeedbackAttempt -AttachmentId $AttachmentId -ApplicationDirectory $ApplicationDirectory -ApplicationVersion $ApplicationVersion -FeedbackMessage $FeedbackMessage -Direct
     }
 }
 

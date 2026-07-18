@@ -595,6 +595,17 @@ target_include_directories(AudioTimelineTest PRIVATE
 
 add_test(NAME AudioTimelineTest COMMAND AudioTimelineTest)
 
+if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_executable(UxPlayAudioRecoveryPolicyTest
+        tests/uxplay_audio_recovery_policy_test.cpp
+    )
+    target_compile_features(UxPlayAudioRecoveryPolicyTest PRIVATE cxx_std_17)
+    target_include_directories(UxPlayAudioRecoveryPolicyTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/uxplay
+    )
+    add_test(NAME UxPlayAudioRecoveryPolicyTest COMMAND UxPlayAudioRecoveryPolicyTest)
+endif()
+
 add_executable(LogTest
     tests/log_test.cpp
     src/Log.cpp

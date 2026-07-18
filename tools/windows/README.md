@@ -32,6 +32,8 @@ uses `developer@auditoryworks.tech` as the initial email, asks for confirmation
 before upload, and supports a local ZIP-only dry run. The implementation and
 no-pause BAT wrapper are [Upload-NearCastLogs.ps1](../../scripts/Upload-NearCastLogs.ps1)
 and [Upload-NearCastLogs.bat](../../scripts/Upload-NearCastLogs.bat).
+The uploader reads `HTTPS_PROXY`/`HTTP_PROXY` when present, then falls back to
+the Windows system proxy.
 
 Rebuild the single-file uploader with:
 
@@ -41,14 +43,14 @@ Rebuild the single-file uploader with:
 ```
 
 - File version: `1.0.0.0`
-- Size: `32256` bytes
-- SHA-256: `811F5378F97F58677E5D32DA54399BF7E5C6A8C5D338A935DECD901EAEDC58DC`
+- Size: `33280` bytes
+- SHA-256: `442A7D03238040E59EB8DAD97B725AD37EC13DAE1ACCB3290135D85A52ABCF47`
 
 ## Checked-in binary
 
 - File version: `1.1.0.0`
-- Size: `177664` bytes
-- SHA-256: `6DE0FCF3C991504D8CE881B4D2766F2E5DB9D25895C3DF5393B80A15BE7417BD`
+- Size: `178688` bytes
+- SHA-256: `D579D907B1EA5D53D61E911278BC1B9FF5D5FC54758A64DCE03C4BBE6BEAAC9D`
 
 After rebuilding, run the existing syntax, network, download and script-tools
 tests before replacing the tracked executable.

@@ -234,14 +234,34 @@ function New-DiagnosticArchive {
 
 function New-HttpClient {
     $handler = New-Object System.Net.Http.HttpClientHandler
-    $handler.UseProxy = $true
-    $handler.Proxy = [System.Net.WebRequest]::DefaultWebProxy
+    $proxyValue = if (-not [string]::IsNullOrWhiteSpace($env:HTTPS_PROXY)) { $env:HTTPS_PROXY } else { $env:HTTP_PROXY }
+    if (-not [string]::IsNullOrWhiteSpace($proxyValue)) {
+        $proxyUri = New-Object System.Uri($proxyValue)
+        $handler.Proxy = New-Object System.Net.WebProxy($proxyUri)
+        $handler.UseProxy = $true
+    } else {
+        $handler.Proxy = [System.Net.WebRequest]::DefaultWebProxy
+        $handler.UseProxy = $null -ne $handler.Proxy
+    }
     $client = New-Object System.Net.Http.HttpClient($handler)
     $client.Timeout = [TimeSpan]::FromSeconds(60)
     if (-not [string]::IsNullOrWhiteSpace($MosapiToken)) {
         $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $MosapiToken)
     }
     return $client
+}
+
+function Format-ExceptionDetails {
+    param([System.Exception]$Exception)
+    $parts = New-Object System.Collections.Generic.List[string]
+    $current = $Exception
+    while ($null -ne $current) {
+        if (-not [string]::IsNullOrWhiteSpace($current.Message)) {
+            $parts.Add(($current.GetType().FullName + ': ' + $current.Message))
+        }
+        $current = $current.InnerException
+    }
+    return ($parts -join ' -> ')
 }
 
 function Read-HttpResponse {
@@ -408,8 +428,9 @@ try {
     if ($JsonOnly) { $result | ConvertTo-Json -Depth 12 } else { $result | ConvertTo-Json -Depth 12 }
     exit 0
 } catch {
-    $failure = [ordered]@{ success = $false; error = $_.Exception.Message; archivePath = if ($archiveWasPreserved) { $archivePath } else { '' } }
-    if ($JsonOnly) { $failure | ConvertTo-Json -Depth 8 } else { Write-Error $_.Exception.Message }
+    $errorDetails = Format-ExceptionDetails -Exception $_.Exception
+    $failure = [ordered]@{ success = $false; error = $errorDetails; archivePath = if ($archiveWasPreserved) { $archivePath } else { '' } }
+    if ($JsonOnly) { $failure | ConvertTo-Json -Depth 8 } else { Write-Error $errorDetails }
     exit 1
 } finally {
     if (-not $archiveWasPreserved -and -not [string]::IsNullOrWhiteSpace($archivePath)) {

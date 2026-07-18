@@ -49,6 +49,15 @@ ipch/
 
 # Deliberately versioned, self-contained operator utility.
 !/tools/windows/NearCastToolsManager.exe
+
+# Versioned NA20 -> NT10 provisioning tool tree. Keep outputs/work together.
+!/tools/windows/na20-nt10-tail-tool/outputs/NA20-NT10-Tail-Tool.exe
+!/tools/windows/na20-nt10-tail-tool/outputs/tools/axdp.dll
+!/tools/windows/na20-nt10-tail-tool/outputs/tools/axdptool.exe
+!/tools/windows/na20-nt10-tail-tool/outputs/tools/axtpctl.exe
+!/tools/windows/na20-nt10-tail-tool/work/NA20-NT10-Tail-Tool.exe
+!/tools/windows/na20-nt10-tail-tool/work/axdptool-inspect/axdp.dll
+!/tools/windows/na20-nt10-tail-tool/work/axdptool-inspect/axdptool.exe
 *.log
 
 # Test and package artifacts

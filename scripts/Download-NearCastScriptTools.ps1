@@ -371,7 +371,7 @@ function Get-VersionSortKey {
     return [Version]::new(0, 0, 0, 0)
 }
 
-function ConvertTo-ScriptToolsRelease {
+function ConvertTo-NearCastRelease {
     param(
         $Update,
         [string]$Endpoint
@@ -387,25 +387,46 @@ function ConvertTo-ScriptToolsRelease {
         }
     }
 
-    $zip = @($files | Where-Object {
+    $zipMatches = @($files | Where-Object {
         $_.name -match '(?i)^NearCast-.+-script-tools\.zip$'
     } | Sort-Object name | Select-Object -First 1)
-    if ($zip.Count -eq 0) {
+    $msiMatches = @($files | Where-Object {
+        $_.name -match '(?i)^NearCast-.+-windows-x64\.msi$'
+    } | Sort-Object name | Select-Object -First 1)
+    if ($zipMatches.Count -eq 0 -and $msiMatches.Count -eq 0) {
         return $null
     }
-    $zip = $zip[0]
+    $zip = if ($zipMatches.Count -gt 0) { $zipMatches[0] } else { $null }
+    $msi = if ($msiMatches.Count -gt 0) { $msiMatches[0] } else { $null }
 
-    $sha = @($files | Where-Object { $_.name -eq "$($zip.name).sha256" } | Select-Object -First 1)
-    if ($sha.Count -eq 0) {
-        $sha = @($files | Where-Object {
+    $zipSha = @()
+    if ($null -ne $zip) {
+        $zipSha = @($files | Where-Object { $_.name -eq "$($zip.name).sha256" } | Select-Object -First 1)
+    }
+    if ($null -ne $zip -and $zipSha.Count -eq 0) {
+        $zipSha = @($files | Where-Object {
             $_.name -match '(?i)^NearCast-.+-script-tools\.zip\.sha256$'
+        } | Sort-Object name | Select-Object -First 1)
+    }
+
+    $msiSha = @()
+    if ($null -ne $msi) {
+        $msiSha = @($files | Where-Object { $_.name -eq "$($msi.name).sha256" } | Select-Object -First 1)
+    }
+    if ($null -ne $msi -and $msiSha.Count -eq 0) {
+        $msiSha = @($files | Where-Object {
+            $_.name -match '(?i)^NearCast-.+-windows-x64\.msi\.sha256$'
         } | Sort-Object name | Select-Object -First 1)
     }
 
     $versionValue = Find-ObjectStringValue -Object $Update -Names @("version", "name", "title")
     $normalizedVersion = Normalize-Version $versionValue
-    if ([string]::IsNullOrWhiteSpace($normalizedVersion) -and
+    if ([string]::IsNullOrWhiteSpace($normalizedVersion) -and $null -ne $zip -and
         $zip.name -match '(?i)^NearCast-v?(.+)-script-tools\.zip$') {
+        $normalizedVersion = Normalize-Version $matches[1]
+    }
+    if ([string]::IsNullOrWhiteSpace($normalizedVersion) -and $null -ne $msi -and
+        $msi.name -match '(?i)^NearCast-(.+)-windows-x64\.msi$') {
         $normalizedVersion = Normalize-Version $matches[1]
     }
 
@@ -418,15 +439,20 @@ function ConvertTo-ScriptToolsRelease {
         publishedAt = Find-ObjectStringValue -Object $Update -Names @(
             "publishedAt", "published_at", "releaseDate", "release_date", "createdAt", "created_at", "updatedAt", "updated_at", "date"
         )
-        zipName = [string]$zip.name
-        zipUrl = [string]$zip.url
-        sha256Name = if ($sha.Count -gt 0) { [string]$sha[0].name } else { "" }
-        sha256Url = if ($sha.Count -gt 0) { [string]$sha[0].url } else { "" }
-        hasSha256 = ($sha.Count -gt 0)
+        zipName = if ($null -ne $zip) { [string]$zip.name } else { "" }
+        zipUrl = if ($null -ne $zip) { [string]$zip.url } else { "" }
+        sha256Name = if ($zipSha.Count -gt 0) { [string]$zipSha[0].name } else { "" }
+        sha256Url = if ($zipSha.Count -gt 0) { [string]$zipSha[0].url } else { "" }
+        hasSha256 = ($zipSha.Count -gt 0)
+        msiName = if ($null -ne $msi) { [string]$msi.name } else { "" }
+        msiUrl = if ($null -ne $msi) { [string]$msi.url } else { "" }
+        msiSha256Name = if ($msiSha.Count -gt 0) { [string]$msiSha[0].name } else { "" }
+        msiSha256Url = if ($msiSha.Count -gt 0) { [string]$msiSha[0].url } else { "" }
+        hasMsiSha256 = ($msiSha.Count -gt 0)
     }
 }
 
-function Get-AvailableScriptToolsReleases {
+function Get-AvailableNearCastReleases {
     param([int]$QueryLimit)
 
     $updates = Get-MosapiUpdateList `
@@ -439,7 +465,7 @@ function Get-AvailableScriptToolsReleases {
             -Update $update `
             -ProductId $MosapiProductId `
             -ProductSlug $MosapiProductSlug) {
-            ConvertTo-ScriptToolsRelease -Update $update -Endpoint $MosapiEndpoint
+            ConvertTo-NearCastRelease -Update $update -Endpoint $MosapiEndpoint
         }
     }
     return @($releases | Where-Object { $null -ne $_ } | Sort-Object `
@@ -520,7 +546,7 @@ function Save-ScriptToolsRelease {
 
 if ($List) {
     $queryLimit = [Math]::Min(100, [Math]::Max($ListLimit, $ListLimit * 2))
-    $items = @(Get-AvailableScriptToolsReleases -QueryLimit $queryLimit | Select-Object -First $ListLimit)
+    $items = @(Get-AvailableNearCastReleases -QueryLimit $queryLimit | Select-Object -First $ListLimit)
     if ($JsonOnly) {
         [ordered]@{
             success = $true
@@ -529,12 +555,14 @@ if ($List) {
             versions = $items
         } | ConvertTo-Json -Depth 8
     } else {
-        $items | Select-Object version, state, type, updateId, zipName, hasSha256, publishedAt | Format-Table -AutoSize
+        $items |
+            Select-Object version, state, type, updateId, msiName, hasMsiSha256, zipName, hasSha256 |
+            Format-Table -AutoSize
     }
     return
 }
 
-$available = @(Get-AvailableScriptToolsReleases -QueryLimit 100)
+$available = @(Get-AvailableNearCastReleases -QueryLimit 100)
 if ($available.Count -eq 0) {
     throw "Mosapi did not return any NearCast script-tools releases."
 }

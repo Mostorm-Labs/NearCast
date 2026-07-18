@@ -70,6 +70,8 @@ set "TARGET_PATH="
 set "ARGS_FILE="
 set "USER_ARGS_FILE=%TEMP%\nearcast-run-user-args-%RANDOM%-%RANDOM%-%RANDOM%-%RANDOM%.txt"
 if exist "%USER_ARGS_FILE%" del /q "%USER_ARGS_FILE%" >nul 2>nul
+if defined NEARCAST_GUI_TARGET_PATH set "TARGET_PATH=%NEARCAST_GUI_TARGET_PATH%"
+if defined NEARCAST_GUI_USER_ARGS_FILE if exist "%NEARCAST_GUI_USER_ARGS_FILE%" type "%NEARCAST_GUI_USER_ARGS_FILE%" > "%USER_ARGS_FILE%"
 
 if "%~1"=="" goto :run
 

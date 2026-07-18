@@ -3,63 +3,82 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("NearCast Script Tools Downloader")]
-[assembly: AssemblyProduct("NearCast Script Tools Downloader")]
+[assembly: AssemblyTitle("NearCast Tools Manager")]
+[assembly: AssemblyProduct("NearCast Tools Manager")]
 [assembly: AssemblyCompany("Mostorm Labs")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace NearCast.Tools
 {
     internal sealed class ScriptResult
     {
         public int ExitCode;
+        public string Operation;
         public string StandardOutput;
         public string StandardError;
+        public string JsonOutput;
     }
 
-    internal sealed class ScriptRequest
+    internal sealed class OperationRequest
     {
-        public string Mode;
+        public string Operation;
         public string Version;
         public string DownloadDirectory;
+        public string NearCastTarget;
+        public string RunArguments;
         public int ListLimit;
         public bool Force;
     }
 
     internal sealed class DownloaderForm : Form
     {
-        private const string EmbeddedScriptName = "NearCast.DownloadScriptTools.ps1";
+        private const string DownloadScriptResource = "NearCast.DownloadScriptTools.ps1";
+        private const string InstallScriptResource = "NearCast.InstallLatest.ps1";
+        private const string RunBatchResource = "NearCast.RunNearCast.bat";
+        private const string DiagnosticsResource = "NearCast.RunDiagnostics.ps1";
+        private const string StopScriptResource = "NearCast.StopNearCast.ps1";
 
-        private readonly RadioButton listMode = new RadioButton();
         private readonly RadioButton latestMode = new RadioButton();
         private readonly RadioButton versionMode = new RadioButton();
         private readonly TextBox versionText = new TextBox();
         private readonly NumericUpDown listLimit = new NumericUpDown();
+        private readonly Button queryButton = new Button();
         private readonly TextBox downloadDirectory = new TextBox();
-        private readonly Button browseButton = new Button();
+        private readonly Button browseDownloadButton = new Button();
         private readonly CheckBox forceCheck = new CheckBox();
-        private readonly Button executeButton = new Button();
+        private readonly Button downloadToolsButton = new Button();
+        private readonly Button downloadMsiButton = new Button();
+        private readonly Button installMsiButton = new Button();
+        private readonly Button installRunButton = new Button();
         private readonly Button openFolderButton = new Button();
         private readonly DataGridView releasesGrid = new DataGridView();
+        private readonly TextBox nearCastTarget = new TextBox();
+        private readonly Button browseNearCastButton = new Button();
+        private readonly TextBox runArguments = new TextBox();
+        private readonly Button runNearCastButton = new Button();
+        private readonly Button stopNearCastButton = new Button();
         private readonly TextBox logText = new TextBox();
         private readonly ProgressBar progress = new ProgressBar();
         private readonly ToolStripStatusLabel statusLabel = new ToolStripStatusLabel();
         private readonly BackgroundWorker worker = new BackgroundWorker();
         private bool populatingReleaseGrid;
+        private bool busy;
 
         public DownloaderForm()
         {
-            Text = "NearCast Script Tools Downloader";
+            Text = "NearCast Tools Manager";
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(820, 590);
-            Size = new Size(930, 680);
+            MinimumSize = new Size(900, 680);
+            Size = new Size(1080, 790);
             Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
             BuildLayout();
@@ -69,10 +88,11 @@ namespace NearCast.Tools
             string downloads = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 "Downloads");
-            downloadDirectory.Text = Directory.Exists(downloads)
-                ? downloads
-                : Environment.CurrentDirectory;
-            UpdateModeControls();
+            downloadDirectory.Text = Directory.Exists(downloads) ? downloads : Environment.CurrentDirectory;
+            nearCastTarget.Text = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "NearCast");
+            UpdateControls();
         }
 
         private void BuildLayout()
@@ -81,65 +101,59 @@ namespace NearCast.Tools
             root.Dock = DockStyle.Fill;
             root.Padding = new Padding(12, 10, 12, 8);
             root.ColumnCount = 1;
-            root.RowCount = 5;
+            root.RowCount = 6;
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 132F));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 124F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(root);
 
-            GroupBox options = new GroupBox();
-            options.Text = "下载选项";
-            options.Dock = DockStyle.Top;
-            options.AutoSize = true;
-            options.Padding = new Padding(10, 8, 10, 10);
-            root.Controls.Add(options, 0, 0);
+            GroupBox onlineGroup = new GroupBox();
+            onlineGroup.Text = "在线版本、下载与安装";
+            onlineGroup.Dock = DockStyle.Top;
+            onlineGroup.AutoSize = true;
+            onlineGroup.Padding = new Padding(10, 8, 10, 10);
+            root.Controls.Add(onlineGroup, 0, 0);
 
-            TableLayoutPanel optionGrid = new TableLayoutPanel();
-            optionGrid.Dock = DockStyle.Top;
-            optionGrid.AutoSize = true;
-            optionGrid.ColumnCount = 5;
-            optionGrid.RowCount = 3;
-            optionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            optionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 160F));
-            optionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            optionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            optionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            options.Controls.Add(optionGrid);
+            TableLayoutPanel onlineGrid = new TableLayoutPanel();
+            onlineGrid.Dock = DockStyle.Top;
+            onlineGrid.AutoSize = true;
+            onlineGrid.ColumnCount = 6;
+            onlineGrid.RowCount = 3;
+            onlineGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            onlineGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150F));
+            onlineGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            onlineGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            onlineGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            onlineGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            onlineGroup.Controls.Add(onlineGrid);
 
             FlowLayoutPanel modes = new FlowLayoutPanel();
             modes.AutoSize = true;
             modes.WrapContents = false;
             modes.Margin = new Padding(0, 0, 12, 4);
-            listMode.Text = "列出版本";
-            listMode.AutoSize = true;
-            latestMode.Text = "下载最新版";
+            latestMode.Text = "最新版本";
             latestMode.AutoSize = true;
-            versionMode.Text = "下载指定版本";
+            versionMode.Text = "指定版本";
             versionMode.AutoSize = true;
-            modes.Controls.Add(listMode);
             modes.Controls.Add(latestMode);
             modes.Controls.Add(versionMode);
-            optionGrid.Controls.Add(modes, 0, 0);
-            optionGrid.SetColumnSpan(modes, 2);
+            onlineGrid.Controls.Add(modes, 0, 0);
+            onlineGrid.SetColumnSpan(modes, 2);
 
-            Label versionLabel = new Label();
-            versionLabel.Text = "指定版本：";
-            versionLabel.AutoSize = true;
-            versionLabel.Anchor = AnchorStyles.Left;
-            optionGrid.Controls.Add(versionLabel, 2, 0);
+            Label versionLabel = NewLabel("指定版本：");
+            onlineGrid.Controls.Add(versionLabel, 2, 0);
             versionText.Dock = DockStyle.Fill;
-            optionGrid.Controls.Add(versionText, 3, 0);
+            onlineGrid.Controls.Add(versionText, 3, 0);
 
             FlowLayoutPanel limitPanel = new FlowLayoutPanel();
             limitPanel.AutoSize = true;
             limitPanel.WrapContents = false;
             limitPanel.Anchor = AnchorStyles.Right;
-            limitPanel.Margin = new Padding(8, 0, 0, 0);
-            Label limitLabel = new Label();
-            limitLabel.Text = "列表数量：";
-            limitLabel.AutoSize = true;
+            limitPanel.Margin = new Padding(8, 0, 4, 0);
+            Label limitLabel = NewLabel("列表数量：");
             limitLabel.Margin = new Padding(0, 5, 3, 0);
             listLimit.Minimum = 1;
             listLimit.Maximum = 100;
@@ -147,42 +161,127 @@ namespace NearCast.Tools
             listLimit.Width = 60;
             limitPanel.Controls.Add(limitLabel);
             limitPanel.Controls.Add(listLimit);
-            optionGrid.Controls.Add(limitPanel, 4, 0);
+            onlineGrid.Controls.Add(limitPanel, 4, 0);
 
-            Label folderLabel = new Label();
-            folderLabel.Text = "保存到：";
-            folderLabel.AutoSize = true;
-            folderLabel.Anchor = AnchorStyles.Left;
-            optionGrid.Controls.Add(folderLabel, 0, 1);
+            queryButton.Text = "查询线上版本";
+            queryButton.AutoSize = true;
+            queryButton.Padding = new Padding(6, 2, 6, 2);
+            onlineGrid.Controls.Add(queryButton, 5, 0);
+
+            onlineGrid.Controls.Add(NewLabel("下载目录："), 0, 1);
             downloadDirectory.Dock = DockStyle.Fill;
-            optionGrid.Controls.Add(downloadDirectory, 1, 1);
-            optionGrid.SetColumnSpan(downloadDirectory, 3);
-            browseButton.Text = "浏览...";
-            browseButton.AutoSize = true;
-            optionGrid.Controls.Add(browseButton, 4, 1);
+            onlineGrid.Controls.Add(downloadDirectory, 1, 1);
+            onlineGrid.SetColumnSpan(downloadDirectory, 4);
+            browseDownloadButton.Text = "浏览...";
+            browseDownloadButton.AutoSize = true;
+            onlineGrid.Controls.Add(browseDownloadButton, 5, 1);
 
             forceCheck.Text = "文件不一致时强制重新下载";
             forceCheck.AutoSize = true;
             forceCheck.Margin = new Padding(0, 8, 0, 0);
-            optionGrid.Controls.Add(forceCheck, 0, 2);
-            optionGrid.SetColumnSpan(forceCheck, 3);
+            onlineGrid.Controls.Add(forceCheck, 0, 2);
+            onlineGrid.SetColumnSpan(forceCheck, 2);
 
-            FlowLayoutPanel actions = new FlowLayoutPanel();
-            actions.AutoSize = true;
-            actions.WrapContents = false;
-            actions.FlowDirection = FlowDirection.RightToLeft;
-            actions.Anchor = AnchorStyles.Right;
-            executeButton.Text = "下载最新版";
-            executeButton.AutoSize = true;
-            executeButton.Padding = new Padding(12, 2, 12, 2);
-            openFolderButton.Text = "打开下载目录";
-            openFolderButton.AutoSize = true;
-            openFolderButton.Padding = new Padding(8, 2, 8, 2);
-            actions.Controls.Add(executeButton);
-            actions.Controls.Add(openFolderButton);
-            optionGrid.Controls.Add(actions, 3, 2);
-            optionGrid.SetColumnSpan(actions, 2);
+            FlowLayoutPanel onlineActions = new FlowLayoutPanel();
+            onlineActions.AutoSize = true;
+            onlineActions.WrapContents = false;
+            onlineActions.FlowDirection = FlowDirection.RightToLeft;
+            onlineActions.Anchor = AnchorStyles.Right;
+            ConfigureActionButton(installRunButton, "安装并运行");
+            ConfigureActionButton(installMsiButton, "安装 MSI");
+            ConfigureActionButton(downloadMsiButton, "下载 MSI");
+            ConfigureActionButton(downloadToolsButton, "下载 script-tools");
+            ConfigureActionButton(openFolderButton, "打开下载目录");
+            onlineActions.Controls.Add(installRunButton);
+            onlineActions.Controls.Add(installMsiButton);
+            onlineActions.Controls.Add(downloadMsiButton);
+            onlineActions.Controls.Add(downloadToolsButton);
+            onlineActions.Controls.Add(openFolderButton);
+            onlineGrid.Controls.Add(onlineActions, 2, 2);
+            onlineGrid.SetColumnSpan(onlineActions, 4);
 
+            ConfigureReleaseGrid();
+            root.Controls.Add(releasesGrid, 0, 1);
+
+            GroupBox localGroup = new GroupBox();
+            localGroup.Text = "本机 NearCast 控制";
+            localGroup.Dock = DockStyle.Top;
+            localGroup.AutoSize = true;
+            localGroup.Padding = new Padding(10, 8, 10, 10);
+            root.Controls.Add(localGroup, 0, 2);
+
+            TableLayoutPanel localGrid = new TableLayoutPanel();
+            localGrid.Dock = DockStyle.Top;
+            localGrid.AutoSize = true;
+            localGrid.ColumnCount = 5;
+            localGrid.RowCount = 2;
+            localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            localGroup.Controls.Add(localGrid);
+
+            localGrid.Controls.Add(NewLabel("安装/运行路径："), 0, 0);
+            nearCastTarget.Dock = DockStyle.Fill;
+            localGrid.Controls.Add(nearCastTarget, 1, 0);
+            localGrid.SetColumnSpan(nearCastTarget, 3);
+            browseNearCastButton.Text = "选择 nearcast.exe...";
+            browseNearCastButton.AutoSize = true;
+            localGrid.Controls.Add(browseNearCastButton, 4, 0);
+
+            localGrid.Controls.Add(NewLabel("启动参数："), 0, 1);
+            runArguments.Dock = DockStyle.Fill;
+            localGrid.Controls.Add(runArguments, 1, 1);
+            localGrid.SetColumnSpan(runArguments, 2);
+            ConfigureActionButton(runNearCastButton, "运行 NearCast");
+            ConfigureActionButton(stopNearCastButton, "停止 NearCast");
+            localGrid.Controls.Add(runNearCastButton, 3, 1);
+            localGrid.Controls.Add(stopNearCastButton, 4, 1);
+
+            GroupBox logGroup = new GroupBox();
+            logGroup.Text = "运行日志";
+            logGroup.Dock = DockStyle.Fill;
+            logGroup.Padding = new Padding(8, 7, 8, 8);
+            logText.Dock = DockStyle.Fill;
+            logText.Multiline = true;
+            logText.ReadOnly = true;
+            logText.ScrollBars = ScrollBars.Vertical;
+            logText.BackColor = SystemColors.Window;
+            logGroup.Controls.Add(logText);
+            root.Controls.Add(logGroup, 0, 3);
+
+            progress.Dock = DockStyle.Fill;
+            progress.Height = 6;
+            progress.Style = ProgressBarStyle.Blocks;
+            progress.MarqueeAnimationSpeed = 0;
+            root.Controls.Add(progress, 0, 4);
+
+            StatusStrip status = new StatusStrip();
+            status.SizingGrip = false;
+            statusLabel.Text = "就绪";
+            status.Items.Add(statusLabel);
+            root.Controls.Add(status, 0, 5);
+        }
+
+        private static Label NewLabel(string text)
+        {
+            Label label = new Label();
+            label.Text = text;
+            label.AutoSize = true;
+            label.Anchor = AnchorStyles.Left;
+            return label;
+        }
+
+        private static void ConfigureActionButton(Button button, string text)
+        {
+            button.Text = text;
+            button.AutoSize = true;
+            button.Padding = new Padding(7, 2, 7, 2);
+        }
+
+        private void ConfigureReleaseGrid()
+        {
             releasesGrid.Dock = DockStyle.Fill;
             releasesGrid.Margin = new Padding(0, 10, 0, 8);
             releasesGrid.AllowUserToAddRows = false;
@@ -198,79 +297,91 @@ namespace NearCast.Tools
             releasesGrid.Columns.Add("Version", "版本");
             releasesGrid.Columns.Add("State", "状态");
             releasesGrid.Columns.Add("Type", "类型");
-            releasesGrid.Columns.Add("File", "文件名");
-            releasesGrid.Columns.Add("Hash", "SHA-256");
-            releasesGrid.Columns[0].FillWeight = 55;
-            releasesGrid.Columns[1].FillWeight = 55;
-            releasesGrid.Columns[2].FillWeight = 65;
-            releasesGrid.Columns[3].FillWeight = 190;
-            releasesGrid.Columns[4].FillWeight = 55;
-            root.Controls.Add(releasesGrid, 0, 1);
-
-            GroupBox logGroup = new GroupBox();
-            logGroup.Text = "运行日志";
-            logGroup.Dock = DockStyle.Fill;
-            logGroup.Padding = new Padding(8, 7, 8, 8);
-            logText.Dock = DockStyle.Fill;
-            logText.Multiline = true;
-            logText.ReadOnly = true;
-            logText.ScrollBars = ScrollBars.Vertical;
-            logText.BackColor = SystemColors.Window;
-            logGroup.Controls.Add(logText);
-            root.Controls.Add(logGroup, 0, 2);
-
-            progress.Dock = DockStyle.Fill;
-            progress.Height = 6;
-            progress.Style = ProgressBarStyle.Marquee;
-            progress.MarqueeAnimationSpeed = 0;
-            root.Controls.Add(progress, 0, 3);
-
-            StatusStrip status = new StatusStrip();
-            status.SizingGrip = false;
-            statusLabel.Text = "就绪";
-            status.Items.Add(statusLabel);
-            root.Controls.Add(status, 0, 4);
+            releasesGrid.Columns.Add("MsiFile", "MSI 文件");
+            releasesGrid.Columns.Add("MsiHash", "MSI SHA");
+            releasesGrid.Columns.Add("ToolsFile", "script-tools 文件");
+            releasesGrid.Columns.Add("ToolsHash", "ZIP SHA");
+            releasesGrid.Columns[0].FillWeight = 48;
+            releasesGrid.Columns[1].FillWeight = 45;
+            releasesGrid.Columns[2].FillWeight = 55;
+            releasesGrid.Columns[3].FillWeight = 155;
+            releasesGrid.Columns[4].FillWeight = 48;
+            releasesGrid.Columns[5].FillWeight = 165;
+            releasesGrid.Columns[6].FillWeight = 48;
         }
 
         private void WireEvents()
         {
-            listMode.CheckedChanged += delegate { UpdateModeControls(); };
-            latestMode.CheckedChanged += delegate { UpdateModeControls(); };
-            versionMode.CheckedChanged += delegate { UpdateModeControls(); };
-            browseButton.Click += BrowseButtonClick;
+            latestMode.CheckedChanged += delegate { UpdateControls(); };
+            versionMode.CheckedChanged += delegate { UpdateControls(); };
+            queryButton.Click += delegate { StartOperation("list"); };
+            browseDownloadButton.Click += BrowseDownloadButtonClick;
             openFolderButton.Click += OpenFolderButtonClick;
-            executeButton.Click += ExecuteButtonClick;
-            releasesGrid.CellDoubleClick += ReleasesGridCellDoubleClick;
+            browseNearCastButton.Click += BrowseNearCastButtonClick;
+            downloadToolsButton.Click += delegate { StartOperation("script-tools"); };
+            downloadMsiButton.Click += delegate { StartOperation("msi-download"); };
+            installMsiButton.Click += InstallMsiButtonClick;
+            installRunButton.Click += InstallRunButtonClick;
+            runNearCastButton.Click += delegate { StartOperation("run"); };
+            stopNearCastButton.Click += StopNearCastButtonClick;
             releasesGrid.SelectionChanged += ReleasesGridSelectionChanged;
             worker.DoWork += WorkerDoWork;
             worker.RunWorkerCompleted += WorkerCompleted;
         }
 
-        private void UpdateModeControls()
+        private void UpdateControls()
         {
-            versionText.Enabled = versionMode.Checked;
-            listLimit.Enabled = listMode.Checked;
-            downloadDirectory.Enabled = !listMode.Checked;
-            browseButton.Enabled = !listMode.Checked;
-            forceCheck.Enabled = !listMode.Checked;
-            openFolderButton.Enabled = !listMode.Checked;
-            executeButton.Text = listMode.Checked
-                ? "查询版本"
-                : (versionMode.Checked ? "下载指定版本" : "下载最新版");
-            AcceptButton = executeButton;
+            bool enabled = !busy;
+            latestMode.Enabled = enabled;
+            versionMode.Enabled = enabled;
+            versionText.Enabled = enabled && versionMode.Checked;
+            listLimit.Enabled = enabled;
+            queryButton.Enabled = enabled;
+            downloadDirectory.Enabled = enabled;
+            browseDownloadButton.Enabled = enabled;
+            forceCheck.Enabled = enabled;
+            downloadToolsButton.Enabled = enabled;
+            downloadMsiButton.Enabled = enabled;
+            installMsiButton.Enabled = enabled;
+            installRunButton.Enabled = enabled;
+            openFolderButton.Enabled = enabled;
+            nearCastTarget.Enabled = enabled;
+            browseNearCastButton.Enabled = enabled;
+            runArguments.Enabled = enabled;
+            runNearCastButton.Enabled = enabled;
+            stopNearCastButton.Enabled = enabled;
+            AcceptButton = queryButton;
         }
 
-        private void BrowseButtonClick(object sender, EventArgs e)
+        private void BrowseDownloadButtonClick(object sender, EventArgs e)
         {
             using (FolderBrowserDialog dialog = new FolderBrowserDialog())
             {
-                dialog.Description = "选择 script-tools ZIP 的保存目录";
+                dialog.Description = "选择下载文件的保存目录";
                 dialog.ShowNewFolderButton = true;
                 if (Directory.Exists(downloadDirectory.Text)) {
                     dialog.SelectedPath = downloadDirectory.Text;
                 }
                 if (dialog.ShowDialog(this) == DialogResult.OK) {
                     downloadDirectory.Text = dialog.SelectedPath;
+                }
+            }
+        }
+
+        private void BrowseNearCastButtonClick(object sender, EventArgs e)
+        {
+            using (OpenFileDialog dialog = new OpenFileDialog())
+            {
+                dialog.Title = "选择 nearcast.exe";
+                dialog.Filter = "NearCast executable|nearcast.exe|Executable files|*.exe|All files|*.*";
+                dialog.CheckFileExists = true;
+                string current = ResolveNearCastExecutable(nearCastTarget.Text.Trim());
+                if (File.Exists(current)) {
+                    dialog.InitialDirectory = Path.GetDirectoryName(current);
+                    dialog.FileName = current;
+                }
+                if (dialog.ShowDialog(this) == DialogResult.OK) {
+                    nearCastTarget.Text = dialog.FileName;
                 }
             }
         }
@@ -288,18 +399,6 @@ namespace NearCast.Tools
             }
         }
 
-        private void ReleasesGridCellDoubleClick(object sender, DataGridViewCellEventArgs e)
-        {
-            if (e.RowIndex < 0) {
-                return;
-            }
-            object value = releasesGrid.Rows[e.RowIndex].Cells[0].Value;
-            if (value != null) {
-                versionMode.Checked = true;
-                versionText.Text = Convert.ToString(value);
-            }
-        }
-
         private void ReleasesGridSelectionChanged(object sender, EventArgs e)
         {
             if (populatingReleaseGrid || releasesGrid.SelectedRows.Count != 1) {
@@ -313,40 +412,115 @@ namespace NearCast.Tools
             versionText.Text = Convert.ToString(value);
         }
 
-        private void ExecuteButtonClick(object sender, EventArgs e)
+        private void InstallMsiButtonClick(object sender, EventArgs e)
+        {
+            if (ConfirmInstall(false)) {
+                StartOperation("msi-install");
+            }
+        }
+
+        private void InstallRunButtonClick(object sender, EventArgs e)
+        {
+            if (ConfirmInstall(true)) {
+                StartOperation("msi-install-run");
+            }
+        }
+
+        private bool ConfirmInstall(bool runAfterInstall)
+        {
+            string version = versionMode.Checked ? versionText.Text.Trim() : "最新版本";
+            string message = String.Format(
+                "即将下载并安装 NearCast {0}。安装过程会请求管理员权限并停止正在运行的 NearCast。{1}\r\n\r\n是否继续？",
+                version,
+                runAfterInstall ? "安装成功后会按下方参数启动 NearCast。" : String.Empty);
+            return MessageBox.Show(
+                this,
+                message,
+                "确认安装 NearCast",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        }
+
+        private void StopNearCastButtonClick(object sender, EventArgs e)
+        {
+            if (MessageBox.Show(
+                this,
+                "将强制停止本机所有 nearcast.exe 进程。是否继续？",
+                "确认停止 NearCast",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) == DialogResult.Yes) {
+                StartOperation("stop");
+            }
+        }
+
+        private void StartOperation(string operation)
         {
             if (worker.IsBusy) {
                 return;
             }
 
-            ScriptRequest request = new ScriptRequest();
-            request.Mode = listMode.Checked ? "list" : (versionMode.Checked ? "version" : "latest");
-            request.Version = versionText.Text.Trim();
+            OperationRequest request = new OperationRequest();
+            request.Operation = operation;
+            request.Version = versionMode.Checked ? versionText.Text.Trim() : String.Empty;
             request.DownloadDirectory = downloadDirectory.Text.Trim();
+            request.NearCastTarget = nearCastTarget.Text.Trim();
+            request.RunArguments = runArguments.Text;
             request.ListLimit = Decimal.ToInt32(listLimit.Value);
             request.Force = forceCheck.Checked;
 
-            if (request.Mode == "version" && String.IsNullOrWhiteSpace(request.Version)) {
-                MessageBox.Show(this, "请输入要下载的版本，例如 0.1.76。", "缺少版本", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (versionMode.Checked && String.IsNullOrWhiteSpace(request.Version) &&
+                operation != "list" && operation != "run" && operation != "stop") {
+                MessageBox.Show(this, "请输入指定版本，例如 0.1.76。", "缺少版本", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 versionText.Focus();
                 return;
             }
-            if (request.Mode != "list" && String.IsNullOrWhiteSpace(request.DownloadDirectory)) {
-                MessageBox.Show(this, "请选择下载目录。", "缺少目录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (RequiresDownloadDirectory(operation) && String.IsNullOrWhiteSpace(request.DownloadDirectory)) {
+                MessageBox.Show(this, "请选择下载目录。", "缺少下载目录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 downloadDirectory.Focus();
                 return;
             }
+            if ((operation == "run" || operation == "msi-install" || operation == "msi-install-run") &&
+                String.IsNullOrWhiteSpace(request.NearCastTarget)) {
+                MessageBox.Show(this, "请填写 NearCast 安装或运行路径。", "缺少 NearCast 路径", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                nearCastTarget.Focus();
+                return;
+            }
+            if (operation == "run" && !File.Exists(ResolveNearCastExecutable(request.NearCastTarget))) {
+                MessageBox.Show(this, "没有找到 nearcast.exe：\r\n" + ResolveNearCastExecutable(request.NearCastTarget), "无法运行", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
 
-            SetBusy(true, request.Mode == "list" ? "正在查询 Mosapi..." : "正在下载并校验...");
-            AppendLog(request.Mode == "list"
-                ? "开始查询可用版本。"
-                : "开始处理 script-tools 下载。完整性校验通过前不会替换现有文件。");
+            string description = OperationDescription(operation);
+            SetBusy(true, "正在" + description + "...");
+            AppendLog("开始" + description + "。" );
             worker.RunWorkerAsync(request);
+        }
+
+        private static bool RequiresDownloadDirectory(string operation)
+        {
+            return operation == "script-tools" || operation == "msi-download" ||
+                operation == "msi-install" || operation == "msi-install-run";
+        }
+
+        private static string OperationDescription(string operation)
+        {
+            switch (operation) {
+            case "list": return "查询线上版本";
+            case "script-tools": return "下载 script-tools";
+            case "msi-download": return "下载 MSI";
+            case "msi-install": return "安装 MSI";
+            case "msi-install-run": return "安装并运行 NearCast";
+            case "run": return "运行 NearCast";
+            case "stop": return "停止 NearCast";
+            default: return "执行操作";
+            }
         }
 
         private void WorkerDoWork(object sender, DoWorkEventArgs e)
         {
-            e.Result = RunEmbeddedScript((ScriptRequest)e.Argument);
+            e.Result = RunOperation((OperationRequest)e.Argument);
         }
 
         private void WorkerCompleted(object sender, RunWorkerCompletedEventArgs e)
@@ -359,52 +533,76 @@ namespace NearCast.Tools
 
             ScriptResult result = (ScriptResult)e.Result;
             if (result.ExitCode != 0) {
-                string error = String.IsNullOrWhiteSpace(result.StandardError)
-                    ? result.StandardOutput
-                    : result.StandardError;
-                ShowError(error.Trim());
+                ShowError(DescribeFailure(result));
                 return;
             }
 
             try {
-                Dictionary<string, object> root = ParseJsonObject(result.StandardOutput);
-                if (root.ContainsKey("versions")) {
-                    PopulateReleaseGrid(root);
-                    AppendLog(String.Format("查询完成，共显示 {0} 个版本。", releasesGrid.Rows.Count));
-                    statusLabel.Text = "版本查询完成";
-                } else {
-                    string path = GetString(root, "zipPath");
+                if (result.Operation == "list") {
+                    Dictionary<string, object> listRoot = ParseJsonObject(result.JsonOutput);
+                    PopulateReleaseGrid(listRoot);
+                    AppendLog(String.Format("线上版本查询完成，共显示 {0} 个版本。", releasesGrid.Rows.Count));
+                    statusLabel.Text = "线上版本查询完成";
+                    return;
+                }
+
+                if (result.Operation == "script-tools" || result.Operation == "msi-download") {
+                    Dictionary<string, object> root = ParseJsonObject(result.JsonOutput);
+                    string pathKey = result.Operation == "script-tools" ? "zipPath" : "msiPath";
+                    string path = GetString(root, pathKey);
                     string version = GetString(root, "version");
                     bool skipped = GetBoolean(root, "downloadSkipped");
                     AppendLog(skipped
-                        ? "本地文件 SHA-256 正确，已直接复用：" + path
+                        ? "本地文件校验正确，已直接复用：" + path
                         : "下载及 SHA-256 校验完成：" + path);
                     statusLabel.Text = String.Format("NearCast {0} 下载完成", version);
                     MessageBox.Show(
                         this,
                         (skipped ? "文件已经存在且校验正确：\r\n" : "下载完成：\r\n") + path,
-                        "NearCast script-tools",
+                        "NearCast 下载完成",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
+                    return;
+                }
+
+                if (result.Operation == "msi-install" || result.Operation == "msi-install-run") {
+                    Dictionary<string, object> root = ParseJsonObject(result.JsonOutput);
+                    string version = GetString(root, "version");
+                    AppendOutput(result.StandardOutput);
+                    AppendLog(result.Operation == "msi-install-run"
+                        ? "NearCast " + version + " 安装成功并已启动。"
+                        : "NearCast " + version + " 安装成功。" );
+                    statusLabel.Text = result.Operation == "msi-install-run" ? "安装并启动完成" : "安装完成";
+                    MessageBox.Show(
+                        this,
+                        result.Operation == "msi-install-run" ? "NearCast 安装成功并已启动。" : "NearCast 安装成功。",
+                        "NearCast 安装完成",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                    return;
+                }
+
+                AppendOutput(result.StandardOutput);
+                if (result.Operation == "run") {
+                    AppendLog("NearCast 启动诊断已通过。" );
+                    statusLabel.Text = "NearCast 已启动";
+                } else if (result.Operation == "stop") {
+                    AppendLog("NearCast 停止操作完成。" );
+                    statusLabel.Text = "NearCast 已停止";
                 }
             } catch (Exception ex) {
-                ShowError("无法解析下载脚本返回结果：" + ex.Message + "\r\n" + result.StandardOutput);
+                ShowError("无法解析操作结果：" + ex.Message + "\r\n" + result.JsonOutput);
             }
         }
 
-        private void SetBusy(bool busy, string status)
+        private void SetBusy(bool value, string status)
         {
-            executeButton.Enabled = !busy;
-            listMode.Enabled = !busy;
-            latestMode.Enabled = !busy;
-            versionMode.Enabled = !busy;
-            progress.MarqueeAnimationSpeed = busy ? 30 : 0;
-            progress.Style = busy ? ProgressBarStyle.Marquee : ProgressBarStyle.Blocks;
+            busy = value;
+            progress.MarqueeAnimationSpeed = value ? 30 : 0;
+            progress.Style = value ? ProgressBarStyle.Marquee : ProgressBarStyle.Blocks;
             progress.Value = 0;
             statusLabel.Text = status;
-            if (!busy) {
-                UpdateModeControls();
-            }
+            UpdateControls();
         }
 
         private void AppendLog(string message)
@@ -418,6 +616,13 @@ namespace NearCast.Tools
             logText.ScrollToCaret();
         }
 
+        private void AppendOutput(string output)
+        {
+            if (!String.IsNullOrWhiteSpace(output)) {
+                AppendLog(output.Trim());
+            }
+        }
+
         private void ShowError(string message)
         {
             if (String.IsNullOrWhiteSpace(message)) {
@@ -425,7 +630,7 @@ namespace NearCast.Tools
             }
             AppendLog("失败：" + message);
             statusLabel.Text = "操作失败";
-            MessageBox.Show(this, message, "NearCast script-tools 下载失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, message, "NearCast 操作失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         private void PopulateReleaseGrid(Dictionary<string, object> root)
@@ -450,6 +655,8 @@ namespace NearCast.Tools
                         GetString(release, "version"),
                         GetString(release, "state"),
                         GetString(release, "type"),
+                        GetString(release, "msiName"),
+                        GetBoolean(release, "hasMsiSha256") ? "可用" : "缺失",
                         GetString(release, "zipName"),
                         GetBoolean(release, "hasSha256") ? "可用" : "缺失");
                 }
@@ -459,11 +666,56 @@ namespace NearCast.Tools
             }
         }
 
+        private static string DescribeFailure(ScriptResult result)
+        {
+            if (result.Operation == "msi-install-run") {
+                if (!String.IsNullOrWhiteSpace(result.StandardError)) {
+                    return "MSI 安装成功，但 NearCast 启动失败：" + result.StandardError.Trim();
+                }
+                if (!String.IsNullOrWhiteSpace(result.StandardOutput)) {
+                    return "MSI 安装成功，但 NearCast 启动失败：" + result.StandardOutput.Trim();
+                }
+            }
+            if (!String.IsNullOrWhiteSpace(result.JsonOutput)) {
+                try {
+                    Dictionary<string, object> root = ParseJsonObject(result.JsonOutput);
+                    string error = GetString(root, "error");
+                    string reason = GetString(root, "reason");
+                    object installValue;
+                    if (root.TryGetValue("installResult", out installValue)) {
+                        Dictionary<string, object> install = installValue as Dictionary<string, object>;
+                        if (install != null) {
+                            if (String.IsNullOrWhiteSpace(error)) {
+                                error = GetString(install, "error");
+                            }
+                            if (String.IsNullOrWhiteSpace(reason)) {
+                                reason = GetString(install, "reason");
+                            }
+                        }
+                    }
+                    if (!String.IsNullOrWhiteSpace(error)) {
+                        return String.IsNullOrWhiteSpace(reason) ? error : reason + ": " + error;
+                    }
+                    if (!String.IsNullOrWhiteSpace(reason)) {
+                        return reason;
+                    }
+                } catch {
+                }
+            }
+            if (!String.IsNullOrWhiteSpace(result.StandardError)) {
+                return result.StandardError.Trim();
+            }
+            if (!String.IsNullOrWhiteSpace(result.StandardOutput)) {
+                return result.StandardOutput.Trim();
+            }
+            return "操作失败，退出码 " + result.ExitCode;
+        }
+
         private static Dictionary<string, object> ParseJsonObject(string json)
         {
             JavaScriptSerializer serializer = new JavaScriptSerializer();
             serializer.MaxJsonLength = Int32.MaxValue;
-            Dictionary<string, object> value = serializer.DeserializeObject(json.Trim()) as Dictionary<string, object>;
+            Dictionary<string, object> value = serializer.DeserializeObject((json ?? String.Empty).Trim()) as Dictionary<string, object>;
             if (value == null) {
                 throw new InvalidDataException("返回内容不是 JSON 对象。" );
             }
@@ -486,27 +738,43 @@ namespace NearCast.Tools
             return item is bool ? (bool)item : Boolean.TryParse(Convert.ToString(item), out parsed) && parsed;
         }
 
-        internal static ScriptResult RunEmbeddedScript(ScriptRequest request)
+        internal static ScriptResult RunOperation(OperationRequest request)
         {
-            string tempRoot = Path.Combine(Path.GetTempPath(), "NearCastScriptToolsDownloader");
-            Directory.CreateDirectory(tempRoot);
-            string scriptPath = Path.Combine(
-                tempRoot,
-                String.Format("Download-NearCastScriptTools-{0}-{1}.ps1", Process.GetCurrentProcess().Id, Guid.NewGuid().ToString("N")));
+            if (request.Operation == "list" || request.Operation == "script-tools") {
+                return RunDownloader(request);
+            }
+            if (request.Operation == "msi-download" || request.Operation == "msi-install" ||
+                request.Operation == "msi-install-run") {
+                ScriptResult install = RunInstaller(request);
+                if (install.ExitCode != 0 || request.Operation != "msi-install-run") {
+                    return install;
+                }
+                ScriptResult run = RunNearCast(request);
+                run.Operation = "msi-install-run";
+                run.JsonOutput = install.JsonOutput;
+                return run;
+            }
+            if (request.Operation == "run") {
+                return RunNearCast(request);
+            }
+            if (request.Operation == "stop") {
+                return RunStop(false);
+            }
+            throw new InvalidOperationException("Unknown operation: " + request.Operation);
+        }
 
+        private static ScriptResult RunDownloader(OperationRequest request)
+        {
+            string root = CreateOperationDirectory();
             try {
-                ExtractEmbeddedScript(scriptPath);
-                List<string> arguments = new List<string>();
-                arguments.Add("-NoProfile");
-                arguments.Add("-ExecutionPolicy");
-                arguments.Add("Bypass");
-                arguments.Add("-File");
-                arguments.Add(scriptPath);
-                if (request.Mode == "list") {
+                string script = Path.Combine(root, "Download-NearCastScriptTools.ps1");
+                ExtractResource(DownloadScriptResource, script);
+                List<string> arguments = NewPowerShellArguments(script);
+                if (request.Operation == "list") {
                     arguments.Add("-List");
                     arguments.Add("-ListLimit");
                     arguments.Add(Convert.ToString(request.ListLimit));
-                } else if (request.Mode == "version") {
+                } else if (!String.IsNullOrWhiteSpace(request.Version)) {
                     arguments.Add("-Version");
                     arguments.Add(request.Version);
                     arguments.Add("-DownloadDir");
@@ -516,63 +784,245 @@ namespace NearCast.Tools
                     arguments.Add("-DownloadDir");
                     arguments.Add(request.DownloadDirectory);
                 }
-                if (request.Force && request.Mode != "list") {
+                if (request.Force && request.Operation != "list") {
                     arguments.Add("-Force");
                 }
                 arguments.Add("-JsonOnly");
                 arguments.Add("-NoProgress");
+                ScriptResult result = RunPowerShell(arguments, request.Operation);
+                result.JsonOutput = result.StandardOutput;
+                return result;
+            } finally {
+                DeleteOperationDirectory(root);
+            }
+        }
 
-                string powershell = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.System),
-                    "WindowsPowerShell",
-                    "v1.0",
-                    "powershell.exe");
+        private static ScriptResult RunInstaller(OperationRequest request)
+        {
+            string root = CreateOperationDirectory();
+            try {
+                string script = Path.Combine(root, "Install-LatestNearCast.ps1");
+                ExtractResource(InstallScriptResource, script);
+                List<string> arguments = NewPowerShellArguments(script);
+                arguments.Add("-Source");
+                arguments.Add("Mosapi");
+                arguments.Add("-DownloadDir");
+                arguments.Add(request.DownloadDirectory);
+                if (!String.IsNullOrWhiteSpace(request.Version)) {
+                    arguments.Add("-Version");
+                    arguments.Add(request.Version);
+                }
+                if (request.Force) {
+                    arguments.Add("-ForceDownload");
+                }
+                if (request.Operation == "msi-download") {
+                    arguments.Add("-DownloadOnly");
+                } else {
+                    arguments.Add("-Elevate");
+                    arguments.Add("-InstallDir");
+                    arguments.Add(ResolveInstallDirectory(request.NearCastTarget));
+                }
+                arguments.Add("-ResultPath");
+                arguments.Add(Path.Combine(root, "nearcast-gui-" + request.Operation + ".result.json"));
+                arguments.Add("-JsonOnly");
+                arguments.Add("-NoProgress");
+                ScriptResult result = RunPowerShell(arguments, request.Operation);
+                result.JsonOutput = result.StandardOutput;
+                result.StandardOutput = String.Empty;
+                return result;
+            } finally {
+                DeleteOperationDirectory(root);
+            }
+        }
+
+        private static ScriptResult RunNearCast(OperationRequest request)
+        {
+            string root = CreateOperationDirectory();
+            try {
+                string runBatch = Path.Combine(root, "Run-NearCast.bat");
+                string diagnostics = Path.Combine(root, "Run-nearcast-Diagnostics.ps1");
+                string userArgsFile = Path.Combine(root, "gui-user-args.txt");
+                ExtractResource(RunBatchResource, runBatch);
+                ExtractResource(DiagnosticsResource, diagnostics);
+                File.WriteAllLines(userArgsFile, SplitCommandLine(request.RunArguments), Encoding.Default);
+
                 ProcessStartInfo start = new ProcessStartInfo();
-                start.FileName = powershell;
-                start.Arguments = JoinArguments(arguments);
+                start.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+                start.Arguments = "/d /s /c \"\"" + runBatch + "\" -r\"";
                 start.UseShellExecute = false;
                 start.CreateNoWindow = true;
                 start.RedirectStandardOutput = true;
                 start.RedirectStandardError = true;
-                start.StandardOutputEncoding = Encoding.UTF8;
-                start.StandardErrorEncoding = Encoding.UTF8;
-                start.EnvironmentVariables["NEARCAST_SCRIPT_TOOLS_GUI_UTF8"] = "1";
-
-                using (Process process = Process.Start(start))
-                {
-                    string stdout = process.StandardOutput.ReadToEnd();
-                    string stderr = process.StandardError.ReadToEnd();
-                    process.WaitForExit();
-                    return new ScriptResult {
-                        ExitCode = process.ExitCode,
-                        StandardOutput = stdout,
-                        StandardError = stderr
-                    };
-                }
+                Encoding oem = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+                start.StandardOutputEncoding = oem;
+                start.StandardErrorEncoding = oem;
+                start.EnvironmentVariables["NEARCAST_GUI_TARGET_PATH"] = request.NearCastTarget;
+                start.EnvironmentVariables["NEARCAST_GUI_USER_ARGS_FILE"] = userArgsFile;
+                ScriptResult result = ExecuteProcess(start, request.Operation);
+                return result;
             } finally {
-                try {
-                    if (File.Exists(scriptPath)) {
-                        File.Delete(scriptPath);
-                    }
-                } catch {
-                }
+                DeleteOperationDirectory(root);
             }
         }
 
-        private static void ExtractEmbeddedScript(string path)
+        private static ScriptResult RunStop(bool dryRun)
         {
-            Assembly assembly = Assembly.GetExecutingAssembly();
-            using (Stream input = assembly.GetManifestResourceStream(EmbeddedScriptName))
+            string root = CreateOperationDirectory();
+            try {
+                string script = Path.Combine(root, "Stop-NearCast.ps1");
+                ExtractResource(StopScriptResource, script);
+                List<string> arguments = NewPowerShellArguments(script);
+                arguments.Add("-TimeoutSeconds");
+                arguments.Add("5");
+                if (dryRun) {
+                    arguments.Add("-DryRun");
+                }
+                return RunPowerShell(arguments, "stop");
+            } finally {
+                DeleteOperationDirectory(root);
+            }
+        }
+
+        private static List<string> NewPowerShellArguments(string scriptPath)
+        {
+            return new List<string>(new[] {
+                "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath
+            });
+        }
+
+        private static ScriptResult RunPowerShell(List<string> arguments, string operation)
+        {
+            ProcessStartInfo start = new ProcessStartInfo();
+            start.FileName = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                "WindowsPowerShell",
+                "v1.0",
+                "powershell.exe");
+            start.Arguments = JoinArguments(arguments);
+            start.UseShellExecute = false;
+            start.CreateNoWindow = true;
+            start.RedirectStandardOutput = true;
+            start.RedirectStandardError = true;
+            start.StandardOutputEncoding = Encoding.UTF8;
+            start.StandardErrorEncoding = Encoding.UTF8;
+            start.EnvironmentVariables["NEARCAST_SCRIPT_TOOLS_GUI_UTF8"] = "1";
+            return ExecuteProcess(start, operation);
+        }
+
+        private static ScriptResult ExecuteProcess(ProcessStartInfo start, string operation)
+        {
+            StringBuilder stdout = new StringBuilder();
+            StringBuilder stderr = new StringBuilder();
+            object outputLock = new object();
+            object errorLock = new object();
+            using (Process process = new Process())
+            {
+                process.StartInfo = start;
+                process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) {
+                    if (e.Data != null) {
+                        lock (outputLock) { stdout.AppendLine(e.Data); }
+                    }
+                };
+                process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
+                    if (e.Data != null) {
+                        lock (errorLock) { stderr.AppendLine(e.Data); }
+                    }
+                };
+                process.Start();
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                process.WaitForExit();
+                process.WaitForExit();
+                return new ScriptResult {
+                    ExitCode = process.ExitCode,
+                    Operation = operation,
+                    StandardOutput = stdout.ToString(),
+                    StandardError = stderr.ToString(),
+                    JsonOutput = String.Empty
+                };
+            }
+        }
+
+        private static string CreateOperationDirectory()
+        {
+            string root = Path.Combine(
+                Path.GetTempPath(),
+                "NearCastToolsManager",
+                Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            return root;
+        }
+
+        private static void DeleteOperationDirectory(string root)
+        {
+            try {
+                if (Directory.Exists(root)) {
+                    Directory.Delete(root, true);
+                }
+            } catch {
+            }
+        }
+
+        private static void ExtractResource(string resourceName, string path)
+        {
+            using (Stream input = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
             {
                 if (input == null) {
-                    throw new InvalidOperationException("EXE 中缺少嵌入的下载脚本。" );
+                    throw new InvalidOperationException("EXE 中缺少嵌入资源：" + resourceName);
                 }
-                using (FileStream output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+                using (FileStream output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read))
                 {
                     input.CopyTo(output);
                 }
             }
         }
+
+        private static string ResolveInstallDirectory(string target)
+        {
+            string full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(target));
+            return String.Equals(Path.GetExtension(full), ".exe", StringComparison.OrdinalIgnoreCase)
+                ? Path.GetDirectoryName(full)
+                : full;
+        }
+
+        private static string ResolveNearCastExecutable(string target)
+        {
+            if (String.IsNullOrWhiteSpace(target)) {
+                return String.Empty;
+            }
+            string full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(target));
+            return String.Equals(Path.GetExtension(full), ".exe", StringComparison.OrdinalIgnoreCase)
+                ? full
+                : Path.Combine(full, "nearcast.exe");
+        }
+
+        private static string[] SplitCommandLine(string commandLine)
+        {
+            if (String.IsNullOrWhiteSpace(commandLine)) {
+                return new string[0];
+            }
+            int count;
+            IntPtr argv = CommandLineToArgvW("nearcast.exe " + commandLine, out count);
+            if (argv == IntPtr.Zero) {
+                throw new InvalidOperationException("无法解析 NearCast 启动参数。" );
+            }
+            try {
+                List<string> values = new List<string>();
+                for (int index = 1; index < count; ++index) {
+                    IntPtr item = Marshal.ReadIntPtr(argv, index * IntPtr.Size);
+                    values.Add(Marshal.PtrToStringUni(item));
+                }
+                return values.ToArray();
+            } finally {
+                LocalFree(argv);
+            }
+        }
+
+        [DllImport("shell32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CommandLineToArgvW(string commandLine, out int argumentCount);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr memory);
 
         private static string JoinArguments(IEnumerable<string> arguments)
         {
@@ -612,19 +1062,27 @@ namespace NearCast.Tools
             return quoted.ToString();
         }
 
-        internal static bool EmbeddedScriptIsValid()
+        internal static bool EmbeddedResourcesAreValid()
         {
-            using (Stream input = Assembly.GetExecutingAssembly().GetManifestResourceStream(EmbeddedScriptName))
+            return ResourceContains(DownloadScriptResource, "Get-AvailableNearCastReleases") &&
+                ResourceContains(DownloadScriptResource, "Save-ScriptToolsRelease") &&
+                ResourceContains(InstallScriptResource, "DownloadOnly") &&
+                ResourceContains(InstallScriptResource, "Invoke-NearCastMsiInstall") &&
+                ResourceContains(RunBatchResource, "NEARCAST_GUI_TARGET_PATH") &&
+                ResourceContains(DiagnosticsResource, "AppArgsFile") &&
+                ResourceContains(StopScriptResource, "Get-NearCastProcessSnapshot");
+        }
+
+        private static bool ResourceContains(string resourceName, string marker)
+        {
+            using (Stream input = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
             {
                 if (input == null) {
                     return false;
                 }
                 using (StreamReader reader = new StreamReader(input, Encoding.UTF8, true))
                 {
-                    string content = reader.ReadToEnd();
-                    return content.Contains("Get-AvailableScriptToolsReleases") &&
-                        content.Contains("Save-ScriptToolsRelease") &&
-                        content.Contains("-script-tools\\.zip");
+                    return reader.ReadToEnd().Contains(marker);
                 }
             }
         }
@@ -651,12 +1109,53 @@ namespace NearCast.Tools
         {
             populatingReleaseGrid = true;
             releasesGrid.Rows.Clear();
-            releasesGrid.Rows.Add("0.1.76", "alpha", "optional", "NearCast-v0.1.76-script-tools.zip", "可用");
+            releasesGrid.Rows.Add(
+                "0.1.76", "alpha", "optional",
+                "NearCast-0.1.76-windows-x64.msi", "可用",
+                "NearCast-v0.1.76-script-tools.zip", "可用");
             releasesGrid.ClearSelection();
             populatingReleaseGrid = false;
             releasesGrid.Rows[0].Selected = true;
             Application.DoEvents();
             return versionMode.Checked && versionText.Text == "0.1.76" && versionText.Enabled;
+        }
+
+        internal static bool RunArgumentParserIsValid()
+        {
+            string[] values = SplitCommandLine("--airplay-name \"Room A\" --source hid");
+            return values.Length == 4 && values[0] == "--airplay-name" &&
+                values[1] == "Room A" && values[2] == "--source" && values[3] == "hid";
+        }
+
+        internal static int RunBatchHelpSelfTest()
+        {
+            string root = CreateOperationDirectory();
+            try {
+                string runBatch = Path.Combine(root, "Run-NearCast.bat");
+                string diagnostics = Path.Combine(root, "Run-nearcast-Diagnostics.ps1");
+                ExtractResource(RunBatchResource, runBatch);
+                ExtractResource(DiagnosticsResource, diagnostics);
+                ProcessStartInfo start = new ProcessStartInfo();
+                start.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+                start.Arguments = "/d /s /c \"\"" + runBatch + "\" -h\"";
+                start.UseShellExecute = false;
+                start.CreateNoWindow = true;
+                start.RedirectStandardOutput = true;
+                start.RedirectStandardError = true;
+                Encoding oem = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+                start.StandardOutputEncoding = oem;
+                start.StandardErrorEncoding = oem;
+                ScriptResult result = ExecuteProcess(start, "run-help");
+                return result.ExitCode == 0 && result.StandardOutput.Contains("Run-NearCast.bat -r") ? 0 : 8;
+            } finally {
+                DeleteOperationDirectory(root);
+            }
+        }
+
+        internal static int RunStopDryRunSelfTest()
+        {
+            ScriptResult result = RunStop(true);
+            return result.ExitCode;
         }
     }
 
@@ -666,23 +1165,44 @@ namespace NearCast.Tools
         private static int Main(string[] args)
         {
             if (args.Length == 1 && String.Equals(args[0], "--self-test", StringComparison.OrdinalIgnoreCase)) {
-                return DownloaderForm.EmbeddedScriptIsValid() ? 0 : 3;
+                return DownloaderForm.EmbeddedResourcesAreValid() ? 0 : 3;
             }
-
             if (args.Length == 1 && String.Equals(args[0], "--self-test-mosapi", StringComparison.OrdinalIgnoreCase)) {
-                if (!DownloaderForm.EmbeddedScriptIsValid()) {
+                if (!DownloaderForm.EmbeddedResourcesAreValid()) {
                     return 3;
                 }
-                ScriptResult result = DownloaderForm.RunEmbeddedScript(new ScriptRequest {
-                    Mode = "list",
+                ScriptResult result = DownloaderForm.RunOperation(new OperationRequest {
+                    Operation = "list",
                     Version = String.Empty,
                     DownloadDirectory = String.Empty,
+                    NearCastTarget = String.Empty,
+                    RunArguments = String.Empty,
                     ListLimit = 2,
                     Force = false
                 });
-                return result.ExitCode == 0 &&
-                    result.StandardOutput.Contains("\"versions\"") &&
-                    result.StandardOutput.Contains("script-tools.zip") ? 0 : 4;
+                return result.ExitCode == 0 && result.JsonOutput.Contains("\"msiName\"") &&
+                    result.JsonOutput.Contains("script-tools.zip") ? 0 : 4;
+            }
+            if (args.Length == 1 && String.Equals(args[0], "--self-test-stop", StringComparison.OrdinalIgnoreCase)) {
+                return DownloaderForm.RunStopDryRunSelfTest();
+            }
+            if (args.Length == 3 && String.Equals(args[0], "--self-test-msi-download", StringComparison.OrdinalIgnoreCase)) {
+                ScriptResult result = DownloaderForm.RunOperation(new OperationRequest {
+                    Operation = "msi-download",
+                    Version = args[2],
+                    DownloadDirectory = Path.GetFullPath(args[1]),
+                    NearCastTarget = String.Empty,
+                    RunArguments = String.Empty,
+                    ListLimit = 1,
+                    Force = false
+                });
+                return result.ExitCode == 0 && result.JsonOutput.Contains("Downloaded") ? 0 : 7;
+            }
+            if (args.Length == 1 && String.Equals(args[0], "--self-test-run-args", StringComparison.OrdinalIgnoreCase)) {
+                return DownloaderForm.RunArgumentParserIsValid() ? 0 : 6;
+            }
+            if (args.Length == 1 && String.Equals(args[0], "--self-test-run-script", StringComparison.OrdinalIgnoreCase)) {
+                return DownloaderForm.RunBatchHelpSelfTest();
             }
 
             Application.EnableVisualStyles();

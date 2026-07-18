@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-Builds the single-file NearCast Script Tools Downloader WinForms executable.
+Builds the single-file NearCast Tools Manager WinForms executable.
 
 .EXAMPLE
 .\scripts\Build-NearCastScriptToolsDownloader.ps1
 
 .EXAMPLE
-.\scripts\Build-NearCastScriptToolsDownloader.ps1 -OutputPath .\dist\NearCastScriptToolsDownloader.exe
+.\scripts\Build-NearCastScriptToolsDownloader.ps1 -OutputPath '.\dist\NearCast Tools Manager.exe'
 #>
 [CmdletBinding()]
 param(
@@ -23,12 +23,23 @@ function Resolve-FullPath {
 $repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
 $sourcePath = Join-Path $PSScriptRoot "Download-NearCastScriptTools.Gui.cs"
 $embeddedScriptPath = Join-Path $PSScriptRoot "Download-NearCastScriptTools.ps1"
+$installScriptPath = Join-Path $PSScriptRoot "Install-LatestNearCast.ps1"
+$runBatchPath = Join-Path $PSScriptRoot "Run-NearCast.bat"
+$diagnosticsScriptPath = Join-Path $PSScriptRoot "Run-nearcast-Diagnostics.ps1"
+$stopScriptPath = Join-Path $PSScriptRoot "Stop-NearCast.ps1"
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
-    $OutputPath = Join-Path $repoRoot "build\script-tools-downloader\NearCast Script Tools Downloader.exe"
+    $OutputPath = Join-Path $repoRoot "build\script-tools-downloader\NearCast Tools Manager.exe"
 }
 $OutputPath = Resolve-FullPath $OutputPath
 
-foreach ($required in @($sourcePath, $embeddedScriptPath)) {
+foreach ($required in @(
+    $sourcePath,
+    $embeddedScriptPath,
+    $installScriptPath,
+    $runBatchPath,
+    $diagnosticsScriptPath,
+    $stopScriptPath
+)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Required downloader source was not found: $required"
     }
@@ -59,6 +70,10 @@ $arguments = @(
     "/platform:anycpu",
     "/out:$OutputPath",
     "/resource:$embeddedScriptPath,NearCast.DownloadScriptTools.ps1",
+    "/resource:$installScriptPath,NearCast.InstallLatest.ps1",
+    "/resource:$runBatchPath,NearCast.RunNearCast.bat",
+    "/resource:$diagnosticsScriptPath,NearCast.RunDiagnostics.ps1",
+    "/resource:$stopScriptPath,NearCast.StopNearCast.ps1",
     "/reference:System.dll",
     "/reference:System.Core.dll",
     "/reference:System.Drawing.dll",
@@ -67,7 +82,7 @@ $arguments = @(
     $sourcePath
 )
 
-Write-Host "Compiling NearCast Script Tools Downloader..."
+Write-Host "Compiling NearCast Tools Manager..."
 & $compiler @arguments
 if ($LASTEXITCODE -ne 0) {
     throw "C# compiler failed with exit code $LASTEXITCODE."

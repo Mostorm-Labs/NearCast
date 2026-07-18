@@ -4,7 +4,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $scriptDir = $PSScriptRoot
 
-foreach ($bat in @('Install-NearCast.bat', 'InstallRun-NearCast.bat', 'Restart-NearCast.bat', 'Run-NearCast.bat', 'Stop-NearCast.bat')) {
+foreach ($bat in @('Install-NearCast.bat', 'InstallRun-NearCast.bat', 'Restart-NearCast.bat', 'Run-NearCast.bat', 'Stop-NearCast.bat', 'Upload-NearCastLogs.bat')) {
     $path = Join-Path $scriptDir $bat
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing script: $bat" }
     $text = Get-Content -LiteralPath $path -Raw

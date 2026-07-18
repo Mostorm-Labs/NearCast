@@ -30,6 +30,7 @@ $installScriptPath = Join-Path $PSScriptRoot "Install-LatestNearCast.ps1"
 $runBatchPath = Join-Path $PSScriptRoot "Run-NearCast.bat"
 $diagnosticsScriptPath = Join-Path $PSScriptRoot "Run-nearcast-Diagnostics.ps1"
 $stopScriptPath = Join-Path $PSScriptRoot "Stop-NearCast.ps1"
+$uploadLogsScriptPath = Join-Path $PSScriptRoot "Upload-NearCastLogs.ps1"
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
     $OutputPath = Join-Path $repoRoot "build\script-tools-downloader\NearCast Tools Manager.exe"
 }
@@ -41,7 +42,8 @@ foreach ($required in @(
     $installScriptPath,
     $runBatchPath,
     $diagnosticsScriptPath,
-    $stopScriptPath
+    $stopScriptPath,
+    $uploadLogsScriptPath
 )) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Required downloader source was not found: $required"
@@ -77,6 +79,7 @@ $arguments = @(
     "/resource:$runBatchPath,NearCast.RunNearCast.bat",
     "/resource:$diagnosticsScriptPath,NearCast.RunDiagnostics.ps1",
     "/resource:$stopScriptPath,NearCast.StopNearCast.ps1",
+    "/resource:$uploadLogsScriptPath,NearCast.UploadNearCastLogs.ps1",
     "/reference:System.dll",
     "/reference:System.Core.dll",
     "/reference:System.Drawing.dll",

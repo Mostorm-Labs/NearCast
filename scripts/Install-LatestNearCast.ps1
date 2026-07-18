@@ -15,6 +15,7 @@ param(
     [switch]$JsonOnly,
     [switch]$NoProgress,
     [switch]$ForceDownload,
+    [switch]$DownloadOnly,
     [switch]$List,
     [string]$Version = "",
 
@@ -33,6 +34,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($env:NEARCAST_SCRIPT_TOOLS_GUI_UTF8 -eq "1") {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+}
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {
@@ -1700,6 +1704,16 @@ try {
         Complete-Result -Result $result -Reason "Sha256Mismatch" -ErrorMessage "Downloaded MSI SHA256 does not match $sha256Path." -ExitCode 4
     }
     Write-ProgressLine "SHA256 validation passed."
+
+    if ($DownloadOnly) {
+        $result.success = $true
+        $result.reason = "Downloaded"
+        $result.finishedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        $result.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
+        Write-ProgressLine "NearCast MSI download completed successfully."
+        Save-Result $result
+        exit 0
+    }
 
     $install = Invoke-NearCastMsiInstall `
         -TopLevelResult $result `

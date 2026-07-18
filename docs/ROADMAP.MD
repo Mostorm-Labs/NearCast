@@ -1,6 +1,6 @@
 # nearcast 后续路线图
 
-最后更新：2026-06-29
+最后更新：2026-07-18
 
 本文档用于记录 `nearcast` 后续的主要研发规划。当前重点收敛为六条主线：
 
@@ -30,6 +30,7 @@
 | P1-4 | AirPlay dependency packaging / CI / license | 部分完成 | AUTO/ON 构建、runtime 目录、诊断启动文档已有；第三方许可、依赖包校验、CI clean build 和 release smoke 仍需收敛。 | 固化依赖清单、许可说明、CI/release 验证和失败提示。 | 用户能区分 HID-only 与 AirPlay opt-in 包；缺依赖时失败可诊断。 |
 | P1-5 | Hosted 3G：AirPlay hosted video HWND | 未开始 | UxPlay `feature/native-window-overlay` 已具备 GStreamer `d3d11videosink` 绑定 video child HWND 的基线；NearCast 尚未管理 AirPlay video HWND。 | UI/ControlPlane 稳定后，把 UxPlay video HWND 交给 NearCast 管理，保留 native window fallback。 | AirPlay 画面在 NearCast 管理的窗口生命周期内显示，播放稳定性不低于 native window。 |
 | P1-6 | Render 3H：UVC 渲染合并到 `MediaRenderHost` | 未开始 | UVC 仍走 `App -> MainWindow -> SourceReaderD3D11Player` 独立 D3D11 presenter；HID 走 `MediaCore/MediaRenderHost`。 | Hosted HWND 稳定后，选择 H.264 access-unit 或 external NV12 sample present 入口，逐步合并 UVC render。 | UVC/HID 共用窗口、present、overlay、stats、生命周期，旧路径仅显式 fallback。 |
+| P1-7 | MSI 集成设备驱动与 co-installer/INF | 未开始 | 当前 MSI 主要安装 NearCast 用户态程序和运行时依赖，设备所需的 INF、CAT、SYS、co-installer 及驱动注册生命周期尚未纳入安装包；首次插入设备可能仍需手动安装或等待系统完成识别。 | 梳理 NA20/NT10 对应的签名驱动材料和架构依赖，将 INF/co-installer 等纳入 MSI 的安装、升级、修复和卸载流程；明确管理员权限、驱动签名、失败回滚、旧版本迁移和设备匹配策略。不在安装阶段执行固件刷写。 | 在干净 Windows 上安装 MSI 后，NA20/NT10 插入即可完成驱动识别并进入 NearCast；设备管理器无未知设备；升级/卸载不残留错误驱动或破坏既有设备；驱动包校验和安装失败都有可行动日志。 |
 | P2-1 | ControlPlane 4C / FlowController | 部分完成 | HID 侧 `cast.setFlowPolicy` 已能调整 `mode`、`targetRenderFps`、`videoQueueLimitFrames`、`maxQueueLatencyMs`、`catchUpRecoveryBufferMs`；`catchUpTriggerMs` 仅作为旧字段兼容别名写入 `maxQueueLatencyMs`。AirPlay 返回 `notApplicable`，UVC `unavailable`。尚无跨 source 的 `FlowPolicy` / `FlowSnapshot` / `FlowActuator` 抽象。 | 抽象 FlowController 和 source actuator，把 HID 现有策略纳入统一模型；后续再接 AirPlay native/hosted 可控点，UVC 最小支持。 | `cast.setFlowPolicy` 能结构化说明支持、忽略或降级项；压力策略和 source 能力可观测。 |
 | P2-2 | 日志 P2 和诊断产品化 | 未开始 | 日志 P0/P1 已完成；尚无 `--log-level`、`--log-category`、`--trace-stream`、`--trace-render`，ControlPlane 也未暴露日志状态。 | 增加 CLI 细粒度开关、ControlPlane logging status、metrics snapshot。 | 现场调试能远端获取日志路径、level、category、dropped 计数和关键 counters。 |
 | P2-3 | `cast.*` 协议文档和外部 SDK 形态 | 部分完成 | `docs/CONTROL_PLANE_PROTOCOL.md` 已有方法表、事件表、flow 示例和本地验证记录；`ControlPlaneBrokerTest` 覆盖部分方法。仍缺外部 SDK/客户端形态、版本化 schema、完整错误码和 source capability 示例回归。 | 固化协议版本、错误码、source capability 示例和最小客户端脚本。 | 外部控制软件可按文档接入，不需要读 C++ 代码猜字段。 |

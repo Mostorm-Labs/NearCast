@@ -358,9 +358,10 @@ $uploadLogsUsage = @'
 # NearCast log upload tool
 
 `Upload-NearCastLogs.bat` collects `nearcast-*.log` from the default
-`C:\Program Files\NearCast` installation and submits a Mosapi diagnostic
-feedback. It uses `developer@auditoryworks.tech` by default and returns the
-PowerShell exit code without pausing.
+`C:\Program Files\NearCast` installation and `%LOCALAPPDATA%\nearcast\logs`,
+then submits a Mosapi diagnostic feedback. It uses
+`developer@auditoryworks.tech` by default and returns the PowerShell exit code
+without pausing.
 
 Upload the logs:
 

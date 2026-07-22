@@ -12,8 +12,8 @@ Upload-NearCastLogs.bat
 ## 收集范围
 
 默认安装目录是 `C:\Program Files\NearCast`。脚本收集该目录及其 `logs`
-子目录中的 `nearcast-*.log`。如果安装目录没有日志，则使用 NearCast 的
-Windows fallback 目录 `%LOCALAPPDATA%\nearcast\logs`。原始日志不会被修改。
+子目录中的 `nearcast-*.log`，并同时收集 NearCast 的 Windows fallback 目录
+`%LOCALAPPDATA%\nearcast\logs`。两个来源按绝对路径去重，原始日志不会被修改。
 
 脚本生成临时 ZIP，包含日志和 `manifest.json`。默认总大小上限为 50 MB，超出
 部分会按文件顺序截断并记录在 manifest 中。成功上传后临时 ZIP 自动删除；使用

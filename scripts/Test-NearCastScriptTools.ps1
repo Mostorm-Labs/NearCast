@@ -3,6 +3,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $scriptDir = $PSScriptRoot
+$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..'))
 
 foreach ($bat in @('Install-NearCast.bat', 'InstallRun-NearCast.bat', 'Restart-NearCast.bat', 'Run-NearCast.bat', 'Stop-NearCast.bat', 'Upload-NearCastLogs.bat')) {
     $path = Join-Path $scriptDir $bat
@@ -117,6 +118,20 @@ exit /b %NEARCAST_SCRIPT_TEST_RUN_EXIT%
         Remove-Item "Env:$name" -ErrorAction SilentlyContinue
     }
     Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$toolsManager = Join-Path $repoRoot 'tools\windows\NearCastToolsManager.exe'
+if (-not (Test-Path -LiteralPath $toolsManager -PathType Leaf)) {
+    throw "Missing checked-in NearCast Tools Manager: $toolsManager"
+}
+$versionTest = Start-Process `
+    -FilePath $toolsManager `
+    -ArgumentList '--self-test-installed-version' `
+    -WindowStyle Hidden `
+    -Wait `
+    -PassThru
+if ($versionTest.ExitCode -ne 0) {
+    throw "NearCast Tools Manager installed-version self-test returned $($versionTest.ExitCode)."
 }
 
 Write-Host 'NearCast script tool checks passed.'

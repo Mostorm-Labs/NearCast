@@ -25,7 +25,8 @@ NearCast 把 HID/AXTP 的连接管理交给 `third_party/axent`。Axent 负责�
 
 仓库内提供可直接下载使用的单文件 Windows 工具
 [`NearCastToolsManager.exe`](tools/windows/NearCastToolsManager.exe)，可查询 Mosapi
-上的 MSI/script-tools 版本，并完成下载、安装、安装后运行、运行和停止。它不属于
+上的 MSI/script-tools 版本、查看本机当前已安装版本，并完成下载、安装、安装后运行、
+运行和停止。它不属于
 NearCast MSI 或 release 包；源码、重建方法和校验信息见
 [`tools/windows/README.md`](tools/windows/README.md)。
 

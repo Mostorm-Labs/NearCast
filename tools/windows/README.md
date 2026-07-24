@@ -2,8 +2,11 @@
 
 `NearCastToolsManager.exe` is the repository-tracked Windows operator utility.
 It can query NearCast versions from Mosapi, download script-tools or MSI
-artifacts, install an MSI, install and run NearCast, run an existing NearCast
-installation with additional arguments, and stop all NearCast processes.
+artifacts, inspect the currently installed NearCast version, install an MSI,
+install and run NearCast, run an existing NearCast installation with additional
+arguments, and stop all NearCast processes. Installed-version detection reads
+the `version=` field from `VERSION.txt` and falls back to the `nearcast.exe`
+file version.
 
 The executable is a self-contained .NET Framework WinForms application. It is
 stored here for convenient direct use and is intentionally not included in the
@@ -48,9 +51,9 @@ Rebuild the single-file uploader with:
 
 ## Checked-in binary
 
-- File version: `1.1.0.0`
-- Size: `182784` bytes
-- SHA-256: `F6918FF105FB7975F0D43AB6B68CD68536E7B8F7EACA2570000D4A278839954F`
+- File version: `1.2.0.0`
+- Size: `185856` bytes
+- SHA-256: `751D0764F3C65465B80DF4653274F92752963CC6AF381FA09EB5A9F7DFC17600`
 
 After rebuilding, run the existing syntax, network, download and script-tools
 tests before replacing the tracked executable.

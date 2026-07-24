@@ -3,10 +3,10 @@
 Collects NearCast runtime logs and submits a diagnostic feedback to Mosapi.
 
 .DESCRIPTION
-The default source is the NearCast installation directory and its logs
-subdirectory. If no installation-directory logs exist and the application used
-its non-writable-directory fallback, %LOCALAPPDATA%\nearcast\logs is included.
-The archive is uploaded to
+The default sources are the NearCast installation directory and its logs
+subdirectory, plus the application's non-writable-directory fallback at
+%LOCALAPPDATA%\nearcast\logs. Sources are merged and de-duplicated by absolute
+path so installation logs cannot suppress runtime logs. The archive is uploaded to
 /v1/upload and the returned file id is attached to /v1/feedbacks.
 
 .EXAMPLE
@@ -63,10 +63,14 @@ function Get-LogDirectories {
     param([string]$ApplicationDirectory)
 
     $result = New-Object System.Collections.Generic.List[string]
-    foreach ($candidate in @(
+    $candidates = @(
         $ApplicationDirectory,
         (Join-Path $ApplicationDirectory 'logs')
-    )) {
+    )
+    if (-not [string]::IsNullOrWhiteSpace(${env:LOCALAPPDATA})) {
+        $candidates += (Join-Path ${env:LOCALAPPDATA} 'nearcast\logs')
+    }
+    foreach ($candidate in $candidates) {
         if ([string]::IsNullOrWhiteSpace($candidate)) {
             continue
         }
@@ -93,19 +97,6 @@ function Get-NearCastLogFiles {
             if (-not $seen.ContainsKey($key)) {
                 $seen[$key] = $true
                 $items.Add($item)
-            }
-        }
-    }
-    if ($items.Count -eq 0) {
-        $fallback = Join-Path ${env:LOCALAPPDATA} 'nearcast\logs'
-        if (Test-Path -LiteralPath $fallback -PathType Container) {
-            foreach ($item in @(Get-ChildItem -LiteralPath $fallback -Filter 'nearcast-*.log' -File -ErrorAction SilentlyContinue)) {
-                $full = (Resolve-Path -LiteralPath $item.FullName).ProviderPath
-                $key = $full.ToLowerInvariant()
-                if (-not $seen.ContainsKey($key)) {
-                    $seen[$key] = $true
-                    $items.Add($item)
-                }
             }
         }
     }
@@ -181,7 +172,7 @@ function New-DiagnosticArchive {
     try {
         $files = @(Get-NearCastLogFiles -ApplicationDirectory $ApplicationDirectory)
         if ($files.Count -eq 0) {
-            throw "No nearcast-*.log files were found under '$ApplicationDirectory' or the local NearCast fallback log directory."
+            throw "No nearcast-*.log files were found under '$ApplicationDirectory' or the local NearCast log directory."
         }
 
         $remaining = $ByteLimit

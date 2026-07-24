@@ -46,14 +46,14 @@ Rebuild the single-file uploader with:
 ```
 
 - File version: `1.0.0.0`
-- Size: `37888` bytes
-- SHA-256: `5CA4A5A3AF29B1F32E564AE6D44AB9B3AB7ACCCE98E7E65C017D449AEB815C47`
+- Size: `37376` bytes
+- SHA-256: `48D8D6FBAFB07BE8470172347286B4DB57946C203AC529B1725709B3EB553F57`
 
 ## Checked-in binary
 
 - File version: `1.2.0.0`
-- Size: `185856` bytes
-- SHA-256: `751D0764F3C65465B80DF4653274F92752963CC6AF381FA09EB5A9F7DFC17600`
+- Size: `185344` bytes
+- SHA-256: `5211DBA7A17ADA56AB620DA022E9F0BFE19BF8CCEC84E5F9DD18D44AF3533BE2`
 
 After rebuilding, run the existing syntax, network, download and script-tools
 tests before replacing the tracked executable.

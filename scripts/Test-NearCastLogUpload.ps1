@@ -4,10 +4,16 @@ param()
 $ErrorActionPreference = 'Stop'
 $scriptPath = Join-Path $PSScriptRoot 'Upload-NearCastLogs.ps1'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('nearcast-log-upload-test-' + [guid]::NewGuid().ToString('N'))
+$fallbackRoot = Join-Path ([IO.Path]::GetTempPath()) ('nearcast-log-upload-fallback-test-' + [guid]::NewGuid().ToString('N'))
 $archivePath = Join-Path ([IO.Path]::GetTempPath()) ('nearcast-log-upload-test-' + [guid]::NewGuid().ToString('N') + '.zip')
+$originalLocalAppData = $env:LOCALAPPDATA
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 try {
     Set-Content -LiteralPath (Join-Path $root 'nearcast-test.log') -Value 'NearCast log upload test.' -Encoding UTF8
+    $env:LOCALAPPDATA = $fallbackRoot
+    $fallbackLogDirectory = Join-Path $env:LOCALAPPDATA 'nearcast\logs'
+    New-Item -ItemType Directory -Force -Path $fallbackLogDirectory | Out-Null
+    Set-Content -LiteralPath (Join-Path $fallbackLogDirectory 'nearcast-runtime-test.log') -Value 'NearCast runtime log upload test.' -Encoding UTF8
     @(
         'name=NearCast',
         'packageName=NearCast-v9.8.7-windows-x64',
@@ -19,7 +25,7 @@ try {
         throw "Upload script dry-run failed with exit code ${LASTEXITCODE}: $json"
     }
     $result = $json.Trim() | ConvertFrom-Json
-    if (-not $result.success -or -not $result.dryRun -or $result.fileCount -ne 1 -or
+    if (-not $result.success -or -not $result.dryRun -or $result.fileCount -ne 2 -or
         $result.applicationVersion -ne 'v9.8.7') {
         throw "Unexpected dry-run result: $json"
     }
@@ -30,7 +36,9 @@ try {
     $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
     try {
         $names = @($archive.Entries | ForEach-Object { $_.FullName })
-        if ($names -notcontains 'manifest.json' -or @($names | Where-Object { $_ -eq '001-install-nearcast-test.log' }).Count -ne 1) {
+        if ($names -notcontains 'manifest.json' -or
+            @($names | Where-Object { $_ -match '^\d{3}-install-nearcast-test\.log$' }).Count -ne 1 -or
+            @($names | Where-Object { $_ -match '^\d{3}-fallback-nearcast-runtime-test\.log$' }).Count -ne 1) {
             throw "Archive entries are incomplete: $($names -join ', ')"
         }
         $manifestEntry = $archive.GetEntry('manifest.json')
@@ -67,6 +75,8 @@ try {
     }
     Write-Host 'NearCast log upload checks passed.'
 } finally {
+    $env:LOCALAPPDATA = $originalLocalAppData
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $fallbackRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
 }

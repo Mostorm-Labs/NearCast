@@ -604,6 +604,15 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/uxplay
     )
     add_test(NAME UxPlayAudioRecoveryPolicyTest COMMAND UxPlayAudioRecoveryPolicyTest)
+
+    add_executable(UxPlayAvSyncDiagnosticsTest
+        tests/uxplay_av_sync_diagnostics_test.cpp
+    )
+    target_compile_features(UxPlayAvSyncDiagnosticsTest PRIVATE cxx_std_17)
+    target_include_directories(UxPlayAvSyncDiagnosticsTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/uxplay
+    )
+    add_test(NAME UxPlayAvSyncDiagnosticsTest COMMAND UxPlayAvSyncDiagnosticsTest)
 endif()
 
 add_executable(LogTest

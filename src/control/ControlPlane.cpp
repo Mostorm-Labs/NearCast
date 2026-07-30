@@ -634,12 +634,12 @@ struct ControlPlane::Impl {
                 });
         }
         if (!activeProtocolChanged &&
-            ComparableFields(previousFlow, {"targetRenderFps", "dropMode", "lateFrameThresholdMs", "overlayEnabled", "mode", "maxQueueLatencyMs", "videoQueueLimitFrames", "sourceVideo"}) !=
-                ComparableFields(currentFlow, {"targetRenderFps", "dropMode", "lateFrameThresholdMs", "overlayEnabled", "mode", "maxQueueLatencyMs", "videoQueueLimitFrames", "sourceVideo"})) {
+            ComparableFields(previousFlow, {"targetRenderFps", "dropMode", "lateFrameThresholdMs", "overlayEnabled", "mode", "initialBufferMs", "maxQueueLatencyMs", "catchUpRecoveryBufferMs", "videoQueueLimitFrames", "sourceVideo"}) !=
+                ComparableFields(currentFlow, {"targetRenderFps", "dropMode", "lateFrameThresholdMs", "overlayEnabled", "mode", "initialBufferMs", "maxQueueLatencyMs", "catchUpRecoveryBufferMs", "videoQueueLimitFrames", "sourceVideo"})) {
             const bool sourceVideoChanged =
                 Section(previousFlow, "sourceVideo") != Section(currentFlow, "sourceVideo");
             nlohmann::json data = {
-                {"changedFields", ChangedFields(previousFlow, currentFlow, {"targetRenderFps", "dropMode", "videoQueueFrames", "lateFrameThresholdMs", "overlayEnabled", "sourceVideo"})},
+                {"changedFields", ChangedFields(previousFlow, currentFlow, {"targetRenderFps", "dropMode", "initialBufferMs", "maxQueueLatencyMs", "catchUpRecoveryBufferMs", "videoQueueFrames", "lateFrameThresholdMs", "overlayEnabled", "sourceVideo"})},
                 {"state", currentFlow},
             };
             if (sourceVideoChanged) {

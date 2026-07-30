@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -17,6 +18,56 @@ enum class MediaCoreFlowMode {
 enum class MediaCoreAvSyncMode {
     Independent,
     AudioMaster,
+};
+
+enum class VideoRecoveryState {
+    Stable,
+    AwaitingIdrSoft,
+    AwaitingIdrHard,
+    Switching,
+    Cooldown,
+};
+
+inline const char* videoRecoveryStateName(VideoRecoveryState state)
+{
+    switch (state) {
+    case VideoRecoveryState::Stable:
+        return "stable";
+    case VideoRecoveryState::AwaitingIdrSoft:
+        return "awaiting-idr-soft";
+    case VideoRecoveryState::AwaitingIdrHard:
+        return "awaiting-idr-hard";
+    case VideoRecoveryState::Switching:
+        return "switching";
+    case VideoRecoveryState::Cooldown:
+        return "cooldown";
+    }
+    return "stable";
+}
+
+struct VideoKeyFrameRequest {
+    std::uint32_t streamId = 0;
+    std::uint64_t recoveryId = 0;
+    std::string reason;
+};
+
+#ifdef NEARCAST_MEDIA_CORE_TESTING
+// Internal deterministic seam. It is compiled only into MediaCore tests and
+// does not change the NearCast product ABI.
+struct MediaCoreTestHooks {
+    std::function<nearcast::media::VideoDecoderRecoveryResult(std::string_view)>
+        recoverVideoDecoder;
+    std::function<bool(const nearcast::media::EncodedMediaChunk&)> deliverVideo;
+    std::function<void(const nearcast::media::EncodedMediaChunk&)> deliverAudio;
+    std::function<nearcast::media::AudioPlaybackClockStats()> audioPlaybackClockStats;
+};
+#endif
+
+struct MediaTimingPercentiles {
+    std::uint64_t samples = 0;
+    std::uint64_t p50 = 0;
+    std::uint64_t p95 = 0;
+    std::uint64_t p99 = 0;
 };
 
 struct MediaCoreStats {
@@ -89,6 +140,17 @@ struct MediaCoreStats {
     bool audioDelayBacklogActive = false;
     bool audioWasapiOverflowActive = false;
     std::uint64_t audioWasapiOverflowDropsTotal = 0;
+    std::uint64_t currentAudioIngressFrames = 0;
+    std::uint64_t currentAudioIngressBytes = 0;
+    std::uint64_t maxAudioIngressFrames = 0;
+    std::uint64_t maxAudioIngressBytes = 0;
+    std::uint64_t audioIngressDrops = 0;
+    std::uint64_t audioIngressDroppedBytes = 0;
+    std::uint64_t audioTimelineResets = 0;
+    std::uint64_t audioSequenceDrops = 0;
+    std::uint64_t audioSequenceGaps = 0;
+    std::uint64_t audioCursorDiscontinuities = 0;
+    std::string lastAudioDiscontinuityReason;
     std::uint64_t queueLatencyMs = 0;
     std::uint64_t frontLateMs = 0;
     std::uint64_t queueSpanMs = 0;
@@ -98,6 +160,27 @@ struct MediaCoreStats {
     std::uint64_t lastCatchUpLateMs = 0;
     std::uint64_t lastCatchUpQueueSpanMs = 0;
     bool waitingForVideoKeyframe = false;
+    std::uint64_t videoSequenceGaps = 0;
+    std::uint64_t videoSequenceDrops = 0;
+    std::uint64_t explicitDiscontinuities = 0;
+    std::uint64_t eofCompletedFrames = 0;
+    std::uint64_t recoveryRequests = 0;
+    std::uint64_t recoveries = 0;
+    std::uint64_t decoderFlushRecoveries = 0;
+    std::uint64_t decoderRecreateFallbacks = 0;
+    VideoRecoveryState recoveryState = VideoRecoveryState::Stable;
+    std::string lastRecoveryReason;
+    MediaTimingPercentiles auAssemblyMs;
+    MediaTimingPercentiles queueLatencyWindowMs;
+    MediaTimingPercentiles decodeMs;
+    MediaTimingPercentiles presentCallMs;
+    MediaTimingPercentiles presentIntervalMs;
+    std::uint32_t decodedQueueDepth = 0;
+    std::uint32_t decodedQueueCapacity = 0;
+    std::uint64_t decodedFramesDropped = 0;
+    std::uint64_t presentBusyDrops = 0;
+    bool codecApiLowLatencyEnabled = false;
+    bool mfLowLatencyEnabled = false;
 };
 
 struct MediaCoreOptions {
@@ -111,6 +194,7 @@ struct MediaCoreOptions {
     MediaCoreAvSyncMode avSyncMode = MediaCoreAvSyncMode::Independent;
     std::uint32_t maxQueueLatencyMs = 0;
     std::uint32_t catchUpRecoveryBufferMs = 0;
+    std::uint32_t decodedVideoQueueDepth = 2;
 };
 
 class MediaCore final {
@@ -149,6 +233,13 @@ public:
     std::uint32_t maxVideoFrames() const;
     MediaCoreOptions flowOptions() const;
     void updateFlowOptions(const MediaCoreOptions& options);
+    void setVideoKeyFrameRequestHandler(
+        std::function<void(const VideoKeyFrameRequest&)> handler);
+#ifdef NEARCAST_MEDIA_CORE_TESTING
+    void setTestHooks(MediaCoreTestHooks hooks);
+#endif
+    // Compatibility entry point for existing control paths. New recovery is
+    // state-machine driven and treats this as an explicit soft request.
     void requestCatchUp(std::string reason);
 
     void openStream(const nearcast::media::EncodedMediaDescriptor& info);

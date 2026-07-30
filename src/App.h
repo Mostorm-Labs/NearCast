@@ -60,6 +60,12 @@ enum class HidAvSyncMode {
     AudioMaster,
 };
 
+enum class HidSessionProbeMode {
+    Auto,
+    ControlHeartbeat,
+    LegacyRpc,
+};
+
 struct HidAppOptions {
     std::wstring path;
     std::wstring serial;
@@ -76,8 +82,13 @@ struct HidAppOptions {
     UINT32 maxVideoFrames = 0;
     HidFlowMode flowMode = HidFlowMode::Conservative;
     HidMediaDeliveryMode mediaDeliveryMode = HidMediaDeliveryMode::Push;
+    UINT32 initialBufferMs = 120;
     UINT32 maxQueueLatencyMs = 500;
     UINT32 catchUpRecoveryBufferMs = 20;
+    HidSessionProbeMode sessionProbeMode = HidSessionProbeMode::Auto;
+    UINT32 sessionProbeIntervalMs = 5000;
+    UINT32 sessionProbeTimeoutMs = 500;
+    UINT32 sessionProbeFailureThreshold = 3;
     UINT32 timeoutMs = 5000;
     UINT32 audioSampleRate = 48000;
     UINT32 audioChannels = 1;

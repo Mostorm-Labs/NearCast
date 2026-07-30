@@ -66,10 +66,10 @@ int main()
     if (video->codec != "h264") {
         return fail("H264 video codec should be named h264");
     }
-    if (!video->keyFrame) {
+    if (!video->isKeyFrame()) {
         return fail("three-byte Annex-B IDR should be detected as a key frame");
     }
-    if (video->config) {
+    if (video->isConfig()) {
         return fail("IDR-only H264 payload should not be classified as config");
     }
 
@@ -97,10 +97,10 @@ int main()
     if (!fourByteConfigPayload) {
         return fail("four-byte Annex-B SPS/PPS should convert");
     }
-    if (fourByteConfigPayload->keyFrame) {
+    if (fourByteConfigPayload->isKeyFrame()) {
         return fail("SPS/PPS-only payload should not be classified as a key frame");
     }
-    if (!fourByteConfigPayload->config) {
+    if (!fourByteConfigPayload->isConfig()) {
         return fail("four-byte Annex-B SPS/PPS should be detected as config");
     }
 
@@ -111,8 +111,8 @@ int main()
     inferredIdrExplicitConfig.flags = axent::MediaFrameFlag::Config;
     const auto inferredIdrExplicitConfigPayload = bridge.Convert(inferredIdrExplicitConfig);
     if (!inferredIdrExplicitConfigPayload ||
-        !inferredIdrExplicitConfigPayload->keyFrame ||
-        !inferredIdrExplicitConfigPayload->config) {
+        !inferredIdrExplicitConfigPayload->isKeyFrame() ||
+        !inferredIdrExplicitConfigPayload->isConfig()) {
         return fail("H264 content inference should OR an IDR with an explicit config flag");
     }
 
@@ -121,8 +121,8 @@ int main()
     inferredConfigExplicitKey.flags = axent::MediaFrameFlag::KeyFrame;
     const auto inferredConfigExplicitKeyPayload = bridge.Convert(inferredConfigExplicitKey);
     if (!inferredConfigExplicitKeyPayload ||
-        !inferredConfigExplicitKeyPayload->keyFrame ||
-        !inferredConfigExplicitKeyPayload->config) {
+        !inferredConfigExplicitKeyPayload->isKeyFrame() ||
+        !inferredConfigExplicitKeyPayload->isConfig()) {
         return fail("H264 content inference should OR SPS/PPS with an explicit key-frame flag");
     }
 
@@ -156,13 +156,13 @@ int main()
     if (converted->timestampUs != 555000) {
         return fail("flagged H264 video timestamp should be copied");
     }
-    if (!converted->keyFrame) {
+    if (!converted->isKeyFrame()) {
         return fail("flagged H264 video key frame flag should be copied");
     }
-    if (!converted->config) {
+    if (!converted->isConfig()) {
         return fail("flagged H264 video SPS/PPS config should be detected");
     }
-    if (!converted->endOfFrame) {
+    if (!converted->isEndOfFrame()) {
         return fail("flagged H264 video end-of-frame flag should be copied");
     }
 
@@ -179,8 +179,20 @@ int main()
         afterWrap->stream.seqId != 0U) {
         return fail("32-bit media sequence wrap should be preserved by the bridge");
     }
-    if (!beforeWrap->discontinuity || afterWrap->discontinuity) {
+    if (!beforeWrap->isDiscontinuous() || afterWrap->isDiscontinuous()) {
         return fail("discontinuity should reflect only the explicit frame flag");
+    }
+
+    if (!nearcast::media::hasFlag(
+            converted->stream.flags,
+            nearcast::media::EncodedMediaChunkFlag::KeyFrame) ||
+        !nearcast::media::hasFlag(
+            converted->stream.flags,
+            nearcast::media::EncodedMediaChunkFlag::Config) ||
+        !nearcast::media::hasFlag(
+            converted->stream.flags,
+            nearcast::media::EncodedMediaChunkFlag::EndOfFrame)) {
+        return fail("encoded chunk flags should be the authoritative media flag representation");
     }
 
     const auto unsupported = bridge.Convert(makeFrame(axent::MediaKind::Video, axent::MediaCodec::Opaque, 4097));

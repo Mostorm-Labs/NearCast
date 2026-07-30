@@ -537,6 +537,11 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_compile_features(EmbeddedAxentSourceTest PRIVATE cxx_std_17)
     target_include_directories(EmbeddedAxentSourceTest PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
+        # ControlOperationSource is an intentionally private Axent producer
+        # seam used only to make cancellation/late-completion races
+        # deterministic in this characterization target.  Do not expose
+        # Axent's private source tree to production NearCast targets.
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/axent/src
     )
     target_compile_definitions(EmbeddedAxentSourceTest PRIVATE
         UNICODE
@@ -594,6 +599,49 @@ target_include_directories(AudioTimelineTest PRIVATE
 )
 
 add_test(NAME AudioTimelineTest COMMAND AudioTimelineTest)
+
+add_executable(MediaCoreRecoveryTest
+    tests/media_core_recovery_test.cpp
+    src/media/MediaCore.cpp
+    src/media/render/win32/MediaRenderHost.cpp
+)
+
+target_compile_features(MediaCoreRecoveryTest PRIVATE cxx_std_17)
+target_include_directories(MediaCoreRecoveryTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(MediaCoreRecoveryTest PRIVATE
+    NEARCAST_MEDIA_CORE_TESTING=1
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(MediaCoreRecoveryTest PRIVATE
+    mfplat
+    mf
+    mfreadwrite
+    mfuuid
+    wmcodecdspuuid
+    d3d11
+    dxgi
+    user32
+    gdi32
+    gdiplus
+    ole32
+    oleaut32
+    uuid
+    avrt
+    advapi32
+    mmdevapi
+    propsys
+    shell32
+)
+
+add_test(NAME MediaCoreRecoveryTest COMMAND MediaCoreRecoveryTest)
+set_tests_properties(MediaCoreRecoveryTest PROPERTIES TIMEOUT 15)
 
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_executable(UxPlayAudioRecoveryPolicyTest

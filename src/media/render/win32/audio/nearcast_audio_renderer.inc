@@ -59,11 +59,36 @@ public:
         return _wasapi.audioPlaybackClockStats();
     }
 
+    void resetPipeline(std::uint32_t streamId, std::string_view reason) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_streamId == 0 || _streamId != streamId) {
+            return;
+        }
+        _parser.reset();
+        _decoder.reset();
+        _wasapi.stop();
+        _firstFrameLogged = false;
+        _decoderDisabled = false;
+        _pcmChunkCount = 0;
+        _pcmBytes = 0;
+        _mutedFrameSkipLogged = false;
+        _mutedFramesSkipped = 0;
+        _audioTimelineDebug = {};
+        logLine(_log,
+                "renderer audio pipeline reset streamId=" + toHexU32(streamId) +
+                    " reason=" + std::string(reason));
+    }
+
     void onStreamOpened(const MediaStreamInfo& info) {
         if (info.kind != MediaKind::Audio) {
             return;
         }
         std::lock_guard<std::mutex> lock(_mutex);
+        // A replacement Open may supersede a queued Close while the audio
+        // worker is returning from a slow sink.  Reset the endpoint here as
+        // well so submitted-frame counters, delay backlog and the playback
+        // cursor anchor can never leak across stream generations.
+        _wasapi.stop();
         _streamId = info.key.streamId;
         _overrideSampleRate = info.sampleRate;
         _overrideChannels = info.channels;

@@ -17,6 +17,31 @@ enum class EncodedMediaKind {
     Audio,
 };
 
+enum class EncodedMediaChunkFlag : std::uint32_t {
+    None = 0,
+    KeyFrame = 1U << 0U,
+    Config = 1U << 1U,
+    Discontinuity = 1U << 2U,
+    EndOfFrame = 1U << 3U,
+};
+
+constexpr EncodedMediaChunkFlag operator|(EncodedMediaChunkFlag lhs, EncodedMediaChunkFlag rhs)
+{
+    return static_cast<EncodedMediaChunkFlag>(
+        static_cast<std::uint32_t>(lhs) | static_cast<std::uint32_t>(rhs));
+}
+
+constexpr EncodedMediaChunkFlag& operator|=(EncodedMediaChunkFlag& lhs, EncodedMediaChunkFlag rhs)
+{
+    lhs = lhs | rhs;
+    return lhs;
+}
+
+constexpr bool hasFlag(EncodedMediaChunkFlag value, EncodedMediaChunkFlag flag)
+{
+    return (static_cast<std::uint32_t>(value) & static_cast<std::uint32_t>(flag)) != 0;
+}
+
 struct EncodedStreamKey {
     std::string sessionId;
     std::uint32_t streamId = 0;
@@ -27,6 +52,7 @@ struct EncodedMediaChunk {
     EncodedStreamKey key;
     std::uint32_t seqId = 0;
     std::uint64_t cursor = 0;
+    EncodedMediaChunkFlag flags = EncodedMediaChunkFlag::None;
     EncodedMediaBytes data;
 };
 

@@ -138,6 +138,24 @@ HidAvSyncMode ParseHidAvSyncModeOrKeep(const std::wstring& value, HidAvSyncMode 
     return current;
 }
 
+HidSessionProbeMode ParseHidSessionProbeModeOrKeep(
+    const std::wstring& value,
+    HidSessionProbeMode current)
+{
+    if (value == L"auto") {
+        return HidSessionProbeMode::Auto;
+    }
+    if (value == L"control-heartbeat") {
+        return HidSessionProbeMode::ControlHeartbeat;
+    }
+    if (value == L"legacy-rpc") {
+        return HidSessionProbeMode::LegacyRpc;
+    }
+
+    Log::Write(L"Unknown --hid-session-probe-mode value ignored: %s", value.c_str());
+    return current;
+}
+
 const wchar_t* HidFlowModeName(HidFlowMode mode)
 {
     switch (mode) {
@@ -226,6 +244,19 @@ const wchar_t* HidAvSyncModeName(HidAvSyncMode mode)
     case HidAvSyncMode::Independent:
     default:
         return L"independent";
+    }
+}
+
+const wchar_t* HidSessionProbeModeName(HidSessionProbeMode mode)
+{
+    switch (mode) {
+    case HidSessionProbeMode::ControlHeartbeat:
+        return L"control-heartbeat";
+    case HidSessionProbeMode::LegacyRpc:
+        return L"legacy-rpc";
+    case HidSessionProbeMode::Auto:
+    default:
+        return L"auto";
     }
 }
 
@@ -376,6 +407,8 @@ HID media and flow:
                                           HID render FPS cap. 0 means uncapped. Default: 0.
   --hid-flow-mode off|conservative|realtime
                                           Default: conservative.
+  --hid-initial-buffer-ms <0..5000>        Encoded video startup buffer. Profile defaults: conservative=120,
+                                          realtime=40, off=120.
   --hid-media-delivery push|push-async|relay|auto
                                           Default: push.
   --hid-max-video-frames <0..4096>        Explicit MediaCore video frame guard. Default: 0 (auto-derived guard).
@@ -387,6 +420,8 @@ HID media and flow:
   --hid-av-sync-mode independent|audio-master
   --hid-h264-feed-mode stream-chunk|annexb-access-unit
   --hid-media-diagnostics                 Enable detailed HID media diagnostics.
+  --hid-session-probe-mode auto|control-heartbeat|legacy-rpc
+                                          AXTP session health probe. Default: auto.
   --hid-auto-keyframe-on-drop
   --hid-no-auto-keyframe-on-drop
 
@@ -647,6 +682,9 @@ ParsedCommandLine ParseCommandLine()
 {
     ParsedCommandLine parsed;
     AppOptions& options = parsed.options;
+    std::optional<UINT32> initialBufferOverride;
+    std::optional<UINT32> maxQueueLatencyOverride;
+    std::optional<UINT32> catchUpRecoveryBufferOverride;
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -760,15 +798,40 @@ ParsedCommandLine ParseCommandLine()
             options.hid.maxVideoFrames = ParseUInt32OrKeep(L"--hid-max-video-frames", argv[++i], options.hid.maxVideoFrames, 4096);
         } else if (arg == L"--hid-flow-mode" && i + 1 < argc) {
             options.hid.flowMode = ParseHidFlowModeOrKeep(argv[++i], options.hid.flowMode);
+        } else if (arg == L"--hid-initial-buffer-ms" && i + 1 < argc) {
+            UINT32 value = options.hid.initialBufferMs;
+            if (ParseUInt32Value(argv[++i], 5000, &value)) {
+                initialBufferOverride = value;
+            } else {
+                Log::Write(L"Invalid --hid-initial-buffer-ms value ignored: %s", argv[i]);
+            }
         } else if (arg == L"--hid-media-delivery" && i + 1 < argc) {
             options.hid.mediaDeliveryMode =
                 ParseHidMediaDeliveryModeOrKeep(argv[++i], options.hid.mediaDeliveryMode);
         } else if (arg == L"--hid-max-queue-latency-ms" && i + 1 < argc) {
-            options.hid.maxQueueLatencyMs = ParseUInt32OrKeep(L"--hid-max-queue-latency-ms", argv[++i], options.hid.maxQueueLatencyMs, 60000);
+            UINT32 value = options.hid.maxQueueLatencyMs;
+            if (ParseUInt32Value(argv[++i], 60000, &value)) {
+                maxQueueLatencyOverride = value;
+            } else {
+                Log::Write(L"Invalid --hid-max-queue-latency-ms value ignored: %s", argv[i]);
+            }
         } else if (arg == L"--hid-catch-up-trigger-ms" && i + 1 < argc) {
-            options.hid.maxQueueLatencyMs = ParseUInt32OrKeep(L"--hid-catch-up-trigger-ms", argv[++i], options.hid.maxQueueLatencyMs, 60000);
+            UINT32 value = options.hid.maxQueueLatencyMs;
+            if (ParseUInt32Value(argv[++i], 60000, &value)) {
+                maxQueueLatencyOverride = value;
+            } else {
+                Log::Write(L"Invalid --hid-catch-up-trigger-ms value ignored: %s", argv[i]);
+            }
         } else if (arg == L"--hid-catch-up-recovery-buffer-ms" && i + 1 < argc) {
-            options.hid.catchUpRecoveryBufferMs = ParseUInt32OrKeep(L"--hid-catch-up-recovery-buffer-ms", argv[++i], options.hid.catchUpRecoveryBufferMs, 5000);
+            UINT32 value = options.hid.catchUpRecoveryBufferMs;
+            if (ParseUInt32Value(argv[++i], 5000, &value)) {
+                catchUpRecoveryBufferOverride = value;
+            } else {
+                Log::Write(L"Invalid --hid-catch-up-recovery-buffer-ms value ignored: %s", argv[i]);
+            }
+        } else if (arg == L"--hid-session-probe-mode" && i + 1 < argc) {
+            options.hid.sessionProbeMode =
+                ParseHidSessionProbeModeOrKeep(argv[++i], options.hid.sessionProbeMode);
         } else if (arg == L"--hid-timeout-ms" && i + 1 < argc) {
             options.hid.timeoutMs = ParseUInt32OrKeep(L"--hid-timeout-ms", argv[++i], options.hid.timeoutMs, 60000);
         } else if (arg == L"--hid-video-frame-rate") {
@@ -851,6 +914,33 @@ ParsedCommandLine ParseCommandLine()
     }
 
     LocalFree(argv);
+    switch (options.hid.flowMode) {
+    case HidFlowMode::Realtime:
+        options.hid.initialBufferMs = 40;
+        options.hid.maxQueueLatencyMs = 250;
+        options.hid.catchUpRecoveryBufferMs = 15;
+        break;
+    case HidFlowMode::Off:
+        options.hid.initialBufferMs = 120;
+        options.hid.maxQueueLatencyMs = 0;
+        options.hid.catchUpRecoveryBufferMs = 20;
+        break;
+    case HidFlowMode::Conservative:
+    default:
+        options.hid.initialBufferMs = 120;
+        options.hid.maxQueueLatencyMs = 500;
+        options.hid.catchUpRecoveryBufferMs = 20;
+        break;
+    }
+    if (initialBufferOverride.has_value()) {
+        options.hid.initialBufferMs = *initialBufferOverride;
+    }
+    if (maxQueueLatencyOverride.has_value()) {
+        options.hid.maxQueueLatencyMs = *maxQueueLatencyOverride;
+    }
+    if (catchUpRecoveryBufferOverride.has_value()) {
+        options.hid.catchUpRecoveryBufferMs = *catchUpRecoveryBufferOverride;
+    }
     if (options.airplay.name.empty()) {
         options.airplay.name = GenerateDefaultAirPlayName();
         Log::Write(L"AirPlay name not specified; generated receiver name '%s'.",
@@ -964,7 +1054,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s initialBufferMs=%u maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u sessionProbeMode=%s sessionProbeIntervalMs=%u sessionProbeTimeoutMs=%u sessionProbeFailureThreshold=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             HidProviderModeName(options.hid.provider),
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
@@ -981,8 +1071,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.maxVideoFrames,
             HidFlowModeName(options.hid.flowMode),
             HidMediaDeliveryModeName(options.hid.mediaDeliveryMode),
+            options.hid.initialBufferMs,
             options.hid.maxQueueLatencyMs,
             options.hid.catchUpRecoveryBufferMs,
+            HidSessionProbeModeName(options.hid.sessionProbeMode),
+            options.hid.sessionProbeIntervalMs,
+            options.hid.sessionProbeTimeoutMs,
+            options.hid.sessionProbeFailureThreshold,
             options.hid.timeoutMs,
             options.hid.renderFpsCap,
             HidSilentAudioPolicyName(options.hid.silentAudioPolicy),

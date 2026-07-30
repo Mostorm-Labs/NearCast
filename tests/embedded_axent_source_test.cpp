@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstring>
 #include <iomanip>
@@ -10,11 +11,13 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "CastSourceCoordinator.h"
 #include "axent/core/adapter.hpp"
+#include "core/control_operation_internal.hpp"
 
 namespace {
 
@@ -254,6 +257,174 @@ struct KeyFrameAdapterState {
     std::string lastMethod;
     nlohmann::json lastParams;
 };
+
+// Test-only producer for the asynchronous key-frame path.  The private
+// ControlOperationSource is deliberately used here rather than changing the
+// public Axent contract or adding a production test seam: the test can hold
+// call_async() at the exact point where EmbeddedAxentSource transfers the
+// operation into its in-flight slot, then deterministically release/complete
+// it from another thread.
+struct AsyncKeyFrameAdapterState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<nlohmann::json> calls;
+    std::vector<std::shared_ptr<axent::ControlOperationSource>> sources;
+    bool blockFirstReturn = false;
+    bool firstCallEntered = false;
+    bool releaseFirstReturn = false;
+    bool returnNullFirst = false;
+    std::uint32_t cancelCalls = 0;
+};
+
+bool waitForAsyncKeyFrameCalls(
+    const std::shared_ptr<AsyncKeyFrameAdapterState>& state,
+    std::size_t minimum,
+    std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(state->mutex);
+    return state->cv.wait_for(lock, timeout, [&]() {
+        return state->calls.size() >= minimum;
+    });
+}
+
+std::shared_ptr<axent::ControlOperationSource> asyncKeyFrameSourceAt(
+    const std::shared_ptr<AsyncKeyFrameAdapterState>& state,
+    std::size_t index)
+{
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return index < state->sources.size() ? state->sources[index] : nullptr;
+}
+
+bool waitForAsyncKeyFrameCancellations(
+    const std::shared_ptr<AsyncKeyFrameAdapterState>& state,
+    std::uint32_t minimum,
+    std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(state->mutex);
+    return state->cv.wait_for(lock, timeout, [&]() {
+        return state->cancelCalls >= minimum;
+    });
+}
+
+class AsyncKeyFrameAdapter final : public axent::Adapter {
+public:
+    explicit AsyncKeyFrameAdapter(std::shared_ptr<AsyncKeyFrameAdapterState> state)
+        : state_(std::move(state))
+    {
+    }
+
+    axent::AdapterMetadata metadata() const override
+    {
+        return {"axtp", "Async key-frame test adapter", true, ""};
+    }
+
+    std::vector<axent::Capability> capabilities() const override
+    {
+        return {};
+    }
+
+    std::vector<axent::DeviceSnapshot> discover() override
+    {
+        axent::DeviceSnapshot device;
+        device.id = "fake-axtp-device";
+        device.adapter = "axtp";
+        device.identity.model = "Fake async key-frame device";
+        device.connection.online = true;
+        device.connection.transport = "hid";
+        return {device};
+    }
+
+    axent::ControlResult call(const std::string& deviceId,
+                              const std::string& method,
+                              const nlohmann::json& params) override
+    {
+        if (deviceId != "fake-axtp-device") {
+            return {axent::ControlStatus::NotFound, {{"error", "device not found"}}};
+        }
+        if (method == "video.requestKeyFrame") {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            state_->calls.push_back(params);
+            state_->cv.notify_all();
+            return {axent::ControlStatus::Ok, {{"keyframeRequestCount", state_->calls.size()}}};
+        }
+        return {axent::ControlStatus::NotFound, {{"error", "method not found"}}};
+    }
+
+    axent::ControlOperationPtr call_async(
+        const std::string& deviceId,
+        const std::string& method,
+        const nlohmann::json& params,
+        axent::ControlCallOptions options = {}) override
+    {
+        (void)options;
+        if (deviceId != "fake-axtp-device" || method != "video.requestKeyFrame") {
+            return axent::make_completed_control_operation(
+                {axent::ControlStatus::NotFound, {{"error", "method not found"}}});
+        }
+
+        auto source = std::make_shared<axent::ControlOperationSource>();
+        source->set_cancel_handler([state = state_]() {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            ++state->cancelCalls;
+            state->cv.notify_all();
+        });
+
+        std::unique_lock<std::mutex> lock(state_->mutex);
+        state_->calls.push_back(params);
+        if (state_->returnNullFirst && state_->calls.size() == 1) {
+            state_->cv.notify_all();
+            return {};
+        }
+        state_->sources.push_back(source);
+        const bool block = state_->blockFirstReturn && state_->calls.size() == 1;
+        if (block) {
+            state_->firstCallEntered = true;
+            state_->cv.notify_all();
+            state_->cv.wait(lock, [state = state_]() {
+                return state->releaseFirstReturn;
+            });
+        }
+        state_->cv.notify_all();
+        return source->operation();
+    }
+
+    axent::ControlResult start_firmware_update(const std::string&,
+                                               const std::string&) override
+    {
+        return {axent::ControlStatus::Unavailable, {{"error", "unsupported"}}};
+    }
+
+private:
+    std::shared_ptr<AsyncKeyFrameAdapterState> state_;
+};
+
+axent::AxentHostOptions makeAsyncKeyFrameHostOptions(
+    const std::shared_ptr<AsyncKeyFrameAdapterState>& state)
+{
+    axent::AxentHostOptions options;
+    options.enable_mock_adapter = false;
+    options.enable_axtp_adapter = true;
+    options.axtp_adapter_factory = [state](axent::AxtpAdapterConfig) {
+        return std::make_unique<AsyncKeyFrameAdapter>(state);
+    };
+    return options;
+}
+
+bool openAsyncKeyFrameVideoStream(
+    nearcast::sources::EmbeddedAxentSource& source,
+    std::uint32_t streamId,
+    std::uint64_t generation)
+{
+    return source.InjectMediaStreamEventForTest(
+               makeOpenedStreamEvent(streamId,
+                                     generation,
+                                     axent::MediaKind::Video,
+                                     axent::MediaCodec::H264)) &&
+        waitForFlowCounter(source,
+                           "mediaLifecycleVideoOpened",
+                           1,
+                           std::chrono::milliseconds{1000});
+}
 
 class KeyFrameAdapter final : public axent::Adapter {
 public:
@@ -1040,15 +1211,40 @@ int main()
         return fail("replacement terminal close should arm the same product terminal gate");
     }
 
-    if (!activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
-            0x3001, 25, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
-        !activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
-            0x3003, 25, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
-        !activationSource.InjectMediaFrameForTest(
-            makeAxentFrame(0x3003, 100, 5000000, true, 25)) ||
-        !activationSource.WaitForConsumedFramesForTest(13, 1000ms) ||
-        !waitForActiveSource(activationCoordinator, CastSource::Hid, 1000ms)) {
-        return fail("a descriptor-backed generation should activate before privacy arbitration testing");
+    const auto descriptorBackedStaleDropsBefore =
+        activationSource.FlowControlState().at("mediaLifecycleStaleFrameDrops");
+    activationSource.ArmMediaPayloadDrainBarrierForTest();
+    if (!activationSource.WaitForMediaPayloadDrainBarrierForTest(1000ms)) {
+        activationSource.ReleaseMediaPayloadDrainBarrierForTest();
+        return fail("media loop should reach the lifecycle-to-payload test barrier");
+    }
+    const bool descriptorAudioOpened =
+        activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3001, 25, axent::MediaKind::Audio, axent::MediaCodec::Aac));
+    const bool descriptorVideoOpened =
+        activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3003, 25, axent::MediaKind::Video, axent::MediaCodec::H264));
+    const bool descriptorKeyFrameQueued = activationSource.InjectMediaFrameForTest(
+        makeAxentFrame(0x3003, 100, 5000000, true, 25));
+    activationSource.ReleaseMediaPayloadDrainBarrierForTest();
+    if (!descriptorAudioOpened) {
+        return fail("descriptor-backed audio Opened injection should succeed");
+    }
+    if (!descriptorVideoOpened) {
+        return fail("descriptor-backed video Opened injection should succeed");
+    }
+    if (!descriptorKeyFrameQueued) {
+        return fail("descriptor-backed video keyframe injection should succeed");
+    }
+    if (!activationSource.WaitForConsumedFramesForTest(13, 1000ms)) {
+        return fail("descriptor-backed video keyframe should be consumed");
+    }
+    if (!waitForActiveSource(activationCoordinator, CastSource::Hid, 1000ms)) {
+        return fail("descriptor-backed video keyframe should activate HID");
+    }
+    if (activationSource.FlowControlState().at("mediaLifecycleStaleFrameDrops") !=
+        descriptorBackedStaleDropsBefore) {
+        return fail("owner-ack-pending keyframe must not be counted as stale");
     }
     if (!activationSource.InjectMediaFrameForTest(
             makeAxentAudioFrame(0x3001, 100, 5000000, 25)) ||
@@ -1725,6 +1921,267 @@ int main()
         return fail("flow should expose embedded keyframe request counters");
     }
     keyFrameSource.Shutdown();
+
+    {
+        auto disabledState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource disabledSource(
+            makeAsyncKeyFrameHostOptions(disabledState));
+        disabledSource.DisableMediaCoreForTest();
+        HidAppOptions disabledOptions = options;
+        disabledOptions.autoKeyframeOnDrop = false;
+        if (FAILED(disabledSource.Initialize(disabledOptions)) ||
+            !openAsyncKeyFrameVideoStream(disabledSource, 0x1001, 1)) {
+            return fail("no-auto key-frame source should initialize and open video");
+        }
+        if (disabledSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 1, "disabled"})) {
+            return fail("--hid-no-auto-keyframe-on-drop must reject automatic requests");
+        }
+        std::this_thread::sleep_for(100ms);
+        if (waitForAsyncKeyFrameCalls(disabledState, 1, 1ms) ||
+            disabledSource.FlowControlState().at("autoKeyFrameRequests") != 0) {
+            return fail("no-auto mode must submit zero key-frame RPCs");
+        }
+        disabledSource.Shutdown();
+    }
+
+    {
+        auto asyncState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource asyncSource(
+            makeAsyncKeyFrameHostOptions(asyncState));
+        asyncSource.DisableMediaCoreForTest();
+        if (FAILED(asyncSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(asyncSource, 0x1001, 11)) {
+            return fail("async key-frame source should initialize and open video");
+        }
+        if (!asyncSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 101, "dedupe"}) ||
+            !waitForAsyncKeyFrameCalls(asyncState, 1, 1000ms)) {
+            return fail("automatic key-frame request should submit asynchronously");
+        }
+        if (asyncSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 101, "duplicate"})) {
+            return fail("one recovery incident must submit at most one key-frame request");
+        }
+        const auto firstAsyncSource = asyncKeyFrameSourceAt(asyncState, 0);
+        if (!firstAsyncSource || !firstAsyncSource->complete(
+                {axent::ControlStatus::Ok, {{"accepted", true}}}) ||
+            !waitForFlowCounter(asyncSource, "autoKeyFrameRequests", 1, 1000ms)) {
+            return fail("completed automatic key-frame operation should be applied once");
+        }
+        if (asyncSource.FlowControlState().at("autoKeyFrameRequestDeduplicated") != 1) {
+            return fail("automatic key-frame recovery deduplication should be observable");
+        }
+
+        // A newer incident arriving inside the three-second submission guard
+        // remains pending for at most one second, then expires without a
+        // second RPC. This covers both the throttle and the pending TTL.
+        if (!asyncSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 102, "ttl"}) ||
+            !waitForFlowCounter(asyncSource,
+                                "autoKeyFrameRequestExpired",
+                                1,
+                                1500ms)) {
+            return fail("throttled automatic key-frame request should expire after its TTL");
+        }
+        if (waitForAsyncKeyFrameCalls(asyncState, 2, 1ms)) {
+            return fail("expired automatic key-frame request must not reach the adapter");
+        }
+        asyncSource.Shutdown();
+    }
+
+    {
+        auto staleState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource staleSource(
+            makeAsyncKeyFrameHostOptions(staleState));
+        staleSource.DisableMediaCoreForTest();
+        if (FAILED(staleSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(staleSource, 0x1001, 21) ||
+            !staleSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 201, "stale-generation"}) ||
+            !waitForAsyncKeyFrameCalls(staleState, 1, 1000ms)) {
+            return fail("stale-generation key-frame setup should reach the adapter");
+        }
+        if (!staleSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x1001, 22, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(staleSource,
+                                "mediaLifecycleReplacementActions",
+                                1,
+                                1000ms) ||
+            !waitForAsyncKeyFrameCancellations(staleState, 1, 1000ms)) {
+            return fail("video generation replacement should cancel the old key-frame operation");
+        }
+        const auto staleOperation = asyncKeyFrameSourceAt(staleState, 0);
+        if (!staleOperation || staleOperation->complete(
+                {axent::ControlStatus::Ok, {{"accepted", true}}})) {
+            return fail("late old-generation completion must lose the completion race");
+        }
+        if (staleSource.FlowControlState().at("autoKeyFrameRequests") != 0) {
+            return fail("old-generation completion must not change current key-frame state");
+        }
+        staleSource.Shutdown();
+    }
+
+    {
+        auto failedState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource failedSource(
+            makeAsyncKeyFrameHostOptions(failedState));
+        failedSource.DisableMediaCoreForTest();
+        if (FAILED(failedSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(failedSource, 0x1001, 31) ||
+            !failedSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 301, "failure-backoff"}) ||
+            !waitForAsyncKeyFrameCalls(failedState, 1, 1000ms)) {
+            return fail("failed key-frame operation setup should reach the adapter");
+        }
+        const auto failedOperation = asyncKeyFrameSourceAt(failedState, 0);
+        if (!failedOperation || !failedOperation->complete(
+                {axent::ControlStatus::Unavailable,
+                 {{"error", "control operation timeout"}}}) ||
+            !waitForFlowCounter(failedSource, "keyFrameRequestFailures", 1, 1000ms)) {
+            return fail("failed automatic key-frame operation should be recorded");
+        }
+        if (failedSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 302, "inside-backoff"}) ||
+            waitForAsyncKeyFrameCalls(failedState, 2, 1ms)) {
+            return fail("automatic key-frame failure should enforce the ten-second backoff");
+        }
+        failedSource.Shutdown();
+    }
+
+    {
+        auto sessionState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource sessionSource(
+            makeAsyncKeyFrameHostOptions(sessionState));
+        sessionSource.DisableMediaCoreForTest();
+        HidAppOptions sessionOptions = options;
+        sessionOptions.vid = 0xbeee;
+        sessionOptions.pid = 0xcaff;
+        if (FAILED(sessionSource.Initialize(sessionOptions)) ||
+            !openAsyncKeyFrameVideoStream(sessionSource, 0x1001, 41) ||
+            !sessionSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 401, "unsupported-session"}) ||
+            !waitForAsyncKeyFrameCalls(sessionState, 1, 1000ms)) {
+            return fail("session key-frame latch setup should reach the adapter");
+        }
+        const auto unsupportedOperation = asyncKeyFrameSourceAt(sessionState, 0);
+        if (!unsupportedOperation || !unsupportedOperation->complete(
+                {axent::ControlStatus::NotSupported,
+                 {{"error", "method not supported"}}}) ||
+            !waitForFlowCounter(sessionSource, "keyFrameRequestFailures", 1, 1000ms) ||
+            sessionSource.FlowControlState().at("autoKeyFrameUnsupported") != true) {
+            return fail("unsupported automatic key-frame requests should latch for the active session");
+        }
+
+        if (!sessionSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x1001, 42, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(sessionSource,
+                                "mediaLifecycleReplacementActions",
+                                1,
+                                1000ms) ||
+            sessionSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 402, "replacement-must-not-reset"}) ||
+            waitForAsyncKeyFrameCalls(sessionState, 2, 1ms)) {
+            return fail("logical stream replacement must retain automatic key-frame session latches");
+        }
+
+        if (!sendHotplugRemoval(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
+            !sendHotplugArrival(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
+            !waitForFlowCounter(sessionSource, "hidReconnects", 1, 3000ms) ||
+            sessionSource.FlowControlState().at("mediaLease") != true ||
+            !openAsyncKeyFrameVideoStream(sessionSource, 0x1001, 43)) {
+            return fail("physical session recovery should establish a fresh media generation");
+        }
+        const auto recoveredFlow = sessionSource.FlowControlState();
+        if (recoveredFlow.at("autoKeyFrameUnsupported") != false ||
+            recoveredFlow.at("keyFrameRequestFailures") != 1 ||
+            !sessionSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 403, "recovered-session"}) ||
+            !waitForAsyncKeyFrameCalls(sessionState, 2, 1000ms)) {
+            return fail("physical session recovery must reset key-frame latches without clearing counters");
+        }
+        sessionSource.Shutdown();
+    }
+
+    {
+        auto nullState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nullState->returnNullFirst = true;
+        nearcast::sources::EmbeddedAxentSource nullSource(
+            makeAsyncKeyFrameHostOptions(nullState));
+        nullSource.DisableMediaCoreForTest();
+        if (FAILED(nullSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(nullSource, 0x1001, 35) ||
+            !nullSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 351, "null-operation"}) ||
+            !waitForAsyncKeyFrameCalls(nullState, 1, 1000ms) ||
+            !waitForFlowCounter(nullSource, "keyFrameRequestFailures", 1, 1000ms)) {
+            return fail("null key-frame operation should complete as a failed submission");
+        }
+        if (nullSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 352, "null-operation-backoff"}) ||
+            waitForAsyncKeyFrameCalls(nullState, 2, 1ms)) {
+            return fail("null key-frame operation must enter the ten-second failure backoff");
+        }
+        nullSource.Shutdown();
+    }
+
+    {
+        auto handoffState = std::make_shared<AsyncKeyFrameAdapterState>();
+        handoffState->blockFirstReturn = true;
+        nearcast::sources::EmbeddedAxentSource handoffSource(
+            makeAsyncKeyFrameHostOptions(handoffState));
+        handoffSource.DisableMediaCoreForTest();
+        if (FAILED(handoffSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(handoffSource, 0x1001, 37) ||
+            !handoffSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 371, "shutdown-during-submit"})) {
+            return fail("key-frame submission handoff setup should initialize");
+        }
+        {
+            std::unique_lock<std::mutex> lock(handoffState->mutex);
+            if (!handoffState->cv.wait_for(lock, 1s, [&]() {
+                    return handoffState->firstCallEntered;
+                })) {
+                return fail("key-frame submission should enter the async adapter");
+            }
+        }
+        std::atomic<bool> shutdownFinished{false};
+        std::thread shutdownThread([&]() {
+            handoffSource.Shutdown();
+            shutdownFinished.store(true);
+        });
+        std::this_thread::sleep_for(20ms);
+        {
+            std::lock_guard<std::mutex> lock(handoffState->mutex);
+            handoffState->releaseFirstReturn = true;
+        }
+        handoffState->cv.notify_all();
+        shutdownThread.join();
+        if (!shutdownFinished.load() ||
+            !waitForAsyncKeyFrameCancellations(handoffState, 1, 100ms)) {
+            return fail("Shutdown must invalidate and cancel the submit-to-inflight handoff");
+        }
+    }
+
+    {
+        auto shutdownState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource shutdownSource(
+            makeAsyncKeyFrameHostOptions(shutdownState));
+        shutdownSource.DisableMediaCoreForTest();
+        if (FAILED(shutdownSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(shutdownSource, 0x1001, 41) ||
+            !shutdownSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 401, "shutdown"}) ||
+            !waitForAsyncKeyFrameCalls(shutdownState, 1, 1000ms)) {
+            return fail("pending shutdown key-frame setup should reach the adapter");
+        }
+        const auto shutdownStarted = std::chrono::steady_clock::now();
+        shutdownSource.Shutdown();
+        if (std::chrono::steady_clock::now() - shutdownStarted > 1s ||
+            !waitForAsyncKeyFrameCancellations(shutdownState, 1, 100ms)) {
+            return fail("Shutdown should cancel a pending key-frame RPC within one second");
+        }
+    }
 
     HidAppOptions pushAsyncOptions = options;
     pushAsyncOptions.mediaDeliveryMode = HidMediaDeliveryMode::PushAsync;

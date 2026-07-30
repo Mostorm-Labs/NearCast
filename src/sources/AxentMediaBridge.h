@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
 #include <optional>
 #include <string>
 
@@ -22,10 +23,11 @@ struct AxentMediaPayload {
     std::string codec;
     std::string deviceId;
     std::uint64_t timestampUs = 0;
-    bool keyFrame = false;
-    bool config = false;
-    bool discontinuity = false;
-    bool endOfFrame = false;
+
+    bool isKeyFrame() const;
+    bool isConfig() const;
+    bool isDiscontinuous() const;
+    bool isEndOfFrame() const;
 };
 
 class AxentMediaBridge {
@@ -34,7 +36,13 @@ public:
     AxentMediaBridgeStats Stats() const;
 
 private:
-    AxentMediaBridgeStats stats_;
+    // Media conversion runs on Axent's dispatcher while diagnostics are
+    // sampled by the product/stats thread. Keep these counters independent of
+    // either owner's mutex so a stats read can never back-pressure ingress.
+    std::atomic<std::uint64_t> videoFrames_{0};
+    std::atomic<std::uint64_t> audioFrames_{0};
+    std::atomic<std::uint64_t> unsupportedKindDrops_{0};
+    std::atomic<std::uint64_t> unsupportedCodecDrops_{0};
 };
 
 } // namespace nearcast::sources

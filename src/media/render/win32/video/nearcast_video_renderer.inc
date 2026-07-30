@@ -18,6 +18,7 @@ public:
                bool allowSurfaceDoubleClickFullscreen,
                bool traceMediaFrames,
                bool mediaDiagnostics,
+               std::uint32_t decodedQueueDepth,
                std::uint32_t maxPresentFps,
                std::function<bool()> toggleMuted,
                std::function<bool()> isMuted,
@@ -29,6 +30,7 @@ public:
             std::lock_guard<std::mutex> lock(_streamMutex);
             _assembler.reset();
             _decoder.reset();
+            std::lock_guard<std::mutex> presenterLock(_presenterMutex);
             _presenter.reset();
         }
         _backend = backend;
@@ -42,6 +44,7 @@ public:
         _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
         _traceMediaFrames = traceMediaFrames;
         _mediaDiagnostics = mediaDiagnostics;
+        _decodedQueueCapacity = std::clamp<std::uint32_t>(decodedQueueDepth, 1, 8);
         _maxPresentFps.store(maxPresentFps);
         resetPresentLimiter();
         _presenter.setMediaDiagnostics(mediaDiagnostics);
@@ -78,11 +81,17 @@ public:
             logLine(_log, "renderer init failed: video window was not created");
             return false;
         }
-        if (_backend == RenderBackend::MfD3d11 && !_presenter.initialize(_videoHwnd)) {
+        bool presenterReady = true;
+        if (_backend == RenderBackend::MfD3d11) {
+            std::lock_guard<std::mutex> presenterLock(_presenterMutex);
+            presenterReady = _presenter.initialize(_videoHwnd);
+        }
+        if (!presenterReady) {
             logLine(_log, "renderer init failed: D3D11 video presenter unavailable");
             return false;
         }
         resetDecoder("renderer-window-start");
+        startPresentationWorker();
         return true;
     }
 
@@ -151,17 +160,32 @@ public:
         }
     }
 
+    void setDecodedQueueCapacity(std::uint32_t depth) {
+        std::lock_guard<std::mutex> lock(_presentationMutex);
+        _decodedQueueCapacity = std::clamp<std::uint32_t>(depth, 1, 8);
+        while (_presentationQueue.size() > _decodedQueueCapacity) {
+            _presentationQueue.pop_front();
+            ++_decodedFramesDropped;
+        }
+        _presentationCv.notify_all();
+    }
+
     void stop() {
         _running.store(false);
         closeWindow();
         if (_thread.joinable()) {
             _thread.join();
         }
+        stopPresentationWorker();
         std::lock_guard<std::mutex> lock(_mutex);
         _decoder.reset();
         _assembler.reset();
-        _presenter.reset();
+        {
+            std::lock_guard<std::mutex> presenterLock(_presenterMutex);
+            _presenter.reset();
+        }
         _hasPresentedVideo.store(false);
+        _streamKey = {};
         _windowShown.store(false);
         _stopCastingRequested.store(false);
         _endSessionRequested.store(false);
@@ -193,7 +217,60 @@ public:
         _decoder.reset();
         _firstDecodedLogged = false;
         _waitingLogged = false;
+        _retryRecoveryAuAfterFlush = false;
+        _recoveryAuRebuildAttempted = false;
         logLine(_log, std::string("renderer video decoder reset reason=") + std::string(reason));
+    }
+
+    VideoDecoderRecoveryResult recoverDecoder(
+        std::string_view reason,
+        const EncodedStreamKey& expectedStream) {
+        std::lock_guard<std::mutex> lock(_streamMutex);
+        if (_streamKey.sessionId != expectedStream.sessionId ||
+            _streamKey.streamId != expectedStream.streamId ||
+            _streamKey.generation != expectedStream.generation) {
+            return VideoDecoderRecoveryResult::NotInitialized;
+        }
+        clearPresentationQueue(true);
+        _assembler.reset();
+        _firstDecodedLogged = false;
+        _waitingLogged = false;
+        if (!_decoder.initialized()) {
+            logLine(_log, std::string("renderer video decoder recovery deferred reason=") +
+                std::string(reason));
+            return VideoDecoderRecoveryResult::NotInitialized;
+        }
+        if (_decoder.flushForDiscontinuity()) {
+            _retryRecoveryAuAfterFlush = true;
+            _recoveryAuRebuildAttempted = false;
+            logLine(_log, std::string("renderer video decoder flushed reason=") +
+                std::string(reason));
+            return VideoDecoderRecoveryResult::Flushed;
+        }
+        _decoder.reset();
+        _retryRecoveryAuAfterFlush = false;
+        _recoveryAuRebuildAttempted = true;
+        logLine(_log, std::string("renderer video decoder recreated fallback reason=") +
+            std::string(reason));
+        return VideoDecoderRecoveryResult::RecreatedFallback;
+    }
+
+    VideoRenderPipelineStats pipelineStats() const {
+        std::lock_guard<std::mutex> streamLock(_streamMutex);
+        VideoRenderPipelineStats stats;
+        {
+            std::lock_guard<std::mutex> lock(_presentationMutex);
+            stats.decodedQueueDepth = static_cast<std::uint32_t>(_presentationQueue.size());
+            stats.decodedQueueCapacity = _decodedQueueCapacity;
+            stats.decodedFramesDropped = _decodedFramesDropped;
+            stats.presentBusyDrops = _presentBusyDrops;
+            stats.decode = percentilesFromSamples(_decodeTimingSamples);
+            stats.present = percentilesFromSamples(_presentTimingSamples);
+            stats.presentInterval = percentilesFromSamples(_presentIntervalSamples);
+        }
+        stats.codecApiLowLatencyEnabled = _decoder.codecLowLatencyEnabled();
+        stats.mfLowLatencyEnabled = _decoder.mfLowLatencyEnabled();
+        return stats;
     }
 
     void setStatusText(std::string text) {
@@ -223,6 +300,9 @@ public:
             return;
         }
         std::lock_guard<std::mutex> lock(_streamMutex);
+        clearPresentationQueue(true);
+        ++_presentationGeneration;
+        _streamKey = info.key;
         _streamId = info.key.streamId;
         _width = info.width;
         _height = info.height;
@@ -230,8 +310,10 @@ public:
         _decoder.reset();
         _firstChunkLogged = false;
         _firstDecodedLogged = false;
-        _firstPresentLogged = false;
+        _firstPresentLogged.store(false);
         _waitingLogged = false;
+        _retryRecoveryAuAfterFlush = false;
+        _recoveryAuRebuildAttempted = false;
         _lastLoggedSpsWidth = 0;
         _lastLoggedSpsHeight = 0;
         _lastLoggedSpsCodedWidth = 0;
@@ -258,13 +340,18 @@ public:
         }
     }
 
-    void onStreamChunk(const StreamPayload& stream) {
+    bool onStreamChunk(
+        const StreamPayload& stream,
+        std::optional<std::chrono::steady_clock::time_point> targetPresentationTime = std::nullopt) {
         if (_backend == RenderBackend::SelfTest || _backend == RenderBackend::None) {
-            return;
+            return true;
         }
         std::lock_guard<std::mutex> lock(_streamMutex);
-        if (_streamId == 0 || stream.key.streamId != _streamId) {
-            return;
+        if (_streamId == 0 ||
+            stream.key.streamId != _streamKey.streamId ||
+            stream.key.sessionId != _streamKey.sessionId ||
+            stream.key.generation != _streamKey.generation) {
+            return true;
         }
         if (!_firstChunkLogged) {
             _firstChunkLogged = true;
@@ -274,7 +361,9 @@ public:
         }
         ++_videoChunkCount;
         if (_feedMode == H264FeedMode::StreamChunk) {
-            const auto unit = inspectH264AccessUnit(stream.data);
+            auto unit = inspectH264AccessUnit(stream.data);
+            unit.keyframe = unit.keyframe || nearcast::media::hasFlag(
+                stream.flags, nearcast::media::EncodedMediaChunkFlag::KeyFrame);
             if (_traceMediaFrames && shouldLogFrameCount(_videoChunkCount)) {
                 std::ostringstream out;
                 out << "renderer video chunk streamId=" << toHexU32(stream.key.streamId)
@@ -295,14 +384,17 @@ public:
                             " seq=" + std::to_string(stream.seqId) +
                             " bytes=" + std::to_string(stream.data.size()) +
                             " cursor=" + std::to_string(stream.cursor));
-                return;
+                return false;
             }
-            processH264Sample(stream.data, unit, stream.cursor, "stream-chunk");
+            const bool accepted = processH264Sample(
+                stream.data, unit, stream.cursor, "stream-chunk", targetPresentationTime);
             logVideoPipelineDebugIfDue();
-            return;
+            return accepted;
         }
 
-        auto units = _assembler.pushChunk(stream.data);
+        const bool endOfFrame = nearcast::media::hasFlag(
+            stream.flags, nearcast::media::EncodedMediaChunkFlag::EndOfFrame);
+        auto units = _assembler.pushChunk(stream.data, endOfFrame);
         if (_traceMediaFrames && shouldLogFrameCount(_videoChunkCount)) {
             std::ostringstream out;
             out << "renderer video chunk streamId=" << toHexU32(stream.key.streamId)
@@ -320,12 +412,18 @@ public:
                 _waitingLogged = true;
                 logLine(_log, "waiting for SPS/keyframe before H264 decode");
             }
-            return;
+            return true;
         }
-        for (const auto& unit : units) {
-            processH264Sample(unit.bytes, unit, stream.cursor, "annexb-au");
+        bool accepted = true;
+        const bool flaggedKeyframe = nearcast::media::hasFlag(
+            stream.flags, nearcast::media::EncodedMediaChunkFlag::KeyFrame);
+        for (auto& unit : units) {
+            unit.keyframe = unit.keyframe || flaggedKeyframe;
+            accepted = processH264Sample(
+                unit.bytes, unit, stream.cursor, "annexb-au", targetPresentationTime) && accepted;
         }
         logVideoPipelineDebugIfDue();
+        return accepted;
     }
 
     void onStreamClosed(MediaKind kind, std::uint32_t streamId) {
@@ -334,7 +432,10 @@ public:
         }
         std::lock_guard<std::mutex> lock(_streamMutex);
         if (_streamId == streamId) {
+            clearPresentationQueue(true);
+            ++_presentationGeneration;
             logLine(_log, "renderer video stream closed streamId=" + toHexU32(streamId));
+            _streamKey = {};
             _streamId = 0;
             _assembler.reset();
             _decoder.reset();
@@ -345,6 +446,243 @@ public:
     }
 
 private:
+    struct PendingDecodedSample {
+        Microsoft::WRL::ComPtr<IMFSample> sample;
+        std::uint64_t cursor = 0;
+        bool keyframe = false;
+        H264DecoderOutputTiming decoderTiming{};
+        std::chrono::steady_clock::time_point target{};
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint64_t generation = 0;
+        bool busyRetried = false;
+    };
+
+    using TimedLatencySample = std::pair<
+        std::chrono::steady_clock::time_point,
+        std::uint64_t>;
+
+    static VideoLatencyPercentiles percentilesFromSamples(
+        const std::deque<TimedLatencySample>& samples) {
+        VideoLatencyPercentiles result;
+        const auto cutoff = std::chrono::steady_clock::now() - std::chrono::seconds(60);
+        std::vector<std::uint64_t> sorted;
+        sorted.reserve(samples.size());
+        for (const auto& sample : samples) {
+            if (sample.first >= cutoff) {
+                sorted.push_back(sample.second);
+            }
+        }
+        result.samples = sorted.size();
+        if (sorted.empty()) {
+            return result;
+        }
+        std::sort(sorted.begin(), sorted.end());
+        const auto at = [&sorted](std::size_t percentile) {
+            const auto rank = (sorted.size() * percentile + 99U) / 100U;
+            return sorted[std::min(sorted.size() - 1, rank == 0 ? 0 : rank - 1)];
+        };
+        result.p50Ms = at(50);
+        result.p95Ms = at(95);
+        result.p99Ms = at(99);
+        return result;
+    }
+
+    void startPresentationWorker() {
+        if (_backend != RenderBackend::MfD3d11 || _presentationThread.joinable()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(_presentationMutex);
+            _presentationStop = false;
+            _presentationQueue.clear();
+            _presentationGeneration = 1;
+            _decodeTimingSamples.clear();
+            _presentTimingSamples.clear();
+            _presentIntervalSamples.clear();
+            _lastPresentAt = {};
+        }
+        _presentationThread = std::thread([this]() { presentationLoop(); });
+    }
+
+    void stopPresentationWorker() {
+        {
+            std::lock_guard<std::mutex> lock(_presentationMutex);
+            _presentationStop = true;
+            _presentationQueue.clear();
+        }
+        _presentationCv.notify_all();
+        if (_presentationThread.joinable()) {
+            _presentationThread.join();
+        }
+    }
+
+    void clearPresentationQueue(bool clearTimingWindow = false) {
+        {
+            std::lock_guard<std::mutex> lock(_presentationMutex);
+            _presentationQueue.clear();
+            ++_presentationGeneration;
+            if (clearTimingWindow) {
+                _decodeTimingSamples.clear();
+                _presentTimingSamples.clear();
+                _presentIntervalSamples.clear();
+                _lastPresentAt = {};
+            }
+        }
+        _presentationCv.notify_all();
+    }
+
+    void enqueueDecodedSample(IMFSample* sample,
+                              std::uint64_t cursor,
+                              bool keyframe,
+                              const H264DecoderOutputTiming& decoderTiming,
+                              std::chrono::steady_clock::time_point target,
+                              std::uint32_t width,
+                              std::uint32_t height) {
+        if (sample == nullptr) {
+            return;
+        }
+        Microsoft::WRL::ComPtr<IMFSample> retained;
+        if (FAILED(sample->QueryInterface(IID_PPV_ARGS(&retained)))) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(_presentationMutex);
+        if (_presentationStop) {
+            return;
+        }
+        if (_presentationQueue.size() >= _decodedQueueCapacity) {
+            // Only decoded surfaces are dropped; the encoded reference chain
+            // has already been consumed in order by the MFT.
+            _presentationQueue.pop_front();
+            ++_decodedFramesDropped;
+        }
+        _decodeTimingSamples.emplace_back(
+            std::chrono::steady_clock::now(), decoderTiming.processOutputMs);
+        while (_decodeTimingSamples.size() > 4096) {
+            _decodeTimingSamples.pop_front();
+        }
+        _presentationQueue.push_back(PendingDecodedSample{
+            std::move(retained), cursor, keyframe, decoderTiming, target, width, height,
+            _presentationGeneration, false});
+        _presentationCv.notify_one();
+    }
+
+    void presentationLoop() {
+        for (;;) {
+            PendingDecodedSample pending;
+            {
+                std::unique_lock<std::mutex> lock(_presentationMutex);
+                _presentationCv.wait(lock, [this]() {
+                    return _presentationStop || !_presentationQueue.empty();
+                });
+                if (_presentationStop && _presentationQueue.empty()) {
+                    return;
+                }
+                if (_presentationQueue.empty()) {
+                    continue;
+                }
+                // MediaCore already performs cursor mapping, initial-buffer
+                // policy and late-frame recovery before it feeds the decoder.
+                // Waiting on the mapped target a second time here caused the
+                // two-surface decoded queue to be overwritten repeatedly on
+                // Windows: the worker woke in 100-400ms bursts and presented
+                // only 5-8 frames/sec from a steady 31fps decoder.  Present
+                // the newest available decoded surface immediately; DXGI
+                // paces this dedicated thread and decode remains independent.
+                auto selected = std::prev(_presentationQueue.end());
+                pending = std::move(*selected);
+                const auto dropCount = static_cast<std::size_t>(
+                    std::distance(_presentationQueue.begin(), selected));
+                if (dropCount != 0) {
+                    _decodedFramesDropped += dropCount;
+                    _presentationQueue.erase(_presentationQueue.begin(), selected);
+                }
+                _presentationQueue.pop_front();
+            }
+
+            if (pending.generation != _presentationGeneration.load() ||
+                _presentationStop.load()) {
+                continue;
+            }
+            D3DVideoPresentTiming timing;
+            bool presented = false;
+            {
+                std::lock_guard<std::mutex> presenterLock(_presenterMutex);
+                // Re-check after acquiring the presenter lock. A stream close
+                // or generation switch may have invalidated this surface
+                // while it was waiting behind a resize/present operation.
+                if (pending.generation == _presentationGeneration.load() &&
+                    !_presentationStop.load()) {
+                    presented = _presenter.present(
+                        pending.sample.Get(), pending.width, pending.height, &timing);
+                }
+            }
+            if (!presented) {
+                if (timing.busy) {
+                    std::lock_guard<std::mutex> lock(_presentationMutex);
+                    if (!pending.busyRetried && _presentationQueue.empty() &&
+                        pending.generation == _presentationGeneration && !_presentationStop) {
+                        // Keep one sample for at most one additional wake when
+                        // there is no newer picture to replace it. This avoids
+                        // a needless visual hold without ever blocking decode
+                        // or falling back to a synchronous Present call.
+                        pending.busyRetried = true;
+                        pending.target = std::chrono::steady_clock::now() +
+                            std::chrono::milliseconds(1);
+                        _presentationQueue.push_front(std::move(pending));
+                        _presentationCv.notify_one();
+                    } else {
+                        ++_presentBusyDrops;
+                    }
+                }
+                continue;
+            }
+            {
+                std::lock_guard<std::mutex> lock(_presentationMutex);
+                const auto presentedAt = std::chrono::steady_clock::now();
+                _presentTimingSamples.emplace_back(presentedAt, timing.totalMs);
+                while (_presentTimingSamples.size() > 4096) {
+                    _presentTimingSamples.pop_front();
+                }
+                if (_lastPresentAt.time_since_epoch().count() != 0) {
+                    const auto interval = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - _lastPresentAt).count());
+                    _presentIntervalSamples.emplace_back(presentedAt, interval);
+                    while (_presentIntervalSamples.size() > 4096) {
+                        _presentIntervalSamples.pop_front();
+                    }
+                }
+                _lastPresentAt = presentedAt;
+            }
+            logKeyframeSlowPresent(
+                pending.cursor, pending.keyframe, pending.decoderTiming, timing);
+            const auto presentedCount = _presentCount.fetch_add(1) + 1;
+            _hasPresentedVideo.store(true);
+            if (_mediaDiagnostics && (presentedCount <= 10 || (presentedCount % 100) == 0)) {
+                const auto now = std::chrono::steady_clock::now();
+                const auto targetDeltaMs = static_cast<std::int64_t>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now - pending.target).count());
+                std::size_t queueDepth = 0;
+                {
+                    std::lock_guard<std::mutex> lock(_presentationMutex);
+                    queueDepth = _presentationQueue.size();
+                }
+                logLine(_log,
+                        "renderer present sample=" + std::to_string(presentedCount) +
+                            " targetDeltaMs=" + std::to_string(targetDeltaMs) +
+                            " queueDepth=" + std::to_string(queueDepth));
+            }
+            if (!_firstPresentLogged.exchange(true)) {
+                logLine(_log, "first present");
+            } else if (_traceMediaFrames && shouldLogFrameCount(presentedCount)) {
+                logLine(_log, "presented video frames=" + std::to_string(presentedCount));
+            }
+            showWindowAfterFirstPresent();
+        }
+    }
+
     static bool shouldLogFrameCount(std::uint64_t count) {
         return count <= 50 || (count % 100) == 0;
     }
@@ -402,7 +740,11 @@ private:
         }
         const auto now = std::chrono::steady_clock::now();
         const auto decoderStats = _decoder.debugStats();
-        const auto presenterStats = _presenter.debugStats();
+        D3DVideoPresenterDebugStats presenterStats;
+        {
+            std::lock_guard<std::mutex> presenterLock(_presenterMutex);
+            presenterStats = _presenter.debugStats();
+        }
         const auto presented = _presentCount.load();
         if (!_videoPipelineDebug.initialized) {
             _videoPipelineDebug.initialized = true;
@@ -587,10 +929,11 @@ private:
         logLine(_log, out.str());
     }
 
-    void processH264Sample(const Bytes& bytes,
+    bool processH264Sample(const Bytes& bytes,
                            const H264AccessUnit& unit,
                            std::uint64_t cursor,
-                           std::string_view source) {
+                           std::string_view source,
+                           std::optional<std::chrono::steady_clock::time_point> targetPresentationTime = std::nullopt) {
         ++_accessUnitCount;
         if (_traceMediaFrames && shouldLogFrameCount(_accessUnitCount)) {
             std::ostringstream out;
@@ -629,10 +972,25 @@ private:
                 _waitingLogged = true;
                 logLine(_log, "waiting for SPS/keyframe before H264 decode");
             }
-            return;
+            return true;
         }
-        if (!_decoder.initialize(_presenter.deviceManager(), _width, _height)) {
-            return;
+        IMFDXGIDeviceManager* deviceManager = nullptr;
+        {
+            std::lock_guard<std::mutex> presenterLock(_presenterMutex);
+            deviceManager = _presenter.deviceManager();
+        }
+        {
+            // The hardware MFT and VideoProcessor share the same D3D11
+            // device.  Driving them concurrently from decode and present
+            // threads makes the driver serialize internally and, on the HID
+            // test machine, halves presentation throughput to 12-15fps.
+            // Keep GPU-facing decoder and presenter calls in one explicit
+            // critical section; CPU-side queueing and scheduling remain on
+            // their independent workers.
+            std::lock_guard<std::mutex> presenterLock(_presenterMutex);
+            if (!_decoder.initialize(deviceManager, _width, _height)) {
+                return false;
+            }
         }
         const bool keyframe = unit.keyframe;
         if (keyframe) {
@@ -653,9 +1011,9 @@ private:
             }
         }
         AccessUnitPresentStats presentStats;
-        _decoder.processAccessUnit(bytes, cursor, [this, &presentStats](IMFSample* sample,
-                                                         std::uint64_t sampleCursor,
-                                                         const H264DecoderOutputTiming& decoderTiming) {
+        auto onDecodedSample = [this](IMFSample* sample,
+                                              std::uint64_t sampleCursor,
+                                              const H264DecoderOutputTiming& decoderTiming) {
             ++_decodedSampleCount;
             if (!_firstDecodedLogged) {
                 _firstDecodedLogged = true;
@@ -674,23 +1032,74 @@ private:
                 return;
             }
             D3DVideoPresentTiming presentTiming;
-            const bool presentedNow = _presenter.present(sample, _width, _height, &presentTiming);
-            presentStats.observe(presentTiming);
-            if (presentedNow) {
-                logKeyframeSlowPresent(sampleCursor, sampleKeyframe, decoderTiming, presentTiming);
-                const auto presented = _presentCount.fetch_add(1) + 1;
-                _hasPresentedVideo.store(true);
-                if (!_firstPresentLogged) {
-                    _firstPresentLogged = true;
-                    logLine(_log, "first present");
-                } else if (_traceMediaFrames && shouldLogFrameCount(presented)) {
-                    logLine(_log, "presented video frames=" + std::to_string(presented));
-                }
-                showWindowAfterFirstPresent();
+            bool presented = false;
+            {
+                std::lock_guard<std::mutex> presenterLock(_presenterMutex);
+                presented = _presenter.present(
+                    sample, _width, _height, &presentTiming);
             }
-        }, [this, &presentStats](const H264DecoderSlowEvent& event) {
+            if (!presented) {
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(_presentationMutex);
+                const auto presentedAt = std::chrono::steady_clock::now();
+                _decodeTimingSamples.emplace_back(
+                    presentedAt, decoderTiming.processOutputMs);
+                _presentTimingSamples.emplace_back(
+                    presentedAt, presentTiming.totalMs);
+                while (_decodeTimingSamples.size() > 4096) {
+                    _decodeTimingSamples.pop_front();
+                }
+                while (_presentTimingSamples.size() > 4096) {
+                    _presentTimingSamples.pop_front();
+                }
+                if (_lastPresentAt.time_since_epoch().count() != 0) {
+                    const auto interval = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            presentedAt - _lastPresentAt).count());
+                    _presentIntervalSamples.emplace_back(presentedAt, interval);
+                    while (_presentIntervalSamples.size() > 4096) {
+                        _presentIntervalSamples.pop_front();
+                    }
+                }
+                _lastPresentAt = presentedAt;
+            }
+            logKeyframeSlowPresent(
+                sampleCursor, sampleKeyframe, decoderTiming, presentTiming);
+            const auto presentedCount = _presentCount.fetch_add(1) + 1;
+            _hasPresentedVideo.store(true);
+            if (!_firstPresentLogged.exchange(true)) {
+                logLine(_log, "first present");
+            } else if (_traceMediaFrames && shouldLogFrameCount(presentedCount)) {
+                logLine(_log, "presented video frames=" + std::to_string(presentedCount));
+            }
+            showWindowAfterFirstPresent();
+        };
+        auto onSlowDrain = [this, &presentStats](const H264DecoderSlowEvent& event) {
             logKeyframeSlowDecoderDrain(event, presentStats);
-        });
+        };
+        bool accepted = _decoder.processAccessUnit(
+            bytes, cursor, keyframe, onDecodedSample, onSlowDrain);
+        if (!accepted && _retryRecoveryAuAfterFlush &&
+            !_recoveryAuRebuildAttempted) {
+            // A flush can succeed while a driver rejects the first recovery
+            // AU.  Recreate the MFT at most once and retry this exact
+            // SPS/PPS+IDR AU; never enter a rebuild loop.
+            _recoveryAuRebuildAttempted = true;
+            _decoder.reset();
+            if (_decoder.initialize(deviceManager, _width, _height)) {
+                _decoder.markNextDiscontinuity();
+                accepted = _decoder.processAccessUnit(
+                    bytes, cursor, keyframe, onDecodedSample, onSlowDrain);
+            }
+            logLine(_log, std::string("renderer recovery AU decoder recreate ") +
+                (accepted ? "succeeded" : "failed"));
+        }
+        if (_retryRecoveryAuAfterFlush) {
+            _retryRecoveryAuAfterFlush = false;
+        }
+        return accepted;
     }
 
     bool isKeyframeCursor(std::uint64_t cursorUs) {
@@ -1287,7 +1696,10 @@ private:
             return 0;
         case WM_SIZE:
             self->resizeChild();
-            self->_presenter.resize();
+            {
+                std::lock_guard<std::mutex> presenterLock(self->_presenterMutex);
+                self->_presenter.resize();
+            }
             return 0;
         case WM_TIMER:
             if (wParam == kClearRaiseTopmostTimerId) {
@@ -1701,13 +2113,14 @@ private:
     POINT _surfaceDownScreen{};
     RECT _surfaceDownWindowRect{};
 
-    std::mutex _streamMutex;
+    mutable std::mutex _streamMutex;
+    EncodedStreamKey _streamKey;
     std::uint32_t _streamId = 0;
     std::uint32_t _width = 0;
     std::uint32_t _height = 0;
     bool _firstChunkLogged = false;
     bool _firstDecodedLogged = false;
-    bool _firstPresentLogged = false;
+    std::atomic_bool _firstPresentLogged{false};
     bool _waitingLogged = false;
     bool _mediaDiagnostics = false;
     std::uint64_t _videoChunkCount = 0;
@@ -1731,4 +2144,23 @@ private:
     H264AccessUnitAssembler _assembler;
     D3DVideoPresenter _presenter;
     H264MftDecoder _decoder;
+    bool _retryRecoveryAuAfterFlush = false;
+    bool _recoveryAuRebuildAttempted = false;
+    // DXGI/video-context objects are used by both the window thread (resize)
+    // and the presentation worker.  Keep those calls serialized while the
+    // decoder remains protected by _streamMutex.
+    mutable std::mutex _presenterMutex;
+    mutable std::mutex _presentationMutex;
+    std::condition_variable _presentationCv;
+    std::thread _presentationThread;
+    std::deque<PendingDecodedSample> _presentationQueue;
+    std::atomic<bool> _presentationStop{false};
+    std::uint32_t _decodedQueueCapacity = 2;
+    std::atomic<std::uint64_t> _presentationGeneration{0};
+    std::uint64_t _decodedFramesDropped = 0;
+    std::uint64_t _presentBusyDrops = 0;
+    std::deque<TimedLatencySample> _decodeTimingSamples;
+    std::deque<TimedLatencySample> _presentTimingSamples;
+    std::deque<TimedLatencySample> _presentIntervalSamples;
+    std::chrono::steady_clock::time_point _lastPresentAt{};
 };

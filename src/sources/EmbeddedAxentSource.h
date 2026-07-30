@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -42,6 +43,10 @@ public:
     bool InjectMediaFrameForTest(axent::MediaFrame frame);
     bool InjectMediaStreamEventForTest(axent::MediaStreamEvent event);
     bool WaitForConsumedFramesForTest(std::uint64_t minimum, std::chrono::milliseconds timeout);
+    void ArmMediaPayloadDrainBarrierForTest();
+    bool WaitForMediaPayloadDrainBarrierForTest(std::chrono::milliseconds timeout);
+    void ReleaseMediaPayloadDrainBarrierForTest();
+    bool QueueAutoKeyFrameRequestForTest(VideoKeyFrameRequest request);
     void RecordDeviceEventForTest(std::string kind, std::string reason);
 
     HRESULT Initialize(const HidAppOptions& options) override;
@@ -79,8 +84,27 @@ private:
     struct PendingKeyFrameRequest {
         std::string sessionId;
         std::uint32_t streamId = 0;
+        std::uint64_t streamGeneration = 0;
+        std::uint64_t sourceEpoch = 0;
+        std::uint64_t recoveryId = 0;
         std::string reason;
         bool automatic = false;
+        std::chrono::steady_clock::time_point queuedAt;
+        std::chrono::steady_clock::time_point expiresAt;
+    };
+    struct InFlightKeyFrameRequest {
+        PendingKeyFrameRequest request;
+        axent::ControlOperationPtr operation;
+        std::chrono::steady_clock::time_point startedAt;
+    };
+    struct PendingMediaPayload {
+        AxentMediaPayload payload;
+        std::shared_ptr<MediaLifecycleGate> lifecycleGate;
+        std::size_t bytes = 0;
+    };
+    enum class MediaPayloadPushResult {
+        Processed,
+        PendingOwnerAck,
     };
     struct DeviceHealthSnapshot {
         std::uint64_t plugArrivals = 0;
@@ -112,7 +136,15 @@ private:
     };
 
     void NotifyStatusChanged(StatusChangedCallback callback) const;
-    nlohmann::json FlowControlStateLocked() const;
+    nlohmann::json FlowControlStateSnapshotLocked(
+        const AxentMediaBridgeStats& bridgeStats,
+        const axent::MediaRelayStats& relayStats,
+        const axent::MediaDeliveryStats& subscriptionStats,
+        const axent::TransportDiagnostics& transport,
+        const MediaCoreStats& coreStats,
+        const MediaCoreOptions& coreOptions,
+        std::uint32_t targetRenderFps,
+        std::uint32_t effectiveVideoQueueLimit) const;
     nlohmann::json UnsupportedControlResult(const char* reason) const;
     std::optional<PendingKeyFrameRequest> BuildKeyFrameRequestLocked(nlohmann::json params,
                                                                      bool automatic) const;
@@ -120,12 +152,19 @@ private:
                                        nlohmann::json params = nlohmann::json::object());
     void CompleteKeyFrameRequestLocked(const PendingKeyFrameRequest& request,
                                        const axent::ControlResult& result);
-    void MaybeQueueAutoKeyFrameRequestLocked(const MediaCoreStats& coreStats,
-                                             std::chrono::steady_clock::time_point now);
-    void FlushPendingKeyFrameRequest();
+    bool QueueAutoKeyFrameRequestLocked(const VideoKeyFrameRequest& request);
+    bool KeyFrameRequestMatchesActiveStreamLocked(
+        const PendingKeyFrameRequest& request) const;
+    axent::ControlOperationPtr TakeInFlightKeyFrameRequestLocked();
+    void PumpAutoKeyFrameRequest();
+    void DrainPendingStatusNotification();
     void MediaLoop();
+    void StatsLoop();
+    void StartStatsThreadLocked();
     void StopMediaLoopLocked();
-    bool StartMediaPathLocked(const HidAppOptions& options, std::string& failureReason);
+    bool StartMediaPathLocked(const HidAppOptions& options,
+                              std::string& failureReason,
+                              std::shared_ptr<MediaCore>& mediaCoreToStop);
     void StartVideoStreamParamsSubscriptionLocked();
     void StartMediaLifecycleGateLocked(
         const axent::MediaSubscriptionOptions& subscriptionOptions);
@@ -136,7 +175,8 @@ private:
     void HandleMediaLifecycleClosed(
         const axent::MediaStreamDescriptor& descriptor,
         axent::MediaStreamEventReason reason);
-    bool StartMediaCoreLocked(const HidAppOptions& options);
+    bool StartMediaCoreLocked(const HidAppOptions& options,
+                              std::shared_ptr<MediaCore>& mediaCoreToStop);
     bool ProductModeLocked() const;
     void ArmProductStopLatchLocked(std::string_view reason);
     void ClearProductStopLatchLocked(std::string_view reason);
@@ -150,14 +190,49 @@ private:
     bool TryHotplugReconnect(std::string reason);
     void HandleMediaFrame(axent::MediaFrame frame);
     void HandleMediaEvent(axent::MediaEvent event);
+    bool QueueMediaPayloadFromCallback(AxentMediaPayload payload,
+                                       std::shared_ptr<MediaLifecycleGate> lifecycleGate);
+    void WaitAtMediaPayloadDrainBarrierForTest();
+    void DrainPendingMediaPayloads();
     bool AuthorizeMediaPayload(const AxentMediaPayload& payload);
-    void PushMediaPayload(
+    MediaPayloadPushResult PushMediaPayload(
         const AxentMediaPayload& payload,
         const std::shared_ptr<MediaLifecycleGate>& expectedGate);
     void ResetOpenedMediaStreamsLocked();
-    void ResetKeyFrameRequestStateLocked();
-    void UpdateStatsOverlayLocked() const;
-    void LogRuntimeStatsLocked(std::chrono::steady_clock::time_point now);
+    // Reset latches that describe the currently acquired physical Axent
+    // session.  Request counters intentionally span physical reconnects.
+    void ResetKeyFrameRequestSessionStateLocked();
+    void UpdateStatsOverlay() const;
+    // Collect runtime/renderer snapshots without holding the source mutex.
+    // Renderer and WASAPI statistics may briefly wait on their own workers;
+    // keeping that wait out of mutex_ prevents the Axent media callback from
+    // being back-pressured by diagnostics.
+    void LogRuntimeStats(std::chrono::steady_clock::time_point now);
+    struct RuntimeStatsSnapshotResult {
+        std::string overlayText;
+        std::string terminalEventLogText;
+        std::string runtimeStatsLogText;
+        bool runtimeStatsDebug = false;
+    };
+    std::string UpdateStatsOverlaySnapshotLocked(
+        const AxentMediaBridgeStats& bridgeStats,
+        const axent::MediaRelayStats& relayStats,
+        const axent::MediaDeliveryStats& subscriptionStats,
+        const axent::TransportDiagnostics& transport,
+        const MediaCoreStats& coreStats,
+        const MediaCoreOptions& coreOptions,
+        std::uint32_t videoQueueLimitFrames,
+        bool muted) const;
+    RuntimeStatsSnapshotResult LogRuntimeStatsSnapshotLocked(
+        std::chrono::steady_clock::time_point now,
+        const AxentMediaBridgeStats& bridgeStats,
+        const axent::MediaRelayStats& relayStats,
+        const axent::MediaDeliveryStats& subscriptionStats,
+        const axent::TransportDiagnostics& transport,
+        const MediaCoreStats& coreStats,
+        const MediaCoreOptions& coreOptions,
+        std::uint32_t videoQueueLimitFrames,
+        bool muted);
     static LRESULT CALLBACK HotplugWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     void HandleHotplugMessage(WPARAM wParam, LPARAM lParam);
     bool CreateHotplugWindow();
@@ -182,22 +257,35 @@ private:
     bool stopping_ = false;
     CastSourceCoordinator* coordinator_ = nullptr;
     StatusChangedCallback statusChanged_;
+    bool statusNotificationPending_ = false;
     axent::AxentHost host_;
     axent::SessionLease lease_;
     AxentMediaBridge bridge_;
     std::optional<axent::AxentHostOptions> hostOptionsOverride_;
     std::optional<axent::AxentHostOptions> activeHostOptions_;
     HidAppOptions options_;
-    std::unique_ptr<MediaCore> mediaCore_;
-    std::unique_ptr<axent::MediaConsumer> mediaConsumer_;
+    std::shared_ptr<MediaCore> mediaCore_;
+    std::shared_ptr<axent::MediaConsumer> mediaConsumer_;
     axent::MediaSubscriptionPtr mediaSubscription_;
     axent::MediaStreamSubscriptionPtr mediaLifecycleSubscription_;
     axent::VideoStreamParamsSubscriptionPtr videoStreamParamsSubscription_;
     axent::VideoStreamParamsState videoStreamParamsState_;
     std::shared_ptr<MediaLifecycleGate> mediaLifecycleGate_;
     std::thread mediaThread_;
+    std::thread statsThread_;
+    bool statsThreadStopRequested_ = false;
     MediaPayloadSink mediaPayloadSink_;
     std::uint64_t consumedFrames_ = 0;
+    std::deque<PendingMediaPayload> pendingMediaPayloads_;
+    std::size_t pendingMediaPayloadBytes_ = 0;
+    std::uint64_t pendingMediaPayloadHighWaterFrames_ = 0;
+    std::uint64_t pendingMediaPayloadHighWaterBytes_ = 0;
+    std::uint64_t pendingMediaPayloadDrops_ = 0;
+    bool pendingMediaPayloadDiscontinuity_ = false;
+    bool pendingMediaPayloadBlockedOnLifecycle_ = false;
+    bool mediaPayloadDrainBarrierArmedForTest_ = false;
+    bool mediaPayloadDrainBarrierReachedForTest_ = false;
+    bool mediaPayloadDrainBarrierReleasedForTest_ = false;
     bool hasLastRuntimeStats_ = false;
     std::chrono::steady_clock::time_point lastRuntimeStatsTime_;
     std::chrono::steady_clock::time_point nextProductStatsSummary_;
@@ -237,16 +325,22 @@ private:
     bool replacementVideoGenerationPending_ = false;
     std::string replacementVideoGenerationReason_;
     std::optional<PendingKeyFrameRequest> pendingAutoKeyFrameRequest_;
+    std::optional<PendingKeyFrameRequest> submittingAutoKeyFrameRequest_;
+    std::optional<InFlightKeyFrameRequest> inFlightAutoKeyFrameRequest_;
+    std::uint64_t autoKeyFrameWakeGeneration_ = 0;
+    std::uint64_t sourceEpoch_ = 0;
     std::chrono::steady_clock::time_point lastAutoKeyFrameRequest_;
     std::chrono::steady_clock::time_point suppressAutoKeyFrameUntil_;
+    std::uint64_t lastAutoRecoveryId_ = 0;
     std::uint64_t autoKeyFrameRequests_ = 0;
     std::uint64_t controlKeyFrameRequests_ = 0;
     std::uint64_t keyFrameRequestFailures_ = 0;
-    std::uint64_t lastObservedKeyFrames_ = 0;
-    std::chrono::steady_clock::time_point lastObservedKeyFrameTime_;
+    std::uint64_t autoKeyFrameRequestTimeouts_ = 0;
+    std::uint64_t autoKeyFrameRequestCancellations_ = 0;
+    std::uint64_t autoKeyFrameRequestDeduplicated_ = 0;
+    std::uint64_t autoKeyFrameRequestExpired_ = 0;
     bool autoKeyFrameUnsupported_ = false;
     bool autoKeyFrameCatchUpPending_ = false;
-    bool hasObservedKeyFrameTime_ = false;
     DeviceHealthSnapshot deviceHealth_;
     bool hotplugWaitingForArrival_ = false;
     bool hotplugExpectedPresent_ = true;

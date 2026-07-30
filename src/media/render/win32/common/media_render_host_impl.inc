@@ -135,6 +135,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
                            _options.allowSurfaceDoubleClickFullscreen,
                            _options.traceMediaFrames,
                            _options.mediaDiagnostics,
+                           _options.decodedVideoQueueDepth,
                            _maxVideoPresentFps.load(),
                            [this]() { return toggleMuted(); },
                            [this]() { return isMuted(); },
@@ -284,6 +285,7 @@ bool MediaRenderHost::ensureRendererRunning() {
                        _options.allowSurfaceDoubleClickFullscreen,
                        _options.traceMediaFrames,
                        _options.mediaDiagnostics,
+                       _options.decodedVideoQueueDepth,
                        _maxVideoPresentFps.load(),
                        [this]() { return toggleMuted(); },
                        [this]() { return isMuted(); },
@@ -330,6 +332,13 @@ std::uint32_t MediaRenderHost::maxVideoPresentFps() const {
     return _maxVideoPresentFps.load();
 }
 
+void MediaRenderHost::setDecodedVideoQueueDepth(std::uint32_t depth) {
+    _options.decodedVideoQueueDepth = std::clamp<std::uint32_t>(depth, 1, 8);
+    if (_video != nullptr) {
+        _video->setDecodedQueueCapacity(_options.decodedVideoQueueDepth);
+    }
+}
+
 void MediaRenderHost::setAudioDelayMs(std::uint32_t delayMs) {
     const auto clamped = std::min<std::uint32_t>(delayMs, 1000);
     const auto previous = _audioDelayMs.exchange(clamped);
@@ -365,10 +374,36 @@ AudioPlaybackClockStats MediaRenderHost::audioPlaybackClockStats() const {
     return {};
 }
 
-void MediaRenderHost::resetVideoDecoder(std::string_view reason) {
-    if (_video != nullptr) {
-        _video->resetDecoder(reason);
+VideoDecoderRecoveryResult MediaRenderHost::recoverVideoDecoder(
+    std::string_view reason,
+    const EncodedStreamKey& expectedStream) {
+    if (_video == nullptr) {
+        return VideoDecoderRecoveryResult::NotInitialized;
     }
+    return _video->recoverDecoder(reason, expectedStream);
+}
+
+VideoRenderPipelineStats MediaRenderHost::videoPipelineStats() const {
+    if (_video == nullptr) {
+        return {};
+    }
+    return _video->pipelineStats();
+}
+
+void MediaRenderHost::resetAudioPipeline(std::uint32_t streamId, std::string_view reason) {
+    if (_audio != nullptr) {
+        _audio->resetPipeline(streamId, reason);
+    }
+}
+
+bool MediaRenderHost::supportsAsyncVideoPresentation() const {
+    // The current Windows hardware MFT/D3D11 path is fastest and most stable
+    // when each decoded surface is presented in the decoder callback.  The
+    // experimental cross-thread surface queue regressed 30fps input to
+    // 5-15fps on real HID hardware, so MediaCore must retain its original PTS
+    // wait and synchronous delivery contract until a driver-safe pipeline is
+    // available.
+    return false;
 }
 
 void MediaRenderHost::onStreamOpened(const MediaStreamInfo& info) {
@@ -382,12 +417,16 @@ void MediaRenderHost::onStreamOpened(const MediaStreamInfo& info) {
     }
 }
 
-void MediaRenderHost::onStreamChunk(MediaKind kind, const StreamPayload& stream) {
+bool MediaRenderHost::onStreamChunk(
+    MediaKind kind,
+    const StreamPayload& stream,
+    std::optional<std::chrono::steady_clock::time_point> targetPresentationTime) {
     if (kind == MediaKind::Video && _video != nullptr) {
-        _video->onStreamChunk(stream);
+        return _video->onStreamChunk(stream, targetPresentationTime);
     } else if (kind == MediaKind::Audio && _audio != nullptr) {
         _audio->onStreamChunk(stream);
     }
+    return true;
 }
 
 void MediaRenderHost::onStreamClosed(MediaKind kind, std::uint32_t streamId) {

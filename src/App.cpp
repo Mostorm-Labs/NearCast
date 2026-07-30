@@ -889,6 +889,7 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "provider",
         "mediaLease",
         "mode",
+        "initialBufferMs",
         "inputFps",
         "renderFps",
         "videoQueueBytes",

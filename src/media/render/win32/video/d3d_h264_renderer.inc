@@ -202,6 +202,17 @@ public:
         if (failed(hr, _log, "ID3D11Device as IDXGIDevice")) {
             return false;
         }
+        ComPtr<IDXGIDevice1> latencyDevice;
+        if (SUCCEEDED(dxgiDevice.As(&latencyDevice)) && latencyDevice != nullptr) {
+            const HRESULT latencyHr = latencyDevice->SetMaximumFrameLatency(1);
+            if (SUCCEEDED(latencyHr)) {
+                logLine(_log, "renderer init: DXGI maximum frame latency=1");
+            } else {
+                logLine(_log,
+                        "renderer init: DXGI maximum frame latency unsupported: " +
+                            hresultToString(latencyHr));
+            }
+        }
         ComPtr<IDXGIAdapter> adapter;
         hr = dxgiDevice->GetAdapter(&adapter);
         if (failed(hr, _log, "IDXGIDevice::GetAdapter")) {
@@ -689,7 +700,11 @@ public:
     void reset() {
         _decoder.Reset();
         _outputTypeSet = false;
-        _streamingStarted = false;
+        _beginStreamingSent = false;
+        _streamStarted = false;
+        _markNextDiscontinuity = false;
+        _mfLowLatencyEnabled = false;
+        _codecLowLatencyEnabled = false;
         _width = 0;
         _height = 0;
         _inputCount = 0;
@@ -718,6 +733,26 @@ public:
         if (failed(hr, _log, "CoCreateInstance(CMSH264DecoderMFT)")) {
             return false;
         }
+        ComPtr<IMFAttributes> decoderAttributes;
+        if (SUCCEEDED(_decoder.As(&decoderAttributes)) && decoderAttributes != nullptr &&
+            SUCCEEDED(decoderAttributes->SetUINT32(MF_LOW_LATENCY, TRUE))) {
+            _mfLowLatencyEnabled = true;
+        }
+        ComPtr<ICodecAPI> codecApi;
+        if (SUCCEEDED(_decoder.As(&codecApi)) && codecApi != nullptr) {
+            VARIANT value;
+            VariantInit(&value);
+            value.vt = VT_BOOL;
+            value.boolVal = VARIANT_TRUE;
+            if (SUCCEEDED(codecApi->SetValue(&CODECAPI_AVLowLatencyMode, &value))) {
+                _codecLowLatencyEnabled = true;
+            }
+            VariantClear(&value);
+        }
+        logLine(_log,
+                std::string("renderer init: H264 low latency mf=") +
+                    (_mfLowLatencyEnabled ? "enabled" : "unsupported") +
+                    " codecapi=" + (_codecLowLatencyEnabled ? "enabled" : "unsupported"));
         if (deviceManager != nullptr) {
             hr = _decoder->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
                                           reinterpret_cast<ULONG_PTR>(deviceManager));
@@ -744,6 +779,37 @@ public:
         return setOutputType();
     }
 
+    bool initialized() const {
+        return _decoder != nullptr;
+    }
+
+    bool flushForDiscontinuity() {
+        if (_decoder == nullptr) {
+            return false;
+        }
+        const HRESULT hr = _decoder->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        if (FAILED(hr)) {
+            logLine(_log, "H264 decoder flush failed: " + hresultToString(hr));
+            return false;
+        }
+        _streamStarted = false;
+        _markNextDiscontinuity = true;
+        logLine(_log, "H264 decoder flushed for discontinuity");
+        return true;
+    }
+
+    void markNextDiscontinuity() {
+        _markNextDiscontinuity = true;
+    }
+
+    bool mfLowLatencyEnabled() const {
+        return _mfLowLatencyEnabled;
+    }
+
+    bool codecLowLatencyEnabled() const {
+        return _codecLowLatencyEnabled;
+    }
+
     H264DecoderDebugStats debugStats() const {
         return H264DecoderDebugStats{
             _inputCount,
@@ -759,12 +825,13 @@ public:
     }
 
     template <typename Callback, typename SlowDrainCallback>
-    void processAccessUnit(const Bytes& accessUnit,
+    bool processAccessUnit(const Bytes& accessUnit,
                            std::uint64_t cursor,
+                           bool keyframe,
                            Callback&& onSample,
                            SlowDrainCallback&& onSlowDrain) {
         if (_decoder == nullptr || accessUnit.empty()) {
-            return;
+            return false;
         }
         ++_inputCount;
         const bool logInput = _traceMediaFrames && shouldLog(_inputCount);
@@ -778,30 +845,40 @@ public:
         ComPtr<IMFSample> sample;
         HRESULT hr = MFCreateSample(&sample);
         if (failed(hr, _log, "MFCreateSample(video input)")) {
-            return;
+            return false;
         }
         ComPtr<IMFMediaBuffer> buffer;
         hr = MFCreateMemoryBuffer(static_cast<DWORD>(accessUnit.size()), &buffer);
         if (failed(hr, _log, "MFCreateMemoryBuffer(video input)")) {
-            return;
+            return false;
         }
         Byte* data = nullptr;
         DWORD maxLength = 0;
         DWORD currentLength = 0;
         hr = buffer->Lock(&data, &maxLength, &currentLength);
         if (failed(hr, _log, "IMFMediaBuffer::Lock(video input)")) {
-            return;
+            return false;
         }
         std::memcpy(data, accessUnit.data(), accessUnit.size());
         buffer->Unlock();
         buffer->SetCurrentLength(static_cast<DWORD>(accessUnit.size()));
         sample->AddBuffer(buffer.Get());
         sample->SetSampleTime(static_cast<LONGLONG>(cursor * 10ULL));
+        if (_markNextDiscontinuity) {
+            sample->SetUINT32(MFSampleExtension_Discontinuity, TRUE);
+            _markNextDiscontinuity = false;
+        }
+        if (keyframe) {
+            sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
+        }
 
-        if (!_streamingStarted) {
+        if (!_beginStreamingSent) {
             _decoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+            _beginStreamingSent = true;
+        }
+        if (!_streamStarted) {
             _decoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-            _streamingStarted = true;
+            _streamStarted = true;
         }
 
         const auto processInputStart = std::chrono::steady_clock::now();
@@ -820,7 +897,7 @@ public:
         }
         if (FAILED(hr)) {
             logLine(_log, "H264 decoder ProcessInput failed: " + hresultToString(hr));
-            return;
+            return false;
         }
         if (processInputMs >= kSlowDecoderStageMs) {
             ++_slowProcessInputs;
@@ -855,6 +932,7 @@ public:
             event.slowDrains = _slowOutputDrains;
             onSlowDrain(event);
         }
+        return true;
     }
 
 private:
@@ -1012,7 +1090,11 @@ private:
     LogFn _log;
     ComPtr<IMFTransform> _decoder;
     bool _outputTypeSet = false;
-    bool _streamingStarted = false;
+    bool _beginStreamingSent = false;
+    bool _streamStarted = false;
+    bool _markNextDiscontinuity = false;
+    bool _mfLowLatencyEnabled = false;
+    bool _codecLowLatencyEnabled = false;
     std::uint32_t _width = 0;
     std::uint32_t _height = 0;
     std::uint64_t _inputCount = 0;

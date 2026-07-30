@@ -501,6 +501,8 @@ public:
         }
 
         stats.valid = _started;
+        stats.anchorValid = _playbackAnchorValid;
+        stats.anchorCursorUs = _playbackAnchorCursorUs;
         stats.submittedFrames = _submittedFrames;
         stats.paddingFrames = padding;
         stats.playedFramesEstimate = _submittedFrames > padding ? _submittedFrames - padding : 0;
@@ -697,6 +699,14 @@ private:
             return 0;
         }
         const auto bytesToWrite = static_cast<std::size_t>(frames) * blockAlign;
+        if (_submittedFrames == 0) {
+            // A mute, endpoint change, or audio-pipeline reset restarts the
+            // WASAPI submitted-frame counter.  Keep the corresponding media
+            // cursor so AudioMaster never maps the restarted counter onto an
+            // old stream-open anchor.
+            _playbackAnchorCursorUs = cursor;
+            _playbackAnchorValid = true;
+        }
         if (_muted.load()) {
             std::memset(output, 0, bytesToWrite);
         } else {
@@ -747,6 +757,8 @@ private:
         _overflowDropsSinceSummary = 0;
         _overflowDropsTotal = 0;
         _submittedFrames = 0;
+        _playbackAnchorCursorUs = 0;
+        _playbackAnchorValid = false;
         _bufferFrames = 0;
     }
 
@@ -972,6 +984,8 @@ private:
     std::uint64_t _overflowDropsSinceSummary = 0;
     std::uint64_t _overflowDropsTotal = 0;
     std::uint64_t _submittedFrames = 0;
+    std::uint64_t _playbackAnchorCursorUs = 0;
+    bool _playbackAnchorValid = false;
     std::chrono::steady_clock::time_point _overflowStarted;
     std::chrono::steady_clock::time_point _overflowLastSummary;
     std::vector<Byte> _delayBuffer;

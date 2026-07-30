@@ -37,10 +37,17 @@ constexpr auto kProductStatsSummaryInterval = std::chrono::seconds(30);
 constexpr std::size_t kRelayMaxFrames = 64;
 constexpr std::size_t kSubscriptionMaxFrames = 2;
 constexpr std::size_t kSubscriptionMaxBytes = 2 * 1024 * 1024;
-constexpr std::uint64_t kAutoKeyFrameQueueLatencyMs = 300;
+// The callback staging queue is deliberately separate from both the Axent
+// subscription queue and MediaCore's decode queue.  It must be large enough
+// to absorb a scheduler handoff, but never become an unbounded second latency
+// buffer if the media loop is stopped or a lifecycle transition is pending.
+constexpr std::size_t kCallbackMediaMaxFrames = 64;
+constexpr std::size_t kCallbackMediaMaxBytes = 8 * 1024 * 1024;
 constexpr auto kAutoKeyFrameMinInterval = std::chrono::seconds(3);
 constexpr auto kAutoKeyFrameFailureBackoff = std::chrono::seconds(10);
-constexpr auto kAutoKeyFrameMinMissingAge = std::chrono::seconds(3);
+constexpr auto kAutoKeyFrameRequestTtl = std::chrono::seconds(1);
+constexpr auto kAutoKeyFrameRequestTimeout = std::chrono::seconds(1);
+constexpr auto kAutoKeyFramePollDelay = std::chrono::milliseconds(20);
 constexpr auto kHotplugArrivalSettleDelay = std::chrono::milliseconds(250);
 constexpr auto kReplacementStreamGap = std::chrono::milliseconds(1500);
 constexpr std::int32_t kReplacementSequenceRollback = 8;
@@ -346,6 +353,7 @@ axent::control::ControlStatus ProtocolStatusForHostStatus(axent::ControlStatus s
     case axent::ControlStatus::Accepted:
         return axent::control::ControlStatus::success();
     case axent::ControlStatus::NotFound:
+    case axent::ControlStatus::NotSupported:
         return axent::control::ControlStatus::not_supported();
     default:
         return axent::control::ControlStatus::unavailable();
@@ -404,6 +412,32 @@ HidFlowMode ToHidFlowMode(MediaCoreFlowMode mode)
     case MediaCoreFlowMode::Conservative:
     default:
         return HidFlowMode::Conservative;
+    }
+}
+
+void ApplyFlowModeProfile(MediaCoreFlowMode mode, MediaCoreOptions& options)
+{
+    options.flowMode = mode;
+    switch (mode) {
+    case MediaCoreFlowMode::Realtime:
+        options.initialBufferMs = 40;
+        options.maxQueueLatencyMs = 250;
+        options.catchUpRecoveryBufferMs = 15;
+        options.decodedVideoQueueDepth = 1;
+        break;
+    case MediaCoreFlowMode::Off:
+        options.initialBufferMs = 120;
+        options.maxQueueLatencyMs = 0;
+        options.catchUpRecoveryBufferMs = 20;
+        options.decodedVideoQueueDepth = 2;
+        break;
+    case MediaCoreFlowMode::Conservative:
+    default:
+        options.initialBufferMs = 120;
+        options.maxQueueLatencyMs = 500;
+        options.catchUpRecoveryBufferMs = 20;
+        options.decodedVideoQueueDepth = 2;
+        break;
     }
 }
 
@@ -497,6 +531,22 @@ axent::AxentHostOptions HostOptionsFromAppOptions(const HidAppOptions& options)
     hostOptions.axtp.audio_sample_rate = options.audioSampleRate;
     hostOptions.axtp.audio_channels = options.audioChannels;
     hostOptions.axtp.video_frame_rate = options.videoFrameRate;
+    switch (options.sessionProbeMode) {
+    case HidSessionProbeMode::ControlHeartbeat:
+        hostOptions.axtp.session_probe_mode = axent::SessionProbeMode::ControlHeartbeat;
+        break;
+    case HidSessionProbeMode::LegacyRpc:
+        hostOptions.axtp.session_probe_mode = axent::SessionProbeMode::LegacyRpc;
+        break;
+    case HidSessionProbeMode::Auto:
+    default:
+        hostOptions.axtp.session_probe_mode = axent::SessionProbeMode::Auto;
+        break;
+    }
+    hostOptions.axtp.requested_heartbeat_interval_ms = options.sessionProbeIntervalMs;
+    hostOptions.axtp.session_health_probe_interval_ms = options.sessionProbeIntervalMs;
+    hostOptions.axtp.session_health_probe_timeout_ms = options.sessionProbeTimeoutMs;
+    hostOptions.axtp.session_health_failure_threshold = options.sessionProbeFailureThreshold;
     return hostOptions;
 }
 
@@ -610,6 +660,12 @@ private:
 
 class EmbeddedAxentSource::MediaLifecycleGate final : public axent::IMediaStreamSink {
 public:
+    enum class FrameDisposition {
+        Accepted,
+        PendingOwnerAck,
+        Stale,
+    };
+
     struct Action {
         std::uint64_t revision = 0;
         axent::MediaStreamEvent event;
@@ -688,7 +744,7 @@ public:
 
     std::vector<Action> drain_actions()
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         std::vector<Action> actions;
         std::deque<Action> retained;
         const auto now = std::chrono::steady_clock::now();
@@ -737,7 +793,8 @@ public:
 
     bool accepts(const axent::MediaFrame& frame) const
     {
-        return accepts(axent::stream_key(frame), frame.kind);
+        return classify(axent::stream_key(frame), frame.kind) ==
+            FrameDisposition::Accepted;
     }
 
     bool wait_until_ready(const axent::MediaFrame& frame)
@@ -766,22 +823,31 @@ public:
 
     bool accepts(const axent::StreamKey& key, axent::MediaKind kind) const
     {
+        return classify(key, kind) == FrameDisposition::Accepted;
+    }
+
+    FrameDisposition classify(const axent::StreamKey& key,
+                              axent::MediaKind kind) const
+    {
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_) {
-            return false;
+            return FrameDisposition::Stale;
         }
         const Slot* slot = slot_for_kind(kind);
         if (slot == nullptr || !slot->seen_lifecycle) {
             // Keep the compatibility facade usable for adapters and tests
             // which do not publish descriptor lifecycle provenance.
-            return true;
+            return FrameDisposition::Accepted;
         }
         if (!slot->active.has_value() ||
             slot->active->key != key) {
-            return false;
+            return FrameDisposition::Stale;
         }
-        return slot->available_after_revision == 0 ||
-            acknowledged_revision_ >= slot->available_after_revision;
+        if (slot->available_after_revision != 0 &&
+            acknowledged_revision_ < slot->available_after_revision) {
+            return FrameDisposition::PendingOwnerAck;
+        }
+        return FrameDisposition::Accepted;
     }
 
 private:
@@ -921,6 +987,41 @@ bool EmbeddedAxentSource::WaitForConsumedFramesForTest(std::uint64_t minimum,
     }) && consumedFrames_ >= minimum;
 }
 
+void EmbeddedAxentSource::ArmMediaPayloadDrainBarrierForTest()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        mediaPayloadDrainBarrierArmedForTest_ = true;
+        mediaPayloadDrainBarrierReachedForTest_ = false;
+        mediaPayloadDrainBarrierReleasedForTest_ = false;
+    }
+    cv_.notify_all();
+}
+
+bool EmbeddedAxentSource::WaitForMediaPayloadDrainBarrierForTest(
+    std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, timeout, [this]() {
+        return mediaPayloadDrainBarrierReachedForTest_ || stopping_;
+    }) && mediaPayloadDrainBarrierReachedForTest_;
+}
+
+void EmbeddedAxentSource::ReleaseMediaPayloadDrainBarrierForTest()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        mediaPayloadDrainBarrierReleasedForTest_ = true;
+    }
+    cv_.notify_all();
+}
+
+bool EmbeddedAxentSource::QueueAutoKeyFrameRequestForTest(VideoKeyFrameRequest request)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return QueueAutoKeyFrameRequestLocked(request);
+}
+
 void EmbeddedAxentSource::RecordDeviceEventForTest(std::string kind, std::string reason)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1000,6 +1101,7 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
     MediaCore* mediaCore = nullptr;
     CastSourceCoordinator* coordinator = nullptr;
     StatusChangedCallback callback;
+    axent::ControlOperationPtr keyFrameOperation;
     std::uint32_t videoStreamId = 0;
     std::uint32_t audioStreamId = 0;
     bool releaseSource = false;
@@ -1019,12 +1121,24 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
         if (!ProductModeLocked()) {
             ResetOpenedMediaStreamsLocked();
         }
+        ++sourceEpoch_;
+        pendingAutoKeyFrameRequest_.reset();
+        submittingAutoKeyFrameRequest_.reset();
+        keyFrameOperation = TakeInFlightKeyFrameRequestLocked();
+        ++autoKeyFrameWakeGeneration_;
+        pendingMediaPayloads_.clear();
+        pendingMediaPayloadBytes_ = 0;
+        pendingMediaPayloadDiscontinuity_ = false;
+        pendingMediaPayloadBlockedOnLifecycle_ = false;
         rendererWaitingForVideoStream_ = false;
         releaseSource = ProductModeLocked();
         coordinator = coordinator_;
         callback = statusChanged_;
     }
 
+    if (keyFrameOperation) {
+        keyFrameOperation->cancel();
+    }
     if (mediaCore) {
         mediaCore->setRendererAutoStartEnabled(false);
         if (videoStreamId != 0) {
@@ -1072,16 +1186,22 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
     std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
     StatusChangedCallback callback;
     std::thread staleMediaThread;
+    std::thread staleStatsThread;
+    std::shared_ptr<MediaCore> failedMediaCore;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (initialized_ && mediaThread_.joinable() && !mediaConsumer_ && !mediaSubscription_) {
             staleMediaThread = std::move(mediaThread_);
+            statsThreadStopRequested_ = true;
+            staleStatsThread = std::move(statsThread_);
         }
     }
+    cv_.notify_all();
     StopMediaThread(staleMediaThread);
+    StopMediaThread(staleStatsThread);
 
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (initialized_) {
             options_ = options;
             hotplugExpectedPresent_ = true;
@@ -1098,9 +1218,14 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                     return hr;
                 }
                 std::string failureReason;
-                if (!StartMediaPathLocked(options, failureReason)) {
+                if (!StartMediaPathLocked(options, failureReason, failedMediaCore)) {
                     const std::string sessionId = lease_.session_id;
                     lease_ = {};
+                    lock.unlock();
+                    if (failedMediaCore) {
+                        failedMediaCore->stop();
+                        failedMediaCore.reset();
+                    }
                     host_.release_session(sessionId, failureReason);
                     return E_FAIL;
                 }
@@ -1118,8 +1243,8 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                 lastTransportDiagnostics_ = {};
                 lastCoreStats_ = {};
                 overlayRates_ = {};
-                LogRuntimeStatsLocked(std::chrono::steady_clock::now());
                 mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
+                StartStatsThreadLocked();
             }
             callback = statusChanged_;
         } else {
@@ -1161,18 +1286,23 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
             }
 
             std::string failureReason;
-            if (!StartMediaPathLocked(options, failureReason)) {
+            if (!StartMediaPathLocked(options, failureReason, failedMediaCore)) {
                 const std::string sessionId = lease_.session_id;
                 lease_ = {};
+                stopping_ = true;
+                lock.unlock();
+                if (failedMediaCore) {
+                    failedMediaCore->stop();
+                    failedMediaCore.reset();
+                }
                 host_.release_session(sessionId, failureReason);
                 host_.stop();
-                stopping_ = true;
                 return E_FAIL;
             }
 
             initialized_ = true;
-            LogRuntimeStatsLocked(std::chrono::steady_clock::now());
             mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
+            StartStatsThreadLocked();
             callback = statusChanged_;
         }
     }
@@ -1195,9 +1325,11 @@ void EmbeddedAxentSource::SetStatusChangedCallback(StatusChangedCallback callbac
 
 void EmbeddedAxentSource::SetAirPlayOverlayStatus(AirPlayOverlayStatus status)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    airPlayOverlayStatus_ = std::move(status);
-    UpdateStatsOverlayLocked();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        airPlayOverlayStatus_ = std::move(status);
+    }
+    UpdateStatsOverlay();
 }
 
 HRESULT EmbeddedAxentSource::ForceStopForPrivacy(std::wstring_view reason)
@@ -1213,66 +1345,96 @@ HRESULT EmbeddedAxentSource::ForceStopForPrivacy(std::wstring_view reason)
 
 nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const bool acquired = LeaseAcquired(lease_);
-    const bool productSuppressed = ProductModeLocked() && productStopLatch_;
-    const bool videoActive = deliveredVideoStreamKey_.has_value();
-    const bool audioActive = deliveredAudioStreamKey_.has_value();
-    const bool rendering = acquired && !productSuppressed &&
-        (videoActive || (!options_.enableVideo && audioActive));
-    const char* receiverPhase = !initialized_ ? "stopped" : (rendering ? "rendering" : (acquired ? "ready" : "idle"));
-    const char* sessionState = rendering ? "casting" : (acquired ? "ready" : "idle");
-    const std::uint32_t activeStreams = rendering
-        ? ((videoActive ? 1U : 0U) + (audioActive ? 1U : 0U))
-        : 0U;
-    const auto flow = FlowControlStateLocked();
-    const auto transport = host_.transport_diagnostics();
+    for (;;) {
+        HidAppOptions options;
+        std::string sessionId;
+        std::string deviceId;
+        std::uint64_t sourceEpoch = 0;
+        std::shared_ptr<MediaCore> mediaCore;
+        bool initialized = false;
+        bool acquired = false;
+        bool rendering = false;
+        std::uint32_t activeStreams = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            options = options_;
+            sessionId = lease_.session_id;
+            deviceId = lease_.device_id;
+            sourceEpoch = sourceEpoch_;
+            mediaCore = mediaCore_;
+            initialized = initialized_;
+            acquired = LeaseAcquired(lease_);
+            const bool productSuppressed = ProductModeLocked() && productStopLatch_;
+            const bool videoActive = deliveredVideoStreamKey_.has_value();
+            const bool audioActive = deliveredAudioStreamKey_.has_value();
+            rendering = acquired && !productSuppressed &&
+                (videoActive || (!options.enableVideo && audioActive));
+            activeStreams = rendering
+                ? ((videoActive ? 1U : 0U) + (audioActive ? 1U : 0U))
+                : 0U;
+        }
 
-    return {
+        const bool muted = mediaCore ? mediaCore->isMuted() : options.startMuted;
+        const auto audioDelayMs = mediaCore ? mediaCore->audioDelayMs() : options.audioDelayMs;
+        const bool hasWindow = mediaCore && mediaCore->hasVideoWindow();
+        const bool hostRunning = host_.running();
+        const auto transport = host_.transport_diagnostics();
+        const auto flow = FlowControlState();
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (sourceEpoch_ != sourceEpoch || lease_.session_id != sessionId ||
+            mediaCore_.get() != mediaCore.get()) {
+            continue;
+        }
+        const char* receiverPhase = !initialized ? "stopped" :
+            (rendering ? "rendering" : (acquired ? "ready" : "idle"));
+        const char* sessionState = rendering ? "casting" : (acquired ? "ready" : "idle");
+        return {
         {"receiver", {
             {"role", "receiver"},
             {"protocols", nlohmann::json::array({"hid"})},
-            {"state", initialized_ ? "ready" : "disabled"},
+            {"state", initialized ? "ready" : "disabled"},
             {"receiverPhase", receiverPhase},
         }},
         {"session", {
             {"protocol", "hid"},
             {"provider", kProviderName},
-            {"sessionId", acquired ? nlohmann::json(lease_.session_id) : nlohmann::json(nullptr)},
-            {"deviceId", acquired ? nlohmann::json(lease_.device_id) : nlohmann::json(nullptr)},
+            {"sessionId", acquired ? nlohmann::json(sessionId) : nlohmann::json(nullptr)},
+            {"deviceId", acquired ? nlohmann::json(deviceId) : nlohmann::json(nullptr)},
             {"receiverPhase", receiverPhase},
             {"sessionState", sessionState},
             {"activeStreams", activeStreams},
         }},
         {"pinCode", PinCodeConfig(false)},
         {"audio", {
-            {"enabled", options_.enableAudio},
-            {"muted", mediaCore_ ? mediaCore_->isMuted() : options_.startMuted},
-            {"effectivePlayback", options_.enableAudio && !(mediaCore_ ? mediaCore_->isMuted() : options_.startMuted)},
-            {"audioDelayMs", mediaCore_ ? mediaCore_->audioDelayMs() : options_.audioDelayMs},
+            {"enabled", options.enableAudio},
+            {"muted", muted},
+            {"effectivePlayback", options.enableAudio && !muted},
+            {"audioDelayMs", audioDelayMs},
             {"supportsAudioDelay", true},
             {"defaultAudioDelayMs", 0},
             {"maxAudioDelayMs", 1000},
             {"silentAudioPolicy", HidSilentAudioPolicyName(options_.silentAudioPolicy)},
         }},
         {"window", {
-            {"hasWindow", mediaCore_ ? mediaCore_->hasVideoWindow() : false},
-            {"visible", mediaCore_ ? mediaCore_->hasVideoWindow() : false},
-            {"mode", options_.debugUi ? "windowed" : "fullscreen"},
-            {"fullscreen", !options_.debugUi && mediaCore_ && mediaCore_->hasVideoWindow()},
+            {"hasWindow", hasWindow},
+            {"visible", hasWindow},
+            {"mode", options.debugUi ? "windowed" : "fullscreen"},
+            {"fullscreen", !options.debugUi && hasWindow},
             {"alwaysOnTop", false},
         }},
         {"backend", {
             {"backendType", kProviderName},
             {"state", receiverPhase},
             {"connected", acquired},
-            {"deviceId", lease_.device_id},
-            {"sessionId", acquired ? nlohmann::json(lease_.session_id) : nlohmann::json(nullptr)},
-            {"hostRunning", host_.running()},
+            {"deviceId", deviceId},
+            {"sessionId", acquired ? nlohmann::json(sessionId) : nlohmann::json(nullptr)},
+            {"hostRunning", hostRunning},
             {"transportOpen", transport.open},
         }},
         {"flowControl", flow},
     };
+    }
 }
 
 nlohmann::json EmbeddedAxentSource::PinCodeConfig(bool) const
@@ -1291,8 +1453,57 @@ nlohmann::json EmbeddedAxentSource::PinCodeConfig(bool) const
 
 nlohmann::json EmbeddedAxentSource::FlowControlState() const
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return FlowControlStateLocked();
+    for (;;) {
+        std::shared_ptr<axent::MediaConsumer> mediaConsumer;
+        axent::MediaSubscriptionPtr mediaSubscription;
+        std::shared_ptr<MediaCore> mediaCore;
+        std::uint64_t sourceEpoch = 0;
+        std::string sessionId;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            mediaConsumer = mediaConsumer_;
+            mediaSubscription = mediaSubscription_;
+            mediaCore = mediaCore_;
+            sourceEpoch = sourceEpoch_;
+            sessionId = lease_.session_id;
+        }
+
+        const auto bridgeStats = bridge_.Stats();
+        const auto relayStats = mediaConsumer ? mediaConsumer->stats() : axent::MediaRelayStats{};
+        const auto subscriptionStats = mediaSubscription
+            ? mediaSubscription->stats()
+            : axent::MediaDeliveryStats{};
+        const auto transport = host_.transport_diagnostics();
+        MediaCoreStats coreStats;
+        MediaCoreOptions coreOptions;
+        std::uint32_t targetRenderFps = 0;
+        std::uint32_t effectiveVideoQueueLimit = 0;
+        if (mediaCore) {
+            coreStats = mediaCore->stats();
+            coreOptions = mediaCore->flowOptions();
+            targetRenderFps = mediaCore->maxVideoPresentFps();
+            effectiveVideoQueueLimit = mediaCore->maxVideoFrames();
+        }
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (sourceEpoch_ != sourceEpoch || lease_.session_id != sessionId ||
+            mediaConsumer_.get() != mediaConsumer.get() ||
+            mediaSubscription_.get() != mediaSubscription.get() || mediaCore_.get() != mediaCore.get()) {
+            continue;
+        }
+        if (!mediaCore) {
+            ApplyFlowModeProfile(ToMediaCoreFlowMode(options_.flowMode), coreOptions);
+            coreOptions.initialBufferMs = options_.initialBufferMs;
+            coreOptions.maxVideoFrames = options_.maxVideoFrames;
+            coreOptions.maxQueueLatencyMs = options_.maxQueueLatencyMs;
+            coreOptions.catchUpRecoveryBufferMs = options_.catchUpRecoveryBufferMs;
+            targetRenderFps = options_.renderFpsCap;
+            effectiveVideoQueueLimit = options_.maxVideoFrames;
+        }
+        return FlowControlStateSnapshotLocked(
+            bridgeStats, relayStats, subscriptionStats, transport, coreStats,
+            coreOptions, targetRenderFps, effectiveVideoQueueLimit);
+    }
 }
 
 nlohmann::json EmbeddedAxentSource::SetRenderFpsFromControl(nlohmann::json params)
@@ -1307,21 +1518,36 @@ nlohmann::json EmbeddedAxentSource::SetRenderFpsFromControl(nlohmann::json param
         };
     }
 
-    StatusChangedCallback callback;
-    nlohmann::json response;
     std::uint32_t previous = 0;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        previous = mediaCore_ ? mediaCore_->maxVideoPresentFps() : options_.renderFpsCap;
-        options_.renderFpsCap = *fps;
-        if (mediaCore_) {
-            mediaCore_->setMaxVideoPresentFps(*fps);
+    StatusChangedCallback callback;
+    for (;;) {
+        std::shared_ptr<MediaCore> mediaCore;
+        std::uint64_t sourceEpoch = 0;
+        std::string sessionId;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            mediaCore = mediaCore_;
+            sourceEpoch = sourceEpoch_;
+            sessionId = lease_.session_id;
+            previous = options_.renderFpsCap;
         }
+        if (mediaCore) {
+            previous = mediaCore->maxVideoPresentFps();
+            mediaCore->setMaxVideoPresentFps(*fps);
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (sourceEpoch_ != sourceEpoch || lease_.session_id != sessionId ||
+            mediaCore_.get() != mediaCore.get()) {
+            continue;
+        }
+        options_.renderFpsCap = *fps;
         callback = statusChanged_;
-        response = FlowControlStateLocked();
-        response["accepted"] = true;
-        response["previousTargetRenderFps"] = previous;
+        break;
     }
+
+    nlohmann::json response = FlowControlState();
+    response["accepted"] = true;
+    response["previousTargetRenderFps"] = previous;
 
     LogUtf8("Embedded Axent flow-control render fps changed previous=" +
         std::to_string(previous) + " targetRenderFps=" + std::to_string(*fps));
@@ -1460,28 +1686,39 @@ nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json para
     constexpr std::uint32_t kMaxVideoFrames = 4096;
     constexpr std::uint32_t kMaxLatencyMs = 60000;
     constexpr std::uint32_t kMaxRecoveryMs = 5000;
+    constexpr std::uint32_t kMaxInitialBufferMs = 5000;
 
-    StatusChangedCallback callback;
-    nlohmann::json response;
     MediaCoreOptions previousOptions;
     MediaCoreOptions nextOptions;
     std::uint32_t previousFps = 0;
     std::uint32_t nextFps = 0;
     std::uint32_t previousEffectiveMaxVideoFrames = 0;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (mediaCore_) {
-            nextOptions = mediaCore_->flowOptions();
-            previousFps = mediaCore_->maxVideoPresentFps();
-            previousEffectiveMaxVideoFrames = mediaCore_->maxVideoFrames();
+    StatusChangedCallback callback;
+    for (;;) {
+        HidAppOptions options;
+        std::shared_ptr<MediaCore> mediaCore;
+        std::uint64_t sourceEpoch = 0;
+        std::string sessionId;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            options = options_;
+            mediaCore = mediaCore_;
+            sourceEpoch = sourceEpoch_;
+            sessionId = lease_.session_id;
+        }
+        if (mediaCore) {
+            nextOptions = mediaCore->flowOptions();
+            previousFps = mediaCore->maxVideoPresentFps();
+            previousEffectiveMaxVideoFrames = mediaCore->maxVideoFrames();
         } else {
-            nextOptions.flowMode = ToMediaCoreFlowMode(options_.flowMode);
-            nextOptions.avSyncMode = ToMediaCoreAvSyncMode(options_.avSyncMode);
-            nextOptions.maxVideoFrames = options_.maxVideoFrames;
-            nextOptions.maxQueueLatencyMs = options_.maxQueueLatencyMs;
-            nextOptions.catchUpRecoveryBufferMs = options_.catchUpRecoveryBufferMs;
-            previousFps = options_.renderFpsCap;
-            previousEffectiveMaxVideoFrames = options_.maxVideoFrames;
+            ApplyFlowModeProfile(ToMediaCoreFlowMode(options.flowMode), nextOptions);
+            nextOptions.avSyncMode = ToMediaCoreAvSyncMode(options.avSyncMode);
+            nextOptions.initialBufferMs = options.initialBufferMs;
+            nextOptions.maxVideoFrames = options.maxVideoFrames;
+            nextOptions.maxQueueLatencyMs = options.maxQueueLatencyMs;
+            nextOptions.catchUpRecoveryBufferMs = options.catchUpRecoveryBufferMs;
+            previousFps = options.renderFpsCap;
+            previousEffectiveMaxVideoFrames = options.maxVideoFrames;
         }
         previousOptions = nextOptions;
         nextFps = previousFps;
@@ -1502,7 +1739,7 @@ nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json para
                     {"reason", "mode must be off, conservative, or realtime"},
                 };
             }
-            nextOptions.flowMode = ToMediaCoreFlowMode(*mode);
+            ApplyFlowModeProfile(ToMediaCoreFlowMode(*mode), nextOptions);
         }
 
         auto applyU32 = [&](const char* key,
@@ -1535,6 +1772,9 @@ nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json para
         if (auto error = applyU32("maxVideoFrames", kMaxVideoFrames, nextOptions.maxVideoFrames)) {
             return *error;
         }
+        if (auto error = applyU32("initialBufferMs", kMaxInitialBufferMs, nextOptions.initialBufferMs)) {
+            return *error;
+        }
         if (auto error = applyU32("catchUpTriggerMs", kMaxLatencyMs, nextOptions.maxQueueLatencyMs)) {
             return *error;
         }
@@ -1545,25 +1785,34 @@ nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json para
             return *error;
         }
 
+        if (mediaCore) {
+            mediaCore->setMaxVideoPresentFps(nextFps);
+            mediaCore->updateFlowOptions(nextOptions);
+        }
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (sourceEpoch_ != sourceEpoch || lease_.session_id != sessionId ||
+            mediaCore_.get() != mediaCore.get()) {
+            continue;
+        }
         options_.flowMode = ToHidFlowMode(nextOptions.flowMode);
         options_.renderFpsCap = nextFps;
+        options_.initialBufferMs = nextOptions.initialBufferMs;
         options_.maxVideoFrames = nextOptions.maxVideoFrames;
         options_.maxQueueLatencyMs = nextOptions.maxQueueLatencyMs;
         options_.catchUpRecoveryBufferMs = nextOptions.catchUpRecoveryBufferMs;
-        if (mediaCore_) {
-            mediaCore_->setMaxVideoPresentFps(nextFps);
-            mediaCore_->updateFlowOptions(nextOptions);
-        }
-
         callback = statusChanged_;
-        response = FlowControlStateLocked();
-        response["accepted"] = true;
-        response["previousMode"] = FlowModeName(previousOptions.flowMode);
-        response["previousTargetRenderFps"] = previousFps;
-        response["previousVideoQueueLimitFrames"] = previousEffectiveMaxVideoFrames;
-        response["previousMaxQueueLatencyMs"] = previousOptions.maxQueueLatencyMs;
-        response["previousCatchUpRecoveryBufferMs"] = previousOptions.catchUpRecoveryBufferMs;
+        break;
     }
+
+    nlohmann::json response = FlowControlState();
+    response["accepted"] = true;
+    response["previousMode"] = FlowModeName(previousOptions.flowMode);
+    response["previousTargetRenderFps"] = previousFps;
+    response["previousVideoQueueLimitFrames"] = previousEffectiveMaxVideoFrames;
+    response["previousInitialBufferMs"] = previousOptions.initialBufferMs;
+    response["previousMaxQueueLatencyMs"] = previousOptions.maxQueueLatencyMs;
+    response["previousCatchUpRecoveryBufferMs"] = previousOptions.catchUpRecoveryBufferMs;
 
     LogUtf8("Embedded Axent flow policy changed previousMode=" +
         std::string(FlowModeName(previousOptions.flowMode)) +
@@ -1571,6 +1820,7 @@ nlohmann::json EmbeddedAxentSource::SetFlowPolicyFromControl(nlohmann::json para
         " previousTargetRenderFps=" + std::to_string(previousFps) +
         " targetRenderFps=" + std::to_string(nextFps) +
         " configuredMaxVideoFrames=" + std::to_string(nextOptions.maxVideoFrames) +
+        " initialBufferMs=" + std::to_string(nextOptions.initialBufferMs) +
         " maxQueueLatencyMs=" + std::to_string(nextOptions.maxQueueLatencyMs) +
         " catchUpRecoveryBufferMs=" + std::to_string(nextOptions.catchUpRecoveryBufferMs));
     NotifyStatusChanged(std::move(callback));
@@ -1600,26 +1850,54 @@ nlohmann::json EmbeddedAxentSource::SetAudioDelayFromControl(nlohmann::json para
     StatusChangedCallback callback;
     nlohmann::json response;
     std::uint32_t previous = 0;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        previous = mediaCore_ ? mediaCore_->audioDelayMs() : options_.audioDelayMs;
-        options_.audioDelayMs = *delayMs;
-        if (mediaCore_) {
-            mediaCore_->setAudioDelayMs(*delayMs);
+    // Renderer/WASAPI access is deliberately outside mutex_.  A delay change
+    // can reset the audio endpoint and briefly wait for its worker; holding
+    // the source lock here would stop the media callback from feeding both
+    // streams.  The shared MediaCore handle keeps the object alive while the
+    // operation is in progress, and the epoch/object check fences a teardown
+    // racing this control request.
+    for (;;) {
+        std::shared_ptr<MediaCore> mediaCore;
+        HidAppOptions options;
+        std::uint64_t sourceEpoch = 0;
+        std::string sessionId;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            mediaCore = mediaCore_;
+            options = options_;
+            sourceEpoch = sourceEpoch_;
+            sessionId = lease_.session_id;
         }
-        callback = statusChanged_;
-        response = {
-            {"accepted", true},
-            {"enabled", options_.enableAudio},
-            {"muted", mediaCore_ ? mediaCore_->isMuted() : options_.startMuted},
-            {"effectivePlayback", options_.enableAudio && !(mediaCore_ ? mediaCore_->isMuted() : options_.startMuted)},
-            {"audioDelayMs", mediaCore_ ? mediaCore_->audioDelayMs() : options_.audioDelayMs},
-            {"previousAudioDelayMs", previous},
-            {"supportsAudioDelay", true},
-            {"defaultAudioDelayMs", 0},
-            {"maxAudioDelayMs", kMaxAudioDelayMs},
-            {"silentAudioPolicy", HidSilentAudioPolicyName(options_.silentAudioPolicy)},
-        };
+
+        previous = mediaCore ? mediaCore->audioDelayMs() : options.audioDelayMs;
+        if (mediaCore) {
+            mediaCore->setAudioDelayMs(*delayMs);
+        }
+        const bool muted = mediaCore ? mediaCore->isMuted() : options.startMuted;
+        const auto effectiveDelay = mediaCore ? mediaCore->audioDelayMs() : *delayMs;
+
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (sourceEpoch_ != sourceEpoch || lease_.session_id != sessionId ||
+                mediaCore_.get() != mediaCore.get()) {
+                continue;
+            }
+            options_.audioDelayMs = *delayMs;
+            callback = statusChanged_;
+            response = {
+                {"accepted", true},
+                {"enabled", options_.enableAudio},
+                {"muted", muted},
+                {"effectivePlayback", options_.enableAudio && !muted},
+                {"audioDelayMs", effectiveDelay},
+                {"previousAudioDelayMs", previous},
+                {"supportsAudioDelay", true},
+                {"defaultAudioDelayMs", 0},
+                {"maxAudioDelayMs", kMaxAudioDelayMs},
+                {"silentAudioPolicy", HidSilentAudioPolicyName(options_.silentAudioPolicy)},
+            };
+            break;
+        }
     }
 
     LogUtf8("Embedded Axent audio delay changed previous=" + std::to_string(previous) +
@@ -1641,28 +1919,47 @@ nlohmann::json EmbeddedAxentSource::SetWindowStateFromControl(nlohmann::json par
     const bool requestRaise = params["alwaysOnTop"].get<bool>();
     nlohmann::json response;
     bool accepted = true;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (requestRaise && !mediaCore_) {
-            accepted = false;
+    // Window operations can cross the renderer/UI thread.  Keep them out of
+    // the source mutex for the same reason as media stats and validate the
+    // stream/session epoch before publishing the response.
+    for (;;) {
+        std::shared_ptr<MediaCore> mediaCore;
+        HidAppOptions options;
+        std::uint64_t sourceEpoch = 0;
+        std::string sessionId;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            mediaCore = mediaCore_;
+            options = options_;
+            sourceEpoch = sourceEpoch_;
+            sessionId = lease_.session_id;
         }
-        if (requestRaise && mediaCore_) {
-            mediaCore_->raiseWindowOnce();
+        accepted = !requestRaise || static_cast<bool>(mediaCore);
+        if (requestRaise && mediaCore) {
+            mediaCore->raiseWindowOnce();
         }
-        const bool hasWindow = mediaCore_ ? mediaCore_->hasVideoWindow() : false;
-        response = {
-            {"accepted", accepted},
-            {"source", "hid"},
-            {"action", requestRaise ? "raise-once" : "none"},
-            {"statusCode", accepted
-                ? AxentStatusCode(axent::control::ControlStatus::success())
-                : AxentStatusCode(axent::control::ControlStatus::unavailable())},
-            {"hasWindow", hasWindow},
-            {"visible", hasWindow},
-            {"mode", options_.debugUi ? "windowed" : "fullscreen"},
-            {"fullscreen", !options_.debugUi && hasWindow},
-            {"alwaysOnTop", false},
-        };
+        const bool hasWindow = mediaCore ? mediaCore->hasVideoWindow() : false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (sourceEpoch_ != sourceEpoch || lease_.session_id != sessionId ||
+                mediaCore_.get() != mediaCore.get()) {
+                continue;
+            }
+            response = {
+                {"accepted", accepted},
+                {"source", "hid"},
+                {"action", requestRaise ? "raise-once" : "none"},
+                {"statusCode", accepted
+                    ? AxentStatusCode(axent::control::ControlStatus::success())
+                    : AxentStatusCode(axent::control::ControlStatus::unavailable())},
+                {"hasWindow", hasWindow},
+                {"visible", hasWindow},
+                {"mode", options.debugUi ? "windowed" : "fullscreen"},
+                {"fullscreen", !options.debugUi && hasWindow},
+                {"alwaysOnTop", false},
+            };
+            break;
+        }
     }
 
     if (requestRaise && accepted) {
@@ -1719,30 +2016,49 @@ void EmbeddedAxentSource::Shutdown()
     std::unique_lock<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     StatusChangedCallback callback;
     std::thread mediaThread;
+    std::thread statsThread;
     axent::MediaStreamSubscriptionPtr lifecycleSubscription;
     axent::VideoStreamParamsSubscriptionPtr videoParamsSubscription;
+    axent::ControlOperationPtr keyFrameOperation;
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
+    axent::MediaSubscriptionPtr mediaSubscription;
+    std::shared_ptr<axent::MediaConsumer> mediaConsumer;
+    std::shared_ptr<MediaCore> mediaCore;
     std::string sessionId;
     bool stopHost = false;
     bool shouldCleanupMedia = false;
+    bool alreadyStopped = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stopping_ && !initialized_ && !LeaseAcquired(lease_) && !host_.running() &&
-            !mediaThread_.joinable()) {
-            cv_.notify_all();
-            return;
-        }
+        // Do not query AxentHost while holding the source mutex.  The host
+        // status accessor takes its own session/pump mutex, and callbacks can
+        // take the locks in the opposite order during teardown.
+        alreadyStopped = stopping_ && !initialized_ && !LeaseAcquired(lease_) &&
+            !mediaThread_.joinable() && !statsThread_.joinable() && !mediaCore_ && !mediaConsumer_ &&
+            !mediaSubscription_ && !mediaLifecycleSubscription_ &&
+            !videoStreamParamsSubscription_;
 
         stopping_ = true;
+        ++sourceEpoch_;
+        statusNotificationPending_ = false;
+        pendingAutoKeyFrameRequest_.reset();
+        submittingAutoKeyFrameRequest_.reset();
+        keyFrameOperation = TakeInFlightKeyFrameRequestLocked();
+        ++autoKeyFrameWakeGeneration_;
+        pendingMediaPayloads_.clear();
+        pendingMediaPayloadBytes_ = 0;
+        pendingMediaPayloadDiscontinuity_ = false;
+        pendingMediaPayloadBlockedOnLifecycle_ = false;
         if (LeaseAcquired(lease_)) {
             sessionId = lease_.session_id;
             lease_ = {};
         }
         StopMediaLoopLocked();
-        stopHost = host_.running();
+        statsThreadStopRequested_ = true;
         initialized_ = false;
         callback = statusChanged_;
         mediaThread = std::move(mediaThread_);
+        statsThread = std::move(statsThread_);
         lifecycleSubscription = std::move(mediaLifecycleSubscription_);
         videoParamsSubscription = std::move(videoStreamParamsSubscription_);
         videoStreamParamsState_ = {};
@@ -1755,34 +2071,48 @@ void EmbeddedAxentSource::Shutdown()
         productStopAudioStreamId_ = 0;
     }
 
+    if (alreadyStopped && !host_.running()) {
+        cv_.notify_all();
+        return;
+    }
+
     if (lifecycleGate) {
         lifecycleGate->abort();
     }
+    cv_.notify_all();
     // Axent cancellation joins legacy callbacks. They may need the dispatch
     // mutex to observe this invalidated epoch, so never hold it across release.
     dispatchLock.unlock();
+    // This is intentionally sampled after releasing both source and dispatch
+    // locks; AxentHost::running() takes the host mutex.
+    stopHost = host_.running();
     videoParamsSubscription.reset();
+    if (keyFrameOperation) {
+        keyFrameOperation->cancel();
+    }
+    StopMediaThread(statsThread);
+    // MediaLoop is the only NearCast submitter of automatic control work.
+    // Join it before releasing the Axent lease/host so a call_async handoff
+    // cannot race session teardown.  The Axent async contract guarantees the
+    // submit itself is bounded and never waits for an active client RPC.
+    StopMediaThread(mediaThread);
     if (!sessionId.empty()) {
         host_.release_session(sessionId, "shutdown");
     }
     if (stopHost) {
         host_.stop();
     }
-    StopMediaThread(mediaThread);
     lifecycleSubscription.reset();
     lifecycleGate.reset();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (shouldCleanupMedia) {
-            mediaSubscription_.reset();
-            mediaConsumer_.reset();
-            if (mediaCore_) {
-                mediaCore_->stop();
-                mediaCore_.reset();
-            }
+            mediaSubscription = std::move(mediaSubscription_);
+            mediaConsumer = std::move(mediaConsumer_);
+            mediaCore = std::move(mediaCore_);
             rendererWaitingForVideoStream_ = false;
             ResetOpenedMediaStreamsLocked();
-            ResetKeyFrameRequestStateLocked();
+            ResetKeyFrameRequestSessionStateLocked();
         }
         hasLastRuntimeStats_ = false;
         lastConsumedFrames_ = 0;
@@ -1791,6 +2121,16 @@ void EmbeddedAxentSource::Shutdown()
         lastSubscriptionStats_ = {};
         lastTransportDiagnostics_ = {};
         lastCoreStats_ = {};
+    }
+
+    // Media subscriptions and MediaCore can join callback, renderer, or
+    // audio threads during teardown.  They must not do so while mutex_ is
+    // held, or a callback that needs source state can deadlock shutdown.
+    mediaSubscription.reset();
+    mediaConsumer.reset();
+    if (mediaCore) {
+        mediaCore->stop();
+        mediaCore.reset();
     }
 
     cv_.notify_all();
@@ -2134,12 +2474,14 @@ bool EmbeddedAxentSource::HandleHotplugRequests()
 void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
 {
     std::unique_lock<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
+    std::thread statsThread;
     axent::MediaSubscriptionPtr subscription;
     axent::MediaStreamSubscriptionPtr lifecycleSubscription;
     axent::VideoStreamParamsSubscriptionPtr videoParamsSubscription;
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
-    std::unique_ptr<axent::MediaConsumer> consumer;
-    std::unique_ptr<MediaCore> mediaCore;
+    std::shared_ptr<axent::MediaConsumer> consumer;
+    std::shared_ptr<MediaCore> mediaCore;
+    axent::ControlOperationPtr keyFrameOperation;
     std::string sessionId;
     CastSourceCoordinator* coordinator = nullptr;
     StatusChangedCallback callback;
@@ -2167,6 +2509,8 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         lifecycleGate = std::move(mediaLifecycleGate_);
         consumer = std::move(mediaConsumer_);
         mediaCore = std::move(mediaCore_);
+        statsThreadStopRequested_ = true;
+        statsThread = std::move(statsThread_);
         rendererWaitingForVideoStream_ = false;
         productStopLatch_ = false;
         productStopLatchLogged_ = false;
@@ -2174,7 +2518,8 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         productStopVideoStreamId_ = 0;
         productStopAudioStreamId_ = 0;
         ResetOpenedMediaStreamsLocked();
-        ResetKeyFrameRequestStateLocked();
+        keyFrameOperation = TakeInFlightKeyFrameRequestLocked();
+        ResetKeyFrameRequestSessionStateLocked();
         hasLastRuntimeStats_ = false;
         lastConsumedFrames_ = consumedFrames_;
         lastBridgeStats_ = {};
@@ -2191,10 +2536,15 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
     if (lifecycleGate) {
         lifecycleGate->abort();
     }
+    cv_.notify_all();
     // Cancellation waits for legacy callbacks. Release the dispatch barrier
     // after invalidating the path, before asking Axent to join those callbacks.
     dispatchLock.unlock();
     videoParamsSubscription.reset();
+    if (keyFrameOperation) {
+        keyFrameOperation->cancel();
+    }
+    StopMediaThread(statsThread);
     if (!sessionId.empty()) {
         host_.release_session(sessionId, reason);
     }
@@ -2258,6 +2608,7 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
     std::string failureReason;
     std::string releaseSessionId;
     StatusChangedCallback callback;
+    std::shared_ptr<MediaCore> failedMediaCore;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_ || !initialized_) {
@@ -2265,7 +2616,7 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
         } else {
             lease_ = lease;
             stopping_ = false;
-            if (!StartMediaPathLocked(options, failureReason)) {
+            if (!StartMediaPathLocked(options, failureReason, failedMediaCore)) {
                 releaseSessionId = lease_.session_id;
                 lease_ = {};
                 stopping_ = false;
@@ -2281,13 +2632,17 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
                 lastTransportDiagnostics_ = {};
                 lastCoreStats_ = {};
                 overlayRates_ = {};
-                LogRuntimeStatsLocked(std::chrono::steady_clock::now());
+                StartStatsThreadLocked();
                 callback = statusChanged_;
             }
         }
     }
 
     if (!releaseSessionId.empty()) {
+        if (failedMediaCore) {
+            failedMediaCore->stop();
+            failedMediaCore.reset();
+        }
         host_.release_session(releaseSessionId, failureReason.empty() ? reason : failureReason);
         host_.stop();
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2303,13 +2658,16 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
     return true;
 }
 
-nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
+nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
+    const AxentMediaBridgeStats& bridgeStats,
+    const axent::MediaRelayStats& relayStats,
+    const axent::MediaDeliveryStats& subscriptionStats,
+    const axent::TransportDiagnostics& transport,
+    const MediaCoreStats& coreStats,
+    const MediaCoreOptions& coreOptions,
+    std::uint32_t targetRenderFps,
+    std::uint32_t effectiveVideoQueueLimit) const
 {
-    const auto bridgeStats = bridge_.Stats();
-    const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
-    const axent::MediaDeliveryStats subscriptionStats =
-        mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
-    const axent::TransportDiagnostics transport = host_.transport_diagnostics();
     const auto deviceHealth = DeviceHealthLocked();
     const auto now = std::chrono::steady_clock::now();
     const std::uint64_t hidReadErrors = std::max(deviceHealth.readErrors, transport.read_errors);
@@ -2318,24 +2676,17 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
     const char* deliveryMode = mediaSubscription_ ? "push" : (mediaConsumer_ ? "relay" : "off");
     const char* subscriptionDispatch =
         SubscriptionDispatchName(options_.mediaDeliveryMode, mediaSubscription_ != nullptr);
-    MediaCoreStats coreStats;
-    MediaCoreOptions coreOptions;
-    std::uint32_t targetRenderFps = options_.renderFpsCap;
-    std::uint32_t effectiveVideoQueueLimit = options_.maxVideoFrames;
-    if (mediaCore_) {
-        coreStats = mediaCore_->stats();
-        coreOptions = mediaCore_->flowOptions();
-        targetRenderFps = mediaCore_->maxVideoPresentFps();
-        effectiveVideoQueueLimit = mediaCore_->maxVideoFrames();
-    } else {
-        coreOptions.flowMode = ToMediaCoreFlowMode(options_.flowMode);
-        coreOptions.maxVideoFrames = options_.maxVideoFrames;
-        coreOptions.maxQueueLatencyMs = options_.maxQueueLatencyMs;
-        coreOptions.catchUpRecoveryBufferMs = options_.catchUpRecoveryBufferMs;
-    }
     const auto droppedFrames = coreStats.videoQueueDropped + coreStats.videoLateDropped;
     const bool hasMediaSourceEvent = transport.last_media_source_event_id != 0 ||
         !transport.last_media_source_event_name.empty();
+    const auto timingJson = [](const MediaTimingPercentiles& timing) {
+        return nlohmann::json{
+            {"samples", timing.samples},
+            {"p50", timing.p50},
+            {"p95", timing.p95},
+            {"p99", timing.p99},
+        };
+    };
     return {
         {"supported", true},
         {"source", "hid"},
@@ -2363,6 +2714,7 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"videoQueueDepth", coreStats.maxVideoQueueFrames},
         {"videoQueueLimitFrames", effectiveVideoQueueLimit},
         {"maxObservedVideoQueueFrames", coreStats.maxVideoQueueFrames},
+        {"initialBufferMs", coreOptions.initialBufferMs},
         {"maxQueueLatencyMs", coreOptions.maxQueueLatencyMs},
         {"catchUpRecoveryBufferMs", coreOptions.catchUpRecoveryBufferMs},
         {"queueLatencyMs", coreStats.queueLatencyMs},
@@ -2379,6 +2731,27 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"lastCatchUpLateMs", coreStats.lastCatchUpLateMs},
         {"lastCatchUpQueueSpanMs", coreStats.lastCatchUpQueueSpanMs},
         {"waitingForVideoKeyframe", coreStats.waitingForVideoKeyframe},
+        {"videoRecoveryState", videoRecoveryStateName(coreStats.recoveryState)},
+        {"lastRecoveryReason", coreStats.lastRecoveryReason.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.lastRecoveryReason)},
+        {"videoSequenceGaps", coreStats.videoSequenceGaps},
+        {"videoSequenceDrops", coreStats.videoSequenceDrops},
+        {"explicitDiscontinuities", coreStats.explicitDiscontinuities},
+        {"eofCompletedFrames", coreStats.eofCompletedFrames},
+        {"recoveryRequests", coreStats.recoveryRequests},
+        {"decoderFlushRecoveries", coreStats.decoderFlushRecoveries},
+        {"decoderRecreateFallbacks", coreStats.decoderRecreateFallbacks},
+        {"decodedQueueDepth", coreStats.decodedQueueDepth},
+        {"decodedQueueCapacity", coreStats.decodedQueueCapacity},
+        {"decodedFramesDropped", coreStats.decodedFramesDropped},
+        {"presentBusyDrops", coreStats.presentBusyDrops},
+        {"codecApiLowLatencyEnabled", coreStats.codecApiLowLatencyEnabled},
+        {"mfLowLatencyEnabled", coreStats.mfLowLatencyEnabled},
+        {"auAssemblyMs", timingJson(coreStats.auAssemblyMs)},
+        {"queueLatencyWindowMs", timingJson(coreStats.queueLatencyWindowMs)},
+        {"decodeMs", timingJson(coreStats.decodeMs)},
+        {"presentCallMs", timingJson(coreStats.presentCallMs)},
+        {"presentIntervalMs", timingJson(coreStats.presentIntervalMs)},
         {"lateKeyframeRebases", coreStats.lateKeyframeRebases},
         {"videoKeyframes", coreStats.videoKeyframes},
         {"lastKeyframeIntervalMs", coreStats.lastKeyframeIntervalMs},
@@ -2389,8 +2762,19 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"autoKeyFrameRequests", autoKeyFrameRequests_},
         {"controlKeyFrameRequests", controlKeyFrameRequests_},
         {"keyFrameRequestFailures", keyFrameRequestFailures_},
+        {"autoKeyFrameRequestPending", pendingAutoKeyFrameRequest_.has_value()},
+        {"autoKeyFrameRequestInFlight", inFlightAutoKeyFrameRequest_.has_value()},
+        {"autoKeyFrameRequestTimeouts", autoKeyFrameRequestTimeouts_},
+        {"autoKeyFrameRequestCancellations", autoKeyFrameRequestCancellations_},
+        {"autoKeyFrameRequestDeduplicated", autoKeyFrameRequestDeduplicated_},
+        {"autoKeyFrameRequestExpired", autoKeyFrameRequestExpired_},
         {"autoKeyFrameUnsupported", autoKeyFrameUnsupported_},
         {"autoKeyFrameCatchUpPending", autoKeyFrameCatchUpPending_},
+        {"callbackMediaQueueFrames", pendingMediaPayloads_.size()},
+        {"callbackMediaQueueBytes", pendingMediaPayloadBytes_},
+        {"callbackMediaQueueHighWaterFrames", pendingMediaPayloadHighWaterFrames_},
+        {"callbackMediaQueueHighWaterBytes", pendingMediaPayloadHighWaterBytes_},
+        {"callbackMediaQueueDrops", pendingMediaPayloadDrops_},
         {"slowVideoDeliveries", coreStats.slowVideoDeliveries},
         {"lastVideoDeliveryMs", coreStats.lastVideoDeliveryMs},
         {"maxVideoDeliveryMs", coreStats.maxVideoDeliveryMs},
@@ -2494,6 +2878,8 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"transportQueuedReports", transport.queued_reports},
         {"transportReadReports", transport.read_reports},
         {"transportWriteReports", transport.write_reports},
+        {"transportReadBytes", transport.read_bytes},
+        {"transportWriteBytes", transport.write_bytes},
         {"transportReadErrors", transport.read_errors},
         {"transportWriteErrors", transport.write_errors},
         {"transportDroppedReports", transport.dropped_reports},
@@ -2519,18 +2905,78 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateLocked() const
         {"transportActiveVideoStreamId", transport.active_video_stream_id},
         {"transportActiveAudioStreamId", transport.active_audio_stream_id},
         {"transportActiveMediaStreams", transport.active_media_streams},
+        {"sessionProbeMode", axent::session_probe_mode_name(transport.effective_probe_mode)},
+        {"sessionProbeRequestedMode", axent::session_probe_mode_name(transport.requested_probe_mode)},
+        {"sessionProbeNegotiatedIntervalMs", transport.negotiated_heartbeat_interval_ms},
+        {"heartbeatAttempts", transport.heartbeat_attempts},
+        {"heartbeatAcks", transport.heartbeat_acks},
+        {"heartbeatTimeouts", transport.heartbeat_timeouts},
+        {"legacyProbeAttempts", transport.legacy_probe_attempts},
+        {"legacyProbeSuccesses", transport.legacy_probe_successes},
+        {"legacyProbeFallbacks", transport.legacy_fallbacks},
+        {"legacyProbeFallbackReason", transport.legacy_fallback_reason.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(transport.legacy_fallback_reason)},
+        {"videoConfigureAttempts", transport.video_retry.configure_attempts},
+        {"videoConfigureLastError", transport.video_retry.last_error.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(transport.video_retry.last_error)},
+        {"videoConfigureNextRetryMs", transport.video_retry.next_retry_in_ms},
+        {"audioConfigureAttempts", transport.audio_retry.configure_attempts},
+        {"audioConfigureLastError", transport.audio_retry.last_error.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(transport.audio_retry.last_error)},
+        {"audioConfigureNextRetryMs", transport.audio_retry.next_retry_in_ms},
     };
+}
+
+void EmbeddedAxentSource::StartStatsThreadLocked()
+{
+    if (statsThread_.joinable()) {
+        return;
+    }
+    statsThreadStopRequested_ = false;
+    statsThread_ = std::thread(&EmbeddedAxentSource::StatsLoop, this);
+}
+
+void EmbeddedAxentSource::StatsLoop()
+{
+    // Runtime/renderer diagnostics are deliberately collected away from the
+    // media-drain worker. A transport snapshot may wait for the Axent pump
+    // mutex and a renderer/WASAPI snapshot may briefly wait for its worker;
+    // neither wait is allowed to turn into an ingress pause.
+    auto next = std::chrono::steady_clock::now();
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (statsThreadStopRequested_) {
+                return;
+            }
+            if (cv_.wait_until(lock, next, [this]() {
+                    return statsThreadStopRequested_;
+                })) {
+                return;
+            }
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        LogRuntimeStats(now);
+        // Schedule from completion rather than trying to catch up after a
+        // slow diagnostic call. This avoids a tight retry loop competing with
+        // media when one subsystem is temporarily slow.
+        next = std::chrono::steady_clock::now() + kStatsTickInterval;
+    }
 }
 
 void EmbeddedAxentSource::MediaLoop()
 {
     const bool hotplugRegistered = CreateHotplugWindow();
-    auto nextStatsTick = std::chrono::steady_clock::now() + kStatsTickInterval;
     for (;;) {
         if (hotplugRegistered) {
             PumpHotplugMessages();
         }
         HandlePendingMediaLifecycleActions();
+        WaitAtMediaPayloadDrainBarrierForTest();
+        DrainPendingMediaPayloads();
+        DrainPendingStatusNotification();
+        PumpAutoKeyFrameRequest();
         const bool handledHotplug = HandleHotplugRequests();
         if (handledHotplug) {
             std::this_thread::sleep_for(kMediaPollDelay);
@@ -2554,17 +3000,22 @@ void EmbeddedAxentSource::MediaLoop()
         }
 
         if (subscriptionActive) {
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= nextStatsTick) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                LogRuntimeStatsLocked(now);
-                nextStatsTick = now + kStatsTickInterval;
-            }
-            FlushPendingKeyFrameRequest();
             std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait_for(lock, kSubscriptionPollDelay, [this]() {
+            const auto waitFor =
+                (pendingAutoKeyFrameRequest_.has_value() ||
+                 submittingAutoKeyFrameRequest_.has_value() ||
+                 inFlightAutoKeyFrameRequest_.has_value())
+                ? kAutoKeyFramePollDelay
+                : kSubscriptionPollDelay;
+            const auto keyFrameWakeGeneration = autoKeyFrameWakeGeneration_;
+            cv_.wait_for(lock, waitFor, [this, keyFrameWakeGeneration]() {
                 return stopping_ ||
-                    (mediaLifecycleGate_ && mediaLifecycleGate_->has_ready_actions());
+                    (!pendingMediaPayloads_.empty() &&
+                     !pendingMediaPayloadBlockedOnLifecycle_) ||
+                    (mediaLifecycleGate_ && mediaLifecycleGate_->has_ready_actions()) ||
+                    (mediaPayloadDrainBarrierArmedForTest_ &&
+                     !mediaPayloadDrainBarrierReachedForTest_) ||
+                    autoKeyFrameWakeGeneration_ != keyFrameWakeGeneration;
             });
             continue;
         }
@@ -2579,21 +3030,14 @@ void EmbeddedAxentSource::MediaLoop()
 
         auto frame = consumer->read();
         if (!frame.has_value()) {
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= nextStatsTick) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                LogRuntimeStatsLocked(now);
-                nextStatsTick = now + kStatsTickInterval;
-            }
-            FlushPendingKeyFrameRequest();
             std::this_thread::sleep_for(kMediaPollDelay);
             continue;
         }
 
         // Relay delivery and lifecycle action handling share this worker, so
         // reconcile an Opened/Closed that raced the read before classifying
-        // the frame. Push delivery performs the equivalent wait in its
-        // independent callback thread.
+        // the frame. Push delivery performs the equivalent owner reconciliation
+        // after detaching its callback-staged batch below.
         HandlePendingMediaLifecycleActions();
 
         std::optional<AxentMediaPayload> payload;
@@ -2615,13 +3059,7 @@ void EmbeddedAxentSource::MediaLoop()
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ++consumedFrames_;
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= nextStatsTick) {
-                LogRuntimeStatsLocked(now);
-                nextStatsTick = now + kStatsTickInterval;
-            }
         }
-        FlushPendingKeyFrameRequest();
         cv_.notify_all();
     }
 
@@ -2632,12 +3070,18 @@ void EmbeddedAxentSource::MediaLoop()
 void EmbeddedAxentSource::StopMediaLoopLocked()
 {
     stopping_ = true;
+    mediaPayloadDrainBarrierReleasedForTest_ = true;
     cv_.notify_all();
 }
 
-bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std::string& failureReason)
+bool EmbeddedAxentSource::StartMediaPathLocked(
+    const HidAppOptions& options,
+    std::string& failureReason,
+    std::shared_ptr<MediaCore>& mediaCoreToStop)
 {
     stopping_ = false;
+    ++sourceEpoch_;
+    statusNotificationPending_ = false;
     productStopLatch_ = false;
     productStopLatchLogged_ = false;
     productStopReason_.clear();
@@ -2655,9 +3099,19 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
     mediaLifecycleAudioOpened_ = 0;
     mediaLifecycleVideoClosed_ = 0;
     mediaLifecycleAudioClosed_ = 0;
+    pendingMediaPayloads_.clear();
+    pendingMediaPayloadBytes_ = 0;
+    pendingMediaPayloadHighWaterFrames_ = 0;
+    pendingMediaPayloadHighWaterBytes_ = 0;
+    pendingMediaPayloadDrops_ = 0;
+    pendingMediaPayloadDiscontinuity_ = false;
+    pendingMediaPayloadBlockedOnLifecycle_ = false;
+    mediaPayloadDrainBarrierArmedForTest_ = false;
+    mediaPayloadDrainBarrierReachedForTest_ = false;
+    mediaPayloadDrainBarrierReleasedForTest_ = false;
     videoStreamParamsSubscription_.reset();
     videoStreamParamsState_ = {};
-    if (!StartMediaCoreLocked(options)) {
+    if (!StartMediaCoreLocked(options, mediaCoreToStop)) {
         StopMediaLoopLocked();
         mediaSubscription_.reset();
         mediaConsumer_.reset();
@@ -2694,10 +3148,7 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
         if (options.mediaDeliveryMode == HidMediaDeliveryMode::Push ||
             options.mediaDeliveryMode == HidMediaDeliveryMode::PushAsync) {
             StopMediaLoopLocked();
-            if (mediaCore_) {
-                mediaCore_->stop();
-                mediaCore_.reset();
-            }
+            mediaCoreToStop = std::move(mediaCore_);
             rendererWaitingForVideoStream_ = false;
             failureReason = "media-subscription-unavailable";
             return false;
@@ -2709,10 +3160,7 @@ bool EmbeddedAxentSource::StartMediaPathLocked(const HidAppOptions& options, std
     mediaConsumer_ = host_.create_media_consumer(lease_.session_id, relayOptions);
     if (!mediaConsumer_) {
         StopMediaLoopLocked();
-        if (mediaCore_) {
-            mediaCore_->stop();
-            mediaCore_.reset();
-        }
+        mediaCoreToStop = std::move(mediaCore_);
         rendererWaitingForVideoStream_ = false;
         failureReason = "media-consumer-unavailable";
         return false;
@@ -2733,21 +3181,34 @@ void EmbeddedAxentSource::StartVideoStreamParamsSubscriptionLocked()
     videoStreamParamsSubscription_ = host_.subscribe_video_stream_params(
         sessionId,
         [this, sessionId](const axent::VideoStreamParamsState& state) {
-            StatusChangedCallback callback;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (stopping_ || lease_.session_id != sessionId) {
                     return;
                 }
                 videoStreamParamsState_ = state;
-                callback = statusChanged_;
+                statusNotificationPending_ = true;
             }
-            NotifyStatusChanged(std::move(callback));
+            cv_.notify_all();
         });
     if (!videoStreamParamsSubscription_) {
         LogUtf8("Embedded Axent video stream parameter state subscription unavailable",
             Log::LogLevel::Warn);
     }
+}
+
+void EmbeddedAxentSource::DrainPendingStatusNotification()
+{
+    StatusChangedCallback callback;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!statusNotificationPending_ || stopping_) {
+            return;
+        }
+        statusNotificationPending_ = false;
+        callback = statusChanged_;
+    }
+    NotifyStatusChanged(std::move(callback));
 }
 
 void EmbeddedAxentSource::StartMediaLifecycleGateLocked(
@@ -2777,17 +3238,19 @@ void EmbeddedAxentSource::StartMediaLifecycleGateLocked(
     LogUtf8("Embedded Axent media lifecycle gate enabled dispatch=direct");
 }
 
-bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
+bool EmbeddedAxentSource::StartMediaCoreLocked(
+    const HidAppOptions& options,
+    std::shared_ptr<MediaCore>& mediaCoreToStop)
 {
     ResetOpenedMediaStreamsLocked();
-    ResetKeyFrameRequestStateLocked();
+    ResetKeyFrameRequestSessionStateLocked();
     if (!startMediaCore_) {
-        mediaCore_.reset();
+        mediaCoreToStop = std::move(mediaCore_);
         rendererWaitingForVideoStream_ = false;
         return true;
     }
 
-    mediaCore_ = std::make_unique<MediaCore>([](std::string_view line) {
+    auto mediaCore = std::make_shared<MediaCore>([](std::string_view line) {
         LogUtf8(line, Log::LogLevel::Info, Log::LogCategory::Render);
     });
 
@@ -2810,23 +3273,35 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(const HidAppOptions& options)
     renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
     renderOptions.traceMediaFrames = options.debugUi;
     renderOptions.mediaDiagnostics = options.mediaDiagnostics;
+    renderOptions.decodedVideoQueueDepth =
+        options.flowMode == HidFlowMode::Realtime ? 1U : 2U;
     renderOptions.maxVideoPresentFps = options.renderFpsCap;
 
     MediaCoreOptions coreOptions;
+    coreOptions.initialBufferMs = options.initialBufferMs;
     coreOptions.maxVideoFrames = options.maxVideoFrames;
     coreOptions.flowMode = ToMediaCoreFlowMode(options.flowMode);
     coreOptions.avSyncMode = ToMediaCoreAvSyncMode(options.avSyncMode);
     coreOptions.maxQueueLatencyMs = options.maxQueueLatencyMs;
     coreOptions.catchUpRecoveryBufferMs = options.catchUpRecoveryBufferMs;
-    if (!mediaCore_->start(renderOptions, coreOptions)) {
-        mediaCore_.reset();
+    coreOptions.decodedVideoQueueDepth = renderOptions.decodedVideoQueueDepth;
+    if (!mediaCore->start(renderOptions, coreOptions)) {
+        mediaCoreToStop = std::move(mediaCore);
         rendererWaitingForVideoStream_ = false;
         return false;
     }
-    mediaCore_->setRendererAutoStartEnabled(false);
+    mediaCore->setRendererAutoStartEnabled(false);
+    // MediaCore owns recovery policy; the product host only records the
+    // resulting request. MediaLoop submits it asynchronously with all source
+    // locks released.
+    mediaCore->setVideoKeyFrameRequestHandler(
+        [this](const VideoKeyFrameRequest& request) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            (void)QueueAutoKeyFrameRequestLocked(request);
+    });
     rendererWaitingForVideoStream_ = options.enableVideo;
-    mediaCore_->setStatusText("Embedded Axent receiver starting...");
-    UpdateStatsOverlayLocked();
+    mediaCore->setStatusText("Embedded Axent receiver starting...");
+    mediaCore_ = std::move(mediaCore);
     return true;
 }
 
@@ -2887,6 +3362,13 @@ void EmbeddedAxentSource::HandlePendingMediaLifecycleActions()
         }
         gate->acknowledge(action.revision);
     }
+    if (!actions.empty()) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pendingMediaPayloadBlockedOnLifecycle_ = false;
+        }
+        cv_.notify_all();
+    }
 }
 
 void EmbeddedAxentSource::HandleMediaLifecycleOpened(
@@ -2895,6 +3377,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
 {
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
+    axent::ControlOperationPtr keyFrameOperation;
     std::optional<std::pair<nearcast::media::EncodedMediaKind, std::uint32_t>> streamToClose;
     bool replacement = false;
     {
@@ -2919,6 +3402,11 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
             replacement = cachedVideoDescriptor_.has_value() &&
                 cachedVideoDescriptor_->key != descriptor.key;
             if (replacement) {
+                ++sourceEpoch_;
+                pendingAutoKeyFrameRequest_.reset();
+                submittingAutoKeyFrameRequest_.reset();
+                keyFrameOperation = TakeInFlightKeyFrameRequestLocked();
+                ++autoKeyFrameWakeGeneration_;
                 const std::uint32_t previousId = deliveredVideoStreamKey_.has_value()
                     ? deliveredVideoStreamKey_->stream_id
                     : openedVideoStreamId_;
@@ -2957,6 +3445,9 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
         }
     }
 
+    if (keyFrameOperation) {
+        keyFrameOperation->cancel();
+    }
     if (mediaCore && streamToClose.has_value()) {
         mediaCore->closeStream(streamToClose->first, streamToClose->second);
     }
@@ -3039,18 +3530,6 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
 
 void EmbeddedAxentSource::HandleMediaFrame(axent::MediaFrame frame)
 {
-    if (HandleRendererRequests()) {
-        return;
-    }
-
-    // Push subscriptions deliver frames independently of the media-loop
-    // worker.  Drain lifecycle actions before waiting on the frame gate so a
-    // reopen generation can acknowledge its Closed -> Opened transition;
-    // otherwise the first frame of a replacement stream can wait forever and
-    // never reach MediaCore.
-    HandlePendingMediaLifecycleActions();
-
-    std::optional<AxentMediaPayload> payload;
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -3058,41 +3537,226 @@ void EmbeddedAxentSource::HandleMediaFrame(axent::MediaFrame frame)
             return;
         }
         lifecycleGate = mediaLifecycleGate_;
-        payload = bridge_.Convert(frame);
     }
+
+    // Conversion inspects Annex-B data and allocates the NearCast-owned
+    // payload.  It does not depend on source state, so keep that work out of
+    // mutex_; QueueMediaPayloadFromCallback() revalidates the active path and
+    // the captured lifecycle gate before accepting the result.
+    auto payload = bridge_.Convert(frame);
     if (!payload.has_value()) {
         return;
     }
 
-    if (!lifecycleGate || lifecycleGate->wait_until_ready(frame)) {
-        PushMediaPayload(*payload, lifecycleGate);
-    } else {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ++mediaLifecycleStaleFrameDrops_;
-    }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ++consumedFrames_;
-        const auto now = std::chrono::steady_clock::now();
-        if (!hasLastRuntimeStats_ ||
-            now - lastRuntimeStatsTime_ >= kStatsTickInterval) {
-            LogRuntimeStatsLocked(now);
-        }
-    }
-    FlushPendingKeyFrameRequest();
+    // The Axent dispatcher callback must never wait for lifecycle
+    // acknowledgement, call MediaCore, invoke a renderer callback, or issue a
+    // control RPC.  Stage the converted payload and let MediaLoop reconcile
+    // lifecycle first, then deliver the frame in FIFO order.
+    (void)QueueMediaPayloadFromCallback(std::move(*payload), std::move(lifecycleGate));
     cv_.notify_all();
 }
 
 void EmbeddedAxentSource::HandleMediaEvent(axent::MediaEvent event)
 {
+    // Delivery events are diagnostic state only.  Do not synchronously query
+    // transport or renderer state from the media dispatcher callback.
+    (void)event;
+    cv_.notify_all();
+}
+
+bool EmbeddedAxentSource::QueueMediaPayloadFromCallback(
+    AxentMediaPayload payload,
+    std::shared_ptr<MediaLifecycleGate> lifecycleGate)
+{
+    const auto bytes = payload.stream.data.size();
+    if (bytes > kCallbackMediaMaxBytes) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++pendingMediaPayloadDrops_;
+        if (payload.kind == nearcast::media::EncodedMediaKind::Video) {
+            pendingMediaPayloadDiscontinuity_ = true;
+        }
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_ || !mediaSubscription_) {
+        return false;
+    }
+
+    while (!pendingMediaPayloads_.empty() &&
+           (pendingMediaPayloads_.size() >= kCallbackMediaMaxFrames ||
+            pendingMediaPayloadBytes_ + bytes > kCallbackMediaMaxBytes)) {
+        // A frame waiting for lifecycle owner acknowledgement is the ordering
+        // fence for everything behind it. Preserve that prefix and shed the
+        // newest queued work instead of silently deleting the fence.
+        if (pendingMediaPayloadBlockedOnLifecycle_ &&
+            pendingMediaPayloads_.size() == 1) {
+            break;
+        }
+        const auto& dropped = pendingMediaPayloadBlockedOnLifecycle_
+            ? pendingMediaPayloads_.back()
+            : pendingMediaPayloads_.front();
+        pendingMediaPayloadBytes_ -= dropped.bytes;
+        if (dropped.payload.kind == nearcast::media::EncodedMediaKind::Video) {
+            pendingMediaPayloadDiscontinuity_ = true;
+        }
+        if (pendingMediaPayloadBlockedOnLifecycle_) {
+            pendingMediaPayloads_.pop_back();
+        } else {
+            pendingMediaPayloads_.pop_front();
+        }
+        ++pendingMediaPayloadDrops_;
+    }
+
+    if (pendingMediaPayloads_.size() >= kCallbackMediaMaxFrames ||
+        pendingMediaPayloadBytes_ + bytes > kCallbackMediaMaxBytes) {
+        ++pendingMediaPayloadDrops_;
+        if (payload.kind == nearcast::media::EncodedMediaKind::Video) {
+            pendingMediaPayloadDiscontinuity_ = true;
+        }
+        return false;
+    }
+
+    if (pendingMediaPayloadDiscontinuity_ &&
+        payload.kind == nearcast::media::EncodedMediaKind::Video) {
+        payload.stream.flags |= nearcast::media::EncodedMediaChunkFlag::Discontinuity;
+        pendingMediaPayloadDiscontinuity_ = false;
+    }
+
+    pendingMediaPayloadBytes_ += bytes;
+    pendingMediaPayloads_.push_back(
+        PendingMediaPayload{std::move(payload), std::move(lifecycleGate), bytes});
+    pendingMediaPayloadHighWaterFrames_ = std::max<std::uint64_t>(
+        pendingMediaPayloadHighWaterFrames_, pendingMediaPayloads_.size());
+    pendingMediaPayloadHighWaterBytes_ = std::max<std::uint64_t>(
+        pendingMediaPayloadHighWaterBytes_, pendingMediaPayloadBytes_);
+    return true;
+}
+
+void EmbeddedAxentSource::WaitAtMediaPayloadDrainBarrierForTest()
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!mediaPayloadDrainBarrierArmedForTest_ ||
+        mediaPayloadDrainBarrierReachedForTest_) {
+        return;
+    }
+
+    mediaPayloadDrainBarrierReachedForTest_ = true;
+    cv_.notify_all();
+    cv_.wait(lock, [this]() {
+        return stopping_ || mediaPayloadDrainBarrierReleasedForTest_;
+    });
+    mediaPayloadDrainBarrierArmedForTest_ = false;
+    mediaPayloadDrainBarrierReachedForTest_ = false;
+    mediaPayloadDrainBarrierReleasedForTest_ = false;
+}
+
+void EmbeddedAxentSource::DrainPendingMediaPayloads()
+{
+    std::deque<PendingMediaPayload> pending;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (event.kind == axent::MediaEventKind::Dropped) {
-            LogRuntimeStatsLocked(std::chrono::steady_clock::now());
+        constexpr std::size_t kMaxBatch = 32;
+        const auto count = std::min(kMaxBatch, pendingMediaPayloads_.size());
+        for (std::size_t index = 0; index < count; ++index) {
+            pendingMediaPayloadBytes_ -= pendingMediaPayloads_.front().bytes;
+            pending.push_back(std::move(pendingMediaPayloads_.front()));
+            pendingMediaPayloads_.pop_front();
         }
     }
-    FlushPendingKeyFrameRequest();
-    cv_.notify_all();
+
+    if (pending.empty()) {
+        return;
+    }
+
+    // A direct lifecycle callback can enqueue Opened after MediaLoop's first
+    // lifecycle snapshot but before its independently queued frame callback.
+    // Once a payload is visible here, Axent's event-before-frame contract
+    // guarantees that its lifecycle action is already in the gate. Re-scan
+    // after detaching the batch so owner acknowledgement is established before
+    // the frame is classified.
+    HandlePendingMediaLifecycleActions();
+
+    std::deque<PendingMediaPayload> retained;
+    bool retainRemainder = false;
+    bool processedAny = false;
+    for (auto& item : pending) {
+        if (retainRemainder) {
+            retained.push_back(std::move(item));
+            continue;
+        }
+
+        const axent::MediaKind kind =
+            item.payload.kind == nearcast::media::EncodedMediaKind::Audio
+                ? axent::MediaKind::Audio
+                : axent::MediaKind::Video;
+        const auto disposition = item.lifecycleGate
+            ? item.lifecycleGate->classify(
+                  ToAxentStreamKey(item.payload.stream.key), kind)
+            : MediaLifecycleGate::FrameDisposition::Accepted;
+        if (disposition == MediaLifecycleGate::FrameDisposition::PendingOwnerAck) {
+            retainRemainder = true;
+            retained.push_back(std::move(item));
+            continue;
+        }
+        if (disposition == MediaLifecycleGate::FrameDisposition::Stale) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++mediaLifecycleStaleFrameDrops_;
+            ++consumedFrames_;
+            processedAny = true;
+            continue;
+        }
+
+        if (PushMediaPayload(item.payload, item.lifecycleGate) ==
+            MediaPayloadPushResult::PendingOwnerAck) {
+            retainRemainder = true;
+            retained.push_back(std::move(item));
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++consumedFrames_;
+            processedAny = true;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!retained.empty() && !stopping_ && mediaSubscription_) {
+            std::size_t retainedBytes = 0;
+            for (const auto& item : retained) {
+                retainedBytes += item.bytes;
+            }
+            while (!pendingMediaPayloads_.empty() &&
+                   (retained.size() + pendingMediaPayloads_.size() >
+                        kCallbackMediaMaxFrames ||
+                    retainedBytes + pendingMediaPayloadBytes_ >
+                        kCallbackMediaMaxBytes)) {
+                const auto& dropped = pendingMediaPayloads_.back();
+                pendingMediaPayloadBytes_ -= dropped.bytes;
+                if (dropped.payload.kind ==
+                    nearcast::media::EncodedMediaKind::Video) {
+                    pendingMediaPayloadDiscontinuity_ = true;
+                }
+                pendingMediaPayloads_.pop_back();
+                ++pendingMediaPayloadDrops_;
+            }
+            for (auto item = retained.rbegin(); item != retained.rend(); ++item) {
+                pendingMediaPayloadBytes_ += item->bytes;
+                pendingMediaPayloads_.push_front(std::move(*item));
+            }
+            pendingMediaPayloadBlockedOnLifecycle_ = true;
+            pendingMediaPayloadHighWaterFrames_ = std::max<std::uint64_t>(
+                pendingMediaPayloadHighWaterFrames_, pendingMediaPayloads_.size());
+            pendingMediaPayloadHighWaterBytes_ = std::max<std::uint64_t>(
+                pendingMediaPayloadHighWaterBytes_, pendingMediaPayloadBytes_);
+        } else {
+            pendingMediaPayloadBlockedOnLifecycle_ = false;
+        }
+    }
+    if (processedAny) {
+        cv_.notify_all();
+    }
 }
 
 bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload)
@@ -3126,11 +3790,11 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
             // would immediately preempt an active AirPlay session.
             return false;
         }
-        if (sessionRecoveryFrame && payload.keyFrame) {
+        if (sessionRecoveryFrame && payload.isKeyFrame()) {
             sessionRecoveryStreamKey_.reset();
         }
         if (isVideo && videoResumeStreamKey_.has_value() &&
-            (*videoResumeStreamKey_ != payloadKey || !payload.keyFrame)) {
+            (*videoResumeStreamKey_ != payloadKey || !payload.isKeyFrame())) {
             return false;
         }
 
@@ -3138,7 +3802,7 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
             if (videoResumeStreamKey_.has_value()) {
                 const bool descriptorResume = isVideo &&
                     videoResumeStreamKey_.has_value() &&
-                    *videoResumeStreamKey_ == payloadKey && payload.keyFrame;
+                    *videoResumeStreamKey_ == payloadKey && payload.isKeyFrame();
                 if (!descriptorResume) {
                     if (!productStopLatchLogged_) {
                         productStopLatchLogged_ = true;
@@ -3202,9 +3866,9 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
                         " seq=" + std::to_string(payload.stream.seqId) +
                         " cursor=" + std::to_string(payload.stream.cursor) +
                         " frameGapMs=" + std::to_string(frameGapMs) +
-                        " keyFrame=" + (payload.keyFrame ? std::string("true") : std::string("false")));
+                        " keyFrame=" + (payload.isKeyFrame() ? std::string("true") : std::string("false")));
                 }
-                newVideoStream = replacementVideoGenerationPending_ && payload.keyFrame;
+                newVideoStream = replacementVideoGenerationPending_ && payload.isKeyFrame();
             }
 
             if (isVideo) {
@@ -3288,13 +3952,10 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
     return activated;
 }
 
-void EmbeddedAxentSource::PushMediaPayload(
+EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayload(
     const AxentMediaPayload& payload,
     const std::shared_ptr<MediaLifecycleGate>& expectedGate)
 {
-    if (HandleRendererRequests()) {
-        return;
-    }
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     bool pathMatches = false;
@@ -3311,14 +3972,24 @@ void EmbeddedAxentSource::PushMediaPayload(
         payload.kind == nearcast::media::EncodedMediaKind::Audio
             ? axent::MediaKind::Audio
             : axent::MediaKind::Video;
-    if (!pathMatches ||
-        (lifecycleGate && !lifecycleGate->accepts(payloadKey, payloadKind))) {
+    if (!pathMatches) {
         std::lock_guard<std::mutex> lock(mutex_);
         ++mediaLifecycleStaleFrameDrops_;
-        return;
+        return MediaPayloadPushResult::Processed;
+    }
+    if (lifecycleGate) {
+        const auto disposition = lifecycleGate->classify(payloadKey, payloadKind);
+        if (disposition == MediaLifecycleGate::FrameDisposition::PendingOwnerAck) {
+            return MediaPayloadPushResult::PendingOwnerAck;
+        }
+        if (disposition == MediaLifecycleGate::FrameDisposition::Stale) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++mediaLifecycleStaleFrameDrops_;
+            return MediaPayloadPushResult::Processed;
+        }
     }
     if (!AuthorizeMediaPayload(payload)) {
-        return;
+        return MediaPayloadPushResult::Processed;
     }
 
     MediaPayloadSink sink;
@@ -3326,7 +3997,6 @@ void EmbeddedAxentSource::PushMediaPayload(
     std::optional<nearcast::media::EncodedMediaDescriptor> streamToOpen;
     std::optional<std::pair<nearcast::media::EncodedMediaKind, std::uint32_t>> streamToClose;
     bool enableRendererForVideoStream = false;
-    bool requestCatchUpAfterPush = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         sink = mediaPayloadSink_;
@@ -3334,7 +4004,7 @@ void EmbeddedAxentSource::PushMediaPayload(
         if (payload.kind == nearcast::media::EncodedMediaKind::Video) {
             deliveredVideoStreamKey_ = payloadKey;
             if (videoResumeStreamKey_.has_value() &&
-                *videoResumeStreamKey_ == payloadKey && payload.keyFrame) {
+                *videoResumeStreamKey_ == payloadKey && payload.isKeyFrame()) {
                 videoResumeStreamKey_.reset();
             }
         } else {
@@ -3358,12 +4028,6 @@ void EmbeddedAxentSource::PushMediaPayload(
                 }
             }
         }
-        if (payload.kind == nearcast::media::EncodedMediaKind::Video &&
-            payload.keyFrame &&
-            autoKeyFrameCatchUpPending_) {
-            autoKeyFrameCatchUpPending_ = false;
-            requestCatchUpAfterPush = true;
-        }
     }
 
     if (mediaCore) {
@@ -3382,14 +4046,11 @@ void EmbeddedAxentSource::PushMediaPayload(
             mediaCore->openStream(*streamToOpen);
         }
         mediaCore->pushFrame(payload.kind, payload.stream);
-        if (requestCatchUpAfterPush) {
-            mediaCore->requestCatchUp("embedded-auto-keyframe");
-            LogUtf8("Embedded Axent requested MediaCore catch-up after keyframe");
-        }
     }
     if (sink) {
         sink(payload);
     }
+    return MediaPayloadPushResult::Processed;
 }
 
 void EmbeddedAxentSource::ResetOpenedMediaStreamsLocked()
@@ -3404,42 +4065,98 @@ void EmbeddedAxentSource::ResetOpenedMediaStreamsLocked()
     sessionRecoveryStreamKey_.reset();
 }
 
-void EmbeddedAxentSource::ResetKeyFrameRequestStateLocked()
+void EmbeddedAxentSource::ResetKeyFrameRequestSessionStateLocked()
 {
+    // StartMediaCoreLocked() is reached only while constructing a freshly
+    // acquired physical Axent media path.  Capability and scheduling latches
+    // from its predecessor must not suppress recovery requests in this
+    // session, whereas the counters remain lifetime diagnostics.
+    ++sourceEpoch_;
     pendingAutoKeyFrameRequest_.reset();
+    submittingAutoKeyFrameRequest_.reset();
+    inFlightAutoKeyFrameRequest_.reset();
+    ++autoKeyFrameWakeGeneration_;
     lastAutoKeyFrameRequest_ = {};
     suppressAutoKeyFrameUntil_ = {};
-    autoKeyFrameRequests_ = 0;
-    controlKeyFrameRequests_ = 0;
-    keyFrameRequestFailures_ = 0;
-    lastObservedKeyFrames_ = 0;
-    lastObservedKeyFrameTime_ = {};
+    lastAutoRecoveryId_ = 0;
     autoKeyFrameUnsupported_ = false;
     autoKeyFrameCatchUpPending_ = false;
-    hasObservedKeyFrameTime_ = false;
 }
 
-void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
+void EmbeddedAxentSource::UpdateStatsOverlay() const
+{
+    for (;;) {
+        std::shared_ptr<axent::MediaConsumer> mediaConsumer;
+        axent::MediaSubscriptionPtr mediaSubscription;
+        std::shared_ptr<MediaCore> mediaCore;
+        std::uint64_t sourceEpoch = 0;
+        std::string sessionId;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            mediaConsumer = mediaConsumer_;
+            mediaSubscription = mediaSubscription_;
+            mediaCore = mediaCore_;
+            sourceEpoch = sourceEpoch_;
+            sessionId = lease_.session_id;
+        }
+        if (!mediaCore) {
+            return;
+        }
+
+        const auto bridgeStats = bridge_.Stats();
+        const auto relayStats = mediaConsumer ? mediaConsumer->stats() : axent::MediaRelayStats{};
+        const auto subscriptionStats = mediaSubscription
+            ? mediaSubscription->stats()
+            : axent::MediaDeliveryStats{};
+        const auto transport = host_.transport_diagnostics();
+        const auto coreStats = mediaCore->stats();
+        const auto coreOptions = mediaCore->flowOptions();
+        const auto videoQueueLimitFrames = mediaCore->maxVideoFrames();
+        const bool muted = mediaCore->isMuted();
+
+        std::string overlayText;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (sourceEpoch_ != sourceEpoch || lease_.session_id != sessionId ||
+                mediaConsumer_.get() != mediaConsumer.get() ||
+                mediaSubscription_.get() != mediaSubscription.get() || mediaCore_.get() != mediaCore.get()) {
+                continue;
+            }
+            overlayText = UpdateStatsOverlaySnapshotLocked(
+                bridgeStats, relayStats, subscriptionStats, transport, coreStats,
+                coreOptions, videoQueueLimitFrames, muted);
+        }
+        // Renderer/UI state is an external subsystem.  Apply the already
+        // assembled text only after releasing EmbeddedAxentSource::mutex_ so
+        // renderer callbacks cannot form a reverse lock order.
+        if (!overlayText.empty()) {
+            mediaCore->setStatsOverlayExtraText(std::move(overlayText));
+        }
+        return;
+    }
+}
+
+std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
+    const AxentMediaBridgeStats& bridgeStats,
+    const axent::MediaRelayStats& relayStats,
+    const axent::MediaDeliveryStats& subscriptionStats,
+    const axent::TransportDiagnostics& transport,
+    const MediaCoreStats& coreStats,
+    const MediaCoreOptions& coreOptions,
+    std::uint32_t videoQueueLimitFrames,
+    bool muted) const
 {
     if (!mediaCore_) {
-        return;
+        return {};
     }
 
     const bool acquired = LeaseAcquired(lease_);
-    const auto bridgeStats = bridge_.Stats();
-    const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
-    const axent::MediaDeliveryStats subscriptionStats =
-        mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
-    const axent::TransportDiagnostics transport = host_.transport_diagnostics();
     const auto deviceHealth = DeviceHealthLocked();
     const auto now = std::chrono::steady_clock::now();
     const std::uint64_t hidReadErrors = std::max(deviceHealth.readErrors, transport.read_errors);
     const std::uint64_t hidWriteErrors = std::max(deviceHealth.writeErrors, transport.write_errors);
     const std::uint64_t hidDroppedReportIds = std::max(deviceHealth.droppedReportIds, transport.dropped_reports);
-    const MediaCoreStats coreStats = mediaCore_->stats();
-    const auto flowOptions = mediaCore_->flowOptions();
-    const auto videoQueueLimitFrames = mediaCore_->maxVideoFrames();
-    const std::string videoQueueLimitText = flowOptions.maxVideoFrames == 0
+    const std::string videoQueueLimitText = coreOptions.maxVideoFrames == 0
         ? std::string("auto(") + std::to_string(videoQueueLimitFrames) + ")"
         : std::to_string(videoQueueLimitFrames);
     constexpr std::string_view kOverlayDivider = "----------------";
@@ -3509,6 +4226,11 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
     status << "keyreq  a/c/f " << autoKeyFrameRequests_ << "/"
            << controlKeyFrameRequests_ << "/"
            << keyFrameRequestFailures_;
+    if (inFlightAutoKeyFrameRequest_.has_value()) {
+        status << " inflight";
+    } else if (pendingAutoKeyFrameRequest_.has_value()) {
+        status << " pending";
+    }
     if (autoKeyFrameUnsupported_) {
         status << " unsupported";
     }
@@ -3525,7 +4247,7 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
                << " pub/read " << FormatCompactCount(relayStats.published_frames)
                << "/" << FormatCompactCount(relayStats.read_frames) << "\n";
     }
-    status << "audio   " << (mediaCore_->isMuted() ? "muted" : "play")
+    status << "audio   " << (muted ? "muted" : "play")
            << " target " << coreStats.audioDelayMs << "ms\n";
     status << "audbuf  q/cap " << coreStats.audioDelayBufferedMs
            << "/" << coreStats.audioDelayQueueCapMs
@@ -3570,29 +4292,105 @@ void EmbeddedAxentSource::UpdateStatsOverlayLocked() const
     status << "\n" << kOverlayDivider << "\n";
     status << "version " << Narrow(NEARCAST_VERSION);
 
-    mediaCore_->setStatsOverlayExtraText(status.str());
+    return status.str();
 }
 
-void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_point now)
+void EmbeddedAxentSource::LogRuntimeStats(std::chrono::steady_clock::time_point now)
 {
+    // Take only stable object pointers and the bridge snapshot while holding
+    // the source mutex.  Shutdown joins the MediaLoop before destroying these
+    // objects, so the pointers remain valid for this worker's collection
+    // phase.  In particular, do not hold mutex_ while renderer/WASAPI or
+    // transport diagnostics acquire their own locks.
+    std::shared_ptr<axent::MediaConsumer> mediaConsumer;
+    axent::MediaSubscriptionPtr mediaSubscription;
+    std::shared_ptr<MediaCore> mediaCore;
+    std::uint64_t sourceEpoch = 0;
+    std::string sessionId;
+    RuntimeStatsSnapshotResult snapshotResult;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        mediaConsumer = mediaConsumer_;
+        mediaSubscription = mediaSubscription_;
+        mediaCore = mediaCore_;
+        sourceEpoch = sourceEpoch_;
+        sessionId = lease_.session_id;
+    }
+
     const auto bridgeStats = bridge_.Stats();
-    const axent::MediaRelayStats relayStats = mediaConsumer_ ? mediaConsumer_->stats() : axent::MediaRelayStats{};
-    const axent::MediaDeliveryStats subscriptionStats =
-        mediaSubscription_ ? mediaSubscription_->stats() : axent::MediaDeliveryStats{};
-    const axent::TransportDiagnostics transport = host_.transport_diagnostics();
+    const auto relayStats = mediaConsumer
+        ? mediaConsumer->stats()
+        : axent::MediaRelayStats{};
+    const auto subscriptionStats = mediaSubscription
+        ? mediaSubscription->stats()
+        : axent::MediaDeliveryStats{};
+    const auto transport = host_.transport_diagnostics();
+    MediaCoreStats coreStats;
+    MediaCoreOptions coreOptions;
+    std::uint32_t videoQueueLimitFrames = 0;
+    bool muted = true;
+    if (mediaCore != nullptr) {
+        coreStats = mediaCore->stats();
+        coreOptions = mediaCore->flowOptions();
+        videoQueueLimitFrames = mediaCore->maxVideoFrames();
+        muted = mediaCore->isMuted();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (sourceEpoch_ != sourceEpoch || lease_.session_id != sessionId ||
+            mediaConsumer_.get() != mediaConsumer.get() ||
+            mediaSubscription_.get() != mediaSubscription.get() || mediaCore_.get() != mediaCore.get()) {
+            return;
+        }
+        snapshotResult = LogRuntimeStatsSnapshotLocked(
+            now,
+            bridgeStats,
+            relayStats,
+            subscriptionStats,
+            transport,
+            coreStats,
+            coreOptions,
+            videoQueueLimitFrames,
+            muted);
+    }
+    // Diagnostics sinks and renderer/UI state are external subsystems.  File
+    // logging can block on I/O just like a renderer stats call can block on a
+    // worker, so both handoffs happen only after releasing mutex_.
+    if (!snapshotResult.terminalEventLogText.empty()) {
+        LogUtf8(snapshotResult.terminalEventLogText);
+    }
+    if (!snapshotResult.runtimeStatsLogText.empty()) {
+        LogUtf8(
+            snapshotResult.runtimeStatsLogText,
+            snapshotResult.runtimeStatsDebug ? Log::LogLevel::Debug : Log::LogLevel::Info,
+            Log::LogCategory::Hid);
+    }
+    if (mediaCore && !snapshotResult.overlayText.empty()) {
+        mediaCore->setStatsOverlayExtraText(std::move(snapshotResult.overlayText));
+    }
+}
+
+EmbeddedAxentSource::RuntimeStatsSnapshotResult
+EmbeddedAxentSource::LogRuntimeStatsSnapshotLocked(
+    std::chrono::steady_clock::time_point now,
+    const AxentMediaBridgeStats& bridgeStats,
+    const axent::MediaRelayStats& relayStats,
+    const axent::MediaDeliveryStats& subscriptionStats,
+    const axent::TransportDiagnostics& transport,
+    const MediaCoreStats& coreStats,
+    const MediaCoreOptions& coreOptions,
+    std::uint32_t videoQueueLimitFrames,
+    bool muted)
+{
+    RuntimeStatsSnapshotResult result;
     const char* deliveryMode = mediaSubscription_ ? "push" : (mediaConsumer_ ? "relay" : "off");
     const char* subscriptionDispatch =
         SubscriptionDispatchName(options_.mediaDeliveryMode, mediaSubscription_ != nullptr);
-    MediaCoreStats coreStats;
-    if (mediaCore_) {
-        coreStats = mediaCore_->stats();
-    }
-    if (coreStats.videoKeyframes != lastObservedKeyFrames_) {
-        lastObservedKeyFrames_ = coreStats.videoKeyframes;
-        lastObservedKeyFrameTime_ = now;
-        hasObservedKeyFrameTime_ = coreStats.videoKeyframes != 0;
-    }
-    MaybeQueueAutoKeyFrameRequestLocked(coreStats, now);
+    // Key-frame requests are now generated by MediaCore's IDR recovery state
+    // machine.  Do not infer a request from queue age/key-frame silence here:
+    // that old heuristic caused duplicate RPCs and made queue span alone a
+    // recovery trigger.
 
     if (!hasLastRuntimeStats_) {
         hasLastRuntimeStats_ = true;
@@ -3605,8 +4403,16 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
         lastTransportDiagnostics_ = transport;
         lastCoreStats_ = coreStats;
         overlayRates_ = {};
-        UpdateStatsOverlayLocked();
-        return;
+        result.overlayText = UpdateStatsOverlaySnapshotLocked(
+            bridgeStats,
+            relayStats,
+            subscriptionStats,
+            transport,
+            coreStats,
+            coreOptions,
+            videoQueueLimitFrames,
+            muted);
+        return result;
     }
 
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3658,7 +4464,7 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
             eventLine << " activeStreamId="
                       << transport.last_media_source_event_active_stream_id;
         }
-        LogUtf8(eventLine.str());
+        result.terminalEventLogText = eventLine.str();
     }
     RecordTransportHealthDeltasLocked(transport, lastTransportDiagnostics_);
     const auto deviceHealth = DeviceHealthLocked();
@@ -3672,7 +4478,15 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
     overlayRates_.coreAudioInPerSec = PerSecond(coreAudioInDelta, elapsedSeconds);
     overlayRates_.coreVideoOutPerSec = PerSecond(coreVideoOutDelta, elapsedSeconds);
     overlayRates_.coreAudioOutPerSec = PerSecond(coreAudioOutDelta, elapsedSeconds);
-    UpdateStatsOverlayLocked();
+    result.overlayText = UpdateStatsOverlaySnapshotLocked(
+        bridgeStats,
+        relayStats,
+        subscriptionStats,
+        transport,
+        coreStats,
+        coreOptions,
+        videoQueueLimitFrames,
+        muted);
 
     const bool hasAnomaly = relayDropDelta != 0 ||
         subscriptionDropDelta != 0 ||
@@ -3711,6 +4525,8 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
              << " hidQueued=" << transport.queued_reports
              << " hidReadReports=" << transport.read_reports
              << " hidWriteReports=" << transport.write_reports
+             << " hidReadBytes=" << transport.read_bytes
+             << " hidWriteBytes=" << transport.write_bytes
               << " hidErrR/W=" << transport.read_errors << "/" << transport.write_errors
               << " hidDroppedReportIds=" << transport.dropped_reports
               << " hidPlugRem/Arr=" << deviceHealth.plugRemovals << "/"
@@ -3723,7 +4539,11 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
               << deviceHealth.writeErrors << "/" << deviceHealth.readTimeouts << "/"
               << deviceHealth.droppedReportIds
               << " hidStreamsV/A/Active=" << transport.active_video_stream_id << "/"
-              << transport.active_audio_stream_id << "/" << transport.active_media_streams
+             << transport.active_audio_stream_id << "/" << transport.active_media_streams
+             << " probeMode=" << axent::session_probe_mode_name(transport.effective_probe_mode)
+             << " probeIntervalMs=" << transport.negotiated_heartbeat_interval_ms
+             << " heartbeatAttempt/Ack/Timeout=" << transport.heartbeat_attempts << "/"
+             << transport.heartbeat_acks << "/" << transport.heartbeat_timeouts
              << " openedStreamsV/A=" << openedVideoStreamId_ << "/" << openedAudioStreamId_
              << " coreRecvV/A=" << coreStats.videoReceived << "/" << coreStats.audioReceived
              << " coreDeliverV/A=" << coreStats.videoDelivered << "/" << coreStats.audioDelivered
@@ -3732,6 +4552,14 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
              << " keyFrames=" << coreStats.videoKeyframes
              << " keyReqAuto/Ctrl/Fail=" << autoKeyFrameRequests_ << "/"
              << controlKeyFrameRequests_ << "/" << keyFrameRequestFailures_
+             << " keyReqPending/Inflight="
+             << (pendingAutoKeyFrameRequest_.has_value() ? "true" : "false") << "/"
+             << (inFlightAutoKeyFrameRequest_.has_value() ? "true" : "false")
+             << " keyReqTimeout/Cancel/Dedupe/Expired="
+             << autoKeyFrameRequestTimeouts_ << "/"
+             << autoKeyFrameRequestCancellations_ << "/"
+             << autoKeyFrameRequestDeduplicated_ << "/"
+             << autoKeyFrameRequestExpired_
              << " keyReqUnsupported=" << (autoKeyFrameUnsupported_ ? "true" : "false")
              << " queueFrames=" << coreStats.currentVideoQueueFrames
              << " queueBytes=" << coreStats.currentVideoQueueBytes
@@ -3765,7 +4593,8 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
         if (!transport.last_error.empty()) {
             line << " hidLastError=" << transport.last_error;
         }
-        LogUtf8(line.str(), level, Log::LogCategory::Hid);
+        result.runtimeStatsLogText = line.str();
+        result.runtimeStatsDebug = options_.debugUi;
         if (!options_.debugUi) {
             nextProductStatsSummary_ = now + kProductStatsSummaryInterval;
         }
@@ -3778,6 +4607,7 @@ void EmbeddedAxentSource::LogRuntimeStatsLocked(std::chrono::steady_clock::time_
     lastSubscriptionStats_ = subscriptionStats;
     lastTransportDiagnostics_ = transport;
     lastCoreStats_ = coreStats;
+    return result;
 }
 
 std::optional<EmbeddedAxentSource::PendingKeyFrameRequest>
@@ -3790,8 +4620,20 @@ EmbeddedAxentSource::BuildKeyFrameRequestLocked(nlohmann::json params, bool auto
     PendingKeyFrameRequest request;
     request.sessionId = lease_.session_id;
     request.streamId = params.value("streamId", openedVideoStreamId_);
+    if (cachedVideoDescriptor_.has_value() &&
+        cachedVideoDescriptor_->key.stream_id == request.streamId) {
+        request.streamGeneration = cachedVideoDescriptor_->key.generation;
+    } else if (deliveredVideoStreamKey_.has_value() &&
+               deliveredVideoStreamKey_->stream_id == request.streamId) {
+        request.streamGeneration = deliveredVideoStreamKey_->generation;
+    }
+    request.sourceEpoch = sourceEpoch_;
     request.reason = params.value("reason", automatic ? "queue-latency" : "manual");
     request.automatic = automatic;
+    request.queuedAt = std::chrono::steady_clock::now();
+    request.expiresAt = automatic
+        ? request.queuedAt + kAutoKeyFrameRequestTtl
+        : std::chrono::steady_clock::time_point{};
     if (request.streamId == 0) {
         return std::nullopt;
     }
@@ -3806,10 +4648,8 @@ nlohmann::json EmbeddedAxentSource::SendKeyFrameRequest(PendingKeyFrameRequest r
     }
     params["streamId"] = request.streamId;
     params["reason"] = request.reason;
-
-    if (request.automatic) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        autoKeyFrameCatchUpPending_ = true;
+    if (request.automatic && request.recoveryId != 0) {
+        params["recoveryId"] = request.recoveryId;
     }
 
     const auto result = host_.call(request.sessionId, "video.requestKeyFrame", params);
@@ -3846,8 +4686,26 @@ void EmbeddedAxentSource::CompleteKeyFrameRequestLocked(const PendingKeyFrameReq
             ++autoKeyFrameRequests_;
         } else {
             ++keyFrameRequestFailures_;
-            autoKeyFrameCatchUpPending_ = false;
-            if (result.status == axent::ControlStatus::NotFound) {
+            autoKeyFrameCatchUpPending_ =
+                pendingAutoKeyFrameRequest_.has_value() ||
+                submittingAutoKeyFrameRequest_.has_value() ||
+                inFlightAutoKeyFrameRequest_.has_value();
+            const auto errorText = result.body.is_object()
+                ? result.body.value("error", std::string{})
+                : std::string{};
+            if (errorText.find("timeout") != std::string::npos) {
+                ++autoKeyFrameRequestTimeouts_;
+            }
+            if (errorText.find("cancel") != std::string::npos) {
+                ++autoKeyFrameRequestCancellations_;
+            }
+            const bool methodUnsupported =
+                result.status == axent::ControlStatus::NotFound ||
+                result.status == axent::ControlStatus::NotSupported ||
+                result.status == axent::ControlStatus::Forbidden ||
+                errorText.find("not supported") != std::string::npos ||
+                errorText.find("method not found") != std::string::npos;
+            if (methodUnsupported) {
                 autoKeyFrameUnsupported_ = true;
             }
             suppressAutoKeyFrameUntil_ =
@@ -3862,59 +4720,237 @@ void EmbeddedAxentSource::CompleteKeyFrameRequestLocked(const PendingKeyFrameReq
     }
 }
 
-void EmbeddedAxentSource::MaybeQueueAutoKeyFrameRequestLocked(
-    const MediaCoreStats& coreStats,
-    std::chrono::steady_clock::time_point now)
+bool EmbeddedAxentSource::QueueAutoKeyFrameRequestLocked(
+    const VideoKeyFrameRequest& request)
 {
     if (!options_.autoKeyframeOnDrop ||
+        stopping_ ||
         autoKeyFrameUnsupported_ ||
-        pendingAutoKeyFrameRequest_.has_value() ||
         !LeaseAcquired(lease_) ||
-        openedVideoStreamId_ == 0 ||
-        coreStats.videoKeyframes == 0 ||
-        coreStats.queueLatencyMs < kAutoKeyFrameQueueLatencyMs) {
-        return;
+        request.streamId == 0) {
+        return false;
     }
 
-    if (coreStats.videoKeyframes != lastObservedKeyFrames_) {
-        lastObservedKeyFrames_ = coreStats.videoKeyframes;
-        lastObservedKeyFrameTime_ = now;
-        hasObservedKeyFrameTime_ = true;
-        return;
-    }
-
-    if (!hasObservedKeyFrameTime_ ||
-        now - lastObservedKeyFrameTime_ < kAutoKeyFrameMinMissingAge) {
-        return;
-    }
-    if (lastAutoKeyFrameRequest_.time_since_epoch().count() != 0 &&
-        now - lastAutoKeyFrameRequest_ < kAutoKeyFrameMinInterval) {
-        return;
-    }
+    const auto now = std::chrono::steady_clock::now();
     if (suppressAutoKeyFrameUntil_.time_since_epoch().count() != 0 &&
         now < suppressAutoKeyFrameUntil_) {
-        return;
+        return false;
+    }
+    if (request.recoveryId != 0 &&
+        (request.recoveryId == lastAutoRecoveryId_ ||
+         (pendingAutoKeyFrameRequest_.has_value() &&
+          pendingAutoKeyFrameRequest_->recoveryId == request.recoveryId) ||
+         (submittingAutoKeyFrameRequest_.has_value() &&
+          submittingAutoKeyFrameRequest_->recoveryId == request.recoveryId) ||
+         (inFlightAutoKeyFrameRequest_.has_value() &&
+          inFlightAutoKeyFrameRequest_->request.recoveryId == request.recoveryId))) {
+        ++autoKeyFrameRequestDeduplicated_;
+        return false;
+    }
+
+    std::uint64_t streamGeneration = 0;
+    if (cachedVideoDescriptor_.has_value() &&
+        cachedVideoDescriptor_->key.stream_id == request.streamId) {
+        streamGeneration = cachedVideoDescriptor_->key.generation;
+    } else if (deliveredVideoStreamKey_.has_value() &&
+               deliveredVideoStreamKey_->stream_id == request.streamId) {
+        streamGeneration = deliveredVideoStreamKey_->generation;
+    }
+    if (streamGeneration == 0) {
+        return false;
     }
 
     pendingAutoKeyFrameRequest_ = PendingKeyFrameRequest{
         lease_.session_id,
-        openedVideoStreamId_,
-        "queue-latency",
+        request.streamId,
+        streamGeneration,
+        sourceEpoch_,
+        request.recoveryId,
+        request.reason.empty() ? std::string("idr-recovery") : request.reason,
         true,
+        now,
+        now + kAutoKeyFrameRequestTtl,
     };
-    lastAutoKeyFrameRequest_ = now;
+    lastAutoRecoveryId_ = request.recoveryId;
+    autoKeyFrameCatchUpPending_ = true;
+    ++autoKeyFrameWakeGeneration_;
+    cv_.notify_all();
+    return true;
 }
 
-void EmbeddedAxentSource::FlushPendingKeyFrameRequest()
+bool EmbeddedAxentSource::KeyFrameRequestMatchesActiveStreamLocked(
+    const PendingKeyFrameRequest& request) const
 {
+    if (stopping_ || !LeaseAcquired(lease_) ||
+        request.sessionId != lease_.session_id ||
+        request.sourceEpoch != sourceEpoch_) {
+        return false;
+    }
+    if (cachedVideoDescriptor_.has_value() &&
+        cachedVideoDescriptor_->key.stream_id == request.streamId) {
+        return request.streamGeneration != 0 &&
+            cachedVideoDescriptor_->key.generation == request.streamGeneration;
+    }
+    if (deliveredVideoStreamKey_.has_value() &&
+        deliveredVideoStreamKey_->stream_id == request.streamId) {
+        return request.streamGeneration != 0 &&
+            deliveredVideoStreamKey_->generation == request.streamGeneration;
+    }
+    return false;
+}
+
+axent::ControlOperationPtr EmbeddedAxentSource::TakeInFlightKeyFrameRequestLocked()
+{
+    if (!inFlightAutoKeyFrameRequest_.has_value()) {
+        return {};
+    }
+    auto operation = std::move(inFlightAutoKeyFrameRequest_->operation);
+    inFlightAutoKeyFrameRequest_.reset();
+    ++autoKeyFrameRequestCancellations_;
+    autoKeyFrameCatchUpPending_ =
+        pendingAutoKeyFrameRequest_.has_value() ||
+        submittingAutoKeyFrameRequest_.has_value();
+    return operation;
+}
+
+void EmbeddedAxentSource::PumpAutoKeyFrameRequest()
+{
+    axent::ControlOperationPtr activeOperation;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (inFlightAutoKeyFrameRequest_.has_value()) {
+            activeOperation = inFlightAutoKeyFrameRequest_->operation;
+        }
+    }
+
+    if (activeOperation) {
+        const auto completed = activeOperation->try_result();
+        if (!completed.has_value()) {
+            return;
+        }
+
+        std::optional<PendingKeyFrameRequest> completedRequest;
+        bool current = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (inFlightAutoKeyFrameRequest_.has_value() &&
+                inFlightAutoKeyFrameRequest_->operation == activeOperation) {
+                completedRequest = inFlightAutoKeyFrameRequest_->request;
+                current = KeyFrameRequestMatchesActiveStreamLocked(*completedRequest);
+                inFlightAutoKeyFrameRequest_.reset();
+                autoKeyFrameCatchUpPending_ = pendingAutoKeyFrameRequest_.has_value();
+                if (current) {
+                    CompleteKeyFrameRequestLocked(*completedRequest, *completed);
+                }
+            }
+        }
+        if (completedRequest.has_value()) {
+            LogUtf8(std::string("Embedded Axent automatic keyframe request ")
+                + (ControlStatusAccepted(completed->status) ? "accepted" : "failed")
+                + " reason=" + completedRequest->reason
+                + " streamId=" + std::to_string(completedRequest->streamId)
+                + " generation=" + std::to_string(completedRequest->streamGeneration)
+                + " recoveryId=" + std::to_string(completedRequest->recoveryId)
+                + " current=" + (current ? "true" : "false")
+                + " controlStatus=" + axent::control_status_name(completed->status));
+        }
+    }
+
     std::optional<PendingKeyFrameRequest> request;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_ || inFlightAutoKeyFrameRequest_.has_value() ||
+            !pendingAutoKeyFrameRequest_.has_value()) {
+            return;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= pendingAutoKeyFrameRequest_->expiresAt) {
+            pendingAutoKeyFrameRequest_.reset();
+            autoKeyFrameCatchUpPending_ = false;
+            ++autoKeyFrameRequestExpired_;
+            return;
+        }
+        if (!KeyFrameRequestMatchesActiveStreamLocked(*pendingAutoKeyFrameRequest_)) {
+            pendingAutoKeyFrameRequest_.reset();
+            autoKeyFrameCatchUpPending_ = false;
+            ++autoKeyFrameRequestCancellations_;
+            return;
+        }
+        if ((lastAutoKeyFrameRequest_.time_since_epoch().count() != 0 &&
+             now - lastAutoKeyFrameRequest_ < kAutoKeyFrameMinInterval) ||
+            (suppressAutoKeyFrameUntil_.time_since_epoch().count() != 0 &&
+             now < suppressAutoKeyFrameUntil_)) {
+            return;
+        }
+
         request = std::move(pendingAutoKeyFrameRequest_);
         pendingAutoKeyFrameRequest_.reset();
+        submittingAutoKeyFrameRequest_ = *request;
+        autoKeyFrameCatchUpPending_ = true;
     }
-    if (request.has_value()) {
-        (void)SendKeyFrameRequest(*request);
+
+    nlohmann::json params{
+        {"streamId", request->streamId},
+        {"reason", request->reason},
+    };
+    if (request->recoveryId != 0) {
+        params["recoveryId"] = request->recoveryId;
+    }
+    auto operation = host_.call_async(
+        request->sessionId,
+        "video.requestKeyFrame",
+        params,
+        axent::ControlCallOptions{kAutoKeyFrameRequestTimeout});
+
+    bool cancelOperation = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto completedNow = std::chrono::steady_clock::now();
+        const bool ownsSubmission = submittingAutoKeyFrameRequest_.has_value() &&
+            submittingAutoKeyFrameRequest_->sessionId == request->sessionId &&
+            submittingAutoKeyFrameRequest_->streamId == request->streamId &&
+            submittingAutoKeyFrameRequest_->streamGeneration == request->streamGeneration &&
+            submittingAutoKeyFrameRequest_->sourceEpoch == request->sourceEpoch &&
+            submittingAutoKeyFrameRequest_->recoveryId == request->recoveryId;
+        if (ownsSubmission) {
+            submittingAutoKeyFrameRequest_.reset();
+        }
+        const bool expired = completedNow >= request->expiresAt;
+        const bool current = ownsSubmission &&
+            KeyFrameRequestMatchesActiveStreamLocked(*request);
+        if (!operation || expired || !current ||
+            inFlightAutoKeyFrameRequest_.has_value()) {
+            cancelOperation = operation != nullptr;
+            autoKeyFrameCatchUpPending_ =
+                pendingAutoKeyFrameRequest_.has_value() ||
+                inFlightAutoKeyFrameRequest_.has_value();
+            if (!operation && current && !expired) {
+                ++keyFrameRequestFailures_;
+                suppressAutoKeyFrameUntil_ =
+                    completedNow + kAutoKeyFrameFailureBackoff;
+            } else if (expired) {
+                ++autoKeyFrameRequestExpired_;
+            } else {
+                ++autoKeyFrameRequestCancellations_;
+            }
+        } else {
+            // The async boundary is now the actual acceptance point.  Start
+            // the inter-request interval only after call_async() has returned;
+            // a caller-side mutex wait must not consume the three-second
+            // budget.
+            lastAutoKeyFrameRequest_ = completedNow;
+            inFlightAutoKeyFrameRequest_ = InFlightKeyFrameRequest{
+                *request,
+                operation,
+                completedNow,
+            };
+            autoKeyFrameCatchUpPending_ = true;
+        }
+        ++autoKeyFrameWakeGeneration_;
+    }
+    if (cancelOperation) {
+        operation->cancel();
     }
 }
 

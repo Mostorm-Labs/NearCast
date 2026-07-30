@@ -94,6 +94,18 @@ nearcast::media::EncodedMediaChunk makeEncodedMediaChunk(const axent::MediaFrame
     stream.key.generation = frame.generation;
     stream.seqId = static_cast<std::uint32_t>(frame.sequence_id);
     stream.cursor = frame.cursor;
+    if (axent::has_flag(frame.flags, axent::MediaFrameFlag::KeyFrame)) {
+        stream.flags |= nearcast::media::EncodedMediaChunkFlag::KeyFrame;
+    }
+    if (axent::has_flag(frame.flags, axent::MediaFrameFlag::Config)) {
+        stream.flags |= nearcast::media::EncodedMediaChunkFlag::Config;
+    }
+    if (axent::has_flag(frame.flags, axent::MediaFrameFlag::Discontinuity)) {
+        stream.flags |= nearcast::media::EncodedMediaChunkFlag::Discontinuity;
+    }
+    if (axent::has_flag(frame.flags, axent::MediaFrameFlag::EndOfFrame)) {
+        stream.flags |= nearcast::media::EncodedMediaChunkFlag::EndOfFrame;
+    }
     stream.data = frame.payload;
     return stream;
 }
@@ -107,22 +119,22 @@ std::optional<AxentMediaPayload> AxentMediaBridge::Convert(const axent::MediaFra
     switch (frame.kind) {
     case axent::MediaKind::Video:
         if (!supportedVideoCodec(frame.codec)) {
-            ++stats_.unsupportedCodecDrops;
+            unsupportedCodecDrops_.fetch_add(1, std::memory_order_relaxed);
             return std::nullopt;
         }
         payload.kind = nearcast::media::EncodedMediaKind::Video;
-        ++stats_.videoFrames;
+        videoFrames_.fetch_add(1, std::memory_order_relaxed);
         break;
     case axent::MediaKind::Audio:
         if (!supportedAudioCodec(frame.codec)) {
-            ++stats_.unsupportedCodecDrops;
+            unsupportedCodecDrops_.fetch_add(1, std::memory_order_relaxed);
             return std::nullopt;
         }
         payload.kind = nearcast::media::EncodedMediaKind::Audio;
-        ++stats_.audioFrames;
+        audioFrames_.fetch_add(1, std::memory_order_relaxed);
         break;
     default:
-        ++stats_.unsupportedKindDrops;
+        unsupportedKindDrops_.fetch_add(1, std::memory_order_relaxed);
         return std::nullopt;
     }
 
@@ -130,21 +142,50 @@ std::optional<AxentMediaPayload> AxentMediaBridge::Convert(const axent::MediaFra
     payload.codec = mediaCodecName(frame.codec);
     payload.deviceId = frame.device_id;
     payload.timestampUs = frame.timestamp_us;
-    payload.keyFrame = axent::has_flag(frame.flags, axent::MediaFrameFlag::KeyFrame);
-    payload.config = axent::has_flag(frame.flags, axent::MediaFrameFlag::Config);
     if (frame.kind == axent::MediaKind::Video && frame.codec == axent::MediaCodec::H264) {
         const auto h264Flags = inspectH264Payload(frame.payload);
-        payload.keyFrame = payload.keyFrame || h264Flags.keyFrame;
-        payload.config = payload.config || h264Flags.config;
+        if (h264Flags.keyFrame) {
+            payload.stream.flags |= nearcast::media::EncodedMediaChunkFlag::KeyFrame;
+        }
+        if (h264Flags.config) {
+            payload.stream.flags |= nearcast::media::EncodedMediaChunkFlag::Config;
+        }
     }
-    payload.discontinuity = axent::has_flag(frame.flags, axent::MediaFrameFlag::Discontinuity);
-    payload.endOfFrame = axent::has_flag(frame.flags, axent::MediaFrameFlag::EndOfFrame);
     return payload;
+}
+
+bool AxentMediaPayload::isKeyFrame() const
+{
+    return nearcast::media::hasFlag(
+        stream.flags, nearcast::media::EncodedMediaChunkFlag::KeyFrame);
+}
+
+bool AxentMediaPayload::isConfig() const
+{
+    return nearcast::media::hasFlag(
+        stream.flags, nearcast::media::EncodedMediaChunkFlag::Config);
+}
+
+bool AxentMediaPayload::isDiscontinuous() const
+{
+    return nearcast::media::hasFlag(
+        stream.flags, nearcast::media::EncodedMediaChunkFlag::Discontinuity);
+}
+
+bool AxentMediaPayload::isEndOfFrame() const
+{
+    return nearcast::media::hasFlag(
+        stream.flags, nearcast::media::EncodedMediaChunkFlag::EndOfFrame);
 }
 
 AxentMediaBridgeStats AxentMediaBridge::Stats() const
 {
-    return stats_;
+    return {
+        videoFrames_.load(std::memory_order_relaxed),
+        audioFrames_.load(std::memory_order_relaxed),
+        unsupportedKindDrops_.load(std::memory_order_relaxed),
+        unsupportedCodecDrops_.load(std::memory_order_relaxed),
+    };
 }
 
 } // namespace nearcast::sources

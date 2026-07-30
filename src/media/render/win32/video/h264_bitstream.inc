@@ -355,6 +355,40 @@ H264AccessUnit inspectH264AccessUnit(const Bytes& bytes) {
     return unit;
 }
 
+// Return only the codec parameter-set NAL units from an Annex-B access unit.
+// Keeping SPS/PPS separate from the last complete AU is important during an
+// in-place MFT flush: prepending a whole previous AU could replay an old VCL
+// picture and corrupt the reference chain.  The returned bytes preserve the
+// original start-code form and ordering, and are empty when no SPS/PPS is
+// present.
+Bytes extractH264CodecConfig(const Bytes& bytes) {
+    Bytes config;
+    const auto starts = [&bytes]() {
+        std::vector<std::pair<std::size_t, std::size_t>> result;
+        std::size_t offset = 0;
+        while (auto start = findStartCode(bytes, offset)) {
+            result.push_back(*start);
+            offset = start->first + start->second;
+        }
+        return result;
+    }();
+    for (std::size_t index = 0; index < starts.size(); ++index) {
+        const auto nalStart = starts[index].first + starts[index].second;
+        const auto nalEnd = index + 1 < starts.size() ? starts[index + 1].first : bytes.size();
+        if (nalStart >= nalEnd || nalEnd > bytes.size()) {
+            continue;
+        }
+        const auto nalType = static_cast<Byte>(bytes[nalStart] & 0x1FU);
+        if (nalType != 7 && nalType != 8) {
+            continue;
+        }
+        config.insert(config.end(),
+                      bytes.begin() + static_cast<std::ptrdiff_t>(starts[index].first),
+                      bytes.begin() + static_cast<std::ptrdiff_t>(nalEnd));
+    }
+    return config;
+}
+
 class H264AccessUnitAssembler {
 public:
     void reset() {
@@ -366,9 +400,13 @@ public:
         _currentNalCount = 0;
     }
 
-    std::vector<H264AccessUnit> pushChunk(const Bytes& chunk) {
+    std::vector<H264AccessUnit> pushChunk(const Bytes& chunk,
+                                          bool endOfAccessUnit = false) {
         std::vector<H264AccessUnit> units;
         if (chunk.empty()) {
+            if (endOfAccessUnit) {
+                flushCurrent(&units);
+            }
             return units;
         }
 
@@ -376,6 +414,25 @@ public:
         discardBeforeFirstStartCode();
 
         const auto starts = startCodes();
+        if (starts.empty()) {
+            trimIfHopeless();
+            return units;
+        }
+
+        if (endOfAccessUnit) {
+            // EOF makes the final NAL boundary explicit.  Without this path
+            // the assembler had to wait for the first NAL of the next frame,
+            // adding one frame of latency (and losing the final frame when a
+            // stream stopped).
+            for (std::size_t i = 0; i < starts.size(); ++i) {
+                const auto nalEnd = i + 1 < starts.size() ? starts[i + 1].first : _buffer.size();
+                appendCompleteNal(starts[i].first, starts[i].second, nalEnd, &units);
+            }
+            _buffer.clear();
+            flushCurrent(&units);
+            return units;
+        }
+
         if (starts.size() < 2) {
             trimIfHopeless();
             return units;

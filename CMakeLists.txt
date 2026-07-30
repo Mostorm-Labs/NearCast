@@ -36,6 +36,45 @@ if(NOT NEARCAST_VERSION)
     set(NEARCAST_VERSION "unknown")
 endif()
 
+# Keep the dependency provenance visible in the product diagnostics.  These
+# are build-time gitlink revisions, not runtime dependencies on git or on the
+# lower-layer headers.  A source archive or an uninitialized submodule falls
+# back to "unknown" and remains buildable.
+execute_process(
+    COMMAND git rev-parse --short=12 HEAD
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/third_party/uxplay
+    OUTPUT_VARIABLE NEARCAST_UXPLAY_GIT_SHA
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+if(NOT NEARCAST_UXPLAY_GIT_SHA)
+    set(NEARCAST_UXPLAY_GIT_SHA "unknown")
+endif()
+
+execute_process(
+    COMMAND git rev-parse --short=12 HEAD
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/third_party/axent
+    OUTPUT_VARIABLE NEARCAST_AXENT_GIT_SHA
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+if(NOT NEARCAST_AXENT_GIT_SHA)
+    set(NEARCAST_AXENT_GIT_SHA "unknown")
+endif()
+
+execute_process(
+    COMMAND git rev-parse --short=12 HEAD
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/third_party/axent/third_party/axtp-cpp-runtime
+    OUTPUT_VARIABLE NEARCAST_AXTP_RUNTIME_GIT_SHA
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+if(NOT NEARCAST_AXTP_RUNTIME_GIT_SHA)
+    set(NEARCAST_AXTP_RUNTIME_GIT_SHA "unknown")
+endif()
+
+message(STATUS "NearCast dependency commits: uxplay=${NEARCAST_UXPLAY_GIT_SHA}, axent=${NEARCAST_AXENT_GIT_SHA}, runtime=${NEARCAST_AXTP_RUNTIME_GIT_SHA}")
+
 set(NEARCAST_VERSION_MAJOR 0)
 set(NEARCAST_VERSION_MINOR 1)
 set(NEARCAST_VERSION_PATCH 0)
@@ -399,6 +438,9 @@ target_compile_definitions(nearcast PRIVATE
     NEARCAST_VERSION=L"${NEARCAST_VERSION}"
     NEARCAST_GIT_SHA=L"${NEARCAST_GIT_SHA}"
     NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}"
+    NEARCAST_UXPLAY_GIT_SHA=L"${NEARCAST_UXPLAY_GIT_SHA}"
+    NEARCAST_AXENT_GIT_SHA=L"${NEARCAST_AXENT_GIT_SHA}"
+    NEARCAST_AXTP_RUNTIME_GIT_SHA=L"${NEARCAST_AXTP_RUNTIME_GIT_SHA}"
 )
 
 target_include_directories(nearcast PRIVATE

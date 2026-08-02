@@ -1,4 +1,5 @@
 #include "media/render/win32/MediaRenderHost.h"
+#include "media/gstreamer/GStreamerAvBackend.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -15,6 +16,7 @@
 #include <d3d10_1.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#include <dxgi1_4.h>
 #include <gdiplus.h>
 #include <ksmedia.h>
 #include <mfapi.h>

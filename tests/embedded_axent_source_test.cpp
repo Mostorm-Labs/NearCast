@@ -11,6 +11,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -52,6 +53,28 @@ bool waitForActiveSource(CastSourceCoordinator& coordinator,
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     for (;;) {
         if (coordinator.ActiveSource() == expected) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+bool waitForRebuiltMediaPath(nearcast::sources::EmbeddedAxentSource& source,
+                             std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto flow = source.FlowControlState();
+        const auto status = source.StatusSnapshot(false);
+        if (flow.value("hidDisconnectCleanups", std::uint64_t{0}) >= 1 &&
+            flow.value("hidReconnects", std::uint64_t{0}) >= 1 &&
+            flow.value("mediaLease", false) &&
+            flow.value("mediaLifecycleGateAvailable", false) &&
+            status.at("backend").value("connected", false) &&
+            status.at("backend").value("hostRunning", false)) {
             return true;
         }
         if (std::chrono::steady_clock::now() >= deadline) {
@@ -493,6 +516,47 @@ int main()
     hostOptions.enable_axtp_adapter = false;
 
     nearcast::sources::EmbeddedAxentSource source(hostOptions);
+
+    // The lifecycle descriptor is the authoritative source contract.  Keep a
+    // direct regression assertion on the NearCast mapping seam so a newly
+    // added AXTP field cannot silently disappear before MediaCore/GStreamer
+    // sees it.
+    nearcast::sources::AxentMediaPayload descriptorPayload;
+    descriptorPayload.kind = nearcast::media::EncodedMediaKind::Video;
+    descriptorPayload.stream.key.sessionId = "test-session";
+    descriptorPayload.stream.key.streamId = 7;
+    descriptorPayload.stream.key.generation = 3;
+    descriptorPayload.codec = "h264";
+    descriptorPayload.deviceId = "payload-device";
+    axent::MediaStreamDescriptor lifecycleDescriptor;
+    lifecycleDescriptor.key.session_id = "test-session";
+    lifecycleDescriptor.key.stream_id = 7;
+    lifecycleDescriptor.key.generation = 3;
+    lifecycleDescriptor.kind = axent::MediaKind::Video;
+    lifecycleDescriptor.codec = axent::MediaCodec::H264;
+    lifecycleDescriptor.device_id = "descriptor-device";
+    lifecycleDescriptor.source = "wireless_cast_video";
+    lifecycleDescriptor.stream_profile = "media.video";
+    lifecycleDescriptor.cursor_unit = "timestampUs";
+    lifecycleDescriptor.width = 1920;
+    lifecycleDescriptor.height = 1080;
+    lifecycleDescriptor.frame_rate = 30;
+    const auto mappedDescriptor = source.MakeEncodedMediaDescriptorForTest(
+        descriptorPayload, lifecycleDescriptor);
+    if (mappedDescriptor.frameRate != 30 ||
+        mappedDescriptor.deviceId != "descriptor-device" ||
+        mappedDescriptor.width != 1920 || mappedDescriptor.height != 1080) {
+        return fail("lifecycle descriptor frame_rate and video fields should reach EncodedMediaDescriptor");
+    }
+    auto mismatchedLifecycleDescriptor = lifecycleDescriptor;
+    mismatchedLifecycleDescriptor.key.generation = 4;
+    const auto unmappedDescriptor = source.MakeEncodedMediaDescriptorForTest(
+        descriptorPayload, mismatchedLifecycleDescriptor);
+    if (unmappedDescriptor.frameRate != 0 ||
+        unmappedDescriptor.deviceId != "payload-device") {
+        return fail("a stale lifecycle descriptor must not override payload metadata");
+    }
+
     std::mutex payloadMutex;
     std::vector<nearcast::sources::AxentMediaPayload> payloads;
     source.SetMediaPayloadSinkForTest(
@@ -1560,6 +1624,94 @@ int main()
         }
     }
     recoverySource.Shutdown();
+
+    // A playback-time backend fatal must not be collapsed into the UI's
+    // logical End Session latch.  It releases the physical Axent lease and
+    // MediaCore, then creates a fresh lease/MediaCore/backend on the media
+    // loop.  RenderBackend::None keeps this lifecycle test independent from
+    // an installed MF or GStreamer runtime.
+    HidAppOptions backendFatalOptions = lifecycleOptions;
+    backendFatalOptions.renderBackend = nearcast::media::RenderBackend::None;
+    backendFatalOptions.enableVideo = false;
+    backendFatalOptions.enableAudio = false;
+    nearcast::sources::EmbeddedAxentSource backendFatalSource(hostOptions);
+    if (FAILED(backendFatalSource.Initialize(backendFatalOptions))) {
+        return fail("backend-fatal session source should initialize");
+    }
+    if (!backendFatalSource.RequestRendererBackendFatalForTest()) {
+        return fail("backend-fatal test should arm a live MediaCore request");
+    }
+    const bool backendFatalCleaned = waitForFlowCounter(
+        backendFatalSource, "hidDisconnectCleanups", 1, 3000ms);
+    const bool backendFatalReconnected = waitForFlowCounter(
+        backendFatalSource, "hidReconnects", 1, 3000ms);
+    const bool backendFatalSessionReplaced = waitForRebuiltMediaPath(
+        backendFatalSource, 3000ms);
+    if (!backendFatalCleaned || !backendFatalReconnected ||
+        !backendFatalSessionReplaced) {
+        const auto failedFlow = backendFatalSource.FlowControlState();
+        const auto failedStatus = backendFatalSource.StatusSnapshot(false);
+        std::cerr << "backend fatal restart state cleaned=" << backendFatalCleaned
+                  << " reconnected=" << backendFatalReconnected
+                  << " sessionReplaced=" << backendFatalSessionReplaced
+                  << " disconnects="
+                  << failedFlow.value("hidDisconnectCleanups", std::uint64_t{0})
+                  << " reconnects="
+                  << failedFlow.value("hidReconnects", std::uint64_t{0})
+                  << " mediaLease=" << failedFlow.value("mediaLease", false)
+                  << " lifecycleGate="
+                  << failedFlow.value("mediaLifecycleGateAvailable", false)
+                  << " hostRunning="
+                  << failedStatus.at("backend").value("hostRunning", false)
+                  << " lastReason="
+                  << failedFlow.value("hidLastDeviceReason", std::string{}) << '\n';
+        return fail("backend fatal should release and rebuild the physical media session");
+    }
+    const auto backendFatalFlow = backendFatalSource.FlowControlState();
+    if (backendFatalFlow.at("productStopLatched") != false ||
+        backendFatalFlow.at("mediaLease") != true ||
+        backendFatalFlow.at("hidLastDeviceReason") != "renderer-fatal" ||
+        backendFatalFlow.at("configuredRenderBackend") != "none" ||
+        backendFatalFlow.at("effectiveRenderBackend") != "none") {
+        return fail("backend-fatal restart should preserve UI latch semantics and rebuild backend state");
+    }
+    backendFatalSource.Shutdown();
+
+    // A Gst playback fatal must make the replacement physical session start
+    // directly on MF.  The configured value remains Gst for product
+    // diagnostics, and the replacement must remain stable instead of
+    // repeatedly probing the failed pipeline on each reconnect turn.  Audio
+    // and video are disabled so this policy test does not depend on installed
+    // decoder/sink features; a build-disabled Gst start follows the same
+    // startup fallback path before the injected playback-fatal request.
+    HidAppOptions gstFatalFallbackOptions = lifecycleOptions;
+    gstFatalFallbackOptions.renderBackend =
+        nearcast::media::RenderBackend::GstreamerD3d11;
+    gstFatalFallbackOptions.enableVideo = false;
+    gstFatalFallbackOptions.enableAudio = false;
+    nearcast::sources::EmbeddedAxentSource gstFatalFallbackSource(hostOptions);
+    if (FAILED(gstFatalFallbackSource.Initialize(gstFatalFallbackOptions))) {
+        return fail("Gst playback-fatal fallback source should initialize");
+    }
+    if (!gstFatalFallbackSource.RequestRendererBackendFatalForTest()) {
+        return fail("Gst playback-fatal fallback test should arm the renderer request");
+    }
+    if (!waitForRebuiltMediaPath(gstFatalFallbackSource, 3000ms)) {
+        return fail("Gst playback fatal should rebuild the physical media path on MF");
+    }
+    const auto gstFatalFallbackFlow = gstFatalFallbackSource.FlowControlState();
+    if (gstFatalFallbackFlow.at("configuredRenderBackend") != "gstreamer-d3d11" ||
+        gstFatalFallbackFlow.at("effectiveRenderBackend") != "mf-d3d11" ||
+        gstFatalFallbackFlow.at("fallbackReason") != "gstreamer-playback-fatal" ||
+        gstFatalFallbackFlow.at("fallbackCount") != 1 ||
+        gstFatalFallbackFlow.at("fallbackEpoch") != 1) {
+        return fail("replacement session should preserve Gst configuration and report MF fallback");
+    }
+    if (!flowCounterRemains(
+            gstFatalFallbackSource, "hidReconnects", 1, 300ms)) {
+        return fail("replacement MF session should not enter a Gst reconnect storm");
+    }
+    gstFatalFallbackSource.Shutdown();
 
     CastSourceCoordinator hotplugCoordinator;
     hotplugCoordinator.SetPrivacyMode(CastPrivacyMode::Product);

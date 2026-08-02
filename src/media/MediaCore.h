@@ -60,6 +60,13 @@ struct MediaCoreTestHooks {
     std::function<bool(const nearcast::media::EncodedMediaChunk&)> deliverVideo;
     std::function<void(const nearcast::media::EncodedMediaChunk&)> deliverAudio;
     std::function<nearcast::media::AudioPlaybackClockStats()> audioPlaybackClockStats;
+    // New tests can exercise the backend-neutral result contract directly.
+    // Keep it after the legacy fields so positional characterization-hook
+    // initializers remain source-compatible.
+    std::function<nearcast::media::SubmitResult(
+        const nearcast::media::EncodedMediaChunk&)> submitVideo;
+    std::function<nearcast::media::SubmitResult(
+        const nearcast::media::EncodedMediaChunk&)> submitAudio;
 };
 #endif
 
@@ -71,6 +78,74 @@ struct MediaTimingPercentiles {
 };
 
 struct MediaCoreStats {
+    std::string configuredRenderBackend;
+    std::string effectiveRenderBackend;
+    std::string fallbackReason;
+    std::uint64_t fallbackCount = 0;
+    std::uint64_t fallbackEpoch = 0;
+    std::string pipelineState;
+    std::string pipelineCaps;
+    std::string pipelineMemoryType;
+    std::string pipelineGpuAdapter;
+    std::int64_t pipelineGpuAdapterLuid = 0;
+    std::uint64_t gpuMemoryBudgetBytes = 0;
+    std::uint64_t gpuMemoryUsageBytes = 0;
+    std::string deviceRemovedReason;
+    std::string gstreamerVersion;
+    std::uint64_t appsrcBackpressure = 0;
+    std::uint64_t backendSubmitted = 0;
+    std::uint64_t backendDecoded = 0;
+    std::uint64_t rendered = 0;
+    std::uint64_t dropped = 0;
+    std::uint64_t backendVideoInput = 0;
+    std::uint64_t backendVideoSubmitted = 0;
+    std::uint64_t backendVideoDecoded = 0;
+    std::uint64_t backendVideoSink = 0;
+    std::uint64_t backendVideoCorrelatedPresented = 0;
+    std::uint64_t backendVideoPresented = 0;
+    std::uint64_t backendVideoRateIn = 0;
+    std::uint64_t backendVideoRateOut = 0;
+    std::uint64_t backendVideoRateDropped = 0;
+    std::uint64_t backendVideoSinkRendered = 0;
+    std::uint64_t backendVideoSinkDropped = 0;
+    std::uint64_t backendVideoCorrelationDropped = 0;
+    std::uint64_t backendVideoInputKeyframes = 0;
+    std::uint64_t backendVideoSubmittedKeyframes = 0;
+    std::uint64_t backendVideoDecodedKeyframes = 0;
+    std::uint64_t backendVideoSinkKeyframes = 0;
+    std::uint64_t backendVideoPresentedKeyframes = 0;
+    std::uint64_t backendVideoRateKeyframeIn = 0;
+    std::uint64_t backendVideoRateKeyframeOut = 0;
+    std::uint64_t backendVideoRateKeyframeDropped = 0;
+    std::uint64_t backendVideoTimestampClamps = 0;
+    std::uint64_t backendVideoUnsafeDiscontinuities = 0;
+    double inputFps = 0.0;
+    double submitFps = 0.0;
+    double decodeFps = 0.0;
+    double sinkFps = 0.0;
+    double correlatedRenderFps = 0.0;
+    double renderFps = 0.0;
+    bool backendVideoRatesValid = false;
+    std::uint64_t qos = 0;
+    std::uint64_t backendQueuedBuffers = 0;
+    std::uint64_t backendQueuedBytes = 0;
+    std::uint64_t videoAppsrcLevelBuffers = 0;
+    std::uint64_t videoAppsrcLevelBytes = 0;
+    std::uint64_t audioAppsrcLevelBuffers = 0;
+    std::uint64_t audioAppsrcLevelBytes = 0;
+    std::uint64_t pendingTimestampDepth = 0;
+    std::uint64_t presentReadyDepth = 0;
+    std::uint64_t lastBackendVideoSourceTimestampUs = 0;
+    std::uint64_t lastBackendVideoPtsNs = 0;
+    std::uint64_t lastBackendVideoDurationNs = 0;
+    std::uint64_t lastBackendSinkPtsNs = 0;
+    std::uint64_t lastBackendPresentedPtsNs = 0;
+    std::uint64_t pipelineRunningTimeNs = 0;
+    std::int64_t videoPtsAheadNs = 0;
+    std::int64_t sinkPtsAheadNs = 0;
+    std::uint64_t sourceToSubmitMs = 0;
+    std::uint64_t submitToDecodeMs = 0;
+    std::uint64_t decodeToPresentMs = 0;
     std::uint64_t videoReceived = 0;
     std::uint64_t audioReceived = 0;
     std::uint64_t videoDelivered = 0;
@@ -163,6 +238,7 @@ struct MediaCoreStats {
     std::uint64_t videoSequenceGaps = 0;
     std::uint64_t videoSequenceDrops = 0;
     std::uint64_t explicitDiscontinuities = 0;
+    std::uint64_t videoTimestampDiscontinuities = 0;
     std::uint64_t eofCompletedFrames = 0;
     std::uint64_t recoveryRequests = 0;
     std::uint64_t recoveries = 0;
@@ -181,6 +257,10 @@ struct MediaCoreStats {
     std::uint64_t presentBusyDrops = 0;
     bool codecApiLowLatencyEnabled = false;
     bool mfLowLatencyEnabled = false;
+    // Wall-clock residence time of the AU currently at the front of the
+    // encoded-video queue.  This is intentionally independent from both
+    // media-clock lateness and the cursor span covered by the queue.
+    std::uint64_t frontQueueAgeMs = 0;
 };
 
 struct MediaCoreOptions {
@@ -219,6 +299,7 @@ public:
     bool isMuted() const;
     bool toggleMuted();
     bool consumeStopCastingRequested();
+    bool consumeBackendFatalRequested();
     bool consumeEndSessionRequested();
     bool consumeOpenStreamsRequested();
     bool ensureRendererRunning();
@@ -237,6 +318,7 @@ public:
         std::function<void(const VideoKeyFrameRequest&)> handler);
 #ifdef NEARCAST_MEDIA_CORE_TESTING
     void setTestHooks(MediaCoreTestHooks hooks);
+    void requestBackendFatalForTest();
 #endif
     // Compatibility entry point for existing control paths. New recovery is
     // state-machine driven and treats this as an explicit soft request.
@@ -245,6 +327,11 @@ public:
     void openStream(const nearcast::media::EncodedMediaDescriptor& info);
     void pushFrame(nearcast::media::EncodedMediaKind kind,
                    const nearcast::media::EncodedMediaChunk& stream);
+    void closeStream(nearcast::media::EncodedMediaKind kind,
+                     const nearcast::media::EncodedStreamKey& streamKey);
+    // Compatibility shim for legacy control/tests which only know the stream
+    // id. Production lifecycle paths must use the complete key above so a
+    // delayed Close cannot terminate a reused id's newer generation.
     void closeStream(nearcast::media::EncodedMediaKind kind, std::uint32_t streamId);
 
 private:

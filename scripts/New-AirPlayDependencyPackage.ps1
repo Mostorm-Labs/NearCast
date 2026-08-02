@@ -59,6 +59,90 @@ function Copy-FileIfExists {
     }
 }
 
+function Test-PathWithinDirectory {
+    param(
+        [string]$Path,
+        [string]$Directory
+    )
+
+    $resolvedPath = (Resolve-Path -LiteralPath $Path).ProviderPath
+    $resolvedDirectory = (Resolve-Path -LiteralPath $Directory).ProviderPath.TrimEnd('\', '/')
+    $prefix = $resolvedDirectory + [System.IO.Path]::DirectorySeparatorChar
+    return $resolvedPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-PeMachine {
+    param([string]$Path)
+
+    $stream = [System.IO.File]::OpenRead($Path)
+    $reader = New-Object System.IO.BinaryReader($stream)
+    try {
+        if ($reader.ReadUInt16() -ne 0x5A4D) {
+            return 0
+        }
+        $stream.Position = 0x3C
+        $peOffset = $reader.ReadInt32()
+        if ($peOffset -le 0 -or $peOffset -gt ($stream.Length - 6)) {
+            return 0
+        }
+        $stream.Position = $peOffset
+        if ($reader.ReadUInt32() -ne 0x00004550) {
+            return 0
+        }
+        return $reader.ReadUInt16()
+    } finally {
+        $reader.Dispose()
+        $stream.Dispose()
+    }
+}
+
+function Assert-X64PeFile {
+    param(
+        [string]$Path,
+        [string]$Description
+    )
+
+    $machine = Get-PeMachine -Path $Path
+    if ($machine -ne 0x8664) {
+        throw ("{0} is not an x64 PE file (machine=0x{1:X4}): {2}" -f `
+            $Description, $machine, $Path)
+    }
+}
+
+function Invoke-CapturedProcess {
+    param(
+        [string]$FilePath,
+        [string[]]$Arguments
+    )
+
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $FilePath
+    $startInfo.Arguments = (@($Arguments | ForEach-Object {
+        '"' + $_.Replace('"', '\"') + '"'
+    }) -join ' ')
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    try {
+        if (-not $process.Start()) {
+            throw "Failed to start process: $FilePath"
+        }
+        $stdout = $process.StandardOutput.ReadToEnd()
+        $stderr = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Output = @($stdout -split "`r?`n")
+            ErrorOutput = $stderr.Trim()
+        }
+    } finally {
+        $process.Dispose()
+    }
+}
+
 function Get-BonjourInstallerFiles {
     param(
         [string]$Root,
@@ -117,41 +201,123 @@ function Expand-BonjourSetupExe {
 function Get-GStreamerPluginFiles {
     param(
         [string]$Root,
-        [string[]]$Features
+        [string[]]$Features,
+        [switch]$AllowMissing
     )
 
+    $Root = (Resolve-Path -LiteralPath $Root).ProviderPath
     $inspect = Join-Path $Root "bin\gst-inspect-1.0.exe"
+    $pluginDirectory = Join-Path $Root "lib\gstreamer-1.0"
     if (-not (Test-Path -LiteralPath $inspect -PathType Leaf)) {
-        Write-Warning "gst-inspect-1.0.exe was not found. Falling back to plugin filename heuristics."
-        return @()
+        throw "gst-inspect-1.0.exe was not found under the selected GStreamer root: $Root"
     }
+    Assert-X64PeFile -Path $inspect -Description "GStreamer inspector"
 
-    $oldPath = $env:PATH
-    $oldPluginPath = $env:GST_PLUGIN_PATH
-    $oldPluginSystemPath = $env:GST_PLUGIN_SYSTEM_PATH_1_0
+    $environmentNames = @(
+        "PATH",
+        "GST_PLUGIN_PATH",
+        "GST_PLUGIN_PATH_1_0",
+        "GST_PLUGIN_SYSTEM_PATH",
+        "GST_PLUGIN_SYSTEM_PATH_1_0",
+        "GST_PLUGIN_SCANNER",
+        "GST_PLUGIN_SCANNER_1_0",
+        "GST_REGISTRY",
+        "GST_REGISTRY_1_0"
+    )
+    $oldEnvironment = @{}
+    foreach ($name in $environmentNames) {
+        $oldEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+    }
+    $probeRegistry = Join-Path ([System.IO.Path]::GetTempPath()) `
+        ("nearcast-airplay-gst-probe-{0}.bin" -f [guid]::NewGuid().ToString("N"))
     try {
-        $env:PATH = "{0};{1}" -f (Join-Path $Root "bin"), $env:PATH
-        $env:GST_PLUGIN_PATH = Join-Path $Root "lib\gstreamer-1.0"
-        $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $env:GST_PLUGIN_PATH
+        $isolatedPath = @(
+            (Join-Path $Root "bin"),
+            (Join-Path $env:SystemRoot "System32"),
+            $env:SystemRoot
+        ) -join ";"
+        [Environment]::SetEnvironmentVariable("PATH", $isolatedPath, "Process")
+        foreach ($name in @("GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0",
+                            "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0")) {
+            [Environment]::SetEnvironmentVariable($name, $pluginDirectory, "Process")
+        }
+        $scanner = Join-Path $Root "libexec\gstreamer-1.0\gst-plugin-scanner.exe"
+        if (-not (Test-Path -LiteralPath $scanner -PathType Leaf)) {
+            throw "GStreamer plugin scanner was not found: $scanner"
+        }
+        Assert-X64PeFile -Path $scanner -Description "GStreamer plugin scanner"
+        foreach ($name in @("GST_PLUGIN_SCANNER", "GST_PLUGIN_SCANNER_1_0")) {
+            [Environment]::SetEnvironmentVariable($name, $scanner, "Process")
+        }
+        foreach ($name in @("GST_REGISTRY", "GST_REGISTRY_1_0")) {
+            [Environment]::SetEnvironmentVariable($name, $probeRegistry, "Process")
+        }
 
         $files = New-Object System.Collections.Generic.List[string]
         foreach ($feature in $Features) {
-            $output = & $inspect $feature 2>$null
+            $probe = Invoke-CapturedProcess -FilePath $inspect -Arguments @($feature)
+            $output = $probe.Output
+            $inspectExitCode = $probe.ExitCode
             $filenameLine = $output | Where-Object { $_ -match '^\s*Filename\s+(.+)$' } | Select-Object -First 1
-            if ($filenameLine -and $filenameLine -match '^\s*Filename\s+(.+)$') {
+            if ($inspectExitCode -eq 0 -and $filenameLine -and
+                    $filenameLine -match '^\s*Filename\s+(.+)$') {
                 $file = $Matches[1].Trim()
-                if ((Test-Path -LiteralPath $file -PathType Leaf) -and -not $files.Contains($file)) {
+                if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+                    throw "GStreamer feature '$feature' registered a missing plugin file: $file"
+                }
+                if (-not (Test-PathWithinDirectory -Path $file -Directory $pluginDirectory)) {
+                    throw "GStreamer feature '$feature' resolved outside the selected runtime: $file"
+                }
+                Assert-X64PeFile -Path $file -Description "GStreamer plugin for '$feature'"
+                if (-not $files.Contains($file)) {
                     $files.Add($file)
                 }
             } else {
-                Write-Warning "GStreamer feature was not found by gst-inspect: $feature"
+                if ($AllowMissing) {
+                    Write-Warning "Optional GStreamer feature was not found by gst-inspect: $feature"
+                } else {
+                    throw "Required GStreamer feature was not found by gst-inspect: $feature"
+                }
             }
         }
         return $files.ToArray()
     } finally {
+        foreach ($name in $environmentNames) {
+            [Environment]::SetEnvironmentVariable(
+                $name,
+                $oldEnvironment[$name],
+                "Process")
+        }
+        if (Test-Path -LiteralPath $probeRegistry -PathType Leaf) {
+            Remove-Item -LiteralPath $probeRegistry -Force
+        }
+    }
+}
+
+function Get-GStreamerVersion {
+    param([string]$Root)
+
+    $inspect = Join-Path $Root "bin\gst-inspect-1.0.exe"
+    Assert-X64PeFile -Path $inspect -Description "GStreamer inspector"
+    $oldPath = $env:PATH
+    try {
+        $env:PATH = @(
+            (Join-Path $Root "bin"),
+            (Join-Path $env:SystemRoot "System32"),
+            $env:SystemRoot
+        ) -join ";"
+        $probe = Invoke-CapturedProcess -FilePath $inspect -Arguments @("--version")
+        if ($probe.ExitCode -ne 0) {
+            throw "gst-inspect-1.0 --version failed with exit code $($probe.ExitCode): $($probe.ErrorOutput)"
+        }
+        foreach ($line in $probe.Output) {
+            if ($line -match '^gst-inspect-1\.0 version\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)') {
+                return $Matches[1]
+            }
+        }
+        throw "Could not parse the GStreamer version from gst-inspect-1.0 --version."
+    } finally {
         $env:PATH = $oldPath
-        $env:GST_PLUGIN_PATH = $oldPluginPath
-        $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $oldPluginSystemPath
     }
 }
 
@@ -172,6 +338,52 @@ $gstreamer = Get-FirstExistingDirectory -Candidates @(
 if ([string]::IsNullOrWhiteSpace($gstreamer) -or -not (Test-Path -LiteralPath (Join-Path $gstreamer "lib\pkgconfig\gstreamer-1.0.pc") -PathType Leaf)) {
     throw "GStreamer MSVC x64 SDK root was not found or is missing lib\pkgconfig\gstreamer-1.0.pc."
 }
+$gstreamerScanner = Join-Path $gstreamer "libexec\gstreamer-1.0\gst-plugin-scanner.exe"
+if (-not (Test-Path -LiteralPath $gstreamerScanner -PathType Leaf)) {
+    throw "GStreamer plugin scanner was not found: $gstreamerScanner"
+}
+$gstreamerVersion = Get-GStreamerVersion -Root $gstreamer
+if ([version]$gstreamerVersion -lt [version]"1.22") {
+    throw "GStreamer 1.22 or newer is required; found $gstreamerVersion."
+}
+
+$requiredGStreamerFeatures = @(
+    "appsrc",
+    "queue",
+    "capsfilter",
+    "playbin",
+    "h264parse",
+    "d3d11h264dec",
+    "d3d11videosink",
+    "d3d11convert",
+    "videoconvert",
+    "videorate",
+    "aacparse",
+    "avdec_aac",
+    "audioconvert",
+    "audioresample",
+    "volume",
+    "level",
+    "autoaudiosink",
+    "wasapisink",
+    "fakesrc",
+    "fakesink"
+)
+$optionalGStreamerFeatures = @(
+    "identity",
+    "videoscale",
+    "avdec_alac",
+    "wasapi2sink",
+    "directsoundsink"
+)
+$requiredPluginFiles = @(Get-GStreamerPluginFiles `
+    -Root $gstreamer `
+    -Features $requiredGStreamerFeatures)
+$optionalPluginFiles = @(Get-GStreamerPluginFiles `
+    -Root $gstreamer `
+    -Features $optionalGStreamerFeatures `
+    -AllowMissing)
+$resolvedPluginFiles = @($requiredPluginFiles + $optionalPluginFiles | Sort-Object -Unique)
 
 $vcpkg = Get-FirstExistingDirectory -Candidates @(
     $VcpkgRoot,
@@ -270,41 +482,29 @@ try {
     if ($copyAllGStreamerPlugins) {
         Copy-DirectoryIfExists -Source $pluginSource -Destination $pluginOut
     } else {
-        $features = @(
-            "appsrc",
-            "queue",
-            "capsfilter",
-            "identity",
-            "playbin",
-            "h264parse",
-            "d3d11h264dec",
-            "d3d11videosink",
-            "d3d11convert",
-            "videoconvert",
-            "videoscale",
-            "avdec_aac",
-            "avdec_alac",
-            "audioconvert",
-            "audioresample",
-            "volume",
-            "level",
-            "autoaudiosink",
-            "wasapi2sink",
-            "wasapisink",
-            "directsoundsink",
-            "fakesink"
-        )
-        $pluginFiles = @(Get-GStreamerPluginFiles -Root $gstreamer -Features $features)
-        if ($pluginFiles.Count -eq 0) {
-            foreach ($name in @("gstapp.dll", "gstcoreelements.dll", "gstd3d11.dll", "gstvideoparsersbad.dll", "gstlibav.dll", "gstaudioconvert.dll", "gstaudioresample.dll", "gstvolume.dll", "gstautodetect.dll", "gstwasapi.dll", "gstdirectsound.dll")) {
-                Copy-FileIfExists -Source (Join-Path $pluginSource $name) -DestinationDirectory $pluginOut
-            }
-        } else {
-            foreach ($plugin in $pluginFiles) {
-                Copy-Item -LiteralPath $plugin -Destination $pluginOut -Force
-            }
+        foreach ($plugin in $resolvedPluginFiles) {
+            Copy-Item -LiteralPath $plugin -Destination $pluginOut -Force
         }
     }
+
+    # Re-run discovery against the copied tree with a fresh registry.  This
+    # prevents a developer-machine registry or plugin path from making a
+    # dependency archive look complete when its own payload is not.
+    $packagedGStreamerVersion = Get-GStreamerVersion -Root $gstOut
+    if ([version]$packagedGStreamerVersion -lt [version]"1.22") {
+        throw "Copied GStreamer runtime is older than 1.22: $packagedGStreamerVersion"
+    }
+    $packagedRequiredPluginFiles = @(Get-GStreamerPluginFiles `
+        -Root $gstOut `
+        -Features $requiredGStreamerFeatures)
+    $packagedOptionalPluginFiles = @(Get-GStreamerPluginFiles `
+        -Root $gstOut `
+        -Features $optionalGStreamerFeatures `
+        -AllowMissing)
+    $packagedResolvedPluginFiles = @(
+        $packagedRequiredPluginFiles + $packagedOptionalPluginFiles |
+            Sort-Object -Unique
+    )
 
     $vcpkgOut = Join-Path $payloadRoot ("vcpkg\installed\{0}" -f $VcpkgTriplet)
     foreach ($dir in @("bin", "include", "lib", "share", "tools", "debug")) {
@@ -333,6 +533,13 @@ try {
         target = "windows-x64"
         layout = "third_party/prebuilt/airplay"
         gstreamerRoot = "gstreamer/1.0/msvc_x86_64"
+        gstreamerVersion = $packagedGStreamerVersion
+        gstreamerScanner = "gstreamer/1.0/msvc_x86_64/libexec/gstreamer-1.0/gst-plugin-scanner.exe"
+        gstreamerScannerSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $gstOut "libexec\gstreamer-1.0\gst-plugin-scanner.exe")).Hash
+        requiredGstreamerFeatures = $requiredGStreamerFeatures
+        optionalGstreamerFeatures = $optionalGStreamerFeatures
+        resolvedGstreamerPlugins = @($packagedResolvedPluginFiles | ForEach-Object { Split-Path -Leaf $_ })
+        copiedRuntimeFeatureProbe = "passed"
         vcpkgTriplet = $VcpkgTriplet
         gstreamerPlugins = if ($copyAllGStreamerPlugins) { "all" } else { "feature-derived-minimal" }
         sources = [ordered]@{
@@ -343,7 +550,7 @@ try {
             webview2 = $webview2
         }
     }
-    $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $payloadRoot "manifest.json") -Encoding ASCII
+    $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $payloadRoot "manifest.json") -Encoding UTF8
 
     if (Test-Path -LiteralPath $OutputPath) {
         Remove-Item -LiteralPath $OutputPath -Force

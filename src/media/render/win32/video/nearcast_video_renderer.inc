@@ -30,6 +30,7 @@ public:
             std::lock_guard<std::mutex> lock(_streamMutex);
             _assembler.reset();
             _decoder.reset();
+            _backendOverlayStats = {};
             std::lock_guard<std::mutex> presenterLock(_presenterMutex);
             _presenter.reset();
         }
@@ -39,8 +40,11 @@ public:
         _showStatsOverlay = showStatsOverlay;
         _showIdleStatusScreen = showIdleStatusScreen;
         _startFullscreen = startFullscreen;
-        _deferShowUntilFirstPresent =
-            deferShowUntilFirstPresent && backend == RenderBackend::MfD3d11;
+        // Both native MF and GstVideoOverlay render into the same existing
+        // child HWND.  Keep the product's first-frame visibility policy
+        // backend-neutral; the GStreamer backend reports its first present
+        // through MediaRenderHost::notifyBackendPresented().
+        _deferShowUntilFirstPresent = deferShowUntilFirstPresent;
         _allowSurfaceDoubleClickFullscreen = allowSurfaceDoubleClickFullscreen;
         _traceMediaFrames = traceMediaFrames;
         _mediaDiagnostics = mediaDiagnostics;
@@ -56,6 +60,7 @@ public:
         _onOverlayModeChanged = std::move(onOverlayModeChanged);
         _muted.store(_isMuted ? _isMuted() : false);
         _windowShown.store(false);
+        _backendPresentationEnabled.store(false);
         _endSessionRequested.store(false);
         _stopCastingRequested.store(false);
         _openStreamsRequested.store(false);
@@ -119,6 +124,125 @@ public:
         return _openStreamsRequested.exchange(false);
     }
 
+    // GStreamer owns its sink/present thread, so it cannot touch the Win32
+    // window directly.  This method is intentionally limited to atomics and
+    // message posting; MediaRenderHost calls it from the backend event
+    // observer after a Presented event has crossed the private Gst event
+    // queue.
+    void notifyBackendPresented(
+        const EncodedStreamKey& presentedStream,
+        std::chrono::steady_clock::time_point presentedAt =
+            std::chrono::steady_clock::now()) {
+        std::lock_guard<std::mutex> streamLock(_streamMutex);
+        if (!_running.load() ||
+            !backendPresentationEventMatches(
+                _backendPresentationEnabled.load(), _streamKey, presentedStream)) {
+            return;
+        }
+        if (presentedAt.time_since_epoch().count() == 0) {
+            presentedAt = std::chrono::steady_clock::now();
+        }
+        {
+            // Gst owns presentation, so there is no MF present call from
+            // which to derive cadence.  Record the accepted Presented event
+            // only after the complete stream-key fence above has passed.
+            // This keeps the same bounded, monotonic interval window used by
+            // the MF path and makes p50/p95/p99 meaningful for Gst A/B runs.
+            std::lock_guard<std::mutex> presentationLock(_presentationMutex);
+            recordPresentIntervalLocked(presentedAt);
+        }
+        const auto presentedCount = _presentCount.fetch_add(1) + 1;
+        _hasPresentedVideo.store(true);
+        if (!_firstPresentLogged.exchange(true)) {
+            logLine(_log, "first present (backend)");
+        } else if (_traceMediaFrames && shouldLogFrameCount(presentedCount)) {
+            logLine(_log, "presented video frames=" + std::to_string(presentedCount));
+        }
+        showWindowAfterFirstPresent();
+        requestStatsOverlayUpdate();
+    }
+
+    // Called from the MediaCore/status path, never from a Gst streaming
+    // callback.  The overlay consumes a copied snapshot so rate formatting
+    // and Win32 message traffic cannot delay decode or present.
+    void updateBackendVideoStats(
+        const gstreamer::AvBackendStats& stats) {
+        if (_backend != RenderBackend::GstreamerD3d11) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(_streamMutex);
+            // A GStreamer rate window is intentionally populated on a
+            // low-frequency status path.  Do not hide the entire funnel for
+            // the first 500ms (or after a reset) just because the percentile
+            // window has not collected two samples yet; that made input and
+            // decode appear to be missing precisely while diagnosing startup
+            // and recovery.  The individual FPS values remain zero until the
+            // backend has enough samples, while the cumulative counters and
+            // IDR path are available immediately.
+            _backendOverlayStats.valid = stats.compiledIn;
+            _backendOverlayStats.input = stats.videoInput;
+            _backendOverlayStats.submitted = stats.videoSubmitted;
+            _backendOverlayStats.decoded = stats.videoDecoded;
+            _backendOverlayStats.sink = stats.videoSink;
+            _backendOverlayStats.presented = stats.videoPresented;
+            _backendOverlayStats.correlatedPresented =
+                stats.videoCorrelatedPresented;
+            // Correlation metadata can be evicted after a real buffer has
+            // already reached the sink.  Keep it out of the rendered-frame
+            // drop total so the overlay cannot report a false freeze/drop
+            // storm.
+            _backendOverlayStats.dropped = stats.videoRateDropped +
+                stats.videoSinkDropped;
+            _backendOverlayStats.inputKeyframes = stats.videoInputKeyframes;
+            _backendOverlayStats.submittedKeyframes = stats.videoSubmittedKeyframes;
+            _backendOverlayStats.decodedKeyframes = stats.videoDecodedKeyframes;
+            _backendOverlayStats.sinkKeyframes = stats.videoSinkKeyframes;
+            _backendOverlayStats.presentedKeyframes = stats.videoPresentedKeyframes;
+            _backendOverlayStats.rateKeyframeIn = stats.videoRateKeyframeIn;
+            _backendOverlayStats.rateKeyframeOut = stats.videoRateKeyframeOut;
+            _backendOverlayStats.rateKeyframeDropped = stats.videoRateKeyframeDropped;
+            _backendOverlayStats.timestampClamps = stats.videoTimestampClamps;
+            _backendOverlayStats.unsafeDiscontinuities =
+                stats.videoUnsafeDiscontinuities;
+            _backendOverlayStats.inputFps = stats.inputFps;
+            _backendOverlayStats.submitFps = stats.submitFps;
+            _backendOverlayStats.decodeFps = stats.decodeFps;
+            _backendOverlayStats.sinkFps = stats.sinkFps;
+            _backendOverlayStats.presentFps = stats.presentFps;
+            _backendOverlayStats.correlatedPresentFps =
+                stats.correlatedPresentFps;
+            _backendOverlayStats.audioInputFps = stats.audioInputFps;
+            _backendOverlayStats.audioSubmitFps = stats.audioSubmitFps;
+            _backendOverlayStats.audioDecodeFps = stats.audioDecodeFps;
+            _backendOverlayStats.audioSinkFps = stats.audioSinkFps;
+            _backendOverlayStats.audioInputSampleRate = stats.audioInputSampleRate;
+            _backendOverlayStats.audioPcmSampleRate = stats.audioPcmSampleRate;
+            _backendOverlayStats.audioPcmChannels = stats.audioPcmChannels;
+            _backendOverlayStats.audioPcmFormat = stats.audioPcmFormat;
+            _backendOverlayStats.audioAppsrcBuffers =
+                stats.audioAppsrcLevelBuffers;
+            _backendOverlayStats.audioDecodedQueueBuffers =
+                stats.audioQueueLevelBuffers;
+            _backendOverlayStats.audioDecodedQueueTimeMs =
+                stats.audioQueueLevelTimeNs / 1000000ULL;
+            _backendOverlayStats.audioBackpressure = stats.audioBackpressure;
+            _backendOverlayStats.audioInputGapMs =
+                stats.audioInputLastGapUs / 1000.0;
+            _backendOverlayStats.audioSubmitGapMs =
+                stats.audioSubmitLastGapUs / 1000.0;
+            _backendOverlayStats.audioDecodeGapMs =
+                stats.audioDecodeLastGapUs / 1000.0;
+            _backendOverlayStats.audioSinkGapMs =
+                stats.audioSinkLastGapUs / 1000.0;
+            _backendOverlayStats.audioInputMaxGapMs =
+                stats.audioInputMaxGapUs / 1000.0;
+            _backendOverlayStats.audioSinkMaxGapMs =
+                stats.audioSinkMaxGapUs / 1000.0;
+        }
+        requestStatsOverlayUpdate();
+    }
+
     void closeWindow() {
         HWND hwnd = nullptr;
         {
@@ -127,6 +251,25 @@ public:
         }
         if (hwnd != nullptr) {
             PostMessageW(hwnd, kCloseWindowMessage, 0, 0);
+        }
+    }
+
+    // GstVideoOverlay retains the child HWND for the lifetime of the shared
+    // pipeline. Product session teardown must therefore hide, rather than
+    // destroy, that window. A later stream generation reuses the same HWND
+    // and the normal first-present/open path makes it visible again.
+    void hideWindow() {
+        _backendPresentationEnabled.store(false);
+        _hasPresentedVideo.store(false);
+        _firstPresentLogged.store(false);
+        _windowShown.store(false);
+        HWND hwnd = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            hwnd = _mainHwnd;
+        }
+        if (hwnd != nullptr) {
+            PostMessageW(hwnd, kHideWindowMessage, 0, 0);
         }
     }
 
@@ -177,6 +320,11 @@ public:
             _thread.join();
         }
         stopPresentationWorker();
+        {
+            std::lock_guard<std::mutex> streamLock(_streamMutex);
+            _streamKey = {};
+            _backendOverlayStats = {};
+        }
         std::lock_guard<std::mutex> lock(_mutex);
         _decoder.reset();
         _assembler.reset();
@@ -185,7 +333,7 @@ public:
             _presenter.reset();
         }
         _hasPresentedVideo.store(false);
-        _streamKey = {};
+        _backendPresentationEnabled.store(false);
         _windowShown.store(false);
         _stopCastingRequested.store(false);
         _endSessionRequested.store(false);
@@ -209,6 +357,13 @@ public:
     bool hasWindow() const {
         std::lock_guard<std::mutex> lock(_mutex);
         return _running.load() && _windowReady && _mainHwnd != nullptr && IsWindow(_mainHwnd);
+    }
+
+    void* videoWindowHandle() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _videoHwnd != nullptr && IsWindow(_videoHwnd)
+            ? static_cast<void*>(_videoHwnd)
+            : nullptr;
     }
 
     void resetDecoder(std::string_view reason) {
@@ -303,6 +458,7 @@ public:
         clearPresentationQueue(true);
         ++_presentationGeneration;
         _streamKey = info.key;
+        _backendPresentationEnabled.store(true);
         _streamId = info.key.streamId;
         _width = info.width;
         _height = info.height;
@@ -323,6 +479,7 @@ public:
         _decodedSampleCount = 0;
         _presentCount.store(0);
         _presentSkippedCount = 0;
+        _backendOverlayStats = {};
         _keyframeCursors.clear();
         resetPresentLimiter();
         resetKeyframeStatsLocked();
@@ -332,6 +489,7 @@ public:
         std::ostringstream out;
         out << "renderer init: video stream opened streamId=" << toHexU32(info.key.streamId)
             << " codec=" << info.codec << " size=" << _width << "x" << _height
+            << " sourceFrameRate=" << info.frameRate
             << " h264FeedMode=" << h264FeedModeName(_feedMode);
         logLine(_log, out.str());
         setStatusText("NearCast video stream opened. Waiting for SPS/keyframe...");
@@ -359,6 +517,9 @@ public:
                     "first video chunk streamId=" + toHexU32(stream.key.streamId) +
                         " bytes=" + std::to_string(stream.data.size()));
         }
+        const auto sourceTimestampUs = (stream.sourceTimestampValid || stream.sourceTimestampUs != 0)
+            ? stream.sourceTimestampUs
+            : stream.cursor;
         ++_videoChunkCount;
         if (_feedMode == H264FeedMode::StreamChunk) {
             auto unit = inspectH264AccessUnit(stream.data);
@@ -387,7 +548,7 @@ public:
                 return false;
             }
             const bool accepted = processH264Sample(
-                stream.data, unit, stream.cursor, "stream-chunk", targetPresentationTime);
+                stream.data, unit, sourceTimestampUs, "stream-chunk", targetPresentationTime);
             logVideoPipelineDebugIfDue();
             return accepted;
         }
@@ -420,32 +581,99 @@ public:
         for (auto& unit : units) {
             unit.keyframe = unit.keyframe || flaggedKeyframe;
             accepted = processH264Sample(
-                unit.bytes, unit, stream.cursor, "annexb-au", targetPresentationTime) && accepted;
+                unit.bytes, unit, sourceTimestampUs, "annexb-au", targetPresentationTime) && accepted;
         }
         logVideoPipelineDebugIfDue();
         return accepted;
+    }
+
+    void onStreamClosed(MediaKind kind, const EncodedStreamKey& streamKey) {
+        if (kind != MediaKind::Video) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(_streamMutex);
+        if (_streamKey.sessionId == streamKey.sessionId &&
+            _streamKey.streamId == streamKey.streamId &&
+            _streamKey.generation == streamKey.generation) {
+            clearPresentationQueue(true);
+            ++_presentationGeneration;
+            logLine(_log, "renderer video stream closed streamId=" +
+                toHexU32(streamKey.streamId) + " generation=" +
+                std::to_string(streamKey.generation));
+            _streamKey = {};
+            _streamId = 0;
+            _assembler.reset();
+            _decoder.reset();
+            _backendOverlayStats = {};
+            resetVideoPipelineDebugLocked();
+            _hasPresentedVideo.store(false);
+            _backendPresentationEnabled.store(false);
+            _presentCount.store(0);
+            setStatusText("Casting stopped. AXTP session stays connected.");
+        }
     }
 
     void onStreamClosed(MediaKind kind, std::uint32_t streamId) {
         if (kind != MediaKind::Video) {
             return;
         }
-        std::lock_guard<std::mutex> lock(_streamMutex);
-        if (_streamId == streamId) {
-            clearPresentationQueue(true);
-            ++_presentationGeneration;
-            logLine(_log, "renderer video stream closed streamId=" + toHexU32(streamId));
-            _streamKey = {};
-            _streamId = 0;
-            _assembler.reset();
-            _decoder.reset();
-            resetVideoPipelineDebugLocked();
-            _hasPresentedVideo.store(false);
-            setStatusText("Casting stopped. AXTP session stays connected.");
+        EncodedStreamKey activeKey;
+        {
+            std::lock_guard<std::mutex> lock(_streamMutex);
+            if (_streamId != streamId) {
+                return;
+            }
+            activeKey = _streamKey;
         }
+        onStreamClosed(kind, activeKey);
     }
 
 private:
+    struct BackendOverlaySnapshot {
+        bool valid = false;
+        std::uint64_t input = 0;
+        std::uint64_t submitted = 0;
+        std::uint64_t decoded = 0;
+        std::uint64_t sink = 0;
+        std::uint64_t presented = 0;
+        std::uint64_t correlatedPresented = 0;
+        std::uint64_t dropped = 0;
+        std::uint64_t inputKeyframes = 0;
+        std::uint64_t submittedKeyframes = 0;
+        std::uint64_t decodedKeyframes = 0;
+        std::uint64_t sinkKeyframes = 0;
+        std::uint64_t presentedKeyframes = 0;
+        std::uint64_t rateKeyframeIn = 0;
+        std::uint64_t rateKeyframeOut = 0;
+        std::uint64_t rateKeyframeDropped = 0;
+        std::uint64_t timestampClamps = 0;
+        std::uint64_t unsafeDiscontinuities = 0;
+        double inputFps = 0.0;
+        double submitFps = 0.0;
+        double decodeFps = 0.0;
+        double sinkFps = 0.0;
+        double presentFps = 0.0;
+        double correlatedPresentFps = 0.0;
+        double audioInputFps = 0.0;
+        double audioSubmitFps = 0.0;
+        double audioDecodeFps = 0.0;
+        double audioSinkFps = 0.0;
+        std::uint32_t audioInputSampleRate = 0;
+        std::uint32_t audioPcmSampleRate = 0;
+        std::uint32_t audioPcmChannels = 0;
+        std::string audioPcmFormat;
+        std::uint64_t audioAppsrcBuffers = 0;
+        std::uint64_t audioDecodedQueueBuffers = 0;
+        std::uint64_t audioDecodedQueueTimeMs = 0;
+        std::uint64_t audioBackpressure = 0;
+        double audioInputGapMs = 0.0;
+        double audioSubmitGapMs = 0.0;
+        double audioDecodeGapMs = 0.0;
+        double audioSinkGapMs = 0.0;
+        double audioInputMaxGapMs = 0.0;
+        double audioSinkMaxGapMs = 0.0;
+    };
+
     struct PendingDecodedSample {
         Microsoft::WRL::ComPtr<IMFSample> sample;
         std::uint64_t cursor = 0;
@@ -457,6 +685,24 @@ private:
         std::uint64_t generation = 0;
         bool busyRetried = false;
     };
+
+    // _presentationMutex must be held.  A 4096-sample ceiling bounds memory;
+    // percentilesFromSamples() additionally keeps the reporting window to
+    // the most recent minute.
+    void recordPresentIntervalLocked(
+        std::chrono::steady_clock::time_point presentedAt) {
+        if (_lastPresentAt.time_since_epoch().count() != 0 &&
+            presentedAt >= _lastPresentAt) {
+            const auto interval = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    presentedAt - _lastPresentAt).count());
+            _presentIntervalSamples.emplace_back(presentedAt, interval);
+            while (_presentIntervalSamples.size() > 4096) {
+                _presentIntervalSamples.pop_front();
+            }
+        }
+        _lastPresentAt = presentedAt;
+    }
 
     using TimedLatencySample = std::pair<
         std::chrono::steady_clock::time_point,
@@ -644,16 +890,7 @@ private:
                 while (_presentTimingSamples.size() > 4096) {
                     _presentTimingSamples.pop_front();
                 }
-                if (_lastPresentAt.time_since_epoch().count() != 0) {
-                    const auto interval = static_cast<std::uint64_t>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - _lastPresentAt).count());
-                    _presentIntervalSamples.emplace_back(presentedAt, interval);
-                    while (_presentIntervalSamples.size() > 4096) {
-                        _presentIntervalSamples.pop_front();
-                    }
-                }
-                _lastPresentAt = presentedAt;
+                recordPresentIntervalLocked(presentedAt);
             }
             logKeyframeSlowPresent(
                 pending.cursor, pending.keyframe, pending.decoderTiming, timing);
@@ -1039,6 +1276,14 @@ private:
                     sample, _width, _height, &presentTiming);
             }
             if (!presented) {
+                // DXGI_ERROR_WAS_STILL_DRAWING is a presentation-pressure
+                // outcome.  The decoder has already produced a valid surface;
+                // dropping this surface must remain a statistic, never a
+                // decoder failure that feeds MediaCore hard recovery.
+                if (presentTiming.busy) {
+                    std::lock_guard<std::mutex> lock(_presentationMutex);
+                    ++_presentBusyDrops;
+                }
                 return;
             }
             {
@@ -1054,16 +1299,7 @@ private:
                 while (_presentTimingSamples.size() > 4096) {
                     _presentTimingSamples.pop_front();
                 }
-                if (_lastPresentAt.time_since_epoch().count() != 0) {
-                    const auto interval = static_cast<std::uint64_t>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(
-                            presentedAt - _lastPresentAt).count());
-                    _presentIntervalSamples.emplace_back(presentedAt, interval);
-                    while (_presentIntervalSamples.size() > 4096) {
-                        _presentIntervalSamples.pop_front();
-                    }
-                }
-                _lastPresentAt = presentedAt;
+                recordPresentIntervalLocked(presentedAt);
             }
             logKeyframeSlowPresent(
                 sampleCursor, sampleKeyframe, decoderTiming, presentTiming);
@@ -1283,6 +1519,7 @@ private:
         if (hwnd == nullptr || !IsWindow(hwnd)) {
             return;
         }
+        _windowShown.store(true);
         if (_startFullscreen || IsZoomed(hwnd)) {
             applyFullscreenRaiseOnce(hwnd);
             return;
@@ -1535,6 +1772,7 @@ private:
         std::uint64_t maxKeyframeBytes = 0;
         std::uint64_t lastKeyframeIntervalMs = 0;
         std::uint64_t maxKeyframeIntervalMs = 0;
+        BackendOverlaySnapshot backendStats;
         {
             std::lock_guard<std::mutex> lock(_streamMutex);
             accessUnits = _accessUnitCount;
@@ -1547,6 +1785,7 @@ private:
             maxKeyframeBytes = _maxKeyframeBytes;
             lastKeyframeIntervalMs = _lastKeyframeIntervalMs;
             maxKeyframeIntervalMs = _maxKeyframeIntervalMs;
+            backendStats = _backendOverlayStats;
         }
         const auto presented = _presentCount.load();
         if (updateRates) {
@@ -1583,14 +1822,62 @@ private:
 
         std::ostringstream text;
         text << std::fixed << std::setprecision(1);
-        text << "present " << _lastOverlayPresentFps << " fps";
+        const bool showGstreamerFunnel =
+            _backend == RenderBackend::GstreamerD3d11 && backendStats.valid;
+        text << "present " << (showGstreamerFunnel
+            ? backendStats.presentFps
+            : _lastOverlayPresentFps) << " fps";
         const auto maxPresentFps = _maxPresentFps.load();
         if (maxPresentFps != 0) {
             text << " / cap " << maxPresentFps;
         }
-        text << "\ninput   " << _lastOverlayInputFps << " fps";
-        text << "\ndecode  " << _lastOverlayDecodedFps << " fps";
-        text << "\nframes  " << presented << "  skip " << skipped;
+        if (showGstreamerFunnel) {
+            // These values are calculated from relaxed atomics by the
+            // backend's status reader.  The display code only formats this
+            // copied snapshot, so enabling the overlay never enters a Gst
+            // streaming callback or holds a decode/present-path lock.
+            text << "\ninput   " << backendStats.inputFps << " fps";
+            text << "\nsubmit  " << backendStats.submitFps << " fps";
+            text << "\ndecode  " << backendStats.decodeFps << " fps";
+            text << "\nsink    " << backendStats.sinkFps << " fps";
+            text << "\ncorr    " << backendStats.correlatedPresentFps << " fps";
+            text << "\nframes  " << backendStats.presented
+                 << " corr " << backendStats.correlatedPresented
+                 << " drop " << backendStats.dropped;
+            text << "\nIDR     " << backendStats.inputKeyframes << "/"
+                 << backendStats.submittedKeyframes << "/"
+                 << backendStats.decodedKeyframes << "/"
+                 << backendStats.sinkKeyframes << "/"
+                 << backendStats.presentedKeyframes;
+            text << "\nrate I  " << backendStats.rateKeyframeIn << "/"
+                 << backendStats.rateKeyframeOut << "/"
+                 << backendStats.rateKeyframeDropped
+                 << " clamp " << backendStats.timestampClamps
+                 << " discont " << backendStats.unsafeDiscontinuities;
+            text << "\nA fps   " << backendStats.audioInputFps << "/"
+                 << backendStats.audioSubmitFps << "/"
+                 << backendStats.audioDecodeFps << "/"
+                 << backendStats.audioSinkFps;
+            text << "\nA fmt   " << backendStats.audioInputSampleRate << ">"
+                 << backendStats.audioPcmSampleRate << " "
+                 << backendStats.audioPcmChannels << "ch "
+                 << (backendStats.audioPcmFormat.empty()
+                         ? "unknown" : backendStats.audioPcmFormat);
+            text << "\nA queue " << backendStats.audioAppsrcBuffers << "/"
+                 << backendStats.audioDecodedQueueBuffers << " "
+                 << backendStats.audioDecodedQueueTimeMs << "ms bp "
+                 << backendStats.audioBackpressure;
+            text << "\nA gap   " << backendStats.audioInputGapMs << "/"
+                 << backendStats.audioSubmitGapMs << "/"
+                 << backendStats.audioDecodeGapMs << "/"
+                 << backendStats.audioSinkGapMs
+                 << " max " << backendStats.audioInputMaxGapMs << "/"
+                 << backendStats.audioSinkMaxGapMs;
+        } else {
+            text << "\ninput   " << _lastOverlayInputFps << " fps";
+            text << "\ndecode  " << _lastOverlayDecodedFps << " fps";
+            text << "\nframes  " << presented << "  skip " << skipped;
+        }
         if (width != 0 && height != 0) {
             text << "\nsize    " << width << "x" << height;
         } else {
@@ -1696,7 +1983,7 @@ private:
             return 0;
         case WM_SIZE:
             self->resizeChild();
-            {
+            if (self->_backend == RenderBackend::MfD3d11) {
                 std::lock_guard<std::mutex> presenterLock(self->_presenterMutex);
                 self->_presenter.resize();
             }
@@ -1731,6 +2018,11 @@ private:
             return 0;
         case kCloseWindowMessage:
             DestroyWindow(hwnd);
+            return 0;
+        case kHideWindowMessage:
+            self->clearRaiseTopmost(hwnd);
+            ShowWindow(hwnd, SW_HIDE);
+            self->_windowShown.store(false);
             return 0;
         case WM_GETMINMAXINFO:
             if (lParam != 0) {
@@ -1769,6 +2061,23 @@ private:
             }
             return DefWindowProcW(hwnd, message, wParam, lParam);
         case WM_CLOSE:
+            if (self->_backend == RenderBackend::GstreamerD3d11) {
+                // GstVideoOverlay retains the child HWND until the shared
+                // pipeline reaches NULL. Treat a user close as product intent
+                // and hide the existing window; MediaRenderHost::stop owns the
+                // final DestroyWindow after Gst teardown.
+                if (self->isProductMode()) {
+                    self->requestEndSession();
+                } else {
+                    self->requestStopCasting();
+                }
+                self->_backendPresentationEnabled.store(false);
+                self->_hasPresentedVideo.store(false);
+                self->clearRaiseTopmost(hwnd);
+                ShowWindow(hwnd, SW_HIDE);
+                self->_windowShown.store(false);
+                return 0;
+            }
             if (self->isProductMode()) {
                 self->requestEndSession();
                 return 0;
@@ -1995,7 +2304,7 @@ private:
         HDC dc = BeginPaint(hwnd, &paintStruct);
         RECT client = {};
         GetClientRect(hwnd, &client);
-        if (_backend == RenderBackend::MfD3d11 && _hasPresentedVideo.load()) {
+        if (_backend != RenderBackend::SelfTest && _hasPresentedVideo.load()) {
             EndPaint(hwnd, &paintStruct);
             return;
         }
@@ -2057,6 +2366,10 @@ private:
     H264FeedMode _feedMode = H264FeedMode::StreamChunk;
     std::atomic_bool _running{false};
     std::atomic_bool _hasPresentedVideo{false};
+    // A close/hide fence prevents an already-dispatched Presented callback
+    // from making the persistent Gst HWND visible again. The next matching
+    // video Open explicitly re-arms presentation.
+    std::atomic_bool _backendPresentationEnabled{false};
     std::atomic_bool _windowShown{false};
     std::atomic_bool _stopCastingRequested{false};
     std::atomic_bool _endSessionRequested{false};
@@ -2114,6 +2427,7 @@ private:
     RECT _surfaceDownWindowRect{};
 
     mutable std::mutex _streamMutex;
+    BackendOverlaySnapshot _backendOverlayStats;
     EncodedStreamKey _streamKey;
     std::uint32_t _streamId = 0;
     std::uint32_t _width = 0;

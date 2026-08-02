@@ -218,6 +218,36 @@ public:
         if (failed(hr, _log, "IDXGIDevice::GetAdapter")) {
             return false;
         }
+        DXGI_ADAPTER_DESC adapterDesc = {};
+        if (SUCCEEDED(adapter->GetDesc(&adapterDesc))) {
+            std::ostringstream adapterLog;
+            adapterLog << "renderer init: DXGI adapter vendor=0x"
+                       << std::hex << std::uppercase << adapterDesc.VendorId
+                       << " device=0x" << adapterDesc.DeviceId
+                       << " luid=0x"
+                       << (static_cast<std::uint64_t>(static_cast<std::uint32_t>(adapterDesc.AdapterLuid.HighPart)) << 32U |
+                           static_cast<std::uint64_t>(adapterDesc.AdapterLuid.LowPart))
+                       << std::dec
+                       << " dedicatedMiB="
+                       << adapterDesc.DedicatedVideoMemory / (1024ULL * 1024ULL)
+                       << " sharedMiB="
+                       << adapterDesc.SharedSystemMemory / (1024ULL * 1024ULL);
+            ComPtr<IDXGIAdapter3> adapter3;
+            if (SUCCEEDED(adapter.As(&adapter3))) {
+                DXGI_QUERY_VIDEO_MEMORY_INFO memoryInfo = {};
+                if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(
+                        0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memoryInfo))) {
+                    adapterLog << " budgetMiB="
+                               << memoryInfo.Budget / (1024ULL * 1024ULL)
+                               << " usageMiB="
+                               << memoryInfo.CurrentUsage / (1024ULL * 1024ULL);
+                }
+            }
+            logLine(_log, adapterLog.str());
+        }
+        logLine(_log,
+                "renderer init: D3D11 device removed reason=" +
+                    hresultToString(_device->GetDeviceRemovedReason()));
         hr = adapter->GetParent(IID_PPV_ARGS(&_factory));
         if (failed(hr, _log, "IDXGIAdapter::GetParent(IDXGIFactory2)")) {
             return false;

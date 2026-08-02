@@ -6,6 +6,8 @@ const char* renderBackendName(RenderBackend backend) {
         return "self-test";
     case RenderBackend::MfD3d11:
         return "mf-d3d11";
+    case RenderBackend::GstreamerD3d11:
+        return "gstreamer-d3d11";
     }
     return "none";
 }
@@ -23,10 +25,90 @@ RenderBackend parseRenderBackendOrNone(std::string_view text, bool* ok) {
     if (text == "mf-d3d11") {
         return RenderBackend::MfD3d11;
     }
+    if (text == "gstreamer-d3d11") {
+        return RenderBackend::GstreamerD3d11;
+    }
     if (ok != nullptr) {
         *ok = false;
     }
     return RenderBackend::None;
+}
+
+const char* schedulingModeName(SchedulingMode mode) {
+    switch (mode) {
+    case SchedulingMode::CallerWaits:
+        return "caller-waits";
+    case SchedulingMode::BackendClock:
+        return "backend-clock";
+    }
+    return "caller-waits";
+}
+
+const char* submitResultName(SubmitResult result) {
+    switch (result) {
+    case SubmitResult::Submitted:
+        return "submitted";
+    case SubmitResult::WouldBlock:
+        return "would-block";
+    case SubmitResult::Stopped:
+        return "stopped";
+    case SubmitResult::Stale:
+        return "stale";
+    case SubmitResult::Rejected:
+        return "rejected";
+    }
+    return "rejected";
+}
+
+const char* backendEventKindName(BackendEventKind kind) {
+    switch (kind) {
+    case BackendEventKind::Decoded:
+        return "decoded";
+    case BackendEventKind::Presented:
+        return "presented";
+    case BackendEventKind::Dropped:
+        return "dropped";
+    case BackendEventKind::Error:
+        return "error";
+    case BackendEventKind::RecoveryComplete:
+        return "recovery-complete";
+    }
+    return "error";
+}
+
+const char* backendEventName(BackendEventKind kind) {
+    return backendEventKindName(kind);
+}
+
+std::uint64_t allocateRenderPipelineEpoch() noexcept {
+    // Function-local initialization is thread-safe. fetch_add keeps pipeline
+    // construction independent across HID reconnects and future backend
+    // bundles without introducing a product-global lock. Epoch zero remains
+    // reserved for an uninitialized event.
+    static std::atomic<std::uint64_t> nextEpoch{1};
+    for (;;) {
+        const auto epoch = nextEpoch.fetch_add(1, std::memory_order_relaxed);
+        if (epoch != 0) {
+            return epoch;
+        }
+    }
+}
+
+bool backendEventEpochMatches(
+    std::uint64_t expectedPipelineEpoch,
+    const BackendEvent& event) noexcept {
+    return expectedPipelineEpoch != 0 &&
+        event.pipelineEpoch == expectedPipelineEpoch;
+}
+
+bool backendPresentationEventMatches(
+    bool presentationEnabled,
+    const EncodedStreamKey& activeStream,
+    const EncodedStreamKey& eventStream) {
+    return presentationEnabled &&
+        activeStream.sessionId == eventStream.sessionId &&
+        activeStream.streamId == eventStream.streamId &&
+        activeStream.generation == eventStream.generation;
 }
 
 const char* h264FeedModeName(H264FeedMode mode) {
@@ -76,11 +158,37 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
         return true;
     }
     _options = options;
+    const auto configuredBackend = _options.backend;
+    const bool applySessionBoundaryFallback =
+        _options.fallbackToMfAtSessionBoundary &&
+        configuredBackend == RenderBackend::GstreamerD3d11;
+    if (applySessionBoundaryFallback) {
+        _options.backend = RenderBackend::MfD3d11;
+    }
+    _options.schedulingMode = _options.backend == RenderBackend::GstreamerD3d11
+        ? SchedulingMode::BackendClock
+        : SchedulingMode::CallerWaits;
     _options.audioDelayMs = std::min<std::uint32_t>(_options.audioDelayMs, 1000);
     _muted.store(options.startMuted);
+    _backendEndSessionRequested.store(false);
     _overlayMode.store(options.overlayMode);
     _maxVideoPresentFps.store(_options.maxVideoPresentFps);
     _audioDelayMs.store(_options.audioDelayMs);
+    _backendDiagnostics = {};
+    _backendDiagnostics.configuredBackend = configuredBackend;
+    _backendDiagnostics.effectiveBackend = _options.backend;
+    _backendDiagnostics.schedulingMode = _options.schedulingMode;
+    if (applySessionBoundaryFallback) {
+        _backendDiagnostics.fallbackReason = _options.initialFallbackReason.empty()
+            ? "gstreamer-playback-fatal"
+            : _options.initialFallbackReason;
+        _backendDiagnostics.fallbackCount = _options.initialFallbackCount == 0
+            ? 1
+            : _options.initialFallbackCount;
+        _backendDiagnostics.fallbackEpoch = _options.initialFallbackEpoch == 0
+            ? 1
+            : _options.initialFallbackEpoch;
+    }
     if (_options.backend == RenderBackend::None) {
         return true;
     }
@@ -92,18 +200,22 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
         failed(hr, _log, "CoInitializeEx");
         return false;
     }
-    hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
-    if (failed(hr, _log, "MFStartup")) {
-        if (_comInitialized) {
-            CoUninitialize();
-            _comInitialized = false;
+    if (_options.backend != RenderBackend::GstreamerD3d11) {
+        hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+        if (failed(hr, _log, "MFStartup")) {
+            if (_comInitialized) {
+                CoUninitialize();
+                _comInitialized = false;
+            }
+            return false;
         }
-        return false;
+        _mfStarted = true;
     }
-    _mfStarted = true;
 
     std::ostringstream initLog;
-    initLog << "renderer init: backend=" << renderBackendName(_options.backend)
+    initLog << "renderer init: configuredBackend=" << renderBackendName(configuredBackend)
+            << " effectiveBackend=" << renderBackendName(_options.backend)
+            << " schedulingMode=" << schedulingModeName(_options.schedulingMode)
             << " h264FeedMode=" << h264FeedModeName(_options.h264FeedMode)
             << " overlay=" << (_options.overlayEnabled ? "enabled" : "disabled")
             << " overlayMode=" << overlayModeName(_overlayMode.load())
@@ -122,7 +234,14 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             << " muted=" << (_muted.load() ? "true" : "false");
     logLine(initLog.str());
     _running.store(true);
-    if (_options.enableVideo && !_options.lazyVideoWindow) {
+    // The GStreamer sink is a GstVideoOverlay and must receive the existing
+    // HID child HWND before its pipeline reaches PLAYING.  Force eager window
+    // creation for that backend even when the product's MF path normally
+    // defers the window until the first stream.
+    const bool needsEagerVideoWindow =
+        _options.enableVideo &&
+        (!_options.lazyVideoWindow || _options.backend == RenderBackend::GstreamerD3d11);
+    if (needsEagerVideoWindow) {
         _video = std::make_unique<NearcastVideoRenderer>(_log);
         if (!_video->start(_options.backend,
                            _options.h264FeedMode,
@@ -144,6 +263,106 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             return false;
         }
     }
+    if (_options.backend == RenderBackend::GstreamerD3d11) {
+        _gstreamer = std::make_unique<gstreamer::GStreamerAvBackend>();
+        gstreamer::AvBackendOptions gstOptions;
+        gstOptions.enableVideo = _options.enableVideo;
+        gstOptions.enableAudio = _options.enableAudio;
+        gstOptions.startMuted = _options.startMuted;
+        gstOptions.videoWindow = _video != nullptr ? _video->videoWindowHandle() : nullptr;
+        gstOptions.maxVideoPresentFps = _maxVideoPresentFps.load();
+        gstOptions.decodedVideoQueueDepth = _options.decodedVideoQueueDepth;
+        gstOptions.audioDelayMs = _audioDelayMs.load();
+        gstOptions.mediaDiagnostics = _options.mediaDiagnostics;
+        const auto pipelineEpoch = allocateRenderPipelineEpoch();
+        gstOptions.pipelineEpoch = pipelineEpoch;
+        gstOptions.log = _log;
+        // Gst callbacks are dispatched away from the streaming threads by
+        // GStreamerAvBackend.  Convert a fatal pipeline event into the
+        // existing product-session request consumed by EmbeddedAxentSource;
+        // keep any diagnostic observer supplied by the caller as a fan-out.
+        const auto backendObserver = _options.backendEventCallback;
+        gstOptions.eventCallback = [this, backendObserver, pipelineEpoch](BackendEvent event) {
+            // stop() joins the backend event dispatcher, but a callback that
+            // was queued by an old pipeline may still race a session rebuild
+            // before that join begins. Never let it affect the replacement
+            // HWND or fatal-session latch, even if the device reused the
+            // complete stream key.
+            if (!backendEventEpochMatches(pipelineEpoch, event)) {
+                return;
+            }
+            if (event.kind == BackendEventKind::Error) {
+                _backendEndSessionRequested.store(true);
+            } else if (event.kind == BackendEventKind::Presented && _video != nullptr) {
+                // Keep the existing HID HWND/UI lifecycle backend-neutral.
+                // The Gst sink callback is never allowed to call Win32 UI
+                // code directly; notifyBackendPresented() only updates
+                // atomics and posts the existing window-thread messages.
+                _video->notifyBackendPresented(event.streamKey, event.observedAt);
+            }
+            if (backendObserver) {
+                backendObserver(std::move(event));
+            }
+        };
+        std::string gstFailure;
+        if (_gstreamer->start(gstOptions, gstFailure)) {
+            _backendDiagnostics.effectiveBackend = RenderBackend::GstreamerD3d11;
+            logLine("HID GStreamer A/V backend started");
+            return true;
+        }
+
+        _backendDiagnostics.fallbackReason = gstFailure.empty()
+            ? "gstreamer-start-failed"
+            : gstFailure;
+        ++_backendDiagnostics.fallbackCount;
+        ++_backendDiagnostics.fallbackEpoch;
+        logLine("HID GStreamer startup failed; falling back to MF: " +
+                _backendDiagnostics.fallbackReason);
+        _gstreamer->stop();
+        _gstreamer.reset();
+        if (_video != nullptr) {
+            _video->stop();
+            _video.reset();
+        }
+        _options.backend = RenderBackend::MfD3d11;
+        _options.schedulingMode = SchedulingMode::CallerWaits;
+        _backendDiagnostics.effectiveBackend = RenderBackend::MfD3d11;
+        if (!_mfStarted) {
+            hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+            if (failed(hr, _log, "MFStartup(fallback)")) {
+                stop();
+                return false;
+            }
+            _mfStarted = true;
+        }
+        // If an opt-in Gst start had to create an eager HWND for the overlay,
+        // recreate it on the immediate MF fallback as well.  This avoids a
+        // window-lifecycle gap during startup while retaining MF's normal
+        // lazy behavior when MF was configured directly.
+        if (_options.enableVideo &&
+            (!_options.lazyVideoWindow || needsEagerVideoWindow)) {
+            _video = std::make_unique<NearcastVideoRenderer>(_log);
+            if (!_video->start(_options.backend,
+                               _options.h264FeedMode,
+                               _options.overlayEnabled,
+                               _overlayMode.load(),
+                               _options.showStatsOverlay,
+                               _options.showIdleStatusScreen,
+                               _options.startFullscreen,
+                               _options.deferShowUntilFirstPresent,
+                               _options.allowSurfaceDoubleClickFullscreen,
+                               _options.traceMediaFrames,
+                               _options.mediaDiagnostics,
+                               _options.decodedVideoQueueDepth,
+                               _maxVideoPresentFps.load(),
+                               [this]() { return toggleMuted(); },
+                               [this]() { return isMuted(); },
+                               [this](OverlayMode mode) { _overlayMode.store(mode); _options.overlayMode = mode; })) {
+                stop();
+                return false;
+            }
+        }
+    }
     if (_options.enableAudio && _options.backend == RenderBackend::MfD3d11) {
         _audio = std::make_unique<NearcastAudioRenderer>(_log);
         _audio->setTraceMediaFrames(_options.traceMediaFrames);
@@ -158,6 +377,13 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
 }
 
 void MediaRenderHost::stop() {
+    // Stop the shared A/V pipeline before tearing down the HWND. GstVideoOverlay
+    // may still hold the native handle while its control thread transitions to
+    // NULL.
+    if (_gstreamer != nullptr) {
+        _gstreamer->stop();
+        _gstreamer.reset();
+    }
     if (_video != nullptr) {
         _video->stop();
         _video.reset();
@@ -175,10 +401,14 @@ void MediaRenderHost::stop() {
         _comInitialized = false;
     }
     _running.store(false);
+    _backendEndSessionRequested.store(false);
 }
 
 bool MediaRenderHost::running() const {
     if (_options.backend == RenderBackend::None) {
+        return false;
+    }
+    if (_gstreamer != nullptr && !_gstreamer->running()) {
         return false;
     }
     if (_video != nullptr) {
@@ -223,6 +453,9 @@ void MediaRenderHost::setMuted(bool muted) {
     if (_audio != nullptr) {
         _audio->setMuted(muted);
     }
+    if (_gstreamer != nullptr) {
+        _gstreamer->setMuted(muted);
+    }
     if (_video != nullptr) {
         _video->setMuted(muted);
     }
@@ -250,11 +483,12 @@ bool MediaRenderHost::consumeStopCastingRequested() {
     return _video->consumeStopCastingRequested();
 }
 
+bool MediaRenderHost::consumeBackendFatalRequested() {
+    return _backendEndSessionRequested.exchange(false);
+}
+
 bool MediaRenderHost::consumeEndSessionRequested() {
-    if (_video == nullptr) {
-        return false;
-    }
-    return _video->consumeEndSessionRequested();
+    return _video != nullptr && _video->consumeEndSessionRequested();
 }
 
 bool MediaRenderHost::consumeOpenStreamsRequested() {
@@ -264,9 +498,21 @@ bool MediaRenderHost::consumeOpenStreamsRequested() {
     return _video->consumeOpenStreamsRequested();
 }
 
+#ifdef NEARCAST_MEDIA_CORE_TESTING
+void MediaRenderHost::requestBackendFatalForTest() {
+    _backendEndSessionRequested.store(true);
+}
+#endif
+
 bool MediaRenderHost::ensureRendererRunning() {
     if (!_running.load() || !_options.enableVideo || _options.backend == RenderBackend::None) {
         return _running.load();
+    }
+    if (_gstreamer != nullptr && !_gstreamer->running()) {
+        // A fatal Gst pipeline ends the session.  Do not recreate the
+        // UI-only video renderer as if it were an MF decoder; NearCast will
+        // apply its normal close/reconnect policy at the session boundary.
+        return false;
     }
     if (_video == nullptr) {
         _video = std::make_unique<NearcastVideoRenderer>(_log);
@@ -305,7 +551,15 @@ void MediaRenderHost::raiseWindowOnce() {
 
 void MediaRenderHost::closeWindow() {
     if (_video != nullptr) {
-        _video->closeWindow();
+        if (_gstreamer != nullptr) {
+            // GstVideoOverlay owns a live reference to the existing HID
+            // child HWND. Keep it valid across product session boundaries;
+            // MediaRenderHost::stop() first stops the pipeline and then lets
+            // NearcastVideoRenderer::stop() destroy the window.
+            _video->hideWindow();
+        } else {
+            _video->closeWindow();
+        }
     }
 }
 
@@ -325,6 +579,9 @@ void MediaRenderHost::setMaxVideoPresentFps(std::uint32_t fps) {
     _maxVideoPresentFps.store(fps);
     if (_video != nullptr) {
         _video->setMaxPresentFps(fps);
+    }
+    if (_gstreamer != nullptr) {
+        _gstreamer->setMaxVideoPresentFps(fps);
     }
 }
 
@@ -350,6 +607,9 @@ void MediaRenderHost::setAudioDelayMs(std::uint32_t delayMs) {
     if (_audio != nullptr) {
         _audio->setAudioDelayMs(clamped);
     }
+    if (_gstreamer != nullptr) {
+        _gstreamer->setAudioDelayMs(clamped);
+    }
 }
 
 std::uint32_t MediaRenderHost::audioDelayMs() const {
@@ -368,6 +628,9 @@ AudioDelayBufferStats MediaRenderHost::audioDelayBufferStats() const {
 }
 
 AudioPlaybackClockStats MediaRenderHost::audioPlaybackClockStats() const {
+    if (_gstreamer != nullptr) {
+        return _gstreamer->audioPlaybackClockStats();
+    }
     if (_audio != nullptr) {
         return _audio->audioPlaybackClockStats();
     }
@@ -377,6 +640,15 @@ AudioPlaybackClockStats MediaRenderHost::audioPlaybackClockStats() const {
 VideoDecoderRecoveryResult MediaRenderHost::recoverVideoDecoder(
     std::string_view reason,
     const EncodedStreamKey& expectedStream) {
+    // GStreamer owns decoding and its pipeline control thread.  The
+    // Nearcast/MF renderer object is retained only for the shared HID HWND
+    // and overlay, so forwarding a MediaCore recovery request to it would
+    // accidentally reset an inactive MF decoder.  A fatal Gst condition is
+    // handled as a session boundary by NearCast; no in-place MF recovery is
+    // attempted here.
+    if (_gstreamer != nullptr || _options.backend == RenderBackend::GstreamerD3d11) {
+        return VideoDecoderRecoveryResult::NotInitialized;
+    }
     if (_video == nullptr) {
         return VideoDecoderRecoveryResult::NotInitialized;
     }
@@ -384,6 +656,23 @@ VideoDecoderRecoveryResult MediaRenderHost::recoverVideoDecoder(
 }
 
 VideoRenderPipelineStats MediaRenderHost::videoPipelineStats() const {
+    if (_gstreamer != nullptr) {
+        const auto gstStats = _gstreamer->stats();
+        // Presented events are fenced and recorded by the backend-neutral
+        // HID window renderer so both MF and Gst use the same 60-second
+        // cadence window.  Preserve those interval percentiles while taking
+        // decoded-queue/drop counters from the actual Gst pipeline.
+        VideoRenderPipelineStats result = _video != nullptr
+            ? _video->pipelineStats()
+            : VideoRenderPipelineStats{};
+        result.decodedQueueCapacity = static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(gstStats.decodedQueueCapacity, 0xFFFFFFFFULL));
+        result.decodedQueueDepth = static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(gstStats.decodedQueueDepth, 0xFFFFFFFFULL));
+        result.decodedFramesDropped = gstStats.dropped;
+        result.presentBusyDrops = gstStats.presentBusyDrops;
+        return result;
+    }
     if (_video == nullptr) {
         return {};
     }
@@ -391,12 +680,19 @@ VideoRenderPipelineStats MediaRenderHost::videoPipelineStats() const {
 }
 
 void MediaRenderHost::resetAudioPipeline(std::uint32_t streamId, std::string_view reason) {
+    if (_gstreamer != nullptr) {
+        _gstreamer->resetAudioPipeline(streamId, reason);
+        return;
+    }
     if (_audio != nullptr) {
         _audio->resetPipeline(streamId, reason);
     }
 }
 
 bool MediaRenderHost::supportsAsyncVideoPresentation() const {
+    if (_options.schedulingMode == SchedulingMode::BackendClock) {
+        return true;
+    }
     // The current Windows hardware MFT/D3D11 path is fastest and most stable
     // when each decoded surface is presented in the decoder callback.  The
     // experimental cross-thread surface queue regressed 30fps input to
@@ -406,9 +702,99 @@ bool MediaRenderHost::supportsAsyncVideoPresentation() const {
     return false;
 }
 
+SchedulingMode MediaRenderHost::schedulingMode() const {
+    return _options.schedulingMode;
+}
+
+MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
+    auto result = _backendDiagnostics;
+    result.schedulingMode = _options.schedulingMode;
+    if (_gstreamer != nullptr) {
+        const auto gstStats = _gstreamer->stats();
+        // This is a status/Control-Plane read path, never a GStreamer
+        // streaming callback.  Copy the already-sampled backend snapshot to
+        // the existing HID overlay so it can expose the complete video
+        // funnel without querying Gst or taking a decoder/present hot-path
+        // lock itself.
+        if (_video != nullptr) {
+            _video->updateBackendVideoStats(gstStats);
+        }
+        result.pipelineState = gstStats.pipelineState;
+        result.caps = gstStats.caps;
+        result.memoryType = gstStats.memoryType;
+        result.gpuAdapter = gstStats.gpuAdapter;
+        result.gpuAdapterLuid = gstStats.gpuAdapterLuid;
+        result.gpuMemoryBudgetBytes = gstStats.gpuMemoryBudgetBytes;
+        result.gpuMemoryUsageBytes = gstStats.gpuMemoryUsageBytes;
+        result.deviceRemovedReason = gstStats.deviceRemovedReason;
+        result.gstreamerVersion = gstStats.gstreamerVersion;
+        result.appsrcBackpressure = gstStats.appsrcBackpressure;
+        result.submitted = gstStats.submitted;
+        result.decoded = gstStats.decoded;
+        result.presented = gstStats.presented;
+        result.dropped = gstStats.dropped;
+        result.videoInput = gstStats.videoInput;
+        result.videoSubmitted = gstStats.videoSubmitted;
+        result.videoDecoded = gstStats.videoDecoded;
+        result.videoSink = gstStats.videoSink;
+        result.videoCorrelatedPresented = gstStats.videoCorrelatedPresented;
+        result.videoPresented = gstStats.videoPresented;
+        result.videoRateIn = gstStats.videoRateIn;
+        result.videoRateOut = gstStats.videoRateOut;
+        result.videoRateDropped = gstStats.videoRateDropped;
+        result.videoSinkRendered = gstStats.videoSinkRendered;
+        result.videoSinkDropped = gstStats.videoSinkDropped;
+        result.videoCorrelationDropped = gstStats.videoCorrelationDropped;
+        result.videoInputKeyframes = gstStats.videoInputKeyframes;
+        result.videoSubmittedKeyframes = gstStats.videoSubmittedKeyframes;
+        result.videoDecodedKeyframes = gstStats.videoDecodedKeyframes;
+        result.videoSinkKeyframes = gstStats.videoSinkKeyframes;
+        result.videoPresentedKeyframes = gstStats.videoPresentedKeyframes;
+        result.videoRateKeyframeIn = gstStats.videoRateKeyframeIn;
+        result.videoRateKeyframeOut = gstStats.videoRateKeyframeOut;
+        result.videoRateKeyframeDropped = gstStats.videoRateKeyframeDropped;
+        result.videoTimestampClamps = gstStats.videoTimestampClamps;
+        result.videoUnsafeDiscontinuities = gstStats.videoUnsafeDiscontinuities;
+        result.inputFps = gstStats.inputFps;
+        result.submitFps = gstStats.submitFps;
+        result.decodeFps = gstStats.decodeFps;
+        result.sinkFps = gstStats.sinkFps;
+        result.correlatedPresentFps = gstStats.correlatedPresentFps;
+        result.presentFps = gstStats.presentFps;
+        result.videoRatesValid = gstStats.videoRatesValid;
+        result.qos = gstStats.qos;
+        result.queuedBuffers = gstStats.queuedBuffers;
+        result.queuedBytes = gstStats.queuedBytes;
+        result.videoAppsrcLevelBuffers = gstStats.videoAppsrcLevelBuffers;
+        result.videoAppsrcLevelBytes = gstStats.videoAppsrcLevelBytes;
+        result.audioAppsrcLevelBuffers = gstStats.audioAppsrcLevelBuffers;
+        result.audioAppsrcLevelBytes = gstStats.audioAppsrcLevelBytes;
+        result.pendingTimestampDepth = gstStats.pendingTimestampDepth;
+        result.presentReadyDepth = gstStats.presentReadyDepth;
+        result.lastVideoSourceTimestampUs = gstStats.lastVideoSourceTimestampUs;
+        result.lastVideoPtsNs = gstStats.lastVideoPtsNs;
+        result.lastVideoDurationNs = gstStats.lastVideoDurationNs;
+        result.lastSinkPtsNs = gstStats.lastSinkPtsNs;
+        result.lastPresentedPtsNs = gstStats.lastPresentedPtsNs;
+        result.pipelineRunningTimeNs = gstStats.pipelineRunningTimeNs;
+        result.videoPtsAheadNs = gstStats.videoPtsAheadNs;
+        result.sinkPtsAheadNs = gstStats.sinkPtsAheadNs;
+        result.sourceToSubmitMs = gstStats.sourceToSubmitMs;
+        result.submitToDecodeMs = gstStats.submitToDecodeMs;
+        result.decodeToPresentMs = gstStats.decodeToPresentMs;
+    }
+    return result;
+}
+
 void MediaRenderHost::onStreamOpened(const MediaStreamInfo& info) {
-    if (_options.muteOnStreamOpen && _options.enableAudio) {
+    // Do not override an explicit unmuted startup choice.  startMuted is also
+    // updated by setMuted(), so a later stream generation preserves the
+    // current product mute state rather than silently re-muting audio.
+    if (_options.muteOnStreamOpen && _options.startMuted && _options.enableAudio) {
         setMuted(true);
+    }
+    if (_gstreamer != nullptr) {
+        _gstreamer->openStream(info);
     }
     if (info.kind == MediaKind::Video && _video != nullptr) {
         _video->onStreamOpened(info);
@@ -417,19 +803,66 @@ void MediaRenderHost::onStreamOpened(const MediaStreamInfo& info) {
     }
 }
 
-bool MediaRenderHost::onStreamChunk(
+SubmitResult MediaRenderHost::onStreamChunk(
     MediaKind kind,
     const StreamPayload& stream,
     std::optional<std::chrono::steady_clock::time_point> targetPresentationTime) {
+    if (!_running.load() || _options.backend == RenderBackend::None) {
+        return SubmitResult::Stopped;
+    }
+    if (_gstreamer != nullptr) {
+        return _gstreamer->submit(kind, stream);
+    }
     if (kind == MediaKind::Video && _video != nullptr) {
-        return _video->onStreamChunk(stream, targetPresentationTime);
+        return _video->onStreamChunk(stream, targetPresentationTime)
+            ? SubmitResult::Submitted
+            : SubmitResult::Rejected;
     } else if (kind == MediaKind::Audio && _audio != nullptr) {
         _audio->onStreamChunk(stream);
     }
-    return true;
+    // Disabled and lazily-created branches preserve the current MF behavior:
+    // accepting the product input without treating it as a decoder failure.
+    return SubmitResult::Submitted;
+}
+
+SubmitResult MediaRenderHost::submitStreamChunk(
+    MediaKind kind,
+    const StreamPayload& stream,
+    std::optional<std::chrono::steady_clock::time_point> targetPresentationTime) {
+    return onStreamChunk(kind, stream, targetPresentationTime);
+}
+
+bool MediaRenderHost::onStreamChunkAccepted(
+    MediaKind kind,
+    const StreamPayload& stream,
+    std::optional<std::chrono::steady_clock::time_point> targetPresentationTime) {
+    switch (onStreamChunk(kind, stream, targetPresentationTime)) {
+    case SubmitResult::Submitted:
+    case SubmitResult::WouldBlock:
+    case SubmitResult::Stopped:
+    case SubmitResult::Stale:
+        return true;
+    case SubmitResult::Rejected:
+        return false;
+    }
+    return false;
+}
+
+void MediaRenderHost::onStreamClosed(MediaKind kind, const EncodedStreamKey& streamKey) {
+    if (_gstreamer != nullptr) {
+        _gstreamer->closeStream(kind, streamKey);
+    }
+    if (kind == MediaKind::Video && _video != nullptr) {
+        _video->onStreamClosed(kind, streamKey);
+    } else if (kind == MediaKind::Audio && _audio != nullptr) {
+        _audio->onStreamClosed(kind, streamKey);
+    }
 }
 
 void MediaRenderHost::onStreamClosed(MediaKind kind, std::uint32_t streamId) {
+    if (_gstreamer != nullptr) {
+        _gstreamer->closeStream(kind, streamId);
+    }
     if (kind == MediaKind::Video && _video != nullptr) {
         _video->onStreamClosed(kind, streamId);
     } else if (kind == MediaKind::Audio && _audio != nullptr) {

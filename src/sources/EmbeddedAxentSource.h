@@ -48,6 +48,15 @@ public:
     void ReleaseMediaPayloadDrainBarrierForTest();
     bool QueueAutoKeyFrameRequestForTest(VideoKeyFrameRequest request);
     void RecordDeviceEventForTest(std::string kind, std::string reason);
+#ifdef NEARCAST_MEDIA_CORE_TESTING
+    bool RequestRendererBackendFatalForTest();
+    // Expose only the descriptor-mapping contract to unit tests.  The
+    // production conversion remains private and this seam does not add an
+    // AXTP/wire field or change the public product ABI in normal builds.
+    nearcast::media::EncodedMediaDescriptor MakeEncodedMediaDescriptorForTest(
+        const AxentMediaPayload& payload,
+        const axent::MediaStreamDescriptor& lifecycleDescriptor) const;
+#endif
 
     HRESULT Initialize(const HidAppOptions& options) override;
     void SetSourceCoordinator(CastSourceCoordinator* coordinator) override;
@@ -181,6 +190,7 @@ private:
     void ArmProductStopLatchLocked(std::string_view reason);
     void ClearProductStopLatchLocked(std::string_view reason);
     bool HandleRendererRequests();
+    void RestartMediaPathAfterRendererFatal(std::string_view reason);
     void CloseProductCastingSession(std::string_view reason, bool armLatch);
     bool HandleHotplugRequests();
     void RequestHotplugDisconnectLocked(std::string_view reason);
@@ -264,6 +274,13 @@ private:
     std::optional<axent::AxentHostOptions> hostOptionsOverride_;
     std::optional<axent::AxentHostOptions> activeHostOptions_;
     HidAppOptions options_;
+    // A playback-time Gst fatal is handled only at a physical session
+    // boundary.  Preserve the CLI configuration in options_, while this
+    // product-policy latch makes replacement MediaCore instances use MF.
+    bool gstreamerPlaybackFallbackActive_ = false;
+    std::string renderBackendFallbackReason_;
+    std::uint64_t renderBackendFallbackCount_ = 0;
+    std::uint64_t renderBackendFallbackEpoch_ = 0;
     std::shared_ptr<MediaCore> mediaCore_;
     std::shared_ptr<axent::MediaConsumer> mediaConsumer_;
     axent::MediaSubscriptionPtr mediaSubscription_;

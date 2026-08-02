@@ -225,6 +225,36 @@ HidProviderMode ParseHidProviderModeOrKeep(const std::wstring& value, HidProvide
     return current;
 }
 
+nearcast::media::RenderBackend ParseHidRenderBackendOrKeep(
+    const std::wstring& value,
+    nearcast::media::RenderBackend current)
+{
+    if (value == L"mf-d3d11") {
+        return nearcast::media::RenderBackend::MfD3d11;
+    }
+    if (value == L"gstreamer-d3d11") {
+        return nearcast::media::RenderBackend::GstreamerD3d11;
+    }
+
+    Log::Write(L"Unknown --hid-render-backend value ignored: %s", value.c_str());
+    return current;
+}
+
+const wchar_t* HidRenderBackendName(nearcast::media::RenderBackend backend)
+{
+    switch (backend) {
+    case nearcast::media::RenderBackend::GstreamerD3d11:
+        return L"gstreamer-d3d11";
+    case nearcast::media::RenderBackend::MfD3d11:
+        return L"mf-d3d11";
+    case nearcast::media::RenderBackend::SelfTest:
+        return L"self-test";
+    case nearcast::media::RenderBackend::None:
+    default:
+        return L"none";
+    }
+}
+
 const wchar_t* HidSilentAudioPolicyName(HidSilentAudioPolicy policy)
 {
     switch (policy) {
@@ -401,6 +431,8 @@ HID device selection:
   --hid-debug                             Select default debug VID/PID/usage page.
 
 HID media and flow:
+  --hid-render-backend mf-d3d11|gstreamer-d3d11
+                                          HID A/V renderer. Default: mf-d3d11.
   --hid-video-frame-rate <1..4294967295>
                                           NT10/source encoder FPS for HID openStream.
   --fps-cap <0..240>, --hid-fps-cap <0..240>
@@ -774,6 +806,9 @@ ParsedCommandLine ParseCommandLine()
             } else {
                 options.hid.provider = ParseHidProviderModeOrKeep(value, options.hid.provider);
             }
+        } else if (arg == L"--hid-render-backend" && i + 1 < argc) {
+            options.hid.renderBackend =
+                ParseHidRenderBackendOrKeep(argv[++i], options.hid.renderBackend);
         } else if ((arg == L"--hid-vid" || arg == L"--vid") && i + 1 < argc) {
             options.hid.vid = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.vid, 0xFFFF);
         } else if ((arg == L"--hid-pid" || arg == L"--pid") && i + 1 < argc) {
@@ -1054,8 +1089,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: provider=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s initialBufferMs=%u maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u sessionProbeMode=%s sessionProbeIntervalMs=%u sessionProbeTimeoutMs=%u sessionProbeFailureThreshold=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: provider=%s renderBackend=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s initialBufferMs=%u maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u sessionProbeMode=%s sessionProbeIntervalMs=%u sessionProbeTimeoutMs=%u sessionProbeFailureThreshold=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             HidProviderModeName(options.hid.provider),
+            HidRenderBackendName(options.hid.renderBackend),
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.dumpDir.c_str(),

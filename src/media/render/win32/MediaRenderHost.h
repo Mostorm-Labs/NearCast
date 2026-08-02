@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -12,11 +13,73 @@
 
 namespace nearcast::media {
 
+namespace gstreamer {
+class GStreamerAvBackend;
+struct AvBackendStats;
+}
+
 enum class RenderBackend {
     None,
     SelfTest,
     MfD3d11,
+    GstreamerD3d11,
+    // Spelling alias for integrations that use the conventional GStreamer /
+    // D3D11 capitalization. Keep GstreamerD3d11 as the canonical value used
+    // by the NearCast CLI and diagnostics.
+    GStreamerD3D11 = GstreamerD3d11,
 };
+
+// CallerWaits preserves the current MF contract: MediaCore maps the source
+// timestamp to a wall-clock presentation target before submitting the AU.
+// BackendClock is used by clocked A/V pipelines such as GStreamer, where the
+// complete AU is submitted immediately and the backend schedules it.
+enum class SchedulingMode {
+    CallerWaits,
+    BackendClock,
+};
+
+enum class SubmitResult {
+    Submitted,
+    WouldBlock,
+    Stopped,
+    Stale,
+    Rejected,
+};
+
+enum class BackendEventKind {
+    Decoded,
+    Presented,
+    Dropped,
+    Error,
+    RecoveryComplete,
+};
+
+using BackendEventType = BackendEventKind;
+
+struct BackendEvent {
+    // These aliases keep call sites compact while retaining a strongly typed
+    // field for serialization and diagnostics.
+    static constexpr BackendEventKind Decoded = BackendEventKind::Decoded;
+    static constexpr BackendEventKind Presented = BackendEventKind::Presented;
+    static constexpr BackendEventKind Dropped = BackendEventKind::Dropped;
+    static constexpr BackendEventKind Error = BackendEventKind::Error;
+    static constexpr BackendEventKind RecoveryComplete = BackendEventKind::RecoveryComplete;
+
+    BackendEventKind kind = BackendEventKind::Decoded;
+    std::uint64_t pipelineEpoch = 0;
+    EncodedStreamKey streamKey;
+    std::uint64_t generation = 0;
+    std::uint64_t recoveryToken = 0;
+    std::uint64_t cursor = 0;
+    std::chrono::milliseconds queueAge{0};
+    // Monotonic host time at which the backend observed the event.  In
+    // particular, Presented carries the sink callback time so asynchronous
+    // event dispatch cannot distort presentation-cadence percentiles.
+    std::chrono::steady_clock::time_point observedAt{};
+    std::string reason;
+};
+
+using BackendEventCallback = std::function<void(BackendEvent)>;
 
 enum class H264FeedMode {
     StreamChunk,
@@ -36,12 +99,37 @@ enum class VideoDecoderRecoveryResult {
 
 const char* renderBackendName(RenderBackend backend);
 RenderBackend parseRenderBackendOrNone(std::string_view text, bool* ok);
+const char* schedulingModeName(SchedulingMode mode);
+const char* submitResultName(SubmitResult result);
+const char* backendEventKindName(BackendEventKind kind);
+const char* backendEventName(BackendEventKind kind);
+// Allocate a process-unique, non-zero epoch for one backend pipeline
+// instance. Stream keys can be reused after a physical-session rebuild, so
+// asynchronous callbacks fence on both this epoch and the complete key.
+std::uint64_t allocateRenderPipelineEpoch() noexcept;
+bool backendEventEpochMatches(
+    std::uint64_t expectedPipelineEpoch,
+    const BackendEvent& event) noexcept;
+bool backendPresentationEventMatches(
+    bool presentationEnabled,
+    const EncodedStreamKey& activeStream,
+    const EncodedStreamKey& eventStream);
 const char* h264FeedModeName(H264FeedMode mode);
 H264FeedMode parseH264FeedModeOrDefault(std::string_view text, bool* ok);
 const char* overlayModeName(OverlayMode mode);
 
 struct MediaRenderHostOptions {
-    RenderBackend backend = RenderBackend::None;
+    RenderBackend backend = RenderBackend::MfD3d11;
+    // Product policy may carry a playback-time Gst failure across the
+    // physical session teardown.  Keep backend as the configured value for
+    // diagnostics, but start the replacement session directly on MF instead
+    // of probing Gst again and creating a reconnect loop.
+    bool fallbackToMfAtSessionBoundary = false;
+    std::string initialFallbackReason;
+    std::uint64_t initialFallbackCount = 0;
+    std::uint64_t initialFallbackEpoch = 0;
+    SchedulingMode schedulingMode = SchedulingMode::CallerWaits;
+    BackendEventCallback backendEventCallback;
     H264FeedMode h264FeedMode = H264FeedMode::StreamChunk;
     bool enableVideo = true;
     bool enableAudio = true;
@@ -60,6 +148,78 @@ struct MediaRenderHostOptions {
     std::uint32_t maxVideoPresentFps = 0;
     std::uint32_t decodedVideoQueueDepth = 2;
     std::uint32_t audioDelayMs = 0;
+};
+
+struct MediaRenderBackendDiagnostics {
+    RenderBackend configuredBackend = RenderBackend::None;
+    RenderBackend effectiveBackend = RenderBackend::None;
+    std::string fallbackReason;
+    std::uint64_t fallbackCount = 0;
+    std::uint64_t fallbackEpoch = 0;
+    SchedulingMode schedulingMode = SchedulingMode::CallerWaits;
+    std::string pipelineState;
+    std::string caps;
+    std::string memoryType;
+    std::string gpuAdapter;
+    std::int64_t gpuAdapterLuid = 0;
+    std::uint64_t gpuMemoryBudgetBytes = 0;
+    std::uint64_t gpuMemoryUsageBytes = 0;
+    std::string deviceRemovedReason;
+    std::string gstreamerVersion;
+    std::uint64_t appsrcBackpressure = 0;
+    std::uint64_t submitted = 0;
+    std::uint64_t decoded = 0;
+    std::uint64_t presented = 0;
+    std::uint64_t dropped = 0;
+    std::uint64_t videoInput = 0;
+    std::uint64_t videoSubmitted = 0;
+    std::uint64_t videoDecoded = 0;
+    std::uint64_t videoSink = 0;
+    std::uint64_t videoCorrelatedPresented = 0;
+    std::uint64_t videoPresented = 0;
+    std::uint64_t videoRateIn = 0;
+    std::uint64_t videoRateOut = 0;
+    std::uint64_t videoRateDropped = 0;
+    std::uint64_t videoSinkRendered = 0;
+    std::uint64_t videoSinkDropped = 0;
+    std::uint64_t videoCorrelationDropped = 0;
+    std::uint64_t videoInputKeyframes = 0;
+    std::uint64_t videoSubmittedKeyframes = 0;
+    std::uint64_t videoDecodedKeyframes = 0;
+    std::uint64_t videoSinkKeyframes = 0;
+    std::uint64_t videoPresentedKeyframes = 0;
+    std::uint64_t videoRateKeyframeIn = 0;
+    std::uint64_t videoRateKeyframeOut = 0;
+    std::uint64_t videoRateKeyframeDropped = 0;
+    std::uint64_t videoTimestampClamps = 0;
+    std::uint64_t videoUnsafeDiscontinuities = 0;
+    double inputFps = 0.0;
+    double submitFps = 0.0;
+    double decodeFps = 0.0;
+    double sinkFps = 0.0;
+    double correlatedPresentFps = 0.0;
+    double presentFps = 0.0;
+    bool videoRatesValid = false;
+    std::uint64_t qos = 0;
+    std::uint64_t queuedBuffers = 0;
+    std::uint64_t queuedBytes = 0;
+    std::uint64_t videoAppsrcLevelBuffers = 0;
+    std::uint64_t videoAppsrcLevelBytes = 0;
+    std::uint64_t audioAppsrcLevelBuffers = 0;
+    std::uint64_t audioAppsrcLevelBytes = 0;
+    std::uint64_t pendingTimestampDepth = 0;
+    std::uint64_t presentReadyDepth = 0;
+    std::uint64_t lastVideoSourceTimestampUs = 0;
+    std::uint64_t lastVideoPtsNs = 0;
+    std::uint64_t lastVideoDurationNs = 0;
+    std::uint64_t lastSinkPtsNs = 0;
+    std::uint64_t lastPresentedPtsNs = 0;
+    std::uint64_t pipelineRunningTimeNs = 0;
+    std::int64_t videoPtsAheadNs = 0;
+    std::int64_t sinkPtsAheadNs = 0;
+    std::uint64_t sourceToSubmitMs = 0;
+    std::uint64_t submitToDecodeMs = 0;
+    std::uint64_t decodeToPresentMs = 0;
 };
 
 struct VideoLatencyPercentiles {
@@ -138,8 +298,16 @@ public:
     bool isMuted() const;
     bool toggleMuted();
     bool consumeStopCastingRequested();
+    // Playback-time backend failure is a physical media-path restart request,
+    // not the UI's logical End Session action.  The product host consumes it
+    // separately so the current lease and backend bundle can be rebuilt at a
+    // session boundary.
+    bool consumeBackendFatalRequested();
     bool consumeEndSessionRequested();
     bool consumeOpenStreamsRequested();
+#ifdef NEARCAST_MEDIA_CORE_TESTING
+    void requestBackendFatalForTest();
+#endif
     bool ensureRendererRunning();
     void raiseWindowOnce();
     void closeWindow();
@@ -158,15 +326,36 @@ public:
         const EncodedStreamKey& expectedStream);
     void resetAudioPipeline(std::uint32_t streamId, std::string_view reason);
     bool supportsAsyncVideoPresentation() const;
+    SchedulingMode schedulingMode() const;
+    MediaRenderBackendDiagnostics backendDiagnostics() const;
 
     void onStreamOpened(const EncodedMediaDescriptor& info);
-    // Returns false only when a video AU reached the decoder and could not be
-    // accepted (including the single recreate fallback). Audio and deferred
-    // video input return true.
-    bool onStreamChunk(
+    // Typed submission is the backend-neutral contract.  MF currently maps a
+    // decoder rejection to Rejected; clocked backends may additionally return
+    // WouldBlock/Stale without triggering hard decoder recovery.
+    SubmitResult onStreamChunk(
         EncodedMediaKind kind,
         const EncodedMediaChunk& stream,
         std::optional<std::chrono::steady_clock::time_point> targetPresentationTime = std::nullopt);
+
+    // Temporary naming shim for call sites introduced while the typed
+    // contract was being rolled out. Both entry points preserve the complete
+    // result; new code should use onStreamChunk().
+    SubmitResult submitStreamChunk(
+        EncodedMediaKind kind,
+        const EncodedMediaChunk& stream,
+        std::optional<std::chrono::steady_clock::time_point> targetPresentationTime = std::nullopt);
+
+    // Compatibility shim for legacy tests/callers that still collapse the MF
+    // decoder result to a bool. Transient and lifecycle outcomes are accepted
+    // here specifically so they cannot be mistaken for decoder corruption.
+    bool onStreamChunkAccepted(
+        EncodedMediaKind kind,
+        const EncodedMediaChunk& stream,
+        std::optional<std::chrono::steady_clock::time_point> targetPresentationTime = std::nullopt);
+    void onStreamClosed(EncodedMediaKind kind, const EncodedStreamKey& streamKey);
+    // Legacy id-only compatibility shim. Lifecycle-driven callers use the
+    // complete key overload so generation reuse is fenced end to end.
     void onStreamClosed(EncodedMediaKind kind, std::uint32_t streamId);
 
 private:
@@ -176,6 +365,11 @@ private:
     EncodedMediaLogFn _log;
     std::atomic_bool _running{false};
     std::atomic_bool _muted{false};
+    // A playback-time GStreamer fatal is consumed separately from UI actions.
+    // It intentionally does not trigger an in-place Gst <-> MF switch; the
+    // source tears down the physical media path and the next session performs
+    // normal startup probing and backend selection again.
+    std::atomic_bool _backendEndSessionRequested{false};
     std::atomic<OverlayMode> _overlayMode{OverlayMode::Product};
     std::atomic<std::uint32_t> _maxVideoPresentFps{0};
     std::atomic<std::uint32_t> _audioDelayMs{0};
@@ -183,6 +377,8 @@ private:
     bool _mfStarted = false;
     std::unique_ptr<NearcastVideoRenderer> _video;
     std::unique_ptr<NearcastAudioRenderer> _audio;
+    std::unique_ptr<gstreamer::GStreamerAvBackend> _gstreamer;
+    MediaRenderBackendDiagnostics _backendDiagnostics;
 };
 
 } // namespace nearcast::media

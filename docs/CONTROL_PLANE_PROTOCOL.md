@@ -517,9 +517,20 @@ NearCast 当前支持 HID 渲染窗口和 AirPlay/UxPlay native 渲染窗口的�
 }
 ```
 
-HID may include queue diagnostics. `videoQueueFrames` is the current queue length, `videoQueueLimitFrames` is the current effective MediaCore frame-count guard, and `maxObservedVideoQueueFrames` is the maximum observed queue length since MediaCore start. With the current default `maxVideoFrames=0`, the guard is auto-derived from `maxQueueLatencyMs` as an internal memory/abnormal-pressure guard; clients should use `maxQueueLatencyMs`, `queueLatencyMs`, `frontLateMs`, and `queueSpanMs` as the primary latency policy fields. Legacy `videoQueueDepth` may still appear for compatibility; new clients should prefer `maxObservedVideoQueueFrames`.
+HID may include queue diagnostics. `videoQueueFrames` is the current queue length, `videoQueueLimitFrames` is the current effective MediaCore frame-count guard, and `maxObservedVideoQueueFrames` is the maximum observed queue length since MediaCore start. With the current default `maxVideoFrames=0`, the guard is auto-derived from `maxQueueLatencyMs` as an internal memory/abnormal-pressure guard; clients should use `maxQueueLatencyMs`, `queueLatencyMs`, `frontQueueAgeMs`, `frontLateMs`, and `queueSpanMs` as the primary latency policy fields. `frontQueueAgeMs` is wall-clock residence of the head AU and is deliberately independent from mapped media-clock lateness and cursor span. Legacy `videoQueueDepth` may still appear for compatibility; new clients should prefer `maxObservedVideoQueueFrames`.
 
-HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` / `realtime`), `maxQueueLatencyMs`, `catchUpRecoveryBufferMs`, `queueLatencyMs`, `frontLateMs`, `queueSpanMs`, `catchUps`, `lastCatchUpDroppedFrames`, `waitingForVideoKeyframe`, `hidQueuedReports`, `hidDrainMode`, `lastHidDrainPasses`, `hidPlugRemovals`, `hidPlugArrivals`, `hidHotplugRemovals`, and `hidHotplugArrivals`. These fields are diagnostics and runtime policy state, not required fields for generic clients. `catchUpTriggerMs` is accepted only as an input compatibility alias for `maxQueueLatencyMs`; it is not returned as a separate policy field.
+HID realtime flow-control adds optional fields: `mode` (`off` / `conservative` / `realtime`), `maxQueueLatencyMs`, `catchUpRecoveryBufferMs`, `queueLatencyMs`, `frontQueueAgeMs`, `frontLateMs`, `queueSpanMs`, `catchUps`, `lastCatchUpDroppedFrames`, `waitingForVideoKeyframe`, `hidQueuedReports`, `hidDrainMode`, `lastHidDrainPasses`, `hidPlugRemovals`, `hidPlugArrivals`, `hidHotplugRemovals`, and `hidHotplugArrivals`. These fields are diagnostics and runtime policy state, not required fields for generic clients. `catchUpTriggerMs` is accepted only as an input compatibility alias for `maxQueueLatencyMs`; it is not returned as a separate policy field.
+
+When the HID render backend is selectable, the same snapshot may include
+`configuredRenderBackend`, `effectiveRenderBackend`, `fallbackReason`,
+`fallbackCount`, `fallbackEpoch`, `pipelineState`, `pipelineCaps`,
+`pipelineMemoryType`, `pipelineGpuAdapter`, `pipelineGpuAdapterLuid`,
+`gpuMemoryBudgetBytes`, `gpuMemoryUsageBytes`, `deviceRemovedReason`,
+`gstreamerVersion`, `appsrcBackpressure`, `submitted`, `decoded`, `rendered`,
+`backendDropped`, `qos`, `sourceToSubmitMs`, `submitToDecodeMs`, and
+`decodeToPresentMs`. A configured `gstreamer-d3d11` with effective
+`mf-d3d11` means startup/session-boundary fallback; clients must use the
+effective field when presenting current behavior.
 
 HID lifecycle diagnostics also include `mediaLifecycleVideoOpened`,
 `mediaLifecycleAudioOpened`, `mediaLifecycleVideoClosed`, and
@@ -531,7 +542,7 @@ AirPlay `cast.getFlowControlState` is a minimal successful snapshot for debugger
 
 ### 10.2 `cast.setRenderFps`
 
-`CastSetRenderFpsParams` required 字段是 `fps`。NearCast 当前支持对 HID 渲染器动态生效，不需要重启进程、HID 会话或渲染窗口；AirPlay 仍由 UxPlay native window 渲染，调用时返回 `NOT_SUPPORTED`。`fps=0` 表示取消上限，当前实现接受范围是 `0..240`。启动时可以用 `--fps-cap <0..240>` 或 `--hid-fps-cap <0..240>` 设置 HID 初始 `targetRenderFps`；进程运行后，本接口会覆盖当前 cap。
+`CastSetRenderFpsParams` required 字段是 `fps`。NearCast 当前支持对 HID 渲染器动态生效，不需要重启进程、HID 会话或渲染窗口；AirPlay 仍由 UxPlay native window 渲染，调用时返回 `NOT_SUPPORTED`。`fps=0` 表示取消上限，当前实现接受范围是 `0..240`。启动时可以用 `--fps-cap <0..240>` 或 `--hid-fps-cap <0..240>` 设置 HID 初始 `targetRenderFps`；进程运行后，本接口会覆盖当前 cap。GStreamer HID 路径在 control thread 更新解码后的 downstream cap，因此不会降低 encoded decoder 的输入负载。
 
 ```json
 {

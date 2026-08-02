@@ -7,6 +7,7 @@
 #include "audio/IAudioPlayer.h"
 #include "audio/WasapiPcmRelay.h"
 #include "control/ControlPlane.h"
+#include "media/gstreamer/GStreamerRuntime.h"
 #if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
 #include "sources/EmbeddedAxentSource.h"
 #endif
@@ -37,7 +38,7 @@
 
 namespace {
 
-#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY) || defined(NEARCAST_ENABLE_HID_GSTREAMER)
 #ifndef NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR
 #define NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR L""
 #endif
@@ -49,6 +50,9 @@ namespace {
 #endif
 #ifndef NEARCAST_AIRPLAY_DNSSD_DLL
 #define NEARCAST_AIRPLAY_DNSSD_DLL L""
+#endif
+#ifndef NEARCAST_HID_GSTREAMER_BIN_DIR
+#define NEARCAST_HID_GSTREAMER_BIN_DIR L""
 #endif
 
 bool IsNonEmptyPath(const wchar_t* path)
@@ -231,6 +235,7 @@ void ConfigureAirPlayRuntimeDllSearchPath()
     AddUniqueExistingPath(runtimePaths, packageVcpkgBin);
     AddUniqueExistingPath(runtimePaths, packageWebView2Bin);
     AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
+    AddUniqueExistingPath(runtimePaths, NEARCAST_HID_GSTREAMER_BIN_DIR);
     AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_DNSSD_BIN_DIR);
     AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_VCPKG_BIN_DIR);
 
@@ -253,6 +258,13 @@ void ConfigureAirPlayRuntimeDllSearchPath()
         const std::wstring compiledGStreamerRoot = ParentDirectory(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
         if (!compiledGStreamerRoot.empty()) {
             gstreamerRoots.push_back(compiledGStreamerRoot);
+        }
+    }
+    if (IsNonEmptyPath(NEARCAST_HID_GSTREAMER_BIN_DIR) &&
+        PathExists(NEARCAST_HID_GSTREAMER_BIN_DIR, true)) {
+        const std::wstring hidGStreamerRoot = ParentDirectory(NEARCAST_HID_GSTREAMER_BIN_DIR);
+        if (!hidGStreamerRoot.empty()) {
+            gstreamerRoots.push_back(hidGStreamerRoot);
         }
     }
     ConfigureGStreamerRuntimeEnvironment(gstreamerRoots);
@@ -889,8 +901,85 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "provider",
         "mediaLease",
         "mode",
+        "configuredRenderBackend",
+        "effectiveRenderBackend",
+        "fallbackReason",
+        "fallbackCount",
+        "fallbackEpoch",
+        "pipelineState",
+        "pipelineCaps",
+        "pipelineMemoryType",
+        "pipelineGpuAdapter",
+        "pipelineGpuAdapterLuid",
+        "gpuMemoryBudgetBytes",
+        "gpuMemoryUsageBytes",
+        "deviceRemovedReason",
+        "gstreamerVersion",
+        "appsrcBackpressure",
+        // Keep the complete non-blocking Gst funnel visible to the control
+        // plane.  These fields are produced from relaxed snapshots by the
+        // media status path; filtering them here made the overlay/control
+        // clients report only input/render rates even though decode and sink
+        // counters were being collected correctly.
+        "submitted",
+        "decoded",
+        "videoInput",
+        "videoSubmitted",
+        "videoDecoded",
+        "videoSink",
+        "videoCorrelatedPresented",
+        "videoPresentSignals",
+        "videorateIn",
+        "videorateOut",
+        "videorateDropped",
+        "renderCapIn",
+        "renderCapOut",
+        "renderCapDropped",
+        "videoSinkRendered",
+        "videoSinkDropped",
+        "videoCorrelationDropped",
+        "videoInputKeyframes",
+        "videoSubmittedKeyframes",
+        "videoDecodedKeyframes",
+        "videoSinkKeyframes",
+        "videoPresentedKeyframes",
+        "videorateKeyframeIn",
+        "videorateKeyframeOut",
+        "videorateKeyframeDropped",
+        "renderCapKeyframeIn",
+        "renderCapKeyframeOut",
+        "renderCapKeyframeDropped",
+        "videoTimestampClamps",
+        "videoUnsafeDiscontinuities",
+        "rendered",
+        "dropped",
+        "backendDropped",
+        "qos",
+        "backendQueuedBuffers",
+        "backendQueuedBytes",
+        "videoAppsrcLevelBuffers",
+        "videoAppsrcLevelBytes",
+        "audioAppsrcLevelBuffers",
+        "audioAppsrcLevelBytes",
+        "pendingTimestampDepth",
+        "presentReadyDepth",
+        "lastBackendVideoSourceTimestampUs",
+        "lastBackendVideoPtsNs",
+        "lastBackendVideoDurationNs",
+        "lastBackendSinkPtsNs",
+        "lastBackendPresentedPtsNs",
+        "pipelineRunningTimeNs",
+        "videoPtsAheadNs",
+        "sinkPtsAheadNs",
+        "sourceToSubmitMs",
+        "submitToDecodeMs",
+        "decodeToPresentMs",
         "initialBufferMs",
         "inputFps",
+        "submitFps",
+        "decodeFps",
+        "sinkFps",
+        "correlatedRenderFps",
         "renderFps",
         "videoQueueBytes",
         "videoQueueDepth",
@@ -898,6 +987,7 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "maxQueueLatencyMs",
         "catchUpRecoveryBufferMs",
         "queueLatencyMs",
+        "frontQueueAgeMs",
         "frontLateMs",
         "queueSpanMs",
         "maxObservedVideoQueueFrames",
@@ -911,6 +1001,34 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "lastCatchUpLateMs",
         "lastCatchUpQueueSpanMs",
         "waitingForVideoKeyframe",
+        "videoRecoveryState",
+        "lastRecoveryReason",
+        "videoSequenceGaps",
+        "videoSequenceDrops",
+        "explicitDiscontinuities",
+        "videoTimestampDiscontinuities",
+        "eofCompletedFrames",
+        "recoveryRequests",
+        "decoderFlushRecoveries",
+        "decoderRecreateFallbacks",
+        "decodedQueueDepth",
+        "decodedQueueCapacity",
+        "decodedFramesDropped",
+        "presentBusyDrops",
+        "codecApiLowLatencyEnabled",
+        "mfLowLatencyEnabled",
+        "auAssemblyMs",
+        "queueLatencyWindowMs",
+        "decodeMs",
+        "presentCallMs",
+        "presentIntervalMs",
+        "rendererWaitingForVideoStream",
+        "productStopLatched",
+        "productStopReason",
+        "productStopVideoStreamId",
+        "productStopAudioStreamId",
+        "openedVideoStreamId",
+        "openedAudioStreamId",
         "lateKeyframeRebases",
         "videoKeyframes",
         "lastKeyframeIntervalMs",
@@ -1093,6 +1211,22 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 
     auto startHid = [&]() -> HRESULT {
         Log::Checkpoint(L"App::Initialize HID source mode");
+#if defined(NEARCAST_ENABLE_HID_GSTREAMER)
+        if (options.hid.renderBackend == nearcast::media::RenderBackend::GstreamerD3d11) {
+            // Initialize the process-wide runtime before MediaCore starts its
+            // backend. ConfigureGStreamerRuntime() supplies the HID SDK
+            // paths emitted by CMake and uses call_once; AirPlay shares the
+            // same lifetime when both receivers are present.
+            ConfigureAirPlayRuntimeDllSearchPath();
+            if (!nearcast::media::gstreamer::ConfigureGStreamerRuntime()) {
+                const auto& report = nearcast::media::gstreamer::LastGStreamerProbe();
+                Log::Write(L"HID GStreamer runtime unavailable: %hs",
+                           report.failureReason.empty()
+                               ? "runtime-init-failed"
+                               : report.failureReason.c_str());
+            }
+        }
+#endif
 #if !defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
         Log::Write(L"HID source mode requires NEARCAST_ENABLE_AXENT_EMBEDDED=ON.");
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -1117,6 +1251,43 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         Log::Checkpoint(L"App::Initialize AirPlay source mode");
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
         ConfigureAirPlayRuntimeDllSearchPath();
+        if (!nearcast::media::gstreamer::ConfigureGStreamerRuntime()) {
+            const auto& report = nearcast::media::gstreamer::LastGStreamerProbe();
+            Log::Write(L"AirPlay GStreamer runtime unavailable: %hs",
+                       report.failureReason.empty()
+                           ? "runtime-init-failed"
+                           : report.failureReason.c_str());
+            // UxPlay creates its audio/video GStreamer branches during
+            // initialization.  Continuing after a failed process bootstrap
+            // leaves those branches to construct against a missing/foreign
+            // registry (the historical `no element` -> stream-error race).
+            // Fail the source at the session boundary so the caller can
+            // report a deterministic startup error instead of entering a
+            // partially initialized AirPlay runtime.
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        } else {
+            nearcast::media::gstreamer::ProbeRequirement requirement;
+            requirement.requireVideo = options.airplay.videoSink != L"0";
+            requirement.requireD3d11 =
+                options.airplay.videoSink.find(L"d3d11") != std::wstring::npos;
+            requirement.requireAudio = options.airplay.enableAudio;
+            if (requirement.requireAudio) {
+                // UxPlay's AAC-ELD path currently uses avdec_aac when it is
+                // registered. Probe the exact features before its audio
+                // renderer starts so a missing decoder cannot trigger a
+                // malformed video/audio rebuild race.
+                requirement.audioElements = {
+                    "avdec_aac", "audioconvert", "audioresample", "volume",
+                    "level", "autoaudiosink"};
+            }
+            const auto report =
+                nearcast::media::gstreamer::ProbeGStreamerRuntime(requirement);
+            if (!report.ok()) {
+                Log::Write(L"AirPlay GStreamer element probe failed: %hs",
+                           report.failureReason.c_str());
+                return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+            }
+        }
         EnsureBonjourServiceAvailable();
 #endif
         airPlayHost_ = std::make_unique<AirPlayReceiverHost>();

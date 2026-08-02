@@ -260,9 +260,38 @@ const char* StreamProfileForKind(nearcast::media::EncodedMediaKind kind)
     return kind == nearcast::media::EncodedMediaKind::Audio ? "media.audio" : "media.video";
 }
 
+const char* AxentMediaCodecName(axent::MediaCodec codec)
+{
+    switch (codec) {
+    case axent::MediaCodec::H264:
+        return "h264";
+    case axent::MediaCodec::Aac:
+        return "aac";
+    case axent::MediaCodec::Pcm:
+        return "pcm";
+    case axent::MediaCodec::Opaque:
+        return "opaque";
+    case axent::MediaCodec::Unknown:
+    default:
+        return "";
+    }
+}
+
+bool DescriptorMatchesPayload(const axent::MediaStreamDescriptor& descriptor,
+                              const AxentMediaPayload& payload)
+{
+    return (descriptor.key.session_id.empty() ||
+            descriptor.key.session_id == payload.stream.key.sessionId) &&
+        descriptor.key.stream_id == payload.stream.key.streamId &&
+        descriptor.key.generation == payload.stream.key.generation &&
+        ((descriptor.kind == axent::MediaKind::Audio) ==
+         (payload.kind == nearcast::media::EncodedMediaKind::Audio));
+}
+
 nearcast::media::EncodedMediaDescriptor MakeEncodedMediaDescriptor(
     const AxentMediaPayload& payload,
-    const HidAppOptions& options)
+    const HidAppOptions& options,
+    const axent::MediaStreamDescriptor* lifecycleDescriptor = nullptr)
 {
     nearcast::media::EncodedMediaDescriptor info;
     info.key = payload.stream.key;
@@ -274,10 +303,44 @@ nearcast::media::EncodedMediaDescriptor MakeEncodedMediaDescriptor(
         : payload.codec;
     info.streamProfile = StreamProfileForKind(payload.kind);
     info.cursorUnit = "timestampUs";
-    if (payload.kind == nearcast::media::EncodedMediaKind::Audio) {
-        info.sampleRate = options.audioSampleRate == 0 ? 48000 : options.audioSampleRate;
-        info.channels = options.audioChannels == 0 ? 1 : options.audioChannels;
+
+    // The lifecycle descriptor is the authoritative, JSON-free stream
+    // contract.  Payload-derived values below are retained only for legacy
+    // adapters which do not publish lifecycle events.
+    if (lifecycleDescriptor != nullptr &&
+        DescriptorMatchesPayload(*lifecycleDescriptor, payload)) {
+        info.deviceId = lifecycleDescriptor->device_id.empty()
+            ? payload.deviceId
+            : lifecycleDescriptor->device_id;
+        info.source = lifecycleDescriptor->source.empty()
+            ? DefaultSourceForKind(payload.kind)
+            : lifecycleDescriptor->source;
+        info.transportFormat = lifecycleDescriptor->transport_format;
+        info.streamProfile = lifecycleDescriptor->stream_profile.empty()
+            ? StreamProfileForKind(payload.kind)
+            : lifecycleDescriptor->stream_profile;
+        info.cursorUnit = lifecycleDescriptor->cursor_unit.empty()
+            ? "timestampUs"
+            : lifecycleDescriptor->cursor_unit;
+        const auto* codecName = AxentMediaCodecName(lifecycleDescriptor->codec);
+        if (*codecName != '\0') {
+            info.codec = codecName;
+        }
+        info.sampleRate = lifecycleDescriptor->sample_rate;
+        info.channels = lifecycleDescriptor->channels;
+        info.width = lifecycleDescriptor->width;
+        info.height = lifecycleDescriptor->height;
+        info.frameRate = lifecycleDescriptor->frame_rate;
     }
+    if (payload.kind == nearcast::media::EncodedMediaKind::Audio) {
+        if (info.sampleRate == 0) {
+            info.sampleRate = options.audioSampleRate == 0 ? 48000 : options.audioSampleRate;
+        }
+        if (info.channels == 0) {
+            info.channels = options.audioChannels == 0 ? 1 : options.audioChannels;
+        }
+    }
+
     return info;
 }
 
@@ -343,6 +406,11 @@ bool IsTerminalMediaSourceState(std::string_view state)
 axent::StreamKey ToAxentStreamKey(const nearcast::media::EncodedStreamKey& key)
 {
     return {key.sessionId, key.streamId, key.generation};
+}
+
+nearcast::media::EncodedStreamKey ToEncodedStreamKey(const axent::StreamKey& key)
+{
+    return {key.session_id, key.stream_id, key.generation};
 }
 
 bool ControlStatusAccepted(axent::ControlStatus status)
@@ -1037,6 +1105,31 @@ void EmbeddedAxentSource::RecordDeviceEventForTest(std::string kind, std::string
     RecordDeviceEventLocked(kind, reason);
 }
 
+#ifdef NEARCAST_MEDIA_CORE_TESTING
+nearcast::media::EncodedMediaDescriptor
+EmbeddedAxentSource::MakeEncodedMediaDescriptorForTest(
+    const AxentMediaPayload& payload,
+    const axent::MediaStreamDescriptor& lifecycleDescriptor) const
+{
+    return MakeEncodedMediaDescriptor(payload, options_, &lifecycleDescriptor);
+}
+
+bool EmbeddedAxentSource::RequestRendererBackendFatalForTest()
+{
+    std::shared_ptr<MediaCore> mediaCore;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        mediaCore = mediaCore_;
+    }
+    if (!mediaCore) {
+        return false;
+    }
+    mediaCore->requestBackendFatalForTest();
+    cv_.notify_all();
+    return true;
+}
+#endif
+
 bool EmbeddedAxentSource::ProductModeLocked() const
 {
     return !options_.debugUi;
@@ -1113,12 +1206,26 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
     axent::ControlOperationPtr keyFrameOperation;
     std::uint32_t videoStreamId = 0;
     std::uint32_t audioStreamId = 0;
+    std::optional<nearcast::media::EncodedStreamKey> videoStreamKey;
+    std::optional<nearcast::media::EncodedStreamKey> audioStreamKey;
     bool releaseSource = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         mediaCore = mediaCore_.get();
         videoStreamId = openedVideoStreamId_;
         audioStreamId = openedAudioStreamId_;
+        if (deliveredVideoStreamKey_.has_value()) {
+            videoStreamKey = ToEncodedStreamKey(*deliveredVideoStreamKey_);
+        } else if (cachedVideoDescriptor_.has_value() &&
+                   cachedVideoDescriptor_->key.stream_id == videoStreamId) {
+            videoStreamKey = ToEncodedStreamKey(cachedVideoDescriptor_->key);
+        }
+        if (deliveredAudioStreamKey_.has_value()) {
+            audioStreamKey = ToEncodedStreamKey(*deliveredAudioStreamKey_);
+        } else if (cachedAudioDescriptor_.has_value() &&
+                   cachedAudioDescriptor_->key.stream_id == audioStreamId) {
+            audioStreamKey = ToEncodedStreamKey(cachedAudioDescriptor_->key);
+        }
         if (armLatch) {
             ArmProductStopLatchLocked(reason);
         } else {
@@ -1150,10 +1257,16 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
     }
     if (mediaCore) {
         mediaCore->setRendererAutoStartEnabled(false);
-        if (videoStreamId != 0) {
+        if (videoStreamKey.has_value()) {
+            mediaCore->closeStream(
+                nearcast::media::EncodedMediaKind::Video, *videoStreamKey);
+        } else if (videoStreamId != 0) {
             mediaCore->closeStream(nearcast::media::EncodedMediaKind::Video, videoStreamId);
         }
-        if (audioStreamId != 0) {
+        if (audioStreamKey.has_value()) {
+            mediaCore->closeStream(
+                nearcast::media::EncodedMediaKind::Audio, *audioStreamKey);
+        } else if (audioStreamId != 0) {
             mediaCore->closeStream(nearcast::media::EncodedMediaKind::Audio, audioStreamId);
         }
         mediaCore->flush();
@@ -1177,6 +1290,11 @@ bool EmbeddedAxentSource::HandleRendererRequests()
     if (!mediaCore) {
         return false;
     }
+    if (mediaCore->consumeBackendFatalRequested()) {
+        LogUtf8("Embedded Axent renderer backend fatal; rebuilding physical media session");
+        RestartMediaPathAfterRendererFatal("renderer-fatal");
+        return true;
+    }
     if (mediaCore->consumeEndSessionRequested()) {
         LogUtf8("Embedded Axent renderer requested product session end");
         CloseProductCastingSession("renderer-end", true);
@@ -1188,6 +1306,35 @@ bool EmbeddedAxentSource::HandleRendererRequests()
         return true;
     }
     return false;
+}
+
+void EmbeddedAxentSource::RestartMediaPathAfterRendererFatal(std::string_view reason)
+{
+    bool activatedGstreamerFallback = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (options_.renderBackend == nearcast::media::RenderBackend::GstreamerD3d11 &&
+            !gstreamerPlaybackFallbackActive_) {
+            // The current Gst bundle remains untouched until the normal
+            // physical-session cleanup below.  The latch is consumed only by
+            // replacement MediaCore construction, so no in-playback hot
+            // switch can occur and reconnect retries cannot repeatedly start
+            // the same failing Gst pipeline.
+            gstreamerPlaybackFallbackActive_ = true;
+            renderBackendFallbackReason_ = "gstreamer-playback-fatal";
+            ++renderBackendFallbackCount_;
+            ++renderBackendFallbackEpoch_;
+            activatedGstreamerFallback = true;
+        }
+        // Preserve the renderer failure as the reconnect reason.  The common
+        // cleanup path otherwise labels a still-present device as a generic
+        // hotplug arrival, which hides why the lease/backend was rebuilt.
+        RequestHotplugReconnectLocked(reason);
+    }
+    if (activatedGstreamerFallback) {
+        LogUtf8("Embedded Axent armed MF fallback for the replacement HID session");
+    }
+    CleanupHotplugDisconnect(std::string(reason));
 }
 
 HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
@@ -1213,6 +1360,10 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
         std::unique_lock<std::mutex> lock(mutex_);
         if (initialized_) {
             options_ = options;
+            gstreamerPlaybackFallbackActive_ = false;
+            renderBackendFallbackReason_.clear();
+            renderBackendFallbackCount_ = 0;
+            renderBackendFallbackEpoch_ = 0;
             hotplugExpectedPresent_ = true;
             ++hotplugEventEpoch_;
             hotplugReconnectRequested_ = false;
@@ -1259,6 +1410,10 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
         } else {
             stopping_ = false;
             options_ = options;
+            gstreamerPlaybackFallbackActive_ = false;
+            renderBackendFallbackReason_.clear();
+            renderBackendFallbackCount_ = 0;
+            renderBackendFallbackEpoch_ = 0;
             hotplugExpectedPresent_ = true;
             ++hotplugEventEpoch_;
             hotplugReconnectRequested_ = false;
@@ -2706,6 +2861,81 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"configuredDeliveryMode", MediaDeliveryModeName(options_.mediaDeliveryMode)},
         {"deliveryMode", deliveryMode},
         {"subscriptionDispatch", subscriptionDispatch},
+        {"configuredRenderBackend", coreStats.configuredRenderBackend},
+        {"effectiveRenderBackend", coreStats.effectiveRenderBackend},
+        {"fallbackReason", coreStats.fallbackReason.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.fallbackReason)},
+        {"fallbackCount", coreStats.fallbackCount},
+        {"fallbackEpoch", coreStats.fallbackEpoch},
+        {"pipelineState", coreStats.pipelineState.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.pipelineState)},
+        {"pipelineCaps", coreStats.pipelineCaps.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.pipelineCaps)},
+        {"pipelineMemoryType", coreStats.pipelineMemoryType.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.pipelineMemoryType)},
+        {"pipelineGpuAdapter", coreStats.pipelineGpuAdapter.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.pipelineGpuAdapter)},
+        {"pipelineGpuAdapterLuid", coreStats.pipelineGpuAdapterLuid},
+        {"gpuMemoryBudgetBytes", coreStats.gpuMemoryBudgetBytes},
+        {"gpuMemoryUsageBytes", coreStats.gpuMemoryUsageBytes},
+        {"deviceRemovedReason", coreStats.deviceRemovedReason.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.deviceRemovedReason)},
+        {"gstreamerVersion", coreStats.gstreamerVersion.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.gstreamerVersion)},
+        {"appsrcBackpressure", coreStats.appsrcBackpressure},
+        {"submitted", coreStats.backendSubmitted},
+        {"decoded", coreStats.backendDecoded},
+        {"rendered", coreStats.rendered},
+        {"dropped", coreStats.dropped},
+        {"backendDropped", coreStats.dropped},
+        {"videoInput", coreStats.backendVideoInput},
+        {"videoSubmitted", coreStats.backendVideoSubmitted},
+        {"videoDecoded", coreStats.backendVideoDecoded},
+        {"videoSink", coreStats.backendVideoSink},
+        {"videoCorrelatedPresented", coreStats.backendVideoCorrelatedPresented},
+        {"videoPresentSignals", coreStats.backendVideoPresented},
+        {"videorateIn", coreStats.backendVideoRateIn},
+        {"videorateOut", coreStats.backendVideoRateOut},
+        {"videorateDropped", coreStats.backendVideoRateDropped},
+        {"renderCapIn", coreStats.backendVideoRateIn},
+        {"renderCapOut", coreStats.backendVideoRateOut},
+        {"renderCapDropped", coreStats.backendVideoRateDropped},
+        {"videoSinkRendered", coreStats.backendVideoSinkRendered},
+        {"videoSinkDropped", coreStats.backendVideoSinkDropped},
+        {"videoCorrelationDropped", coreStats.backendVideoCorrelationDropped},
+        {"videoInputKeyframes", coreStats.backendVideoInputKeyframes},
+        {"videoSubmittedKeyframes", coreStats.backendVideoSubmittedKeyframes},
+        {"videoDecodedKeyframes", coreStats.backendVideoDecodedKeyframes},
+        {"videoSinkKeyframes", coreStats.backendVideoSinkKeyframes},
+        {"videoPresentedKeyframes", coreStats.backendVideoPresentedKeyframes},
+        {"videorateKeyframeIn", coreStats.backendVideoRateKeyframeIn},
+        {"videorateKeyframeOut", coreStats.backendVideoRateKeyframeOut},
+        {"videorateKeyframeDropped", coreStats.backendVideoRateKeyframeDropped},
+        {"renderCapKeyframeIn", coreStats.backendVideoRateKeyframeIn},
+        {"renderCapKeyframeOut", coreStats.backendVideoRateKeyframeOut},
+        {"renderCapKeyframeDropped", coreStats.backendVideoRateKeyframeDropped},
+        {"videoTimestampClamps", coreStats.backendVideoTimestampClamps},
+        {"videoUnsafeDiscontinuities", coreStats.backendVideoUnsafeDiscontinuities},
+        {"qos", coreStats.qos},
+        {"backendQueuedBuffers", coreStats.backendQueuedBuffers},
+        {"backendQueuedBytes", coreStats.backendQueuedBytes},
+        {"videoAppsrcLevelBuffers", coreStats.videoAppsrcLevelBuffers},
+        {"videoAppsrcLevelBytes", coreStats.videoAppsrcLevelBytes},
+        {"audioAppsrcLevelBuffers", coreStats.audioAppsrcLevelBuffers},
+        {"audioAppsrcLevelBytes", coreStats.audioAppsrcLevelBytes},
+        {"pendingTimestampDepth", coreStats.pendingTimestampDepth},
+        {"presentReadyDepth", coreStats.presentReadyDepth},
+        {"lastBackendVideoSourceTimestampUs", coreStats.lastBackendVideoSourceTimestampUs},
+        {"lastBackendVideoPtsNs", coreStats.lastBackendVideoPtsNs},
+        {"lastBackendVideoDurationNs", coreStats.lastBackendVideoDurationNs},
+        {"lastBackendSinkPtsNs", coreStats.lastBackendSinkPtsNs},
+        {"lastBackendPresentedPtsNs", coreStats.lastBackendPresentedPtsNs},
+        {"pipelineRunningTimeNs", coreStats.pipelineRunningTimeNs},
+        {"videoPtsAheadNs", coreStats.videoPtsAheadNs},
+        {"sinkPtsAheadNs", coreStats.sinkPtsAheadNs},
+        {"sourceToSubmitMs", coreStats.sourceToSubmitMs},
+        {"submitToDecodeMs", coreStats.submitToDecodeMs},
+        {"decodeToPresentMs", coreStats.decodeToPresentMs},
         {"rendererWaitingForVideoStream", rendererWaitingForVideoStream_},
         {"productStopLatched", productStopLatch_},
         {"productStopReason", productStopLatch_ ? nlohmann::json(productStopReason_) : nlohmann::json(nullptr)},
@@ -2715,8 +2945,18 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"openedVideoStreamId", openedVideoStreamId_},
         {"openedAudioStreamId", openedAudioStreamId_},
         {"targetRenderFps", targetRenderFps},
-        {"inputFps", nullptr},
-        {"renderFps", nullptr},
+        {"inputFps", coreStats.backendVideoRatesValid
+            ? nlohmann::json(coreStats.inputFps) : nlohmann::json(nullptr)},
+        {"submitFps", coreStats.backendVideoRatesValid
+            ? nlohmann::json(coreStats.submitFps) : nlohmann::json(nullptr)},
+        {"decodeFps", coreStats.backendVideoRatesValid
+            ? nlohmann::json(coreStats.decodeFps) : nlohmann::json(nullptr)},
+        {"sinkFps", coreStats.backendVideoRatesValid
+            ? nlohmann::json(coreStats.sinkFps) : nlohmann::json(nullptr)},
+        {"correlatedRenderFps", coreStats.backendVideoRatesValid
+            ? nlohmann::json(coreStats.correlatedRenderFps) : nlohmann::json(nullptr)},
+        {"renderFps", coreStats.backendVideoRatesValid
+            ? nlohmann::json(coreStats.renderFps) : nlohmann::json(nullptr)},
         {"overlayEnabled", options_.enableOverlay},
         {"videoQueueFrames", coreStats.currentVideoQueueFrames},
         {"videoQueueBytes", coreStats.currentVideoQueueBytes},
@@ -2727,6 +2967,7 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"maxQueueLatencyMs", coreOptions.maxQueueLatencyMs},
         {"catchUpRecoveryBufferMs", coreOptions.catchUpRecoveryBufferMs},
         {"queueLatencyMs", coreStats.queueLatencyMs},
+        {"frontQueueAgeMs", coreStats.frontQueueAgeMs},
         {"frontLateMs", coreStats.frontLateMs},
         {"queueSpanMs", coreStats.queueSpanMs},
         {"lateFrameThresholdMs", nullptr},
@@ -2746,6 +2987,7 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"videoSequenceGaps", coreStats.videoSequenceGaps},
         {"videoSequenceDrops", coreStats.videoSequenceDrops},
         {"explicitDiscontinuities", coreStats.explicitDiscontinuities},
+        {"videoTimestampDiscontinuities", coreStats.videoTimestampDiscontinuities},
         {"eofCompletedFrames", coreStats.eofCompletedFrames},
         {"recoveryRequests", coreStats.recoveryRequests},
         {"decoderFlushRecoveries", coreStats.decoderFlushRecoveries},
@@ -2801,6 +3043,18 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"mediaCoreAudioDelivered", coreStats.audioDelivered},
         {"lastVideoAgeMs", coreStats.lastVideoAgeMs},
         {"lastAudioAgeMs", coreStats.lastAudioAgeMs},
+        {"audioIngressFrames", coreStats.currentAudioIngressFrames},
+        {"audioIngressBytes", coreStats.currentAudioIngressBytes},
+        {"audioIngressMaxFrames", coreStats.maxAudioIngressFrames},
+        {"audioIngressMaxBytes", coreStats.maxAudioIngressBytes},
+        {"audioIngressDrops", coreStats.audioIngressDrops},
+        {"audioIngressDroppedBytes", coreStats.audioIngressDroppedBytes},
+        {"audioTimelineResets", coreStats.audioTimelineResets},
+        {"audioSequenceDrops", coreStats.audioSequenceDrops},
+        {"audioSequenceGaps", coreStats.audioSequenceGaps},
+        {"audioCursorDiscontinuities", coreStats.audioCursorDiscontinuities},
+        {"lastAudioDiscontinuityReason", coreStats.lastAudioDiscontinuityReason.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.lastAudioDiscontinuityReason)},
         {"lastVideoCursor", coreStats.hasVideoCursor ? nlohmann::json(coreStats.lastVideoCursor) : nlohmann::json(nullptr)},
         {"lastAudioCursor", coreStats.hasAudioCursor ? nlohmann::json(coreStats.lastAudioCursor) : nlohmann::json(nullptr)},
         {"avDeltaUs", coreStats.hasAvDelta ? nlohmann::json(coreStats.lastAvDeltaUs) : nlohmann::json(nullptr)},
@@ -3264,7 +3518,19 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
     });
 
     nearcast::media::MediaRenderHostOptions renderOptions;
-    renderOptions.backend = nearcast::media::RenderBackend::MfD3d11;
+    // MF remains the default, while the explicit HID CLI option selects the
+    // opt-in GStreamer A/V bundle. Do not silently choose separate audio and
+    // video backends here.
+    renderOptions.backend = options.renderBackend;
+    const bool useSessionBoundaryMfFallback =
+        gstreamerPlaybackFallbackActive_ &&
+        options.renderBackend == nearcast::media::RenderBackend::GstreamerD3d11;
+    renderOptions.fallbackToMfAtSessionBoundary = useSessionBoundaryMfFallback;
+    if (useSessionBoundaryMfFallback) {
+        renderOptions.initialFallbackReason = renderBackendFallbackReason_;
+        renderOptions.initialFallbackCount = renderBackendFallbackCount_;
+        renderOptions.initialFallbackEpoch = renderBackendFallbackEpoch_;
+    }
     renderOptions.h264FeedMode = ToRenderFeedMode(options.h264FeedMode);
     renderOptions.enableVideo = options.enableVideo;
     renderOptions.enableAudio = options.enableAudio;
@@ -3273,12 +3539,22 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
     renderOptions.overlayEnabled = options.enableOverlay;
     renderOptions.overlayMode =
         options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
-    renderOptions.lazyVideoWindow = true;
+    // GstVideoOverlay needs the existing HID child HWND before the pipeline
+    // enters PLAYING. MF keeps the current lazy first-stream behavior.
+    renderOptions.lazyVideoWindow =
+        useSessionBoundaryMfFallback ||
+        options.renderBackend != nearcast::media::RenderBackend::GstreamerD3d11;
     renderOptions.showStatsOverlay = true;
     renderOptions.showIdleStatusScreen = options.debugUi;
     renderOptions.startFullscreen = !options.debugUi;
     renderOptions.deferShowUntilFirstPresent = !options.debugUi;
-    renderOptions.muteOnStreamOpen = true;
+    // Respect the explicit HID startup policy.  The old unconditional value
+    // forced every newly opened stream back to mute, even when the user had
+    // passed --hid-unmuted; the Gst branch then decoded non-zero PCM into a
+    // volume=0 element until a UI toggle arrived.  A muted start still keeps
+    // the historical product behavior, while an explicit unmuted start is
+    // left audible across the stream-open lifecycle.
+    renderOptions.muteOnStreamOpen = options.startMuted;
     renderOptions.allowSurfaceDoubleClickFullscreen = options.debugUi;
     renderOptions.traceMediaFrames = options.debugUi;
     renderOptions.mediaDiagnostics = options.mediaDiagnostics;
@@ -3387,7 +3663,8 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
     axent::ControlOperationPtr keyFrameOperation;
-    std::optional<std::pair<nearcast::media::EncodedMediaKind, std::uint32_t>> streamToClose;
+    std::optional<std::pair<nearcast::media::EncodedMediaKind,
+                            nearcast::media::EncodedStreamKey>> streamToClose;
     bool replacement = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -3416,12 +3693,13 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
                 submittingAutoKeyFrameRequest_.reset();
                 keyFrameOperation = TakeInFlightKeyFrameRequestLocked();
                 ++autoKeyFrameWakeGeneration_;
-                const std::uint32_t previousId = deliveredVideoStreamKey_.has_value()
-                    ? deliveredVideoStreamKey_->stream_id
-                    : openedVideoStreamId_;
-                if (previousId != 0) {
+                const auto previousKey = deliveredVideoStreamKey_.has_value()
+                    ? *deliveredVideoStreamKey_
+                    : cachedVideoDescriptor_->key;
+                if (previousKey.stream_id != 0) {
                     streamToClose = std::make_pair(
-                        nearcast::media::EncodedMediaKind::Video, previousId);
+                        nearcast::media::EncodedMediaKind::Video,
+                        ToEncodedStreamKey(previousKey));
                 }
                 deliveredVideoStreamKey_.reset();
                 openedVideoStreamId_ = 0;
@@ -3437,12 +3715,13 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
             replacement = cachedAudioDescriptor_.has_value() &&
                 cachedAudioDescriptor_->key != descriptor.key;
             if (replacement) {
-                const std::uint32_t previousId = deliveredAudioStreamKey_.has_value()
-                    ? deliveredAudioStreamKey_->stream_id
-                    : openedAudioStreamId_;
-                if (previousId != 0) {
+                const auto previousKey = deliveredAudioStreamKey_.has_value()
+                    ? *deliveredAudioStreamKey_
+                    : cachedAudioDescriptor_->key;
+                if (previousKey.stream_id != 0) {
                     streamToClose = std::make_pair(
-                        nearcast::media::EncodedMediaKind::Audio, previousId);
+                        nearcast::media::EncodedMediaKind::Audio,
+                        ToEncodedStreamKey(previousKey));
                 }
                 deliveredAudioStreamKey_.reset();
                 openedAudioStreamId_ = 0;
@@ -3474,7 +3753,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
     StatusChangedCallback callback;
-    std::uint32_t audioStreamId = 0;
+    std::optional<nearcast::media::EncodedStreamKey> audioStreamKey;
     bool closeProduct = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -3501,6 +3780,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
                 *deliveredVideoStreamKey_ == descriptor.key) ||
                 (awaitingReplacement && coordinatedVideoStreamId_ != 0);
             if (closeProduct) {
+                mediaCore = mediaCore_.get();
                 deliveredVideoStreamKey_.reset();
                 ++mediaLifecycleTerminalActions_;
             }
@@ -3511,7 +3791,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
             }
             if (deliveredAudioStreamKey_.has_value() &&
                 *deliveredAudioStreamKey_ == descriptor.key) {
-                audioStreamId = deliveredAudioStreamKey_->stream_id;
+                audioStreamKey = ToEncodedStreamKey(*deliveredAudioStreamKey_);
                 deliveredAudioStreamKey_.reset();
                 openedAudioStreamId_ = 0;
                 mediaCore = mediaCore_.get();
@@ -3525,14 +3805,20 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
         (descriptor.kind == axent::MediaKind::Audio ? "audio" : "video") +
         " streamId=" + std::to_string(descriptor.key.stream_id) +
         " generation=" + std::to_string(descriptor.key.generation) +
-        " matchedProduct=" + ((closeProduct || audioStreamId != 0) ? "true" : "false"));
+        " matchedProduct=" + ((closeProduct || audioStreamKey.has_value()) ? "true" : "false"));
 
     if (closeProduct) {
+        if (mediaCore) {
+            mediaCore->closeStream(
+                nearcast::media::EncodedMediaKind::Video,
+                ToEncodedStreamKey(descriptor.key));
+        }
         CloseProductCastingSessionDispatchLocked("media-source-closed", true);
         return;
     }
-    if (mediaCore && audioStreamId != 0) {
-        mediaCore->closeStream(nearcast::media::EncodedMediaKind::Audio, audioStreamId);
+    if (mediaCore && audioStreamKey.has_value()) {
+        mediaCore->closeStream(
+            nearcast::media::EncodedMediaKind::Audio, *audioStreamKey);
         NotifyStatusChanged(std::move(callback));
     }
 }
@@ -4004,19 +4290,38 @@ EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayloa
     MediaPayloadSink sink;
     MediaCore* mediaCore = nullptr;
     std::optional<nearcast::media::EncodedMediaDescriptor> streamToOpen;
-    std::optional<std::pair<nearcast::media::EncodedMediaKind, std::uint32_t>> streamToClose;
+    std::optional<std::pair<nearcast::media::EncodedMediaKind,
+                            nearcast::media::EncodedStreamKey>> streamToClose;
+    std::optional<std::pair<nearcast::media::EncodedMediaKind, std::uint32_t>>
+        streamToCloseLegacy;
+    std::optional<axent::MediaStreamDescriptor> lifecycleDescriptor;
     bool enableRendererForVideoStream = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         sink = mediaPayloadSink_;
         mediaCore = mediaCore_.get();
+        // Capture the key that was active before publishing this payload.
+        // A device may reuse a stream id for a new generation; overwriting
+        // delivered*StreamKey_ before preparing the close command would make
+        // the id-only compatibility overload close the replacement instead
+        // of the old generation.
+        const auto previousDeliveredVideoKey = deliveredVideoStreamKey_;
+        const auto previousDeliveredAudioKey = deliveredAudioStreamKey_;
         if (payload.kind == nearcast::media::EncodedMediaKind::Video) {
+            if (cachedVideoDescriptor_.has_value() &&
+                DescriptorMatchesPayload(*cachedVideoDescriptor_, payload)) {
+                lifecycleDescriptor = cachedVideoDescriptor_;
+            }
             deliveredVideoStreamKey_ = payloadKey;
             if (videoResumeStreamKey_.has_value() &&
                 *videoResumeStreamKey_ == payloadKey && payload.isKeyFrame()) {
                 videoResumeStreamKey_.reset();
             }
         } else {
+            if (cachedAudioDescriptor_.has_value() &&
+                DescriptorMatchesPayload(*cachedAudioDescriptor_, payload)) {
+                lifecycleDescriptor = cachedAudioDescriptor_;
+            }
             deliveredAudioStreamKey_ = payloadKey;
         }
         if (mediaCore != nullptr && payload.stream.key.streamId != 0) {
@@ -4026,9 +4331,38 @@ EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayloa
                     : openedVideoStreamId_;
             if (openedStreamId != payload.stream.key.streamId) {
                 if (openedStreamId != 0) {
-                    streamToClose = std::make_pair(payload.kind, openedStreamId);
+                    std::optional<nearcast::media::EncodedStreamKey> previousKey;
+                    if (payload.kind == nearcast::media::EncodedMediaKind::Video) {
+                        if (previousDeliveredVideoKey.has_value() &&
+                            previousDeliveredVideoKey->stream_id == openedStreamId) {
+                            previousKey = ToEncodedStreamKey(*previousDeliveredVideoKey);
+                        } else if (cachedVideoDescriptor_.has_value() &&
+                                   cachedVideoDescriptor_->key.stream_id == openedStreamId) {
+                            previousKey = ToEncodedStreamKey(cachedVideoDescriptor_->key);
+                        }
+                    } else {
+                        if (previousDeliveredAudioKey.has_value() &&
+                            previousDeliveredAudioKey->stream_id == openedStreamId) {
+                            previousKey = ToEncodedStreamKey(*previousDeliveredAudioKey);
+                        } else if (cachedAudioDescriptor_.has_value() &&
+                                   cachedAudioDescriptor_->key.stream_id == openedStreamId) {
+                            previousKey = ToEncodedStreamKey(cachedAudioDescriptor_->key);
+                        }
+                    }
+                    if (previousKey.has_value()) {
+                        streamToClose = std::make_pair(payload.kind, *previousKey);
+                    } else {
+                        // Keep the old id-only behavior for legacy payloads
+                        // that predate lifecycle descriptors and have not yet
+                        // delivered a key. It is a last-resort compatibility
+                        // path; all lifecycle-driven closes carry generation.
+                        streamToCloseLegacy = std::make_pair(payload.kind, openedStreamId);
+                    }
                 }
-                streamToOpen = MakeEncodedMediaDescriptor(payload, options_);
+                streamToOpen = MakeEncodedMediaDescriptor(
+                    payload,
+                    options_,
+                    lifecycleDescriptor.has_value() ? &*lifecycleDescriptor : nullptr);
                 openedStreamId = payload.stream.key.streamId;
                 if (payload.kind == nearcast::media::EncodedMediaKind::Video &&
                     rendererWaitingForVideoStream_) {
@@ -4042,6 +4376,9 @@ EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayloa
     if (mediaCore) {
         if (streamToClose.has_value()) {
             mediaCore->closeStream(streamToClose->first, streamToClose->second);
+        } else if (streamToCloseLegacy.has_value()) {
+            mediaCore->closeStream(
+                streamToCloseLegacy->first, streamToCloseLegacy->second);
         }
         if (streamToOpen.has_value()) {
             if (enableRendererForVideoStream) {
@@ -4051,7 +4388,10 @@ EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayloa
             LogUtf8(std::string("Embedded Axent opening MediaCore ") +
                 MediaKindName(streamToOpen->kind) +
                 " streamId=" + std::to_string(streamToOpen->key.streamId) +
-                " codec=" + streamToOpen->codec);
+                " codec=" + streamToOpen->codec +
+                (streamToOpen->kind == nearcast::media::EncodedMediaKind::Video
+                    ? " frameRate=" + std::to_string(streamToOpen->frameRate)
+                    : std::string{}));
             mediaCore->openStream(*streamToOpen);
         }
         mediaCore->pushFrame(payload.kind, payload.stream);
@@ -4228,8 +4568,49 @@ std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
     status << "queue   " << coreStats.currentVideoQueueFrames << "/"
            << videoQueueLimitText << " frames "
            << (coreStats.currentVideoQueueBytes / 1024ULL) << "KB\n";
-    status << "latency now/front/span " << coreStats.queueLatencyMs << "/"
-           << coreStats.frontLateMs << "/" << coreStats.queueSpanMs << " ms\n";
+    status << "latency now/age/front/span " << coreStats.queueLatencyMs << "/"
+           << coreStats.frontQueueAgeMs << "/" << coreStats.frontLateMs << "/"
+           << coreStats.queueSpanMs << " ms\n";
+    // The queue line above describes MediaCore's encoded queue.  Keep the
+    // backend handoff stages visible as a separate line so a Gst run can
+    // distinguish ingress/backpressure from decoder or present latency.  The
+    // values are copied from the already sampled backend diagnostics; this
+    // formatting happens on the periodic status/overlay worker, never on a
+    // media callback or Gst streaming thread.
+    if (coreStats.effectiveRenderBackend == "gstreamer-d3d11" ||
+        coreStats.sourceToSubmitMs != 0 || coreStats.submitToDecodeMs != 0 ||
+        coreStats.decodeToPresentMs != 0) {
+        status << "pipe    src>sub/sub>dec/dec>pre "
+               << coreStats.sourceToSubmitMs << "/"
+               << coreStats.submitToDecodeMs << "/"
+               << coreStats.decodeToPresentMs << " ms\n";
+        status << "pipe p95 dec/pre/int " << coreStats.decodeMs.p95 << "/"
+               << coreStats.presentCallMs.p95 << "/"
+               << coreStats.presentIntervalMs.p95 << " ms\n";
+        status << "gstq    app/dec/ready " << coreStats.backendQueuedBuffers
+               << "/" << coreStats.decodedQueueDepth << "/"
+               << coreStats.presentReadyDepth << "\n";
+        if (coreStats.backendVideoRatesValid) {
+            status << "gstfps  in/sub/dec/sink/pre "
+                   << static_cast<int>(coreStats.inputFps + 0.5) << "/"
+                   << static_cast<int>(coreStats.submitFps + 0.5) << "/"
+                   << static_cast<int>(coreStats.decodeFps + 0.5) << "/"
+                   << static_cast<int>(coreStats.sinkFps + 0.5) << "/"
+                   << static_cast<int>(coreStats.renderFps + 0.5) << "\n";
+        }
+        status << "gstidr  i/s/d/k/p "
+               << coreStats.backendVideoInputKeyframes << "/"
+               << coreStats.backendVideoSubmittedKeyframes << "/"
+               << coreStats.backendVideoDecodedKeyframes << "/"
+               << coreStats.backendVideoSinkKeyframes << "/"
+               << coreStats.backendVideoPresentedKeyframes << "\n";
+        status << "gstcap  in/out/drop " << coreStats.backendVideoRateIn << "/"
+               << coreStats.backendVideoRateOut << "/"
+               << coreStats.backendVideoRateDropped << " idrop "
+               << coreStats.backendVideoRateKeyframeDropped << "\n";
+        status << "gstts   clamp/unsafe " << coreStats.backendVideoTimestampClamps
+               << "/" << coreStats.backendVideoUnsafeDiscontinuities << "\n";
+    }
     status << "drops   q/late/resync " << coreStats.videoQueueDropped << "/"
            << coreStats.videoLateDropped << "/" << coreStats.videoResyncs << "\n";
     status << "keyreq  a/c/f " << autoKeyFrameRequests_ << "/"
@@ -4264,6 +4645,12 @@ std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
     status << "audbuf  backlog " << coreStats.audioDelayBacklogMs
            << "ms trim/drop " << coreStats.audioDelayTrimDrops
            << "/" << coreStats.audioWasapiOverflowDropsTotal << "\n";
+    status << "audtl   ingress " << coreStats.currentAudioIngressFrames << "/"
+           << coreStats.maxAudioIngressFrames << " frames drop "
+           << coreStats.audioIngressDrops << " reset "
+           << coreStats.audioTimelineResets << " seqgap "
+           << coreStats.audioSequenceGaps << " cursor "
+           << coreStats.audioCursorDiscontinuities << "\n";
     status << kOverlayDivider << "\n";
     status << "hid     open " << (transport.open ? "yes" : "no")
            << " queued " << transport.queued_reports
@@ -4576,6 +4963,7 @@ EmbeddedAxentSource::LogRuntimeStatsSnapshotLocked(
              << " queueFrames=" << coreStats.currentVideoQueueFrames
              << " queueBytes=" << coreStats.currentVideoQueueBytes
              << " queueLatencyMs=" << coreStats.queueLatencyMs
+             << " frontQueueAgeMs=" << coreStats.frontQueueAgeMs
              << " frontLateMs=" << coreStats.frontLateMs
              << " queueSpanMs=" << coreStats.queueSpanMs
              << " lastVideoAgeMs=" << coreStats.lastVideoAgeMs

@@ -54,6 +54,14 @@ struct EncodedMediaChunk {
     std::uint64_t cursor = 0;
     EncodedMediaChunkFlag flags = EncodedMediaChunkFlag::None;
     EncodedMediaBytes data;
+    // Internal media-time view of the source/device sampling timestamp copied
+    // from the frame. This is not a second wire timestamp; keeping a named
+    // internal field prevents scheduling code from depending on
+    // cursor/transport semantics.
+    std::uint64_t sourceTimestampUs = 0;
+    // A zero device timestamp is valid at the beginning of a source clock;
+    // this bit disambiguates it from old DTOs which had no timestamp field.
+    bool sourceTimestampValid = false;
 };
 
 struct EncodedMediaDescriptor {
@@ -69,6 +77,11 @@ struct EncodedMediaDescriptor {
     std::uint32_t channels = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
+    // Negotiated source encoder frame rate.  This is an internal copy of the
+    // lifecycle descriptor value (not a new wire field); the GStreamer
+    // backend uses it to keep h264parse/decoder caps aligned with the source
+    // stream.  Zero means that the peer did not publish a value.
+    std::uint32_t frameRate = 0;
 };
 
 } // namespace nearcast::media

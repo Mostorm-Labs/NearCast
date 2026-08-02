@@ -11,6 +11,7 @@
 #include <string>
 
 #include "airplay/AirPlayOptions.h"
+#include "media/render/win32/MediaRenderHost.h"
 #include "video/IVideoPlayer.h"
 
 class AirPlayReceiverHost;
@@ -95,11 +96,15 @@ struct HidAppOptions {
     UINT32 audioDelayMs = 0;
     UINT32 renderFpsCap = 0;
     std::optional<UINT32> videoFrameRate;
+    nearcast::media::RenderBackend renderBackend = nearcast::media::RenderBackend::MfD3d11;
     HidSilentAudioPolicy silentAudioPolicy = HidSilentAudioPolicy::Observe;
     HidAvSyncMode avSyncMode = HidAvSyncMode::Independent;
     bool enableVideo = true;
     bool enableAudio = true;
-    bool startMuted = true;
+    // HID starts audible.  Muting is an explicit user action (or the
+    // opt-in --hid-muted switch); keeping the product default muted made a
+    // healthy Gst/WASAPI branch look like a silent decoder on every session.
+    bool startMuted = false;
     bool enableOverlay = true;
     bool debugUi = false;
     bool mediaDiagnostics = false;

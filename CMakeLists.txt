@@ -119,6 +119,221 @@ if(NOT TARGET axent::control_contract)
     message(FATAL_ERROR "NearCast expected Axent to provide its public control status contract.")
 endif()
 
+option(NEARCAST_ENABLE_HID_GSTREAMER
+    "Build the opt-in GStreamer D3D11 HID render backend."
+    OFF)
+set(NEARCAST_HID_GSTREAMER_ENABLED FALSE)
+set(NEARCAST_HID_GSTREAMER_BIN_DIR "")
+set(NEARCAST_HID_GSTREAMER_PLUGIN_DIR "")
+set(NEARCAST_HID_GSTREAMER_SCANNER "")
+
+# HID's GStreamer SDK is intentionally independent from AirPlay/UxPlay.  An
+# explicit HID opt-in requires the 1.22+ development SDK at configure time;
+# the normal OFF build retains the MF backend and does not need pkg-config or
+# any GStreamer headers/libraries.
+if(NEARCAST_ENABLE_HID_GSTREAMER)
+    set(GSTREAMER_1_0_ROOT_MSVC_X86_64 "" CACHE PATH
+        "Path to the GStreamer MSVC x86_64 SDK root")
+    get_filename_component(_nearcast_source_parent
+        "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+    set(_nearcast_hid_gstreamer_candidates "")
+    if(GSTREAMER_1_0_ROOT_MSVC_X86_64)
+        list(APPEND _nearcast_hid_gstreamer_candidates
+            "${GSTREAMER_1_0_ROOT_MSVC_X86_64}")
+    endif()
+    if(DEFINED ENV{GSTREAMER_1_0_ROOT_MSVC_X86_64})
+        list(APPEND _nearcast_hid_gstreamer_candidates
+            "$ENV{GSTREAMER_1_0_ROOT_MSVC_X86_64}")
+    endif()
+
+    # When an explicit SDK root does not resolve, honor the caller's pkg-config
+    # search paths before the repository/developer fallbacks below.  Otherwise
+    # a machine-local D:/GitDeps (or C:/gstreamer) installation can silently
+    # win over the SDK the caller selected with PKG_CONFIG_PATH.  Both
+    # variables are accepted because PKG_CONFIG_LIBDIR may be used to make the
+    # search hermetic on Windows; a valid explicit cache/environment root still
+    # remains first in the candidate list.
+    set(_nearcast_hid_pkg_config_hint_paths "")
+    set(_nearcast_hid_pkg_config_roots "")
+    if(DEFINED ENV{PKG_CONFIG_PATH} AND
+            NOT "$ENV{PKG_CONFIG_PATH}" STREQUAL "")
+        list(APPEND _nearcast_hid_pkg_config_hint_paths
+            "$ENV{PKG_CONFIG_PATH}")
+    endif()
+    if(DEFINED ENV{PKG_CONFIG_LIBDIR} AND
+            NOT "$ENV{PKG_CONFIG_LIBDIR}" STREQUAL "")
+        list(APPEND _nearcast_hid_pkg_config_hint_paths
+            "$ENV{PKG_CONFIG_LIBDIR}")
+    endif()
+    foreach(_nearcast_hid_pkg_config_dir
+            IN LISTS _nearcast_hid_pkg_config_hint_paths)
+        if(EXISTS "${_nearcast_hid_pkg_config_dir}/gstreamer-1.0.pc")
+            get_filename_component(_nearcast_hid_pkg_config_dir_absolute
+                "${_nearcast_hid_pkg_config_dir}" ABSOLUTE)
+            get_filename_component(_nearcast_hid_pkg_lib_dir
+                "${_nearcast_hid_pkg_config_dir_absolute}" DIRECTORY)
+            get_filename_component(_nearcast_hid_pkg_root
+                "${_nearcast_hid_pkg_lib_dir}" DIRECTORY)
+            list(APPEND _nearcast_hid_gstreamer_candidates
+                "${_nearcast_hid_pkg_root}")
+            list(APPEND _nearcast_hid_pkg_config_roots
+                "${_nearcast_hid_pkg_root}")
+        endif()
+    endforeach()
+
+    list(APPEND _nearcast_hid_gstreamer_candidates
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/prebuilt/airplay/gstreamer/1.0/msvc_x86_64"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/prebuilt/airplay/gstreamer/msvc_x86_64"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/prebuilt/airplay/gstreamer"
+        "C:/gstreamer/1.0/msvc_x86_64"
+        "D:/GitDeps/gstreamer/1.0/msvc_x86_64"
+        "${_nearcast_source_parent}/gstreamer/1.0/msvc_x86_64"
+        "${_nearcast_source_parent}/deps/gstreamer/1.0/msvc_x86_64"
+    )
+
+    set(_nearcast_hid_gstreamer_root "")
+    set(_nearcast_hid_gstreamer_root_source "configured-candidate")
+    foreach(_nearcast_hid_gstreamer_candidate
+            IN LISTS _nearcast_hid_gstreamer_candidates)
+        if(NOT _nearcast_hid_gstreamer_root AND
+                EXISTS "${_nearcast_hid_gstreamer_candidate}/lib/pkgconfig/gstreamer-1.0.pc")
+            get_filename_component(_nearcast_hid_gstreamer_root
+                "${_nearcast_hid_gstreamer_candidate}" ABSOLUTE)
+        endif()
+    endforeach()
+    if(_nearcast_hid_gstreamer_root AND _nearcast_hid_pkg_config_roots)
+        list(FIND _nearcast_hid_pkg_config_roots
+            "${_nearcast_hid_gstreamer_root}" _nearcast_hid_pkg_root_index)
+        if(NOT _nearcast_hid_pkg_root_index EQUAL -1)
+            set(_nearcast_hid_gstreamer_root_source "PKG_CONFIG_PATH")
+        endif()
+    endif()
+
+    if(_nearcast_hid_gstreamer_root)
+        set(GSTREAMER_1_0_ROOT_MSVC_X86_64
+            "${_nearcast_hid_gstreamer_root}" CACHE PATH
+            "Path to the GStreamer MSVC x86_64 SDK root" FORCE)
+        set(_nearcast_hid_pkg_config_path
+            "${_nearcast_hid_gstreamer_root}/lib/pkgconfig")
+        if(DEFINED ENV{PKG_CONFIG_PATH} AND NOT "$ENV{PKG_CONFIG_PATH}" STREQUAL "")
+            set(_nearcast_hid_pkg_config_path
+                "${_nearcast_hid_pkg_config_path};$ENV{PKG_CONFIG_PATH}")
+        endif()
+        set(ENV{PKG_CONFIG_PATH} "${_nearcast_hid_pkg_config_path}")
+        if(NOT PKG_CONFIG_EXECUTABLE)
+            find_program(PKG_CONFIG_EXECUTABLE
+                NAMES pkg-config pkgconf
+                HINTS "${_nearcast_hid_gstreamer_root}/bin"
+                NO_DEFAULT_PATH
+            )
+        endif()
+    endif()
+
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(GSTREAMER_HID QUIET IMPORTED_TARGET
+            gstreamer-1.0>=1.22
+            gstreamer-video-1.0>=1.22
+            gstreamer-app-1.0>=1.22
+            gstreamer-audio-1.0>=1.22
+            gstreamer-d3d11-1.0>=1.22
+        )
+    endif()
+
+    # pkg-config is allowed to be the only SDK hint.  In that case the module
+    # probe succeeds, but the candidate-root scan above has no opportunity to
+    # populate the runtime paths compiled into NearCast.  Recover the Windows
+    # SDK root from the module's expanded prefix (or, for older pkg-config
+    # files, from its libdir) before publishing the backend as enabled.
+    if(GSTREAMER_HID_FOUND AND NOT _nearcast_hid_gstreamer_root)
+        set(_nearcast_hid_pkg_prefix_candidates "")
+        if(DEFINED GSTREAMER_HID_gstreamer-1.0_PREFIX AND
+                NOT "${GSTREAMER_HID_gstreamer-1.0_PREFIX}" STREQUAL "")
+            list(APPEND _nearcast_hid_pkg_prefix_candidates
+                "${GSTREAMER_HID_gstreamer-1.0_PREFIX}")
+        endif()
+        if(DEFINED GSTREAMER_HID_gstreamer-1.0_LIBDIR AND
+                NOT "${GSTREAMER_HID_gstreamer-1.0_LIBDIR}" STREQUAL "")
+            get_filename_component(_nearcast_hid_lib_prefix
+                "${GSTREAMER_HID_gstreamer-1.0_LIBDIR}" DIRECTORY)
+            list(APPEND _nearcast_hid_pkg_prefix_candidates
+                "${_nearcast_hid_lib_prefix}")
+        endif()
+
+        foreach(_nearcast_hid_pkg_candidate
+                IN LISTS _nearcast_hid_pkg_prefix_candidates)
+            get_filename_component(_nearcast_hid_pkg_candidate_absolute
+                "${_nearcast_hid_pkg_candidate}" ABSOLUTE)
+            if(EXISTS "${_nearcast_hid_pkg_candidate_absolute}/bin" AND
+                    EXISTS "${_nearcast_hid_pkg_candidate_absolute}/lib/gstreamer-1.0")
+                set(_nearcast_hid_gstreamer_root
+                    "${_nearcast_hid_pkg_candidate_absolute}")
+                set(_nearcast_hid_gstreamer_root_source "PKG_CONFIG")
+                break()
+            endif()
+        endforeach()
+    endif()
+
+    if(NOT GSTREAMER_HID_FOUND)
+        message(FATAL_ERROR
+            "NEARCAST_ENABLE_HID_GSTREAMER=ON requires the GStreamer 1.22+ "
+            "MSVC x86_64 development SDK (core, video, app, audio and d3d11). "
+            "Set GSTREAMER_1_0_ROOT_MSVC_X86_64 or expose all required modules "
+            "through PKG_CONFIG_PATH.")
+    endif()
+
+    if(NOT _nearcast_hid_gstreamer_root)
+        message(FATAL_ERROR
+            "GStreamer modules were found through pkg-config, but the SDK "
+            "runtime root could not be derived. The HID backend requires a "
+            "root containing bin and lib/gstreamer-1.0; set "
+            "GSTREAMER_1_0_ROOT_MSVC_X86_64 to the MSVC x86_64 SDK root.")
+    endif()
+
+    # The runtime bootstrap and clean-package probe require the scanner as well
+    # as the two directories above.  Do this check at configure time so an
+    # apparently successful PKG_CONFIG_PATH-only build cannot emit empty or
+    # unusable runtime-path definitions.
+    set(_nearcast_hid_gstreamer_scanner_candidate
+        "${_nearcast_hid_gstreamer_root}/libexec/gstreamer-1.0/gst-plugin-scanner.exe")
+    if(NOT EXISTS "${_nearcast_hid_gstreamer_root}/bin" OR
+            NOT EXISTS "${_nearcast_hid_gstreamer_root}/lib/gstreamer-1.0" OR
+            NOT EXISTS "${_nearcast_hid_gstreamer_scanner_candidate}")
+        message(FATAL_ERROR
+            "GStreamer HID SDK runtime layout is incomplete under "
+            "${_nearcast_hid_gstreamer_root}; expected bin, "
+            "lib/gstreamer-1.0 and libexec/gstreamer-1.0/"
+            "gst-plugin-scanner.exe.")
+    endif()
+
+    set(GSTREAMER_1_0_ROOT_MSVC_X86_64
+        "${_nearcast_hid_gstreamer_root}" CACHE PATH
+        "Path to the GStreamer MSVC x86_64 SDK root" FORCE)
+
+    set(NEARCAST_HID_GSTREAMER_ENABLED TRUE)
+    # pkg-config exposes the version under a module-qualified variable because
+    # the module name contains a dash; retain a simple diagnostic variable for
+    # summaries and generated package manifests.
+    set(NEARCAST_HID_GSTREAMER_VERSION "")
+    if(DEFINED GSTREAMER_HID_gstreamer-1.0_VERSION)
+        set(NEARCAST_HID_GSTREAMER_VERSION
+            "${GSTREAMER_HID_gstreamer-1.0_VERSION}")
+    endif()
+    set(NEARCAST_HID_GSTREAMER_BIN_DIR
+        "${_nearcast_hid_gstreamer_root}/bin")
+    set(NEARCAST_HID_GSTREAMER_PLUGIN_DIR
+        "${_nearcast_hid_gstreamer_root}/lib/gstreamer-1.0")
+    set(NEARCAST_HID_GSTREAMER_SCANNER
+        "${_nearcast_hid_gstreamer_scanner_candidate}")
+    message(STATUS
+        "HID GStreamer backend enabled: version=${NEARCAST_HID_GSTREAMER_VERSION}, "
+        "root=${_nearcast_hid_gstreamer_root} "
+        "(source=${_nearcast_hid_gstreamer_root_source})")
+else()
+    message(STATUS
+        "HID GStreamer backend disabled by NEARCAST_ENABLE_HID_GSTREAMER=OFF; MF remains available.")
+endif()
+
 set(NEARCAST_ENABLE_AIRPLAY_UXPLAY "AUTO" CACHE STRING "Build the in-process UxPlay AirPlay receiver integration: AUTO, ON, or OFF.")
 set_property(CACHE NEARCAST_ENABLE_AIRPLAY_UXPLAY PROPERTY STRINGS AUTO ON OFF)
 string(TOUPPER "${NEARCAST_ENABLE_AIRPLAY_UXPLAY}" _nearcast_airplay_mode)
@@ -241,10 +456,10 @@ if(_nearcast_probe_airplay_deps)
     set(_gstreamer_found FALSE)
     if(PkgConfig_FOUND)
         pkg_check_modules(GSTREAMER_RENDERER QUIET IMPORTED_TARGET
-            gstreamer-1.0>=1.4
-            gstreamer-sdp-1.0>=1.4
-            gstreamer-video-1.0>=1.4
-            gstreamer-app-1.0>=1.4
+            gstreamer-1.0>=1.22
+            gstreamer-sdp-1.0>=1.22
+            gstreamer-video-1.0>=1.22
+            gstreamer-app-1.0>=1.22
         )
         if(GSTREAMER_RENDERER_FOUND)
             set(_gstreamer_found TRUE)
@@ -391,6 +606,16 @@ if(_nearcast_probe_airplay_deps)
     endif()
 endif()
 
+# Publish the effective results for packaging.  The requested AirPlay value may
+# remain AUTO even when dependency probing enabled the integration, so package
+# scripts must not infer the linked runtime from the user-facing cache option.
+set(NEARCAST_HID_GSTREAMER_EFFECTIVE
+    "${NEARCAST_HID_GSTREAMER_ENABLED}" CACHE INTERNAL
+    "Whether the configured NearCast binary contains the HID GStreamer backend." FORCE)
+set(NEARCAST_AIRPLAY_UXPLAY_EFFECTIVE
+    "${NEARCAST_AIRPLAY_UXPLAY_ENABLED}" CACHE INTERNAL
+    "Whether the configured NearCast binary contains AirPlay/UxPlay." FORCE)
+
 add_executable(nearcast WIN32
     src/main.cpp
     src/EarlyDiagnostics.cpp
@@ -402,6 +627,9 @@ add_executable(nearcast WIN32
     src/airplay/AirPlayReceiverHost.cpp
     src/MainWindow.cpp
     src/media/MediaCore.cpp
+    src/media/gstreamer/GStreamerAudioCaps.cpp
+    src/media/gstreamer/GStreamerAvBackend.cpp
+    src/media/gstreamer/GStreamerRuntime.cpp
     src/media/render/win32/MediaRenderHost.cpp
     src/device/UvcDeviceEnumerator.cpp
     src/device/UacDeviceEnumerator.cpp
@@ -478,6 +706,42 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     )
     target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)
     target_link_libraries(nearcast PRIVATE axent::libaxent)
+endif()
+
+if(NEARCAST_HID_GSTREAMER_ENABLED)
+    target_compile_definitions(nearcast PRIVATE
+        NEARCAST_ENABLE_HID_GSTREAMER=1
+        NEARCAST_ENABLE_GSTREAMER_RUNTIME=1
+        "NEARCAST_HID_GSTREAMER_BIN_DIR=L\"${NEARCAST_HID_GSTREAMER_BIN_DIR}\""
+        "NEARCAST_HID_GSTREAMER_PLUGIN_DIR=L\"${NEARCAST_HID_GSTREAMER_PLUGIN_DIR}\""
+        "NEARCAST_HID_GSTREAMER_SCANNER=L\"${NEARCAST_HID_GSTREAMER_SCANNER}\""
+        "NEARCAST_HID_GSTREAMER_BIN_DIR_UTF8=\"${NEARCAST_HID_GSTREAMER_BIN_DIR}\""
+        "NEARCAST_HID_GSTREAMER_PLUGIN_DIR_UTF8=\"${NEARCAST_HID_GSTREAMER_PLUGIN_DIR}\""
+        "NEARCAST_HID_GSTREAMER_SCANNER_UTF8=\"${NEARCAST_HID_GSTREAMER_SCANNER}\""
+    )
+    target_link_libraries(nearcast PRIVATE PkgConfig::GSTREAMER_HID)
+    if(MSVC)
+        target_link_libraries(nearcast PRIVATE delayimp)
+        target_link_options(nearcast PRIVATE
+            /DELAYLOAD:gstd3d11-1.0-0.dll
+        )
+        if(NOT NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+            target_link_options(nearcast PRIVATE
+                /DELAYLOAD:gstvideo-1.0-0.dll
+                /DELAYLOAD:gstapp-1.0-0.dll
+                /DELAYLOAD:gstreamer-1.0-0.dll
+                /DELAYLOAD:gobject-2.0-0.dll
+                /DELAYLOAD:glib-2.0-0.dll
+            )
+        endif()
+    endif()
+elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    # AirPlay's existing UxPlay target provides the shared runtime libraries;
+    # compile the process-level bootstrap so AirPlay and future HID consumers
+    # use one gst_init/call_once lifetime.
+    target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_GSTREAMER_RUNTIME=1)
+else()
+    target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_GSTREAMER_RUNTIME=0)
 endif()
 
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
@@ -572,6 +836,8 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         src/sources/AxentMediaBridge.cpp
         src/CastSourceCoordinator.cpp
         src/media/MediaCore.cpp
+        src/media/gstreamer/GStreamerAudioCaps.cpp
+        src/media/gstreamer/GStreamerAvBackend.cpp
         src/media/render/win32/MediaRenderHost.cpp
         src/Log.cpp
     )
@@ -586,6 +852,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/axent/src
     )
     target_compile_definitions(EmbeddedAxentSourceTest PRIVATE
+        NEARCAST_MEDIA_CORE_TESTING=1
         UNICODE
         _UNICODE
         WINVER=0x0A00
@@ -642,9 +909,103 @@ target_include_directories(AudioTimelineTest PRIVATE
 
 add_test(NAME AudioTimelineTest COMMAND AudioTimelineTest)
 
+add_executable(GStreamerAudioCapsTest
+    tests/gstreamer_audio_caps_test.cpp
+    src/media/gstreamer/GStreamerAudioCaps.cpp
+)
+target_compile_features(GStreamerAudioCapsTest PRIVATE cxx_std_17)
+target_include_directories(GStreamerAudioCapsTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME GStreamerAudioCapsTest COMMAND GStreamerAudioCapsTest)
+
+add_executable(GStreamerAudioRecoveryPolicyTest
+    tests/gstreamer_audio_recovery_policy_test.cpp
+)
+target_compile_features(GStreamerAudioRecoveryPolicyTest PRIVATE cxx_std_17)
+target_include_directories(GStreamerAudioRecoveryPolicyTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME GStreamerAudioRecoveryPolicyTest COMMAND GStreamerAudioRecoveryPolicyTest)
+
+add_executable(GStreamerH264ContractTest
+    tests/gstreamer_h264_contract_test.cpp
+)
+target_compile_features(GStreamerH264ContractTest PRIVATE cxx_std_17)
+target_include_directories(GStreamerH264ContractTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME GStreamerH264ContractTest COMMAND GStreamerH264ContractTest)
+
+add_executable(GStreamerTimelineTest
+    tests/gstreamer_timeline_test.cpp
+)
+target_compile_features(GStreamerTimelineTest PRIVATE cxx_std_17)
+target_include_directories(GStreamerTimelineTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME GStreamerTimelineTest COMMAND GStreamerTimelineTest)
+
+add_executable(GStreamerCommandQueueTest
+    tests/gstreamer_command_queue_test.cpp
+)
+target_compile_features(GStreamerCommandQueueTest PRIVATE cxx_std_17)
+target_include_directories(GStreamerCommandQueueTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME GStreamerCommandQueueTest COMMAND GStreamerCommandQueueTest)
+
+if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_executable(GStreamerRuntimeSmokeTest
+        tests/gstreamer_runtime_smoke_test.cpp
+        src/media/gstreamer/GStreamerRuntime.cpp
+    )
+    target_compile_features(GStreamerRuntimeSmokeTest PRIVATE cxx_std_17)
+    target_include_directories(GStreamerRuntimeSmokeTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(GStreamerRuntimeSmokeTest PRIVATE
+        NEARCAST_ENABLE_GSTREAMER_RUNTIME=1
+        UNICODE
+        _UNICODE
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+    )
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        set(_nearcast_gstreamer_smoke_root "${_nearcast_hid_gstreamer_root}")
+        target_link_libraries(GStreamerRuntimeSmokeTest PRIVATE
+            PkgConfig::GSTREAMER_HID
+        )
+    else()
+        set(_nearcast_gstreamer_smoke_root "${_gstreamer_root}")
+        target_link_libraries(GStreamerRuntimeSmokeTest PRIVATE
+            PkgConfig::GSTREAMER_RENDERER
+        )
+    endif()
+    if(MSVC)
+        target_link_libraries(GStreamerRuntimeSmokeTest PRIVATE delayimp)
+        target_link_options(GStreamerRuntimeSmokeTest PRIVATE
+            /DELAYLOAD:gstreamer-1.0-0.dll
+            /DELAYLOAD:gobject-2.0-0.dll
+            /DELAYLOAD:glib-2.0-0.dll
+        )
+    endif()
+    add_test(
+        NAME GStreamerRuntimeSmokeTest
+        COMMAND GStreamerRuntimeSmokeTest "${_nearcast_gstreamer_smoke_root}"
+    )
+    # Plugin scanning on a cold Windows machine (especially when the AirPlay
+    # and HID SDKs share a registry) can legitimately take several seconds.
+    # Keep the smoke test bounded, but leave enough headroom to avoid turning
+    # a healthy READY→NULL check into a load-dependent timeout.
+    set_tests_properties(GStreamerRuntimeSmokeTest PROPERTIES TIMEOUT 30)
+endif()
+
 add_executable(MediaCoreRecoveryTest
     tests/media_core_recovery_test.cpp
     src/media/MediaCore.cpp
+    src/media/gstreamer/GStreamerAudioCaps.cpp
+    src/media/gstreamer/GStreamerAvBackend.cpp
     src/media/render/win32/MediaRenderHost.cpp
 )
 

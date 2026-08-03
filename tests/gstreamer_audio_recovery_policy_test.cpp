@@ -12,6 +12,7 @@ using nearcast::media::gstreamer::PipelinePlayingWatchdog;
 using nearcast::media::gstreamer::audioBranchPreservesSharedClock;
 using nearcast::media::gstreamer::isAudioSinkMessageSource;
 using nearcast::media::gstreamer::isRecoverableAudioSinkError;
+using nearcast::media::gstreamer::shouldReanchorAudioBranch;
 
 void require(bool condition, const char* message)
 {
@@ -105,6 +106,18 @@ void testPausedPipelineRecoveryNeverWaitsIndefinitely()
             "a later independent pause should start a new recovery window");
 }
 
+void testArrivalGapDoesNotFlushTheGstAudioBranch()
+{
+    require(!shouldReanchorAudioBranch("arrival-gap"),
+            "a transport arrival gap must not re-preroll the Gst audio branch");
+    require(shouldReanchorAudioBranch("cursor-mismatch"),
+            "cursor mismatch remains an explicit re-anchor observation");
+    require(shouldReanchorAudioBranch("sequence-gap"),
+            "sequence gap remains an explicit re-anchor observation");
+    require(shouldReanchorAudioBranch("explicit"),
+            "explicit lifecycle discontinuity must re-anchor the branch");
+}
+
 } // namespace
 
 int main()
@@ -113,6 +126,7 @@ int main()
     testRecoveryAttemptsAreBounded();
     testRecoveryRequiresTheSharedClockAndBaseTimeToStayPut();
     testPausedPipelineRecoveryNeverWaitsIndefinitely();
+    testArrivalGapDoesNotFlushTheGstAudioBranch();
     std::cout << "GStreamer audio recovery policy tests passed\n";
     return 0;
 }

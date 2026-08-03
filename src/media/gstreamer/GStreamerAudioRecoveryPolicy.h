@@ -59,6 +59,17 @@ inline bool isRecoverableAudioSinkError(
         !audioRecoveryContainsInsensitive(reason, "aacparse");
 }
 
+// A HID transport can deliver a valid AAC burst after a quiet interval.  The
+// device/media timestamp and AAC sample cadence remain usable in that case;
+// flushing appsrc or re-prerolling WASAPI only creates an avoidable silence
+// window.  Keep arrival-gap as an observation in MediaCore, but do not turn it
+// into a Gst branch re-anchor.  Other reasons still use the existing explicit
+// branch-boundary path until a separate recovery policy decides otherwise.
+inline bool shouldReanchorAudioBranch(std::string_view reason) noexcept
+{
+    return reason != "arrival-gap";
+}
+
 struct AudioBranchRecoveryState {
     static constexpr std::uint32_t kMaxAttempts = 3;
 

@@ -126,6 +126,11 @@ struct AvBackendStats {
     std::uint64_t audioPcmNonZeroBuffers = 0;
     std::uint64_t audioPcmZeroBuffers = 0;
     std::uint64_t audioPcmMaxAbsMilli = 0;
+    // Low-frequency level samples computed from the actual PCM buffers.
+    // RMS is the most useful indication of sustained decoded level; peak is
+    // the largest normalized sample observed in the diagnostic sample set.
+    std::uint64_t audioPcmRmsMilli = 0;
+    std::uint64_t audioPcmPeakMilli = 0;
     // Sampled after the volume element, at the actual sink pad. These are
     // separate from decoded-PCM counters so endpoint/session mute can be
     // distinguished from a decoder producing silence.
@@ -133,12 +138,15 @@ struct AvBackendStats {
     std::uint64_t audioSinkPcmNonZeroBuffers = 0;
     std::uint64_t audioSinkPcmZeroBuffers = 0;
     std::uint64_t audioSinkPcmMaxAbsMilli = 0;
+    std::uint64_t audioSinkPcmRmsMilli = 0;
+    std::uint64_t audioSinkPcmPeakMilli = 0;
     std::uint64_t audioPtsBackward = 0;
     std::uint64_t audioPtsDiscontinuities = 0;
     // Device timestamps are sampled and retained for A/V diagnostics, but
     // ordinary HID timestamp jitter never changes the sample-driven PTS sent
     // to the clocked WASAPI sink.
     std::uint64_t audioDeviceTimestampJumps = 0;
+    std::uint64_t audioTimelineReanchors = 0;
     std::int64_t audioDevicePhaseErrorNs = 0;
     std::uint64_t audioBackpressure = 0;
     // wasapisink's pad probe only proves that PCM reached the sink task.  These

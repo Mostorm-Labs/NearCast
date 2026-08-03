@@ -8,10 +8,14 @@
 
 namespace nearcast::media::gstreamer {
 
-// A small, GStreamer-independent accumulator for AAC sink timestamps. The
-// device cursor anchors the stream and remains observable for phase/gap
-// diagnostics, while sink-facing PTS advances by decoded sample duration.
-// Per-packet HID timestamp jitter must never perturb the AAC write cadence.
+// A small, GStreamer-independent accumulator for AAC sink timestamps.  The
+// cursor carried by the device is the media clock and is therefore the
+// primary source for the sink-facing PTS.  HID delivery is bursty, however:
+// an AU can sit in the host queue for a long time or several AUs can arrive in
+// one burst.  The accumulator consequently applies only a bounded live-point
+// correction when a cursor is already stale/future relative to the pipeline.
+// It must not replace the device clock with a packet-count clock: doing that
+// makes every transport gap accumulate as permanent audio latency.
 struct AudioPtsTimelineStep {
     std::uint64_t ptsNs = 0;
     std::uint64_t durationNs = 0;
@@ -23,6 +27,11 @@ struct AudioPtsTimelineStep {
     // (sink-facing) correction observable without changing the device-clock
     // phase diagnostic.
     bool startupPastClamped = false;
+    // The local sink timeline was moved to a bounded live point because the
+    // host had fallen materially behind.  This is deliberately separate from
+    // a device-clock gap: it describes a host playout correction, not a wire
+    // or device failure.
+    bool playoutReanchored = false;
     bool largePhaseError = false;
     // A device-clock jump is an observation, not permission to insert a
     // multi-second future PTS.  The caller may provide running time so the
@@ -90,16 +99,19 @@ public:
             };
             if (mappedUnavailable && pipelineRunningNs != kNoTimestamp) {
                 anchor = runningAnchor();
+                result.playoutReanchored = true;
             }
             if (pipelineRunningNs != kNoTimestamp &&
                 anchor > pipelineRunningNs &&
                 anchor - pipelineRunningNs > kFutureToleranceNs) {
                 anchor = runningAnchor();
+                result.playoutReanchored = true;
             } else if (pipelineRunningNs != kNoTimestamp &&
                        anchor < pipelineRunningNs &&
                        pipelineRunningNs - anchor > kPastToleranceNs) {
                 anchor = runningAnchor();
                 result.startupPastClamped = true;
+                result.playoutReanchored = true;
             }
             result.ptsNs = anchor;
             result.anchored = true;
@@ -129,10 +141,14 @@ public:
         const auto error = signedDelta(mappedDevicePtsNs, expected);
         result.devicePhaseErrorNs = error;
 
-        // A packet can contain several AAC frames, so allow its own decoded
-        // duration plus a bounded transport slack before calling the cursor
-        // jump a real gap.  The sink-facing timeline itself remains driven by
-        // decoded sample duration; device phase is diagnostic/anchor data.
+        // The device cursor remains the shared A/V phase reference, but it is
+        // not a safe per-buffer pacing source for this transport.  HID reports
+        // can be coalesced and then delivered in a burst; feeding a 400 ms
+        // cursor gap directly to an AAC sink creates a long audible hole, and
+        // feeding a short cursor jitter directly creates overlap/crackle.  The
+        // sink-facing timeline therefore advances by decoded sample duration.
+        // We retain the cursor phase below and use it only to classify gaps,
+        // regressions and genuine clock excursions.
         constexpr std::uint64_t kGapSlackNs = 100'000'000ULL;
         constexpr std::int64_t kHardPhaseErrorNs = 250'000'000LL;
         const auto magnitude = error >= 0
@@ -146,6 +162,7 @@ public:
             // reason to move the sink backwards. Keep the expected cadence
             // and let the next valid cursor sample rejoin the phase.
             largePhaseActive_ = false;
+            pts = expected;
         } else if (lastDevicePtsNs_ != kNoTimestamp &&
                    mappedDevicePtsNs - lastDevicePtsNs_ >
                        result.durationNs + kGapSlackNs) {
@@ -158,17 +175,6 @@ public:
             result.deviceGapObserved = true;
             result.largePhaseError = !largePhaseActive_;
             largePhaseActive_ = true;
-            if (pipelineRunningNs != kNoTimestamp) {
-                constexpr std::uint64_t kLeadNs = kGstreamerPlayoutLeadNs;
-                const auto target = pipelineRunningNs >
-                        (kNoTimestamp - 1) - kLeadNs
-                    ? kNoTimestamp - 1
-                    : pipelineRunningNs + kLeadNs;
-                if (target > pts) {
-                    pts = target;
-                    result.startupPastClamped = true;
-                }
-            }
         } else if (magnitude > kHardPhaseErrorNs) {
             // A large phase excursion without a measurable cursor gap is
             // still bounded. Do not integrate it into an ever-growing offset;
@@ -177,11 +183,30 @@ public:
             largePhaseActive_ = true;
         } else {
             largePhaseActive_ = false;
-            // Do not phase-correct individual AAC buffers. Even a harmless
-            // one-millisecond cursor jitter would otherwise turn a 21.33 ms
-            // AAC period into alternating short/long writes, heard as
-            // crackle or an uneven cadence. `pts` stays on sample cadence;
-            // devicePhaseErrorNs keeps the observation available.
+            // Small cursor jitter is intentionally diagnostic-only.  Keeping
+            // it out of the sink PTS preserves a stable AAC write cadence.
+        }
+
+        // Do not let a late command queue turn into seconds of audible
+        // latency.  The correction is bounded to the same host-side playout
+        // lead used by the shared A/V anchor; it does not alter the device
+        // phase diagnostic above.  Only a *past* local timeline is moved here:
+        // all ordinary packets remain sample-cadence paced, so a future device
+        // cursor can never park WASAPI waiting for a multi-second PTS.
+        if (pipelineRunningNs != kNoTimestamp) {
+            // Keep this below the product queue-age target.  A source-side
+            // 400--700 ms burst is consequently compressed at the next live
+            // point instead of becoming a permanent late/quiet segment.
+            constexpr std::uint64_t kMaxPastNs = 250'000'000ULL;
+            constexpr std::uint64_t kLeadNs = kGstreamerPlayoutLeadNs;
+            const auto livePoint = pipelineRunningNs > (kNoTimestamp - 1) - kLeadNs
+                ? kNoTimestamp - 1
+                : pipelineRunningNs + kLeadNs;
+            if (pipelineRunningNs > pts && pipelineRunningNs - pts > kMaxPastNs) {
+                pts = livePoint;
+                result.startupPastClamped = true;
+                result.playoutReanchored = true;
+            }
         }
 
         const auto minimumPts = lastPtsNs_ > 0 &&
@@ -190,15 +215,22 @@ public:
             : (expected >= lastDurationNs_ ? expected - lastDurationNs_ : 0);
         if (pts < minimumPts) {
             // Never move a sink PTS backwards, even if the device clock
-            // briefly regresses. A bounded negative correction is otherwise
-            // valid and lets the phase filter follow a slower device clock.
+            // briefly regresses.  Keep one continuous sink segment while the
+            // next valid cursor sample rejoins the device phase.
             pts = minimumPts;
         }
         result.ptsNs = pts;
         lastPtsNs_ = pts;
         lastDurationNs_ = result.durationNs;
         nextPtsNs_ = saturatingAdd(pts, result.durationNs);
-        lastDevicePtsNs_ = mappedDevicePtsNs;
+        // Keep a high-water mark.  A late/out-of-order packet must remain a
+        // regression observation and must not become the new baseline, or the
+        // following real gap will be missed.
+        if (mappedDevicePtsNs != kNoTimestamp &&
+            (lastDevicePtsNs_ == kNoTimestamp ||
+             mappedDevicePtsNs > lastDevicePtsNs_)) {
+            lastDevicePtsNs_ = mappedDevicePtsNs;
+        }
         return result;
     }
 

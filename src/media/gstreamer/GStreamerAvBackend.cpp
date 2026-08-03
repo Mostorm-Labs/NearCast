@@ -41,6 +41,7 @@
 #include <wrl/client.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/audio/audio.h>
+#include <gst/audio/streamvolume.h>
 #include <gst/d3d11/gstd3d11device.h>
 #include <gst/d3d11/gstd3d11memory.h>
 #include <gst/gst.h>
@@ -345,6 +346,17 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
         ResetAudio,
     };
 
+    // Format metadata is learned on the private control thread and published
+    // as a tiny immutable code for the low-frequency PCM probes.  The probes
+    // must not query pad caps or take the backend mutex on an audio streaming
+    // task.
+    enum class DiagnosticPcmFormat : std::uint8_t {
+        Unknown = 0,
+        F32LE = 1,
+        S16LE = 2,
+        S32LE = 3,
+    };
+
     struct Command {
         CommandKind kind = CommandKind::Submit;
         EncodedMediaKind mediaKind = EncodedMediaKind::Video;
@@ -491,6 +503,8 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
             videoPpsSeen = false;
             diagnosticDecodedBuffer = nullptr;
             diagnosticSinkBuffer = nullptr;
+            diagnosticAudioDecodedPcmBuffer = nullptr;
+            diagnosticAudioSinkPcmBuffer = nullptr;
             presentationNotifiedForStream = false;
             presentationEventPending.store(false, std::memory_order_relaxed);
             presentationEventCursor.store(0, std::memory_order_relaxed);
@@ -525,13 +539,26 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
             diagnosticAudioPcmNonZeroBuffers.store(0, std::memory_order_relaxed);
             diagnosticAudioPcmZeroBuffers.store(0, std::memory_order_relaxed);
             diagnosticAudioPcmMaxAbsMilli.store(0, std::memory_order_relaxed);
+            diagnosticAudioPcmRmsMilli.store(0, std::memory_order_relaxed);
+            diagnosticAudioPcmPeakMilli.store(0, std::memory_order_relaxed);
             diagnosticAudioSinkPcmSampledBuffers.store(0, std::memory_order_relaxed);
             diagnosticAudioSinkPcmNonZeroBuffers.store(0, std::memory_order_relaxed);
             diagnosticAudioSinkPcmZeroBuffers.store(0, std::memory_order_relaxed);
             diagnosticAudioSinkPcmMaxAbsMilli.store(0, std::memory_order_relaxed);
+            diagnosticAudioSinkPcmRmsMilli.store(0, std::memory_order_relaxed);
+            diagnosticAudioSinkPcmPeakMilli.store(0, std::memory_order_relaxed);
+            diagnosticAudioPcmFormat.store(
+                static_cast<std::uint8_t>(DiagnosticPcmFormat::Unknown),
+                std::memory_order_relaxed);
+            diagnosticAudioSinkPcmFormat.store(
+                static_cast<std::uint8_t>(DiagnosticPcmFormat::Unknown),
+                std::memory_order_relaxed);
+            diagnosticAudioPcmChannels.store(0, std::memory_order_relaxed);
+            diagnosticAudioSinkPcmChannels.store(0, std::memory_order_relaxed);
             diagnosticAudioPtsBackward.store(0, std::memory_order_relaxed);
             diagnosticAudioPtsDiscontinuities.store(0, std::memory_order_relaxed);
             diagnosticAudioDeviceTimestampJumps.store(0, std::memory_order_relaxed);
+            diagnosticAudioTimelineReanchors.store(0, std::memory_order_relaxed);
             diagnosticAudioDevicePhaseErrorNs.store(0, std::memory_order_relaxed);
             diagnosticAudioBackpressure.store(0, std::memory_order_relaxed);
             diagnosticAudioInputLastTickUs.store(0, std::memory_order_relaxed);
@@ -950,6 +977,18 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
             audioKey->streamId != streamId) {
             return;
         }
+        if (!shouldReanchorAudioBranch(reason)) {
+            // Arrival gaps are a transport scheduling observation, not an
+            // audio-device failure.  AudioPtsTimeline keeps a continuous
+            // sample-duration PTS and the next burst can be submitted without
+            // flushing the parser, decoder, appsrc or WASAPI preroll state.
+            // The MF backend still receives the historical reset request; this
+            // guard is intentionally local to the clocked Gst backend.
+            if (options.mediaDiagnostics) {
+                log("HID Gst audio timeline boundary observed reason=arrival-gap; branch kept continuous");
+            }
+            return;
+        }
         // Every MediaCore timeline boundary is a branch-local soft re-anchor.
         // Arrival gaps and cursor mismatches are not WASAPI failures, but
         // leaving the old PTS domain alive after a long gap makes resumed AAC
@@ -1057,6 +1096,10 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
             diagnosticAudioPcmZeroBuffers.load(std::memory_order_relaxed);
         result.audioPcmMaxAbsMilli =
             diagnosticAudioPcmMaxAbsMilli.load(std::memory_order_relaxed);
+        result.audioPcmRmsMilli =
+            diagnosticAudioPcmRmsMilli.load(std::memory_order_relaxed);
+        result.audioPcmPeakMilli =
+            diagnosticAudioPcmPeakMilli.load(std::memory_order_relaxed);
         result.audioSinkPcmSampledBuffers =
             diagnosticAudioSinkPcmSampledBuffers.load(std::memory_order_relaxed);
         result.audioSinkPcmNonZeroBuffers =
@@ -1065,12 +1108,18 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
             diagnosticAudioSinkPcmZeroBuffers.load(std::memory_order_relaxed);
         result.audioSinkPcmMaxAbsMilli =
             diagnosticAudioSinkPcmMaxAbsMilli.load(std::memory_order_relaxed);
+        result.audioSinkPcmRmsMilli =
+            diagnosticAudioSinkPcmRmsMilli.load(std::memory_order_relaxed);
+        result.audioSinkPcmPeakMilli =
+            diagnosticAudioSinkPcmPeakMilli.load(std::memory_order_relaxed);
         result.audioPtsBackward =
             diagnosticAudioPtsBackward.load(std::memory_order_relaxed);
         result.audioPtsDiscontinuities =
             diagnosticAudioPtsDiscontinuities.load(std::memory_order_relaxed);
         result.audioDeviceTimestampJumps =
             diagnosticAudioDeviceTimestampJumps.load(std::memory_order_relaxed);
+        result.audioTimelineReanchors =
+            diagnosticAudioTimelineReanchors.load(std::memory_order_relaxed);
         result.audioDevicePhaseErrorNs =
             diagnosticAudioDevicePhaseErrorNs.load(std::memory_order_relaxed);
         result.lastAudioSourceTimestampUs =
@@ -1227,6 +1276,21 @@ private:
         }
     }
 
+    void eraseQueuedAudioSubmitsLocked(const EncodedStreamKey& key)
+    {
+        for (auto it = commands.begin(); it != commands.end();) {
+            if (it->kind == CommandKind::Submit &&
+                it->mediaKind == EncodedMediaKind::Audio &&
+                sameKey(it->chunk.key, key)) {
+                commandBytes -= std::min<std::uint64_t>(
+                    commandBytes, it->chunk.data.size());
+                it = commands.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
     // A failed appsrc push is a per-media backpressure condition.  Requeue a
     // deferred AU before the next Submit of the same kind so that timestamps
     // cannot be delivered out of order, while the control loop may still
@@ -1250,34 +1314,43 @@ private:
 
     // Select the next command without allowing a blocked Submit from one
     // branch to monopolize the private control thread.  The first lifecycle
-    // command always wins (it is a generation/branch fence).  If the front
-    // Submit was deferred, select the first Submit from the opposite branch;
-    // otherwise retain the global FIFO.  The requeue helper above guarantees
-    // FIFO within each media kind.
+    // command always wins (it is a generation/branch fence).  Within each
+    // media kind, the *first* Submit is a FIFO fence: never skip a deferred
+    // AAC AU and submit a later AAC AU, because that creates PTS/ADTS order
+    // inversions and can make the decoder/sink appear silent.  If one branch
+    // is blocked, service the other branch's first Submit.
     std::deque<Command>::iterator nextCommandLocked()
     {
         const auto lifecycle = std::find_if(
             commands.begin(), commands.end(), [](const Command& queued) {
-                // ReanchorAudio is a soft media boundary. Keep it in FIFO
-                // order so already admitted AAC buffers are not overtaken;
-                // only generation fences and hard controls get priority.
-                return queued.kind != CommandKind::Submit &&
-                    queued.kind != CommandKind::ReanchorAudio;
+                return queued.kind != CommandKind::Submit;
             });
         if (lifecycle != commands.end()) {
             return lifecycle;
         }
-        if (commands.empty() || !commands.front().appsrcDeferred) {
-            return commands.begin();
-        }
-        const auto blockedKind = commands.front().mediaKind;
-        const auto opposite = std::find_if(
-            std::next(commands.begin()), commands.end(),
-            [blockedKind](const Command& queued) {
+        const auto firstAudio = std::find_if(
+            commands.begin(), commands.end(), [](const Command& queued) {
                 return queued.kind == CommandKind::Submit &&
-                    queued.mediaKind != blockedKind;
+                    queued.mediaKind == EncodedMediaKind::Audio;
             });
-        return opposite == commands.end() ? commands.begin() : opposite;
+        const auto firstVideo = std::find_if(
+            commands.begin(), commands.end(), [](const Command& queued) {
+                return queued.kind == CommandKind::Submit &&
+                    queued.mediaKind == EncodedMediaKind::Video;
+            });
+        if (firstAudio != commands.end() && !firstAudio->appsrcDeferred) {
+            return firstAudio;
+        }
+        if (firstVideo != commands.end() && !firstVideo->appsrcDeferred) {
+            return firstVideo;
+        }
+        if (firstAudio != commands.end()) {
+            return firstAudio;
+        }
+        if (firstVideo != commands.end()) {
+            return firstVideo;
+        }
+        return commands.begin();
     }
 
     std::uint64_t nextRecoveryToken()
@@ -1487,11 +1560,7 @@ private:
         // preferred when available.  Without this, a previously persisted
         // per-session Windows volume can leave a healthy Gst pipeline silent
         // even though decoded PCM and GstBaseSink::rendered keep growing.
-        setBooleanIfPresent(G_OBJECT(sink), "mute", options.startMuted);
-        if (hasProperty(G_OBJECT(sink), "volume")) {
-            g_object_set(
-                sink, "volume", options.startMuted ? 0.0 : 1.0, nullptr);
-        }
+        applyAudioMuteState("configure", sink);
         // Match the existing MF renderer's eConsole endpoint selection.  The
         // property is only writable in NULL/READY, which is exactly where
         // this function is called for a newly-created sink.
@@ -1507,6 +1576,58 @@ private:
         // own clock.  Guard the property for vendor sink builds that omit it.
         setBooleanIfPresent(G_OBJECT(sink), "async", FALSE);
         return true;
+    }
+
+    // WASAPI sinks may create their Windows audio session only when they
+    // transition to PLAYING.  Applying mute/volume while the element is still
+    // NULL/READY can therefore update the Gst properties without updating the
+    // real session.  The UI mute button happens to apply the same properties
+    // after PLAYING and wakes such a session up.  Re-apply the product state on
+    // the private control thread after state changes/open fences so a default
+    // unmuted HID session is audible from its first packet.  This helper is
+    // intentionally control-plane-only; it is never called from a streaming
+    // callback or the MediaCore worker.
+    void applyAudioMuteState(
+        std::string_view reason, GstElement* sinkOverride = nullptr)
+    {
+        GstElement* sink = sinkOverride != nullptr ? sinkOverride : audioSink;
+        if (!options.enableAudio || (sink == nullptr && audioVolume == nullptr)) {
+            return;
+        }
+        bool muted = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            muted = options.startMuted;
+        }
+        const auto volume = muted ? 0.0 : 1.0;
+        if (audioVolume != nullptr && hasProperty(G_OBJECT(audioVolume), "volume")) {
+            g_object_set(audioVolume, "volume", volume, nullptr);
+        }
+        if (sink != nullptr) {
+            setBooleanIfPresent(G_OBJECT(sink), "mute", muted);
+            if (hasProperty(G_OBJECT(sink), "volume")) {
+                g_object_set(sink, "volume", volume, nullptr);
+            }
+            // Use the public stream-volume contract as well as the GObject
+            // properties.  wasapi2sink creates/attaches its Windows audio
+            // session lazily; on some plugin builds a property write made
+            // before that attachment is cached but does not wake the actual
+            // session.  GstStreamVolume is the sink's supported control path
+            // and is safe here because this helper is confined to the
+            // private Gst control thread (never a streaming callback).
+            if (GST_IS_STREAM_VOLUME(sink)) {
+                auto* streamVolume = GST_STREAM_VOLUME(sink);
+                gst_stream_volume_set_volume(
+                    streamVolume, GST_STREAM_VOLUME_FORMAT_LINEAR, volume);
+                gst_stream_volume_set_mute(streamVolume, muted);
+            }
+        }
+        if (options.mediaDiagnostics) {
+            std::ostringstream text;
+            text << "HID Gst audio mute state applied reason=" << reason
+                 << " requested=" << (muted ? "muted" : "unmuted");
+            log(text.str());
+        }
     }
 
     std::string audioMessageSource(GstMessage* message) const
@@ -1614,6 +1735,10 @@ private:
             finish();
             return false;
         }
+        // A replacement sink creates a fresh Windows audio session.  Restore
+        // the current product mute state after it is synchronized with the
+        // PLAYING parent, just as for initial startup.
+        applyAudioMuteState("audio-sink-recovery");
 
         // Dynamic branch replacement must not silently select a new clock or
         // move the running-time origin.  GStreamer keeps both values when the
@@ -1744,14 +1869,14 @@ private:
 
     std::string selectAudioSinkFactory()
     {
-        // The legacy wasapisink is the proven NearCast/MF-compatible Windows
-        // path and negotiates the endpoint mix format as interleaved F32LE.
-        // wasapi2sink remains a fallback for packages that only expose the
-        // newer plugin.  Both sinks are driven through the same explicit
-        // system clock and the volume element, so choosing the legacy factory
-        // does not change product mute semantics.
+        // Prefer wasapi2sink when it is present.  The legacy wasapisink can
+        // report rendered/non-zero PCM while its Windows per-session stream
+        // remains inaudible (and it does not expose a writable session volume
+        // property).  wasapi2sink exposes the same clock/sync contract plus
+        // explicit mute/volume control.  Keep the legacy factory as a
+        // compatibility fallback for packages that do not ship wasapi2.
         static constexpr const char* kCandidates[] = {
-            "wasapisink", "wasapi2sink"};
+            "wasapi2sink", "wasapisink"};
         for (const auto* candidate : kCandidates) {
             GstElement* sink = gst_element_factory_make(candidate, nullptr);
             if (sink == nullptr) {
@@ -2084,6 +2209,19 @@ private:
             }
             g_object_set(audioOutputCaps, "caps", outputCaps, nullptr);
             gst_caps_unref(outputCaps);
+            // The branch contract requests F32LE stereo at the sink.  Seed
+            // the probe metadata before PLAYING so the first diagnostic
+            // sample is interpreted correctly; the control-thread caps query
+            // below replaces the decoded-side value if the selected decoder
+            // negotiates S16/S32 instead.
+            diagnosticAudioSinkPcmFormat.store(
+                static_cast<std::uint8_t>(DiagnosticPcmFormat::F32LE),
+                std::memory_order_relaxed);
+            diagnosticAudioSinkPcmChannels.store(2, std::memory_order_relaxed);
+            diagnosticAudioPcmFormat.store(
+                static_cast<std::uint8_t>(DiagnosticPcmFormat::F32LE),
+                std::memory_order_relaxed);
+            diagnosticAudioPcmChannels.store(1, std::memory_order_relaxed);
             if (!configureAudioSink(audioSink)) {
                 return false;
             }
@@ -2172,6 +2310,11 @@ private:
                     ",pending=" + stateName(pendingState);
             return false;
         }
+        // Some WASAPI sink implementations create the endpoint session only
+        // during the READY->PLAYING transition.  Re-apply the requested state
+        // after that transition so an explicitly unmuted HID session cannot
+        // remain silent until the user presses the overlay mute button.
+        applyAudioMuteState("pipeline-playing");
         // Keep sourceVideoFrameRate unset until the lifecycle Open arrives;
         // maxVideoPresentFps is independent and may be zero (uncapped).
         sourceVideoFrameRate = 0;
@@ -2370,6 +2513,14 @@ private:
         if (diagnosticSinkBuffer != nullptr) {
             gst_buffer_unref(diagnosticSinkBuffer);
             diagnosticSinkBuffer = nullptr;
+        }
+        if (diagnosticAudioDecodedPcmBuffer != nullptr) {
+            gst_buffer_unref(diagnosticAudioDecodedPcmBuffer);
+            diagnosticAudioDecodedPcmBuffer = nullptr;
+        }
+        if (diagnosticAudioSinkPcmBuffer != nullptr) {
+            gst_buffer_unref(diagnosticAudioSinkPcmBuffer);
+            diagnosticAudioSinkPcmBuffer = nullptr;
         }
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -2614,16 +2765,11 @@ private:
             applyClose(command.mediaKind, command.streamKey);
             break;
         case CommandKind::SetMuted:
-            if (audioVolume != nullptr) {
-                g_object_set(audioVolume, "volume", command.flag ? 0.0 : 1.0, nullptr);
-            }
-            if (audioSink != nullptr) {
-                setBooleanIfPresent(G_OBJECT(audioSink), "mute", command.flag);
-                if (hasProperty(G_OBJECT(audioSink), "volume")) {
-                    g_object_set(
-                        audioSink, "volume", command.flag ? 0.0 : 1.0, nullptr);
-                }
-            }
+            // setMuted() publishes the desired product state under `mutex`
+            // before enqueueing this command.  Do not write options here:
+            // this control-thread dispatch can race a UI toggle and would
+            // turn a harmless command reorder into a data race/stale mute.
+            applyAudioMuteState("command");
             break;
         case CommandKind::SetFps:
             applyFps(command.value);
@@ -2667,6 +2813,11 @@ private:
             audioAnchorSourceUs = 0;
             audioAnchorRunningNs = 0;
             resetAudioPtsTimeline();
+            // A soft boundary must not be followed by AAC commands admitted
+            // before that boundary. Drop those encoded AUs at the control
+            // queue fence; the next device packet establishes the fresh
+            // sink-facing sample timeline.
+            eraseQueuedAudioSubmitsLocked(command.streamKey);
         }
 
         // Clear already queued encoded buffers before the new segment starts.
@@ -2697,6 +2848,7 @@ private:
             audioAnchorValid = false;
             audioAnchorSourceUs = 0;
             audioAnchorRunningNs = 0;
+            eraseQueuedAudioSubmitsLocked(command.streamKey);
         }
         // Flush only the AAC branch.  The video branch, shared pipeline
         // clock and source anchor remain intact; the next audio buffer is
@@ -2830,6 +2982,10 @@ private:
                 resetAudioPtsTimeline();
                 audioDiscontinuityPending = true;
             }
+            // The audio Open is the first lifecycle fence after the sink has
+            // reached PLAYING.  Re-apply here as well because wasapi2sink can
+            // lazily instantiate its session when the first caps arrive.
+            applyAudioMuteState("audio-open");
         }
     }
 
@@ -3084,12 +3240,18 @@ private:
         }
         GstBuffer* decodedDiagnostic = nullptr;
         GstBuffer* sinkDiagnostic = nullptr;
+        GstBuffer* decodedAudioDiagnostic = nullptr;
+        GstBuffer* sinkAudioDiagnostic = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex);
             decodedDiagnostic = diagnosticDecodedBuffer;
             diagnosticDecodedBuffer = nullptr;
             sinkDiagnostic = diagnosticSinkBuffer;
             diagnosticSinkBuffer = nullptr;
+            decodedAudioDiagnostic = diagnosticAudioDecodedPcmBuffer;
+            diagnosticAudioDecodedPcmBuffer = nullptr;
+            sinkAudioDiagnostic = diagnosticAudioSinkPcmBuffer;
+            diagnosticAudioSinkPcmBuffer = nullptr;
         }
         if (decodedDiagnostic != nullptr) {
             const bool valid = recordD3d11DeviceDiagnostics(this, decodedDiagnostic);
@@ -3104,6 +3266,14 @@ private:
             if (!valid) {
                 markFatal("d3d11-sink-memory-or-adapter-mismatch");
             }
+        }
+        if (decodedAudioDiagnostic != nullptr) {
+            recordAudioPcmDiagnosticBuffer(this, decodedAudioDiagnostic, false);
+            gst_buffer_unref(decodedAudioDiagnostic);
+        }
+        if (sinkAudioDiagnostic != nullptr) {
+            recordAudioPcmDiagnosticBuffer(this, sinkAudioDiagnostic, true);
+            gst_buffer_unref(sinkAudioDiagnostic);
         }
 
         guint currentBuffers = 0;
@@ -3158,6 +3328,9 @@ private:
         std::uint32_t audioPcmRate = 0;
         std::uint32_t audioPcmChannels = 0;
         std::string audioPcmFormat;
+        std::uint32_t decodedPcmRate = 0;
+        std::uint32_t decodedPcmChannels = 0;
+        std::string decodedPcmFormat;
         if (audioSrc != nullptr) {
             GstPad* srcPad = gst_element_get_static_pad(audioSrc, "src");
             if (srcPad != nullptr) {
@@ -3172,6 +3345,13 @@ private:
                 audioPcmRate,
                 audioPcmChannels,
                 audioPcmFormat);
+        }
+        if (audioDecodedPadRef != nullptr) {
+            capsAudioRate(
+                audioDecodedPadRef,
+                decodedPcmRate,
+                decodedPcmChannels,
+                decodedPcmFormat);
         }
         if (audioParse != nullptr) {
             GstPad* parsePad = gst_element_get_static_pad(audioParse, "src");
@@ -3189,6 +3369,22 @@ private:
         if (audioInputRate == 0) {
             std::lock_guard<std::mutex> activeLock(mutex);
             audioInputRate = audioSampleRate;
+        }
+        if (!decodedPcmFormat.empty()) {
+            diagnosticAudioPcmFormat.store(
+                static_cast<std::uint8_t>(
+                    diagnosticPcmFormatFromCaps(decodedPcmFormat)),
+                std::memory_order_relaxed);
+            diagnosticAudioPcmChannels.store(
+                decodedPcmChannels, std::memory_order_relaxed);
+        }
+        if (!audioPcmFormat.empty()) {
+            diagnosticAudioSinkPcmFormat.store(
+                static_cast<std::uint8_t>(
+                    diagnosticPcmFormatFromCaps(audioPcmFormat)),
+                std::memory_order_relaxed);
+            diagnosticAudioSinkPcmChannels.store(
+                audioPcmChannels, std::memory_order_relaxed);
         }
         std::string decoderFactory;
         if (audioDec != nullptr) {
@@ -3456,11 +3652,13 @@ private:
              << " audio(input/submitted/decoded/sink)="
              << snapshot.audioInput << "/" << snapshot.audioSubmitted << "/"
              << snapshot.audioDecoded << "/" << snapshot.audioSink
-              << " audioPcm(sampled/bytes/frames/nonzero/zero/maxMilli)="
+              << " audioPcm(sampled/bytes/frames/nonzero/zero/maxMilli/rmsMilli/peakMilli)="
               << snapshot.audioPcmBuffers << "/" << snapshot.audioPcmBytes << "/"
               << snapshot.audioPcmFrames << "/" << snapshot.audioPcmNonZeroBuffers
               << "/" << snapshot.audioPcmZeroBuffers << "/"
-              << snapshot.audioPcmMaxAbsMilli
+              << snapshot.audioPcmMaxAbsMilli << "/"
+              << snapshot.audioPcmRmsMilli << "/"
+              << snapshot.audioPcmPeakMilli
               << " audioFps(in/submit/decode/sink)=" << snapshot.audioInputFps << "/"
               << snapshot.audioSubmitFps << "/" << snapshot.audioDecodeFps << "/"
               << snapshot.audioSinkFps
@@ -3494,11 +3692,16 @@ private:
                   ? "<role-default>" : snapshot.audioSinkDevice)
               << " deviceName=" << (snapshot.audioSinkDeviceName.empty()
                   ? "<unknown>" : snapshot.audioSinkDeviceName)
-              << " sinkPcm(sampled/nonzero/zero/maxMilli)="
+              << " sinkPcm(sampled/nonzero/zero/maxMilli/rmsMilli/peakMilli)="
               << snapshot.audioSinkPcmSampledBuffers << "/"
               << snapshot.audioSinkPcmNonZeroBuffers << "/"
               << snapshot.audioSinkPcmZeroBuffers << "/"
-              << snapshot.audioSinkPcmMaxAbsMilli
+              << snapshot.audioSinkPcmMaxAbsMilli << "/"
+              << snapshot.audioSinkPcmRmsMilli << "/"
+              << snapshot.audioSinkPcmPeakMilli
+              << " timeline(gap/reanchor)="
+              << snapshot.audioDeviceTimestampJumps << "/"
+              << snapshot.audioTimelineReanchors
               << " mute/volume=" << (snapshot.audioMuted ? 1 : 0) << "/"
               << snapshot.audioVolume
               << " ptsLagMs="
@@ -3651,6 +3854,7 @@ private:
     void resetAudioPtsTimeline()
     {
         audioPtsTimeline.reset();
+        lastAudioPtsClockSampleAt = {};
         diagnosticAudioLastPtsForOrdering.store(
             GST_CLOCK_TIME_NONE, std::memory_order_relaxed);
         diagnosticAudioLastSourceTimestampForOrdering.store(
@@ -3672,15 +3876,15 @@ private:
         // back to a bounded live playout point without putting any wait in a
         // streaming callback or in the video path.
         std::optional<GstClockTime> running;
-        if (branchReset || !audioPtsTimeline.valid()) {
+        const auto now = std::chrono::steady_clock::now();
+        const bool periodicClockSample =
+            lastAudioPtsClockSampleAt.time_since_epoch().count() == 0 ||
+            now - lastAudioPtsClockSampleAt >= std::chrono::milliseconds(100);
+        if (branchReset || !audioPtsTimeline.valid() || periodicClockSample) {
             running = currentPipelineRunningTime();
-        } else if (mappedDevicePts != GST_CLOCK_TIME_NONE &&
-                   audioPtsTimeline.lastDevicePtsNs() !=
-                       AudioPtsTimeline::kNoTimestamp &&
-                   mappedDevicePts > audioPtsTimeline.lastDevicePtsNs() &&
-                   mappedDevicePts - audioPtsTimeline.lastDevicePtsNs() >
-                       125'000'000ULL) {
-            running = currentPipelineRunningTime();
+            if (running.has_value()) {
+                lastAudioPtsClockSampleAt = now;
+            }
         }
         const auto step = audioPtsTimeline.push(
             mappedDevicePts,
@@ -3695,6 +3899,10 @@ private:
             step.devicePhaseErrorNs, std::memory_order_relaxed);
         if (step.largePhaseError) {
             diagnosticAudioDeviceTimestampJumps.fetch_add(
+                1, std::memory_order_relaxed);
+        }
+        if (step.playoutReanchored) {
+            diagnosticAudioTimelineReanchors.fetch_add(
                 1, std::memory_order_relaxed);
         }
         return step;
@@ -4756,6 +4964,198 @@ private:
         return GST_PAD_PROBE_OK;
     }
 
+    static DiagnosticPcmFormat diagnosticPcmFormatFromCaps(
+        std::string_view format)
+    {
+        if (format == "F32LE") {
+            return DiagnosticPcmFormat::F32LE;
+        }
+        if (format == "S16LE") {
+            return DiagnosticPcmFormat::S16LE;
+        }
+        if (format == "S32LE") {
+            return DiagnosticPcmFormat::S32LE;
+        }
+        return DiagnosticPcmFormat::Unknown;
+    }
+
+    struct DiagnosticPcmLevel {
+        std::uint64_t frames = 0;
+        bool nonZero = false;
+        std::uint64_t peakMilli = 0;
+        std::uint64_t rmsMilli = 0;
+    };
+
+    // Compute a bounded level sample from the already-mapped PCM buffer. This
+    // runs only for one out of every 16 buffers when media diagnostics are on;
+    // it performs no Gst/GObject calls, allocation, lock, or clock query.
+    static DiagnosticPcmLevel measureDiagnosticPcm(
+        const std::uint8_t* data,
+        std::size_t bytes,
+        DiagnosticPcmFormat format,
+        std::uint32_t channels)
+    {
+        DiagnosticPcmLevel result;
+        if (data == nullptr || bytes == 0) {
+            return result;
+        }
+        std::size_t sampleWidth = 0;
+        switch (format) {
+        case DiagnosticPcmFormat::F32LE:
+            sampleWidth = sizeof(float);
+            break;
+        case DiagnosticPcmFormat::S16LE:
+            sampleWidth = sizeof(std::int16_t);
+            break;
+        case DiagnosticPcmFormat::S32LE:
+            sampleWidth = sizeof(std::int32_t);
+            break;
+        case DiagnosticPcmFormat::Unknown:
+            return result;
+        }
+        const auto sampleCount = bytes / sampleWidth;
+        if (sampleCount == 0) {
+            return result;
+        }
+        result.frames = channels == 0
+            ? sampleCount
+            : sampleCount / static_cast<std::size_t>(channels);
+        double sumSquares = 0.0;
+        std::size_t validSamples = 0;
+        for (std::size_t index = 0; index < sampleCount; ++index) {
+            const auto* sample = data + index * sampleWidth;
+            double normalized = 0.0;
+            if (format == DiagnosticPcmFormat::F32LE) {
+                float value = 0.0F;
+                std::memcpy(&value, sample, sizeof(value));
+                if (!std::isfinite(value)) {
+                    continue;
+                }
+                normalized = std::fabs(static_cast<double>(value));
+            } else if (format == DiagnosticPcmFormat::S16LE) {
+                std::int16_t value = 0;
+                std::memcpy(&value, sample, sizeof(value));
+                normalized = std::fabs(static_cast<double>(value)) / 32768.0;
+            } else {
+                std::int32_t value = 0;
+                std::memcpy(&value, sample, sizeof(value));
+                normalized = std::fabs(static_cast<double>(value)) / 2147483648.0;
+            }
+            if (!std::isfinite(normalized)) {
+                continue;
+            }
+            normalized = std::min(1.0, normalized);
+            if (normalized > 0.000001) {
+                result.nonZero = true;
+            }
+            result.peakMilli = std::max(
+                result.peakMilli,
+                static_cast<std::uint64_t>(std::llround(normalized * 1000.0)));
+            sumSquares += normalized * normalized;
+            ++validSamples;
+        }
+        if (validSamples != 0) {
+            result.rmsMilli = static_cast<std::uint64_t>(std::llround(
+                std::sqrt(sumSquares / static_cast<double>(validSamples)) *
+                1000.0));
+        }
+        return result;
+    }
+
+    static void updateDiagnosticPeak(
+        std::atomic<std::uint64_t>& target, std::uint64_t value)
+    {
+        auto previous = target.load(std::memory_order_relaxed);
+        while (previous < value && !target.compare_exchange_weak(
+            previous, value, std::memory_order_relaxed,
+            std::memory_order_relaxed)) {
+        }
+    }
+
+    static bool retainAudioPcmDiagnosticBuffer(
+        Impl* self, GstBuffer* buffer, bool sink)
+    {
+        if (self == nullptr || buffer == nullptr) {
+            return false;
+        }
+        // Never map or inspect PCM on the streaming task. A try-lock and one
+        // bounded GstBuffer ref are the only operations performed here; the
+        // private control thread consumes the sample below.
+        std::unique_lock<std::mutex> lock(self->mutex, std::try_to_lock);
+        if (!lock.owns_lock() || self->stopRequested || self->fatal) {
+            return false;
+        }
+        GstBuffer*& slot = sink
+            ? self->diagnosticAudioSinkPcmBuffer
+            : self->diagnosticAudioDecodedPcmBuffer;
+        if (slot != nullptr) {
+            return false;
+        }
+        slot = gst_buffer_ref(buffer);
+        return slot != nullptr;
+    }
+
+    static void recordAudioPcmDiagnosticBuffer(
+        Impl* self, GstBuffer* buffer, bool sink)
+    {
+        if (self == nullptr || buffer == nullptr) {
+            return;
+        }
+        GstMapInfo map{};
+        if (!gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+            return;
+        }
+        const auto sampleBytes = std::min<std::size_t>(
+            static_cast<std::size_t>(map.size), 2048U);
+        const auto formatCode = static_cast<DiagnosticPcmFormat>(
+            (sink ? self->diagnosticAudioSinkPcmFormat
+                  : self->diagnosticAudioPcmFormat).load(std::memory_order_relaxed));
+        const auto channels = (sink ? self->diagnosticAudioSinkPcmChannels
+                                    : self->diagnosticAudioPcmChannels)
+                                  .load(std::memory_order_relaxed);
+        const auto level = measureDiagnosticPcm(
+            map.data, sampleBytes, formatCode, channels);
+        gst_buffer_unmap(buffer, &map);
+        if (sink) {
+            self->diagnosticAudioSinkPcmSampledBuffers.fetch_add(
+                1, std::memory_order_relaxed);
+            self->diagnosticAudioSinkPcmRmsMilli.store(
+                level.rmsMilli, std::memory_order_relaxed);
+            self->diagnosticAudioSinkPcmPeakMilli.store(
+                level.peakMilli, std::memory_order_relaxed);
+            updateDiagnosticPeak(
+                self->diagnosticAudioSinkPcmMaxAbsMilli, level.peakMilli);
+            if (level.nonZero) {
+                self->diagnosticAudioSinkPcmNonZeroBuffers.fetch_add(
+                    1, std::memory_order_relaxed);
+            } else {
+                self->diagnosticAudioSinkPcmZeroBuffers.fetch_add(
+                    1, std::memory_order_relaxed);
+            }
+        } else {
+            self->diagnosticAudioPcmBuffers.fetch_add(
+                1, std::memory_order_relaxed);
+            self->diagnosticAudioPcmBytes.fetch_add(
+                static_cast<std::uint64_t>(sampleBytes),
+                std::memory_order_relaxed);
+            self->diagnosticAudioPcmFrames.fetch_add(
+                level.frames, std::memory_order_relaxed);
+            self->diagnosticAudioPcmRmsMilli.store(
+                level.rmsMilli, std::memory_order_relaxed);
+            self->diagnosticAudioPcmPeakMilli.store(
+                level.peakMilli, std::memory_order_relaxed);
+            updateDiagnosticPeak(
+                self->diagnosticAudioPcmMaxAbsMilli, level.peakMilli);
+            if (level.nonZero) {
+                self->diagnosticAudioPcmNonZeroBuffers.fetch_add(
+                    1, std::memory_order_relaxed);
+            } else {
+                self->diagnosticAudioPcmZeroBuffers.fetch_add(
+                    1, std::memory_order_relaxed);
+            }
+        }
+    }
+
     static void recordAudioProbeBuffer(Impl* self, GstBuffer* buffer, bool sink)
     {
         if (self == nullptr || buffer == nullptr) {
@@ -4795,65 +5195,9 @@ private:
         }
 
         // Both probes are after the codec/volume stages, so the buffer is
-        // PCM. Sample at most 2048 bytes: the diagnostic must remain bounded
-        // and cannot
-        // become an audio-path copy or scan proportional to queue backlog.
-        GstMapInfo map{};
-        if (!gst_buffer_map(buffer, &map, GST_MAP_READ)) {
-            return;
-        }
-        const auto sampleBytes = std::min<std::size_t>(
-            static_cast<std::size_t>(map.size), 2048U);
-        if (sink) {
-            self->diagnosticAudioSinkPcmSampledBuffers.fetch_add(
-                1, std::memory_order_relaxed);
-        } else {
-            self->diagnosticAudioPcmBuffers.fetch_add(
-                1, std::memory_order_relaxed);
-            self->diagnosticAudioPcmBytes.fetch_add(
-                static_cast<std::uint64_t>(sampleBytes), std::memory_order_relaxed);
-        }
-        bool nonZero = false;
-        std::uint8_t maxByte = 0;
-        for (std::size_t index = 0; index < sampleBytes; ++index) {
-            maxByte = std::max(maxByte, map.data[index]);
-            if (map.data[index] != 0) {
-                nonZero = true;
-            }
-        }
-        if (!sink && sampleBytes >= 2) {
-            self->diagnosticAudioPcmFrames.fetch_add(
-                static_cast<std::uint64_t>(sampleBytes / 2),
-                std::memory_order_relaxed);
-        }
-        gst_buffer_unmap(buffer, &map);
-        if (nonZero) {
-            if (sink) {
-                self->diagnosticAudioSinkPcmNonZeroBuffers.fetch_add(
-                    1, std::memory_order_relaxed);
-            } else {
-                self->diagnosticAudioPcmNonZeroBuffers.fetch_add(
-                    1, std::memory_order_relaxed);
-            }
-        } else {
-            if (sink) {
-                self->diagnosticAudioSinkPcmZeroBuffers.fetch_add(
-                    1, std::memory_order_relaxed);
-            } else {
-                self->diagnosticAudioPcmZeroBuffers.fetch_add(
-                    1, std::memory_order_relaxed);
-            }
-        }
-        const auto amplitude = static_cast<std::uint64_t>(maxByte) * 1000ULL / 255ULL;
-        auto& amplitudeCounter = sink
-            ? self->diagnosticAudioSinkPcmMaxAbsMilli
-            : self->diagnosticAudioPcmMaxAbsMilli;
-        auto previousAmplitude = amplitudeCounter.load(std::memory_order_relaxed);
-        while (previousAmplitude < amplitude &&
-               !amplitudeCounter.compare_exchange_weak(
-                   previousAmplitude, amplitude,
-                   std::memory_order_relaxed, std::memory_order_relaxed)) {
-        }
+        // PCM. Keep the actual map/level calculation on the private control
+        // thread; the streaming callback only attempts a bounded handoff.
+        (void)retainAudioPcmDiagnosticBuffer(self, buffer, sink);
     }
 
     static GstPadProbeReturn onAudioDecodedProbe(
@@ -5112,10 +5456,11 @@ private:
     bool audioAnchorValid = false;
     std::uint64_t audioAnchorSourceUs = 0;
     GstClockTime audioAnchorRunningNs = 0;
-    // Continuous AAC playback timeline. Device-mapped PTS is retained as a
-    // phase reference, while the helper keeps sink-facing PTS cadence at the
-    // decoded sample duration even when HID delivery is bursty.
+    // Continuous AAC playback timeline. Device-mapped PTS is the primary
+    // sink-facing clock; the helper applies only bounded live-point correction
+    // when a host queue has made a packet stale or implausibly future-dated.
     AudioPtsTimeline audioPtsTimeline;
+    std::chrono::steady_clock::time_point lastAudioPtsClockSampleAt{};
     bool audioDiscontinuityPending = false;
     AudioBranchRecoveryState audioRecoveryState;
     PipelinePlayingWatchdog pipelinePlayingWatchdog;
@@ -5146,6 +5491,11 @@ private:
     // probes never perform DXGI queries or wait for this mutex.
     GstBuffer* diagnosticDecodedBuffer = nullptr;
     GstBuffer* diagnosticSinkBuffer = nullptr;
+    // Audio level samples use the same bounded try-lock handoff, but remain
+    // separate from the video adapter-validation buffers.  A held sample is
+    // at most one decoded and one sink PCM buffer per control interval.
+    GstBuffer* diagnosticAudioDecodedPcmBuffer = nullptr;
+    GstBuffer* diagnosticAudioSinkPcmBuffer = nullptr;
     // Streaming callbacks update only these relaxed atomics for diagnostics.
     // Rate windows and log formatting are sampled elsewhere and never add a
     // lock or allocation to the decode/present hot paths.
@@ -5163,13 +5513,24 @@ private:
     std::atomic<std::uint64_t> diagnosticAudioPcmNonZeroBuffers{0};
     std::atomic<std::uint64_t> diagnosticAudioPcmZeroBuffers{0};
     std::atomic<std::uint64_t> diagnosticAudioPcmMaxAbsMilli{0};
+    std::atomic<std::uint64_t> diagnosticAudioPcmRmsMilli{0};
+    std::atomic<std::uint64_t> diagnosticAudioPcmPeakMilli{0};
     std::atomic<std::uint64_t> diagnosticAudioSinkPcmSampledBuffers{0};
     std::atomic<std::uint64_t> diagnosticAudioSinkPcmNonZeroBuffers{0};
     std::atomic<std::uint64_t> diagnosticAudioSinkPcmZeroBuffers{0};
     std::atomic<std::uint64_t> diagnosticAudioSinkPcmMaxAbsMilli{0};
+    std::atomic<std::uint64_t> diagnosticAudioSinkPcmRmsMilli{0};
+    std::atomic<std::uint64_t> diagnosticAudioSinkPcmPeakMilli{0};
+    std::atomic<std::uint8_t> diagnosticAudioPcmFormat{
+        static_cast<std::uint8_t>(DiagnosticPcmFormat::Unknown)};
+    std::atomic<std::uint8_t> diagnosticAudioSinkPcmFormat{
+        static_cast<std::uint8_t>(DiagnosticPcmFormat::Unknown)};
+    std::atomic<std::uint32_t> diagnosticAudioPcmChannels{0};
+    std::atomic<std::uint32_t> diagnosticAudioSinkPcmChannels{0};
     std::atomic<std::uint64_t> diagnosticAudioPtsBackward{0};
     std::atomic<std::uint64_t> diagnosticAudioPtsDiscontinuities{0};
     std::atomic<std::uint64_t> diagnosticAudioDeviceTimestampJumps{0};
+    std::atomic<std::uint64_t> diagnosticAudioTimelineReanchors{0};
     std::atomic<std::int64_t> diagnosticAudioDevicePhaseErrorNs{0};
     std::atomic<std::uint64_t> diagnosticAudioBackpressure{0};
     // Inter-arrival observations are intentionally lock-free.  They make a

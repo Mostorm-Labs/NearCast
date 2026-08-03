@@ -23,6 +23,15 @@
 #ifndef NEARCAST_VERSION
 #define NEARCAST_VERSION L"unknown"
 #endif
+#ifndef NEARCAST_UXPLAY_GIT_SHA
+#define NEARCAST_UXPLAY_GIT_SHA L"unknown"
+#endif
+#ifndef NEARCAST_AXENT_GIT_SHA
+#define NEARCAST_AXENT_GIT_SHA L"unknown"
+#endif
+#ifndef NEARCAST_AXTP_RUNTIME_GIT_SHA
+#define NEARCAST_AXTP_RUNTIME_GIT_SHA L"unknown"
+#endif
 
 namespace nearcast::sources {
 
@@ -4291,6 +4300,9 @@ std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
     status << FormatAirPlayOverlayText(airPlayOverlayStatus_);
     status << "\n" << kOverlayDivider << "\n";
     status << "version " << Narrow(NEARCAST_VERSION);
+    status << "\ndeps    uxplay  " << Narrow(NEARCAST_UXPLAY_GIT_SHA);
+    status << "\n        axent   " << Narrow(NEARCAST_AXENT_GIT_SHA);
+    status << "\n        runtime " << Narrow(NEARCAST_AXTP_RUNTIME_GIT_SHA);
 
     return status.str();
 }

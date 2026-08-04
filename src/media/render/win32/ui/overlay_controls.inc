@@ -531,7 +531,7 @@ public:
                                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                 16,
                                 16,
-                                300,
+                                440,
                                 220,
                                 parent,
                                 nullptr,
@@ -554,13 +554,24 @@ public:
     void layout() {
         if (_hwnd != nullptr) {
             const int dpi = overlayDpi(_hwnd);
-            const int width = scaleOverlayPx(300, dpi);
+            const int targetWidth = scaleOverlayPx(440, dpi);
+            const int minimumWidth = scaleOverlayPx(360, dpi);
             const int margin = scaleOverlayPx(16, dpi);
             const int desiredHeight = scaleOverlayPx(preferredHeightPx(), dpi);
             int availableHeight = desiredHeight;
+            int width = targetWidth;
             RECT parentClient{};
             const HWND parent = GetParent(_hwnd);
             if (parent != nullptr && GetClientRect(parent, &parentClient)) {
+                const int availableWidth = std::max(
+                    scaleOverlayPx(160, dpi),
+                    static_cast<int>(parentClient.right - parentClient.left) - margin * 2);
+                // Keep the normal panel in the 360..440 logical-pixel range;
+                // for a genuinely narrow host, use all available width rather
+                // than allowing the overlay to cover or extend past the HWND.
+                width = availableWidth >= minimumWidth
+                    ? std::min(targetWidth, availableWidth)
+                    : availableWidth;
                 availableHeight = std::max(
                     scaleOverlayPx(56, dpi),
                     static_cast<int>(parentClient.bottom - parentClient.top) - margin * 2);
@@ -601,10 +612,10 @@ public:
 private:
     int preferredHeightPx() const {
         const auto lineCount = static_cast<int>(std::count(_text.begin(), _text.end(), '\n')) + 1;
-        constexpr int kPaddingPx = 22;
-        constexpr int kLineHeightPx = 16;
+        constexpr int kPaddingPx = 20;
+        constexpr int kLineHeightPx = 14;
         constexpr int kMinHeightPx = 56;
-        constexpr int kMaxHeightPx = 640;
+        constexpr int kMaxHeightPx = 760;
         return std::clamp(kPaddingPx + lineCount * kLineHeightPx, kMinHeightPx, kMaxHeightPx);
     }
 
@@ -649,7 +660,7 @@ private:
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(236, 241, 246));
         const int dpi = overlayDpi(hwnd);
-        ScopedGdiObject font(CreateFontW(-scaleOverlayPx(13, dpi),
+        ScopedGdiObject font(CreateFontW(-scaleOverlayPx(12, dpi),
                                          0,
                                          0,
                                          0,

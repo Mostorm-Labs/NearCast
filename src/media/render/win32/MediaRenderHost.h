@@ -120,14 +120,6 @@ const char* overlayModeName(OverlayMode mode);
 
 struct MediaRenderHostOptions {
     RenderBackend backend = RenderBackend::MfD3d11;
-    // Product policy may carry a playback-time Gst failure across the
-    // physical session teardown.  Keep backend as the configured value for
-    // diagnostics, but start the replacement session directly on MF instead
-    // of probing Gst again and creating a reconnect loop.
-    bool fallbackToMfAtSessionBoundary = false;
-    std::string initialFallbackReason;
-    std::uint64_t initialFallbackCount = 0;
-    std::uint64_t initialFallbackEpoch = 0;
     SchedulingMode schedulingMode = SchedulingMode::CallerWaits;
     BackendEventCallback backendEventCallback;
     H264FeedMode h264FeedMode = H264FeedMode::StreamChunk;
@@ -221,6 +213,8 @@ struct MediaRenderBackendDiagnostics {
     std::uint64_t audioSinkRendered = 0;
     std::uint64_t audioSinkDropped = 0;
     bool audioSinkStatsValid = false;
+    std::uint64_t audioDeviceTimestampJumps = 0;
+    std::uint64_t audioTimelineReanchors = 0;
     std::int64_t audioDevicePhaseErrorNs = 0;
     std::uint64_t lastAudioPtsNs = 0;
     std::uint64_t lastAudioSinkPtsNs = 0;
@@ -231,6 +225,7 @@ struct MediaRenderBackendDiagnostics {
     std::uint64_t lastVideoDurationNs = 0;
     std::uint64_t lastSinkPtsNs = 0;
     std::uint64_t lastPresentedPtsNs = 0;
+    std::uint64_t lastPresentedSourceTimestampUs = 0;
     std::uint64_t pipelineRunningTimeNs = 0;
     std::int64_t videoPtsAheadNs = 0;
     std::int64_t sinkPtsAheadNs = 0;
@@ -395,6 +390,7 @@ private:
     std::unique_ptr<NearcastVideoRenderer> _video;
     std::unique_ptr<NearcastAudioRenderer> _audio;
     std::unique_ptr<gstreamer::GStreamerAvBackend> _gstreamer;
+    std::atomic<std::uint64_t> _lastPresentedSourceTimestampUs{0};
     MediaRenderBackendDiagnostics _backendDiagnostics;
 };
 

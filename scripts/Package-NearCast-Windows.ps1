@@ -661,7 +661,6 @@ if ($hidGStreamerRuntimeRequired) {
         "queue",
         "capsfilter",
         "h264parse",
-        "identity",
         "d3d11h264dec",
         "d3d11videosink",
         "d3d11convert",

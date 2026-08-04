@@ -159,12 +159,6 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
     }
     _options = options;
     const auto configuredBackend = _options.backend;
-    const bool applySessionBoundaryFallback =
-        _options.fallbackToMfAtSessionBoundary &&
-        configuredBackend == RenderBackend::GstreamerD3d11;
-    if (applySessionBoundaryFallback) {
-        _options.backend = RenderBackend::MfD3d11;
-    }
     _options.schedulingMode = _options.backend == RenderBackend::GstreamerD3d11
         ? SchedulingMode::BackendClock
         : SchedulingMode::CallerWaits;
@@ -174,21 +168,11 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
     _overlayMode.store(options.overlayMode);
     _maxVideoPresentFps.store(_options.maxVideoPresentFps);
     _audioDelayMs.store(_options.audioDelayMs);
+    _lastPresentedSourceTimestampUs.store(0, std::memory_order_relaxed);
     _backendDiagnostics = {};
     _backendDiagnostics.configuredBackend = configuredBackend;
     _backendDiagnostics.effectiveBackend = _options.backend;
     _backendDiagnostics.schedulingMode = _options.schedulingMode;
-    if (applySessionBoundaryFallback) {
-        _backendDiagnostics.fallbackReason = _options.initialFallbackReason.empty()
-            ? "gstreamer-playback-fatal"
-            : _options.initialFallbackReason;
-        _backendDiagnostics.fallbackCount = _options.initialFallbackCount == 0
-            ? 1
-            : _options.initialFallbackCount;
-        _backendDiagnostics.fallbackEpoch = _options.initialFallbackEpoch == 0
-            ? 1
-            : _options.initialFallbackEpoch;
-    }
     if (_options.backend == RenderBackend::None) {
         return true;
     }
@@ -300,7 +284,14 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
                 // The Gst sink callback is never allowed to call Win32 UI
                 // code directly; notifyBackendPresented() only updates
                 // atomics and posts the existing window-thread messages.
-                _video->notifyBackendPresented(event.streamKey, event.observedAt);
+                if (_video->notifyBackendPresented(event.streamKey, event.observedAt)) {
+                    // Store the source/device cursor only after the video
+                    // renderer accepted the complete stream key. A delayed
+                    // Presented from an old generation must not contaminate
+                    // the replacement session's playout A/V diagnostic.
+                    _lastPresentedSourceTimestampUs.store(
+                        event.cursor, std::memory_order_relaxed);
+                }
             }
             if (backendObserver) {
                 backendObserver(std::move(event));
@@ -310,6 +301,11 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
         if (_gstreamer->start(gstOptions, gstFailure)) {
             _backendDiagnostics.effectiveBackend = RenderBackend::GstreamerD3d11;
             logLine("HID GStreamer A/V backend started");
+            logLine(
+                "HID renderer activated: configured=" +
+                std::string(renderBackendName(configuredBackend)) +
+                " effective=" +
+                std::string(renderBackendName(_backendDiagnostics.effectiveBackend)));
             return true;
         }
 
@@ -318,8 +314,11 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             : gstFailure;
         ++_backendDiagnostics.fallbackCount;
         ++_backendDiagnostics.fallbackEpoch;
-        logLine("HID GStreamer startup failed; falling back to MF: " +
-                _backendDiagnostics.fallbackReason);
+        logLine(
+            "HID renderer fallback: configured=" +
+            std::string(renderBackendName(configuredBackend)) +
+            " effective=mf-d3d11 reason=" +
+            _backendDiagnostics.fallbackReason);
         _gstreamer->stop();
         _gstreamer.reset();
         if (_video != nullptr) {
@@ -375,6 +374,11 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             return false;
         }
     }
+    logLine(
+        "HID renderer activated: configured=" +
+        std::string(renderBackendName(configuredBackend)) +
+        " effective=" +
+        std::string(renderBackendName(_backendDiagnostics.effectiveBackend)));
     return true;
 }
 
@@ -784,6 +788,8 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
         result.audioSinkRendered = gstStats.audioSinkRendered;
         result.audioSinkDropped = gstStats.audioSinkDropped;
         result.audioSinkStatsValid = gstStats.audioSinkStatsValid;
+        result.audioDeviceTimestampJumps = gstStats.audioDeviceTimestampJumps;
+        result.audioTimelineReanchors = gstStats.audioTimelineReanchors;
         result.audioDevicePhaseErrorNs = gstStats.audioDevicePhaseErrorNs;
         result.lastAudioPtsNs = gstStats.lastAudioPtsNs;
         result.lastAudioSinkPtsNs = gstStats.lastAudioSinkPtsNs;
@@ -794,6 +800,8 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
         result.lastVideoDurationNs = gstStats.lastVideoDurationNs;
         result.lastSinkPtsNs = gstStats.lastSinkPtsNs;
         result.lastPresentedPtsNs = gstStats.lastPresentedPtsNs;
+        result.lastPresentedSourceTimestampUs =
+            _lastPresentedSourceTimestampUs.load(std::memory_order_relaxed);
         result.pipelineRunningTimeNs = gstStats.pipelineRunningTimeNs;
         result.videoPtsAheadNs = gstStats.videoPtsAheadNs;
         result.sinkPtsAheadNs = gstStats.sinkPtsAheadNs;
@@ -811,13 +819,17 @@ void MediaRenderHost::onStreamOpened(const MediaStreamInfo& info) {
     if (_options.muteOnStreamOpen && _options.startMuted && _options.enableAudio) {
         setMuted(true);
     }
-    if (_gstreamer != nullptr) {
-        _gstreamer->openStream(info);
-    }
     if (info.kind == MediaKind::Video && _video != nullptr) {
+        _lastPresentedSourceTimestampUs.store(0, std::memory_order_relaxed);
+        // Install the complete-key presentation fence before the Gst open
+        // command can produce a callback. This also prevents a delayed event
+        // from the previous generation racing the atomic reset below.
         _video->onStreamOpened(info);
     } else if (info.kind == MediaKind::Audio && _audio != nullptr) {
         _audio->onStreamOpened(info);
+    }
+    if (_gstreamer != nullptr) {
+        _gstreamer->openStream(info);
     }
 }
 

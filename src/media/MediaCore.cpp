@@ -619,6 +619,7 @@ struct MediaCore::Impl {
     MediaCoreStats currentStats() const
     {
         MediaCoreStats snapshot;
+        bool videoStreamActive = false;
         {
             // Renderer statistics can wait on the decoder, presenter, or
             // WASAPI locks.  Snapshot all MediaCore-owned state first and
@@ -628,6 +629,7 @@ struct MediaCore::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             snapshot = stats;
             snapshot.avSyncMode = options.avSyncMode;
+            videoStreamActive = desiredVideoStreamKey.has_value();
             snapshot.currentVideoQueueFrames = queue.size();
             snapshot.currentVideoQueueBytes = queuedVideoBytes;
             snapshot.currentAudioIngressFrames = audioIngressFrames;
@@ -750,6 +752,8 @@ struct MediaCore::Impl {
         snapshot.audioSinkRendered = backend.audioSinkRendered;
         snapshot.audioSinkDropped = backend.audioSinkDropped;
         snapshot.audioSinkStatsValid = backend.audioSinkStatsValid;
+        snapshot.audioDeviceTimestampJumps = backend.audioDeviceTimestampJumps;
+        snapshot.audioTimelineReanchors = backend.audioTimelineReanchors;
         snapshot.audioDevicePhaseErrorNs = backend.audioDevicePhaseErrorNs;
         snapshot.lastBackendAudioPtsNs = backend.lastAudioPtsNs;
         snapshot.lastBackendAudioSinkPtsNs = backend.lastAudioSinkPtsNs;
@@ -760,6 +764,8 @@ struct MediaCore::Impl {
         snapshot.lastBackendVideoDurationNs = backend.lastVideoDurationNs;
         snapshot.lastBackendSinkPtsNs = backend.lastSinkPtsNs;
         snapshot.lastBackendPresentedPtsNs = backend.lastPresentedPtsNs;
+        snapshot.lastPresentedVideoMediaUs =
+            backend.lastPresentedSourceTimestampUs;
         snapshot.pipelineRunningTimeNs = backend.pipelineRunningTimeNs;
         snapshot.videoPtsAheadNs = backend.videoPtsAheadNs;
         snapshot.sinkPtsAheadNs = backend.sinkPtsAheadNs;
@@ -803,6 +809,38 @@ struct MediaCore::Impl {
         snapshot.audioDelayBacklogActive = audioDelay.backlogActive;
         snapshot.audioWasapiOverflowActive = audioDelay.wasapiOverflowActive;
         snapshot.audioWasapiOverflowDropsTotal = audioDelay.wasapiOverflowDropsTotal;
+
+        snapshot.inputAvDeltaUs = snapshot.latestPacketAvDeltaUs;
+        snapshot.hasInputAvDelta = snapshot.hasLatestPacketAvDelta;
+        bool hasPresentedVideoMedia =
+            videoStreamActive && backend.videoCorrelatedPresented != 0;
+#ifdef NEARCAST_MEDIA_CORE_TESTING
+        std::function<std::optional<std::uint64_t>()> presentedHook;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            presentedHook = testHooks.presentedVideoSourceTimestampUs;
+        }
+        if (presentedHook) {
+            const auto presented = presentedHook();
+            hasPresentedVideoMedia = videoStreamActive && presented.has_value();
+            snapshot.lastPresentedVideoMediaUs = presented.value_or(0);
+        }
+#endif
+        snapshot.hasPlayoutAvDelta =
+            hasPresentedVideoMedia && snapshot.audioPlaybackClockValid;
+        snapshot.hasPresentedVideoMedia = hasPresentedVideoMedia;
+        if (snapshot.hasPlayoutAvDelta) {
+            snapshot.playoutAvDeltaUs = CursorDeltaUs(
+                snapshot.lastPresentedVideoMediaUs,
+                snapshot.audioPlaybackMediaUs);
+        }
+        snapshot.hasAudioBuffered =
+            snapshot.audioPlaybackClockValid && snapshot.hasAudioCursor;
+        if (snapshot.hasAudioBuffered) {
+            snapshot.audioBufferedMs = CursorDeltaUs(
+                snapshot.lastAudioMediaUs,
+                snapshot.audioPlaybackMediaUs) / 1000;
+        }
         return snapshot;
     }
 

@@ -129,7 +129,7 @@ public:
     // message posting; MediaRenderHost calls it from the backend event
     // observer after a Presented event has crossed the private Gst event
     // queue.
-    void notifyBackendPresented(
+    bool notifyBackendPresented(
         const EncodedStreamKey& presentedStream,
         std::chrono::steady_clock::time_point presentedAt =
             std::chrono::steady_clock::now()) {
@@ -137,7 +137,7 @@ public:
         if (!_running.load() ||
             !backendPresentationEventMatches(
                 _backendPresentationEnabled.load(), _streamKey, presentedStream)) {
-            return;
+            return false;
         }
         if (presentedAt.time_since_epoch().count() == 0) {
             presentedAt = std::chrono::steady_clock::now();
@@ -159,7 +159,10 @@ public:
             logLine(_log, "presented video frames=" + std::to_string(presentedCount));
         }
         showWindowAfterFirstPresent();
-        requestStatsOverlayUpdate();
+        // The 1 Hz overlay timer/status worker samples this counter. Avoid
+        // posting a Win32 update for every presented frame; diagnostics must
+        // never turn a 30 fps presentation callback into a UI redraw path.
+        return true;
     }
 
     // Called from the MediaCore/status path, never from a Gst streaming
@@ -1823,78 +1826,80 @@ private:
         text << std::fixed << std::setprecision(1);
         const bool showGstreamerFunnel =
             _backend == RenderBackend::GstreamerD3d11 && backendStats.valid;
-        text << "present " << (showGstreamerFunnel
-            ? backendStats.presentFps
-            : _lastOverlayPresentFps) << " fps";
         const auto maxPresentFps = _maxPresentFps.load();
-        if (maxPresentFps != 0) {
-            text << " / cap " << maxPresentFps;
-        }
+        text << "==== AUDIO / VIDEO ====\n";
         if (showGstreamerFunnel) {
             // These values are calculated from relaxed atomics by the
-            // backend's status reader.  The display code only formats this
+            // backend's status reader. The display code only formats this
             // copied snapshot, so enabling the overlay never enters a Gst
             // streaming callback or holds a decode/present-path lock.
-            text << "\ninput   " << backendStats.inputFps << " fps";
-            text << "\nstate   V="
-                 << (backendStats.videoPipelineState.empty()
-                         ? "n/a" : backendStats.videoPipelineState)
-                 << " A="
-                 << (backendStats.audioPipelineState.empty()
-                         ? "n/a" : backendStats.audioPipelineState)
-                 << " lead=" << backendStats.playoutDelayMs << "ms";
-            text << "\nsubmit  " << backendStats.submitFps << " fps";
-            text << "\ndecode  " << backendStats.decodeFps << " fps";
-            text << "\nsink    " << backendStats.sinkFps << " fps";
-            text << "\ncorr    " << backendStats.correlatedPresentFps << " fps";
-            text << "\nframes  " << backendStats.presented
-                 << " corr " << backendStats.correlatedPresented
-                 << " drop " << backendStats.dropped;
-            text << "\nIDR     " << backendStats.inputKeyframes << "/"
-                 << backendStats.submittedKeyframes << "/"
-                 << backendStats.decodedKeyframes << "/"
-                 << backendStats.sinkKeyframes << "/"
-                 << backendStats.presentedKeyframes;
-            text << "\nclock   clamp " << backendStats.timestampClamps
-                 << " discont " << backendStats.unsafeDiscontinuities;
-            text << "\nA fps   " << backendStats.audioInputFps << "/"
+            text << "V FPS src/in/sub/dec/pre "
+                 << backendStats.inputFps << "/"
+                 << backendStats.submitFps << "/"
+                 << backendStats.decodeFps << "/"
+                 << backendStats.sinkFps << "/"
+                 << backendStats.presentFps;
+            if (maxPresentFps != 0) {
+                text << " cap=" << maxPresentFps;
+            }
+            text << "\nA FPS src/in/sub/dec/play "
+                 << backendStats.audioInputFps << "/"
                  << backendStats.audioSubmitFps << "/"
                  << backendStats.audioDecodeFps << "/"
                  << backendStats.audioSinkFps;
-            text << "\nA fmt   " << backendStats.audioInputSampleRate << ">"
+            text << "\nstate V/A "
+                 << (backendStats.videoPipelineState.empty()
+                         ? "n/a" : backendStats.videoPipelineState)
+                 << "/"
+                 << (backendStats.audioPipelineState.empty()
+                         ? "n/a" : backendStats.audioPipelineState)
+                 << " lead=" << backendStats.playoutDelayMs << "ms";
+            text << "\nA format input/output " << backendStats.audioInputSampleRate << ">"
                  << backendStats.audioPcmSampleRate << " "
                  << backendStats.audioPcmChannels << "ch "
                  << (backendStats.audioPcmFormat.empty()
                          ? "unknown" : backendStats.audioPcmFormat);
-            text << "\nA queue " << backendStats.audioAppsrcBuffers << "/"
+            text << "\nframes presented/correlated/dropped " << backendStats.presented
+                 << "/" << backendStats.correlatedPresented
+                 << "/" << backendStats.dropped;
+            text << "\nIDR i/s/d/s/p " << backendStats.inputKeyframes << "/"
+                 << backendStats.submittedKeyframes << "/"
+                 << backendStats.decodedKeyframes << "/"
+                 << backendStats.sinkKeyframes << "/"
+                 << backendStats.presentedKeyframes;
+            text << "\nA queue app/dec " << backendStats.audioAppsrcBuffers << "/"
                  << backendStats.audioDecodedQueueBuffers << " "
-                 << backendStats.audioDecodedQueueTimeMs << "ms bp "
+                 << backendStats.audioDecodedQueueTimeMs << "ms bp="
                  << backendStats.audioBackpressure;
-            text << "\nA gap   " << backendStats.audioInputGapMs << "/"
+            text << "\nA gap i/s/d/p " << backendStats.audioInputGapMs << "/"
                  << backendStats.audioSubmitGapMs << "/"
                  << backendStats.audioDecodeGapMs << "/"
-                 << backendStats.audioSinkGapMs
-                 << " max " << backendStats.audioInputMaxGapMs << "/"
+                 << backendStats.audioSinkGapMs << " max i/p "
+                 << backendStats.audioInputMaxGapMs << "/"
                  << backendStats.audioSinkMaxGapMs;
         } else {
+            text << "present " << _lastOverlayPresentFps << " fps";
+            if (maxPresentFps != 0) {
+                text << " / cap " << maxPresentFps;
+            }
             text << "\ninput   " << _lastOverlayInputFps << " fps";
             text << "\ndecode  " << _lastOverlayDecodedFps << " fps";
             text << "\nframes  " << presented << "  skip " << skipped;
         }
         if (width != 0 && height != 0) {
-            text << "\nsize    " << width << "x" << height;
+            text << "\nV size " << width << "x" << height;
         } else {
-            text << "\nsize    unknown";
+            text << "\nV size unknown";
         }
-        text << "\nkeyfrm  " << keyframes << "  " << lastKeyframeBytes / 1024 << "KB";
+        text << "\nV keyframes count/last/max " << keyframes << "/"
+             << lastKeyframeBytes / 1024 << "/" << maxKeyframeBytes / 1024 << "KB";
+        text << "\nV keyframe interval last/max ";
         if (lastKeyframeIntervalMs != 0 || maxKeyframeIntervalMs != 0) {
-            text << "\nkey ms  " << lastKeyframeIntervalMs << " / " << maxKeyframeIntervalMs;
+            text << lastKeyframeIntervalMs << "/" << maxKeyframeIntervalMs;
         } else {
-            text << "\nkey ms  waiting";
+            text << "waiting";
         }
-        if (maxKeyframeBytes != 0) {
-            text << "\nmax I   " << maxKeyframeBytes / 1024 << "KB";
-        }
+        text << "ms";
         std::string extraText;
         {
             std::lock_guard<std::mutex> lock(_statsTextMutex);

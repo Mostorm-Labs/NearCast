@@ -1677,13 +1677,11 @@ int main()
     }
     backendFatalSource.Shutdown();
 
-    // A Gst playback fatal must make the replacement physical session start
-    // directly on MF.  The configured value remains Gst for product
-    // diagnostics, and the replacement must remain stable instead of
-    // repeatedly probing the failed pipeline on each reconnect turn.  Audio
-    // and video are disabled so this policy test does not depend on installed
-    // decoder/sink features; a build-disabled Gst start follows the same
-    // startup fallback path before the injected playback-fatal request.
+    // A Gst playback fatal rebuilds the physical session and retries the
+    // explicitly configured Gst backend. This characterization target builds
+    // the backend without Gst, so both starts take the ordinary build-disabled
+    // startup fallback. The replacement must report that fresh startup result,
+    // not retain a playback-fatal MF latch from the previous session.
     HidAppOptions gstFatalFallbackOptions = lifecycleOptions;
     gstFatalFallbackOptions.renderBackend =
         nearcast::media::RenderBackend::GstreamerD3d11;
@@ -1697,19 +1695,19 @@ int main()
         return fail("Gst playback-fatal fallback test should arm the renderer request");
     }
     if (!waitForRebuiltMediaPath(gstFatalFallbackSource, 3000ms)) {
-        return fail("Gst playback fatal should rebuild the physical media path on MF");
+        return fail("Gst playback fatal should rebuild and reselect the configured backend");
     }
     const auto gstFatalFallbackFlow = gstFatalFallbackSource.FlowControlState();
     if (gstFatalFallbackFlow.at("configuredRenderBackend") != "gstreamer-d3d11" ||
         gstFatalFallbackFlow.at("effectiveRenderBackend") != "mf-d3d11" ||
-        gstFatalFallbackFlow.at("fallbackReason") != "gstreamer-playback-fatal" ||
+        gstFatalFallbackFlow.at("fallbackReason") != "build-disabled" ||
         gstFatalFallbackFlow.at("fallbackCount") != 1 ||
         gstFatalFallbackFlow.at("fallbackEpoch") != 1) {
-        return fail("replacement session should preserve Gst configuration and report MF fallback");
+        return fail("replacement session should retry Gst and report only its fresh startup fallback");
     }
     if (!flowCounterRemains(
             gstFatalFallbackSource, "hidReconnects", 1, 300ms)) {
-        return fail("replacement MF session should not enter a Gst reconnect storm");
+        return fail("replacement startup fallback should not enter a reconnect storm");
     }
     gstFatalFallbackSource.Shutdown();
 

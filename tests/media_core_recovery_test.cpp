@@ -619,6 +619,80 @@ int main()
         core.stop();
     }
 
+    // Keep ingress clock phase, actual playout phase, and queued audio media
+    // distinct. Positive playout A/V means the presented video cursor leads
+    // the audio sample-clock cursor; an unavailable Presented correlation
+    // must remain invalid instead of appearing as a zero delta.
+    {
+        MediaCore core;
+        std::atomic<bool> presentedValid{false};
+        MediaCoreTestHooks hooks;
+        hooks.deliverVideo = [](const nearcast::media::EncodedMediaChunk&) {
+            return true;
+        };
+        hooks.deliverAudio = [](const nearcast::media::EncodedMediaChunk&) {};
+        hooks.audioPlaybackClockStats = []() {
+            nearcast::media::AudioPlaybackClockStats clock;
+            clock.valid = true;
+            clock.anchorValid = true;
+            clock.anchorCursorUs = 1'000'000ULL;
+            clock.playedFramesEstimate = 4'800;
+            clock.sampleRate = 48'000;
+            return clock;
+        };
+        hooks.presentedVideoSourceTimestampUs = [&presentedValid]()
+            -> std::optional<std::uint64_t> {
+            return presentedValid.load()
+                ? std::optional<std::uint64_t>{1'120'000ULL}
+                : std::nullopt;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        options.flowMode = MediaCoreFlowMode::Off;
+        if (!core.start(renderOptions, options)) {
+            return fail("MediaCore should start for A/V playout diagnostics test");
+        }
+        core.openStream(audioDescriptor(10));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       audioChunk(10, 1, 1'300'000ULL));
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 1; })) {
+            core.stop();
+            return fail("audio should establish the playout diagnostic clock");
+        }
+        if (core.stats().hasPlayoutAvDelta) {
+            core.stop();
+            return fail("missing Presented correlation must not report zero playout A/V");
+        }
+
+        presentedValid.store(true);
+        core.openStream(videoDescriptor(10));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(10, 1, 1'250'000ULL, true));
+        if (!waitFor([&core]() { return core.stats().videoDelivered == 1; })) {
+            core.stop();
+            return fail("video should reach the playout diagnostics test backend");
+        }
+        const auto diagnostics = core.stats();
+        if (!diagnostics.hasInputAvDelta ||
+            diagnostics.inputAvDeltaUs != -50'000) {
+            core.stop();
+            return fail("input A/V must use the latest device sampling cursors");
+        }
+        if (!diagnostics.hasPlayoutAvDelta ||
+            diagnostics.playoutAvDeltaUs != 20'000) {
+            core.stop();
+            return fail("playout A/V must compare Presented video with audio sample clock");
+        }
+        if (!diagnostics.hasAudioBuffered || diagnostics.audioBufferedMs != 200) {
+            core.stop();
+            return fail("audio buffered media must compare ingress with playback cursor");
+        }
+        core.stop();
+    }
+
     {
         MediaCore core;
         BlockingGate resetDeliveryGate;

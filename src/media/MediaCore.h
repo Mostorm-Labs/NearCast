@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -67,6 +68,8 @@ struct MediaCoreTestHooks {
         const nearcast::media::EncodedMediaChunk&)> submitVideo;
     std::function<nearcast::media::SubmitResult(
         const nearcast::media::EncodedMediaChunk&)> submitAudio;
+    std::function<std::optional<std::uint64_t>()>
+        presentedVideoSourceTimestampUs;
 };
 #endif
 
@@ -146,6 +149,8 @@ struct MediaCoreStats {
     std::uint64_t audioSinkRendered = 0;
     std::uint64_t audioSinkDropped = 0;
     bool audioSinkStatsValid = false;
+    std::uint64_t audioDeviceTimestampJumps = 0;
+    std::uint64_t audioTimelineReanchors = 0;
     std::int64_t audioDevicePhaseErrorNs = 0;
     std::uint64_t lastBackendAudioPtsNs = 0;
     std::uint64_t lastBackendAudioSinkPtsNs = 0;
@@ -197,17 +202,25 @@ struct MediaCoreStats {
     std::uint64_t lastAudioAgeMs = 0;
     std::int64_t lastAvDeltaUs = 0;
     std::int64_t latestPacketAvDeltaUs = 0;
+    std::int64_t inputAvDeltaUs = 0;
     std::int64_t mediaAvDeltaUs = 0;
+    std::int64_t playoutAvDeltaUs = 0;
+    std::int64_t audioBufferedMs = 0;
     double audioClockDriftPpm = 0.0;
     std::uint64_t audioPlaybackMediaUs = 0;
     std::uint64_t lastAudioMediaUs = 0;
     std::uint64_t lastVideoMediaUs = 0;
+    std::uint64_t lastPresentedVideoMediaUs = 0;
     MediaCoreAvSyncMode avSyncMode = MediaCoreAvSyncMode::Independent;
     bool hasVideoCursor = false;
     bool hasAudioCursor = false;
     bool hasAvDelta = false;
     bool hasLatestPacketAvDelta = false;
+    bool hasInputAvDelta = false;
     bool hasMediaAvDelta = false;
+    bool hasPresentedVideoMedia = false;
+    bool hasPlayoutAvDelta = false;
+    bool hasAudioBuffered = false;
     bool audioClockStatsValid = false;
     bool audioPlaybackClockValid = false;
     bool audioMasterFallback = false;

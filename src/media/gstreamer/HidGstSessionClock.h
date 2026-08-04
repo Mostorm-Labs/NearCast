@@ -117,6 +117,12 @@ public:
     {
         return playoutDelayNs_.load(std::memory_order_relaxed);
     }
+    std::uint64_t currentTargetNs(std::uint64_t sharedClockNowNs) const noexcept
+    {
+        return saturatingAdd(
+            sharedClockNowNs,
+            playoutDelayNs_.load(std::memory_order_relaxed));
+    }
     std::uint64_t sessionSerial() const noexcept
     {
         return sessionSerial_.load(std::memory_order_acquire);

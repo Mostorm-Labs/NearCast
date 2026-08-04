@@ -2308,6 +2308,7 @@ private:
         timelineValid = false;
         previousSourceValid = false;
         previousSourceUs = 0;
+        previousIngressTickNs = 0;
         firstAbsoluteTargetNs = 0;
         cumulativeSamples = 0;
         firstSourceUs.store(0, std::memory_order_relaxed);
@@ -2370,18 +2371,28 @@ private:
             submission.sessionSerial != owner->sessionSerial.load(
                 std::memory_order_acquire)) return;
         const auto sourceUs = sourceTimestampUs(submission.chunk);
+        bool reanchorTimeline = false;
         if (previousSourceValid) {
             const auto deltaUs = sourceUs >= previousSourceUs
                 ? sourceUs - previousSourceUs : previousSourceUs - sourceUs;
-            if (owner->sessionClock.fatalJump(previousSourceUs, sourceUs)) {
-                owner->markFatal("audio-device-clock-domain-violation", submission.chunk.key);
-                return;
-            }
             const auto rate = std::max<std::uint32_t>(1, sampleRate.load());
             const auto nominalUs = gst_util_uint64_scale(kAacSamplesPerRawBlock, 1'000'000ULL, rate);
             if (deltaUs > nominalUs * 3ULL) {
                 deviceTimestampJumps.fetch_add(1, std::memory_order_relaxed);
             }
+            reanchorTimeline = hidGstAudioTimelineNeedsReanchor(
+                previousSourceUs,
+                sourceUs,
+                previousIngressTickNs,
+                submission.enqueuedTickNs);
+        }
+        if (reanchorTimeline) {
+            // Keep the shared session clock and video pipeline intact. Only
+            // discard stale audio queued downstream and restart the audio
+            // sample-count timeline at the recovered live point.
+            flush();
+            resetTimeline();
+            timelineReanchors.fetch_add(1, std::memory_order_relaxed);
         }
         const auto rate = std::max<std::uint32_t>(1, sampleRate.load(std::memory_order_relaxed));
         const auto samples = transportFormat == "adts"
@@ -2394,19 +2405,31 @@ private:
                 std::memory_order_acquire)) return;
         if (!timelineValid) {
             timelineValid = true;
-            firstAbsoluteTargetNs = deviceAbsolute;
+            firstAbsoluteTargetNs = reanchorTimeline
+                ? owner->sessionClock.currentTargetNs(clockNow)
+                : deviceAbsolute;
             cumulativeSamples = 0;
             firstSourceUs.store(sourceUs, std::memory_order_relaxed);
             clockValid.store(true, std::memory_order_relaxed);
         }
-        const auto absolute = hidGstAudioSampleTargetNs(
+        auto absolute = hidGstAudioSampleTargetNs(
             firstAbsoluteTargetNs, cumulativeSamples, rate);
         const auto nextAbsolute = hidGstAudioSampleTargetNs(
             firstAbsoluteTargetNs, cumulativeSamples + samples, rate);
         const auto duration = std::max<std::uint64_t>(1, nextAbsolute - absolute);
         const auto baseTime = gst_element_get_base_time(pipeline);
-        const auto pts = static_cast<GstClockTime>(
+        const auto previousPtsValue = lastPtsNs.load(std::memory_order_relaxed);
+        auto pts = static_cast<GstClockTime>(
             HidGstSessionClock::branchPtsNs(absolute, baseTime));
+        if (reanchorTimeline && previousPtsValue != 0 && pts <= previousPtsValue) {
+            const auto minimumPts = previousPtsValue == G_MAXUINT64 - 1
+                ? previousPtsValue : previousPtsValue + 1;
+            pts = minimumPts;
+            absolute = baseTime > G_MAXUINT64 - minimumPts
+                ? G_MAXUINT64 - 1 : baseTime + minimumPts;
+            firstAbsoluteTargetNs = absolute;
+            ptsBackward.fetch_add(1, std::memory_order_relaxed);
+        }
         GstBuffer* buffer = gst_buffer_new_allocate(
             nullptr, submission.chunk.data.size(), nullptr);
         if (buffer == nullptr) {
@@ -2424,7 +2447,6 @@ private:
         if (hasFlag(submission.chunk.flags, EncodedMediaChunkFlag::Config)) {
             GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_HEADER);
         }
-        const auto previousPtsValue = lastPtsNs.load(std::memory_order_relaxed);
         if (previousPtsValue != 0 && pts <= previousPtsValue) {
             ptsBackward.fetch_add(1, std::memory_order_relaxed);
         }
@@ -2444,6 +2466,7 @@ private:
         recordGap(submitTick, submitLastGapUs, submitMaxGapUs);
         previousSourceValid = true;
         previousSourceUs = sourceUs;
+        previousIngressTickNs = submission.enqueuedTickNs;
         lastSourceUs.store(sourceUs, std::memory_order_relaxed);
         lastDeviceTargetNs.store(deviceAbsolute, std::memory_order_relaxed);
         lastPtsNs.store(pts, std::memory_order_relaxed);
@@ -2715,6 +2738,7 @@ private:
     bool discontinuityPending = true;
     bool previousSourceValid = false;
     std::uint64_t previousSourceUs = 0;
+    std::uint64_t previousIngressTickNs = 0;
     std::uint64_t firstAbsoluteTargetNs = 0;
     std::uint64_t cumulativeSamples = 0;
     std::string transportFormat = "adts";

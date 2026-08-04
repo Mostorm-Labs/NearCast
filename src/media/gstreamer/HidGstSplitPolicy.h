@@ -12,6 +12,9 @@ inline constexpr std::size_t kHidGstVideoQueueBuffers = 4;
 inline constexpr std::uint64_t kHidGstVideoQueueBytes = 8ULL * 1024ULL * 1024ULL;
 inline constexpr std::size_t kHidGstAudioQueueBuffers = 48;
 inline constexpr std::uint64_t kHidGstAudioQueueBytes = 2ULL * 1024ULL * 1024ULL;
+inline constexpr std::uint64_t kHidGstAudioReanchorThresholdUs = 2'000'000ULL;
+inline constexpr std::uint64_t kHidGstAudioReanchorThresholdNs =
+    kHidGstAudioReanchorThresholdUs * 1000ULL;
 
 inline bool hidGstBranchQueueWouldBlock(
     std::size_t queuedBuffers,
@@ -29,6 +32,27 @@ inline bool hidGstBranchQueueWouldBlock(
 inline std::uint64_t hidGstVideoThrottleTimeNs(std::uint32_t fps)
 {
     return fps == 0 ? 0 : kGstSecondNs / fps;
+}
+
+// A long ingress outage and a large device-cursor discontinuity are audio
+// branch boundaries, not proof that the shared A/V clock or video branch is
+// invalid. The audio feeder uses this decision to flush only its own queued
+// data and establish a fresh sample-count anchor near the current clock.
+inline bool hidGstAudioTimelineNeedsReanchor(
+    std::uint64_t previousSourceUs,
+    std::uint64_t currentSourceUs,
+    std::uint64_t previousIngressTickNs,
+    std::uint64_t currentIngressTickNs)
+{
+    const auto sourceDeltaUs = previousSourceUs >= currentSourceUs
+        ? previousSourceUs - currentSourceUs
+        : currentSourceUs - previousSourceUs;
+    const bool cursorJump = sourceDeltaUs > kHidGstAudioReanchorThresholdUs;
+    const bool ingressGap = previousIngressTickNs != 0 &&
+        currentIngressTickNs > previousIngressTickNs &&
+        currentIngressTickNs - previousIngressTickNs >
+            kHidGstAudioReanchorThresholdNs;
+    return cursorJump || ingressGap;
 }
 
 // Convert an absolute AAC sample cursor into a clock-domain target without

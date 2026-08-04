@@ -100,7 +100,16 @@ struct HidAppOptions {
     // startup buffer and the user-controlled audio-only delay.
     UINT32 gstreamerPlayoutDelayMs = 300;
     std::optional<UINT32> videoFrameRate;
-    nearcast::media::RenderBackend renderBackend = nearcast::media::RenderBackend::MfD3d11;
+#if defined(NEARCAST_ENABLE_HID_GSTREAMER) && NEARCAST_ENABLE_HID_GSTREAMER
+    nearcast::media::RenderBackend renderBackend =
+        nearcast::media::RenderBackend::GstreamerD3d11;
+#else
+    nearcast::media::RenderBackend renderBackend =
+        nearcast::media::RenderBackend::MfD3d11;
+#endif
+    // Records product-policy origin only. The renderer reports the effective
+    // backend after the build/runtime probe and any startup fallback.
+    bool renderBackendExplicit = false;
     HidSilentAudioPolicy silentAudioPolicy = HidSilentAudioPolicy::Observe;
     HidAvSyncMode avSyncMode = HidAvSyncMode::Independent;
     bool enableVideo = true;

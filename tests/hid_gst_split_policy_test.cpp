@@ -8,6 +8,7 @@ namespace {
 
 using nearcast::media::gstreamer::HidGstSessionClock;
 using nearcast::media::gstreamer::hidGstAudioSampleTargetNs;
+using nearcast::media::gstreamer::hidGstAudioTimelineNeedsReanchor;
 using nearcast::media::gstreamer::hidGstBranchQueueWouldBlock;
 using nearcast::media::gstreamer::hidGstVideoThrottleTimeNs;
 
@@ -63,6 +64,30 @@ void testClockJumpAndPresentationPolicy()
             "30 FPS must map to GST_SECOND/30");
 }
 
+void testAudioTimelineReanchorPolicy()
+{
+    require(!hidGstAudioTimelineNeedsReanchor(
+                1'000'000ULL, 1'021'333ULL,
+                10'000'000'000ULL, 10'021'333'000ULL),
+            "normal AAC cadence must keep the existing audio sample anchor");
+    require(hidGstAudioTimelineNeedsReanchor(
+                1'000'000ULL, 3'000'001ULL,
+                10'000'000'000ULL, 10'021'333'000ULL),
+            "a forward cursor jump above two seconds must reanchor audio only");
+    require(hidGstAudioTimelineNeedsReanchor(
+                4'000'001ULL, 1'000'000ULL,
+                10'000'000'000ULL, 10'021'333'000ULL),
+            "a backward cursor jump above two seconds must reanchor audio only");
+    require(hidGstAudioTimelineNeedsReanchor(
+                1'000'000ULL, 1'021'333ULL,
+                10'000'000'000ULL, 12'000'000'001ULL),
+            "a long ingress outage must reanchor even when the cursor resumes smoothly");
+
+    HidGstSessionClock clock(300);
+    require(clock.currentTargetNs(8'000'000'000ULL) == 8'300'000'000ULL,
+            "audio reanchor must target current shared clock plus playout delay");
+}
+
 void testIndependentQueueBudgetsAndAudioSampleClock()
 {
     require(!hidGstBranchQueueWouldBlock(47, 1000, 100, 48, 2'000'000),
@@ -85,6 +110,7 @@ int main()
 {
     testSharedAbsoluteTargetAcrossIndependentBaseTimes();
     testClockJumpAndPresentationPolicy();
+    testAudioTimelineReanchorPolicy();
     testIndependentQueueBudgetsAndAudioSampleClock();
     std::cout << "HID GStreamer split policy tests passed\n";
     return 0;

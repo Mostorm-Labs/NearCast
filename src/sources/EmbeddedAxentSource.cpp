@@ -1310,29 +1310,14 @@ bool EmbeddedAxentSource::HandleRendererRequests()
 
 void EmbeddedAxentSource::RestartMediaPathAfterRendererFatal(std::string_view reason)
 {
-    bool activatedGstreamerFallback = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (options_.renderBackend == nearcast::media::RenderBackend::GstreamerD3d11 &&
-            !gstreamerPlaybackFallbackActive_) {
-            // The current Gst bundle remains untouched until the normal
-            // physical-session cleanup below.  The latch is consumed only by
-            // replacement MediaCore construction, so no in-playback hot
-            // switch can occur and reconnect retries cannot repeatedly start
-            // the same failing Gst pipeline.
-            gstreamerPlaybackFallbackActive_ = true;
-            renderBackendFallbackReason_ = "gstreamer-playback-fatal";
-            ++renderBackendFallbackCount_;
-            ++renderBackendFallbackEpoch_;
-            activatedGstreamerFallback = true;
-        }
         // Preserve the renderer failure as the reconnect reason.  The common
         // cleanup path otherwise labels a still-present device as a generic
-        // hotplug arrival, which hides why the lease/backend was rebuilt.
+        // hotplug arrival, which hides why the lease/backend was rebuilt. The
+        // replacement MediaCore reuses the configured CLI backend; only its
+        // normal startup probe/start failure may fall back to MF.
         RequestHotplugReconnectLocked(reason);
-    }
-    if (activatedGstreamerFallback) {
-        LogUtf8("Embedded Axent armed MF fallback for the replacement HID session");
     }
     CleanupHotplugDisconnect(std::string(reason));
 }
@@ -1360,10 +1345,6 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
         std::unique_lock<std::mutex> lock(mutex_);
         if (initialized_) {
             options_ = options;
-            gstreamerPlaybackFallbackActive_ = false;
-            renderBackendFallbackReason_.clear();
-            renderBackendFallbackCount_ = 0;
-            renderBackendFallbackEpoch_ = 0;
             hotplugExpectedPresent_ = true;
             ++hotplugEventEpoch_;
             hotplugReconnectRequested_ = false;
@@ -1410,10 +1391,6 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
         } else {
             stopping_ = false;
             options_ = options;
-            gstreamerPlaybackFallbackActive_ = false;
-            renderBackendFallbackReason_.clear();
-            renderBackendFallbackCount_ = 0;
-            renderBackendFallbackEpoch_ = 0;
             hotplugExpectedPresent_ = true;
             ++hotplugEventEpoch_;
             hotplugReconnectRequested_ = false;
@@ -2935,6 +2912,8 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"audioSinkRendered", coreStats.audioSinkRendered},
         {"audioSinkDropped", coreStats.audioSinkDropped},
         {"audioSinkStatsValid", coreStats.audioSinkStatsValid},
+        {"audioDeviceTimestampJumps", coreStats.audioDeviceTimestampJumps},
+        {"audioTimelineReanchors", coreStats.audioTimelineReanchors},
         {"audioDevicePhaseErrorNs", coreStats.audioDevicePhaseErrorNs},
         {"lastBackendAudioPtsNs", coreStats.lastBackendAudioPtsNs},
         {"lastBackendAudioSinkPtsNs", coreStats.lastBackendAudioSinkPtsNs},
@@ -2945,6 +2924,8 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"lastBackendVideoDurationNs", coreStats.lastBackendVideoDurationNs},
         {"lastBackendSinkPtsNs", coreStats.lastBackendSinkPtsNs},
         {"lastBackendPresentedPtsNs", coreStats.lastBackendPresentedPtsNs},
+        {"lastPresentedVideoMediaUs", coreStats.hasPresentedVideoMedia
+            ? nlohmann::json(coreStats.lastPresentedVideoMediaUs) : nlohmann::json(nullptr)},
         {"pipelineRunningTimeNs", coreStats.pipelineRunningTimeNs},
         {"videoPtsAheadNs", coreStats.videoPtsAheadNs},
         {"sinkPtsAheadNs", coreStats.sinkPtsAheadNs},
@@ -3095,7 +3076,10 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"audioWasapiOverflowDropsTotal", coreStats.audioWasapiOverflowDropsTotal},
         {"avSyncMode", MediaCoreAvSyncModeName(coreStats.avSyncMode)},
         {"latestPacketAvDeltaUs", coreStats.hasLatestPacketAvDelta ? nlohmann::json(coreStats.latestPacketAvDeltaUs) : nlohmann::json(nullptr)},
+        {"inputAvDeltaUs", coreStats.hasInputAvDelta ? nlohmann::json(coreStats.inputAvDeltaUs) : nlohmann::json(nullptr)},
         {"mediaAvDeltaUs", coreStats.hasMediaAvDelta ? nlohmann::json(coreStats.mediaAvDeltaUs) : nlohmann::json(nullptr)},
+        {"playoutAvDeltaUs", coreStats.hasPlayoutAvDelta ? nlohmann::json(coreStats.playoutAvDeltaUs) : nlohmann::json(nullptr)},
+        {"audioBufferedMs", coreStats.hasAudioBuffered ? nlohmann::json(coreStats.audioBufferedMs) : nlohmann::json(nullptr)},
         {"audioClockDriftPpm", coreStats.audioClockStatsValid ? nlohmann::json(coreStats.audioClockDriftPpm) : nlohmann::json(nullptr)},
         {"audioClockStatsValid", coreStats.audioClockStatsValid},
         {"audioPlaybackClockValid", coreStats.audioPlaybackClockValid},
@@ -3537,15 +3521,6 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
     // opt-in GStreamer A/V bundle. Do not silently choose separate audio and
     // video backends here.
     renderOptions.backend = options.renderBackend;
-    const bool useSessionBoundaryMfFallback =
-        gstreamerPlaybackFallbackActive_ &&
-        options.renderBackend == nearcast::media::RenderBackend::GstreamerD3d11;
-    renderOptions.fallbackToMfAtSessionBoundary = useSessionBoundaryMfFallback;
-    if (useSessionBoundaryMfFallback) {
-        renderOptions.initialFallbackReason = renderBackendFallbackReason_;
-        renderOptions.initialFallbackCount = renderBackendFallbackCount_;
-        renderOptions.initialFallbackEpoch = renderBackendFallbackEpoch_;
-    }
     renderOptions.h264FeedMode = ToRenderFeedMode(options.h264FeedMode);
     renderOptions.enableVideo = options.enableVideo;
     renderOptions.enableAudio = options.enableAudio;
@@ -3558,7 +3533,6 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
     // GstVideoOverlay needs the existing HID child HWND before the pipeline
     // enters PLAYING. MF keeps the current lazy first-stream behavior.
     renderOptions.lazyVideoWindow =
-        useSessionBoundaryMfFallback ||
         options.renderBackend != nearcast::media::RenderBackend::GstreamerD3d11;
     renderOptions.showStatsOverlay = true;
     renderOptions.showIdleStatusScreen = options.debugUi;
@@ -4515,126 +4489,84 @@ std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
         return {};
     }
 
-    const bool acquired = LeaseAcquired(lease_);
     const auto deviceHealth = DeviceHealthLocked();
-    const auto now = std::chrono::steady_clock::now();
     const std::uint64_t hidReadErrors = std::max(deviceHealth.readErrors, transport.read_errors);
     const std::uint64_t hidWriteErrors = std::max(deviceHealth.writeErrors, transport.write_errors);
     const std::uint64_t hidDroppedReportIds = std::max(deviceHealth.droppedReportIds, transport.dropped_reports);
     const std::string videoQueueLimitText = coreOptions.maxVideoFrames == 0
         ? std::string("auto(") + std::to_string(videoQueueLimitFrames) + ")"
         : std::to_string(videoQueueLimitFrames);
-    constexpr std::string_view kOverlayDivider = "----------------";
-
     std::ostringstream status;
-    status << "source fps ";
-    if (overlayRates_.valid) {
-        status << "v/a " << overlayRates_.bridgeVideoPerSec << "/"
-               << overlayRates_.bridgeAudioPerSec << " fps";
-    } else {
-        status << "collecting 1s window";
+    status << "backend cfg=" << coreStats.configuredRenderBackend
+           << " eff=" << coreStats.effectiveRenderBackend;
+    if (!coreStats.fallbackReason.empty()) {
+        status << " fb=" << ShortOverlayText(coreStats.fallbackReason, 20);
     }
     status << "\n";
-    status << "core fps ";
+    status << "source V/A ";
     if (overlayRates_.valid) {
-        status << "in " << overlayRates_.coreVideoInPerSec << "/"
-               << overlayRates_.coreAudioInPerSec
-               << " out " << overlayRates_.coreVideoOutPerSec << "/"
+        status << overlayRates_.bridgeVideoPerSec << "/"
+               << overlayRates_.bridgeAudioPerSec;
+    } else {
+        status << "collecting";
+    }
+    status << "\ncore input V/A ";
+    if (overlayRates_.valid) {
+        status << overlayRates_.coreVideoInPerSec << "/"
+               << overlayRates_.coreAudioInPerSec;
+    } else {
+        status << "collecting";
+    }
+    status << "\ncore output V/A ";
+    if (overlayRates_.valid) {
+        status << overlayRates_.coreVideoOutPerSec << "/"
                << overlayRates_.coreAudioOutPerSec;
     } else {
         status << "collecting";
     }
     status << "\n";
-    status << "stream  reopen v/a "
-           << (mediaLifecycleVideoOpened_ == 0 ? 0 : mediaLifecycleVideoOpened_ - 1)
-           << "/"
-           << (mediaLifecycleAudioOpened_ == 0 ? 0 : mediaLifecycleAudioOpened_ - 1)
-           << " close v/a " << mediaLifecycleVideoClosed_
-           << "/" << mediaLifecycleAudioClosed_ << "\n";
-    status << "age     v/a " << coreStats.lastVideoAgeMs << "/"
-            << coreStats.lastAudioAgeMs << " ms";
-    if (coreStats.hasLatestPacketAvDelta) {
-        status << " pktAv " << FormatDurationUs(coreStats.latestPacketAvDeltaUs);
-    }
-    status << "\n";
-    status << "av      ";
-    bool wroteAvDetail = false;
-    if (coreStats.hasMediaAvDelta) {
-        status << "media " << FormatDurationUs(coreStats.mediaAvDeltaUs);
-        wroteAvDetail = true;
-    }
+    status << "A/V cursor input/playout V-A "
+           << (coreStats.hasInputAvDelta
+                   ? FormatDurationUs(coreStats.inputAvDeltaUs) : "--") << "/"
+           << (coreStats.hasPlayoutAvDelta
+                   ? FormatDurationUs(coreStats.playoutAvDeltaUs) : "--") << "\n"
+           << "A buffer/drift "
+           << (coreStats.hasAudioBuffered
+                   ? FormatDurationMs(static_cast<double>(coreStats.audioBufferedMs)) : "--");
     if (coreStats.audioClockStatsValid) {
-        if (wroteAvDetail) {
-            status << " ";
-        }
-        status << "drift " << FormatCompactSigned(coreStats.audioClockDriftPpm, "ppm");
-        wroteAvDetail = true;
-    }
-    if (coreStats.audioMasterFallback) {
-        if (wroteAvDetail) {
-            status << " ";
-        }
-        status << "fallback";
-        wroteAvDetail = true;
-    }
-    if (!wroteAvDetail) {
-        status << "n/a";
+        status << "/" << FormatCompactSigned(coreStats.audioClockDriftPpm, "ppm");
+    } else if (coreStats.audioMasterFallback) {
+        status << "/-- fallback";
+    } else {
+        status << "/--";
     }
     status << "\n";
-    status << "queue   " << coreStats.currentVideoQueueFrames << "/"
-           << videoQueueLimitText << " frames "
-           << (coreStats.currentVideoQueueBytes / 1024ULL) << "KB\n";
-    status << "latency now/age/front/span " << coreStats.queueLatencyMs << "/"
-           << coreStats.frontQueueAgeMs << "/" << coreStats.frontLateMs << "/"
-           << coreStats.queueSpanMs << " ms\n";
-    // The queue line above describes MediaCore's encoded queue.  Keep the
-    // backend handoff stages visible as a separate line so a Gst run can
-    // distinguish ingress/backpressure from decoder or present latency.  The
-    // values are copied from the already sampled backend diagnostics; this
-    // formatting happens on the periodic status/overlay worker, never on a
-    // media callback or Gst streaming thread.
-    if (coreStats.effectiveRenderBackend == "gstreamer-d3d11" ||
-        coreStats.sourceToSubmitMs != 0 || coreStats.submitToDecodeMs != 0 ||
-        coreStats.decodeToPresentMs != 0) {
-        status << "pipe    src>sub/sub>dec/dec>pre "
-               << coreStats.sourceToSubmitMs << "/"
-               << coreStats.submitToDecodeMs << "/"
-               << coreStats.decodeToPresentMs << " ms\n";
-        status << "pipe p95 dec/pre/int " << coreStats.decodeMs.p95 << "/"
-               << coreStats.presentCallMs.p95 << "/"
-               << coreStats.presentIntervalMs.p95 << " ms\n";
-        status << "gststate V/A "
-               << (coreStats.videoPipelineState.empty()
-                       ? "n/a" : coreStats.videoPipelineState)
-               << "/"
-               << (coreStats.audioPipelineState.empty()
-                       ? "n/a" : coreStats.audioPipelineState)
-               << " lead " << coreStats.gstreamerPlayoutDelayMs << "ms\n";
-        status << "gstq    app/dec/ready " << coreStats.backendQueuedBuffers
-               << "/" << coreStats.decodedQueueDepth << "/"
-               << coreStats.presentReadyDepth << "\n";
-        if (coreStats.backendVideoRatesValid) {
-            status << "gstfps  in/sub/dec/sink/pre "
-                   << static_cast<int>(coreStats.inputFps + 0.5) << "/"
-                   << static_cast<int>(coreStats.submitFps + 0.5) << "/"
-                   << static_cast<int>(coreStats.decodeFps + 0.5) << "/"
-                   << static_cast<int>(coreStats.sinkFps + 0.5) << "/"
-                   << static_cast<int>(coreStats.renderFps + 0.5) << "\n";
-        }
-        status << "gstidr  i/s/d/k/p "
-               << coreStats.backendVideoInputKeyframes << "/"
-               << coreStats.backendVideoSubmittedKeyframes << "/"
-               << coreStats.backendVideoDecodedKeyframes << "/"
-               << coreStats.backendVideoSinkKeyframes << "/"
-               << coreStats.backendVideoPresentedKeyframes << "\n";
-        status << "gstts   clamp/unsafe " << coreStats.backendVideoTimestampClamps
-               << "/" << coreStats.backendVideoUnsafeDiscontinuities << "\n";
-    }
-    status << "drops   q/late/resync " << coreStats.videoQueueDropped << "/"
+    status << "audio output=" << (muted ? "muted" : "unmuted")
+           << " target=" << coreStats.audioDelayMs << "ms\n"
+           << "audio buffer=" << coreStats.audioDelayBufferedMs << "/"
+           << coreStats.audioDelayQueueCapMs << "ms"
+           << " actual=" << coreStats.audioDelayActualMs << "ms"
+           << " bp/drop=" << coreStats.audioBackpressure << "/"
+           << coreStats.audioSinkDropped << "\n";
+    const auto pipelineTotalMs = coreStats.sourceToSubmitMs +
+        coreStats.submitToDecodeMs + coreStats.decodeToPresentMs;
+    status << "V latency s>s/s>d/d>p " << coreStats.sourceToSubmitMs << "/"
+           << coreStats.submitToDecodeMs << "/"
+           << coreStats.decodeToPresentMs << "ms\n"
+           << "V latency total " << pipelineTotalMs << "ms\n"
+           << "V latency p95 decode/present/interval " << coreStats.decodeMs.p95 << "/"
+           << coreStats.presentCallMs.p95 << "/" << coreStats.presentIntervalMs.p95 << "ms\n";
+    status << "queue core frames/limit " << coreStats.currentVideoQueueFrames << "/"
+           << videoQueueLimitText << " "
+           << (coreStats.currentVideoQueueBytes / 1024ULL) << "KB\n"
+           << "queue app/decoded/ready " << coreStats.backendQueuedBuffers << "/"
+           << coreStats.decodedQueueDepth << "/" << coreStats.presentReadyDepth << "\n"
+           << "queue age now/front/span " << coreStats.queueLatencyMs << "/"
+           << coreStats.frontQueueAgeMs << "/" << coreStats.queueSpanMs << "ms\n"
+           << "queue drops queued/late/resync " << coreStats.videoQueueDropped << "/"
            << coreStats.videoLateDropped << "/" << coreStats.videoResyncs << "\n";
-    status << "keyreq  a/c/f " << autoKeyFrameRequests_ << "/"
-           << controlKeyFrameRequests_ << "/"
-           << keyFrameRequestFailures_;
+    status << "keyframe request auto/control/fail " << autoKeyFrameRequests_ << "/"
+           << controlKeyFrameRequests_ << "/" << keyFrameRequestFailures_;
     if (inFlightAutoKeyFrameRequest_.has_value()) {
         status << " inflight";
     } else if (pendingAutoKeyFrameRequest_.has_value()) {
@@ -4644,71 +4576,38 @@ std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
         status << " unsupported";
     }
     status << "\n";
-    if (mediaSubscription_) {
-        status << "push    q/drop " << FormatCompactCount(subscriptionStats.queued_frames)
-               << "/" << FormatCompactCount(subscriptionStats.dropped_frames)
-               << " recv/deliv " << FormatCompactCount(subscriptionStats.received_frames)
-               << "/" << FormatCompactCount(subscriptionStats.delivered_frames) << "\n";
-    }
-    if (mediaConsumer_) {
-        status << "relay   q/drop " << FormatCompactCount(relayStats.queued_frames)
-               << "/" << FormatCompactCount(relayStats.dropped_frames)
-               << " pub/read " << FormatCompactCount(relayStats.published_frames)
-               << "/" << FormatCompactCount(relayStats.read_frames) << "\n";
-    }
-    status << "audio   " << (muted ? "muted" : "play")
-           << " target " << coreStats.audioDelayMs << "ms\n";
-    status << "audbuf  q/cap " << coreStats.audioDelayBufferedMs
-           << "/" << coreStats.audioDelayQueueCapMs
-           << "ms actual " << coreStats.audioDelayActualMs << "ms\n";
-    status << "audbuf  backlog " << coreStats.audioDelayBacklogMs
-           << "ms trim/drop " << coreStats.audioDelayTrimDrops
-           << "/" << coreStats.audioWasapiOverflowDropsTotal << "\n";
-    status << "audtl   ingress " << coreStats.currentAudioIngressFrames << "/"
-           << coreStats.maxAudioIngressFrames << " frames drop "
-           << coreStats.audioIngressDrops << " reset "
-           << coreStats.audioTimelineResets << " seqgap "
-           << coreStats.audioSequenceGaps << " cursor "
-           << coreStats.audioCursorDiscontinuities << "\n";
-    status << kOverlayDivider << "\n";
-    status << "hid     open " << (transport.open ? "yes" : "no")
-           << " queued " << transport.queued_reports
-           << " err/drop " << (hidReadErrors + hidWriteErrors)
-           << "/" << hidDroppedReportIds << "\n";
-    status << "plug    rem/arr " << deviceHealth.plugRemovals
-           << "/" << deviceHealth.plugArrivals << "\n";
-    status << "iface   rem/arr " << deviceHealth.hotplugRemovals
-           << "/" << deviceHealth.hotplugArrivals << "\n";
-    status << "clean   " << deviceHealth.disconnectCleanups
-           << " reconn " << deviceHealth.reconnects << "\n";
-    status << "hiderr  r/w/t/id " << hidReadErrors << "/"
-           << hidWriteErrors << "/" << deviceHealth.readTimeouts
-           << "/" << hidDroppedReportIds << "\n";
-    status << "device  " << (acquired ? lease_.device_id : std::string("<none>")) << "\n";
-    status << "streams open v/a " << openedVideoStreamId_ << "/"
-           << openedAudioStreamId_;
-    if (!deviceHealth.lastEventKind.empty()) {
-        status << "\nlast   " << deviceHealth.lastEventKind;
-        if (!deviceHealth.lastEventReason.empty()) {
-            status << " " << deviceHealth.lastEventReason;
-        }
-        status << " " << AgeSeconds(deviceHealth.lastEventTime, now) << "s";
-    } else if (!transport.last_event.empty()) {
-        status << "\nlast   " << ShortOverlayText(transport.last_event);
-    }
-    if (!transport.last_event.empty() && !deviceHealth.lastEventKind.empty()) {
-        status << "\ntrnsp  " << ShortOverlayText(transport.last_event);
-    }
-    if (!transport.last_error.empty()) {
-        status << "\nerr    " << ShortOverlayText(transport.last_error);
-    }
-    status << "\n" << kOverlayDivider << "\n";
-    status << FormatAirPlayOverlayText(airPlayOverlayStatus_);
-    status << "\n" << kOverlayDivider << "\n";
-    status << "version " << Narrow(NEARCAST_VERSION);
-    status << "\ndeps    uxplay  " << Narrow(NEARCAST_UXPLAY_GIT_SHA);
-    status << "\n        axent   " << Narrow(NEARCAST_AXENT_GIT_SHA);
-    status << "\n        runtime " << Narrow(NEARCAST_AXTP_RUNTIME_GIT_SHA);
+    status << "stream reopen/close V="
+           << (mediaLifecycleVideoOpened_ == 0 ? 0 : mediaLifecycleVideoOpened_ - 1)
+           << "/"
+           << (mediaLifecycleAudioOpened_ == 0 ? 0 : mediaLifecycleAudioOpened_ - 1)
+           << " close=" << mediaLifecycleVideoClosed_
+           << "/" << mediaLifecycleAudioClosed_ << "\n";
+    status << "==== HID ====\n";
+    status << "hid open/queued " << (transport.open ? "yes" : "no") << "/"
+           << transport.queued_reports << "\n"
+           << "hid errors r/w/drop " << hidReadErrors << "/" << hidWriteErrors << "/"
+           << hidDroppedReportIds << "\n"
+           << "hid cleanups/reconnects " << deviceHealth.disconnectCleanups << "/"
+           << deviceHealth.reconnects << "\n"
+           << "plug removals/arrivals " << deviceHealth.plugRemovals << "/"
+           << deviceHealth.plugArrivals << " iface " << deviceHealth.hotplugRemovals << "/"
+           << deviceHealth.hotplugArrivals << "\n";
+    status << "push queue/drop " << FormatCompactCount(subscriptionStats.queued_frames)
+           << "/" << FormatCompactCount(subscriptionStats.dropped_frames)
+           << " recv/deliv " << FormatCompactCount(subscriptionStats.received_frames)
+           << "/" << FormatCompactCount(subscriptionStats.delivered_frames) << "\n"
+           << "relay queue/drop " << FormatCompactCount(relayStats.queued_frames)
+           << "/" << FormatCompactCount(relayStats.dropped_frames)
+           << " pub/read " << FormatCompactCount(relayStats.published_frames)
+           << "/" << FormatCompactCount(relayStats.read_frames) << "\n";
+    status << "==== AIRPLAY ====\n";
+    std::string airPlayText = FormatAirPlayOverlayText(airPlayOverlayStatus_);
+    status << airPlayText << "\n";
+    status << "==== VERSION ====\n"
+           << "NearCast " << Narrow(NEARCAST_VERSION) << "\n"
+           << "UxPlay " << Narrow(NEARCAST_UXPLAY_GIT_SHA) << "\n"
+           << "Axent " << Narrow(NEARCAST_AXENT_GIT_SHA) << "\n"
+           << "AXTP runtime " << Narrow(NEARCAST_AXTP_RUNTIME_GIT_SHA);
 
     return status.str();
 }
@@ -5000,8 +4899,17 @@ EmbeddedAxentSource::LogRuntimeStatsSnapshotLocked(
         if (coreStats.hasLatestPacketAvDelta) {
             line << " latestPacketAvDeltaUs=" << coreStats.latestPacketAvDeltaUs;
         }
+        if (coreStats.hasInputAvDelta) {
+            line << " inputAvDeltaUs=" << coreStats.inputAvDeltaUs;
+        }
         if (coreStats.hasMediaAvDelta) {
             line << " mediaAvDeltaUs=" << coreStats.mediaAvDeltaUs;
+        }
+        if (coreStats.hasPlayoutAvDelta) {
+            line << " playoutAvDeltaUs=" << coreStats.playoutAvDeltaUs;
+        }
+        if (coreStats.hasAudioBuffered) {
+            line << " audioBufferedMs=" << coreStats.audioBufferedMs;
         }
         if (coreStats.audioClockStatsValid) {
             line << " audioClockDriftPpm=" << coreStats.audioClockDriftPpm;

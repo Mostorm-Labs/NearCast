@@ -274,13 +274,9 @@ private:
     std::optional<axent::AxentHostOptions> hostOptionsOverride_;
     std::optional<axent::AxentHostOptions> activeHostOptions_;
     HidAppOptions options_;
-    // A playback-time Gst fatal is handled only at a physical session
-    // boundary.  Preserve the CLI configuration in options_, while this
-    // product-policy latch makes replacement MediaCore instances use MF.
-    bool gstreamerPlaybackFallbackActive_ = false;
-    std::string renderBackendFallbackReason_;
-    std::uint64_t renderBackendFallbackCount_ = 0;
-    std::uint64_t renderBackendFallbackEpoch_ = 0;
+    // A playback-time Gst fatal ends only the current physical session.  The
+    // replacement session reuses options_.renderBackend, so an explicit Gst
+    // selection is retried and can fall back only through fresh startup.
     std::shared_ptr<MediaCore> mediaCore_;
     std::shared_ptr<axent::MediaConsumer> mediaConsumer_;
     axent::MediaSubscriptionPtr mediaSubscription_;

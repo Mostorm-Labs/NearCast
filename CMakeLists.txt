@@ -120,7 +120,7 @@ if(NOT TARGET axent::control_contract)
 endif()
 
 option(NEARCAST_ENABLE_HID_GSTREAMER
-    "Build the opt-in GStreamer D3D11 HID render backend."
+    "Build the GStreamer D3D11 HID render backend."
     OFF)
 set(NEARCAST_HID_GSTREAMER_ENABLED FALSE)
 set(NEARCAST_HID_GSTREAMER_BIN_DIR "")
@@ -765,6 +765,17 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
             /DELAYLOAD:glib-2.0-0.dll
         )
     endif()
+endif()
+
+# GStreamer audio helpers are linked by both the HID split backend and the
+# embedded UxPlay runtime. Delay-load them with the other Gst libraries so the
+# process can first add the configured/package runtime directories. Without
+# this, Windows fails before wWinMain with a gstaudio-1.0-0.dll popup and the
+# product probe/MF fallback never gets a chance to run.
+if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+    target_link_options(nearcast PRIVATE
+        /DELAYLOAD:gstaudio-1.0-0.dll
+    )
 endif()
 
 # axtpctl is an Axent-owned CLI. Keep it out of the NearCast product target and

@@ -542,7 +542,7 @@ AirPlay `cast.getFlowControlState` is a minimal successful snapshot for debugger
 
 ### 10.2 `cast.setRenderFps`
 
-`CastSetRenderFpsParams` required 字段是 `fps`。NearCast 当前支持对 HID 渲染器动态生效，不需要重启进程、HID 会话或渲染窗口；AirPlay 仍由 UxPlay native window 渲染，调用时返回 `NOT_SUPPORTED`。`fps=0` 表示取消上限，当前实现接受范围是 `0..240`。启动时可以用 `--fps-cap <0..240>` 或 `--hid-fps-cap <0..240>` 设置 HID 初始 `targetRenderFps`；进程运行后，本接口会覆盖当前 cap。GStreamer HID 路径在 control thread 更新解码后的 downstream cap，因此不会降低 encoded decoder 的输入负载。
+`CastSetRenderFpsParams` required 字段是 `fps`。NearCast 当前支持对 HID 渲染器动态生效，不需要重启进程、HID 会话或渲染窗口；AirPlay 仍由 UxPlay native window 渲染，调用时返回 `NOT_SUPPORTED`。`fps=0` 表示取消上限，当前实现接受范围是 `0..240`。启动时可以用 `--fps-cap <0..240>` 或 `--hid-fps-cap <0..240>` 设置 HID 初始 `targetRenderFps`；进程运行后，本接口会覆盖当前 cap。GStreamer HID 路径由视频 feeder thread 设置 `d3d11videosink::throttle-time`（`0` 或 `GST_SECOND/fps`）；它只限制 sink 的呈现节奏，不使用 `videorate`、`identity` 或 pad-drop，也不会降低 encoded decoder 的输入负载。
 
 ```json
 {

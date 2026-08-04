@@ -95,6 +95,10 @@ struct HidAppOptions {
     UINT32 audioChannels = 1;
     UINT32 audioDelayMs = 0;
     UINT32 renderFpsCap = 0;
+    // Common source-clock -> Gst session-anchor lead used by the split HID
+    // audio/video pipelines. It is independent from the encoded-video
+    // startup buffer and the user-controlled audio-only delay.
+    UINT32 gstreamerPlayoutDelayMs = 300;
     std::optional<UINT32> videoFrameRate;
     nearcast::media::RenderBackend renderBackend = nearcast::media::RenderBackend::MfD3d11;
     HidSilentAudioPolicy silentAudioPolicy = HidSilentAudioPolicy::Observe;

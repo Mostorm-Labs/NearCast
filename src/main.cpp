@@ -437,6 +437,7 @@ HID media and flow:
                                           NT10/source encoder FPS for HID openStream.
   --fps-cap <0..240>, --hid-fps-cap <0..240>
                                           HID render FPS cap. 0 means uncapped. Default: 0.
+  --hid-gst-playout-delay-ms <0..2000>     Split Gst A/V session-anchor lead. Default: 300.
   --hid-flow-mode off|conservative|realtime
                                           Default: conservative.
   --hid-initial-buffer-ms <0..5000>        Encoded video startup buffer. Profile defaults: conservative=120,
@@ -879,6 +880,10 @@ ParsedCommandLine ParseCommandLine()
             }
         } else if ((arg == L"--fps-cap" || arg == L"--hid-fps-cap") && i + 1 < argc) {
             options.hid.renderFpsCap = ParseUInt32OrKeep(arg.c_str(), argv[++i], options.hid.renderFpsCap, 240);
+        } else if (arg == L"--hid-gst-playout-delay-ms" && i + 1 < argc) {
+            options.hid.gstreamerPlayoutDelayMs = ParseUInt32OrKeep(
+                L"--hid-gst-playout-delay-ms", argv[++i],
+                options.hid.gstreamerPlayoutDelayMs, 2000);
         } else if (arg == L"--hid-silent-audio-policy" && i + 1 < argc) {
             options.hid.silentAudioPolicy =
                 ParseHidSilentAudioPolicyOrKeep(argv[++i], options.hid.silentAudioPolicy);
@@ -1089,7 +1094,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.inputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.inputReportSize);
         const std::wstring outputReportSizeText =
             options.hid.outputReportSize == 0 ? L"auto" : std::to_wstring(options.hid.outputReportSize);
-        Log::Write(L"HID options: provider=%s renderBackend=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s initialBufferMs=%u maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u sessionProbeMode=%s sessionProbeIntervalMs=%u sessionProbeTimeoutMs=%u sessionProbeFailureThreshold=%u timeoutMs=%u fpsCap=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: provider=%s renderBackend=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s initialBufferMs=%u maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u sessionProbeMode=%s sessionProbeIntervalMs=%u sessionProbeTimeoutMs=%u sessionProbeFailureThreshold=%u timeoutMs=%u fpsCap=%u gstPlayoutDelayMs=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             HidProviderModeName(options.hid.provider),
             HidRenderBackendName(options.hid.renderBackend),
             options.hid.path.c_str(),
@@ -1116,6 +1121,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.sessionProbeFailureThreshold,
             options.hid.timeoutMs,
             options.hid.renderFpsCap,
+            options.hid.gstreamerPlayoutDelayMs,
             HidSilentAudioPolicyName(options.hid.silentAudioPolicy),
             HidAvSyncModeName(options.hid.avSyncMode),
             options.hid.mediaDiagnostics ? L"enabled" : L"disabled",

@@ -181,6 +181,9 @@ public:
             // backend has enough samples, while the cumulative counters and
             // IDR path are available immediately.
             _backendOverlayStats.valid = stats.compiledIn;
+            _backendOverlayStats.videoPipelineState = stats.videoPipelineState;
+            _backendOverlayStats.audioPipelineState = stats.audioPipelineState;
+            _backendOverlayStats.playoutDelayMs = stats.playoutDelayMs;
             _backendOverlayStats.input = stats.videoInput;
             _backendOverlayStats.submitted = stats.videoSubmitted;
             _backendOverlayStats.decoded = stats.videoDecoded;
@@ -192,16 +195,12 @@ public:
             // already reached the sink.  Keep it out of the rendered-frame
             // drop total so the overlay cannot report a false freeze/drop
             // storm.
-            _backendOverlayStats.dropped = stats.videoRateDropped +
-                stats.videoSinkDropped;
+            _backendOverlayStats.dropped = stats.videoSinkDropped;
             _backendOverlayStats.inputKeyframes = stats.videoInputKeyframes;
             _backendOverlayStats.submittedKeyframes = stats.videoSubmittedKeyframes;
             _backendOverlayStats.decodedKeyframes = stats.videoDecodedKeyframes;
             _backendOverlayStats.sinkKeyframes = stats.videoSinkKeyframes;
             _backendOverlayStats.presentedKeyframes = stats.videoPresentedKeyframes;
-            _backendOverlayStats.rateKeyframeIn = stats.videoRateKeyframeIn;
-            _backendOverlayStats.rateKeyframeOut = stats.videoRateKeyframeOut;
-            _backendOverlayStats.rateKeyframeDropped = stats.videoRateKeyframeDropped;
             _backendOverlayStats.timestampClamps = stats.videoTimestampClamps;
             _backendOverlayStats.unsafeDiscontinuities =
                 stats.videoUnsafeDiscontinuities;
@@ -631,6 +630,9 @@ public:
 private:
     struct BackendOverlaySnapshot {
         bool valid = false;
+        std::string videoPipelineState;
+        std::string audioPipelineState;
+        std::uint32_t playoutDelayMs = 0;
         std::uint64_t input = 0;
         std::uint64_t submitted = 0;
         std::uint64_t decoded = 0;
@@ -643,9 +645,6 @@ private:
         std::uint64_t decodedKeyframes = 0;
         std::uint64_t sinkKeyframes = 0;
         std::uint64_t presentedKeyframes = 0;
-        std::uint64_t rateKeyframeIn = 0;
-        std::uint64_t rateKeyframeOut = 0;
-        std::uint64_t rateKeyframeDropped = 0;
         std::uint64_t timestampClamps = 0;
         std::uint64_t unsafeDiscontinuities = 0;
         double inputFps = 0.0;
@@ -1837,6 +1836,13 @@ private:
             // copied snapshot, so enabling the overlay never enters a Gst
             // streaming callback or holds a decode/present-path lock.
             text << "\ninput   " << backendStats.inputFps << " fps";
+            text << "\nstate   V="
+                 << (backendStats.videoPipelineState.empty()
+                         ? "n/a" : backendStats.videoPipelineState)
+                 << " A="
+                 << (backendStats.audioPipelineState.empty()
+                         ? "n/a" : backendStats.audioPipelineState)
+                 << " lead=" << backendStats.playoutDelayMs << "ms";
             text << "\nsubmit  " << backendStats.submitFps << " fps";
             text << "\ndecode  " << backendStats.decodeFps << " fps";
             text << "\nsink    " << backendStats.sinkFps << " fps";
@@ -1849,10 +1855,7 @@ private:
                  << backendStats.decodedKeyframes << "/"
                  << backendStats.sinkKeyframes << "/"
                  << backendStats.presentedKeyframes;
-            text << "\nrate I  " << backendStats.rateKeyframeIn << "/"
-                 << backendStats.rateKeyframeOut << "/"
-                 << backendStats.rateKeyframeDropped
-                 << " clamp " << backendStats.timestampClamps
+            text << "\nclock   clamp " << backendStats.timestampClamps
                  << " discont " << backendStats.unsafeDiscontinuities;
             text << "\nA fps   " << backendStats.audioInputFps << "/"
                  << backendStats.audioSubmitFps << "/"

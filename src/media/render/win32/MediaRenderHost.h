@@ -148,6 +148,7 @@ struct MediaRenderHostOptions {
     std::uint32_t maxVideoPresentFps = 0;
     std::uint32_t decodedVideoQueueDepth = 2;
     std::uint32_t audioDelayMs = 0;
+    std::uint32_t gstreamerPlayoutDelayMs = 300;
 };
 
 struct MediaRenderBackendDiagnostics {
@@ -158,6 +159,9 @@ struct MediaRenderBackendDiagnostics {
     std::uint64_t fallbackEpoch = 0;
     SchedulingMode schedulingMode = SchedulingMode::CallerWaits;
     std::string pipelineState;
+    std::string videoPipelineState;
+    std::string audioPipelineState;
+    std::uint32_t gstreamerPlayoutDelayMs = 0;
     std::string caps;
     std::string memoryType;
     std::string gpuAdapter;
@@ -177,9 +181,6 @@ struct MediaRenderBackendDiagnostics {
     std::uint64_t videoSink = 0;
     std::uint64_t videoCorrelatedPresented = 0;
     std::uint64_t videoPresented = 0;
-    std::uint64_t videoRateIn = 0;
-    std::uint64_t videoRateOut = 0;
-    std::uint64_t videoRateDropped = 0;
     std::uint64_t videoSinkRendered = 0;
     std::uint64_t videoSinkDropped = 0;
     std::uint64_t videoCorrelationDropped = 0;
@@ -188,9 +189,6 @@ struct MediaRenderBackendDiagnostics {
     std::uint64_t videoDecodedKeyframes = 0;
     std::uint64_t videoSinkKeyframes = 0;
     std::uint64_t videoPresentedKeyframes = 0;
-    std::uint64_t videoRateKeyframeIn = 0;
-    std::uint64_t videoRateKeyframeOut = 0;
-    std::uint64_t videoRateKeyframeDropped = 0;
     std::uint64_t videoTimestampClamps = 0;
     std::uint64_t videoUnsafeDiscontinuities = 0;
     double inputFps = 0.0;
@@ -207,6 +205,25 @@ struct MediaRenderBackendDiagnostics {
     std::uint64_t videoAppsrcLevelBytes = 0;
     std::uint64_t audioAppsrcLevelBuffers = 0;
     std::uint64_t audioAppsrcLevelBytes = 0;
+    std::uint64_t audioInput = 0;
+    std::uint64_t audioSubmitted = 0;
+    std::uint64_t audioDecoded = 0;
+    std::uint64_t audioSink = 0;
+    double audioInputFps = 0.0;
+    double audioSubmitFps = 0.0;
+    double audioDecodeFps = 0.0;
+    double audioSinkFps = 0.0;
+    bool audioRatesValid = false;
+    std::uint64_t audioBackpressure = 0;
+    std::uint64_t audioQueueLevelBuffers = 0;
+    std::uint64_t audioQueueLevelBytes = 0;
+    std::uint64_t audioQueueLevelTimeNs = 0;
+    std::uint64_t audioSinkRendered = 0;
+    std::uint64_t audioSinkDropped = 0;
+    bool audioSinkStatsValid = false;
+    std::int64_t audioDevicePhaseErrorNs = 0;
+    std::uint64_t lastAudioPtsNs = 0;
+    std::uint64_t lastAudioSinkPtsNs = 0;
     std::uint64_t pendingTimestampDepth = 0;
     std::uint64_t presentReadyDepth = 0;
     std::uint64_t lastVideoSourceTimestampUs = 0;

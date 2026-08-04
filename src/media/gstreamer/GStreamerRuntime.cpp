@@ -485,12 +485,6 @@ ProbeReport ProbeGStreamerRuntime(const ProbeRequirement& requirement)
         addRequirement(names, "h264parse");
         addRequirement(names, "queue");
         addRequirement(names, "capsfilter");
-        // HID uses a bounded identity/probe render-cap policy rather than
-        // videorate.  videorate can drop an equal/early-PTS raw surface even
-        // when its max-rate is set to a very large value, and has no contract
-        // for preserving a decoded IDR surface.  The policy probe preserves
-        // verified IDRs and passes unknown buffers through.
-        addRequirement(names, "identity");
         if (requirement.requireD3d11) {
             addRequirement(names, "d3d11h264dec");
             addRequirement(names, "d3d11convert");

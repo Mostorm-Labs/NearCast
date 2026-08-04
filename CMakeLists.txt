@@ -628,7 +628,7 @@ add_executable(nearcast WIN32
     src/MainWindow.cpp
     src/media/MediaCore.cpp
     src/media/gstreamer/GStreamerAudioCaps.cpp
-    src/media/gstreamer/GStreamerAvBackend.cpp
+    src/media/gstreamer/GStreamerSplitBackend.cpp
     src/media/gstreamer/GStreamerRuntime.cpp
     src/media/render/win32/MediaRenderHost.cpp
     src/device/UvcDeviceEnumerator.cpp
@@ -795,6 +795,28 @@ add_test(
 )
 set_tests_properties(NearCastCliVideoFrameRateValidationTest PROPERTIES TIMEOUT 30)
 
+# nearcast delay-loads GStreamer so the normal MF-only package remains
+# independent from the SDK.  A HID-GStreamer or AirPlay test executable still
+# needs the matching runtime directory on PATH before Windows enters wWinMain;
+# otherwise the loader error is displayed by an invisible WIN32 dialog and the
+# invalid-command-line test waits forever.  Use the SDK roots selected by this
+# configure instead of relying on the developer machine's ambient PATH.
+set(_nearcast_cli_runtime_path_modifications "")
+if(NEARCAST_HID_GSTREAMER_ENABLED AND NEARCAST_HID_GSTREAMER_BIN_DIR)
+    list(APPEND _nearcast_cli_runtime_path_modifications
+        "PATH=path_list_prepend:${NEARCAST_HID_GSTREAMER_BIN_DIR}")
+endif()
+if(NEARCAST_AIRPLAY_UXPLAY_ENABLED AND NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR)
+    list(APPEND _nearcast_cli_runtime_path_modifications
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR}")
+endif()
+if(_nearcast_cli_runtime_path_modifications)
+    list(REMOVE_DUPLICATES _nearcast_cli_runtime_path_modifications)
+    set_tests_properties(NearCastCliVideoFrameRateValidationTest PROPERTIES
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}"
+    )
+endif()
+
 add_test(
     NAME AxentHidBoundaryTest
     COMMAND ${CMAKE_COMMAND}
@@ -837,7 +859,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         src/CastSourceCoordinator.cpp
         src/media/MediaCore.cpp
         src/media/gstreamer/GStreamerAudioCaps.cpp
-        src/media/gstreamer/GStreamerAvBackend.cpp
+        src/media/gstreamer/GStreamerSplitBackend.cpp
         src/media/render/win32/MediaRenderHost.cpp
         src/Log.cpp
     )
@@ -937,23 +959,14 @@ target_include_directories(GStreamerH264ContractTest PRIVATE
 )
 add_test(NAME GStreamerH264ContractTest COMMAND GStreamerH264ContractTest)
 
-add_executable(GStreamerTimelineTest
-    tests/gstreamer_timeline_test.cpp
+add_executable(HidGstSplitPolicyTest
+    tests/hid_gst_split_policy_test.cpp
 )
-target_compile_features(GStreamerTimelineTest PRIVATE cxx_std_17)
-target_include_directories(GStreamerTimelineTest PRIVATE
+target_compile_features(HidGstSplitPolicyTest PRIVATE cxx_std_17)
+target_include_directories(HidGstSplitPolicyTest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-add_test(NAME GStreamerTimelineTest COMMAND GStreamerTimelineTest)
-
-add_executable(GStreamerCommandQueueTest
-    tests/gstreamer_command_queue_test.cpp
-)
-target_compile_features(GStreamerCommandQueueTest PRIVATE cxx_std_17)
-target_include_directories(GStreamerCommandQueueTest PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-add_test(NAME GStreamerCommandQueueTest COMMAND GStreamerCommandQueueTest)
+add_test(NAME HidGstSplitPolicyTest COMMAND HidGstSplitPolicyTest)
 
 if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_executable(GStreamerRuntimeSmokeTest
@@ -1005,7 +1018,7 @@ add_executable(MediaCoreRecoveryTest
     tests/media_core_recovery_test.cpp
     src/media/MediaCore.cpp
     src/media/gstreamer/GStreamerAudioCaps.cpp
-    src/media/gstreamer/GStreamerAvBackend.cpp
+    src/media/gstreamer/GStreamerSplitBackend.cpp
     src/media/render/win32/MediaRenderHost.cpp
 )
 

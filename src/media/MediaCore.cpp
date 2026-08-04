@@ -688,6 +688,9 @@ struct MediaCore::Impl {
         snapshot.fallbackCount = backend.fallbackCount;
         snapshot.fallbackEpoch = backend.fallbackEpoch;
         snapshot.pipelineState = backend.pipelineState;
+        snapshot.videoPipelineState = backend.videoPipelineState;
+        snapshot.audioPipelineState = backend.audioPipelineState;
+        snapshot.gstreamerPlayoutDelayMs = backend.gstreamerPlayoutDelayMs;
         snapshot.pipelineCaps = backend.caps;
         snapshot.pipelineMemoryType = backend.memoryType;
         snapshot.pipelineGpuAdapter = backend.gpuAdapter;
@@ -707,9 +710,6 @@ struct MediaCore::Impl {
         snapshot.backendVideoSink = backend.videoSink;
         snapshot.backendVideoCorrelatedPresented = backend.videoCorrelatedPresented;
         snapshot.backendVideoPresented = backend.videoPresented;
-        snapshot.backendVideoRateIn = backend.videoRateIn;
-        snapshot.backendVideoRateOut = backend.videoRateOut;
-        snapshot.backendVideoRateDropped = backend.videoRateDropped;
         snapshot.backendVideoSinkRendered = backend.videoSinkRendered;
         snapshot.backendVideoSinkDropped = backend.videoSinkDropped;
         snapshot.backendVideoCorrelationDropped = backend.videoCorrelationDropped;
@@ -718,9 +718,6 @@ struct MediaCore::Impl {
         snapshot.backendVideoDecodedKeyframes = backend.videoDecodedKeyframes;
         snapshot.backendVideoSinkKeyframes = backend.videoSinkKeyframes;
         snapshot.backendVideoPresentedKeyframes = backend.videoPresentedKeyframes;
-        snapshot.backendVideoRateKeyframeIn = backend.videoRateKeyframeIn;
-        snapshot.backendVideoRateKeyframeOut = backend.videoRateKeyframeOut;
-        snapshot.backendVideoRateKeyframeDropped = backend.videoRateKeyframeDropped;
         snapshot.backendVideoTimestampClamps = backend.videoTimestampClamps;
         snapshot.backendVideoUnsafeDiscontinuities = backend.videoUnsafeDiscontinuities;
         snapshot.inputFps = backend.inputFps;
@@ -737,6 +734,25 @@ struct MediaCore::Impl {
         snapshot.videoAppsrcLevelBytes = backend.videoAppsrcLevelBytes;
         snapshot.audioAppsrcLevelBuffers = backend.audioAppsrcLevelBuffers;
         snapshot.audioAppsrcLevelBytes = backend.audioAppsrcLevelBytes;
+        snapshot.backendAudioInput = backend.audioInput;
+        snapshot.backendAudioSubmitted = backend.audioSubmitted;
+        snapshot.backendAudioDecoded = backend.audioDecoded;
+        snapshot.backendAudioSink = backend.audioSink;
+        snapshot.audioInputFps = backend.audioInputFps;
+        snapshot.audioSubmitFps = backend.audioSubmitFps;
+        snapshot.audioDecodeFps = backend.audioDecodeFps;
+        snapshot.audioSinkFps = backend.audioSinkFps;
+        snapshot.backendAudioRatesValid = backend.audioRatesValid;
+        snapshot.audioBackpressure = backend.audioBackpressure;
+        snapshot.audioQueueLevelBuffers = backend.audioQueueLevelBuffers;
+        snapshot.audioQueueLevelBytes = backend.audioQueueLevelBytes;
+        snapshot.audioQueueLevelTimeNs = backend.audioQueueLevelTimeNs;
+        snapshot.audioSinkRendered = backend.audioSinkRendered;
+        snapshot.audioSinkDropped = backend.audioSinkDropped;
+        snapshot.audioSinkStatsValid = backend.audioSinkStatsValid;
+        snapshot.audioDevicePhaseErrorNs = backend.audioDevicePhaseErrorNs;
+        snapshot.lastBackendAudioPtsNs = backend.lastAudioPtsNs;
+        snapshot.lastBackendAudioSinkPtsNs = backend.lastAudioSinkPtsNs;
         snapshot.pendingTimestampDepth = backend.pendingTimestampDepth;
         snapshot.presentReadyDepth = backend.presentReadyDepth;
         snapshot.lastBackendVideoSourceTimestampUs = backend.lastVideoSourceTimestampUs;
@@ -2347,7 +2363,7 @@ struct MediaCore::Impl {
         // maxVideoBytes normally trips first for real H.264 data.
         // BackendClock pipelines already own presentation scheduling.  Their
         // encoded ingress must remain short enough that a temporarily slow
-        // Gst control thread cannot turn into seconds of stale video.  The
+        // Gst video feeder cannot turn into seconds of stale video. The
         // normal MF path keeps the generous memory guard below; Gst catches
         // up only at a safe IDR, so this is a bound on queued AUs rather than
         // an arbitrary P-frame drop policy.
@@ -2518,7 +2534,7 @@ struct MediaCore::Impl {
             nearcast::media::SchedulingMode::BackendClock;
         if (backendOwnsClock && !externalRequest) {
             // BackendClock owns the wall-clock wait, but it still needs a
-            // bounded encoded queue. If the Gst control thread falls behind,
+            // bounded encoded queue. If the Gst video feeder falls behind,
             // trim only at the newest safe IDR; never escalate ordinary
             // backpressure to a decoder hard-recovery storm.
             const auto latencyBudget = std::max<std::uint64_t>(
@@ -2781,10 +2797,10 @@ struct MediaCore::Impl {
                     continue;
                 }
             }
-            // GStreamer owns a bounded appsrc ingress queue.  A transient
+            // GStreamer owns a bounded per-branch appsrc ingress FIFO. A transient
             // WouldBlock is backpressure, not a decode failure and not an
             // invitation to leak encoded audio.  Retry the same packet until
-            // the control thread drains the queue or the lifecycle fence
+            // the audio feeder drains the FIFO or the lifecycle fence
             // changes.  The timeline was noted once above, so retrying here
             // cannot create duplicate sequence/timestamp observations.
             nearcast::media::SubmitResult audioSubmitResult =
@@ -3212,7 +3228,7 @@ struct MediaCore::Impl {
                 continue;
             }
             if (retryAfterWouldBlock) {
-                // Avoid a hot retry loop while the backend control thread
+                // Avoid a hot retry loop while the backend branch feeder
                 // drains its bounded ingress queue.
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 continue;

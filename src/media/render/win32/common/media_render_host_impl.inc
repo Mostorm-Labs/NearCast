@@ -231,6 +231,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             << " mediaDiagnostics=" << (_options.mediaDiagnostics ? "enabled" : "disabled")
             << " audio=" << (_options.enableAudio ? "enabled" : "disabled")
             << " audioDelayMs=" << _options.audioDelayMs
+            << " gstPlayoutDelayMs=" << _options.gstreamerPlayoutDelayMs
             << " muted=" << (_muted.load() ? "true" : "false");
     logLine(initLog.str());
     _running.store(true);
@@ -273,6 +274,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
         gstOptions.maxVideoPresentFps = _maxVideoPresentFps.load();
         gstOptions.decodedVideoQueueDepth = _options.decodedVideoQueueDepth;
         gstOptions.audioDelayMs = _audioDelayMs.load();
+        gstOptions.playoutDelayMs = _options.gstreamerPlayoutDelayMs;
         gstOptions.mediaDiagnostics = _options.mediaDiagnostics;
         const auto pipelineEpoch = allocateRenderPipelineEpoch();
         gstOptions.pipelineEpoch = pipelineEpoch;
@@ -377,9 +379,9 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
 }
 
 void MediaRenderHost::stop() {
-    // Stop the shared A/V pipeline before tearing down the HWND. GstVideoOverlay
-    // may still hold the native handle while its control thread transitions to
-    // NULL.
+    // Stop both split Gst branches before tearing down the HWND. The video
+    // branch's GstVideoOverlay may still hold the native handle while its
+    // feeder transitions the pipeline to NULL.
     if (_gstreamer != nullptr) {
         _gstreamer->stop();
         _gstreamer.reset();
@@ -640,7 +642,7 @@ AudioPlaybackClockStats MediaRenderHost::audioPlaybackClockStats() const {
 VideoDecoderRecoveryResult MediaRenderHost::recoverVideoDecoder(
     std::string_view reason,
     const EncodedStreamKey& expectedStream) {
-    // GStreamer owns decoding and its pipeline control thread.  The
+    // GStreamer owns decoding and its independent branch feeder threads. The
     // Nearcast/MF renderer object is retained only for the shared HID HWND
     // and overlay, so forwarding a MediaCore recovery request to it would
     // accidentally reset an inactive MF decoder.  A fatal Gst condition is
@@ -720,6 +722,9 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
             _video->updateBackendVideoStats(gstStats);
         }
         result.pipelineState = gstStats.pipelineState;
+        result.videoPipelineState = gstStats.videoPipelineState;
+        result.audioPipelineState = gstStats.audioPipelineState;
+        result.gstreamerPlayoutDelayMs = gstStats.playoutDelayMs;
         result.caps = gstStats.caps;
         result.memoryType = gstStats.memoryType;
         result.gpuAdapter = gstStats.gpuAdapter;
@@ -739,9 +744,6 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
         result.videoSink = gstStats.videoSink;
         result.videoCorrelatedPresented = gstStats.videoCorrelatedPresented;
         result.videoPresented = gstStats.videoPresented;
-        result.videoRateIn = gstStats.videoRateIn;
-        result.videoRateOut = gstStats.videoRateOut;
-        result.videoRateDropped = gstStats.videoRateDropped;
         result.videoSinkRendered = gstStats.videoSinkRendered;
         result.videoSinkDropped = gstStats.videoSinkDropped;
         result.videoCorrelationDropped = gstStats.videoCorrelationDropped;
@@ -750,9 +752,6 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
         result.videoDecodedKeyframes = gstStats.videoDecodedKeyframes;
         result.videoSinkKeyframes = gstStats.videoSinkKeyframes;
         result.videoPresentedKeyframes = gstStats.videoPresentedKeyframes;
-        result.videoRateKeyframeIn = gstStats.videoRateKeyframeIn;
-        result.videoRateKeyframeOut = gstStats.videoRateKeyframeOut;
-        result.videoRateKeyframeDropped = gstStats.videoRateKeyframeDropped;
         result.videoTimestampClamps = gstStats.videoTimestampClamps;
         result.videoUnsafeDiscontinuities = gstStats.videoUnsafeDiscontinuities;
         result.inputFps = gstStats.inputFps;
@@ -769,6 +768,25 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
         result.videoAppsrcLevelBytes = gstStats.videoAppsrcLevelBytes;
         result.audioAppsrcLevelBuffers = gstStats.audioAppsrcLevelBuffers;
         result.audioAppsrcLevelBytes = gstStats.audioAppsrcLevelBytes;
+        result.audioInput = gstStats.audioInput;
+        result.audioSubmitted = gstStats.audioSubmitted;
+        result.audioDecoded = gstStats.audioDecoded;
+        result.audioSink = gstStats.audioSink;
+        result.audioInputFps = gstStats.audioInputFps;
+        result.audioSubmitFps = gstStats.audioSubmitFps;
+        result.audioDecodeFps = gstStats.audioDecodeFps;
+        result.audioSinkFps = gstStats.audioSinkFps;
+        result.audioRatesValid = gstStats.audioRatesValid;
+        result.audioBackpressure = gstStats.audioBackpressure;
+        result.audioQueueLevelBuffers = gstStats.audioQueueLevelBuffers;
+        result.audioQueueLevelBytes = gstStats.audioQueueLevelBytes;
+        result.audioQueueLevelTimeNs = gstStats.audioQueueLevelTimeNs;
+        result.audioSinkRendered = gstStats.audioSinkRendered;
+        result.audioSinkDropped = gstStats.audioSinkDropped;
+        result.audioSinkStatsValid = gstStats.audioSinkStatsValid;
+        result.audioDevicePhaseErrorNs = gstStats.audioDevicePhaseErrorNs;
+        result.lastAudioPtsNs = gstStats.lastAudioPtsNs;
+        result.lastAudioSinkPtsNs = gstStats.lastAudioSinkPtsNs;
         result.pendingTimestampDepth = gstStats.pendingTimestampDepth;
         result.presentReadyDepth = gstStats.presentReadyDepth;
         result.lastVideoSourceTimestampUs = gstStats.lastVideoSourceTimestampUs;

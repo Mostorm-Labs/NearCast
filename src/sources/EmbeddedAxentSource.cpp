@@ -2869,6 +2869,11 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"fallbackEpoch", coreStats.fallbackEpoch},
         {"pipelineState", coreStats.pipelineState.empty()
             ? nlohmann::json(nullptr) : nlohmann::json(coreStats.pipelineState)},
+        {"videoPipelineState", coreStats.videoPipelineState.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.videoPipelineState)},
+        {"audioPipelineState", coreStats.audioPipelineState.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(coreStats.audioPipelineState)},
+        {"gstreamerPlayoutDelayMs", coreStats.gstreamerPlayoutDelayMs},
         {"pipelineCaps", coreStats.pipelineCaps.empty()
             ? nlohmann::json(nullptr) : nlohmann::json(coreStats.pipelineCaps)},
         {"pipelineMemoryType", coreStats.pipelineMemoryType.empty()
@@ -2894,12 +2899,6 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"videoSink", coreStats.backendVideoSink},
         {"videoCorrelatedPresented", coreStats.backendVideoCorrelatedPresented},
         {"videoPresentSignals", coreStats.backendVideoPresented},
-        {"videorateIn", coreStats.backendVideoRateIn},
-        {"videorateOut", coreStats.backendVideoRateOut},
-        {"videorateDropped", coreStats.backendVideoRateDropped},
-        {"renderCapIn", coreStats.backendVideoRateIn},
-        {"renderCapOut", coreStats.backendVideoRateOut},
-        {"renderCapDropped", coreStats.backendVideoRateDropped},
         {"videoSinkRendered", coreStats.backendVideoSinkRendered},
         {"videoSinkDropped", coreStats.backendVideoSinkDropped},
         {"videoCorrelationDropped", coreStats.backendVideoCorrelationDropped},
@@ -2908,12 +2907,6 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"videoDecodedKeyframes", coreStats.backendVideoDecodedKeyframes},
         {"videoSinkKeyframes", coreStats.backendVideoSinkKeyframes},
         {"videoPresentedKeyframes", coreStats.backendVideoPresentedKeyframes},
-        {"videorateKeyframeIn", coreStats.backendVideoRateKeyframeIn},
-        {"videorateKeyframeOut", coreStats.backendVideoRateKeyframeOut},
-        {"videorateKeyframeDropped", coreStats.backendVideoRateKeyframeDropped},
-        {"renderCapKeyframeIn", coreStats.backendVideoRateKeyframeIn},
-        {"renderCapKeyframeOut", coreStats.backendVideoRateKeyframeOut},
-        {"renderCapKeyframeDropped", coreStats.backendVideoRateKeyframeDropped},
         {"videoTimestampClamps", coreStats.backendVideoTimestampClamps},
         {"videoUnsafeDiscontinuities", coreStats.backendVideoUnsafeDiscontinuities},
         {"qos", coreStats.qos},
@@ -2923,6 +2916,28 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"videoAppsrcLevelBytes", coreStats.videoAppsrcLevelBytes},
         {"audioAppsrcLevelBuffers", coreStats.audioAppsrcLevelBuffers},
         {"audioAppsrcLevelBytes", coreStats.audioAppsrcLevelBytes},
+        {"audioInput", coreStats.backendAudioInput},
+        {"audioSubmitted", coreStats.backendAudioSubmitted},
+        {"audioDecoded", coreStats.backendAudioDecoded},
+        {"audioSink", coreStats.backendAudioSink},
+        {"audioInputFps", coreStats.backendAudioRatesValid
+            ? nlohmann::json(coreStats.audioInputFps) : nlohmann::json(nullptr)},
+        {"audioSubmitFps", coreStats.backendAudioRatesValid
+            ? nlohmann::json(coreStats.audioSubmitFps) : nlohmann::json(nullptr)},
+        {"audioDecodeFps", coreStats.backendAudioRatesValid
+            ? nlohmann::json(coreStats.audioDecodeFps) : nlohmann::json(nullptr)},
+        {"audioSinkFps", coreStats.backendAudioRatesValid
+            ? nlohmann::json(coreStats.audioSinkFps) : nlohmann::json(nullptr)},
+        {"audioBackpressure", coreStats.audioBackpressure},
+        {"audioQueueLevelBuffers", coreStats.audioQueueLevelBuffers},
+        {"audioQueueLevelBytes", coreStats.audioQueueLevelBytes},
+        {"audioQueueLevelTimeNs", coreStats.audioQueueLevelTimeNs},
+        {"audioSinkRendered", coreStats.audioSinkRendered},
+        {"audioSinkDropped", coreStats.audioSinkDropped},
+        {"audioSinkStatsValid", coreStats.audioSinkStatsValid},
+        {"audioDevicePhaseErrorNs", coreStats.audioDevicePhaseErrorNs},
+        {"lastBackendAudioPtsNs", coreStats.lastBackendAudioPtsNs},
+        {"lastBackendAudioSinkPtsNs", coreStats.lastBackendAudioSinkPtsNs},
         {"pendingTimestampDepth", coreStats.pendingTimestampDepth},
         {"presentReadyDepth", coreStats.presentReadyDepth},
         {"lastBackendVideoSourceTimestampUs", coreStats.lastBackendVideoSourceTimestampUs},
@@ -3536,6 +3551,7 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
     renderOptions.enableAudio = options.enableAudio;
     renderOptions.startMuted = options.startMuted;
     renderOptions.audioDelayMs = options.audioDelayMs;
+    renderOptions.gstreamerPlayoutDelayMs = options.gstreamerPlayoutDelayMs;
     renderOptions.overlayEnabled = options.enableOverlay;
     renderOptions.overlayMode =
         options.debugUi ? nearcast::media::OverlayMode::Debug : nearcast::media::OverlayMode::Product;
@@ -4587,6 +4603,13 @@ std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
         status << "pipe p95 dec/pre/int " << coreStats.decodeMs.p95 << "/"
                << coreStats.presentCallMs.p95 << "/"
                << coreStats.presentIntervalMs.p95 << " ms\n";
+        status << "gststate V/A "
+               << (coreStats.videoPipelineState.empty()
+                       ? "n/a" : coreStats.videoPipelineState)
+               << "/"
+               << (coreStats.audioPipelineState.empty()
+                       ? "n/a" : coreStats.audioPipelineState)
+               << " lead " << coreStats.gstreamerPlayoutDelayMs << "ms\n";
         status << "gstq    app/dec/ready " << coreStats.backendQueuedBuffers
                << "/" << coreStats.decodedQueueDepth << "/"
                << coreStats.presentReadyDepth << "\n";
@@ -4604,10 +4627,6 @@ std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
                << coreStats.backendVideoDecodedKeyframes << "/"
                << coreStats.backendVideoSinkKeyframes << "/"
                << coreStats.backendVideoPresentedKeyframes << "\n";
-        status << "gstcap  in/out/drop " << coreStats.backendVideoRateIn << "/"
-               << coreStats.backendVideoRateOut << "/"
-               << coreStats.backendVideoRateDropped << " idrop "
-               << coreStats.backendVideoRateKeyframeDropped << "\n";
         status << "gstts   clamp/unsafe " << coreStats.backendVideoTimestampClamps
                << "/" << coreStats.backendVideoUnsafeDiscontinuities << "\n";
     }

@@ -19,9 +19,10 @@ struct AvBackendOptions {
     std::uint32_t maxVideoPresentFps = 0;
     std::uint32_t decodedVideoQueueDepth = 2;
     std::uint32_t audioDelayMs = 0;
+    std::uint32_t playoutDelayMs = 300;
     std::uint64_t pipelineEpoch = 0;
-    // Diagnostic sampling and formatting run on the private control/status
-    // threads.  Streaming callbacks only update relaxed atomics.
+    // Diagnostic sampling and formatting run on the private branch/status
+    // threads. Streaming callbacks only update relaxed atomics or fixed rings.
     bool mediaDiagnostics = false;
     BackendEventCallback eventCallback;
     EncodedMediaLogFn log;
@@ -33,6 +34,9 @@ struct AvBackendStats {
     bool fatalError = false;
     std::uint64_t pipelineEpoch = 0;
     std::string pipelineState;
+    std::string videoPipelineState;
+    std::string audioPipelineState;
+    std::uint32_t playoutDelayMs = 0;
     std::string caps;
     std::string memoryType;
     std::string gpuAdapter;
@@ -56,9 +60,6 @@ struct AvBackendStats {
     std::uint64_t videoSink = 0;
     std::uint64_t videoCorrelatedPresented = 0;
     std::uint64_t videoPresented = 0;
-    std::uint64_t videoRateIn = 0;
-    std::uint64_t videoRateOut = 0;
-    std::uint64_t videoRateDropped = 0;
     std::uint64_t videoSinkRendered = 0;
     std::uint64_t videoSinkDropped = 0;
     std::uint64_t videoCorrelationDropped = 0;
@@ -71,9 +72,6 @@ struct AvBackendStats {
     std::uint64_t videoDecodedKeyframes = 0;
     std::uint64_t videoSinkKeyframes = 0;
     std::uint64_t videoPresentedKeyframes = 0;
-    std::uint64_t videoRateKeyframeIn = 0;
-    std::uint64_t videoRateKeyframeOut = 0;
-    std::uint64_t videoRateKeyframeDropped = 0;
     std::uint64_t videoTimestampClamps = 0;
     std::uint64_t videoUnsafeDiscontinuities = 0;
     double inputFps = 0.0;
@@ -95,9 +93,8 @@ struct AvBackendStats {
     std::uint64_t audioQueueLevelTimeNs = 0;
     std::uint64_t pendingTimestampDepth = 0;
     std::uint64_t presentReadyDepth = 0;
-    // Queue after decode and before the sink.  This is intentionally kept
-    // separate from queuedBuffers/queuedBytes, which describe the bounded
-    // control-thread appsrc command queue.
+    // Compatibility view used by the backend-neutral overlay. The split Gst
+    // backend has no decoded queue and reports zero; MF still supplies it.
     std::uint64_t decodedQueueDepth = 0;
     std::uint64_t decodedQueueCapacity = 2;
     std::uint64_t presentBusyDrops = 0;
@@ -201,10 +198,10 @@ struct AvBackendStats {
     std::uint64_t audioSinkMaxGapUs = 0;
 };
 
-// One session-scoped GStreamer pipeline containing both the HID video and
-// audio branches. All Gst object mutation is serialized on its private
-// control thread. Product policy (fallback, reconnect and arbitration) stays
-// in NearCast; this class owns only the compiled GStreamer media path.
+// Session-scoped facade over two independent HID GStreamer renderers. Video
+// and audio each own a private pipeline, feeder thread, GMainContext and
+// bounded non-leaky FIFO. They share only the GstSystemClock/session anchor;
+// product policy (fallback, reconnect and arbitration) stays in NearCast.
 class GStreamerAvBackend final {
 public:
     GStreamerAvBackend();
@@ -228,19 +225,16 @@ public:
     void setAudioDelayMs(std::uint32_t delayMs);
     void resetAudioPipeline(std::uint32_t streamId, std::string_view reason);
 
-    // Snapshot maintained by the private Gst control thread.  The caller
-    // never touches a GstClock/GstPipeline object directly; this preserves
-    // the single-threaded Gst ownership rule while allowing MediaCore's
-    // existing audio-master diagnostics to observe the shared pipeline clock.
+    // Snapshot maintained by the audio feeder/status thread. The caller never
+    // touches a GstClock/GstPipeline object directly.
     AudioPlaybackClockStats audioPlaybackClockStats() const;
 
     AvBackendStats stats() const;
 
 private:
     struct Impl;
-    // The control thread retains Impl while it is running.  This makes a
-    // session-close callback safe even when it releases the public backend
-    // object from that same control thread.
+    // Worker/event threads retain Impl while running. This keeps a fatal
+    // session callback safe even if it releases the facade from that thread.
     std::shared_ptr<Impl> impl_;
 };
 

@@ -1,7 +1,6 @@
 #include "media/AudioTimeline.h"
 #include "media/MediaCore.h"
 #include "media/MediaCoreRecoveryPolicy.h"
-#include "media/gstreamer/GStreamerTimeline.h"
 
 #include <algorithm>
 #include <atomic>
@@ -225,50 +224,6 @@ int main()
     using nearcast::media::MediaCoreRecoveryAction;
     using nearcast::media::MediaCoreRecoveryObservation;
     using nearcast::media::MediaCoreRecoveryPolicy;
-
-    // A DISCONT flag is also used for bounded local queue loss.  It may move
-    // the source anchor only when the device timestamp no longer agrees with
-    // the established Gst running-time mapping.
-    {
-        using nearcast::media::gstreamer::SourceTimelineMappingSnapshot;
-        using nearcast::media::gstreamer::sourceTimelineDiscontinuityNeedsReanchor;
-
-        SourceTimelineMappingSnapshot mapping;
-        mapping.sourceAnchorUs = 10'000'000ULL;
-        mapping.gstAnchorRunningNs = 1'000'000'000ULL;
-        mapping.pipelineRunningTimeValid = true;
-        mapping.pipelineRunningTimeNs = 10'000'000'000ULL;
-        if (sourceTimelineDiscontinuityNeedsReanchor(mapping, 19'000'000ULL)) {
-            return fail("an unestablished source anchor must not be reset twice");
-        }
-
-        mapping.anchorValid = true;
-        if (sourceTimelineDiscontinuityNeedsReanchor(mapping, 18'900'000ULL)) {
-            return fail("continuous timestamp plus DISCONT must retain the shared anchor");
-        }
-        if (!sourceTimelineDiscontinuityNeedsReanchor(mapping, 15'000'000ULL)) {
-            return fail("a device timestamp rollback over two seconds must re-anchor");
-        }
-        if (!sourceTimelineDiscontinuityNeedsReanchor(mapping, 23'000'000ULL)) {
-            return fail("a device timestamp jump over two seconds must re-anchor");
-        }
-
-        mapping.pipelineRunningTimeValid = false;
-        if (sourceTimelineDiscontinuityNeedsReanchor(mapping, 23'000'000ULL)) {
-            return fail("missing Gst clock must not be interpreted as running-time zero");
-        }
-
-        mapping.sourceAnchorUs = 1'000'000ULL;
-        mapping.gstAnchorRunningNs = 100'000'000ULL;
-        if (sourceTimelineDiscontinuityNeedsReanchor(mapping, 0)) {
-            return fail("PTS underflow without Gst running-time must remain unclassified");
-        }
-        mapping.pipelineRunningTimeValid = true;
-        mapping.pipelineRunningTimeNs = 3'000'000'000ULL;
-        if (!sourceTimelineDiscontinuityNeedsReanchor(mapping, 0)) {
-            return fail("timestamp rollback clamped to PTS zero must re-anchor");
-        }
-    }
 
     MediaCoreRecoveryPolicy policy;
     const auto now = MediaCoreRecoveryPolicy::Clock::time_point(

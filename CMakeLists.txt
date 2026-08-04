@@ -10,6 +10,40 @@ if(NOT WIN32)
     message(FATAL_ERROR "nearcast is a Windows-only PoC. Configure it on Windows 10/11 with Visual Studio 2022.")
 endif()
 
+# Some recent GStreamer MSVC SDK pkg-config files retain a legacy generated
+# include directory (lib/gstreamer-1.0/include) even though the generated
+# headers are shipped under include/gstreamer-1.0.  CMake rejects an imported
+# target when any INTERFACE_INCLUDE_DIRECTORIES entry does not exist, so
+# sanitize pkg-config targets after probing while retaining generator
+# expressions for package layouts that resolve their paths at generate time.
+function(nearcast_filter_existing_include_dirs target_name)
+    if(NOT TARGET "${target_name}")
+        return()
+    endif()
+
+    get_target_property(_nearcast_include_dirs
+        "${target_name}" INTERFACE_INCLUDE_DIRECTORIES)
+    if(NOT _nearcast_include_dirs OR
+            _nearcast_include_dirs STREQUAL "_nearcast_include_dirs-NOTFOUND")
+        return()
+    endif()
+
+    set(_nearcast_existing_include_dirs "")
+    foreach(_nearcast_include_dir IN LISTS _nearcast_include_dirs)
+        if(_nearcast_include_dir MATCHES "^\\$<" OR
+                EXISTS "${_nearcast_include_dir}")
+            list(APPEND _nearcast_existing_include_dirs
+                "${_nearcast_include_dir}")
+        else()
+            message(STATUS
+                "Ignoring missing include directory from ${target_name}: "
+                "${_nearcast_include_dir}")
+        endif()
+    endforeach()
+    set_property(TARGET "${target_name}" PROPERTY
+        INTERFACE_INCLUDE_DIRECTORIES "${_nearcast_existing_include_dirs}")
+endfunction()
+
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 execute_process(
@@ -238,6 +272,7 @@ if(NEARCAST_ENABLE_HID_GSTREAMER)
             gstreamer-audio-1.0>=1.22
             gstreamer-d3d11-1.0>=1.22
         )
+        nearcast_filter_existing_include_dirs(PkgConfig::GSTREAMER_HID)
     endif()
 
     # pkg-config is allowed to be the only SDK hint.  In that case the module
@@ -461,6 +496,7 @@ if(_nearcast_probe_airplay_deps)
             gstreamer-video-1.0>=1.22
             gstreamer-app-1.0>=1.22
         )
+        nearcast_filter_existing_include_dirs(PkgConfig::GSTREAMER_RENDERER)
         if(GSTREAMER_RENDERER_FOUND)
             set(_gstreamer_found TRUE)
         endif()

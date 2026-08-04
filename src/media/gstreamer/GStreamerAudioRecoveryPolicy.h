@@ -1,16 +1,12 @@
 #pragma once
 
-#include <chrono>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
 namespace nearcast::media::gstreamer {
 
-// Audio device failures are recoverable only when GStreamer identifies the
-// WASAPI sink (or its hid-audio-sink wrapper) as the owner of the error.  A
-// parser/decoder/caps error must still end the session; rebuilding the sink
-// cannot repair malformed encoded media.
 inline bool audioRecoveryContainsInsensitive(
     std::string_view value,
     std::string_view needle) noexcept
@@ -28,9 +24,7 @@ inline bool audioRecoveryContainsInsensitive(
                 break;
             }
         }
-        if (match) {
-            return true;
-        }
+        if (match) return true;
     }
     return false;
 }
@@ -38,20 +32,19 @@ inline bool audioRecoveryContainsInsensitive(
 inline bool isAudioSinkMessageSource(std::string_view source) noexcept
 {
     return audioRecoveryContainsInsensitive(source, "hid-audio-sink") ||
+        audioRecoveryContainsInsensitive(source, "wasapi2sink") ||
         audioRecoveryContainsInsensitive(source, "wasapisink") ||
         audioRecoveryContainsInsensitive(source, "wasapi");
 }
 
+// Only endpoint-owned failures are branch-recoverable. Parser, decoder and
+// caps failures are session-fatal because rebuilding WASAPI cannot repair the
+// encoded stream.
 inline bool isRecoverableAudioSinkError(
     std::string_view source,
     std::string_view reason) noexcept
 {
-    if (!isAudioSinkMessageSource(source)) {
-        return false;
-    }
-
-    // These errors originate upstream of the device and cannot be repaired by
-    // reopening WASAPI.  Keep them on the normal session-fatal path.
+    if (!isAudioSinkMessageSource(source)) return false;
     return !audioRecoveryContainsInsensitive(reason, "not-negotiated") &&
         !audioRecoveryContainsInsensitive(reason, "not negotiated") &&
         !audioRecoveryContainsInsensitive(reason, "caps") &&
@@ -59,15 +52,14 @@ inline bool isRecoverableAudioSinkError(
         !audioRecoveryContainsInsensitive(reason, "aacparse");
 }
 
-// A HID transport can deliver a valid AAC burst after a quiet interval.  The
-// device/media timestamp and AAC sample cadence remain usable in that case;
-// flushing appsrc or re-prerolling WASAPI only creates an avoidable silence
-// window.  Keep arrival-gap as an observation in MediaCore, but do not turn it
-// into a Gst branch re-anchor.  Other reasons still use the existing explicit
-// branch-boundary path until a separate recovery policy decides otherwise.
-inline bool shouldReanchorAudioBranch(std::string_view reason) noexcept
+// Existing MediaCore timestamp/sequence observations do not flush or rebuild
+// the Gst audio renderer. Sink-facing PTS advances by decoded sample count;
+// device timestamps remain the common A/V phase observation.
+inline bool isOrdinaryAudioTimelineReason(std::string_view reason) noexcept
 {
-    return reason != "arrival-gap";
+    return reason == "arrival-gap" || reason == "cursor-mismatch" ||
+        reason == "sequence-gap" || reason == "timeline-discontinuity" ||
+        reason == "packet-gap";
 }
 
 struct AudioBranchRecoveryState {
@@ -78,81 +70,17 @@ struct AudioBranchRecoveryState {
 
     bool begin() noexcept
     {
-        if (inProgress || attempts >= kMaxAttempts) {
-            return false;
-        }
+        if (inProgress || attempts >= kMaxAttempts) return false;
         inProgress = true;
         ++attempts;
         return true;
     }
 
-    void complete() noexcept
-    {
-        inProgress = false;
-    }
-};
-
-struct AudioBranchClockSnapshot {
-    std::uintptr_t clockIdentity = 0;
-    std::uint64_t baseTime = 0;
-};
-
-inline bool audioBranchPreservesSharedClock(
-    const AudioBranchClockSnapshot& before,
-    const AudioBranchClockSnapshot& after) noexcept
-{
-    return before.clockIdentity == after.clockIdentity &&
-        before.baseTime == after.baseTime;
-}
-
-enum class PipelinePlayingAction {
-    None,
-    RequestPlaying,
-    FailSession,
-};
-
-// A HID GStreamer bundle has no product-level PAUSED mode once media has
-// arrived.  Keep the state recovery policy independent of Gst types so it can
-// be tested without loading the runtime.  The control thread samples this
-// state, requests PLAYING without waiting, and lets NearCast rebuild the
-// session if a sink keeps the shared pipeline paused for too long.
-struct PipelinePlayingWatchdog {
-    static constexpr auto kRetryInterval = std::chrono::milliseconds(250);
-    static constexpr auto kFailureTimeout = std::chrono::seconds(3);
-
-    std::chrono::steady_clock::time_point pausedSince{};
-    std::chrono::steady_clock::time_point lastRequest{};
-    std::uint32_t requests = 0;
-
+    void complete() noexcept { inProgress = false; }
     void reset() noexcept
     {
-        pausedSince = {};
-        lastRequest = {};
-        requests = 0;
-    }
-
-    PipelinePlayingAction observe(
-        bool activeMedia,
-        bool playing,
-        std::chrono::steady_clock::time_point now) noexcept
-    {
-        if (!activeMedia || playing) {
-            reset();
-            return PipelinePlayingAction::None;
-        }
-        if (pausedSince.time_since_epoch().count() == 0) {
-            pausedSince = now;
-        }
-        if (now - pausedSince >= kFailureTimeout) {
-            return PipelinePlayingAction::FailSession;
-        }
-        if (lastRequest.time_since_epoch().count() == 0 ||
-            now - lastRequest >= kRetryInterval) {
-            lastRequest = now;
-            ++requests;
-            return PipelinePlayingAction::RequestPlaying;
-        }
-        return PipelinePlayingAction::None;
+        attempts = 0;
+        inProgress = false;
     }
 };
 

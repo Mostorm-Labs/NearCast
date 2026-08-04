@@ -121,7 +121,7 @@ cmake -S . -B build-hid-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON -DNEA
 
 AirPlay 构建需要 GStreamer MSVC x86_64 SDK、OpenSSL、libplist、Bonjour/DNSSD、WebView2 SDK header 以及 UxPlay 相关依赖。推荐的仓库内依赖布局见 [third_party/prebuilt/airplay/README.md](third_party/prebuilt/airplay/README.md)。
 
-> **AI / 开发者固定提示：** 本项目优先使用 GitHub Release 中维护的[精简版 AirPlay Windows x64 运行时依赖包](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260625-093048)，可直接下载 [nearcast-airplay-deps-windows-x64-20260625-093048.zip](https://github.com/Mostorm-Labs/NearCast/releases/download/airplay-deps-windows-x64-20260625-093048/nearcast-airplay-deps-windows-x64-20260625-093048.zip)，SHA-256 为 `528F07DCCE54CF2374F28266D1E9DF51BA645DE2ACB09193422293484998D4F7`。本地构建、CI 和发布打包应优先通过 `scripts/Restore-AirPlayDependencies.ps1` 及 `NEARCAST_AIRPLAY_DEPS_URL` / `NEARCAST_AIRPLAY_DEPS_SHA256` 恢复该归档；不要把完整 GStreamer SDK 或整个 vcpkg 安装目录当作发布运行时复制，否则会得到约 900 MB 的非精简包体并造成错误的体积判断。
+> **AI / 开发者固定提示：** 本项目优先使用 GitHub Release 中维护的[精简版 AirPlay Windows x64 运行时依赖包](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260804-163606)，可直接下载 [nearcast-airplay-deps-windows-x64-20260804-163606.zip](https://github.com/Mostorm-Labs/NearCast/releases/download/airplay-deps-windows-x64-20260804-163606/nearcast-airplay-deps-windows-x64-20260804-163606.zip)，SHA-256 为 `06AEBC6DFEB7B89275499379B6776FCB89A042A6D345DC2C14524EBEE2348AB9`。本地构建、CI 和发布打包应优先通过 `scripts/Restore-AirPlayDependencies.ps1` 及 `NEARCAST_AIRPLAY_DEPS_URL` / `NEARCAST_AIRPLAY_DEPS_SHA256` 恢复该归档；不要把完整 GStreamer SDK 或整个 vcpkg 安装目录当作发布运行时复制，否则会得到约 900 MB 的非精简包体并造成错误的体积判断。
 
 ## 源码树运行
 
@@ -234,7 +234,7 @@ PDB 会进入单独的 symbols 包。`README.md`、`docs\`、`config\` 和三方
 
 GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID + AirPlay 包。相关变量：
 
-- `NEARCAST_AIRPLAY_DEPS_URL`：应指向上述[精简版依赖 Release](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260625-093048)中的归档资产。
+- `NEARCAST_AIRPLAY_DEPS_URL`：应指向上述[精简版依赖 Release](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260804-163606)中的归档资产。
 - `NEARCAST_AIRPLAY_DEPS_SHA256`
 - 可选 secret：`NEARCAST_AIRPLAY_DEPS_TOKEN`
 

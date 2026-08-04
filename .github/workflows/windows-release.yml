@@ -276,7 +276,8 @@ jobs:
             -OutputRoot dist `
             -PackageName "NearCast-${{ github.ref_name }}-windows-x64" `
             -CreateSymbolsPackage `
-            -RequireAirPlayRuntime
+            -RequireAirPlayRuntime `
+            -RequireHidGStreamerRuntime
           .\scripts\Package-NearCast-ScriptTools.ps1 `
             -OutputRoot dist `
             -PackageName "NearCast-${{ github.ref_name }}-script-tools" `

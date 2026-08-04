@@ -125,7 +125,8 @@ jobs:
             -OutputRoot dist `
             -PackageName NearCast-windows-x64-Release `
             -CreateSymbolsPackage `
-            -RequireAirPlayRuntime
+            -RequireAirPlayRuntime `
+            -RequireHidGStreamerRuntime
           .\dist\NearCast-windows-x64-Release\nearcast.exe --version
 
       - name: Check package docs

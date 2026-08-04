@@ -236,7 +236,8 @@ function Get-GStreamerRuntimeProbe {
     param(
         [string]$Root,
         [string[]]$RequiredFeatures,
-        [string[]]$OptionalFeatures = @()
+        [string[]]$OptionalFeatures = @(),
+        [string[]]$HeadlessOptionalFeatures = @()
     )
 
     $Root = (Resolve-Path -LiteralPath $Root).ProviderPath
@@ -341,6 +342,10 @@ function Get-GStreamerRuntimeProbe {
                 }
             }
             if ($featureExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($filename)) {
+                if ($HeadlessOptionalFeatures -contains $feature) {
+                    Write-Warning "GStreamer hardware feature was not registered in this environment; it will be packaged by static plugin mapping: $feature"
+                    continue
+                }
                 if ($request.required) {
                     throw "Required GStreamer feature probe failed: $feature"
                 }
@@ -371,6 +376,7 @@ function Get-GStreamerRuntimeProbe {
             scannerPeMachine = ("0x{0:X4}" -f $scannerMachine)
             requiredFeatures = $RequiredFeatures
             optionalFeatures = $OptionalFeatures
+            headlessOptionalFeatures = $HeadlessOptionalFeatures
             features = $featureRecords
         }
     } finally {
@@ -710,13 +716,28 @@ $optionalGStreamerFeatures = @(
         Where-Object { $requiredGStreamerFeatures -notcontains $_ } |
         Sort-Object -Unique
 )
+$headlessOptionalGStreamerFeatures = @(
+    "d3d11h264dec",
+    "d3d11videosink",
+    "d3d11convert"
+)
+$staticRequiredGStreamerPlugins = @()
+if (@($requiredGStreamerFeatures | Where-Object {
+            $headlessOptionalGStreamerFeatures -contains $_
+        }).Count -gt 0) {
+    # The D3D11 factories share one plugin. A headless CI runner may not
+    # register the factories, but the plugin must still be present for the
+    # real GPU probe and HID/MF fallback decision on the target machine.
+    $staticRequiredGStreamerPlugins += "gstd3d11.dll"
+}
 
 $sourceGStreamerManifest = $null
 if ($requireGStreamerRuntime) {
     $sourceGStreamerManifest = Get-GStreamerRuntimeProbe `
         -Root $gstRoot `
         -RequiredFeatures $requiredGStreamerFeatures `
-        -OptionalFeatures $optionalGStreamerFeatures
+        -OptionalFeatures $optionalGStreamerFeatures `
+        -HeadlessOptionalFeatures $headlessOptionalGStreamerFeatures
     if ($hidGStreamerRuntimeRequired) {
         $availableHidDecoders = @(
             $sourceGStreamerManifest.features |
@@ -737,11 +758,19 @@ if ($requireGStreamerRuntime) {
         $packagePluginDirectory = Join-Path $packageGStreamerRoot "lib\gstreamer-1.0"
         New-Item -ItemType Directory -Force -Path $packagePluginDirectory | Out-Null
         $sourcePluginDirectory = Join-Path $gstRoot "lib\gstreamer-1.0"
-        $pluginNames = @($sourceGStreamerManifest.features | ForEach-Object { $_.pluginFile } | Sort-Object -Unique)
+        $pluginNames = @(
+            @($sourceGStreamerManifest.features | ForEach-Object { $_.pluginFile }) +
+            $staticRequiredGStreamerPlugins |
+                Sort-Object -Unique
+        )
         foreach ($pluginName in $pluginNames) {
             $sourcePlugin = Join-Path $sourcePluginDirectory $pluginName
             if (-not (Test-Path -LiteralPath $sourcePlugin -PathType Leaf)) {
                 throw "GStreamer feature probe resolved a plugin that cannot be packaged: $sourcePlugin"
+            }
+            if ($staticRequiredGStreamerPlugins -contains $pluginName) {
+                Assert-X64PeFile -Path $sourcePlugin `
+                    -Description "Static GStreamer hardware plugin '$pluginName'" | Out-Null
             }
             Copy-Item -LiteralPath $sourcePlugin -Destination $packagePluginDirectory -Force
         }
@@ -771,7 +800,8 @@ if ($requireGStreamerRuntime) {
     $gstreamerManifest = Get-GStreamerRuntimeProbe `
         -Root $packagedGStreamerRoot `
         -RequiredFeatures $requiredGStreamerFeatures `
-        -OptionalFeatures $optionalGStreamerFeatures
+        -OptionalFeatures $optionalGStreamerFeatures `
+        -HeadlessOptionalFeatures $headlessOptionalGStreamerFeatures
     if ($hidGStreamerRuntimeRequired) {
         $packagedHidDecoders = @(
             $gstreamerManifest.features |

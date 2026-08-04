@@ -55,6 +55,27 @@ inline bool hidGstAudioTimelineNeedsReanchor(
     return cursorJump || ingressGap;
 }
 
+// MediaCore marks the exact AAC AU that crosses an observed sequence,
+// arrival or device-cursor boundary. The split Gst renderer must consume
+// that marker even when the raw cursor delta is below its independent 2 s
+// safety threshold; otherwise video follows the device clock while audio
+// remains scheduled on the stale sample-count anchor.
+inline bool hidGstAudioSubmissionNeedsReanchor(
+    bool timelineActive,
+    bool mediaCoreDiscontinuity,
+    std::uint64_t previousSourceUs,
+    std::uint64_t currentSourceUs,
+    std::uint64_t previousIngressTickNs,
+    std::uint64_t currentIngressTickNs)
+{
+    return mediaCoreDiscontinuity ||
+        (timelineActive && hidGstAudioTimelineNeedsReanchor(
+            previousSourceUs,
+            currentSourceUs,
+            previousIngressTickNs,
+            currentIngressTickNs));
+}
+
 // Convert an absolute AAC sample cursor into a clock-domain target without
 // per-packet rounding accumulation. The caller subtracts its current audio
 // pipeline base-time only after computing this absolute value.
@@ -74,6 +95,40 @@ inline std::uint64_t hidGstAudioSampleTargetNs(
         ? maximum : wholeNs + fractionalNs;
     return firstAbsoluteTargetNs > maximum - offset
         ? maximum : firstAbsoluteTargetNs + offset;
+}
+
+// Derive the current sample cursor from the shared monotonic clock.  The
+// common session lead is already part of firstAbsoluteTargetNs; only the
+// optional audio-only delay is added here.  Keeping this independent from the
+// renderer's low-frequency status tick prevents a stale diagnostic snapshot
+// from looking like a real A/V stall.
+inline std::uint64_t hidGstAudioPlayedSamples(
+    std::uint64_t sharedClockNowNs,
+    std::uint64_t firstAbsoluteTargetNs,
+    std::uint64_t audioOnlyDelayNs,
+    std::uint64_t submittedSamples,
+    std::uint32_t sampleRate)
+{
+    const auto maximum = std::numeric_limits<std::uint64_t>::max() - 1ULL;
+    const auto target = firstAbsoluteTargetNs > maximum -
+            std::min(audioOnlyDelayNs, maximum)
+        ? maximum
+        : firstAbsoluteTargetNs + audioOnlyDelayNs;
+    if (firstAbsoluteTargetNs == 0 || sharedClockNowNs <= target) {
+        return 0;
+    }
+    const auto elapsedNs = sharedClockNowNs - target;
+    const auto rate = std::max<std::uint32_t>(1, sampleRate);
+    const auto seconds = elapsedNs / kGstSecondNs;
+    const auto remainderNs = elapsedNs % kGstSecondNs;
+    const auto wholeSamples = seconds > maximum / rate
+        ? maximum
+        : seconds * rate;
+    const auto fractionalSamples = remainderNs * rate / kGstSecondNs;
+    const auto elapsedSamples = wholeSamples > maximum - fractionalSamples
+        ? maximum
+        : wholeSamples + fractionalSamples;
+    return std::min(submittedSamples, elapsedSamples);
 }
 
 } // namespace nearcast::media::gstreamer

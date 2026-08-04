@@ -1807,6 +1807,27 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         result.paddingFrames = paddingSamples.load(std::memory_order_relaxed);
         result.playedFramesEstimate = playedSamples.load(std::memory_order_relaxed);
         result.sampleRate = sampleRate.load(std::memory_order_relaxed);
+#if NEARCAST_ENABLE_HID_GSTREAMER
+        // The 500 ms control/status tick is intentionally decoupled from the
+        // media feeder.  Do not expose that tick's stale playedSamples value
+        // to MediaCore: it can make the apparent A/V delta oscillate by half a
+        // second even while the sink is continuously rendering.  Recompute
+        // the estimate from the immutable first-sample target and the shared
+        // monotonic Gst clock.  This is a clock read only; no Gst property,
+        // bus, queue or sink lock is taken on the render path.
+        const auto firstTarget = firstAbsoluteTargetNsAtomic.load(std::memory_order_acquire);
+        if (result.valid && firstTarget != 0 && owner != nullptr && owner->sharedClock != nullptr) {
+            const auto now = gst_clock_get_time(owner->sharedClock);
+            result.playedFramesEstimate = hidGstAudioPlayedSamples(
+                now,
+                firstTarget,
+                static_cast<std::uint64_t>(
+                    requestedDelayMs.load(std::memory_order_relaxed)) * GST_MSECOND,
+                result.submittedFrames,
+                result.sampleRate);
+            result.paddingFrames = result.submittedFrames - result.playedFramesEstimate;
+        }
+#endif
         return result;
     }
 
@@ -2310,12 +2331,21 @@ private:
         previousSourceUs = 0;
         previousIngressTickNs = 0;
         firstAbsoluteTargetNs = 0;
+        firstAbsoluteTargetNsAtomic.store(0, std::memory_order_release);
         cumulativeSamples = 0;
         firstSourceUs.store(0, std::memory_order_relaxed);
         submittedSamples.store(0, std::memory_order_relaxed);
         playedSamples.store(0, std::memory_order_relaxed);
         paddingSamples.store(0, std::memory_order_relaxed);
         clockValid.store(false, std::memory_order_relaxed);
+        lastSourceUs.store(0, std::memory_order_relaxed);
+        lastDeviceTargetNs.store(0, std::memory_order_relaxed);
+        lastPtsNs.store(0, std::memory_order_relaxed);
+        lastDurationNs.store(0, std::memory_order_relaxed);
+        lastPtsDeltaNs.store(0, std::memory_order_relaxed);
+        lastDecodedPtsNs.store(0, std::memory_order_relaxed);
+        lastSinkPtsNs.store(0, std::memory_order_relaxed);
+        devicePhaseErrorNs.store(0, std::memory_order_relaxed);
         discontinuityPending = true;
         audioRateTick = {};
         lastAudioRateInput = input.load(std::memory_order_relaxed);
@@ -2371,7 +2401,15 @@ private:
             submission.sessionSerial != owner->sessionSerial.load(
                 std::memory_order_acquire)) return;
         const auto sourceUs = sourceTimestampUs(submission.chunk);
-        bool reanchorTimeline = false;
+        const bool mediaCoreDiscontinuity = hasFlag(
+            submission.chunk.flags, EncodedMediaChunkFlag::Discontinuity);
+        bool reanchorTimeline = hidGstAudioSubmissionNeedsReanchor(
+            previousSourceValid,
+            mediaCoreDiscontinuity,
+            previousSourceUs,
+            sourceUs,
+            previousIngressTickNs,
+            submission.enqueuedTickNs);
         if (previousSourceValid) {
             const auto deltaUs = sourceUs >= previousSourceUs
                 ? sourceUs - previousSourceUs : previousSourceUs - sourceUs;
@@ -2380,11 +2418,6 @@ private:
             if (deltaUs > nominalUs * 3ULL) {
                 deviceTimestampJumps.fetch_add(1, std::memory_order_relaxed);
             }
-            reanchorTimeline = hidGstAudioTimelineNeedsReanchor(
-                previousSourceUs,
-                sourceUs,
-                previousIngressTickNs,
-                submission.enqueuedTickNs);
         }
         if (reanchorTimeline) {
             // Keep the shared session clock and video pipeline intact. Only
@@ -2393,6 +2426,13 @@ private:
             flush();
             resetTimeline();
             timelineReanchors.fetch_add(1, std::memory_order_relaxed);
+            owner->log(
+                "HID GStreamer audio timeline re-anchor streamId=" +
+                std::to_string(submission.chunk.key.streamId) +
+                " reason=" +
+                (mediaCoreDiscontinuity
+                    ? std::string("media-discontinuity")
+                    : std::string("clock-gap")));
         }
         const auto rate = std::max<std::uint32_t>(1, sampleRate.load(std::memory_order_relaxed));
         const auto samples = transportFormat == "adts"
@@ -2408,6 +2448,8 @@ private:
             firstAbsoluteTargetNs = reanchorTimeline
                 ? owner->sessionClock.currentTargetNs(clockNow)
                 : deviceAbsolute;
+            firstAbsoluteTargetNsAtomic.store(
+                firstAbsoluteTargetNs, std::memory_order_release);
             cumulativeSamples = 0;
             firstSourceUs.store(sourceUs, std::memory_order_relaxed);
             clockValid.store(true, std::memory_order_relaxed);
@@ -2428,6 +2470,8 @@ private:
             absolute = baseTime > G_MAXUINT64 - minimumPts
                 ? G_MAXUINT64 - 1 : baseTime + minimumPts;
             firstAbsoluteTargetNs = absolute;
+            firstAbsoluteTargetNsAtomic.store(
+                firstAbsoluteTargetNs, std::memory_order_release);
             ptsBackward.fetch_add(1, std::memory_order_relaxed);
         }
         GstBuffer* buffer = gst_buffer_new_allocate(
@@ -2569,11 +2613,12 @@ private:
 
     void updateState()
     {
+        const auto now = std::chrono::steady_clock::now();
         GstState current = GST_STATE_NULL;
         GstState pending = GST_STATE_VOID_PENDING;
         if (pipeline != nullptr) gst_element_get_state(pipeline, &current, &pending, 0);
         if (appsrc != nullptr) {
-            updateAudioRates(std::chrono::steady_clock::now());
+            updateAudioRates(now);
             appsrcLevelBuffers.store(
                 gst_app_src_get_current_level_buffers(GST_APP_SRC(appsrc)),
                 std::memory_order_relaxed);
@@ -2682,14 +2727,14 @@ private:
             return;
         }
         const auto now = gst_clock_get_time(owner->sharedClock);
-        const auto rate = std::max<std::uint32_t>(1, sampleRate.load(std::memory_order_relaxed));
-        const auto delayNs = static_cast<std::uint64_t>(requestedDelayMs) * GST_MSECOND;
-        const auto target = firstAbsoluteTargetNs + delayNs;
         const auto total = submittedSamples.load(std::memory_order_relaxed);
-        const auto played = now > target
-            ? std::min<std::uint64_t>(
-                  total, gst_util_uint64_scale(now - target, rate, GST_SECOND))
-            : 0;
+        const auto played = hidGstAudioPlayedSamples(
+            now,
+            firstAbsoluteTargetNs,
+            static_cast<std::uint64_t>(
+                requestedDelayMs.load(std::memory_order_relaxed)) * GST_MSECOND,
+            total,
+            sampleRate.load(std::memory_order_relaxed));
         playedSamples.store(played, std::memory_order_relaxed);
         paddingSamples.store(total - played, std::memory_order_relaxed);
         clockValid.store(true, std::memory_order_relaxed);
@@ -2740,6 +2785,7 @@ private:
     std::uint64_t previousSourceUs = 0;
     std::uint64_t previousIngressTickNs = 0;
     std::uint64_t firstAbsoluteTargetNs = 0;
+    std::atomic<std::uint64_t> firstAbsoluteTargetNsAtomic{0};
     std::uint64_t cumulativeSamples = 0;
     std::string transportFormat = "adts";
 

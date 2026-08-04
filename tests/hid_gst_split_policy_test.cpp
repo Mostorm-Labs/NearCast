@@ -8,6 +8,8 @@ namespace {
 
 using nearcast::media::gstreamer::HidGstSessionClock;
 using nearcast::media::gstreamer::hidGstAudioSampleTargetNs;
+using nearcast::media::gstreamer::hidGstAudioPlayedSamples;
+using nearcast::media::gstreamer::hidGstAudioSubmissionNeedsReanchor;
 using nearcast::media::gstreamer::hidGstAudioTimelineNeedsReanchor;
 using nearcast::media::gstreamer::hidGstBranchQueueWouldBlock;
 using nearcast::media::gstreamer::hidGstVideoThrottleTimeNs;
@@ -86,6 +88,17 @@ void testAudioTimelineReanchorPolicy()
     HidGstSessionClock clock(300);
     require(clock.currentTargetNs(8'000'000'000ULL) == 8'300'000'000ULL,
             "audio reanchor must target current shared clock plus playout delay");
+
+    require(!hidGstAudioSubmissionNeedsReanchor(
+                false, false, 0, 8'000'000ULL, 0, 1'000'000'000ULL),
+            "the first ordinary audio AU must establish the timeline without a flush");
+    require(hidGstAudioSubmissionNeedsReanchor(
+                true, true, 8'000'000ULL, 8'494'000ULL,
+                1'000'000'000ULL, 1'020'000'000ULL),
+            "a MediaCore cursor-mismatch marker must reanchor below the 2s fallback threshold");
+    require(hidGstAudioSubmissionNeedsReanchor(
+                false, true, 0, 8'494'000ULL, 0, 1'020'000'000ULL),
+            "an explicit discontinuity on the first retained AU must still reanchor");
 }
 
 void testIndependentQueueBudgetsAndAudioSampleClock()
@@ -102,6 +115,18 @@ void testIndependentQueueBudgetsAndAudioSampleClock()
         9'000'000'000ULL, 48'000ULL * 60ULL * 60ULL, 48'000);
     require(oneHour == 3'609'000'000'000ULL,
             "48 kHz sample-count PTS must not accumulate packet rounding drift");
+
+    const auto firstTarget = 8'300'000'000ULL;
+    require(hidGstAudioPlayedSamples(
+                8'800'000'000ULL, firstTarget, 0, 48'000, 48'000) == 24'000ULL,
+            "the live playback cursor must use the shared clock, not a stale status tick");
+    require(hidGstAudioPlayedSamples(
+                8'800'000'000ULL, firstTarget, 100'000'000ULL, 48'000, 48'000) ==
+                19'200ULL,
+            "audio-only delay must remain distinct from the common session lead");
+    require(hidGstAudioPlayedSamples(
+                9'800'000'000ULL, firstTarget, 0, 10'000ULL, 48'000) == 10'000ULL,
+            "the playback cursor must never advance beyond submitted samples");
 }
 
 } // namespace

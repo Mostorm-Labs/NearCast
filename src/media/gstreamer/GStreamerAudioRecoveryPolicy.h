@@ -52,14 +52,14 @@ inline bool isRecoverableAudioSinkError(
         !audioRecoveryContainsInsensitive(reason, "aacparse");
 }
 
-// Existing MediaCore timestamp/sequence observations do not flush or rebuild
-// the Gst audio renderer. Sink-facing PTS advances by decoded sample count;
-// device timestamps remain the common A/V phase observation.
+// Existing MediaCore timestamp/sequence observations must not rebuild the
+// Gst parser, decoder or WASAPI sink. The marked AAC AU performs a cheap
+// audio-only flush/re-anchor in the feeder instead.
 inline bool isOrdinaryAudioTimelineReason(std::string_view reason) noexcept
 {
     return reason == "arrival-gap" || reason == "cursor-mismatch" ||
         reason == "sequence-gap" || reason == "timeline-discontinuity" ||
-        reason == "packet-gap";
+        reason == "packet-gap" || reason == "explicit";
 }
 
 struct AudioBranchRecoveryState {

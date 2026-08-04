@@ -967,6 +967,8 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "audioSinkRendered",
         "audioSinkDropped",
         "audioSinkStatsValid",
+        "audioDeviceTimestampJumps",
+        "audioTimelineReanchors",
         "audioDevicePhaseErrorNs",
         "lastBackendAudioPtsNs",
         "lastBackendAudioSinkPtsNs",

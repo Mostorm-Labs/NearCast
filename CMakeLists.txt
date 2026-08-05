@@ -967,6 +967,18 @@ target_include_directories(AirPlayOverlayStatusTest PRIVATE
 )
 add_test(NAME AirPlayOverlayStatusTest COMMAND AirPlayOverlayStatusTest)
 
+add_executable(AirPlayEventPayloadTest
+    tests/airplay_event_payload_test.cpp
+)
+target_compile_features(AirPlayEventPayloadTest PRIVATE cxx_std_17)
+target_include_directories(AirPlayEventPayloadTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(AirPlayEventPayloadTest PRIVATE
+    axent::control_contract
+)
+add_test(NAME AirPlayEventPayloadTest COMMAND AirPlayEventPayloadTest)
+
 add_executable(AudioTimelineTest
     tests/audio_timeline_test.cpp
 )
@@ -1107,6 +1119,15 @@ add_test(NAME MediaCoreRecoveryTest COMMAND MediaCoreRecoveryTest)
 set_tests_properties(MediaCoreRecoveryTest PROPERTIES TIMEOUT 15)
 
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_executable(UxPlayControlSessionStateTest
+        tests/uxplay_control_session_state_test.cpp
+    )
+    target_compile_features(UxPlayControlSessionStateTest PRIVATE cxx_std_17)
+    target_include_directories(UxPlayControlSessionStateTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/uxplay
+    )
+    add_test(NAME UxPlayControlSessionStateTest COMMAND UxPlayControlSessionStateTest)
+
     add_executable(UxPlayAudioRecoveryPolicyTest
         tests/uxplay_audio_recovery_policy_test.cpp
     )

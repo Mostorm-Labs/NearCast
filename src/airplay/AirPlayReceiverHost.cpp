@@ -1,5 +1,7 @@
 #include "airplay/AirPlayReceiverHost.h"
 
+#include "airplay/AirPlayEventPayload.h"
+
 #include "CastSourceCoordinator.h"
 #include "Log.h"
 #include "axent/control/control_contract.hpp"
@@ -815,10 +817,12 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
     }
 
     if (eventName == L"airplay.registrationChanged") {
-        const std::string state = payload.value("state", std::string("failed"));
-        const std::string serviceName = payload.value("serviceName", std::string());
-        const int port = payload.value("port", 0);
-        const int errorCode = payload.value("errorCode", 0);
+        const std::string state = nearcast::airplay::JsonValueOr(
+            payload, "state", std::string("failed"));
+        const std::string serviceName = nearcast::airplay::JsonValueOr(
+            payload, "serviceName", std::string());
+        const int port = nearcast::airplay::JsonValueOr(payload, "port", 0);
+        const int errorCode = nearcast::airplay::JsonValueOr(payload, "errorCode", 0);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             registrationState_ = state;
@@ -833,7 +837,8 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
     }
 
     if (eventName == L"cast.pinCodeRequired") {
-        const std::string pinCode = payload.value("pinCode", std::string());
+        const std::string pinCode = nearcast::airplay::JsonValueOr(
+            payload, "pinCode", std::string());
         {
             std::lock_guard<std::mutex> lock(mutex_);
             currentPinCode_ = Utf8ToWide(pinCode.c_str());
@@ -851,7 +856,8 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
         if (!pinCode.empty()) {
             data["pinCode"] = pinCode;
         }
-        const std::string reason = payload.value("reason", std::string());
+        const std::string reason = nearcast::airplay::JsonValueOr(
+            payload, "reason", std::string());
         if (!reason.empty()) {
             data["reason"] = reason;
         }
@@ -861,7 +867,8 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
     }
 
     if (eventName == L"cast.pinCodeChanged") {
-        const std::string pinCode = payload.value("pinCode", std::string());
+        const std::string pinCode = nearcast::airplay::JsonValueOr(
+            payload, "pinCode", std::string());
         {
             std::lock_guard<std::mutex> lock(mutex_);
             currentPinCode_ = Utf8ToWide(pinCode.c_str());
@@ -877,7 +884,8 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
         if (!pinCode.empty()) {
             data["pinCode"] = pinCode;
         }
-        const std::string source = payload.value("source", std::string());
+        const std::string source = nearcast::airplay::JsonValueOr(
+            payload, "source", std::string());
         if (!source.empty()) {
             data["generatedBy"] = source;
             data["source"] = {
@@ -885,7 +893,8 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
                 {"generator", source},
             };
         }
-        const std::string reason = payload.value("reason", std::string());
+        const std::string reason = nearcast::airplay::JsonValueOr(
+            payload, "reason", std::string());
         if (!reason.empty()) {
             data["reason"] = reason;
         }
@@ -895,8 +904,9 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
     }
 
     if (eventName == L"cast.audioChanged") {
-        const bool enabled = payload.value("enabled", options_.enableAudio);
-        const bool muted = payload.value("muted", !enabled);
+        const bool enabled = nearcast::airplay::JsonValueOr(
+            payload, "enabled", options_.enableAudio);
+        const bool muted = nearcast::airplay::JsonValueOr(payload, "muted", !enabled);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             audioMuted_ = !enabled || muted;
@@ -910,14 +920,19 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
     }
     if (eventName == L"cast.sessionStarted") {
         bool activated = true;
+        const std::string sessionId = nearcast::airplay::JsonValueOr(
+            payload, "sessionId", std::string("current"));
+        std::string sourceName;
+        if (payload.contains("source") && payload["source"].is_object()) {
+            sourceName = nearcast::airplay::JsonValueOr(
+                payload["source"], "device", std::string());
+        }
         {
             std::lock_guard<std::mutex> lock(mutex_);
             receiverPhase_ = L"rendering";
             sessionState_ = L"casting";
-            sessionId_ = Utf8ToWide(payload.value("sessionId", std::string("current")).c_str());
-            if (payload.contains("source") && payload["source"].is_object()) {
-                sourceName_ = Utf8ToWide(payload["source"].value("device", std::string()).c_str());
-            }
+            sessionId_ = Utf8ToWide(sessionId.c_str());
+            sourceName_ = Utf8ToWide(sourceName.c_str());
             pinVisible_ = false;
             audioMuted_ = !options_.enableAudio || options_.startMuted;
         }
@@ -931,7 +946,7 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
             data["protocol"] = "airplay";
             data["receiverPhase"] = "rendering";
             data["sessionState"] = "casting";
-            if (!data.contains("sessionId") || data["sessionId"].is_null()) {
+            if (!data.contains("sessionId") || !data["sessionId"].is_string()) {
                 data["sessionId"] = "current";
             }
             QueueControlEvent(eventName, std::move(data));
@@ -953,7 +968,7 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
         data["protocol"] = "airplay";
         data["receiverPhase"] = RuntimeRunningLocked() ? "ready" : "stopped";
         data["sessionState"] = "ended";
-        if (!data.contains("sessionId") || data["sessionId"].is_null()) {
+        if (!data.contains("sessionId") || !data["sessionId"].is_string()) {
             data["sessionId"] = "current";
         }
         QueueControlEvent(eventName, std::move(data));
@@ -1010,7 +1025,15 @@ int AirPlayReceiverHost::Run()
         }
 
         for (const PendingUxPlayEvent& event : events) {
-            ProcessUxPlayEvent(event);
+            try {
+                ProcessUxPlayEvent(event);
+            } catch (const std::exception& ex) {
+                Log::Write(L"AirPlay embedded event '%s' rejected: %S",
+                    event.name.c_str(), ex.what());
+            } catch (...) {
+                Log::Write(L"AirPlay embedded event '%s' rejected by an unknown exception.",
+                    event.name.c_str());
+            }
         }
 
         if (hasPrivacyStopRequest) {

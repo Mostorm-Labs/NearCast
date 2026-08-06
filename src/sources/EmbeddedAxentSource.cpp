@@ -3827,6 +3827,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
     StatusChangedCallback callback;
     std::optional<nearcast::media::EncodedStreamKey> audioStreamKey;
     bool closeProduct = false;
+    bool audioLifecycleMatched = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_) {
@@ -3865,6 +3866,10 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
             if (cachedAudioDescriptor_.has_value() &&
                 cachedAudioDescriptor_->key == descriptor.key) {
                 cachedAudioDescriptor_.reset();
+                // A stream may be closed before its first AU is delivered
+                // (for example while the AirPlay handoff trim is active).
+                // The exact descriptor lifecycle still needs a terminal ack.
+                audioLifecycleMatched = true;
             }
             if (deliveredAudioStreamKey_.has_value() &&
                 *deliveredAudioStreamKey_ == descriptor.key) {
@@ -3873,6 +3878,9 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
                 openedAudioStreamId_ = 0;
                 mediaCore = mediaCore_.get();
                 callback = statusChanged_;
+                audioLifecycleMatched = true;
+            }
+            if (audioLifecycleMatched) {
                 ++mediaLifecycleTerminalActions_;
             }
         }

@@ -1144,6 +1144,10 @@ int main()
         return fail("a stale Closed must not close or release the active replacement generation");
     }
 
+    // The HID handoff trim intentionally discards the short historical audio
+    // tail while AirPlay is being released.  Let that fence expire so this
+    // lifecycle characterization can assert delivery of a live audio AU.
+    std::this_thread::sleep_for(800ms);
     if (!activationSource.InjectMediaFrameForTest(
             makeAxentAudioFrame(0x3001, 2, 9000, 11)) ||
         !activationSource.WaitForConsumedFramesForTest(8, 1000ms)) {

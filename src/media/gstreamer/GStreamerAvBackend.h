@@ -88,9 +88,11 @@ struct AvBackendStats {
     std::uint64_t videoAppsrcLevelBytes = 0;
     std::uint64_t audioAppsrcLevelBuffers = 0;
     std::uint64_t audioAppsrcLevelBytes = 0;
+    std::uint64_t audioAppsrcQueueMs = 0;
     std::uint64_t audioQueueLevelBuffers = 0;
     std::uint64_t audioQueueLevelBytes = 0;
     std::uint64_t audioQueueLevelTimeNs = 0;
+    std::uint64_t audioGstQueueMs = 0;
     std::uint64_t pendingTimestampDepth = 0;
     std::uint64_t presentReadyDepth = 0;
     // Compatibility view used by the backend-neutral overlay. The split Gst
@@ -145,6 +147,16 @@ struct AvBackendStats {
     std::uint64_t audioDeviceTimestampJumps = 0;
     std::uint64_t audioTimelineReanchors = 0;
     std::int64_t audioDevicePhaseErrorNs = 0;
+    std::string audioClockState;
+    std::string audioGapReason;
+    double audioPhaseErrorMs = 0.0;
+    double audioRateEstimatePpm = 0.0;
+    double audioRateCorrectionPpm = 0.0;
+    std::uint64_t audioRephaseCount = 0;
+    std::uint64_t audioCatchupCount = 0;
+    std::uint64_t audioCatchupDroppedAu = 0;
+    std::uint64_t audioLastPacketAgeMs = 0;
+    std::uint64_t audioFeederQueueMs = 0;
     std::uint64_t audioBackpressure = 0;
     // wasapisink's pad probe only proves that PCM reached the sink task.  These
     // counters come from GstBaseSink's own statistics and therefore distinguish

@@ -62,6 +62,8 @@ void testOrdinaryTimelineObservationsNeverRecoverTheSink()
             "sequence gaps must not rebuild the audio renderer");
     require(isOrdinaryAudioTimelineReason("explicit"),
             "an explicit media discontinuity must reanchor without rebuilding the sink");
+    require(isOrdinaryAudioTimelineReason("audio-latency-catchup"),
+            "a bounded audio catch-up must rephase without rebuilding the sink");
     require(!isOrdinaryAudioTimelineReason("audio-clock-lost"),
             "CLOCK_LOST remains an explicit branch recovery reason");
     require(!isOrdinaryAudioTimelineReason("endpoint-invalidated"),

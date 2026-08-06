@@ -1,20 +1,83 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace nearcast::media::gstreamer {
 
 inline constexpr std::uint64_t kGstSecondNs = 1'000'000'000ULL;
 inline constexpr std::size_t kHidGstVideoQueueBuffers = 4;
 inline constexpr std::uint64_t kHidGstVideoQueueBytes = 8ULL * 1024ULL * 1024ULL;
-inline constexpr std::size_t kHidGstAudioQueueBuffers = 48;
+inline constexpr std::size_t kHidGstAudioQueueBuffers = 16;
 inline constexpr std::uint64_t kHidGstAudioQueueBytes = 2ULL * 1024ULL * 1024ULL;
-inline constexpr std::uint64_t kHidGstAudioReanchorThresholdUs = 2'000'000ULL;
-inline constexpr std::uint64_t kHidGstAudioReanchorThresholdNs =
-    kHidGstAudioReanchorThresholdUs * 1000ULL;
+inline constexpr std::uint64_t kHidGstAudioQueueTimeNs = 350'000'000ULL;
+inline constexpr std::uint64_t kHidGstAudioBacklogLimitMs = 500ULL;
+inline constexpr std::uint64_t kHidGstAudioCatchUpTargetMs = 300ULL;
+inline constexpr std::uint64_t kHidGstAacSamplesPerRawBlock = 1024ULL;
+
+// A large forward cursor step is a source interruption/restart boundary, not
+// a fatal clock-domain violation. MediaCore fences it to a safe IDR; the Gst
+// video branch then flushes and re-anchors without touching audio or the HID
+// session.
+inline constexpr std::uint64_t kHidGstVideoForwardGapUs = 2'000'000ULL;
+
+inline bool hidGstVideoForwardGap(
+    std::uint64_t previousUs, std::uint64_t currentUs)
+{
+    return currentUs > previousUs &&
+        currentUs - previousUs > kHidGstVideoForwardGapUs;
+}
+
+inline std::optional<std::uint64_t> hidGstAdtsSamplesInChunk(
+    const std::uint8_t* data, std::size_t size)
+{
+    if (data == nullptr || size == 0) return std::nullopt;
+    std::size_t offset = 0;
+    std::uint64_t samples = 0;
+    while (offset + 7 <= size) {
+        if (data[offset] != 0xFF || (data[offset + 1] & 0xF6U) != 0xF0U) break;
+        const std::size_t frameLength =
+            (static_cast<std::size_t>(data[offset + 3] & 0x03U) << 11U) |
+            (static_cast<std::size_t>(data[offset + 4]) << 3U) |
+            (static_cast<std::size_t>(data[offset + 5] & 0xE0U) >> 5U);
+        const std::size_t headerLength = (data[offset + 1] & 0x01U) != 0 ? 7U : 9U;
+        if (frameLength < headerLength || frameLength > size - offset) break;
+        samples += (static_cast<std::uint64_t>(data[offset + 6] & 0x03U) + 1ULL) *
+            kHidGstAacSamplesPerRawBlock;
+        offset += frameLength;
+    }
+    return samples != 0 && offset == size
+        ? std::optional<std::uint64_t>(samples)
+        : std::nullopt;
+}
+
+inline std::optional<std::uint64_t> hidGstLoasSamplesInChunk(
+    const std::uint8_t* data, std::size_t size)
+{
+    if (data == nullptr || size == 0) return std::nullopt;
+    std::size_t offset = 0;
+    std::uint64_t samples = 0;
+    while (offset + 3 <= size) {
+        if (data[offset] != 0x56 || (data[offset + 1] & 0xE0U) != 0xE0U) break;
+        const auto payloadBytes =
+            (static_cast<std::size_t>(data[offset + 1] & 0x1FU) << 8U) |
+            static_cast<std::size_t>(data[offset + 2]);
+        const auto frameBytes = 3U + payloadBytes;
+        if (frameBytes <= 3U || frameBytes > size - offset) break;
+        // The current HID LOAS contract carries one 1024-sample AAC raw data
+        // block per AudioMuxElement. Count complete transport frames instead
+        // of deriving duration from seqDelta or packet count.
+        samples += kHidGstAacSamplesPerRawBlock;
+        offset += frameBytes;
+    }
+    return samples != 0 && offset == size
+        ? std::optional<std::uint64_t>(samples)
+        : std::nullopt;
+}
 
 inline bool hidGstBranchQueueWouldBlock(
     std::size_t queuedBuffers,
@@ -32,48 +95,6 @@ inline bool hidGstBranchQueueWouldBlock(
 inline std::uint64_t hidGstVideoThrottleTimeNs(std::uint32_t fps)
 {
     return fps == 0 ? 0 : kGstSecondNs / fps;
-}
-
-// A long ingress outage and a large device-cursor discontinuity are audio
-// branch boundaries, not proof that the shared A/V clock or video branch is
-// invalid. The audio feeder uses this decision to flush only its own queued
-// data and establish a fresh sample-count anchor near the current clock.
-inline bool hidGstAudioTimelineNeedsReanchor(
-    std::uint64_t previousSourceUs,
-    std::uint64_t currentSourceUs,
-    std::uint64_t previousIngressTickNs,
-    std::uint64_t currentIngressTickNs)
-{
-    const auto sourceDeltaUs = previousSourceUs >= currentSourceUs
-        ? previousSourceUs - currentSourceUs
-        : currentSourceUs - previousSourceUs;
-    const bool cursorJump = sourceDeltaUs > kHidGstAudioReanchorThresholdUs;
-    const bool ingressGap = previousIngressTickNs != 0 &&
-        currentIngressTickNs > previousIngressTickNs &&
-        currentIngressTickNs - previousIngressTickNs >
-            kHidGstAudioReanchorThresholdNs;
-    return cursorJump || ingressGap;
-}
-
-// MediaCore marks the exact AAC AU that crosses an observed sequence,
-// arrival or device-cursor boundary. The split Gst renderer must consume
-// that marker even when the raw cursor delta is below its independent 2 s
-// safety threshold; otherwise video follows the device clock while audio
-// remains scheduled on the stale sample-count anchor.
-inline bool hidGstAudioSubmissionNeedsReanchor(
-    bool timelineActive,
-    bool mediaCoreDiscontinuity,
-    std::uint64_t previousSourceUs,
-    std::uint64_t currentSourceUs,
-    std::uint64_t previousIngressTickNs,
-    std::uint64_t currentIngressTickNs)
-{
-    return mediaCoreDiscontinuity ||
-        (timelineActive && hidGstAudioTimelineNeedsReanchor(
-            previousSourceUs,
-            currentSourceUs,
-            previousIngressTickNs,
-            currentIngressTickNs));
 }
 
 // Convert an absolute AAC sample cursor into a clock-domain target without
@@ -129,6 +150,38 @@ inline std::uint64_t hidGstAudioPlayedSamples(
         ? maximum
         : wholeSamples + fractionalSamples;
     return std::min(submittedSamples, elapsedSamples);
+}
+
+// The audio PLL slightly changes each AU duration.  Use the accumulated
+// corrected timeline for diagnostics instead of converting wall-clock time
+// with a fixed sample rate; otherwise the displayed playback cursor slowly
+// diverges from the PTS actually handed to GstAudioBaseSink.
+inline std::uint64_t hidGstAudioPlayedSamplesFromTimeline(
+    std::uint64_t sharedClockNowNs,
+    std::uint64_t firstAbsoluteTargetNs,
+    std::uint64_t lastAbsoluteEndNs,
+    std::uint64_t audioOnlyDelayNs,
+    std::uint64_t submittedSamples,
+    std::uint32_t sampleRate)
+{
+    if (lastAbsoluteEndNs <= firstAbsoluteTargetNs) {
+        return hidGstAudioPlayedSamples(
+            sharedClockNowNs, firstAbsoluteTargetNs, audioOnlyDelayNs,
+            submittedSamples, sampleRate);
+    }
+    const auto maximum = std::numeric_limits<std::uint64_t>::max() - 1ULL;
+    const auto target = firstAbsoluteTargetNs > maximum -
+            std::min(audioOnlyDelayNs, maximum)
+        ? maximum
+        : firstAbsoluteTargetNs + audioOnlyDelayNs;
+    if (sharedClockNowNs <= target) return 0;
+    const auto elapsed = sharedClockNowNs - target;
+    const auto timeline = lastAbsoluteEndNs - firstAbsoluteTargetNs;
+    const auto played = static_cast<long double>(submittedSamples) *
+        static_cast<long double>(elapsed) / static_cast<long double>(timeline);
+    return std::min(
+        submittedSamples,
+        static_cast<std::uint64_t>(std::max<long double>(0.0L, std::floor(played))));
 }
 
 } // namespace nearcast::media::gstreamer

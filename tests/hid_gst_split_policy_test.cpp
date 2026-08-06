@@ -1,17 +1,26 @@
 #include "media/gstreamer/HidGstSessionClock.h"
+#include "media/gstreamer/HidGstAudioClockDiscipline.h"
 #include "media/gstreamer/HidGstSplitPolicy.h"
 
+#include <array>
 #include <cstdlib>
+#include <cmath>
 #include <iostream>
 
 namespace {
 
 using nearcast::media::gstreamer::HidGstSessionClock;
+using nearcast::media::gstreamer::HidGstAudioClockDecision;
+using nearcast::media::gstreamer::HidGstAudioClockDiscipline;
+using nearcast::media::gstreamer::HidGstAudioClockObservation;
+using nearcast::media::gstreamer::HidGstAudioGapKind;
 using nearcast::media::gstreamer::hidGstAudioSampleTargetNs;
 using nearcast::media::gstreamer::hidGstAudioPlayedSamples;
-using nearcast::media::gstreamer::hidGstAudioSubmissionNeedsReanchor;
-using nearcast::media::gstreamer::hidGstAudioTimelineNeedsReanchor;
+using nearcast::media::gstreamer::hidGstAudioPlayedSamplesFromTimeline;
+using nearcast::media::gstreamer::hidGstAdtsSamplesInChunk;
 using nearcast::media::gstreamer::hidGstBranchQueueWouldBlock;
+using nearcast::media::gstreamer::hidGstLoasSamplesInChunk;
+using nearcast::media::gstreamer::hidGstVideoForwardGap;
 using nearcast::media::gstreamer::hidGstVideoThrottleTimeNs;
 
 void require(bool condition, const char* message)
@@ -58,54 +67,21 @@ void testClockJumpAndPresentationPolicy()
             "small timestamp regression must remain clampable");
     require(clock.fatalRegression(4'000'001ULL, 1'000'000ULL),
             "regression above two seconds must be fatal");
-    require(clock.fatalJump(1'000'000ULL, 4'000'001ULL),
-            "forward jump above two seconds must be fatal");
+    require(hidGstVideoForwardGap(1'000'000ULL, 4'000'001ULL),
+            "forward jump above two seconds must enter video-only re-anchor");
+    require(!clock.fatalRegression(1'000'000ULL, 4'000'001ULL),
+            "forward jump must not be a fatal clock regression");
     require(hidGstVideoThrottleTimeNs(0) == 0,
             "zero FPS must disable sink throttle-time");
     require(hidGstVideoThrottleTimeNs(30) == 33'333'333ULL,
             "30 FPS must map to GST_SECOND/30");
 }
 
-void testAudioTimelineReanchorPolicy()
-{
-    require(!hidGstAudioTimelineNeedsReanchor(
-                1'000'000ULL, 1'021'333ULL,
-                10'000'000'000ULL, 10'021'333'000ULL),
-            "normal AAC cadence must keep the existing audio sample anchor");
-    require(hidGstAudioTimelineNeedsReanchor(
-                1'000'000ULL, 3'000'001ULL,
-                10'000'000'000ULL, 10'021'333'000ULL),
-            "a forward cursor jump above two seconds must reanchor audio only");
-    require(hidGstAudioTimelineNeedsReanchor(
-                4'000'001ULL, 1'000'000ULL,
-                10'000'000'000ULL, 10'021'333'000ULL),
-            "a backward cursor jump above two seconds must reanchor audio only");
-    require(hidGstAudioTimelineNeedsReanchor(
-                1'000'000ULL, 1'021'333ULL,
-                10'000'000'000ULL, 12'000'000'001ULL),
-            "a long ingress outage must reanchor even when the cursor resumes smoothly");
-
-    HidGstSessionClock clock(300);
-    require(clock.currentTargetNs(8'000'000'000ULL) == 8'300'000'000ULL,
-            "audio reanchor must target current shared clock plus playout delay");
-
-    require(!hidGstAudioSubmissionNeedsReanchor(
-                false, false, 0, 8'000'000ULL, 0, 1'000'000'000ULL),
-            "the first ordinary audio AU must establish the timeline without a flush");
-    require(hidGstAudioSubmissionNeedsReanchor(
-                true, true, 8'000'000ULL, 8'494'000ULL,
-                1'000'000'000ULL, 1'020'000'000ULL),
-            "a MediaCore cursor-mismatch marker must reanchor below the 2s fallback threshold");
-    require(hidGstAudioSubmissionNeedsReanchor(
-                false, true, 0, 8'494'000ULL, 0, 1'020'000'000ULL),
-            "an explicit discontinuity on the first retained AU must still reanchor");
-}
-
 void testIndependentQueueBudgetsAndAudioSampleClock()
 {
-    require(!hidGstBranchQueueWouldBlock(47, 1000, 100, 48, 2'000'000),
-            "audio FIFO must admit its 48th AU");
-    require(hidGstBranchQueueWouldBlock(48, 1000, 100, 48, 2'000'000),
+    require(!hidGstBranchQueueWouldBlock(15, 1000, 100, 16, 2'000'000),
+            "audio FIFO must admit its 16th AU");
+    require(hidGstBranchQueueWouldBlock(16, 1000, 100, 16, 2'000'000),
             "a full audio FIFO must backpressure only audio");
     require(!hidGstBranchQueueWouldBlock(3, 1000, 100, 4, 8'000'000),
             "video FIFO must use its independent four-AU budget");
@@ -127,6 +103,194 @@ void testIndependentQueueBudgetsAndAudioSampleClock()
     require(hidGstAudioPlayedSamples(
                 9'800'000'000ULL, firstTarget, 0, 10'000ULL, 48'000) == 10'000ULL,
             "the playback cursor must never advance beyond submitted samples");
+    require(hidGstAudioPlayedSamplesFromTimeline(
+                10'500'011'500ULL, 10'000'000'000ULL,
+                11'000'023'000ULL, 0, 48'000ULL, 48'000) == 24'000ULL,
+            "playback diagnostics must follow the PLL-corrected PTS timeline");
+}
+
+void testAacTransportSampleCounting()
+{
+    // Two complete seven-byte ADTS frames. The first contains one raw data
+    // block, the second advertises two; sample duration must come from those
+    // headers rather than seqDelta or the number of transport chunks.
+    constexpr std::array<std::uint8_t, 14> adts = {
+        0xFF, 0xF1, 0x50, 0x00, 0x00, 0xE0, 0xFC,
+        0xFF, 0xF1, 0x50, 0x00, 0x00, 0xE0, 0xFD,
+    };
+    const auto adtsSamples = hidGstAdtsSamplesInChunk(adts.data(), adts.size());
+    require(adtsSamples.has_value() && *adtsSamples == 3ULL * 1024ULL,
+            "ADTS raw-data-block count must determine samplesInChunk");
+    require(!hidGstAdtsSamplesInChunk(adts.data(), adts.size() - 1).has_value(),
+            "a truncated ADTS access unit must not silently assume 1024 samples");
+
+    constexpr std::array<std::uint8_t, 8> loas = {
+        0x56, 0xE0, 0x01, 0x00,
+        0x56, 0xE0, 0x01, 0x00,
+    };
+    const auto loasSamples = hidGstLoasSamplesInChunk(loas.data(), loas.size());
+    require(loasSamples.has_value() && *loasSamples == 2ULL * 1024ULL,
+            "complete LOAS frames must determine samplesInChunk");
+    require(!hidGstLoasSamplesInChunk(loas.data(), loas.size() - 1).has_value(),
+            "a truncated LOAS access unit must not silently assume 1024 samples");
+}
+
+HidGstAudioClockDecision observeAudio(
+    HidGstAudioClockDiscipline& clock,
+    std::uint32_t seq,
+    std::uint64_t cursorUs,
+    std::uint64_t arrivalNs,
+    std::uint64_t samples = 48'000,
+    std::uint64_t queueAgeMs = 0,
+    bool discontinuity = false,
+    std::uint64_t liveTargetNs = 0)
+{
+    HidGstAudioClockObservation observation;
+    observation.seqId = seq;
+    observation.cursorUs = cursorUs;
+    observation.samples = samples;
+    observation.arrivalNs = arrivalNs;
+    observation.deviceTargetNs = 10'000'000'000ULL + cursorUs * 1000ULL;
+    observation.liveTargetNs = liveTargetNs;
+    observation.queueAgeMs = queueAgeMs;
+    observation.sampleRate = 48'000;
+    observation.explicitDiscontinuity = discontinuity;
+    return clock.observe(observation);
+}
+
+void testAudioClockDisciplineLongDrift()
+{
+    HidGstAudioClockDiscipline clock;
+    clock.open(48'000);
+    std::uint64_t cursorUs = 1'000'000ULL;
+    std::uint64_t arrivalNs = 20'000'000'000ULL;
+    auto decision = observeAudio(clock, 1, cursorUs, arrivalNs);
+    require(decision.reanchor, "first audio packet must establish the phase anchor");
+
+    auto previousCorrection = decision.rateCorrectionPpm;
+    for (std::uint32_t seq = 2; seq <= 43'200; ++seq) {
+        cursorUs += 1'000'023ULL;
+        arrivalNs += 1'000'000'000ULL;
+        decision = observeAudio(clock, seq, cursorUs, arrivalNs);
+        require(decision.gap == HidGstAudioGapKind::Continuous,
+                "ordinary 23 ppm drift must remain continuous");
+        require(!decision.reanchor && !decision.flush,
+                "ordinary clock drift must not reanchor or flush audio");
+        require(decision.rateCorrectionPpm >= -200.0 &&
+                    decision.rateCorrectionPpm <= 200.0,
+                "PLL correction must remain bounded");
+        require(std::abs(decision.rateCorrectionPpm - previousCorrection) <= 2.001,
+                "PLL correction slew must remain below 2 ppm/s");
+        previousCorrection = decision.rateCorrectionPpm;
+    }
+    require(clock.rateEstimatePpm() > 20.0 && clock.rateEstimatePpm() < 26.0,
+            "five-minute estimator must converge on approximately +23 ppm");
+    require(clock.rateCorrectionPpm() > 20.0 && clock.rateCorrectionPpm() < 30.0,
+            "applied PLL correction must track the measured source rate");
+
+    clock.open(48'000);
+    cursorUs = 1'000'000ULL;
+    arrivalNs = 20'000'000'000ULL;
+    observeAudio(clock, 1, cursorUs, arrivalNs);
+    for (std::uint32_t seq = 2; seq <= 43'200; ++seq) {
+        cursorUs += 999'970ULL;
+        arrivalNs += 1'000'000'000ULL;
+        decision = observeAudio(clock, seq, cursorUs, arrivalNs);
+        require(!decision.reanchor && !decision.flush,
+                "ordinary -30 ppm drift must not reanchor or flush audio");
+    }
+    require(clock.rateEstimatePpm() < -27.0 && clock.rateEstimatePpm() > -33.0,
+            "five-minute estimator must converge on approximately -30 ppm");
+}
+
+void testAudioClockDisciplineGapClassification()
+{
+    HidGstAudioClockDiscipline clock;
+    clock.open(48'000);
+    auto decision = observeAudio(clock, 100, 1'000'000ULL, 10'000'000'000ULL);
+    require(decision.reanchor, "initial packet must establish the audio phase");
+
+    decision = observeAudio(
+        clock, 101, 11'000'000ULL, 20'000'000'000ULL, 1024, 0, false,
+        30'000'000'000ULL);
+    require(decision.gap == HidGstAudioGapKind::SourceSilenceResume,
+            "matching cursor and arrival gaps with seq+1 must be source silence");
+    require(decision.reanchor && !decision.flush,
+            "source silence resume must rephase without flushing an empty branch");
+    require(decision.ptsNs == 30'000'000'000ULL,
+            "source silence resume must anchor at the live shared-clock target");
+
+    clock.open(48'000);
+    observeAudio(clock, 200, 20'000'000ULL, 30'000'000'000ULL, 1024);
+    decision = observeAudio(
+        clock, 201, 20'494'000ULL, 30'494'000'000ULL, 1024, 0, false,
+        31'000'000'000ULL);
+    require(decision.gap == HidGstAudioGapKind::SourceSilenceResume,
+            "a sub-second NT10 silence with matching cursor/arrival advance must rephase");
+    require(decision.reanchor && !decision.flush,
+            "a 494 ms source silence must not rebuild or flush the A/V session");
+    require(decision.ptsNs == 31'000'000'000ULL,
+            "source silence must not schedule audio at the old cursor target");
+
+    decision = observeAudio(
+        clock, 202, 20'515'333ULL, 32'494'000'000ULL, 1024, 100);
+    require(decision.gap == HidGstAudioGapKind::HostBacklog,
+            "arrival-only delay with continuous cursor must be host backlog");
+    require(!decision.reanchor && !decision.flush,
+            "sub-budget host backlog must not move the clock anchor");
+
+    decision = observeAudio(
+        clock, 204, 20'536'666ULL, 33'494'000'000ULL, 1024);
+    require(decision.gap == HidGstAudioGapKind::SequenceLoss,
+            "seq delta greater than one must report sequence loss");
+    require(decision.reanchor && decision.flush,
+            "sequence loss must perform an audio-only flush and rephase");
+
+    clock.open(48'000);
+    observeAudio(clock, 1, 5'000'000ULL, 30'000'000'000ULL);
+    decision = observeAudio(clock, 2, 4'000'000ULL, 31'000'000'000ULL);
+    require(decision.gap == HidGstAudioGapKind::CursorHardJump,
+            "large cursor regression must be a hard audio jump");
+    require(decision.flush, "hard cursor jump must flush audio only");
+
+    clock.open(48'000);
+    observeAudio(clock, 10, 100'000'000ULL, 40'000'000'000ULL, 1024);
+    decision = observeAudio(
+        clock, 11, 118'838'000ULL, 45'300'000'000ULL, 1024, 0, false,
+        46'000'000'000ULL);
+    require(decision.gap == HidGstAudioGapKind::CursorHardJump,
+            "cursor advance that exceeds a long arrival gap by seconds must be a hard jump");
+    require(decision.reanchor && decision.flush,
+            "mismatched cursor/arrival jump must flush and re-anchor audio only");
+    require(decision.ptsNs == 46'000'000'000ULL,
+            "hard cursor jump must resume at the current shared-clock target");
+}
+
+void testAudioClockDisciplineBacklogAndDuplicateFence()
+{
+    HidGstAudioClockDiscipline clock;
+    clock.open(48'000);
+    observeAudio(clock, 1, 1'000'000ULL, 10'000'000'000ULL, 1024);
+    auto decision = observeAudio(
+        clock, 2, 1'021'333ULL, 12'000'000'000ULL, 1024, 700);
+    require(decision.gap == HidGstAudioGapKind::HostBacklog,
+            "large arrival-only queue age must be host backlog");
+    require(decision.reanchor && decision.flush,
+            "over-budget host backlog must catch up at the live point");
+
+    decision = observeAudio(clock, 2, 1'021'333ULL, 12'100'000'000ULL, 1024);
+    require(!decision.accepted, "duplicate seq id must not perturb the PLL");
+
+    clock.open(48'000);
+    observeAudio(clock, 0xFFFFFFFEU, 2'000'000ULL, 20'000'000'000ULL, 1024);
+    decision = observeAudio(
+        clock, 0xFFFFFFFFU, 2'021'333ULL, 20'021'333'000ULL, 1024);
+    require(decision.accepted && !decision.reanchor,
+            "sequence wrap pre-boundary must remain continuous");
+    decision = observeAudio(
+        clock, 0U, 2'042'666ULL, 20'042'666'000ULL, 1024);
+    require(decision.accepted && !decision.reanchor,
+            "32-bit audio sequence wrap must remain continuous");
 }
 
 } // namespace
@@ -135,8 +299,11 @@ int main()
 {
     testSharedAbsoluteTargetAcrossIndependentBaseTimes();
     testClockJumpAndPresentationPolicy();
-    testAudioTimelineReanchorPolicy();
     testIndependentQueueBudgetsAndAudioSampleClock();
+    testAacTransportSampleCounting();
+    testAudioClockDisciplineLongDrift();
+    testAudioClockDisciplineGapClassification();
+    testAudioClockDisciplineBacklogAndDuplicateFence();
     std::cout << "HID GStreamer split policy tests passed\n";
     return 0;
 }

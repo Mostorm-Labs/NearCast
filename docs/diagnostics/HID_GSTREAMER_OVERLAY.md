@@ -23,6 +23,24 @@ Overlay 使用以下四个标题分区：
 
 ## AUDIO / VIDEO
 
+### Audio clock PLL and queue fields
+
+`A PLL state/rate/phase` reports the non-blocking audio clock discipline
+snapshot. `state` is the PLL state (`acquiring`, `locked`, `rephase`, or
+`catchup`); `rate` is the bounded correction applied to the sample-count
+timeline (ppm); and `phase` is the filtered device-cursor versus sample
+timeline error (ms). `gap` is the latest classified condition. A normal host
+arrival pause is not a reset by itself.
+
+The four `q` values are audio media residence estimates in milliseconds:
+`core/feeder/appsrc/gst`. They are sampled by the 500 ms GStreamer status
+thread (the core/feeder portions are atomics from the MediaCore snapshot) and
+displayed by the 1 s overlay tick. `catch=n/d` is the number of
+catch-up episodes and the number of encoded AAC access units discarded because
+their wall-clock age exceeded the 500 ms latency budget. These fields are
+diagnostic snapshots only; they are never queried from a streaming callback or
+used to block decode/render submission.
+
 ### 帧率与 pipeline
 
 | Overlay 字段 | 含义 |

@@ -61,6 +61,13 @@ constexpr auto kHotplugArrivalSettleDelay = std::chrono::milliseconds(250);
 constexpr auto kReplacementStreamGap = std::chrono::milliseconds(1500);
 constexpr std::int32_t kReplacementSequenceRollback = 8;
 constexpr std::uint64_t kReplacementCursorRollbackUs = 250000;
+// RequestActivate can take the time needed to stop an active AirPlay
+// renderer.  Media callbacks are serialized while that request is in flight,
+// so audio AUs accumulated behind the video activation fence are stale by
+// approximately that wall-clock duration.  Keep no historical audio tail on
+// the HID resume path; the next AU at/after this cursor is the live point.
+constexpr std::uint64_t kAirPlayHandoffAudioCursorToleranceUs = 50000;
+constexpr auto kAirPlayHandoffAudioTrimSettle = std::chrono::milliseconds(750);
 
 std::wstring Widen(std::string_view value)
 {
@@ -1156,6 +1163,7 @@ void EmbeddedAxentSource::ArmProductStopLatchLocked(std::string_view reason)
         ResetOpenedMediaStreamsLocked();
         autoKeyFrameCatchUpPending_ = false;
         pendingAutoKeyFrameRequest_.reset();
+        pendingLifecycleKeyFrameRequest_.reset();
         return;
     }
     productStopLatch_ = true;
@@ -1169,6 +1177,7 @@ void EmbeddedAxentSource::ArmProductStopLatchLocked(std::string_view reason)
     ResetOpenedMediaStreamsLocked();
     autoKeyFrameCatchUpPending_ = false;
     pendingAutoKeyFrameRequest_.reset();
+    pendingLifecycleKeyFrameRequest_.reset();
     LogUtf8("Embedded Axent product stop latch armed reason=" + std::string(reason) +
         " videoStreamId=" + std::to_string(productStopVideoStreamId_) +
         " audioStreamId=" + std::to_string(productStopAudioStreamId_));
@@ -1239,6 +1248,7 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
         }
         ++sourceEpoch_;
         pendingAutoKeyFrameRequest_.reset();
+        pendingLifecycleKeyFrameRequest_.reset();
         submittingAutoKeyFrameRequest_.reset();
         keyFrameOperation = TakeInFlightKeyFrameRequestLocked();
         ++autoKeyFrameWakeGeneration_;
@@ -1256,6 +1266,14 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
         keyFrameOperation->cancel();
     }
     if (mediaCore) {
+        // Product teardown mutes HID while AirPlay may take ownership. Keep
+        // the HID-side choice so the next HID generation does not inherit
+        // that teardown mute.
+        const bool muteStateBeforeStop = mediaCore->isMuted();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            hidMuteState_ = muteStateBeforeStop;
+        }
         mediaCore->setRendererAutoStartEnabled(false);
         if (videoStreamKey.has_value()) {
             mediaCore->closeStream(
@@ -1345,6 +1363,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
         std::unique_lock<std::mutex> lock(mutex_);
         if (initialized_) {
             options_ = options;
+            hidMuteState_ = options.startMuted;
             hotplugExpectedPresent_ = true;
             ++hotplugEventEpoch_;
             hotplugReconnectRequested_ = false;
@@ -1391,6 +1410,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
         } else {
             stopping_ = false;
             options_ = options;
+            hidMuteState_ = options.startMuted;
             hotplugExpectedPresent_ = true;
             ++hotplugEventEpoch_;
             hotplugReconnectRequested_ = false;
@@ -2183,6 +2203,7 @@ void EmbeddedAxentSource::Shutdown()
         ++sourceEpoch_;
         statusNotificationPending_ = false;
         pendingAutoKeyFrameRequest_.reset();
+        pendingLifecycleKeyFrameRequest_.reset();
         submittingAutoKeyFrameRequest_.reset();
         keyFrameOperation = TakeInFlightKeyFrameRequestLocked();
         ++autoKeyFrameWakeGeneration_;
@@ -2893,6 +2914,7 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"videoAppsrcLevelBytes", coreStats.videoAppsrcLevelBytes},
         {"audioAppsrcLevelBuffers", coreStats.audioAppsrcLevelBuffers},
         {"audioAppsrcLevelBytes", coreStats.audioAppsrcLevelBytes},
+        {"audioAppsrcQueueMs", coreStats.audioAppsrcQueueMs},
         {"audioInput", coreStats.backendAudioInput},
         {"audioSubmitted", coreStats.backendAudioSubmitted},
         {"audioDecoded", coreStats.backendAudioDecoded},
@@ -2909,12 +2931,23 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"audioQueueLevelBuffers", coreStats.audioQueueLevelBuffers},
         {"audioQueueLevelBytes", coreStats.audioQueueLevelBytes},
         {"audioQueueLevelTimeNs", coreStats.audioQueueLevelTimeNs},
+        {"audioGstQueueMs", coreStats.audioGstQueueMs},
         {"audioSinkRendered", coreStats.audioSinkRendered},
         {"audioSinkDropped", coreStats.audioSinkDropped},
         {"audioSinkStatsValid", coreStats.audioSinkStatsValid},
         {"audioDeviceTimestampJumps", coreStats.audioDeviceTimestampJumps},
         {"audioTimelineReanchors", coreStats.audioTimelineReanchors},
         {"audioDevicePhaseErrorNs", coreStats.audioDevicePhaseErrorNs},
+        {"audioClockState", coreStats.audioClockState},
+        {"audioGapReason", coreStats.audioGapReason},
+        {"audioPhaseErrorMs", coreStats.audioPhaseErrorMs},
+        {"audioRateEstimatePpm", coreStats.audioRateEstimatePpm},
+        {"audioRateCorrectionPpm", coreStats.audioRateCorrectionPpm},
+        {"audioRephaseCount", coreStats.audioRephaseCount},
+        {"audioCatchupCount", coreStats.audioCatchupCount},
+        {"audioCatchupDroppedAu", coreStats.audioCatchupDroppedAu},
+        {"audioLastPacketAgeMs", coreStats.audioLastPacketAgeMs},
+        {"audioFeederQueueMs", coreStats.audioFeederQueueMs},
         {"lastBackendAudioPtsNs", coreStats.lastBackendAudioPtsNs},
         {"lastBackendAudioSinkPtsNs", coreStats.lastBackendAudioSinkPtsNs},
         {"pendingTimestampDepth", coreStats.pendingTimestampDepth},
@@ -3041,6 +3074,7 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"lastAudioAgeMs", coreStats.lastAudioAgeMs},
         {"audioIngressFrames", coreStats.currentAudioIngressFrames},
         {"audioIngressBytes", coreStats.currentAudioIngressBytes},
+        {"audioCoreQueueMs", coreStats.audioCoreQueueMs},
         {"audioIngressMaxFrames", coreStats.maxAudioIngressFrames},
         {"audioIngressMaxBytes", coreStats.maxAudioIngressBytes},
         {"audioIngressDrops", coreStats.audioIngressDrops},
@@ -3080,6 +3114,8 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"mediaAvDeltaUs", coreStats.hasMediaAvDelta ? nlohmann::json(coreStats.mediaAvDeltaUs) : nlohmann::json(nullptr)},
         {"playoutAvDeltaUs", coreStats.hasPlayoutAvDelta ? nlohmann::json(coreStats.playoutAvDeltaUs) : nlohmann::json(nullptr)},
         {"audioBufferedMs", coreStats.hasAudioBuffered ? nlohmann::json(coreStats.audioBufferedMs) : nlohmann::json(nullptr)},
+        {"audioSinkBufferTimeUs", coreStats.audioSinkStatsValid ? nlohmann::json(coreStats.audioSinkBufferTimeUs) : nlohmann::json(nullptr)},
+        {"audioSinkLatencyTimeUs", coreStats.audioSinkStatsValid ? nlohmann::json(coreStats.audioSinkLatencyTimeUs) : nlohmann::json(nullptr)},
         {"audioClockDriftPpm", coreStats.audioClockStatsValid ? nlohmann::json(coreStats.audioClockDriftPpm) : nlohmann::json(nullptr)},
         {"audioClockStatsValid", coreStats.audioClockStatsValid},
         {"audioPlaybackClockValid", coreStats.audioPlaybackClockValid},
@@ -3264,7 +3300,8 @@ void EmbeddedAxentSource::MediaLoop()
         if (subscriptionActive) {
             std::unique_lock<std::mutex> lock(mutex_);
             const auto waitFor =
-                (pendingAutoKeyFrameRequest_.has_value() ||
+                (pendingLifecycleKeyFrameRequest_.has_value() ||
+                 pendingAutoKeyFrameRequest_.has_value() ||
                  submittingAutoKeyFrameRequest_.has_value() ||
                  inFlightAutoKeyFrameRequest_.has_value())
                 ? kAutoKeyFramePollDelay
@@ -3368,6 +3405,11 @@ bool EmbeddedAxentSource::StartMediaPathLocked(
     pendingMediaPayloadDrops_ = 0;
     pendingMediaPayloadDiscontinuity_ = false;
     pendingMediaPayloadBlockedOnLifecycle_ = false;
+    audioResumeTrimActive_ = false;
+    audioResumeCutoffCursorUs_ = 0;
+    audioResumeSessionId_.clear();
+    audioResumeTrimDrops_ = 0;
+    audioResumeTrimReleaseAt_ = {};
     mediaPayloadDrainBarrierArmedForTest_ = false;
     mediaPayloadDrainBarrierReachedForTest_ = false;
     mediaPayloadDrainBarrierReleasedForTest_ = false;
@@ -3680,6 +3722,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
             if (replacement) {
                 ++sourceEpoch_;
                 pendingAutoKeyFrameRequest_.reset();
+                pendingLifecycleKeyFrameRequest_.reset();
                 submittingAutoKeyFrameRequest_.reset();
                 keyFrameOperation = TakeInFlightKeyFrameRequestLocked();
                 ++autoKeyFrameWakeGeneration_;
@@ -3696,11 +3739,28 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
                 videoResumeStreamKey_ = descriptor.key;
                 autoKeyFrameCatchUpPending_ = false;
                 pendingAutoKeyFrameRequest_.reset();
+                pendingLifecycleKeyFrameRequest_.reset();
                 ++mediaLifecycleReplacementActions_;
             } else if (productStopLatch_) {
                 videoResumeStreamKey_ = descriptor.key;
             }
             cachedVideoDescriptor_ = descriptor;
+            if (mediaCore != nullptr && options_.enableVideo &&
+                options_.autoKeyframeOnDrop && LeaseAcquired(lease_)) {
+                pendingLifecycleKeyFrameRequest_ = VideoKeyFrameRequest{
+                    descriptor.key.stream_id,
+                    0,
+                    "lifecycle-opened"};
+                ++autoKeyFrameWakeGeneration_;
+                const bool airPlayActive = coordinator_ != nullptr &&
+                    coordinator_->ActiveSource() == CastSource::AirPlay;
+                LogUtf8("Embedded Axent lifecycle keyframe request " +
+                    std::string(airPlayActive ? "deferred" : "queued") +
+                    " streamId=" + std::to_string(descriptor.key.stream_id) +
+                    " generation=" + std::to_string(descriptor.key.generation) +
+                    " reason=lifecycle-opened" +
+                    (airPlayActive ? " active=airplay" : ""));
+            }
         } else if (descriptor.kind == axent::MediaKind::Audio) {
             replacement = cachedAudioDescriptor_.has_value() &&
                 cachedAudioDescriptor_->key != descriptor.key;
@@ -3728,6 +3788,28 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
     }
     if (mediaCore && streamToClose.has_value()) {
         mediaCore->closeStream(streamToClose->first, streamToClose->second);
+    }
+    if (mediaCore && descriptor.kind == axent::MediaKind::Video) {
+        bool hidMuteState = false;
+        bool gstreamerBackend = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            hidMuteState = hidMuteState_;
+            gstreamerBackend = options_.renderBackend ==
+                nearcast::media::RenderBackend::GstreamerD3d11;
+        }
+        // AirPlay and HID have independent mute state. A prior HID teardown
+        // may have forced MediaCore muted; restore the HID choice when the
+        // next video generation opens. Only the split Gst path needs this
+        // handoff repair here; the legacy MF path keeps its existing stream
+        // open mute semantics and must not block lifecycle draining on a
+        // synchronous WASAPI operation.
+        if (gstreamerBackend) {
+            mediaCore->setMuted(hidMuteState);
+            LogUtf8(std::string("Embedded Axent restored HID audio mute state=") +
+                (hidMuteState ? "muted" : "unmuted") +
+                " on video lifecycle open");
+        }
     }
     LogUtf8(std::string("Embedded Axent media lifecycle Opened kind=") +
         (descriptor.kind == axent::MediaKind::Audio ? "audio" : "video") +
@@ -3759,6 +3841,11 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
         if (descriptor.kind == axent::MediaKind::Video) {
             const bool awaitingReplacement = videoResumeStreamKey_.has_value() &&
                 *videoResumeStreamKey_ == descriptor.key;
+            if (pendingLifecycleKeyFrameRequest_.has_value() &&
+                pendingLifecycleKeyFrameRequest_->streamId == descriptor.key.stream_id) {
+                pendingLifecycleKeyFrameRequest_.reset();
+                ++autoKeyFrameWakeGeneration_;
+            }
             if (cachedVideoDescriptor_.has_value() &&
                 cachedVideoDescriptor_->key == descriptor.key) {
                 cachedVideoDescriptor_.reset();
@@ -4053,6 +4140,10 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
     CastSourceCoordinator* coordinator = nullptr;
     bool productMode = false;
     bool requestActivation = false;
+    bool handoffFromAirPlay = false;
+    const auto activationStart = std::chrono::steady_clock::now();
+    std::uint64_t activationCursorUs = 0;
+    std::string activationSessionId;
     const auto now = std::chrono::steady_clock::now();
 
     {
@@ -4062,6 +4153,44 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
         }
         coordinator = coordinator_;
         productMode = ProductModeLocked();
+
+        // Audio that was queued behind a blocking AirPlay teardown must not
+        // be replayed after HID becomes active.  The trim fence is armed
+        // below, once RequestActivate returns and its wall time is known.
+        if (!isVideo && audioResumeTrimActive_ &&
+            (audioResumeSessionId_.empty() ||
+             audioResumeSessionId_ == payload.stream.key.sessionId) &&
+            payload.stream.sourceTimestampValid) {
+            const auto cursorUs = payload.stream.sourceTimestampUs;
+            const auto nowForTrim = std::chrono::steady_clock::now();
+            if (audioResumeTrimReleaseAt_.time_since_epoch().count() != 0 &&
+                nowForTrim < audioResumeTrimReleaseAt_) {
+                // While the serialized callback backlog is draining, A/V
+                // cursors can advance together much faster than wall time.
+                // Comparing them packet-by-packet would still admit the whole
+                // historical audio tail and schedule it into the future.
+                // Let video reach a safe live IDR first, then open audio once.
+                ++audioResumeTrimDrops_;
+                return false;
+            }
+            auto cutoffCursorUs = audioResumeCutoffCursorUs_;
+            if (lastVideoObservation_.valid &&
+                lastVideoObservation_.sessionId == payload.stream.key.sessionId &&
+                lastVideoObservation_.cursor > kAirPlayHandoffAudioCursorToleranceUs) {
+                cutoffCursorUs = std::max(
+                    cutoffCursorUs,
+                    lastVideoObservation_.cursor -
+                        kAirPlayHandoffAudioCursorToleranceUs);
+            }
+            if (cursorUs + kAirPlayHandoffAudioCursorToleranceUs < cutoffCursorUs) {
+                ++audioResumeTrimDrops_;
+                return false;
+            }
+            audioResumeTrimActive_ = false;
+            LogUtf8("Embedded Axent audio handoff trim complete dropped=" +
+                std::to_string(audioResumeTrimDrops_) +
+                " resumeCursor=" + std::to_string(cursorUs));
+        }
 
         const axent::StreamKey payloadKey = ToAxentStreamKey(payload.stream.key);
         const bool sessionRecoveryFrame = isVideo &&
@@ -4203,6 +4332,11 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
         if (isVideo && coordinatedVideoStreamId_ != streamId) {
             activatingVideoStreamId_ = streamId;
             requestActivation = true;
+            handoffFromAirPlay = productMode && coordinator != nullptr &&
+                coordinator->ActiveSource() == CastSource::AirPlay;
+            activationCursorUs = payload.stream.sourceTimestampValid
+                ? payload.stream.sourceTimestampUs : payload.stream.cursor;
+            activationSessionId = payload.stream.key.sessionId;
         }
     }
 
@@ -4218,6 +4352,7 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
         std::to_string(streamId));
     const bool activated = !coordinator ||
         coordinator->RequestActivate(CastSource::Hid, L"embedded Axent video stream started");
+    const auto activationElapsed = std::chrono::steady_clock::now() - activationStart;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         activatingVideoStreamId_ = 0;
@@ -4227,6 +4362,23 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
         coordinatedVideoStreamId_ = streamId;
         if (!activated) {
             ArmProductStopLatchLocked("arbitration-failure");
+        } else if (handoffFromAirPlay && activationCursorUs != 0) {
+            const auto elapsedUs = static_cast<std::uint64_t>(std::max<std::int64_t>(
+                0, std::chrono::duration_cast<std::chrono::microseconds>(
+                    activationElapsed).count()));
+            const auto cutoff = activationCursorUs >
+                    std::numeric_limits<std::uint64_t>::max() - elapsedUs
+                ? std::numeric_limits<std::uint64_t>::max()
+                : activationCursorUs + elapsedUs;
+            audioResumeTrimActive_ = true;
+            audioResumeCutoffCursorUs_ = cutoff;
+            audioResumeSessionId_ = std::move(activationSessionId);
+            audioResumeTrimDrops_ = 0;
+            audioResumeTrimReleaseAt_ =
+                std::chrono::steady_clock::now() + kAirPlayHandoffAudioTrimSettle;
+            LogUtf8("Embedded Axent audio handoff trim armed cursor=" +
+                std::to_string(cutoff) + " elapsedMs=" +
+                std::to_string(elapsedUs / 1000ULL));
         }
     }
 
@@ -4402,6 +4554,11 @@ void EmbeddedAxentSource::ResetOpenedMediaStreamsLocked()
     deliveredAudioStreamKey_.reset();
     videoResumeStreamKey_.reset();
     sessionRecoveryStreamKey_.reset();
+    audioResumeTrimActive_ = false;
+    audioResumeCutoffCursorUs_ = 0;
+    audioResumeSessionId_.clear();
+    audioResumeTrimDrops_ = 0;
+    audioResumeTrimReleaseAt_ = {};
 }
 
 void EmbeddedAxentSource::ResetKeyFrameRequestSessionStateLocked()
@@ -4412,6 +4569,7 @@ void EmbeddedAxentSource::ResetKeyFrameRequestSessionStateLocked()
     // session, whereas the counters remain lifetime diagnostics.
     ++sourceEpoch_;
     pendingAutoKeyFrameRequest_.reset();
+    pendingLifecycleKeyFrameRequest_.reset();
     submittingAutoKeyFrameRequest_.reset();
     inFlightAutoKeyFrameRequest_.reset();
     ++autoKeyFrameWakeGeneration_;
@@ -4541,12 +4699,42 @@ std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
         status << "/--";
     }
     status << "\n";
+    // Keep the PLL snapshot readable at the narrow overlay width.  The
+    // status is assembled once per diagnostic tick, so splitting it here
+    // does not add any work to the audio or video hot paths.
+    status << "A PLL state/rate/phase "
+           << (coreStats.audioClockState.empty() ? "--" : coreStats.audioClockState)
+           << "/" << FormatCompactSigned(coreStats.audioRateCorrectionPpm, "ppm")
+           << "/" << FormatCompactSigned(coreStats.audioPhaseErrorMs, "ms") << "\n"
+           << "A PLL gap="
+           << (coreStats.audioGapReason.empty() ? "--" : coreStats.audioGapReason)
+           << " q=" << coreStats.audioCoreQueueMs << "/"
+           << coreStats.audioFeederQueueMs << "/"
+           << coreStats.audioAppsrcQueueMs << "/"
+           << coreStats.audioGstQueueMs << "\n"
+           << "A PLL catch=" << coreStats.audioCatchupCount << "/"
+           << coreStats.audioCatchupDroppedAu << "\n";
     status << "audio output=" << (muted ? "muted" : "unmuted")
-           << " target=" << coreStats.audioDelayMs << "ms\n"
-           << "audio buffer=" << coreStats.audioDelayBufferedMs << "/"
-           << coreStats.audioDelayQueueCapMs << "ms"
-           << " actual=" << coreStats.audioDelayActualMs << "ms"
-           << " bp/drop=" << coreStats.audioBackpressure << "/"
+           << " target=" << coreStats.audioDelayMs << "ms\n";
+    const auto sinkBufferMs = coreStats.audioSinkStatsValid
+        ? std::max<std::int64_t>(0, coreStats.audioSinkBufferTimeUs) / 1000
+        : -1;
+    const auto sinkLatencyMs = coreStats.audioSinkStatsValid
+        ? std::max<std::int64_t>(0, coreStats.audioSinkLatencyTimeUs) / 1000
+        : -1;
+    status << "A latency core/feeder/appsrc/gst "
+           << coreStats.audioCoreQueueMs << "/"
+           << coreStats.audioFeederQueueMs << "/"
+           << coreStats.audioAppsrcQueueMs << "/"
+           << coreStats.audioGstQueueMs << "ms\n"
+           << "A latency total/media "
+           << (coreStats.hasAudioBuffered
+                   ? FormatDurationMs(static_cast<double>(coreStats.audioBufferedMs)) : "--")
+           << " sink " << (sinkBufferMs >= 0 ? std::to_string(sinkBufferMs) : "--")
+           << "/" << (sinkLatencyMs >= 0 ? std::to_string(sinkLatencyMs) : "--")
+           << "ms\n"
+           << "A queue delay/target " << coreStats.audioDelayActualMs << "/"
+           << coreStats.audioDelayMs << "ms bp/drop=" << coreStats.audioBackpressure << "/"
            << coreStats.audioSinkDropped << "\n";
     const auto pipelineTotalMs = coreStats.sourceToSubmitMs +
         coreStats.submitToDecodeMs + coreStats.decodeToPresentMs;
@@ -4890,6 +5078,15 @@ EmbeddedAxentSource::LogRuntimeStatsSnapshotLocked(
              << " audioDelayActualMs=" << coreStats.audioDelayActualMs
              << " audioDelayBufferedMs=" << coreStats.audioDelayBufferedMs
              << " audioDelayBacklogMs=" << coreStats.audioDelayBacklogMs
+             << " audioClockState=" << coreStats.audioClockState
+             << " audioPhaseErrorMs=" << coreStats.audioPhaseErrorMs
+             << " audioRateCorrectionPpm=" << coreStats.audioRateCorrectionPpm
+             << " audioQueueMs=" << coreStats.audioCoreQueueMs << "/"
+             << coreStats.audioFeederQueueMs << "/"
+             << coreStats.audioAppsrcQueueMs << "/"
+             << coreStats.audioGstQueueMs
+             << " audioCatchupCount=" << coreStats.audioCatchupCount
+             << " audioCatchupDroppedAu=" << coreStats.audioCatchupDroppedAu
              << " audioDelayTrimDrops=" << coreStats.audioDelayTrimDrops
              << " avSyncMode=" << MediaCoreAvSyncModeName(coreStats.avSyncMode)
              << " audioMasterFallback=" << (coreStats.audioMasterFallback ? "true" : "false");
@@ -5097,6 +5294,7 @@ bool EmbeddedAxentSource::QueueAutoKeyFrameRequestLocked(
         true,
         now,
         now + kAutoKeyFrameRequestTtl,
+        request.reason == "lifecycle-opened",
     };
     lastAutoRecoveryId_ = request.recoveryId;
     autoKeyFrameCatchUpPending_ = true;
@@ -5186,6 +5384,19 @@ void EmbeddedAxentSource::PumpAutoKeyFrameRequest()
     std::optional<PendingKeyFrameRequest> request;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!pendingAutoKeyFrameRequest_.has_value() &&
+            pendingLifecycleKeyFrameRequest_.has_value()) {
+            const bool airPlayActive = coordinator_ != nullptr &&
+                coordinator_->ActiveSource() == CastSource::AirPlay;
+            if (!airPlayActive && !options_.autoKeyframeOnDrop) {
+                pendingLifecycleKeyFrameRequest_.reset();
+                ++autoKeyFrameWakeGeneration_;
+            } else if (!airPlayActive && !autoKeyFrameUnsupported_ &&
+                       QueueAutoKeyFrameRequestLocked(*pendingLifecycleKeyFrameRequest_)) {
+                pendingLifecycleKeyFrameRequest_.reset();
+                LogUtf8("Embedded Axent lifecycle keyframe request queued for dispatch");
+            }
+        }
         if (stopping_ || inFlightAutoKeyFrameRequest_.has_value() ||
             !pendingAutoKeyFrameRequest_.has_value()) {
             return;
@@ -5204,9 +5415,11 @@ void EmbeddedAxentSource::PumpAutoKeyFrameRequest()
             ++autoKeyFrameRequestCancellations_;
             return;
         }
-        if ((lastAutoKeyFrameRequest_.time_since_epoch().count() != 0 &&
+        if (!pendingAutoKeyFrameRequest_->lifecycle &&
+            (lastAutoKeyFrameRequest_.time_since_epoch().count() != 0 &&
              now - lastAutoKeyFrameRequest_ < kAutoKeyFrameMinInterval) ||
-            (suppressAutoKeyFrameUntil_.time_since_epoch().count() != 0 &&
+            (!pendingAutoKeyFrameRequest_->lifecycle &&
+             suppressAutoKeyFrameUntil_.time_since_epoch().count() != 0 &&
              now < suppressAutoKeyFrameUntil_)) {
             return;
         }

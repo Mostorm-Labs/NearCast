@@ -331,6 +331,183 @@ int main()
         core.stop();
     }
 
+    // BackendClock audio treats an arrival pause and a sub-2-second cursor
+    // mismatch as observations. Only the sequence loss is propagated as a
+    // branch discontinuity; this is the MediaCore side of the Gst PLL fence.
+    {
+        MediaCore core;
+        std::mutex submittedMutex;
+        std::vector<nearcast::media::EncodedMediaChunkFlag> submittedFlags;
+        MediaCoreTestHooks hooks;
+        hooks.schedulingModeOverride = nearcast::media::SchedulingMode::BackendClock;
+        hooks.submitAudio = [&submittedMutex, &submittedFlags](
+                                const nearcast::media::EncodedMediaChunk& chunk) {
+            std::lock_guard<std::mutex> lock(submittedMutex);
+            submittedFlags.push_back(chunk.flags);
+            return nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        if (!core.start(renderOptions, recoveryOptions())) {
+            return fail("MediaCore should start for BackendClock audio boundary test");
+        }
+        core.openStream(audioDescriptor(34));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       audioChunk(34, 1, 1'000'000ULL));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       audioChunk(34, 2, 1'250'000ULL));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       audioChunk(34, 4, 1'292'666ULL));
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 3; })) {
+            core.stop();
+            return fail("BackendClock audio boundary packets should be delivered");
+        }
+        const auto stats = core.stats();
+        bool mismatchMarked = true;
+        bool sequenceGapMarked = false;
+        {
+            std::lock_guard<std::mutex> lock(submittedMutex);
+            if (submittedFlags.size() == 3) {
+                mismatchMarked = nearcast::media::hasFlag(
+                    submittedFlags[1],
+                    nearcast::media::EncodedMediaChunkFlag::Discontinuity);
+                sequenceGapMarked = nearcast::media::hasFlag(
+                    submittedFlags[2],
+                    nearcast::media::EncodedMediaChunkFlag::Discontinuity);
+            }
+        }
+        if (stats.audioTimelineResets != 1 || mismatchMarked ||
+            !sequenceGapMarked) {
+            core.stop();
+            return fail("BackendClock must ignore soft cursor mismatch but mark sequence loss");
+        }
+        core.stop();
+    }
+
+    // A blocked clocked backend must not replay an old AAC AU indefinitely.
+    // Once the head is older than 500 ms, MediaCore records one catch-up and
+    // resumes from a bounded recent ingress span.
+    {
+        MediaCore core;
+        std::atomic<bool> submitStarted{false};
+        std::atomic<std::int64_t> blockedAtTicks{0};
+        MediaCoreTestHooks hooks;
+        hooks.schedulingModeOverride = nearcast::media::SchedulingMode::BackendClock;
+        hooks.submitAudio = [&submitStarted, &blockedAtTicks](const nearcast::media::EncodedMediaChunk&) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!submitStarted.exchange(true)) {
+                blockedAtTicks.store(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        now.time_since_epoch()).count());
+            }
+            const auto first = std::chrono::steady_clock::time_point(
+                std::chrono::nanoseconds(blockedAtTicks.load()));
+            return now - first >=
+                    std::chrono::milliseconds(650)
+                ? nearcast::media::SubmitResult::Submitted
+                : nearcast::media::SubmitResult::WouldBlock;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        if (!core.start(renderOptions, recoveryOptions())) {
+            return fail("MediaCore should start for audio catch-up test");
+        }
+        core.openStream(audioDescriptor(35));
+        for (std::uint32_t sequence = 1; sequence <= 15; ++sequence) {
+            core.pushFrame(
+                nearcast::media::EncodedMediaKind::Audio,
+                audioChunk(35, sequence,
+                           1'000'000ULL +
+                               static_cast<std::uint64_t>(sequence - 1U) * 21'333ULL));
+        }
+        // The over-budget head is discarded while the latest bounded tail is
+        // retained. A fresh packet arriving after the simulated backend has
+        // drained proves that the single catch-up episode can resume.
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(35, 16, 1'000'000ULL + 15ULL * 21'333ULL));
+        if (!waitFor([&core]() {
+                const auto stats = core.stats();
+                return stats.audioCatchupCount != 0 &&
+                    stats.audioDelivered != 0;
+            }, std::chrono::seconds(3))) {
+            core.stop();
+            return fail("clocked audio WouldBlock must trigger bounded catch-up");
+        }
+        const auto catchupStats = core.stats();
+        if (catchupStats.audioCatchupCount != 1 ||
+            catchupStats.audioCatchupDroppedAu == 0 ||
+            catchupStats.audioCoreQueueMs > 300) {
+            std::cerr << "audio catch-up stats: count="
+                      << catchupStats.audioCatchupCount
+                      << " dropped=" << catchupStats.audioCatchupDroppedAu
+                      << " coreMs=" << catchupStats.audioCoreQueueMs
+                      << " delivered=" << catchupStats.audioDelivered << '\n';
+            core.stop();
+            return fail("audio catch-up must be single-episode and account for stale AUs");
+        }
+        core.stop();
+    }
+
+    // A Gst sink can accept every AU while its playback clock is still at the
+    // playout lead. MediaCore must not turn that asynchronous branch state into
+    // an audio catch-up: the Gst audio feeder owns its queue-age/PLL policy.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> submissions{0};
+        MediaCoreTestHooks hooks;
+        hooks.schedulingModeOverride = nearcast::media::SchedulingMode::BackendClock;
+        hooks.submitAudio = [&submissions](
+                                const nearcast::media::EncodedMediaChunk& chunk) {
+            ++submissions;
+            (void)chunk;
+            return nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        if (!core.start(renderOptions, recoveryOptions())) {
+            return fail("MediaCore should start for accepted audio backlog test");
+        }
+        core.openStream(audioDescriptor(36));
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(36, 1, 1'000'000ULL));
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 1; })) {
+            core.stop();
+            return fail("accepted audio backlog test should establish playback");
+        }
+
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(36, 2, 1'700'000ULL));
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 2; })) {
+            core.stop();
+            return fail("accepted audio must not wait for the sink playback cursor");
+        }
+        if (submissions.load() != 2 || core.stats().audioCatchupCount != 0) {
+            core.stop();
+            return fail("accepted audio must not trigger MediaCore catch-up");
+        }
+
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(36, 3, 1'721'333ULL));
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 3; }) ||
+            submissions.load() != 3) {
+            core.stop();
+            return fail("audio must continue independently of playback-cursor state");
+        }
+        if (core.stats().audioCatchupCount != 0) {
+            core.stop();
+            return fail("audio catch-up must remain branch-local");
+        }
+        core.stop();
+    }
+
     {
         MediaCore core;
         std::mutex deliveredMutex;

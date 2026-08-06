@@ -70,6 +70,9 @@ struct MediaCoreTestHooks {
         const nearcast::media::EncodedMediaChunk&)> submitAudio;
     std::function<std::optional<std::uint64_t>()>
         presentedVideoSourceTimestampUs;
+    // Test-only policy seam; production always derives this from the active
+    // renderer backend. Appended to preserve positional hook initializers.
+    std::optional<nearcast::media::SchedulingMode> schedulingModeOverride;
 };
 #endif
 
@@ -133,6 +136,7 @@ struct MediaCoreStats {
     std::uint64_t videoAppsrcLevelBytes = 0;
     std::uint64_t audioAppsrcLevelBuffers = 0;
     std::uint64_t audioAppsrcLevelBytes = 0;
+    std::uint64_t audioAppsrcQueueMs = 0;
     std::uint64_t backendAudioInput = 0;
     std::uint64_t backendAudioSubmitted = 0;
     std::uint64_t backendAudioDecoded = 0;
@@ -146,12 +150,25 @@ struct MediaCoreStats {
     std::uint64_t audioQueueLevelBuffers = 0;
     std::uint64_t audioQueueLevelBytes = 0;
     std::uint64_t audioQueueLevelTimeNs = 0;
+    std::uint64_t audioGstQueueMs = 0;
     std::uint64_t audioSinkRendered = 0;
     std::uint64_t audioSinkDropped = 0;
     bool audioSinkStatsValid = false;
+    std::int64_t audioSinkBufferTimeUs = 0;
+    std::int64_t audioSinkLatencyTimeUs = 0;
     std::uint64_t audioDeviceTimestampJumps = 0;
     std::uint64_t audioTimelineReanchors = 0;
     std::int64_t audioDevicePhaseErrorNs = 0;
+    std::string audioClockState;
+    std::string audioGapReason;
+    double audioPhaseErrorMs = 0.0;
+    double audioRateEstimatePpm = 0.0;
+    double audioRateCorrectionPpm = 0.0;
+    std::uint64_t audioRephaseCount = 0;
+    std::uint64_t audioCatchupCount = 0;
+    std::uint64_t audioCatchupDroppedAu = 0;
+    std::uint64_t audioLastPacketAgeMs = 0;
+    std::uint64_t audioFeederQueueMs = 0;
     std::uint64_t lastBackendAudioPtsNs = 0;
     std::uint64_t lastBackendAudioSinkPtsNs = 0;
     std::uint64_t pendingTimestampDepth = 0;
@@ -246,6 +263,7 @@ struct MediaCoreStats {
     std::uint64_t audioWasapiOverflowDropsTotal = 0;
     std::uint64_t currentAudioIngressFrames = 0;
     std::uint64_t currentAudioIngressBytes = 0;
+    std::uint64_t audioCoreQueueMs = 0;
     std::uint64_t maxAudioIngressFrames = 0;
     std::uint64_t maxAudioIngressBytes = 0;
     std::uint64_t audioIngressDrops = 0;

@@ -197,6 +197,7 @@ struct MediaRenderBackendDiagnostics {
     std::uint64_t videoAppsrcLevelBytes = 0;
     std::uint64_t audioAppsrcLevelBuffers = 0;
     std::uint64_t audioAppsrcLevelBytes = 0;
+    std::uint64_t audioAppsrcQueueMs = 0;
     std::uint64_t audioInput = 0;
     std::uint64_t audioSubmitted = 0;
     std::uint64_t audioDecoded = 0;
@@ -210,12 +211,28 @@ struct MediaRenderBackendDiagnostics {
     std::uint64_t audioQueueLevelBuffers = 0;
     std::uint64_t audioQueueLevelBytes = 0;
     std::uint64_t audioQueueLevelTimeNs = 0;
+    std::uint64_t audioGstQueueMs = 0;
     std::uint64_t audioSinkRendered = 0;
     std::uint64_t audioSinkDropped = 0;
     bool audioSinkStatsValid = false;
+    // GstBaseSink's configured endpoint buffering/latency. These are sampled
+    // by the branch status thread and are diagnostic-only; they do not enter
+    // the audio feeder or streaming callback.
+    std::int64_t audioSinkBufferTimeUs = 0;
+    std::int64_t audioSinkLatencyTimeUs = 0;
     std::uint64_t audioDeviceTimestampJumps = 0;
     std::uint64_t audioTimelineReanchors = 0;
     std::int64_t audioDevicePhaseErrorNs = 0;
+    std::string audioClockState;
+    std::string audioGapReason;
+    double audioPhaseErrorMs = 0.0;
+    double audioRateEstimatePpm = 0.0;
+    double audioRateCorrectionPpm = 0.0;
+    std::uint64_t audioRephaseCount = 0;
+    std::uint64_t audioCatchupCount = 0;
+    std::uint64_t audioCatchupDroppedAu = 0;
+    std::uint64_t audioLastPacketAgeMs = 0;
+    std::uint64_t audioFeederQueueMs = 0;
     std::uint64_t lastAudioPtsNs = 0;
     std::uint64_t lastAudioSinkPtsNs = 0;
     std::uint64_t pendingTimestampDepth = 0;

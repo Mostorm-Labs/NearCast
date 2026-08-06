@@ -154,6 +154,16 @@ constexpr auto kLatestPacketAvDeltaValidity = std::chrono::seconds(1);
 // a burst spanning several seconds. Recovery is still deferred to a verified
 // random-access AU below.
 constexpr std::uint64_t kVideoTimestampJumpToleranceUs = 2'000'000ULL;
+constexpr std::uint64_t kAudioHardCursorJumpUs = 2'000'000ULL;
+constexpr auto kAudioBacklogLimit = std::chrono::milliseconds(500);
+constexpr std::uint64_t kAudioCatchUpTargetMs = 300;
+
+std::uint64_t Magnitude(std::int64_t value)
+{
+    return value >= 0
+        ? static_cast<std::uint64_t>(value)
+        : static_cast<std::uint64_t>(-(value + 1)) + 1ULL;
+}
 
 #ifdef _WIN32
 class AudioWorkerComApartment {
@@ -634,6 +644,7 @@ struct MediaCore::Impl {
             snapshot.currentVideoQueueBytes = queuedVideoBytes;
             snapshot.currentAudioIngressFrames = audioIngressFrames;
             snapshot.currentAudioIngressBytes = audioIngressBytes;
+            snapshot.audioCoreQueueMs = audioIngressSpanMsLocked();
             snapshot.waitingForVideoKeyframe = waitingForVideoKeyframe;
             snapshot.recoveryState = recoveryState;
             snapshot.lastRecoveryReason = lastRecoveryReason;
@@ -736,6 +747,7 @@ struct MediaCore::Impl {
         snapshot.videoAppsrcLevelBytes = backend.videoAppsrcLevelBytes;
         snapshot.audioAppsrcLevelBuffers = backend.audioAppsrcLevelBuffers;
         snapshot.audioAppsrcLevelBytes = backend.audioAppsrcLevelBytes;
+        snapshot.audioAppsrcQueueMs = backend.audioAppsrcQueueMs;
         snapshot.backendAudioInput = backend.audioInput;
         snapshot.backendAudioSubmitted = backend.audioSubmitted;
         snapshot.backendAudioDecoded = backend.audioDecoded;
@@ -749,12 +761,26 @@ struct MediaCore::Impl {
         snapshot.audioQueueLevelBuffers = backend.audioQueueLevelBuffers;
         snapshot.audioQueueLevelBytes = backend.audioQueueLevelBytes;
         snapshot.audioQueueLevelTimeNs = backend.audioQueueLevelTimeNs;
+        snapshot.audioGstQueueMs = backend.audioGstQueueMs;
         snapshot.audioSinkRendered = backend.audioSinkRendered;
         snapshot.audioSinkDropped = backend.audioSinkDropped;
         snapshot.audioSinkStatsValid = backend.audioSinkStatsValid;
+        snapshot.audioSinkBufferTimeUs = backend.audioSinkBufferTimeUs;
+        snapshot.audioSinkLatencyTimeUs = backend.audioSinkLatencyTimeUs;
         snapshot.audioDeviceTimestampJumps = backend.audioDeviceTimestampJumps;
         snapshot.audioTimelineReanchors = backend.audioTimelineReanchors;
         snapshot.audioDevicePhaseErrorNs = backend.audioDevicePhaseErrorNs;
+        snapshot.audioClockState = backend.audioClockState;
+        snapshot.audioGapReason = backend.audioGapReason;
+        snapshot.audioPhaseErrorMs = backend.audioPhaseErrorMs;
+        snapshot.audioRateEstimatePpm = backend.audioRateEstimatePpm;
+        snapshot.audioRateCorrectionPpm = backend.audioRateCorrectionPpm;
+        snapshot.audioRephaseCount = backend.audioRephaseCount;
+        snapshot.audioCatchupCount = std::max(
+            snapshot.audioCatchupCount, backend.audioCatchupCount);
+        snapshot.audioCatchupDroppedAu += backend.audioCatchupDroppedAu;
+        snapshot.audioLastPacketAgeMs = backend.audioLastPacketAgeMs;
+        snapshot.audioFeederQueueMs = backend.audioFeederQueueMs;
         snapshot.lastBackendAudioPtsNs = backend.lastAudioPtsNs;
         snapshot.lastBackendAudioSinkPtsNs = backend.lastAudioSinkPtsNs;
         snapshot.pendingTimestampDepth = backend.pendingTimestampDepth;
@@ -1074,6 +1100,10 @@ struct MediaCore::Impl {
     void setTestHooks(MediaCoreTestHooks hooks)
     {
         std::lock_guard<std::mutex> lock(mutex);
+        testSchedulingModeOverride.store(
+            hooks.schedulingModeOverride.has_value()
+                ? static_cast<int>(*hooks.schedulingModeOverride) : -1,
+            std::memory_order_relaxed);
         testHooks = std::move(hooks);
     }
 
@@ -1184,6 +1214,13 @@ struct MediaCore::Impl {
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 ++audioLifecycleEpoch;
+                // Lifecycle commands must not sit behind encoded AUs from a
+                // previous generation. Drop that stale ingress before
+                // enqueueing Open so the audio worker can establish the new
+                // descriptor immediately.
+                audioIngress.clear();
+                audioIngressBytes = 0;
+                audioIngressFrames = 0;
                 audioTimeline.reset();
                 resetAudioIngressDropEpisodeLocked();
                 activeAudioDescriptor.reset();
@@ -1291,6 +1328,9 @@ struct MediaCore::Impl {
                     return;
                 }
                 ++audioLifecycleEpoch;
+                audioIngress.clear();
+                audioIngressBytes = 0;
+                audioIngressFrames = 0;
                 audioTimeline.reset();
                 resetAudioIngressDropEpisodeLocked();
                 activeAudioDescriptor.reset();
@@ -1376,8 +1416,17 @@ struct MediaCore::Impl {
             }
             last = &item;
         }
-        if (first == nullptr || last == nullptr || first == last) {
+        if (first == nullptr || last == nullptr) {
             return 0;
+        }
+        if (first == last) {
+            const auto sampleRate = activeAudioDescriptor.has_value() &&
+                    activeAudioDescriptor->sampleRate != 0
+                ? activeAudioDescriptor->sampleRate
+                : nearcast::media::AudioTimelineState::kDefaultSampleRate;
+            return nearcast::media::samplesToUs(
+                       nearcast::media::AudioTimelineState::kSamplesPerPacket,
+                       sampleRate) / 1000ULL;
         }
         const auto cursorDelta = CursorDeltaUs(
             SourceTimestampUs(last->stream), SourceTimestampUs(first->stream));
@@ -1397,13 +1446,38 @@ struct MediaCore::Impl {
 
     bool audioIngressBelowDropRearmWatermarkLocked() const
     {
-        return audioIngressBytes <= kMaxAudioIngressBytes / 2ULL &&
-            audioIngressSpanMsLocked() <= kMaxAudioIngressMs / 2ULL;
+        return audioIngressBytes <= audioIngressMaxBytesLocked() / 2ULL &&
+            audioIngressSpanMsLocked() <= audioIngressMaxMsLocked() / 2ULL;
+    }
+
+    nearcast::media::SchedulingMode effectiveSchedulingMode() const
+    {
+        const auto overrideValue = testSchedulingModeOverride.load(
+            std::memory_order_relaxed);
+        if (overrideValue >= 0) {
+            return static_cast<nearcast::media::SchedulingMode>(overrideValue);
+        }
+        return renderer.schedulingMode();
+    }
+
+    std::uint64_t audioIngressMaxBytesLocked() const
+    {
+        return effectiveSchedulingMode() == nearcast::media::SchedulingMode::BackendClock
+            ? kGstMaxAudioIngressBytes : kMfMaxAudioIngressBytes;
+    }
+
+    std::uint64_t audioIngressMaxMsLocked() const
+    {
+        return effectiveSchedulingMode() == nearcast::media::SchedulingMode::BackendClock
+            ? kGstMaxAudioIngressMs : kMfMaxAudioIngressMs;
     }
 
     void resetAudioIngressDropEpisodeLocked()
     {
         audioIngressDropEpisodeActive = false;
+        audioLatencyCatchupActive = false;
+        audioLatencyCatchupRecoverySubmitted = false;
+        audioLatencyCatchupRecoverySubmittedAt = {};
         audioIngressDiscontinuityPending = false;
     }
 
@@ -1426,8 +1500,8 @@ struct MediaCore::Impl {
 
         bool dropped = false;
         while (audioIngressFrames != 0 &&
-               (audioIngressBytes > kMaxAudioIngressBytes ||
-                audioIngressSpanMsLocked() > kMaxAudioIngressMs)) {
+               (audioIngressBytes > audioIngressMaxBytesLocked() ||
+                audioIngressSpanMsLocked() > audioIngressMaxMsLocked())) {
             const auto oldest = std::find_if(
                 audioIngress.begin(), audioIngress.end(), [](const AudioIngressItem& queued) {
                     return queued.kind == AudioIngressKind::Frame;
@@ -1453,12 +1527,35 @@ struct MediaCore::Impl {
         }
     }
 
+    std::pair<std::uint64_t, std::uint64_t> trimAudioIngressToSpanLocked(
+        std::uint64_t targetMs)
+    {
+        std::uint64_t droppedAu = 0;
+        std::uint64_t droppedBytes = 0;
+        while (audioIngressFrames != 0 && audioIngressSpanMsLocked() > targetMs) {
+            const auto oldest = std::find_if(
+                audioIngress.begin(), audioIngress.end(), [this](const AudioIngressItem& queued) {
+                    return queued.kind == AudioIngressKind::Frame &&
+                        queued.lifecycleEpoch == audioLifecycleEpoch;
+                });
+            if (oldest == audioIngress.end()) break;
+            const auto bytes = static_cast<std::uint64_t>(oldest->stream.data.size());
+            audioIngressBytes -= std::min(audioIngressBytes, bytes);
+            --audioIngressFrames;
+            ++droppedAu;
+            droppedBytes += bytes;
+            audioIngress.erase(oldest);
+        }
+        return {droppedAu, droppedBytes};
+    }
+
     nearcast::media::AudioTimelinePacketResult updateAudioTimelineStatsLocked(
         const nearcast::media::EncodedMediaChunk& stream,
         std::chrono::steady_clock::time_point arrival,
-        bool suppressImplicitReset)
+        bool suppressImplicitReset,
+        bool backendOwnsClock)
     {
-        const auto result = audioTimeline.notePacket(
+        auto result = audioTimeline.notePacket(
             stream.key.streamId,
             stream.seqId,
             SourceTimestampUs(stream),
@@ -1475,7 +1572,6 @@ struct MediaCore::Impl {
         stats.audioClockStatsValid = audioTimeline.driftValid;
         stats.audioClockDriftPpm = audioTimeline.driftPpm;
         if (result.reset) {
-            ++stats.audioTimelineResets;
             stats.lastAudioDiscontinuityReason =
                 nearcast::media::audioTimelineDiscontinuityName(result.discontinuity);
             if (result.discontinuity ==
@@ -1485,11 +1581,27 @@ struct MediaCore::Impl {
                        nearcast::media::AudioTimelineDiscontinuity::CursorMismatch) {
                 ++stats.audioCursorDiscontinuities;
             }
-            // The timeline has already moved to a new anchor, while the
-            // renderer reset and first write happen after this lock is
-            // released.  Never combine that new timeline with a cached clock
-            // from the old WASAPI pipeline during this hand-off window.
-            invalidateAudioPlaybackClockLocked();
+            const bool observationOnly = backendOwnsClock &&
+                (result.discontinuity ==
+                     nearcast::media::AudioTimelineDiscontinuity::ArrivalGap ||
+                 (result.discontinuity ==
+                      nearcast::media::AudioTimelineDiscontinuity::CursorMismatch &&
+                  Magnitude(result.cursorErrorUs) < kAudioHardCursorJumpUs));
+            if (observationOnly) {
+                // GStreamer classifies the packet using seq, cursor, arrival
+                // and queue age together.  A host arrival pause or ordinary
+                // cursor/sample phase error is not a source-clock reset and
+                // must not flush the branch or invalidate its playback clock.
+                result.reset = false;
+            } else {
+                ++stats.audioTimelineResets;
+                // The timeline has already moved to a new anchor, while the
+                // renderer reset and first write happen after this lock is
+                // released.  Never combine that new timeline with a cached
+                // clock from the old WASAPI pipeline during this hand-off
+                // window.
+                invalidateAudioPlaybackClockLocked();
+            }
         }
         if (stats.hasVideoCursor) {
             stats.mediaAvDeltaUs = CursorDeltaUs(stats.lastVideoMediaUs, stats.lastAudioMediaUs);
@@ -2655,8 +2767,11 @@ struct MediaCore::Impl {
         }
 #endif
         for (;;) {
+            const bool backendOwnsClock =
+                effectiveSchedulingMode() == nearcast::media::SchedulingMode::BackendClock;
             AudioIngressItem item;
             bool suppressImplicitTimelineReset = false;
+            bool audioCatchupResumePacket = false;
             {
                 std::unique_lock<std::mutex> lock(mutex);
                 audioCv.wait(lock, [this]() {
@@ -2675,6 +2790,13 @@ struct MediaCore::Impl {
                         item.stream.flags |=
                             nearcast::media::EncodedMediaChunkFlag::Discontinuity;
                         audioIngressDiscontinuityPending = false;
+                        // The first retained AU after a MediaCore latency
+                        // catch-up is the branch's re-anchor point. It must
+                        // be allowed through once even if the renderer still
+                        // reports the old playback cursor while its async
+                        // flush is completing; otherwise the catch-up gate
+                        // drops the very AU that could clear the incident.
+                        audioCatchupResumePacket = audioLatencyCatchupActive;
                     }
                     suppressImplicitTimelineReset = audioIngressDropEpisodeActive;
                     if (audioIngressDropEpisodeActive &&
@@ -2778,7 +2900,8 @@ struct MediaCore::Impl {
                 }
                 timelineResult =
                     updateAudioTimelineStatsLocked(
-                        item.stream, item.arrival, suppressImplicitTimelineReset);
+                        item.stream, item.arrival, suppressImplicitTimelineReset,
+                        backendOwnsClock);
                 if (!timelineResult.accepted) {
                     continue;
                 }
@@ -2806,7 +2929,14 @@ struct MediaCore::Impl {
                 const auto* reason =
                     nearcast::media::audioTimelineDiscontinuityName(
                         timelineResult.discontinuity);
-                renderer.resetAudioPipeline(item.stream.key.streamId, reason);
+                // The catch-up packet already follows the controlled
+                // audio-only flush issued below. Its DISCONT flag is the
+                // branch re-anchor marker; issuing another asynchronous
+                // reset here can invalidate the very AU that should resume
+                // playback and create a catch-up/reset loop.
+                if (!audioCatchupResumePacket) {
+                    renderer.resetAudioPipeline(item.stream.key.streamId, reason);
+                }
                 // CursorMismatch and SequenceGap are discovered from the
                 // existing sequence/device timestamps and therefore need no
                 // new wire field. Retain the local boundary flag for MF and
@@ -2822,7 +2952,12 @@ struct MediaCore::Impl {
                     std::to_string(item.stream.key.streamId) +
                     " reason=" + reason +
                     " cursorErrorUs=" +
-                    std::to_string(timelineResult.cursorErrorUs));
+                    std::to_string(timelineResult.cursorErrorUs) +
+                    " seq=" + std::to_string(item.stream.seqId) +
+                    " resumePacket=" + (audioCatchupResumePacket ? "1" : "0") +
+                    " catchupActive=" + (audioLatencyCatchupActive ? "1" : "0") +
+                    " recoverySubmitted=" +
+                    (audioLatencyCatchupRecoverySubmitted ? "1" : "0"));
             }
 
             {
@@ -2835,31 +2970,123 @@ struct MediaCore::Impl {
                     continue;
                 }
             }
-            // GStreamer owns a bounded per-branch appsrc ingress FIFO. A transient
-            // WouldBlock is backpressure, not a decode failure and not an
-            // invitation to leak encoded audio.  Retry the same packet until
-            // the audio feeder drains the FIFO or the lifecycle fence
-            // changes.  The timeline was noted once above, so retrying here
-            // cannot create duplicate sequence/timestamp observations.
             nearcast::media::SubmitResult audioSubmitResult =
                 nearcast::media::SubmitResult::Rejected;
+            bool latencyCatchUp = false;
+
+            // A clocked backend can accept an AU into Gst while the sink is
+            // still waiting on its running-time target. Accepted submissions
+            // are owned by that audio branch: its queue age, PLL and rephase
+            // policy must not be driven from MediaCore's asynchronously
+            // sampled playback cursor. MediaCore only invokes this helper
+            // after an explicit WouldBlock has persisted past the budget.
+            auto checkAudioLatencyCatchUp = [&]() -> bool {
+                if (!backendOwnsClock ||
+                    audioCatchupResumePacket ||
+                    timelineResult.discontinuity ==
+                        nearcast::media::AudioTimelineDiscontinuity::ArrivalGap) {
+                    // A seq+1 arrival gap is intentionally classified by the
+                    // Gst audio discipline as source-silence-resume or
+                    // host-backlog. Let that branch rephase from the device
+                    // cursor instead of treating the cursor advance itself as
+                    // encoded audio backlog.
+                    return false;
+                }
+
+                std::lock_guard<std::mutex> lock(mutex);
+                if (workerStop || item.lifecycleEpoch != audioLifecycleEpoch ||
+                    !desiredAudioStreamKey.has_value() ||
+                    !SameStreamKey(*desiredAudioStreamKey, item.stream.key) ||
+                    !activeAudioDescriptor.has_value() ||
+                    !SameStreamKey(activeAudioDescriptor->key, item.stream.key)) {
+                    audioSubmitResult = nearcast::media::SubmitResult::Stale;
+                    return true;
+                }
+
+                const auto now = std::chrono::steady_clock::now();
+                if (audioLatencyCatchupActive &&
+                    audioLatencyCatchupRecoverySubmitted) {
+                    const bool recoverySettleExpired =
+                        audioLatencyCatchupRecoverySubmittedAt.time_since_epoch().count() != 0 &&
+                        now - audioLatencyCatchupRecoverySubmittedAt >=
+                            std::chrono::seconds(1);
+                    if (recoverySettleExpired) {
+                        audioLatencyCatchupActive = false;
+                        audioLatencyCatchupRecoverySubmitted = false;
+                        audioLatencyCatchupRecoverySubmittedAt = {};
+                    } else {
+                        // The branch flush/re-anchor is asynchronous. Keep
+                        // feeding its bounded FIFO while the old playback
+                        // cursor is still being replaced; a second catch-up
+                        // here would discard the very AU that restores audio.
+                        return false;
+                    }
+                }
+                const bool wallAgeOverBudget =
+                    item.arrival.time_since_epoch().count() != 0 &&
+                    now > item.arrival && now - item.arrival >= kAudioBacklogLimit;
+                if (!wallAgeOverBudget) {
+                    return false;
+                }
+
+                if (audioLatencyCatchupActive) {
+                    // The branch was already rephased for this incident. Drop
+                    // stale AUs until the retained ingress span reaches the
+                    // low watermark; do not flush once per packet.
+                    ++stats.audioIngressDrops;
+                    stats.audioIngressDroppedBytes +=
+                        static_cast<std::uint64_t>(item.stream.data.size());
+                    ++stats.audioCatchupDroppedAu;
+                    audioIngressDiscontinuityPending = true;
+                    audioSubmitResult = nearcast::media::SubmitResult::Stale;
+                    return true;
+                }
+
+                const auto trimmed = trimAudioIngressToSpanLocked(
+                    kAudioCatchUpTargetMs);
+                const auto droppedAu = 1ULL + trimmed.first;
+                const auto droppedBytes =
+                    static_cast<std::uint64_t>(item.stream.data.size()) + trimmed.second;
+                stats.audioIngressDrops += droppedAu;
+                stats.audioIngressDroppedBytes += droppedBytes;
+                ++stats.audioCatchupCount;
+                stats.audioCatchupDroppedAu += droppedAu;
+                audioIngressDropEpisodeActive = true;
+                audioLatencyCatchupActive = true;
+                audioLatencyCatchupRecoverySubmitted = false;
+                audioLatencyCatchupRecoverySubmittedAt = {};
+                audioIngressDiscontinuityPending = true;
+                latencyCatchUp = true;
+                audioSubmitResult = nearcast::media::SubmitResult::Stale;
+                return true;
+            };
+
+            // GStreamer owns a bounded per-branch appsrc ingress FIFO. A
+            // transient WouldBlock is backpressure, not a decode failure.
+            // It may be retried briefly, but an AU that remains blocked past
+            // the latency budget is discarded. Accepted AUs are never judged
+            // here from the sink playback cursor.
             for (;;) {
                 audioSubmitResult = deliverAudioForWorker(item.stream);
                 if (audioSubmitResult != nearcast::media::SubmitResult::WouldBlock) {
                     break;
                 }
-                {
-                    std::lock_guard<std::mutex> lock(mutex);
-                    if (workerStop || item.lifecycleEpoch != audioLifecycleEpoch ||
-                        !desiredAudioStreamKey.has_value() ||
-                        !SameStreamKey(*desiredAudioStreamKey, item.stream.key) ||
-                        !activeAudioDescriptor.has_value() ||
-                        !SameStreamKey(activeAudioDescriptor->key, item.stream.key)) {
-                        audioSubmitResult = nearcast::media::SubmitResult::Stale;
-                        break;
-                    }
+                if (checkAudioLatencyCatchUp()) {
+                    break;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            if (latencyCatchUp) {
+                renderer.resetAudioPipeline(
+                    item.stream.key.streamId, "audio-latency-catchup");
+                logLine(
+                    "MediaCore audio latency catch-up streamId=" +
+                    std::to_string(item.stream.key.streamId) +
+                    " ageMs=" + std::to_string(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - item.arrival).count()) +
+                    " seq=" + std::to_string(item.stream.seqId) +
+                    " resumePacket=" + (audioCatchupResumePacket ? "1" : "0"));
             }
             if (audioSubmitResult != nearcast::media::SubmitResult::Submitted) {
                 // Stopped/Stale are lifecycle outcomes.  Rejected is the
@@ -2878,6 +3105,14 @@ struct MediaCore::Impl {
                     continue;
                 }
                 ++stats.audioDelivered;
+                if (audioCatchupResumePacket && audioLatencyCatchupActive) {
+                    // Do not re-arm from the ingress watermark alone. Gst may
+                    // still expose the old playback cursor until its async
+                    // branch flush completes.
+                    audioLatencyCatchupRecoverySubmitted = true;
+                    audioLatencyCatchupRecoverySubmittedAt =
+                        std::chrono::steady_clock::now();
+                }
                 if (clockFence != audioClockFence) {
                     continue;
                 }
@@ -3302,6 +3537,9 @@ struct MediaCore::Impl {
     std::uint64_t audioIngressBytes = 0;
     std::uint64_t audioIngressFrames = 0;
     bool audioIngressDropEpisodeActive = false;
+    bool audioLatencyCatchupActive = false;
+    bool audioLatencyCatchupRecoverySubmitted = false;
+    std::chrono::steady_clock::time_point audioLatencyCatchupRecoverySubmittedAt{};
     bool audioIngressDiscontinuityPending = false;
     CursorH264Assembler videoAssembler;
     nearcast::media::AudioTimelineState audioTimeline;
@@ -3322,6 +3560,7 @@ struct MediaCore::Impl {
 #ifdef NEARCAST_MEDIA_CORE_TESTING
     MediaCoreTestHooks testHooks;
 #endif
+    std::atomic<int> testSchedulingModeOverride{-1};
     std::optional<VideoKeyFrameRequest> pendingVideoKeyFrameRequest;
     VideoRecoveryState recoveryState = VideoRecoveryState::Stable;
     std::uint64_t recoveryId = 0;
@@ -3365,16 +3604,13 @@ struct MediaCore::Impl {
     std::chrono::steady_clock::time_point lastKeyframeTime{};
     static constexpr std::uint64_t kLargeKeyframeBytes = 512ULL * 1024ULL;
     static constexpr std::uint64_t kSlowVideoDeliveryMs = 50;
-    // HID audio can arrive in transport bursts with a measured quiet period
-    // of roughly 0.6--0.7 s.  The Gst backend has an independent one-second
-    // encoded/audio queue; keeping MediaCore's ingress bound at 250 ms made a
-    // transient appsrc retry overflow this earlier queue, discard AAC AUs and
-    // repeatedly reset the timeline.  Reserve one second here as well so a
-    // short backend backpressure episode is absorbed without a reset storm.
-    // The audio worker remains branch-local, and the Gst command admission
-    // reserve still prevents this larger audio queue from starving video.
-    static constexpr std::uint64_t kMaxAudioIngressBytes = 4ULL * 1024ULL * 1024ULL;
-    static constexpr std::uint64_t kMaxAudioIngressMs = 1000;
+    // Keep branch-local ingress short. The GStreamer path has its own 350 ms
+    // feeder/appsrc bounds; buffering a second here as well allowed stale AAC
+    // to be replayed long after video had reached the live cursor.
+    static constexpr std::uint64_t kGstMaxAudioIngressBytes = 2ULL * 1024ULL * 1024ULL;
+    static constexpr std::uint64_t kGstMaxAudioIngressMs = 300;
+    static constexpr std::uint64_t kMfMaxAudioIngressBytes = 4ULL * 1024ULL * 1024ULL;
+    static constexpr std::uint64_t kMfMaxAudioIngressMs = 1000;
 };
 
 MediaCore::MediaCore(nearcast::media::EncodedMediaLogFn log)

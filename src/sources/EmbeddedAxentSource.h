@@ -100,6 +100,10 @@ private:
         bool automatic = false;
         std::chrono::steady_clock::time_point queuedAt;
         std::chrono::steady_clock::time_point expiresAt;
+        // Lifecycle-opened requests are generation bootstrap work. They may
+        // bypass the ordinary recovery backoff once product arbitration is
+        // available, but still use the same async/fence machinery.
+        bool lifecycle = false;
     };
     struct InFlightKeyFrameRequest {
         PendingKeyFrameRequest request;
@@ -278,6 +282,9 @@ private:
     // replacement session reuses options_.renderBackend, so an explicit Gst
     // selection is retried and can fall back only through fresh startup.
     std::shared_ptr<MediaCore> mediaCore_;
+    // Keep HID mute state separate from AirPlay. Product teardown mutes the
+    // HID renderer, so a later HID generation must restore this state.
+    bool hidMuteState_ = false;
     std::shared_ptr<axent::MediaConsumer> mediaConsumer_;
     axent::MediaSubscriptionPtr mediaSubscription_;
     axent::MediaStreamSubscriptionPtr mediaLifecycleSubscription_;
@@ -296,6 +303,14 @@ private:
     std::uint64_t pendingMediaPayloadDrops_ = 0;
     bool pendingMediaPayloadDiscontinuity_ = false;
     bool pendingMediaPayloadBlockedOnLifecycle_ = false;
+    // Armed only after HID wins arbitration from an active AirPlay session.
+    // Audio callbacks are serialized behind that arbitration call; this
+    // cursor fence prevents replaying the accumulated historical AAC tail.
+    bool audioResumeTrimActive_ = false;
+    std::uint64_t audioResumeCutoffCursorUs_ = 0;
+    std::string audioResumeSessionId_;
+    std::uint64_t audioResumeTrimDrops_ = 0;
+    std::chrono::steady_clock::time_point audioResumeTrimReleaseAt_;
     bool mediaPayloadDrainBarrierArmedForTest_ = false;
     bool mediaPayloadDrainBarrierReachedForTest_ = false;
     bool mediaPayloadDrainBarrierReleasedForTest_ = false;
@@ -338,6 +353,12 @@ private:
     bool replacementVideoGenerationPending_ = false;
     std::string replacementVideoGenerationReason_;
     std::optional<PendingKeyFrameRequest> pendingAutoKeyFrameRequest_;
+    // A lifecycle Opened can arrive before the device emits its first AU
+    // (notably after a hotplug or an AirPlay handoff). Keep one generation-
+    // scoped request pending until the product arbitration slot is free; do
+    // not make a keyframe while AirPlay is active, because that frame would be
+    // intentionally suppressed and the device may not send another one.
+    std::optional<VideoKeyFrameRequest> pendingLifecycleKeyFrameRequest_;
     std::optional<PendingKeyFrameRequest> submittingAutoKeyFrameRequest_;
     std::optional<InFlightKeyFrameRequest> inFlightAutoKeyFrameRequest_;
     std::uint64_t autoKeyFrameWakeGeneration_ = 0;

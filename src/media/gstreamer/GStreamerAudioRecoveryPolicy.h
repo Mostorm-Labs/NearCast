@@ -59,7 +59,8 @@ inline bool isOrdinaryAudioTimelineReason(std::string_view reason) noexcept
 {
     return reason == "arrival-gap" || reason == "cursor-mismatch" ||
         reason == "sequence-gap" || reason == "timeline-discontinuity" ||
-        reason == "packet-gap" || reason == "explicit";
+        reason == "packet-gap" || reason == "explicit" ||
+        reason == "audio-latency-catchup";
 }
 
 struct AudioBranchRecoveryState {

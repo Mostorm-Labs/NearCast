@@ -46,6 +46,23 @@ bool waitForFlowCounter(nearcast::sources::EmbeddedAxentSource& source,
     }
 }
 
+bool waitForActiveStreams(nearcast::sources::EmbeddedAxentSource& source,
+                          std::uint32_t minimum,
+                          std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto status = source.StatusSnapshot(false);
+        if (status.at("session").value("activeStreams", std::uint32_t{0}) >= minimum) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
 bool waitForActiveSource(CastSourceCoordinator& coordinator,
                          CastSource expected,
                          std::chrono::milliseconds timeout)
@@ -60,6 +77,41 @@ bool waitForActiveSource(CastSourceCoordinator& coordinator,
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+}
+
+bool waitForPayloadCount(
+    std::mutex& payloadMutex,
+    const std::vector<nearcast::sources::AxentMediaPayload>& payloads,
+    std::size_t minimum,
+    std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(payloadMutex);
+            if (payloads.size() >= minimum) {
+                return true;
+            }
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+bool payloadsContainKind(
+    std::mutex& payloadMutex,
+    const std::vector<nearcast::sources::AxentMediaPayload>& payloads,
+    nearcast::media::EncodedMediaKind kind)
+{
+    std::lock_guard<std::mutex> lock(payloadMutex);
+    for (const auto& payload : payloads) {
+        if (payload.kind == kind) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool waitForRebuiltMediaPath(nearcast::sources::EmbeddedAxentSource& source,
@@ -1058,6 +1110,13 @@ int main()
         !activationSource.WaitForConsumedFramesForTest(4, 1000ms)) {
         return fail("second frame from the active video stream should be consumed");
     }
+    // AirPlay→HID activation is intentionally asynchronous.  consumedFrames
+    // only acknowledges that the media-loop callback was drained; the
+    // handoff worker may still be applying the backend boundary and replaying
+    // the retained IDR candidates through the payload sink.
+    if (!waitForPayloadCount(activationPayloadMutex, activationPayloads, 2, 1000ms)) {
+        return fail("handoff worker should deliver both retained video IDRs");
+    }
     {
         std::lock_guard<std::mutex> lock(activationPayloadMutex);
         if (activationPayloads.size() != 2) {
@@ -1511,6 +1570,9 @@ int main()
         !waitForActiveSource(activationCoordinator, CastSource::Hid, 1000ms)) {
         return fail("the replacement descriptor first keyframe should reactivate HID");
     }
+    if (!waitForPayloadCount(activationPayloadMutex, activationPayloads, 9, 1000ms)) {
+        return fail("the replacement handoff worker should deliver the retained keyframe");
+    }
     {
         std::lock_guard<std::mutex> lock(activationPayloadMutex);
         if (activationPayloads.size() != 9 ||
@@ -1564,6 +1626,180 @@ int main()
     if (terminalLifecycleFlow.at("mediaLifecycleGateAvailable") != false ||
         activationSource.StatusSnapshot(false).at("session").at("activeStreams") != 0) {
         return fail("shutdown should release the descriptor lifecycle gate and active streams");
+    }
+
+    // A handoff must not turn the video branch into a keyframe-only stream
+    // while the source is silent.  This models AirPlay→HID where the first
+    // safe IDR is available but NT10 does not emit an AAC AU for a while.
+    CastSourceCoordinator noAudioHandoffCoordinator;
+    noAudioHandoffCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
+    nearcast::sources::EmbeddedAxentSource noAudioHandoffSource(hostOptions);
+    std::mutex noAudioPayloadMutex;
+    std::vector<nearcast::sources::AxentMediaPayload> noAudioPayloads;
+    std::atomic_uint32_t noAudioAirPlayStops{0};
+    noAudioHandoffSource.SetMediaPayloadSinkForTest(
+        [&](const nearcast::sources::AxentMediaPayload& payload) {
+            std::lock_guard<std::mutex> lock(noAudioPayloadMutex);
+            noAudioPayloads.push_back(payload);
+        });
+    noAudioHandoffSource.DisableMediaCoreForTest();
+    noAudioHandoffSource.SetSourceCoordinator(&noAudioHandoffCoordinator);
+    noAudioHandoffCoordinator.RegisterSource(CastSource::Hid,
+        [&](std::wstring_view reason) {
+            return noAudioHandoffSource.ForceStopForPrivacy(reason);
+        });
+    noAudioHandoffCoordinator.RegisterSource(CastSource::AirPlay,
+        [&](std::wstring_view) {
+            ++noAudioAirPlayStops;
+            return S_OK;
+        });
+    if (FAILED(noAudioHandoffSource.Initialize(lifecycleOptions)) ||
+        !noAudioHandoffCoordinator.RequestActivate(
+            CastSource::AirPlay, L"no-audio handoff guard")) {
+        return fail("no-audio handoff source should initialize with AirPlay active");
+    }
+    if (!noAudioHandoffSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3303, 61, axent::MediaKind::Video, axent::MediaCodec::H264))) {
+        return fail("no-audio handoff video descriptor should be accepted");
+    }
+    if (!noAudioHandoffSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3303, 1, 1000, true, 61)) ||
+        !noAudioHandoffSource.WaitForConsumedFramesForTest(1, 1000ms) ||
+        !waitForActiveSource(noAudioHandoffCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(noAudioPayloadMutex, noAudioPayloads, 1, 1000ms)) {
+        return fail("no-audio handoff should deliver its first safe IDR");
+    }
+    if (!noAudioHandoffSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3303, 2, 34333, false, 61)) ||
+        !noAudioHandoffSource.WaitForConsumedFramesForTest(2, 1000ms) ||
+        !waitForPayloadCount(noAudioPayloadMutex, noAudioPayloads, 2, 1000ms)) {
+        return fail("video P frames must continue while the audio branch is waiting");
+    }
+    {
+        std::lock_guard<std::mutex> lock(noAudioPayloadMutex);
+        if (noAudioPayloads.size() != 2 ||
+            noAudioPayloads.back().kind != nearcast::media::EncodedMediaKind::Video ||
+            noAudioPayloads.back().isKeyFrame()) {
+            return fail("no-audio handoff should deliver the post-IDR P frame");
+        }
+    }
+    if (noAudioAirPlayStops.load() != 1) {
+        return fail("no-audio handoff should preempt AirPlay exactly once");
+    }
+    noAudioHandoffSource.Shutdown();
+
+    // A slow AirPlay teardown must not hold the media-dispatch path, and the
+    // replacement boundary must use a live cursor observed while teardown is
+    // in flight rather than the stale cursor that triggered the handoff.
+    {
+        CastSourceCoordinator delayedHandoffCoordinator;
+        delayedHandoffCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
+        nearcast::sources::EmbeddedAxentSource delayedHandoffSource(hostOptions);
+        std::mutex delayedPayloadMutex;
+        std::vector<nearcast::sources::AxentMediaPayload> delayedPayloads;
+        std::mutex teardownMutex;
+        std::condition_variable teardownCv;
+        bool teardownEntered = false;
+        bool teardownRelease = false;
+        const auto releaseTeardown = [&]() {
+            {
+                std::lock_guard<std::mutex> lock(teardownMutex);
+                teardownRelease = true;
+            }
+            teardownCv.notify_all();
+        };
+        std::atomic_uint32_t delayedAirPlayStops{0};
+        delayedHandoffSource.SetMediaPayloadSinkForTest(
+            [&](const nearcast::sources::AxentMediaPayload& payload) {
+                std::lock_guard<std::mutex> lock(delayedPayloadMutex);
+                delayedPayloads.push_back(payload);
+            });
+        delayedHandoffSource.DisableMediaCoreForTest();
+        delayedHandoffSource.SetSourceCoordinator(&delayedHandoffCoordinator);
+        delayedHandoffCoordinator.RegisterSource(CastSource::Hid,
+            [&](std::wstring_view reason) {
+                return delayedHandoffSource.ForceStopForPrivacy(reason);
+            });
+        delayedHandoffCoordinator.RegisterSource(CastSource::AirPlay,
+            [&](std::wstring_view) {
+                ++delayedAirPlayStops;
+                {
+                    std::lock_guard<std::mutex> lock(teardownMutex);
+                    teardownEntered = true;
+                }
+                teardownCv.notify_all();
+                std::unique_lock<std::mutex> lock(teardownMutex);
+                teardownCv.wait_for(lock, 2s, [&]() { return teardownRelease; });
+                return S_OK;
+            });
+        if (FAILED(delayedHandoffSource.Initialize(lifecycleOptions)) ||
+            !delayedHandoffCoordinator.RequestActivate(
+                CastSource::AirPlay, L"delayed AirPlay teardown guard")) {
+            return fail("delayed handoff source should initialize with AirPlay active");
+        }
+        if (!delayedHandoffSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x3401, 71, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
+            !delayedHandoffSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x3403, 71, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(delayedHandoffSource,
+                "mediaLifecycleAudioOpened", 1, 1000ms) ||
+            !waitForFlowCounter(delayedHandoffSource,
+                "mediaLifecycleVideoOpened", 1, 1000ms)) {
+            return fail("delayed handoff descriptors should be accepted");
+        }
+        if (!delayedHandoffSource.InjectMediaFrameForTest(
+                makeAxentFrame(0x3403, 1, 1'000'000, true, 71)) ||
+            !delayedHandoffSource.WaitForConsumedFramesForTest(1, 1000ms)) {
+            return fail("delayed handoff trigger frame should be consumed");
+        }
+        {
+            std::unique_lock<std::mutex> lock(teardownMutex);
+            if (!teardownCv.wait_for(lock, 1000ms, [&]() { return teardownEntered; })) {
+                lock.unlock();
+                releaseTeardown();
+                delayedHandoffSource.Shutdown();
+                return fail("delayed handoff worker should enter AirPlay teardown");
+            }
+        }
+
+        // These payloads arrive while RequestActivate is blocked.  The
+        // media loop must consume them without waiting for the teardown;
+        // audio is dropped by policy, while the newer IDR updates the live
+        // cursor used by the eventual boundary.
+        const auto dispatchStart = std::chrono::steady_clock::now();
+        if (!delayedHandoffSource.InjectMediaFrameForTest(
+                makeAxentFrame(0x3403, 2, 3'000'000, true, 71)) ||
+            !delayedHandoffSource.InjectMediaFrameForTest(
+                makeAxentAudioFrame(0x3401, 1, 2'900'000, 71)) ||
+            !delayedHandoffSource.WaitForConsumedFramesForTest(3, 250ms)) {
+            releaseTeardown();
+            delayedHandoffSource.Shutdown();
+            return fail("media dispatch must continue while AirPlay teardown is blocked");
+        }
+        const auto dispatchElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - dispatchStart).count();
+        if (dispatchElapsed >= 500) {
+            releaseTeardown();
+            delayedHandoffSource.Shutdown();
+            return fail("media dispatch should not wait for the AirPlay teardown worker");
+        }
+        releaseTeardown();
+        if (!waitForActiveSource(
+                delayedHandoffCoordinator, CastSource::Hid, 2000ms) ||
+            !waitForPayloadCount(delayedPayloadMutex, delayedPayloads, 1, 2000ms)) {
+            delayedHandoffSource.Shutdown();
+            return fail("delayed handoff should complete and replay retained IDRs");
+        }
+        const auto delayedFlow = delayedHandoffSource.FlowControlState();
+        if (delayedAirPlayStops.load() != 1 ||
+            delayedFlow.value("handoffLatestVideoCursor", std::uint64_t{0}) < 3'000'000ULL ||
+            delayedFlow.value("handoffBoundaryCursor", std::uint64_t{0}) < 3'000'000ULL ||
+            delayedFlow.value("handoffDroppedAudioAu", std::uint64_t{0}) < 1 ||
+            delayedFlow.value("mediaDispatchLockMaxWaitMs", std::uint64_t{0}) >= 500) {
+            delayedHandoffSource.Shutdown();
+            return fail("handoff boundary must follow the live cursor and shed old audio");
+        }
+        delayedHandoffSource.Shutdown();
     }
 
     CastSourceCoordinator recoveryCoordinator;
@@ -1746,6 +1982,18 @@ int main()
         !waitForActiveSource(hotplugCoordinator, CastSource::Hid, 1000ms)) {
         return fail("hotplug teardown source should activate an audio/video HID product session");
     }
+    // A boundary/handoff can legitimately drain the first audio AU after the
+    // video branch becomes active.  Do not make the teardown precondition
+    // depend on that AU surviving the boundary: wait for both lifecycle
+    // streams, then submit one fresh live AU if audio is still absent.
+    if (!waitForActiveStreams(hotplugSource, 2, 250ms)) {
+        if (!hotplugSource.InjectMediaFrameForTest(
+                makeAxentAudioFrame(0x3201, 2, 2000, 51)) ||
+            !hotplugSource.WaitForConsumedFramesForTest(3, 1000ms) ||
+            !waitForActiveStreams(hotplugSource, 2, 1000ms)) {
+            return fail("hotplug teardown precondition should recover a live audio AU after boundary draining");
+        }
+    }
     const auto hotplugActiveStatus = hotplugSource.StatusSnapshot(false);
     if (hotplugActiveStatus.at("session").at("activeStreams") != 2) {
         return fail("hotplug teardown precondition should expose two active product streams");
@@ -1822,12 +2070,36 @@ int main()
         !interleavedSource.WaitForConsumedFramesForTest(2, 1000ms)) {
         return fail("interleaved lifecycle source should deliver its initial audio and video");
     }
-    if (interleavedCoordinator.ActiveSource() != CastSource::Hid) {
+    if (!waitForActiveSource(interleavedCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(interleavedPayloadMutex, interleavedPayloads, 1, 1000ms)) {
         return fail("interleaved lifecycle source should activate HID before replacement");
     }
+    // The first audio AU may arrive while the asynchronous boundary is still
+    // draining.  It is intentionally discarded in that case; submit one
+    // fresh live AU only when the replayed video has no audio partner yet.
+    if (!payloadsContainKind(
+            interleavedPayloadMutex,
+            interleavedPayloads,
+            nearcast::media::EncodedMediaKind::Audio)) {
+        if (!interleavedSource.InjectMediaFrameForTest(
+                makeAxentAudioFrame(0x3101, 2, 2000, 31)) ||
+            !interleavedSource.WaitForConsumedFramesForTest(3, 1000ms) ||
+            !waitForPayloadCount(interleavedPayloadMutex, interleavedPayloads, 2, 1000ms)) {
+            return fail("interleaved lifecycle source should recover a live audio AU after handoff draining");
+        }
+    }
+    const bool initialVideoDelivered = payloadsContainKind(
+        interleavedPayloadMutex,
+        interleavedPayloads,
+        nearcast::media::EncodedMediaKind::Video);
+    const bool initialAudioDelivered = payloadsContainKind(
+        interleavedPayloadMutex,
+        interleavedPayloads,
+        nearcast::media::EncodedMediaKind::Audio);
     {
         std::lock_guard<std::mutex> lock(interleavedPayloadMutex);
-        if (interleavedPayloads.size() != 2) {
+        if (interleavedPayloads.size() != 2 ||
+            !initialVideoDelivered || !initialAudioDelivered) {
             return fail("interleaved lifecycle source should deliver both initial streams");
         }
     }
@@ -1924,7 +2196,9 @@ int main()
         !arbitrationSource.WaitForConsumedFramesForTest(1, 1000ms)) {
         return fail("first HID stream should be consumed for arbitration");
     }
-    if (sourceCoordinator.ActiveSource() != CastSource::Hid || airPlayStops.load() != 1) {
+    if (!waitForActiveSource(sourceCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(arbitrationPayloadMutex, arbitrationPayloads, 1, 1000ms) ||
+        airPlayStops.load() != 1) {
         return fail("new HID stream should preempt the active AirPlay session");
     }
     if (!sourceCoordinator.RequestActivate(CastSource::AirPlay, L"test AirPlay preempt")) {
@@ -1962,6 +2236,10 @@ int main()
     if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2001, 2, 33333)) ||
         !arbitrationSource.WaitForConsumedFramesForTest(4, 1000ms)) {
         return fail("same-ID reset keyframe should reach arbitration");
+    }
+    if (!waitForActiveSource(sourceCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(arbitrationPayloadMutex, arbitrationPayloads, 2, 1000ms)) {
+        return fail("same-ID reset handoff should replay its retained keyframe");
     }
     {
         std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
@@ -2005,6 +2283,10 @@ int main()
         !arbitrationSource.WaitForConsumedFramesForTest(7, 1000ms)) {
         return fail("same-ID keyframe after a media gap should reach arbitration");
     }
+    if (!waitForActiveSource(sourceCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(arbitrationPayloadMutex, arbitrationPayloads, 3, 1000ms)) {
+        return fail("same-ID media-gap handoff should replay its retained keyframe");
+    }
     {
         std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
         if (arbitrationPayloads.size() != 3) {
@@ -2024,9 +2306,15 @@ int main()
     }
     {
         std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
-        if (arbitrationPayloads.size() != 4) {
-            return fail("replacement HID stream ID should resume media");
+        if (arbitrationPayloads.size() != 3) {
+            return fail("replacement HID non-keyframe must wait for a safe keyframe");
         }
+    }
+    if (!arbitrationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x2002, 2, 6333, true)) ||
+        !arbitrationSource.WaitForConsumedFramesForTest(9, 1000ms) ||
+        !waitForPayloadCount(arbitrationPayloadMutex, arbitrationPayloads, 4, 1000ms)) {
+        return fail("replacement HID stream ID keyframe should resume media after handoff");
     }
     if (sourceCoordinator.ActiveSource() != CastSource::Hid || airPlayStops.load() != 4 ||
         arbitrationSource.FlowControlState().at("productStopLatched") != false) {
@@ -2441,6 +2729,10 @@ int main()
     if (!relaySource.WaitForConsumedFramesForTest(1, 1000ms)) {
         return fail("relay mode should consume the injected frame");
     }
+    if (!waitForActiveSource(relayCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(relayPayloadMutex, relayPayloads, 1, 1000ms)) {
+        return fail("relay mode handoff should replay the initial keyframe");
+    }
     {
         std::lock_guard<std::mutex> lock(relayPayloadMutex);
         if (relayPayloads.size() != 1) {
@@ -2555,7 +2847,8 @@ int main()
     if (!relaySource.InjectMediaFrameForTest(
             makeAxentFrame(0x1003, 1, 6000, true, 71)) ||
         !relaySource.WaitForConsumedFramesForTest(5, 1000ms) ||
-        !waitForActiveSource(relayCoordinator, CastSource::Hid, 1000ms)) {
+        !waitForActiveSource(relayCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(relayPayloadMutex, relayPayloads, 3, 1000ms)) {
         return fail("different-ID relay first keyframe should reactivate HID");
     }
     {

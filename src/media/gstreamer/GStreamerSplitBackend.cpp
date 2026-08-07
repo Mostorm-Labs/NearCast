@@ -375,9 +375,28 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
     void setFps(std::uint32_t fps);
     void setAudioDelay(std::uint32_t delayMs);
     void resetAudio(std::uint32_t streamId, std::string_view reason);
+    void beginBoundary(std::uint64_t boundaryEpoch,
+                       std::string_view reason,
+                       std::uint64_t cursorUs);
+    void resetVideoBranch(std::uint64_t boundaryEpoch);
+    void resetAudioBranch(std::uint64_t boundaryEpoch);
+    void completeBoundary(std::uint64_t boundaryEpoch);
 
-    void markFatal(std::string reason, const EncodedStreamKey& key)
+    void markFatal(
+        std::string reason,
+        const EncodedStreamKey& key,
+        std::uint64_t expectedSessionSerial = 0,
+        std::uint64_t expectedHandoffEpoch = 0)
     {
+        std::lock_guard<std::mutex> fenceLock(fatalFenceMutex);
+        if ((expectedSessionSerial != 0 || expectedHandoffEpoch != 0) &&
+            !hidGstFenceMatches(
+                expectedSessionSerial,
+                expectedHandoffEpoch,
+                sessionSerial.load(std::memory_order_acquire),
+                handoffEpoch.load(std::memory_order_acquire))) {
+            return;
+        }
         bool expected = false;
         if (!fatal.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
             return;
@@ -387,8 +406,10 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
             std::lock_guard<std::mutex> lock(stateMutex);
             failure = reason;
         }
-        enqueueEvent(BackendEventKind::Error, key, 0, 0, std::move(reason), 0,
-                     std::chrono::steady_clock::now());
+        enqueueEvent(
+            BackendEventKind::Error, key, 0, 0, std::move(reason), 0,
+            std::chrono::steady_clock::now(), expectedSessionSerial,
+            expectedHandoffEpoch);
     }
 
     void enqueueEvent(
@@ -398,11 +419,19 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
         std::uint64_t queueAgeMs,
         std::string reason,
         std::uint64_t recoveryToken,
-        std::chrono::steady_clock::time_point observedAt)
+        std::chrono::steady_clock::time_point observedAt,
+        std::uint64_t eventSessionSerial = 0,
+        std::uint64_t eventHandoffEpoch = 0)
     {
         BackendEvent event;
         event.kind = kind;
         event.pipelineEpoch = epoch;
+        event.handoffEpoch = eventHandoffEpoch != 0
+            ? eventHandoffEpoch
+            : handoffEpoch.load(std::memory_order_acquire);
+        event.sessionSerial = eventSessionSerial != 0
+            ? eventSessionSerial
+            : sessionSerial.load(std::memory_order_acquire);
         event.streamKey = key;
         event.generation = key.generation;
         event.recoveryToken = recoveryToken;
@@ -429,6 +458,16 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
                 queued = std::move(events.front());
                 events.pop_front();
             }
+            // The event may have waited in the dispatcher while a boundary
+            // advanced either fence.  Equality (rather than a monotonic
+            // greater-than check) is required: an old event must never be
+            // allowed to bootstrap or advance the replacement session.
+            if (!hidGstFenceMatches(
+                    queued.event.sessionSerial, queued.event.handoffEpoch,
+                    sessionSerial.load(std::memory_order_acquire),
+                    handoffEpoch.load(std::memory_order_acquire))) {
+                continue;
+            }
             if (options.eventCallback) options.eventCallback(std::move(queued.event));
         }
     }
@@ -443,22 +482,36 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
 
     AvBackendOptions options;
     std::uint64_t epoch = 0;
-    // A/V branches share the same GstSystemClock, but each branch anchors its
-    // first accepted device cursor independently. This prevents an audio AU
-    // that arrives first after takeover from becoming the video timeline
-    // anchor (and vice versa) while retaining a common wall-clock domain.
-    HidGstSessionClock videoSessionClock{300};
-    HidGstSessionClock audioSessionClock{300};
+    // A/V branches share the same GstSystemClock and a read-only session phase
+    // map. Each branch still owns its pipeline base-time, queue and recovery;
+    // only the device-cursor -> absolute-clock mapping is shared.
+    // Sole session-level device-cursor -> GstSystemClock mapper.  Branches
+    // keep their own anchor/recovery state, but never recreate this mapping.
+    HidGstSessionClock sessionPhaseClock{300};
     std::atomic<std::uint64_t> latestVideoCursorUs{0};
     std::atomic<std::uint64_t> latestVideoTickNs{0};
     std::atomic<std::uint64_t> latestVideoSessionSerial{0};
     std::atomic<std::uint64_t> sessionSerial{1};
+    std::atomic<std::uint64_t> handoffEpoch{1};
+    std::atomic<std::uint64_t> lastProductBoundaryEpoch{0};
     std::atomic<bool> runningFlag{false};
     std::atomic<bool> fatal{false};
     mutable std::mutex stateMutex;
+    // Serialize lifecycle transitions as one A/V operation. Submit remains
+    // independent; renderer-side fence checks reject an AU racing a reset.
+    mutable std::mutex lifecycleMutex;
+    // Fatal callbacks run on private Gst control threads, so they must not
+    // take lifecycleMutex (stop() holds it while joining those threads).
+    // This mutex serializes the fatal fence check/CAS with fence mutations.
+    mutable std::mutex fatalFenceMutex;
     std::optional<EncodedStreamKey> videoKey;
     std::optional<EncodedStreamKey> audioKey;
     std::string currentSession;
+    // beginBoundary already creates the replacement session fence and queues
+    // both branch resets. The first Open after that boundary must attach to
+    // the existing fence instead of treating the temporarily empty key set as
+    // another session and resetting both pipelines a second time.
+    std::uint64_t boundaryOpenSerial = 0;
     std::string failure;
 
     mutable std::mutex eventMutex;
@@ -466,6 +519,52 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
     std::deque<QueuedEvent> events;
     bool eventStop = true;
     std::thread eventThread;
+
+    void resetSessionPhase(std::uint32_t delayMs, std::uint64_t serial)
+    {
+        sessionPhaseClock.reset(delayMs, serial);
+    }
+
+ #if NEARCAST_ENABLE_HID_GSTREAMER
+    bool ensureSessionPhase(
+        std::uint64_t sourceUs,
+        std::uint64_t expectedSessionSerial,
+        std::uint64_t expectedHandoffEpoch)
+    {
+        if (sharedClock == nullptr || expectedSessionSerial == 0 ||
+            expectedHandoffEpoch == 0) {
+            return false;
+        }
+        const auto currentSerial = sessionSerial.load(std::memory_order_acquire);
+        const auto currentHandoff = handoffEpoch.load(std::memory_order_acquire);
+        if (!hidGstFenceMatches(
+                expectedSessionSerial, expectedHandoffEpoch,
+                currentSerial, currentHandoff)) {
+            return false;
+        }
+        // An already anchored mapper still belongs to one specific product
+        // session.  Do not accept a branch admission that races a reset and
+        // happens to observe the replacement mapper as already anchored.
+        if (sessionPhaseClock.anchored() &&
+            sessionPhaseClock.sessionSerial() != expectedSessionSerial) {
+            return false;
+        }
+        if (sessionPhaseClock.anchored()) {
+            return hidGstFenceMatches(
+                expectedSessionSerial, expectedHandoffEpoch,
+                sessionSerial.load(std::memory_order_acquire),
+                handoffEpoch.load(std::memory_order_acquire));
+        }
+        const auto now = gst_clock_get_time(sharedClock);
+        const auto absolute = sessionPhaseClock.absoluteTargetNs(
+            sourceUs, now, expectedSessionSerial);
+        if (absolute == HidGstSessionClock::kNoTime) return false;
+        return hidGstFenceMatches(
+            expectedSessionSerial, expectedHandoffEpoch,
+            sessionSerial.load(std::memory_order_acquire),
+            handoffEpoch.load(std::memory_order_acquire));
+    }
+ #endif
 
 #if NEARCAST_ENABLE_HID_GSTREAMER
     GstClock* sharedClock = nullptr;
@@ -478,7 +577,9 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
 
 struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
     : std::enable_shared_from_this<GStreamerAvBackend::Impl::HidGstVideoRenderer> {
-    enum class ControlKind { SessionReset, Open, Close, SetFps };
+    enum class ControlKind {
+        SessionReset, BoundaryReset, Open, Close, SetFps
+    };
     struct Control {
         ControlKind kind = ControlKind::Open;
         EncodedMediaDescriptor descriptor;
@@ -486,14 +587,20 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
         std::string sessionId;
         std::uint32_t value = 0;
         std::uint64_t sessionSerial = 0;
+        std::uint64_t handoffEpoch = 0;
+        std::uint64_t boundaryEpoch = 0;
+        std::string reason;
     };
     struct Submission {
         EncodedMediaChunk chunk;
         std::uint64_t enqueuedTickNs = 0;
         std::uint64_t sessionSerial = 0;
+        std::uint64_t handoffEpoch = 0;
     };
     struct CorrelationSlot {
         std::atomic<std::uint64_t> pts{GST_CLOCK_TIME_NONE};
+        std::atomic<std::uint64_t> sessionSerial{0};
+        std::atomic<std::uint64_t> handoffEpoch{0};
         std::atomic<std::uint64_t> session{0};
         std::atomic<std::uint64_t> generation{0};
         std::atomic<std::uint64_t> streamId{0};
@@ -504,6 +611,8 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
     };
     struct PresentSlot {
         std::atomic<std::uint64_t> sequence{0};
+        std::atomic<std::uint64_t> sessionSerial{0};
+        std::atomic<std::uint64_t> handoffEpoch{0};
         std::atomic<std::uint64_t> session{0};
         std::atomic<std::uint64_t> generation{0};
         std::atomic<std::uint64_t> streamId{0};
@@ -559,15 +668,40 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
     void resetSession(std::string sessionId)
     {
         std::lock_guard<std::mutex> lock(queueMutex);
+        const auto serial = owner->sessionSerial.load(std::memory_order_acquire);
+        const auto handoff = owner->handoffEpoch.load(std::memory_order_acquire);
+        purgeStaleLifecycleControlsLocked(serial, handoff);
         Control control;
         control.kind = ControlKind::SessionReset;
         control.sessionId = std::move(sessionId);
-        control.sessionSerial = owner->sessionSerial.load(std::memory_order_acquire);
+        control.sessionSerial = serial;
+        control.handoffEpoch = handoff;
         controls.push_back(std::move(control));
         submissions.clear();
         queuedBytes = 0;
         admissionKey.reset();
         admissionSessionSerial = 0;
+        admissionHandoffEpoch = 0;
+        queueCv.notify_one();
+    }
+
+    void boundaryReset(std::uint64_t boundaryEpoch, std::uint64_t serial,
+                       std::string reason)
+    {
+        std::lock_guard<std::mutex> lock(queueMutex);
+        const auto handoff = owner->handoffEpoch.load(std::memory_order_acquire);
+        purgeStaleLifecycleControlsLocked(serial, handoff);
+        submissions.clear();
+        queuedBytes = 0;
+        admissionSessionSerial = serial;
+        admissionHandoffEpoch = handoff;
+        Control control;
+        control.kind = ControlKind::BoundaryReset;
+        control.boundaryEpoch = boundaryEpoch;
+        control.sessionSerial = serial;
+        control.handoffEpoch = admissionHandoffEpoch;
+        control.reason = std::move(reason);
+        controls.push_front(std::move(control));
         queueCv.notify_one();
     }
 
@@ -576,6 +710,7 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
         std::lock_guard<std::mutex> lock(queueMutex);
         admissionKey = descriptor.key;
         admissionSessionSerial = owner->sessionSerial.load(std::memory_order_acquire);
+        admissionHandoffEpoch = owner->handoffEpoch.load(std::memory_order_acquire);
         submissions.erase(
             std::remove_if(submissions.begin(), submissions.end(),
                 [&descriptor](const Submission& item) {
@@ -587,6 +722,7 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
         control.kind = ControlKind::Open;
         control.descriptor = descriptor;
         control.sessionSerial = admissionSessionSerial;
+        control.handoffEpoch = admissionHandoffEpoch;
         controls.push_back(std::move(control));
         queueCv.notify_one();
     }
@@ -594,8 +730,11 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
     void close(const EncodedStreamKey& key)
     {
         std::lock_guard<std::mutex> lock(queueMutex);
+        const auto serial = owner->sessionSerial.load(std::memory_order_acquire);
+        const auto handoff = owner->handoffEpoch.load(std::memory_order_acquire);
         if (admissionKey.has_value() && sameKey(*admissionKey, key)) admissionKey.reset();
         admissionSessionSerial = 0;
+        admissionHandoffEpoch = 0;
         for (auto it = submissions.begin(); it != submissions.end();) {
             if (sameKey(it->chunk.key, key)) {
                 queuedBytes -= std::min<std::uint64_t>(queuedBytes, it->chunk.data.size());
@@ -607,6 +746,8 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
         Control control;
         control.kind = ControlKind::Close;
         control.key = key;
+        control.sessionSerial = serial;
+        control.handoffEpoch = handoff;
         controls.push_back(std::move(control));
         queueCv.notify_one();
     }
@@ -619,6 +760,20 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
             return SubmitResult::Stale;
         }
         if (chunk.data.empty()) return SubmitResult::Rejected;
+        // Anchor the shared phase map only after this branch has admitted the
+        // complete stream/fence.  An old callback must not seed a replacement
+        // session's clock before the renderer can reject it.
+        if (!hidGstFenceMatches(
+                admissionSessionSerial, admissionHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) {
+            return SubmitResult::Stale;
+        }
+        if (!owner->ensureSessionPhase(
+                sourceTimestampUs(chunk), admissionSessionSerial,
+                admissionHandoffEpoch)) {
+            return SubmitResult::Stale;
+        }
         const auto bytes = static_cast<std::uint64_t>(chunk.data.size());
         if (hidGstBranchQueueWouldBlock(
                 submissions.size(), queuedBytes, bytes,
@@ -626,7 +781,8 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
             backpressure.fetch_add(1, std::memory_order_relaxed);
             return SubmitResult::WouldBlock;
         }
-        submissions.push_back(Submission{chunk, steadyTickNs(), admissionSessionSerial});
+        submissions.push_back(Submission{
+            chunk, steadyTickNs(), admissionSessionSerial, admissionHandoffEpoch});
         queuedBytes += bytes;
         input.fetch_add(1, std::memory_order_relaxed);
         if (hasFlag(chunk.flags, EncodedMediaChunkFlag::KeyFrame)) {
@@ -642,6 +798,7 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
         Control control;
         control.kind = ControlKind::SetFps;
         control.value = fps;
+        control.handoffEpoch = owner->handoffEpoch.load(std::memory_order_acquire);
         controls.push_back(std::move(control));
         queueCv.notify_one();
     }
@@ -705,6 +862,36 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
     }
 
 private:
+    static bool isGlobalControl(ControlKind kind)
+    {
+        return kind == ControlKind::SetFps;
+    }
+
+    void purgeStaleLifecycleControlsLocked(
+        std::uint64_t serial, std::uint64_t handoff)
+    {
+        controls.erase(
+            std::remove_if(controls.begin(), controls.end(),
+                [serial, handoff](const Control& control) {
+                    if (isGlobalControl(control.kind)) return false;
+                    return !hidGstFenceMatches(
+                        control.sessionSerial, control.handoffEpoch,
+                        serial, handoff);
+                }),
+            controls.end());
+    }
+
+    bool controlMayRun(const Control& control) const
+    {
+        const auto serial = owner->sessionSerial.load(std::memory_order_acquire);
+        const auto handoff = owner->handoffEpoch.load(std::memory_order_acquire);
+        return hidGstControlMayRun(
+            isGlobalControl(control.kind)
+                ? HidGstControlScope::Global
+                : HidGstControlScope::Lifecycle,
+            control.sessionSerial, control.handoffEpoch, serial, handoff);
+    }
+
     bool makeElement(GstElement*& target, const char* factory, const char* name)
     {
         target = gst_element_factory_make(factory, name);
@@ -963,7 +1150,9 @@ private:
                     queueCv.wait_for(lock, std::chrono::milliseconds(3));
                 }
             }
-            if (haveControl) process(control);
+            if (haveControl && controlMayRun(control)) {
+                process(control);
+            }
             if (haveSubmission) push(std::move(submission));
         }
         destroyPipeline();
@@ -1035,37 +1224,104 @@ private:
 
     void process(const Control& control)
     {
+        // A Gst state transition can block for several seconds.  Recheck the
+        // fence after every such transition before publishing applied state
+        // or escalating an error; a newer boundary must win even when an old
+        // control was already dequeued.
+        if (!controlMayRun(control)) return;
         switch (control.kind) {
         case ControlKind::SessionReset:
+        {
+            const auto previousKey = appliedKey;
+            const auto previousSessionSerial = appliedSessionSerial;
+            const auto previousHandoffEpoch = appliedHandoffEpoch;
+            const auto previousStreamResetRequired = streamResetRequired;
             appliedKey.reset();
             appliedSessionSerial = 0;
+            appliedHandoffEpoch = 0;
             if (!resetPipelineForStreamBoundary()) {
-                owner->markFatal("video-pipeline-session-reset-failed", EncodedStreamKey{});
+                if (!controlMayRun(control)) {
+                    appliedKey = previousKey;
+                    appliedSessionSerial = previousSessionSerial;
+                    appliedHandoffEpoch = previousHandoffEpoch;
+                    streamResetRequired = previousStreamResetRequired;
+                    return;
+                }
+                owner->markFatal(
+                    "video-pipeline-session-reset-failed", EncodedStreamKey{},
+                    control.sessionSerial, control.handoffEpoch);
+                return;
+            }
+            if (!controlMayRun(control)) {
+                appliedKey = previousKey;
+                appliedSessionSerial = previousSessionSerial;
+                appliedHandoffEpoch = previousHandoffEpoch;
+                streamResetRequired = previousStreamResetRequired;
                 return;
             }
             streamResetRequired = false;
             flush();
             clearTimeline();
+            appliedSessionSerial = control.sessionSerial;
+            appliedHandoffEpoch = control.handoffEpoch;
+            break;
+        }
+        case ControlKind::BoundaryReset:
+            if (!resetPipelineForStreamBoundary()) {
+                if (!controlMayRun(control)) return;
+                owner->markFatal("video-pipeline-boundary-reset-failed",
+                                 appliedKey.value_or(EncodedStreamKey{}),
+                                 control.sessionSerial, control.handoffEpoch);
+                return;
+            }
+            if (!controlMayRun(control)) return;
+            flush();
+            clearTimeline();
+            appliedSessionSerial = control.sessionSerial;
+            appliedHandoffEpoch = control.handoffEpoch;
+            streamResetRequired = false;
+            owner->log("HID GStreamer video boundary epoch=" +
+                std::to_string(control.boundaryEpoch) + " reason=" +
+                control.reason);
             break;
         case ControlKind::Open:
             if (streamResetRequired) {
                 if (!resetPipelineForStreamBoundary()) {
-                    owner->markFatal("video-pipeline-stream-reset-failed", control.descriptor.key);
+                    if (!controlMayRun(control)) {
+                        streamResetRequired = true;
+                        return;
+                    }
+                    owner->markFatal(
+                        "video-pipeline-stream-reset-failed", control.descriptor.key,
+                        control.sessionSerial, control.handoffEpoch);
                     return;
                 }
+                if (!controlMayRun(control)) return;
                 streamResetRequired = false;
             }
+            if (!controlMayRun(control)) return;
             flush();
             clearTimeline();
             appliedKey = control.descriptor.key;
             appliedSessionSerial = control.sessionSerial;
+            appliedHandoffEpoch = control.handoffEpoch;
             descriptor = control.descriptor;
-            applyCaps(control.descriptor);
+            if (!applyCaps(
+                    control.descriptor, control.sessionSerial,
+                    control.handoffEpoch)) {
+                streamResetRequired = true;
+                return;
+            }
+            if (!controlMayRun(control)) {
+                streamResetRequired = true;
+                return;
+            }
             break;
         case ControlKind::Close:
             if (appliedKey.has_value() && sameKey(*appliedKey, control.key)) {
                 appliedKey.reset();
                 appliedSessionSerial = 0;
+                appliedHandoffEpoch = 0;
                 streamResetRequired = true;
                 flush();
                 clearTimeline();
@@ -1077,8 +1333,19 @@ private:
         }
     }
 
-    void applyCaps(const EncodedMediaDescriptor& value)
+    bool applyCaps(
+        const EncodedMediaDescriptor& value,
+        std::uint64_t expectedSessionSerial = 0,
+        std::uint64_t expectedHandoffEpoch = 0)
     {
+        const auto fenceIsCurrent = [this, expectedSessionSerial,
+                                     expectedHandoffEpoch]() {
+            return hidGstFenceMatches(
+                expectedSessionSerial, expectedHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire));
+        };
+        if (appsrc == nullptr || !fenceIsCurrent()) return false;
         GstCaps* caps = gst_caps_new_simple(
             "video/x-h264",
             "stream-format", G_TYPE_STRING, "byte-stream",
@@ -1091,6 +1358,7 @@ private:
         }
         gst_app_src_set_caps(GST_APP_SRC(appsrc), caps);
         gst_caps_unref(caps);
+        return fenceIsCurrent();
     }
 
     void applyFps(std::uint32_t fps)
@@ -1112,6 +1380,9 @@ private:
     void clearTimeline()
     {
         forwardGapPending = false;
+        branchAnchorValid = false;
+        branchAnchorCursorUs = 0;
+        branchAnchorTargetNs = 0;
         lastSourceValid = false;
         previousSourceUs = 0;
         previousPts = GST_CLOCK_TIME_NONE;
@@ -1155,6 +1426,10 @@ private:
         if (!appliedKey.has_value() || !sameKey(*appliedKey, submission.chunk.key) ||
             submission.sessionSerial == 0 ||
             submission.sessionSerial != appliedSessionSerial ||
+            submission.handoffEpoch == 0 ||
+            submission.handoffEpoch != appliedHandoffEpoch ||
+            submission.handoffEpoch != owner->handoffEpoch.load(
+                std::memory_order_acquire) ||
             submission.sessionSerial != owner->sessionSerial.load(
                 std::memory_order_acquire)) return;
         const auto sourceUs = sourceTimestampUs(submission.chunk);
@@ -1169,9 +1444,11 @@ private:
         const bool safeReanchor = keyframe &&
             hasFlag(submission.chunk.flags, EncodedMediaChunkFlag::EndOfFrame) &&
             hasFlag(submission.chunk.flags, EncodedMediaChunkFlag::Discontinuity);
-        if (lastSourceValid && owner->videoSessionClock.fatalRegression(
+        if (lastSourceValid && owner->sessionPhaseClock.fatalRegression(
                 previousSourceUs, sourceUs)) {
-            owner->markFatal("video-device-clock-domain-violation", submission.chunk.key);
+            owner->markFatal(
+                "video-device-clock-domain-violation", submission.chunk.key,
+                submission.sessionSerial, submission.handoffEpoch);
             return;
         }
         if (lastSourceValid && hidGstVideoForwardGap(previousSourceUs, sourceUs)) {
@@ -1196,6 +1473,13 @@ private:
                 return;
             }
 
+            if (!hidGstFenceMatches(
+                    submission.sessionSerial, submission.handoffEpoch,
+                    owner->sessionSerial.load(std::memory_order_acquire),
+                    owner->handoffEpoch.load(std::memory_order_acquire))) {
+                return;
+            }
+
             // Re-anchor only the video branch. Audio's sample-count timeline,
             // PLL and pipeline remain untouched, as does the HID session.
             const bool sourceGapReanchor = forwardGapPending;
@@ -1205,9 +1489,11 @@ private:
             const auto reanchorDelayMs = sourceGapReanchor
                 ? std::min<std::uint32_t>(owner->options.playoutDelayMs, 2000)
                 : 0U;
-            owner->videoSessionClock.reset(reanchorDelayMs, serial);
-            owner->videoSessionClock.absoluteTargetNs(
-                sourceUs, gst_clock_get_time(owner->sharedClock), serial);
+            const auto now = gst_clock_get_time(owner->sharedClock);
+            branchAnchorCursorUs = sourceUs;
+            branchAnchorTargetNs = now +
+                static_cast<std::uint64_t>(reanchorDelayMs) * GST_MSECOND;
+            branchAnchorValid = true;
             owner->log(
                 "HID GStreamer video-only re-anchor on safe IDR cursor=" +
                 std::to_string(sourceUs) + " dropped=" +
@@ -1217,11 +1503,18 @@ private:
         }
         const auto duration = durationFor(sourceUs);
         const auto nowClock = gst_clock_get_time(owner->sharedClock);
-        const auto absolute = owner->videoSessionClock.absoluteTargetNs(
-            sourceUs, nowClock, submission.sessionSerial);
+        const auto absolute = branchAnchorValid
+            ? (sourceUs >= branchAnchorCursorUs
+                ? branchAnchorTargetNs +
+                    (sourceUs - branchAnchorCursorUs) * 1000ULL
+                : branchAnchorTargetNs)
+            : owner->sessionPhaseClock.absoluteTargetNs(
+                sourceUs, nowClock, submission.sessionSerial);
         if (absolute == HidGstSessionClock::kNoTime ||
-            submission.sessionSerial != owner->sessionSerial.load(
-                std::memory_order_acquire)) return;
+            !hidGstFenceMatches(
+                submission.sessionSerial, submission.handoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) return;
         const auto baseTime = gst_element_get_base_time(pipeline);
         auto pts = static_cast<GstClockTime>(
             HidGstSessionClock::branchPtsNs(absolute, baseTime));
@@ -1232,7 +1525,9 @@ private:
         GstBuffer* buffer = gst_buffer_new_allocate(
             nullptr, submission.chunk.data.size(), nullptr);
         if (buffer == nullptr) {
-            owner->markFatal("video-buffer-allocation-failed", submission.chunk.key);
+            owner->markFatal(
+                "video-buffer-allocation-failed", submission.chunk.key,
+                submission.sessionSerial, submission.handoffEpoch);
             return;
         }
         gst_buffer_fill(buffer, 0, submission.chunk.data.data(), submission.chunk.data.size());
@@ -1248,14 +1543,31 @@ private:
             hasFlag(submission.chunk.flags, EncodedMediaChunkFlag::Discontinuity)) {
             GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DISCONT);
         }
+        // The owner fence may advance while the AU is being timestamped or
+        // copied.  Never hand an old-epoch buffer to the replacement appsrc.
+        if (!hidGstFenceMatches(
+                submission.sessionSerial, submission.handoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) {
+            gst_buffer_unref(buffer);
+            return;
+        }
         rememberCorrelation(submission, pts, keyframe);
+        if (!hidGstFenceMatches(
+                submission.sessionSerial, submission.handoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) {
+            gst_buffer_unref(buffer);
+            return;
+        }
         const auto flow = gst_app_src_push_buffer(GST_APP_SRC(appsrc), buffer);
         if (flow != GST_FLOW_OK) {
             if (!stopping) {
                 owner->markFatal(
                     "video-appsrc-flow-error:" +
                         std::to_string(static_cast<int>(flow)),
-                    submission.chunk.key);
+                    submission.chunk.key, submission.sessionSerial,
+                    submission.handoffEpoch);
             }
             return;
         }
@@ -1279,6 +1591,8 @@ private:
     {
         auto& slot = correlations[correlationWrite++ % kCorrelationSlots];
         slot.pts.store(GST_CLOCK_TIME_NONE, std::memory_order_release);
+        slot.sessionSerial.store(submission.sessionSerial, std::memory_order_relaxed);
+        slot.handoffEpoch.store(submission.handoffEpoch, std::memory_order_relaxed);
         slot.session.store(sessionHash(submission.chunk.key), std::memory_order_relaxed);
         slot.generation.store(submission.chunk.key.generation, std::memory_order_relaxed);
         slot.streamId.store(submission.chunk.key.streamId, std::memory_order_relaxed);
@@ -1325,6 +1639,12 @@ private:
                     1, std::memory_order_relaxed);
                 auto& event = self->decodedEvents[sequence % kCorrelationSlots];
                 event.sequence.store(0, std::memory_order_relaxed);
+                event.sessionSerial.store(
+                    correlation->sessionSerial.load(std::memory_order_relaxed),
+                    std::memory_order_relaxed);
+                event.handoffEpoch.store(
+                    correlation->handoffEpoch.load(std::memory_order_relaxed),
+                    std::memory_order_relaxed);
                 event.session.store(
                     correlation->session.load(std::memory_order_relaxed),
                     std::memory_order_relaxed);
@@ -1372,6 +1692,12 @@ private:
         const auto sequence = self->sinkWrite.fetch_add(1, std::memory_order_relaxed);
         auto& slot = self->sinkReady[sequence % kCorrelationSlots];
         slot.sequence.store(0, std::memory_order_relaxed);
+        slot.sessionSerial.store(
+            correlation->sessionSerial.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
+        slot.handoffEpoch.store(
+            correlation->handoffEpoch.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
         slot.session.store(correlation->session.load(std::memory_order_relaxed),
                            std::memory_order_relaxed);
         slot.generation.store(correlation->generation.load(std::memory_order_relaxed),
@@ -1412,6 +1738,12 @@ private:
         const auto eventSequence = self->eventWrite.fetch_add(1, std::memory_order_relaxed);
         auto& target = self->presentEvents[eventSequence % kCorrelationSlots];
         target.sequence.store(0, std::memory_order_relaxed);
+        target.sessionSerial.store(
+            source.sessionSerial.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
+        target.handoffEpoch.store(
+            source.handoffEpoch.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
         target.session.store(source.session.load(std::memory_order_relaxed),
                              std::memory_order_relaxed);
         target.generation.store(source.generation.load(std::memory_order_relaxed),
@@ -1457,6 +1789,11 @@ private:
                 std::memory_order_relaxed);
             if (key.has_value() && sessionHash(*key) ==
                     slot.session.load(std::memory_order_relaxed) &&
+                slot.sessionSerial.load(std::memory_order_relaxed) == appliedSessionSerial &&
+                slot.sessionSerial.load(std::memory_order_relaxed) ==
+                    owner->sessionSerial.load(std::memory_order_acquire) &&
+                slot.handoffEpoch.load(std::memory_order_relaxed) ==
+                    owner->handoffEpoch.load(std::memory_order_acquire) &&
                 key->generation == slot.generation.load(std::memory_order_relaxed) &&
                 key->streamId == slot.streamId.load(std::memory_order_relaxed)) {
                 const auto queueAgeMs = observedTick > submittedTick
@@ -1468,7 +1805,9 @@ private:
                     queueAgeMs,
                     {},
                     0,
-                    steadyTimeFromTick(observedTick));
+                    steadyTimeFromTick(observedTick),
+                    slot.sessionSerial.load(std::memory_order_relaxed),
+                    slot.handoffEpoch.load(std::memory_order_relaxed));
             } else {
                 correlationDropped.fetch_add(1, std::memory_order_relaxed);
             }
@@ -1495,6 +1834,11 @@ private:
             const auto submittedTick = slot.submittedTickNs.load(std::memory_order_relaxed);
             const auto decodedTick = slot.decodedTickNs.load(std::memory_order_relaxed);
             if (key.has_value() && sessionHash(*key) == slotSession &&
+                slot.sessionSerial.load(std::memory_order_relaxed) == appliedSessionSerial &&
+                slot.sessionSerial.load(std::memory_order_relaxed) ==
+                    owner->sessionSerial.load(std::memory_order_acquire) &&
+                slot.handoffEpoch.load(std::memory_order_relaxed) ==
+                    owner->handoffEpoch.load(std::memory_order_acquire) &&
                 key->generation == slotGeneration && key->streamId == slotStreamId) {
                 const auto queueAgeMs = observedTick > submittedTick
                     ? (observedTick - submittedTick) / 1'000'000ULL : 0;
@@ -1515,7 +1859,9 @@ private:
                     queueAgeMs,
                     {},
                     0,
-                    steadyTimeFromTick(observedTick));
+                    steadyTimeFromTick(observedTick),
+                    slot.sessionSerial.load(std::memory_order_relaxed),
+                    slot.handoffEpoch.load(std::memory_order_relaxed));
             } else {
                 correlationDropped.fetch_add(1, std::memory_order_relaxed);
             }
@@ -1526,13 +1872,41 @@ private:
     void pollBus()
     {
         if (bus == nullptr) return;
+        if (!hidGstFenceMatches(
+                appliedSessionSerial, appliedHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) {
+            while (GstMessage* stale = gst_bus_pop(bus)) {
+                gst_message_unref(stale);
+            }
+            return;
+        }
         while (GstMessage* message = gst_bus_pop(bus)) {
+            // A boundary can advance while gst_bus_pop() is returning a
+            // message. Recheck the complete fence immediately before acting
+            // on ERROR/QOS so an old bus message cannot terminate the new
+            // branch/session.
+            const bool current = hidGstFenceMatches(
+                appliedSessionSerial, appliedHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire));
+            if (!current) {
+                gst_message_unref(message);
+                continue;
+            }
             const auto type = GST_MESSAGE_TYPE(message);
             if (type == GST_MESSAGE_ERROR) {
                 const auto reason = "video-gstreamer-error:" + gstErrorText(message);
                 const auto key = appliedKey.value_or(EncodedStreamKey{});
+                const auto expectedSerial = appliedSessionSerial;
+                const auto expectedHandoff = appliedHandoffEpoch;
                 gst_message_unref(message);
-                owner->markFatal(reason, key);
+                if (hidGstFenceMatches(
+                        expectedSerial, expectedHandoff,
+                        owner->sessionSerial.load(std::memory_order_acquire),
+                        owner->handoffEpoch.load(std::memory_order_acquire))) {
+                    owner->markFatal(reason, key, expectedSerial, expectedHandoff);
+                }
                 return;
             }
             if (type == GST_MESSAGE_QOS) qos.fetch_add(1, std::memory_order_relaxed);
@@ -1577,9 +1951,17 @@ private:
             memoryType = caps.find("D3D11Memory") != std::string::npos
                 ? "D3D11Memory" : "system-memory";
             if (memoryType != "D3D11Memory") {
-                owner->markFatal(
-                    "video-decoder-did-not-negotiate-d3d11-memory",
-                    appliedKey.value_or(EncodedStreamKey{}));
+                const auto expectedSerial = appliedSessionSerial;
+                const auto expectedHandoff = appliedHandoffEpoch;
+                if (hidGstFenceMatches(
+                        expectedSerial, expectedHandoff,
+                        owner->sessionSerial.load(std::memory_order_acquire),
+                        owner->handoffEpoch.load(std::memory_order_acquire))) {
+                    owner->markFatal(
+                        "video-decoder-did-not-negotiate-d3d11-memory",
+                        appliedKey.value_or(EncodedStreamKey{}),
+                        expectedSerial, expectedHandoff);
+                }
             }
         }
     }
@@ -1641,6 +2023,8 @@ private:
     std::optional<EncodedStreamKey> appliedKey;
     std::uint64_t admissionSessionSerial = 0;
     std::uint64_t appliedSessionSerial = 0;
+    std::uint64_t admissionHandoffEpoch = 0;
+    std::uint64_t appliedHandoffEpoch = 0;
     bool streamResetRequired = false;
     std::optional<EncodedMediaDescriptor> descriptor;
     std::atomic<bool> stopping{true};
@@ -1678,6 +2062,9 @@ private:
     std::uint64_t eventRead = 0;
     bool lastSourceValid = false;
     bool forwardGapPending = false;
+    bool branchAnchorValid = false;
+    std::uint64_t branchAnchorCursorUs = 0;
+    std::uint64_t branchAnchorTargetNs = 0;
     std::uint64_t previousSourceUs = 0;
     GstClockTime previousPts = GST_CLOCK_TIME_NONE;
 
@@ -1737,7 +2124,7 @@ private:
 struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
     : std::enable_shared_from_this<GStreamerAvBackend::Impl::HidGstAudioRenderer> {
     enum class ControlKind {
-        SessionReset, Open, Close, SetMuted, SetDelay, Rephase, Recover
+        SessionReset, BoundaryReset, Open, Close, SetMuted, SetDelay, Rephase, Recover
     };
     struct Control {
         ControlKind kind = ControlKind::Open;
@@ -1749,11 +2136,14 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         bool flag = false;
         std::uint64_t recoveryToken = 0;
         std::uint64_t sessionSerial = 0;
+        std::uint64_t handoffEpoch = 0;
+        std::uint64_t boundaryEpoch = 0;
     };
     struct Submission {
         EncodedMediaChunk chunk;
         std::uint64_t enqueuedTickNs = 0;
         std::uint64_t sessionSerial = 0;
+        std::uint64_t handoffEpoch = 0;
     };
 
     explicit HidGstAudioRenderer(Impl* ownerIn) : owner(ownerIn) {}
@@ -1769,6 +2159,13 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
             startFailure.clear();
             requestedMuted = owner->options.startMuted;
             requestedDelayMs = owner->options.audioDelayMs;
+            // A renderer instance can be restarted after a fatal branch
+            // error.  Start a fresh diagnostic segment sequence for the new
+            // backend lifetime without touching any media queue.
+            audioSegmentId.store(0, std::memory_order_relaxed);
+            audioSegmentFirstCursorUs.store(0, std::memory_order_relaxed);
+            audioSegmentFirstSamples.store(0, std::memory_order_relaxed);
+            segmentAnchorPending = true;
         }
         auto self = shared_from_this();
         worker = std::thread([self = std::move(self)]() { self->threadMain(); });
@@ -1803,16 +2200,42 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
     void resetSession(std::string sessionId)
     {
         std::lock_guard<std::mutex> lock(queueMutex);
+        const auto serial = owner->sessionSerial.load(std::memory_order_acquire);
+        const auto handoff = owner->handoffEpoch.load(std::memory_order_acquire);
+        purgeStaleLifecycleControlsLocked(serial, handoff);
         Control control;
         control.kind = ControlKind::SessionReset;
         control.sessionId = std::move(sessionId);
-        control.sessionSerial = owner->sessionSerial.load(std::memory_order_acquire);
+        control.sessionSerial = serial;
+        control.handoffEpoch = handoff;
         controls.push_back(std::move(control));
         submissions.clear();
         queuedBytes = 0;
         feederQueueMs.store(0, std::memory_order_relaxed);
         admissionKey.reset();
         admissionSessionSerial = 0;
+        admissionHandoffEpoch = 0;
+        queueCv.notify_one();
+    }
+
+    void boundaryReset(std::uint64_t boundaryEpoch, std::uint64_t serial,
+                       std::string reason)
+    {
+        std::lock_guard<std::mutex> lock(queueMutex);
+        const auto handoff = owner->handoffEpoch.load(std::memory_order_acquire);
+        purgeStaleLifecycleControlsLocked(serial, handoff);
+        submissions.clear();
+        queuedBytes = 0;
+        feederQueueMs.store(0, std::memory_order_relaxed);
+        admissionSessionSerial = serial;
+        admissionHandoffEpoch = handoff;
+        Control control;
+        control.kind = ControlKind::BoundaryReset;
+        control.boundaryEpoch = boundaryEpoch;
+        control.reason = std::move(reason);
+        control.sessionSerial = serial;
+        control.handoffEpoch = admissionHandoffEpoch;
+        controls.push_front(std::move(control));
         queueCv.notify_one();
     }
 
@@ -1821,6 +2244,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         std::lock_guard<std::mutex> lock(queueMutex);
         admissionKey = value.key;
         admissionSessionSerial = owner->sessionSerial.load(std::memory_order_acquire);
+        admissionHandoffEpoch = owner->handoffEpoch.load(std::memory_order_acquire);
         submissions.clear();
         queuedBytes = 0;
         feederQueueMs.store(0, std::memory_order_relaxed);
@@ -1828,6 +2252,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         control.kind = ControlKind::Open;
         control.descriptor = value;
         control.sessionSerial = admissionSessionSerial;
+        control.handoffEpoch = admissionHandoffEpoch;
         controls.push_back(std::move(control));
         queueCv.notify_one();
     }
@@ -1835,8 +2260,11 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
     void close(const EncodedStreamKey& key)
     {
         std::lock_guard<std::mutex> lock(queueMutex);
+        const auto serial = owner->sessionSerial.load(std::memory_order_acquire);
+        const auto handoff = owner->handoffEpoch.load(std::memory_order_acquire);
         if (admissionKey.has_value() && sameKey(*admissionKey, key)) admissionKey.reset();
         admissionSessionSerial = 0;
+        admissionHandoffEpoch = 0;
         for (auto it = submissions.begin(); it != submissions.end();) {
             if (sameKey(it->chunk.key, key)) {
                 queuedBytes -= std::min<std::uint64_t>(queuedBytes, it->chunk.data.size());
@@ -1849,6 +2277,8 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         Control control;
         control.kind = ControlKind::Close;
         control.key = key;
+        control.sessionSerial = serial;
+        control.handoffEpoch = handoff;
         controls.push_back(std::move(control));
         queueCv.notify_one();
     }
@@ -1861,6 +2291,20 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
             return SubmitResult::Stale;
         }
         if (chunk.data.empty()) return SubmitResult::Rejected;
+        // Do not let an obsolete audio AU establish the session mapper.  The
+        // admission fence is checked while holding the feeder lock, before
+        // the AU is placed in the FIFO.
+        if (!hidGstFenceMatches(
+                admissionSessionSerial, admissionHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) {
+            return SubmitResult::Stale;
+        }
+        if (!owner->ensureSessionPhase(
+                sourceTimestampUs(chunk), admissionSessionSerial,
+                admissionHandoffEpoch)) {
+            return SubmitResult::Stale;
+        }
         const auto bytes = static_cast<std::uint64_t>(chunk.data.size());
         if (hidGstBranchQueueWouldBlock(
                 submissions.size(), queuedBytes, bytes,
@@ -1868,7 +2312,8 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
             backpressure.fetch_add(1, std::memory_order_relaxed);
             return SubmitResult::WouldBlock;
         }
-        submissions.push_back(Submission{chunk, steadyTickNs(), admissionSessionSerial});
+        submissions.push_back(Submission{
+            chunk, steadyTickNs(), admissionSessionSerial, admissionHandoffEpoch});
         queuedBytes += bytes;
         updateFeederQueueMsLocked();
         input.fetch_add(1, std::memory_order_relaxed);
@@ -1885,6 +2330,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         Control control;
         control.kind = ControlKind::SetMuted;
         control.flag = muted;
+        control.handoffEpoch = owner->handoffEpoch.load(std::memory_order_acquire);
         controls.push_back(std::move(control));
         queueCv.notify_one();
     }
@@ -1896,6 +2342,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         Control control;
         control.kind = ControlKind::SetDelay;
         control.value = delayMs;
+        control.handoffEpoch = owner->handoffEpoch.load(std::memory_order_acquire);
         controls.push_back(std::move(control));
         queueCv.notify_one();
     }
@@ -1904,11 +2351,29 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
     {
         std::lock_guard<std::mutex> lock(queueMutex);
         if (!admissionKey.has_value() || admissionKey->streamId != streamId) return;
+        const auto now = steadyTickNs();
+        if (lastRecoveryTickNs != 0 &&
+            now - lastRecoveryTickNs <
+                static_cast<std::uint64_t>(
+                    nearcast::media::AudioLatencyPolicy::kMinimumRecoveryIntervalMs) *
+                    1'000'000ULL) {
+            return;
+        }
+        lastRecoveryTickNs = now;
+        // A branch rebuild must not replay the encoded AUs that were queued
+        // for the failed parser/sink generation.  Keep recovery audio-only,
+        // but discard its feeder FIFO before the control thread tears down
+        // appsrc so the replacement pipeline starts at the next live AU.
+        submissions.clear();
+        queuedBytes = 0;
+        feederQueueMs.store(0, std::memory_order_relaxed);
         Control control;
         control.kind = ControlKind::Recover;
         control.key = *admissionKey;
         control.reason = std::move(reason);
         control.recoveryToken = ++recoveryToken;
+        control.sessionSerial = admissionSessionSerial;
+        control.handoffEpoch = admissionHandoffEpoch;
         controls.push_back(std::move(control));
         queueCv.notify_one();
     }
@@ -1922,6 +2387,15 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
     {
         std::lock_guard<std::mutex> lock(queueMutex);
         if (!admissionKey.has_value() || admissionKey->streamId != streamId) return;
+        const auto now = steadyTickNs();
+        if (lastRecoveryTickNs != 0 &&
+            now - lastRecoveryTickNs <
+                static_cast<std::uint64_t>(
+                    nearcast::media::AudioLatencyPolicy::kMinimumRecoveryIntervalMs) *
+                    1'000'000ULL) {
+            return;
+        }
+        lastRecoveryTickNs = now;
         if (reason == "audio-latency-catchup") {
             catchUpCount.fetch_add(1, std::memory_order_relaxed);
             catchUpDroppedAu.fetch_add(
@@ -1939,6 +2413,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         control.key = *admissionKey;
         control.reason = std::move(reason);
         control.sessionSerial = admissionSessionSerial;
+        control.handoffEpoch = admissionHandoffEpoch;
         controls.push_front(std::move(control));
         queueCv.notify_one();
     }
@@ -2001,6 +2476,13 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         out.audioQueueLevelTimeNs = queueLevelTimeNs.load(std::memory_order_relaxed);
         out.audioGstQueueMs = out.audioQueueLevelTimeNs / GST_MSECOND;
         out.audioPtsBackward = ptsBackward.load(std::memory_order_relaxed);
+        out.audioPtsMonotonicClamps = ptsMonotonicClamps.load(
+            std::memory_order_relaxed);
+        out.audioSegmentId = audioSegmentId.load(std::memory_order_relaxed);
+        out.audioSegmentFirstCursorUs = audioSegmentFirstCursorUs.load(
+            std::memory_order_relaxed);
+        out.audioSegmentFirstSamples = audioSegmentFirstSamples.load(
+            std::memory_order_relaxed);
         out.audioDeviceTimestampJumps = deviceTimestampJumps.load(std::memory_order_relaxed);
         out.audioTimelineReanchors = timelineReanchors.load(std::memory_order_relaxed);
         out.audioDevicePhaseErrorNs = devicePhaseErrorNs.load(std::memory_order_relaxed);
@@ -2010,6 +2492,9 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         out.audioGapReason = hidGstAudioGapKindName(
             static_cast<HidGstAudioGapKind>(
                 lastGapKind.load(std::memory_order_relaxed)));
+        out.audioRecoveryAction = hidGstAudioRecoveryActionName(
+            static_cast<HidGstAudioRecoveryAction>(
+                lastRecoveryAction.load(std::memory_order_relaxed)));
         out.audioPhaseErrorMs = static_cast<double>(out.audioDevicePhaseErrorNs) /
             1'000'000.0;
         out.audioRateEstimatePpm = rateEstimatePpm.load(std::memory_order_relaxed);
@@ -2074,6 +2559,36 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
     }
 
 private:
+    static bool isGlobalControl(ControlKind kind)
+    {
+        return kind == ControlKind::SetMuted || kind == ControlKind::SetDelay;
+    }
+
+    void purgeStaleLifecycleControlsLocked(
+        std::uint64_t serial, std::uint64_t handoff)
+    {
+        controls.erase(
+            std::remove_if(controls.begin(), controls.end(),
+                [serial, handoff](const Control& control) {
+                    if (isGlobalControl(control.kind)) return false;
+                    return !hidGstFenceMatches(
+                        control.sessionSerial, control.handoffEpoch,
+                        serial, handoff);
+                }),
+            controls.end());
+    }
+
+    bool controlMayRun(const Control& control) const
+    {
+        const auto serial = owner->sessionSerial.load(std::memory_order_acquire);
+        const auto handoff = owner->handoffEpoch.load(std::memory_order_acquire);
+        return hidGstControlMayRun(
+            isGlobalControl(control.kind)
+                ? HidGstControlScope::Global
+                : HidGstControlScope::Lifecycle,
+            control.sessionSerial, control.handoffEpoch, serial, handoff);
+    }
+
     void updateFeederQueueMsLocked()
     {
         if (submissions.size() < 2) {
@@ -2208,6 +2723,12 @@ private:
             !makeElement(volume, "volume", "hid-audio-volume") ||
             !makeElement(audioSink, selectedSink.c_str(), "hid-audio-sink")) {
             if (startFailure.empty()) startFailure = "audio-pipeline-create-failed";
+            return false;
+        }
+        if (!hasProperty(G_OBJECT(audioSink), "provide-clock") ||
+            !hasProperty(G_OBJECT(audioSink), "sync") ||
+            !hasProperty(G_OBJECT(audioSink), "slave-method")) {
+            startFailure = "audio-sink-resample-slave-method-missing";
             return false;
         }
         gst_pipeline_use_clock(GST_PIPELINE(pipeline), owner->sharedClock);
@@ -2372,7 +2893,9 @@ private:
                     queueCv.wait_for(lock, std::chrono::milliseconds(3));
                 }
             }
-            if (haveControl) process(control);
+            if (haveControl && controlMayRun(control)) {
+                process(control);
+            }
             if (haveSubmission) push(std::move(submission));
         }
         destroyPipeline();
@@ -2407,39 +2930,118 @@ private:
 
     void process(const Control& control)
     {
+        // Pipeline rebuilds can wait on WASAPI/device state.  An already
+        // dequeued control must not publish its old applied fence after a
+        // newer session or handoff boundary wins during that wait.
+        if (!controlMayRun(control)) return;
         switch (control.kind) {
         case ControlKind::SessionReset:
+        {
+            const auto previousKey = appliedKey;
+            const auto previousDescriptor = descriptor;
+            const auto previousSessionSerial = appliedSessionSerial;
+            const auto previousHandoffEpoch = appliedHandoffEpoch;
             appliedKey.reset();
             appliedSessionSerial = 0;
+            appliedHandoffEpoch = 0;
             descriptor.reset();
-            if (!resetPipelineForStreamBoundary()) {
-                owner->markFatal("audio-pipeline-session-reset-failed", EncodedStreamKey{});
+            if (!resetPipelineForStreamBoundary(
+                    control.sessionSerial, control.handoffEpoch)) {
+                if (!controlMayRun(control)) {
+                    appliedKey = previousKey;
+                    descriptor = previousDescriptor;
+                    appliedSessionSerial = previousSessionSerial;
+                    appliedHandoffEpoch = previousHandoffEpoch;
+                    return;
+                }
+                owner->markFatal(
+                    "audio-pipeline-session-reset-failed", EncodedStreamKey{},
+                    control.sessionSerial, control.handoffEpoch);
+                return;
+            }
+            if (!controlMayRun(control)) {
+                appliedKey = previousKey;
+                descriptor = previousDescriptor;
+                appliedSessionSerial = previousSessionSerial;
+                appliedHandoffEpoch = previousHandoffEpoch;
                 return;
             }
             flush();
             resetTimeline();
-            crossBranchLagActive = false;
+            appliedSessionSerial = control.sessionSerial;
+            appliedHandoffEpoch = control.handoffEpoch;
             recoveryState.reset();
             break;
-        case ControlKind::Open:
+        }
+        case ControlKind::BoundaryReset:
+            if (!resetPipelineForStreamBoundary(
+                    control.sessionSerial, control.handoffEpoch)) {
+                owner->markFatal("audio-pipeline-boundary-reset-failed",
+                                 appliedKey.value_or(EncodedStreamKey{}),
+                                 control.sessionSerial, control.handoffEpoch);
+                return;
+            }
+            if (!controlMayRun(control)) return;
             flush();
             resetTimeline();
-            crossBranchLagActive = false;
+            appliedSessionSerial = control.sessionSerial;
+            appliedHandoffEpoch = control.handoffEpoch;
+            recoveryState.reset();
+            discontinuityPending = true;
+            owner->log("HID GStreamer audio boundary epoch=" +
+                std::to_string(control.boundaryEpoch) + " reason=" +
+                control.reason);
+            break;
+        case ControlKind::Open:
+            // A stale recovery may have deliberately torn down the branch
+            // after its control fence was superseded.  Do not let the next
+            // Open call flush or apply caps to a null appsrc; rebuild the
+            // branch on the Open control's fence first.
+            if (streamResetRequired || pipeline == nullptr) {
+                if (!resetPipelineForStreamBoundary(
+                        control.sessionSerial, control.handoffEpoch)) {
+                    if (!controlMayRun(control)) return;
+                    owner->markFatal(
+                        "audio-pipeline-stream-reset-failed",
+                        control.descriptor.key,
+                        control.sessionSerial, control.handoffEpoch);
+                    return;
+                }
+                if (!controlMayRun(control)) return;
+                streamResetRequired = false;
+            }
+            if (!controlMayRun(control)) return;
+            flush();
+            resetTimeline();
             recoveryState.reset();
             appliedKey = control.descriptor.key;
             appliedSessionSerial = control.sessionSerial;
+            appliedHandoffEpoch = control.handoffEpoch;
             descriptor = control.descriptor;
-            applyInputCaps(control.descriptor);
+            if (!applyInputCaps(
+                    control.descriptor, control.sessionSerial,
+                    control.handoffEpoch)) {
+                // A failed caps install leaves this branch unusable even when
+                // the failure was caused by a fence change.  Force the next
+                // Open/boundary control to rebuild before accepting an AU.
+                streamResetRequired = true;
+                return;
+            }
+            if (!controlMayRun(control)) {
+                streamResetRequired = true;
+                return;
+            }
             applyMute(requestedMuted);
             break;
         case ControlKind::Close:
             if (appliedKey.has_value() && sameKey(*appliedKey, control.key)) {
                 appliedKey.reset();
                 appliedSessionSerial = 0;
+                appliedHandoffEpoch = 0;
                 descriptor.reset();
+                streamResetRequired = true;
                 flush();
                 resetTimeline();
-                crossBranchLagActive = false;
             }
             break;
         case ControlKind::SetMuted:
@@ -2460,19 +3062,10 @@ private:
                     control.reason == "cursor-mismatch" ||
                     control.reason == "cursor-hard-jump";
                 resetTimeline(!clearRate);
-                // The previous branch anchor may map the newly admitted AU
-                // several seconds into the future (most visible after an
-                // AirPlay handoff or a bounded audio catch-up).  Reusing that
-                // mapping defeats the flush: appsrc fills again while the
-                // sink waits for the old target.  Re-anchor this audio branch
-                // to the current shared clock; the next AU supplies the
-                // device cursor and starts a fresh bounded timeline.
-                const auto serial = owner->sessionSerial.load(
-                    std::memory_order_acquire);
-                owner->audioSessionClock.reset(
-                    std::min<std::uint32_t>(owner->options.playoutDelayMs, 2000),
-                    serial);
-                forceLiveAnchor = true;
+                // The shared session phase map is immutable during branch
+                // recovery.  The next AU supplies its cursor and the audio
+                // discipline chooses the mapped target or the live target if
+                // the mapped target has already expired.
             }
             break;
         case ControlKind::Recover:
@@ -2481,9 +3074,17 @@ private:
         }
     }
 
-    bool resetPipelineForStreamBoundary()
+    bool resetPipelineForStreamBoundary(
+        std::uint64_t expectedSessionSerial = 0,
+        std::uint64_t expectedHandoffEpoch = 0)
     {
-        if (pipeline == nullptr) return false;
+        if (!hidGstFenceMatches(
+                expectedSessionSerial, expectedHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) {
+            streamResetRequired = true;
+            return false;
+        }
         owner->log("HID GStreamer audio pipeline boundary reset begin");
         // A flush clears buffers, but it does not reset the AAC parser,
         // decoder, WASAPI sink buffer or the branch base-time.  After an
@@ -2491,23 +3092,70 @@ private:
         // HID generation and turn the first new packets into a long delayed
         // tail.  Keep this transition on the audio control thread and make
         // the same explicit NULL -> READY -> PLAYING boundary as video.
-        destroyPipeline();
+        // A stale recovery may already have destroyed the old branch.  The
+        // current-fence Open control still needs a fresh pipeline, so treat a
+        // null pipeline as an empty boundary rather than escalating a false
+        // fatal before attempting the rebuild.
+        if (pipeline != nullptr) destroyPipeline();
         startFailure.clear();
         if (!buildPipeline()) {
+            streamResetRequired = true;
             std::lock_guard<std::mutex> lock(statsMutex);
             pipelineState = "NULL-failed";
             return false;
         }
+        // The boundary rebuild creates a fresh appsrc/parser/decoder chain.
+        // Reinstall the negotiated ADTS/LOAS caps before the first post-
+        // handoff AU; otherwise the new parser can remain uncapped and the
+        // first audio packets are silently rejected during negotiation.
+        if (descriptor.has_value()) {
+            if (!applyInputCaps(
+                    *descriptor, expectedSessionSerial, expectedHandoffEpoch)) {
+                streamResetRequired = true;
+                destroyPipeline();
+                return false;
+            }
+        }
+        if (!hidGstFenceMatches(
+                expectedSessionSerial, expectedHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) {
+            streamResetRequired = true;
+            destroyPipeline();
+            return false;
+        }
+        streamResetRequired = false;
+        applyMute(requestedMuted);
         owner->log("HID GStreamer audio pipeline boundary reset complete state=PLAYING");
         return true;
     }
 
-    void applyInputCaps(const EncodedMediaDescriptor& value)
+    bool applyInputCaps(
+        const EncodedMediaDescriptor& value,
+        std::uint64_t expectedSessionSerial = 0,
+        std::uint64_t expectedHandoffEpoch = 0)
     {
+        const auto fenceIsCurrent = [this, expectedSessionSerial,
+                                     expectedHandoffEpoch]() {
+            return hidGstFenceMatches(
+                expectedSessionSerial, expectedHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire));
+        };
+        if (appsrc == nullptr || !fenceIsCurrent()) {
+            return false;
+        }
         const auto spec = ResolveAudioInputCaps(value);
         if (!spec) {
-            owner->markFatal(spec.failureReason, value.key);
-            return;
+            // A caps failure from an obsolete branch must never terminate the
+            // replacement session.  Conversely, a current branch failure is
+            // fatal, but only after the complete double fence is validated.
+            if (fenceIsCurrent()) {
+                owner->markFatal(
+                    spec.failureReason, value.key, expectedSessionSerial,
+                    expectedHandoffEpoch);
+            }
+            return false;
         }
         sampleRate.store(spec.sampleRate, std::memory_order_relaxed);
         clockDiscipline.open(spec.sampleRate);
@@ -2527,6 +3175,7 @@ private:
         }
         g_free(raw);
         gst_caps_unref(caps);
+        return fenceIsCurrent();
     }
 
     void applyMute(bool value)
@@ -2563,8 +3212,14 @@ private:
 
     void resetTimeline(bool preserveRate = false)
     {
+        // Every explicit branch timeline reset starts a new diagnostic
+        // segment.  Keep the first-AU anchor separate so a status snapshot
+        // can distinguish "new segment, no AU yet" from an anchored segment.
+        audioSegmentId.fetch_add(1, std::memory_order_relaxed);
+        audioSegmentFirstCursorUs.store(0, std::memory_order_relaxed);
+        audioSegmentFirstSamples.store(0, std::memory_order_relaxed);
+        segmentAnchorPending = true;
         timelineValid = false;
-        forceLiveAnchor = false;
         firstAbsoluteTargetNs = 0;
         firstAbsoluteTargetNsAtomic.store(0, std::memory_order_release);
         lastAbsoluteEndNsAtomic.store(0, std::memory_order_release);
@@ -2579,6 +3234,9 @@ private:
             std::memory_order_relaxed);
         lastGapKind.store(
             static_cast<int>(HidGstAudioGapKind::Continuous),
+            std::memory_order_relaxed);
+        lastRecoveryAction.store(
+            static_cast<int>(HidGstAudioRecoveryAction::ContinuePll),
             std::memory_order_relaxed);
         rateEstimatePpm.store(
             clockDiscipline.rateEstimatePpm(), std::memory_order_relaxed);
@@ -2614,24 +3272,58 @@ private:
 
     void recoverPipeline(const Control& control)
     {
-        if (!appliedKey.has_value() || !sameKey(*appliedKey, control.key)) return;
+        const auto expectedSessionSerial = appliedSessionSerial;
+        const auto expectedHandoffEpoch = appliedHandoffEpoch;
+        if (!controlMayRun(control) ||
+            !hidGstFenceMatches(
+                expectedSessionSerial, expectedHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire)) ||
+            !appliedKey.has_value() ||
+            !sameKey(*appliedKey, control.key)) return;
         if (!recoveryState.begin()) {
-            owner->markFatal("audio-branch-recovery-exhausted", control.key);
+            owner->markFatal(
+                "audio-branch-recovery-exhausted", control.key,
+                control.sessionSerial, control.handoffEpoch);
             return;
         }
         const auto retainedDescriptor = descriptor;
         const auto retainedKey = appliedKey;
         destroyPipeline();
+        if (!controlMayRun(control)) {
+            streamResetRequired = true;
+            recoveryState.reset();
+            return;
+        }
         startFailure.clear();
         if (!buildPipeline()) {
             owner->markFatal(
                 startFailure.empty() ? "audio-branch-recovery-failed" : startFailure,
-                control.key);
+                control.key, control.sessionSerial, control.handoffEpoch);
+            return;
+        }
+        if (!controlMayRun(control)) {
+            destroyPipeline();
+            streamResetRequired = true;
+            recoveryState.reset();
             return;
         }
         appliedKey = retainedKey;
         descriptor = retainedDescriptor;
-        if (descriptor.has_value()) applyInputCaps(*descriptor);
+        if (descriptor.has_value()) {
+            if (!applyInputCaps(
+                    *descriptor, expectedSessionSerial, expectedHandoffEpoch)) {
+                if (!controlMayRun(control)) streamResetRequired = true;
+                recoveryState.reset();
+                return;
+            }
+        }
+        if (!controlMayRun(control)) {
+            destroyPipeline();
+            streamResetRequired = true;
+            recoveryState.reset();
+            return;
+        }
         applyMute(requestedMuted);
         discontinuityPending = true;
         timelineReanchors.fetch_add(1, std::memory_order_relaxed);
@@ -2643,7 +3335,8 @@ private:
             0,
             control.reason.empty() ? "audio-branch-recovered" : control.reason,
             control.recoveryToken,
-            std::chrono::steady_clock::now());
+            std::chrono::steady_clock::now(),
+            control.sessionSerial, control.handoffEpoch);
     }
 
     void push(Submission submission)
@@ -2651,47 +3344,13 @@ private:
         if (!appliedKey.has_value() || !sameKey(*appliedKey, submission.chunk.key) ||
             submission.sessionSerial == 0 ||
             submission.sessionSerial != appliedSessionSerial ||
+            submission.handoffEpoch == 0 ||
+            submission.handoffEpoch != appliedHandoffEpoch ||
+            submission.handoffEpoch != owner->handoffEpoch.load(
+                std::memory_order_acquire) ||
             submission.sessionSerial != owner->sessionSerial.load(
                 std::memory_order_acquire)) return;
         const auto sourceUs = sourceTimestampUs(submission.chunk);
-        // A/V use the device cursor as their common phase. If a resumed
-        // audio stream remains several seconds behind a video cursor that is
-        // still advancing, scheduling the historical target leaves the sink
-        // waiting through the silent interval. Re-anchor only audio to the
-        // live GstSystemClock target, with hysteresis so this runs once per
-        // stale-cursor episode rather than once per AU.
-        const auto videoCursorUs = owner->latestVideoCursorUs.load(
-            std::memory_order_acquire);
-        const auto videoTickNs = owner->latestVideoTickNs.load(
-            std::memory_order_acquire);
-        const auto videoSerial = owner->latestVideoSessionSerial.load(
-            std::memory_order_acquire);
-        const auto nowTickNs = steadyTickNs();
-        const bool recentVideo = videoCursorUs != 0 &&
-            videoSerial == submission.sessionSerial &&
-            nowTickNs >= videoTickNs &&
-            nowTickNs - videoTickNs <= 2'000'000'000ULL;
-        const auto videoLeadUs = recentVideo && videoCursorUs > sourceUs
-            ? videoCursorUs - sourceUs : 0ULL;
-        if (videoLeadUs > 2'000'000ULL) {
-            if (!crossBranchLagActive) {
-                crossBranchLagActive = true;
-                flush();
-                const auto serial = owner->sessionSerial.load(
-                    std::memory_order_acquire);
-                owner->audioSessionClock.reset(0, serial);
-                resetTimeline(true);
-                forceLiveAnchor = true;
-                timelineReanchors.fetch_add(1, std::memory_order_relaxed);
-                owner->log(
-                    "HID GStreamer audio-only re-anchor on cross-branch cursor lag "
-                    "videoLeadUs=" + std::to_string(videoLeadUs) +
-                    " videoCursorUs=" + std::to_string(videoCursorUs) +
-                    " audioCursorUs=" + std::to_string(sourceUs));
-            }
-        } else if (!recentVideo || videoLeadUs < 1'000'000ULL) {
-            crossBranchLagActive = false;
-        }
         const bool mediaCoreDiscontinuity = hasFlag(
             submission.chunk.flags, EncodedMediaChunkFlag::Discontinuity);
         const auto rate = std::max<std::uint32_t>(1, sampleRate.load(std::memory_order_relaxed));
@@ -2703,16 +3362,19 @@ private:
         if (!parsedSamples.has_value()) {
             owner->markFatal(
                 "audio-sample-count-parse-failed:" + transportFormat,
-                submission.chunk.key);
+                submission.chunk.key, submission.sessionSerial,
+                submission.handoffEpoch);
             return;
         }
         const auto samples = *parsedSamples;
         const auto clockNow = gst_clock_get_time(owner->sharedClock);
-        auto deviceAbsolute = owner->audioSessionClock.absoluteTargetNs(
+        auto deviceAbsolute = owner->sessionPhaseClock.absoluteTargetNs(
             sourceUs, clockNow, submission.sessionSerial);
         if (deviceAbsolute == HidGstSessionClock::kNoTime ||
-            submission.sessionSerial != owner->sessionSerial.load(
-                std::memory_order_acquire)) return;
+            !hidGstFenceMatches(
+                submission.sessionSerial, submission.handoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) return;
         const auto nowTick = steadyTickNs();
         const auto queueAgeMs = submission.enqueuedTickNs != 0 &&
                 nowTick > submission.enqueuedTickNs
@@ -2724,32 +3386,40 @@ private:
         observation.samples = samples;
         observation.arrivalNs = submission.enqueuedTickNs;
         observation.deviceTargetNs = deviceAbsolute;
-        observation.liveTargetNs = owner->audioSessionClock.currentTargetNs(clockNow);
-        if (forceLiveAnchor) {
-            // This is an intentional branch catch-up/rephase, not ordinary
-            // jitter.  Use the live target exactly; taking max(old, live)
-            // preserves a stale future PTS and recreates the same backlog.
-            observation.deviceTargetNs = observation.liveTargetNs;
-            deviceAbsolute = observation.liveTargetNs;
-            forceLiveAnchor = false;
-        }
+        observation.liveTargetNs = owner->sessionPhaseClock.currentTargetNs(clockNow);
+        observation.clockNowNs = clockNow;
         observation.queueAgeMs = queueAgeMs;
         observation.sampleRate = rate;
         observation.explicitDiscontinuity = mediaCoreDiscontinuity;
+        if (!hidGstFenceMatches(
+                submission.sessionSerial, submission.handoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) return;
         const bool hadTimeline = timelineValid;
         const auto decision = clockDiscipline.observe(observation);
-        if (!decision.accepted) return;
+        if (!decision.accepted ||
+            !hidGstFenceMatches(
+                submission.sessionSerial, submission.handoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) return;
 
         audioClockState.store(
             static_cast<int>(decision.state), std::memory_order_relaxed);
         lastGapKind.store(
             static_cast<int>(decision.gap), std::memory_order_relaxed);
+        lastRecoveryAction.store(
+            static_cast<int>(decision.recoveryAction), std::memory_order_relaxed);
         if (decision.gap == HidGstAudioGapKind::CursorHardJump) {
             deviceTimestampJumps.fetch_add(1, std::memory_order_relaxed);
         }
         rateEstimatePpm.store(decision.rateEstimatePpm, std::memory_order_relaxed);
         rateCorrectionPpm.store(decision.rateCorrectionPpm, std::memory_order_relaxed);
         devicePhaseErrorNs.store(decision.phaseErrorNs, std::memory_order_relaxed);
+
+        if (!hidGstFenceMatches(
+                submission.sessionSerial, submission.handoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) return;
 
         if (decision.flush) {
             flush();
@@ -2773,6 +3443,16 @@ private:
                     " ratePpm=" + std::to_string(decision.rateEstimatePpm));
             }
             timelineValid = true;
+            // Re-anchors caused by source silence, sequence loss, cursor
+            // jumps, or backlog begin a distinct sample-count segment.  A
+            // preceding explicit reset already allocated the new ID, so do
+            // not increment twice for the first AU after reset.
+            if (!segmentAnchorPending) {
+                audioSegmentId.fetch_add(1, std::memory_order_relaxed);
+            }
+            audioSegmentFirstCursorUs.store(sourceUs, std::memory_order_relaxed);
+            audioSegmentFirstSamples.store(samples, std::memory_order_relaxed);
+            segmentAnchorPending = false;
             firstAbsoluteTargetNs = decision.ptsNs;
             firstAbsoluteTargetNsAtomic.store(
                 firstAbsoluteTargetNs, std::memory_order_release);
@@ -2781,8 +3461,20 @@ private:
             firstSourceUs.store(sourceUs, std::memory_order_relaxed);
             clockValid.store(true, std::memory_order_relaxed);
         }
-        const auto absolute = decision.ptsNs;
+        auto absolute = decision.ptsNs;
         const auto duration = std::max<std::uint64_t>(1, decision.durationNs);
+        const auto previousAbsoluteEnd = lastAbsoluteEndNsAtomic.load(
+            std::memory_order_acquire);
+        if (previousAbsoluteEnd != 0 && absolute < previousAbsoluteEnd) {
+            // A re-anchor may map the resumed AU behind an AU already handed
+            // to Gst.  Never submit a backward timestamp; advance the exact
+            // accumulator as well so the following AU remains monotonic.
+            absolute = previousAbsoluteEnd;
+            const auto nextEnd = absolute > G_MAXUINT64 - duration
+                ? G_MAXUINT64 : absolute + duration;
+            clockDiscipline.clampNextTargetAt(nextEnd);
+            ptsMonotonicClamps.fetch_add(1, std::memory_order_relaxed);
+        }
         const auto baseTime = gst_element_get_base_time(pipeline);
         const auto previousPtsValue = lastPtsNs.load(std::memory_order_relaxed);
         const auto pts = static_cast<GstClockTime>(
@@ -2790,7 +3482,9 @@ private:
         GstBuffer* buffer = gst_buffer_new_allocate(
             nullptr, submission.chunk.data.size(), nullptr);
         if (buffer == nullptr) {
-            owner->markFatal("audio-buffer-allocation-failed", submission.chunk.key);
+            owner->markFatal(
+                "audio-buffer-allocation-failed", submission.chunk.key,
+                submission.sessionSerial, submission.handoffEpoch);
             return;
         }
         gst_buffer_fill(buffer, 0, submission.chunk.data.data(), submission.chunk.data.size());
@@ -2807,13 +3501,21 @@ private:
         if (previousPtsValue != 0 && pts <= previousPtsValue) {
             ptsBackward.fetch_add(1, std::memory_order_relaxed);
         }
+        if (!hidGstFenceMatches(
+                submission.sessionSerial, submission.handoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) {
+            gst_buffer_unref(buffer);
+            return;
+        }
         const auto flow = gst_app_src_push_buffer(GST_APP_SRC(appsrc), buffer);
         if (flow != GST_FLOW_OK) {
             if (!stopping) {
                 owner->markFatal(
                     "audio-appsrc-flow-error:" +
                         std::to_string(static_cast<int>(flow)),
-                    submission.chunk.key);
+                    submission.chunk.key, submission.sessionSerial,
+                    submission.handoffEpoch);
             }
             return;
         }
@@ -2876,8 +3578,17 @@ private:
 
     void scheduleRecovery(std::string reason)
     {
-        if (!appliedKey.has_value()) {
-            owner->markFatal(std::move(reason), EncodedStreamKey{});
+        // pollBus() runs on this renderer's control thread, but a lifecycle
+        // boundary may still have advanced the owner fence immediately before
+        // a recovery is scheduled.  Never turn an incomplete/stale applied
+        // fence into a fatal event for the replacement session.
+        const auto expectedSessionSerial = appliedSessionSerial;
+        const auto expectedHandoffEpoch = appliedHandoffEpoch;
+        if (!appliedKey.has_value() ||
+            !hidGstFenceMatches(
+                expectedSessionSerial, expectedHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) {
             return;
         }
         Control control;
@@ -2885,13 +3596,32 @@ private:
         control.key = *appliedKey;
         control.reason = std::move(reason);
         control.recoveryToken = ++recoveryToken;
+        control.sessionSerial = expectedSessionSerial;
+        control.handoffEpoch = expectedHandoffEpoch;
         process(control);
     }
 
     void pollBus()
     {
         if (bus == nullptr) return;
+        if (!hidGstFenceMatches(
+                appliedSessionSerial, appliedHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire))) {
+            while (GstMessage* stale = gst_bus_pop(bus)) {
+                gst_message_unref(stale);
+            }
+            return;
+        }
         while (GstMessage* message = gst_bus_pop(bus)) {
+            const bool current = hidGstFenceMatches(
+                appliedSessionSerial, appliedHandoffEpoch,
+                owner->sessionSerial.load(std::memory_order_acquire),
+                owner->handoffEpoch.load(std::memory_order_acquire));
+            if (!current) {
+                gst_message_unref(message);
+                continue;
+            }
             const auto type = GST_MESSAGE_TYPE(message);
             if (type == GST_MESSAGE_ERROR) {
                 const std::string error = gstErrorText(message);
@@ -2904,7 +3634,8 @@ private:
                 } else {
                     owner->markFatal(
                         "audio-gstreamer-error:" + error,
-                        appliedKey.value_or(EncodedStreamKey{}));
+                        appliedKey.value_or(EncodedStreamKey{}),
+                        appliedSessionSerial, appliedHandoffEpoch);
                 }
                 return;
             }
@@ -3061,7 +3792,14 @@ private:
     std::optional<EncodedStreamKey> appliedKey;
     std::uint64_t admissionSessionSerial = 0;
     std::uint64_t appliedSessionSerial = 0;
+    std::uint64_t admissionHandoffEpoch = 0;
+    std::uint64_t appliedHandoffEpoch = 0;
+    std::uint64_t lastRecoveryTickNs = 0;
     std::optional<EncodedMediaDescriptor> descriptor;
+    // A stale branch recovery can leave the Gst objects intentionally torn
+    // down while a newer lifecycle fence is being installed.  The next Open
+    // control must rebuild before it touches appsrc or caps.
+    bool streamResetRequired = false;
     std::atomic<bool> requestedMuted{false};
     std::atomic<std::uint32_t> requestedDelayMs{0};
     std::atomic<bool> stopping{true};
@@ -3091,8 +3829,9 @@ private:
 
     bool timelineValid = false;
     bool discontinuityPending = true;
-    bool forceLiveAnchor = false;
-    bool crossBranchLagActive = false;
+    // Accessed only by the audio control thread; the public snapshot is
+    // carried by the atomics below so diagnostics never contend with media.
+    bool segmentAnchorPending = true;
     std::uint64_t firstAbsoluteTargetNs = 0;
     std::atomic<std::uint64_t> firstAbsoluteTargetNsAtomic{0};
     std::atomic<std::uint64_t> lastAbsoluteEndNsAtomic{0};
@@ -3112,6 +3851,10 @@ private:
     std::atomic<std::uint64_t> queueLevelBytes{0};
     std::atomic<std::uint64_t> queueLevelTimeNs{0};
     std::atomic<std::uint64_t> ptsBackward{0};
+    std::atomic<std::uint64_t> ptsMonotonicClamps{0};
+    std::atomic<std::uint64_t> audioSegmentId{0};
+    std::atomic<std::uint64_t> audioSegmentFirstCursorUs{0};
+    std::atomic<std::uint64_t> audioSegmentFirstSamples{0};
     std::atomic<std::uint64_t> deviceTimestampJumps{0};
     std::atomic<std::uint64_t> timelineReanchors{0};
     std::atomic<std::int64_t> devicePhaseErrorNs{0};
@@ -3119,6 +3862,8 @@ private:
         static_cast<int>(HidGstAudioClockState::Idle)};
     std::atomic<int> lastGapKind{
         static_cast<int>(HidGstAudioGapKind::Continuous)};
+    std::atomic<int> lastRecoveryAction{
+        static_cast<int>(HidGstAudioRecoveryAction::ContinuePll)};
     std::atomic<double> rateEstimatePpm{0.0};
     std::atomic<double> rateCorrectionPpm{0.0};
     std::atomic<std::uint64_t> rephaseCount{0};
@@ -3188,12 +3933,16 @@ bool GStreamerAvBackend::Impl::start(
     options = next;
     epoch = next.pipelineEpoch == 0
         ? allocateRenderPipelineEpoch() : next.pipelineEpoch;
-    sessionSerial.store(1, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> fenceLock(fatalFenceMutex);
+        sessionSerial.store(1, std::memory_order_release);
+        handoffEpoch.store(1, std::memory_order_release);
+        lastProductBoundaryEpoch.store(0, std::memory_order_release);
+    }
     latestVideoCursorUs.store(0, std::memory_order_release);
     latestVideoTickNs.store(0, std::memory_order_release);
     latestVideoSessionSerial.store(0, std::memory_order_release);
-    videoSessionClock.reset(std::min<std::uint32_t>(next.playoutDelayMs, 2000), 1);
-    audioSessionClock.reset(std::min<std::uint32_t>(next.playoutDelayMs, 2000), 1);
+    resetSessionPhase(std::min<std::uint32_t>(next.playoutDelayMs, 2000), 1);
     fatal.store(false, std::memory_order_relaxed);
     runningFlag.store(false, std::memory_order_relaxed);
     {
@@ -3201,6 +3950,7 @@ bool GStreamerAvBackend::Impl::start(
         videoKey.reset();
         audioKey.reset();
         currentSession.clear();
+        boundaryOpenSerial = 0;
         failure.clear();
     }
 #if !NEARCAST_ENABLE_HID_GSTREAMER
@@ -3246,6 +3996,7 @@ bool GStreamerAvBackend::Impl::start(
 
 void GStreamerAvBackend::Impl::stop(bool detachEventThread)
 {
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex);
     runningFlag.store(false, std::memory_order_release);
 #if NEARCAST_ENABLE_HID_GSTREAMER
     auto videoToStop = video;
@@ -3278,6 +4029,7 @@ void GStreamerAvBackend::Impl::stop(bool detachEventThread)
     videoKey.reset();
     audioKey.reset();
     currentSession.clear();
+    boundaryOpenSerial = 0;
 }
 
 bool GStreamerAvBackend::Impl::running() const
@@ -3290,35 +4042,55 @@ void GStreamerAvBackend::Impl::openStream(
     const EncodedMediaDescriptor& descriptorValue)
 {
 #if NEARCAST_ENABLE_HID_GSTREAMER
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex);
     if (!running()) return;
     bool resetSession = false;
-    bool audioFollowsActiveVideo = false;
     {
         std::lock_guard<std::mutex> lock(stateMutex);
+        const auto currentSerial = sessionSerial.load(std::memory_order_acquire);
+        const bool followsProductBoundary =
+            boundaryOpenSerial != 0 && boundaryOpenSerial == currentSerial;
         const bool noActive = !videoKey.has_value() && !audioKey.has_value();
-        resetSession = currentSession.empty() ||
-            (!descriptorValue.key.sessionId.empty() &&
-             currentSession != descriptorValue.key.sessionId) || noActive;
+        if (followsProductBoundary) {
+            // beginBoundary has already reset the shared phase map and both
+            // branch pipelines. Consume this one-shot admission marker so
+            // the first video/audio Open only installs its stream key.
+            boundaryOpenSerial = 0;
+            resetSession = false;
+        } else {
+            resetSession = currentSession.empty() ||
+                (!descriptorValue.key.sessionId.empty() &&
+                 currentSession != descriptorValue.key.sessionId) || noActive;
+        }
         if (resetSession) currentSession = descriptorValue.key.sessionId;
+        else if (currentSession.empty() && !descriptorValue.key.sessionId.empty())
+            currentSession = descriptorValue.key.sessionId;
         if (descriptorValue.kind == EncodedMediaKind::Video) {
             videoKey = descriptorValue.key;
         } else {
-            // When video has already won the AirPlay→HID handoff, opening the
-            // audio stream later must not introduce another 300 ms historical
-            // playout lead.  The video branch is already at its live IDR;
-            // anchor audio at the current system clock and let the WASAPI
-            // sink provide only its device buffer.  A genuinely new session
-            // (audio opened before video) keeps the configured delay.
-            audioFollowsActiveVideo = videoKey.has_value();
+            // Audio opens independently.  Its first AU creates an audio
+            // segment from the immutable session phase map; stream arrival
+            // order must not alter the configured session playout lead.
             audioKey = descriptorValue.key;
         }
     }
     if (resetSession) {
-        const auto nextSerial = sessionSerial.fetch_add(
-            1, std::memory_order_acq_rel) + 1;
-        videoSessionClock.reset(
-            std::min<std::uint32_t>(options.playoutDelayMs, 2000), nextSerial);
-        audioSessionClock.reset(
+        std::uint64_t nextSerial = 0;
+        {
+            std::lock_guard<std::mutex> fenceLock(fatalFenceMutex);
+            nextSerial = sessionSerial.fetch_add(
+                1, std::memory_order_acq_rel) + 1;
+            // A new product session must invalidate both halves of the async
+            // fence. Keep the handoff epoch monotonic even when the device
+            // reuses the same stream id/generation after a reconnect.
+            const auto previousHandoff =
+                handoffEpoch.load(std::memory_order_acquire);
+            const auto nextHandoff =
+                previousHandoff == std::numeric_limits<std::uint64_t>::max()
+                ? 1ULL : previousHandoff + 1ULL;
+            handoffEpoch.store(nextHandoff, std::memory_order_release);
+        }
+        resetSessionPhase(
             std::min<std::uint32_t>(options.playoutDelayMs, 2000), nextSerial);
         if (video) video->resetSession(descriptorValue.key.sessionId);
         if (audio) audio->resetSession(descriptorValue.key.sessionId);
@@ -3326,9 +4098,6 @@ void GStreamerAvBackend::Impl::openStream(
     if (descriptorValue.kind == EncodedMediaKind::Video) {
         if (video) video->open(descriptorValue);
     } else if (audio) {
-        if (audioFollowsActiveVideo) {
-            audioSessionClock.reset(0, sessionSerial.load(std::memory_order_acquire));
-        }
         audio->open(descriptorValue);
     }
 #else
@@ -3351,19 +4120,10 @@ SubmitResult GStreamerAvBackend::Impl::submit(
     } else {
         result = audio ? audio->submit(chunk) : SubmitResult::Rejected;
     }
-    // Establish the shared session anchor at admission, not according to
-    // which feeder thread happens to run first. GstSystemClock is explicitly
-    // shared and thread-safe; this slow path executes once per session.
-    if (result == SubmitResult::Submitted && sharedClock != nullptr) {
-        auto& branchClock = kind == EncodedMediaKind::Video
-            ? videoSessionClock
-            : audioSessionClock;
-        if (!branchClock.anchored()) {
-            branchClock.absoluteTargetNs(
-                sourceTimestampUs(chunk), gst_clock_get_time(sharedClock),
-                sessionSerial.load(std::memory_order_acquire));
-        }
-    }
+    // Each branch establishes the shared session anchor inside its own
+    // admission lock, after validating the complete stream/fence. This keeps
+    // stale callbacks from seeding a new session while retaining the
+    // before-FIFO ordering contract.
     return result;
 #endif
 }
@@ -3372,6 +4132,7 @@ void GStreamerAvBackend::Impl::closeStream(
     EncodedMediaKind kind, const EncodedStreamKey& key)
 {
 #if NEARCAST_ENABLE_HID_GSTREAMER
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex);
     bool resetAnchor = false;
     {
         std::lock_guard<std::mutex> lock(stateMutex);
@@ -3379,7 +4140,10 @@ void GStreamerAvBackend::Impl::closeStream(
         if (!active.has_value() || !sameKey(*active, key)) return;
         active.reset();
         resetAnchor = !videoKey.has_value() && !audioKey.has_value();
-        if (resetAnchor) currentSession.clear();
+        if (resetAnchor) {
+            currentSession.clear();
+            boundaryOpenSerial = 0;
+        }
     }
     if (kind == EncodedMediaKind::Video) {
         if (video) video->close(key);
@@ -3387,11 +4151,13 @@ void GStreamerAvBackend::Impl::closeStream(
         audio->close(key);
     }
     if (resetAnchor) {
-        const auto nextSerial = sessionSerial.fetch_add(
-            1, std::memory_order_acq_rel) + 1;
-        videoSessionClock.reset(
-            std::min<std::uint32_t>(options.playoutDelayMs, 2000), nextSerial);
-        audioSessionClock.reset(
+        std::uint64_t nextSerial = 0;
+        {
+            std::lock_guard<std::mutex> fenceLock(fatalFenceMutex);
+            nextSerial = sessionSerial.fetch_add(
+                1, std::memory_order_acq_rel) + 1;
+        }
+        resetSessionPhase(
             std::min<std::uint32_t>(options.playoutDelayMs, 2000), nextSerial);
     }
 #else
@@ -3456,6 +4222,111 @@ void GStreamerAvBackend::Impl::resetAudio(
 #endif
 }
 
+void GStreamerAvBackend::Impl::beginBoundary(
+    std::uint64_t boundaryEpoch,
+    std::string_view reason,
+    std::uint64_t cursorUs)
+{
+#if NEARCAST_ENABLE_HID_GSTREAMER
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex);
+    std::uint64_t serial = 0;
+    std::uint64_t nextHandoffEpoch = 0;
+    {
+        std::lock_guard<std::mutex> fenceLock(fatalFenceMutex);
+        if (boundaryEpoch != 0) {
+            auto previous = lastProductBoundaryEpoch.load(std::memory_order_acquire);
+            for (;;) {
+                if (boundaryEpoch <= previous) {
+                    // A delayed boundary from an older handoff must not create
+                    // a fresh serial/fence or rebuild either branch again.
+                    return;
+                }
+                if (lastProductBoundaryEpoch.compare_exchange_weak(
+                        previous, boundaryEpoch, std::memory_order_acq_rel,
+                        std::memory_order_acquire)) {
+                    break;
+                }
+            }
+        }
+        serial = sessionSerial.fetch_add(1, std::memory_order_acq_rel) + 1;
+        const auto currentHandoff = handoffEpoch.load(std::memory_order_acquire);
+        const auto minimumNext =
+            currentHandoff == std::numeric_limits<std::uint64_t>::max()
+            ? 1ULL : currentHandoff + 1ULL;
+        // The product handoff token is a lower bound, not an instruction to
+        // reuse an already-admitted Gst epoch. Advancing unconditionally closes
+        // the first-handoff hole where old epoch-1 callbacks could pass a
+        // boundary requested with token 1.
+        const auto requested = boundaryEpoch == 0 ? minimumNext : boundaryEpoch;
+        nextHandoffEpoch = std::max(minimumNext, requested);
+        handoffEpoch.store(nextHandoffEpoch, std::memory_order_release);
+    }
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        boundaryOpenSerial = serial;
+    }
+    resetSessionPhase(std::min<std::uint32_t>(options.playoutDelayMs, 2000), serial);
+    if (cursorUs != 0 && sharedClock != nullptr) {
+        const auto now = gst_clock_get_time(sharedClock);
+        const auto target = now + sessionPhaseClock.playoutDelayNs();
+        sessionPhaseClock.setAnchor(cursorUs, target, serial);
+    }
+    const auto reasonText = std::string(reason);
+    if (video) video->boundaryReset(nextHandoffEpoch, serial, reasonText);
+    if (audio) audio->boundaryReset(nextHandoffEpoch, serial, reasonText);
+    log("HID GStreamer A/V boundary begin epoch=" +
+        std::to_string(nextHandoffEpoch) + " serial=" + std::to_string(serial));
+#else
+    (void)boundaryEpoch;
+    (void)reason;
+    (void)cursorUs;
+#endif
+}
+
+void GStreamerAvBackend::Impl::resetVideoBranch(std::uint64_t boundaryEpoch)
+{
+#if NEARCAST_ENABLE_HID_GSTREAMER
+    if (boundaryEpoch != 0 &&
+        boundaryEpoch != lastProductBoundaryEpoch.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (video) video->boundaryReset(
+        boundaryEpoch, sessionSerial.load(std::memory_order_acquire),
+        "handoff-video");
+#else
+    (void)boundaryEpoch;
+#endif
+}
+
+void GStreamerAvBackend::Impl::resetAudioBranch(std::uint64_t boundaryEpoch)
+{
+#if NEARCAST_ENABLE_HID_GSTREAMER
+    if (boundaryEpoch != 0 &&
+        boundaryEpoch != lastProductBoundaryEpoch.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (audio) audio->boundaryReset(
+        boundaryEpoch, sessionSerial.load(std::memory_order_acquire),
+        "handoff-audio");
+#else
+    (void)boundaryEpoch;
+#endif
+}
+
+void GStreamerAvBackend::Impl::completeBoundary(std::uint64_t boundaryEpoch)
+{
+#if NEARCAST_ENABLE_HID_GSTREAMER
+    if (boundaryEpoch != 0 &&
+        boundaryEpoch != lastProductBoundaryEpoch.load(std::memory_order_acquire)) {
+        return;
+    }
+    log("HID GStreamer A/V boundary complete epoch=" +
+        std::to_string(boundaryEpoch));
+#else
+    (void)boundaryEpoch;
+#endif
+}
+
 AudioPlaybackClockStats GStreamerAvBackend::Impl::audioClockStats() const
 {
 #if NEARCAST_ENABLE_HID_GSTREAMER
@@ -3473,6 +4344,8 @@ AvBackendStats GStreamerAvBackend::Impl::stats() const
     result.running = running();
     result.fatalError = fatal.load(std::memory_order_relaxed);
     result.pipelineEpoch = epoch;
+    result.sessionSerial = sessionSerial.load(std::memory_order_relaxed);
+    result.handoffEpoch = handoffEpoch.load(std::memory_order_relaxed);
     result.playoutDelayMs = std::min<std::uint32_t>(options.playoutDelayMs, 2000);
     {
         std::lock_guard<std::mutex> lock(stateMutex);
@@ -3597,6 +4470,29 @@ void GStreamerAvBackend::resetAudioPipeline(
     std::uint32_t streamId, std::string_view reason)
 {
     impl_->resetAudio(streamId, reason);
+}
+
+void GStreamerAvBackend::beginBoundary(
+    std::uint64_t boundaryEpoch,
+    std::string_view reason,
+    std::uint64_t cursorUs)
+{
+    impl_->beginBoundary(boundaryEpoch, reason, cursorUs);
+}
+
+void GStreamerAvBackend::resetVideoBranch(std::uint64_t boundaryEpoch)
+{
+    impl_->resetVideoBranch(boundaryEpoch);
+}
+
+void GStreamerAvBackend::resetAudioBranch(std::uint64_t boundaryEpoch)
+{
+    impl_->resetAudioBranch(boundaryEpoch);
+}
+
+void GStreamerAvBackend::completeBoundary(std::uint64_t boundaryEpoch)
+{
+    impl_->completeBoundary(boundaryEpoch);
 }
 
 AudioPlaybackClockStats GStreamerAvBackend::audioPlaybackClockStats() const

@@ -67,7 +67,6 @@ constexpr std::uint64_t kReplacementCursorRollbackUs = 250000;
 // approximately that wall-clock duration.  Keep no historical audio tail on
 // the HID resume path; the next AU at/after this cursor is the live point.
 constexpr std::uint64_t kAirPlayHandoffAudioCursorToleranceUs = 50000;
-constexpr auto kAirPlayHandoffAudioTrimSettle = std::chrono::milliseconds(750);
 
 std::wstring Widen(std::string_view value)
 {
@@ -1022,6 +1021,40 @@ EmbeddedAxentSource::EmbeddedAxentSource(axent::AxentHostOptions options)
 EmbeddedAxentSource::~EmbeddedAxentSource()
 {
     Shutdown();
+}
+
+const char* EmbeddedAxentSource::HandoffStateName(HandoffState state)
+{
+    switch (state) {
+    case HandoffState::Stable: return "Stable";
+    case HandoffState::PreemptingAirPlay: return "PreemptingAirPlay";
+    case HandoffState::DrainingOldEpoch: return "DrainingOldEpoch";
+    case HandoffState::HandoffReady: return "HandoffReady";
+    case HandoffState::WaitingBoundary: return "WaitingBoundary";
+    case HandoffState::ResettingBranches: return "ResettingBranches";
+    case HandoffState::WaitingIDR: return "WaitingIDR";
+    case HandoffState::WaitingAudio: return "WaitingAudio";
+    case HandoffState::Active: return "Active";
+    case HandoffState::Failed: return "Failed";
+    }
+    return "Unknown";
+}
+
+void EmbeddedAxentSource::ReapFinishedHandoffThread()
+{
+    std::thread completed;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (handoffThread_.joinable() && handoffThreadFinished_) {
+            completed = std::move(handoffThread_);
+        }
+    }
+    // Joining a completed worker is bounded and happens before
+    // PushMediaPayload acquires mediaDispatchMutex_. Never join a live
+    // AirPlay teardown from that mutex.
+    if (completed.joinable()) {
+        completed.join();
+    }
 }
 
 void EmbeddedAxentSource::SetMediaPayloadSinkForTest(MediaPayloadSink sink)
@@ -2178,6 +2211,7 @@ void EmbeddedAxentSource::Shutdown()
     StatusChangedCallback callback;
     std::thread mediaThread;
     std::thread statsThread;
+    std::thread handoffThread;
     axent::MediaStreamSubscriptionPtr lifecycleSubscription;
     axent::VideoStreamParamsSubscriptionPtr videoParamsSubscription;
     axent::ControlOperationPtr keyFrameOperation;
@@ -2201,6 +2235,17 @@ void EmbeddedAxentSource::Shutdown()
 
         stopping_ = true;
         ++sourceEpoch_;
+        ++handoffEpoch_;
+        handoffState_ = HandoffState::Failed;
+        handoffReplayInProgress_ = false;
+        handoffThread = std::move(handoffThread_);
+        handoffThreadFinished_ = true;
+        activatingVideoStreamId_ = 0;
+        handoffPendingVideo_.clear();
+        handoffVideoReady_ = false;
+        handoffAudioReady_ = false;
+        handoffLatestVideoCursor_ = 0;
+        handoffBoundaryCursor_ = 0;
         statusNotificationPending_ = false;
         pendingAutoKeyFrameRequest_.reset();
         pendingLifecycleKeyFrameRequest_.reset();
@@ -2245,6 +2290,9 @@ void EmbeddedAxentSource::Shutdown()
     // Axent cancellation joins legacy callbacks. They may need the dispatch
     // mutex to observe this invalidated epoch, so never hold it across release.
     dispatchLock.unlock();
+    if (handoffThread.joinable()) {
+        handoffThread.join();
+    }
     // This is intentionally sampled after releasing both source and dispatch
     // locks; AxentHost::running() takes the host mutex.
     stopHost = host_.running();
@@ -2637,6 +2685,7 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
 {
     std::unique_lock<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     std::thread statsThread;
+    std::thread handoffThread;
     axent::MediaSubscriptionPtr subscription;
     axent::MediaStreamSubscriptionPtr lifecycleSubscription;
     axent::VideoStreamParamsSubscriptionPtr videoParamsSubscription;
@@ -2673,6 +2722,22 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         mediaCore = std::move(mediaCore_);
         statsThreadStopRequested_ = true;
         statsThread = std::move(statsThread_);
+        // Invalidate and join a pending AirPlay→HID worker as part of the
+        // physical-session boundary. Otherwise it can publish a boundary
+        // into the old MediaCore while reconnect is already constructing a
+        // replacement session, and its joinable handle would block the next
+        // handoff forever.
+        ++handoffEpoch_;
+        handoffState_ = HandoffState::Failed;
+        handoffReplayInProgress_ = false;
+        handoffThread = std::move(handoffThread_);
+        handoffThreadFinished_ = true;
+        activatingVideoStreamId_ = 0;
+        handoffPendingVideo_.clear();
+        handoffVideoReady_ = false;
+        handoffAudioReady_ = false;
+        handoffLatestVideoCursor_ = 0;
+        handoffBoundaryCursor_ = 0;
         rendererWaitingForVideoStream_ = false;
         productStopLatch_ = false;
         productStopLatchLogged_ = false;
@@ -2707,6 +2772,9 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         keyFrameOperation->cancel();
     }
     StopMediaThread(statsThread);
+    if (handoffThread.joinable()) {
+        handoffThread.join();
+    }
     if (!sessionId.empty()) {
         host_.release_session(sessionId, reason);
     }
@@ -2871,6 +2939,11 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
             ? nlohmann::json(nullptr) : nlohmann::json(coreStats.videoPipelineState)},
         {"audioPipelineState", coreStats.audioPipelineState.empty()
             ? nlohmann::json(nullptr) : nlohmann::json(coreStats.audioPipelineState)},
+        // Product handoffEpoch and the Gst branch fence are different
+        // domains. Keep the backend values explicitly prefixed so a stale
+        // callback can be correlated without overwriting product state.
+        {"backendSessionSerial", coreStats.backendSessionSerial},
+        {"backendHandoffEpoch", coreStats.backendHandoffEpoch},
         {"gstreamerPlayoutDelayMs", coreStats.gstreamerPlayoutDelayMs},
         {"pipelineCaps", coreStats.pipelineCaps.empty()
             ? nlohmann::json(nullptr) : nlohmann::json(coreStats.pipelineCaps)},
@@ -2935,6 +3008,11 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"audioSinkRendered", coreStats.audioSinkRendered},
         {"audioSinkDropped", coreStats.audioSinkDropped},
         {"audioSinkStatsValid", coreStats.audioSinkStatsValid},
+        {"audioPtsMonotonicClamps", coreStats.audioPtsMonotonicClamps},
+        {"audioRecoveryAction", coreStats.audioRecoveryAction},
+        {"audioSegmentId", coreStats.audioSegmentId},
+        {"audioSegmentFirstCursorUs", coreStats.audioSegmentFirstCursorUs},
+        {"audioSegmentFirstSamples", coreStats.audioSegmentFirstSamples},
         {"audioDeviceTimestampJumps", coreStats.audioDeviceTimestampJumps},
         {"audioTimelineReanchors", coreStats.audioTimelineReanchors},
         {"audioDevicePhaseErrorNs", coreStats.audioDevicePhaseErrorNs},
@@ -3148,6 +3226,27 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"mediaLifecycleVideoClosed", mediaLifecycleVideoClosed_},
         {"mediaLifecycleAudioClosed", mediaLifecycleAudioClosed_},
         {"mediaLifecycleAwaitingVideoKeyFrame", videoResumeStreamKey_.has_value()},
+        {"handoffEpoch", handoffEpoch_},
+        {"handoffState", HandoffStateName(handoffState_)},
+        {"handoffWaitMs", handoffWaitMs_},
+        {"handoffDroppedAudioAu", handoffDroppedAudioAu_},
+        {"handoffDroppedVideoAu", handoffDroppedVideoAu_},
+        {"handoffResetVideoEpoch", handoffResetVideoEpoch_},
+        {"handoffResetAudioEpoch", handoffResetAudioEpoch_},
+        {"handoffFirstVideoCursor", handoffFirstVideoCursor_ == 0
+            ? nlohmann::json(nullptr) : nlohmann::json(handoffFirstVideoCursor_)},
+        {"handoffFirstAudioCursor", handoffFirstAudioCursor_ == 0
+            ? nlohmann::json(nullptr) : nlohmann::json(handoffFirstAudioCursor_)},
+        {"handoffLatestVideoCursor", handoffLatestVideoCursor_ == 0
+            ? nlohmann::json(nullptr) : nlohmann::json(handoffLatestVideoCursor_)},
+        {"handoffBoundaryCursor", handoffBoundaryCursor_ == 0
+            ? nlohmann::json(nullptr) : nlohmann::json(handoffBoundaryCursor_)},
+        {"mediaDispatchLockWaitMs",
+            mediaDispatchLockWaitMs_.load(std::memory_order_relaxed)},
+        {"mediaDispatchLockMaxWaitMs",
+            mediaDispatchLockMaxWaitMs_.load(std::memory_order_relaxed)},
+        {"handoffVideoReady", handoffVideoReady_},
+        {"handoffAudioReady", handoffAudioReady_},
         {"consumedFrames", consumedFrames_},
         {"bridgeVideoFrames", bridgeStats.videoFrames},
         {"bridgeAudioFrames", bridgeStats.audioFrames},
@@ -3380,6 +3479,23 @@ bool EmbeddedAxentSource::StartMediaPathLocked(
 {
     stopping_ = false;
     ++sourceEpoch_;
+    ++handoffEpoch_;
+    handoffState_ = HandoffState::Stable;
+    handoffWaitMs_ = 0;
+    handoffDroppedAudioAu_ = 0;
+    handoffDroppedVideoAu_ = 0;
+    handoffResetVideoEpoch_ = 0;
+    handoffResetAudioEpoch_ = 0;
+    handoffFirstVideoCursor_ = 0;
+    handoffFirstAudioCursor_ = 0;
+    handoffVideoReady_ = false;
+    handoffAudioReady_ = false;
+    handoffLatestVideoCursor_ = 0;
+    handoffBoundaryCursor_ = 0;
+    mediaDispatchLockWaitMs_.store(0, std::memory_order_relaxed);
+    mediaDispatchLockMaxWaitMs_.store(0, std::memory_order_relaxed);
+    handoffReplayInProgress_ = false;
+    handoffPendingVideo_.clear();
     statusNotificationPending_ = false;
     productStopLatch_ = false;
     productStopLatchLogged_ = false;
@@ -4149,9 +4265,12 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
     bool productMode = false;
     bool requestActivation = false;
     bool handoffFromAirPlay = false;
-    const auto activationStart = std::chrono::steady_clock::now();
+    bool activationWithoutPreempt = false;
     std::uint64_t activationCursorUs = 0;
     std::string activationSessionId;
+    const auto payloadDeviceCursorUs =
+        payload.stream.sourceTimestampValid
+        ? payload.stream.sourceTimestampUs : payload.stream.cursor;
     const auto now = std::chrono::steady_clock::now();
 
     {
@@ -4161,6 +4280,40 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
         }
         coordinator = coordinator_;
         productMode = ProductModeLocked();
+
+        // A handoff has a product-level draining window that is independent
+        // of the device stream generation.  Do not let media that arrived
+        // while AirPlay teardown (or the branch boundary) was pending enter
+        // MediaCore/Gst. Keep only a tiny safe-IDR window for video; audio is
+        // always shed because seqId does not advance while NT10 is silent.
+        const bool drainingHandoff =
+            handoffState_ == HandoffState::PreemptingAirPlay ||
+            handoffState_ == HandoffState::DrainingOldEpoch ||
+            handoffState_ == HandoffState::WaitingBoundary ||
+            handoffState_ == HandoffState::HandoffReady ||
+            handoffState_ == HandoffState::ResettingBranches;
+        if (drainingHandoff) {
+            if (isVideo && payloadDeviceCursorUs != 0) {
+                handoffLatestVideoCursor_ = std::max(
+                    handoffLatestVideoCursor_, payloadDeviceCursorUs);
+            }
+            if (isVideo && payload.isKeyFrame()) {
+                handoffPendingVideo_.push_back(payload);
+                while (handoffPendingVideo_.size() > 2) {
+                    handoffPendingVideo_.pop_front();
+                }
+                while (handoffPendingVideo_.size() > 1 &&
+                       handoffPendingVideo_.back().stream.cursor >
+                           handoffPendingVideo_.front().stream.cursor + 500'000ULL) {
+                    handoffPendingVideo_.pop_front();
+                }
+            } else if (isVideo) {
+                ++handoffDroppedVideoAu_;
+            } else {
+                ++handoffDroppedAudioAu_;
+            }
+            return false;
+        }
 
         // Audio that was queued behind a blocking AirPlay teardown must not
         // be replayed after HID becomes active.  The trim fence is armed
@@ -4198,6 +4351,36 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
             LogUtf8("Embedded Axent audio handoff trim complete dropped=" +
                 std::to_string(audioResumeTrimDrops_) +
                 " resumeCursor=" + std::to_string(cursorUs));
+        }
+
+        // Once the backend boundary has been queued, the first safe IDR and
+        // first live AAC AU independently open the new product epoch. Audio
+        // never gates video, and video never gates audio; the state is only a
+        // diagnostic/rejection fence for old data.
+        if (handoffState_ == HandoffState::WaitingIDR ||
+            handoffState_ == HandoffState::WaitingAudio) {
+            if (isVideo) {
+                // Only the first video AU after a boundary must be a safe
+                // IDR. Once video is ready, its P frames are independent of
+                // audio readiness and must continue while NT10 is silent.
+                if (!handoffVideoReady_ && !payload.isKeyFrame()) {
+                    ++handoffDroppedVideoAu_;
+                    return false;
+                }
+                if (!handoffVideoReady_) {
+                    handoffFirstVideoCursor_ = payload.stream.cursor;
+                    handoffVideoReady_ = true;
+                }
+                handoffState_ = handoffAudioReady_
+                    ? HandoffState::Active : HandoffState::WaitingAudio;
+            } else {
+                if (!handoffAudioReady_) {
+                    handoffFirstAudioCursor_ = payload.stream.cursor;
+                    handoffAudioReady_ = true;
+                }
+                handoffState_ = (!options_.enableVideo || handoffVideoReady_)
+                    ? HandoffState::Active : HandoffState::WaitingIDR;
+            }
         }
 
         const axent::StreamKey payloadKey = ToAxentStreamKey(payload.stream.key);
@@ -4335,16 +4518,70 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
         }
 
         if (activatingVideoStreamId_ != 0) {
+            if (isVideo && payload.isKeyFrame()) {
+                // Keep only the newest complete IDR candidate while the
+                // asynchronous AirPlay teardown is in flight. Keep a tiny
+                // adjacent-IDR window so a frame arriving immediately after
+                // the trigger is not lost; discard older GOPs once their
+                // cursor span exceeds the low-latency handoff budget.
+                handoffPendingVideo_.push_back(payload);
+                while (handoffPendingVideo_.size() > 2) {
+                    handoffPendingVideo_.pop_front();
+                }
+                while (handoffPendingVideo_.size() > 1 &&
+                       handoffPendingVideo_.back().stream.cursor >
+                           handoffPendingVideo_.front().stream.cursor + 500'000ULL) {
+                    handoffPendingVideo_.pop_front();
+                }
+            } else if (isVideo) {
+                ++handoffDroppedVideoAu_;
+            } else {
+                ++handoffDroppedAudioAu_;
+            }
             return false;
         }
         if (isVideo && coordinatedVideoStreamId_ != streamId) {
-            activatingVideoStreamId_ = streamId;
-            requestActivation = true;
-            handoffFromAirPlay = productMode && coordinator != nullptr &&
-                coordinator->ActiveSource() == CastSource::AirPlay;
+            const auto activeSource = coordinator != nullptr
+                ? coordinator->ActiveSource() : CastSource::None;
+            handoffFromAirPlay = activeSource == CastSource::AirPlay;
+            const bool needsActivation = coordinator != nullptr &&
+                activeSource != CastSource::Hid;
             activationCursorUs = payload.stream.sourceTimestampValid
                 ? payload.stream.sourceTimestampUs : payload.stream.cursor;
             activationSessionId = payload.stream.key.sessionId;
+            if (needsActivation) {
+                requestActivation = true;
+                if (handoffFromAirPlay) {
+                    activatingVideoStreamId_ = streamId;
+                    handoffState_ = HandoffState::PreemptingAirPlay;
+                    handoffStartedAt_ = now;
+                    handoffWaitMs_ = 0;
+                    handoffFirstVideoCursor_ = 0;
+                    handoffFirstAudioCursor_ = 0;
+                    handoffVideoReady_ = false;
+                    handoffAudioReady_ = false;
+                    handoffLatestVideoCursor_ = 0;
+                    handoffBoundaryCursor_ = 0;
+                    handoffReplayInProgress_ = false;
+                    if (payload.isKeyFrame()) {
+                        handoffPendingVideo_.push_back(payload);
+                    }
+                    handoffLatestVideoCursor_ = payloadDeviceCursorUs;
+                } else {
+                    // With no active source there is no teardown to drain.
+                    // Keep the standalone-HID fast path: admit this AU now
+                    // and perform the short coordinator activation off the
+                    // media-dispatch lock. If another source wins the race,
+                    // the worker will fall through to normal arbitration.
+                    activationWithoutPreempt = true;
+                    coordinatedVideoStreamId_ = streamId;
+                }
+            } else {
+                // No blocking AirPlay teardown is required. Preserve the
+                // existing fast path for standalone HID and non-AirPlay
+                // arbitration so the first payload is not sacrificed.
+                coordinatedVideoStreamId_ = streamId;
+            }
         }
     }
 
@@ -4356,52 +4593,221 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
         return true;
     }
 
-    LogUtf8("Embedded Axent requesting HID source activation streamId=" +
-        std::to_string(streamId));
-    const bool activated = !coordinator ||
-        coordinator->RequestActivate(CastSource::Hid, L"embedded Axent video stream started");
-    const auto activationElapsed = std::chrono::steady_clock::now() - activationStart;
+    // The callback is serialized by mediaDispatchMutex_, so doing the
+    // coordinator teardown inline stalls both audio and video ingestion. Move
+    // only the potentially blocking arbitration call to a worker. The
+    // triggering payload is intentionally dropped; the next safe IDR/AU is
+    // admitted after the worker publishes the new handoff fence.
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        activatingVideoStreamId_ = 0;
-        if (stopping_) {
+        // ReapFinishedHandoffThread() runs before the dispatch mutex is
+        // acquired. A live worker means another handoff is already draining;
+        // never join it (or start a second worker) from this callback.
+        if (handoffThread_.joinable()) {
             return false;
         }
-        coordinatedVideoStreamId_ = streamId;
-        if (!activated) {
-            ArmProductStopLatchLocked("arbitration-failure");
-        } else if (handoffFromAirPlay && activationCursorUs != 0) {
-            const auto elapsedUs = static_cast<std::uint64_t>(std::max<std::int64_t>(
-                0, std::chrono::duration_cast<std::chrono::microseconds>(
-                    activationElapsed).count()));
-            const auto cutoff = activationCursorUs >
-                    std::numeric_limits<std::uint64_t>::max() - elapsedUs
-                ? std::numeric_limits<std::uint64_t>::max()
-                : activationCursorUs + elapsedUs;
-            audioResumeTrimActive_ = true;
-            audioResumeCutoffCursorUs_ = cutoff;
-            audioResumeSessionId_ = std::move(activationSessionId);
-            audioResumeTrimDrops_ = 0;
-            audioResumeTrimReleaseAt_ =
-                std::chrono::steady_clock::now() + kAirPlayHandoffAudioTrimSettle;
-            LogUtf8("Embedded Axent audio handoff trim armed cursor=" +
-                std::to_string(cutoff) + " elapsedMs=" +
-                std::to_string(elapsedUs / 1000ULL));
-        }
-    }
+        ++handoffEpoch_;
+        const auto epoch = handoffEpoch_;
+        handoffThreadFinished_ = false;
+        LogUtf8("Embedded Axent HID activation queued streamId=" +
+            std::to_string(streamId) + " handoffEpoch=" + std::to_string(epoch) +
+            " async=1");
+        handoffThread_ = std::thread(
+            [this, coordinator, streamId, handoffFromAirPlay,
+             activationWithoutPreempt,
+             activationCursorUs, activationSessionId = std::move(activationSessionId),
+             epoch]() mutable {
+                auto markFinished = [this]() {
+                    std::lock_guard<std::mutex> doneLock(mutex_);
+                    handoffThreadFinished_ = true;
+                    cv_.notify_all();
+                };
+                {
+                    std::unique_lock<std::mutex> stateLock(mutex_);
+                    if (stopping_ || handoffEpoch_ != epoch) {
+                        stateLock.unlock();
+                        markFinished();
+                        return;
+                    }
+                    // The worker owns the potentially blocking coordinator
+                    // call, while the product FSM explicitly records that
+                    // old-epoch media is being drained.  This state is only
+                    // diagnostic/rejection policy; it never touches Gst.
+                    handoffState_ = HandoffState::DrainingOldEpoch;
+                }
+                const auto start = std::chrono::steady_clock::now();
+                const bool activated = !coordinator ||
+                    coordinator->RequestActivate(
+                        CastSource::Hid, L"embedded Axent video stream started");
+                const auto elapsedUs = static_cast<std::uint64_t>(std::max<std::int64_t>(
+                    0, std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - start).count()));
+                std::deque<AxentMediaPayload> pendingVideo;
+                std::shared_ptr<MediaLifecycleGate> pendingGate;
+                std::shared_ptr<MediaCore> boundaryMediaCore;
+                std::unique_lock<std::mutex> lock(mutex_);
+                if (stopping_ || handoffEpoch_ != epoch ||
+                    (!activationWithoutPreempt && activatingVideoStreamId_ != streamId)) {
+                    lock.unlock();
+                    markFinished();
+                    return;
+                }
+                if (!activated) {
+                    activatingVideoStreamId_ = 0;
+                    handoffState_ = HandoffState::Failed;
+                    ArmProductStopLatchLocked("arbitration-failure");
+                    lock.unlock();
+                    markFinished();
+                    return;
+                }
 
-    if (!activated) {
-        LogUtf8("Embedded Axent HID source activation rejected streamId=" +
-            std::to_string(streamId));
+                if (activationWithoutPreempt) {
+                    // No old source or branch is being drained. The payload
+                    // that triggered this lightweight activation was already
+                    // admitted through the normal path, so do not rebuild
+                    // Gst or discard the first audio AU.
+                    handoffState_ = HandoffState::Active;
+                    lock.unlock();
+                    markFinished();
+                    return;
+                }
+
+                // Keep the draining fence active until MediaCore has queued
+                // both branch resets. New callbacks arriving in this window
+                // are discarded/classified by AuthorizeMediaPayload.
+                handoffState_ = HandoffState::HandoffReady;
+
+                // The cursor that triggered the handoff belongs to the old
+                // source snapshot.  AirPlay teardown can take seconds, while
+                // NT10 continues advancing its media clock.  Anchor the new
+                // A/V boundary to the latest live cursor we observed during
+                // that wait (or to a monotonic wall-clock estimate when no
+                // newer video AU made it through the callback).  Otherwise
+                // the new branches inherit a stale phase and spend their
+                // first seconds chasing history.
+                const auto saturatingAdd = [](std::uint64_t value,
+                                               std::uint64_t delta) {
+                    return value > std::numeric_limits<std::uint64_t>::max() - delta
+                        ? std::numeric_limits<std::uint64_t>::max()
+                        : value + delta;
+                };
+                const auto estimatedLiveCursorUs = activationCursorUs != 0
+                    ? saturatingAdd(activationCursorUs, elapsedUs)
+                    : 0ULL;
+                const auto boundaryCursorUs = std::max(
+                    estimatedLiveCursorUs, handoffLatestVideoCursor_);
+                handoffBoundaryCursor_ = boundaryCursorUs;
+
+                if (handoffFromAirPlay && boundaryCursorUs != 0) {
+                    const auto cutoff = boundaryCursorUs;
+                    audioResumeTrimActive_ = true;
+                    audioResumeCutoffCursorUs_ = cutoff;
+                    audioResumeSessionId_ = std::move(activationSessionId);
+                    audioResumeTrimDrops_ = 0;
+                    // The worker itself is the settle boundary. Do not add a
+                    // second fixed 750 ms mute after AirPlay has stopped.
+                    audioResumeTrimReleaseAt_ = std::chrono::steady_clock::now();
+                    LogUtf8("Embedded Axent audio handoff trim armed activationCursor=" +
+                        std::to_string(activationCursorUs) +
+                        " latestCursor=" + std::to_string(handoffLatestVideoCursor_) +
+                        " boundaryCursor=" + std::to_string(cutoff) +
+                        " elapsedMs=" + std::to_string(elapsedUs / 1000ULL));
+                }
+                if (activated && !handoffPendingVideo_.empty()) {
+                    pendingVideo = std::move(handoffPendingVideo_);
+                    pendingGate = mediaLifecycleGate_;
+                }
+                if (activated) {
+                    boundaryMediaCore = mediaCore_;
+                }
+                LogUtf8("Embedded Axent HID activation result streamId=" +
+                    std::to_string(streamId) + " handoffEpoch=" +
+                    std::to_string(epoch) + " activated=" +
+                    (activated ? "1" : "0"));
+                handoffState_ = HandoffState::ResettingBranches;
+                lock.unlock();
+                if (boundaryMediaCore) {
+                    boundaryMediaCore->beginBackendBoundary(
+                        epoch, "airplay-to-hid", boundaryCursorUs);
+                }
+
+                {
+                    std::unique_lock<std::mutex> boundaryLock(mutex_);
+                    if (stopping_ || handoffEpoch_ != epoch) {
+                        boundaryLock.unlock();
+                        markFinished();
+                        return;
+                    }
+                    // Keyframes may have arrived while the backend queued
+                    // its boundary. Merge that post-activation window into
+                    // the replay set, then clear the shared deque so no old
+                    // candidate can leak into a later generation.
+                    while (!handoffPendingVideo_.empty()) {
+                        pendingVideo.push_back(std::move(handoffPendingVideo_.front()));
+                        handoffPendingVideo_.pop_front();
+                    }
+                    if (!pendingVideo.empty() && !pendingGate) {
+                        pendingGate = mediaLifecycleGate_;
+                    }
+                    while (pendingVideo.size() > 2) {
+                        pendingVideo.pop_front();
+                    }
+                    activatingVideoStreamId_ = 0;
+                    coordinatedVideoStreamId_ = streamId;
+                    handoffState_ = HandoffState::WaitingIDR;
+                    handoffResetVideoEpoch_ = epoch;
+                    handoffResetAudioEpoch_ = epoch;
+                    if (handoffStartedAt_.time_since_epoch().count() != 0) {
+                        handoffWaitMs_ = static_cast<std::uint64_t>(std::max<std::int64_t>(
+                            0, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - handoffStartedAt_).count()));
+                    }
+                    handoffReplayInProgress_ = !pendingVideo.empty();
+                }
+                for (const auto& video : pendingVideo) {
+                    PushMediaPayload(video, pendingGate);
+                }
+                {
+                    std::lock_guard<std::mutex> doneLock(mutex_);
+                    handoffReplayInProgress_ = false;
+                    if (handoffEpoch_ == epoch && !stopping_) {
+                        if (handoffVideoReady_) {
+                            handoffState_ = handoffAudioReady_
+                                ? HandoffState::Active : HandoffState::WaitingAudio;
+                        } else {
+                            handoffState_ = HandoffState::WaitingIDR;
+                        }
+                    }
+                    handoffThreadFinished_ = true;
+                }
+                cv_.notify_all();
+            });
     }
-    return activated;
+    // The no-preemption path admits the triggering AU immediately; the
+    // worker only updates source arbitration in the background.
+    return activationWithoutPreempt;
 }
 
 EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayload(
     const AxentMediaPayload& payload,
     const std::shared_ptr<MediaLifecycleGate>& expectedGate)
 {
-    std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
+    // A previous handoff worker may have finished between media callbacks.
+    // Reap only completed workers, before taking the dispatch mutex; a live
+    // RequestActivate/ AirPlay teardown must never block media dispatch.
+    ReapFinishedHandoffThread();
+    const auto dispatchWaitStart = std::chrono::steady_clock::now();
+    std::unique_lock<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
+    const auto dispatchWaitMs = static_cast<std::uint64_t>(std::max<std::int64_t>(
+        0, std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - dispatchWaitStart).count()));
+    mediaDispatchLockWaitMs_.store(dispatchWaitMs, std::memory_order_relaxed);
+    auto observedMax = mediaDispatchLockMaxWaitMs_.load(std::memory_order_relaxed);
+    while (observedMax < dispatchWaitMs &&
+           !mediaDispatchLockMaxWaitMs_.compare_exchange_weak(
+               observedMax, dispatchWaitMs, std::memory_order_relaxed,
+               std::memory_order_relaxed)) {
+    }
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     bool pathMatches = false;
     {

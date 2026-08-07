@@ -1865,6 +1865,97 @@ int main()
         core.stop();
     }
 
+    // A backend boundary can arrive while an audio AU is already inside the
+    // renderer call.  The old AU must not be counted as delivered after the
+    // boundary invalidates its lifecycle/boundary fence.
+    {
+        MediaCore core;
+        BlockingGate submitGate;
+        std::atomic<std::uint64_t> submissions{0};
+        MediaCoreTestHooks hooks;
+        hooks.schedulingModeOverride = nearcast::media::SchedulingMode::BackendClock;
+        hooks.submitAudio = [&submitGate, &submissions](
+                                const nearcast::media::EncodedMediaChunk&) {
+            if (submissions.fetch_add(1) == 0) {
+                submitGate.enterAndWait();
+            }
+            return nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        if (!core.start(renderOptions, recoveryOptions())) {
+            return fail("MediaCore should start for audio boundary fence test");
+        }
+        core.openStream(audioDescriptor(37));
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(37, 1, 1'000'000ULL));
+        if (!submitGate.waitUntilEntered()) {
+            submitGate.release();
+            core.stop();
+            return fail("audio boundary fence test should enter renderer submit");
+        }
+        core.beginBackendBoundary(1, "test-boundary", 1'000'000ULL);
+        submitGate.release();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (core.stats().audioDelivered != 0) {
+            core.stop();
+            return fail("an audio AU crossing a backend boundary must be stale");
+        }
+        core.stop();
+    }
+
+    // A seq+1 resume after NT10 source silence may carry a large cursor jump,
+    // but that jump is not media already buffered in MediaCore.  The Gst
+    // ingress budget must use host age so two fresh resumed AUs are retained.
+    {
+        MediaCore core;
+        BlockingGate submitGate;
+        std::atomic<std::uint64_t> submissions{0};
+        MediaCoreTestHooks hooks;
+        hooks.schedulingModeOverride = nearcast::media::SchedulingMode::BackendClock;
+        hooks.submitAudio = [&submitGate, &submissions](
+                                const nearcast::media::EncodedMediaChunk&) {
+            if (submissions.fetch_add(1) == 0) {
+                submitGate.enterAndWait();
+            }
+            return nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        if (!core.start(renderOptions, recoveryOptions())) {
+            return fail("MediaCore should start for source-silence queue test");
+        }
+        core.openStream(audioDescriptor(38));
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(38, 1, 1'000'000ULL));
+        if (!submitGate.waitUntilEntered()) {
+            submitGate.release();
+            core.stop();
+            return fail("source-silence queue test should block first submit");
+        }
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(38, 2, 3'000'000ULL));
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(38, 3, 3'021'333ULL));
+        if (core.stats().audioIngressDrops != 0) {
+            submitGate.release();
+            core.stop();
+            return fail("source silence cursor jump must not trim fresh Gst ingress");
+        }
+        submitGate.release();
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 3; })) {
+            core.stop();
+            return fail("source-silence resumed audio should drain all fresh AUs");
+        }
+        core.stop();
+    }
+
     // Encoded QoS late drops are likewise accounting outcomes.  In
     // particular, dropping a non-key AU because its mapped presentation time
     // has expired must not be promoted to a decoder hard-recovery incident.

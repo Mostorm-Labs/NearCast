@@ -1,6 +1,7 @@
 #include "media/MediaCore.h"
 
 #include "media/AudioTimeline.h"
+#include "media/AudioLatencyPolicy.h"
 #include "media/MediaCoreRecoveryPolicy.h"
 
 #include <algorithm>
@@ -155,8 +156,10 @@ constexpr auto kLatestPacketAvDeltaValidity = std::chrono::seconds(1);
 // random-access AU below.
 constexpr std::uint64_t kVideoTimestampJumpToleranceUs = 2'000'000ULL;
 constexpr std::uint64_t kAudioHardCursorJumpUs = 2'000'000ULL;
-constexpr auto kAudioBacklogLimit = std::chrono::milliseconds(500);
-constexpr std::uint64_t kAudioCatchUpTargetMs = 300;
+constexpr auto kAudioBacklogLimit =
+    nearcast::media::AudioLatencyPolicy::maxQueueAge();
+constexpr std::uint64_t kAudioCatchUpTargetMs =
+    nearcast::media::AudioLatencyPolicy::kTargetQueueAgeMs;
 
 std::uint64_t Magnitude(std::int64_t value)
 {
@@ -626,6 +629,37 @@ struct MediaCore::Impl {
         cv.notify_all();
     }
 
+    void beginBackendBoundary(
+        std::uint64_t boundaryEpoch,
+        std::string_view reason,
+        std::uint64_t cursorUs)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            flushVideoStateLocked();
+            audioIngress.clear();
+            audioIngressBytes = 0;
+            audioIngressFrames = 0;
+            resetAudioIngressDropEpisodeLocked();
+            // Invalidate an Audio Open/Frame item that was already dequeued
+            // by the worker when the product boundary arrived.  The worker
+            // checks this lifecycle epoch together with backendBoundarySerial
+            // before and after renderer submission.
+            ++audioLifecycleEpoch;
+            audioTimeline.reset();
+            audioPlaybackClock = {};
+            stats.audioPlaybackClockValid = false;
+            stats.audioClockStatsValid = false;
+            stats.hasAvDelta = false;
+            stats.hasMediaAvDelta = false;
+            audioIngressDiscontinuityPending = true;
+            ++backendBoundarySerial;
+        }
+        renderer.beginBoundary(boundaryEpoch, reason, cursorUs);
+        cv.notify_all();
+        audioCv.notify_all();
+    }
+
     MediaCoreStats currentStats() const
     {
         MediaCoreStats snapshot;
@@ -703,6 +737,8 @@ struct MediaCore::Impl {
         snapshot.pipelineState = backend.pipelineState;
         snapshot.videoPipelineState = backend.videoPipelineState;
         snapshot.audioPipelineState = backend.audioPipelineState;
+        snapshot.backendSessionSerial = backend.sessionSerial;
+        snapshot.backendHandoffEpoch = backend.handoffEpoch;
         snapshot.gstreamerPlayoutDelayMs = backend.gstreamerPlayoutDelayMs;
         snapshot.pipelineCaps = backend.caps;
         snapshot.pipelineMemoryType = backend.memoryType;
@@ -765,6 +801,11 @@ struct MediaCore::Impl {
         snapshot.audioSinkRendered = backend.audioSinkRendered;
         snapshot.audioSinkDropped = backend.audioSinkDropped;
         snapshot.audioSinkStatsValid = backend.audioSinkStatsValid;
+        snapshot.audioPtsMonotonicClamps = backend.audioPtsMonotonicClamps;
+        snapshot.audioRecoveryAction = backend.audioRecoveryAction;
+        snapshot.audioSegmentId = backend.audioSegmentId;
+        snapshot.audioSegmentFirstCursorUs = backend.audioSegmentFirstCursorUs;
+        snapshot.audioSegmentFirstSamples = backend.audioSegmentFirstSamples;
         snapshot.audioSinkBufferTimeUs = backend.audioSinkBufferTimeUs;
         snapshot.audioSinkLatencyTimeUs = backend.audioSinkLatencyTimeUs;
         snapshot.audioDeviceTimestampJumps = backend.audioDeviceTimestampJumps;
@@ -1419,6 +1460,23 @@ struct MediaCore::Impl {
         if (first == nullptr || last == nullptr) {
             return 0;
         }
+        if (effectiveSchedulingMode() ==
+            nearcast::media::SchedulingMode::BackendClock) {
+            // NT10 does not emit AAC while the source is silent.  The first
+            // AU after that pause can therefore have a large cursor delta
+            // even when the MediaCore ingress contains only a few fresh
+            // packets.  Gst owns the sample-count timeline; MediaCore's
+            // queue budget must use host waiting age here, not the source
+            // cursor gap, or a source pause will look like stale backlog.
+            const auto now = std::chrono::steady_clock::now();
+            if (first->arrival.time_since_epoch().count() == 0 ||
+                now <= first->arrival) {
+                return 0;
+            }
+            return static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    now - first->arrival).count());
+        }
         if (first == last) {
             const auto sampleRate = activeAudioDescriptor.has_value() &&
                     activeAudioDescriptor->sampleRate != 0
@@ -1581,12 +1639,17 @@ struct MediaCore::Impl {
                        nearcast::media::AudioTimelineDiscontinuity::CursorMismatch) {
                 ++stats.audioCursorDiscontinuities;
             }
+            // Gst owns audio segment/recovery decisions.  MediaCore retains
+            // this result for continuity diagnostics, but only a sequence gap
+            // or an explicit discontinuity may be forwarded as a Gst fence;
+            // cursor mismatch and arrival gap must be classified from the
+            // actual AU by HidGstAudioClockDiscipline.
+            const bool explicitDiscontinuity = nearcast::media::hasFlag(
+                stream.flags, nearcast::media::EncodedMediaChunkFlag::Discontinuity);
             const bool observationOnly = backendOwnsClock &&
-                (result.discontinuity ==
-                     nearcast::media::AudioTimelineDiscontinuity::ArrivalGap ||
-                 (result.discontinuity ==
-                      nearcast::media::AudioTimelineDiscontinuity::CursorMismatch &&
-                  Magnitude(result.cursorErrorUs) < kAudioHardCursorJumpUs));
+                !explicitDiscontinuity &&
+                result.discontinuity !=
+                    nearcast::media::AudioTimelineDiscontinuity::SequenceGap;
             if (observationOnly) {
                 // GStreamer classifies the packet using seq, cursor, arrival
                 // and queue age together.  A host arrival pause or ordinary
@@ -1600,7 +1663,9 @@ struct MediaCore::Impl {
                 // released.  Never combine that new timeline with a cached
                 // clock from the old WASAPI pipeline during this hand-off
                 // window.
-                invalidateAudioPlaybackClockLocked();
+                if (!backendOwnsClock) {
+                    invalidateAudioPlaybackClockLocked();
+                }
             }
         }
         if (stats.hasVideoCursor) {
@@ -2770,6 +2835,7 @@ struct MediaCore::Impl {
             const bool backendOwnsClock =
                 effectiveSchedulingMode() == nearcast::media::SchedulingMode::BackendClock;
             AudioIngressItem item;
+            std::uint64_t audioBoundarySerial = 0;
             bool suppressImplicitTimelineReset = false;
             bool audioCatchupResumePacket = false;
             {
@@ -2782,6 +2848,7 @@ struct MediaCore::Impl {
                 }
                 item = std::move(audioIngress.front());
                 audioIngress.pop_front();
+                audioBoundarySerial = backendBoundarySerial;
                 if (item.kind == AudioIngressKind::Frame) {
                     audioIngressBytes -= item.stream.data.size();
                     --audioIngressFrames;
@@ -2892,6 +2959,7 @@ struct MediaCore::Impl {
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (item.lifecycleEpoch != audioLifecycleEpoch ||
+                    audioBoundarySerial != backendBoundarySerial ||
                     !desiredAudioStreamKey.has_value() ||
                     !SameStreamKey(*desiredAudioStreamKey, item.stream.key) ||
                     !activeAudioDescriptor.has_value() ||
@@ -2934,19 +3002,23 @@ struct MediaCore::Impl {
                 // branch re-anchor marker; issuing another asynchronous
                 // reset here can invalidate the very AU that should resume
                 // playback and create a catch-up/reset loop.
-                if (!audioCatchupResumePacket) {
+                if (!backendOwnsClock && !audioCatchupResumePacket) {
                     renderer.resetAudioPipeline(item.stream.key.streamId, reason);
                 }
-                // CursorMismatch and SequenceGap are discovered from the
-                // existing sequence/device timestamps and therefore need no
-                // new wire field. Retain the local boundary flag for MF and
-                // diagnostics; the GStreamer backend deliberately treats an
-                // ordinary audio boundary as accounting only and keeps the
-                // device timestamp/branch clock continuous. A real sink or
-                // device failure is recovered through its explicit branch
-                // command, not by repeatedly flushing on packet metadata.
-                item.stream.flags |=
-                    nearcast::media::EncodedMediaChunkFlag::Discontinuity;
+                const bool explicitDiscontinuity = nearcast::media::hasFlag(
+                    item.stream.flags,
+                    nearcast::media::EncodedMediaChunkFlag::Discontinuity);
+                const bool gstStrongDiscontinuity =
+                    timelineResult.discontinuity ==
+                        nearcast::media::AudioTimelineDiscontinuity::SequenceGap ||
+                    explicitDiscontinuity;
+                if (!backendOwnsClock || gstStrongDiscontinuity) {
+                    // Sequence loss and explicit stream reset are valid Gst
+                    // discontinuities. Cursor/arrival observations remain
+                    // diagnostic and are classified by the Gst branch.
+                    item.stream.flags |=
+                        nearcast::media::EncodedMediaChunkFlag::Discontinuity;
+                }
                 logLine(
                     "MediaCore audio timeline reset streamId=" +
                     std::to_string(item.stream.key.streamId) +
@@ -2963,6 +3035,7 @@ struct MediaCore::Impl {
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (item.lifecycleEpoch != audioLifecycleEpoch ||
+                    audioBoundarySerial != backendBoundarySerial ||
                     !desiredAudioStreamKey.has_value() ||
                     !SameStreamKey(*desiredAudioStreamKey, item.stream.key) ||
                     !activeAudioDescriptor.has_value() ||
@@ -2995,6 +3068,7 @@ struct MediaCore::Impl {
 
                 std::lock_guard<std::mutex> lock(mutex);
                 if (workerStop || item.lifecycleEpoch != audioLifecycleEpoch ||
+                    audioBoundarySerial != backendBoundarySerial ||
                     !desiredAudioStreamKey.has_value() ||
                     !SameStreamKey(*desiredAudioStreamKey, item.stream.key) ||
                     !activeAudioDescriptor.has_value() ||
@@ -3009,7 +3083,7 @@ struct MediaCore::Impl {
                     const bool recoverySettleExpired =
                         audioLatencyCatchupRecoverySubmittedAt.time_since_epoch().count() != 0 &&
                         now - audioLatencyCatchupRecoverySubmittedAt >=
-                            std::chrono::seconds(1);
+                            nearcast::media::AudioLatencyPolicy::minimumRecoveryInterval();
                     if (recoverySettleExpired) {
                         audioLatencyCatchupActive = false;
                         audioLatencyCatchupRecoverySubmitted = false;
@@ -3098,6 +3172,7 @@ struct MediaCore::Impl {
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (item.lifecycleEpoch != audioLifecycleEpoch ||
+                    audioBoundarySerial != backendBoundarySerial ||
                     !desiredAudioStreamKey.has_value() ||
                     !SameStreamKey(*desiredAudioStreamKey, item.stream.key) ||
                     !activeAudioDescriptor.has_value() ||
@@ -3121,6 +3196,7 @@ struct MediaCore::Impl {
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (item.lifecycleEpoch != audioLifecycleEpoch ||
+                    audioBoundarySerial != backendBoundarySerial ||
                     clockFence != audioClockFence ||
                     !desiredAudioStreamKey.has_value() ||
                     !SameStreamKey(*desiredAudioStreamKey, item.stream.key) ||
@@ -3148,6 +3224,7 @@ struct MediaCore::Impl {
             // mutex so the provider may enqueue/send asynchronously.
             dispatchPendingKeyFrameRequest();
             QueuedFrame frame;
+            std::uint64_t frameBoundarySerial = 0;
             std::optional<RecoveryAttempt> recoveryAttempt;
             {
                 std::unique_lock<std::mutex> lock(mutex);
@@ -3346,6 +3423,7 @@ struct MediaCore::Impl {
                     }
 
                     frame = std::move(queue.front());
+                    frameBoundarySerial = backendBoundarySerial;
                     queuedVideoBytes -= frame.bytes;
                     queue.pop_front();
                     if (backendOwnsClock) {
@@ -3412,7 +3490,8 @@ struct MediaCore::Impl {
 
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                if (!frameBelongsToCurrentGenerationLocked(frame)) {
+                if (frameBoundarySerial != backendBoundarySerial ||
+                    !frameBelongsToCurrentGenerationLocked(frame)) {
                     continue;
                 }
             }
@@ -3426,7 +3505,8 @@ struct MediaCore::Impl {
             bool retryAfterWouldBlock = false;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                frameStillCurrent = frameBelongsToCurrentGenerationLocked(frame);
+                frameStillCurrent = frameBoundarySerial == backendBoundarySerial &&
+                    frameBelongsToCurrentGenerationLocked(frame);
                 const bool recoveryStillCurrent = recoveryAttempt.has_value() &&
                     recoveryAttemptIsCurrentLocked(*recoveryAttempt);
                 if (!frameStillCurrent) {
@@ -3541,6 +3621,7 @@ struct MediaCore::Impl {
     bool audioLatencyCatchupRecoverySubmitted = false;
     std::chrono::steady_clock::time_point audioLatencyCatchupRecoverySubmittedAt{};
     bool audioIngressDiscontinuityPending = false;
+    std::uint64_t backendBoundarySerial = 0;
     CursorH264Assembler videoAssembler;
     nearcast::media::AudioTimelineState audioTimeline;
     std::optional<nearcast::media::EncodedMediaDescriptor> activeAudioDescriptor;
@@ -3607,10 +3688,14 @@ struct MediaCore::Impl {
     // Keep branch-local ingress short. The GStreamer path has its own 350 ms
     // feeder/appsrc bounds; buffering a second here as well allowed stale AAC
     // to be replayed long after video had reached the live cursor.
-    static constexpr std::uint64_t kGstMaxAudioIngressBytes = 2ULL * 1024ULL * 1024ULL;
-    static constexpr std::uint64_t kGstMaxAudioIngressMs = 300;
-    static constexpr std::uint64_t kMfMaxAudioIngressBytes = 4ULL * 1024ULL * 1024ULL;
-    static constexpr std::uint64_t kMfMaxAudioIngressMs = 1000;
+    static constexpr std::uint64_t kGstMaxAudioIngressBytes =
+        nearcast::media::AudioLatencyPolicy::kGstIngressMaxBytes;
+    static constexpr std::uint64_t kGstMaxAudioIngressMs =
+        nearcast::media::AudioLatencyPolicy::kGstIngressMaxMs;
+    static constexpr std::uint64_t kMfMaxAudioIngressBytes =
+        nearcast::media::AudioLatencyPolicy::kMfIngressMaxBytes;
+    static constexpr std::uint64_t kMfMaxAudioIngressMs =
+        nearcast::media::AudioLatencyPolicy::kMfIngressMaxMs;
 };
 
 MediaCore::MediaCore(nearcast::media::EncodedMediaLogFn log)
@@ -3647,6 +3732,14 @@ bool MediaCore::hasVideoWindow() const
 void MediaCore::flush()
 {
     impl_->flush();
+}
+
+void MediaCore::beginBackendBoundary(
+    std::uint64_t boundaryEpoch,
+    std::string_view reason,
+    std::uint64_t cursorUs)
+{
+    impl_->beginBackendBoundary(boundaryEpoch, reason, cursorUs);
 }
 
 MediaCoreStats MediaCore::stats() const

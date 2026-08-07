@@ -38,6 +38,47 @@ enum class HidGstAudioClockState {
     CatchUp,
 };
 
+// Packet continuity is an observation.  Recovery policy is represented
+// separately so a source pause cannot accidentally become a decoder reset or
+// a slow PLL correction.
+enum class HidGstAudioRecoveryAction {
+    ContinuePll,
+    NewSegment,
+    FlushSegment,
+    ResetBranch,
+};
+
+inline const char* hidGstAudioRecoveryActionName(HidGstAudioRecoveryAction action)
+{
+    switch (action) {
+    case HidGstAudioRecoveryAction::ContinuePll: return "continue-pll";
+    case HidGstAudioRecoveryAction::NewSegment: return "new-segment";
+    case HidGstAudioRecoveryAction::FlushSegment: return "flush-segment";
+    case HidGstAudioRecoveryAction::ResetBranch: return "reset-branch";
+    }
+    return "continue-pll";
+}
+
+inline HidGstAudioRecoveryAction hidGstAudioRecoveryActionFor(
+    HidGstAudioGapKind gap,
+    bool backlogOverBudget)
+{
+    if (backlogOverBudget) return HidGstAudioRecoveryAction::FlushSegment;
+    switch (gap) {
+    case HidGstAudioGapKind::Continuous:
+    case HidGstAudioGapKind::HostBacklog:
+        return HidGstAudioRecoveryAction::ContinuePll;
+    case HidGstAudioGapKind::SourceSilenceResume:
+        return HidGstAudioRecoveryAction::NewSegment;
+    case HidGstAudioGapKind::SequenceLoss:
+    case HidGstAudioGapKind::CursorHardJump:
+        return HidGstAudioRecoveryAction::FlushSegment;
+    case HidGstAudioGapKind::StreamRestart:
+        return HidGstAudioRecoveryAction::ResetBranch;
+    }
+    return HidGstAudioRecoveryAction::ContinuePll;
+}
+
 inline const char* hidGstAudioClockStateName(HidGstAudioClockState state)
 {
     switch (state) {
@@ -57,6 +98,9 @@ struct HidGstAudioClockObservation {
     std::uint64_t arrivalNs = 0;
     std::uint64_t deviceTargetNs = 0;
     std::uint64_t liveTargetNs = 0;
+    // Current shared Gst clock, without playout delay.  Zero keeps the
+    // model/test compatibility path where liveTargetNs is the only hint.
+    std::uint64_t clockNowNs = 0;
     std::uint64_t queueAgeMs = 0;
     std::uint32_t sampleRate = 48000;
     bool explicitDiscontinuity = false;
@@ -64,6 +108,8 @@ struct HidGstAudioClockObservation {
 
 struct HidGstAudioClockDecision {
     HidGstAudioGapKind gap = HidGstAudioGapKind::Continuous;
+    HidGstAudioRecoveryAction recoveryAction =
+        HidGstAudioRecoveryAction::ContinuePll;
     HidGstAudioClockState state = HidGstAudioClockState::Acquiring;
     bool accepted = true;
     bool reanchor = false;
@@ -120,9 +166,11 @@ public:
     // avoids treating a discontinuity as a clock-rate sample.
     void rephase()
     {
+        const auto sampleRate = sampleRate_;
         const auto estimated = estimatedRatePpm_;
         const auto applied = appliedRatePpm_;
         reset();
+        sampleRate_ = sampleRate == 0 ? 48000U : sampleRate;
         estimatedRatePpm_ = std::clamp(estimated, -kMaxRatePpm, kMaxRatePpm);
         appliedRatePpm_ = std::clamp(applied, -kMaxRatePpm, kMaxRatePpm);
         state_ = HidGstAudioClockState::Acquiring;
@@ -143,6 +191,8 @@ public:
             decision.gap = observation.explicitDiscontinuity
                 ? HidGstAudioGapKind::StreamRestart
                 : HidGstAudioGapKind::Continuous;
+            decision.recoveryAction = hidGstAudioRecoveryActionFor(
+                decision.gap, false);
             return makeBufferDecision(decision, observation, samples);
         }
 
@@ -170,8 +220,11 @@ public:
 
         decision.gap = classify(
             observation, seqDelta, cursorDeltaUs, expectedUs, arrivalDeltaUs);
+        const bool backlogOverBudget = observation.queueAgeMs > kMaxBacklogMs;
+        decision.recoveryAction = hidGstAudioRecoveryActionFor(
+            decision.gap, backlogOverBudget);
         if (decision.gap == HidGstAudioGapKind::HostBacklog &&
-            observation.queueAgeMs <= kMaxBacklogMs) {
+            !backlogOverBudget) {
             // Host scheduling did not advance the source clock. Do not feed
             // this arrival interval into the PLL and do not move its anchor;
             // simply preserve the continuous sample timeline.
@@ -181,10 +234,9 @@ public:
         if (decision.gap != HidGstAudioGapKind::Continuous) {
             decision.reanchor = true;
             decision.discontinuity = true;
-            decision.flush = decision.gap == HidGstAudioGapKind::SequenceLoss ||
-                decision.gap == HidGstAudioGapKind::CursorHardJump ||
-                decision.gap == HidGstAudioGapKind::StreamRestart ||
-                observation.queueAgeMs > kMaxBacklogMs;
+            decision.flush = decision.recoveryAction ==
+                    HidGstAudioRecoveryAction::FlushSegment ||
+                decision.recoveryAction == HidGstAudioRecoveryAction::ResetBranch;
             const bool hard = decision.gap == HidGstAudioGapKind::CursorHardJump;
             if (hard) {
                 estimatedRatePpm_ = 0.0;
@@ -196,15 +248,17 @@ public:
                 anchorObservation.deviceTargetNs = observation.liveTargetNs;
             } else if (decision.gap == HidGstAudioGapKind::SourceSilenceResume &&
                        observation.liveTargetNs != 0) {
-                // NT10 does not emit AAC while silent, so the next cursor is
-                // naturally several hundred milliseconds ahead of the last
-                // sample timeline. Scheduling that packet at its historical
-                // device target would make the sink wait through the entire
-                // silence interval and appear permanently muted. Resume at
-                // the current shared-clock target; the cursor gap remains a
-                // diagnostic phase observation, while the branch starts
-                // producing audio immediately from the new anchor.
-                anchorObservation.deviceTargetNs = observation.liveTargetNs;
+                // NT10 does not emit AAC while silent.  Preserve the mapped
+                // cursor target when it is still playable; only move the
+                // segment to the live target when that historical target has
+                // already fallen behind the Gst clock.  This avoids both a
+                // long mute after source silence and an unnecessary phase
+                // jump on a merely delayed host callback.
+                const bool mappedTargetExpired = observation.clockNowNs != 0 &&
+                    observation.deviceTargetNs <= observation.clockNowNs;
+                if (mappedTargetExpired || observation.clockNowNs == 0) {
+                    anchorObservation.deviceTargetNs = observation.liveTargetNs;
+                }
             } else if (decision.flush && observation.liveTargetNs != 0) {
                 anchorObservation.deviceTargetNs = std::max(
                     observation.deviceTargetNs, observation.liveTargetNs);
@@ -239,6 +293,17 @@ public:
     std::uint64_t anchorCursorUs() const noexcept { return anchorCursorUs_; }
     std::uint64_t anchorTargetNs() const noexcept { return anchorTargetNs_; }
     bool active() const noexcept { return active_; }
+
+    // A branch re-anchor may produce a candidate target earlier than the end
+    // of an AU that was already submitted to Gst.  Move the internal exact
+    // accumulator forward so the next observation cannot recreate a backward
+    // PTS after the renderer clamps the current AU.
+    void clampNextTargetAt(std::uint64_t targetNs)
+    {
+        if (nextTargetExactNs_ < static_cast<long double>(targetNs)) {
+            nextTargetExactNs_ = static_cast<long double>(targetNs);
+        }
+    }
 
 private:
     struct RatePoint {
@@ -351,8 +416,12 @@ private:
         const auto start = static_cast<std::uint64_t>(std::max<long double>(
             0.0L, std::round(nextTargetExactNs_)));
         nextTargetExactNs_ += nominal * factor;
-        const auto end = static_cast<std::uint64_t>(std::max<long double>(
-            static_cast<long double>(start + 1), std::round(nextTargetExactNs_)));
+        const auto minimumEnd = start == std::numeric_limits<std::uint64_t>::max()
+            ? static_cast<long double>(start)
+            : static_cast<long double>(start + 1);
+        const auto end = static_cast<std::uint64_t>(std::min<long double>(
+            static_cast<long double>(std::numeric_limits<std::uint64_t>::max()),
+            std::max<long double>(minimumEnd, std::round(nextTargetExactNs_))));
         decision.ptsNs = start;
         decision.durationNs = std::max<std::uint64_t>(1, end - start);
         decision.phaseErrorNs = filteredPhaseErrorNs_;

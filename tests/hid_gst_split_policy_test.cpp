@@ -22,6 +22,9 @@ using nearcast::media::gstreamer::hidGstBranchQueueWouldBlock;
 using nearcast::media::gstreamer::hidGstLoasSamplesInChunk;
 using nearcast::media::gstreamer::hidGstVideoForwardGap;
 using nearcast::media::gstreamer::hidGstVideoThrottleTimeNs;
+using nearcast::media::gstreamer::HidGstControlScope;
+using nearcast::media::gstreamer::hidGstControlMayRun;
+using nearcast::media::gstreamer::hidGstFenceMatches;
 
 void require(bool condition, const char* message)
 {
@@ -75,6 +78,26 @@ void testClockJumpAndPresentationPolicy()
             "zero FPS must disable sink throttle-time");
     require(hidGstVideoThrottleTimeNs(30) == 33'333'333ULL,
             "30 FPS must map to GST_SECOND/30");
+}
+
+void testLifecycleFencePolicy()
+{
+    require(hidGstFenceMatches(7, 11, 7, 11),
+            "a lifecycle fence must match both session serial and handoff epoch");
+    require(!hidGstFenceMatches(0, 11, 7, 11),
+            "zero session serial must never be treated as a valid lifecycle fence");
+    require(!hidGstFenceMatches(7, 0, 7, 11),
+            "zero handoff epoch must never be treated as a valid lifecycle fence");
+    require(!hidGstFenceMatches(7, 11, 8, 11),
+            "a session serial mismatch must reject a lifecycle command");
+    require(!hidGstFenceMatches(7, 11, 7, 12),
+            "a handoff epoch mismatch must reject a lifecycle command");
+    require(hidGstControlMayRun(
+                HidGstControlScope::Global, 0, 0, 7, 11),
+            "global mute/FPS/delay controls must not require a lifecycle fence");
+    require(!hidGstControlMayRun(
+                HidGstControlScope::Lifecycle, 0, 0, 7, 11),
+            "lifecycle controls must not use zero as a wildcard fence");
 }
 
 void testIndependentQueueBudgetsAndAudioSampleClock()
@@ -299,6 +322,7 @@ int main()
 {
     testSharedAbsoluteTargetAcrossIndependentBaseTimes();
     testClockJumpAndPresentationPolicy();
+    testLifecycleFencePolicy();
     testIndependentQueueBudgetsAndAudioSampleClock();
     testAacTransportSampleCounting();
     testAudioClockDisciplineLongDrift();

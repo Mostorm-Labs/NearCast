@@ -1,5 +1,7 @@
 #pragma once
 
+#include "media/AudioLatencyPolicy.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -14,10 +16,47 @@ inline constexpr std::size_t kHidGstVideoQueueBuffers = 4;
 inline constexpr std::uint64_t kHidGstVideoQueueBytes = 8ULL * 1024ULL * 1024ULL;
 inline constexpr std::size_t kHidGstAudioQueueBuffers = 16;
 inline constexpr std::uint64_t kHidGstAudioQueueBytes = 2ULL * 1024ULL * 1024ULL;
-inline constexpr std::uint64_t kHidGstAudioQueueTimeNs = 350'000'000ULL;
-inline constexpr std::uint64_t kHidGstAudioBacklogLimitMs = 500ULL;
-inline constexpr std::uint64_t kHidGstAudioCatchUpTargetMs = 300ULL;
+inline constexpr std::uint64_t kHidGstAudioQueueTimeNs =
+    nearcast::media::AudioLatencyPolicy::kGstQueueCapMs * 1'000'000ULL;
+inline constexpr std::uint64_t kHidGstAudioBacklogLimitMs =
+    nearcast::media::AudioLatencyPolicy::kMaxQueueAgeMs;
+inline constexpr std::uint64_t kHidGstAudioCatchUpTargetMs =
+    nearcast::media::AudioLatencyPolicy::kTargetQueueAgeMs;
 inline constexpr std::uint64_t kHidGstAacSamplesPerRawBlock = 1024ULL;
+
+// Lifecycle commands and asynchronous backend events must carry both halves
+// of the product fence.  Zero is reserved for an uninitialized value and is
+// never a valid lifecycle fence.  A few controls (mute, delay and FPS) are
+// intentionally global compatibility controls; callers can explicitly mark
+// those as global instead of accidentally treating a missing fence as valid.
+enum class HidGstControlScope {
+    Lifecycle,
+    Global,
+};
+
+inline bool hidGstFenceMatches(
+    std::uint64_t valueSessionSerial,
+    std::uint64_t valueHandoffEpoch,
+    std::uint64_t currentSessionSerial,
+    std::uint64_t currentHandoffEpoch) noexcept
+{
+    return valueSessionSerial != 0 && valueHandoffEpoch != 0 &&
+        currentSessionSerial != 0 && currentHandoffEpoch != 0 &&
+        valueSessionSerial == currentSessionSerial &&
+        valueHandoffEpoch == currentHandoffEpoch;
+}
+
+inline bool hidGstControlMayRun(
+    HidGstControlScope scope,
+    std::uint64_t valueSessionSerial,
+    std::uint64_t valueHandoffEpoch,
+    std::uint64_t currentSessionSerial,
+    std::uint64_t currentHandoffEpoch) noexcept
+{
+    return scope == HidGstControlScope::Global || hidGstFenceMatches(
+        valueSessionSerial, valueHandoffEpoch,
+        currentSessionSerial, currentHandoffEpoch);
+}
 
 // A large forward cursor step is a source interruption/restart boundary, not
 // a fatal clock-domain violation. MediaCore fences it to a safe IDR; the Gst

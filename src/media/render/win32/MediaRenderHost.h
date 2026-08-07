@@ -67,6 +67,8 @@ struct BackendEvent {
 
     BackendEventKind kind = BackendEventKind::Decoded;
     std::uint64_t pipelineEpoch = 0;
+    std::uint64_t handoffEpoch = 0;
+    std::uint64_t sessionSerial = 0;
     EncodedStreamKey streamKey;
     std::uint64_t generation = 0;
     std::uint64_t recoveryToken = 0;
@@ -149,6 +151,9 @@ struct MediaRenderBackendDiagnostics {
     std::string fallbackReason;
     std::uint64_t fallbackCount = 0;
     std::uint64_t fallbackEpoch = 0;
+    std::uint64_t pipelineEpoch = 0;
+    std::uint64_t sessionSerial = 0;
+    std::uint64_t handoffEpoch = 0;
     SchedulingMode schedulingMode = SchedulingMode::CallerWaits;
     std::string pipelineState;
     std::string videoPipelineState;
@@ -215,6 +220,16 @@ struct MediaRenderBackendDiagnostics {
     std::uint64_t audioSinkRendered = 0;
     std::uint64_t audioSinkDropped = 0;
     bool audioSinkStatsValid = false;
+    // Audio timeline diagnostics are copied from the branch's relaxed
+    // snapshot.  They are intentionally separate from sink/drop counters:
+    // a monotonic clamp means a re-anchor was moved forward, while the
+    // recovery action describes the segment policy selected for the latest
+    // observation.
+    std::uint64_t audioPtsMonotonicClamps = 0;
+    std::string audioRecoveryAction;
+    std::uint64_t audioSegmentId = 0;
+    std::uint64_t audioSegmentFirstCursorUs = 0;
+    std::uint64_t audioSegmentFirstSamples = 0;
     // GstBaseSink's configured endpoint buffering/latency. These are sampled
     // by the branch status thread and are diagnostic-only; they do not enter
     // the audio feeder or streaming callback.
@@ -354,6 +369,12 @@ public:
         std::string_view reason,
         const EncodedStreamKey& expectedStream);
     void resetAudioPipeline(std::uint32_t streamId, std::string_view reason);
+    void beginBoundary(std::uint64_t boundaryEpoch,
+                       std::string_view reason,
+                       std::uint64_t cursorUs);
+    void resetVideoBranch(std::uint64_t boundaryEpoch);
+    void resetAudioBranch(std::uint64_t boundaryEpoch);
+    void completeBoundary(std::uint64_t boundaryEpoch);
     bool supportsAsyncVideoPresentation() const;
     SchedulingMode schedulingMode() const;
     MediaRenderBackendDiagnostics backendDiagnostics() const;
@@ -408,6 +429,10 @@ private:
     std::unique_ptr<NearcastAudioRenderer> _audio;
     std::unique_ptr<gstreamer::GStreamerAvBackend> _gstreamer;
     std::atomic<std::uint64_t> _lastPresentedSourceTimestampUs{0};
+    // Monotonic product-side fence for split Gst callbacks. MF events use
+    // handoffEpoch==0 and remain governed by their existing stream-key fence.
+    std::atomic<std::uint64_t> _handoffEpochFence{0};
+    std::atomic<std::uint64_t> _sessionSerialFence{0};
     MediaRenderBackendDiagnostics _backendDiagnostics;
 };
 

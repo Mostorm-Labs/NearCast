@@ -64,6 +64,13 @@ public:
         argvStorage_.push_back("-nh");
         argvStorage_.push_back("-fs");
         argvStorage_.push_back("-nohold");
+        if (options.closeFrozenVideoOnNetworkReset) {
+            // Upstream UxPlay's -nofreeze policy destroys the stale renderer
+            // after its feedback watchdog declares the sender offline.  The
+            // replacement native window is created hidden and is shown only
+            // after a new AirPlay frame arrives.
+            argvStorage_.push_back("-nofreeze");
+        }
         if (password.empty()) {
             argvStorage_.push_back("-pw");
         } else {

@@ -169,6 +169,8 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
     _maxVideoPresentFps.store(_options.maxVideoPresentFps);
     _audioDelayMs.store(_options.audioDelayMs);
     _lastPresentedSourceTimestampUs.store(0, std::memory_order_relaxed);
+    _handoffEpochFence.store(0, std::memory_order_release);
+    _sessionSerialFence.store(0, std::memory_order_release);
     _backendDiagnostics = {};
     _backendDiagnostics.configuredBackend = configuredBackend;
     _backendDiagnostics.effectiveBackend = _options.backend;
@@ -277,6 +279,21 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
             if (!backendEventEpochMatches(pipelineEpoch, event)) {
                 return;
             }
+            // Pipeline epoch fences a rebuilt backend; the monotonic handoff
+            // fence additionally rejects callbacks queued by a previous
+            // AirPlay→HID boundary while the same Gst bundle remains alive.
+            const auto currentHandoff =
+                _handoffEpochFence.load(std::memory_order_acquire);
+            const auto currentSession =
+                _sessionSerialFence.load(std::memory_order_acquire);
+            // The backend publishes the exact active fence at every session
+            // or handoff boundary.  An event from any other non-zero fence
+            // is stale (including a future event that raced the boundary),
+            // so it must not be allowed to advance the host fence itself.
+            if ((event.handoffEpoch != 0 && event.handoffEpoch != currentHandoff) ||
+                (event.sessionSerial != 0 && event.sessionSerial != currentSession)) {
+                return;
+            }
             if (event.kind == BackendEventKind::Error) {
                 _backendEndSessionRequested.store(true);
             } else if (event.kind == BackendEventKind::Presented && _video != nullptr) {
@@ -297,9 +314,18 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
                 backendObserver(std::move(event));
             }
         };
+        // GStreamer starts its first session/handoff fence at 1.  Install
+        // that bootstrap fence before start() launches the backend event
+        // thread, so an early READY/PLAYING/present event cannot be mistaken
+        // for a stale event merely because stats() has not returned yet.
+        _sessionSerialFence.store(1, std::memory_order_release);
+        _handoffEpochFence.store(1, std::memory_order_release);
         std::string gstFailure;
         if (_gstreamer->start(gstOptions, gstFailure)) {
             _backendDiagnostics.effectiveBackend = RenderBackend::GstreamerD3d11;
+            const auto fence = _gstreamer->stats();
+            _sessionSerialFence.store(fence.sessionSerial, std::memory_order_release);
+            _handoffEpochFence.store(fence.handoffEpoch, std::memory_order_release);
             logLine("HID GStreamer A/V backend started");
             logLine(
                 "HID renderer activated: configured=" +
@@ -408,6 +434,8 @@ void MediaRenderHost::stop() {
     }
     _running.store(false);
     _backendEndSessionRequested.store(false);
+    _handoffEpochFence.store(0, std::memory_order_release);
+    _sessionSerialFence.store(0, std::memory_order_release);
 }
 
 bool MediaRenderHost::running() const {
@@ -695,6 +723,39 @@ void MediaRenderHost::resetAudioPipeline(std::uint32_t streamId, std::string_vie
     }
 }
 
+void MediaRenderHost::beginBoundary(
+    std::uint64_t boundaryEpoch,
+    std::string_view reason,
+    std::uint64_t cursorUs) {
+    if (_gstreamer != nullptr) {
+        _gstreamer->beginBoundary(boundaryEpoch, reason, cursorUs);
+        // beginBoundary advances both backend fences synchronously before it
+        // queues either branch reset. Publish them before an old event that
+        // was already in the dispatcher can be observed by the host.
+        const auto fence = _gstreamer->stats();
+        _sessionSerialFence.store(fence.sessionSerial, std::memory_order_release);
+        _handoffEpochFence.store(fence.handoffEpoch, std::memory_order_release);
+    }
+}
+
+void MediaRenderHost::resetVideoBranch(std::uint64_t boundaryEpoch) {
+    if (_gstreamer != nullptr) {
+        _gstreamer->resetVideoBranch(boundaryEpoch);
+    }
+}
+
+void MediaRenderHost::resetAudioBranch(std::uint64_t boundaryEpoch) {
+    if (_gstreamer != nullptr) {
+        _gstreamer->resetAudioBranch(boundaryEpoch);
+    }
+}
+
+void MediaRenderHost::completeBoundary(std::uint64_t boundaryEpoch) {
+    if (_gstreamer != nullptr) {
+        _gstreamer->completeBoundary(boundaryEpoch);
+    }
+}
+
 bool MediaRenderHost::supportsAsyncVideoPresentation() const {
     if (_options.schedulingMode == SchedulingMode::BackendClock) {
         return true;
@@ -728,6 +789,9 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
         result.pipelineState = gstStats.pipelineState;
         result.videoPipelineState = gstStats.videoPipelineState;
         result.audioPipelineState = gstStats.audioPipelineState;
+        result.pipelineEpoch = gstStats.pipelineEpoch;
+        result.sessionSerial = gstStats.sessionSerial;
+        result.handoffEpoch = gstStats.handoffEpoch;
         result.gstreamerPlayoutDelayMs = gstStats.playoutDelayMs;
         result.caps = gstStats.caps;
         result.memoryType = gstStats.memoryType;
@@ -790,6 +854,11 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
         result.audioSinkRendered = gstStats.audioSinkRendered;
         result.audioSinkDropped = gstStats.audioSinkDropped;
         result.audioSinkStatsValid = gstStats.audioSinkStatsValid;
+        result.audioPtsMonotonicClamps = gstStats.audioPtsMonotonicClamps;
+        result.audioRecoveryAction = gstStats.audioRecoveryAction;
+        result.audioSegmentId = gstStats.audioSegmentId;
+        result.audioSegmentFirstCursorUs = gstStats.audioSegmentFirstCursorUs;
+        result.audioSegmentFirstSamples = gstStats.audioSegmentFirstSamples;
         result.audioSinkBufferTimeUs = gstStats.audioSinkBufferTimeUs;
         result.audioSinkLatencyTimeUs = gstStats.audioSinkLatencyTimeUs;
         result.audioDeviceTimestampJumps = gstStats.audioDeviceTimestampJumps;
@@ -844,6 +913,13 @@ void MediaRenderHost::onStreamOpened(const MediaStreamInfo& info) {
     }
     if (_gstreamer != nullptr) {
         _gstreamer->openStream(info);
+        // Opening the first stream of a new product session advances the Gst
+        // session serial.  Publish it immediately so a delayed callback from
+        // the previous stream cannot pass the host fence before the first
+        // replacement AU arrives.
+        const auto fence = _gstreamer->stats();
+        _sessionSerialFence.store(fence.sessionSerial, std::memory_order_release);
+        _handoffEpochFence.store(fence.handoffEpoch, std::memory_order_release);
     }
 }
 
@@ -895,6 +971,9 @@ bool MediaRenderHost::onStreamChunkAccepted(
 void MediaRenderHost::onStreamClosed(MediaKind kind, const EncodedStreamKey& streamKey) {
     if (_gstreamer != nullptr) {
         _gstreamer->closeStream(kind, streamKey);
+        const auto fence = _gstreamer->stats();
+        _sessionSerialFence.store(fence.sessionSerial, std::memory_order_release);
+        _handoffEpochFence.store(fence.handoffEpoch, std::memory_order_release);
     }
     if (kind == MediaKind::Video && _video != nullptr) {
         _video->onStreamClosed(kind, streamKey);
@@ -906,6 +985,9 @@ void MediaRenderHost::onStreamClosed(MediaKind kind, const EncodedStreamKey& str
 void MediaRenderHost::onStreamClosed(MediaKind kind, std::uint32_t streamId) {
     if (_gstreamer != nullptr) {
         _gstreamer->closeStream(kind, streamId);
+        const auto fence = _gstreamer->stats();
+        _sessionSerialFence.store(fence.sessionSerial, std::memory_order_release);
+        _handoffEpochFence.store(fence.handoffEpoch, std::memory_order_release);
     }
     if (kind == MediaKind::Video && _video != nullptr) {
         _video->onStreamClosed(kind, streamId);

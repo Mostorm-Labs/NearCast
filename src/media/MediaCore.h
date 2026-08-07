@@ -92,6 +92,11 @@ struct MediaCoreStats {
     std::string pipelineState;
     std::string videoPipelineState;
     std::string audioPipelineState;
+    // Fence of the active HID Gst bundle.  Keep these names backend-prefixed
+    // because EmbeddedAxentSource already exposes its product handoffEpoch.
+    // They are diagnostic snapshots only and never gate MediaCore workers.
+    std::uint64_t backendSessionSerial = 0;
+    std::uint64_t backendHandoffEpoch = 0;
     std::uint32_t gstreamerPlayoutDelayMs = 0;
     std::string pipelineCaps;
     std::string pipelineMemoryType;
@@ -154,6 +159,11 @@ struct MediaCoreStats {
     std::uint64_t audioSinkRendered = 0;
     std::uint64_t audioSinkDropped = 0;
     bool audioSinkStatsValid = false;
+    std::uint64_t audioPtsMonotonicClamps = 0;
+    std::string audioRecoveryAction;
+    std::uint64_t audioSegmentId = 0;
+    std::uint64_t audioSegmentFirstCursorUs = 0;
+    std::uint64_t audioSegmentFirstSamples = 0;
     std::int64_t audioSinkBufferTimeUs = 0;
     std::int64_t audioSinkLatencyTimeUs = 0;
     std::uint64_t audioDeviceTimestampJumps = 0;
@@ -380,6 +390,9 @@ public:
     // id. Production lifecycle paths must use the complete key above so a
     // delayed Close cannot terminate a reused id's newer generation.
     void closeStream(nearcast::media::EncodedMediaKind kind, std::uint32_t streamId);
+    void beginBackendBoundary(std::uint64_t boundaryEpoch,
+                              std::string_view reason,
+                              std::uint64_t cursorUs);
 
 private:
     struct Impl;

@@ -33,6 +33,8 @@ struct AvBackendStats {
     bool running = false;
     bool fatalError = false;
     std::uint64_t pipelineEpoch = 0;
+    std::uint64_t sessionSerial = 0;
+    std::uint64_t handoffEpoch = 0;
     std::string pipelineState;
     std::string videoPipelineState;
     std::string audioPipelineState;
@@ -140,6 +142,14 @@ struct AvBackendStats {
     std::uint64_t audioSinkPcmRmsMilli = 0;
     std::uint64_t audioSinkPcmPeakMilli = 0;
     std::uint64_t audioPtsBackward = 0;
+    std::uint64_t audioPtsMonotonicClamps = 0;
+    // Identifier and anchor of the currently active sample-count timeline.
+    // These are diagnostic snapshots only; they are updated with relaxed
+    // atomics on the audio control thread and never participate in submit or
+    // recovery decisions.
+    std::uint64_t audioSegmentId = 0;
+    std::uint64_t audioSegmentFirstCursorUs = 0;
+    std::uint64_t audioSegmentFirstSamples = 0;
     std::uint64_t audioPtsDiscontinuities = 0;
     // Device timestamps are sampled and retained for A/V diagnostics, but
     // ordinary HID timestamp jitter never changes the sample-driven PTS sent
@@ -149,6 +159,7 @@ struct AvBackendStats {
     std::int64_t audioDevicePhaseErrorNs = 0;
     std::string audioClockState;
     std::string audioGapReason;
+    std::string audioRecoveryAction;
     double audioPhaseErrorMs = 0.0;
     double audioRateEstimatePpm = 0.0;
     double audioRateCorrectionPpm = 0.0;
@@ -236,6 +247,15 @@ public:
     void setMaxVideoPresentFps(std::uint32_t fps);
     void setAudioDelayMs(std::uint32_t delayMs);
     void resetAudioPipeline(std::uint32_t streamId, std::string_view reason);
+    // Backend-neutral session boundary used by AirPlay→HID handoff. Branches
+    // reset independently on their own control threads; no Gst object is
+    // touched by the caller.
+    void beginBoundary(std::uint64_t boundaryEpoch,
+                       std::string_view reason,
+                       std::uint64_t cursorUs);
+    void resetVideoBranch(std::uint64_t boundaryEpoch);
+    void resetAudioBranch(std::uint64_t boundaryEpoch);
+    void completeBoundary(std::uint64_t boundaryEpoch);
 
     // Snapshot maintained by the audio feeder/status thread. The caller never
     // touches a GstClock/GstPipeline object directly.

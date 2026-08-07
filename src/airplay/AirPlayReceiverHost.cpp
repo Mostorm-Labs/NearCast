@@ -141,7 +141,12 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
     runtimeOptions.videoSink = WideToUtf8(options_.videoSink);
     runtimeOptions.websocketPort = static_cast<std::uint16_t>(options_.websocketPort);
     runtimeOptions.enableAudio = options_.enableAudio;
-    runtimeOptions.startMuted = options_.startMuted;
+    // The receiver keeps AirPlay mute state across mirror sessions, just as
+    // HID keeps its last user-selected state across stream generations.  The
+    // command-line value seeds the first runtime only; later session starts
+    // must not overwrite an explicit user unmute.
+    runtimeOptions.startMuted = !options_.enableAudio || audioMuted_;
+    runtimeOptions.closeFrozenVideoOnNetworkReset = true;
     runtimeOptions.debug = options_.debug;
     runtimeOptions.tracePackets = options_.tracePackets;
     runtimeOptions.logCallback = UxPlayLogCallbackWithHost;
@@ -152,12 +157,13 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
     Log::Write(
         L"AirPlay runtime mode: UxPlay native window=enabled, name='%s', videoSink='%s', "
         L"auth=%s, audioStartMuted=%s, noHostNameSuffix=enabled, fullscreen=enabled, "
-        L"nohold=enabled, debug=%s, packetTrace=%s, sharedTexture=disabled, "
+        L"nohold=enabled, nofreeze=enabled, offlineReset=UxPlay-default, "
+        L"debug=%s, packetTrace=%s, sharedTexture=disabled, "
         L"NearCast hosted HWND=disabled.",
         options_.name.c_str(),
         options_.videoSink.c_str(),
         effectivePassword.empty() ? L"UxPlay password toast(random 4-digit)" : L"UxPlay password(fixed 4-digit)",
-        options_.startMuted ? L"true" : L"false",
+        runtimeOptions.startMuted ? L"true" : L"false",
         options_.debug ? L"true" : L"false",
         options_.tracePackets ? L"true" : L"false");
 
@@ -181,7 +187,6 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
     sessionId_.clear();
     sourceName_.clear();
     pinVisible_ = false;
-    audioMuted_ = !options_.enableAudio || options_.startMuted;
     currentPinCode_ = effectivePassword;
     pinRequired_ = true;
     Log::Write(L"UxPlayRuntime started in-process.");
@@ -378,6 +383,7 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
     }
 
     options_ = options;
+    audioMuted_ = !options_.enableAudio || options_.startMuted;
     receiverPhase_ = L"starting";
     sessionState_ = L"idle";
     pinRequired_ = true;
@@ -934,7 +940,6 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
             sessionId_ = Utf8ToWide(sessionId.c_str());
             sourceName_ = Utf8ToWide(sourceName.c_str());
             pinVisible_ = false;
-            audioMuted_ = !options_.enableAudio || options_.startMuted;
         }
         if (!sourceCoordinator_->RequestActivate(CastSource::AirPlay, L"airplay session started")) {
             activated = false;

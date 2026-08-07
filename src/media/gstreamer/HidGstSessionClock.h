@@ -92,6 +92,25 @@ public:
             : targetAnchorClockNs - backwardsNs;
     }
 
+    // Install a phase mapping established by the session owner.  Branches
+    // have independent Gst base-times, but must use the same absolute
+    // device-cursor target.  This operation is intentionally small and
+    // lock-protected so a feeder can publish the mapping without touching
+    // the other branch's pipeline.
+    void setAnchor(
+        std::uint64_t sourceAnchorUs,
+        std::uint64_t targetAnchorClockNs,
+        std::uint64_t sessionSerial)
+    {
+        std::lock_guard<std::mutex> lock(anchorMutex_);
+        revision_.fetch_add(1, std::memory_order_acq_rel);
+        sessionSerial_.store(sessionSerial, std::memory_order_relaxed);
+        sourceAnchorUs_.store(sourceAnchorUs, std::memory_order_relaxed);
+        targetAnchorClockNs_.store(targetAnchorClockNs, std::memory_order_relaxed);
+        anchored_.store(true, std::memory_order_release);
+        revision_.fetch_add(1, std::memory_order_release);
+    }
+
     static std::uint64_t branchPtsNs(
         std::uint64_t absoluteTargetNs,
         std::uint64_t pipelineBaseTimeNs)

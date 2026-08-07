@@ -186,6 +186,8 @@ public:
             _backendOverlayStats.valid = stats.compiledIn;
             _backendOverlayStats.videoPipelineState = stats.videoPipelineState;
             _backendOverlayStats.audioPipelineState = stats.audioPipelineState;
+            _backendOverlayStats.backendSessionSerial = stats.sessionSerial;
+            _backendOverlayStats.backendHandoffEpoch = stats.handoffEpoch;
             _backendOverlayStats.playoutDelayMs = stats.playoutDelayMs;
             _backendOverlayStats.input = stats.videoInput;
             _backendOverlayStats.submitted = stats.videoSubmitted;
@@ -229,6 +231,15 @@ public:
             _backendOverlayStats.audioDecodedQueueTimeMs =
                 stats.audioQueueLevelTimeNs / 1000000ULL;
             _backendOverlayStats.audioBackpressure = stats.audioBackpressure;
+            _backendOverlayStats.audioPtsMonotonicClamps =
+                stats.audioPtsMonotonicClamps;
+            _backendOverlayStats.audioRecoveryAction =
+                stats.audioRecoveryAction;
+            _backendOverlayStats.audioSegmentId = stats.audioSegmentId;
+            _backendOverlayStats.audioSegmentFirstCursorUs =
+                stats.audioSegmentFirstCursorUs;
+            _backendOverlayStats.audioSegmentFirstSamples =
+                stats.audioSegmentFirstSamples;
             _backendOverlayStats.audioInputGapMs =
                 stats.audioInputLastGapUs / 1000.0;
             _backendOverlayStats.audioSubmitGapMs =
@@ -635,6 +646,8 @@ private:
         bool valid = false;
         std::string videoPipelineState;
         std::string audioPipelineState;
+        std::uint64_t backendSessionSerial = 0;
+        std::uint64_t backendHandoffEpoch = 0;
         std::uint32_t playoutDelayMs = 0;
         std::uint64_t input = 0;
         std::uint64_t submitted = 0;
@@ -668,6 +681,11 @@ private:
         std::uint64_t audioDecodedQueueBuffers = 0;
         std::uint64_t audioDecodedQueueTimeMs = 0;
         std::uint64_t audioBackpressure = 0;
+        std::uint64_t audioPtsMonotonicClamps = 0;
+        std::string audioRecoveryAction;
+        std::uint64_t audioSegmentId = 0;
+        std::uint64_t audioSegmentFirstCursorUs = 0;
+        std::uint64_t audioSegmentFirstSamples = 0;
         double audioInputGapMs = 0.0;
         double audioSubmitGapMs = 0.0;
         double audioDecodeGapMs = 0.0;
@@ -1854,6 +1872,8 @@ private:
                  << (backendStats.audioPipelineState.empty()
                          ? "n/a" : backendStats.audioPipelineState)
                  << " lead=" << backendStats.playoutDelayMs << "ms";
+            text << "\nGst fence s/h " << backendStats.backendSessionSerial
+                 << "/" << backendStats.backendHandoffEpoch;
             text << "\nA format input/output " << backendStats.audioInputSampleRate << ">"
                  << backendStats.audioPcmSampleRate << " "
                  << backendStats.audioPcmChannels << "ch "
@@ -1871,6 +1891,12 @@ private:
                  << backendStats.audioDecodedQueueBuffers << " "
                  << backendStats.audioDecodedQueueTimeMs << "ms bp="
                  << backendStats.audioBackpressure;
+            text << "\nA segment " << backendStats.audioSegmentId << ":"
+                 << (backendStats.audioRecoveryAction.empty()
+                         ? "n/a" : backendStats.audioRecoveryAction);
+            text << "\nA clamp/first " << backendStats.audioPtsMonotonicClamps
+                 << " " << backendStats.audioSegmentFirstCursorUs
+                 << "/" << backendStats.audioSegmentFirstSamples;
             text << "\nA gap i/s/d/p " << backendStats.audioInputGapMs << "/"
                  << backendStats.audioSubmitGapMs << "/"
                  << backendStats.audioDecodeGapMs << "/"

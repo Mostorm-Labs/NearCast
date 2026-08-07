@@ -1380,6 +1380,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
     std::thread staleMediaThread;
     std::thread staleStatsThread;
     std::shared_ptr<MediaCore> failedMediaCore;
+    bool waitingForDevice = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (initialized_ && mediaThread_.joinable() && !mediaConsumer_ && !mediaSubscription_) {
@@ -1408,36 +1409,52 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
             if (!LeaseAcquired(lease_)) {
                 const HRESULT hr = AcquireMediaLease(host_, lease_);
                 if (FAILED(hr)) {
-                    return hr;
-                }
-                std::string failureReason;
-                if (!StartMediaPathLocked(options, failureReason, failedMediaCore)) {
-                    const std::string sessionId = lease_.session_id;
-                    lease_ = {};
-                    lock.unlock();
-                    if (failedMediaCore) {
-                        failedMediaCore->stop();
-                        failedMediaCore.reset();
+                    if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+                        // Re-initialization can race an unplugged device just
+                        // like the first initialization. Keep the host and
+                        // hotplug worker alive instead of exposing a transient
+                        // "device not found" failure to the application.
+                        lease_ = {};
+                        hotplugExpectedPresent_ = false;
+                        hotplugWaitingForArrival_ = true;
+                        stopping_ = false;
+                        mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
+                        StartStatsThreadLocked();
+                        LogUtf8("Embedded Axent HID receiver reinitialized: waiting-for-device");
+                    } else {
+                        return hr;
                     }
-                    host_.release_session(sessionId, failureReason);
-                    return E_FAIL;
                 }
-                stopping_ = false;
-                productStopLatch_ = false;
-                productStopLatchLogged_ = false;
-                productStopReason_.clear();
-                productStopVideoStreamId_ = 0;
-                productStopAudioStreamId_ = 0;
-                hasLastRuntimeStats_ = false;
-                lastConsumedFrames_ = consumedFrames_;
-                lastBridgeStats_ = {};
-                lastRelayStats_ = {};
-                lastSubscriptionStats_ = {};
-                lastTransportDiagnostics_ = {};
-                lastCoreStats_ = {};
-                overlayRates_ = {};
-                mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
-                StartStatsThreadLocked();
+                if (!hotplugWaitingForArrival_) {
+                    std::string failureReason;
+                    if (!StartMediaPathLocked(options, failureReason, failedMediaCore)) {
+                        const std::string sessionId = lease_.session_id;
+                        lease_ = {};
+                        lock.unlock();
+                        if (failedMediaCore) {
+                            failedMediaCore->stop();
+                            failedMediaCore.reset();
+                        }
+                        host_.release_session(sessionId, failureReason);
+                        return E_FAIL;
+                    }
+                    stopping_ = false;
+                    productStopLatch_ = false;
+                    productStopLatchLogged_ = false;
+                    productStopReason_.clear();
+                    productStopVideoStreamId_ = 0;
+                    productStopAudioStreamId_ = 0;
+                    hasLastRuntimeStats_ = false;
+                    lastConsumedFrames_ = consumedFrames_;
+                    lastBridgeStats_ = {};
+                    lastRelayStats_ = {};
+                    lastSubscriptionStats_ = {};
+                    lastTransportDiagnostics_ = {};
+                    lastCoreStats_ = {};
+                    overlayRates_ = {};
+                    mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
+                    StartStatsThreadLocked();
+                }
             }
             callback = statusChanged_;
         } else {
@@ -1474,30 +1491,53 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
 
             const HRESULT hr = AcquireMediaLease(host_, lease_);
             if (FAILED(hr)) {
-                host_.stop();
-                stopping_ = true;
-                return hr;
-            }
-
-            std::string failureReason;
-            if (!StartMediaPathLocked(options, failureReason, failedMediaCore)) {
-                const std::string sessionId = lease_.session_id;
-                lease_ = {};
-                stopping_ = true;
-                lock.unlock();
-                if (failedMediaCore) {
-                    failedMediaCore->stop();
-                    failedMediaCore.reset();
+                if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+                    // A missing HID at process startup is a normal idle state
+                    // when source=all is used.  Keep the Axent host alive and
+                    // start MediaLoop so it can register the device-interface
+                    // notification window.  The existing hotplug reconnect
+                    // path will acquire the lease and create MediaCore after
+                    // the device arrives; AirPlay remains independent.
+                    lease_ = {};
+                    hotplugExpectedPresent_ = false;
+                    hotplugWaitingForArrival_ = true;
+                    initialized_ = true;
+                    mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
+                    StartStatsThreadLocked();
+                    LogUtf8("Embedded Axent HID receiver initialized: waiting-for-device");
+                    callback = statusChanged_;
+                    waitingForDevice = true;
+                    // Do not stop the host or report an initialization error.
+                    // The idle MediaLoop owns hotplug monitoring and will
+                    // transition this source to an active media lease.
+                } else {
+                    host_.stop();
+                    stopping_ = true;
+                    return hr;
                 }
-                host_.release_session(sessionId, failureReason);
-                host_.stop();
-                return E_FAIL;
             }
 
-            initialized_ = true;
-            mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
-            StartStatsThreadLocked();
-            callback = statusChanged_;
+            if (!waitingForDevice) {
+                std::string failureReason;
+                if (!StartMediaPathLocked(options, failureReason, failedMediaCore)) {
+                    const std::string sessionId = lease_.session_id;
+                    lease_ = {};
+                    stopping_ = true;
+                    lock.unlock();
+                    if (failedMediaCore) {
+                        failedMediaCore->stop();
+                        failedMediaCore.reset();
+                    }
+                    host_.release_session(sessionId, failureReason);
+                    host_.stop();
+                    return E_FAIL;
+                }
+
+                initialized_ = true;
+                mediaThread_ = std::thread(&EmbeddedAxentSource::MediaLoop, this);
+                StartStatsThreadLocked();
+                callback = statusChanged_;
+            }
         }
     }
 
@@ -3365,6 +3405,7 @@ void EmbeddedAxentSource::StatsLoop()
 void EmbeddedAxentSource::MediaLoop()
 {
     const bool hotplugRegistered = CreateHotplugWindow();
+    auto nextDeviceProbe = std::chrono::steady_clock::now();
     for (;;) {
         if (hotplugRegistered) {
             PumpHotplugMessages();
@@ -3379,6 +3420,37 @@ void EmbeddedAxentSource::MediaLoop()
             std::this_thread::sleep_for(kMediaPollDelay);
             continue;
         }
+
+        // A device can be inserted between process startup and hotplug
+        // window registration, or Windows can coalesce the interface arrival
+        // notification while the USB stack is still enumerating.  Poll only
+        // while the source is idle without a lease; the normal media path is
+        // event-driven and never pays this discovery cost.
+        bool probeForDevice = false;
+        const auto now = std::chrono::steady_clock::now();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            probeForDevice = hotplugWaitingForArrival_ &&
+                !hotplugReconnectRequested_ &&
+                !hotplugDisconnectRequested_ &&
+                !LeaseAcquired(lease_) && now >= nextDeviceProbe;
+        }
+        if (probeForDevice) {
+            nextDeviceProbe = now + kStatsTickInterval;
+            const auto devices = host_.discover_devices();
+            if (!devices.empty()) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!stopping_ && initialized_ &&
+                    hotplugWaitingForArrival_ && !LeaseAcquired(lease_) &&
+                    !hotplugReconnectRequested_) {
+                    hotplugExpectedPresent_ = true;
+                    ++hotplugEventEpoch_;
+                    RequestHotplugReconnectLocked("device-probe");
+                    LogUtf8("Embedded Axent HID device found by idle probe; reconnect scheduled");
+                }
+            }
+        }
+
         if (HandleRendererRequests()) {
             std::this_thread::sleep_for(kMediaPollDelay);
             continue;

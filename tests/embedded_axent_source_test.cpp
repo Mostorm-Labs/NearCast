@@ -554,6 +554,73 @@ private:
     std::shared_ptr<KeyFrameAdapterState> state_;
 };
 
+struct DeferredDeviceAdapterState {
+    std::atomic<bool> present{false};
+};
+
+class DeferredDeviceAdapter final : public axent::Adapter {
+public:
+    explicit DeferredDeviceAdapter(std::shared_ptr<DeferredDeviceAdapterState> state)
+        : state_(std::move(state))
+    {
+    }
+
+    axent::AdapterMetadata metadata() const override
+    {
+        return {"axtp", "Deferred HID Adapter", true, ""};
+    }
+
+    std::vector<axent::Capability> capabilities() const override
+    {
+        return {};
+    }
+
+    std::vector<axent::DeviceSnapshot> discover() override
+    {
+        if (!state_->present.load(std::memory_order_relaxed)) {
+            return {};
+        }
+        axent::DeviceSnapshot device;
+        device.id = "deferred-hid-device";
+        device.adapter = "axtp";
+        device.identity.model = "Deferred HID";
+        device.connection.online = true;
+        device.connection.transport = "hid";
+        return {device};
+    }
+
+    axent::ControlResult call(const std::string& deviceId,
+                              const std::string& method,
+                              const nlohmann::json&) override
+    {
+        if (deviceId != "deferred-hid-device" || method != "video.requestKeyFrame") {
+            return {axent::ControlStatus::NotFound, {{"error", "method not found"}}};
+        }
+        return {axent::ControlStatus::Ok, {{"keyframeRequestCount", 1}}};
+    }
+
+    axent::ControlResult start_firmware_update(const std::string&,
+                                               const std::string&) override
+    {
+        return {axent::ControlStatus::Unavailable, {{"error", "unsupported"}}};
+    }
+
+private:
+    std::shared_ptr<DeferredDeviceAdapterState> state_;
+};
+
+axent::AxentHostOptions makeDeferredDeviceHostOptions(
+    const std::shared_ptr<DeferredDeviceAdapterState>& state)
+{
+    axent::AxentHostOptions options;
+    options.enable_mock_adapter = false;
+    options.enable_axtp_adapter = true;
+    options.axtp_adapter_factory = [state](axent::AxtpAdapterConfig) {
+        return std::make_unique<DeferredDeviceAdapter>(state);
+    };
+    return options;
+}
+
 } // namespace
 
 int main()
@@ -566,6 +633,41 @@ int main()
     axent::AxentHostOptions hostOptions;
     hostOptions.enable_mock_adapter = true;
     hostOptions.enable_axtp_adapter = false;
+
+    // A missing HID at process startup is an idle state, not a source
+    // initialization failure. Verify that the host and hotplug window remain
+    // alive, and that a later arrival can create the media lease.
+    auto deferredDeviceState = std::make_shared<DeferredDeviceAdapterState>();
+    nearcast::sources::EmbeddedAxentSource deferredSource(
+        makeDeferredDeviceHostOptions(deferredDeviceState));
+    deferredSource.DisableMediaCoreForTest();
+    HidAppOptions deferredOptions = options;
+    deferredOptions.vid = 0xbeef;
+    deferredOptions.pid = 0xcafe;
+    if (FAILED(deferredSource.Initialize(deferredOptions))) {
+        return fail("HID source should initialize while the device is absent");
+    }
+    const auto deferredDeadline = std::chrono::steady_clock::now() + 1000ms;
+    bool deferredHotplugReady = false;
+    while (std::chrono::steady_clock::now() < deferredDeadline) {
+        const auto deferredStatus = deferredSource.StatusSnapshot(false);
+        if (deferredStatus.at("backend").value("hostRunning", false)) {
+            deferredHotplugReady = true;
+            break;
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    if (!deferredHotplugReady ||
+        deferredSource.FlowControlState().at("mediaLease") != false) {
+        return fail("absent HID should leave a running host without a media lease");
+    }
+    deferredDeviceState->present.store(true, std::memory_order_relaxed);
+    if (!sendHotplugArrival(deferredOptions.vid, deferredOptions.pid, 1000ms) ||
+        !waitForFlowCounter(deferredSource, "hidReconnects", 1, 3000ms) ||
+        deferredSource.FlowControlState().at("mediaLease") != true) {
+        return fail("HID arrival should reconnect an initially idle source");
+    }
+    deferredSource.Shutdown();
 
     nearcast::sources::EmbeddedAxentSource source(hostOptions);
 

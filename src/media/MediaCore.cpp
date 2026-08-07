@@ -2831,6 +2831,14 @@ struct MediaCore::Impl {
             return;
         }
 #endif
+        // BackendClock audio can fall behind even when every encoded/appsrc
+        // queue is empty: the sink may be rendering continuously while the
+        // device-cursor phase has advanced beyond the sample-count timeline.
+        // Probe the already-sampled backend counters at a low rate so this
+        // condition can request an audio-only rephase without touching the
+        // video worker or streaming callbacks.
+        auto lastPhaseRecoveryProbe = std::chrono::steady_clock::time_point{};
+        std::uint64_t lastObservedAudioSinkRendered = 0;
         for (;;) {
             const bool backendOwnsClock =
                 effectiveSchedulingMode() == nearcast::media::SchedulingMode::BackendClock;
@@ -3210,6 +3218,62 @@ struct MediaCore::Impl {
                 stats.audioMasterFallback =
                     options.avSyncMode == MediaCoreAvSyncMode::AudioMaster &&
                     !stats.audioPlaybackClockValid;
+            }
+
+            bool requestPhaseCatchUp = false;
+            const auto phaseProbeNow = std::chrono::steady_clock::now();
+            if (backendOwnsClock &&
+                (lastPhaseRecoveryProbe.time_since_epoch().count() == 0 ||
+                 phaseProbeNow - lastPhaseRecoveryProbe >=
+                     std::chrono::milliseconds(100))) {
+                lastPhaseRecoveryProbe = phaseProbeNow;
+                const auto backend = renderer.backendDiagnostics();
+                const bool sinkAdvanced = backend.audioSinkStatsValid &&
+                    backend.audioSinkRendered > lastObservedAudioSinkRendered;
+                lastObservedAudioSinkRendered = backend.audioSinkRendered;
+                const bool queuesEmpty = backend.audioAppsrcLevelBuffers == 0 &&
+                    backend.audioAppsrcQueueMs == 0 &&
+                    backend.audioQueueLevelBuffers == 0 &&
+                    backend.audioGstQueueMs == 0 &&
+                    backend.audioFeederQueueMs == 0 &&
+                    backend.audioBackpressure == 0;
+                const bool sinkHealthy = backend.audioPipelineState == "PLAYING" &&
+                    sinkAdvanced && backend.audioSinkDropped == 0;
+                if (sinkHealthy && queuesEmpty) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (item.lifecycleEpoch == audioLifecycleEpoch &&
+                        audioBoundarySerial == backendBoundarySerial &&
+                        clockFence == audioClockFence &&
+                        desiredAudioStreamKey.has_value() &&
+                        SameStreamKey(*desiredAudioStreamKey, item.stream.key) &&
+                        activeAudioDescriptor.has_value() &&
+                        SameStreamKey(activeAudioDescriptor->key, item.stream.key) &&
+                        audioPlaybackClock.valid && audioTimeline.active) {
+                        const auto playbackMediaUs =
+                            audioPlaybackMediaUsLocked(audioPlaybackClock);
+                        const auto bufferedUs = CursorDeltaUs(
+                            stats.lastAudioMediaUs, playbackMediaUs);
+                        if (bufferedUs >= kAudioBacklogLimit.count() * 1000ULL &&
+                            !audioLatencyCatchupActive) {
+                            // Mark the next AU as the new audio segment start.
+                            // The renderer rephase is audio-only; video keeps
+                            // its own clock, queue and generation untouched.
+                            audioLatencyCatchupActive = true;
+                            audioLatencyCatchupRecoverySubmitted = false;
+                            audioLatencyCatchupRecoverySubmittedAt = {};
+                            audioIngressDiscontinuityPending = true;
+                            requestPhaseCatchUp = true;
+                        }
+                    }
+                }
+            }
+            if (requestPhaseCatchUp) {
+                renderer.resetAudioPipeline(
+                    item.stream.key.streamId, "audio-latency-catchup");
+                logLine(
+                    "MediaCore audio phase catch-up streamId=" +
+                    std::to_string(item.stream.key.streamId) +
+                    " reason=playback-cursor-behind sink-rendering=1 queues-empty=1");
             }
         }
     }

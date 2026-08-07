@@ -273,6 +273,26 @@ const wchar_t* HidSessionProbeModeName(HidSessionProbeMode mode)
     }
 }
 
+HidVideoCodecPreference ParseHidVideoCodecOrKeep(
+    const std::wstring& value, HidVideoCodecPreference current)
+{
+    if (value == L"auto") return HidVideoCodecPreference::Auto;
+    if (value == L"h264") return HidVideoCodecPreference::H264;
+    if (value == L"h265" || value == L"hevc") return HidVideoCodecPreference::H265;
+    Log::Write(L"Unknown --hid-video-codec value ignored: %s", value.c_str());
+    return current;
+}
+
+const wchar_t* HidVideoCodecName(HidVideoCodecPreference value)
+{
+    switch (value) {
+    case HidVideoCodecPreference::H264: return L"h264";
+    case HidVideoCodecPreference::H265: return L"h265";
+    case HidVideoCodecPreference::Auto:
+    default: return L"auto";
+    }
+}
+
 std::wstring NormalizeControlBindAddress(const std::wstring& value)
 {
     if (value.empty() || value == L"local" || value == L"localhost" || value == L"loopback") {
@@ -431,6 +451,8 @@ HID media and flow:
                                           Decoder/presenter recovery buffer after catch-up. Default: 20.
   --hid-av-sync-mode independent|audio-master
   --hid-h264-feed-mode stream-chunk|annexb-access-unit
+  --hid-video-codec auto|h264|h265
+                                          Video codec preference. Auto prefers H.265, then H.264.
   --hid-media-diagnostics                 Enable detailed HID media diagnostics.
   --hid-session-probe-mode auto|control-heartbeat|legacy-rpc
                                           AXTP session health probe. Default: auto.
@@ -910,6 +932,8 @@ ParsedCommandLine ParseCommandLine()
             } else {
                 Log::Write(L"Unknown --hid-h264-feed-mode value ignored: %s", value.c_str());
             }
+        } else if (arg == L"--hid-video-codec" && i + 1 < argc) {
+            options.hid.videoCodec = ParseHidVideoCodecOrKeep(argv[++i], options.hid.videoCodec);
         } else if (arg == L"--hid-no-video") {
             options.hid.enableVideo = false;
         } else if (arg == L"--hid-no-audio") {
@@ -1098,9 +1122,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             HidRenderBackendName(options.hid.renderBackend),
             options.hid.renderBackendExplicit ? L"cli" : L"default",
             HidGstreamerBackendCompiled() ? L"yes" : L"no");
-        Log::Write(L"HID options: provider=%s renderBackend=%s path='%s' serial='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s initialBufferMs=%u maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u sessionProbeMode=%s sessionProbeIntervalMs=%u sessionProbeTimeoutMs=%u sessionProbeFailureThreshold=%u fpsCap=%u gstPlayoutDelayMs=%u avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: provider=%s renderBackend=%s videoCodec=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s initialBufferMs=%u maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u sessionProbeMode=%s sessionProbeIntervalMs=%u sessionProbeTimeoutMs=%u sessionProbeFailureThreshold=%u timeoutMs=%u fpsCap=%u gstPlayoutDelayMs=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             HidProviderModeName(options.hid.provider),
             HidRenderBackendName(options.hid.renderBackend),
+            HidVideoCodecName(options.hid.videoCodec),
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
             options.hid.vid,

@@ -157,6 +157,7 @@ struct MediaRenderBackendDiagnostics {
     SchedulingMode schedulingMode = SchedulingMode::CallerWaits;
     std::string pipelineState;
     std::string videoPipelineState;
+    std::string videoCodec;
     std::string audioPipelineState;
     std::uint32_t gstreamerPlayoutDelayMs = 0;
     std::string caps;

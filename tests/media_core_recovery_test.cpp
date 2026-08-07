@@ -47,6 +47,38 @@ nearcast::media::EncodedMediaDescriptor videoDescriptor(std::uint64_t generation
     return descriptor;
 }
 
+nearcast::media::EncodedMediaDescriptor h265VideoDescriptor(std::uint64_t generation)
+{
+    auto descriptor = videoDescriptor(generation);
+    descriptor.codec = "h265";
+    descriptor.transportFormat = "annexb";
+    descriptor.alignment = "au";
+    descriptor.reorderDepth = 0;
+    return descriptor;
+}
+
+nearcast::media::EncodedMediaChunk h265Chunk(
+    std::uint64_t generation, std::uint32_t sequence, std::uint64_t cursor, bool bFrame)
+{
+    nearcast::media::EncodedMediaChunk chunk;
+    chunk.key = h265VideoDescriptor(generation).key;
+    chunk.seqId = sequence;
+    chunk.cursor = cursor;
+    chunk.flags = nearcast::media::EncodedMediaChunkFlag::EndOfFrame;
+    chunk.data = {
+        0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x80, // VPS
+        0x00, 0x00, 0x00, 0x01, 0x42, 0x01, 0x80, // SPS
+        0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xC1, // PPS id=0, extra=0
+        0x00, 0x00, 0x00, 0x01, 0x02, 0x01,
+        static_cast<std::uint8_t>(bFrame ? 0xF0 : 0xAE), // B/P/I slice header
+    };
+    if (!bFrame) {
+        chunk.flags |= nearcast::media::EncodedMediaChunkFlag::KeyFrame;
+        chunk.data[25] = 0x26; // IDR_W_RADL (type 19)
+    }
+    return chunk;
+}
+
 nearcast::media::EncodedMediaChunk videoChunk(
     std::uint64_t generation,
     std::uint32_t sequence,
@@ -2145,6 +2177,42 @@ int main()
         if (!waitFor([&core]() { return core.stats().recoveries == 1; })) {
             core.stop();
             return fail("verified safe IDR should finish the existing incident");
+        }
+        core.stop();
+    }
+
+    // H.265 uses the same codec-neutral assembler/lifecycle path, but its
+    // parameter sets and random-access NAL types are distinct.  The first
+    // contract accepts IDR 19 with VPS/SPS/PPS; a B-slice is rejected because
+    // the initial GStreamer contract requires reorderDepth=0.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> deliveries{0};
+        MediaCoreTestHooks hooks;
+        hooks.deliverVideo = [&deliveries](
+                                 const nearcast::media::EncodedMediaChunk&) {
+            ++deliveries;
+            return true;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        if (!core.start(nullRendererOptions(), options)) {
+            return fail("MediaCore should start for H.265 contract test");
+        }
+        core.openStream(h265VideoDescriptor(40));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       h265Chunk(40, 1, 0, false));
+        if (!waitFor([&deliveries]() { return deliveries.load() == 1; })) {
+            core.stop();
+            return fail("H.265 IDR with VPS/SPS/PPS should be delivered");
+        }
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       h265Chunk(40, 2, 33'333, true));
+        if (!waitFor([&core]() { return core.stats().videoQueueDropped >= 1; }) ||
+            deliveries.load() != 1) {
+            core.stop();
+            return fail("H.265 B-slice must be rejected by the no-reorder contract");
         }
         core.stop();
     }

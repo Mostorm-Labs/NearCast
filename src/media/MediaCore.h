@@ -91,6 +91,7 @@ struct MediaCoreStats {
     std::uint64_t fallbackEpoch = 0;
     std::string pipelineState;
     std::string videoPipelineState;
+    std::string videoCodec;
     std::string audioPipelineState;
     // Fence of the active HID Gst bundle.  Keep these names backend-prefixed
     // because EmbeddedAxentSource already exposes its product handoffEpoch.

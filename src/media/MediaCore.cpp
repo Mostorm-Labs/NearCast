@@ -87,6 +87,211 @@ nearcast::media::EncodedMediaBytes ExtractH264ConfigNalType(
     return result;
 }
 
+nearcast::media::EncodedMediaBytes ExtractH265ConfigNalType(
+    const nearcast::media::EncodedMediaBytes& bytes,
+    media_core_h264::Byte wantedType)
+{
+    nearcast::media::EncodedMediaBytes result;
+    std::vector<std::pair<std::size_t, std::size_t>> starts;
+    std::size_t offset = 0;
+    while (auto start = media_core_h264::findStartCode(bytes, offset)) {
+        starts.push_back(*start);
+        offset = start->first + start->second;
+    }
+    for (std::size_t index = 0; index < starts.size(); ++index) {
+        const auto nalStart = starts[index].first + starts[index].second;
+        const auto nalEnd = index + 1 < starts.size() ? starts[index + 1].first : bytes.size();
+        if (nalStart + 1 >= nalEnd || nalEnd > bytes.size() ||
+            ((bytes[nalStart] >> 1U) & 0x3FU) != wantedType) continue;
+        result.insert(result.end(), bytes.begin() + static_cast<std::ptrdiff_t>(starts[index].first),
+                      bytes.begin() + static_cast<std::ptrdiff_t>(nalEnd));
+    }
+    return result;
+}
+
+struct VideoAccessUnitInfo {
+    bool hasVcl = false;
+    bool hasRandomAccess = false;
+    bool safeRecoveryPoint = false;
+    bool hasVps = false;
+    bool hasSps = false;
+    bool hasPps = false;
+    bool hasBFrame = false;
+    bool sliceTypeKnown = false;
+    bool malformed = false;
+    std::uint32_t nalCount = 0;
+    std::string nalSummary;
+};
+
+struct H265PpsInfo {
+    std::uint32_t id = 0;
+    std::uint32_t extraSliceHeaderBits = 0;
+};
+
+std::optional<H265PpsInfo> ParseH265Pps(
+    const nearcast::media::EncodedMediaByte* nal, std::size_t size)
+{
+    if (nal == nullptr || size < 3) return std::nullopt;
+    auto rbsp = media_core_h264::rbspFromNal(nal + 2, size - 2);
+    media_core_h264::BitReader reader(rbsp);
+    std::uint32_t ppsId = 0;
+    std::uint32_t ignored = 0;
+    if (!reader.readUE(&ppsId) || !reader.readUE(&ignored) ||
+        !reader.readBits(1, &ignored) || !reader.readBits(1, &ignored) ||
+        !reader.readBits(3, &ignored)) {
+        return std::nullopt;
+    }
+    return H265PpsInfo{ppsId, ignored};
+}
+
+std::optional<H265PpsInfo> ExtractH265PpsInfo(
+    const nearcast::media::EncodedMediaBytes& bytes)
+{
+    std::vector<std::pair<std::size_t, std::size_t>> starts;
+    std::size_t offset = 0;
+    while (const auto start = media_core_h264::findStartCode(bytes, offset)) {
+        starts.push_back(*start);
+        offset = start->first + start->second;
+    }
+    for (std::size_t index = 0; index < starts.size(); ++index) {
+        const auto nalStart = starts[index].first + starts[index].second;
+        const auto nalEnd = index + 1 < starts.size() ? starts[index + 1].first : bytes.size();
+        if (nalStart + 1 >= nalEnd ||
+            ((bytes[nalStart] >> 1U) & 0x3FU) != 34U) {
+            continue;
+        }
+        if (const auto pps = ParseH265Pps(
+                bytes.data() + nalStart, nalEnd - nalStart)) {
+            return pps;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::uint32_t> InspectH265SliceType(
+    const nearcast::media::EncodedMediaByte* nal,
+    std::size_t size,
+    std::uint8_t nalType,
+    const std::optional<H265PpsInfo>& pps)
+{
+    if (nal == nullptr || size < 3 || !pps.has_value()) return std::nullopt;
+    auto rbsp = media_core_h264::rbspFromNal(nal + 2, size - 2);
+    media_core_h264::BitReader reader(rbsp);
+    std::uint32_t firstSlice = 0;
+    std::uint32_t ignored = 0;
+    std::uint32_t ppsId = 0;
+    if (!reader.readBits(1, &firstSlice)) return std::nullopt;
+    if (nalType >= 16U && nalType <= 23U && !reader.readBits(1, &ignored)) {
+        return std::nullopt;
+    }
+    if (!reader.readUE(&ppsId) || firstSlice == 0 || ppsId != pps->id) {
+        return std::nullopt;
+    }
+    for (std::uint32_t index = 0; index < pps->extraSliceHeaderBits; ++index) {
+        if (!reader.readBits(1, &ignored)) return std::nullopt;
+    }
+    std::uint32_t sliceType = 0;
+    if (!reader.readUE(&sliceType) || sliceType > 2U) return std::nullopt;
+    return sliceType;
+}
+
+VideoAccessUnitInfo InspectH264AccessUnit(
+    const nearcast::media::EncodedMediaBytes& bytes)
+{
+    VideoAccessUnitInfo result;
+    const auto h264 = media_core_h264::inspectH264AccessUnit(bytes);
+    result.nalCount = h264.nalCount;
+    result.nalSummary = h264.nalSummary;
+    result.hasRandomAccess = h264.keyframe;
+    result.safeRecoveryPoint = h264.keyframe;
+    std::size_t offset = 0;
+    while (const auto start = media_core_h264::findStartCode(bytes, offset)) {
+        const auto nal = start->first + start->second;
+        if (nal >= bytes.size()) {
+            result.malformed = true;
+            break;
+        }
+        const auto type = static_cast<std::uint8_t>(bytes[nal] & 0x1FU);
+        result.hasVcl = result.hasVcl || (type >= 1U && type <= 5U);
+        result.hasSps = result.hasSps || type == 7U;
+        result.hasPps = result.hasPps || type == 8U;
+        offset = nal + 1;
+    }
+    return result;
+}
+
+VideoAccessUnitInfo InspectH265AccessUnit(
+    const nearcast::media::EncodedMediaBytes& bytes,
+    std::optional<H265PpsInfo> knownPps = std::nullopt)
+{
+    VideoAccessUnitInfo result;
+    std::vector<std::pair<std::size_t, std::size_t>> starts;
+    std::size_t offset = 0;
+    while (const auto start = media_core_h264::findStartCode(bytes, offset)) {
+        starts.push_back(*start);
+        offset = start->first + start->second;
+    }
+    if (starts.empty()) {
+        result.malformed = true;
+        result.nalSummary = "no-annexb-start-code";
+        return result;
+    }
+
+    std::ostringstream summary;
+    for (std::size_t index = 0; index < starts.size(); ++index) {
+        const auto nalStart = starts[index].first + starts[index].second;
+        const auto nalEnd = index + 1 < starts.size() ? starts[index + 1].first : bytes.size();
+        if (nalStart + 1 >= nalEnd || nalEnd > bytes.size()) {
+            result.malformed = true;
+            continue;
+        }
+        const auto first = bytes[nalStart];
+        const auto second = bytes[nalStart + 1];
+        if ((first & 0x80U) != 0 || (second & 0x07U) == 0) {
+            result.malformed = true;
+            continue;
+        }
+        const auto type = static_cast<std::uint8_t>((first >> 1U) & 0x3FU);
+        ++result.nalCount;
+        if (result.nalCount <= 10) {
+            if (result.nalCount > 1) summary << ",";
+            summary << static_cast<unsigned>(type);
+        }
+        result.hasVcl = result.hasVcl || type <= 31U;
+        result.hasRandomAccess = result.hasRandomAccess ||
+            (type >= 16U && type <= 23U);
+        result.safeRecoveryPoint = result.safeRecoveryPoint ||
+            type == 19U || type == 20U;
+        result.hasVps = result.hasVps || type == 32U;
+        result.hasSps = result.hasSps || type == 33U;
+        result.hasPps = result.hasPps || type == 34U;
+        if (type == 34U) {
+            const auto parsed = ParseH265Pps(
+                bytes.data() + nalStart, nalEnd - nalStart);
+            if (parsed.has_value()) knownPps = parsed;
+            else result.malformed = true;
+        }
+        if (type <= 31U && !result.sliceTypeKnown) {
+            const auto sliceType = InspectH265SliceType(
+                bytes.data() + nalStart, nalEnd - nalStart, type, knownPps);
+            if (sliceType.has_value()) {
+                result.sliceTypeKnown = true;
+                result.hasBFrame = *sliceType == 0U;
+            }
+        }
+    }
+    result.nalSummary = summary.str();
+    return result;
+}
+
+VideoAccessUnitInfo InspectVideoAccessUnit(
+    const nearcast::media::EncodedMediaBytes& bytes, std::string_view codec)
+{
+    return codec == "h265" || codec == "hevc"
+        ? InspectH265AccessUnit(bytes)
+        : InspectH264AccessUnit(bytes);
+}
+
 bool ShouldLogFrameCount(std::uint64_t count)
 {
     return count <= 50 || (count % 100) == 0;
@@ -198,7 +403,7 @@ struct AssembledVideoFrame {
     std::size_t chunks = 0;
     std::uint32_t firstSeq = 0;
     std::uint32_t lastSeq = 0;
-    media_core_h264::H264AccessUnit unit;
+    VideoAccessUnitInfo unit;
     std::uint64_t assemblyMs = 0;
 };
 
@@ -262,8 +467,10 @@ private:
     std::deque<std::pair<std::chrono::steady_clock::time_point, std::uint64_t>> samples_;
 };
 
-class CursorH264Assembler {
+class CursorVideoAssembler {
 public:
+    void setCodec(std::string codec) { codec_ = std::move(codec); }
+
     void reset()
     {
         resetPending();
@@ -373,7 +580,7 @@ public:
 private:
     void startPending(const nearcast::media::EncodedMediaChunk& stream)
     {
-        const auto unit = media_core_h264::inspectH264AccessUnit(stream.data);
+        const auto unit = InspectVideoAccessUnit(stream.data, codec_);
         if (unit.nalCount == 0) {
             ++orphanChunks_;
             return;
@@ -398,7 +605,7 @@ private:
         if (!pending_.has_value()) {
             return;
         }
-        auto unit = media_core_h264::inspectH264AccessUnit(pending_->data);
+        auto unit = InspectVideoAccessUnit(pending_->data, codec_);
         if (unit.nalCount != 0) {
             AssembledVideoFrame frame;
             frame.stream = std::move(*pending_);
@@ -427,6 +634,7 @@ private:
     std::chrono::steady_clock::time_point pendingStartedAt_{};
     std::optional<nearcast::media::EncodedStreamKey> oversizedStreamKey_;
     std::uint64_t oversizedCursor_ = 0;
+    std::string codec_ = "h264";
 };
 
 } // namespace
@@ -470,6 +678,9 @@ struct MediaCore::Impl {
             queue.clear();
             queuedVideoBytes = 0;
             videoAssembler.reset();
+            activeVideoCodec = "h264";
+            activeVideoContract.reset();
+            videoAssembler.setCodec(activeVideoCodec);
             videoAssembler.setMaxPendingBytes(options.maxVideoBytes);
             waitingForVideoKeyframe = false;
             clockMapped = false;
@@ -736,6 +947,7 @@ struct MediaCore::Impl {
         snapshot.fallbackEpoch = backend.fallbackEpoch;
         snapshot.pipelineState = backend.pipelineState;
         snapshot.videoPipelineState = backend.videoPipelineState;
+        snapshot.videoCodec = backend.videoCodec;
         snapshot.audioPipelineState = backend.audioPipelineState;
         snapshot.backendSessionSerial = backend.sessionSerial;
         snapshot.backendHandoffEpoch = backend.handoffEpoch;
@@ -1243,17 +1455,27 @@ struct MediaCore::Impl {
     void openStream(const nearcast::media::EncodedMediaDescriptor& info)
     {
         if (info.kind == nearcast::media::EncodedMediaKind::Video) {
+            const auto contract = nearcast::media::ResolveVideoStreamContract(info);
+            if (!contract.has_value()) {
+                logLine("MediaCore unsupported video codec=" + info.codec);
+                return;
+            }
             if (rendererAutoStartEnabled.load()) {
                 ensureRendererRunning();
             } else {
                 logLine("MediaCore video openStream ignored while renderer auto-start is disabled");
                 return;
             }
-            flush();
             {
                 std::lock_guard<std::mutex> lock(mutex);
+                flushVideoStateLocked();
+                activeVideoContract = *contract;
+                activeVideoCodec = contract->codec == nearcast::media::EncodedVideoCodec::H265
+                    ? "h265" : "h264";
+                videoAssembler.setCodec(activeVideoCodec);
                 desiredVideoStreamKey = info.key;
             }
+            renderer.onStreamOpened(info);
         } else if (info.kind == nearcast::media::EncodedMediaKind::Audio) {
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -1362,6 +1584,9 @@ struct MediaCore::Impl {
                 }
                 desiredVideoStreamKey.reset();
                 flushVideoStateLocked();
+                activeVideoContract.reset();
+                activeVideoCodec = "h264";
+                videoAssembler.setCodec(activeVideoCodec);
             }
             cv.notify_all();
         } else if (kind == nearcast::media::EncodedMediaKind::Audio) {
@@ -1712,6 +1937,8 @@ struct MediaCore::Impl {
 
     void clearCachedVideoConfigLocked()
     {
+        cachedH265Pps.reset();
+        cachedVideoVps.clear();
         cachedVideoSps.clear();
         cachedVideoPps.clear();
         cachedVideoConfig.clear();
@@ -1789,16 +2016,21 @@ struct MediaCore::Impl {
     void updateCachedVideoConfigLocked(
         const nearcast::media::EncodedMediaBytes& bytes)
     {
-        auto sps = ExtractH264ConfigNalType(bytes, 7);
-        auto pps = ExtractH264ConfigNalType(bytes, 8);
+        const bool h265 = activeVideoCodec == "h265" || activeVideoCodec == "hevc";
+        auto vps = h265 ? ExtractH265ConfigNalType(bytes, 32) : nearcast::media::EncodedMediaBytes{};
+        auto sps = h265 ? ExtractH265ConfigNalType(bytes, 33) : ExtractH264ConfigNalType(bytes, 7);
+        auto pps = h265 ? ExtractH265ConfigNalType(bytes, 34) : ExtractH264ConfigNalType(bytes, 8);
+        if (!vps.empty()) cachedVideoVps = std::move(vps);
         if (!sps.empty()) {
             cachedVideoSps = std::move(sps);
         }
         if (!pps.empty()) {
             cachedVideoPps = std::move(pps);
+            if (h265) cachedH265Pps = ExtractH265PpsInfo(cachedVideoPps);
         }
         cachedVideoConfig.clear();
-        cachedVideoConfig.reserve(cachedVideoSps.size() + cachedVideoPps.size());
+        cachedVideoConfig.reserve(cachedVideoVps.size() + cachedVideoSps.size() + cachedVideoPps.size());
+        cachedVideoConfig.insert(cachedVideoConfig.end(), cachedVideoVps.begin(), cachedVideoVps.end());
         cachedVideoConfig.insert(
             cachedVideoConfig.end(), cachedVideoSps.begin(), cachedVideoSps.end());
         cachedVideoConfig.insert(
@@ -1811,12 +2043,19 @@ struct MediaCore::Impl {
         if (cachedVideoConfig.empty()) {
             return 0;
         }
-        const bool hasSps = !ExtractH264ConfigNalType(stream.data, 7).empty();
-        const bool hasPps = !ExtractH264ConfigNalType(stream.data, 8).empty();
+        const bool h265 = activeVideoCodec == "h265" || activeVideoCodec == "hevc";
+        const bool hasVps = !cachedVideoVps.empty() &&
+            !ExtractH265ConfigNalType(stream.data, 32).empty();
+        const bool hasSps = !(h265 ? ExtractH265ConfigNalType(stream.data, 33)
+                                  : ExtractH264ConfigNalType(stream.data, 7)).empty();
+        const bool hasPps = !(h265 ? ExtractH265ConfigNalType(stream.data, 34)
+                                  : ExtractH264ConfigNalType(stream.data, 8)).empty();
         nearcast::media::EncodedMediaBytes prefix;
         prefix.reserve(
+            (h265 && !hasVps ? cachedVideoVps.size() : 0U) +
             (hasSps ? 0U : cachedVideoSps.size()) +
             (hasPps ? 0U : cachedVideoPps.size()));
+        if (h265 && !hasVps) prefix.insert(prefix.end(), cachedVideoVps.begin(), cachedVideoVps.end());
         if (!hasSps) {
             prefix.insert(prefix.end(), cachedVideoSps.begin(), cachedVideoSps.end());
         }
@@ -2075,8 +2314,8 @@ struct MediaCore::Impl {
     bool isSafeIdrLocked(const QueuedFrame& frame) const
     {
         // safeIdr is established only after a complete AU has been inspected
-        // for a real type-5 NAL and this generation has supplied both SPS and
-        // PPS.  Re-check the key here because callbacks can race a generation
+        // for a codec-specific safe random-access NAL and this generation has
+        // supplied all required parameter sets. Re-check the key here because callbacks can race a generation
         // replacement after the frame was queued.
         return frame.safeIdr && frameBelongsToCurrentGenerationLocked(frame);
     }
@@ -2103,9 +2342,9 @@ struct MediaCore::Impl {
              (maxBytes > 0 && queuedVideoBytes > maxBytes))) {
             // Never discard an arbitrary P-frame in the clocked Gst path:
             // doing so breaks the decoder reference chain.  Wait for and
-            // switch to the newest complete/SPS/PPS/type-5 AU instead.  The
+            // switch to the newest complete, configured safe AU instead. The
             // command-side single-flight bound keeps this wait finite, while
-            // this fence preserves a valid H.264 decode sequence.
+            // this fence preserves a valid codec-specific decode sequence.
             if (hasLaterSafeIdrLocked()) {
                 switchToLatestKeyframeLocked(
                     "backend-clock-queue-overflow",
@@ -2139,7 +2378,7 @@ struct MediaCore::Impl {
                                             std::uint64_t lateByMs = 0)
     {
         // A transport KeyFrame bit is advisory.  Only a complete, configured
-        // type-5 AU is a reference boundary that must be retained; an
+        // verified safe AU is a reference boundary that must be retained; an
         // incorrectly flagged P frame may still be discarded while catching
         // up.
         if (queue.empty() || isSafeIdrLocked(queue.front())) {
@@ -2231,7 +2470,7 @@ struct MediaCore::Impl {
             return;
         }
         beginHardRecoveryLocked(reason, streamId, false);
-        logLine("MediaCore H264 discontinuity reason=" + std::string(reason) +
+        logLine("MediaCore video discontinuity reason=" + std::string(reason) +
             "; waiting for next keyframe");
     }
 
@@ -2244,7 +2483,7 @@ struct MediaCore::Impl {
         ++stats.lateKeyframeRebases;
         stats.lastLateKeyframeRebaseMs = lateByMs;
         stats.maxLateKeyframeRebaseMs = std::max<std::uint64_t>(stats.maxLateKeyframeRebaseMs, lateByMs);
-        logLine("MediaCore H264 late frame clock rebase lateByMs=" + std::to_string(lateByMs) +
+        logLine("MediaCore video late frame clock rebase lateByMs=" + std::to_string(lateByMs) +
             " queueFrames=" + std::to_string(queue.size()) +
             " bytes=" + std::to_string(queue.front().bytes) +
             " cursor=" + std::to_string(queue.front().stream.cursor) +
@@ -2268,14 +2507,32 @@ struct MediaCore::Impl {
     void enqueueVideoFrameLocked(AssembledVideoFrame frame)
     {
         const auto frameStreamId = frame.stream.key.streamId;
-        const bool flaggedKeyframe = nearcast::media::hasFlag(
-            frame.stream.flags, nearcast::media::EncodedMediaChunkFlag::KeyFrame);
-        bool containsIdrNal = frame.unit.keyframe;
+        const bool h265 = activeVideoCodec == "h265" || activeVideoCodec == "hevc";
+        bool containsIdrNal = frame.unit.safeRecoveryPoint;
         // Some senders put SPS/PPS in a separate configuration AU while
         // others carry them in front of an IDR. Cache only the parameter-set
         // NALs, never the whole AU: retaining a previous VCL picture here
         // would replay an old reference frame during hard recovery.
         updateCachedVideoConfigLocked(frame.stream.data);
+        if (h265) {
+            frame.unit = InspectH265AccessUnit(frame.stream.data, cachedH265Pps);
+            const bool unsupportedReorder = frame.unit.hasVcl &&
+                (!frame.unit.sliceTypeKnown || frame.unit.hasBFrame);
+            if (frame.unit.malformed || unsupportedReorder) {
+                ++unsupportedVideoContractDrops;
+                ++stats.videoQueueDropped;
+                if (ShouldLogFrameCount(unsupportedVideoContractDrops)) {
+                    logLine(std::string("MediaCore H265 AU rejected reason=") +
+                        (frame.unit.malformed ? "malformed" :
+                         frame.unit.hasBFrame ? "b-frame-unsupported" :
+                         "slice-contract-unknown") +
+                        " nal=" + frame.unit.nalSummary +
+                        " drops=" + std::to_string(unsupportedVideoContractDrops));
+                }
+                return;
+            }
+            containsIdrNal = frame.unit.safeRecoveryPoint;
+        }
 
         const bool completeAccessUnit = nearcast::media::hasFlag(
             frame.stream.flags, nearcast::media::EncodedMediaChunkFlag::EndOfFrame);
@@ -2284,10 +2541,11 @@ struct MediaCore::Impl {
         while (const auto start = media_core_h264::findStartCode(
                    frame.stream.data, nalOffset)) {
             const auto payloadOffset = start->first + start->second;
+            const auto nalType = payloadOffset < frame.stream.data.size()
+                ? static_cast<unsigned>((frame.stream.data[payloadOffset] >> (h265 ? 1U : 0U)) &
+                    (h265 ? 0x3FU : 0x1FU)) : 0U;
             if (payloadOffset < frame.stream.data.size() &&
-                media_core_h264::isH264VclNal(
-                    static_cast<media_core_h264::Byte>(
-                        frame.stream.data[payloadOffset] & 0x1FU))) {
+                ((h265 && nalType <= 31U) || (!h265 && nalType >= 1U && nalType <= 5U))) {
                 containsVclNal = true;
                 break;
             }
@@ -2295,8 +2553,9 @@ struct MediaCore::Impl {
         }
         const bool sameGeneration = sequenceStreamKey.has_value() &&
             SameStreamKey(*sequenceStreamKey, frame.stream.key);
-        const bool hasGenerationConfig =
-            !cachedVideoSps.empty() && !cachedVideoPps.empty();
+        const bool hasGenerationConfig = h265
+            ? !cachedVideoVps.empty() && !cachedVideoSps.empty() && !cachedVideoPps.empty()
+            : !cachedVideoSps.empty() && !cachedVideoPps.empty();
         const bool initiallySafeIdr = completeAccessUnit && containsIdrNal &&
             sameGeneration && hasGenerationConfig;
         const auto timestampJumpUs = noteCompleteVideoTimestampLocked(
@@ -2326,8 +2585,10 @@ struct MediaCore::Impl {
         if (recoveryState == VideoRecoveryState::AwaitingIdrHard &&
             containsIdrNal &&
             prependMissingCachedVideoConfigLocked(frame.stream) != 0) {
-            frame.unit = media_core_h264::inspectH264AccessUnit(frame.stream.data);
-            containsIdrNal = frame.unit.keyframe;
+            frame.unit = h265
+                ? InspectH265AccessUnit(frame.stream.data, cachedH265Pps)
+                : InspectVideoAccessUnit(frame.stream.data, activeVideoCodec);
+            containsIdrNal = frame.unit.safeRecoveryPoint;
         }
         const bool safeIdr = completeAccessUnit && containsIdrNal &&
             sameGeneration && hasGenerationConfig;
@@ -2339,7 +2600,6 @@ struct MediaCore::Impl {
         if (safeIdr) {
             frame.stream.flags |= nearcast::media::EncodedMediaChunkFlag::KeyFrame;
         }
-        frame.unit.keyframe = containsIdrNal || flaggedKeyframe;
         if (recoveryState == VideoRecoveryState::AwaitingIdrHard && !safeIdr) {
             // A hard discontinuity invalidates all non-IDR reference frames. Keep
             // waiting for a complete, configured random-access AU instead of
@@ -2358,7 +2618,7 @@ struct MediaCore::Impl {
         }
         if (waitingForVideoKeyframe && safeIdr && !queue.empty()) {
             const auto dropped = dropQueuedNonKeyframesLocked("waiting-for-keyframe");
-            logLine("MediaCore H264 resync keyframe arrived; dropped queued non-keyframes=" +
+            logLine("MediaCore video resync keyframe arrived; dropped queued non-keyframes=" +
                 std::to_string(dropped));
         }
 
@@ -2375,7 +2635,8 @@ struct MediaCore::Impl {
         ++assembledVideoFrames;
         if (traceMediaFrames && ShouldLogFrameCount(assembledVideoFrames)) {
             std::ostringstream out;
-            out << "MediaCore H264 access unit index=" << assembledVideoFrames
+            out << "MediaCore video access unit codec=" << activeVideoCodec
+                << " index=" << assembledVideoFrames
                 << " streamId=0x" << std::hex << std::uppercase
                 << frame.stream.key.streamId
                  << std::dec
@@ -2385,7 +2646,7 @@ struct MediaCore::Impl {
                 << " seq=" << frame.firstSeq << ".." << frame.lastSeq
                 << " bytes=" << frame.stream.data.size()
                 << " nalCount=" << frame.unit.nalCount
-                << " keyframe=" << (frame.unit.keyframe ? "true" : "false")
+                << " keyframe=" << (frame.unit.safeRecoveryPoint ? "true" : "false")
                 << " safeIdr=" << (safeIdr ? "true" : "false")
                 << " nals=" << frame.unit.nalSummary;
             logLine(out.str());
@@ -2394,7 +2655,7 @@ struct MediaCore::Impl {
         QueuedFrame queued;
         queued.stream = std::move(frame.stream);
         queued.bytes = queued.stream.data.size();
-        queued.keyframe = frame.unit.keyframe;
+        queued.keyframe = frame.unit.safeRecoveryPoint;
         queued.safeIdr = safeIdr;
         queued.enqueuedAt = std::chrono::steady_clock::now();
         if (queued.keyframe) {
@@ -2408,12 +2669,12 @@ struct MediaCore::Impl {
                 stats.lastKeyframeIntervalMs = intervalMs;
                 stats.maxKeyframeIntervalMs = std::max<std::uint64_t>(stats.maxKeyframeIntervalMs, intervalMs);
                 if (intervalMs >= 15000 || queued.bytes >= kLargeKeyframeBytes) {
-                    logLine("MediaCore H264 keyframe intervalMs=" + std::to_string(intervalMs) +
+                    logLine("MediaCore video keyframe intervalMs=" + std::to_string(intervalMs) +
                         " bytes=" + std::to_string(queued.bytes) +
                         " keyframes=" + std::to_string(stats.videoKeyframes));
                 }
             } else if (queued.bytes >= kLargeKeyframeBytes) {
-                logLine("MediaCore H264 first large keyframe bytes=" + std::to_string(queued.bytes));
+                logLine("MediaCore video first large keyframe bytes=" + std::to_string(queued.bytes));
             }
             lastKeyframeTime = now;
             hasLastKeyframeTime = true;
@@ -2485,7 +2746,7 @@ struct MediaCore::Impl {
         }
         const auto delta = orphanChunks - lastLoggedOrphanChunks;
         if (orphanChunks <= 10 || delta >= 50) {
-            logLine("MediaCore H264 dropped orphan continuation chunks=" +
+            logLine("MediaCore video dropped orphan continuation chunks=" +
                 std::to_string(orphanChunks));
             lastLoggedOrphanChunks = orphanChunks;
         }
@@ -3491,7 +3752,7 @@ struct MediaCore::Impl {
                         // that is actually selected for decoder submission.
                         queue.front().stream.flags |=
                             nearcast::media::EncodedMediaChunkFlag::Discontinuity;
-                        logLine("MediaCore H264 resync on keyframe cursor=" +
+                        logLine("MediaCore video resync on keyframe cursor=" +
                             std::to_string(queue.front().stream.cursor) +
                             " resyncs=" + std::to_string(stats.videoResyncs));
                     }
@@ -3696,9 +3957,11 @@ struct MediaCore::Impl {
     std::chrono::steady_clock::time_point audioLatencyCatchupRecoverySubmittedAt{};
     bool audioIngressDiscontinuityPending = false;
     std::uint64_t backendBoundarySerial = 0;
-    CursorH264Assembler videoAssembler;
+    CursorVideoAssembler videoAssembler;
     nearcast::media::AudioTimelineState audioTimeline;
     std::optional<nearcast::media::EncodedMediaDescriptor> activeAudioDescriptor;
+    std::string activeVideoCodec = "h264";
+    std::optional<nearcast::media::VideoStreamContract> activeVideoContract;
     std::optional<nearcast::media::EncodedStreamKey> desiredAudioStreamKey;
     nearcast::media::AudioPlaybackClockStats audioPlaybackClock;
     std::uint64_t audioLifecycleEpoch = 0;
@@ -3739,9 +4002,12 @@ struct MediaCore::Impl {
     std::uint32_t videoTimestampLastSequence = 0;
     bool videoTimestampSequenceValid = false;
     nearcast::media::MediaCoreRecoveryPolicy recoveryPolicy;
+    nearcast::media::EncodedMediaBytes cachedVideoVps;
     nearcast::media::EncodedMediaBytes cachedVideoSps;
     nearcast::media::EncodedMediaBytes cachedVideoPps;
     nearcast::media::EncodedMediaBytes cachedVideoConfig;
+    std::optional<H265PpsInfo> cachedH265Pps;
+    std::uint64_t unsupportedVideoContractDrops = 0;
     RollingSamples auAssemblySamples;
     RollingSamples queueLatencySamples;
     RollingSamples decodeSamples;

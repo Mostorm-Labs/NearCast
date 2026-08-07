@@ -802,6 +802,7 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
         }
         result.pipelineState = gstStats.pipelineState;
         result.videoPipelineState = gstStats.videoPipelineState;
+        result.videoCodec = gstStats.videoCodec;
         result.audioPipelineState = gstStats.audioPipelineState;
         result.pipelineEpoch = gstStats.pipelineEpoch;
         result.sessionSerial = gstStats.sessionSerial;

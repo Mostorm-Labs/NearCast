@@ -848,6 +848,7 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
         {
             std::lock_guard<std::mutex> lock(statsMutex);
             out.videoPipelineState = pipelineState;
+            out.videoCodec = pipelineCodec;
             out.caps = negotiatedCaps;
             out.memoryType = memoryType;
             out.gpuAdapter = gpuAdapter;
@@ -914,6 +915,7 @@ private:
         requirement.requireVideo = true;
         requirement.requireAudio = false;
         requirement.requireD3d11 = true;
+        requirement.videoCodec = pipelineCodec;
         const auto probe = ProbeGStreamerRuntime(requirement);
         {
             std::lock_guard<std::mutex> lock(statsMutex);
@@ -925,11 +927,12 @@ private:
             return false;
         }
         pipeline = gst_pipeline_new("nearcast-hid-video");
+        const bool h265 = pipelineCodec == "h265" || pipelineCodec == "hevc";
         if (pipeline == nullptr ||
             !makeElement(appsrc, "appsrc", "hid-video-src") ||
             !makeElement(encodedQueue, "queue", "hid-video-encoded-queue") ||
-            !makeElement(parser, "h264parse", "hid-video-parse") ||
-            !makeElement(decoder, "d3d11h264dec", "hid-video-dec") ||
+            !makeElement(parser, h265 ? "h265parse" : "h264parse", "hid-video-parse") ||
+            !makeElement(decoder, h265 ? "d3d11h265dec" : "d3d11h264dec", "hid-video-dec") ||
             !makeElement(rawFilter, "capsfilter", "hid-video-d3d11-caps") ||
             !makeElement(converter, "d3d11convert", "hid-video-convert") ||
             !makeElement(videoSink, "d3d11videosink", "hid-video-sink")) {
@@ -1006,7 +1009,7 @@ private:
             static_cast<guintptr>(reinterpret_cast<std::uintptr_t>(
                 owner->options.videoWindow)));
         GstCaps* inputCaps = gst_caps_new_simple(
-            "video/x-h264",
+            h265 ? "video/x-h265" : "video/x-h264",
             "stream-format", G_TYPE_STRING, "byte-stream",
             "alignment", G_TYPE_STRING, "au",
             nullptr);
@@ -1108,16 +1111,8 @@ private:
             return;
         }
         g_main_context_push_thread_default(mainContext);
-        if (!buildPipeline()) {
-            const auto reason = startFailure.empty()
-                ? "video-pipeline-build-failed" : startFailure;
-            destroyPipeline();
-            g_main_context_pop_thread_default(mainContext);
-            g_main_context_unref(mainContext);
-            mainContext = nullptr;
-            publishReady(false, reason);
-            return;
-        }
+        // Codec-specific elements are created by the lifecycle Open command.
+        // Keep startup independent of a guessed H.264 profile.
         publishReady(true, {});
         auto nextStatus = std::chrono::steady_clock::now();
         for (;;) {
@@ -1189,7 +1184,9 @@ private:
 
     bool resetPipelineForStreamBoundary()
     {
-        if (pipeline == nullptr) return false;
+        // Codec-specific elements are created by the lifecycle Open command.
+        // A boundary before the first Open is therefore a valid no-op.
+        if (pipeline == nullptr) return true;
         owner->log("HID GStreamer video pipeline boundary reset begin");
         // A logical close/flush is not sufficient for d3d11h264dec: after an
         // AirPlay handoff the decoder can retain its old surface/reference
@@ -1287,6 +1284,36 @@ private:
                 control.reason);
             break;
         case ControlKind::Open:
+        {
+            const auto wantedCodec =
+                control.descriptor.codec == "h265" || control.descriptor.codec == "hevc"
+                    ? std::string{"h265"}
+                    : control.descriptor.codec == "h264"
+                        ? std::string{"h264"} : std::string{};
+            if (wantedCodec.empty()) {
+                owner->markFatal(
+                    "video-codec-unsupported:" + control.descriptor.codec,
+                    control.descriptor.key, control.sessionSerial,
+                    control.handoffEpoch);
+                return;
+            }
+            if (pipeline == nullptr || pipelineCodec != wantedCodec) {
+                destroyPipeline();
+                pipelineCodec = wantedCodec;
+                startFailure.clear();
+                if (!buildPipeline()) {
+                    const auto reason = startFailure.empty()
+                        ? "video-codec-pipeline-build-failed" : startFailure;
+                    destroyPipeline();
+                    owner->markFatal(reason, control.descriptor.key,
+                                     control.sessionSerial, control.handoffEpoch);
+                    return;
+                }
+                owner->log("HID video pipeline: codec=" + pipelineCodec +
+                    " parser=" + (pipelineCodec == "h265" ? "h265parse" : "h264parse") +
+                    " decoder=" + (pipelineCodec == "h265" ? "d3d11h265dec" : "d3d11h264dec"));
+                streamResetRequired = false;
+            }
             if (streamResetRequired) {
                 if (!resetPipelineForStreamBoundary()) {
                     if (!controlMayRun(control)) {
@@ -1319,6 +1346,7 @@ private:
                 return;
             }
             break;
+        }
         case ControlKind::Close:
             if (appliedKey.has_value() && sameKey(*appliedKey, control.key)) {
                 appliedKey.reset();
@@ -1348,8 +1376,9 @@ private:
                 owner->handoffEpoch.load(std::memory_order_acquire));
         };
         if (appsrc == nullptr || !fenceIsCurrent()) return false;
+        const bool h265 = value.codec == "h265" || value.codec == "hevc";
         GstCaps* caps = gst_caps_new_simple(
-            "video/x-h264",
+            h265 ? "video/x-h265" : "video/x-h264",
             "stream-format", G_TYPE_STRING, "byte-stream",
             "alignment", G_TYPE_STRING, "au",
             nullptr);
@@ -2033,6 +2062,7 @@ private:
     bool ready = false;
     bool started = false;
     std::string startFailure;
+    std::string pipelineCodec;
     std::thread worker;
 
     GMainContext* mainContext = nullptr;

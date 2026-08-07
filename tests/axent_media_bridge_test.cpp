@@ -73,6 +73,21 @@ int main()
         return fail("IDR-only H264 payload should not be classified as config");
     }
 
+    auto h265Frame = makeFrame(
+        axent::MediaKind::Video, axent::MediaCodec::H265, 4096);
+    // Annex-B VPS (32), SPS (33), PPS (34), and IDR_W_RADL (19). The payload
+    // is intentionally minimal; the bridge only infers the NAL flags here.
+    h265Frame.payload = {
+        0x00, 0x00, 0x01, 0x40, 0x01,
+        0x00, 0x00, 0x01, 0x42, 0x01,
+        0x00, 0x00, 0x01, 0x44, 0x01,
+        0x00, 0x00, 0x01, 0x26, 0x01,
+    };
+    const auto h265 = bridge.Convert(h265Frame);
+    if (!h265 || h265->codec != "h265" || !h265->isKeyFrame() || !h265->isConfig()) {
+        return fail("H265 VPS/SPS/PPS/IDR payload should convert and infer flags");
+    }
+
     const auto audio = bridge.Convert(makeFrame(axent::MediaKind::Audio, axent::MediaCodec::Aac, 8193));
     if (!audio) {
         return fail("AAC audio should convert");
@@ -205,8 +220,8 @@ int main()
     }
 
     const auto stats = bridge.Stats();
-    if (stats.videoFrames != 5) {
-        return fail("video frame count should include all supported H264 variants");
+    if (stats.videoFrames != 6) {
+        return fail("video frame count should include H264 and H265 variants");
     }
     if (stats.audioFrames != 3) {
         return fail("audio frame count should include AAC and wrapped PCM sequences");

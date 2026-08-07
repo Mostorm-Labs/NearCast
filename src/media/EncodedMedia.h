@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,6 +16,12 @@ using EncodedMediaLogFn = std::function<void(std::string_view)>;
 enum class EncodedMediaKind {
     Video,
     Audio,
+};
+
+enum class EncodedVideoCodec {
+    Unknown,
+    H264,
+    H265,
 };
 
 enum class EncodedMediaChunkFlag : std::uint32_t {
@@ -71,17 +78,55 @@ struct EncodedMediaDescriptor {
     std::string codec;
     std::string source;
     std::string transportFormat;
+    std::string alignment;
     std::string streamProfile;
     std::string cursorUnit;
     std::uint32_t sampleRate = 0;
     std::uint32_t channels = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
-    // Negotiated source encoder frame rate.  This is an internal copy of the
-    // lifecycle descriptor value (not a new wire field); the GStreamer
-    // backend uses it to keep h264parse/decoder caps aligned with the source
-    // stream.  Zero means that the peer did not publish a value.
+    // Negotiated source encoder frame rate. This is an internal copy of the
+    // lifecycle descriptor value (not a new wire field); the backend uses it
+    // to keep parser/decoder caps aligned with the source
+    // stream. Zero means that the peer did not publish a value.
     std::uint32_t frameRate = 0;
+    std::uint32_t reorderDepth = 0;
 };
+
+// Immutable codec contract produced from the lifecycle descriptor.  Payload
+// bytes are never used to select a decoder after this contract is established.
+struct VideoStreamContract {
+    EncodedVideoCodec codec = EncodedVideoCodec::Unknown;
+    std::string transportFormat;
+    std::string alignment;
+    std::string profile;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t frameRate = 0;
+    std::uint32_t reorderDepth = 0;
+};
+
+inline std::optional<VideoStreamContract> ResolveVideoStreamContract(
+    const EncodedMediaDescriptor& descriptor)
+{
+    if (descriptor.kind != EncodedMediaKind::Video) return std::nullopt;
+    VideoStreamContract contract;
+    if (descriptor.codec == "h264") contract.codec = EncodedVideoCodec::H264;
+    else if (descriptor.codec == "h265" || descriptor.codec == "hevc") contract.codec = EncodedVideoCodec::H265;
+    else return std::nullopt;
+    contract.transportFormat = descriptor.transportFormat.empty()
+        ? "annexb" : descriptor.transportFormat;
+    contract.alignment = descriptor.alignment.empty() ? "au" : descriptor.alignment;
+    contract.profile = descriptor.streamProfile;
+    contract.width = descriptor.width;
+    contract.height = descriptor.height;
+    contract.frameRate = descriptor.frameRate;
+    contract.reorderDepth = descriptor.reorderDepth;
+    if (contract.transportFormat != "annexb" || contract.alignment != "au" ||
+        contract.reorderDepth != 0) {
+        return std::nullopt;
+    }
+    return contract;
+}
 
 } // namespace nearcast::media

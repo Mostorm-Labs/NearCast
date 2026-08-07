@@ -37,6 +37,7 @@ struct AvBackendStats {
     std::uint64_t handoffEpoch = 0;
     std::string pipelineState;
     std::string videoPipelineState;
+    std::string videoCodec;
     std::string audioPipelineState;
     std::uint32_t playoutDelayMs = 0;
     std::string caps;

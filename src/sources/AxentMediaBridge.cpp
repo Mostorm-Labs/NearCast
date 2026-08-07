@@ -8,7 +8,7 @@ namespace {
 
 bool supportedVideoCodec(axent::MediaCodec codec)
 {
-    return codec == axent::MediaCodec::H264;
+    return codec == axent::MediaCodec::H264 || codec == axent::MediaCodec::H265;
 }
 
 bool supportedAudioCodec(axent::MediaCodec codec)
@@ -21,6 +21,8 @@ const char* mediaCodecName(axent::MediaCodec codec)
     switch (codec) {
     case axent::MediaCodec::H264:
         return "h264";
+    case axent::MediaCodec::H265:
+        return "h265";
     case axent::MediaCodec::Aac:
         return "aac";
     case axent::MediaCodec::Pcm:
@@ -33,7 +35,7 @@ const char* mediaCodecName(axent::MediaCodec codec)
     }
 }
 
-struct H264PayloadFlags {
+struct VideoPayloadFlags {
     bool keyFrame = false;
     bool config = false;
 };
@@ -65,9 +67,9 @@ std::size_t annexBNalOffset(const axent::Bytes& bytes, std::size_t startCodeOffs
     return startCodeOffset + 3;
 }
 
-H264PayloadFlags inspectH264Payload(const axent::Bytes& bytes)
+VideoPayloadFlags inspectH264Payload(const axent::Bytes& bytes)
 {
-    H264PayloadFlags flags;
+    VideoPayloadFlags flags;
     std::size_t search = 0;
     while (search < bytes.size()) {
         const auto start = findAnnexBStartCode(bytes, search);
@@ -82,6 +84,23 @@ H264PayloadFlags inspectH264Payload(const axent::Bytes& bytes)
         flags.keyFrame = flags.keyFrame || nalType == 5;
         flags.config = flags.config || nalType == 7 || nalType == 8;
         search = nal + 1;
+    }
+    return flags;
+}
+
+VideoPayloadFlags inspectH265Payload(const axent::Bytes& bytes)
+{
+    VideoPayloadFlags flags;
+    std::size_t search = 0;
+    while (search < bytes.size()) {
+        const auto start = findAnnexBStartCode(bytes, search);
+        if (start == bytes.size()) break;
+        const auto nal = annexBNalOffset(bytes, start);
+        if (nal + 1 >= bytes.size()) break;
+        const auto nalType = (bytes[nal] >> 1U) & 0x3FU;
+        flags.keyFrame = flags.keyFrame || nalType == 19U || nalType == 20U;
+        flags.config = flags.config || nalType == 32U || nalType == 33U || nalType == 34U;
+        search = nal + 2;
     }
     return flags;
 }
@@ -148,12 +167,14 @@ std::optional<AxentMediaPayload> AxentMediaBridge::Convert(const axent::MediaFra
     payload.codec = mediaCodecName(frame.codec);
     payload.deviceId = frame.device_id;
     payload.timestampUs = frame.timestamp_us;
-    if (frame.kind == axent::MediaKind::Video && frame.codec == axent::MediaCodec::H264) {
-        const auto h264Flags = inspectH264Payload(frame.payload);
-        if (h264Flags.keyFrame) {
+    if (frame.kind == axent::MediaKind::Video &&
+        (frame.codec == axent::MediaCodec::H264 || frame.codec == axent::MediaCodec::H265)) {
+        const auto videoFlags = frame.codec == axent::MediaCodec::H264
+            ? inspectH264Payload(frame.payload) : inspectH265Payload(frame.payload);
+        if (videoFlags.keyFrame) {
             payload.stream.flags |= nearcast::media::EncodedMediaChunkFlag::KeyFrame;
         }
-        if (h264Flags.config) {
+        if (videoFlags.config) {
             payload.stream.flags |= nearcast::media::EncodedMediaChunkFlag::Config;
         }
     }

@@ -255,6 +255,21 @@ void testAudioClockDisciplineGapClassification()
     require(decision.ptsNs == 31'000'000'000ULL,
             "source silence must not schedule audio at the old cursor target");
 
+    clock.open(48'000);
+    observeAudio(clock, 300, 40'000'000ULL, 50'000'000'000ULL);
+    decision = observeAudio(
+        clock, 301, 47'500'000ULL, 55'000'000'000ULL, 1024, 0, false,
+        56'000'000'000ULL);
+    require(decision.gap == HidGstAudioGapKind::SourceSilenceResume,
+            "a fresh seq+1 resume may include bounded host scheduling skew");
+    require(decision.reanchor && !decision.flush,
+            "bounded long silence must remain an audio segment re-anchor");
+
+    clock.open(48'000);
+    observeAudio(clock, 200, 20'000'000ULL, 30'000'000'000ULL, 1024);
+    observeAudio(
+        clock, 201, 20'494'000ULL, 30'494'000'000ULL, 1024, 0, false,
+        31'000'000'000ULL);
     decision = observeAudio(
         clock, 202, 20'515'333ULL, 32'494'000'000ULL, 1024, 100);
     require(decision.gap == HidGstAudioGapKind::HostBacklog,
@@ -281,12 +296,13 @@ void testAudioClockDisciplineGapClassification()
     decision = observeAudio(
         clock, 11, 118'838'000ULL, 45'300'000'000ULL, 1024, 0, false,
         46'000'000'000ULL);
-    require(decision.gap == HidGstAudioGapKind::CursorHardJump,
-            "cursor advance that exceeds a long arrival gap by seconds must be a hard jump");
-    require(decision.reanchor && decision.flush,
-            "mismatched cursor/arrival jump must flush and re-anchor audio only");
+    require(decision.gap == HidGstAudioGapKind::SourceSilenceResume,
+            "seq+1 with an arrival gap must remain source silence despite cursor skew");
+    require(decision.reanchor && !decision.flush,
+            "source silence cursor skew must re-anchor without flushing AAC");
     require(decision.ptsNs == 46'000'000'000ULL,
-            "hard cursor jump must resume at the current shared-clock target");
+            "source silence cursor skew must resume at the current shared-clock target");
+
 }
 
 void testAudioClockDisciplineBacklogAndDuplicateFence()

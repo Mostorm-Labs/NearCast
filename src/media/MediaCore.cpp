@@ -3059,13 +3059,20 @@ struct MediaCore::Impl {
             auto checkAudioLatencyCatchUp = [&]() -> bool {
                 if (!backendOwnsClock ||
                     audioCatchupResumePacket ||
+                    timelineResult.reset ||
+                    nearcast::media::hasFlag(
+                        item.stream.flags,
+                        nearcast::media::EncodedMediaChunkFlag::Discontinuity) ||
                     timelineResult.discontinuity ==
                         nearcast::media::AudioTimelineDiscontinuity::ArrivalGap) {
-                    // A seq+1 arrival gap is intentionally classified by the
-                    // Gst audio discipline as source-silence-resume or
-                    // host-backlog. Let that branch rephase from the device
-                    // cursor instead of treating the cursor advance itself as
-                    // encoded audio backlog.
+                    // A clocked Gst branch owns discontinuity/rephase handling.
+                    // Once MediaCore has observed a sequence/explicit fence,
+                    // the AU itself carries that boundary to the branch. Do
+                    // not turn the branch's short asynchronous backpressure
+                    // into a second ingress trim/flush episode. A seq+1
+                    // arrival gap remains observation-only and is classified
+                    // by HidGstAudioClockDiscipline as source-silence-resume
+                    // or host-backlog.
                     return false;
                 }
 
@@ -3082,28 +3089,38 @@ struct MediaCore::Impl {
 
                 const auto now = std::chrono::steady_clock::now();
                 if (audioLatencyCatchupActive &&
-                    audioLatencyCatchupRecoverySubmitted) {
-                    const bool recoverySettleExpired =
-                        audioLatencyCatchupRecoverySubmittedAt.time_since_epoch().count() != 0 &&
-                        now - audioLatencyCatchupRecoverySubmittedAt >=
-                            nearcast::media::AudioLatencyPolicy::minimumRecoveryInterval();
-                    if (recoverySettleExpired) {
-                        audioLatencyCatchupActive = false;
-                        audioLatencyCatchupRecoverySubmitted = false;
-                        audioLatencyCatchupRecoverySubmittedAt = {};
-                    } else {
-                        // The branch flush/re-anchor is asynchronous. Keep
-                        // feeding its bounded FIFO while the old playback
-                        // cursor is still being replaced; a second catch-up
-                        // here would discard the very AU that restores audio.
-                        return false;
-                    }
+                    audioLatencyCatchupRecoverySubmitted &&
+                    audioIngressBelowDropRearmWatermarkLocked()) {
+                    // Keep one catch-up episode alive until the MediaCore
+                    // ingress has actually returned to its low watermark.
+                    // A wall-clock cooldown is insufficient: a stalled
+                    // feeder can still expose the same old AU after the
+                    // cooldown and trigger a second flush, which produces
+                    // the audible accelerated/garbled tail.
+                    audioLatencyCatchupActive = false;
+                    audioLatencyCatchupRecoverySubmitted = false;
+                    audioLatencyCatchupRecoverySubmittedAt = {};
                 }
                 const bool wallAgeOverBudget =
                     item.arrival.time_since_epoch().count() != 0 &&
                     now > item.arrival && now - item.arrival >= kAudioBacklogLimit;
                 if (!wallAgeOverBudget) {
                     return false;
+                }
+
+                // A clocked Gst branch may have already re-anchored itself
+                // from HidGstAudioClockDiscipline. Its appsrc can report
+                // WouldBlock while the new segment is waiting for the sink.
+                // Do not create a second MediaCore catch-up episode or stamp
+                // another DISCONT; trim only this over-age ingress AU and let
+                // the branch-local fence own the recovery boundary.
+                if (backendOwnsClock && renderer.audioRecoveryPending()) {
+                    ++stats.audioIngressDrops;
+                    stats.audioIngressDroppedBytes +=
+                        static_cast<std::uint64_t>(item.stream.data.size());
+                    audioIngressDropEpisodeActive = true;
+                    audioSubmitResult = nearcast::media::SubmitResult::Stale;
+                    return true;
                 }
 
                 if (audioLatencyCatchupActive) {
@@ -3190,6 +3207,26 @@ struct MediaCore::Impl {
                     audioLatencyCatchupRecoverySubmitted = true;
                     audioLatencyCatchupRecoverySubmittedAt =
                         std::chrono::steady_clock::now();
+                    // The first retained AU is the only AU that needs the
+                    // catch-up discontinuity. Do not close the episode merely
+                    // because the queue momentarily falls below the rearm
+                    // watermark: this AU can itself still be over-age, and a
+                    // following stale AU would otherwise start a second
+                    // catch-up a few milliseconds later. Require the resume
+                    // AU to be recent as well as the remaining queue to be
+                    // below the watermark.
+                    const auto now = std::chrono::steady_clock::now();
+                    const bool resumeAuIsRecent =
+                        item.arrival.time_since_epoch().count() != 0 &&
+                        now >= item.arrival &&
+                        now - item.arrival <=
+                            std::chrono::milliseconds(kAudioCatchUpTargetMs);
+                    if (resumeAuIsRecent &&
+                        audioIngressBelowDropRearmWatermarkLocked()) {
+                        audioLatencyCatchupActive = false;
+                        audioLatencyCatchupRecoverySubmitted = false;
+                        audioLatencyCatchupRecoverySubmittedAt = {};
+                    }
                 }
                 if (clockFence != audioClockFence) {
                     continue;

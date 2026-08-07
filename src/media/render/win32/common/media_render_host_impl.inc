@@ -723,6 +723,13 @@ void MediaRenderHost::resetAudioPipeline(std::uint32_t streamId, std::string_vie
     }
 }
 
+bool MediaRenderHost::audioRecoveryPending() const {
+    if (_gstreamer != nullptr) {
+        return _gstreamer->audioRecoveryPending();
+    }
+    return false;
+}
+
 void MediaRenderHost::beginBoundary(
     std::uint64_t boundaryEpoch,
     std::string_view reason,

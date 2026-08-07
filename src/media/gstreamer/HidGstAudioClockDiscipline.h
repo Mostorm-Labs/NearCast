@@ -359,31 +359,30 @@ private:
             arrivalDeltaUs <= expectedUs * 3ULL) {
             return HidGstAudioGapKind::Continuous;
         }
+        if (seqDelta == 1U && cursorForwardUs > expectedUs * 3ULL &&
+            (arrivalDeltaUs >= kSourceSilenceMinimumNs / 1000ULL ||
+             cursorForwardUs > kHardForwardExtraUs)) {
+            // NT10 emits no AAC while the source is silent and resumes with
+            // seqDelta==1.  Its resume cursor is sampled from the device
+            // system clock, while arrivalNs is sampled on the host; during a
+            // long pause those two elapsed values can differ by many seconds
+            // (host scheduling, USB polling and callback wake-up).  The
+            // sequence-plus-gap contract is therefore the reliable source
+            // silence signal.  Start a new segment at liveTargetNs when the
+            // mapped cursor target has already expired; do not classify this
+            // expected resume as CursorHardJump, which would flush AAC and
+            // produce the audible accelerated/gargling tail.
+            return HidGstAudioGapKind::SourceSilenceResume;
+        }
         if (arrivalDeltaUs >= kSourceSilenceMinimumNs / 1000ULL) {
-            const auto difference = cursorForwardUs >= arrivalDeltaUs
-                ? cursorForwardUs - arrivalDeltaUs : arrivalDeltaUs - cursorForwardUs;
-            const auto tolerance = std::max<std::uint64_t>(100'000ULL, arrivalDeltaUs / 5ULL);
-            if (difference <= tolerance && cursorForwardUs > expectedUs * 3ULL) {
-                return HidGstAudioGapKind::SourceSilenceResume;
-            }
             if (observation.queueAgeMs > 300 || cursorForwardUs <= expectedUs * 3ULL) {
                 return HidGstAudioGapKind::HostBacklog;
             }
         }
-        // A long host-side pause does not make every large cursor advance a
-        // source-silence resume.  In the HID timeout trace the host stopped
-        // receiving for about 5.3 s while the next device cursor advanced by
-        // 18.8 s.  Treating that 13.5 s mismatch as continuous leaves the
-        // sample-count timeline on the old phase and schedules many seconds
-        // of otherwise valid AAC in the future.  Arrival time is only
-        // supporting evidence here: require both a large cursor advance and
-        // a large cursor/arrival disagreement before declaring a hard jump.
-        const auto cursorArrivalDifference = cursorForwardUs >= arrivalDeltaUs
-            ? cursorForwardUs - arrivalDeltaUs : arrivalDeltaUs - cursorForwardUs;
-        if (cursorForwardUs > expectedUs + kHardForwardExtraUs &&
-            cursorArrivalDifference > kHardForwardExtraUs) {
-            return HidGstAudioGapKind::CursorHardJump;
-        }
+        // Positive cursor advances with seq+1 are source resumes by contract;
+        // hard-jump handling is reserved for cursor regressions and explicit
+        // discontinuities. This avoids flushing the decoder for NT10's normal
+        // no-packet interval while preserving the backward-jump fence above.
         return HidGstAudioGapKind::Continuous;
     }
 

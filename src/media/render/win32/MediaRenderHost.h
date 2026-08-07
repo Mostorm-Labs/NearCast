@@ -372,6 +372,10 @@ public:
         std::string_view reason,
         const EncodedStreamKey& expectedStream);
     void resetAudioPipeline(std::uint32_t streamId, std::string_view reason);
+    // BackendClock audio branches expose a lightweight recovery fence so
+    // MediaCore does not duplicate a branch-local rephase with an ingress
+    // catch-up. MF returns false and retains its existing policy.
+    bool audioRecoveryPending() const;
     void beginBoundary(std::uint64_t boundaryEpoch,
                        std::string_view reason,
                        std::uint64_t cursorUs);

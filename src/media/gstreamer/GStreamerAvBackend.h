@@ -252,6 +252,10 @@ public:
     void setMaxVideoPresentFps(std::uint32_t fps);
     void setAudioDelayMs(std::uint32_t delayMs);
     void resetAudioPipeline(std::uint32_t streamId, std::string_view reason);
+    // True while the audio branch owns an in-flight rephase/recovery or its
+    // short settle window. MediaCore uses this as a recovery fence and must
+    // not start a second ingress catch-up episode during that interval.
+    bool audioRecoveryPending() const;
     // Backend-neutral session boundary used by AirPlay→HID handoff. Branches
     // reset independently on their own control threads; no Gst object is
     // touched by the caller.

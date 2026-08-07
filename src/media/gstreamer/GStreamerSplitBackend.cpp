@@ -381,6 +381,7 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
     void resetVideoBranch(std::uint64_t boundaryEpoch);
     void resetAudioBranch(std::uint64_t boundaryEpoch);
     void completeBoundary(std::uint64_t boundaryEpoch);
+    bool audioRecoveryPending() const;
 
     void markFatal(
         std::string reason,
@@ -2362,6 +2363,12 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
             return;
         }
         lastRecoveryTickNs.store(now, std::memory_order_relaxed);
+        recoveryRequestSerial.fetch_add(1, std::memory_order_acq_rel);
+        // Keep the cross-layer recovery fence alive until an AU from the
+        // rebuilt branch has reached the sink. MediaCore must not infer a
+        // second catch-up episode from temporary appsrc backpressure while
+        // this branch-local recovery is still settling.
+        beginDisciplineRecoveryFence();
         // A branch rebuild must not replay the encoded AUs that were queued
         // for the failed parser/sink generation.  Keep recovery audio-only,
         // but discard its feeder FIFO before the control thread tears down
@@ -2400,6 +2407,11 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
             return;
         }
         lastRecoveryTickNs.store(now, std::memory_order_relaxed);
+        recoveryRequestSerial.fetch_add(1, std::memory_order_acq_rel);
+        // A state-thread rephase can reset timelineValid before the resume AU
+        // arrives. Establish the fence here rather than relying on push() to
+        // observe decision.reanchor with an existing timeline.
+        beginDisciplineRecoveryFence();
         if (reason == "audio-latency-catchup") {
             catchUpCount.fetch_add(1, std::memory_order_relaxed);
             catchUpDroppedAu.fetch_add(
@@ -2456,6 +2468,88 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         }
 #endif
         return result;
+    }
+
+    bool recoveryPending() const
+    {
+        if (disciplineRecoveryPending.load(std::memory_order_acquire)) {
+            return true;
+        }
+        const auto requested = recoveryRequestSerial.load(std::memory_order_acquire);
+        const auto completed = recoveryCompletedSerial.load(std::memory_order_acquire);
+        if (requested != completed) return true;
+        const auto last = lastRecoveryTickNs.load(std::memory_order_relaxed);
+        if (last == 0) return false;
+        const auto now = steadyTickNs();
+        return now >= last &&
+            now - last <
+            nearcast::media::AudioLatencyPolicy::kMinimumRecoveryIntervalMs *
+                1'000'000ULL;
+    }
+
+    void clearRecoveryFence()
+    {
+        recoveryCompletedSerial.store(
+            recoveryRequestSerial.load(std::memory_order_acquire),
+            std::memory_order_release);
+        lastRecoveryTickNs.store(0, std::memory_order_relaxed);
+        disciplineRecoveryPending.store(false, std::memory_order_release);
+        disciplineRecoverySubmitted.store(false, std::memory_order_relaxed);
+        disciplineRecoveryBaselineRendered.store(0, std::memory_order_relaxed);
+        disciplineRecoveryStartedNs.store(0, std::memory_order_relaxed);
+    }
+
+    void beginDisciplineRecoveryFence()
+    {
+        if (disciplineRecoveryPending.load(std::memory_order_acquire)) {
+            return;
+        }
+        disciplineRecoveryBaselineRendered.store(
+            sinkRendered.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
+        disciplineRecoveryStartedNs.store(steadyTickNs(), std::memory_order_relaxed);
+        disciplineRecoverySubmitted.store(false, std::memory_order_relaxed);
+        disciplineRecoveryPending.store(true, std::memory_order_release);
+    }
+
+    void markDisciplineRecoverySubmitted()
+    {
+        if (disciplineRecoveryPending.load(std::memory_order_acquire)) {
+            disciplineRecoverySubmitted.store(true, std::memory_order_release);
+        }
+    }
+
+    void updateDisciplineRecoveryFence(
+        std::uint64_t nowTick,
+        bool sinkProgress,
+        bool sinkStatsAvailable,
+        std::uint64_t queueMs)
+    {
+        if (!disciplineRecoveryPending.load(std::memory_order_acquire) ||
+            !disciplineRecoverySubmitted.load(std::memory_order_acquire)) {
+            return;
+        }
+        const auto baseline = disciplineRecoveryBaselineRendered.load(
+            std::memory_order_relaxed);
+        const auto rendered = sinkRendered.load(std::memory_order_relaxed);
+        const auto started = disciplineRecoveryStartedNs.load(
+            std::memory_order_relaxed);
+        const bool renderedAfterFence = sinkStatsAvailable &&
+            rendered > baseline;
+        const bool settleExpired = started != 0 && nowTick >= started &&
+            nowTick - started >=
+                nearcast::media::AudioLatencyPolicy::kMinimumRecoveryIntervalMs *
+                    1'000'000ULL;
+        // A valid sink clears the fence only after it has rendered a post-
+        // re-anchor AU.  If the sink does not expose rendered statistics,
+        // fall back to the existing bounded settle interval once the Gst
+        // queue has returned to the low watermark.
+        if (renderedAfterFence ||
+            (!sinkStatsAvailable && settleExpired &&
+             queueMs <= nearcast::media::AudioLatencyPolicy::kTargetQueueAgeMs) ||
+            (sinkProgress && settleExpired)) {
+            disciplineRecoveryPending.store(false, std::memory_order_release);
+        }
     }
 
     void fillStats(AvBackendStats& out) const
@@ -2947,6 +3041,7 @@ private:
         switch (control.kind) {
         case ControlKind::SessionReset:
         {
+            clearRecoveryFence();
             const auto previousKey = appliedKey;
             const auto previousDescriptor = descriptor;
             const auto previousSessionSerial = appliedSessionSerial;
@@ -2984,6 +3079,7 @@ private:
             break;
         }
         case ControlKind::BoundaryReset:
+            clearRecoveryFence();
             if (!resetPipelineForStreamBoundary(
                     control.sessionSerial, control.handoffEpoch)) {
                 owner->markFatal("audio-pipeline-boundary-reset-failed",
@@ -3003,6 +3099,7 @@ private:
                 control.reason);
             break;
         case ControlKind::Open:
+            clearRecoveryFence();
             // A stale recovery may have deliberately torn down the branch
             // after its control fence was superseded.  Do not let the next
             // Open call flush or apply caps to a null appsrc; rebuild the
@@ -3044,6 +3141,7 @@ private:
             applyMute(requestedMuted);
             break;
         case ControlKind::Close:
+            clearRecoveryFence();
             if (appliedKey.has_value() && sameKey(*appliedKey, control.key)) {
                 appliedKey.reset();
                 appliedSessionSerial = 0;
@@ -3437,6 +3535,14 @@ private:
                 owner->sessionSerial.load(std::memory_order_acquire),
                 owner->handoffEpoch.load(std::memory_order_acquire))) return;
 
+        if (decision.reanchor && hadTimeline) {
+            // Source resumes, sequence loss and cursor jumps are recovery
+            // boundaries even when HidGstAudioClockDiscipline handles them
+            // directly in the feeder. Publish the same cross-layer fence as
+            // an explicit Rephase control before flushing or submitting the
+            // new segment.
+            beginDisciplineRecoveryFence();
+        }
         if (decision.flush) {
             flush();
         } else if (decision.discontinuity) {
@@ -3455,6 +3561,13 @@ private:
                     "HID GStreamer audio phase re-anchor streamId=" +
                     std::to_string(submission.chunk.key.streamId) +
                     " reason=" + hidGstAudioGapKindName(decision.gap) +
+                    " seq=" + std::to_string(submission.chunk.seqId) +
+                    " cursorUs=" + std::to_string(sourceUs) +
+                    " previousCursorUs=" + std::to_string(
+                        lastSourceUs.load(std::memory_order_relaxed)) +
+                    " deviceTargetNs=" + std::to_string(deviceAbsolute) +
+                    " liveTargetNs=" + std::to_string(observation.liveTargetNs) +
+                    " clockNowNs=" + std::to_string(observation.clockNowNs) +
                     " queueAgeMs=" + std::to_string(queueAgeMs) +
                     " ratePpm=" + std::to_string(decision.rateEstimatePpm));
             }
@@ -3542,6 +3655,10 @@ private:
                 ? G_MAXUINT64 : absolute + duration,
             std::memory_order_release);
         submitted.fetch_add(1, std::memory_order_relaxed);
+        markDisciplineRecoverySubmitted();
+        recoveryCompletedSerial.store(
+            recoveryRequestSerial.load(std::memory_order_acquire),
+            std::memory_order_release);
         recordGap(submitTick, submitLastGapUs, submitMaxGapUs);
         lastSourceUs.store(sourceUs, std::memory_order_relaxed);
         lastDeviceTargetNs.store(deviceAbsolute, std::memory_order_relaxed);
@@ -3839,6 +3956,27 @@ private:
         const auto feederMs = feederQueueMs.load(std::memory_order_relaxed);
         const auto queueMs = std::max({appsrcMs, encodedMs, feederMs});
         playoutQueueMs.store(queueMs, std::memory_order_relaxed);
+        updateDisciplineRecoveryFence(
+            steadyTickNs(), sinkAdvanced, sinkValid, queueMs);
+
+        // updateState() runs on the branch control thread, immediately before
+        // it selects a control or feeder submission.  A single fresh AU has a
+        // zero media span in feederQueueMs, even though it has not reached
+        // HidGstAudioClockDiscipline::observe() yet.  Treating that state as an
+        // empty/continuous queue lets the phase-debt heuristic consume the
+        // resume AU before SourceSilenceResume can classify it.  Inspect the
+        // actual FIFO and lifecycle controls instead of inferring emptiness
+        // from a media-duration estimate.
+        bool pendingSubmission = false;
+        bool pendingLifecycleControl = false;
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            pendingSubmission = !submissions.empty();
+            pendingLifecycleControl = std::any_of(
+                controls.begin(), controls.end(), [](const Control& control) {
+                    return !isGlobalControl(control.kind);
+                });
+        }
 
         const auto lastPacket = lastAudioPacketTick.load(std::memory_order_relaxed);
         const auto packetAgeMs = lastPacket != 0 && steadyTickNs() > lastPacket
@@ -3849,7 +3987,8 @@ private:
         const bool warmed = timelineValid && firstTarget != 0 &&
             nowNs > firstTarget + GST_SECOND &&
             submittedSamples.load(std::memory_order_relaxed) >= 10;
-        const bool queuesEmpty = appsrcMs == 0 && encodedMs == 0 && feederMs == 0 &&
+        const bool queuesEmpty = !pendingSubmission && !pendingLifecycleControl &&
+            appsrcMs == 0 && encodedMs == 0 && feederMs == 0 &&
             backpressure.load(std::memory_order_relaxed) == 0;
         const bool sinkHealthy = sinkValid && sinkAdvanced &&
             sinkDropped.load(std::memory_order_relaxed) == 0 &&
@@ -3900,6 +4039,16 @@ private:
     std::uint64_t admissionHandoffEpoch = 0;
     std::uint64_t appliedHandoffEpoch = 0;
     std::atomic<std::uint64_t> lastRecoveryTickNs{0};
+    std::atomic<std::uint64_t> recoveryRequestSerial{0};
+    std::atomic<std::uint64_t> recoveryCompletedSerial{0};
+    // A clock-discipline decision can re-anchor/flush the branch without
+    // enqueueing an explicit Rephase control. Keep a persistent fence for
+    // that path so MediaCore cannot start a second ingress catch-up while
+    // the new segment is still waiting for the sink to render.
+    std::atomic<bool> disciplineRecoveryPending{false};
+    std::atomic<bool> disciplineRecoverySubmitted{false};
+    std::atomic<std::uint64_t> disciplineRecoveryBaselineRendered{0};
+    std::atomic<std::uint64_t> disciplineRecoveryStartedNs{0};
     std::optional<EncodedMediaDescriptor> descriptor;
     // A stale branch recovery can leave the Gst objects intentionally torn
     // down while a newer lifecycle fence is being installed.  The next Open
@@ -4448,6 +4597,16 @@ AudioPlaybackClockStats GStreamerAvBackend::Impl::audioClockStats() const
 #endif
 }
 
+bool GStreamerAvBackend::Impl::audioRecoveryPending() const
+{
+#if NEARCAST_ENABLE_HID_GSTREAMER
+    auto branch = audio;
+    return branch != nullptr && branch->recoveryPending();
+#else
+    return false;
+#endif
+}
+
 AvBackendStats GStreamerAvBackend::Impl::stats() const
 {
     AvBackendStats result;
@@ -4581,6 +4740,11 @@ void GStreamerAvBackend::resetAudioPipeline(
     std::uint32_t streamId, std::string_view reason)
 {
     impl_->resetAudio(streamId, reason);
+}
+
+bool GStreamerAvBackend::audioRecoveryPending() const
+{
+    return impl_->audioRecoveryPending();
 }
 
 void GStreamerAvBackend::beginBoundary(

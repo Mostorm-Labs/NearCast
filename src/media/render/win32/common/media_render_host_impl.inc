@@ -867,6 +867,9 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
         result.audioClockState = gstStats.audioClockState;
         result.audioGapReason = gstStats.audioGapReason;
         result.audioPhaseErrorMs = gstStats.audioPhaseErrorMs;
+        result.audioSourcePhaseDebtMs = gstStats.audioSourcePhaseDebtMs;
+        result.audioPlayoutQueueMs = gstStats.audioPlayoutQueueMs;
+        result.audioSinkStallMs = gstStats.audioSinkStallMs;
         result.audioRateEstimatePpm = gstStats.audioRateEstimatePpm;
         result.audioRateCorrectionPpm = gstStats.audioRateCorrectionPpm;
         result.audioRephaseCount = gstStats.audioRephaseCount;

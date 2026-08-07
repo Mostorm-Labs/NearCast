@@ -2352,14 +2352,16 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         std::lock_guard<std::mutex> lock(queueMutex);
         if (!admissionKey.has_value() || admissionKey->streamId != streamId) return;
         const auto now = steadyTickNs();
-        if (lastRecoveryTickNs != 0 &&
-            now - lastRecoveryTickNs <
+        const auto previousRecoveryTick = lastRecoveryTickNs.load(
+            std::memory_order_relaxed);
+        if (previousRecoveryTick != 0 &&
+            now - previousRecoveryTick <
                 static_cast<std::uint64_t>(
                     nearcast::media::AudioLatencyPolicy::kMinimumRecoveryIntervalMs) *
                     1'000'000ULL) {
             return;
         }
-        lastRecoveryTickNs = now;
+        lastRecoveryTickNs.store(now, std::memory_order_relaxed);
         // A branch rebuild must not replay the encoded AUs that were queued
         // for the failed parser/sink generation.  Keep recovery audio-only,
         // but discard its feeder FIFO before the control thread tears down
@@ -2388,14 +2390,16 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         std::lock_guard<std::mutex> lock(queueMutex);
         if (!admissionKey.has_value() || admissionKey->streamId != streamId) return;
         const auto now = steadyTickNs();
-        if (lastRecoveryTickNs != 0 &&
-            now - lastRecoveryTickNs <
+        const auto previousRecoveryTick = lastRecoveryTickNs.load(
+            std::memory_order_relaxed);
+        if (previousRecoveryTick != 0 &&
+            now - previousRecoveryTick <
                 static_cast<std::uint64_t>(
                     nearcast::media::AudioLatencyPolicy::kMinimumRecoveryIntervalMs) *
                     1'000'000ULL) {
             return;
         }
-        lastRecoveryTickNs = now;
+        lastRecoveryTickNs.store(now, std::memory_order_relaxed);
         if (reason == "audio-latency-catchup") {
             catchUpCount.fetch_add(1, std::memory_order_relaxed);
             catchUpDroppedAu.fetch_add(
@@ -2497,6 +2501,12 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
                 lastRecoveryAction.load(std::memory_order_relaxed)));
         out.audioPhaseErrorMs = static_cast<double>(out.audioDevicePhaseErrorNs) /
             1'000'000.0;
+        out.audioSourcePhaseDebtMs = sourcePhaseDebtMs.load(
+            std::memory_order_relaxed);
+        out.audioPlayoutQueueMs = playoutQueueMs.load(
+            std::memory_order_relaxed);
+        out.audioSinkStallMs = sinkStallMs.load(
+            std::memory_order_relaxed);
         out.audioRateEstimatePpm = rateEstimatePpm.load(std::memory_order_relaxed);
         out.audioRateCorrectionPpm = rateCorrectionPpm.load(std::memory_order_relaxed);
         out.audioRephaseCount = rephaseCount.load(std::memory_order_relaxed);
@@ -3257,6 +3267,12 @@ private:
         appsrcLevelTimeNs.store(0, std::memory_order_relaxed);
         queueLevelTimeNs.store(0, std::memory_order_relaxed);
         devicePhaseErrorNs.store(0, std::memory_order_relaxed);
+        sourcePhaseDebtMs.store(0, std::memory_order_relaxed);
+        playoutQueueMs.store(0, std::memory_order_relaxed);
+        sinkStallMs.store(0, std::memory_order_relaxed);
+        phaseDebtSamples = 0;
+        lastStatusSinkRendered = sinkRendered.load(std::memory_order_relaxed);
+        lastSinkProgressTick = {};
         discontinuityPending = true;
         audioRateTick = {};
         lastAudioRateInput = input.load(std::memory_order_relaxed);
@@ -3712,6 +3728,7 @@ private:
             pcmCapsText = decodedCaps;
         }
         updateClockStats();
+        updateAudioRecoveryState(now);
         std::lock_guard<std::mutex> lock(statsMutex);
         pipelineState = stateName(current);
         if (pending != GST_STATE_VOID_PENDING) {
@@ -3781,6 +3798,94 @@ private:
         clockValid.store(true, std::memory_order_relaxed);
     }
 
+    static std::uint64_t samplesToUsForStats(
+        std::uint64_t samples, std::uint32_t rate) noexcept
+    {
+        return rate == 0 ? 0 : (samples * 1'000'000ULL) / rate;
+    }
+
+    void updateAudioRecoveryState(std::chrono::steady_clock::time_point now)
+    {
+        const auto rendered = sinkRendered.load(std::memory_order_relaxed);
+        const auto sinkValid = sinkStatsValid.load(std::memory_order_relaxed);
+        const bool sinkAdvanced = sinkValid && rendered > lastStatusSinkRendered;
+        lastStatusSinkRendered = rendered;
+        if (sinkAdvanced || lastSinkProgressTick.time_since_epoch().count() == 0) {
+            lastSinkProgressTick = now;
+        }
+        const auto stallMs = lastSinkProgressTick.time_since_epoch().count() != 0 &&
+                now > lastSinkProgressTick
+            ? static_cast<std::uint64_t>(
+                  std::chrono::duration_cast<std::chrono::milliseconds>(
+                      now - lastSinkProgressTick).count())
+            : 0ULL;
+        sinkStallMs.store(stallMs, std::memory_order_relaxed);
+
+        const auto sourceUs = lastSourceUs.load(std::memory_order_relaxed);
+        const auto anchorUs = firstSourceUs.load(std::memory_order_relaxed);
+        const auto playedUs = samplesToUsForStats(
+            playedSamples.load(std::memory_order_relaxed),
+            sampleRate.load(std::memory_order_relaxed));
+        const auto playbackUs = anchorUs > G_MAXUINT64 - playedUs
+            ? G_MAXUINT64 : anchorUs + playedUs;
+        const auto phaseDebtUs = sourceUs > playbackUs
+            ? sourceUs - playbackUs : 0ULL;
+        sourcePhaseDebtMs.store(phaseDebtUs / 1000ULL, std::memory_order_relaxed);
+
+        const auto appsrcMs = appsrcLevelTimeNs.load(std::memory_order_relaxed) /
+            GST_MSECOND;
+        const auto encodedMs = queueLevelTimeNs.load(std::memory_order_relaxed) /
+            GST_MSECOND;
+        const auto feederMs = feederQueueMs.load(std::memory_order_relaxed);
+        const auto queueMs = std::max({appsrcMs, encodedMs, feederMs});
+        playoutQueueMs.store(queueMs, std::memory_order_relaxed);
+
+        const auto lastPacket = lastAudioPacketTick.load(std::memory_order_relaxed);
+        const auto packetAgeMs = lastPacket != 0 && steadyTickNs() > lastPacket
+            ? (steadyTickNs() - lastPacket) / 1'000'000ULL : 0ULL;
+        const auto nowNs = gst_clock_get_time(owner->sharedClock);
+        const auto firstTarget = firstAbsoluteTargetNsAtomic.load(
+            std::memory_order_acquire);
+        const bool warmed = timelineValid && firstTarget != 0 &&
+            nowNs > firstTarget + GST_SECOND &&
+            submittedSamples.load(std::memory_order_relaxed) >= 10;
+        const bool queuesEmpty = appsrcMs == 0 && encodedMs == 0 && feederMs == 0 &&
+            backpressure.load(std::memory_order_relaxed) == 0;
+        const bool sinkHealthy = sinkValid && sinkAdvanced &&
+            sinkDropped.load(std::memory_order_relaxed) == 0 &&
+            !requestedMuted.load(std::memory_order_relaxed) &&
+            pipelineState == "PLAYING";
+        const auto currentGap = static_cast<HidGstAudioGapKind>(
+            lastGapKind.load(std::memory_order_relaxed));
+        const bool continuous = currentGap == HidGstAudioGapKind::Continuous;
+        const bool phaseDebt = warmed && continuous && sinkHealthy && queuesEmpty &&
+            packetAgeMs <= 250 && phaseDebtUs >=
+                nearcast::media::AudioLatencyPolicy::kMaxQueueAgeMs * 1000ULL;
+        if (phaseDebt) {
+            ++phaseDebtSamples;
+        } else {
+            phaseDebtSamples = 0;
+        }
+        const auto recoveryNow = steadyTickNs();
+        const auto previousRecoveryTick = lastRecoveryTickNs.load(
+            std::memory_order_relaxed);
+        const bool recoveryAllowed = previousRecoveryTick == 0 ||
+            recoveryNow - previousRecoveryTick >=
+                nearcast::media::AudioLatencyPolicy::kMinimumRecoveryIntervalMs *
+                1'000'000ULL;
+        if (phaseDebtSamples >= 2 && recoveryAllowed && appliedKey.has_value()) {
+            const auto streamId = appliedKey->streamId;
+            phaseDebtSamples = 0;
+            rephase(streamId, "audio-latency-catchup");
+            owner->log(
+                "HID GStreamer audio phase catch-up streamId=" +
+                std::to_string(streamId) +
+                " sourcePhaseDebtMs=" + std::to_string(phaseDebtUs / 1000ULL) +
+                " playoutQueueMs=" + std::to_string(queueMs) +
+                " sinkStallMs=" + std::to_string(stallMs));
+        }
+    }
+
     Impl* owner = nullptr;
     mutable std::mutex queueMutex;
     std::condition_variable queueCv;
@@ -3794,7 +3899,7 @@ private:
     std::uint64_t appliedSessionSerial = 0;
     std::uint64_t admissionHandoffEpoch = 0;
     std::uint64_t appliedHandoffEpoch = 0;
-    std::uint64_t lastRecoveryTickNs = 0;
+    std::atomic<std::uint64_t> lastRecoveryTickNs{0};
     std::optional<EncodedMediaDescriptor> descriptor;
     // A stale branch recovery can leave the Gst objects intentionally torn
     // down while a newer lifecycle fence is being installed.  The next Open
@@ -3858,6 +3963,9 @@ private:
     std::atomic<std::uint64_t> deviceTimestampJumps{0};
     std::atomic<std::uint64_t> timelineReanchors{0};
     std::atomic<std::int64_t> devicePhaseErrorNs{0};
+    std::atomic<std::uint64_t> sourcePhaseDebtMs{0};
+    std::atomic<std::uint64_t> playoutQueueMs{0};
+    std::atomic<std::uint64_t> sinkStallMs{0};
     std::atomic<int> audioClockState{
         static_cast<int>(HidGstAudioClockState::Idle)};
     std::atomic<int> lastGapKind{
@@ -3912,6 +4020,9 @@ private:
     std::atomic<double> audioDecodeRate{0.0};
     std::atomic<double> audioSinkRate{0.0};
     std::atomic<bool> audioRatesValid{false};
+    std::uint64_t lastStatusSinkRendered = 0;
+    std::uint32_t phaseDebtSamples = 0;
+    std::chrono::steady_clock::time_point lastSinkProgressTick{};
 
     mutable std::mutex statsMutex;
     std::string pipelineState = "NULL";

@@ -161,6 +161,11 @@ struct AvBackendStats {
     std::string audioGapReason;
     std::string audioRecoveryAction;
     double audioPhaseErrorMs = 0.0;
+    // Distinguish source-cursor phase debt from the actual encoded/playout
+    // queue span and from a sink that stopped advancing.
+    std::uint64_t audioSourcePhaseDebtMs = 0;
+    std::uint64_t audioPlayoutQueueMs = 0;
+    std::uint64_t audioSinkStallMs = 0;
     double audioRateEstimatePpm = 0.0;
     double audioRateCorrectionPpm = 0.0;
     std::uint64_t audioRephaseCount = 0;

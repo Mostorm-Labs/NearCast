@@ -260,10 +260,24 @@ jobs:
       - name: Test
         run: |
           $ErrorActionPreference = "Stop"
-          & "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" --self-test-installed-version
-          if ($LASTEXITCODE -ne 0) { throw "NearCast Tools Manager self-test failed with exit code $LASTEXITCODE." }
-          & "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" --self-test
-          if ($LASTEXITCODE -ne 0) { throw "NearCast feedback uploader self-test failed with exit code $LASTEXITCODE." }
+          $toolsManagerTest = Start-Process `
+            -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" `
+            -ArgumentList "--self-test-installed-version" `
+            -WindowStyle Hidden `
+            -Wait `
+            -PassThru
+          if ($toolsManagerTest.ExitCode -ne 0) {
+            throw "NearCast Tools Manager self-test failed with exit code $($toolsManagerTest.ExitCode)."
+          }
+          $feedbackUploaderTest = Start-Process `
+            -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
+            -ArgumentList "--self-test" `
+            -WindowStyle Hidden `
+            -Wait `
+            -PassThru
+          if ($feedbackUploaderTest.ExitCode -ne 0) {
+            throw "NearCast feedback uploader self-test failed with exit code $($feedbackUploaderTest.ExitCode)."
+          }
           ctest --test-dir build -C Release --output-on-failure
 
       - name: Build ControlPlane WS Debugger

@@ -8,9 +8,9 @@ arguments, and stop all NearCast processes. Installed-version detection reads
 the `version=` field from `VERSION.txt` and falls back to the `nearcast.exe`
 file version.
 
-The executable is a self-contained .NET Framework WinForms application. It is
-stored here for convenient direct use and is intentionally not included in the
-NearCast MSI, release package, or script-tools archive.
+The executable is a self-contained .NET Framework WinForms application. The
+release `script-tools` archive includes the latest rebuilt copy so that the
+manager can download the next archive and continue the upgrade cycle.
 
 ## Rebuild
 
@@ -57,3 +57,11 @@ Rebuild the single-file uploader with:
 
 After rebuilding, run the existing syntax, network, download and script-tools
 tests before replacing the tracked executable.
+
+## NA20 -> NT10 pairing tool
+
+[`NA20-NT10-Tail-Tool.exe`](na20-nt10-tail-tool/outputs/NA20-NT10-Tail-Tool.exe)
+is the single-file pairing/provisioning GUI. It embeds the AXTP/AXDP command
+line components it needs and is rebuilt in the Windows release workflow from
+the checked-in tool sources. The current release `script-tools` archive carries
+this latest executable alongside the log uploader and Tools Manager.

@@ -1,5 +1,6 @@
 #include "media/render/win32/MediaRenderHost.h"
 #include "media/gstreamer/GStreamerAvBackend.h"
+#include "WindowIconTheme.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -33,6 +34,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <cwchar>
 #include <deque>
 #include <functional>
 #include <iomanip>

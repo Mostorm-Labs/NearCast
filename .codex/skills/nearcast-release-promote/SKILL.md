@@ -1,89 +1,105 @@
 ---
 name: nearcast-release-promote
-description: NearCast release promotion workflow for preparing codex-develop to main releases, release PRs, release tags, and hotfix back-merges. Use when the user says to publish, release, promote develop to main, prepare a release PR, tag a version, or prepare a hotfix back-merge.
+description: NearCast release workflow for main-line and side-branch releases, codex-develop-to-main promotion PRs, parity-based vX.Y.Z release tags, and hotfix back-merges. Use when the user asks to publish or tag a NearCast version, release from main or another branch, promote codex-develop to main, prepare a release PR, or back-merge a hotfix.
 ---
 
 # NearCast Release Promote
 
 ## Overview
 
-Use this skill to promote NearCast changes from `codex-develop` into `main` through a protected PR flow. Keep `main` release-only: never push directly to `main`, and never tag a release from a branch other than updated `main`.
+Use this skill for both protected `main` promotions and explicit side-branch releases. Never push directly to `main`. Treat the release tag's target commit, not the local checkout name, as the release source.
+
+## Version Policy
+
+Use only `vMAJOR.MINOR.PATCH` tags.
+
+- Use an even `PATCH` for a main-line release. Tag exactly the fetched `origin/main` tip.
+- Use an odd `PATCH` for a side-branch release. Tag exactly the fetched remote side-branch tip, and require that commit not to be contained in `origin/main`.
+- Apply this convention to new releases only; do not reinterpret or rewrite historical tags.
+- Require every new release version to be strictly greater than the highest existing remote `vMAJOR.MINOR.PATCH` tag.
+- Choose the smallest suitable version when proposing one. Skip a patch value when necessary to preserve parity. After `v0.1.87`, for example, propose `v0.1.88` for `main` and `v0.1.89` for a side branch.
+- Never silently change a requested version. If its parity, ordering, source, or uniqueness is invalid, stop and explain the next valid version.
+
+Parity identifies release provenance; it does not replace SemVer compatibility rules. Increment `MAJOR` or `MINOR` when the change requires it, then select a `PATCH` with the required parity.
 
 ## Branch Rules
 
-- `main` is the release branch.
-- `codex-develop` is the integration branch.
-- Normal work enters `codex-develop` first.
-- Release promotion is `codex-develop` -> PR -> `main`.
-- Hotfix work starts from `main`, PRs to `main`, then must be merged back to `codex-develop`.
+- Keep `main` release-only.
+- Use `codex-develop` as the integration branch.
+- Send normal work to `codex-develop` first.
+- Promote with `codex-develop` -> PR -> `main`.
+- Start hotfix work from `main`, merge it through a PR to `main`, then merge it back to `codex-develop`.
+- Allow a side-branch tag only when the user explicitly requests a release from that named branch.
 
 ## Before Acting
 
 1. Run `git status --short --branch`.
-2. If there are uncommitted changes, do not switch branches or overwrite them. Ask whether to pause, stash, commit, or keep working in place.
-3. Run `git fetch --all --prune`.
-4. Confirm both `origin/main` and `origin/codex-develop` exist.
-5. Confirm the current repository is NearCast before applying NearCast-specific rules.
+2. If tracked or staged changes exist, do not switch branches, stash, commit, or overwrite them without the user's direction. Unrelated untracked build outputs do not affect an explicit remote-ref tag, but report them.
+3. Run `git fetch --all --prune --tags` immediately before validation.
+4. Confirm `origin/main`, `origin/codex-develop`, and the requested source branch exist as needed.
+5. Confirm the repository is NearCast.
 
 ## Promote codex-develop to main
-
-Use when the user asks to prepare a release, promote the development branch, or create a release PR.
 
 1. Check divergence:
 
 ```powershell
-git fetch --all --prune
 git rev-list --left-right --count origin/main...origin/codex-develop
 git log --oneline origin/main..origin/codex-develop
 ```
 
-2. If `codex-develop` has no commits ahead of `main`, say there is nothing to promote.
-3. If `main` has commits not in `codex-develop`, warn the user and recommend back-merging `main` to `codex-develop` first unless this is an explicit hotfix release.
-4. Ensure `codex-develop` has passed expected checks. If local validation is requested, prefer `git diff --check` plus the project-specific build/test command requested by the user.
-5. Create or update a PR from `codex-develop` to `main`:
+2. If `codex-develop` has no commits ahead of `main`, report that there is nothing to promote.
+3. If `main` has commits not in `codex-develop`, recommend back-merging `main` first unless this is an explicit hotfix release.
+4. Run the expected checks.
+5. Create or update the protected PR:
 
 ```powershell
 gh pr list --head codex-develop --base main --json number,url,state,title
 gh pr create --base main --head codex-develop --title "<release title>" --body "<summary and verification>"
 ```
 
-If `gh pr create` fails because of local Git detection, use `gh api repos/<owner>/<repo>/pulls -X POST` as a fallback.
+If local repository detection breaks `gh pr create`, use `gh api repos/<owner>/<repo>/pulls -X POST`.
 
-6. Final response must include the PR URL, source branch, target branch, and validation performed.
+Report the PR URL, source, target, and validation performed.
 
-## Tag a Release
+## Tag a Main-Line Release
 
-Only tag when the user explicitly asks to publish a version such as `v0.9.0`.
-
-1. Confirm the release PR is merged.
-2. Update local `main`:
+Only tag after the user explicitly requests a version and the release PR is merged.
 
 ```powershell
-git checkout main
-git pull --ff-only origin main
+git fetch --all --prune --tags
+& .\.codex\skills\nearcast-release-promote\scripts\Test-NearCastReleaseTag.ps1 `
+  -Tag vX.Y.Z `
+  -Channel main
+git tag -a vX.Y.Z origin/main -m "Release vX.Y.Z"
+git push origin refs/tags/vX.Y.Z
 ```
 
-3. Confirm the requested tag does not already exist:
+The validator requires an even patch, a unique and increasing version, and the exact `origin/main` tip.
+
+## Tag a Side-Branch Release
+
+Require the user to explicitly name the source branch and version. Do not merge or promote the branch as part of this flow.
 
 ```powershell
-git tag --list vX.Y.Z
-git ls-remote --tags origin vX.Y.Z
+$sourceBranch = "codex/example-side-branch"
+$tag = "vX.Y.Z"
+git fetch --all --prune --tags
+& .\.codex\skills\nearcast-release-promote\scripts\Test-NearCastReleaseTag.ps1 `
+  -Tag $tag `
+  -Channel side `
+  -SourceBranch $sourceBranch
+git tag -a $tag "origin/$sourceBranch" -m "Release $tag from $sourceBranch"
+git push origin "refs/tags/$tag"
 ```
 
-4. Create and push the tag:
+The validator requires an odd patch, a unique and increasing version, the exact remote branch tip, and a commit not yet contained in `origin/main`.
 
-```powershell
-git tag vX.Y.Z
-git push origin vX.Y.Z
-```
-
-5. Tell the user the tag pushed and that the `Windows Release` workflow should build the release artifacts.
+In the handoff, label it plainly as a side-branch release and include the source branch and target commit. The existing `Windows Release` workflow treats any pushed `v*` tag alike, including GitHub Release creation and Mosapi upload; do not imply that an odd tag has been promoted to `main`.
 
 ## Hotfix Back-Merge
 
-After a hotfix PR merges into `main`, ensure the fix returns to `codex-develop`.
-
-Preferred path:
+After a hotfix PR merges into `main`, return the fix to `codex-develop`:
 
 ```powershell
 git checkout codex-develop
@@ -92,11 +108,9 @@ git merge origin/main
 git push origin codex-develop
 ```
 
-If branch protection requires PRs into `codex-develop`, create a PR from `main` to `codex-develop` instead of pushing directly.
+If branch protection requires PRs into `codex-develop`, create a `main` -> `codex-develop` PR instead.
 
 ## PR Body Template
-
-Use a concise body:
 
 ```markdown
 ## Summary
@@ -114,7 +128,8 @@ Use a concise body:
 
 ## Safety
 
-- Never force-push `main`.
-- Never delete `main` or `codex-develop`.
-- Never create a release tag from `codex-develop`.
-- Do not hide failed or skipped checks; report them plainly.
+- Never force-push or delete `main` or `codex-develop`.
+- Never move, replace, or reuse an existing release tag.
+- Never tag a local-only commit; tag the validated remote ref explicitly.
+- Re-fetch and re-run the validator immediately before creating a tag.
+- Do not hide failed or skipped checks.

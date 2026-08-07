@@ -12,7 +12,10 @@ files into the NearCast source tree or the repository-level tools directory.
 #>
 [CmdletBinding()]
 param(
-    [string]$OutputPath = ''
+    [string]$OutputPath = '',
+    [string]$AxtpctlPath = '',
+    [string]$AxdptoolPath = '',
+    [string]$AxdpDllPath = ''
 )
 
 Set-StrictMode -Version Latest
@@ -28,6 +31,18 @@ $toolRoot = Resolve-FullPath (Join-Path $workRoot '..')
 $sourcePath = Join-Path $workRoot 'NearCastTailGui.cs'
 $manifestPath = Join-Path $workRoot 'NearCastTailGui.exe.manifest'
 $embeddedToolsRoot = Join-Path $toolRoot 'outputs\tools'
+if ([string]::IsNullOrWhiteSpace($AxtpctlPath)) {
+    $AxtpctlPath = Join-Path $embeddedToolsRoot 'axtpctl.exe'
+}
+if ([string]::IsNullOrWhiteSpace($AxdptoolPath)) {
+    $AxdptoolPath = Join-Path $embeddedToolsRoot 'axdptool.exe'
+}
+if ([string]::IsNullOrWhiteSpace($AxdpDllPath)) {
+    $AxdpDllPath = Join-Path $embeddedToolsRoot 'axdp.dll'
+}
+$AxtpctlPath = Resolve-FullPath $AxtpctlPath
+$AxdptoolPath = Resolve-FullPath $AxdptoolPath
+$AxdpDllPath = Resolve-FullPath $AxdpDllPath
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
     $OutputPath = Join-Path $toolRoot 'outputs\NA20-NT10-Tail-Tool.exe'
 }
@@ -36,9 +51,9 @@ $OutputPath = Resolve-FullPath $OutputPath
 foreach ($required in @(
     $sourcePath,
     $manifestPath,
-    (Join-Path $embeddedToolsRoot 'axtpctl.exe'),
-    (Join-Path $embeddedToolsRoot 'axdptool.exe'),
-    (Join-Path $embeddedToolsRoot 'axdp.dll')
+    $AxtpctlPath,
+    $AxdptoolPath,
+    $AxdpDllPath
 )) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Required build input was not found: $required"
@@ -72,9 +87,9 @@ $arguments = @(
     '/platform:anycpu',
     "/out:$OutputPath",
     "/win32manifest:$manifestPath",
-    "/resource:$(Join-Path $embeddedToolsRoot 'axtpctl.exe'),axtpctl.exe",
-    "/resource:$(Join-Path $embeddedToolsRoot 'axdptool.exe'),axdptool.exe",
-    "/resource:$(Join-Path $embeddedToolsRoot 'axdp.dll'),axdp.dll",
+    "/resource:$AxtpctlPath,axtpctl.exe",
+    "/resource:$AxdptoolPath,axdptool.exe",
+    "/resource:$AxdpDllPath,axdp.dll",
     '/reference:System.dll',
     '/reference:System.Core.dll',
     '/reference:System.Drawing.dll',

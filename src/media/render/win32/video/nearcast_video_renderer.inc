@@ -2022,6 +2022,16 @@ private:
                 self->_presenter.resize();
             }
             return 0;
+        case WM_SETTINGCHANGE:
+            if (lParam == 0 ||
+                std::wcscmp(reinterpret_cast<const wchar_t*>(lParam),
+                            L"ImmersiveColorSet") == 0) {
+                nearcast::ui::ApplyCurrentThemeIcon(hwnd);
+            }
+            return 0;
+        case WM_THEMECHANGED:
+            nearcast::ui::ApplyCurrentThemeIcon(hwnd);
+            return 0;
         case WM_TIMER:
             if (wParam == kClearRaiseTopmostTimerId) {
                 self->clearRaiseTopmost(hwnd);
@@ -2170,6 +2180,8 @@ private:
         mainWindowClass.hInstance = instance;
         mainWindowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
         mainWindowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        mainWindowClass.hIcon = nearcast::ui::LoadCurrentThemeIcon(
+            instance, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
         mainWindowClass.lpszClassName = mainClass;
         RegisterClassW(&mainWindowClass);
 
@@ -2183,7 +2195,7 @@ private:
 
         HWND mainHwnd = CreateWindowExW(WS_EX_APPWINDOW,
                                         mainClass,
-                                        L"NearCast Renderer",
+                                        L"NearCast Receiver",
                                         WS_POPUP | WS_CLIPCHILDREN,
                                         CW_USEDEFAULT,
                                         CW_USEDEFAULT,
@@ -2199,6 +2211,7 @@ private:
             _readyCv.notify_all();
             return;
         }
+        nearcast::ui::ApplyCurrentThemeIcon(mainHwnd);
         HWND videoHwnd = CreateWindowExW(0,
                                          videoClass,
                                          L"",

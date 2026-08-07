@@ -124,6 +124,10 @@ $toolsManager = Join-Path $repoRoot 'tools\windows\NearCastToolsManager.exe'
 if (-not (Test-Path -LiteralPath $toolsManager -PathType Leaf)) {
     throw "Missing checked-in NearCast Tools Manager: $toolsManager"
 }
+$pairingTool = Join-Path $repoRoot 'tools\windows\na20-nt10-tail-tool\outputs\NA20-NT10-Tail-Tool.exe'
+if (-not (Test-Path -LiteralPath $pairingTool -PathType Leaf)) {
+    throw "Missing checked-in NA20 to NT10 pairing tool: $pairingTool"
+}
 $versionTest = Start-Process `
     -FilePath $toolsManager `
     -ArgumentList '--self-test-installed-version' `

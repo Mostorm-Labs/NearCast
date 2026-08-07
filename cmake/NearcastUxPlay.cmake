@@ -138,7 +138,11 @@ target_include_directories(nearcast_uxplay_renderers PRIVATE
     ${NEARCAST_WEBVIEW2_INCLUDE_DIR}
 )
 if(MSVC)
-    target_compile_definitions(nearcast_uxplay_renderers PRIVATE strtok_r=strtok_s)
+    target_compile_definitions(nearcast_uxplay_renderers PRIVATE
+        UNICODE
+        _UNICODE
+        strtok_r=strtok_s
+    )
 endif()
 
 add_library(nearcast_uxplay_runtime STATIC

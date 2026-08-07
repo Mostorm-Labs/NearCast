@@ -5,7 +5,8 @@ param(
     [string]$Version = "",
     [string]$ProductName = "NearCast",
     [string]$Manufacturer = "MostormLabs",
-    [string]$UpgradeCode = "C3BE0F2B-5C45-41D3-B8F0-6A5F9E2D8F6A"
+    [string]$UpgradeCode = "C3BE0F2B-5C45-41D3-B8F0-6A5F9E2D8F6A",
+    [string]$IconPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -121,6 +122,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $PackageRootFull "nearcast.exe") -Pa
     throw "nearcast.exe was not found in package root: $PackageRootFull"
 }
 
+if ([string]::IsNullOrWhiteSpace($IconPath)) {
+    $IconPath = Join-Path $PSScriptRoot "..\resources\nearcast-app.ico"
+}
+$IconPathFull = Resolve-FullPath $IconPath
+if (-not (Test-Path -LiteralPath $IconPathFull -PathType Leaf)) {
+    throw "NearCast MSI icon was not found: $IconPathFull"
+}
+
 $OutputRoot = Resolve-FullPath $OutputRoot
 New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
 
@@ -146,6 +155,8 @@ $wxs.Add('    <InstallExecuteSequence>')
 $wxs.Add('      <Custom Action="Wix4CloseApplications_X64" After="InstallInitialize" Condition="VersionNT &gt; 400" />')
 $wxs.Add('    </InstallExecuteSequence>')
 $wxs.Add('    <MediaTemplate EmbedCab="yes" />')
+$wxs.Add(('    <Icon Id="NearCastProductIcon" SourceFile="{0}" />' -f (Escape-Xml $IconPathFull)))
+$wxs.Add('    <Property Id="ARPPRODUCTICON" Value="NearCastProductIcon" />')
 $wxs.Add('    <StandardDirectory Id="ProgramFiles64Folder">')
 $wxs.Add('      <Directory Id="INSTALLFOLDER" Name="NearCast">')
 foreach ($line in $directoryXml) {
@@ -160,7 +171,7 @@ $wxs.Add('    </StandardDirectory>')
 $wxs.Add('    <StandardDirectory Id="ProgramMenuFolder">')
 $wxs.Add('      <Directory Id="ApplicationProgramsFolder" Name="NearCast">')
 $wxs.Add('        <Component Id="cmp_StartMenuShortcut" Guid="*">')
-$wxs.Add('          <Shortcut Id="NearCastShortcut" Name="NearCast" Target="[INSTALLFOLDER]nearcast.exe" WorkingDirectory="INSTALLFOLDER" />')
+$wxs.Add('          <Shortcut Id="NearCastShortcut" Name="NearCast" Target="[INSTALLFOLDER]nearcast.exe" WorkingDirectory="INSTALLFOLDER" Icon="NearCastProductIcon" IconIndex="0" />')
 $wxs.Add('          <RemoveFolder Id="ApplicationProgramsFolder" On="uninstall" />')
 $wxs.Add('          <RegistryValue Root="HKLM" Key="Software\NearCast" Name="Installed" Type="integer" Value="1" KeyPath="yes" />')
 $wxs.Add('        </Component>')

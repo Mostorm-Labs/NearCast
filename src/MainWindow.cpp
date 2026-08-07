@@ -3,10 +3,12 @@
 #include "AppMessages.h"
 #include "HResult.h"
 #include "Log.h"
+#include "WindowIconTheme.h"
 #include "audio/IAudioPlayer.h"
 #include "video/IVideoPlayer.h"
 
 #include <algorithm>
+#include <cwchar>
 #include <strsafe.h>
 #include <windowsx.h>
 
@@ -352,7 +354,7 @@ HRESULT MainWindow::Create(HINSTANCE instance, int showCommand, IVideoPlayer* vi
     hwnd_ = CreateWindowExW(
         WS_EX_APPWINDOW,
         kMainWindowClassName,
-        L"USB Cast Receiver",
+        L"NearCast Receiver",
         WS_POPUP | WS_CLIPCHILDREN,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -374,6 +376,7 @@ HRESULT MainWindow::Create(HINSTANCE instance, int showCommand, IVideoPlayer* vi
         static_cast<unsigned long>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE)),
         kDefaultWindowWidth,
         kDefaultWindowHeight);
+    ApplyTaskbarIcon();
 
     Log::Checkpoint(L"ShowWindow/UpdateWindow main hwnd=0x%p", hwnd_);
     ShowWindow(hwnd_, showCommand);
@@ -397,12 +400,22 @@ void MainWindow::Destroy()
 HRESULT MainWindow::RegisterWindowClass()
 {
     Log::Checkpoint(L"RegisterWindowClass(main/video/stats)");
+    const HICON taskbarIcon = nearcast::ui::LoadCurrentThemeIcon(
+        instance_,
+        GetSystemMetrics(SM_CXICON),
+        GetSystemMetrics(SM_CYICON));
+    const HICON taskbarSmallIcon = nearcast::ui::LoadCurrentThemeIcon(
+        instance_,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON));
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = MainWindow::WindowProc;
     wc.hInstance = instance_;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    wc.hIcon = taskbarIcon;
+    wc.hIconSm = taskbarSmallIcon != nullptr ? taskbarSmallIcon : taskbarIcon;
     wc.lpszClassName = kMainWindowClassName;
 
     if (RegisterClassExW(&wc) == 0) {
@@ -458,6 +471,18 @@ HRESULT MainWindow::RegisterWindowClass()
     }
 
     return S_OK;
+}
+
+void MainWindow::ApplyTaskbarIcon()
+{
+    if (hwnd_ == nullptr) {
+        return;
+    }
+
+    if (!nearcast::ui::ApplyCurrentThemeIcon(hwnd_)) {
+        Log::Write(L"Failed to apply NearCast taskbar icon.");
+        return;
+    }
 }
 
 HRESULT MainWindow::OnCreate()
@@ -715,6 +740,17 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM
 
     case WM_SIZE:
         OnSize(LOWORD(lParam), HIWORD(lParam));
+        return 0;
+
+    case WM_SETTINGCHANGE:
+        if (lParam == 0 ||
+            std::wcscmp(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0) {
+            ApplyTaskbarIcon();
+        }
+        return 0;
+
+    case WM_THEMECHANGED:
+        ApplyTaskbarIcon();
         return 0;
 
     case WM_PAINT: {

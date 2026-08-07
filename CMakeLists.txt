@@ -124,6 +124,17 @@ set(NEARCAST_RC_FILE_VERSION "${NEARCAST_VERSION_MAJOR},${NEARCAST_VERSION_MINOR
 set(NEARCAST_RC_PRODUCT_VERSION "${NEARCAST_RC_FILE_VERSION}")
 set(NEARCAST_RC_FILE_VERSION_STRING "${NEARCAST_VERSION_MAJOR}.${NEARCAST_VERSION_MINOR}.${NEARCAST_VERSION_PATCH}.${NEARCAST_VERSION_BUILD}")
 set(NEARCAST_RC_STRING_VERSION "${NEARCAST_VERSION}")
+set(NEARCAST_ICON_APP "${CMAKE_CURRENT_SOURCE_DIR}/resources/nearcast-app.ico")
+set(NEARCAST_ICON_TASKBAR_LIGHT "${CMAKE_CURRENT_SOURCE_DIR}/resources/nearcast-taskbar-light.ico")
+set(NEARCAST_ICON_TASKBAR_DARK "${CMAKE_CURRENT_SOURCE_DIR}/resources/nearcast-taskbar-dark.ico")
+foreach(_nearcast_icon_file IN ITEMS
+        "${NEARCAST_ICON_APP}"
+        "${NEARCAST_ICON_TASKBAR_LIGHT}"
+        "${NEARCAST_ICON_TASKBAR_DARK}")
+    if(NOT EXISTS "${_nearcast_icon_file}")
+        message(FATAL_ERROR "NearCast icon resource is missing: ${_nearcast_icon_file}")
+    endif()
+endforeach()
 
 configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/src/nearcast.rc.in
@@ -674,6 +685,8 @@ add_executable(nearcast WIN32
     src/video/SelfTestVideoPlayer.cpp
     src/audio/WasapiPcmRelay.cpp
     src/ui/OverlayControls.cpp
+    src/resource.h
+    src/WindowIconTheme.h
     ${CMAKE_CURRENT_BINARY_DIR}/generated/nearcast.rc
 )
 

@@ -53,7 +53,7 @@ set "NC_HID_AUDIO_DELAY_MS=0"
 set "NC_HID_H264_FEED_MODE=stream-chunk"
 set "NC_HID_ENABLE_VIDEO=1"
 set "NC_HID_ENABLE_AUDIO=1"
-set "NC_HID_MUTED=1"
+set "NC_HID_MUTED=0"
 set "NC_HID_AUTO_KEYFRAME_ON_DROP=1"
 
 rem AirPlay defaults.

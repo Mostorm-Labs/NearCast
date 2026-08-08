@@ -156,6 +156,10 @@ int main()
     if (converted->timestampUs != 555000) {
         return fail("flagged H264 video timestamp should be copied");
     }
+    if (!converted->stream.sourceTimestampValid ||
+        converted->stream.sourceTimestampUs != 555000) {
+        return fail("device sampling timestamp should be copied into the encoded stream");
+    }
     if (!converted->isKeyFrame()) {
         return fail("flagged H264 video key frame flag should be copied");
     }

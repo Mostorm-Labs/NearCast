@@ -94,6 +94,12 @@ nearcast::media::EncodedMediaChunk makeEncodedMediaChunk(const axent::MediaFrame
     stream.key.generation = frame.generation;
     stream.seqId = static_cast<std::uint32_t>(frame.sequence_id);
     stream.cursor = frame.cursor;
+    // MediaFrame::timestamp_us is the per-frame sampling timestamp supplied by
+    // the device clock for both audio and video. Copy it verbatim into the
+    // internal media-time view; this does not add a wire field or require a
+    // MediaClockReport capability from the peer.
+    stream.sourceTimestampUs = frame.timestamp_us;
+    stream.sourceTimestampValid = true;
     if (axent::has_flag(frame.flags, axent::MediaFrameFlag::KeyFrame)) {
         stream.flags |= nearcast::media::EncodedMediaChunkFlag::KeyFrame;
     }

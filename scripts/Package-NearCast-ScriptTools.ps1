@@ -4,7 +4,9 @@ param(
     [string]$PackageName = "NearCast-script-tools",
     [string]$ControlPlaneDebuggerExePath = "",
     [string]$AxtpctlExePath = "",
-    [string]$FeedbackUploaderExePath = ""
+    [string]$FeedbackUploaderExePath = "",
+    [string]$ToolsManagerExePath = "",
+    [string]$PairingToolExePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -61,6 +63,16 @@ if ([string]::IsNullOrWhiteSpace($FeedbackUploaderExePath)) {
 }
 $FeedbackUploaderExePath = Resolve-FullPath $FeedbackUploaderExePath
 
+if ([string]::IsNullOrWhiteSpace($ToolsManagerExePath)) {
+    $ToolsManagerExePath = Join-Path $repoRoot "tools\windows\NearCastToolsManager.exe"
+}
+$ToolsManagerExePath = Resolve-FullPath $ToolsManagerExePath
+
+if ([string]::IsNullOrWhiteSpace($PairingToolExePath)) {
+    $PairingToolExePath = Join-Path $repoRoot "tools\windows\na20-nt10-tail-tool\outputs\NA20-NT10-Tail-Tool.exe"
+}
+$PairingToolExePath = Resolve-FullPath $PairingToolExePath
+
 if (Test-Path -LiteralPath $toolsRoot) {
     Remove-Item -LiteralPath $toolsRoot -Recurse -Force
 }
@@ -103,6 +115,16 @@ Copy-RequiredFile `
     -Destination (Join-Path $toolsRoot "NearCastFeedbackUploader.exe") `
     -DisplayName "NearCast feedback uploader GUI"
 
+Copy-RequiredFile `
+    -Source $ToolsManagerExePath `
+    -Destination (Join-Path $toolsRoot "NearCastToolsManager.exe") `
+    -DisplayName "NearCast tools manager"
+
+Copy-RequiredFile `
+    -Source $PairingToolExePath `
+    -Destination (Join-Path $toolsRoot "NA20-NT10-Tail-Tool.exe") `
+    -DisplayName "NA20 to NT10 pairing tool"
+
 $readme = @'
 NearCast script tools
 
@@ -132,6 +154,10 @@ be run directly:
   axtpctl.exe -t mock ping
 
   NearCastFeedbackUploader.exe
+
+  NearCastToolsManager.exe
+
+  NA20-NT10-Tail-Tool.exe
 
   "NearCast ControlPlane WS Debugger.exe"
 
@@ -433,6 +459,36 @@ Current ControlPlane LAN mode is unauthenticated. Use it only on trusted
 networks.
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "ControlPlane-Ws-Debugger-USAGE.md") -Value $controlPlaneUsage
+
+$toolsManagerUsage = @'
+# NearCast Tools Manager
+
+`NearCastToolsManager.exe` is the self-contained version-management utility.
+It can query Mosapi, download the latest script-tools archive or MSI, inspect
+the installed version, and launch the installer. Keep it next to the other
+script tools; a newly downloaded script-tools archive contains the next
+manager binary, so the tooling can upgrade itself in a later cycle.
+
+```text
+NearCastToolsManager.exe
+```
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "NearCastToolsManager-USAGE.md") -Value $toolsManagerUsage
+
+$pairingToolUsage = @'
+# NA20 to NT10 pairing tool
+
+`NA20-NT10-Tail-Tool.exe` reads the NA20 access-point configuration and writes
+the corresponding Wi-Fi and pairing information to an NT10 tail. The required
+AXTP/AXDP command-line components are embedded in the single-file executable.
+
+Run it from a Windows machine with the NA20 and NT10 devices connected:
+
+```text
+NA20-NT10-Tail-Tool.exe
+```
+'@
+Write-ToolFile -Path (Join-Path $toolsRoot "NA20-NT10-Tail-Tool-USAGE.md") -Value $pairingToolUsage
 
 if (Test-Path -LiteralPath $zipPath) {
     Remove-Item -LiteralPath $zipPath -Force

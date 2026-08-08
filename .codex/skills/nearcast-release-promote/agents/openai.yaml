@@ -1,4 +1,4 @@
 interface:
   display_name: "NearCast Release Promote"
-  short_description: "Promote codex-develop to main for release."
-  default_prompt: "Use $nearcast-release-promote to prepare a release PR from codex-develop to main."
+  short_description: "Promote or publish NearCast releases safely."
+  default_prompt: "Use $nearcast-release-promote to validate and publish a NearCast release from main or a named side branch."

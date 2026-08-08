@@ -411,6 +411,45 @@ function Write-ProcessSnapshot {
     }
 }
 
+function Write-GpuSnapshot {
+    try {
+        $controllers = @(Get-CimInstance Win32_VideoController -ErrorAction Stop)
+        if ($controllers.Count -eq 0) {
+            Write-Launcher "GPU snapshot: Win32_VideoController returned no adapters."
+            return
+        }
+
+        Write-Launcher ("GPU snapshot: adapters={0}" -f $controllers.Count)
+        foreach ($controller in $controllers) {
+            $adapterRamBytes = if ($null -ne $controller.AdapterRAM) {
+                [uint64]$controller.AdapterRAM
+            } else {
+                0
+            }
+            $driverDate = if ($null -ne $controller.DriverDate) {
+                $controller.DriverDate.ToString("O")
+            } else {
+                "<unknown>"
+            }
+            Write-Launcher ("  name='{0}' vendor='{1}' status={2} driverVersion={3} driverDate={4} adapterRamBytes={5} videoProcessor='{6}'" -f `
+                $controller.Name,
+                $controller.AdapterCompatibility,
+                $controller.Status,
+                $controller.DriverVersion,
+                $driverDate,
+                $adapterRamBytes,
+                $controller.VideoProcessor)
+            Write-Launcher ("    pnpDeviceId='{0}' installedDisplayDrivers='{1}' infSection='{2}' mode='{3}'" -f `
+                $controller.PNPDeviceID,
+                $controller.InstalledDisplayDrivers,
+                $controller.InfSection,
+                $controller.VideoModeDescription)
+        }
+    } catch {
+        Write-Launcher ("GPU snapshot unavailable: {0}" -f $_.Exception.Message)
+    }
+}
+
 function Write-LogSearchSummary {
     param([string]$ExeDirectory)
 
@@ -462,6 +501,7 @@ Write-Launcher ("OS={0} Is64BitOS={1}" -f [Environment]::OSVersion.VersionString
 Write-Launcher ("cwd={0}" -f (Get-Location).ProviderPath)
 Write-Launcher ("script={0}" -f $PSCommandPath)
 Write-Launcher ("airPlayMode={0}" -f $airPlayLaunch)
+Write-GpuSnapshot
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $ExePath = Join-Path $PSScriptRoot "nearcast.exe"

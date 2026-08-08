@@ -11,6 +11,7 @@
 #include <string>
 
 #include "airplay/AirPlayOptions.h"
+#include "media/render/win32/MediaRenderHost.h"
 #include "video/IVideoPlayer.h"
 
 class AirPlayReceiverHost;
@@ -94,12 +95,29 @@ struct HidAppOptions {
     UINT32 audioChannels = 1;
     UINT32 audioDelayMs = 0;
     UINT32 renderFpsCap = 0;
+    // Common source-clock -> Gst session-anchor lead used by the split HID
+    // audio/video pipelines. It is independent from the encoded-video
+    // startup buffer and the user-controlled audio-only delay.
+    UINT32 gstreamerPlayoutDelayMs = 300;
     std::optional<UINT32> videoFrameRate;
+#if defined(NEARCAST_ENABLE_HID_GSTREAMER) && NEARCAST_ENABLE_HID_GSTREAMER
+    nearcast::media::RenderBackend renderBackend =
+        nearcast::media::RenderBackend::GstreamerD3d11;
+#else
+    nearcast::media::RenderBackend renderBackend =
+        nearcast::media::RenderBackend::MfD3d11;
+#endif
+    // Records product-policy origin only. The renderer reports the effective
+    // backend after the build/runtime probe and any startup fallback.
+    bool renderBackendExplicit = false;
     HidSilentAudioPolicy silentAudioPolicy = HidSilentAudioPolicy::Observe;
     HidAvSyncMode avSyncMode = HidAvSyncMode::Independent;
     bool enableVideo = true;
     bool enableAudio = true;
-    bool startMuted = true;
+    // HID starts audible.  Muting is an explicit user action (or the
+    // opt-in --hid-muted switch); keeping the product default muted made a
+    // healthy Gst/WASAPI branch look like a silent decoder on every session.
+    bool startMuted = false;
     bool enableOverlay = true;
     bool debugUi = false;
     bool mediaDiagnostics = false;

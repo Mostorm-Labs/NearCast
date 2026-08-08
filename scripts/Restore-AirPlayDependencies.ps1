@@ -40,16 +40,60 @@ function Test-AirPlayDepsReady {
     param([string]$Root)
 
     $gstPc = Join-Path $Root "gstreamer\1.0\msvc_x86_64\lib\pkgconfig\gstreamer-1.0.pc"
+    $gstRoot = Join-Path $Root "gstreamer\1.0\msvc_x86_64"
     if (-not (Test-Path -LiteralPath $gstPc -PathType Leaf)) {
         $gstPc = Join-Path $Root "gstreamer\lib\pkgconfig\gstreamer-1.0.pc"
+        $gstRoot = Join-Path $Root "gstreamer"
     }
 
     return (
         (Test-Path -LiteralPath $gstPc -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $Root "vcpkg\installed\x64-windows") -PathType Container) -and
         (Test-Path -LiteralPath (Join-Path $Root "dnssd\Include\dns_sd.h") -PathType Leaf) -and
-        (Test-Path -LiteralPath (Join-Path $Root "webview2\build\native\include\WebView2.h") -PathType Leaf)
+        (Test-Path -LiteralPath (Join-Path $Root "webview2\build\native\include\WebView2.h") -PathType Leaf) -and
+        (Test-GStreamerFeatureRegistered -Root $gstRoot -Feature "aacparse")
     )
+}
+
+function Test-GStreamerFeatureRegistered {
+    param(
+        [string]$Root,
+        [string]$Feature
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Root) -or
+        -not (Test-Path -LiteralPath $Root -PathType Container)) {
+        return $false
+    }
+
+    $inspect = Join-Path $Root "bin\gst-inspect-1.0.exe"
+    $scanner = Join-Path $Root "libexec\gstreamer-1.0\gst-plugin-scanner.exe"
+    $pluginPath = Join-Path $Root "lib\gstreamer-1.0"
+    if (-not (Test-Path -LiteralPath $inspect -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $scanner -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $pluginPath -PathType Container)) {
+        return $false
+    }
+
+    $oldPath = $env:PATH
+    $oldPluginPath = $env:GST_PLUGIN_PATH_1_0
+    $oldSystemPluginPath = $env:GST_PLUGIN_SYSTEM_PATH_1_0
+    $oldScanner = $env:GST_PLUGIN_SCANNER
+    try {
+        $env:PATH = (Join-Path $Root "bin") + ";" + $oldPath
+        $env:GST_PLUGIN_PATH_1_0 = $pluginPath
+        $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $pluginPath
+        $env:GST_PLUGIN_SCANNER = $scanner
+        & $inspect $Feature *> $null
+        return $LASTEXITCODE -eq 0
+    } catch {
+        return $false
+    } finally {
+        $env:PATH = $oldPath
+        $env:GST_PLUGIN_PATH_1_0 = $oldPluginPath
+        $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $oldSystemPluginPath
+        $env:GST_PLUGIN_SCANNER = $oldScanner
+    }
 }
 
 function Copy-DirectoryContents {

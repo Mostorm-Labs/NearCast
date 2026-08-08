@@ -113,6 +113,21 @@ int main()
         return fail("cursor discontinuity should reset the drift estimator");
     }
 
+    // A valid device sampling timestamp is the media timeline.  Sequence /
+    // sample arithmetic remains a continuity check and must not overwrite a
+    // timestamp that is intentionally offset from the receiver's prediction.
+    Timeline timestampPrimary;
+    timestampPrimary.open(12, 48000);
+    const auto firstTimestamp = timestampPrimary.notePacket(
+        12, 10, 90'000'000ULL, false, start, false, true);
+    const auto secondTimestamp = timestampPrimary.notePacket(
+        12, 11, 90'021'333ULL, false, start + tick, false, true);
+    if (!firstTimestamp.accepted || !secondTimestamp.accepted ||
+        firstTimestamp.mediaUs != 90'000'000ULL ||
+        secondTimestamp.mediaUs != 90'021'333ULL) {
+        return fail("valid device timestamps must remain the audio media timeline");
+    }
+
     const auto paused = timeline.notePacket(
         7,
         602,

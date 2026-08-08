@@ -5081,6 +5081,26 @@ EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayloa
                 ++mediaLifecycleCodecMismatchDrops_;
                 return MediaPayloadPushResult::Processed;
             }
+            // Validate the immutable descriptor before advancing any product
+            // "opened/delivered" state.  A lifecycle event can be malformed
+            // even though its codec/key matches the payload; accepting the
+            // stream id first would then suppress every later open attempt
+            // while MediaCore has no usable decoder contract.
+            const auto candidateDescriptor = MakeEncodedMediaDescriptor(
+                payload,
+                options_,
+                lifecycleDescriptor.has_value() ? &*lifecycleDescriptor : nullptr);
+            if (!nearcast::media::ResolveVideoStreamContract(candidateDescriptor).has_value()) {
+                ++mediaLifecycleCodecMismatchDrops_;
+                LogUtf8("Embedded Axent rejected video payload contract before open streamId=" +
+                    std::to_string(payload.stream.key.streamId) +
+                    " generation=" + std::to_string(payload.stream.key.generation) +
+                    " codec=" + candidateDescriptor.codec +
+                    " transport=" + candidateDescriptor.transportFormat +
+                    " alignment=" + candidateDescriptor.alignment +
+                    " reorderDepth=" + std::to_string(candidateDescriptor.reorderDepth));
+                return MediaPayloadPushResult::Processed;
+            }
             deliveredVideoStreamKey_ = payloadKey;
             if (videoResumeStreamKey_.has_value() &&
                 *videoResumeStreamKey_ == payloadKey && payload.isKeyFrame()) {

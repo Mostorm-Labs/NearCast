@@ -580,11 +580,13 @@ public:
 private:
     void startPending(const nearcast::media::EncodedMediaChunk& stream)
     {
-        const auto unit = InspectVideoAccessUnit(stream.data, codec_);
-        if (unit.nalCount == 0) {
-            ++orphanChunks_;
-            return;
-        }
+        // Do not inspect a fragment before the access unit is complete.  HID
+        // chunk boundaries are transport boundaries, not NAL boundaries; a
+        // valid Annex-B NAL may be split between the start code/header and its
+        // payload.  Inspecting the first fragment here used to classify such a
+        // chunk as an orphan and permanently lose the rest of the AU.  The
+        // complete AU is inspected by flushPending() after EOF or cursor/key
+        // rollover, where codec-specific validation is safe.
         pending_ = stream;
         pendingStartedAt_ = std::chrono::steady_clock::now();
         pendingChunks_ = 1;
@@ -617,6 +619,11 @@ private:
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - pendingStartedAt_).count());
             ready->push_back(std::move(frame));
+        } else {
+            // Count only a complete malformed/empty AU here.  A transport
+            // fragment is not an orphan merely because it does not contain a
+            // complete NAL yet.
+            ++orphanChunks_;
         }
         pending_.reset();
         pendingChunks_ = 0;

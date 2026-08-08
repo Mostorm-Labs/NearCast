@@ -826,6 +826,24 @@ int main()
         return fail("legacy videoQueueDepth should mirror maxObservedVideoQueueFrames");
     }
 
+    // A lifecycle key/codec match is not sufficient to open a video stream.
+    // Reject an invalid no-reorder contract before openedVideoStreamId is
+    // advanced, otherwise the next payload would never retry MediaCore open.
+    auto invalidVideoContract = makeOpenedStreamEvent(
+        0x3011, 41, axent::MediaKind::Video, axent::MediaCodec::H264);
+    invalidVideoContract.descriptor.reorder_depth = 1;
+    if (!source.InjectMediaStreamEventForTest(std::move(invalidVideoContract)) ||
+        !waitForFlowCounter(source, "mediaLifecycleVideoOpened", 1, 1000ms) ||
+        !source.InjectMediaFrameForTest(makeAxentFrame(0x3011, 1, 1000, true, 41)) ||
+        !source.WaitForConsumedFramesForTest(1, 1000ms) ||
+        !waitForFlowCounter(source, "mediaLifecycleCodecMismatchDrops", 1, 1000ms)) {
+        return fail("invalid video contract should be rejected before stream open state advances");
+    }
+    const auto invalidContractFlow = source.FlowControlState();
+    if (invalidContractFlow.at("openedVideoStreamId") != 0) {
+        return fail("invalid video contract must not mark the stream as opened");
+    }
+
     const auto invalidRenderFps = source.SetRenderFpsFromControl({{"fps", 241}});
     if (invalidRenderFps.at("accepted") != false) {
         return fail("setRenderFps should reject fps above 240");

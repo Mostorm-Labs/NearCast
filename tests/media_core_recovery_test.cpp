@@ -2181,6 +2181,41 @@ int main()
         core.stop();
     }
 
+    // Transport chunks may split an Annex-B start code from its NAL header.
+    // The assembler must retain the fragment and inspect only the completed
+    // access unit, otherwise a valid keyframe is lost before EOF arrives.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> deliveries{0};
+        MediaCoreTestHooks hooks;
+        hooks.deliverVideo = [&deliveries](
+                                  const nearcast::media::EncodedMediaChunk&) {
+            ++deliveries;
+            return true;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        if (!core.start(nullRendererOptions(), options)) {
+            return fail("MediaCore should start for fragmented AU test");
+        }
+        core.openStream(videoDescriptor(39));
+        auto complete = videoChunk(39, 1, 0, true);
+        auto first = complete;
+        first.data.assign(complete.data.begin(), complete.data.begin() + 4);
+        first.flags = nearcast::media::EncodedMediaChunkFlag::None;
+        auto second = complete;
+        second.seqId = 2;
+        second.data.assign(complete.data.begin() + 4, complete.data.end());
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video, first);
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video, second);
+        if (!waitFor([&deliveries]() { return deliveries.load() == 1; })) {
+            core.stop();
+            return fail("fragmented Annex-B keyframe should be assembled before inspection");
+        }
+        core.stop();
+    }
+
     // H.265 uses the same codec-neutral assembler/lifecycle path, but its
     // parameter sets and random-access NAL types are distinct.  The first
     // contract accepts IDR 19 with VPS/SPS/PPS; a B-slice is rejected because

@@ -58,6 +58,26 @@ Rebuild the single-file uploader with:
 After rebuilding, run the existing syntax, network, download and script-tools
 tests before replacing the tracked executable.
 
+## NearCast GStreamer Diagnostics
+
+[`NearCast-GStreamer-Diagnostics.exe`](NearCast-GStreamer-Diagnostics.exe) is
+the single-file GUI for checking the NearCast GStreamer runtime, H.264/H.265
+codec factories, D3D11 registration and plugin cache health. The GUI and
+checker scripts are embedded in the executable; the adjacent `.ps1` files are
+only source/debug copies and are not required at runtime.
+
+Build it from the repository root with:
+
+```powershell
+.\scripts\Build-NearCastGStreamerDiagnostics.ps1
+```
+
+The default output is `tools/windows/NearCast-GStreamer-Diagnostics.exe`.
+The executable searches the default NearCast installation locations. For a
+custom installation, pass `-InstallDir`:
+
+```powershell
+.\tools\windows\NearCast-GStreamer-Diagnostics.exe -InstallDir 'D:\NearCast'
 ## NA20 -> NT10 pairing tool
 
 [`NA20-NT10-Tail-Tool.exe`](na20-nt10-tail-tool/outputs/NA20-NT10-Tail-Tool.exe)

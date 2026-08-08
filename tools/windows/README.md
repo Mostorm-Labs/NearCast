@@ -65,3 +65,34 @@ is the single-file pairing/provisioning GUI. It embeds the AXTP/AXDP command
 line components it needs and is rebuilt in the Windows release workflow from
 the checked-in tool sources. The current release `script-tools` archive carries
 this latest executable alongside the log uploader and Tools Manager.
+
+## NearCast mDNS Diagnostics
+
+`NearCastMdnsDiagnostics.exe` is a read-only Windows operator utility for the
+现场 mDNS/AirPlay discovery workflow. Run it immediately when the problem
+appears; it keeps NearCast and the advertised name untouched. Each stage shows
+its live status, evidence, and an explanation of likely causes:
+
+- Bonjour Service/mDNSResponder status and recent Service Control Manager events
+- UDP 5353 endpoints and owning processes
+- active adapters, IP configuration, network category, and connectivity
+- firewall profiles/rules plus VPN or virtual adapters
+- NearCast listening sockets and mDNS-related log lines
+- packet-capture readiness and the exact Wireshark/pktmon follow-up filter
+
+The `导出报告` button saves a JSON report suitable for attaching to an issue.
+The GUI defaults to English; use the language selector in the header and run
+the check again to collect Chinese stage names and explanations. The collector
+also accepts `-Language en` (default) or `-Language zh`.
+The GUI is built from `scripts/NearCastMdnsDiagnostics.Gui.cs` and the embedded
+`scripts/Invoke-NearCastMdnsDiagnostics.ps1` collector:
+
+```powershell
+.\scripts\Build-NearCastMdnsDiagnostics.ps1
+```
+
+The collector can also be run without the GUI:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Invoke-NearCastMdnsDiagnostics.ps1 -JsonLines -OutputPath .\nearcast-mdns-report.json
+```

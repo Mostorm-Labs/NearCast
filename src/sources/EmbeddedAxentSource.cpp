@@ -646,6 +646,14 @@ axent::AxentHostOptions HostOptionsFromAppOptions(const HidAppOptions& options)
         hostOptions.axtp.video_codec_preferences = std::move(runtimePreferences);
         break;
     }
+    if (options.videoCodec == HidVideoCodecPreference::H265) {
+        // Current NT10 firmware accepts the H.264 control-plane open
+        // contract but emits the H.265 media payload. Keep the requested
+        // product decoder codec explicit while applying this compatibility
+        // bypass only to the H.265/GStreamer path.
+        hostOptions.axtp.video_open_codec_override = axent::MediaCodec::H264;
+        hostOptions.axtp.video_decode_codec_override = axent::MediaCodec::H265;
+    }
     switch (options.sessionProbeMode) {
     case HidSessionProbeMode::ControlHeartbeat:
         hostOptions.axtp.session_probe_mode = axent::SessionProbeMode::ControlHeartbeat;
@@ -3049,6 +3057,23 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
             ? nlohmann::json(nullptr) : nlohmann::json(negotiatedVideoCodec)},
         {"deviceVideoCodecs", transport.device_video_codecs},
         {"runtimeVideoCodecs", std::move(runtimeVideoCodecs)},
+        {"videoOpenRequestCodec", transport.video_open_request_codec.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(transport.video_open_request_codec)},
+        {"videoDecodeCodec", transport.video_decode_codec.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(transport.video_decode_codec)},
+        {"videoCodecDecodeBypassed", transport.video_codec_decode_bypassed},
+        {"videoCodecCapabilitiesBypassed", transport.video_codec_capabilities_bypassed},
+        {"videoCapabilitiesLastStatus", transport.video_capabilities_last_status.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(transport.video_capabilities_last_status)},
+        {"videoCapabilitiesLastError", transport.video_capabilities_last_error.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(transport.video_capabilities_last_error)},
+        {"videoOpenStreamAttempts", transport.video_open_stream_attempts},
+        {"videoOpenLastStatus", transport.video_open_last_status.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(transport.video_open_last_status)},
+        {"videoOpenLastError", transport.video_open_last_error.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(transport.video_open_last_error)},
+        {"videoOpenLastRequest", transport.video_open_last_request.empty()
+            ? nlohmann::json(nullptr) : nlohmann::json(transport.video_open_last_request)},
         {"videoCodecFallbackReason", transport.video_codec_fallback_reason.empty()
             ? nlohmann::json(nullptr)
             : nlohmann::json(transport.video_codec_fallback_reason)},
@@ -4130,6 +4155,11 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
             : transport.requested_video_codec;
         LogUtf8("HID video codec negotiation: requested=" + requested +
             " effective=" + AxentMediaCodecName(descriptor.codec));
+        if (transport.video_codec_decode_bypassed) {
+            LogUtf8("HID video codec compatibility bypass: openRequest=" +
+                transport.video_open_request_codec +
+                " decode=" + transport.video_decode_codec);
+        }
         if (!transport.video_codec_fallback_reason.empty()) {
             LogUtf8("HID video codec fallback: h265 -> " +
                 std::string(AxentMediaCodecName(descriptor.codec)) +
@@ -5625,6 +5655,11 @@ EmbeddedAxentSource::LogRuntimeStatsSnapshotLocked(
     }
 
     if (shouldLog) {
+        std::ostringstream deviceCodecList;
+        for (std::size_t i = 0; i < transport.device_video_codecs.size(); ++i) {
+            if (i != 0) deviceCodecList << ',';
+            deviceCodecList << transport.device_video_codecs[i];
+        }
         std::ostringstream line;
         line << "Embedded Axent runtime stats:"
              << " initialized=" << (initialized_ ? "true" : "false")
@@ -5668,6 +5703,25 @@ EmbeddedAxentSource::LogRuntimeStatsSnapshotLocked(
              << " heartbeatAttempt/Ack/Timeout=" << transport.heartbeat_attempts << "/"
              << transport.heartbeat_acks << "/" << transport.heartbeat_timeouts
              << " openedStreamsV/A=" << openedVideoStreamId_ << "/" << openedAudioStreamId_
+             << " videoDeviceCaps=" << (deviceCodecList.str().empty()
+                 ? std::string("<none>") : deviceCodecList.str())
+             << " videoCodecReq/Neg=" << transport.requested_video_codec << "/"
+             << transport.negotiated_video_codec
+             << " videoOpenCodec=" << transport.video_open_request_codec
+             << " videoDecodeCodec=" << transport.video_decode_codec
+             << " videoDecodeBypass="
+             << (transport.video_codec_decode_bypassed ? "true" : "false")
+             << " videoCapsBypassed="
+             << (transport.video_codec_capabilities_bypassed ? "true" : "false")
+             << " videoCapsStatus=" << transport.video_capabilities_last_status
+             << " videoCapsError=" << (transport.video_capabilities_last_error.empty()
+                 ? std::string("<none>") : transport.video_capabilities_last_error)
+             << " videoOpenAttempts=" << transport.video_open_stream_attempts
+             << " videoOpenStatus=" << transport.video_open_last_status
+             << " videoOpenError=" << (transport.video_open_last_error.empty()
+                 ? std::string("<none>") : transport.video_open_last_error)
+             << " videoOpenParams=" << (transport.video_open_last_request.empty()
+                 ? std::string("<none>") : transport.video_open_last_request)
              << " coreRecvV/A=" << coreStats.videoReceived << "/" << coreStats.audioReceived
              << " coreDeliverV/A=" << coreStats.videoDelivered << "/" << coreStats.audioDelivered
              << " coreDropQueue/Late=" << coreStats.videoQueueDropped << "/" << coreStats.videoLateDropped

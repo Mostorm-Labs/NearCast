@@ -180,6 +180,29 @@ ControlPlane 兼容基线是 `v0.1.65` tag 和已安装 v0.1.65 运行态行为�
 
 恢复 source/profile 默认值使用 `{"resetFields":["frameRate"]}`。活动视频会先 close 并等待 terminal，再以新参数 open；音频不重启。本选项与 `--hid-fps-cap` / `cast.setRenderFps` 的接收端 renderer cap 无关。
 
+### 6.2 HID 渲染后端
+
+```powershell
+.\nearcast.exe --source hid --hid-render-backend mf-d3d11
+.\nearcast.exe --source hid --hid-render-backend gstreamer-d3d11
+```
+
+`mf-d3d11` 是默认和永久回退路径。`gstreamer-d3d11` 只有在构建时打开
+`NEARCAST_ENABLE_HID_GSTREAMER=ON`，并且启动探测确认 GStreamer 1.22+、所需
+element、D3D11 decoder/sink 和音频分支可用时才会成为 effective backend。未编译、
+缺 element、版本过低或启动失败时，NearCast 在媒体播放开始前回退 MF，并通过
+`configuredRenderBackend`、`effectiveRenderBackend` 和 `fallbackReason` 报告原因。
+
+GStreamer 模式使用一个共享 clock/base-time 的 A/V pipeline，不支持隐式
+“GStreamer 视频 + MF 音频”混合。视频和音频 PTS 均直接使用各帧自带的
+`axent::MediaFrame::timestamp_us` 设备采样时间戳；本功能不要求新增
+`clockReport`、`timebase` 或任何 AXTP/设备协议字段。NearCast 仍负责重连、抢占、
+隐私和会话边界；GStreamer 只负责该 backend 内的解码、调度和渲染。
+
+播放中的 fatal error 不会立即在 Gst/MF 之间热切换；NearCast 会结束当前会话，下一
+会话再执行启动探测和后端选择。`cast.setRenderFps` 在 Gst 路径只更新解码后的
+downstream cap，不降低 H.264 decoder 的输入负载。
+
 ## 7. HID 音频 Delay
 
 ```powershell
@@ -255,6 +278,7 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 几个关键观测值会出现在左上角 stats overlay 的 `latency now/front/span` 行，也会进入 `cast.getFlowControlState`：
 
 - `queueLatencyMs`：当前队列时延摘要，等于 `max(frontLateMs, queueSpanMs)`。
+- `frontQueueAgeMs`：队首完整 AU 自进入 MediaCore encoded queue 起的 wall-clock 驻留时间；它不等同于媒体时钟迟到或 cursor span。
 - `frontLateMs`：队列最旧视频帧相对 MediaCore clock 已经迟到多久。大于 0 说明播放已经落后。
 - `queueSpanMs`：队列最新帧和最旧帧之间的媒体时间跨度。它增长说明队列里已经攒出延迟，即使最旧帧还没迟到。
 

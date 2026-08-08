@@ -1,6 +1,22 @@
 set(NEARCAST_UXPLAY_ROOT "${CMAKE_CURRENT_LIST_DIR}/../third_party/uxplay")
 set(NEARCAST_UXPLAY_MSVC_COMPAT_DIR "${CMAKE_CURRENT_LIST_DIR}/uxplay/msvc")
 
+set(NEARCAST_UXPLAY_AV_SYNC_STRATEGY "SESSION_ANCHOR" CACHE STRING
+    "UxPlay mirror A/V timestamp strategy: LEGACY_REBASE, ABSOLUTE_NTP, or SESSION_ANCHOR.")
+set_property(CACHE NEARCAST_UXPLAY_AV_SYNC_STRATEGY PROPERTY STRINGS
+    LEGACY_REBASE ABSOLUTE_NTP SESSION_ANCHOR)
+string(TOUPPER "${NEARCAST_UXPLAY_AV_SYNC_STRATEGY}" _nearcast_uxplay_av_sync_strategy)
+if(_nearcast_uxplay_av_sync_strategy STREQUAL "LEGACY_REBASE")
+    set(_nearcast_uxplay_av_sync_strategy_value 0)
+elseif(_nearcast_uxplay_av_sync_strategy STREQUAL "ABSOLUTE_NTP")
+    set(_nearcast_uxplay_av_sync_strategy_value 1)
+elseif(_nearcast_uxplay_av_sync_strategy STREQUAL "SESSION_ANCHOR")
+    set(_nearcast_uxplay_av_sync_strategy_value 2)
+else()
+    message(FATAL_ERROR
+        "NEARCAST_UXPLAY_AV_SYNC_STRATEGY must be LEGACY_REBASE, ABSOLUTE_NTP, or SESSION_ANCHOR; got '${NEARCAST_UXPLAY_AV_SYNC_STRATEGY}'.")
+endif()
+
 add_library(nearcast_uxplay_config INTERFACE)
 target_compile_definitions(nearcast_uxplay_config INTERFACE
     STANDALONE
@@ -10,6 +26,7 @@ target_compile_definitions(nearcast_uxplay_config INTERFACE
     WIN32
     WIN32_LEAN_AND_MEAN
     NOMINMAX
+    UXPLAY_AV_SYNC_STRATEGY=${_nearcast_uxplay_av_sync_strategy_value}
 )
 target_include_directories(nearcast_uxplay_config INTERFACE
     ${NEARCAST_UXPLAY_MSVC_COMPAT_DIR}
@@ -121,7 +138,11 @@ target_include_directories(nearcast_uxplay_renderers PRIVATE
     ${NEARCAST_WEBVIEW2_INCLUDE_DIR}
 )
 if(MSVC)
-    target_compile_definitions(nearcast_uxplay_renderers PRIVATE strtok_r=strtok_s)
+    target_compile_definitions(nearcast_uxplay_renderers PRIVATE
+        UNICODE
+        _UNICODE
+        strtok_r=strtok_s
+    )
 endif()
 
 add_library(nearcast_uxplay_runtime STATIC
@@ -160,3 +181,4 @@ if(MSVC)
 endif()
 
 message(STATUS "nearcast AirPlay/UxPlay runtime enabled: airplay, renderers, mongoose, and embedded runtime targets were added.")
+message(STATUS "nearcast UxPlay A/V sync strategy: ${_nearcast_uxplay_av_sync_strategy}")

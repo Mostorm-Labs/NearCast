@@ -24,6 +24,7 @@ private:
 
     HRESULT RegisterWindowClass();
     HRESULT OnCreate();
+    void ApplyTaskbarIcon();
     void OnSize(UINT width, UINT height);
     void OnVideoStats(UINT fpsTenths, UINT frameCount);
     void OnVideoNativeSize(UINT width, UINT height);

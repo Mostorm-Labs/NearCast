@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstring>
 #include <iomanip>
@@ -10,11 +11,14 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "CastSourceCoordinator.h"
 #include "axent/core/adapter.hpp"
+#include "core/control_operation_internal.hpp"
 
 namespace {
 
@@ -42,6 +46,23 @@ bool waitForFlowCounter(nearcast::sources::EmbeddedAxentSource& source,
     }
 }
 
+bool waitForActiveStreams(nearcast::sources::EmbeddedAxentSource& source,
+                          std::uint32_t minimum,
+                          std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto status = source.StatusSnapshot(false);
+        if (status.at("session").value("activeStreams", std::uint32_t{0}) >= minimum) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
 bool waitForActiveSource(CastSourceCoordinator& coordinator,
                          CastSource expected,
                          std::chrono::milliseconds timeout)
@@ -49,6 +70,63 @@ bool waitForActiveSource(CastSourceCoordinator& coordinator,
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     for (;;) {
         if (coordinator.ActiveSource() == expected) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+bool waitForPayloadCount(
+    std::mutex& payloadMutex,
+    const std::vector<nearcast::sources::AxentMediaPayload>& payloads,
+    std::size_t minimum,
+    std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(payloadMutex);
+            if (payloads.size() >= minimum) {
+                return true;
+            }
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+bool payloadsContainKind(
+    std::mutex& payloadMutex,
+    const std::vector<nearcast::sources::AxentMediaPayload>& payloads,
+    nearcast::media::EncodedMediaKind kind)
+{
+    std::lock_guard<std::mutex> lock(payloadMutex);
+    for (const auto& payload : payloads) {
+        if (payload.kind == kind) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool waitForRebuiltMediaPath(nearcast::sources::EmbeddedAxentSource& source,
+                             std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto flow = source.FlowControlState();
+        const auto status = source.StatusSnapshot(false);
+        if (flow.value("hidDisconnectCleanups", std::uint64_t{0}) >= 1 &&
+            flow.value("hidReconnects", std::uint64_t{0}) >= 1 &&
+            flow.value("mediaLease", false) &&
+            flow.value("mediaLifecycleGateAvailable", false) &&
+            status.at("backend").value("connected", false) &&
+            status.at("backend").value("hostRunning", false)) {
             return true;
         }
         if (std::chrono::steady_clock::now() >= deadline) {
@@ -255,6 +333,174 @@ struct KeyFrameAdapterState {
     nlohmann::json lastParams;
 };
 
+// Test-only producer for the asynchronous key-frame path.  The private
+// ControlOperationSource is deliberately used here rather than changing the
+// public Axent contract or adding a production test seam: the test can hold
+// call_async() at the exact point where EmbeddedAxentSource transfers the
+// operation into its in-flight slot, then deterministically release/complete
+// it from another thread.
+struct AsyncKeyFrameAdapterState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<nlohmann::json> calls;
+    std::vector<std::shared_ptr<axent::ControlOperationSource>> sources;
+    bool blockFirstReturn = false;
+    bool firstCallEntered = false;
+    bool releaseFirstReturn = false;
+    bool returnNullFirst = false;
+    std::uint32_t cancelCalls = 0;
+};
+
+bool waitForAsyncKeyFrameCalls(
+    const std::shared_ptr<AsyncKeyFrameAdapterState>& state,
+    std::size_t minimum,
+    std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(state->mutex);
+    return state->cv.wait_for(lock, timeout, [&]() {
+        return state->calls.size() >= minimum;
+    });
+}
+
+std::shared_ptr<axent::ControlOperationSource> asyncKeyFrameSourceAt(
+    const std::shared_ptr<AsyncKeyFrameAdapterState>& state,
+    std::size_t index)
+{
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return index < state->sources.size() ? state->sources[index] : nullptr;
+}
+
+bool waitForAsyncKeyFrameCancellations(
+    const std::shared_ptr<AsyncKeyFrameAdapterState>& state,
+    std::uint32_t minimum,
+    std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(state->mutex);
+    return state->cv.wait_for(lock, timeout, [&]() {
+        return state->cancelCalls >= minimum;
+    });
+}
+
+class AsyncKeyFrameAdapter final : public axent::Adapter {
+public:
+    explicit AsyncKeyFrameAdapter(std::shared_ptr<AsyncKeyFrameAdapterState> state)
+        : state_(std::move(state))
+    {
+    }
+
+    axent::AdapterMetadata metadata() const override
+    {
+        return {"axtp", "Async key-frame test adapter", true, ""};
+    }
+
+    std::vector<axent::Capability> capabilities() const override
+    {
+        return {};
+    }
+
+    std::vector<axent::DeviceSnapshot> discover() override
+    {
+        axent::DeviceSnapshot device;
+        device.id = "fake-axtp-device";
+        device.adapter = "axtp";
+        device.identity.model = "Fake async key-frame device";
+        device.connection.online = true;
+        device.connection.transport = "hid";
+        return {device};
+    }
+
+    axent::ControlResult call(const std::string& deviceId,
+                              const std::string& method,
+                              const nlohmann::json& params) override
+    {
+        if (deviceId != "fake-axtp-device") {
+            return {axent::ControlStatus::NotFound, {{"error", "device not found"}}};
+        }
+        if (method == "video.requestKeyFrame") {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            state_->calls.push_back(params);
+            state_->cv.notify_all();
+            return {axent::ControlStatus::Ok, {{"keyframeRequestCount", state_->calls.size()}}};
+        }
+        return {axent::ControlStatus::NotFound, {{"error", "method not found"}}};
+    }
+
+    axent::ControlOperationPtr call_async(
+        const std::string& deviceId,
+        const std::string& method,
+        const nlohmann::json& params,
+        axent::ControlCallOptions options = {}) override
+    {
+        (void)options;
+        if (deviceId != "fake-axtp-device" || method != "video.requestKeyFrame") {
+            return axent::make_completed_control_operation(
+                {axent::ControlStatus::NotFound, {{"error", "method not found"}}});
+        }
+
+        auto source = std::make_shared<axent::ControlOperationSource>();
+        source->set_cancel_handler([state = state_]() {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            ++state->cancelCalls;
+            state->cv.notify_all();
+        });
+
+        std::unique_lock<std::mutex> lock(state_->mutex);
+        state_->calls.push_back(params);
+        if (state_->returnNullFirst && state_->calls.size() == 1) {
+            state_->cv.notify_all();
+            return {};
+        }
+        state_->sources.push_back(source);
+        const bool block = state_->blockFirstReturn && state_->calls.size() == 1;
+        if (block) {
+            state_->firstCallEntered = true;
+            state_->cv.notify_all();
+            state_->cv.wait(lock, [state = state_]() {
+                return state->releaseFirstReturn;
+            });
+        }
+        state_->cv.notify_all();
+        return source->operation();
+    }
+
+    axent::ControlResult start_firmware_update(const std::string&,
+                                               const std::string&) override
+    {
+        return {axent::ControlStatus::Unavailable, {{"error", "unsupported"}}};
+    }
+
+private:
+    std::shared_ptr<AsyncKeyFrameAdapterState> state_;
+};
+
+axent::AxentHostOptions makeAsyncKeyFrameHostOptions(
+    const std::shared_ptr<AsyncKeyFrameAdapterState>& state)
+{
+    axent::AxentHostOptions options;
+    options.enable_mock_adapter = false;
+    options.enable_axtp_adapter = true;
+    options.axtp_adapter_factory = [state](axent::AxtpAdapterConfig) {
+        return std::make_unique<AsyncKeyFrameAdapter>(state);
+    };
+    return options;
+}
+
+bool openAsyncKeyFrameVideoStream(
+    nearcast::sources::EmbeddedAxentSource& source,
+    std::uint32_t streamId,
+    std::uint64_t generation)
+{
+    return source.InjectMediaStreamEventForTest(
+               makeOpenedStreamEvent(streamId,
+                                     generation,
+                                     axent::MediaKind::Video,
+                                     axent::MediaCodec::H264)) &&
+        waitForFlowCounter(source,
+                           "mediaLifecycleVideoOpened",
+                           1,
+                           std::chrono::milliseconds{1000});
+}
+
 class KeyFrameAdapter final : public axent::Adapter {
 public:
     explicit KeyFrameAdapter(std::shared_ptr<KeyFrameAdapterState> state)
@@ -308,6 +554,73 @@ private:
     std::shared_ptr<KeyFrameAdapterState> state_;
 };
 
+struct DeferredDeviceAdapterState {
+    std::atomic<bool> present{false};
+};
+
+class DeferredDeviceAdapter final : public axent::Adapter {
+public:
+    explicit DeferredDeviceAdapter(std::shared_ptr<DeferredDeviceAdapterState> state)
+        : state_(std::move(state))
+    {
+    }
+
+    axent::AdapterMetadata metadata() const override
+    {
+        return {"axtp", "Deferred HID Adapter", true, ""};
+    }
+
+    std::vector<axent::Capability> capabilities() const override
+    {
+        return {};
+    }
+
+    std::vector<axent::DeviceSnapshot> discover() override
+    {
+        if (!state_->present.load(std::memory_order_relaxed)) {
+            return {};
+        }
+        axent::DeviceSnapshot device;
+        device.id = "deferred-hid-device";
+        device.adapter = "axtp";
+        device.identity.model = "Deferred HID";
+        device.connection.online = true;
+        device.connection.transport = "hid";
+        return {device};
+    }
+
+    axent::ControlResult call(const std::string& deviceId,
+                              const std::string& method,
+                              const nlohmann::json&) override
+    {
+        if (deviceId != "deferred-hid-device" || method != "video.requestKeyFrame") {
+            return {axent::ControlStatus::NotFound, {{"error", "method not found"}}};
+        }
+        return {axent::ControlStatus::Ok, {{"keyframeRequestCount", 1}}};
+    }
+
+    axent::ControlResult start_firmware_update(const std::string&,
+                                               const std::string&) override
+    {
+        return {axent::ControlStatus::Unavailable, {{"error", "unsupported"}}};
+    }
+
+private:
+    std::shared_ptr<DeferredDeviceAdapterState> state_;
+};
+
+axent::AxentHostOptions makeDeferredDeviceHostOptions(
+    const std::shared_ptr<DeferredDeviceAdapterState>& state)
+{
+    axent::AxentHostOptions options;
+    options.enable_mock_adapter = false;
+    options.enable_axtp_adapter = true;
+    options.axtp_adapter_factory = [state](axent::AxtpAdapterConfig) {
+        return std::make_unique<DeferredDeviceAdapter>(state);
+    };
+    return options;
+}
+
 } // namespace
 
 int main()
@@ -321,7 +634,83 @@ int main()
     hostOptions.enable_mock_adapter = true;
     hostOptions.enable_axtp_adapter = false;
 
+    // A missing HID at process startup is an idle state, not a source
+    // initialization failure. Verify that the host and hotplug window remain
+    // alive, and that a later arrival can create the media lease.
+    auto deferredDeviceState = std::make_shared<DeferredDeviceAdapterState>();
+    nearcast::sources::EmbeddedAxentSource deferredSource(
+        makeDeferredDeviceHostOptions(deferredDeviceState));
+    deferredSource.DisableMediaCoreForTest();
+    HidAppOptions deferredOptions = options;
+    deferredOptions.vid = 0xbeef;
+    deferredOptions.pid = 0xcafe;
+    if (FAILED(deferredSource.Initialize(deferredOptions))) {
+        return fail("HID source should initialize while the device is absent");
+    }
+    const auto deferredDeadline = std::chrono::steady_clock::now() + 1000ms;
+    bool deferredHotplugReady = false;
+    while (std::chrono::steady_clock::now() < deferredDeadline) {
+        const auto deferredStatus = deferredSource.StatusSnapshot(false);
+        if (deferredStatus.at("backend").value("hostRunning", false)) {
+            deferredHotplugReady = true;
+            break;
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    if (!deferredHotplugReady ||
+        deferredSource.FlowControlState().at("mediaLease") != false) {
+        return fail("absent HID should leave a running host without a media lease");
+    }
+    deferredDeviceState->present.store(true, std::memory_order_relaxed);
+    if (!sendHotplugArrival(deferredOptions.vid, deferredOptions.pid, 1000ms) ||
+        !waitForFlowCounter(deferredSource, "hidReconnects", 1, 3000ms) ||
+        deferredSource.FlowControlState().at("mediaLease") != true) {
+        return fail("HID arrival should reconnect an initially idle source");
+    }
+    deferredSource.Shutdown();
+
     nearcast::sources::EmbeddedAxentSource source(hostOptions);
+
+    // The lifecycle descriptor is the authoritative source contract.  Keep a
+    // direct regression assertion on the NearCast mapping seam so a newly
+    // added AXTP field cannot silently disappear before MediaCore/GStreamer
+    // sees it.
+    nearcast::sources::AxentMediaPayload descriptorPayload;
+    descriptorPayload.kind = nearcast::media::EncodedMediaKind::Video;
+    descriptorPayload.stream.key.sessionId = "test-session";
+    descriptorPayload.stream.key.streamId = 7;
+    descriptorPayload.stream.key.generation = 3;
+    descriptorPayload.codec = "h264";
+    descriptorPayload.deviceId = "payload-device";
+    axent::MediaStreamDescriptor lifecycleDescriptor;
+    lifecycleDescriptor.key.session_id = "test-session";
+    lifecycleDescriptor.key.stream_id = 7;
+    lifecycleDescriptor.key.generation = 3;
+    lifecycleDescriptor.kind = axent::MediaKind::Video;
+    lifecycleDescriptor.codec = axent::MediaCodec::H264;
+    lifecycleDescriptor.device_id = "descriptor-device";
+    lifecycleDescriptor.source = "wireless_cast_video";
+    lifecycleDescriptor.stream_profile = "media.video";
+    lifecycleDescriptor.cursor_unit = "timestampUs";
+    lifecycleDescriptor.width = 1920;
+    lifecycleDescriptor.height = 1080;
+    lifecycleDescriptor.frame_rate = 30;
+    const auto mappedDescriptor = source.MakeEncodedMediaDescriptorForTest(
+        descriptorPayload, lifecycleDescriptor);
+    if (mappedDescriptor.frameRate != 30 ||
+        mappedDescriptor.deviceId != "descriptor-device" ||
+        mappedDescriptor.width != 1920 || mappedDescriptor.height != 1080) {
+        return fail("lifecycle descriptor frame_rate and video fields should reach EncodedMediaDescriptor");
+    }
+    auto mismatchedLifecycleDescriptor = lifecycleDescriptor;
+    mismatchedLifecycleDescriptor.key.generation = 4;
+    const auto unmappedDescriptor = source.MakeEncodedMediaDescriptorForTest(
+        descriptorPayload, mismatchedLifecycleDescriptor);
+    if (unmappedDescriptor.frameRate != 0 ||
+        unmappedDescriptor.deviceId != "payload-device") {
+        return fail("a stale lifecycle descriptor must not override payload metadata");
+    }
+
     std::mutex payloadMutex;
     std::vector<nearcast::sources::AxentMediaPayload> payloads;
     source.SetMediaPayloadSinkForTest(
@@ -823,6 +1212,13 @@ int main()
         !activationSource.WaitForConsumedFramesForTest(4, 1000ms)) {
         return fail("second frame from the active video stream should be consumed");
     }
+    // AirPlay→HID activation is intentionally asynchronous.  consumedFrames
+    // only acknowledges that the media-loop callback was drained; the
+    // handoff worker may still be applying the backend boundary and replaying
+    // the retained IDR candidates through the payload sink.
+    if (!waitForPayloadCount(activationPayloadMutex, activationPayloads, 2, 1000ms)) {
+        return fail("handoff worker should deliver both retained video IDRs");
+    }
     {
         std::lock_guard<std::mutex> lock(activationPayloadMutex);
         if (activationPayloads.size() != 2) {
@@ -909,6 +1305,10 @@ int main()
         return fail("a stale Closed must not close or release the active replacement generation");
     }
 
+    // The HID handoff trim intentionally discards the short historical audio
+    // tail while AirPlay is being released.  Let that fence expire so this
+    // lifecycle characterization can assert delivery of a live audio AU.
+    std::this_thread::sleep_for(800ms);
     if (!activationSource.InjectMediaFrameForTest(
             makeAxentAudioFrame(0x3001, 2, 9000, 11)) ||
         !activationSource.WaitForConsumedFramesForTest(8, 1000ms)) {
@@ -1040,15 +1440,40 @@ int main()
         return fail("replacement terminal close should arm the same product terminal gate");
     }
 
-    if (!activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
-            0x3001, 25, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
-        !activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
-            0x3003, 25, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
-        !activationSource.InjectMediaFrameForTest(
-            makeAxentFrame(0x3003, 100, 5000000, true, 25)) ||
-        !activationSource.WaitForConsumedFramesForTest(13, 1000ms) ||
-        !waitForActiveSource(activationCoordinator, CastSource::Hid, 1000ms)) {
-        return fail("a descriptor-backed generation should activate before privacy arbitration testing");
+    const auto descriptorBackedStaleDropsBefore =
+        activationSource.FlowControlState().at("mediaLifecycleStaleFrameDrops");
+    activationSource.ArmMediaPayloadDrainBarrierForTest();
+    if (!activationSource.WaitForMediaPayloadDrainBarrierForTest(1000ms)) {
+        activationSource.ReleaseMediaPayloadDrainBarrierForTest();
+        return fail("media loop should reach the lifecycle-to-payload test barrier");
+    }
+    const bool descriptorAudioOpened =
+        activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3001, 25, axent::MediaKind::Audio, axent::MediaCodec::Aac));
+    const bool descriptorVideoOpened =
+        activationSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3003, 25, axent::MediaKind::Video, axent::MediaCodec::H264));
+    const bool descriptorKeyFrameQueued = activationSource.InjectMediaFrameForTest(
+        makeAxentFrame(0x3003, 100, 5000000, true, 25));
+    activationSource.ReleaseMediaPayloadDrainBarrierForTest();
+    if (!descriptorAudioOpened) {
+        return fail("descriptor-backed audio Opened injection should succeed");
+    }
+    if (!descriptorVideoOpened) {
+        return fail("descriptor-backed video Opened injection should succeed");
+    }
+    if (!descriptorKeyFrameQueued) {
+        return fail("descriptor-backed video keyframe injection should succeed");
+    }
+    if (!activationSource.WaitForConsumedFramesForTest(13, 1000ms)) {
+        return fail("descriptor-backed video keyframe should be consumed");
+    }
+    if (!waitForActiveSource(activationCoordinator, CastSource::Hid, 1000ms)) {
+        return fail("descriptor-backed video keyframe should activate HID");
+    }
+    if (activationSource.FlowControlState().at("mediaLifecycleStaleFrameDrops") !=
+        descriptorBackedStaleDropsBefore) {
+        return fail("owner-ack-pending keyframe must not be counted as stale");
     }
     if (!activationSource.InjectMediaFrameForTest(
             makeAxentAudioFrame(0x3001, 100, 5000000, 25)) ||
@@ -1247,6 +1672,9 @@ int main()
         !waitForActiveSource(activationCoordinator, CastSource::Hid, 1000ms)) {
         return fail("the replacement descriptor first keyframe should reactivate HID");
     }
+    if (!waitForPayloadCount(activationPayloadMutex, activationPayloads, 9, 1000ms)) {
+        return fail("the replacement handoff worker should deliver the retained keyframe");
+    }
     {
         std::lock_guard<std::mutex> lock(activationPayloadMutex);
         if (activationPayloads.size() != 9 ||
@@ -1300,6 +1728,180 @@ int main()
     if (terminalLifecycleFlow.at("mediaLifecycleGateAvailable") != false ||
         activationSource.StatusSnapshot(false).at("session").at("activeStreams") != 0) {
         return fail("shutdown should release the descriptor lifecycle gate and active streams");
+    }
+
+    // A handoff must not turn the video branch into a keyframe-only stream
+    // while the source is silent.  This models AirPlay→HID where the first
+    // safe IDR is available but NT10 does not emit an AAC AU for a while.
+    CastSourceCoordinator noAudioHandoffCoordinator;
+    noAudioHandoffCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
+    nearcast::sources::EmbeddedAxentSource noAudioHandoffSource(hostOptions);
+    std::mutex noAudioPayloadMutex;
+    std::vector<nearcast::sources::AxentMediaPayload> noAudioPayloads;
+    std::atomic_uint32_t noAudioAirPlayStops{0};
+    noAudioHandoffSource.SetMediaPayloadSinkForTest(
+        [&](const nearcast::sources::AxentMediaPayload& payload) {
+            std::lock_guard<std::mutex> lock(noAudioPayloadMutex);
+            noAudioPayloads.push_back(payload);
+        });
+    noAudioHandoffSource.DisableMediaCoreForTest();
+    noAudioHandoffSource.SetSourceCoordinator(&noAudioHandoffCoordinator);
+    noAudioHandoffCoordinator.RegisterSource(CastSource::Hid,
+        [&](std::wstring_view reason) {
+            return noAudioHandoffSource.ForceStopForPrivacy(reason);
+        });
+    noAudioHandoffCoordinator.RegisterSource(CastSource::AirPlay,
+        [&](std::wstring_view) {
+            ++noAudioAirPlayStops;
+            return S_OK;
+        });
+    if (FAILED(noAudioHandoffSource.Initialize(lifecycleOptions)) ||
+        !noAudioHandoffCoordinator.RequestActivate(
+            CastSource::AirPlay, L"no-audio handoff guard")) {
+        return fail("no-audio handoff source should initialize with AirPlay active");
+    }
+    if (!noAudioHandoffSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x3303, 61, axent::MediaKind::Video, axent::MediaCodec::H264))) {
+        return fail("no-audio handoff video descriptor should be accepted");
+    }
+    if (!noAudioHandoffSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3303, 1, 1000, true, 61)) ||
+        !noAudioHandoffSource.WaitForConsumedFramesForTest(1, 1000ms) ||
+        !waitForActiveSource(noAudioHandoffCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(noAudioPayloadMutex, noAudioPayloads, 1, 1000ms)) {
+        return fail("no-audio handoff should deliver its first safe IDR");
+    }
+    if (!noAudioHandoffSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x3303, 2, 34333, false, 61)) ||
+        !noAudioHandoffSource.WaitForConsumedFramesForTest(2, 1000ms) ||
+        !waitForPayloadCount(noAudioPayloadMutex, noAudioPayloads, 2, 1000ms)) {
+        return fail("video P frames must continue while the audio branch is waiting");
+    }
+    {
+        std::lock_guard<std::mutex> lock(noAudioPayloadMutex);
+        if (noAudioPayloads.size() != 2 ||
+            noAudioPayloads.back().kind != nearcast::media::EncodedMediaKind::Video ||
+            noAudioPayloads.back().isKeyFrame()) {
+            return fail("no-audio handoff should deliver the post-IDR P frame");
+        }
+    }
+    if (noAudioAirPlayStops.load() != 1) {
+        return fail("no-audio handoff should preempt AirPlay exactly once");
+    }
+    noAudioHandoffSource.Shutdown();
+
+    // A slow AirPlay teardown must not hold the media-dispatch path, and the
+    // replacement boundary must use a live cursor observed while teardown is
+    // in flight rather than the stale cursor that triggered the handoff.
+    {
+        CastSourceCoordinator delayedHandoffCoordinator;
+        delayedHandoffCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
+        nearcast::sources::EmbeddedAxentSource delayedHandoffSource(hostOptions);
+        std::mutex delayedPayloadMutex;
+        std::vector<nearcast::sources::AxentMediaPayload> delayedPayloads;
+        std::mutex teardownMutex;
+        std::condition_variable teardownCv;
+        bool teardownEntered = false;
+        bool teardownRelease = false;
+        const auto releaseTeardown = [&]() {
+            {
+                std::lock_guard<std::mutex> lock(teardownMutex);
+                teardownRelease = true;
+            }
+            teardownCv.notify_all();
+        };
+        std::atomic_uint32_t delayedAirPlayStops{0};
+        delayedHandoffSource.SetMediaPayloadSinkForTest(
+            [&](const nearcast::sources::AxentMediaPayload& payload) {
+                std::lock_guard<std::mutex> lock(delayedPayloadMutex);
+                delayedPayloads.push_back(payload);
+            });
+        delayedHandoffSource.DisableMediaCoreForTest();
+        delayedHandoffSource.SetSourceCoordinator(&delayedHandoffCoordinator);
+        delayedHandoffCoordinator.RegisterSource(CastSource::Hid,
+            [&](std::wstring_view reason) {
+                return delayedHandoffSource.ForceStopForPrivacy(reason);
+            });
+        delayedHandoffCoordinator.RegisterSource(CastSource::AirPlay,
+            [&](std::wstring_view) {
+                ++delayedAirPlayStops;
+                {
+                    std::lock_guard<std::mutex> lock(teardownMutex);
+                    teardownEntered = true;
+                }
+                teardownCv.notify_all();
+                std::unique_lock<std::mutex> lock(teardownMutex);
+                teardownCv.wait_for(lock, 2s, [&]() { return teardownRelease; });
+                return S_OK;
+            });
+        if (FAILED(delayedHandoffSource.Initialize(lifecycleOptions)) ||
+            !delayedHandoffCoordinator.RequestActivate(
+                CastSource::AirPlay, L"delayed AirPlay teardown guard")) {
+            return fail("delayed handoff source should initialize with AirPlay active");
+        }
+        if (!delayedHandoffSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x3401, 71, axent::MediaKind::Audio, axent::MediaCodec::Aac)) ||
+            !delayedHandoffSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x3403, 71, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(delayedHandoffSource,
+                "mediaLifecycleAudioOpened", 1, 1000ms) ||
+            !waitForFlowCounter(delayedHandoffSource,
+                "mediaLifecycleVideoOpened", 1, 1000ms)) {
+            return fail("delayed handoff descriptors should be accepted");
+        }
+        if (!delayedHandoffSource.InjectMediaFrameForTest(
+                makeAxentFrame(0x3403, 1, 1'000'000, true, 71)) ||
+            !delayedHandoffSource.WaitForConsumedFramesForTest(1, 1000ms)) {
+            return fail("delayed handoff trigger frame should be consumed");
+        }
+        {
+            std::unique_lock<std::mutex> lock(teardownMutex);
+            if (!teardownCv.wait_for(lock, 1000ms, [&]() { return teardownEntered; })) {
+                lock.unlock();
+                releaseTeardown();
+                delayedHandoffSource.Shutdown();
+                return fail("delayed handoff worker should enter AirPlay teardown");
+            }
+        }
+
+        // These payloads arrive while RequestActivate is blocked.  The
+        // media loop must consume them without waiting for the teardown;
+        // audio is dropped by policy, while the newer IDR updates the live
+        // cursor used by the eventual boundary.
+        const auto dispatchStart = std::chrono::steady_clock::now();
+        if (!delayedHandoffSource.InjectMediaFrameForTest(
+                makeAxentFrame(0x3403, 2, 3'000'000, true, 71)) ||
+            !delayedHandoffSource.InjectMediaFrameForTest(
+                makeAxentAudioFrame(0x3401, 1, 2'900'000, 71)) ||
+            !delayedHandoffSource.WaitForConsumedFramesForTest(3, 250ms)) {
+            releaseTeardown();
+            delayedHandoffSource.Shutdown();
+            return fail("media dispatch must continue while AirPlay teardown is blocked");
+        }
+        const auto dispatchElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - dispatchStart).count();
+        if (dispatchElapsed >= 500) {
+            releaseTeardown();
+            delayedHandoffSource.Shutdown();
+            return fail("media dispatch should not wait for the AirPlay teardown worker");
+        }
+        releaseTeardown();
+        if (!waitForActiveSource(
+                delayedHandoffCoordinator, CastSource::Hid, 2000ms) ||
+            !waitForPayloadCount(delayedPayloadMutex, delayedPayloads, 1, 2000ms)) {
+            delayedHandoffSource.Shutdown();
+            return fail("delayed handoff should complete and replay retained IDRs");
+        }
+        const auto delayedFlow = delayedHandoffSource.FlowControlState();
+        if (delayedAirPlayStops.load() != 1 ||
+            delayedFlow.value("handoffLatestVideoCursor", std::uint64_t{0}) < 3'000'000ULL ||
+            delayedFlow.value("handoffBoundaryCursor", std::uint64_t{0}) < 3'000'000ULL ||
+            delayedFlow.value("handoffDroppedAudioAu", std::uint64_t{0}) < 1 ||
+            delayedFlow.value("mediaDispatchLockMaxWaitMs", std::uint64_t{0}) >= 500) {
+            delayedHandoffSource.Shutdown();
+            return fail("handoff boundary must follow the live cursor and shed old audio");
+        }
+        delayedHandoffSource.Shutdown();
     }
 
     CastSourceCoordinator recoveryCoordinator;
@@ -1365,6 +1967,92 @@ int main()
     }
     recoverySource.Shutdown();
 
+    // A playback-time backend fatal must not be collapsed into the UI's
+    // logical End Session latch.  It releases the physical Axent lease and
+    // MediaCore, then creates a fresh lease/MediaCore/backend on the media
+    // loop.  RenderBackend::None keeps this lifecycle test independent from
+    // an installed MF or GStreamer runtime.
+    HidAppOptions backendFatalOptions = lifecycleOptions;
+    backendFatalOptions.renderBackend = nearcast::media::RenderBackend::None;
+    backendFatalOptions.enableVideo = false;
+    backendFatalOptions.enableAudio = false;
+    nearcast::sources::EmbeddedAxentSource backendFatalSource(hostOptions);
+    if (FAILED(backendFatalSource.Initialize(backendFatalOptions))) {
+        return fail("backend-fatal session source should initialize");
+    }
+    if (!backendFatalSource.RequestRendererBackendFatalForTest()) {
+        return fail("backend-fatal test should arm a live MediaCore request");
+    }
+    const bool backendFatalCleaned = waitForFlowCounter(
+        backendFatalSource, "hidDisconnectCleanups", 1, 3000ms);
+    const bool backendFatalReconnected = waitForFlowCounter(
+        backendFatalSource, "hidReconnects", 1, 3000ms);
+    const bool backendFatalSessionReplaced = waitForRebuiltMediaPath(
+        backendFatalSource, 3000ms);
+    if (!backendFatalCleaned || !backendFatalReconnected ||
+        !backendFatalSessionReplaced) {
+        const auto failedFlow = backendFatalSource.FlowControlState();
+        const auto failedStatus = backendFatalSource.StatusSnapshot(false);
+        std::cerr << "backend fatal restart state cleaned=" << backendFatalCleaned
+                  << " reconnected=" << backendFatalReconnected
+                  << " sessionReplaced=" << backendFatalSessionReplaced
+                  << " disconnects="
+                  << failedFlow.value("hidDisconnectCleanups", std::uint64_t{0})
+                  << " reconnects="
+                  << failedFlow.value("hidReconnects", std::uint64_t{0})
+                  << " mediaLease=" << failedFlow.value("mediaLease", false)
+                  << " lifecycleGate="
+                  << failedFlow.value("mediaLifecycleGateAvailable", false)
+                  << " hostRunning="
+                  << failedStatus.at("backend").value("hostRunning", false)
+                  << " lastReason="
+                  << failedFlow.value("hidLastDeviceReason", std::string{}) << '\n';
+        return fail("backend fatal should release and rebuild the physical media session");
+    }
+    const auto backendFatalFlow = backendFatalSource.FlowControlState();
+    if (backendFatalFlow.at("productStopLatched") != false ||
+        backendFatalFlow.at("mediaLease") != true ||
+        backendFatalFlow.at("hidLastDeviceReason") != "renderer-fatal" ||
+        backendFatalFlow.at("configuredRenderBackend") != "none" ||
+        backendFatalFlow.at("effectiveRenderBackend") != "none") {
+        return fail("backend-fatal restart should preserve UI latch semantics and rebuild backend state");
+    }
+    backendFatalSource.Shutdown();
+
+    // A Gst playback fatal rebuilds the physical session and retries the
+    // explicitly configured Gst backend. This characterization target builds
+    // the backend without Gst, so both starts take the ordinary build-disabled
+    // startup fallback. The replacement must report that fresh startup result,
+    // not retain a playback-fatal MF latch from the previous session.
+    HidAppOptions gstFatalFallbackOptions = lifecycleOptions;
+    gstFatalFallbackOptions.renderBackend =
+        nearcast::media::RenderBackend::GstreamerD3d11;
+    gstFatalFallbackOptions.enableVideo = false;
+    gstFatalFallbackOptions.enableAudio = false;
+    nearcast::sources::EmbeddedAxentSource gstFatalFallbackSource(hostOptions);
+    if (FAILED(gstFatalFallbackSource.Initialize(gstFatalFallbackOptions))) {
+        return fail("Gst playback-fatal fallback source should initialize");
+    }
+    if (!gstFatalFallbackSource.RequestRendererBackendFatalForTest()) {
+        return fail("Gst playback-fatal fallback test should arm the renderer request");
+    }
+    if (!waitForRebuiltMediaPath(gstFatalFallbackSource, 3000ms)) {
+        return fail("Gst playback fatal should rebuild and reselect the configured backend");
+    }
+    const auto gstFatalFallbackFlow = gstFatalFallbackSource.FlowControlState();
+    if (gstFatalFallbackFlow.at("configuredRenderBackend") != "gstreamer-d3d11" ||
+        gstFatalFallbackFlow.at("effectiveRenderBackend") != "mf-d3d11" ||
+        gstFatalFallbackFlow.at("fallbackReason") != "build-disabled" ||
+        gstFatalFallbackFlow.at("fallbackCount") != 1 ||
+        gstFatalFallbackFlow.at("fallbackEpoch") != 1) {
+        return fail("replacement session should retry Gst and report only its fresh startup fallback");
+    }
+    if (!flowCounterRemains(
+            gstFatalFallbackSource, "hidReconnects", 1, 300ms)) {
+        return fail("replacement startup fallback should not enter a reconnect storm");
+    }
+    gstFatalFallbackSource.Shutdown();
+
     CastSourceCoordinator hotplugCoordinator;
     hotplugCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
     HidAppOptions hotplugOptions = lifecycleOptions;
@@ -1395,6 +2083,18 @@ int main()
         !hotplugSource.WaitForConsumedFramesForTest(2, 1000ms) ||
         !waitForActiveSource(hotplugCoordinator, CastSource::Hid, 1000ms)) {
         return fail("hotplug teardown source should activate an audio/video HID product session");
+    }
+    // A boundary/handoff can legitimately drain the first audio AU after the
+    // video branch becomes active.  Do not make the teardown precondition
+    // depend on that AU surviving the boundary: wait for both lifecycle
+    // streams, then submit one fresh live AU if audio is still absent.
+    if (!waitForActiveStreams(hotplugSource, 2, 250ms)) {
+        if (!hotplugSource.InjectMediaFrameForTest(
+                makeAxentAudioFrame(0x3201, 2, 2000, 51)) ||
+            !hotplugSource.WaitForConsumedFramesForTest(3, 1000ms) ||
+            !waitForActiveStreams(hotplugSource, 2, 1000ms)) {
+            return fail("hotplug teardown precondition should recover a live audio AU after boundary draining");
+        }
     }
     const auto hotplugActiveStatus = hotplugSource.StatusSnapshot(false);
     if (hotplugActiveStatus.at("session").at("activeStreams") != 2) {
@@ -1472,12 +2172,36 @@ int main()
         !interleavedSource.WaitForConsumedFramesForTest(2, 1000ms)) {
         return fail("interleaved lifecycle source should deliver its initial audio and video");
     }
-    if (interleavedCoordinator.ActiveSource() != CastSource::Hid) {
+    if (!waitForActiveSource(interleavedCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(interleavedPayloadMutex, interleavedPayloads, 1, 1000ms)) {
         return fail("interleaved lifecycle source should activate HID before replacement");
     }
+    // The first audio AU may arrive while the asynchronous boundary is still
+    // draining.  It is intentionally discarded in that case; submit one
+    // fresh live AU only when the replayed video has no audio partner yet.
+    if (!payloadsContainKind(
+            interleavedPayloadMutex,
+            interleavedPayloads,
+            nearcast::media::EncodedMediaKind::Audio)) {
+        if (!interleavedSource.InjectMediaFrameForTest(
+                makeAxentAudioFrame(0x3101, 2, 2000, 31)) ||
+            !interleavedSource.WaitForConsumedFramesForTest(3, 1000ms) ||
+            !waitForPayloadCount(interleavedPayloadMutex, interleavedPayloads, 2, 1000ms)) {
+            return fail("interleaved lifecycle source should recover a live audio AU after handoff draining");
+        }
+    }
+    const bool initialVideoDelivered = payloadsContainKind(
+        interleavedPayloadMutex,
+        interleavedPayloads,
+        nearcast::media::EncodedMediaKind::Video);
+    const bool initialAudioDelivered = payloadsContainKind(
+        interleavedPayloadMutex,
+        interleavedPayloads,
+        nearcast::media::EncodedMediaKind::Audio);
     {
         std::lock_guard<std::mutex> lock(interleavedPayloadMutex);
-        if (interleavedPayloads.size() != 2) {
+        if (interleavedPayloads.size() != 2 ||
+            !initialVideoDelivered || !initialAudioDelivered) {
             return fail("interleaved lifecycle source should deliver both initial streams");
         }
     }
@@ -1574,7 +2298,9 @@ int main()
         !arbitrationSource.WaitForConsumedFramesForTest(1, 1000ms)) {
         return fail("first HID stream should be consumed for arbitration");
     }
-    if (sourceCoordinator.ActiveSource() != CastSource::Hid || airPlayStops.load() != 1) {
+    if (!waitForActiveSource(sourceCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(arbitrationPayloadMutex, arbitrationPayloads, 1, 1000ms) ||
+        airPlayStops.load() != 1) {
         return fail("new HID stream should preempt the active AirPlay session");
     }
     if (!sourceCoordinator.RequestActivate(CastSource::AirPlay, L"test AirPlay preempt")) {
@@ -1612,6 +2338,10 @@ int main()
     if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2001, 2, 33333)) ||
         !arbitrationSource.WaitForConsumedFramesForTest(4, 1000ms)) {
         return fail("same-ID reset keyframe should reach arbitration");
+    }
+    if (!waitForActiveSource(sourceCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(arbitrationPayloadMutex, arbitrationPayloads, 2, 1000ms)) {
+        return fail("same-ID reset handoff should replay its retained keyframe");
     }
     {
         std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
@@ -1655,6 +2385,10 @@ int main()
         !arbitrationSource.WaitForConsumedFramesForTest(7, 1000ms)) {
         return fail("same-ID keyframe after a media gap should reach arbitration");
     }
+    if (!waitForActiveSource(sourceCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(arbitrationPayloadMutex, arbitrationPayloads, 3, 1000ms)) {
+        return fail("same-ID media-gap handoff should replay its retained keyframe");
+    }
     {
         std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
         if (arbitrationPayloads.size() != 3) {
@@ -1674,9 +2408,15 @@ int main()
     }
     {
         std::lock_guard<std::mutex> lock(arbitrationPayloadMutex);
-        if (arbitrationPayloads.size() != 4) {
-            return fail("replacement HID stream ID should resume media");
+        if (arbitrationPayloads.size() != 3) {
+            return fail("replacement HID non-keyframe must wait for a safe keyframe");
         }
+    }
+    if (!arbitrationSource.InjectMediaFrameForTest(
+            makeAxentFrame(0x2002, 2, 6333, true)) ||
+        !arbitrationSource.WaitForConsumedFramesForTest(9, 1000ms) ||
+        !waitForPayloadCount(arbitrationPayloadMutex, arbitrationPayloads, 4, 1000ms)) {
+        return fail("replacement HID stream ID keyframe should resume media after handoff");
     }
     if (sourceCoordinator.ActiveSource() != CastSource::Hid || airPlayStops.load() != 4 ||
         arbitrationSource.FlowControlState().at("productStopLatched") != false) {
@@ -1725,6 +2465,267 @@ int main()
         return fail("flow should expose embedded keyframe request counters");
     }
     keyFrameSource.Shutdown();
+
+    {
+        auto disabledState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource disabledSource(
+            makeAsyncKeyFrameHostOptions(disabledState));
+        disabledSource.DisableMediaCoreForTest();
+        HidAppOptions disabledOptions = options;
+        disabledOptions.autoKeyframeOnDrop = false;
+        if (FAILED(disabledSource.Initialize(disabledOptions)) ||
+            !openAsyncKeyFrameVideoStream(disabledSource, 0x1001, 1)) {
+            return fail("no-auto key-frame source should initialize and open video");
+        }
+        if (disabledSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 1, "disabled"})) {
+            return fail("--hid-no-auto-keyframe-on-drop must reject automatic requests");
+        }
+        std::this_thread::sleep_for(100ms);
+        if (waitForAsyncKeyFrameCalls(disabledState, 1, 1ms) ||
+            disabledSource.FlowControlState().at("autoKeyFrameRequests") != 0) {
+            return fail("no-auto mode must submit zero key-frame RPCs");
+        }
+        disabledSource.Shutdown();
+    }
+
+    {
+        auto asyncState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource asyncSource(
+            makeAsyncKeyFrameHostOptions(asyncState));
+        asyncSource.DisableMediaCoreForTest();
+        if (FAILED(asyncSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(asyncSource, 0x1001, 11)) {
+            return fail("async key-frame source should initialize and open video");
+        }
+        if (!asyncSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 101, "dedupe"}) ||
+            !waitForAsyncKeyFrameCalls(asyncState, 1, 1000ms)) {
+            return fail("automatic key-frame request should submit asynchronously");
+        }
+        if (asyncSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 101, "duplicate"})) {
+            return fail("one recovery incident must submit at most one key-frame request");
+        }
+        const auto firstAsyncSource = asyncKeyFrameSourceAt(asyncState, 0);
+        if (!firstAsyncSource || !firstAsyncSource->complete(
+                {axent::ControlStatus::Ok, {{"accepted", true}}}) ||
+            !waitForFlowCounter(asyncSource, "autoKeyFrameRequests", 1, 1000ms)) {
+            return fail("completed automatic key-frame operation should be applied once");
+        }
+        if (asyncSource.FlowControlState().at("autoKeyFrameRequestDeduplicated") != 1) {
+            return fail("automatic key-frame recovery deduplication should be observable");
+        }
+
+        // A newer incident arriving inside the three-second submission guard
+        // remains pending for at most one second, then expires without a
+        // second RPC. This covers both the throttle and the pending TTL.
+        if (!asyncSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 102, "ttl"}) ||
+            !waitForFlowCounter(asyncSource,
+                                "autoKeyFrameRequestExpired",
+                                1,
+                                1500ms)) {
+            return fail("throttled automatic key-frame request should expire after its TTL");
+        }
+        if (waitForAsyncKeyFrameCalls(asyncState, 2, 1ms)) {
+            return fail("expired automatic key-frame request must not reach the adapter");
+        }
+        asyncSource.Shutdown();
+    }
+
+    {
+        auto staleState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource staleSource(
+            makeAsyncKeyFrameHostOptions(staleState));
+        staleSource.DisableMediaCoreForTest();
+        if (FAILED(staleSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(staleSource, 0x1001, 21) ||
+            !staleSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 201, "stale-generation"}) ||
+            !waitForAsyncKeyFrameCalls(staleState, 1, 1000ms)) {
+            return fail("stale-generation key-frame setup should reach the adapter");
+        }
+        if (!staleSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x1001, 22, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(staleSource,
+                                "mediaLifecycleReplacementActions",
+                                1,
+                                1000ms) ||
+            !waitForAsyncKeyFrameCancellations(staleState, 1, 1000ms)) {
+            return fail("video generation replacement should cancel the old key-frame operation");
+        }
+        const auto staleOperation = asyncKeyFrameSourceAt(staleState, 0);
+        if (!staleOperation || staleOperation->complete(
+                {axent::ControlStatus::Ok, {{"accepted", true}}})) {
+            return fail("late old-generation completion must lose the completion race");
+        }
+        if (staleSource.FlowControlState().at("autoKeyFrameRequests") != 0) {
+            return fail("old-generation completion must not change current key-frame state");
+        }
+        staleSource.Shutdown();
+    }
+
+    {
+        auto failedState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource failedSource(
+            makeAsyncKeyFrameHostOptions(failedState));
+        failedSource.DisableMediaCoreForTest();
+        if (FAILED(failedSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(failedSource, 0x1001, 31) ||
+            !failedSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 301, "failure-backoff"}) ||
+            !waitForAsyncKeyFrameCalls(failedState, 1, 1000ms)) {
+            return fail("failed key-frame operation setup should reach the adapter");
+        }
+        const auto failedOperation = asyncKeyFrameSourceAt(failedState, 0);
+        if (!failedOperation || !failedOperation->complete(
+                {axent::ControlStatus::Unavailable,
+                 {{"error", "control operation timeout"}}}) ||
+            !waitForFlowCounter(failedSource, "keyFrameRequestFailures", 1, 1000ms)) {
+            return fail("failed automatic key-frame operation should be recorded");
+        }
+        if (failedSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 302, "inside-backoff"}) ||
+            waitForAsyncKeyFrameCalls(failedState, 2, 1ms)) {
+            return fail("automatic key-frame failure should enforce the ten-second backoff");
+        }
+        failedSource.Shutdown();
+    }
+
+    {
+        auto sessionState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource sessionSource(
+            makeAsyncKeyFrameHostOptions(sessionState));
+        sessionSource.DisableMediaCoreForTest();
+        HidAppOptions sessionOptions = options;
+        sessionOptions.vid = 0xbeee;
+        sessionOptions.pid = 0xcaff;
+        if (FAILED(sessionSource.Initialize(sessionOptions)) ||
+            !openAsyncKeyFrameVideoStream(sessionSource, 0x1001, 41) ||
+            !sessionSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 401, "unsupported-session"}) ||
+            !waitForAsyncKeyFrameCalls(sessionState, 1, 1000ms)) {
+            return fail("session key-frame latch setup should reach the adapter");
+        }
+        const auto unsupportedOperation = asyncKeyFrameSourceAt(sessionState, 0);
+        if (!unsupportedOperation || !unsupportedOperation->complete(
+                {axent::ControlStatus::NotSupported,
+                 {{"error", "method not supported"}}}) ||
+            !waitForFlowCounter(sessionSource, "keyFrameRequestFailures", 1, 1000ms) ||
+            sessionSource.FlowControlState().at("autoKeyFrameUnsupported") != true) {
+            return fail("unsupported automatic key-frame requests should latch for the active session");
+        }
+
+        if (!sessionSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x1001, 42, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(sessionSource,
+                                "mediaLifecycleReplacementActions",
+                                1,
+                                1000ms) ||
+            sessionSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 402, "replacement-must-not-reset"}) ||
+            waitForAsyncKeyFrameCalls(sessionState, 2, 1ms)) {
+            return fail("logical stream replacement must retain automatic key-frame session latches");
+        }
+
+        if (!sendHotplugRemoval(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
+            !sendHotplugArrival(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
+            !waitForFlowCounter(sessionSource, "hidReconnects", 1, 3000ms) ||
+            sessionSource.FlowControlState().at("mediaLease") != true ||
+            !openAsyncKeyFrameVideoStream(sessionSource, 0x1001, 43)) {
+            return fail("physical session recovery should establish a fresh media generation");
+        }
+        const auto recoveredFlow = sessionSource.FlowControlState();
+        if (recoveredFlow.at("autoKeyFrameUnsupported") != false ||
+            recoveredFlow.at("keyFrameRequestFailures") != 1 ||
+            !sessionSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 403, "recovered-session"}) ||
+            !waitForAsyncKeyFrameCalls(sessionState, 2, 1000ms)) {
+            return fail("physical session recovery must reset key-frame latches without clearing counters");
+        }
+        sessionSource.Shutdown();
+    }
+
+    {
+        auto nullState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nullState->returnNullFirst = true;
+        nearcast::sources::EmbeddedAxentSource nullSource(
+            makeAsyncKeyFrameHostOptions(nullState));
+        nullSource.DisableMediaCoreForTest();
+        if (FAILED(nullSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(nullSource, 0x1001, 35) ||
+            !nullSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 351, "null-operation"}) ||
+            !waitForAsyncKeyFrameCalls(nullState, 1, 1000ms) ||
+            !waitForFlowCounter(nullSource, "keyFrameRequestFailures", 1, 1000ms)) {
+            return fail("null key-frame operation should complete as a failed submission");
+        }
+        if (nullSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 352, "null-operation-backoff"}) ||
+            waitForAsyncKeyFrameCalls(nullState, 2, 1ms)) {
+            return fail("null key-frame operation must enter the ten-second failure backoff");
+        }
+        nullSource.Shutdown();
+    }
+
+    {
+        auto handoffState = std::make_shared<AsyncKeyFrameAdapterState>();
+        handoffState->blockFirstReturn = true;
+        nearcast::sources::EmbeddedAxentSource handoffSource(
+            makeAsyncKeyFrameHostOptions(handoffState));
+        handoffSource.DisableMediaCoreForTest();
+        if (FAILED(handoffSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(handoffSource, 0x1001, 37) ||
+            !handoffSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 371, "shutdown-during-submit"})) {
+            return fail("key-frame submission handoff setup should initialize");
+        }
+        {
+            std::unique_lock<std::mutex> lock(handoffState->mutex);
+            if (!handoffState->cv.wait_for(lock, 1s, [&]() {
+                    return handoffState->firstCallEntered;
+                })) {
+                return fail("key-frame submission should enter the async adapter");
+            }
+        }
+        std::atomic<bool> shutdownFinished{false};
+        std::thread shutdownThread([&]() {
+            handoffSource.Shutdown();
+            shutdownFinished.store(true);
+        });
+        std::this_thread::sleep_for(20ms);
+        {
+            std::lock_guard<std::mutex> lock(handoffState->mutex);
+            handoffState->releaseFirstReturn = true;
+        }
+        handoffState->cv.notify_all();
+        shutdownThread.join();
+        if (!shutdownFinished.load() ||
+            !waitForAsyncKeyFrameCancellations(handoffState, 1, 100ms)) {
+            return fail("Shutdown must invalidate and cancel the submit-to-inflight handoff");
+        }
+    }
+
+    {
+        auto shutdownState = std::make_shared<AsyncKeyFrameAdapterState>();
+        nearcast::sources::EmbeddedAxentSource shutdownSource(
+            makeAsyncKeyFrameHostOptions(shutdownState));
+        shutdownSource.DisableMediaCoreForTest();
+        if (FAILED(shutdownSource.Initialize(options)) ||
+            !openAsyncKeyFrameVideoStream(shutdownSource, 0x1001, 41) ||
+            !shutdownSource.QueueAutoKeyFrameRequestForTest(
+                {0x1001, 401, "shutdown"}) ||
+            !waitForAsyncKeyFrameCalls(shutdownState, 1, 1000ms)) {
+            return fail("pending shutdown key-frame setup should reach the adapter");
+        }
+        const auto shutdownStarted = std::chrono::steady_clock::now();
+        shutdownSource.Shutdown();
+        if (std::chrono::steady_clock::now() - shutdownStarted > 1s ||
+            !waitForAsyncKeyFrameCancellations(shutdownState, 1, 100ms)) {
+            return fail("Shutdown should cancel a pending key-frame RPC within one second");
+        }
+    }
 
     HidAppOptions pushAsyncOptions = options;
     pushAsyncOptions.mediaDeliveryMode = HidMediaDeliveryMode::PushAsync;
@@ -1829,6 +2830,10 @@ int main()
     }
     if (!relaySource.WaitForConsumedFramesForTest(1, 1000ms)) {
         return fail("relay mode should consume the injected frame");
+    }
+    if (!waitForActiveSource(relayCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(relayPayloadMutex, relayPayloads, 1, 1000ms)) {
+        return fail("relay mode handoff should replay the initial keyframe");
     }
     {
         std::lock_guard<std::mutex> lock(relayPayloadMutex);
@@ -1944,7 +2949,8 @@ int main()
     if (!relaySource.InjectMediaFrameForTest(
             makeAxentFrame(0x1003, 1, 6000, true, 71)) ||
         !relaySource.WaitForConsumedFramesForTest(5, 1000ms) ||
-        !waitForActiveSource(relayCoordinator, CastSource::Hid, 1000ms)) {
+        !waitForActiveSource(relayCoordinator, CastSource::Hid, 1000ms) ||
+        !waitForPayloadCount(relayPayloadMutex, relayPayloads, 3, 1000ms)) {
         return fail("different-ID relay first keyframe should reactivate HID");
     }
     {

@@ -1,11 +1,17 @@
 #include "airplay/uxplay_runtime.h"
+#include "WindowIconTheme.h"
+
+#include "native_window.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <cwchar>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
+#include <windows.h>
 #include <winerror.h>
 
 extern "C" {
@@ -24,6 +30,9 @@ void uxplay_embedded_raise_window_once(void);
 
 namespace {
 
+constexpr wchar_t kReceiverWindowTitle[] = L"NearCast Receiver";
+constexpr auto kWindowPresentationPollInterval = std::chrono::milliseconds(250);
+
 bool IsFourDigitCode(const std::string& value)
 {
     if (value.size() != 4) {
@@ -35,6 +44,30 @@ bool IsFourDigitCode(const std::string& value)
         }
     }
     return true;
+}
+
+HWND GetUxPlayMainWindow()
+{
+    const uintptr_t videoHandle = native_window_get_video_handle();
+    if (videoHandle != 0) {
+        HWND videoWindow = reinterpret_cast<HWND>(videoHandle);
+        if (IsWindow(videoWindow)) {
+            HWND mainWindow = GetParent(videoWindow);
+            if (IsWindow(mainWindow)) {
+                return mainWindow;
+            }
+        }
+    }
+
+    // The native renderer may publish its child handle shortly after its
+    // top-level window is created.  Resolve that short startup race by class
+    // name, but accept only a window owned by this NearCast process.
+    HWND mainWindow = FindWindowW(L"UxPlayNativeWindow", nullptr);
+    DWORD processId = 0;
+    if (mainWindow != nullptr) {
+        GetWindowThreadProcessId(mainWindow, &processId);
+    }
+    return processId == GetCurrentProcessId() ? mainWindow : nullptr;
 }
 
 } // namespace
@@ -64,6 +97,13 @@ public:
         argvStorage_.push_back("-nh");
         argvStorage_.push_back("-fs");
         argvStorage_.push_back("-nohold");
+        if (options.closeFrozenVideoOnNetworkReset) {
+            // Upstream UxPlay's -nofreeze policy destroys the stale renderer
+            // after its feedback watchdog declares the sender offline.  The
+            // replacement native window is created hidden and is shown only
+            // after a new AirPlay frame arrives.
+            argvStorage_.push_back("-nofreeze");
+        }
         if (password.empty()) {
             argvStorage_.push_back("-pw");
         } else {
@@ -106,6 +146,7 @@ public:
             exitCode_.store(code);
             running_.store(false);
         });
+        presentationMonitor_ = std::thread([this]() { MonitorWindowPresentation(); });
         return S_OK;
     }
 
@@ -113,6 +154,9 @@ public:
     {
         if (worker_.joinable()) {
             worker_.join();
+        }
+        if (presentationMonitor_.joinable()) {
+            presentationMonitor_.join();
         }
         return exitCode_.load();
     }
@@ -160,6 +204,30 @@ public:
     }
 
 private:
+    void MonitorWindowPresentation()
+    {
+        HWND lastWindow = nullptr;
+        bool lastLightTheme = nearcast::ui::IsSystemUsingLightTheme();
+        while (running_.load()) {
+            HWND window = GetUxPlayMainWindow();
+            const bool lightTheme = nearcast::ui::IsSystemUsingLightTheme();
+            if (window != nullptr) {
+                if (window != lastWindow || lightTheme != lastLightTheme) {
+                    nearcast::ui::ApplyCurrentThemeIcon(window);
+                }
+                wchar_t currentTitle[64] = {};
+                GetWindowTextW(window, currentTitle, ARRAYSIZE(currentTitle));
+                if (std::wcscmp(currentTitle, kReceiverWindowTitle) != 0) {
+                    SetWindowTextW(window, kReceiverWindowTitle);
+                }
+            }
+
+            lastWindow = window;
+            lastLightTheme = lightTheme;
+            std::this_thread::sleep_for(kWindowPresentationPollInterval);
+        }
+    }
+
     void AddArg(const char* name, const std::string& value)
     {
         argvStorage_.push_back(name);
@@ -169,6 +237,7 @@ private:
     std::vector<std::string> argvStorage_;
     std::vector<char*> argv_;
     std::thread worker_;
+    std::thread presentationMonitor_;
     std::atomic_bool running_{false};
     std::atomic_int exitCode_{EXIT_SUCCESS};
 };

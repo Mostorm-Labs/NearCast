@@ -2,12 +2,15 @@
 
 `NearCastToolsManager.exe` is the repository-tracked Windows operator utility.
 It can query NearCast versions from Mosapi, download script-tools or MSI
-artifacts, install an MSI, install and run NearCast, run an existing NearCast
-installation with additional arguments, and stop all NearCast processes.
+artifacts, inspect the currently installed NearCast version, install an MSI,
+install and run NearCast, run an existing NearCast installation with additional
+arguments, and stop all NearCast processes. Installed-version detection reads
+the `version=` field from `VERSION.txt` and falls back to the `nearcast.exe`
+file version.
 
-The executable is a self-contained .NET Framework WinForms application. It is
-stored here for convenient direct use and is intentionally not included in the
-NearCast MSI, release package, or script-tools archive.
+The executable is a self-contained .NET Framework WinForms application. The
+release `script-tools` archive includes the latest rebuilt copy so that the
+manager can download the next archive and continue the upgrade cycle.
 
 ## Rebuild
 
@@ -43,14 +46,14 @@ Rebuild the single-file uploader with:
 ```
 
 - File version: `1.0.0.0`
-- Size: `37888` bytes
-- SHA-256: `5CA4A5A3AF29B1F32E564AE6D44AB9B3AB7ACCCE98E7E65C017D449AEB815C47`
+- Size: `37376` bytes
+- SHA-256: `48D8D6FBAFB07BE8470172347286B4DB57946C203AC529B1725709B3EB553F57`
 
 ## Checked-in binary
 
-- File version: `1.1.0.0`
-- Size: `182784` bytes
-- SHA-256: `F6918FF105FB7975F0D43AB6B68CD68536E7B8F7EACA2570000D4A278839954F`
+- File version: `1.2.0.0`
+- Size: `185344` bytes
+- SHA-256: `5211DBA7A17ADA56AB620DA022E9F0BFE19BF8CCEC84E5F9DD18D44AF3533BE2`
 
 After rebuilding, run the existing syntax, network, download and script-tools
 tests before replacing the tracked executable.
@@ -75,4 +78,41 @@ custom installation, pass `-InstallDir`:
 
 ```powershell
 .\tools\windows\NearCast-GStreamer-Diagnostics.exe -InstallDir 'D:\NearCast'
+## NA20 -> NT10 pairing tool
+
+[`NA20-NT10-Tail-Tool.exe`](na20-nt10-tail-tool/outputs/NA20-NT10-Tail-Tool.exe)
+is the single-file pairing/provisioning GUI. It embeds the AXTP/AXDP command
+line components it needs and is rebuilt in the Windows release workflow from
+the checked-in tool sources. The current release `script-tools` archive carries
+this latest executable alongside the log uploader and Tools Manager.
+
+## NearCast mDNS Diagnostics
+
+`NearCastMdnsDiagnostics.exe` is a read-only Windows operator utility for the
+现场 mDNS/AirPlay discovery workflow. Run it immediately when the problem
+appears; it keeps NearCast and the advertised name untouched. Each stage shows
+its live status, evidence, and an explanation of likely causes:
+
+- Bonjour Service/mDNSResponder status and recent Service Control Manager events
+- UDP 5353 endpoints and owning processes
+- active adapters, IP configuration, network category, and connectivity
+- firewall profiles/rules plus VPN or virtual adapters
+- NearCast listening sockets and mDNS-related log lines
+- packet-capture readiness and the exact Wireshark/pktmon follow-up filter
+
+The `导出报告` button saves a JSON report suitable for attaching to an issue.
+The GUI defaults to English; use the language selector in the header and run
+the check again to collect Chinese stage names and explanations. The collector
+also accepts `-Language en` (default) or `-Language zh`.
+The GUI is built from `scripts/NearCastMdnsDiagnostics.Gui.cs` and the embedded
+`scripts/Invoke-NearCastMdnsDiagnostics.ps1` collector:
+
+```powershell
+.\scripts\Build-NearCastMdnsDiagnostics.ps1
+```
+
+The collector can also be run without the GUI:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Invoke-NearCastMdnsDiagnostics.ps1 -JsonLines -OutputPath .\nearcast-mdns-report.json
 ```

@@ -241,7 +241,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           cmake -S . -B build -A x64 `
-            -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON
+            -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `
+            -DNEARCAST_ENABLE_HID_GSTREAMER=ON
 
       - name: Build
         run: |
@@ -250,10 +251,33 @@ jobs:
           cmake --build build --config Release --target nearcast_script_tools_axtpctl --parallel
           .\scripts\Build-NearCastFeedbackUploader.ps1 `
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe"
+          .\scripts\Build-NearCastScriptToolsDownloader.ps1 `
+            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe"
+          .\tools\windows\na20-nt10-tail-tool\work\Build-NA20-NT10-Tail-Tool.ps1 `
+            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
+            -AxtpctlPath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe"
 
       - name: Test
         run: |
           $ErrorActionPreference = "Stop"
+          $toolsManagerTest = Start-Process `
+            -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" `
+            -ArgumentList "--self-test-installed-version" `
+            -WindowStyle Hidden `
+            -Wait `
+            -PassThru
+          if ($toolsManagerTest.ExitCode -ne 0) {
+            throw "NearCast Tools Manager self-test failed with exit code $($toolsManagerTest.ExitCode)."
+          }
+          $feedbackUploaderTest = Start-Process `
+            -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
+            -ArgumentList "--self-test" `
+            -WindowStyle Hidden `
+            -Wait `
+            -PassThru
+          if ($feedbackUploaderTest.ExitCode -ne 0) {
+            throw "NearCast feedback uploader self-test failed with exit code $($feedbackUploaderTest.ExitCode)."
+          }
           ctest --test-dir build -C Release --output-on-failure
 
       - name: Build ControlPlane WS Debugger
@@ -275,13 +299,16 @@ jobs:
             -OutputRoot dist `
             -PackageName "NearCast-${{ github.ref_name }}-windows-x64" `
             -CreateSymbolsPackage `
-            -RequireAirPlayRuntime
+            -RequireAirPlayRuntime `
+            -RequireHidGStreamerRuntime
           .\scripts\Package-NearCast-ScriptTools.ps1 `
             -OutputRoot dist `
             -PackageName "NearCast-${{ github.ref_name }}-script-tools" `
             -ControlPlaneDebuggerExePath "${{ steps.resolve_debugger.outputs.debugger-exe-path }}" `
             -AxtpctlExePath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe" `
-            -FeedbackUploaderExePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe"
+            -FeedbackUploaderExePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
+            -ToolsManagerExePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" `
+            -PairingToolExePath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe"
           .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
 
       - name: Check package docs
@@ -309,7 +336,9 @@ jobs:
             "Upload-NearCastLogs.bat",
             "Upload-NearCastLogs.ps1",
             "axtpctl.exe",
-            "NearCastFeedbackUploader.exe"
+            "NearCastFeedbackUploader.exe",
+            "NearCastToolsManager.exe",
+            "NA20-NT10-Tail-Tool.exe"
           )) {
             if (Test-Path -LiteralPath (Join-Path $packageRoot $scriptTool)) {
               throw "Script tool should not be packaged into NearCast install root: $scriptTool"
@@ -345,6 +374,8 @@ jobs:
             "Test-NearCastLogUpload.ps1",
             "axtpctl.exe",
             "NearCastFeedbackUploader.exe",
+            "NearCastToolsManager.exe",
+            "NA20-NT10-Tail-Tool.exe",
             "NearCast ControlPlane WS Debugger.exe",
             "README.txt",
             "Install-NearCast-USAGE.md",
@@ -354,6 +385,8 @@ jobs:
             "Restart-NearCast-USAGE.md",
             "Upload-NearCastLogs-USAGE.md",
             "Axtpctl-USAGE.md",
+            "NearCastToolsManager-USAGE.md",
+            "NA20-NT10-Tail-Tool-USAGE.md",
             "ControlPlane-Ws-Debugger-USAGE.md"
           )) {
             if (-not (Test-Path -LiteralPath (Join-Path $toolsInspectRoot $toolFile) -PathType Leaf)) {

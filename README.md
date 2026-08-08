@@ -10,7 +10,7 @@ NearCast 是一个 Windows 原生投屏接收端工程。当前主线目标是�
 
 | 路径 | 当前定位 | 媒体实现 | 默认启动 |
 | --- | --- | --- | --- |
-| HID/AXTP | 当前主产品路径 | Axent media contracts/adapters + `MediaCore` + Media Foundation/D3D11/WASAPI | 是 |
+| HID/AXTP | 当前主产品路径 | Axent media contracts/adapters + `MediaCore`；默认 Media Foundation/D3D11/WASAPI，可 opt-in 使用统一 GStreamer D3D11 A/V pipeline | 是 |
 | AirPlay/UxPlay | opt-in / release 集成路径 | embedded UxPlay + GStreamer native window renderer | 构建和运行时依赖齐全时是 |
 | UVC/UAC | legacy 诊断路径 | Media Foundation Source Reader / Capture Engine + WASAPI | 否，需 `--source uvc` |
 
@@ -25,7 +25,8 @@ NearCast 把 HID/AXTP 的连接管理交给 `third_party/axent`。Axent 负责�
 
 仓库内提供可直接下载使用的单文件 Windows 工具
 [`NearCastToolsManager.exe`](tools/windows/NearCastToolsManager.exe)，可查询 Mosapi
-上的 MSI/script-tools 版本，并完成下载、安装、安装后运行、运行和停止。它不属于
+上的 MSI/script-tools 版本、查看本机当前已安装版本，并完成下载、安装、安装后运行、
+运行和停止。它不属于
 NearCast MSI 或 release 包；源码、重建方法和校验信息见
 [`tools/windows/README.md`](tools/windows/README.md)。
 
@@ -49,6 +50,7 @@ NearCast MSI 或 release 包；源码、重建方法和校验信息见
 .\Run-NearCast.bat -d --hid-av-sync-mode audio-master
 .\Run-NearCast.bat -r --source hid
 .\Run-NearCast.bat -r --source hid --hid-video-frame-rate 15
+.\Run-NearCast.bat -d --source hid --hid-render-backend gstreamer-d3d11
 .\Run-NearCast.bat -r -path .\build\Release --source hid
 ```
 
@@ -107,9 +109,19 @@ cmake -S . -B build -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=OFF
 - `ON` 表示 AirPlay 必须可用，依赖缺失会让 configure 失败。
 - `OFF` 表示只构建 HID/UVC 路径。
 
+HID GStreamer backend 使用独立、默认关闭的开关，不依赖 AirPlay 是否启用：
+
+```bat
+cmake -S . -B build-hid-gst -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=OFF -DNEARCAST_ENABLE_HID_GSTREAMER=ON -DGSTREAMER_1_0_ROOT_MSVC_X86_64=D:\GitDeps\gstreamer\1.0\msvc_x86_64
+cmake -S . -B build-hid-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON -DNEARCAST_ENABLE_HID_GSTREAMER=ON -DGSTREAMER_1_0_ROOT_MSVC_X86_64=D:\GitDeps\gstreamer\1.0\msvc_x86_64
+```
+
+普通 `build` 保持 `NEARCAST_ENABLE_HID_GSTREAMER=OFF`，运行时即使传入
+`--hid-render-backend gstreamer-d3d11` 也会记录 `build-disabled` 并回退 MF。
+
 AirPlay 构建需要 GStreamer MSVC x86_64 SDK、OpenSSL、libplist、Bonjour/DNSSD、WebView2 SDK header 以及 UxPlay 相关依赖。推荐的仓库内依赖布局见 [third_party/prebuilt/airplay/README.md](third_party/prebuilt/airplay/README.md)。
 
-> **AI / 开发者固定提示：** 本项目优先使用 GitHub Release 中维护的[精简版 AirPlay Windows x64 运行时依赖包](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260625-093048)，可直接下载 [nearcast-airplay-deps-windows-x64-20260625-093048.zip](https://github.com/Mostorm-Labs/NearCast/releases/download/airplay-deps-windows-x64-20260625-093048/nearcast-airplay-deps-windows-x64-20260625-093048.zip)，SHA-256 为 `528F07DCCE54CF2374F28266D1E9DF51BA645DE2ACB09193422293484998D4F7`。本地构建、CI 和发布打包应优先通过 `scripts/Restore-AirPlayDependencies.ps1` 及 `NEARCAST_AIRPLAY_DEPS_URL` / `NEARCAST_AIRPLAY_DEPS_SHA256` 恢复该归档；不要把完整 GStreamer SDK 或整个 vcpkg 安装目录当作发布运行时复制，否则会得到约 900 MB 的非精简包体并造成错误的体积判断。
+> **AI / 开发者固定提示：** 本项目优先使用 GitHub Release 中维护的[精简版 AirPlay Windows x64 运行时依赖包](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260804-163606)，可直接下载 [nearcast-airplay-deps-windows-x64-20260804-163606.zip](https://github.com/Mostorm-Labs/NearCast/releases/download/airplay-deps-windows-x64-20260804-163606/nearcast-airplay-deps-windows-x64-20260804-163606.zip)，SHA-256 为 `06AEBC6DFEB7B89275499379B6776FCB89A042A6D345DC2C14524EBEE2348AB9`。本地构建、CI 和发布打包应优先通过 `scripts/Restore-AirPlayDependencies.ps1` 及 `NEARCAST_AIRPLAY_DEPS_URL` / `NEARCAST_AIRPLAY_DEPS_SHA256` 恢复该归档；不要把完整 GStreamer SDK 或整个 vcpkg 安装目录当作发布运行时复制，否则会得到约 900 MB 的非精简包体并造成错误的体积判断。
 
 ## 源码树运行
 
@@ -222,7 +234,7 @@ PDB 会进入单独的 symbols 包。`README.md`、`docs\`、`config\` 和三方
 
 GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID + AirPlay 包。相关变量：
 
-- `NEARCAST_AIRPLAY_DEPS_URL`：应指向上述[精简版依赖 Release](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260625-093048)中的归档资产。
+- `NEARCAST_AIRPLAY_DEPS_URL`：应指向上述[精简版依赖 Release](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260804-163606)中的归档资产。
 - `NEARCAST_AIRPLAY_DEPS_SHA256`
 - 可选 secret：`NEARCAST_AIRPLAY_DEPS_TOKEN`
 
@@ -239,6 +251,7 @@ GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID
 ## 当前限制
 
 - HID/AXTP 是当前重点稳定路径，仍需要覆盖 NA20/NT10 1024 report size、长时间投屏、热插拔、断流、HID/AirPlay 抢占等真机回归。
+- HID GStreamer A/V backend 当前为构建期和运行期双重 opt-in；MF-D3D11 始终是默认及启动失败回退。AAC-ELD、Intel/AMD/NVIDIA 与混合显卡仍需完成真机矩阵。
 - AirPlay 仍使用 UxPlay/GStreamer native window renderer。NearCast hosted AirPlay HWND、统一原生 UI 和更深层 packet 级接管仍在后续路线中。
 - AirPlay discovery 依赖 Bonjour/mDNSResponder，mDNS 搜索可靠性仍是当前 P0 风险之一。
 - UVC/UAC 不再作为默认产品入口，只保留 self-test、Source Reader 和 Capture Engine 诊断价值。
@@ -258,11 +271,11 @@ GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID
 - 最新 `nearcast-*.log`。
 - 如有 crash，提供诊断脚本打印的 `.dmp` 路径。
 - 复现 source：HID、AirPlay 还是 UVC。
-- 对 HID 卡顿问题，重点看 overlay 或日志中的 `hidQueuedReports`、`queueLatencyMs`、`queueSpanMs`、`catchUps`、`coreDropQueue/Late`、`seqGaps`、`resyncs`。
+- 对 HID 卡顿问题，重点看 overlay 或日志中的 `hidQueuedReports`、`queueLatencyMs`、`frontQueueAgeMs`、`frontLateMs`、`queueSpanMs`、`catchUps`、`coreDropQueue/Late`、`seqGaps`、`resyncs`。
 
 ## 设计原则
 
-- HID/UVC 渲染路径保持 Windows 原生：Win32、D3D11、Media Foundation、WASAPI。
+- HID 保留 Win32/D3D11 + Media Foundation/WASAPI 默认路径，同时提供绑定同一 HID HWND 的 GStreamer D3D11 统一 A/V opt-in；UVC 继续使用原生诊断路径。
 - 强渲染路径避免 Electron、Chromium、WebView、Qt、ImGui 等重运行时。
 - AirPlay 短期保留 UxPlay/GStreamer 的协议、解码、clock 和 A/V sync 能力，先稳定产品行为，再逐步接入统一 UI、ControlPlane 和 FlowPolicy。
 - 日志策略由 NearCast 自己控制：业务代码保留 `Log` facade，第三方日志库即使引入也只作为后端候选。

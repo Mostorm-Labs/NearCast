@@ -285,6 +285,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Run-nearcast-Diagn
 - 阶段：当前 P0
 - 优先级：阻断 AirPlay 发布
 - 前置条件：AirPlay 基础连接正常
+- 异常断开补充步骤：在镜像过程中直接切换发射端 Wi-Fi、关闭 Wi-Fi，或让发射端离开当前网络，不发送正常 AirPlay TEARDOWN。
+- 异常断开预期：UxPlay feedback watchdog 判定客户端离线后，旧 native video window/renderer 被销毁，最后一帧不再持续留在接收端；AirPlay source 回到 idle/ready 并允许下一次 AirPlay 或 HID 会话接管。当前保留 UxPlay 默认约 15 秒离线判定窗口，避免瞬时网络抖动造成误断。
 - 步骤：
   1. 运行 30 分钟 1080p25 或 1080p30 镜像
   2. 期间切换横竖屏

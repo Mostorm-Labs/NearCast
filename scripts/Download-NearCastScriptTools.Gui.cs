@@ -14,8 +14,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("NearCast Tools Manager")]
 [assembly: AssemblyProduct("NearCast Tools Manager")]
 [assembly: AssemblyCompany("Mostorm Labs")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace NearCast.Tools
 {
@@ -39,6 +39,15 @@ namespace NearCast.Tools
         public string FeedbackMessage;
         public int ListLimit;
         public bool Force;
+    }
+
+    internal sealed class InstalledVersionInfo
+    {
+        public bool Installed;
+        public string Version;
+        public string Source;
+        public string InstallDirectory;
+        public string ExecutablePath;
     }
 
     internal sealed class DownloaderForm : Form
@@ -66,6 +75,8 @@ namespace NearCast.Tools
         private readonly DataGridView releasesGrid = new DataGridView();
         private readonly TextBox nearCastTarget = new TextBox();
         private readonly Button browseNearCastButton = new Button();
+        private readonly TextBox installedVersionText = new TextBox();
+        private readonly Button refreshInstalledVersionButton = new Button();
         private readonly TextBox runArguments = new TextBox();
         private readonly Button runNearCastButton = new Button();
         private readonly Button stopNearCastButton = new Button();
@@ -100,6 +111,7 @@ namespace NearCast.Tools
                 "NearCast");
             feedbackEmail.Text = "developer@auditoryworks.tech";
             feedbackMessage.Text = "NearCast diagnostic log upload.";
+            RefreshInstalledVersion(false);
             UpdateControls();
         }
 
@@ -223,7 +235,7 @@ namespace NearCast.Tools
             localGrid.Dock = DockStyle.Top;
             localGrid.AutoSize = true;
             localGrid.ColumnCount = 5;
-            localGrid.RowCount = 4;
+            localGrid.RowCount = 5;
             localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             localGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -239,28 +251,39 @@ namespace NearCast.Tools
             browseNearCastButton.AutoSize = true;
             localGrid.Controls.Add(browseNearCastButton, 4, 0);
 
-            localGrid.Controls.Add(NewLabel("启动参数："), 0, 1);
+            localGrid.Controls.Add(NewLabel("当前已安装版本："), 0, 1);
+            installedVersionText.Dock = DockStyle.Fill;
+            installedVersionText.ReadOnly = true;
+            installedVersionText.TabStop = false;
+            installedVersionText.BackColor = SystemColors.Window;
+            installedVersionText.Text = "尚未检测";
+            localGrid.Controls.Add(installedVersionText, 1, 1);
+            localGrid.SetColumnSpan(installedVersionText, 3);
+            ConfigureActionButton(refreshInstalledVersionButton, "刷新已安装版本");
+            localGrid.Controls.Add(refreshInstalledVersionButton, 4, 1);
+
+            localGrid.Controls.Add(NewLabel("启动参数："), 0, 2);
             runArguments.Dock = DockStyle.Fill;
-            localGrid.Controls.Add(runArguments, 1, 1);
+            localGrid.Controls.Add(runArguments, 1, 2);
             localGrid.SetColumnSpan(runArguments, 2);
             ConfigureActionButton(runNearCastButton, "运行 NearCast");
             ConfigureActionButton(stopNearCastButton, "停止 NearCast");
-            localGrid.Controls.Add(runNearCastButton, 3, 1);
-            localGrid.Controls.Add(stopNearCastButton, 4, 1);
+            localGrid.Controls.Add(runNearCastButton, 3, 2);
+            localGrid.Controls.Add(stopNearCastButton, 4, 2);
 
-            localGrid.Controls.Add(NewLabel("反馈邮箱："), 0, 2);
+            localGrid.Controls.Add(NewLabel("反馈邮箱："), 0, 3);
             feedbackEmail.Dock = DockStyle.Fill;
-            localGrid.Controls.Add(feedbackEmail, 1, 2);
+            localGrid.Controls.Add(feedbackEmail, 1, 3);
             localGrid.SetColumnSpan(feedbackEmail, 3);
             ConfigureActionButton(uploadLogsButton, "上传 NearCast 日志");
-            localGrid.Controls.Add(uploadLogsButton, 4, 2);
+            localGrid.Controls.Add(uploadLogsButton, 4, 3);
 
-            localGrid.Controls.Add(NewLabel("反馈内容："), 0, 3);
+            localGrid.Controls.Add(NewLabel("反馈内容："), 0, 4);
             feedbackMessage.Dock = DockStyle.Fill;
             feedbackMessage.Multiline = true;
             feedbackMessage.Height = 42;
             feedbackMessage.ScrollBars = ScrollBars.Vertical;
-            localGrid.Controls.Add(feedbackMessage, 1, 3);
+            localGrid.Controls.Add(feedbackMessage, 1, 4);
             localGrid.SetColumnSpan(feedbackMessage, 4);
 
             GroupBox logGroup = new GroupBox();
@@ -342,6 +365,12 @@ namespace NearCast.Tools
             browseDownloadButton.Click += BrowseDownloadButtonClick;
             openFolderButton.Click += OpenFolderButtonClick;
             browseNearCastButton.Click += BrowseNearCastButtonClick;
+            refreshInstalledVersionButton.Click += delegate { RefreshInstalledVersion(true); };
+            nearCastTarget.TextChanged += delegate {
+                if (!busy) {
+                    installedVersionText.Text = "路径已更改，待检测";
+                }
+            };
             downloadToolsButton.Click += delegate { StartOperation("script-tools"); };
             downloadMsiButton.Click += delegate { StartOperation("msi-download"); };
             installMsiButton.Click += InstallMsiButtonClick;
@@ -372,6 +401,7 @@ namespace NearCast.Tools
             openFolderButton.Enabled = enabled;
             nearCastTarget.Enabled = enabled;
             browseNearCastButton.Enabled = enabled;
+            refreshInstalledVersionButton.Enabled = enabled;
             runArguments.Enabled = enabled;
             runNearCastButton.Enabled = enabled;
             stopNearCastButton.Enabled = enabled;
@@ -410,6 +440,39 @@ namespace NearCast.Tools
                 }
                 if (dialog.ShowDialog(this) == DialogResult.OK) {
                     nearCastTarget.Text = dialog.FileName;
+                    RefreshInstalledVersion(true);
+                }
+            }
+        }
+
+        private void RefreshInstalledVersion(bool writeLog)
+        {
+            try {
+                InstalledVersionInfo info = DetectInstalledVersion(nearCastTarget.Text.Trim());
+                if (!info.Installed) {
+                    installedVersionText.Text = "未安装";
+                    if (writeLog) {
+                        AppendLog("未在指定路径检测到 NearCast：" + info.InstallDirectory);
+                        statusLabel.Text = "未检测到已安装 NearCast";
+                    }
+                    return;
+                }
+
+                installedVersionText.Text = String.IsNullOrWhiteSpace(info.Version)
+                    ? "已安装（版本未知）"
+                    : info.Version + "  ·  " + info.Source;
+                if (writeLog) {
+                    AppendLog(String.IsNullOrWhiteSpace(info.Version)
+                        ? "已检测到 nearcast.exe，但无法读取版本：" + info.ExecutablePath
+                        : "当前已安装 NearCast 版本：" + info.Version + "（" + info.Source + "）");
+                    statusLabel.Text = String.IsNullOrWhiteSpace(info.Version)
+                        ? "NearCast 版本未知"
+                        : "已安装 NearCast " + info.Version;
+                }
+            } catch (Exception ex) {
+                installedVersionText.Text = "检测失败";
+                if (writeLog) {
+                    ShowError("无法读取已安装 NearCast 版本：" + ex.Message);
                 }
             }
         }
@@ -610,6 +673,7 @@ namespace NearCast.Tools
                     AppendLog(result.Operation == "msi-install-run"
                         ? "NearCast " + version + " 安装成功并已启动。"
                         : "NearCast " + version + " 安装成功。" );
+                    RefreshInstalledVersion(true);
                     statusLabel.Text = result.Operation == "msi-install-run" ? "安装并启动完成" : "安装完成";
                     MessageBox.Show(
                         this,
@@ -1078,6 +1142,61 @@ namespace NearCast.Tools
                 : Path.Combine(full, "nearcast.exe");
         }
 
+        internal static InstalledVersionInfo DetectInstalledVersion(string target)
+        {
+            InstalledVersionInfo result = new InstalledVersionInfo();
+            result.Version = String.Empty;
+            result.Source = String.Empty;
+            result.InstallDirectory = String.Empty;
+            result.ExecutablePath = String.Empty;
+            if (String.IsNullOrWhiteSpace(target)) {
+                return result;
+            }
+
+            result.InstallDirectory = ResolveInstallDirectory(target);
+            result.ExecutablePath = ResolveNearCastExecutable(target);
+            string versionPath = Path.Combine(result.InstallDirectory, "VERSION.txt");
+            result.Installed = File.Exists(result.ExecutablePath);
+            if (!result.Installed) {
+                return result;
+            }
+
+            if (File.Exists(versionPath)) {
+                string contents = File.ReadAllText(versionPath, Encoding.UTF8).Trim();
+                string[] lines = contents.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None);
+                foreach (string line in lines) {
+                    int equals = line.IndexOf('=');
+                    if (equals > 0 && String.Equals(
+                        line.Substring(0, equals).Trim(),
+                        "version",
+                        StringComparison.OrdinalIgnoreCase)) {
+                        string value = line.Substring(equals + 1).Trim();
+                        if (!String.IsNullOrWhiteSpace(value)) {
+                            result.Version = value;
+                            result.Source = "VERSION.txt";
+                            return result;
+                        }
+                    }
+                }
+                if (lines.Length == 1 && !String.IsNullOrWhiteSpace(contents)) {
+                    result.Version = contents;
+                    result.Source = "VERSION.txt";
+                    return result;
+                }
+            }
+
+            if (File.Exists(result.ExecutablePath)) {
+                FileVersionInfo executableVersion = FileVersionInfo.GetVersionInfo(result.ExecutablePath);
+                result.Version = !String.IsNullOrWhiteSpace(executableVersion.ProductVersion)
+                    ? executableVersion.ProductVersion.Trim()
+                    : (executableVersion.FileVersion ?? String.Empty).Trim();
+                if (!String.IsNullOrWhiteSpace(result.Version)) {
+                    result.Source = "nearcast.exe";
+                }
+            }
+            return result;
+        }
+
         private static string[] SplitCommandLine(string commandLine)
         {
             if (String.IsNullOrWhiteSpace(commandLine)) {
@@ -1240,6 +1359,37 @@ namespace NearCast.Tools
             ScriptResult result = RunStop(true);
             return result.ExitCode;
         }
+
+        internal static int RunInstalledVersionDetectionSelfTest()
+        {
+            string root = Path.Combine(
+                Path.GetTempPath(),
+                "NearCastToolsManager-version-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try {
+                string versionPath = Path.Combine(root, "VERSION.txt");
+                File.WriteAllBytes(Path.Combine(root, "nearcast.exe"), new byte[0]);
+                File.WriteAllText(
+                    versionPath,
+                    "name=NearCast\r\npackageName=NearCast-v9.8.7-windows-x64\r\nversion=v9.8.7\r\ngit=0123456\r\n",
+                    Encoding.UTF8);
+                InstalledVersionInfo manifest = DetectInstalledVersion(root);
+                if (!manifest.Installed || manifest.Version != "v9.8.7" || manifest.Source != "VERSION.txt") {
+                    return 91;
+                }
+
+                File.Delete(versionPath);
+                InstalledVersionInfo fallback = DetectInstalledVersion(Assembly.GetExecutingAssembly().Location);
+                if (!fallback.Installed || fallback.Version != "1.2.0.0" || fallback.Source != "nearcast.exe") {
+                    return 92;
+                }
+
+                InstalledVersionInfo missing = DetectInstalledVersion(Path.Combine(root, "missing"));
+                return !missing.Installed && String.IsNullOrWhiteSpace(missing.Version) ? 0 : 93;
+            } finally {
+                DeleteOperationDirectory(root);
+            }
+        }
     }
 
     internal static class Program
@@ -1286,6 +1436,9 @@ namespace NearCast.Tools
             }
             if (args.Length == 1 && String.Equals(args[0], "--self-test-run-script", StringComparison.OrdinalIgnoreCase)) {
                 return DownloaderForm.RunBatchHelpSelfTest();
+            }
+            if (args.Length == 1 && String.Equals(args[0], "--self-test-installed-version", StringComparison.OrdinalIgnoreCase)) {
+                return DownloaderForm.RunInstalledVersionDetectionSelfTest();
             }
 
             Application.EnableVisualStyles();

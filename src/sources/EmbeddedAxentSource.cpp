@@ -5150,34 +5150,12 @@ std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
         status << " fb=" << ShortOverlayText(coreStats.fallbackReason, 20);
     }
     status << "\n";
-    status << "source V/A ";
-    if (overlayRates_.valid) {
-        status << overlayRates_.bridgeVideoPerSec << "/"
-               << overlayRates_.bridgeAudioPerSec;
-    } else {
-        status << "collecting";
-    }
-    status << "\ncore input V/A ";
-    if (overlayRates_.valid) {
-        status << overlayRates_.coreVideoInPerSec << "/"
-               << overlayRates_.coreAudioInPerSec;
-    } else {
-        status << "collecting";
-    }
-    status << "\ncore output V/A ";
-    if (overlayRates_.valid) {
-        status << overlayRates_.coreVideoOutPerSec << "/"
-               << overlayRates_.coreAudioOutPerSec;
-    } else {
-        status << "collecting";
-    }
-    status << "\n";
     status << "A/V cursor input/playout V-A "
            << (coreStats.hasInputAvDelta
                    ? FormatDurationUs(coreStats.inputAvDeltaUs) : "--") << "/"
            << (coreStats.hasPlayoutAvDelta
                    ? FormatDurationUs(coreStats.playoutAvDeltaUs) : "--") << "\n"
-           << "A buffer/drift "
+           << "A phase buffer/drift/error "
            << (coreStats.hasAudioBuffered
                    ? FormatDurationMs(static_cast<double>(coreStats.audioBufferedMs)) : "--");
     if (coreStats.audioClockStatsValid) {
@@ -5187,44 +5165,37 @@ std::string EmbeddedAxentSource::UpdateStatsOverlaySnapshotLocked(
     } else {
         status << "/--";
     }
-    status << "\n";
-    // Keep the PLL snapshot readable at the narrow overlay width.  The
-    // status is assembled once per diagnostic tick, so splitting it here
-    // does not add any work to the audio or video hot paths.
-    status << "A PLL state/rate/phase "
+    status << "/" << FormatCompactSigned(coreStats.audioPhaseErrorMs, "ms") << "\n"
+           << "A PLL state/corr "
            << (coreStats.audioClockState.empty() ? "--" : coreStats.audioClockState)
-           << "/" << FormatCompactSigned(coreStats.audioRateCorrectionPpm, "ppm")
-           << "/" << FormatCompactSigned(coreStats.audioPhaseErrorMs, "ms") << "\n"
-           << "A PLL gap="
-           << (coreStats.audioGapReason.empty() ? "--" : coreStats.audioGapReason)
-           << " q=" << coreStats.audioCoreQueueMs << "/"
-           << coreStats.audioFeederQueueMs << "/"
-           << coreStats.audioAppsrcQueueMs << "/"
-           << coreStats.audioGstQueueMs << "\n"
-           << "A PLL catch=" << coreStats.audioCatchupCount << "/"
-           << coreStats.audioCatchupDroppedAu << "\n";
-    status << "audio output=" << (muted ? "muted" : "unmuted")
-           << " target=" << coreStats.audioDelayMs << "ms\n";
-    const auto sinkBufferMs = coreStats.audioSinkStatsValid
-        ? std::max<std::int64_t>(0, coreStats.audioSinkBufferTimeUs) / 1000
-        : -1;
-    const auto sinkLatencyMs = coreStats.audioSinkStatsValid
-        ? std::max<std::int64_t>(0, coreStats.audioSinkLatencyTimeUs) / 1000
-        : -1;
-    status << "A latency core/feeder/appsrc/gst "
+           << "/" << FormatCompactSigned(coreStats.audioRateCorrectionPpm, "ppm") << "\n"
+           << "A queue ms core/feeder/appsrc/gst "
            << coreStats.audioCoreQueueMs << "/"
            << coreStats.audioFeederQueueMs << "/"
            << coreStats.audioAppsrcQueueMs << "/"
-           << coreStats.audioGstQueueMs << "ms\n"
-           << "A latency total/media "
-           << (coreStats.hasAudioBuffered
-                   ? FormatDurationMs(static_cast<double>(coreStats.audioBufferedMs)) : "--")
-           << " sink " << (sinkBufferMs >= 0 ? std::to_string(sinkBufferMs) : "--")
-           << "/" << (sinkLatencyMs >= 0 ? std::to_string(sinkLatencyMs) : "--")
-           << "ms\n"
-           << "A queue delay/target " << coreStats.audioDelayActualMs << "/"
-           << coreStats.audioDelayMs << "ms bp/drop=" << coreStats.audioBackpressure << "/"
-           << coreStats.audioSinkDropped << "\n";
+           << coreStats.audioGstQueueMs
+           << " gap=" << (coreStats.audioGapReason.empty() ? "--" : coreStats.audioGapReason)
+           << "\n"
+           << "A queue buf app/enc " << coreStats.audioAppsrcLevelBuffers << "/"
+           << coreStats.audioQueueLevelBuffers
+           << " bp/iDrop/sDrop=" << coreStats.audioBackpressure << "/"
+           << coreStats.audioIngressDrops << "/"
+           << coreStats.audioSinkDropped << "\n"
+           << "A sink buf/lat "
+           << (coreStats.audioSinkStatsValid
+                   ? std::to_string(std::max<std::int64_t>(0, coreStats.audioSinkBufferTimeUs) / 1000)
+                   : "--")
+           << "/"
+           << (coreStats.audioSinkStatsValid
+                   ? std::to_string(std::max<std::int64_t>(0, coreStats.audioSinkLatencyTimeUs) / 1000)
+                   : "--")
+           << "ms mute/delay=" << (muted ? "on" : "off") << "/"
+           << coreStats.audioDelayMs << "ms\n"
+           << "A segment id/action " << coreStats.audioSegmentId << "/"
+           << (coreStats.audioRecoveryAction.empty()
+                   ? "--" : coreStats.audioRecoveryAction)
+           << " catch/drop=" << coreStats.audioCatchupCount << "/"
+           << coreStats.audioCatchupDroppedAu << "\n";
     const auto pipelineTotalMs = coreStats.sourceToSubmitMs +
         coreStats.submitToDecodeMs + coreStats.decodeToPresentMs;
     status << "V latency s>s/s>d/d>p " << coreStats.sourceToSubmitMs << "/"

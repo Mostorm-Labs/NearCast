@@ -1120,7 +1120,6 @@ nlohmann::json NormalizeFlowControlState(const nlohmann::json& raw)
         "lastAudioMediaUs",
         "lastVideoMediaUs",
         "lastPresentedVideoMediaUs",
-        "silentAudioPolicy",
         "keyframeRequestCount",
         "hidQueuedReports",
         "hidReadReports",

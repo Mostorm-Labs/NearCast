@@ -132,7 +132,7 @@ I 帧保护：
 运行时控制：
 
 - HID render cap 默认 `maxVideoPresentFps = 0`，即 uncapped。
-- `--fps-cap <0..240>` 或 `--hid-fps-cap <0..240>` 可设置启动 cap。
+- `--hid-fps-cap <0..240>` 可设置启动 cap；旧脚本中的 `--fps-cap` 仍作为兼容别名接受。
 - `cast.setRenderFps` 可在运行时动态修改 HID cap。
 - `fps=0` 表示 uncapped；接受范围是 `0..240`。
 - 修改 cap 会更新 active renderer 并重置 present limiter，不需要重开 HID session、decoder 或窗口。
@@ -142,7 +142,7 @@ I 帧保护：
 
 - 支持混合源帧率接收。
 - 支持按产品定义的 cap 渲染。
-- HID 默认 cap 是 uncapped，可通过 `--fps-cap` 启动参数或 `cast.setRenderFps` 运行时修改。
+- HID 默认 cap 是 uncapped，可通过 `--hid-fps-cap`（兼容别名 `--fps-cap`）或 `cast.setRenderFps` 运行时修改。
 - I-frame 在队列调度和 render FPS limiter 两层都有保护。
 
 ## 4. 左上角 HID Stats Overlay 字段说明
@@ -190,7 +190,7 @@ hiderr r/w/t/id 0/0/0/0
 | `present <fps> fps` | 最近一个 stats interval 内真正 present 到 Win32/D3D11 surface 的帧率。若启用 render cap，会显示 `/ cap <fps>`。 | 接近配置 cap，或 uncapped 时接近 `input/decode`。持续比目标低 20% 以上，或 input/decode 正常但 present 为 0，是异常。 | D3D11 presenter、swap chain、窗口状态、GPU、display present stall、overlay/window composition、render cap。 |
 | `input <fps> fps` | MediaCore 投递给 video renderer 的 H.264 access unit 帧率。它已经经过 HID transport、AXTP reassembly 和 MediaCore scheduling。 | 接近 sender cadence。当前 HID 常见 25-30fps。持续为 0、不稳定或明显低于发送端是异常。 | HID USB read、AXTP sequence/reassembly、MediaCore scheduling、发送端上传节奏、USB scheduling、HID report backlog。 |
 | `decode <fps> fps` | Media Foundation H.264 decoder 成功输出 sample 的帧率。 | 应基本跟随 `input`。`input` 正常但 `decode` 低或为 0，是异常。 | H.264 SPS/PPS/IDR、码流损坏、Media Foundation decoder、D3D11/DXVA device、GPU/CPU decode pressure。 |
-| `frames <n> skip <n>` | `frames` 是累计 present 帧数；`skip` 是 renderer FPS limiter 累计跳过的帧数。有 cap 且 cap 低于 input/decode 时，skip 增长是正常的。 | `frames` 应持续增长。`frames` 停止但 input/decode 继续，或 `--fps-cap 0` 时 skip 仍快速增长，是异常。 | presenter/window 失败、FPS cap、present limiter。 |
+| `frames <n> skip <n>` | `frames` 是累计 present 帧数；`skip` 是 renderer FPS limiter 累计跳过的帧数。有 cap 且 cap 低于 input/decode 时，skip 增长是正常的。 | `frames` 应持续增长。`frames` 停止但 input/decode 继续，或 `--hid-fps-cap 0` 时 skip 仍快速增长，是异常。 | presenter/window 失败、FPS cap、present limiter。 |
 | `size <width>x<height>` | 当前 H.264 stream 解码出的分辨率。 | 首批视频帧后应显示真实分辨率。持续 `unknown` 或投屏中频繁变化，是异常。 | SPS 缺失/异常、decoder init、source resolution renegotiation、stream corruption。 |
 | `keyfrm <count> <lastKB>KB` | renderer 看到的 keyframe 总数，以及最近一次 keyframe 大小。catch-up/resync 依赖 keyframe。 | count 应按 GOP 节奏增长。3-5 秒没有新 keyframe 要关注。最近 keyframe 大于约 512KB 是压力信号，大于约 1MB 是强风险。 | sender GOP/IDR policy、keyframe request、码率过高、大 I 帧 burst、HID bandwidth。 |
 | `key ms <last> / <max>` | keyframe 间隔，单位 ms。左边是最近间隔，右边是当前 renderer session 最大间隔。`waiting` 表示还没观测到完整间隔。 | 当前测试常见 500-2000ms。超过 3000-5000ms，尤其伴随 queue 增长或 waiting keyframe，是异常。 | sender IDR 太稀、keyframe request 未生效、stream interruption、encoder GOP config。 |

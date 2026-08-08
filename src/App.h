@@ -51,11 +51,6 @@ enum class HidMediaDeliveryMode {
     Auto,
 };
 
-enum class HidSilentAudioPolicy {
-    Observe,
-    Recover,
-};
-
 enum class HidAvSyncMode {
     Independent,
     AudioMaster,
@@ -70,7 +65,6 @@ enum class HidSessionProbeMode {
 struct HidAppOptions {
     std::wstring path;
     std::wstring serial;
-    std::wstring dumpDir;
     UINT32 vid = 0x0581;
     UINT32 pid = 0x2582;
     UINT32 usagePage = 0x0081;
@@ -90,7 +84,6 @@ struct HidAppOptions {
     UINT32 sessionProbeIntervalMs = 5000;
     UINT32 sessionProbeTimeoutMs = 500;
     UINT32 sessionProbeFailureThreshold = 3;
-    UINT32 timeoutMs = 5000;
     UINT32 audioSampleRate = 48000;
     UINT32 audioChannels = 1;
     UINT32 audioDelayMs = 0;
@@ -110,7 +103,6 @@ struct HidAppOptions {
     // Records product-policy origin only. The renderer reports the effective
     // backend after the build/runtime probe and any startup fallback.
     bool renderBackendExplicit = false;
-    HidSilentAudioPolicy silentAudioPolicy = HidSilentAudioPolicy::Observe;
     HidAvSyncMode avSyncMode = HidAvSyncMode::Independent;
     bool enableVideo = true;
     bool enableAudio = true;

@@ -1270,6 +1270,10 @@ namespace NearCast.Tools
                 ResourceContains(InstallScriptResource, "DownloadOnly") &&
                 ResourceContains(InstallScriptResource, "Invoke-NearCastMsiInstall") &&
                 ResourceContains(RunBatchResource, "NEARCAST_GUI_TARGET_PATH") &&
+                ResourceContains(RunBatchResource, "--hid-fps-cap") &&
+                ResourceDoesNotContain(RunBatchResource, "--hid-timeout-ms") &&
+                ResourceDoesNotContain(RunBatchResource, "--hid-silent-audio-policy") &&
+                ResourceDoesNotContain(RunBatchResource, "--hid-dump-dir") &&
                 ResourceContains(DiagnosticsResource, "AppArgsFile") &&
                 ResourceContains(StopScriptResource, "Get-NearCastProcessSnapshot") &&
                 ResourceContains(UploadLogsResource, "Invoke-MosapiUpload");
@@ -1287,6 +1291,11 @@ namespace NearCast.Tools
                     return reader.ReadToEnd().Contains(marker);
                 }
             }
+        }
+
+        private static bool ResourceDoesNotContain(string resourceName, string marker)
+        {
+            return !ResourceContains(resourceName, marker);
         }
 
         internal void RenderPreview(string path)

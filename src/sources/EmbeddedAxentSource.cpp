@@ -556,17 +556,6 @@ const char* MediaCoreAvSyncModeName(MediaCoreAvSyncMode mode)
     }
 }
 
-const char* HidSilentAudioPolicyName(HidSilentAudioPolicy policy)
-{
-    switch (policy) {
-    case HidSilentAudioPolicy::Recover:
-        return "recover";
-    case HidSilentAudioPolicy::Observe:
-    default:
-        return "observe";
-    }
-}
-
 std::string Narrow(const std::wstring& value)
 {
     if (value.empty()) {
@@ -1648,7 +1637,6 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
             {"supportsAudioDelay", true},
             {"defaultAudioDelayMs", 0},
             {"maxAudioDelayMs", 1000},
-            {"silentAudioPolicy", HidSilentAudioPolicyName(options_.silentAudioPolicy)},
         }},
         {"window", {
             {"hasWindow", hasWindow},
@@ -2128,7 +2116,6 @@ nlohmann::json EmbeddedAxentSource::SetAudioDelayFromControl(nlohmann::json para
                 {"supportsAudioDelay", true},
                 {"defaultAudioDelayMs", 0},
                 {"maxAudioDelayMs", kMaxAudioDelayMs},
-                {"silentAudioPolicy", HidSilentAudioPolicyName(options_.silentAudioPolicy)},
             };
             break;
         }
@@ -3244,7 +3231,6 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"audioPlaybackMediaUs", coreStats.audioPlaybackClockValid ? nlohmann::json(coreStats.audioPlaybackMediaUs) : nlohmann::json(nullptr)},
         {"lastAudioMediaUs", coreStats.lastAudioMediaUs},
         {"lastVideoMediaUs", coreStats.lastVideoMediaUs},
-        {"silentAudioPolicy", HidSilentAudioPolicyName(options_.silentAudioPolicy)},
         {"relayPublishedFrames", relayStats.published_frames},
         {"relayReadFrames", relayStats.read_frames},
         {"relayDroppedFrames", relayStats.dropped_frames},

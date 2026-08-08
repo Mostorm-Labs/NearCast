@@ -328,17 +328,14 @@ NearCast arguments. Important defaults:
 ```text
 --source all
 --control-bind 127.0.0.1 --control-port 7020
---hid-provider axent-embedded
 --hid-flow-mode conservative
 --hid-media-delivery push
 --hid-max-video-frames 0
 --hid-max-queue-latency-ms 500
 --hid-catch-up-recovery-buffer-ms 20
---fps-cap 0
---hid-silent-audio-policy observe
+--hid-fps-cap 0
 --hid-av-sync-mode independent
 --hid-h264-feed-mode stream-chunk
---hid-muted
 --hid-auto-keyframe-on-drop
 --airplay-video-sink d3d11videosink
 --airplay-ws-port 0
@@ -478,8 +475,8 @@ ws://127.0.0.1:7020/
 
 Start NearCast with the normal local ControlPlane listener, then open the
 debugger and connect to that URL. For LAN debugging, start NearCast with
-`--control-lan` or `--control-bind 0.0.0.0 --control-port 7020`, and connect to
-the LAN URL printed by NearCast logs.
+`--control-bind lan` or `--control-bind 0.0.0.0 --control-port 7020`, and
+connect to the LAN URL printed by NearCast logs.
 
 Current ControlPlane LAN mode is unauthenticated. Use it only on trusted
 networks.

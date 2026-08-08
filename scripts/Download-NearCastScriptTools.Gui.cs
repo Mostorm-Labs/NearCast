@@ -177,8 +177,8 @@ namespace NearCast.Tools
             Label limitLabel = NewLabel("列表数量：");
             limitLabel.Margin = new Padding(0, 5, 3, 0);
             listLimit.Minimum = 1;
-            listLimit.Maximum = 100;
-            listLimit.Value = 10;
+            listLimit.Maximum = 1000;
+            listLimit.Value = 100;
             listLimit.Width = 60;
             limitPanel.Controls.Add(limitLabel);
             limitPanel.Controls.Add(listLimit);

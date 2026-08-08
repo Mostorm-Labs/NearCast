@@ -29,11 +29,13 @@ param(
 
     [string]$DownloadDir = (Get-Location).ProviderPath,
 
-    [ValidateRange(1, 100)]
-    [int]$ListLimit = 10,
+    # Mosapi's version sort is lexical (for example, v0.1.101 can be placed
+    # after v0.1.97). Query a broad window and sort normalized versions locally.
+    [ValidateRange(1, 1000)]
+    [int]$ListLimit = 100,
 
     [string]$MosapiToken = $env:MOSAPI_TOKEN,
-    [string]$MosapiEndpoint = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?fields=version&fields=state&fields=type&populate[otaFiles][populate][0]=file&populate[descriptions][populate][0]=%2A&populate[0]=otaFiles.file&populate[1]=descriptions&populate[otaFiles][populate]=%2A&populate[descriptions][populate]=%2A&sort=version:desc&filters[state][$eq]=alpha&filters[version][$gte]=v0.1.0&limit=1',
+    [string]$MosapiEndpoint = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?fields=version&fields=state&fields=type&populate[otaFiles][populate][0]=file&populate[descriptions][populate][0]=%2A&populate[0]=otaFiles.file&populate[1]=descriptions&populate[otaFiles][populate]=%2A&populate[descriptions][populate]=%2A&filters[state][$eq]=alpha&filters[version][$gte]=v0.1.0&limit=1',
     [int]$MosapiProductId = 626,
     [string]$MosapiProductSlug = "nearcast-rx-windows",
 
@@ -364,11 +366,12 @@ function Get-VersionSortKey {
     param([string]$VersionValue)
 
     $normalized = Normalize-Version $VersionValue
-    $parsed = $null
-    if ([Version]::TryParse($normalized, [ref]$parsed)) {
-        return $parsed
+    if ($normalized -match '^(\d+)\.(\d+)\.(\d+)') {
+        # Fixed-width numeric components make Sort-Object compare 0.1.101
+        # after 0.1.99 instead of comparing the textual representation.
+        return "{0:D10}.{1:D10}.{2:D10}" -f [int64]$matches[1], [int64]$matches[2], [int64]$matches[3]
     }
-    return [Version]::new(0, 0, 0, 0)
+    return "0000000000.0000000000.0000000000"
 }
 
 function ConvertTo-NearCastRelease {
@@ -545,7 +548,7 @@ function Save-ScriptToolsRelease {
 }
 
 if ($List) {
-    $queryLimit = [Math]::Min(100, [Math]::Max($ListLimit, $ListLimit * 2))
+    $queryLimit = [Math]::Min(1000, [Math]::Max($ListLimit, $ListLimit * 2))
     $items = @(Get-AvailableNearCastReleases -QueryLimit $queryLimit | Select-Object -First $ListLimit)
     if ($JsonOnly) {
         [ordered]@{
@@ -562,7 +565,7 @@ if ($List) {
     return
 }
 
-$available = @(Get-AvailableNearCastReleases -QueryLimit 100)
+$available = @(Get-AvailableNearCastReleases -QueryLimit 1000)
 if ($available.Count -eq 0) {
     throw "Mosapi did not return any NearCast script-tools releases."
 }

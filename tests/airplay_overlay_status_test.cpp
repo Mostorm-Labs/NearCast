@@ -24,7 +24,7 @@ int main()
     pending.servicePort = 50123;
     if (!ExpectEqual(
             FormatAirPlayOverlayText(pending),
-            "airplay registering port 50123\nmdns    <pending> pin ----",
+            "airplay state/port registering/50123\nmdns/pin <pending>/----",
             "pending")) {
         return 1;
     }
@@ -38,7 +38,7 @@ int main()
     ready.pinAvailable = true;
     if (!ExpectEqual(
             FormatAirPlayOverlayText(ready),
-            "airplay ready port 50123\nmdns    nearcast-ab12 pin 4837",
+            "airplay state/port ready/50123\nmdns/pin nearcast-ab12/4837",
             "ready")) {
         return 1;
     }
@@ -50,7 +50,7 @@ int main()
     stopped.pinAvailable = false;
     if (!ExpectEqual(
             FormatAirPlayOverlayText(stopped),
-            "airplay stopped port ----\nmdns    <pending> pin ----",
+            "airplay state/port stopped/----\nmdns/pin <pending>/----",
             "stopped")) {
         return 1;
     }
@@ -63,7 +63,7 @@ int main()
     failed.pinAvailable = false;
     if (!ExpectEqual(
             FormatAirPlayOverlayText(failed),
-            "airplay failed port ----\nmdns    nearcast-ab12 pin ----",
+            "airplay state/port failed/----\nmdns/pin nearcast-ab12/----",
             "failed")) {
         return 1;
     }
@@ -72,7 +72,7 @@ int main()
     rotated.pinCode = "7291";
     if (!ExpectEqual(
             FormatAirPlayOverlayText(rotated),
-            "airplay ready port 50123\nmdns    nearcast-ab12 pin 7291",
+            "airplay state/port ready/50123\nmdns/pin nearcast-ab12/7291",
             "rotated-pin")) {
         return 1;
     }

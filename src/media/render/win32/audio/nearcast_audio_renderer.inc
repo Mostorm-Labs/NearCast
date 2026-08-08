@@ -24,6 +24,7 @@ public:
         _decoder.reset();
         _wasapi.stop();
         _streamId = 0;
+        _streamKey = {};
         _mutedFrameSkipLogged = false;
         _mutedFramesSkipped = 0;
     }
@@ -90,6 +91,7 @@ public:
         // cursor anchor can never leak across stream generations.
         _wasapi.stop();
         _streamId = info.key.streamId;
+        _streamKey = info.key;
         _overrideSampleRate = info.sampleRate;
         _overrideChannels = info.channels;
         _parser.reset();
@@ -110,7 +112,10 @@ public:
 
     void onStreamChunk(const StreamPayload& stream) {
         std::lock_guard<std::mutex> lock(_mutex);
-        if (_streamId == 0 || stream.key.streamId != _streamId) {
+        if (_streamId == 0 ||
+            stream.key.sessionId != _streamKey.sessionId ||
+            stream.key.streamId != _streamKey.streamId ||
+            stream.key.generation != _streamKey.generation) {
             return;
         }
         auto frames = _parser.push(stream.data);
@@ -189,7 +194,9 @@ public:
             if (inputSize == 0) {
                 continue;
             }
-            const auto cursor = stream.cursor;
+            const auto cursor = (stream.sourceTimestampValid || stream.sourceTimestampUs != 0)
+                ? stream.sourceTimestampUs
+                : stream.cursor;
             _decoder.processFrame(
                 inputData,
                 inputSize,
@@ -215,17 +222,22 @@ public:
         }
     }
 
-    void onStreamClosed(MediaKind kind, std::uint32_t streamId) {
+    void onStreamClosed(MediaKind kind, const EncodedStreamKey& streamKey) {
         if (kind != MediaKind::Audio) {
             return;
         }
         std::lock_guard<std::mutex> lock(_mutex);
-        if (_streamId == streamId) {
-            logLine(_log, "renderer audio stream closed streamId=" + toHexU32(streamId));
+        if (_streamKey.sessionId == streamKey.sessionId &&
+            _streamKey.streamId == streamKey.streamId &&
+            _streamKey.generation == streamKey.generation) {
+            logLine(_log, "renderer audio stream closed streamId=" +
+                toHexU32(streamKey.streamId) + " generation=" +
+                std::to_string(streamKey.generation));
             _parser.reset();
             _decoder.reset();
             _wasapi.stop();
             _streamId = 0;
+            _streamKey = {};
             _overrideSampleRate = 0;
             _overrideChannels = 0;
             _decoderDisabled = false;
@@ -233,6 +245,21 @@ public:
             _mutedFramesSkipped = 0;
             _audioTimelineDebug = {};
         }
+    }
+
+    void onStreamClosed(MediaKind kind, std::uint32_t streamId) {
+        if (kind != MediaKind::Audio) {
+            return;
+        }
+        EncodedStreamKey activeKey;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (_streamId != streamId) {
+                return;
+            }
+            activeKey = _streamKey;
+        }
+        onStreamClosed(kind, activeKey);
     }
 
 private:
@@ -279,13 +306,16 @@ private:
     void noteAudioPacketForDebug(const StreamPayload& stream, std::size_t adtsFrameCount) {
         auto& debug = _audioTimelineDebug;
         const auto now = std::chrono::steady_clock::now();
+        const auto sourceTimestampUs = (stream.sourceTimestampValid || stream.sourceTimestampUs != 0)
+            ? stream.sourceTimestampUs
+            : stream.cursor;
         if (!debug.initialized) {
             debug.initialized = true;
             debug.tick = now;
             debug.firstSeq = stream.seqId;
             debug.previousSeq = stream.seqId;
-            debug.firstCursor = stream.cursor;
-            debug.previousCursor = stream.cursor;
+            debug.firstCursor = sourceTimestampUs;
+            debug.previousCursor = sourceTimestampUs;
             debug.minFramesPerPacket = static_cast<std::uint64_t>(adtsFrameCount);
         } else {
             const auto seqStep =
@@ -296,14 +326,14 @@ private:
                     debug.seqGaps += static_cast<std::uint64_t>(seqStep - 1U);
                 }
             }
-            if (stream.cursor < debug.previousCursor) {
+            if (sourceTimestampUs < debug.previousCursor) {
                 ++debug.cursorBackwards;
             }
         }
         debug.lastSeq = stream.seqId;
         debug.previousSeq = stream.seqId;
-        debug.lastCursor = stream.cursor;
-        debug.previousCursor = stream.cursor;
+        debug.lastCursor = sourceTimestampUs;
+        debug.previousCursor = sourceTimestampUs;
         ++debug.packets;
         debug.streamBytes += stream.data.size();
         debug.adtsFrames += static_cast<std::uint64_t>(adtsFrameCount);
@@ -401,6 +431,7 @@ private:
     mutable std::mutex _mutex;
     std::atomic_bool _muted{false};
     std::uint32_t _streamId = 0;
+    EncodedStreamKey _streamKey;
     std::uint32_t _overrideSampleRate = 0;
     std::uint32_t _overrideChannels = 0;
     bool _firstFrameLogged = false;

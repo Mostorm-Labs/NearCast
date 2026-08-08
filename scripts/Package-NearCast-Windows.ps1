@@ -6,7 +6,9 @@ param(
     [string]$PackageName = "",
     [string]$SymbolsPackageName = "",
     [string]$AirPlayPrebuiltRoot = "third_party\prebuilt\airplay",
+    [string]$GStreamerRoot = "",
     [switch]$RequireAirPlayRuntime,
+    [switch]$RequireHidGStreamerRuntime,
     [switch]$IncludeSymbols,
     [switch]$CreateSymbolsPackage,
     [switch]$IncludeDocs,
@@ -14,6 +16,7 @@ param(
     [switch]$IncludeConfig,
     [switch]$IncludePackageReadme,
     [switch]$IncludeGStreamerDevelopmentFiles,
+    [switch]$IncludeAllGStreamerPlugins,
     [switch]$SkipZip
 )
 
@@ -49,17 +52,385 @@ function Copy-FileIfExists {
 }
 
 function Get-GStreamerRoot {
-    param([string]$PrebuiltRoot)
-    foreach ($candidate in @(
-        (Join-Path $PrebuiltRoot "gstreamer\1.0\msvc_x86_64"),
-        (Join-Path $PrebuiltRoot "gstreamer\msvc_x86_64"),
-        (Join-Path $PrebuiltRoot "gstreamer")
-    )) {
-        if (Test-Path -LiteralPath (Join-Path $candidate "bin") -PathType Container) {
+    param(
+        [string]$ExplicitRoot,
+        [string]$PrebuiltRoot,
+        [string]$CMakeCacheRoot,
+        [switch]$IncludeDeveloperFallbacks
+    )
+
+    # Prefer an explicitly supplied SDK, then the effective root recorded by
+    # CMake.  The latter matters for PKG_CONFIG_PATH-only configurations:
+    # CMake derives and caches GSTREAMER_1_0_ROOT_MSVC_X86_64 even when no
+    # environment variable or conventional developer path is available.
+    $candidates = @($ExplicitRoot, $CMakeCacheRoot)
+    if (-not [string]::IsNullOrWhiteSpace($PrebuiltRoot)) {
+        $candidates += @(
+            (Join-Path $PrebuiltRoot "gstreamer\1.0\msvc_x86_64"),
+            (Join-Path $PrebuiltRoot "gstreamer\msvc_x86_64"),
+            (Join-Path $PrebuiltRoot "gstreamer")
+        )
+    }
+    if ($IncludeDeveloperFallbacks) {
+        $candidates += @(
+            $env:GSTREAMER_1_0_ROOT_MSVC_X86_64,
+            "D:\GitDeps\gstreamer\1.0\msvc_x86_64",
+            "C:\gstreamer\1.0\msvc_x86_64"
+        )
+    }
+
+    foreach ($candidate in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($candidate) -and
+                (Test-Path -LiteralPath (Join-Path $candidate "bin") -PathType Container) -and
+                (Test-Path -LiteralPath (Join-Path $candidate "lib\gstreamer-1.0") -PathType Container)) {
             return (Resolve-Path -LiteralPath $candidate).ProviderPath
         }
     }
     return ""
+}
+
+function Test-CMakeCacheFlagEnabled {
+    param(
+        [string]$Root,
+        [string]$Name
+    )
+
+    $cache = Join-Path $Root "CMakeCache.txt"
+    if (-not (Test-Path -LiteralPath $cache -PathType Leaf)) {
+        return $false
+    }
+    $escapedName = [regex]::Escape($Name)
+    $match = Select-String -LiteralPath $cache -Pattern `
+        ("^{0}:(BOOL|INTERNAL|STRING)=(ON|TRUE|1)$" -f $escapedName) |
+        Select-Object -First 1
+    return $null -ne $match
+}
+
+function Get-CMakeCacheFlagState {
+    param(
+        [string]$Root,
+        [string]$Name
+    )
+
+    $cache = Join-Path $Root "CMakeCache.txt"
+    if (-not (Test-Path -LiteralPath $cache -PathType Leaf)) {
+        return $null
+    }
+    $escapedName = [regex]::Escape($Name)
+    $match = Select-String -LiteralPath $cache -Pattern `
+        ("^{0}:(BOOL|INTERNAL|STRING)=(ON|TRUE|1|OFF|FALSE|0)$" -f $escapedName) |
+        Select-Object -First 1
+    if ($null -eq $match) {
+        return $null
+    }
+    $value = $match.Matches[0].Groups[2].Value
+    return $value -in @("ON", "TRUE", "1")
+}
+
+function Get-CMakeCachePathValue {
+    param(
+        [string]$Root,
+        [string]$Name
+    )
+
+    $cache = Join-Path $Root "CMakeCache.txt"
+    if (-not (Test-Path -LiteralPath $cache -PathType Leaf)) {
+        return ""
+    }
+    $escapedName = [regex]::Escape($Name)
+    $match = Select-String -LiteralPath $cache -Pattern `
+        ("^{0}:PATH=(.*)$" -f $escapedName) |
+        Select-Object -First 1
+    if ($null -eq $match) {
+        return ""
+    }
+    return $match.Matches[0].Groups[1].Value.Trim()
+}
+
+function Test-PathWithinDirectory {
+    param(
+        [string]$Path,
+        [string]$Directory
+    )
+
+    $resolvedPath = (Resolve-Path -LiteralPath $Path).ProviderPath
+    $resolvedDirectory = (Resolve-Path -LiteralPath $Directory).ProviderPath.TrimEnd('\', '/')
+    $prefix = $resolvedDirectory + [System.IO.Path]::DirectorySeparatorChar
+    return $resolvedPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-PeMachine {
+    param([string]$Path)
+
+    $stream = [System.IO.File]::OpenRead($Path)
+    $reader = New-Object System.IO.BinaryReader($stream)
+    try {
+        if ($reader.ReadUInt16() -ne 0x5A4D) {
+            return 0
+        }
+        $stream.Position = 0x3C
+        $peOffset = $reader.ReadInt32()
+        if ($peOffset -le 0 -or $peOffset -gt ($stream.Length - 6)) {
+            return 0
+        }
+        $stream.Position = $peOffset
+        if ($reader.ReadUInt32() -ne 0x00004550) {
+            return 0
+        }
+        return $reader.ReadUInt16()
+    } finally {
+        $reader.Dispose()
+        $stream.Dispose()
+    }
+}
+
+function Assert-X64PeFile {
+    param(
+        [string]$Path,
+        [string]$Description
+    )
+
+    $machine = Get-PeMachine -Path $Path
+    if ($machine -ne 0x8664) {
+        throw ("{0} is not an x64 PE file (machine=0x{1:X4}): {2}" -f `
+            $Description, $machine, $Path)
+    }
+    return $machine
+}
+
+function Invoke-CapturedProcess {
+    param(
+        [string]$FilePath,
+        [string[]]$Arguments
+    )
+
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $FilePath
+    $startInfo.Arguments = (@($Arguments | ForEach-Object {
+        '"' + $_.Replace('"', '\"') + '"'
+    }) -join ' ')
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    try {
+        if (-not $process.Start()) {
+            throw "Failed to start process: $FilePath"
+        }
+        $stdout = $process.StandardOutput.ReadToEnd()
+        $stderr = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Output = @($stdout -split "`r?`n")
+            ErrorOutput = $stderr.Trim()
+        }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Get-GStreamerRuntimeProbe {
+    param(
+        [string]$Root,
+        [string[]]$RequiredFeatures,
+        [string[]]$OptionalFeatures = @(),
+        [string[]]$HeadlessOptionalFeatures = @()
+    )
+
+    $Root = (Resolve-Path -LiteralPath $Root).ProviderPath
+    $inspect = Join-Path $Root "bin\gst-inspect-1.0.exe"
+    $scanner = Join-Path $Root "libexec\gstreamer-1.0\gst-plugin-scanner.exe"
+    $pluginDirectory = Join-Path $Root "lib\gstreamer-1.0"
+    if (-not (Test-Path -LiteralPath $inspect -PathType Leaf)) {
+        throw "GStreamer runtime probe requires gst-inspect-1.0.exe: $inspect"
+    }
+    if (-not (Test-Path -LiteralPath $scanner -PathType Leaf)) {
+        throw "GStreamer runtime probe requires gst-plugin-scanner.exe: $scanner"
+    }
+    if (-not (Test-Path -LiteralPath $pluginDirectory -PathType Container)) {
+        throw "GStreamer runtime probe requires a plugin directory: $pluginDirectory"
+    }
+    Assert-X64PeFile -Path $inspect -Description "GStreamer inspector" | Out-Null
+    $scannerMachine = Assert-X64PeFile `
+        -Path $scanner `
+        -Description "GStreamer plugin scanner"
+
+    $environmentNames = @(
+        "PATH",
+        "GST_PLUGIN_PATH",
+        "GST_PLUGIN_PATH_1_0",
+        "GST_PLUGIN_SYSTEM_PATH",
+        "GST_PLUGIN_SYSTEM_PATH_1_0",
+        "GST_PLUGIN_SCANNER",
+        "GST_PLUGIN_SCANNER_1_0",
+        "GST_REGISTRY",
+        "GST_REGISTRY_1_0"
+    )
+    $oldEnvironment = @{}
+    foreach ($name in $environmentNames) {
+        $oldEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+    }
+    $probeRegistry = Join-Path ([System.IO.Path]::GetTempPath()) `
+        ("nearcast-gst-probe-{0}.bin" -f [guid]::NewGuid().ToString("N"))
+    try {
+        $isolatedPath = @(
+            (Join-Path $Root "bin"),
+            (Join-Path $env:SystemRoot "System32"),
+            $env:SystemRoot
+        ) -join ";"
+        [Environment]::SetEnvironmentVariable("PATH", $isolatedPath, "Process")
+        foreach ($name in @("GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0",
+                            "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0")) {
+            [Environment]::SetEnvironmentVariable($name, $pluginDirectory, "Process")
+        }
+        foreach ($name in @("GST_PLUGIN_SCANNER", "GST_PLUGIN_SCANNER_1_0")) {
+            [Environment]::SetEnvironmentVariable($name, $scanner, "Process")
+        }
+        foreach ($name in @("GST_REGISTRY", "GST_REGISTRY_1_0")) {
+            [Environment]::SetEnvironmentVariable($name, $probeRegistry, "Process")
+        }
+
+        $versionProbe = Invoke-CapturedProcess `
+            -FilePath $inspect `
+            -Arguments @("--version")
+        if ($versionProbe.ExitCode -ne 0) {
+            throw "gst-inspect-1.0 --version failed with exit code $($versionProbe.ExitCode): $($versionProbe.ErrorOutput)"
+        }
+        $version = ""
+        foreach ($line in $versionProbe.Output) {
+            if ($line -match '^gst-inspect-1\.0 version\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)') {
+                $version = $Matches[1]
+                break
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($version)) {
+            throw "Could not parse the packaged GStreamer version."
+        }
+        if ([version]$version -lt [version]"1.22") {
+            throw "GStreamer 1.22 or newer is required; packaged runtime is $version."
+        }
+
+        $featureRecords = @()
+        $featureRequests = @()
+        foreach ($feature in $RequiredFeatures) {
+            $featureRequests += [pscustomobject]@{ name = $feature; required = $true }
+        }
+        foreach ($feature in $OptionalFeatures) {
+            if ($RequiredFeatures -notcontains $feature) {
+                $featureRequests += [pscustomobject]@{ name = $feature; required = $false }
+            }
+        }
+        foreach ($request in $featureRequests) {
+            $feature = $request.name
+            $featureProbe = Invoke-CapturedProcess `
+                -FilePath $inspect `
+                -Arguments @($feature)
+            $output = $featureProbe.Output
+            $featureExitCode = $featureProbe.ExitCode
+            $filename = ""
+            $pluginVersion = ""
+            foreach ($line in $output) {
+                if ([string]::IsNullOrWhiteSpace($filename) -and
+                        $line -match '^\s*Filename\s+(.+)$') {
+                    $filename = $Matches[1].Trim()
+                } elseif ([string]::IsNullOrWhiteSpace($pluginVersion) -and
+                        $line -match '^\s*Version\s+(.+)$') {
+                    $pluginVersion = $Matches[1].Trim()
+                }
+            }
+            if ($featureExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($filename)) {
+                if ($HeadlessOptionalFeatures -contains $feature) {
+                    Write-Warning "GStreamer hardware feature was not registered in this environment; it will be packaged by static plugin mapping: $feature"
+                    continue
+                }
+                if ($request.required) {
+                    throw "Required GStreamer feature probe failed: $feature"
+                }
+                continue
+            }
+            if (-not (Test-Path -LiteralPath $filename -PathType Leaf)) {
+                throw "GStreamer feature '$feature' registered a missing plugin file: $filename"
+            }
+            if (-not (Test-PathWithinDirectory -Path $filename -Directory $pluginDirectory)) {
+                throw "GStreamer feature '$feature' resolved outside the selected runtime: $filename"
+            }
+            $pluginMachine = Assert-X64PeFile `
+                -Path $filename `
+                -Description "GStreamer plugin for '$feature'"
+            $featureRecords += [ordered]@{
+                factory = $feature
+                pluginFile = Split-Path -Leaf $filename
+                pluginVersion = $pluginVersion
+                pluginSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $filename).Hash
+                peMachine = ("0x{0:X4}" -f $pluginMachine)
+            }
+        }
+
+        return [ordered]@{
+            version = $version
+            scanner = "libexec/gstreamer-1.0/gst-plugin-scanner.exe"
+            scannerSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $scanner).Hash
+            scannerPeMachine = ("0x{0:X4}" -f $scannerMachine)
+            requiredFeatures = $RequiredFeatures
+            optionalFeatures = $OptionalFeatures
+            headlessOptionalFeatures = $HeadlessOptionalFeatures
+            features = $featureRecords
+        }
+    } finally {
+        foreach ($name in $environmentNames) {
+            [Environment]::SetEnvironmentVariable(
+                $name,
+                $oldEnvironment[$name],
+                "Process")
+        }
+        if (Test-Path -LiteralPath $probeRegistry -PathType Leaf) {
+            Remove-Item -LiteralPath $probeRegistry -Force
+        }
+    }
+}
+
+function Invoke-GStreamerRuntimeSmoke {
+    param(
+        [string]$Root,
+        [string]$Executable
+    )
+
+    if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
+        throw "GStreamer READY-to-NULL smoke executable was not built: $Executable"
+    }
+
+    $oldRoot = $env:NEARCAST_GSTREAMER_SMOKE_ROOT
+    $process = $null
+    try {
+        $env:NEARCAST_GSTREAMER_SMOKE_ROOT = $Root
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = $Executable
+        $startInfo.UseShellExecute = $false
+        $startInfo.CreateNoWindow = $true
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $startInfo
+        if (-not $process.Start()) {
+            throw "Failed to start GStreamerRuntimeSmokeTest.exe."
+        }
+        if (-not $process.WaitForExit(15000)) {
+            try { $process.Kill() } catch { }
+            $process.WaitForExit()
+            throw "Packaged GStreamer READY-to-NULL smoke timed out after 15 seconds."
+        }
+        $process.WaitForExit()
+        $smokeExitCode = $process.ExitCode
+        if ($smokeExitCode -ne 0) {
+            throw "Packaged GStreamer READY-to-NULL smoke failed with exit code $smokeExitCode"
+        }
+    } finally {
+        if ($null -ne $process) {
+            $process.Dispose()
+        }
+        $env:NEARCAST_GSTREAMER_SMOKE_ROOT = $oldRoot
+    }
 }
 
 function Copy-GStreamerRuntimeShare {
@@ -161,6 +532,35 @@ $repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
 $BuildRoot = Resolve-FullPath $BuildRoot
 $OutputRoot = Resolve-FullPath $OutputRoot
 $AirPlayPrebuiltRoot = Resolve-FullPath $AirPlayPrebuiltRoot
+$cmakeGStreamerRoot = Get-CMakeCachePathValue `
+    -Root $BuildRoot `
+    -Name "GSTREAMER_1_0_ROOT_MSVC_X86_64"
+$hidGStreamerEffective = Get-CMakeCacheFlagState `
+    -Root $BuildRoot `
+    -Name "NEARCAST_HID_GSTREAMER_EFFECTIVE"
+if ($null -ne $hidGStreamerEffective) {
+    $hidGStreamerBuilt = [bool]$hidGStreamerEffective
+} else {
+    # Backward-compatible fallback for build trees configured before the
+    # effective-result cache entry was added.
+    $hidGStreamerBuilt = Test-CMakeCacheFlagEnabled `
+        -Root $BuildRoot `
+        -Name "NEARCAST_ENABLE_HID_GSTREAMER"
+}
+$airPlayEffective = Get-CMakeCacheFlagState `
+    -Root $BuildRoot `
+    -Name "NEARCAST_AIRPLAY_UXPLAY_EFFECTIVE"
+if ($null -ne $airPlayEffective) {
+    $airPlayBuilt = [bool]$airPlayEffective
+} else {
+    $airPlayBuilt = Test-CMakeCacheFlagEnabled `
+        -Root $BuildRoot `
+        -Name "NEARCAST_ENABLE_AIRPLAY_UXPLAY"
+}
+$hidGStreamerRuntimeRequired = [bool]($RequireHidGStreamerRuntime -or $hidGStreamerBuilt)
+$requireAirPlayRuntimeEffective = [bool]($RequireAirPlayRuntime -or $airPlayBuilt)
+$requireGStreamerRuntime =
+    $requireAirPlayRuntimeEffective -or $hidGStreamerRuntimeRequired
 
 if ([string]::IsNullOrWhiteSpace($PackageName)) {
     $PackageName = "NearCast-windows-x64-$Configuration"
@@ -220,6 +620,11 @@ Set-Content `
     -Encoding ASCII
 
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Run-nearcast-Diagnostics.ps1") -Destination (Join-Path $packageDir "Run-nearcast-Diagnostics.ps1")
+Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Check-NearCastGStreamer.ps1") -Destination (Join-Path $packageDir "Check-NearCastGStreamer.ps1")
+Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Check-NearCastGStreamer.bat") -Destination (Join-Path $packageDir "Check-NearCastGStreamer.bat")
+Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\NearCast-GStreamer-Diagnostics.ps1") -Destination (Join-Path $packageDir "NearCast-GStreamer-Diagnostics.ps1")
+Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\NearCast-GStreamer-Diagnostics.bat") -Destination (Join-Path $packageDir "NearCast-GStreamer-Diagnostics.bat")
+Copy-FileIfExists -Source (Join-Path $repoRoot "tools\windows\NearCast-GStreamer-Diagnostics.exe") -Destination (Join-Path $packageDir "NearCast-GStreamer-Diagnostics.exe")
 Copy-FileIfExists -Source (Join-Path $repoRoot "docs\RELEASE_OPT_IN_OPTIONS.md") -Destination (Join-Path $packageDir "OPT_IN_OPTIONS.md")
 if ($IncludeNotices) {
     foreach ($file in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
@@ -246,13 +651,137 @@ if ($IncludeConfig) {
 }
 
 $runtimeRoot = Join-Path $packageDir "runtime"
-$gstRoot = Get-GStreamerRoot -PrebuiltRoot $AirPlayPrebuiltRoot
-if ($RequireAirPlayRuntime -and [string]::IsNullOrWhiteSpace($gstRoot)) {
-    throw "AirPlay runtime packaging requires a GStreamer root under $AirPlayPrebuiltRoot."
+$gstRoot = ""
+if ($requireGStreamerRuntime) {
+    $gstRoot = Get-GStreamerRoot `
+        -ExplicitRoot $GStreamerRoot `
+        -PrebuiltRoot $AirPlayPrebuiltRoot `
+        -CMakeCacheRoot $cmakeGStreamerRoot `
+        -IncludeDeveloperFallbacks
 }
-if ($gstRoot) {
-    Copy-DirectoryIfExists -Source (Join-Path $gstRoot "bin") -Destination (Join-Path $runtimeRoot "gstreamer\bin")
-    Copy-DirectoryIfExists -Source (Join-Path $gstRoot "lib\gstreamer-1.0") -Destination (Join-Path $runtimeRoot "gstreamer\lib\gstreamer-1.0")
+if ($requireGStreamerRuntime -and [string]::IsNullOrWhiteSpace($gstRoot)) {
+    throw "GStreamer runtime packaging requires -GStreamerRoot, GSTREAMER_1_0_ROOT_MSVC_X86_64, or a valid AirPlay prebuilt GStreamer root."
+}
+
+$requiredGStreamerFeatures = @("fakesrc", "fakesink")
+$optionalGStreamerFeatures = @()
+$hidAudioDecoderCandidates = @("fdkaacdec", "faad", "avdec_aac")
+if ($hidGStreamerRuntimeRequired) {
+    $requiredGStreamerFeatures += @(
+        "appsrc",
+        "queue",
+        "capsfilter",
+        "h264parse",
+        "d3d11h264dec",
+        "d3d11videosink",
+        "d3d11convert",
+        "aacparse",
+        "audioconvert",
+        "audioresample",
+        "volume",
+        "wasapisink"
+    )
+    # The HID backend validates actual AAC-ELD sink caps at startup and selects
+    # the first compatible decoder.  Package every registered candidate and
+    # require at least one instead of hard-coding avdec_aac.
+    $optionalGStreamerFeatures += $hidAudioDecoderCandidates
+}
+if ($requireAirPlayRuntimeEffective) {
+    $requiredGStreamerFeatures += @(
+        "appsrc",
+        "queue",
+        "capsfilter",
+        "playbin",
+        "h264parse",
+        "d3d11h264dec",
+        "d3d11videosink",
+        "d3d11convert",
+        "videoconvert",
+        "videorate",
+        "aacparse",
+        "avdec_aac",
+        "audioconvert",
+        "audioresample",
+        "volume",
+        "level",
+        "autoaudiosink",
+        "wasapisink"
+    )
+    $optionalGStreamerFeatures += @(
+        "identity",
+        "videoscale",
+        "avdec_alac",
+        "wasapi2sink",
+        "directsoundsink"
+    )
+}
+$requiredGStreamerFeatures = @($requiredGStreamerFeatures | Sort-Object -Unique)
+$optionalGStreamerFeatures = @(
+    $optionalGStreamerFeatures |
+        Where-Object { $requiredGStreamerFeatures -notcontains $_ } |
+        Sort-Object -Unique
+)
+$headlessOptionalGStreamerFeatures = @(
+    "d3d11h264dec",
+    "d3d11videosink",
+    "d3d11convert"
+)
+$staticRequiredGStreamerPlugins = @()
+if (@($requiredGStreamerFeatures | Where-Object {
+            $headlessOptionalGStreamerFeatures -contains $_
+        }).Count -gt 0) {
+    # The D3D11 factories share one plugin. A headless CI runner may not
+    # register the factories, but the plugin must still be present for the
+    # real GPU probe and HID/MF fallback decision on the target machine.
+    $staticRequiredGStreamerPlugins += "gstd3d11.dll"
+}
+
+$sourceGStreamerManifest = $null
+if ($requireGStreamerRuntime) {
+    $sourceGStreamerManifest = Get-GStreamerRuntimeProbe `
+        -Root $gstRoot `
+        -RequiredFeatures $requiredGStreamerFeatures `
+        -OptionalFeatures $optionalGStreamerFeatures `
+        -HeadlessOptionalFeatures $headlessOptionalGStreamerFeatures
+    if ($hidGStreamerRuntimeRequired) {
+        $availableHidDecoders = @(
+            $sourceGStreamerManifest.features |
+                Where-Object { $hidAudioDecoderCandidates -contains $_.factory } |
+                ForEach-Object { $_.factory }
+        )
+        if ($availableHidDecoders.Count -eq 0) {
+            throw ("HID GStreamer packaging requires at least one registered AAC decoder: {0}" -f `
+                ($hidAudioDecoderCandidates -join ", "))
+        }
+        $sourceGStreamerManifest["hidAudioDecoderCandidates"] = $availableHidDecoders
+    }
+}
+if ($requireGStreamerRuntime) {
+    $packageGStreamerRoot = Join-Path $runtimeRoot "gstreamer"
+    Copy-DirectoryIfExists -Source (Join-Path $gstRoot "bin") -Destination (Join-Path $packageGStreamerRoot "bin")
+    if ($requireGStreamerRuntime -and -not $IncludeAllGStreamerPlugins) {
+        $packagePluginDirectory = Join-Path $packageGStreamerRoot "lib\gstreamer-1.0"
+        New-Item -ItemType Directory -Force -Path $packagePluginDirectory | Out-Null
+        $sourcePluginDirectory = Join-Path $gstRoot "lib\gstreamer-1.0"
+        $pluginNames = @(
+            @($sourceGStreamerManifest.features | ForEach-Object { $_.pluginFile }) +
+            $staticRequiredGStreamerPlugins |
+                Sort-Object -Unique
+        )
+        foreach ($pluginName in $pluginNames) {
+            $sourcePlugin = Join-Path $sourcePluginDirectory $pluginName
+            if (-not (Test-Path -LiteralPath $sourcePlugin -PathType Leaf)) {
+                throw "GStreamer feature probe resolved a plugin that cannot be packaged: $sourcePlugin"
+            }
+            if ($staticRequiredGStreamerPlugins -contains $pluginName) {
+                Assert-X64PeFile -Path $sourcePlugin `
+                    -Description "Static GStreamer hardware plugin '$pluginName'" | Out-Null
+            }
+            Copy-Item -LiteralPath $sourcePlugin -Destination $packagePluginDirectory -Force
+        }
+    } else {
+        Copy-DirectoryIfExists -Source (Join-Path $gstRoot "lib\gstreamer-1.0") -Destination (Join-Path $packageGStreamerRoot "lib\gstreamer-1.0")
+    }
     Copy-DirectoryIfExists -Source (Join-Path $gstRoot "libexec\gstreamer-1.0") -Destination (Join-Path $runtimeRoot "gstreamer\libexec\gstreamer-1.0")
     Copy-GStreamerRuntimeShare -GStreamerRoot $gstRoot -DestinationRoot (Join-Path $runtimeRoot "gstreamer") -IncludeNotices:$IncludeNotices -IncludeDevelopmentFiles:$IncludeGStreamerDevelopmentFiles
 }
@@ -262,15 +791,55 @@ $dnssdBin = Join-Path $AirPlayPrebuiltRoot "dnssd\Bin"
 $bonjourRoot = Join-Path $AirPlayPrebuiltRoot "bonjour"
 $bonjour64Installer = Join-Path $bonjourRoot "Bonjour64.msi"
 $bonjourInstaller = Join-Path $bonjourRoot "Bonjour.msi"
-if ($RequireAirPlayRuntime) {
+if ($requireGStreamerRuntime) {
     foreach ($requiredRuntimeDir in @(
         (Join-Path $runtimeRoot "gstreamer\bin"),
-        (Join-Path $runtimeRoot "gstreamer\lib\gstreamer-1.0")
+        (Join-Path $runtimeRoot "gstreamer\lib\gstreamer-1.0"),
+        (Join-Path $runtimeRoot "gstreamer\libexec\gstreamer-1.0")
     )) {
         if (-not (Test-Path -LiteralPath $requiredRuntimeDir -PathType Container)) {
-            throw "AirPlay runtime packaging failed to create required directory: $requiredRuntimeDir"
+            throw "GStreamer runtime packaging failed to create required directory: $requiredRuntimeDir"
         }
     }
+    $packagedGStreamerRoot = Join-Path $runtimeRoot "gstreamer"
+    $gstreamerManifest = Get-GStreamerRuntimeProbe `
+        -Root $packagedGStreamerRoot `
+        -RequiredFeatures $requiredGStreamerFeatures `
+        -OptionalFeatures $optionalGStreamerFeatures `
+        -HeadlessOptionalFeatures $headlessOptionalGStreamerFeatures
+    if ($hidGStreamerRuntimeRequired) {
+        $packagedHidDecoders = @(
+            $gstreamerManifest.features |
+                Where-Object { $hidAudioDecoderCandidates -contains $_.factory } |
+                ForEach-Object { $_.factory }
+        )
+        if ($packagedHidDecoders.Count -eq 0) {
+            throw "Packaged GStreamer runtime lost every HID AAC decoder candidate."
+        }
+        $gstreamerManifest["hidAudioDecoderCandidates"] = $packagedHidDecoders
+    }
+    $pluginSelection = if ($IncludeAllGStreamerPlugins) { "all" } else { "feature-derived" }
+    $gstreamerManifest["pluginSelection"] = $pluginSelection
+    $gstreamerManifest["hidGStreamerBuilt"] = $hidGStreamerBuilt
+    $gstreamerManifest["airPlayBuilt"] = $airPlayBuilt
+    $gstreamerManifest["requiredByHid"] = $hidGStreamerRuntimeRequired
+    $gstreamerManifest["requiredByAirPlay"] = $requireAirPlayRuntimeEffective
+    $smokeExecutable = Find-BuildOutputFile `
+        -BuildRoot $BuildRoot `
+        -Configuration $Configuration `
+        -FileName "GStreamerRuntimeSmokeTest.exe"
+    if (-not $smokeExecutable) {
+        throw "GStreamerRuntimeSmokeTest.exe was not found under $BuildRoot. Build ALL_BUILD before packaging."
+    }
+    Invoke-GStreamerRuntimeSmoke `
+        -Root $packagedGStreamerRoot `
+        -Executable $smokeExecutable.FullName
+    $gstreamerManifest["readyToNullSmoke"] = "passed"
+    $gstreamerManifest | ConvertTo-Json -Depth 8 |
+        Set-Content -LiteralPath (Join-Path $packagedGStreamerRoot "manifest.json") -Encoding UTF8
+}
+
+if ($requireAirPlayRuntimeEffective) {
     if (-not (Test-Path -LiteralPath $vcpkgBin -PathType Container)) {
         throw "AirPlay runtime packaging requires vcpkg runtime bin: $vcpkgBin"
     }
@@ -282,11 +851,13 @@ if ($RequireAirPlayRuntime) {
         Write-Warning "AirPlay runtime packaging did not find both Bonjour64.msi and Bonjour.msi under $bonjourRoot. Clean machines may need Bonjour installed separately before AirPlay is discoverable."
     }
 }
-Copy-DirectoryIfExists -Source $vcpkgBin -Destination (Join-Path $runtimeRoot "vcpkg\bin")
-Copy-DirectoryIfExists -Source $dnssdBin -Destination (Join-Path $runtimeRoot "dnssd\Bin")
-Copy-DirectoryIfExists -Source $bonjourRoot -Destination (Join-Path $runtimeRoot "bonjour")
-Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "webview2\runtimes\win-x64\native\WebView2Loader.dll") -Destination (Join-Path $runtimeRoot "webview2\WebView2Loader.dll")
-Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "manifest.json") -Destination (Join-Path $runtimeRoot "airplay-deps-manifest.json")
+if ($requireAirPlayRuntimeEffective) {
+    Copy-DirectoryIfExists -Source $vcpkgBin -Destination (Join-Path $runtimeRoot "vcpkg\bin")
+    Copy-DirectoryIfExists -Source $dnssdBin -Destination (Join-Path $runtimeRoot "dnssd\Bin")
+    Copy-DirectoryIfExists -Source $bonjourRoot -Destination (Join-Path $runtimeRoot "bonjour")
+    Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "webview2\runtimes\win-x64\native\WebView2Loader.dll") -Destination (Join-Path $runtimeRoot "webview2\WebView2Loader.dll")
+    Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "manifest.json") -Destination (Join-Path $runtimeRoot "airplay-deps-manifest.json")
+}
 
 if ($IncludePackageReadme) {
 $packageReadme = @'
@@ -294,6 +865,9 @@ NearCast Windows x64 package
 
 Run:
   nearcast.exe --log
+  Check-NearCastGStreamer.bat
+  NearCast-GStreamer-Diagnostics.bat
+  NearCast-GStreamer-Diagnostics.exe
   powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug
 
 AirPlay runtime dependencies are bundled under runtime\ and are added by

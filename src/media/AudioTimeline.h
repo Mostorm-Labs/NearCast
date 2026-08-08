@@ -123,7 +123,8 @@ public:
         // explicit by MediaCore; while that incident is still draining, later
         // sequence gaps describe the same loss and must only re-anchor this
         // timeline, not repeatedly reset the renderer.
-        bool suppressImplicitReset = false)
+        bool suppressImplicitReset = false,
+        bool sourceTimestampValid = true)
     {
         AudioTimelinePacketResult result;
         result.mediaUs = lastMediaUs;
@@ -165,14 +166,18 @@ public:
             lastExtendedSeq + static_cast<std::uint64_t>(sequenceDelta);
         const auto predictedMediaUs =
             anchorCursorUs + samplesToUs(extended * kSamplesPerPacket, sampleRate);
-        result.cursorErrorUs = deltaU64AsI64(cursorUs, predictedMediaUs);
+        const bool hasSourceTimestamp = sourceTimestampValid;
+        result.cursorErrorUs = hasSourceTimestamp
+            ? deltaU64AsI64(cursorUs, predictedMediaUs)
+            : 0;
 
         AudioTimelineDiscontinuity reason = AudioTimelineDiscontinuity::None;
         if (sequenceDelta != 1) {
             reason = AudioTimelineDiscontinuity::SequenceGap;
         } else if (arrival > lastArrival && arrival - lastArrival > kArrivalGap) {
             reason = AudioTimelineDiscontinuity::ArrivalGap;
-        } else if (magnitude(result.cursorErrorUs) > kCursorMismatchUs) {
+        } else if (hasSourceTimestamp &&
+                   magnitude(result.cursorErrorUs) > kCursorMismatchUs) {
             reason = AudioTimelineDiscontinuity::CursorMismatch;
         }
 
@@ -190,10 +195,17 @@ public:
         lastSeq = seq;
         lastExtendedSeq = extended;
         lastArrival = arrival;
-        lastMediaUs = predictedMediaUs;
+        // The packet timestamp is sampled from the device's own media clock
+        // and is therefore the primary A/V timeline.  The sequence-derived
+        // value is retained only as a continuity/drift check (and as the
+        // fallback for legacy packets that carry a zero timestamp).
+        const auto timestampMediaUs = hasSourceTimestamp ? cursorUs : predictedMediaUs;
+        lastMediaUs = timestampMediaUs;
         lastCursorUs = cursorUs;
-        updateDrift(predictedMediaUs, cursorUs);
-        result.mediaUs = predictedMediaUs;
+        if (hasSourceTimestamp) {
+            updateDrift(predictedMediaUs, cursorUs);
+        }
+        result.mediaUs = timestampMediaUs;
         return result;
     }
 

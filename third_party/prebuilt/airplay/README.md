@@ -64,6 +64,12 @@ uses a trimmed plugin directory plus the DLL closure under `bin`; if playback
 fails because an element is missing, regenerate the package with
 `-IncludeAllGStreamerPlugins` as a diagnostic fallback, then trim again.
 
+The trimmed GStreamer runtime must include `gstaudioparsers.dll` and register
+the `aacparse` feature. `Restore-AirPlayDependencies.ps1` probes the feature
+with the archive's own `gst-inspect-1.0.exe` and plugin scanner, so an archive
+that merely contains similarly named DLLs but cannot register `aacparse` is not
+considered ready for HID GStreamer packaging.
+
 `bonjour/Bonjour64.msi` and `bonjour/Bonjour.msi` are optional for developer
 builds but recommended for release packages. NearCast checks the
 Bonjour/mDNSResponder service before starting AirPlay. If the service already

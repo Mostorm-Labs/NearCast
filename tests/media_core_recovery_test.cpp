@@ -61,8 +61,28 @@ nearcast::media::EncodedMediaChunk videoChunk(
     if (keyframe) {
         chunk.flags |= nearcast::media::EncodedMediaChunkFlag::KeyFrame;
     }
-    chunk.data = {0x00, 0x00, 0x00, 0x01,
-                  static_cast<std::uint8_t>(keyframe ? 0x65 : 0x41), 0x80};
+    // Keep synthetic keyframes codec-valid enough for MediaCore's safe-IDR
+    // gate: a recovery random-access AU must carry both parameter sets.
+    if (keyframe) {
+        chunk.data = {
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1F, 0x80,
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x06, 0xE2,
+            0x00, 0x00, 0x00, 0x01, 0x65, 0x80};
+    } else {
+        chunk.data = {0x00, 0x00, 0x00, 0x01, 0x41, 0x80};
+    }
+    return chunk;
+}
+
+nearcast::media::EncodedMediaChunk bareIdrChunk(
+    std::uint64_t generation,
+    std::uint32_t sequence,
+    std::uint64_t cursor)
+{
+    auto chunk = videoChunk(generation, sequence, cursor, false);
+    chunk.flags = nearcast::media::EncodedMediaChunkFlag::KeyFrame |
+        nearcast::media::EncodedMediaChunkFlag::EndOfFrame;
+    chunk.data = {0x00, 0x00, 0x00, 0x01, 0x65, 0x80};
     return chunk;
 }
 
@@ -311,6 +331,183 @@ int main()
         core.stop();
     }
 
+    // BackendClock audio treats an arrival pause and a sub-2-second cursor
+    // mismatch as observations. Only the sequence loss is propagated as a
+    // branch discontinuity; this is the MediaCore side of the Gst PLL fence.
+    {
+        MediaCore core;
+        std::mutex submittedMutex;
+        std::vector<nearcast::media::EncodedMediaChunkFlag> submittedFlags;
+        MediaCoreTestHooks hooks;
+        hooks.schedulingModeOverride = nearcast::media::SchedulingMode::BackendClock;
+        hooks.submitAudio = [&submittedMutex, &submittedFlags](
+                                const nearcast::media::EncodedMediaChunk& chunk) {
+            std::lock_guard<std::mutex> lock(submittedMutex);
+            submittedFlags.push_back(chunk.flags);
+            return nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        if (!core.start(renderOptions, recoveryOptions())) {
+            return fail("MediaCore should start for BackendClock audio boundary test");
+        }
+        core.openStream(audioDescriptor(34));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       audioChunk(34, 1, 1'000'000ULL));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       audioChunk(34, 2, 1'250'000ULL));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       audioChunk(34, 4, 1'292'666ULL));
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 3; })) {
+            core.stop();
+            return fail("BackendClock audio boundary packets should be delivered");
+        }
+        const auto stats = core.stats();
+        bool mismatchMarked = true;
+        bool sequenceGapMarked = false;
+        {
+            std::lock_guard<std::mutex> lock(submittedMutex);
+            if (submittedFlags.size() == 3) {
+                mismatchMarked = nearcast::media::hasFlag(
+                    submittedFlags[1],
+                    nearcast::media::EncodedMediaChunkFlag::Discontinuity);
+                sequenceGapMarked = nearcast::media::hasFlag(
+                    submittedFlags[2],
+                    nearcast::media::EncodedMediaChunkFlag::Discontinuity);
+            }
+        }
+        if (stats.audioTimelineResets != 1 || mismatchMarked ||
+            !sequenceGapMarked) {
+            core.stop();
+            return fail("BackendClock must ignore soft cursor mismatch but mark sequence loss");
+        }
+        core.stop();
+    }
+
+    // A blocked clocked backend must not replay an old AAC AU indefinitely.
+    // Once the head is older than 500 ms, MediaCore records one catch-up and
+    // resumes from a bounded recent ingress span.
+    {
+        MediaCore core;
+        std::atomic<bool> submitStarted{false};
+        std::atomic<std::int64_t> blockedAtTicks{0};
+        MediaCoreTestHooks hooks;
+        hooks.schedulingModeOverride = nearcast::media::SchedulingMode::BackendClock;
+        hooks.submitAudio = [&submitStarted, &blockedAtTicks](const nearcast::media::EncodedMediaChunk&) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!submitStarted.exchange(true)) {
+                blockedAtTicks.store(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        now.time_since_epoch()).count());
+            }
+            const auto first = std::chrono::steady_clock::time_point(
+                std::chrono::nanoseconds(blockedAtTicks.load()));
+            return now - first >=
+                    std::chrono::milliseconds(650)
+                ? nearcast::media::SubmitResult::Submitted
+                : nearcast::media::SubmitResult::WouldBlock;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        if (!core.start(renderOptions, recoveryOptions())) {
+            return fail("MediaCore should start for audio catch-up test");
+        }
+        core.openStream(audioDescriptor(35));
+        for (std::uint32_t sequence = 1; sequence <= 15; ++sequence) {
+            core.pushFrame(
+                nearcast::media::EncodedMediaKind::Audio,
+                audioChunk(35, sequence,
+                           1'000'000ULL +
+                               static_cast<std::uint64_t>(sequence - 1U) * 21'333ULL));
+        }
+        // The over-budget head is discarded while the latest bounded tail is
+        // retained. A fresh packet arriving after the simulated backend has
+        // drained proves that the single catch-up episode can resume.
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(35, 16, 1'000'000ULL + 15ULL * 21'333ULL));
+        if (!waitFor([&core]() {
+                const auto stats = core.stats();
+                return stats.audioCatchupCount != 0 &&
+                    stats.audioDelivered != 0;
+            }, std::chrono::seconds(3))) {
+            core.stop();
+            return fail("clocked audio WouldBlock must trigger bounded catch-up");
+        }
+        const auto catchupStats = core.stats();
+        if (catchupStats.audioCatchupCount != 1 ||
+            catchupStats.audioCatchupDroppedAu == 0 ||
+            catchupStats.audioCoreQueueMs > 300) {
+            std::cerr << "audio catch-up stats: count="
+                      << catchupStats.audioCatchupCount
+                      << " dropped=" << catchupStats.audioCatchupDroppedAu
+                      << " coreMs=" << catchupStats.audioCoreQueueMs
+                      << " delivered=" << catchupStats.audioDelivered << '\n';
+            core.stop();
+            return fail("audio catch-up must be single-episode and account for stale AUs");
+        }
+        core.stop();
+    }
+
+    // A Gst sink can accept every AU while its playback clock is still at the
+    // playout lead. MediaCore must not turn that asynchronous branch state into
+    // an audio catch-up: the Gst audio feeder owns its queue-age/PLL policy.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> submissions{0};
+        MediaCoreTestHooks hooks;
+        hooks.schedulingModeOverride = nearcast::media::SchedulingMode::BackendClock;
+        hooks.submitAudio = [&submissions](
+                                const nearcast::media::EncodedMediaChunk& chunk) {
+            ++submissions;
+            (void)chunk;
+            return nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        if (!core.start(renderOptions, recoveryOptions())) {
+            return fail("MediaCore should start for accepted audio backlog test");
+        }
+        core.openStream(audioDescriptor(36));
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(36, 1, 1'000'000ULL));
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 1; })) {
+            core.stop();
+            return fail("accepted audio backlog test should establish playback");
+        }
+
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(36, 2, 1'700'000ULL));
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 2; })) {
+            core.stop();
+            return fail("accepted audio must not wait for the sink playback cursor");
+        }
+        if (submissions.load() != 2 || core.stats().audioCatchupCount != 0) {
+            core.stop();
+            return fail("accepted audio must not trigger MediaCore catch-up");
+        }
+
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(36, 3, 1'721'333ULL));
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 3; }) ||
+            submissions.load() != 3) {
+            core.stop();
+            return fail("audio must continue independently of playback-cursor state");
+        }
+        if (core.stats().audioCatchupCount != 0) {
+            core.stop();
+            return fail("audio catch-up must remain branch-local");
+        }
+        core.stop();
+    }
+
     {
         MediaCore core;
         std::mutex deliveredMutex;
@@ -328,7 +525,7 @@ int main()
         }
         core.openStream(videoDescriptor(11));
         const auto config = videoConfigChunk(11, 1, 0);
-        const auto idr = videoChunk(11, 3, 600'000, true);
+        const auto idr = bareIdrChunk(11, 3, 600'000);
         core.pushFrame(nearcast::media::EncodedMediaKind::Video, config);
         core.pushFrame(nearcast::media::EncodedMediaKind::Video,
                        videoChunk(11, 2, 100'000, false));
@@ -388,29 +585,17 @@ int main()
                        sizedVideoChunk(12, 3, 400'000, true, 60));
         core.pushFrame(nearcast::media::EncodedMediaKind::Video,
                        sizedVideoChunk(12, 4, 600'000, false, 60));
-        if (!waitFor([&requests]() { return requests.load() == 1; })) {
-            core.stop();
-            return fail("over-budget IDR suffix should request one replacement IDR");
-        }
-        const auto hard = core.stats();
-        if (requestRecoveryId.load() != 1 || hard.recoveryRequests != 1 ||
-            hard.currentVideoQueueBytes != 0 ||
-            hard.recoveryState != VideoRecoveryState::AwaitingIdrHard ||
-            hard.catchUps != 0) {
-            core.stop();
-            return fail("memory hard-limit recovery must remain one bounded incident");
-        }
-        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
-                       sizedVideoChunk(12, 5, 700'000, true, 60));
         if (!waitFor([&core]() { return core.stats().recoveries == 1; })) {
             core.stop();
-            return fail("replacement IDR should finish memory-escalated incident");
+            return fail("retained safe IDR should finish memory-escalated incident");
         }
         const auto recovered = core.stats();
-        if (requests.load() != 1 || recoveryCalls.load() != 1 ||
-            recovered.videoResyncs != 1 || recovered.decoderFlushRecoveries != 1) {
+        if (requests.load() != 0 || requestRecoveryId.load() != 0 ||
+            recovered.recoveryRequests != 0 || recoveryCalls.load() != 1 ||
+            recovered.videoResyncs != 1 || recovered.decoderFlushRecoveries != 1 ||
+            recovered.catchUps != 0) {
             core.stop();
-            return fail("memory-escalated incident must flush, request and resync once");
+            return fail("memory hard-limit must retain and resync the queued safe IDR");
         }
         core.stop();
     }
@@ -505,7 +690,10 @@ int main()
         const auto pushMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - pushStart).count();
         const auto queued = core.stats();
-        if (pushMs >= 100 || queued.currentAudioIngressFrames > 16 ||
+        // The audio ingress budget is one second so a HID burst can bridge
+        // the observed 0.6--0.7 s quiet interval without dropping good AAC.
+        // At 48 kHz/1024 samples that is at most about 47 retained packets.
+        if (pushMs >= 100 || queued.currentAudioIngressFrames > 48 ||
             queued.currentAudioIngressBytes > 2ULL * 1024ULL * 1024ULL ||
             queued.audioIngressDrops == 0) {
             slowAudioGate.release();
@@ -522,10 +710,12 @@ int main()
                            sequence == 1));
         }
         std::this_thread::sleep_until(audioBlockedAt + std::chrono::milliseconds(2500));
-        if (videoDeliveries.load() < 63) {
+        const auto burstStats = core.stats();
+        if (videoDeliveries.load() < 63 ||
+            burstStats.videoTimestampDiscontinuities != 0) {
             slowAudioGate.release();
             core.stop();
-            return fail("video worker must sustain at least 25fps during a 2.5s audio sink block");
+            return fail("a valid multi-second video burst must sustain 25fps without a timestamp reset");
         }
 
         slowAudioGate.release();
@@ -606,6 +796,80 @@ int main()
         core.stop();
     }
 
+    // Keep ingress clock phase, actual playout phase, and queued audio media
+    // distinct. Positive playout A/V means the presented video cursor leads
+    // the audio sample-clock cursor; an unavailable Presented correlation
+    // must remain invalid instead of appearing as a zero delta.
+    {
+        MediaCore core;
+        std::atomic<bool> presentedValid{false};
+        MediaCoreTestHooks hooks;
+        hooks.deliverVideo = [](const nearcast::media::EncodedMediaChunk&) {
+            return true;
+        };
+        hooks.deliverAudio = [](const nearcast::media::EncodedMediaChunk&) {};
+        hooks.audioPlaybackClockStats = []() {
+            nearcast::media::AudioPlaybackClockStats clock;
+            clock.valid = true;
+            clock.anchorValid = true;
+            clock.anchorCursorUs = 1'000'000ULL;
+            clock.playedFramesEstimate = 4'800;
+            clock.sampleRate = 48'000;
+            return clock;
+        };
+        hooks.presentedVideoSourceTimestampUs = [&presentedValid]()
+            -> std::optional<std::uint64_t> {
+            return presentedValid.load()
+                ? std::optional<std::uint64_t>{1'120'000ULL}
+                : std::nullopt;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        options.flowMode = MediaCoreFlowMode::Off;
+        if (!core.start(renderOptions, options)) {
+            return fail("MediaCore should start for A/V playout diagnostics test");
+        }
+        core.openStream(audioDescriptor(10));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       audioChunk(10, 1, 1'300'000ULL));
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 1; })) {
+            core.stop();
+            return fail("audio should establish the playout diagnostic clock");
+        }
+        if (core.stats().hasPlayoutAvDelta) {
+            core.stop();
+            return fail("missing Presented correlation must not report zero playout A/V");
+        }
+
+        presentedValid.store(true);
+        core.openStream(videoDescriptor(10));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(10, 1, 1'250'000ULL, true));
+        if (!waitFor([&core]() { return core.stats().videoDelivered == 1; })) {
+            core.stop();
+            return fail("video should reach the playout diagnostics test backend");
+        }
+        const auto diagnostics = core.stats();
+        if (!diagnostics.hasInputAvDelta ||
+            diagnostics.inputAvDeltaUs != -50'000) {
+            core.stop();
+            return fail("input A/V must use the latest device sampling cursors");
+        }
+        if (!diagnostics.hasPlayoutAvDelta ||
+            diagnostics.playoutAvDeltaUs != 20'000) {
+            core.stop();
+            return fail("playout A/V must compare Presented video with audio sample clock");
+        }
+        if (!diagnostics.hasAudioBuffered || diagnostics.audioBufferedMs != 200) {
+            core.stop();
+            return fail("audio buffered media must compare ingress with playback cursor");
+        }
+        core.stop();
+    }
+
     {
         MediaCore core;
         BlockingGate resetDeliveryGate;
@@ -663,6 +927,84 @@ int main()
             })) {
             core.stop();
             return fail("audio playback clock should recover after the reset packet is written");
+        }
+        core.stop();
+    }
+
+    // Sequence/timestamp analysis can discover a device-clock boundary even
+    // when the incoming packet did not carry an explicit flag.  The exact
+    // packet submitted after ResetAudio must carry DISCONT so a BackendClock
+    // renderer can distinguish a local branch reset from an invalid shared
+    // source-time mapping.
+    {
+        MediaCore core;
+        std::mutex submittedMutex;
+        std::vector<nearcast::media::EncodedMediaChunkFlag> submittedFlags;
+        MediaCoreTestHooks hooks;
+        hooks.submitAudio = [&submittedMutex, &submittedFlags](
+                                const nearcast::media::EncodedMediaChunk& chunk) {
+            std::lock_guard<std::mutex> lock(submittedMutex);
+            submittedFlags.push_back(chunk.flags);
+            return nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        if (!core.start(renderOptions, options)) {
+            return fail("MediaCore should start for implicit audio discontinuity propagation test");
+        }
+        core.openStream(audioDescriptor(33));
+        auto first = audioChunk(33, 1, 1'000'000ULL);
+        first.sourceTimestampUs = first.cursor;
+        first.sourceTimestampValid = true;
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       first);
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 1; })) {
+            core.stop();
+            return fail("baseline audio packet should reach the backend");
+        }
+        // Continuous sequence plus a large device timestamp change produces
+        // CursorMismatch without relying on an incoming DISCONT flag.
+        auto mismatch = audioChunk(33, 2, 9'000'000ULL);
+        mismatch.sourceTimestampUs = mismatch.cursor;
+        mismatch.sourceTimestampValid = true;
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       mismatch);
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 2; })) {
+            core.stop();
+            return fail("cursor-mismatch audio packet should reach the backend");
+        }
+        // After the mismatch re-anchor, skip one packet while keeping the
+        // source timestamp plausible to exercise SequenceGap independently.
+        auto sequenceGap = audioChunk(33, 4, 9'042'666ULL);
+        sequenceGap.sourceTimestampUs = sequenceGap.cursor;
+        sequenceGap.sourceTimestampValid = true;
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       sequenceGap);
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 3; })) {
+            core.stop();
+            return fail("implicit audio discontinuity packets should reach the backend");
+        }
+        const auto stats = core.stats();
+        bool mismatchMarked = false;
+        bool sequenceGapMarked = false;
+        {
+            std::lock_guard<std::mutex> lock(submittedMutex);
+            if (submittedFlags.size() == 3) {
+                mismatchMarked = nearcast::media::hasFlag(
+                    submittedFlags[1],
+                    nearcast::media::EncodedMediaChunkFlag::Discontinuity);
+                sequenceGapMarked = nearcast::media::hasFlag(
+                    submittedFlags[2],
+                    nearcast::media::EncodedMediaChunkFlag::Discontinuity);
+            }
+        }
+        if (stats.audioTimelineResets != 2 || !mismatchMarked ||
+            !sequenceGapMarked) {
+            core.stop();
+            return fail("CursorMismatch and SequenceGap resets must propagate DISCONT");
         }
         core.stop();
     }
@@ -1081,7 +1423,7 @@ int main()
         core.pushFrame(nearcast::media::EncodedMediaKind::Video,
                        videoChunk(23, 5, 600'000, false));
         core.pushFrame(nearcast::media::EncodedMediaKind::Video,
-                       videoChunk(23, 6, 700'000, true));
+                       bareIdrChunk(23, 6, 700'000));
         if (!waitFor([&core]() { return core.stats().recoveries == 1; })) {
             core.stop();
             return fail("split SPS/PPS stream should recover on the next IDR");
@@ -1089,7 +1431,7 @@ int main()
         {
             std::lock_guard<std::mutex> lock(deliveredMutex);
             const auto expectedPrefix = sps.data.size() + pps.data.size();
-            if (delivered.data.size() != expectedPrefix + videoChunk(23, 6, 700'000, true).data.size() ||
+            if (delivered.data.size() != expectedPrefix + bareIdrChunk(23, 6, 700'000).data.size() ||
                 !std::equal(sps.data.begin(), sps.data.end(), delivered.data.begin()) ||
                 !std::equal(pps.data.begin(), pps.data.end(),
                              delivered.data.begin() + static_cast<std::ptrdiff_t>(sps.data.size()))) {
@@ -1260,6 +1602,549 @@ int main()
         if (hookDeliveries.load() != 2 || stats.audioPlaybackMediaUs != 9'000'000ULL) {
             core.stop();
             return fail("stale audio completion must not restore the old playback anchor");
+        }
+        core.stop();
+    }
+
+    // A delayed Close for an old generation must not terminate a replacement
+    // which reused the same stream id. The full key is the lifecycle fence;
+    // this also covers the interval before the replacement's first AU has
+    // established MediaCore's sequence key.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> videoDeliveries{0};
+        std::atomic<std::uint64_t> audioDeliveries{0};
+        MediaCoreTestHooks hooks;
+        hooks.deliverVideo = [&videoDeliveries](
+                                 const nearcast::media::EncodedMediaChunk&) {
+            ++videoDeliveries;
+            return true;
+        };
+        hooks.deliverAudio = [&audioDeliveries](
+                                 const nearcast::media::EncodedMediaChunk&) {
+            ++audioDeliveries;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        options.flowMode = MediaCoreFlowMode::Off;
+        if (!core.start(renderOptions, options)) {
+            return fail("MediaCore should start for generation-close fence test");
+        }
+
+        core.openStream(videoDescriptor(30));
+        core.openStream(videoDescriptor(31));
+        core.closeStream(
+            nearcast::media::EncodedMediaKind::Video, videoDescriptor(30).key);
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(31, 1, 1'000'000ULL, true));
+        if (!waitFor([&videoDeliveries]() { return videoDeliveries.load() == 1; })) {
+            core.stop();
+            return fail("old video generation Close must not stop its replacement");
+        }
+
+        core.openStream(audioDescriptor(30));
+        core.openStream(audioDescriptor(31));
+        core.closeStream(
+            nearcast::media::EncodedMediaKind::Audio, audioDescriptor(30).key);
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio,
+                       audioChunk(31, 1, 1'000'000ULL));
+        if (!waitFor([&audioDeliveries]() { return audioDeliveries.load() == 1; })) {
+            core.stop();
+            return fail("old audio generation Close must not stop its replacement");
+        }
+        core.stop();
+    }
+
+    // A Presented event can already have left Gst's dispatcher while a new
+    // generation opens. The HWND visibility fence must compare the event's
+    // complete key, not only a boolean "presentation enabled" latch.
+    {
+        const auto active = videoDescriptor(32).key;
+        const auto old = videoDescriptor(31).key;
+        if (nearcast::media::backendPresentationEventMatches(true, active, old)) {
+            return fail("late Presented from an old generation must be rejected");
+        }
+        if (!nearcast::media::backendPresentationEventMatches(true, active, active)) {
+            return fail("Presented from the active generation should be accepted");
+        }
+        if (nearcast::media::backendPresentationEventMatches(false, active, active)) {
+            return fail("hidden Gst window must reject Presented until the next Open");
+        }
+
+        const auto firstEpoch = nearcast::media::allocateRenderPipelineEpoch();
+        const auto secondEpoch = nearcast::media::allocateRenderPipelineEpoch();
+        if (firstEpoch == 0 || secondEpoch <= firstEpoch) {
+            return fail("render pipeline epochs must be non-zero and process-monotonic");
+        }
+        nearcast::media::BackendEvent event;
+        event.pipelineEpoch = secondEpoch;
+        if (!nearcast::media::backendEventEpochMatches(secondEpoch, event) ||
+            nearcast::media::backendEventEpochMatches(firstEpoch, event) ||
+            nearcast::media::backendEventEpochMatches(0, event)) {
+            return fail("backend events must be fenced by the active pipeline epoch");
+        }
+    }
+
+    // Queue-head residence time is a wall-clock metric.  It must continue to
+    // grow even when a single queued AU is still in the future (frontLate=0)
+    // and therefore has no media cursor span to another AU.
+    {
+        MediaCore core;
+        BlockingGate videoGate;
+        std::atomic<std::uint64_t> deliveries{0};
+        MediaCoreTestHooks hooks;
+        hooks.deliverVideo = [&videoGate, &deliveries](
+                                 const nearcast::media::EncodedMediaChunk&) {
+            if (++deliveries == 1) {
+                videoGate.enterAndWait();
+            }
+            return true;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        options.flowMode = MediaCoreFlowMode::Off;
+        options.maxQueueLatencyMs = 0;
+        if (!core.start(nullRendererOptions(), options)) {
+            return fail("MediaCore should start for front queue age test");
+        }
+        core.openStream(videoDescriptor(28));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(28, 1, 0, true));
+        if (!videoGate.waitUntilEntered()) {
+            videoGate.release();
+            core.stop();
+            return fail("front queue age test should block the first delivery");
+        }
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(28, 2, 1'000'000, false));
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        const auto stats = core.stats();
+        if (stats.currentVideoQueueFrames != 1 || stats.frontQueueAgeMs < 15 ||
+            stats.frontLateMs != 0 || stats.queueSpanMs != 0) {
+            videoGate.release();
+            core.stop();
+            return fail("frontQueueAge must remain independent from frontLate and queueSpan");
+        }
+        videoGate.release();
+        core.stop();
+    }
+
+    // Backend flow-control/lifecycle results are not decoder failures.  They
+    // may drop a dequeued AU, but they must not create a hard-IDR incident.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> submissions{0};
+        MediaCoreTestHooks hooks;
+        hooks.submitVideo = [&submissions](const nearcast::media::EncodedMediaChunk&) {
+            switch (++submissions) {
+            case 1:
+                return nearcast::media::SubmitResult::WouldBlock;
+            case 2:
+                return nearcast::media::SubmitResult::Submitted;
+            case 3:
+                return nearcast::media::SubmitResult::Stale;
+            default:
+                return nearcast::media::SubmitResult::Stopped;
+            }
+        };
+        core.setTestHooks(std::move(hooks));
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        options.flowMode = MediaCoreFlowMode::Off;
+        options.maxQueueLatencyMs = 0;
+        if (!core.start(nullRendererOptions(), options)) {
+            return fail("MediaCore should start for typed submit result test");
+        }
+        core.openStream(videoDescriptor(29));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(29, 1, 0, true));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(29, 2, 33'333, false));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(29, 3, 66'666, false));
+        if (!waitFor([&submissions]() { return submissions.load() == 4; })) {
+            core.stop();
+            return fail("typed submit result test should retry and submit all AUs");
+        }
+        const auto stats = core.stats();
+        if (stats.recoveryRequests != 0 || stats.recoveries != 0 ||
+            stats.recoveryState != VideoRecoveryState::Stable ||
+            stats.videoQueueDropped != 1 || stats.videoDelivered != 2) {
+            core.stop();
+            return fail("WouldBlock/Stale/Stopped must not trigger decoder hard recovery");
+        }
+        core.stop();
+    }
+
+    // A recovery IDR may be accepted by MediaCore while the backend ingress
+    // queue is temporarily full.  Repeated WouldBlock results must retry that
+    // exact AU in Switching; they must not put the worker back into
+    // AwaitingIdrHard and resync/log the same cursor over and over.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> submissions{0};
+        std::atomic<std::uint64_t> recoveryCalls{0};
+        MediaCoreTestHooks hooks;
+        hooks.recoverVideoDecoder = [&recoveryCalls](std::string_view) {
+            ++recoveryCalls;
+            return nearcast::media::VideoDecoderRecoveryResult::Flushed;
+        };
+        hooks.submitVideo = [&submissions](
+                                const nearcast::media::EncodedMediaChunk&) {
+            // Include enough failures to cover several worker iterations, not
+            // just one transient retry.
+            return ++submissions <= 8
+                ? nearcast::media::SubmitResult::WouldBlock
+                : nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        options.catchUpRecoveryBufferMs = 0;
+        if (!core.start(nullRendererOptions(), options)) {
+            return fail("MediaCore should start for repeated video WouldBlock test");
+        }
+        core.openStream(videoDescriptor(30));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(30, 1, 0, true));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(30, 2, 100'000, false));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(30, 3, 600'000, true));
+        core.requestCatchUp("repeated-would-block-idr");
+        if (!waitFor([&core]() { return core.stats().recoveries == 1; })) {
+            core.stop();
+            return fail("recovery IDR should eventually submit after backpressure clears");
+        }
+        const auto stats = core.stats();
+        if (submissions.load() < 9 || recoveryCalls.load() != 1 ||
+            stats.videoResyncs != 1 || stats.recoveries != 1 ||
+            stats.recoveryState != VideoRecoveryState::Cooldown) {
+            core.stop();
+            return fail("repeated WouldBlock must not restart the same IDR recovery");
+        }
+        core.stop();
+    }
+
+    // Audio backpressure is a delivery outcome, not a decoder failure.  The
+    // worker must retry the same packet after WouldBlock without re-running
+    // the sequence/timestamp timeline accounting.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> submissions{0};
+        MediaCoreTestHooks hooks;
+        hooks.submitAudio = [&submissions](const nearcast::media::EncodedMediaChunk&) {
+            return ++submissions == 1
+                ? nearcast::media::SubmitResult::WouldBlock
+                : nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        options.flowMode = MediaCoreFlowMode::Off;
+        options.maxQueueLatencyMs = 0;
+        if (!core.start(renderOptions, options)) {
+            return fail("MediaCore should start for audio backpressure test");
+        }
+        core.openStream(audioDescriptor(32));
+        auto packet = audioChunk(32, 1, 1'000'000ULL);
+        packet.sourceTimestampUs = 1'000'000ULL;
+        packet.sourceTimestampValid = true;
+        core.pushFrame(nearcast::media::EncodedMediaKind::Audio, packet);
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 1; }) ||
+            submissions.load() != 2 || core.stats().audioSequenceDrops != 0) {
+            core.stop();
+            return fail("audio WouldBlock must retry once without timeline duplication");
+        }
+        core.stop();
+    }
+
+    // A backend boundary can arrive while an audio AU is already inside the
+    // renderer call.  The old AU must not be counted as delivered after the
+    // boundary invalidates its lifecycle/boundary fence.
+    {
+        MediaCore core;
+        BlockingGate submitGate;
+        std::atomic<std::uint64_t> submissions{0};
+        MediaCoreTestHooks hooks;
+        hooks.schedulingModeOverride = nearcast::media::SchedulingMode::BackendClock;
+        hooks.submitAudio = [&submitGate, &submissions](
+                                const nearcast::media::EncodedMediaChunk&) {
+            if (submissions.fetch_add(1) == 0) {
+                submitGate.enterAndWait();
+            }
+            return nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        if (!core.start(renderOptions, recoveryOptions())) {
+            return fail("MediaCore should start for audio boundary fence test");
+        }
+        core.openStream(audioDescriptor(37));
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(37, 1, 1'000'000ULL));
+        if (!submitGate.waitUntilEntered()) {
+            submitGate.release();
+            core.stop();
+            return fail("audio boundary fence test should enter renderer submit");
+        }
+        core.beginBackendBoundary(1, "test-boundary", 1'000'000ULL);
+        submitGate.release();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (core.stats().audioDelivered != 0) {
+            core.stop();
+            return fail("an audio AU crossing a backend boundary must be stale");
+        }
+        core.stop();
+    }
+
+    // A seq+1 resume after NT10 source silence may carry a large cursor jump,
+    // but that jump is not media already buffered in MediaCore.  The Gst
+    // ingress budget must use host age so two fresh resumed AUs are retained.
+    {
+        MediaCore core;
+        BlockingGate submitGate;
+        std::atomic<std::uint64_t> submissions{0};
+        MediaCoreTestHooks hooks;
+        hooks.schedulingModeOverride = nearcast::media::SchedulingMode::BackendClock;
+        hooks.submitAudio = [&submitGate, &submissions](
+                                const nearcast::media::EncodedMediaChunk&) {
+            if (submissions.fetch_add(1) == 0) {
+                submitGate.enterAndWait();
+            }
+            return nearcast::media::SubmitResult::Submitted;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto renderOptions = nullRendererOptions();
+        renderOptions.enableAudio = true;
+        if (!core.start(renderOptions, recoveryOptions())) {
+            return fail("MediaCore should start for source-silence queue test");
+        }
+        core.openStream(audioDescriptor(38));
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(38, 1, 1'000'000ULL));
+        if (!submitGate.waitUntilEntered()) {
+            submitGate.release();
+            core.stop();
+            return fail("source-silence queue test should block first submit");
+        }
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(38, 2, 3'000'000ULL));
+        core.pushFrame(
+            nearcast::media::EncodedMediaKind::Audio,
+            audioChunk(38, 3, 3'021'333ULL));
+        if (core.stats().audioIngressDrops != 0) {
+            submitGate.release();
+            core.stop();
+            return fail("source silence cursor jump must not trim fresh Gst ingress");
+        }
+        submitGate.release();
+        if (!waitFor([&core]() { return core.stats().audioDelivered == 3; })) {
+            core.stop();
+            return fail("source-silence resumed audio should drain all fresh AUs");
+        }
+        core.stop();
+    }
+
+    // Encoded QoS late drops are likewise accounting outcomes.  In
+    // particular, dropping a non-key AU because its mapped presentation time
+    // has expired must not be promoted to a decoder hard-recovery incident.
+    {
+        MediaCore core;
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        options.flowMode = MediaCoreFlowMode::Off;
+        options.lateDropMs = 1;
+        options.lateKeyframeRebaseMaxMs = 0;
+        if (!core.start(nullRendererOptions(), options)) {
+            return fail("MediaCore should start for late-drop recovery test");
+        }
+        core.openStream(videoDescriptor(31));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(31, 1, 0, true));
+        if (!waitFor([&core]() { return core.stats().videoDelivered >= 1; })) {
+            core.stop();
+            return fail("late-drop test should deliver its initial IDR");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(31, 2, 1'000, false));
+        if (!waitFor([&core]() { return core.stats().videoLateDropped >= 1; })) {
+            core.stop();
+            return fail("late-drop test should record a QoS drop");
+        }
+        const auto stats = core.stats();
+        if (stats.recoveryRequests != 0 || stats.recoveries != 0 ||
+            stats.recoveryState != VideoRecoveryState::Stable) {
+            core.stop();
+            return fail("QoS late drop must not trigger hard decoder recovery");
+        }
+        core.stop();
+    }
+
+    // A continuous packet sequence can still carry a discontinuous device
+    // sampling clock.  Do not flush on the ordinary P frame that reveals the
+    // jump; wait for a verified IDR and attach DISCONT to that exact AU.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> recoveryCalls{0};
+        std::atomic<std::uint64_t> requests{0};
+        std::atomic<std::uint64_t> deliveries{0};
+        std::mutex deliveredMutex;
+        std::vector<nearcast::media::EncodedMediaChunk> delivered;
+        MediaCoreTestHooks hooks;
+        hooks.recoverVideoDecoder = [&recoveryCalls](std::string_view) {
+            ++recoveryCalls;
+            return nearcast::media::VideoDecoderRecoveryResult::Flushed;
+        };
+        hooks.deliverVideo = [&deliveries, &deliveredMutex, &delivered](
+                                 const nearcast::media::EncodedMediaChunk& chunk) {
+            {
+                std::lock_guard<std::mutex> lock(deliveredMutex);
+                delivered.push_back(chunk);
+            }
+            ++deliveries;
+            return true;
+        };
+        core.setTestHooks(std::move(hooks));
+        core.setVideoKeyFrameRequestHandler(
+            [&requests](const VideoKeyFrameRequest&) { ++requests; });
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        options.flowMode = MediaCoreFlowMode::Off;
+        options.maxQueueLatencyMs = 0;
+        if (!core.start(nullRendererOptions(), options)) {
+            return fail("MediaCore should start for implicit video timestamp jump test");
+        }
+        core.openStream(videoDescriptor(33));
+
+        auto initialIdr = videoChunk(33, 1, 1'000'000ULL, true);
+        initialIdr.sourceTimestampUs = initialIdr.cursor;
+        initialIdr.sourceTimestampValid = true;
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video, initialIdr);
+        if (!waitFor([&deliveries]() { return deliveries.load() == 1; })) {
+            core.stop();
+            return fail("timestamp jump test should deliver its initial safe IDR");
+        }
+
+        auto continuousP = videoChunk(33, 2, 1'040'000ULL, false);
+        continuousP.sourceTimestampUs = continuousP.cursor;
+        continuousP.sourceTimestampValid = true;
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video, continuousP);
+        if (!waitFor([&deliveries]() { return deliveries.load() == 2; })) {
+            core.stop();
+            return fail("ordinary timestamp progression should deliver its P frame");
+        }
+
+        auto jumpingP = videoChunk(33, 3, 10'000'000ULL, false);
+        jumpingP.sourceTimestampUs = jumpingP.cursor;
+        jumpingP.sourceTimestampValid = true;
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video, jumpingP);
+        if (!waitFor([&requests]() { return requests.load() == 1; })) {
+            core.stop();
+            return fail("implicit video timestamp jump should request a safe IDR");
+        }
+        const auto waiting = core.stats();
+        if (deliveries.load() != 2 || recoveryCalls.load() != 0 ||
+            waiting.videoTimestampDiscontinuities != 1 ||
+            waiting.recoveryState != VideoRecoveryState::AwaitingIdrHard) {
+            core.stop();
+            return fail("timestamp jump on a P frame must wait without flushing the decoder");
+        }
+
+        auto recoveryIdr = videoChunk(33, 4, 10'040'000ULL, true);
+        recoveryIdr.sourceTimestampUs = recoveryIdr.cursor;
+        recoveryIdr.sourceTimestampValid = true;
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video, recoveryIdr);
+        if (!waitFor([&core, &deliveries]() {
+                return core.stats().recoveries == 1 && deliveries.load() == 3;
+            })) {
+            core.stop();
+            return fail("safe IDR should complete timestamp-jump recovery");
+        }
+        {
+            std::lock_guard<std::mutex> lock(deliveredMutex);
+            if (delivered.size() != 3 ||
+                nearcast::media::hasFlag(
+                    delivered[1].flags,
+                    nearcast::media::EncodedMediaChunkFlag::Discontinuity) ||
+                delivered[2].cursor != recoveryIdr.cursor ||
+                !nearcast::media::hasFlag(
+                    delivered[2].flags,
+                    nearcast::media::EncodedMediaChunkFlag::Discontinuity)) {
+                core.stop();
+                return fail("only the selected safe IDR may carry implicit video DISCONT");
+            }
+        }
+        if (recoveryCalls.load() != 1 || requests.load() != 1 ||
+            core.stats().videoTimestampDiscontinuities != 1) {
+            core.stop();
+            return fail("one timestamp jump must remain one bounded recovery incident");
+        }
+        core.stop();
+    }
+
+    // A producer KeyFrame flag is advisory.  Recovery may switch only to a
+    // complete AU containing a real type-5 NAL with same-generation SPS/PPS.
+    {
+        MediaCore core;
+        BlockingGate firstDeliveryGate;
+        std::atomic<std::uint64_t> deliveries{0};
+        std::atomic<std::uint64_t> requests{0};
+        MediaCoreTestHooks hooks;
+        hooks.deliverVideo = [&firstDeliveryGate, &deliveries](
+                                 const nearcast::media::EncodedMediaChunk&) {
+            if (++deliveries == 1) {
+                firstDeliveryGate.enterAndWait();
+            }
+            return true;
+        };
+        core.setTestHooks(std::move(hooks));
+        core.setVideoKeyFrameRequestHandler(
+            [&requests](const VideoKeyFrameRequest&) { ++requests; });
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        if (!core.start(nullRendererOptions(), options)) {
+            return fail("MediaCore should start for safe-IDR flag test");
+        }
+        core.openStream(videoDescriptor(30));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(30, 1, 0, true));
+        if (!firstDeliveryGate.waitUntilEntered()) {
+            firstDeliveryGate.release();
+            core.stop();
+            return fail("safe-IDR test should block the first delivery");
+        }
+        auto flaggedNonIdr = videoChunk(30, 2, 600'000, false);
+        flaggedNonIdr.flags |= nearcast::media::EncodedMediaChunkFlag::KeyFrame;
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video, flaggedNonIdr);
+        core.requestCatchUp("test-flag-is-not-idr");
+        firstDeliveryGate.release();
+        if (!waitFor([&requests]() { return requests.load() == 1; })) {
+            core.stop();
+            return fail("flag-only keyframe must request a real safe IDR");
+        }
+        const auto waiting = core.stats();
+        if (waiting.catchUps != 0 ||
+            waiting.recoveryState != VideoRecoveryState::AwaitingIdrHard) {
+            core.stop();
+            return fail("flag-only keyframe must not be selected as recovery IDR");
+        }
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       videoChunk(30, 3, 700'000, true));
+        if (!waitFor([&core]() { return core.stats().recoveries == 1; })) {
+            core.stop();
+            return fail("verified safe IDR should finish the existing incident");
         }
         core.stop();
     }

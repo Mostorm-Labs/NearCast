@@ -14,7 +14,13 @@ struct UxPlayRuntimeOptions {
     std::string videoSink;
     std::uint16_t websocketPort = 0;
     bool enableAudio = true;
+    // Initial runtime preference. Session-to-session persistence is owned by
+    // AirPlayReceiverHost and the embedded UxPlay state.
     bool startMuted = true;
+    // UxPlay normally preserves the last video frame while it resets a client
+    // connection.  Product mode must not leave a stale fullscreen frame after
+    // the sender changes Wi-Fi or otherwise disappears without TEARDOWN.
+    bool closeFrozenVideoOnNetworkReset = true;
     bool debug = false;
     bool tracePackets = false;
     LogCallback logCallback = nullptr;

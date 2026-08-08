@@ -48,6 +48,15 @@ public:
     void ReleaseMediaPayloadDrainBarrierForTest();
     bool QueueAutoKeyFrameRequestForTest(VideoKeyFrameRequest request);
     void RecordDeviceEventForTest(std::string kind, std::string reason);
+#ifdef NEARCAST_MEDIA_CORE_TESTING
+    bool RequestRendererBackendFatalForTest();
+    // Expose only the descriptor-mapping contract to unit tests.  The
+    // production conversion remains private and this seam does not add an
+    // AXTP/wire field or change the public product ABI in normal builds.
+    nearcast::media::EncodedMediaDescriptor MakeEncodedMediaDescriptorForTest(
+        const AxentMediaPayload& payload,
+        const axent::MediaStreamDescriptor& lifecycleDescriptor) const;
+#endif
 
     HRESULT Initialize(const HidAppOptions& options) override;
     void SetSourceCoordinator(CastSourceCoordinator* coordinator) override;
@@ -91,6 +100,10 @@ private:
         bool automatic = false;
         std::chrono::steady_clock::time_point queuedAt;
         std::chrono::steady_clock::time_point expiresAt;
+        // Lifecycle-opened requests are generation bootstrap work. They may
+        // bypass the ordinary recovery backoff once product arbitration is
+        // available, but still use the same async/fence machinery.
+        bool lifecycle = false;
     };
     struct InFlightKeyFrameRequest {
         PendingKeyFrameRequest request;
@@ -133,6 +146,22 @@ private:
         std::string sessionId;
         std::string deviceId;
         std::chrono::steady_clock::time_point arrivalTime;
+    };
+    // Product-level handoff state. This deliberately lives above MediaCore
+    // and the Gst renderers: a branch reset must never decide whether an
+    // AirPlay source may be preempted, and the handoff worker must not touch
+    // Gst objects.
+    enum class HandoffState {
+        Stable,
+        PreemptingAirPlay,
+        DrainingOldEpoch,
+        HandoffReady,
+        WaitingBoundary,
+        ResettingBranches,
+        WaitingIDR,
+        WaitingAudio,
+        Active,
+        Failed,
     };
 
     void NotifyStatusChanged(StatusChangedCallback callback) const;
@@ -181,6 +210,7 @@ private:
     void ArmProductStopLatchLocked(std::string_view reason);
     void ClearProductStopLatchLocked(std::string_view reason);
     bool HandleRendererRequests();
+    void RestartMediaPathAfterRendererFatal(std::string_view reason);
     void CloseProductCastingSession(std::string_view reason, bool armLatch);
     bool HandleHotplugRequests();
     void RequestHotplugDisconnectLocked(std::string_view reason);
@@ -195,6 +225,8 @@ private:
     void WaitAtMediaPayloadDrainBarrierForTest();
     void DrainPendingMediaPayloads();
     bool AuthorizeMediaPayload(const AxentMediaPayload& payload);
+    void ReapFinishedHandoffThread();
+    static const char* HandoffStateName(HandoffState state);
     MediaPayloadPushResult PushMediaPayload(
         const AxentMediaPayload& payload,
         const std::shared_ptr<MediaLifecycleGate>& expectedGate);
@@ -264,7 +296,13 @@ private:
     std::optional<axent::AxentHostOptions> hostOptionsOverride_;
     std::optional<axent::AxentHostOptions> activeHostOptions_;
     HidAppOptions options_;
+    // A playback-time Gst fatal ends only the current physical session.  The
+    // replacement session reuses options_.renderBackend, so an explicit Gst
+    // selection is retried and can fall back only through fresh startup.
     std::shared_ptr<MediaCore> mediaCore_;
+    // Keep HID mute state separate from AirPlay. Product teardown mutes the
+    // HID renderer, so a later HID generation must restore this state.
+    bool hidMuteState_ = false;
     std::shared_ptr<axent::MediaConsumer> mediaConsumer_;
     axent::MediaSubscriptionPtr mediaSubscription_;
     axent::MediaStreamSubscriptionPtr mediaLifecycleSubscription_;
@@ -283,6 +321,14 @@ private:
     std::uint64_t pendingMediaPayloadDrops_ = 0;
     bool pendingMediaPayloadDiscontinuity_ = false;
     bool pendingMediaPayloadBlockedOnLifecycle_ = false;
+    // Armed only after HID wins arbitration from an active AirPlay session.
+    // Audio callbacks are serialized behind that arbitration call; this
+    // cursor fence prevents replaying the accumulated historical AAC tail.
+    bool audioResumeTrimActive_ = false;
+    std::uint64_t audioResumeCutoffCursorUs_ = 0;
+    std::string audioResumeSessionId_;
+    std::uint64_t audioResumeTrimDrops_ = 0;
+    std::chrono::steady_clock::time_point audioResumeTrimReleaseAt_;
     bool mediaPayloadDrainBarrierArmedForTest_ = false;
     bool mediaPayloadDrainBarrierReachedForTest_ = false;
     bool mediaPayloadDrainBarrierReleasedForTest_ = false;
@@ -303,6 +349,42 @@ private:
     std::uint32_t openedAudioStreamId_ = 0;
     std::uint32_t coordinatedVideoStreamId_ = 0;
     std::uint32_t activatingVideoStreamId_ = 0;
+    // AirPlay preemption is deliberately kept off mediaDispatchMutex_. The
+    // worker owns only the coordinator call; it publishes the result through
+    // mutex_ and is joined during shutdown or before a later handoff.
+    std::thread handoffThread_;
+    // Keep the product epoch non-zero from the first media session. The Gst
+    // backend also starts at a non-zero epoch and advances its internal fence
+    // on every boundary, so a first handoff cannot accidentally reuse the
+    // epoch of buffers admitted during startup.
+    std::uint64_t handoffEpoch_ = 1;
+    bool handoffThreadFinished_ = true;
+    HandoffState handoffState_ = HandoffState::Stable;
+    std::chrono::steady_clock::time_point handoffStartedAt_{};
+    std::uint64_t handoffWaitMs_ = 0;
+    std::uint64_t handoffDroppedAudioAu_ = 0;
+    std::uint64_t handoffDroppedVideoAu_ = 0;
+    std::uint64_t handoffResetVideoEpoch_ = 0;
+    std::uint64_t handoffResetAudioEpoch_ = 0;
+    std::uint64_t handoffFirstVideoCursor_ = 0;
+    std::uint64_t handoffFirstAudioCursor_ = 0;
+    // Latest device media cursor observed while the old source is draining.
+    // The triggering video AU can be seconds older than this value when
+    // AirPlay teardown blocks; the boundary must anchor to the live cursor,
+    // not to that stale trigger.
+    std::uint64_t handoffLatestVideoCursor_ = 0;
+    std::uint64_t handoffBoundaryCursor_ = 0;
+    // Relaxed callback-side measurements.  These are diagnostics only and
+    // must never require the source mutex or formatting in the media path.
+    std::atomic<std::uint64_t> mediaDispatchLockWaitMs_{0};
+    std::atomic<std::uint64_t> mediaDispatchLockMaxWaitMs_{0};
+    // Video and audio become usable independently after a boundary. A source
+    // that temporarily emits no AAC must not keep video in a keyframe-only
+    // gate after its first safe IDR.
+    bool handoffVideoReady_ = false;
+    bool handoffAudioReady_ = false;
+    bool handoffReplayInProgress_ = false;
+    std::deque<AxentMediaPayload> handoffPendingVideo_;
     std::optional<axent::MediaStreamDescriptor> cachedVideoDescriptor_;
     std::optional<axent::MediaStreamDescriptor> cachedAudioDescriptor_;
     std::optional<axent::StreamKey> deliveredVideoStreamKey_;
@@ -325,6 +407,12 @@ private:
     bool replacementVideoGenerationPending_ = false;
     std::string replacementVideoGenerationReason_;
     std::optional<PendingKeyFrameRequest> pendingAutoKeyFrameRequest_;
+    // A lifecycle Opened can arrive before the device emits its first AU
+    // (notably after a hotplug or an AirPlay handoff). Keep one generation-
+    // scoped request pending until the product arbitration slot is free; do
+    // not make a keyframe while AirPlay is active, because that frame would be
+    // intentionally suppressed and the device may not send another one.
+    std::optional<VideoKeyFrameRequest> pendingLifecycleKeyFrameRequest_;
     std::optional<PendingKeyFrameRequest> submittingAutoKeyFrameRequest_;
     std::optional<InFlightKeyFrameRequest> inFlightAutoKeyFrameRequest_;
     std::uint64_t autoKeyFrameWakeGeneration_ = 0;

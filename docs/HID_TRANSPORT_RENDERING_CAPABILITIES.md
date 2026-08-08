@@ -7,7 +7,7 @@ stats overlay 的诊断口径。它的目标是让现场测试时能快速回答
 - 左上角 overlay 每个数值代表什么。
 - 数值异常到什么程度时，应该优先怀疑哪一层。
 
-最后检查日期：2026-06-29。
+最后检查日期：2026-08-01。
 
 ## 0. 现场结论表
 
@@ -96,12 +96,20 @@ NearCast 接收 AXTP media payload 中携带 stream cursor 的 video stream chun
 把源帧率硬编码成 25fps 或 30fps。MediaCore 会把第一帧 video cursor 映射到本地 clock，
 再按后续 cursor delta 调度投递。
 
+音频和视频帧都自带设备时钟在采样时刻生成的 `MediaFrame::timestamp_us`，NearCast 将它
+原样映射为内部 `sourceTimestampUs`。这不是 wire 上的第二个时间戳字段；MF 和 GStreamer
+backend 都以该设备时间作为媒体时间，旧来源没有该内部值时才兼容回退 cursor。音频和
+视频时间戳来自同一设备时钟，因此第一版
+Gst 适配不依赖 `MediaClockReport`，也不修改 AXTP wire、
+registry/spec 或设备固件。
+
 当前行为：
 
 - MediaCore 在队列限制内接收并排队所有 incoming video frames。
 - H.264 access unit 会被检查 SPS/PPS/IDR 和 keyframe 状态。
 - renderer 解码 H.264 access unit。
-- 实际 present 由 `maxVideoPresentFps` 限制，HID 默认是 `25`。
+- `maxVideoPresentFps` 非零时限制实际 present；首轮稳定性基线使用 `25`，产品默认 `0`
+  仍表示 uncapped。
 - present limiter 位于 decode 之后、present 之前。
 - limiter 使用解码输出 sample time，而不是旧的 input cursor 捕获值。
 - keyframe/IDR 会按 media cursor 跟踪，并允许通过 present limiter。
@@ -188,7 +196,7 @@ hiderr r/w/t/id 0/0/0/0
 | `key ms <last> / <max>` | keyframe 间隔，单位 ms。左边是最近间隔，右边是当前 renderer session 最大间隔。`waiting` 表示还没观测到完整间隔。 | 当前测试常见 500-2000ms。超过 3000-5000ms，尤其伴随 queue 增长或 waiting keyframe，是异常。 | sender IDR 太稀、keyframe request 未生效、stream interruption、encoder GOP config。 |
 | `max I <KB>KB` | 当前 renderer session 观测到的最大 keyframe 大小。 | 与分辨率/码率相关。HID 下持续超过约 512KB 要关注，接近或超过 1MB 可能造成 1024 report size 设备明显卡顿。 | 高码率、复杂画面 I-frame burst、HID/USB throughput、decoder/presenter spikes。 |
 | `queue <current>/<limit> max <max>` | MediaCore video queue 帧数。`current` 是当前深度，`limit` 是当前有效帧数 guard，`max` 是本次 MediaCore start 后观测到的最高深度。默认 `maxVideoFrames=0`，overlay 可显示自动派生 guard，例如 `auto(122)`；这个 guard 是内存/异常保护，不是主要延迟预算。 | current 应波动并回落。默认策略下优先看 `latency now/front/span` 是否接近 `maxQueueLatencyMs`。如果显式设置了 `--hid-max-video-frames`，长期超过显式 limit 的 50% 要关注，超过 80% 或 max 反复到 limit 是异常。 | 输入快于消费、decode/present 慢、render cap 过低、HID/report burst。 |
-| `latency now/front/span <now>/<front>/<span> ms` | MediaCore timing summary。`now=queueLatencyMs=max(frontLateMs, queueSpanMs)`；`front=frontLateMs`，最旧 queued frame 相对 MediaCore clock 迟到多久；`span=queueSpanMs`，队列中新旧帧的 media-time 跨度。 | 默认 `maxQueueLatencyMs=500`，`conservative` 和 `realtime` 都使用这个预算触发 catch-up；`front>0` 表示播放已迟到；`span` 增长但 `front=0` 表示还没迟到但已开始缓存延迟。 | MediaCore backlog、decode/render 跟不上、HID burst、render cap 太低、flow policy 太宽。 |
+| `latency now/age/front/span <now>/<age>/<front>/<span> ms` | MediaCore timing summary。`now=queueLatencyMs=max(frontLateMs, queueSpanMs)`；`age=frontQueueAgeMs`，表示队首 AU 的 wall-clock 驻留时间；`front=frontLateMs`，表示队首相对 MediaCore clock 迟到多久；`span=queueSpanMs`，表示队列中新旧帧的 media-time 跨度。三者互相独立。 | 默认 `maxQueueLatencyMs=500`，`conservative` 和 `realtime` 使用真实 `front` 迟到触发 catch-up；`age` 单调增大但 `front=0` 时通常表示输入突发、未来帧缓存或 worker/backend 阻塞；`span` 表示缓存覆盖范围。 | MediaCore backlog、decode/render 跟不上、HID burst、render cap 太低、flow policy 太宽。 |
 | `drop <queue>/<late> rs <resyncs>` | queue drop、late drop、H.264 resync 次数。queue drop 来自队列压力、catch-up 或 waiting-for-keyframe 清理；late drop 来自帧已明显迟到；`rs` 是围绕 keyframe 的时基/decoder reset。 | 稳态应为 `0/0 rs 0`。catch-up 压力恢复时少量增长可接受。持续增长是异常。 | 持续过载、queue limit 太小、late scheduling、keyframe 缺失、H.264 discontinuity、decoder reset pressure。 |
 | `catch <count> last <frames>` | MediaCore catch-up 次数，以及最近一次 catch-up 丢掉的帧数。catch-up 会跳到较新的 keyframe，避免延迟不可恢复。 | 稳态为 0 或只在压力时偶发。频繁增长说明反复超过 `maxQueueLatencyMs`，或 HID backlog 触发了额外 catch-up 请求。 | PC 性能不足、HID report backlog、sender 码率/分辨率过高、keyframe 太稀、flow policy 对当前硬件过激。 |
 | `slow <last>/<max> n <count>` | MediaCore 到 renderer 的同步 video delivery 耗时。`last` 是最近一次，`max` 是最大值，`n` 是超过慢阈值的次数。当前慢阈值是 50ms；keyframe 40ms+ 也会写日志。 | `last` 应较低，`n` 应不增长。单次 40-50ms 可能只是大 keyframe。`n` 持续增长或 `max` 反复超过 50-100ms 是异常。 | decoder/GPU stall、D3D11 present stall、大 keyframe、CPU pressure、window/compositor stall、renderer 同步工作太重。 |

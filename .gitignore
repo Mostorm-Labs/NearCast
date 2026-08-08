@@ -50,6 +50,8 @@ ipch/
 # Deliberately versioned, self-contained operator utility.
 !/tools/windows/NearCastToolsManager.exe
 !/tools/windows/NearCastFeedbackUploader.exe
+!/tools/windows/NearCast-GStreamer-Diagnostics.exe
+!/tools/windows/NearCastMdnsDiagnostics.exe
 
 # Versioned NA20 -> NT10 provisioning tool tree. Keep outputs/work together.
 !/tools/windows/na20-nt10-tail-tool/outputs/NA20-NT10-Tail-Tool.exe

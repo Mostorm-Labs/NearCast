@@ -26,16 +26,17 @@ std::string CompactUtf8(std::string_view value, std::size_t maxBytes)
 std::string FormatAirPlayOverlayText(const AirPlayOverlayStatus& status)
 {
     std::ostringstream text;
-    text << "airplay " << CompactUtf8(status.state.empty() ? "disabled" : status.state, 14)
-         << " port ";
+    text << "airplay state/port "
+         << CompactUtf8(status.state.empty() ? "disabled" : status.state, 14)
+         << "/";
     if (status.servicePort != 0) {
         text << status.servicePort;
     } else {
         text << "----";
     }
 
-    text << "\nmdns    "
+    text << "\nmdns/pin "
          << CompactUtf8(status.serviceName.empty() ? "<pending>" : status.serviceName, 20)
-         << " pin " << (status.pinAvailable && !status.pinCode.empty() ? status.pinCode : "----");
+         << "/" << (status.pinAvailable && !status.pinCode.empty() ? status.pinCode : "----");
     return text.str();
 }

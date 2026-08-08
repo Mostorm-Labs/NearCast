@@ -557,11 +557,17 @@ public:
             const int targetWidth = scaleOverlayPx(440, dpi);
             const int minimumWidth = scaleOverlayPx(360, dpi);
             const int margin = scaleOverlayPx(16, dpi);
-            const int desiredHeight = scaleOverlayPx(preferredHeightPx(), dpi);
-            int availableHeight = desiredHeight;
-            int width = targetWidth;
             RECT parentClient{};
             const HWND parent = GetParent(_hwnd);
+            int availableHeight = scaleOverlayPx(760, dpi);
+            if (parent != nullptr && GetClientRect(parent, &parentClient)) {
+                availableHeight = std::max(
+                    scaleOverlayPx(56, dpi),
+                    static_cast<int>(parentClient.bottom - parentClient.top) - margin * 2);
+            }
+            chooseFontSize(availableHeight, dpi);
+            const int desiredHeight = scaleOverlayPx(preferredHeightPx(), dpi);
+            int width = targetWidth;
             if (parent != nullptr && GetClientRect(parent, &parentClient)) {
                 const int availableWidth = std::max(
                     scaleOverlayPx(160, dpi),
@@ -572,9 +578,6 @@ public:
                 width = availableWidth >= minimumWidth
                     ? std::min(targetWidth, availableWidth)
                     : availableWidth;
-                availableHeight = std::max(
-                    scaleOverlayPx(56, dpi),
-                    static_cast<int>(parentClient.bottom - parentClient.top) - margin * 2);
             }
             const int height = std::min(desiredHeight, availableHeight);
             SetWindowPos(_hwnd,
@@ -610,13 +613,27 @@ public:
     }
 
 private:
+    void chooseFontSize(int availableHeight, int dpi) {
+        const int logicalHeight = std::max(
+            56, MulDiv(availableHeight, 96, std::max(96, dpi)));
+        const auto lineCount = static_cast<int>(
+            std::count(_text.begin(), _text.end(), '\n')) + 1;
+        constexpr int kPaddingPx = 20;
+        int fontSize = 12;
+        while (fontSize > 9 &&
+               kPaddingPx + lineCount * (fontSize + 2) > logicalHeight) {
+            --fontSize;
+        }
+        _fontLogicalPx = fontSize;
+    }
+
     int preferredHeightPx() const {
         const auto lineCount = static_cast<int>(std::count(_text.begin(), _text.end(), '\n')) + 1;
         constexpr int kPaddingPx = 20;
-        constexpr int kLineHeightPx = 14;
         constexpr int kMinHeightPx = 56;
         constexpr int kMaxHeightPx = 760;
-        return std::clamp(kPaddingPx + lineCount * kLineHeightPx, kMinHeightPx, kMaxHeightPx);
+        const int lineHeight = std::max(11, _fontLogicalPx + 2);
+        return std::clamp(kPaddingPx + lineCount * lineHeight, kMinHeightPx, kMaxHeightPx);
     }
 
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -633,6 +650,11 @@ private:
         }
         if (message == WM_NCHITTEST) {
             return HTTRANSPARENT;
+        }
+        if (message == WM_DPICHANGED) {
+            self->layout();
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
         }
         if (message == WM_ERASEBKGND) {
             return 1;
@@ -660,7 +682,7 @@ private:
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(236, 241, 246));
         const int dpi = overlayDpi(hwnd);
-        ScopedGdiObject font(CreateFontW(-scaleOverlayPx(12, dpi),
+        ScopedGdiObject font(CreateFontW(-scaleOverlayPx(_fontLogicalPx, dpi),
                                          0,
                                          0,
                                          0,
@@ -688,5 +710,6 @@ private:
 
     HWND _hwnd = nullptr;
     bool _visible = false;
+    int _fontLogicalPx = 12;
     std::string _text = "present 0.0 fps";
 };

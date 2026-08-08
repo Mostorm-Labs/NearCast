@@ -1,6 +1,7 @@
 #include "media/gstreamer/HidGstSessionClock.h"
 #include "media/gstreamer/HidGstAudioClockDiscipline.h"
 #include "media/gstreamer/HidGstSplitPolicy.h"
+#include "media/AudioLatencyPolicy.h"
 
 #include <array>
 #include <cstdlib>
@@ -25,6 +26,7 @@ using nearcast::media::gstreamer::hidGstVideoThrottleTimeNs;
 using nearcast::media::gstreamer::HidGstControlScope;
 using nearcast::media::gstreamer::hidGstControlMayRun;
 using nearcast::media::gstreamer::hidGstFenceMatches;
+using nearcast::media::gstreamer::hidGstAudioPhaseDebtEligible;
 
 void require(bool condition, const char* message)
 {
@@ -32,6 +34,35 @@ void require(bool condition, const char* message)
         std::cerr << "FAIL: " << message << '\n';
         std::exit(1);
     }
+}
+
+void testRecentBackpressureWindow()
+{
+    using nearcast::media::AudioLatencyPolicy;
+    constexpr std::uint64_t last = 10'000'000'000ULL;
+    require(AudioLatencyPolicy::backpressureRecent(
+                last + 100'000'000ULL, last),
+            "a recent WouldBlock must remain visible to phase-debt policy");
+    require(!AudioLatencyPolicy::backpressureRecent(
+                last + (AudioLatencyPolicy::kRecentBackpressureWindowMs + 1) *
+                    1'000'000ULL,
+                last),
+            "an old WouldBlock must not suppress recovery forever");
+    require(!AudioLatencyPolicy::backpressureRecent(last - 1, last),
+            "a backwards clock sample must not be treated as recent backpressure");
+}
+
+void testPhaseDebtCatchUpEligibility()
+{
+    require(hidGstAudioPhaseDebtEligible(
+                true, true, true, true, false, 100, 501'000ULL),
+            "a healthy empty queue with 500 ms phase debt must catch up");
+    require(!hidGstAudioPhaseDebtEligible(
+                true, true, true, true, true, 100, 501'000ULL),
+            "recent backpressure must defer phase-debt catch-up");
+    require(!hidGstAudioPhaseDebtEligible(
+                true, true, false, true, false, 100, 501'000ULL),
+            "a stalled sink must not trigger a blind phase flush");
 }
 
 void testSharedAbsoluteTargetAcrossIndependentBaseTimes()
@@ -336,6 +367,8 @@ void testAudioClockDisciplineBacklogAndDuplicateFence()
 
 int main()
 {
+    testRecentBackpressureWindow();
+    testPhaseDebtCatchUpEligibility();
     testSharedAbsoluteTargetAcrossIndependentBaseTimes();
     testClockJumpAndPresentationPolicy();
     testLifecycleFencePolicy();

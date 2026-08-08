@@ -2849,6 +2849,37 @@ struct MediaCore::Impl {
                 if (workerStop) {
                     return;
                 }
+                // A Gst branch can detect phase debt after its feeder FIFO
+                // has drained. In that case MediaCore must trim its own
+                // ingress before popping the next AU; otherwise a stale AU
+                // can be reintroduced immediately after the branch flush and
+                // produce the audible accelerated/garbled tail we are trying
+                // to avoid. The branch request is distinct from ordinary
+                // SourceSilenceResume rephase, so short source pauses do not
+                // cause an ingress flush.
+                if (backendOwnsClock &&
+                    renderer.audioCatchUpRequested() &&
+                    !audioLatencyCatchupActive &&
+                    audioIngressFrames != 0) {
+                    const auto trimmed = trimAudioIngressToSpanLocked(
+                        kAudioCatchUpTargetMs);
+                    ++stats.audioCatchupCount;
+                    stats.audioIngressDrops += trimmed.first;
+                    stats.audioIngressDroppedBytes += trimmed.second;
+                    stats.audioCatchupDroppedAu += trimmed.first;
+                    audioIngressDropEpisodeActive = true;
+                    audioLatencyCatchupActive = true;
+                    audioLatencyCatchupRecoverySubmitted = false;
+                    audioLatencyCatchupRecoverySubmittedAt = {};
+                    audioIngressDiscontinuityPending = true;
+                    if (trimmed.first != 0) {
+                        logLine(
+                            "MediaCore Gst phase-debt ingress trim droppedAu=" +
+                            std::to_string(trimmed.first) +
+                            " droppedBytes=" +
+                            std::to_string(trimmed.second));
+                    }
+                }
                 item = std::move(audioIngress.front());
                 audioIngress.pop_front();
                 audioBoundarySerial = backendBoundarySerial;
@@ -3090,7 +3121,8 @@ struct MediaCore::Impl {
                 const auto now = std::chrono::steady_clock::now();
                 if (audioLatencyCatchupActive &&
                     audioLatencyCatchupRecoverySubmitted &&
-                    audioIngressBelowDropRearmWatermarkLocked()) {
+                    audioIngressBelowDropRearmWatermarkLocked() &&
+                    (!backendOwnsClock || !renderer.audioRecoveryPending())) {
                     // Keep one catch-up episode alive until the MediaCore
                     // ingress has actually returned to its low watermark.
                     // A wall-clock cooldown is insufficient: a stalled
@@ -3222,7 +3254,8 @@ struct MediaCore::Impl {
                         now - item.arrival <=
                             std::chrono::milliseconds(kAudioCatchUpTargetMs);
                     if (resumeAuIsRecent &&
-                        audioIngressBelowDropRearmWatermarkLocked()) {
+                        audioIngressBelowDropRearmWatermarkLocked() &&
+                        (!backendOwnsClock || !renderer.audioRecoveryPending())) {
                         audioLatencyCatchupActive = false;
                         audioLatencyCatchupRecoverySubmitted = false;
                         audioLatencyCatchupRecoverySubmittedAt = {};

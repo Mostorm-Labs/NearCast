@@ -256,6 +256,10 @@ public:
     // short settle window. MediaCore uses this as a recovery fence and must
     // not start a second ingress catch-up episode during that interval.
     bool audioRecoveryPending() const;
+    // True when the Gst branch has detected phase debt and MediaCore must
+    // trim its own ingress to the bounded live window before the next AU.
+    // Ordinary source-silence rephase does not set this flag.
+    bool audioCatchUpRequested() const;
     // Backend-neutral session boundary used by AirPlay→HID handoff. Branches
     // reset independently on their own control threads; no Gst object is
     // touched by the caller.

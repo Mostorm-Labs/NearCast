@@ -730,6 +730,13 @@ bool MediaRenderHost::audioRecoveryPending() const {
     return false;
 }
 
+bool MediaRenderHost::audioCatchUpRequested() const {
+    if (_gstreamer != nullptr) {
+        return _gstreamer->audioCatchUpRequested();
+    }
+    return false;
+}
+
 void MediaRenderHost::beginBoundary(
     std::uint64_t boundaryEpoch,
     std::string_view reason,

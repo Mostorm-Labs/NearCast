@@ -376,6 +376,9 @@ public:
     // MediaCore does not duplicate a branch-local rephase with an ingress
     // catch-up. MF returns false and retains its existing policy.
     bool audioRecoveryPending() const;
+    // BackendClock Gst-only signal requesting MediaCore to trim stale audio
+    // ingress before the next AU. MF returns false.
+    bool audioCatchUpRequested() const;
     void beginBoundary(std::uint64_t boundaryEpoch,
                        std::string_view reason,
                        std::uint64_t cursorUs);

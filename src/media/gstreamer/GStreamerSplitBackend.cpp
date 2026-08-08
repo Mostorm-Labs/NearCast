@@ -382,6 +382,7 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
     void resetAudioBranch(std::uint64_t boundaryEpoch);
     void completeBoundary(std::uint64_t boundaryEpoch);
     bool audioRecoveryPending() const;
+    bool audioCatchUpRequested() const;
 
     void markFatal(
         std::string reason,
@@ -2311,6 +2312,8 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
                 submissions.size(), queuedBytes, bytes,
                 kHidGstAudioQueueBuffers, kHidGstAudioQueueBytes)) {
             backpressure.fetch_add(1, std::memory_order_relaxed);
+            lastBackpressureTickNs.store(steadyTickNs(), std::memory_order_release);
+            recentBackpressure.store(true, std::memory_order_release);
             return SubmitResult::WouldBlock;
         }
         submissions.push_back(Submission{
@@ -2413,6 +2416,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         // observe decision.reanchor with an existing timeline.
         beginDisciplineRecoveryFence();
         if (reason == "audio-latency-catchup") {
+            catchUpRequested.store(true, std::memory_order_release);
             catchUpCount.fetch_add(1, std::memory_order_relaxed);
             catchUpDroppedAu.fetch_add(
                 static_cast<std::uint64_t>(submissions.size()),
@@ -2487,6 +2491,11 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
                 1'000'000ULL;
     }
 
+    bool catchUpRequestedState() const
+    {
+        return catchUpRequested.load(std::memory_order_acquire);
+    }
+
     void clearRecoveryFence()
     {
         recoveryCompletedSerial.store(
@@ -2494,6 +2503,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
             std::memory_order_release);
         lastRecoveryTickNs.store(0, std::memory_order_relaxed);
         disciplineRecoveryPending.store(false, std::memory_order_release);
+        catchUpRequested.store(false, std::memory_order_release);
         disciplineRecoverySubmitted.store(false, std::memory_order_relaxed);
         disciplineRecoveryBaselineRendered.store(0, std::memory_order_relaxed);
         disciplineRecoveryStartedNs.store(0, std::memory_order_relaxed);
@@ -2549,6 +2559,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
              queueMs <= nearcast::media::AudioLatencyPolicy::kTargetQueueAgeMs) ||
             (sinkProgress && settleExpired)) {
             disciplineRecoveryPending.store(false, std::memory_order_release);
+            catchUpRequested.store(false, std::memory_order_release);
         }
     }
 
@@ -3368,6 +3379,8 @@ private:
         sourcePhaseDebtMs.store(0, std::memory_order_relaxed);
         playoutQueueMs.store(0, std::memory_order_relaxed);
         sinkStallMs.store(0, std::memory_order_relaxed);
+        lastBackpressureTickNs.store(0, std::memory_order_release);
+        recentBackpressure.store(false, std::memory_order_release);
         phaseDebtSamples = 0;
         lastStatusSinkRendered = sinkRendered.load(std::memory_order_relaxed);
         lastSinkProgressTick = {};
@@ -3982,6 +3995,14 @@ private:
         const auto packetAgeMs = lastPacket != 0 && steadyTickNs() > lastPacket
             ? (steadyTickNs() - lastPacket) / 1'000'000ULL : 0ULL;
         const auto nowNs = gst_clock_get_time(owner->sharedClock);
+        const auto recoveryNow = steadyTickNs();
+        const auto lastBackpressure = lastBackpressureTickNs.load(
+            std::memory_order_acquire);
+        const bool recentBackpressureActive =
+            nearcast::media::AudioLatencyPolicy::backpressureRecent(
+                recoveryNow, lastBackpressure);
+        recentBackpressure.store(
+            recentBackpressureActive, std::memory_order_release);
         const auto firstTarget = firstAbsoluteTargetNsAtomic.load(
             std::memory_order_acquire);
         const bool warmed = timelineValid && firstTarget != 0 &&
@@ -3989,7 +4010,7 @@ private:
             submittedSamples.load(std::memory_order_relaxed) >= 10;
         const bool queuesEmpty = !pendingSubmission && !pendingLifecycleControl &&
             appsrcMs == 0 && encodedMs == 0 && feederMs == 0 &&
-            backpressure.load(std::memory_order_relaxed) == 0;
+            !recentBackpressureActive;
         const bool sinkHealthy = sinkValid && sinkAdvanced &&
             sinkDropped.load(std::memory_order_relaxed) == 0 &&
             !requestedMuted.load(std::memory_order_relaxed) &&
@@ -3997,15 +4018,14 @@ private:
         const auto currentGap = static_cast<HidGstAudioGapKind>(
             lastGapKind.load(std::memory_order_relaxed));
         const bool continuous = currentGap == HidGstAudioGapKind::Continuous;
-        const bool phaseDebt = warmed && continuous && sinkHealthy && queuesEmpty &&
-            packetAgeMs <= 250 && phaseDebtUs >=
-                nearcast::media::AudioLatencyPolicy::kMaxQueueAgeMs * 1000ULL;
+        const bool phaseDebt = hidGstAudioPhaseDebtEligible(
+            warmed, continuous, sinkHealthy, queuesEmpty,
+            recentBackpressureActive, packetAgeMs, phaseDebtUs);
         if (phaseDebt) {
             ++phaseDebtSamples;
         } else {
             phaseDebtSamples = 0;
         }
-        const auto recoveryNow = steadyTickNs();
         const auto previousRecoveryTick = lastRecoveryTickNs.load(
             std::memory_order_relaxed);
         const bool recoveryAllowed = previousRecoveryTick == 0 ||
@@ -4047,6 +4067,7 @@ private:
     // the new segment is still waiting for the sink to render.
     std::atomic<bool> disciplineRecoveryPending{false};
     std::atomic<bool> disciplineRecoverySubmitted{false};
+    std::atomic<bool> catchUpRequested{false};
     std::atomic<std::uint64_t> disciplineRecoveryBaselineRendered{0};
     std::atomic<std::uint64_t> disciplineRecoveryStartedNs{0};
     std::optional<EncodedMediaDescriptor> descriptor;
@@ -4130,6 +4151,11 @@ private:
     std::atomic<std::uint64_t> feederQueueMs{0};
     std::atomic<std::uint64_t> sinkRendered{0};
     std::atomic<std::uint64_t> sinkDropped{0};
+    // Keep the cumulative counter for diagnostics, but use the timestamped
+    // recent state for recovery decisions so one old WouldBlock cannot block
+    // phase-debt catch-up for the rest of the session.
+    std::atomic<std::uint64_t> lastBackpressureTickNs{0};
+    std::atomic<bool> recentBackpressure{false};
     std::atomic<bool> sinkStatsValid{false};
     std::atomic<std::int64_t> sinkBufferTimeUs{0};
     std::atomic<std::int64_t> sinkLatencyTimeUs{0};
@@ -4607,6 +4633,17 @@ bool GStreamerAvBackend::Impl::audioRecoveryPending() const
 #endif
 }
 
+bool GStreamerAvBackend::Impl::audioCatchUpRequested() const
+{
+#if NEARCAST_ENABLE_HID_GSTREAMER
+    auto branch = audio;
+    return branch != nullptr &&
+        branch->catchUpRequestedState();
+#else
+    return false;
+#endif
+}
+
 AvBackendStats GStreamerAvBackend::Impl::stats() const
 {
     AvBackendStats result;
@@ -4745,6 +4782,11 @@ void GStreamerAvBackend::resetAudioPipeline(
 bool GStreamerAvBackend::audioRecoveryPending() const
 {
     return impl_->audioRecoveryPending();
+}
+
+bool GStreamerAvBackend::audioCatchUpRequested() const
+{
+    return impl_->audioCatchUpRequested();
 }
 
 void GStreamerAvBackend::beginBoundary(

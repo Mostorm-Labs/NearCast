@@ -345,7 +345,6 @@ jobs:
             "NearCastFeedbackUploader.exe",
             "NearCastToolsManager.exe",
             "NA20-NT10-Tail-Tool.exe",
-            "NearCast-GStreamer-Diagnostics.exe",
             "NearCastMdnsDiagnostics.exe"
           )) {
             if (Test-Path -LiteralPath (Join-Path $packageRoot $scriptTool)) {

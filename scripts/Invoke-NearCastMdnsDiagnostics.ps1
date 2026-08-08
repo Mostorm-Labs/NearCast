@@ -11,7 +11,9 @@ stage when -JsonLines is supplied so a GUI can render progress as it arrives.
 param(
     [switch]$JsonLines,
     [string]$OutputPath = '',
-    [int]$LookbackMinutes = 30
+    [int]$LookbackMinutes = 30,
+    [ValidateSet('en', 'zh')]
+    [string]$Language = 'en'
 )
 
 Set-StrictMode -Version Latest
@@ -25,6 +27,77 @@ if ($JsonLines) {
 if ($LookbackMinutes -lt 1) { $LookbackMinutes = 1 }
 $scriptStarted = [DateTimeOffset]::Now
 $stageResults = New-Object System.Collections.Generic.List[object]
+
+function Get-LocalizedStageName {
+    param([string]$Id, [string]$Fallback)
+    if ($Language -eq 'zh') { return $Fallback }
+    $names = @{
+        preserve = 'Preserve live evidence'
+        'bonjour-service' = 'Bonjour service and events'
+        udp5353 = 'UDP 5353 endpoints and process'
+        network = 'Adapters, addresses and network profile'
+        'firewall-vpn' = 'Firewall, VPN and virtual adapters'
+        nearcast = 'NearCast ports and log clues'
+        'capture-readiness' = 'Packet-capture readiness'
+    }
+    if ($names.ContainsKey($Id)) { return $names[$Id] }
+    return $Fallback
+}
+
+function Convert-LocalizedText {
+    param([string]$Text)
+    if ($Language -eq 'zh' -or [string]::IsNullOrWhiteSpace($Text)) { return $Text }
+    $translations = @{
+        '检测以只读方式运行，现场状态保持不变。' = 'Collection is read-only; live state was not changed.'
+        '未执行 Restart-Service、Stop-Process、Set-NetFirewallRule 或计算机改名。' = 'No Restart-Service, Stop-Process, Set-NetFirewallRule or computer rename was executed.'
+        '报告会记录采集时间和每阶段原始摘要。' = 'The report records collection time and each stage summary.'
+        '请在问题发生后先运行本工具，不要重启 NearCast、Bonjour 或修改设备名称。' = 'Run this immediately after the issue. Do not restart NearCast/Bonjour or rename the device.'
+        '未找到 Bonjour/mDNSResponder 服务。' = 'Bonjour/mDNSResponder service was not found.'
+        '可能未安装 Bonjour，或服务名称被安装包改变。' = 'Bonjour may not be installed, or the installer used a different service name.'
+        'Bonjour 服务未处于 Running。' = 'Bonjour service is not Running.'
+        '服务停止会使 NearCast 无法正常发布 mDNS。' = 'A stopped service prevents NearCast from publishing mDNS.'
+        'Bonjour 当前运行，但近期存在服务异常证据。' = 'Bonjour is running, but recent service anomalies were found.'
+        'Bonjour 服务正在运行，未发现近期服务控制器异常。' = 'Bonjour is running and no recent service-controller anomaly was found.'
+        '仍需结合 UDP 5353 占用和抓包判断是否真的发出 mDNS。' = 'Confirm actual mDNS transmission with UDP 5353 ownership and packet capture.'
+        '最近时间窗内没有匹配 Bonjour/mDNSResponder 的服务事件。' = 'No Bonjour/mDNSResponder service event matched the lookback window.'
+        '没有进程监听 UDP 5353。' = 'No process is listening on UDP 5353.'
+        'UDP 5353 已被 Bonjour 相关进程占用。' = 'UDP 5353 is owned by a Bonjour-related process.'
+        'UDP 5353 存在端点，但存在非 Bonjour 所有者或进程信息不完整。' = 'UDP 5353 exists, but a non-Bonjour owner or incomplete process information was found.'
+        'Bonjour 可能未初始化 mDNS socket，即使服务状态显示 Running 也不能视为正常。' = 'Bonjour may not have initialized its mDNS socket; Running status alone is not proof of health.'
+        '端口存在只代表 socket 建立，不代表广播已到达 Mac。' = 'A socket only proves the endpoint exists; it does not prove the broadcast reached the Mac.'
+        '其他 DNS/mDNS 组件可能抢占端口，或进程信息读取受权限限制；需要结合抓包判断实际发包者。' = 'Another DNS/mDNS component may own the port, or process details may be restricted; use packet capture to identify the sender.'
+        '无法读取网络适配器。' = 'Network adapters could not be read.'
+        '没有处于 Up 状态的网络适配器。' = 'No network adapter is Up.'
+        '存在 Public 网络配置。' = 'A Public network profile is active.'
+        '检测到活动网络适配器和地址。' = 'Active network adapters and addresses were detected.'
+        '网络管理 cmdlet 不可用或权限不足。' = 'The networking cmdlets are unavailable or access is denied.'
+        'mDNS 按网卡工作，当前没有可用链路。' = 'mDNS works per adapter; there is no usable link right now.'
+        'Public 配置常与防火墙/组播限制同时出现；还要检查实际接口和 VPN。' = 'Public profiles often coincide with firewall/multicast restrictions; check the active interface and VPN.'
+        '若刚发生过 Wi-Fi/网卡切换，旧注册可能残留在旧接口。' = 'After a Wi-Fi/adapter switch, an old registration may remain on the previous interface.'
+        '存在可能阻断 Bonjour/mDNS/NearCast 的防火墙规则。' = 'A firewall rule may block Bonjour/mDNS/NearCast.'
+        '检测到 VPN 或虚拟网卡。' = 'A VPN or virtual adapter was detected.'
+        '未发现命名为 Bonjour/mDNS/NearCast/AirPlay 的阻断规则。' = 'No named blocking rule for Bonjour/mDNS/NearCast/AirPlay was found.'
+        '抓包显示本机发包但对端完全收不到时，优先核对这些规则、VPN 和 AP 组播策略。' = 'If capture shows local packets but the peer receives none, check these rules, the VPN, and AP multicast policy first.'
+        'mDNS 可能绑定旧接口或被虚拟路由影响；请对照活动接口和抓包。' = 'mDNS may be bound to an old interface or affected by virtual routing; compare the active interface with capture.'
+        '系统级默认策略和网络设备组播策略仍可能影响 UDP 5353。' = 'OS defaults and network-device multicast policy can still affect UDP 5353.'
+        'NearCast 日志包含 DNSServiceRef/回调异常。' = 'NearCast logs contain DNSServiceRef/callback errors.'
+        '日志包含名称冲突线索。' = 'Logs contain a name-conflict clue.'
+        '未找到可读取的 NearCast 日志。' = 'No readable NearCast log was found.'
+        '日志可读取且未命中关键 mDNS 错误模式。' = 'NearCast logs are readable and contain no key mDNS error pattern.'
+        '当前代码可能只调用一次 DNSServiceProcessResult；没有错误日志不等于 ref 持续健康。' = 'The current code may call DNSServiceProcessResult only once; no error log does not prove the ref stayed healthy.'
+        'Bonjour 可能自动改名或重新注册，需与 Mac 上看到的服务名对照。' = 'Bonjour may have renamed or re-registered the service; compare it with the name seen on the Mac.'
+        '日志路径可能不同，或进程尚未写入日志；请手动提供安装目录。' = 'The log path may differ, or the process has not written a log yet; provide the install directory manually.'
+        '日志注册成功只能证明调用返回，不能证明 UDP 5353 广播真正到达 Mac。' = 'Successful registration only proves the call returned; it does not prove UDP 5353 reached the Mac.'
+        '已检查抓包工具可用性，但未自动抓包。' = 'Packet-capture tool availability was checked; capture was not started automatically.'
+        '只有同时拿到 Windows 与 Mac 的 UDP 5353 报文，才能区分未发送、网络丢弃和 Mac 未解析。' = 'Windows and Mac UDP 5353 packets are needed to distinguish not sent, network dropped, and Mac parse failures.'
+        '建议过滤器：udp.port == 5353；关注 _airplay._tcp.local 和 _raop._tcp.local。' = 'Suggested filter: udp.port == 5353; look for _airplay._tcp.local and _raop._tcp.local.'
+        'pktmon 需要管理员权限且本工具不会自动启动抓包，以免改变问题现场。' = 'pktmon requires elevation; this tool does not start capture automatically so the live state is preserved.'
+        '未找到' = 'not found'
+        '不要先重启 NearCast 或修改名称；先保存本报告和 NearCast 日志。' = 'Do not restart NearCast or rename it first; save this report and the NearCast logs.'
+    }
+    if ($translations.ContainsKey($Text)) { return $translations[$Text] }
+    return $Text
+}
 
 function Convert-ToSafeText {
     param($Value)
@@ -49,7 +122,7 @@ function Invoke-Stage {
 )
     $started = [DateTimeOffset]::Now
     if ($JsonLines) {
-        Emit-Result ([pscustomobject]@{ type = 'stage-start'; id = $Id; name = $Name; startedUtc = $started.UtcDateTime.ToString('o') })
+        Emit-Result ([pscustomobject]@{ type = 'stage-start'; id = $Id; name = Get-LocalizedStageName $Id $Name; startedUtc = $started.UtcDateTime.ToString('o') })
     }
     try {
         $payload = & $Action
@@ -57,10 +130,10 @@ function Invoke-Stage {
         $result = [pscustomobject]@{
             type = 'stage'
             id = $Id
-            name = $Name
+            name = Get-LocalizedStageName $Id $Name
             status = [string]$payload.status
-            summary = [string]$payload.summary
-            reason = [string]$payload.reason
+            summary = Convert-LocalizedText ([string]$payload.summary)
+            reason = Convert-LocalizedText ([string]$payload.reason)
             evidence = @($payload.evidence | ForEach-Object { [string]$_ })
             startedUtc = $started.UtcDateTime.ToString('o')
             completedUtc = [DateTime]::UtcNow.ToString('o')
@@ -71,7 +144,7 @@ function Invoke-Stage {
             id = $Id
             name = $Name
             status = 'Failed'
-            summary = '检测阶段执行失败'
+            summary = if ($Language -eq 'zh') { '检测阶段执行失败' } else { 'Stage execution failed.' }
             reason = ("{0}: {1}" -f $_.Exception.GetType().Name, $_.Exception.Message)
             evidence = @()
             startedUtc = $started.UtcDateTime.ToString('o')
@@ -224,6 +297,8 @@ Invoke-Stage 'capture-readiness' '抓包与后续验证准备' {
 $failed = @($stageResults | Where-Object { $_.status -eq 'Failed' }).Count
 $warnings = @($stageResults | Where-Object { $_.status -eq 'Warning' }).Count
 $overall = if ($failed -gt 0) { 'Failed' } elseif ($warnings -gt 0) { 'Warning' } else { 'Passed' }
+$preserveGuidance = if ($Language -eq 'zh') { '不要先重启 NearCast 或修改名称；先保存本报告和 NearCast 日志。' } else { 'Do not restart NearCast or rename it first; save this report and the NearCast logs.' }
+$chainGuidance = if ($Language -eq 'zh') { '判定链路：NearCast 注册 -> Bonjour/UDP 5353 socket -> Windows 发包 -> AP/交换机组播 -> Mac 接收解析 -> AirPlay TCP/RTSP。' } else { 'Decision chain: NearCast registration -> Bonjour/UDP 5353 socket -> Windows transmit -> AP/switch multicast -> Mac receive/parse -> AirPlay TCP/RTSP.' }
 $summary = [pscustomobject]@{
     type = 'summary'
     status = $overall
@@ -232,8 +307,8 @@ $summary = [pscustomobject]@{
     warningCount = $warnings
     completedUtc = [DateTime]::UtcNow.ToString('o')
     guidance = @(
-        '不要先重启 NearCast 或修改名称；先保存本报告和 NearCast 日志。',
-        '判定链路：NearCast 注册 -> Bonjour/UDP 5353 socket -> Windows 发包 -> AP/交换机组播 -> Mac 接收解析 -> AirPlay TCP/RTSP。'
+        $preserveGuidance,
+        $chainGuidance
     )
 }
 Emit-Result $summary

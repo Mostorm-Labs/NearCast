@@ -70,6 +70,9 @@ its live status, evidence, and an explanation of likely causes:
 - packet-capture readiness and the exact Wireshark/pktmon follow-up filter
 
 The `导出报告` button saves a JSON report suitable for attaching to an issue.
+The GUI defaults to English; use the language selector in the header and run
+the check again to collect Chinese stage names and explanations. The collector
+also accepts `-Language en` (default) or `-Language zh`.
 The GUI is built from `scripts/NearCastMdnsDiagnostics.Gui.cs` and the embedded
 `scripts/Invoke-NearCastMdnsDiagnostics.ps1` collector:
 

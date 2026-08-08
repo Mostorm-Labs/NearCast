@@ -256,6 +256,10 @@ jobs:
           .\tools\windows\na20-nt10-tail-tool\work\Build-NA20-NT10-Tail-Tool.ps1 `
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
             -AxtpctlPath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe"
+          .\scripts\Build-NearCastGStreamerDiagnostics.ps1 `
+            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe"
+          .\scripts\Build-NearCastMdnsDiagnostics.ps1 `
+            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
 
       - name: Test
         run: |
@@ -308,7 +312,9 @@ jobs:
             -AxtpctlExePath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe" `
             -FeedbackUploaderExePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
             -ToolsManagerExePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" `
-            -PairingToolExePath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe"
+            -PairingToolExePath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
+            -GStreamerDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe" `
+            -MdnsDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
           .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
 
       - name: Check package docs
@@ -338,7 +344,9 @@ jobs:
             "axtpctl.exe",
             "NearCastFeedbackUploader.exe",
             "NearCastToolsManager.exe",
-            "NA20-NT10-Tail-Tool.exe"
+            "NA20-NT10-Tail-Tool.exe",
+            "NearCast-GStreamer-Diagnostics.exe",
+            "NearCastMdnsDiagnostics.exe"
           )) {
             if (Test-Path -LiteralPath (Join-Path $packageRoot $scriptTool)) {
               throw "Script tool should not be packaged into NearCast install root: $scriptTool"
@@ -376,6 +384,8 @@ jobs:
             "NearCastFeedbackUploader.exe",
             "NearCastToolsManager.exe",
             "NA20-NT10-Tail-Tool.exe",
+            "NearCast-GStreamer-Diagnostics.exe",
+            "NearCastMdnsDiagnostics.exe",
             "NearCast ControlPlane WS Debugger.exe",
             "README.txt",
             "Install-NearCast-USAGE.md",
@@ -387,6 +397,8 @@ jobs:
             "Axtpctl-USAGE.md",
             "NearCastToolsManager-USAGE.md",
             "NA20-NT10-Tail-Tool-USAGE.md",
+            "NearCast-GStreamer-Diagnostics-USAGE.md",
+            "NearCastMdnsDiagnostics-USAGE.md",
             "ControlPlane-Ws-Debugger-USAGE.md"
           )) {
             if (-not (Test-Path -LiteralPath (Join-Path $toolsInspectRoot $toolFile) -PathType Leaf)) {

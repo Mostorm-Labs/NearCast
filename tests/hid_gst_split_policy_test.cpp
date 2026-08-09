@@ -18,6 +18,7 @@ using nearcast::media::gstreamer::HidGstAudioGapKind;
 using nearcast::media::gstreamer::hidGstAudioSampleTargetNs;
 using nearcast::media::gstreamer::hidGstAudioPlayedSamples;
 using nearcast::media::gstreamer::hidGstAudioPlayedSamplesFromTimeline;
+using nearcast::media::gstreamer::hidGstAudioResumeTargetNs;
 using nearcast::media::gstreamer::hidGstAdtsSamplesInChunk;
 using nearcast::media::gstreamer::hidGstBranchQueueWouldBlock;
 using nearcast::media::gstreamer::hidGstLoasSamplesInChunk;
@@ -206,10 +207,59 @@ HidGstAudioClockDecision observeAudio(
     observation.arrivalNs = arrivalNs;
     observation.deviceTargetNs = 10'000'000'000ULL + cursorUs * 1000ULL;
     observation.liveTargetNs = liveTargetNs;
+    // Preserve the legacy model helper's explicit live point. Production
+    // submissions provide a bounded branch-local resume target instead.
+    observation.resumeTargetNs = liveTargetNs;
     observation.queueAgeMs = queueAgeMs;
     observation.sampleRate = 48'000;
     observation.explicitDiscontinuity = discontinuity;
     return clock.observe(observation);
+}
+
+void testAudioResumeTargetDoesNotReapplySessionLead()
+{
+    constexpr std::uint64_t nowNs = 100'000'000'000ULL;
+    constexpr std::uint64_t sessionLeadNs = 300'000'000ULL;
+    constexpr std::uint64_t nominalDurationNs =
+        1024ULL * 1'000'000'000ULL / 48'000ULL;
+    const auto resumeTarget = hidGstAudioResumeTargetNs(
+        nowNs, 0, nominalDurationNs);
+    require(resumeTarget == nowNs + nominalDurationNs,
+            "source resume must use only a frame-sized safety lead");
+    require(resumeTarget < nowNs + sessionLeadNs,
+            "source resume must not reapply the session playout lead");
+
+    HidGstAudioClockDiscipline clock;
+    clock.open(48'000);
+    HidGstAudioClockObservation first;
+    first.seqId = 1;
+    first.cursorUs = 1'000'000ULL;
+    first.samples = 1024;
+    first.arrivalNs = 10'000'000'000ULL;
+    first.deviceTargetNs = nowNs - 100'000'000ULL;
+    first.sampleRate = 48'000;
+    require(clock.observe(first).reanchor,
+            "the first packet must establish the audio segment");
+
+    HidGstAudioClockObservation resumed;
+    resumed.seqId = 2;
+    resumed.cursorUs = 1'100'000ULL;
+    resumed.samples = 1024;
+    resumed.arrivalNs = 11'000'000'000ULL;
+    resumed.deviceTargetNs = nowNs - 100'000'000ULL;
+    resumed.liveTargetNs = nowNs + sessionLeadNs;
+    resumed.resumeTargetNs = resumeTarget;
+    resumed.clockNowNs = nowNs;
+    resumed.sampleRate = 48'000;
+    const auto decision = clock.observe(resumed);
+    require(decision.gap == HidGstAudioGapKind::SourceSilenceResume,
+            "an expired mapped target with seq+1 must be source silence");
+    require(decision.reanchor && !decision.flush,
+            "source silence must remain an audio segment rephase");
+    require(decision.ptsNs == resumeTarget,
+            "source silence must use the bounded branch resume target");
+    require(decision.ptsNs < resumed.liveTargetNs,
+            "source silence must not wait for now plus the session lead");
 }
 
 void testAudioClockDisciplineLongDrift()
@@ -374,6 +424,7 @@ int main()
     testLifecycleFencePolicy();
     testIndependentQueueBudgetsAndAudioSampleClock();
     testAacTransportSampleCounting();
+    testAudioResumeTargetDoesNotReapplySessionLead();
     testAudioClockDisciplineLongDrift();
     testAudioClockDisciplineGapClassification();
     testAudioClockDisciplineBacklogAndDuplicateFence();

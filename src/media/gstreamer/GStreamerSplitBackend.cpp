@@ -3507,13 +3507,24 @@ private:
                 nowTick > submission.enqueuedTickNs
             ? (nowTick - submission.enqueuedTickNs) / 1'000'000ULL
             : 0ULL;
+        const auto previousAbsoluteEnd = lastAbsoluteEndNsAtomic.load(
+            std::memory_order_acquire);
+        const auto nominalDurationNs = std::max<std::uint64_t>(
+            1ULL,
+            (samples * 1'000'000'000ULL) / rate);
         HidGstAudioClockObservation observation;
         observation.seqId = submission.chunk.seqId;
         observation.cursorUs = sourceUs;
         observation.samples = samples;
         observation.arrivalNs = submission.enqueuedTickNs;
         observation.deviceTargetNs = deviceAbsolute;
+        // Keep the session lead visible for diagnostics and hard-jump policy,
+        // but never use it as the resume target for an audio-only source
+        // silence gap.  That gap belongs to this branch and should resume at
+        // the current clock plus one frame, not at now + sessionDelay again.
         observation.liveTargetNs = owner->sessionPhaseClock.currentTargetNs(clockNow);
+        observation.resumeTargetNs = hidGstAudioResumeTargetNs(
+            clockNow, previousAbsoluteEnd, nominalDurationNs);
         observation.clockNowNs = clockNow;
         observation.queueAgeMs = queueAgeMs;
         observation.sampleRate = rate;
@@ -3580,6 +3591,8 @@ private:
                         lastSourceUs.load(std::memory_order_relaxed)) +
                     " deviceTargetNs=" + std::to_string(deviceAbsolute) +
                     " liveTargetNs=" + std::to_string(observation.liveTargetNs) +
+                    " resumeTargetNs=" + std::to_string(
+                        observation.resumeTargetNs) +
                     " clockNowNs=" + std::to_string(observation.clockNowNs) +
                     " queueAgeMs=" + std::to_string(queueAgeMs) +
                     " ratePpm=" + std::to_string(decision.rateEstimatePpm));
@@ -3605,13 +3618,14 @@ private:
         }
         auto absolute = decision.ptsNs;
         const auto duration = std::max<std::uint64_t>(1, decision.durationNs);
-        const auto previousAbsoluteEnd = lastAbsoluteEndNsAtomic.load(
+        const auto previousAbsoluteEndForClamp = lastAbsoluteEndNsAtomic.load(
             std::memory_order_acquire);
-        if (previousAbsoluteEnd != 0 && absolute < previousAbsoluteEnd) {
+        if (previousAbsoluteEndForClamp != 0 &&
+            absolute < previousAbsoluteEndForClamp) {
             // A re-anchor may map the resumed AU behind an AU already handed
             // to Gst.  Never submit a backward timestamp; advance the exact
             // accumulator as well so the following AU remains monotonic.
-            absolute = previousAbsoluteEnd;
+            absolute = previousAbsoluteEndForClamp;
             const auto nextEnd = absolute > G_MAXUINT64 - duration
                 ? G_MAXUINT64 : absolute + duration;
             clockDiscipline.clampNextTargetAt(nextEnd);

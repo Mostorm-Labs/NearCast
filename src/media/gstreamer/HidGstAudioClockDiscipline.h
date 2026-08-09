@@ -98,6 +98,12 @@ struct HidGstAudioClockObservation {
     std::uint64_t arrivalNs = 0;
     std::uint64_t deviceTargetNs = 0;
     std::uint64_t liveTargetNs = 0;
+    // Audio-branch resume target.  This is deliberately separate from the
+    // session's currentTargetNs(now), which includes the full session
+    // playout lead and is only appropriate when establishing a new session.
+    // SourceSilenceResume uses this bounded branch-local target instead of
+    // re-applying the session lead a second time.
+    std::uint64_t resumeTargetNs = 0;
     // Current shared Gst clock, without playout delay.  Zero keeps the
     // model/test compatibility path where liveTargetNs is the only hint.
     std::uint64_t clockNowNs = 0;
@@ -105,6 +111,35 @@ struct HidGstAudioClockObservation {
     std::uint32_t sampleRate = 48000;
     bool explicitDiscontinuity = false;
 };
+
+// Choose a prompt, bounded target for an audio branch that resumes after the
+// source stopped emitting AAC.  The common session lead is not applied here:
+// a resumed AU should wait only for a small frame-sized safety margin, while
+// preserving a still-future submitted timeline when it is within the normal
+// queue budget.  A future end outside that budget is stale debt and must be
+// handled by the audio catch-up path rather than replayed losslessly.
+inline std::uint64_t hidGstAudioResumeTargetNs(
+    std::uint64_t clockNowNs,
+    std::uint64_t lastSubmittedEndNs,
+    std::uint64_t nominalDurationNs) noexcept
+{
+    constexpr std::uint64_t kMinimumLeadNs = 20'000'000ULL;
+    constexpr std::uint64_t kMaximumFrameLeadNs = 50'000'000ULL;
+    constexpr std::uint64_t kRetainedFutureBudgetNs = 500'000'000ULL;
+    const auto safetyNs = std::max(
+        kMinimumLeadNs,
+        std::min(nominalDurationNs, kMaximumFrameLeadNs));
+    const auto maximum = std::numeric_limits<std::uint64_t>::max();
+    const auto promptTarget = clockNowNs > maximum - safetyNs
+        ? maximum
+        : clockNowNs + safetyNs;
+    if (lastSubmittedEndNs > promptTarget &&
+        lastSubmittedEndNs > clockNowNs &&
+        lastSubmittedEndNs - clockNowNs <= kRetainedFutureBudgetNs) {
+        return lastSubmittedEndNs;
+    }
+    return promptTarget;
+}
 
 struct HidGstAudioClockDecision {
     HidGstAudioGapKind gap = HidGstAudioGapKind::Continuous;
@@ -246,18 +281,21 @@ public:
             if (decision.gap == HidGstAudioGapKind::CursorHardJump &&
                 observation.liveTargetNs != 0) {
                 anchorObservation.deviceTargetNs = observation.liveTargetNs;
-            } else if (decision.gap == HidGstAudioGapKind::SourceSilenceResume &&
-                       observation.liveTargetNs != 0) {
+            } else if (decision.gap == HidGstAudioGapKind::SourceSilenceResume) {
                 // NT10 does not emit AAC while silent.  Preserve the mapped
                 // cursor target when it is still playable; only move the
-                // segment to the live target when that historical target has
-                // already fallen behind the Gst clock.  This avoids both a
-                // long mute after source silence and an unnecessary phase
-                // jump on a merely delayed host callback.
+                // segment to the bounded audio-branch resume target when that
+                // historical target has already fallen behind the Gst clock.
+                // Do not use sessionPhaseClock.currentTargetNs(now) here:
+                // doing so would add the full session playout lead again and
+                // leave audio hundreds of milliseconds behind video.
                 const bool mappedTargetExpired = observation.clockNowNs != 0 &&
                     observation.deviceTargetNs <= observation.clockNowNs;
-                if (mappedTargetExpired || observation.clockNowNs == 0) {
-                    anchorObservation.deviceTargetNs = observation.liveTargetNs;
+                const auto resumeTarget = observation.resumeTargetNs != 0
+                    ? observation.resumeTargetNs : observation.liveTargetNs;
+                if ((mappedTargetExpired || observation.clockNowNs == 0) &&
+                    resumeTarget != 0) {
+                    anchorObservation.deviceTargetNs = resumeTarget;
                 }
             } else if (decision.flush && observation.liveTargetNs != 0) {
                 anchorObservation.deviceTargetNs = std::max(
@@ -368,10 +406,11 @@ private:
             // long pause those two elapsed values can differ by many seconds
             // (host scheduling, USB polling and callback wake-up).  The
             // sequence-plus-gap contract is therefore the reliable source
-            // silence signal.  Start a new segment at liveTargetNs when the
-            // mapped cursor target has already expired; do not classify this
-            // expected resume as CursorHardJump, which would flush AAC and
-            // produce the audible accelerated/gargling tail.
+            // silence signal.  Start a new segment at the bounded audio-branch
+            // resume target when the mapped cursor target has already
+            // expired; do not classify this expected resume as CursorHardJump,
+            // which would flush AAC and produce the audible accelerated/
+            // gargling tail.
             return HidGstAudioGapKind::SourceSilenceResume;
         }
         if (arrivalDeltaUs >= kSourceSilenceMinimumNs / 1000ULL) {

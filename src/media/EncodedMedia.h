@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cctype>
 #include <functional>
 #include <optional>
 #include <string>
@@ -106,24 +107,64 @@ struct VideoStreamContract {
     std::uint32_t reorderDepth = 0;
 };
 
+inline std::string CanonicalVideoContractToken(std::string_view value)
+{
+    std::string result;
+    result.reserve(value.size());
+    for (const unsigned char character : value) {
+        result.push_back(static_cast<char>(std::tolower(character)));
+    }
+    return result;
+}
+
+inline std::string CanonicalVideoCodecName(std::string_view value)
+{
+    const auto token = CanonicalVideoContractToken(value);
+    if (token == "hevc") return "h265";
+    return token;
+}
+
+inline std::string CanonicalVideoTransportFormat(std::string_view value)
+{
+    const auto token = CanonicalVideoContractToken(value);
+    if (token.empty() || token == "annexb" || token == "annex-b" ||
+        token == "byte-stream" || token == "bytestream") {
+        return "annexb";
+    }
+    return token;
+}
+
+inline std::string CanonicalVideoAlignment(std::string_view value)
+{
+    const auto token = CanonicalVideoContractToken(value);
+    if (token.empty() || token == "au" || token == "access-unit" ||
+        token == "accessunit") {
+        return "au";
+    }
+    return token;
+}
+
 inline std::optional<VideoStreamContract> ResolveVideoStreamContract(
     const EncodedMediaDescriptor& descriptor)
 {
     if (descriptor.kind != EncodedMediaKind::Video) return std::nullopt;
     VideoStreamContract contract;
-    if (descriptor.codec == "h264") contract.codec = EncodedVideoCodec::H264;
-    else if (descriptor.codec == "h265" || descriptor.codec == "hevc") contract.codec = EncodedVideoCodec::H265;
+    const auto codec = CanonicalVideoCodecName(descriptor.codec);
+    if (codec == "h264") contract.codec = EncodedVideoCodec::H264;
+    else if (codec == "h265") contract.codec = EncodedVideoCodec::H265;
     else return std::nullopt;
-    contract.transportFormat = descriptor.transportFormat.empty()
-        ? "annexb" : descriptor.transportFormat;
-    contract.alignment = descriptor.alignment.empty() ? "au" : descriptor.alignment;
+    contract.transportFormat = CanonicalVideoTransportFormat(descriptor.transportFormat);
+    contract.alignment = CanonicalVideoAlignment(descriptor.alignment);
     contract.profile = descriptor.streamProfile;
     contract.width = descriptor.width;
     contract.height = descriptor.height;
     contract.frameRate = descriptor.frameRate;
     contract.reorderDepth = descriptor.reorderDepth;
+    // The no-reorder contract is a first-generation H.265 limitation. Keep
+    // the historical H.264 descriptor acceptance unchanged; its renderer
+    // path already owns the legacy DTS/PTS behavior.
     if (contract.transportFormat != "annexb" || contract.alignment != "au" ||
-        contract.reorderDepth != 0) {
+        (contract.codec == EncodedVideoCodec::H265 && contract.reorderDepth != 0)) {
         return std::nullopt;
     }
     return contract;

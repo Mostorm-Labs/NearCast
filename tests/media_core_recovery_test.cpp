@@ -57,6 +57,35 @@ nearcast::media::EncodedMediaDescriptor h265VideoDescriptor(std::uint64_t genera
     return descriptor;
 }
 
+bool testVideoContractCanonicalization()
+{
+    auto descriptor = h265VideoDescriptor(41);
+    descriptor.codec = "HEVC";
+    descriptor.transportFormat = "Annex-B";
+    descriptor.alignment = "Access-Unit";
+    const auto contract = nearcast::media::ResolveVideoStreamContract(descriptor);
+    if (!contract.has_value() ||
+        contract->codec != nearcast::media::EncodedVideoCodec::H265 ||
+        contract->transportFormat != "annexb" ||
+        contract->alignment != "au") {
+        return false;
+    }
+
+    descriptor.codec = "h264";
+    descriptor.transportFormat = "";
+    descriptor.alignment = "";
+    descriptor.reorderDepth = 4;
+    if (!nearcast::media::ResolveVideoStreamContract(descriptor).has_value()) {
+        return false;
+    }
+
+    descriptor.transportFormat = "length-prefixed";
+    if (nearcast::media::ResolveVideoStreamContract(descriptor).has_value()) {
+        return false;
+    }
+    return true;
+}
+
 nearcast::media::EncodedMediaChunk h265Chunk(
     std::uint64_t generation, std::uint32_t sequence, std::uint64_t cursor, bool bFrame)
 {
@@ -253,6 +282,9 @@ private:
 
 int main()
 {
+    if (!testVideoContractCanonicalization()) {
+        return fail("video contract canonicalization regression");
+    }
     using nearcast::media::MediaCoreRecoveryAction;
     using nearcast::media::MediaCoreRecoveryObservation;
     using nearcast::media::MediaCoreRecoveryPolicy;

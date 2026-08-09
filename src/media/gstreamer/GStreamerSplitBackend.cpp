@@ -1111,8 +1111,23 @@ private:
             return;
         }
         g_main_context_push_thread_default(mainContext);
-        // Codec-specific elements are created by the lifecycle Open command.
-        // Keep startup independent of a guessed H.264 profile.
+        // Build the selected codec branch before publishing backend readiness.
+        // HID chooses the codec before MediaCore starts, so the first Open only
+        // installs the lifecycle contract and cannot pay decoder/plugin setup
+        // latency on the first media AU.
+        pipelineCodec = owner->options.videoCodec == "h265" ||
+                owner->options.videoCodec == "hevc"
+            ? "h265" : "h264";
+        if (!buildPipeline()) {
+            const auto reason = startFailure.empty()
+                ? "video-pipeline-build-failed" : startFailure;
+            destroyPipeline();
+            g_main_context_pop_thread_default(mainContext);
+            g_main_context_unref(mainContext);
+            mainContext = nullptr;
+            publishReady(false, reason);
+            return;
+        }
         publishReady(true, {});
         auto nextStatus = std::chrono::steady_clock::now();
         for (;;) {

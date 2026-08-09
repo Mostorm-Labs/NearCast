@@ -615,25 +615,6 @@ axent::AxentHostOptions HostOptionsFromAppOptions(const HidAppOptions& options)
     hostOptions.axtp.audio_sample_rate = options.audioSampleRate;
     hostOptions.axtp.audio_channels = options.audioChannels;
     hostOptions.axtp.video_frame_rate = options.videoFrameRate;
-    std::vector<axent::MediaCodec> runtimePreferences;
-    if (options.renderBackend == nearcast::media::RenderBackend::GstreamerD3d11) {
-#if defined(NEARCAST_ENABLE_HID_GSTREAMER)
-        nearcast::media::gstreamer::ProbeRequirement requirement;
-        requirement.videoCodec = "h265";
-        requirement.requireVideo = true;
-        requirement.requireD3d11 = true;
-        const auto h265Probe = nearcast::media::gstreamer::ProbeGStreamerRuntime(requirement);
-        if (options.videoCodec != HidVideoCodecPreference::H264 && h265Probe.ok()) {
-            runtimePreferences.push_back(axent::MediaCodec::H265);
-        }
-#endif
-    }
-    if (options.videoCodec != HidVideoCodecPreference::H265) {
-        // H.264 is the compatibility fallback even when a headless probe
-        // cannot validate a real adapter. The branch performs the final
-        // adapter/decoder probe when the stream is opened.
-        runtimePreferences.push_back(axent::MediaCodec::H264);
-    }
     switch (options.videoCodec) {
     case HidVideoCodecPreference::H264:
         hostOptions.axtp.video_codec_preferences = {axent::MediaCodec::H264};
@@ -641,9 +622,8 @@ axent::AxentHostOptions HostOptionsFromAppOptions(const HidAppOptions& options)
     case HidVideoCodecPreference::H265:
         hostOptions.axtp.video_codec_preferences = {axent::MediaCodec::H265};
         break;
-    case HidVideoCodecPreference::Auto:
     default:
-        hostOptions.axtp.video_codec_preferences = std::move(runtimePreferences);
+        hostOptions.axtp.video_codec_preferences = {axent::MediaCodec::H265};
         break;
     }
     if (options.videoCodec == HidVideoCodecPreference::H265) {
@@ -1546,8 +1526,8 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                 std::string codecFailure;
                 if (!ValidateHidVideoCodecRuntime(options, codecFailure)) {
                     LogUtf8("HID video codec startup rejected requested=" +
-                        std::string(options.videoCodec == HidVideoCodecPreference::H265
-                            ? "h265" : "unknown") + " reason=" + codecFailure);
+                        std::string(options.videoCodec == HidVideoCodecPreference::H264
+                            ? "h264" : "h265") + " reason=" + codecFailure);
                     stopping_ = true;
                     return E_NOTIMPL;
                 }
@@ -3020,7 +3000,7 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
     const bool hasMediaSourceEvent = transport.last_media_source_event_id != 0 ||
         !transport.last_media_source_event_name.empty();
     const char* configuredVideoCodec = options_.videoCodec == HidVideoCodecPreference::H264
-        ? "h264" : options_.videoCodec == HidVideoCodecPreference::H265 ? "h265" : "auto";
+        ? "h264" : "h265";
     const char* negotiatedVideoCodec = cachedVideoDescriptor_.has_value()
         ? AxentMediaCodecName(cachedVideoDescriptor_->codec) : "";
     const auto requestedVideoCodec = transport.requested_video_codec.empty()
@@ -3883,6 +3863,8 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
     renderOptions.enableVideo = options.enableVideo;
     renderOptions.enableAudio = options.enableAudio;
     renderOptions.startMuted = options.startMuted;
+    renderOptions.videoCodec = options.videoCodec == HidVideoCodecPreference::H264
+        ? "h264" : "h265";
     renderOptions.audioDelayMs = options.audioDelayMs;
     renderOptions.gstreamerPlayoutDelayMs = options.gstreamerPlayoutDelayMs;
     renderOptions.overlayEnabled = options.enableOverlay;
@@ -4008,17 +3990,22 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
     const axent::MediaStreamDescriptor& descriptor,
     axent::MediaStreamEventReason reason)
 {
-    if (descriptor.kind == axent::MediaKind::Video &&
-        descriptor.codec == axent::MediaCodec::H265 &&
-        ((!descriptor.transport_format.empty() && descriptor.transport_format != "annexb") ||
-         (!descriptor.alignment.empty() && descriptor.alignment != "au") ||
-         descriptor.reorder_depth != 0)) {
-        LogUtf8("Embedded Axent rejected H265 lifecycle contract streamId=" +
-            std::to_string(descriptor.key.stream_id) +
-            " transport=" + descriptor.transport_format +
-            " alignment=" + descriptor.alignment +
-            " reorderDepth=" + std::to_string(descriptor.reorder_depth));
-        return;
+    if (descriptor.kind == axent::MediaKind::Video) {
+        nearcast::media::EncodedMediaDescriptor candidate;
+        candidate.kind = nearcast::media::EncodedMediaKind::Video;
+        candidate.codec = AxentMediaCodecName(descriptor.codec);
+        candidate.transportFormat = descriptor.transport_format;
+        candidate.alignment = descriptor.alignment;
+        candidate.reorderDepth = descriptor.reorder_depth;
+        if (!nearcast::media::ResolveVideoStreamContract(candidate).has_value()) {
+            LogUtf8("Embedded Axent rejected video lifecycle contract streamId=" +
+                std::to_string(descriptor.key.stream_id) +
+                " codec=" + candidate.codec +
+                " transport=" + descriptor.transport_format +
+                " alignment=" + descriptor.alignment +
+                " reorderDepth=" + std::to_string(descriptor.reorder_depth));
+            return;
+        }
     }
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
@@ -4150,8 +4137,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
         const auto transport = host_.transport_diagnostics();
         const auto requested = transport.requested_video_codec.empty()
             ? (options_.videoCodec == HidVideoCodecPreference::H264
-                ? std::string{"h264"} : options_.videoCodec == HidVideoCodecPreference::H265
-                    ? std::string{"h265"} : std::string{"auto"})
+                ? std::string{"h264"} : std::string{"h265"})
             : transport.requested_video_codec;
         LogUtf8("HID video codec negotiation: requested=" + requested +
             " effective=" + AxentMediaCodecName(descriptor.codec));

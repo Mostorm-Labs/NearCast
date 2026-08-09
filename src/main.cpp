@@ -276,9 +276,12 @@ const wchar_t* HidSessionProbeModeName(HidSessionProbeMode mode)
 HidVideoCodecPreference ParseHidVideoCodecOrKeep(
     const std::wstring& value, HidVideoCodecPreference current)
 {
-    if (value == L"auto") return HidVideoCodecPreference::Auto;
     if (value == L"h264") return HidVideoCodecPreference::H264;
     if (value == L"h265" || value == L"hevc") return HidVideoCodecPreference::H265;
+    if (value == L"auto") {
+        Log::Write(L"--hid-video-codec auto is deprecated; using h265");
+        return HidVideoCodecPreference::H265;
+    }
     Log::Write(L"Unknown --hid-video-codec value ignored: %s", value.c_str());
     return current;
 }
@@ -288,8 +291,7 @@ const wchar_t* HidVideoCodecName(HidVideoCodecPreference value)
     switch (value) {
     case HidVideoCodecPreference::H264: return L"h264";
     case HidVideoCodecPreference::H265: return L"h265";
-    case HidVideoCodecPreference::Auto:
-    default: return L"auto";
+    default: return L"h265";
     }
 }
 
@@ -451,8 +453,8 @@ HID media and flow:
                                           Decoder/presenter recovery buffer after catch-up. Default: 20.
   --hid-av-sync-mode independent|audio-master
   --hid-h264-feed-mode stream-chunk|annexb-access-unit
-  --hid-video-codec auto|h264|h265
-                                          Video codec preference. Auto prefers H.265, then H.264.
+  --hid-video-codec h264|h265
+                                          Video codec. Default: h265; use h264 for compatibility.
   --hid-media-diagnostics                 Enable detailed HID media diagnostics.
   --hid-session-probe-mode auto|control-heartbeat|legacy-rpc
                                           AXTP session health probe. Default: auto.

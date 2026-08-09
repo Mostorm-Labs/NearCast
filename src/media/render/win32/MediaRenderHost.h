@@ -139,6 +139,9 @@ struct MediaRenderHostOptions {
     bool allowSurfaceDoubleClickFullscreen = true;
     bool traceMediaFrames = false;
     bool mediaDiagnostics = false;
+    // Product HID selects the codec before the backend starts so the video
+    // pipeline can be built eagerly. MF ignores this field.
+    std::string videoCodec = "h264";
     std::uint32_t maxVideoPresentFps = 0;
     std::uint32_t decodedVideoQueueDepth = 2;
     std::uint32_t audioDelayMs = 0;

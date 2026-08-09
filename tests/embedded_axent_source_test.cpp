@@ -249,12 +249,13 @@ axent::MediaFrame makeAxentFrame(std::uint32_t streamId,
                                  std::uint64_t cursor,
                                  bool keyFrame = true,
                                  std::uint64_t generation = 0,
-                                 std::string sessionId = {})
+                                 std::string sessionId = {},
+                                 axent::MediaCodec codec = axent::MediaCodec::H264)
 {
     axent::MediaFrame frame;
     frame.stream_id = streamId;
     frame.kind = axent::MediaKind::Video;
-    frame.codec = axent::MediaCodec::H264;
+    frame.codec = codec;
     frame.sequence_id = sequenceId;
     frame.cursor = cursor;
     frame.timestamp_us = cursor;
@@ -669,6 +670,46 @@ int main()
     }
     deferredSource.Shutdown();
 
+    // Keep invalid lifecycle contract coverage isolated from the primary
+    // fixture below. Once a source observes any lifecycle descriptor it must
+    // no longer accept descriptor-less legacy frames, even after that stream
+    // closes; reusing the same source would therefore invalidate the legacy
+    // H.264 compatibility test rather than exercise the intended failure
+    // state.
+    {
+        nearcast::sources::EmbeddedAxentSource invalidContractSource(hostOptions);
+        invalidContractSource.DisableMediaCoreForTest();
+        if (FAILED(invalidContractSource.Initialize(options))) {
+            return fail("invalid-contract source should initialize");
+        }
+        auto invalidVideoContract = makeOpenedStreamEvent(
+            0x3011, 41, axent::MediaKind::Video, axent::MediaCodec::H265);
+        invalidVideoContract.descriptor.reorder_depth = 1;
+        if (!invalidContractSource.InjectMediaStreamEventForTest(
+                std::move(invalidVideoContract)) ||
+            !invalidContractSource.InjectMediaFrameForTest(makeAxentFrame(
+                0x3011,
+                1,
+                1000,
+                true,
+                41,
+                std::string{},
+                axent::MediaCodec::H265)) ||
+            !invalidContractSource.WaitForConsumedFramesForTest(1, 1000ms) ||
+            !waitForFlowCounter(
+                invalidContractSource,
+                "mediaLifecycleCodecMismatchDrops",
+                1,
+                1000ms)) {
+            return fail("invalid video contract should be rejected before stream open state advances");
+        }
+        const auto invalidContractFlow = invalidContractSource.FlowControlState();
+        if (invalidContractFlow.at("openedVideoStreamId") != 0) {
+            return fail("invalid video contract must not mark the stream as opened");
+        }
+        invalidContractSource.Shutdown();
+    }
+
     nearcast::sources::EmbeddedAxentSource source(hostOptions);
 
     // The lifecycle descriptor is the authoritative source contract.  Keep a
@@ -824,24 +865,6 @@ int main()
     }
     if (flow.at("videoQueueDepth") != flow.at("maxObservedVideoQueueFrames")) {
         return fail("legacy videoQueueDepth should mirror maxObservedVideoQueueFrames");
-    }
-
-    // A lifecycle key/codec match is not sufficient to open a video stream.
-    // Reject an invalid no-reorder contract before openedVideoStreamId is
-    // advanced, otherwise the next payload would never retry MediaCore open.
-    auto invalidVideoContract = makeOpenedStreamEvent(
-        0x3011, 41, axent::MediaKind::Video, axent::MediaCodec::H264);
-    invalidVideoContract.descriptor.reorder_depth = 1;
-    if (!source.InjectMediaStreamEventForTest(std::move(invalidVideoContract)) ||
-        !waitForFlowCounter(source, "mediaLifecycleVideoOpened", 1, 1000ms) ||
-        !source.InjectMediaFrameForTest(makeAxentFrame(0x3011, 1, 1000, true, 41)) ||
-        !source.WaitForConsumedFramesForTest(1, 1000ms) ||
-        !waitForFlowCounter(source, "mediaLifecycleCodecMismatchDrops", 1, 1000ms)) {
-        return fail("invalid video contract should be rejected before stream open state advances");
-    }
-    const auto invalidContractFlow = source.FlowControlState();
-    if (invalidContractFlow.at("openedVideoStreamId") != 0) {
-        return fail("invalid video contract must not mark the stream as opened");
     }
 
     const auto invalidRenderFps = source.SetRenderFpsFromControl({{"fps", 241}});

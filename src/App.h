@@ -35,7 +35,6 @@ enum class HidH264FeedMode {
 };
 
 enum class HidVideoCodecPreference {
-    Auto,
     H264,
     H265,
 };
@@ -121,7 +120,14 @@ struct HidAppOptions {
     bool mediaDiagnostics = false;
     bool autoKeyframeOnDrop = true;
     HidH264FeedMode h264FeedMode = HidH264FeedMode::StreamChunk;
-    HidVideoCodecPreference videoCodec = HidVideoCodecPreference::Auto;
+    // H.265 is the product default when the Gst backend is compiled in.
+    // H.264 remains an explicit compatibility mode selected with
+    // --hid-video-codec h264; MF-only builds retain their H.264 default.
+#if defined(NEARCAST_ENABLE_HID_GSTREAMER) && NEARCAST_ENABLE_HID_GSTREAMER
+    HidVideoCodecPreference videoCodec = HidVideoCodecPreference::H265;
+#else
+    HidVideoCodecPreference videoCodec = HidVideoCodecPreference::H264;
+#endif
     HidProviderMode provider = HidProviderMode::AxentEmbedded;
 };
 

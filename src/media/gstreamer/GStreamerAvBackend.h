@@ -20,6 +20,10 @@ struct AvBackendOptions {
     std::uint32_t decodedVideoQueueDepth = 2;
     std::uint32_t audioDelayMs = 0;
     std::uint32_t playoutDelayMs = 300;
+    // Codec is selected by the product before the backend starts. The
+    // internal default remains H.264 for generic/test callers; HID passes
+    // its H.265 product default explicitly.
+    std::string videoCodec = "h264";
     std::uint64_t pipelineEpoch = 0;
     // Diagnostic sampling and formatting run on the private branch/status
     // threads. Streaming callbacks only update relaxed atomics or fixed rings.

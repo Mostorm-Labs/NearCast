@@ -1482,7 +1482,6 @@ struct MediaCore::Impl {
                 videoAssembler.setCodec(activeVideoCodec);
                 desiredVideoStreamKey = info.key;
             }
-            renderer.onStreamOpened(info);
         } else if (info.kind == nearcast::media::EncodedMediaKind::Audio) {
             {
                 std::lock_guard<std::mutex> lock(mutex);

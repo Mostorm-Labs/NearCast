@@ -42,6 +42,9 @@ struct ProbeRequirement {
     bool requireVideo = true;
     bool requireAudio = false;
     bool requireD3d11 = true;
+    // Empty means the legacy H.264 video profile.  The split HID backend sets
+    // this to the negotiated codec before probing a codec-specific branch.
+    std::string videoCodec;
     std::vector<std::string> audioElements;
     std::uint32_t minimumMajor = kMinimumGStreamerMajor;
     std::uint32_t minimumMinor = kMinimumGStreamerMinor;

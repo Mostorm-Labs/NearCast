@@ -25,10 +25,8 @@ set "NC_ENABLE_LOG=1"
 set "NC_ENABLE_OVERLAY=1"
 
 rem HID defaults.
-set "NC_HID_PROVIDER=axent-embedded"
 set "NC_HID_PATH="
 set "NC_HID_SERIAL="
-set "NC_HID_DUMP_DIR="
 set "NC_HID_VID=0x0581"
 set "NC_HID_PID=0x2582"
 set "NC_HID_USAGE_PAGE=0x0081"
@@ -43,9 +41,7 @@ set "NC_HID_FLOW_MODE=conservative"
 set "NC_HID_MEDIA_DELIVERY=push"
 set "NC_HID_MAX_QUEUE_LATENCY_MS=500"
 set "NC_HID_CATCH_UP_RECOVERY_BUFFER_MS=20"
-set "NC_HID_TIMEOUT_MS=5000"
 set "NC_HID_FPS_CAP=0"
-set "NC_HID_SILENT_AUDIO_POLICY=observe"
 set "NC_HID_AV_SYNC_MODE=independent"
 set "NC_HID_AUDIO_SAMPLE_RATE=48000"
 set "NC_HID_AUDIO_CHANNELS=1"
@@ -199,10 +195,8 @@ call :append_default_value "--control-port" "%NC_CONTROL_PORT%"
 call :append_default_value "--preview-sink" "%NC_PREVIEW_SINK%"
 if "%NC_ENABLE_OVERLAY%"=="0" call :append_default_flag "--no-overlay"
 
-call :append_default_value "--hid-provider" "%NC_HID_PROVIDER%"
 if not "%NC_HID_PATH%"=="" call :append_default_value "--hid-path" "%NC_HID_PATH%"
 if not "%NC_HID_SERIAL%"=="" call :append_default_value "--hid-serial" "%NC_HID_SERIAL%"
-if not "%NC_HID_DUMP_DIR%"=="" call :append_default_value "--hid-dump-dir" "%NC_HID_DUMP_DIR%"
 call :append_default_value "--hid-vid" "%NC_HID_VID%"
 call :append_default_value "--hid-pid" "%NC_HID_PID%"
 call :append_default_value "--hid-usage-page" "%NC_HID_USAGE_PAGE%"
@@ -217,9 +211,7 @@ call :append_default_value "--hid-flow-mode" "%NC_HID_FLOW_MODE%"
 call :append_default_value "--hid-media-delivery" "%NC_HID_MEDIA_DELIVERY%"
 call :append_default_value "--hid-max-queue-latency-ms" "%NC_HID_MAX_QUEUE_LATENCY_MS%"
 call :append_default_value "--hid-catch-up-recovery-buffer-ms" "%NC_HID_CATCH_UP_RECOVERY_BUFFER_MS%"
-call :append_default_value "--hid-timeout-ms" "%NC_HID_TIMEOUT_MS%"
-call :append_default_value "--fps-cap" "%NC_HID_FPS_CAP%"
-call :append_default_value "--hid-silent-audio-policy" "%NC_HID_SILENT_AUDIO_POLICY%"
+call :append_default_value "--hid-fps-cap" "%NC_HID_FPS_CAP%"
 call :append_default_value "--hid-av-sync-mode" "%NC_HID_AV_SYNC_MODE%"
 call :append_default_value "--hid-audio-sample-rate" "%NC_HID_AUDIO_SAMPLE_RATE%"
 call :append_default_value "--hid-audio-channels" "%NC_HID_AUDIO_CHANNELS%"
@@ -288,9 +280,9 @@ echo   Edit the NC_* variables at the top of this file for a persistent profile.
 echo.
 echo Key defaults:
 echo   --source all --control-bind 127.0.0.1 --control-port 7020
-echo   --hid-provider axent-embedded --hid-media-delivery push
+echo   --hid-media-delivery push
 echo   --hid-flow-mode conservative --hid-max-queue-latency-ms 500
-echo   --hid-catch-up-recovery-buffer-ms 20 --fps-cap 0
+echo   --hid-catch-up-recovery-buffer-ms 20 --hid-fps-cap 0
 echo   AirPlay name auto-generated as nearcast-XXXX using [0-9a-z] unless NC_AIRPLAY_NAME is set.
 echo   --airplay-video-sink d3d11videosink --airplay-debug
 echo.

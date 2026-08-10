@@ -20,6 +20,10 @@ struct AvBackendOptions {
     std::uint32_t decodedVideoQueueDepth = 2;
     std::uint32_t audioDelayMs = 0;
     std::uint32_t playoutDelayMs = 300;
+    // Codec is selected by the product before the backend starts. The
+    // internal default remains H.264 for generic/test callers; HID passes
+    // its H.265 product default explicitly.
+    std::string videoCodec = "h264";
     std::uint64_t pipelineEpoch = 0;
     // Diagnostic sampling and formatting run on the private branch/status
     // threads. Streaming callbacks only update relaxed atomics or fixed rings.
@@ -37,6 +41,7 @@ struct AvBackendStats {
     std::uint64_t handoffEpoch = 0;
     std::string pipelineState;
     std::string videoPipelineState;
+    std::string videoCodec;
     std::string audioPipelineState;
     std::uint32_t playoutDelayMs = 0;
     std::string caps;
@@ -256,6 +261,10 @@ public:
     // short settle window. MediaCore uses this as a recovery fence and must
     // not start a second ingress catch-up episode during that interval.
     bool audioRecoveryPending() const;
+    // True when the Gst branch has detected phase debt and MediaCore must
+    // trim its own ingress to the bounded live window before the next AU.
+    // Ordinary source-silence rephase does not set this flag.
+    bool audioCatchUpRequested() const;
     // Backend-neutral session boundary used by AirPlay→HID handoff. Branches
     // reset independently on their own control threads; no Gst object is
     // touched by the caller.

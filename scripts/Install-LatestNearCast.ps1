@@ -7,7 +7,7 @@ param(
     [string]$InstallDir = "$env:ProgramFiles\NearCast",
     [string]$GitHubRepo = "Mostorm-Labs/NearCast",
     [string]$MosapiToken = $env:MOSAPI_TOKEN,
-    [string]$MosapiEndpoint = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?fields=version&fields=state&fields=type&populate[otaFiles][populate][0]=file&populate[descriptions][populate][0]=%2A&populate[0]=otaFiles.file&populate[1]=descriptions&populate[otaFiles][populate]=%2A&populate[descriptions][populate]=%2A&sort=version:desc&filters[state][$eq]=alpha&filters[version][$gte]=v0.1.0&limit=1',
+    [string]$MosapiEndpoint = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?fields=version&fields=state&fields=type&populate[otaFiles][populate][0]=file&populate[descriptions][populate][0]=%2A&populate[0]=otaFiles.file&populate[1]=descriptions&populate[otaFiles][populate]=%2A&populate[descriptions][populate]=%2A&filters[state][$eq]=alpha&filters[version][$gte]=v0.1.0&limit=1',
     [int]$MosapiProductId = 626,
     [string]$MosapiProductSlug = "nearcast-rx-windows",
 
@@ -19,8 +19,10 @@ param(
     [switch]$List,
     [string]$Version = "",
 
-    [ValidateRange(1, 100)]
-    [int]$ListLimit = 10,
+    # Mosapi's version sort is lexical, so query a broad window and sort
+    # normalized versions locally before selecting or displaying a release.
+    [ValidateRange(1, 1000)]
+    [int]$ListLimit = 100,
 
     [switch]$SkipCloseNearCast,
 
@@ -518,12 +520,18 @@ function Get-MosapiSortKey {
     }
 
     $version = Normalize-Version $versionValue
-    $versionKey = "000000.000000.000000"
+    # Compare x.y.z numerically. The API's lexical version sort is not
+    # reliable: for example, 0.1.101 may sort before/after 0.1.99 depending
+    # on the backend representation. Date and id are only tie breakers.
+    $versionKey = "0000000000.0000000000.0000000000"
     if ($version -match '^(\d+)\.(\d+)\.(\d+)') {
-        $versionKey = "{0:D6}.{1:D6}.{2:D6}" -f [int]$matches[1], [int]$matches[2], [int]$matches[3]
+        $versionKey = "{0:D10}.{1:D10}.{2:D10}" -f [int64]$matches[1], [int64]$matches[2], [int64]$matches[3]
     }
 
-    return "{0:D20}-{1}" -f $ticks, $versionKey
+    $idValue = 0L
+    $idText = Find-ObjectStringValue -Object $Update -Names @("id", "_id", "uuid")
+    [void][int64]::TryParse($idText, [Globalization.NumberStyles]::Integer, [Globalization.CultureInfo]::InvariantCulture, [ref]$idValue)
+    return "{0}-{1:D20}-{2:D20}" -f $versionKey, $ticks, $idValue
 }
 
 function Get-MosapiOtaFiles {
@@ -591,7 +599,9 @@ function Get-MosapiLatestPackage {
     )
 
     $requestedVersion = Normalize-Version $Version
-    $queryLimit = if ([string]::IsNullOrWhiteSpace($requestedVersion)) { "1" } else { "100" }
+    # Do not trust Mosapi's lexical version ordering for either -latest or a
+    # specific version lookup. The local numeric sort below is authoritative.
+    $queryLimit = "1000"
     $updatesUri = Set-UriQueryParameter -Uri (Get-MosapiUpdatesUri -Endpoint $Endpoint) -Name "limit" -Value $queryLimit
     if ([string]::IsNullOrWhiteSpace($requestedVersion)) {
         Write-ProgressLine "Resolving latest NearCast update from Mosapi $updatesUri..."

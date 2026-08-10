@@ -353,6 +353,7 @@ $requiredGStreamerFeatures = @(
     "capsfilter",
     "playbin",
     "h264parse",
+    "h265parse",
     "d3d11h264dec",
     "d3d11videosink",
     "d3d11convert",
@@ -370,6 +371,7 @@ $requiredGStreamerFeatures = @(
     "fakesink"
 )
 $optionalGStreamerFeatures = @(
+    "d3d11h265dec",
     "identity",
     "videoscale",
     "avdec_alac",

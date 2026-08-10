@@ -47,6 +47,67 @@ nearcast::media::EncodedMediaDescriptor videoDescriptor(std::uint64_t generation
     return descriptor;
 }
 
+nearcast::media::EncodedMediaDescriptor h265VideoDescriptor(std::uint64_t generation)
+{
+    auto descriptor = videoDescriptor(generation);
+    descriptor.codec = "h265";
+    descriptor.transportFormat = "annexb";
+    descriptor.alignment = "au";
+    descriptor.reorderDepth = 0;
+    return descriptor;
+}
+
+bool testVideoContractCanonicalization()
+{
+    auto descriptor = h265VideoDescriptor(41);
+    descriptor.codec = "HEVC";
+    descriptor.transportFormat = "Annex-B";
+    descriptor.alignment = "Access-Unit";
+    const auto contract = nearcast::media::ResolveVideoStreamContract(descriptor);
+    if (!contract.has_value() ||
+        contract->codec != nearcast::media::EncodedVideoCodec::H265 ||
+        contract->transportFormat != "annexb" ||
+        contract->alignment != "au") {
+        return false;
+    }
+
+    descriptor.codec = "h264";
+    descriptor.transportFormat = "";
+    descriptor.alignment = "";
+    descriptor.reorderDepth = 4;
+    if (!nearcast::media::ResolveVideoStreamContract(descriptor).has_value()) {
+        return false;
+    }
+
+    descriptor.transportFormat = "length-prefixed";
+    if (nearcast::media::ResolveVideoStreamContract(descriptor).has_value()) {
+        return false;
+    }
+    return true;
+}
+
+nearcast::media::EncodedMediaChunk h265Chunk(
+    std::uint64_t generation, std::uint32_t sequence, std::uint64_t cursor, bool bFrame)
+{
+    nearcast::media::EncodedMediaChunk chunk;
+    chunk.key = h265VideoDescriptor(generation).key;
+    chunk.seqId = sequence;
+    chunk.cursor = cursor;
+    chunk.flags = nearcast::media::EncodedMediaChunkFlag::EndOfFrame;
+    chunk.data = {
+        0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x80, // VPS
+        0x00, 0x00, 0x00, 0x01, 0x42, 0x01, 0x80, // SPS
+        0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xC1, // PPS id=0, extra=0
+        0x00, 0x00, 0x00, 0x01, 0x02, 0x01,
+        static_cast<std::uint8_t>(bFrame ? 0xF0 : 0xAE), // B/P/I slice header
+    };
+    if (!bFrame) {
+        chunk.flags |= nearcast::media::EncodedMediaChunkFlag::KeyFrame;
+        chunk.data[25] = 0x26; // IDR_W_RADL (type 19)
+    }
+    return chunk;
+}
+
 nearcast::media::EncodedMediaChunk videoChunk(
     std::uint64_t generation,
     std::uint32_t sequence,
@@ -221,6 +282,9 @@ private:
 
 int main()
 {
+    if (!testVideoContractCanonicalization()) {
+        return fail("video contract canonicalization regression");
+    }
     using nearcast::media::MediaCoreRecoveryAction;
     using nearcast::media::MediaCoreRecoveryObservation;
     using nearcast::media::MediaCoreRecoveryPolicy;
@@ -2145,6 +2209,77 @@ int main()
         if (!waitFor([&core]() { return core.stats().recoveries == 1; })) {
             core.stop();
             return fail("verified safe IDR should finish the existing incident");
+        }
+        core.stop();
+    }
+
+    // Transport chunks may split an Annex-B start code from its NAL header.
+    // The assembler must retain the fragment and inspect only the completed
+    // access unit, otherwise a valid keyframe is lost before EOF arrives.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> deliveries{0};
+        MediaCoreTestHooks hooks;
+        hooks.deliverVideo = [&deliveries](
+                                  const nearcast::media::EncodedMediaChunk&) {
+            ++deliveries;
+            return true;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        if (!core.start(nullRendererOptions(), options)) {
+            return fail("MediaCore should start for fragmented AU test");
+        }
+        core.openStream(videoDescriptor(39));
+        auto complete = videoChunk(39, 1, 0, true);
+        auto first = complete;
+        first.data.assign(complete.data.begin(), complete.data.begin() + 4);
+        first.flags = nearcast::media::EncodedMediaChunkFlag::None;
+        auto second = complete;
+        second.seqId = 2;
+        second.data.assign(complete.data.begin() + 4, complete.data.end());
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video, first);
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video, second);
+        if (!waitFor([&deliveries]() { return deliveries.load() == 1; })) {
+            core.stop();
+            return fail("fragmented Annex-B keyframe should be assembled before inspection");
+        }
+        core.stop();
+    }
+
+    // H.265 uses the same codec-neutral assembler/lifecycle path, but its
+    // parameter sets and random-access NAL types are distinct.  The first
+    // contract accepts IDR 19 with VPS/SPS/PPS; a B-slice is rejected because
+    // the initial GStreamer contract requires reorderDepth=0.
+    {
+        MediaCore core;
+        std::atomic<std::uint64_t> deliveries{0};
+        MediaCoreTestHooks hooks;
+        hooks.deliverVideo = [&deliveries](
+                                 const nearcast::media::EncodedMediaChunk&) {
+            ++deliveries;
+            return true;
+        };
+        core.setTestHooks(std::move(hooks));
+        auto options = recoveryOptions();
+        options.initialBufferMs = 0;
+        if (!core.start(nullRendererOptions(), options)) {
+            return fail("MediaCore should start for H.265 contract test");
+        }
+        core.openStream(h265VideoDescriptor(40));
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       h265Chunk(40, 1, 0, false));
+        if (!waitFor([&deliveries]() { return deliveries.load() == 1; })) {
+            core.stop();
+            return fail("H.265 IDR with VPS/SPS/PPS should be delivered");
+        }
+        core.pushFrame(nearcast::media::EncodedMediaKind::Video,
+                       h265Chunk(40, 2, 33'333, true));
+        if (!waitFor([&core]() { return core.stats().videoQueueDropped >= 1; }) ||
+            deliveries.load() != 1) {
+            core.stop();
+            return fail("H.265 B-slice must be rejected by the no-reorder contract");
         }
         core.stop();
     }

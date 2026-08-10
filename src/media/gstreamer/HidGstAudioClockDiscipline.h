@@ -69,6 +69,10 @@ inline HidGstAudioRecoveryAction hidGstAudioRecoveryActionFor(
     case HidGstAudioGapKind::HostBacklog:
         return HidGstAudioRecoveryAction::ContinuePll;
     case HidGstAudioGapKind::SourceSilenceResume:
+        // A source pause starts a new branch-local sample timeline, but is
+        // not a decoder or pipeline failure. Keep the parser/decoder running
+        // and mark the resumed AU as a discontinuity. A full flush here can
+        // race MediaCore ingress recovery and create a recovery storm.
         return HidGstAudioRecoveryAction::NewSegment;
     case HidGstAudioGapKind::SequenceLoss:
     case HidGstAudioGapKind::CursorHardJump:
@@ -98,46 +102,45 @@ struct HidGstAudioClockObservation {
     std::uint64_t arrivalNs = 0;
     std::uint64_t deviceTargetNs = 0;
     std::uint64_t liveTargetNs = 0;
-    // Audio-branch resume target.  This is deliberately separate from the
-    // session's currentTargetNs(now), which includes the full session
-    // playout lead and is only appropriate when establishing a new session.
-    // SourceSilenceResume uses this bounded branch-local target instead of
-    // re-applying the session lead a second time.
+    // Audio-branch resume target. SourceSilenceResume establishes a fresh
+    // branch-local segment at the configured playout lead without inheriting
+    // the old session mapper's accumulated phase debt.
     std::uint64_t resumeTargetNs = 0;
     // Current shared Gst clock, without playout delay.  Zero keeps the
     // model/test compatibility path where liveTargetNs is the only hint.
     std::uint64_t clockNowNs = 0;
+    // Configured branch playout lead. The default NearCast value is 300 ms.
+    std::uint32_t playoutDelayMs = 0;
     std::uint64_t queueAgeMs = 0;
     std::uint32_t sampleRate = 48000;
     bool explicitDiscontinuity = false;
 };
 
-// Choose a prompt, bounded target for an audio branch that resumes after the
-// source stopped emitting AAC.  The common session lead is not applied here:
-// a resumed AU should wait only for a small frame-sized safety margin, while
-// preserving a still-future submitted timeline when it is within the normal
-// queue budget.  A future end outside that budget is stale debt and must be
-// handled by the audio catch-up path rather than replayed losslessly.
+// Choose the target for an audio branch that resumes after the source stopped
+// emitting AAC. The new segment uses the configured playout lead so it stays
+// aligned with the continuously running video branch, but never inherits an
+// old submitted endpoint or the session mapper's accumulated future debt.
 inline std::uint64_t hidGstAudioResumeTargetNs(
     std::uint64_t clockNowNs,
     std::uint64_t lastSubmittedEndNs,
-    std::uint64_t nominalDurationNs) noexcept
+    std::uint64_t nominalDurationNs,
+    std::uint32_t playoutDelayMs = 0) noexcept
 {
     constexpr std::uint64_t kMinimumLeadNs = 20'000'000ULL;
     constexpr std::uint64_t kMaximumFrameLeadNs = 50'000'000ULL;
-    constexpr std::uint64_t kRetainedFutureBudgetNs = 500'000'000ULL;
+    (void)lastSubmittedEndNs;
     const auto safetyNs = std::max(
         kMinimumLeadNs,
         std::min(nominalDurationNs, kMaximumFrameLeadNs));
+    const auto configuredLeadNs =
+        static_cast<std::uint64_t>(playoutDelayMs) * 1'000'000ULL;
+    // Preserve a frame-sized scheduling margin when the configured lead is
+    // explicitly zero.
+    const auto leadNs = configuredLeadNs != 0 ? configuredLeadNs : safetyNs;
     const auto maximum = std::numeric_limits<std::uint64_t>::max();
-    const auto promptTarget = clockNowNs > maximum - safetyNs
+    const auto promptTarget = clockNowNs > maximum - leadNs
         ? maximum
-        : clockNowNs + safetyNs;
-    if (lastSubmittedEndNs > promptTarget &&
-        lastSubmittedEndNs > clockNowNs &&
-        lastSubmittedEndNs - clockNowNs <= kRetainedFutureBudgetNs) {
-        return lastSubmittedEndNs;
-    }
+        : clockNowNs + leadNs;
     return promptTarget;
 }
 
@@ -282,26 +285,38 @@ public:
                 observation.liveTargetNs != 0) {
                 anchorObservation.deviceTargetNs = observation.liveTargetNs;
             } else if (decision.gap == HidGstAudioGapKind::SourceSilenceResume) {
-                // NT10 does not emit AAC while silent.  Preserve the mapped
-                // cursor target when it is still playable; only move the
-                // segment to the bounded audio-branch resume target when that
-                // historical target has already fallen behind the Gst clock.
-                // Do not use sessionPhaseClock.currentTargetNs(now) here:
-                // doing so would add the full session playout lead again and
-                // leave audio hundreds of milliseconds behind video.
-                const bool mappedTargetExpired = observation.clockNowNs != 0 &&
-                    observation.deviceTargetNs <= observation.clockNowNs;
+                // NT10 does not emit AAC while silent.  The resume AU carries
+                // the first timestamp of a new audio segment.  Never preserve
+                // the old session mapper here: its long-term phase debt can
+                // place the AU seconds in the future and make the feeder
+                // replay/accumulate old AAC. The renderer clears that old
+                // branch timeline bookkeeping before submitting this AU.
                 const auto resumeTarget = observation.resumeTargetNs != 0
-                    ? observation.resumeTargetNs : observation.liveTargetNs;
-                if ((mappedTargetExpired || observation.clockNowNs == 0) &&
-                    resumeTarget != 0) {
+                    ? observation.resumeTargetNs
+                    : (observation.clockNowNs != 0
+                        ? hidGstAudioResumeTargetNs(
+                            observation.clockNowNs,
+                            0,
+                            std::max<std::uint64_t>(
+                                1,
+                                samples * 1'000'000'000ULL /
+                                    std::max<std::uint32_t>(1, sampleRate_)),
+                            observation.playoutDelayMs)
+                        : observation.liveTargetNs);
+                if (resumeTarget != 0) {
                     anchorObservation.deviceTargetNs = resumeTarget;
                 }
+                // Keep the long-term device/sample-rate estimate, but do not
+                // carry a phase-debt correction into the new segment.
+                appliedRatePpm_ = std::clamp(
+                    estimatedRatePpm_, -kMaxRatePpm, kMaxRatePpm);
             } else if (decision.flush && observation.liveTargetNs != 0) {
                 anchorObservation.deviceTargetNs = std::max(
                     observation.deviceTargetNs, observation.liveTargetNs);
             }
             establishAnchor(anchorObservation);
+            // A source pause is a new audio segment, not a latency catch-up
+            // episode. It intentionally does not flush the Gst branch.
             state_ = decision.flush
                 ? HidGstAudioClockState::CatchUp
                 : HidGstAudioClockState::Rephase;
@@ -309,8 +324,21 @@ public:
             return makeBufferDecision(decision, anchorObservation, samples);
         }
 
+        // Once an audio segment has been re-anchored, continue phase
+        // observations in that branch-local cursor domain.  Re-reading the
+        // session mapper here would reintroduce the old silence interval and
+        // its accumulated phase debt on every resumed AU.
+        auto segmentObservation = observation;
+        if (observation.cursorUs >= anchorCursorUs_) {
+            const auto maximum = std::numeric_limits<std::uint64_t>::max();
+            const auto cursorDeltaUs = observation.cursorUs - anchorCursorUs_;
+            const auto cursorDeltaNs = cursorDeltaUs > maximum / 1000ULL
+                ? maximum : cursorDeltaUs * 1000ULL;
+            segmentObservation.deviceTargetNs = anchorTargetNs_ > maximum - cursorDeltaNs
+                ? maximum : anchorTargetNs_ + cursorDeltaNs;
+        }
         const auto rawPhase = signedDifference(
-            observation.deviceTargetNs, nextTargetExactNs_);
+            segmentObservation.deviceTargetNs, nextTargetExactNs_);
         const auto elapsedNs = observation.arrivalNs > lastArrivalNs_
             ? observation.arrivalNs - lastArrivalNs_ : 0;
         updatePhase(rawPhase, elapsedNs);

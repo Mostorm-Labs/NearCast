@@ -352,7 +352,7 @@ mute 只修改 `volume` 和 sink mute 属性；不停止 appsrc、parser、clock
 | gap | 识别条件 | 动作 |
 |---|---|---|
 | `Continuous` | `seqDelta=1`，cursor 与上一 AU cadence 接近，arrival 正常 | 生成连续 PTS，更新 PLL |
-| `SourceSilenceResume` | `seqDelta=1`，arrival gap ≥100 ms，cursor 前进与 arrival gap 同步 | 新 audio segment，首 AU DISCONT，不 flush video |
+| `SourceSilenceResume` | `seqDelta=1`，arrival gap ≥100 ms，cursor 前进与 arrival gap 同步 | 清理旧 audio timeline/PTS bookkeeping，按 branch-local target 建立新 segment，首 AU DISCONT；不向 Gst audio/video pipeline 发送 flush |
 | `SequenceLoss` | `seqDelta>1` | 音频 segment flush/rephase，记录缺包，不重建视频 |
 | `HostBacklog` | seq/cursor 基本连续但 host queue age 上升 | backlog 未超 500 ms 时只观测；超过预算时 catch-up |
 | `CursorHardJump` | cursor 回退超过 100 ms，或与 arrival gap 不一致的前跳超过约 2 s | 音频 branch flush，清理旧 FIFO，重新 anchor |
@@ -365,12 +365,12 @@ mute 只修改 `volume` 和 sink mute 属性；不停止 appsrc、parser、clock
 恢复 AU 的处理顺序：
 
 1. 结束当前 segment；
-2. 清除 phase filter 和当前 rate observation window；
-3. 保留历史 rate estimate，但不把 gap 作为 PLL 样本；
-4. 读取恢复 AU cursor 对应的 session phase target；
-5. 若映射 target 已落后当前 Gst clock，改用 live target；
-6. `cumulativeSamples=0`；
-7. 下一 AU 设置 `DISCONT`；
+2. 清理 audio feeder 中不晚于恢复 cursor 的历史 AU，不 flush audio appsrc/encoded queue；
+3. 清除旧的 `lastAbsoluteEndNs`、PTS 终点和 phase filter；
+4. 使用恢复 AU 的 cursor 建立 branch-local anchor，目标为当前 Gst clock + 配置的 playout lead（当前默认 300ms）；不再保留旧 session mapper 的未来 phase debt；
+5. 保留历史 rate estimate，但把 applied correction 重置为该长期 estimate；静音 gap 不进入 PLL 样本；
+6. `cumulativeSamples=0`，后续只累计实际收到的 AAC AU sample count；
+7. 恢复 AU 设置 `DISCONT`；
 8. 视频 pipeline 保持 PLAYING。
 
 这条路径不补齐静音期的 AAC，也不把静音期变成数秒未来 PTS。

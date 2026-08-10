@@ -3374,6 +3374,61 @@ private:
         discontinuityPending = true;
     }
 
+    // SourceSilenceResume starts a new audio-only segment.  Clear only the
+    // submitted timeline bookkeeping here; the new anchor has already been
+    // computed by HidGstAudioClockDiscipline::observe().  This must happen
+    // before the monotonic PTS fence below, otherwise a stale future endpoint
+    // (for example now + 1.6 s from the old session phase map) would clamp the
+    // first resumed AU back into that debt.
+    void clearSubmittedTimelineForSourceResume()
+    {
+        timelineValid = false;
+        firstAbsoluteTargetNs = 0;
+        firstAbsoluteTargetNsAtomic.store(0, std::memory_order_release);
+        lastAbsoluteEndNsAtomic.store(0, std::memory_order_release);
+        firstSourceUs.store(0, std::memory_order_relaxed);
+        submittedSamples.store(0, std::memory_order_relaxed);
+        playedSamples.store(0, std::memory_order_relaxed);
+        paddingSamples.store(0, std::memory_order_relaxed);
+        clockValid.store(false, std::memory_order_relaxed);
+        lastSourceUs.store(0, std::memory_order_relaxed);
+        lastDeviceTargetNs.store(0, std::memory_order_relaxed);
+        lastPtsNs.store(0, std::memory_order_relaxed);
+        lastDurationNs.store(0, std::memory_order_relaxed);
+        lastPtsDeltaNs.store(0, std::memory_order_relaxed);
+        devicePhaseErrorNs.store(0, std::memory_order_relaxed);
+        sourcePhaseDebtMs.store(0, std::memory_order_relaxed);
+        playoutQueueMs.store(0, std::memory_order_relaxed);
+        discontinuityPending = true;
+    }
+
+    void discardQueuedAudioForSourceResume(std::uint64_t resumeCursorUs)
+    {
+        std::lock_guard<std::mutex> lock(queueMutex);
+        // Drop only AUs at or before the resume cursor.  The currently popped
+        // AU establishes the new segment; a later cursor already belongs to
+        // the live post-resume stream and should not be needlessly discarded.
+        for (auto it = submissions.begin(); it != submissions.end();) {
+            if (sourceTimestampUs(it->chunk) <= resumeCursorUs) {
+                queuedBytes -= std::min<std::uint64_t>(
+                    queuedBytes, it->chunk.data.size());
+                it = submissions.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        updateFeederQueueMsLocked();
+    }
+
+    void clearSubmittedPtsFenceForSourceResume()
+    {
+        lastPtsNs.store(0, std::memory_order_relaxed);
+        lastDurationNs.store(0, std::memory_order_relaxed);
+        lastPtsDeltaNs.store(0, std::memory_order_relaxed);
+        lastDecodedPtsNs.store(0, std::memory_order_relaxed);
+        lastSinkPtsNs.store(0, std::memory_order_relaxed);
+    }
+
     void resetTimeline(bool preserveRate = false)
     {
         // Every explicit branch timeline reset starts a new diagnostic
@@ -3563,14 +3618,15 @@ private:
         observation.samples = samples;
         observation.arrivalNs = submission.enqueuedTickNs;
         observation.deviceTargetNs = deviceAbsolute;
-        // Keep the session lead visible for diagnostics and hard-jump policy,
-        // but never use it as the resume target for an audio-only source
-        // silence gap.  That gap belongs to this branch and should resume at
-        // the current clock plus one frame, not at now + sessionDelay again.
+        // A resumed audio segment uses the configured lead but not the old
+        // session mapper target. This keeps it aligned with continuing video
+        // without inheriting long-term future phase debt.
         observation.liveTargetNs = owner->sessionPhaseClock.currentTargetNs(clockNow);
         observation.resumeTargetNs = hidGstAudioResumeTargetNs(
-            clockNow, previousAbsoluteEnd, nominalDurationNs);
+            clockNow, previousAbsoluteEnd, nominalDurationNs,
+            owner->options.playoutDelayMs);
         observation.clockNowNs = clockNow;
+        observation.playoutDelayMs = owner->options.playoutDelayMs;
         observation.queueAgeMs = queueAgeMs;
         observation.sampleRate = rate;
         observation.explicitDiscontinuity = mediaCoreDiscontinuity;
@@ -3604,12 +3660,23 @@ private:
                 owner->sessionSerial.load(std::memory_order_acquire),
                 owner->handoffEpoch.load(std::memory_order_acquire))) return;
 
+        const auto previousSourceUsForLog =
+            lastSourceUs.load(std::memory_order_relaxed);
+        const bool sourceSilenceResume =
+            decision.gap == HidGstAudioGapKind::SourceSilenceResume;
+        if (sourceSilenceResume) {
+            // Keep only packets after the resumed cursor.  They belong to the
+            // new source segment; older queued AUs are historical audio and
+            // must not be replayed after the branch-local re-anchor.
+            discardQueuedAudioForSourceResume(sourceUs);
+            clearSubmittedTimelineForSourceResume();
+            clearSubmittedPtsFenceForSourceResume();
+        }
         if (decision.reanchor && hadTimeline) {
             // Source resumes, sequence loss and cursor jumps are recovery
             // boundaries even when HidGstAudioClockDiscipline handles them
             // directly in the feeder. Publish the same cross-layer fence as
-            // an explicit Rephase control before flushing or submitting the
-            // new segment.
+            // an explicit Rephase control before submitting the new segment.
             beginDisciplineRecoveryFence();
         }
         if (decision.flush) {
@@ -3620,8 +3687,7 @@ private:
         if (decision.reanchor) {
             if (hadTimeline) {
                 timelineReanchors.fetch_add(1, std::memory_order_relaxed);
-                if (decision.gap == HidGstAudioGapKind::HostBacklog ||
-                    queueAgeMs > kHidGstAudioBacklogLimitMs) {
+                if (decision.gap == HidGstAudioGapKind::HostBacklog) {
                     catchUpCount.fetch_add(1, std::memory_order_relaxed);
                 } else {
                     rephaseCount.fetch_add(1, std::memory_order_relaxed);
@@ -3632,9 +3698,9 @@ private:
                     " reason=" + hidGstAudioGapKindName(decision.gap) +
                     " seq=" + std::to_string(submission.chunk.seqId) +
                     " cursorUs=" + std::to_string(sourceUs) +
-                    " previousCursorUs=" + std::to_string(
-                        lastSourceUs.load(std::memory_order_relaxed)) +
-                    " deviceTargetNs=" + std::to_string(deviceAbsolute) +
+                    " previousCursorUs=" + std::to_string(previousSourceUsForLog) +
+                    " mappedDeviceTargetNs=" + std::to_string(deviceAbsolute) +
+                    " segmentTargetNs=" + std::to_string(decision.ptsNs) +
                     " liveTargetNs=" + std::to_string(observation.liveTargetNs) +
                     " resumeTargetNs=" + std::to_string(
                         observation.resumeTargetNs) +
@@ -3733,7 +3799,11 @@ private:
             std::memory_order_release);
         recordGap(submitTick, submitLastGapUs, submitMaxGapUs);
         lastSourceUs.store(sourceUs, std::memory_order_relaxed);
-        lastDeviceTargetNs.store(deviceAbsolute, std::memory_order_relaxed);
+        // Report the effective branch target that was actually submitted.
+        // The session-mapped value can intentionally be stale during a
+        // SourceSilenceResume and must not make diagnostics look like the
+        // audio is still scheduled in the old future phase debt.
+        lastDeviceTargetNs.store(absolute, std::memory_order_relaxed);
         lastPtsNs.store(pts, std::memory_order_relaxed);
         lastDurationNs.store(duration, std::memory_order_relaxed);
         lastPtsDeltaNs.store(

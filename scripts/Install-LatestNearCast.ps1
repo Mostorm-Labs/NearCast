@@ -7,7 +7,9 @@ param(
     [string]$InstallDir = "$env:ProgramFiles\NearCast",
     [string]$GitHubRepo = "Mostorm-Labs/NearCast",
     [string]$MosapiToken = $env:MOSAPI_TOKEN,
-    [string]$MosapiEndpoint = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?fields=version&fields=state&fields=type&populate[otaFiles][populate][0]=file&populate[descriptions][populate][0]=%2A&populate[0]=otaFiles.file&populate[1]=descriptions&populate[otaFiles][populate]=%2A&populate[descriptions][populate]=%2A&filters[state][$eq]=alpha&filters[version][$gte]=v0.1.0&limit=1',
+    [string]$MosapiEndpoint = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?fields=version&fields=state&fields=type&populate[otaFiles][populate][0]=file&populate[descriptions][populate][0]=%2A&populate[0]=otaFiles.file&populate[1]=descriptions&populate[otaFiles][populate]=%2A&populate[descriptions][populate]=%2A&filters[version][$gte]=v0.1.0&limit=1',
+    [ValidateSet("all", "release", "alpha", "beta")]
+    [string]$ReleaseFilter = "all",
     [int]$MosapiProductId = 626,
     [string]$MosapiProductSlug = "nearcast-rx-windows",
 
@@ -34,6 +36,9 @@ param(
     [ValidateRange(1, 30)]
     [int]$PollSeconds = 1
 )
+
+# ReleaseFilter controls which Mosapi state/channel records are considered.
+# The default all value is intentional so release records are not hidden.
 
 $ErrorActionPreference = "Stop"
 if ($env:NEARCAST_SCRIPT_TOOLS_GUI_UTF8 -eq "1") {
@@ -301,6 +306,26 @@ function Set-UriQueryParameter {
     return ("{0}?{1}{2}" -f $base, ($parts -join "&"), $hash)
 }
 
+function Set-MosapiReleaseFilterEndpoint {
+    param([string]$Endpoint, [string]$Filter)
+    $base = $Endpoint; $hash = ""
+    $hashIndex = $base.IndexOf("#")
+    if ($hashIndex -ge 0) { $hash = $base.Substring($hashIndex); $base = $base.Substring(0, $hashIndex) }
+    $query = ""; $queryIndex = $base.IndexOf("?")
+    if ($queryIndex -ge 0) { $query = $base.Substring($queryIndex + 1); $base = $base.Substring(0, $queryIndex) }
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($part in ($query -split "&")) {
+        if ([string]::IsNullOrWhiteSpace($part)) { continue }
+        $key = [Uri]::UnescapeDataString(($part -split "=", 2)[0])
+        if ($key -ieq "filters[state][$eq]") { continue }
+        $parts.Add($part)
+    }
+    if ($Filter -ne "all") {
+        $parts.Add(([Uri]::EscapeDataString("filters[state][$eq]") + "=" + [Uri]::EscapeDataString($Filter)))
+    }
+    return ("{0}?{1}{2}" -f $base, ($parts -join "&"), $hash)
+}
+
 function Find-ObjectStringValue {
     param(
         $Object,
@@ -504,6 +529,14 @@ function Test-MosapiUpdateMatchesProduct {
     return ($candidateIds.Count -eq 0 -and $candidateSlugs.Count -eq 0)
 }
 
+function Test-MosapiUpdateMatchesReleaseFilter {
+    param($Update, [string]$Filter)
+    if ($Filter -eq "all") { return $true }
+    $states = @($Update.state, $Update.status, $Update.type, $Update.channel) |
+        Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }
+    return @($states | Where-Object { [string]$_ -ieq $Filter }).Count -gt 0
+}
+
 function Get-MosapiSortKey {
     param($Update)
 
@@ -595,21 +628,25 @@ function Get-MosapiLatestPackage {
         [string]$Token,
         [int]$ProductId,
         [string]$ProductSlug,
-        [string]$Version = ""
+        [string]$Version = "",
+        [string]$ReleaseFilter = "all"
     )
 
     $requestedVersion = Normalize-Version $Version
     # Do not trust Mosapi's lexical version ordering for either -latest or a
     # specific version lookup. The local numeric sort below is authoritative.
     $queryLimit = "1000"
-    $updatesUri = Set-UriQueryParameter -Uri (Get-MosapiUpdatesUri -Endpoint $Endpoint) -Name "limit" -Value $queryLimit
+    $updatesUri = Set-UriQueryParameter -Uri (Set-MosapiReleaseFilterEndpoint -Endpoint (Get-MosapiUpdatesUri -Endpoint $Endpoint) -Filter $ReleaseFilter) -Name "limit" -Value $queryLimit
     if ([string]::IsNullOrWhiteSpace($requestedVersion)) {
         Write-ProgressLine "Resolving latest NearCast update from Mosapi $updatesUri..."
     } else {
         Write-ProgressLine "Resolving NearCast version $requestedVersion from Mosapi $updatesUri..."
     }
     $updates = Get-MosapiUpdateList -UpdatesUri $updatesUri -Token $Token
-    $matchingUpdates = @($updates | Where-Object { Test-MosapiUpdateMatchesProduct -Update $_ -ProductId $ProductId -ProductSlug $ProductSlug })
+    $matchingUpdates = @($updates | Where-Object {
+        (Test-MosapiUpdateMatchesProduct -Update $_ -ProductId $ProductId -ProductSlug $ProductSlug) -and
+        (Test-MosapiUpdateMatchesReleaseFilter -Update $_ -Filter $ReleaseFilter)
+    })
     if ($matchingUpdates.Count -eq 0) {
         throw "Mosapi did not return updates matching product id $ProductId or slug $ProductSlug."
     }
@@ -695,13 +732,17 @@ function Get-MosapiUpdateVersions {
         [string]$Token,
         [int]$ProductId,
         [string]$ProductSlug,
-        [int]$Limit
+        [int]$Limit,
+        [string]$ReleaseFilter = "all"
     )
 
-    $updatesUri = Set-UriQueryParameter -Uri (Get-MosapiUpdatesUri -Endpoint $Endpoint) -Name "limit" -Value ([string]$Limit)
+    $updatesUri = Set-UriQueryParameter -Uri (Set-MosapiReleaseFilterEndpoint -Endpoint (Get-MosapiUpdatesUri -Endpoint $Endpoint) -Filter $ReleaseFilter) -Name "limit" -Value ([string]$Limit)
     Write-ProgressLine "Listing NearCast updates from Mosapi $updatesUri..."
     $updates = Get-MosapiUpdateList -UpdatesUri $updatesUri -Token $Token
-    $matchingUpdates = @($updates | Where-Object { Test-MosapiUpdateMatchesProduct -Update $_ -ProductId $ProductId -ProductSlug $ProductSlug })
+    $matchingUpdates = @($updates | Where-Object {
+        (Test-MosapiUpdateMatchesProduct -Update $_ -ProductId $ProductId -ProductSlug $ProductSlug) -and
+        (Test-MosapiUpdateMatchesReleaseFilter -Update $_ -Filter $ReleaseFilter)
+    })
     $sortedUpdates = @(
         $matchingUpdates |
             Sort-Object -Property @{ Expression = { Get-MosapiSortKey -Update $_ }; Descending = $true } |
@@ -756,7 +797,8 @@ function Resolve-LatestPackage {
         [string]$Endpoint,
         [int]$ProductId,
         [string]$ProductSlug,
-        [string]$Version = ""
+        [string]$Version = "",
+        [string]$ReleaseFilter = "all"
     )
 
     if (-not [string]::IsNullOrWhiteSpace($Version) -and $RequestedSource -ne "Mosapi") {
@@ -768,11 +810,11 @@ function Resolve-LatestPackage {
     }
 
     if ($RequestedSource -eq "Mosapi") {
-        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug -Version $Version
+        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug -Version $Version -ReleaseFilter $ReleaseFilter
     }
 
     try {
-        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug -Version $Version
+        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug -Version $Version -ReleaseFilter $ReleaseFilter
     } catch {
         Write-ProgressLine "Mosapi lookup failed in Auto mode, falling back to GitHub: $($_.Exception.Message)"
     }
@@ -1448,6 +1490,7 @@ function Invoke-ElevatedSelf {
         "-MosapiEndpoint", (ConvertTo-PowerShellSingleQuotedString $MosapiEndpoint),
         "-MosapiProductId", [string]$MosapiProductId,
         "-MosapiProductSlug", (ConvertTo-PowerShellSingleQuotedString $MosapiProductSlug),
+        "-ReleaseFilter", (ConvertTo-PowerShellSingleQuotedString $ReleaseFilter),
         "-CloseTimeoutSeconds", [string]$CloseTimeoutSeconds,
         "-PollSeconds", [string]$PollSeconds
     )
@@ -1616,7 +1659,8 @@ try {
             -Token $MosapiToken `
             -ProductId $MosapiProductId `
             -ProductSlug $MosapiProductSlug `
-            -Limit $ListLimit
+            -Limit $ListLimit `
+            -ReleaseFilter $ReleaseFilter
 
         if ($JsonOnly) {
             Write-Output (ConvertTo-JsonText $listResult)
@@ -1665,7 +1709,8 @@ try {
             -Endpoint $MosapiEndpoint `
             -ProductId $MosapiProductId `
             -ProductSlug $MosapiProductSlug `
-            -Version $Version
+            -Version $Version `
+            -ReleaseFilter $ReleaseFilter
 
         Write-ProgressLine ("Latest NearCast version resolved: {0} ({1})" -f $package.version, $package.source)
         Write-ProgressLine "Download URL: $($package.msiUrl)"

@@ -38,6 +38,7 @@ namespace NearCast.Tools
         public string FeedbackEmail;
         public string FeedbackMessage;
         public int ListLimit;
+        public string ReleaseFilter;
         public bool Force;
     }
 
@@ -63,6 +64,7 @@ namespace NearCast.Tools
         private readonly RadioButton versionMode = new RadioButton();
         private readonly TextBox versionText = new TextBox();
         private readonly NumericUpDown listLimit = new NumericUpDown();
+        private readonly ComboBox releaseFilter = new ComboBox();
         private readonly Button queryButton = new Button();
         private readonly TextBox downloadDirectory = new TextBox();
         private readonly Button browseDownloadButton = new Button();
@@ -182,6 +184,11 @@ namespace NearCast.Tools
             listLimit.Width = 60;
             limitPanel.Controls.Add(limitLabel);
             limitPanel.Controls.Add(listLimit);
+            releaseFilter.DropDownStyle = ComboBoxStyle.DropDownList;
+            releaseFilter.Items.AddRange(new object[] { "all", "release", "alpha", "beta" });
+            releaseFilter.SelectedIndex = 0;
+            releaseFilter.Width = 78;
+            limitPanel.Controls.Add(releaseFilter);
             onlineGrid.Controls.Add(limitPanel, 4, 0);
 
             queryButton.Text = "查询线上版本";
@@ -390,6 +397,7 @@ namespace NearCast.Tools
             versionMode.Enabled = enabled;
             versionText.Enabled = enabled && versionMode.Checked;
             listLimit.Enabled = enabled;
+            releaseFilter.Enabled = enabled;
             queryButton.Enabled = enabled;
             downloadDirectory.Enabled = enabled;
             browseDownloadButton.Enabled = enabled;
@@ -561,6 +569,7 @@ namespace NearCast.Tools
             request.FeedbackEmail = feedbackEmail.Text.Trim();
             request.FeedbackMessage = feedbackMessage.Text;
             request.ListLimit = Decimal.ToInt32(listLimit.Value);
+            request.ReleaseFilter = Convert.ToString(releaseFilter.SelectedItem);
             request.Force = forceCheck.Checked;
 
             if (versionMode.Checked && String.IsNullOrWhiteSpace(request.Version) &&
@@ -907,6 +916,8 @@ namespace NearCast.Tools
                     arguments.Add("-DownloadDir");
                     arguments.Add(request.DownloadDirectory);
                 }
+                arguments.Add("-ReleaseFilter");
+                arguments.Add(String.IsNullOrWhiteSpace(request.ReleaseFilter) ? "all" : request.ReleaseFilter);
                 if (request.Force && request.Operation != "list") {
                     arguments.Add("-Force");
                 }
@@ -935,6 +946,8 @@ namespace NearCast.Tools
                     arguments.Add("-Version");
                     arguments.Add(request.Version);
                 }
+                arguments.Add("-ReleaseFilter");
+                arguments.Add(String.IsNullOrWhiteSpace(request.ReleaseFilter) ? "all" : request.ReleaseFilter);
                 if (request.Force) {
                     arguments.Add("-ForceDownload");
                 }

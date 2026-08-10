@@ -495,6 +495,10 @@ manager binary, so the tooling can upgrade itself in a later cycle.
 ```text
 NearCastToolsManager.exe
 ```
+
+The online version query includes all Mosapi states by default. The underlying
+scripts also accept `-ReleaseFilter all|release|alpha|beta` when a narrower
+channel view is needed.
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "NearCastToolsManager-USAGE.md") -Value $toolsManagerUsage
 

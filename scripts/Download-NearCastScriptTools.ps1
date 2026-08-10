@@ -11,10 +11,15 @@ Lists or downloads NearCast script-tools releases from Mosapi.
 .EXAMPLE
 .\scripts\Download-NearCastScriptTools.ps1 -Version 0.1.75 -DownloadDir .\downloads
 
+.EXAMPLE
+.\scripts\Download-NearCastScriptTools.ps1 -List -ReleaseFilter release
+
 .DESCRIPTION
 Exactly one of -List, -Latest, or -Version must be supplied. Downloads are
 accepted only after validation against the matching Mosapi .sha256 asset.
 Use -Force to replace an existing ZIP whose hash differs from Mosapi.
+By default all Mosapi release states are returned; use -ReleaseFilter to
+select all, release, alpha, or beta records.
 #>
 [CmdletBinding(DefaultParameterSetName = "Latest")]
 param(
@@ -35,7 +40,9 @@ param(
     [int]$ListLimit = 100,
 
     [string]$MosapiToken = $env:MOSAPI_TOKEN,
-    [string]$MosapiEndpoint = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?fields=version&fields=state&fields=type&populate[otaFiles][populate][0]=file&populate[descriptions][populate][0]=%2A&populate[0]=otaFiles.file&populate[1]=descriptions&populate[otaFiles][populate]=%2A&populate[descriptions][populate]=%2A&filters[state][$eq]=alpha&filters[version][$gte]=v0.1.0&limit=1',
+    [string]$MosapiEndpoint = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?fields=version&fields=state&fields=type&populate[otaFiles][populate][0]=file&populate[descriptions][populate][0]=%2A&populate[0]=otaFiles.file&populate[1]=descriptions&populate[otaFiles][populate]=%2A&populate[descriptions][populate]=%2A&filters[version][$gte]=v0.1.0&limit=1',
+    [ValidateSet("all", "release", "alpha", "beta")]
+    [string]$ReleaseFilter = "all",
     [int]$MosapiProductId = 626,
     [string]$MosapiProductSlug = "nearcast-rx-windows",
 
@@ -194,6 +201,29 @@ function Set-UriQueryParameter {
     return ("{0}?{1}{2}" -f $base, ($parts -join "&"), $hash)
 }
 
+function Set-MosapiReleaseFilterEndpoint {
+    param([string]$Endpoint, [string]$Filter)
+
+    $base = $Endpoint
+    $hash = ""
+    $hashIndex = $base.IndexOf("#")
+    if ($hashIndex -ge 0) { $hash = $base.Substring($hashIndex); $base = $base.Substring(0, $hashIndex) }
+    $query = ""
+    $queryIndex = $base.IndexOf("?")
+    if ($queryIndex -ge 0) { $query = $base.Substring($queryIndex + 1); $base = $base.Substring(0, $queryIndex) }
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($part in ($query -split "&")) {
+        if ([string]::IsNullOrWhiteSpace($part)) { continue }
+        $key = [Uri]::UnescapeDataString(($part -split "=", 2)[0])
+        if ($key -ieq "filters[state][$eq]") { continue }
+        $parts.Add($part)
+    }
+    if ($Filter -ne "all") {
+        $parts.Add(([Uri]::EscapeDataString("filters[state][$eq]") + "=" + [Uri]::EscapeDataString($Filter)))
+    }
+    return ("{0}?{1}{2}" -f $base, ($parts -join "&"), $hash)
+}
+
 function Resolve-UriReference {
     param(
         [string]$BaseUri,
@@ -258,10 +288,11 @@ function Get-MosapiUpdateList {
     param(
         [string]$Endpoint,
         [string]$Token,
-        [int]$Limit
+        [int]$Limit,
+        [string]$ReleaseFilter = "all"
     )
 
-    $uri = Set-UriQueryParameter -Uri $Endpoint -Name "limit" -Value ([string]$Limit)
+    $uri = Set-UriQueryParameter -Uri (Set-MosapiReleaseFilterEndpoint -Endpoint $Endpoint -Filter $ReleaseFilter) -Name "limit" -Value ([string]$Limit)
     $headers = @{}
     if (-not [string]::IsNullOrWhiteSpace($Token)) {
         $headers["Authorization"] = "Bearer $Token"
@@ -299,6 +330,14 @@ function Test-MosapiUpdateMatchesProduct {
         return $true
     }
     return ($ids.Count -eq 0 -and $slugs.Count -eq 0)
+}
+
+function Test-MosapiUpdateMatchesReleaseFilter {
+    param($Update, [string]$Filter)
+    if ($Filter -eq "all") { return $true }
+    $states = @($Update.state, $Update.status, $Update.type, $Update.channel) |
+        Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }
+    return @($states | Where-Object { [string]$_ -ieq $Filter }).Count -gt 0
 }
 
 function Get-MosapiOtaFiles {
@@ -461,14 +500,17 @@ function Get-AvailableNearCastReleases {
     $updates = Get-MosapiUpdateList `
         -Endpoint $MosapiEndpoint `
         -Token $MosapiToken `
-        -Limit $QueryLimit
+        -Limit $QueryLimit `
+        -ReleaseFilter $ReleaseFilter
 
     $releases = foreach ($update in $updates) {
         if (Test-MosapiUpdateMatchesProduct `
             -Update $update `
             -ProductId $MosapiProductId `
             -ProductSlug $MosapiProductSlug) {
-            ConvertTo-NearCastRelease -Update $update -Endpoint $MosapiEndpoint
+            if (Test-MosapiUpdateMatchesReleaseFilter -Update $update -Filter $ReleaseFilter) {
+                ConvertTo-NearCastRelease -Update $update -Endpoint $MosapiEndpoint
+            }
         }
     }
     return @($releases | Where-Object { $null -ne $_ } | Sort-Object `

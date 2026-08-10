@@ -673,6 +673,7 @@ if ($hidGStreamerRuntimeRequired) {
         "capsfilter",
         "h264parse",
         "d3d11h264dec",
+        "h265parse",
         "d3d11videosink",
         "d3d11convert",
         "aacparse",
@@ -684,7 +685,7 @@ if ($hidGStreamerRuntimeRequired) {
     # The HID backend validates actual AAC-ELD sink caps at startup and selects
     # the first compatible decoder.  Package every registered candidate and
     # require at least one instead of hard-coding avdec_aac.
-    $optionalGStreamerFeatures += $hidAudioDecoderCandidates
+    $optionalGStreamerFeatures += $hidAudioDecoderCandidates + "d3d11h265dec"
 }
 if ($requireAirPlayRuntimeEffective) {
     $requiredGStreamerFeatures += @(
@@ -723,6 +724,7 @@ $optionalGStreamerFeatures = @(
 )
 $headlessOptionalGStreamerFeatures = @(
     "d3d11h264dec",
+    "d3d11h265dec",
     "d3d11videosink",
     "d3d11convert"
 )

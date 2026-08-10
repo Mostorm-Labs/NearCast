@@ -33,13 +33,19 @@ inline int CurrentThemeIconResourceId()
 
 inline HICON LoadCurrentThemeIcon(HINSTANCE instance, int width, int height)
 {
-    return static_cast<HICON>(LoadImageW(
+    HICON icon = static_cast<HICON>(LoadImageW(
         instance,
         MAKEINTRESOURCEW(CurrentThemeIconResourceId()),
         IMAGE_ICON,
         std::max(1, width),
         std::max(1, height),
         LR_DEFAULTCOLOR | LR_SHARED));
+    if (icon == nullptr) {
+        icon = LoadIconW(
+            instance,
+            MAKEINTRESOURCEW(CurrentThemeIconResourceId()));
+    }
+    return icon;
 }
 
 inline bool ApplyCurrentThemeIcon(HWND hwnd)
@@ -60,6 +66,12 @@ inline bool ApplyCurrentThemeIcon(HWND hwnd)
         return false;
     }
 
+    // Keep both the per-window icon and its class icon in sync. Windows 11
+    // may use the class icon when creating or regrouping the taskbar button;
+    // updating only WM_SETICON can otherwise leave the executable's blue
+    // application icon visible until the next process restart.
+    SetClassLongPtrW(hwnd, GCLP_HICON, reinterpret_cast<LONG_PTR>(largeIcon));
+    SetClassLongPtrW(hwnd, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(smallIcon));
     SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(largeIcon));
     SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
     return true;

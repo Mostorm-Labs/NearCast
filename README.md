@@ -66,21 +66,21 @@ NearCast MSI 或 release 包；源码、重建方法和校验信息见
 如果直接运行诊断 PowerShell launcher，等价命令是：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -DebugUi -HidMediaDiagnostics --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug --hid-fps-cap 0 --airplay-name "nearcast"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 -DebugUi -HidMediaDiagnostics --log --airplay-debug --hid-fps-cap 0 --airplay-name "nearcast"
 ```
 
 如果直接运行 exe，等价命令是：
 
 ```powershell
-.\nearcast.exe --log --airplay-debug --fps-cap 0 --airplay-name "nearcast"
+.\nearcast.exe --log --airplay-debug --hid-fps-cap 0 --airplay-name "nearcast"
 ```
 
 这组参数适合 HID + AirPlay 常规联调：
 
 - `--log` 打开文件日志。
 - `--airplay-debug` 打开 AirPlay/UxPlay/GStreamer 诊断日志。
-- `--fps-cap 0` 取消 HID present FPS cap，方便判断是否被渲染限速影响。
+- `--hid-fps-cap 0` 取消 HID present FPS cap，方便判断是否被渲染限速影响。
 - `--airplay-name "nearcast"` 固定 AirPlay 广播名称，方便搜索和复现。
 - 未指定 `--airplay-name` 时，每次启动自动生成 `nearcast-XXXX`（四位 `[0-9a-z]` 随机码）。
 
@@ -152,13 +152,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.p
 .\build\Release\nearcast.exe --source uvc --video-backend self-test
 ```
 
-Axent embedded HID provider:
+Axent embedded HID provider (the `--hid-provider` selector is retained only as a compatibility alias):
 
 ```powershell
-.\build\Release\nearcast.exe --source hid --hid-provider axent-embedded --log
+.\build\Release\nearcast.exe --source hid --log
 ```
 
 This provider links `libaxent` in-process and is the HID path. Axent owns the AXTP HID stream and publishes encoded media frames to NearCast's `MediaCore`. The retired HID 7010 runtime provider is no longer built or shipped. The product control surface is the Axent-backed 7020 ControlPlane.
+
+The current option audit, including retired arguments and compatibility aliases, is in [docs/CLI_OPTION_AUDIT.md](docs/CLI_OPTION_AUDIT.md).
 
 ## HID Realtime Flow Control
 

@@ -1874,11 +1874,6 @@ private:
                  << " lead=" << backendStats.playoutDelayMs << "ms";
             text << "\nGst fence s/h " << backendStats.backendSessionSerial
                  << "/" << backendStats.backendHandoffEpoch;
-            text << "\nA format input/output " << backendStats.audioInputSampleRate << ">"
-                 << backendStats.audioPcmSampleRate << " "
-                 << backendStats.audioPcmChannels << "ch "
-                 << (backendStats.audioPcmFormat.empty()
-                         ? "unknown" : backendStats.audioPcmFormat);
             text << "\nframes presented/correlated/dropped " << backendStats.presented
                  << "/" << backendStats.correlatedPresented
                  << "/" << backendStats.dropped;
@@ -1887,22 +1882,6 @@ private:
                  << backendStats.decodedKeyframes << "/"
                  << backendStats.sinkKeyframes << "/"
                  << backendStats.presentedKeyframes;
-            text << "\nA queue app/dec " << backendStats.audioAppsrcBuffers << "/"
-                 << backendStats.audioDecodedQueueBuffers << " "
-                 << backendStats.audioDecodedQueueTimeMs << "ms bp="
-                 << backendStats.audioBackpressure;
-            text << "\nA segment " << backendStats.audioSegmentId << ":"
-                 << (backendStats.audioRecoveryAction.empty()
-                         ? "n/a" : backendStats.audioRecoveryAction);
-            text << "\nA clamp/first " << backendStats.audioPtsMonotonicClamps
-                 << " " << backendStats.audioSegmentFirstCursorUs
-                 << "/" << backendStats.audioSegmentFirstSamples;
-            text << "\nA gap i/s/d/p " << backendStats.audioInputGapMs << "/"
-                 << backendStats.audioSubmitGapMs << "/"
-                 << backendStats.audioDecodeGapMs << "/"
-                 << backendStats.audioSinkGapMs << " max i/p "
-                 << backendStats.audioInputMaxGapMs << "/"
-                 << backendStats.audioSinkMaxGapMs;
         } else {
             text << "present " << _lastOverlayPresentFps << " fps";
             if (maxPresentFps != 0) {

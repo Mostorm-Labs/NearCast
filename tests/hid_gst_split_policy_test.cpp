@@ -1,6 +1,7 @@
 #include "media/gstreamer/HidGstSessionClock.h"
 #include "media/gstreamer/HidGstAudioClockDiscipline.h"
 #include "media/gstreamer/HidGstSplitPolicy.h"
+#include "media/AudioLatencyPolicy.h"
 
 #include <array>
 #include <cstdlib>
@@ -17,6 +18,7 @@ using nearcast::media::gstreamer::HidGstAudioGapKind;
 using nearcast::media::gstreamer::hidGstAudioSampleTargetNs;
 using nearcast::media::gstreamer::hidGstAudioPlayedSamples;
 using nearcast::media::gstreamer::hidGstAudioPlayedSamplesFromTimeline;
+using nearcast::media::gstreamer::hidGstAudioResumeTargetNs;
 using nearcast::media::gstreamer::hidGstAdtsSamplesInChunk;
 using nearcast::media::gstreamer::hidGstBranchQueueWouldBlock;
 using nearcast::media::gstreamer::hidGstLoasSamplesInChunk;
@@ -25,6 +27,7 @@ using nearcast::media::gstreamer::hidGstVideoThrottleTimeNs;
 using nearcast::media::gstreamer::HidGstControlScope;
 using nearcast::media::gstreamer::hidGstControlMayRun;
 using nearcast::media::gstreamer::hidGstFenceMatches;
+using nearcast::media::gstreamer::hidGstAudioPhaseDebtEligible;
 
 void require(bool condition, const char* message)
 {
@@ -32,6 +35,35 @@ void require(bool condition, const char* message)
         std::cerr << "FAIL: " << message << '\n';
         std::exit(1);
     }
+}
+
+void testRecentBackpressureWindow()
+{
+    using nearcast::media::AudioLatencyPolicy;
+    constexpr std::uint64_t last = 10'000'000'000ULL;
+    require(AudioLatencyPolicy::backpressureRecent(
+                last + 100'000'000ULL, last),
+            "a recent WouldBlock must remain visible to phase-debt policy");
+    require(!AudioLatencyPolicy::backpressureRecent(
+                last + (AudioLatencyPolicy::kRecentBackpressureWindowMs + 1) *
+                    1'000'000ULL,
+                last),
+            "an old WouldBlock must not suppress recovery forever");
+    require(!AudioLatencyPolicy::backpressureRecent(last - 1, last),
+            "a backwards clock sample must not be treated as recent backpressure");
+}
+
+void testPhaseDebtCatchUpEligibility()
+{
+    require(hidGstAudioPhaseDebtEligible(
+                true, true, true, true, false, 100, 501'000ULL),
+            "a healthy empty queue with 500 ms phase debt must catch up");
+    require(!hidGstAudioPhaseDebtEligible(
+                true, true, true, true, true, 100, 501'000ULL),
+            "recent backpressure must defer phase-debt catch-up");
+    require(!hidGstAudioPhaseDebtEligible(
+                true, true, false, true, false, 100, 501'000ULL),
+            "a stalled sink must not trigger a blind phase flush");
 }
 
 void testSharedAbsoluteTargetAcrossIndependentBaseTimes()
@@ -175,10 +207,61 @@ HidGstAudioClockDecision observeAudio(
     observation.arrivalNs = arrivalNs;
     observation.deviceTargetNs = 10'000'000'000ULL + cursorUs * 1000ULL;
     observation.liveTargetNs = liveTargetNs;
+    // Preserve the legacy model helper's explicit live point. Production
+    // submissions provide a bounded branch-local resume target instead.
+    observation.resumeTargetNs = liveTargetNs;
     observation.queueAgeMs = queueAgeMs;
     observation.sampleRate = 48'000;
     observation.explicitDiscontinuity = discontinuity;
     return clock.observe(observation);
+}
+
+void testAudioResumeTargetUsesConfiguredLeadWithoutOldDebt()
+{
+    constexpr std::uint64_t nowNs = 100'000'000'000ULL;
+    constexpr std::uint64_t sessionLeadNs = 300'000'000ULL;
+    constexpr std::uint64_t nominalDurationNs =
+        1024ULL * 1'000'000'000ULL / 48'000ULL;
+    const auto resumeTarget = hidGstAudioResumeTargetNs(
+        nowNs, 0, nominalDurationNs, 300);
+    require(resumeTarget == nowNs + sessionLeadNs,
+            "source resume must use the configured 300 ms playout lead");
+    require(hidGstAudioResumeTargetNs(
+                nowNs, nowNs + 1'650'000'000ULL, nominalDurationNs, 300) ==
+                resumeTarget,
+            "source resume must ignore a stale future submitted endpoint");
+
+    HidGstAudioClockDiscipline clock;
+    clock.open(48'000);
+    HidGstAudioClockObservation first;
+    first.seqId = 1;
+    first.cursorUs = 1'000'000ULL;
+    first.samples = 1024;
+    first.arrivalNs = 10'000'000'000ULL;
+    first.deviceTargetNs = nowNs - 100'000'000ULL;
+    first.sampleRate = 48'000;
+    require(clock.observe(first).reanchor,
+            "the first packet must establish the audio segment");
+
+    HidGstAudioClockObservation resumed;
+    resumed.seqId = 2;
+    resumed.cursorUs = 1'100'000ULL;
+    resumed.samples = 1024;
+    resumed.arrivalNs = 11'000'000'000ULL;
+    resumed.deviceTargetNs = nowNs - 100'000'000ULL;
+    resumed.liveTargetNs = nowNs + sessionLeadNs;
+    resumed.resumeTargetNs = resumeTarget;
+    resumed.clockNowNs = nowNs;
+    resumed.sampleRate = 48'000;
+    const auto decision = clock.observe(resumed);
+    require(decision.gap == HidGstAudioGapKind::SourceSilenceResume,
+            "an expired mapped target with seq+1 must be source silence");
+    require(decision.reanchor && !decision.flush,
+            "source silence must start a new audio segment without flushing");
+    require(decision.ptsNs == resumeTarget,
+            "source silence must use the configured branch resume target");
+    require(decision.ptsNs == resumed.liveTargetNs,
+            "source silence must retain the common 300 ms playout lead");
 }
 
 void testAudioClockDisciplineLongDrift()
@@ -239,7 +322,7 @@ void testAudioClockDisciplineGapClassification()
     require(decision.gap == HidGstAudioGapKind::SourceSilenceResume,
             "matching cursor and arrival gaps with seq+1 must be source silence");
     require(decision.reanchor && !decision.flush,
-            "source silence resume must rephase without flushing an empty branch");
+            "source silence resume must rephase without flushing the branch");
     require(decision.ptsNs == 30'000'000'000ULL,
             "source silence resume must anchor at the live shared-clock target");
 
@@ -251,7 +334,7 @@ void testAudioClockDisciplineGapClassification()
     require(decision.gap == HidGstAudioGapKind::SourceSilenceResume,
             "a sub-second NT10 silence with matching cursor/arrival advance must rephase");
     require(decision.reanchor && !decision.flush,
-            "a 494 ms source silence must not rebuild or flush the A/V session");
+            "a 494 ms source silence must rephase without flushing the branch");
     require(decision.ptsNs == 31'000'000'000ULL,
             "source silence must not schedule audio at the old cursor target");
 
@@ -263,7 +346,7 @@ void testAudioClockDisciplineGapClassification()
     require(decision.gap == HidGstAudioGapKind::SourceSilenceResume,
             "a fresh seq+1 resume may include bounded host scheduling skew");
     require(decision.reanchor && !decision.flush,
-            "bounded long silence must remain an audio segment re-anchor");
+            "bounded long silence must re-anchor without flushing the branch");
 
     clock.open(48'000);
     observeAudio(clock, 200, 20'000'000ULL, 30'000'000'000ULL, 1024);
@@ -299,10 +382,66 @@ void testAudioClockDisciplineGapClassification()
     require(decision.gap == HidGstAudioGapKind::SourceSilenceResume,
             "seq+1 with an arrival gap must remain source silence despite cursor skew");
     require(decision.reanchor && !decision.flush,
-            "source silence cursor skew must re-anchor without flushing AAC");
+            "source silence cursor skew must re-anchor without flushing the branch");
     require(decision.ptsNs == 46'000'000'000ULL,
             "source silence cursor skew must resume at the current shared-clock target");
 
+}
+
+void testSourceResumeStartsFreshBranchTimeline()
+{
+    HidGstAudioClockDiscipline clock;
+    clock.open(48'000);
+
+    auto first = observeAudio(
+        clock, 1, 1'000'000ULL, 10'000'000'000ULL, 1024);
+    require(first.reanchor, "the initial AU must establish the segment");
+
+    // Warm the long-term frequency estimator without creating a silence
+    // interval.  This estimate is allowed to survive a source resume.
+    std::uint64_t cursorUs = 1'000'000ULL;
+    std::uint64_t arrivalNs = 10'000'000'000ULL;
+    for (std::uint32_t seq = 2; seq <= 36; ++seq) {
+        cursorUs += 1'000'023ULL;
+        arrivalNs += 1'000'000'000ULL;
+        observeAudio(clock, seq, cursorUs, arrivalNs);
+    }
+    const auto longTermRate = clock.rateEstimatePpm();
+    require(longTermRate > 0.0,
+            "continuous playback must establish a positive long-term rate estimate");
+
+    // Simulate the old session mapper carrying a 1.65 s future phase debt.
+    HidGstAudioClockObservation resumed;
+    resumed.seqId = 37;
+    resumed.cursorUs = cursorUs + 4'000'000ULL;
+    resumed.samples = 1024;
+    resumed.arrivalNs = arrivalNs + 5'000'000'000ULL;
+    resumed.deviceTargetNs = 52'650'000'000ULL;
+    resumed.clockNowNs = 51'000'000'000ULL;
+    resumed.resumeTargetNs = 51'300'000'000ULL;
+    resumed.playoutDelayMs = 300;
+    resumed.sampleRate = 48'000;
+    const auto resume = clock.observe(resumed);
+    require(resume.gap == HidGstAudioGapKind::SourceSilenceResume,
+            "the resumed AU must begin a source-silence segment");
+    require(!resume.flush, "source resume must not flush the encoded audio branch");
+    require(resume.ptsNs == resumed.resumeTargetNs,
+            "resume target must ignore the old future session mapping");
+    require(clock.rateEstimatePpm() > 0.0 &&
+                std::abs(clock.rateCorrectionPpm() - clock.rateEstimatePpm()) < 0.001,
+            "source resume must retain rate estimate without carrying phase correction");
+
+    HidGstAudioClockObservation next = resumed;
+    next.seqId = 38;
+    next.cursorUs += 21'333ULL;
+    next.arrivalNs += 21'333'000ULL;
+    next.deviceTargetNs = 16'671'333'000ULL;
+    const auto following = clock.observe(next);
+    require(following.gap == HidGstAudioGapKind::Continuous,
+            "post-resume AU must continue within the new segment");
+    require(following.ptsNs >= resume.ptsNs + 21'000'000ULL &&
+                following.ptsNs <= resume.ptsNs + 22'000'000ULL,
+            "post-resume PTS must advance only by the actual AAC samples");
 }
 
 void testAudioClockDisciplineBacklogAndDuplicateFence()
@@ -336,13 +475,17 @@ void testAudioClockDisciplineBacklogAndDuplicateFence()
 
 int main()
 {
+    testRecentBackpressureWindow();
+    testPhaseDebtCatchUpEligibility();
     testSharedAbsoluteTargetAcrossIndependentBaseTimes();
     testClockJumpAndPresentationPolicy();
     testLifecycleFencePolicy();
     testIndependentQueueBudgetsAndAudioSampleClock();
     testAacTransportSampleCounting();
+    testAudioResumeTargetUsesConfiguredLeadWithoutOldDebt();
     testAudioClockDisciplineLongDrift();
     testAudioClockDisciplineGapClassification();
+    testSourceResumeStartsFreshBranchTimeline();
     testAudioClockDisciplineBacklogAndDuplicateFence();
     std::cout << "HID GStreamer split policy tests passed\n";
     return 0;

@@ -177,8 +177,8 @@ namespace NearCast.Tools
             Label limitLabel = NewLabel("列表数量：");
             limitLabel.Margin = new Padding(0, 5, 3, 0);
             listLimit.Minimum = 1;
-            listLimit.Maximum = 100;
-            listLimit.Value = 10;
+            listLimit.Maximum = 1000;
+            listLimit.Value = 100;
             listLimit.Width = 60;
             limitPanel.Controls.Add(limitLabel);
             limitPanel.Controls.Add(listLimit);
@@ -1270,6 +1270,10 @@ namespace NearCast.Tools
                 ResourceContains(InstallScriptResource, "DownloadOnly") &&
                 ResourceContains(InstallScriptResource, "Invoke-NearCastMsiInstall") &&
                 ResourceContains(RunBatchResource, "NEARCAST_GUI_TARGET_PATH") &&
+                ResourceContains(RunBatchResource, "--hid-fps-cap") &&
+                ResourceDoesNotContain(RunBatchResource, "--hid-timeout-ms") &&
+                ResourceDoesNotContain(RunBatchResource, "--hid-silent-audio-policy") &&
+                ResourceDoesNotContain(RunBatchResource, "--hid-dump-dir") &&
                 ResourceContains(DiagnosticsResource, "AppArgsFile") &&
                 ResourceContains(StopScriptResource, "Get-NearCastProcessSnapshot") &&
                 ResourceContains(UploadLogsResource, "Invoke-MosapiUpload");
@@ -1287,6 +1291,11 @@ namespace NearCast.Tools
                     return reader.ReadToEnd().Contains(marker);
                 }
             }
+        }
+
+        private static bool ResourceDoesNotContain(string resourceName, string marker)
+        {
+            return !ResourceContains(resourceName, marker);
         }
 
         internal void RenderPreview(string path)

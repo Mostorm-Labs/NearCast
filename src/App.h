@@ -34,6 +34,11 @@ enum class HidH264FeedMode {
     AnnexBAccessUnit,
 };
 
+enum class HidVideoCodecPreference {
+    H264,
+    H265,
+};
+
 enum class HidProviderMode {
     AxentEmbedded,
 };
@@ -51,11 +56,6 @@ enum class HidMediaDeliveryMode {
     Auto,
 };
 
-enum class HidSilentAudioPolicy {
-    Observe,
-    Recover,
-};
-
 enum class HidAvSyncMode {
     Independent,
     AudioMaster,
@@ -70,7 +70,6 @@ enum class HidSessionProbeMode {
 struct HidAppOptions {
     std::wstring path;
     std::wstring serial;
-    std::wstring dumpDir;
     UINT32 vid = 0x0581;
     UINT32 pid = 0x2582;
     UINT32 usagePage = 0x0081;
@@ -90,7 +89,6 @@ struct HidAppOptions {
     UINT32 sessionProbeIntervalMs = 5000;
     UINT32 sessionProbeTimeoutMs = 500;
     UINT32 sessionProbeFailureThreshold = 3;
-    UINT32 timeoutMs = 5000;
     UINT32 audioSampleRate = 48000;
     UINT32 audioChannels = 1;
     UINT32 audioDelayMs = 0;
@@ -110,7 +108,6 @@ struct HidAppOptions {
     // Records product-policy origin only. The renderer reports the effective
     // backend after the build/runtime probe and any startup fallback.
     bool renderBackendExplicit = false;
-    HidSilentAudioPolicy silentAudioPolicy = HidSilentAudioPolicy::Observe;
     HidAvSyncMode avSyncMode = HidAvSyncMode::Independent;
     bool enableVideo = true;
     bool enableAudio = true;
@@ -123,6 +120,14 @@ struct HidAppOptions {
     bool mediaDiagnostics = false;
     bool autoKeyframeOnDrop = true;
     HidH264FeedMode h264FeedMode = HidH264FeedMode::StreamChunk;
+    // H.265 is the product default when the Gst backend is compiled in.
+    // H.264 remains an explicit compatibility mode selected with
+    // --hid-video-codec h264; MF-only builds retain their H.264 default.
+#if defined(NEARCAST_ENABLE_HID_GSTREAMER) && NEARCAST_ENABLE_HID_GSTREAMER
+    HidVideoCodecPreference videoCodec = HidVideoCodecPreference::H265;
+#else
+    HidVideoCodecPreference videoCodec = HidVideoCodecPreference::H264;
+#endif
     HidProviderMode provider = HidProviderMode::AxentEmbedded;
 };
 

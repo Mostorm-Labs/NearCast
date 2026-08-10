@@ -6,7 +6,9 @@ param(
     [string]$AxtpctlExePath = "",
     [string]$FeedbackUploaderExePath = "",
     [string]$ToolsManagerExePath = "",
-    [string]$PairingToolExePath = ""
+    [string]$PairingToolExePath = "",
+    [string]$GStreamerDiagnosticsExePath = "",
+    [string]$MdnsDiagnosticsExePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -73,6 +75,16 @@ if ([string]::IsNullOrWhiteSpace($PairingToolExePath)) {
 }
 $PairingToolExePath = Resolve-FullPath $PairingToolExePath
 
+if ([string]::IsNullOrWhiteSpace($GStreamerDiagnosticsExePath)) {
+    $GStreamerDiagnosticsExePath = Join-Path $repoRoot "tools\windows\NearCast-GStreamer-Diagnostics.exe"
+}
+$GStreamerDiagnosticsExePath = Resolve-FullPath $GStreamerDiagnosticsExePath
+
+if ([string]::IsNullOrWhiteSpace($MdnsDiagnosticsExePath)) {
+    $MdnsDiagnosticsExePath = Join-Path $repoRoot "tools\windows\NearCastMdnsDiagnostics.exe"
+}
+$MdnsDiagnosticsExePath = Resolve-FullPath $MdnsDiagnosticsExePath
+
 if (Test-Path -LiteralPath $toolsRoot) {
     Remove-Item -LiteralPath $toolsRoot -Recurse -Force
 }
@@ -125,6 +137,16 @@ Copy-RequiredFile `
     -Destination (Join-Path $toolsRoot "NA20-NT10-Tail-Tool.exe") `
     -DisplayName "NA20 to NT10 pairing tool"
 
+Copy-RequiredFile `
+    -Source $GStreamerDiagnosticsExePath `
+    -Destination (Join-Path $toolsRoot "NearCast-GStreamer-Diagnostics.exe") `
+    -DisplayName "NearCast GStreamer diagnostics tool"
+
+Copy-RequiredFile `
+    -Source $MdnsDiagnosticsExePath `
+    -Destination (Join-Path $toolsRoot "NearCastMdnsDiagnostics.exe") `
+    -DisplayName "NearCast mDNS diagnostics tool"
+
 $readme = @'
 NearCast script tools
 
@@ -158,6 +180,10 @@ be run directly:
   NearCastToolsManager.exe
 
   NA20-NT10-Tail-Tool.exe
+
+  NearCast-GStreamer-Diagnostics.exe
+
+  NearCastMdnsDiagnostics.exe
 
   "NearCast ControlPlane WS Debugger.exe"
 
@@ -302,17 +328,14 @@ NearCast arguments. Important defaults:
 ```text
 --source all
 --control-bind 127.0.0.1 --control-port 7020
---hid-provider axent-embedded
 --hid-flow-mode conservative
 --hid-media-delivery push
 --hid-max-video-frames 0
 --hid-max-queue-latency-ms 500
 --hid-catch-up-recovery-buffer-ms 20
---fps-cap 0
---hid-silent-audio-policy observe
+--hid-fps-cap 0
 --hid-av-sync-mode independent
 --hid-h264-feed-mode stream-chunk
---hid-muted
 --hid-auto-keyframe-on-drop
 --airplay-video-sink d3d11videosink
 --airplay-ws-port 0
@@ -452,8 +475,8 @@ ws://127.0.0.1:7020/
 
 Start NearCast with the normal local ControlPlane listener, then open the
 debugger and connect to that URL. For LAN debugging, start NearCast with
-`--control-lan` or `--control-bind 0.0.0.0 --control-port 7020`, and connect to
-the LAN URL printed by NearCast logs.
+`--control-bind lan` or `--control-bind 0.0.0.0 --control-port 7020`, and
+connect to the LAN URL printed by NearCast logs.
 
 Current ControlPlane LAN mode is unauthenticated. Use it only on trusted
 networks.
@@ -489,6 +512,49 @@ NA20-NT10-Tail-Tool.exe
 ```
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "NA20-NT10-Tail-Tool-USAGE.md") -Value $pairingToolUsage
+
+$gstreamerDiagnosticsUsage = @'
+# NearCast GStreamer diagnostics
+
+`NearCast-GStreamer-Diagnostics.exe` checks the installed NearCast GStreamer
+runtime, codec factories, D3D11 registration and plugin-cache health. It is a
+read-only diagnostic tool unless you explicitly choose the cache repair action.
+
+Run it from the script-tools directory:
+
+```text
+NearCast-GStreamer-Diagnostics.exe
+```
+
+For a non-default installation directory, pass:
+
+```text
+NearCast-GStreamer-Diagnostics.exe -InstallDir "D:\NearCast"
+```
+'@
+Write-ToolFile `
+    -Path (Join-Path $toolsRoot "NearCast-GStreamer-Diagnostics-USAGE.md") `
+    -Value $gstreamerDiagnosticsUsage
+
+$mdnsDiagnosticsUsage = @'
+# NearCast mDNS diagnostics
+
+`NearCastMdnsDiagnostics.exe` collects read-only evidence for Bonjour/mDNS and
+AirPlay discovery problems, including service state, UDP 5353 endpoints,
+network adapters, firewall profiles, NearCast sockets and recent log lines.
+
+Run it as soon as the discovery problem appears:
+
+```text
+NearCastMdnsDiagnostics.exe
+```
+
+Use the language selector in the GUI to switch between English and Chinese.
+The report export button writes a JSON report that can be attached to an issue.
+'@
+Write-ToolFile `
+    -Path (Join-Path $toolsRoot "NearCastMdnsDiagnostics-USAGE.md") `
+    -Value $mdnsDiagnosticsUsage
 
 if (Test-Path -LiteralPath $zipPath) {
     Remove-Item -LiteralPath $zipPath -Force

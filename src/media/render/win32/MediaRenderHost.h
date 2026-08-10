@@ -139,6 +139,9 @@ struct MediaRenderHostOptions {
     bool allowSurfaceDoubleClickFullscreen = true;
     bool traceMediaFrames = false;
     bool mediaDiagnostics = false;
+    // Product HID selects the codec before the backend starts so the video
+    // pipeline can be built eagerly. MF ignores this field.
+    std::string videoCodec = "h264";
     std::uint32_t maxVideoPresentFps = 0;
     std::uint32_t decodedVideoQueueDepth = 2;
     std::uint32_t audioDelayMs = 0;
@@ -157,6 +160,7 @@ struct MediaRenderBackendDiagnostics {
     SchedulingMode schedulingMode = SchedulingMode::CallerWaits;
     std::string pipelineState;
     std::string videoPipelineState;
+    std::string videoCodec;
     std::string audioPipelineState;
     std::uint32_t gstreamerPlayoutDelayMs = 0;
     std::string caps;
@@ -376,6 +380,9 @@ public:
     // MediaCore does not duplicate a branch-local rephase with an ingress
     // catch-up. MF returns false and retains its existing policy.
     bool audioRecoveryPending() const;
+    // BackendClock Gst-only signal requesting MediaCore to trim stale audio
+    // ingress before the next AU. MF returns false.
+    bool audioCatchUpRequested() const;
     void beginBoundary(std::uint64_t boundaryEpoch,
                        std::string_view reason,
                        std::uint64_t cursorUs);

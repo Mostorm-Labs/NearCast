@@ -482,11 +482,12 @@ ProbeReport ProbeGStreamerRuntime(const ProbeRequirement& requirement)
     std::vector<std::string> names;
     if (requirement.requireVideo) {
         addRequirement(names, "appsrc");
-        addRequirement(names, "h264parse");
+        const auto h265 = requirement.videoCodec == "h265" || requirement.videoCodec == "hevc";
+        addRequirement(names, h265 ? "h265parse" : "h264parse");
         addRequirement(names, "queue");
         addRequirement(names, "capsfilter");
         if (requirement.requireD3d11) {
-            addRequirement(names, "d3d11h264dec");
+            addRequirement(names, h265 ? "d3d11h265dec" : "d3d11h264dec");
             addRequirement(names, "d3d11convert");
             addRequirement(names, "d3d11videosink");
         }

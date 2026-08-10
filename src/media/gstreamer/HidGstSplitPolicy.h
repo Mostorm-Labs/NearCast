@@ -129,6 +129,26 @@ inline bool hidGstBranchQueueWouldBlock(
         incomingBytes > maximumBytes - std::min(queuedBytes, maximumBytes);
 }
 
+// Phase debt may remain after the encoded queues have drained because the
+// sink/PTS timeline can still be behind the latest device cursor. Keep this
+// predicate independent of Gst objects so the recovery boundary is testable:
+// a recent WouldBlock suppresses the debt episode, while an old cumulative
+// counter does not.
+inline bool hidGstAudioPhaseDebtEligible(
+    bool warmed,
+    bool continuous,
+    bool sinkHealthy,
+    bool queuesEmpty,
+    bool recentBackpressure,
+    std::uint64_t packetAgeMs,
+    std::uint64_t phaseDebtUs)
+{
+    return warmed && continuous && sinkHealthy && queuesEmpty &&
+        !recentBackpressure && packetAgeMs <= 250ULL &&
+        phaseDebtUs >= nearcast::media::AudioLatencyPolicy::kMaxQueueAgeMs *
+            1000ULL;
+}
+
 // cast.setRenderFps is a presentation-throttle compatibility control. It is
 // intentionally not a decoder cap and does not rewrite buffer timestamps.
 inline std::uint64_t hidGstVideoThrottleTimeNs(std::uint32_t fps)

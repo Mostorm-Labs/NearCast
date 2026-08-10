@@ -110,21 +110,6 @@ HidFlowMode ParseHidFlowModeOrKeep(const std::wstring& value, HidFlowMode curren
     return current;
 }
 
-HidSilentAudioPolicy ParseHidSilentAudioPolicyOrKeep(
-    const std::wstring& value,
-    HidSilentAudioPolicy current)
-{
-    if (value == L"observe") {
-        return HidSilentAudioPolicy::Observe;
-    }
-    if (value == L"recover") {
-        return HidSilentAudioPolicy::Recover;
-    }
-
-    Log::Write(L"Unknown --hid-silent-audio-policy value ignored: %s", value.c_str());
-    return current;
-}
-
 HidAvSyncMode ParseHidAvSyncModeOrKeep(const std::wstring& value, HidAvSyncMode current)
 {
     if (value == L"independent") {
@@ -264,17 +249,6 @@ constexpr bool HidGstreamerBackendCompiled()
 #endif
 }
 
-const wchar_t* HidSilentAudioPolicyName(HidSilentAudioPolicy policy)
-{
-    switch (policy) {
-    case HidSilentAudioPolicy::Recover:
-        return L"recover";
-    case HidSilentAudioPolicy::Observe:
-    default:
-        return L"observe";
-    }
-}
-
 const wchar_t* HidAvSyncModeName(HidAvSyncMode mode)
 {
     switch (mode) {
@@ -296,6 +270,28 @@ const wchar_t* HidSessionProbeModeName(HidSessionProbeMode mode)
     case HidSessionProbeMode::Auto:
     default:
         return L"auto";
+    }
+}
+
+HidVideoCodecPreference ParseHidVideoCodecOrKeep(
+    const std::wstring& value, HidVideoCodecPreference current)
+{
+    if (value == L"h264") return HidVideoCodecPreference::H264;
+    if (value == L"h265" || value == L"hevc") return HidVideoCodecPreference::H265;
+    if (value == L"auto") {
+        Log::Write(L"--hid-video-codec auto is deprecated; using h265");
+        return HidVideoCodecPreference::H265;
+    }
+    Log::Write(L"Unknown --hid-video-codec value ignored: %s", value.c_str());
+    return current;
+}
+
+const wchar_t* HidVideoCodecName(HidVideoCodecPreference value)
+{
+    switch (value) {
+    case HidVideoCodecPreference::H264: return L"h264";
+    case HidVideoCodecPreference::H265: return L"h265";
+    default: return L"h265";
     }
 }
 
@@ -423,7 +419,6 @@ UVC/UAC legacy diagnostics:
   --preview-sink default|add-stream|rgb32
 
 HID device selection:
-  --hid-provider axent|axent-embedded      Select the Axent in-process provider. Default: axent-embedded.
   --hid-path <path>, --path <path>
   --hid-serial <serial>
   --hid-vid <hex|dec>, --vid <hex|dec>
@@ -435,8 +430,6 @@ HID device selection:
   --hid-output-report-size <0..65535>
   --hid-read-buffer-size <0..1048576>
   --hid-max-reports-per-poll <0..4096>
-  --hid-timeout-ms <0..60000>
-  --hid-dump-dir <dir>, --dump-dir <dir>
   --hid-debug                             Select default debug VID/PID/usage page.
 
 HID media and flow:
@@ -445,7 +438,7 @@ HID media and flow:
                                           otherwise MF-D3D11.
   --hid-video-frame-rate <1..4294967295>
                                           NT10/source encoder FPS for HID openStream.
-  --fps-cap <0..240>, --hid-fps-cap <0..240>
+  --hid-fps-cap <0..240>
                                           HID render FPS cap. 0 means uncapped. Default: 0.
   --hid-gst-playout-delay-ms <0..2000>     Split Gst A/V session-anchor lead. Default: 300.
   --hid-flow-mode off|conservative|realtime
@@ -456,12 +449,12 @@ HID media and flow:
                                           Default: push.
   --hid-max-video-frames <0..4096>        Explicit MediaCore video frame guard. Default: 0 (auto-derived guard).
   --hid-max-queue-latency-ms <0..60000>   Realtime catch-up latency budget. Default: 500.
-  --hid-catch-up-trigger-ms <0..60000>    Compatibility alias for --hid-max-queue-latency-ms.
   --hid-catch-up-recovery-buffer-ms <0..5000>
                                           Decoder/presenter recovery buffer after catch-up. Default: 20.
-  --hid-silent-audio-policy observe|recover
   --hid-av-sync-mode independent|audio-master
   --hid-h264-feed-mode stream-chunk|annexb-access-unit
+  --hid-video-codec h264|h265
+                                          Video codec. Default: h265; use h264 for compatibility.
   --hid-media-diagnostics                 Enable detailed HID media diagnostics.
   --hid-session-probe-mode auto|control-heartbeat|legacy-rpc
                                           AXTP session health probe. Default: auto.
@@ -478,13 +471,18 @@ HID audio/video:
   --hid-audio-delay-ms <0..1000>          Receiver audio playback delay. Default: 0.
 AirPlay:
   --airplay-name <name>                   Receiver display name. Default: nearcast-XXXX using [0-9a-z].
-  --airplay-pin <1234>                    Compatibility PIN, mapped to UxPlay password mode.
   --airplay-password <1234>               Fixed UxPlay password. Mutually exclusive with --airplay-pin.
   --airplay-no-audio
   --airplay-video-sink <sink>             Default: d3d11videosink.
   --airplay-ws-port <0..65535>            Embedded UxPlay control/WebSocket port.
   --airplay-debug                         Enable UxPlay/GStreamer diagnostics.
   --airplay-trace-packets                 Enable packet-level AirPlay trace; noisy.
+
+Compatibility aliases:
+  --hid-provider axent|axent-embedded     Compatibility selector; only axent-embedded is available.
+  --fps-cap <0..240>                      Alias for --hid-fps-cap.
+  --hid-catch-up-trigger-ms <0..60000>    Alias for --hid-max-queue-latency-ms.
+  --airplay-pin <1234>                    Compatibility alias for --airplay-password.
 
 Notes:
   Unknown arguments are logged and ignored. Numeric HID fields accept decimal or 0x-prefixed hex.
@@ -807,8 +805,12 @@ ParsedCommandLine ParseCommandLine()
             options.hid.path = argv[++i];
         } else if (arg == L"--hid-serial" && i + 1 < argc) {
             options.hid.serial = argv[++i];
-        } else if ((arg == L"--hid-dump-dir" || arg == L"--dump-dir") && i + 1 < argc) {
-            options.hid.dumpDir = argv[++i];
+        } else if (arg == L"--hid-dump-dir" || arg == L"--dump-dir") {
+            if (i + 1 < argc) {
+                ++i;
+            }
+            parsed.valid = false;
+            Log::Write(L"%s has been removed; use the external Windows crash-dump tooling instead.", arg.c_str());
         } else if (arg == L"--hid-provider" && i + 1 < argc) {
             const std::wstring value = argv[++i];
             if (value == L"legacy") {
@@ -882,8 +884,12 @@ ParsedCommandLine ParseCommandLine()
         } else if (arg == L"--hid-session-probe-mode" && i + 1 < argc) {
             options.hid.sessionProbeMode =
                 ParseHidSessionProbeModeOrKeep(argv[++i], options.hid.sessionProbeMode);
-        } else if (arg == L"--hid-timeout-ms" && i + 1 < argc) {
-            options.hid.timeoutMs = ParseUInt32OrKeep(L"--hid-timeout-ms", argv[++i], options.hid.timeoutMs, 60000);
+        } else if (arg == L"--hid-timeout-ms") {
+            if (i + 1 < argc) {
+                ++i;
+            }
+            parsed.valid = false;
+            Log::Write(L"--hid-timeout-ms has been removed; HID transport health uses the session probe settings.");
         } else if (arg == L"--hid-video-frame-rate") {
             UINT32 value = 0;
             if (i + 1 >= argc || !ParsePositiveUInt32Decimal(argv[++i], &value)) {
@@ -898,9 +904,12 @@ ParsedCommandLine ParseCommandLine()
             options.hid.gstreamerPlayoutDelayMs = ParseUInt32OrKeep(
                 L"--hid-gst-playout-delay-ms", argv[++i],
                 options.hid.gstreamerPlayoutDelayMs, 2000);
-        } else if (arg == L"--hid-silent-audio-policy" && i + 1 < argc) {
-            options.hid.silentAudioPolicy =
-                ParseHidSilentAudioPolicyOrKeep(argv[++i], options.hid.silentAudioPolicy);
+        } else if (arg == L"--hid-silent-audio-policy") {
+            if (i + 1 < argc) {
+                ++i;
+            }
+            parsed.valid = false;
+            Log::Write(L"--hid-silent-audio-policy has been removed; source silence is handled by the audio segment recovery policy.");
         } else if (arg == L"--hid-av-sync-mode" && i + 1 < argc) {
             options.hid.avSyncMode = ParseHidAvSyncModeOrKeep(argv[++i], options.hid.avSyncMode);
         } else if (arg == L"--hid-ws-port" && i + 1 < argc) {
@@ -925,6 +934,8 @@ ParsedCommandLine ParseCommandLine()
             } else {
                 Log::Write(L"Unknown --hid-h264-feed-mode value ignored: %s", value.c_str());
             }
+        } else if (arg == L"--hid-video-codec" && i + 1 < argc) {
+            options.hid.videoCodec = ParseHidVideoCodecOrKeep(argv[++i], options.hid.videoCodec);
         } else if (arg == L"--hid-no-video") {
             options.hid.enableVideo = false;
         } else if (arg == L"--hid-no-audio") {
@@ -1113,12 +1124,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             HidRenderBackendName(options.hid.renderBackend),
             options.hid.renderBackendExplicit ? L"cli" : L"default",
             HidGstreamerBackendCompiled() ? L"yes" : L"no");
-        Log::Write(L"HID options: provider=%s renderBackend=%s path='%s' serial='%s' dumpDir='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s initialBufferMs=%u maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u sessionProbeMode=%s sessionProbeIntervalMs=%u sessionProbeTimeoutMs=%u sessionProbeFailureThreshold=%u timeoutMs=%u fpsCap=%u gstPlayoutDelayMs=%u silentAudioPolicy=%s avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
+        Log::Write(L"HID options: provider=%s renderBackend=%s videoCodec=%s path='%s' serial='%s' vid=0x%04X pid=0x%04X usagePage=0x%04X usage=0x%04X reportId=0x%02X inputReportSize=%s outputReportSize=%s readBufferSize=%u maxReportsPerPoll=%u configuredMaxVideoFrames=%u flowMode=%s mediaDelivery=%s initialBufferMs=%u maxQueueLatencyMs=%u catchUpRecoveryBufferMs=%u sessionProbeMode=%s sessionProbeIntervalMs=%u sessionProbeTimeoutMs=%u sessionProbeFailureThreshold=%u fpsCap=%u gstPlayoutDelayMs=%u avSyncMode=%s mediaDiagnostics=%s h264FeedMode='%s' video=%s audio=%s audio=%uHz/%uch audioDelayMs=%u muted=%s uiMode=%s autoKeyframeOnDrop=%s",
             HidProviderModeName(options.hid.provider),
             HidRenderBackendName(options.hid.renderBackend),
+            HidVideoCodecName(options.hid.videoCodec),
             options.hid.path.c_str(),
             options.hid.serial.c_str(),
-            options.hid.dumpDir.c_str(),
             options.hid.vid,
             options.hid.pid,
             options.hid.usagePage,
@@ -1138,10 +1149,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.sessionProbeIntervalMs,
             options.hid.sessionProbeTimeoutMs,
             options.hid.sessionProbeFailureThreshold,
-            options.hid.timeoutMs,
             options.hid.renderFpsCap,
             options.hid.gstreamerPlayoutDelayMs,
-            HidSilentAudioPolicyName(options.hid.silentAudioPolicy),
             HidAvSyncModeName(options.hid.avSyncMode),
             options.hid.mediaDiagnostics ? L"enabled" : L"disabled",
             options.hid.h264FeedMode == HidH264FeedMode::AnnexBAccessUnit ? L"annexb-access-unit" : L"stream-chunk",

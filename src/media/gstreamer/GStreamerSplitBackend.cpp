@@ -382,6 +382,7 @@ struct GStreamerAvBackend::Impl : std::enable_shared_from_this<GStreamerAvBacken
     void resetAudioBranch(std::uint64_t boundaryEpoch);
     void completeBoundary(std::uint64_t boundaryEpoch);
     bool audioRecoveryPending() const;
+    bool audioCatchUpRequested() const;
 
     void markFatal(
         std::string reason,
@@ -847,6 +848,7 @@ struct GStreamerAvBackend::Impl::HidGstVideoRenderer final
         {
             std::lock_guard<std::mutex> lock(statsMutex);
             out.videoPipelineState = pipelineState;
+            out.videoCodec = pipelineCodec;
             out.caps = negotiatedCaps;
             out.memoryType = memoryType;
             out.gpuAdapter = gpuAdapter;
@@ -913,6 +915,7 @@ private:
         requirement.requireVideo = true;
         requirement.requireAudio = false;
         requirement.requireD3d11 = true;
+        requirement.videoCodec = pipelineCodec;
         const auto probe = ProbeGStreamerRuntime(requirement);
         {
             std::lock_guard<std::mutex> lock(statsMutex);
@@ -924,11 +927,12 @@ private:
             return false;
         }
         pipeline = gst_pipeline_new("nearcast-hid-video");
+        const bool h265 = pipelineCodec == "h265" || pipelineCodec == "hevc";
         if (pipeline == nullptr ||
             !makeElement(appsrc, "appsrc", "hid-video-src") ||
             !makeElement(encodedQueue, "queue", "hid-video-encoded-queue") ||
-            !makeElement(parser, "h264parse", "hid-video-parse") ||
-            !makeElement(decoder, "d3d11h264dec", "hid-video-dec") ||
+            !makeElement(parser, h265 ? "h265parse" : "h264parse", "hid-video-parse") ||
+            !makeElement(decoder, h265 ? "d3d11h265dec" : "d3d11h264dec", "hid-video-dec") ||
             !makeElement(rawFilter, "capsfilter", "hid-video-d3d11-caps") ||
             !makeElement(converter, "d3d11convert", "hid-video-convert") ||
             !makeElement(videoSink, "d3d11videosink", "hid-video-sink")) {
@@ -1005,7 +1009,7 @@ private:
             static_cast<guintptr>(reinterpret_cast<std::uintptr_t>(
                 owner->options.videoWindow)));
         GstCaps* inputCaps = gst_caps_new_simple(
-            "video/x-h264",
+            h265 ? "video/x-h265" : "video/x-h264",
             "stream-format", G_TYPE_STRING, "byte-stream",
             "alignment", G_TYPE_STRING, "au",
             nullptr);
@@ -1107,6 +1111,13 @@ private:
             return;
         }
         g_main_context_push_thread_default(mainContext);
+        // Build the selected codec branch before publishing backend readiness.
+        // HID chooses the codec before MediaCore starts, so the first Open only
+        // installs the lifecycle contract and cannot pay decoder/plugin setup
+        // latency on the first media AU.
+        pipelineCodec = owner->options.videoCodec == "h265" ||
+                owner->options.videoCodec == "hevc"
+            ? "h265" : "h264";
         if (!buildPipeline()) {
             const auto reason = startFailure.empty()
                 ? "video-pipeline-build-failed" : startFailure;
@@ -1188,7 +1199,9 @@ private:
 
     bool resetPipelineForStreamBoundary()
     {
-        if (pipeline == nullptr) return false;
+        // Codec-specific elements are created by the lifecycle Open command.
+        // A boundary before the first Open is therefore a valid no-op.
+        if (pipeline == nullptr) return true;
         owner->log("HID GStreamer video pipeline boundary reset begin");
         // A logical close/flush is not sufficient for d3d11h264dec: after an
         // AirPlay handoff the decoder can retain its old surface/reference
@@ -1286,6 +1299,36 @@ private:
                 control.reason);
             break;
         case ControlKind::Open:
+        {
+            const auto wantedCodec =
+                control.descriptor.codec == "h265" || control.descriptor.codec == "hevc"
+                    ? std::string{"h265"}
+                    : control.descriptor.codec == "h264"
+                        ? std::string{"h264"} : std::string{};
+            if (wantedCodec.empty()) {
+                owner->markFatal(
+                    "video-codec-unsupported:" + control.descriptor.codec,
+                    control.descriptor.key, control.sessionSerial,
+                    control.handoffEpoch);
+                return;
+            }
+            if (pipeline == nullptr || pipelineCodec != wantedCodec) {
+                destroyPipeline();
+                pipelineCodec = wantedCodec;
+                startFailure.clear();
+                if (!buildPipeline()) {
+                    const auto reason = startFailure.empty()
+                        ? "video-codec-pipeline-build-failed" : startFailure;
+                    destroyPipeline();
+                    owner->markFatal(reason, control.descriptor.key,
+                                     control.sessionSerial, control.handoffEpoch);
+                    return;
+                }
+                owner->log("HID video pipeline: codec=" + pipelineCodec +
+                    " parser=" + (pipelineCodec == "h265" ? "h265parse" : "h264parse") +
+                    " decoder=" + (pipelineCodec == "h265" ? "d3d11h265dec" : "d3d11h264dec"));
+                streamResetRequired = false;
+            }
             if (streamResetRequired) {
                 if (!resetPipelineForStreamBoundary()) {
                     if (!controlMayRun(control)) {
@@ -1318,6 +1361,7 @@ private:
                 return;
             }
             break;
+        }
         case ControlKind::Close:
             if (appliedKey.has_value() && sameKey(*appliedKey, control.key)) {
                 appliedKey.reset();
@@ -1347,8 +1391,9 @@ private:
                 owner->handoffEpoch.load(std::memory_order_acquire));
         };
         if (appsrc == nullptr || !fenceIsCurrent()) return false;
+        const bool h265 = value.codec == "h265" || value.codec == "hevc";
         GstCaps* caps = gst_caps_new_simple(
-            "video/x-h264",
+            h265 ? "video/x-h265" : "video/x-h264",
             "stream-format", G_TYPE_STRING, "byte-stream",
             "alignment", G_TYPE_STRING, "au",
             nullptr);
@@ -2032,6 +2077,7 @@ private:
     bool ready = false;
     bool started = false;
     std::string startFailure;
+    std::string pipelineCodec;
     std::thread worker;
 
     GMainContext* mainContext = nullptr;
@@ -2311,6 +2357,8 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
                 submissions.size(), queuedBytes, bytes,
                 kHidGstAudioQueueBuffers, kHidGstAudioQueueBytes)) {
             backpressure.fetch_add(1, std::memory_order_relaxed);
+            lastBackpressureTickNs.store(steadyTickNs(), std::memory_order_release);
+            recentBackpressure.store(true, std::memory_order_release);
             return SubmitResult::WouldBlock;
         }
         submissions.push_back(Submission{
@@ -2413,6 +2461,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
         // observe decision.reanchor with an existing timeline.
         beginDisciplineRecoveryFence();
         if (reason == "audio-latency-catchup") {
+            catchUpRequested.store(true, std::memory_order_release);
             catchUpCount.fetch_add(1, std::memory_order_relaxed);
             catchUpDroppedAu.fetch_add(
                 static_cast<std::uint64_t>(submissions.size()),
@@ -2487,6 +2536,11 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
                 1'000'000ULL;
     }
 
+    bool catchUpRequestedState() const
+    {
+        return catchUpRequested.load(std::memory_order_acquire);
+    }
+
     void clearRecoveryFence()
     {
         recoveryCompletedSerial.store(
@@ -2494,6 +2548,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
             std::memory_order_release);
         lastRecoveryTickNs.store(0, std::memory_order_relaxed);
         disciplineRecoveryPending.store(false, std::memory_order_release);
+        catchUpRequested.store(false, std::memory_order_release);
         disciplineRecoverySubmitted.store(false, std::memory_order_relaxed);
         disciplineRecoveryBaselineRendered.store(0, std::memory_order_relaxed);
         disciplineRecoveryStartedNs.store(0, std::memory_order_relaxed);
@@ -2549,6 +2604,7 @@ struct GStreamerAvBackend::Impl::HidGstAudioRenderer final
              queueMs <= nearcast::media::AudioLatencyPolicy::kTargetQueueAgeMs) ||
             (sinkProgress && settleExpired)) {
             disciplineRecoveryPending.store(false, std::memory_order_release);
+            catchUpRequested.store(false, std::memory_order_release);
         }
     }
 
@@ -3318,6 +3374,61 @@ private:
         discontinuityPending = true;
     }
 
+    // SourceSilenceResume starts a new audio-only segment.  Clear only the
+    // submitted timeline bookkeeping here; the new anchor has already been
+    // computed by HidGstAudioClockDiscipline::observe().  This must happen
+    // before the monotonic PTS fence below, otherwise a stale future endpoint
+    // (for example now + 1.6 s from the old session phase map) would clamp the
+    // first resumed AU back into that debt.
+    void clearSubmittedTimelineForSourceResume()
+    {
+        timelineValid = false;
+        firstAbsoluteTargetNs = 0;
+        firstAbsoluteTargetNsAtomic.store(0, std::memory_order_release);
+        lastAbsoluteEndNsAtomic.store(0, std::memory_order_release);
+        firstSourceUs.store(0, std::memory_order_relaxed);
+        submittedSamples.store(0, std::memory_order_relaxed);
+        playedSamples.store(0, std::memory_order_relaxed);
+        paddingSamples.store(0, std::memory_order_relaxed);
+        clockValid.store(false, std::memory_order_relaxed);
+        lastSourceUs.store(0, std::memory_order_relaxed);
+        lastDeviceTargetNs.store(0, std::memory_order_relaxed);
+        lastPtsNs.store(0, std::memory_order_relaxed);
+        lastDurationNs.store(0, std::memory_order_relaxed);
+        lastPtsDeltaNs.store(0, std::memory_order_relaxed);
+        devicePhaseErrorNs.store(0, std::memory_order_relaxed);
+        sourcePhaseDebtMs.store(0, std::memory_order_relaxed);
+        playoutQueueMs.store(0, std::memory_order_relaxed);
+        discontinuityPending = true;
+    }
+
+    void discardQueuedAudioForSourceResume(std::uint64_t resumeCursorUs)
+    {
+        std::lock_guard<std::mutex> lock(queueMutex);
+        // Drop only AUs at or before the resume cursor.  The currently popped
+        // AU establishes the new segment; a later cursor already belongs to
+        // the live post-resume stream and should not be needlessly discarded.
+        for (auto it = submissions.begin(); it != submissions.end();) {
+            if (sourceTimestampUs(it->chunk) <= resumeCursorUs) {
+                queuedBytes -= std::min<std::uint64_t>(
+                    queuedBytes, it->chunk.data.size());
+                it = submissions.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        updateFeederQueueMsLocked();
+    }
+
+    void clearSubmittedPtsFenceForSourceResume()
+    {
+        lastPtsNs.store(0, std::memory_order_relaxed);
+        lastDurationNs.store(0, std::memory_order_relaxed);
+        lastPtsDeltaNs.store(0, std::memory_order_relaxed);
+        lastDecodedPtsNs.store(0, std::memory_order_relaxed);
+        lastSinkPtsNs.store(0, std::memory_order_relaxed);
+    }
+
     void resetTimeline(bool preserveRate = false)
     {
         // Every explicit branch timeline reset starts a new diagnostic
@@ -3368,6 +3479,8 @@ private:
         sourcePhaseDebtMs.store(0, std::memory_order_relaxed);
         playoutQueueMs.store(0, std::memory_order_relaxed);
         sinkStallMs.store(0, std::memory_order_relaxed);
+        lastBackpressureTickNs.store(0, std::memory_order_release);
+        recentBackpressure.store(false, std::memory_order_release);
         phaseDebtSamples = 0;
         lastStatusSinkRendered = sinkRendered.load(std::memory_order_relaxed);
         lastSinkProgressTick = {};
@@ -3494,14 +3607,26 @@ private:
                 nowTick > submission.enqueuedTickNs
             ? (nowTick - submission.enqueuedTickNs) / 1'000'000ULL
             : 0ULL;
+        const auto previousAbsoluteEnd = lastAbsoluteEndNsAtomic.load(
+            std::memory_order_acquire);
+        const auto nominalDurationNs = std::max<std::uint64_t>(
+            1ULL,
+            (samples * 1'000'000'000ULL) / rate);
         HidGstAudioClockObservation observation;
         observation.seqId = submission.chunk.seqId;
         observation.cursorUs = sourceUs;
         observation.samples = samples;
         observation.arrivalNs = submission.enqueuedTickNs;
         observation.deviceTargetNs = deviceAbsolute;
+        // A resumed audio segment uses the configured lead but not the old
+        // session mapper target. This keeps it aligned with continuing video
+        // without inheriting long-term future phase debt.
         observation.liveTargetNs = owner->sessionPhaseClock.currentTargetNs(clockNow);
+        observation.resumeTargetNs = hidGstAudioResumeTargetNs(
+            clockNow, previousAbsoluteEnd, nominalDurationNs,
+            owner->options.playoutDelayMs);
         observation.clockNowNs = clockNow;
+        observation.playoutDelayMs = owner->options.playoutDelayMs;
         observation.queueAgeMs = queueAgeMs;
         observation.sampleRate = rate;
         observation.explicitDiscontinuity = mediaCoreDiscontinuity;
@@ -3535,12 +3660,23 @@ private:
                 owner->sessionSerial.load(std::memory_order_acquire),
                 owner->handoffEpoch.load(std::memory_order_acquire))) return;
 
+        const auto previousSourceUsForLog =
+            lastSourceUs.load(std::memory_order_relaxed);
+        const bool sourceSilenceResume =
+            decision.gap == HidGstAudioGapKind::SourceSilenceResume;
+        if (sourceSilenceResume) {
+            // Keep only packets after the resumed cursor.  They belong to the
+            // new source segment; older queued AUs are historical audio and
+            // must not be replayed after the branch-local re-anchor.
+            discardQueuedAudioForSourceResume(sourceUs);
+            clearSubmittedTimelineForSourceResume();
+            clearSubmittedPtsFenceForSourceResume();
+        }
         if (decision.reanchor && hadTimeline) {
             // Source resumes, sequence loss and cursor jumps are recovery
             // boundaries even when HidGstAudioClockDiscipline handles them
             // directly in the feeder. Publish the same cross-layer fence as
-            // an explicit Rephase control before flushing or submitting the
-            // new segment.
+            // an explicit Rephase control before submitting the new segment.
             beginDisciplineRecoveryFence();
         }
         if (decision.flush) {
@@ -3551,8 +3687,7 @@ private:
         if (decision.reanchor) {
             if (hadTimeline) {
                 timelineReanchors.fetch_add(1, std::memory_order_relaxed);
-                if (decision.gap == HidGstAudioGapKind::HostBacklog ||
-                    queueAgeMs > kHidGstAudioBacklogLimitMs) {
+                if (decision.gap == HidGstAudioGapKind::HostBacklog) {
                     catchUpCount.fetch_add(1, std::memory_order_relaxed);
                 } else {
                     rephaseCount.fetch_add(1, std::memory_order_relaxed);
@@ -3563,10 +3698,12 @@ private:
                     " reason=" + hidGstAudioGapKindName(decision.gap) +
                     " seq=" + std::to_string(submission.chunk.seqId) +
                     " cursorUs=" + std::to_string(sourceUs) +
-                    " previousCursorUs=" + std::to_string(
-                        lastSourceUs.load(std::memory_order_relaxed)) +
-                    " deviceTargetNs=" + std::to_string(deviceAbsolute) +
+                    " previousCursorUs=" + std::to_string(previousSourceUsForLog) +
+                    " mappedDeviceTargetNs=" + std::to_string(deviceAbsolute) +
+                    " segmentTargetNs=" + std::to_string(decision.ptsNs) +
                     " liveTargetNs=" + std::to_string(observation.liveTargetNs) +
+                    " resumeTargetNs=" + std::to_string(
+                        observation.resumeTargetNs) +
                     " clockNowNs=" + std::to_string(observation.clockNowNs) +
                     " queueAgeMs=" + std::to_string(queueAgeMs) +
                     " ratePpm=" + std::to_string(decision.rateEstimatePpm));
@@ -3592,13 +3729,14 @@ private:
         }
         auto absolute = decision.ptsNs;
         const auto duration = std::max<std::uint64_t>(1, decision.durationNs);
-        const auto previousAbsoluteEnd = lastAbsoluteEndNsAtomic.load(
+        const auto previousAbsoluteEndForClamp = lastAbsoluteEndNsAtomic.load(
             std::memory_order_acquire);
-        if (previousAbsoluteEnd != 0 && absolute < previousAbsoluteEnd) {
+        if (previousAbsoluteEndForClamp != 0 &&
+            absolute < previousAbsoluteEndForClamp) {
             // A re-anchor may map the resumed AU behind an AU already handed
             // to Gst.  Never submit a backward timestamp; advance the exact
             // accumulator as well so the following AU remains monotonic.
-            absolute = previousAbsoluteEnd;
+            absolute = previousAbsoluteEndForClamp;
             const auto nextEnd = absolute > G_MAXUINT64 - duration
                 ? G_MAXUINT64 : absolute + duration;
             clockDiscipline.clampNextTargetAt(nextEnd);
@@ -3661,7 +3799,11 @@ private:
             std::memory_order_release);
         recordGap(submitTick, submitLastGapUs, submitMaxGapUs);
         lastSourceUs.store(sourceUs, std::memory_order_relaxed);
-        lastDeviceTargetNs.store(deviceAbsolute, std::memory_order_relaxed);
+        // Report the effective branch target that was actually submitted.
+        // The session-mapped value can intentionally be stale during a
+        // SourceSilenceResume and must not make diagnostics look like the
+        // audio is still scheduled in the old future phase debt.
+        lastDeviceTargetNs.store(absolute, std::memory_order_relaxed);
         lastPtsNs.store(pts, std::memory_order_relaxed);
         lastDurationNs.store(duration, std::memory_order_relaxed);
         lastPtsDeltaNs.store(
@@ -3982,6 +4124,14 @@ private:
         const auto packetAgeMs = lastPacket != 0 && steadyTickNs() > lastPacket
             ? (steadyTickNs() - lastPacket) / 1'000'000ULL : 0ULL;
         const auto nowNs = gst_clock_get_time(owner->sharedClock);
+        const auto recoveryNow = steadyTickNs();
+        const auto lastBackpressure = lastBackpressureTickNs.load(
+            std::memory_order_acquire);
+        const bool recentBackpressureActive =
+            nearcast::media::AudioLatencyPolicy::backpressureRecent(
+                recoveryNow, lastBackpressure);
+        recentBackpressure.store(
+            recentBackpressureActive, std::memory_order_release);
         const auto firstTarget = firstAbsoluteTargetNsAtomic.load(
             std::memory_order_acquire);
         const bool warmed = timelineValid && firstTarget != 0 &&
@@ -3989,7 +4139,7 @@ private:
             submittedSamples.load(std::memory_order_relaxed) >= 10;
         const bool queuesEmpty = !pendingSubmission && !pendingLifecycleControl &&
             appsrcMs == 0 && encodedMs == 0 && feederMs == 0 &&
-            backpressure.load(std::memory_order_relaxed) == 0;
+            !recentBackpressureActive;
         const bool sinkHealthy = sinkValid && sinkAdvanced &&
             sinkDropped.load(std::memory_order_relaxed) == 0 &&
             !requestedMuted.load(std::memory_order_relaxed) &&
@@ -3997,15 +4147,14 @@ private:
         const auto currentGap = static_cast<HidGstAudioGapKind>(
             lastGapKind.load(std::memory_order_relaxed));
         const bool continuous = currentGap == HidGstAudioGapKind::Continuous;
-        const bool phaseDebt = warmed && continuous && sinkHealthy && queuesEmpty &&
-            packetAgeMs <= 250 && phaseDebtUs >=
-                nearcast::media::AudioLatencyPolicy::kMaxQueueAgeMs * 1000ULL;
+        const bool phaseDebt = hidGstAudioPhaseDebtEligible(
+            warmed, continuous, sinkHealthy, queuesEmpty,
+            recentBackpressureActive, packetAgeMs, phaseDebtUs);
         if (phaseDebt) {
             ++phaseDebtSamples;
         } else {
             phaseDebtSamples = 0;
         }
-        const auto recoveryNow = steadyTickNs();
         const auto previousRecoveryTick = lastRecoveryTickNs.load(
             std::memory_order_relaxed);
         const bool recoveryAllowed = previousRecoveryTick == 0 ||
@@ -4047,6 +4196,7 @@ private:
     // the new segment is still waiting for the sink to render.
     std::atomic<bool> disciplineRecoveryPending{false};
     std::atomic<bool> disciplineRecoverySubmitted{false};
+    std::atomic<bool> catchUpRequested{false};
     std::atomic<std::uint64_t> disciplineRecoveryBaselineRendered{0};
     std::atomic<std::uint64_t> disciplineRecoveryStartedNs{0};
     std::optional<EncodedMediaDescriptor> descriptor;
@@ -4130,6 +4280,11 @@ private:
     std::atomic<std::uint64_t> feederQueueMs{0};
     std::atomic<std::uint64_t> sinkRendered{0};
     std::atomic<std::uint64_t> sinkDropped{0};
+    // Keep the cumulative counter for diagnostics, but use the timestamped
+    // recent state for recovery decisions so one old WouldBlock cannot block
+    // phase-debt catch-up for the rest of the session.
+    std::atomic<std::uint64_t> lastBackpressureTickNs{0};
+    std::atomic<bool> recentBackpressure{false};
     std::atomic<bool> sinkStatsValid{false};
     std::atomic<std::int64_t> sinkBufferTimeUs{0};
     std::atomic<std::int64_t> sinkLatencyTimeUs{0};
@@ -4607,6 +4762,17 @@ bool GStreamerAvBackend::Impl::audioRecoveryPending() const
 #endif
 }
 
+bool GStreamerAvBackend::Impl::audioCatchUpRequested() const
+{
+#if NEARCAST_ENABLE_HID_GSTREAMER
+    auto branch = audio;
+    return branch != nullptr &&
+        branch->catchUpRequestedState();
+#else
+    return false;
+#endif
+}
+
 AvBackendStats GStreamerAvBackend::Impl::stats() const
 {
     AvBackendStats result;
@@ -4745,6 +4911,11 @@ void GStreamerAvBackend::resetAudioPipeline(
 bool GStreamerAvBackend::audioRecoveryPending() const
 {
     return impl_->audioRecoveryPending();
+}
+
+bool GStreamerAvBackend::audioCatchUpRequested() const
+{
+    return impl_->audioCatchUpRequested();
 }
 
 void GStreamerAvBackend::beginBoundary(

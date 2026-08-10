@@ -124,9 +124,26 @@ $toolsManager = Join-Path $repoRoot 'tools\windows\NearCastToolsManager.exe'
 if (-not (Test-Path -LiteralPath $toolsManager -PathType Leaf)) {
     throw "Missing checked-in NearCast Tools Manager: $toolsManager"
 }
+$resourceTest = Start-Process `
+    -FilePath $toolsManager `
+    -ArgumentList '--self-test' `
+    -WindowStyle Hidden `
+    -Wait `
+    -PassThru
+if ($resourceTest.ExitCode -ne 0) {
+    throw "NearCast Tools Manager embedded-resource self-test returned $($resourceTest.ExitCode)."
+}
 $pairingTool = Join-Path $repoRoot 'tools\windows\na20-nt10-tail-tool\outputs\NA20-NT10-Tail-Tool.exe'
 if (-not (Test-Path -LiteralPath $pairingTool -PathType Leaf)) {
     throw "Missing checked-in NA20 to NT10 pairing tool: $pairingTool"
+}
+$gstreamerDiagnostics = Join-Path $repoRoot 'tools\windows\NearCast-GStreamer-Diagnostics.exe'
+if (-not (Test-Path -LiteralPath $gstreamerDiagnostics -PathType Leaf)) {
+    throw "Missing checked-in NearCast GStreamer diagnostics tool: $gstreamerDiagnostics"
+}
+$mdnsDiagnostics = Join-Path $repoRoot 'tools\windows\NearCastMdnsDiagnostics.exe'
+if (-not (Test-Path -LiteralPath $mdnsDiagnostics -PathType Leaf)) {
+    throw "Missing checked-in NearCast mDNS diagnostics tool: $mdnsDiagnostics"
 }
 $versionTest = Start-Process `
     -FilePath $toolsManager `

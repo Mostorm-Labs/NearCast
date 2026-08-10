@@ -261,6 +261,7 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
         gstOptions.decodedVideoQueueDepth = _options.decodedVideoQueueDepth;
         gstOptions.audioDelayMs = _audioDelayMs.load();
         gstOptions.playoutDelayMs = _options.gstreamerPlayoutDelayMs;
+        gstOptions.videoCodec = _options.videoCodec;
         gstOptions.mediaDiagnostics = _options.mediaDiagnostics;
         const auto pipelineEpoch = allocateRenderPipelineEpoch();
         gstOptions.pipelineEpoch = pipelineEpoch;
@@ -338,6 +339,20 @@ bool MediaRenderHost::start(const MediaRenderHostOptions& options) {
         _backendDiagnostics.fallbackReason = gstFailure.empty()
             ? "gstreamer-start-failed"
             : gstFailure;
+        // MF is an H.264-only compatibility backend.  Never silently feed an
+        // explicitly selected H.265 stream into it after the eager Gst branch
+        // failed to initialize; the caller must end this session and retry
+        // according to the product's H.265 startup policy.
+        if (_options.videoCodec == "h265" || _options.videoCodec == "hevc") {
+            _backendDiagnostics.fallbackReason += ":mf-unsupported-for-h265";
+            logLine(
+                "HID renderer startup failed: configured=gstreamer-d3d11 "
+                "effective=none reason=" + _backendDiagnostics.fallbackReason);
+            _gstreamer->stop();
+            _gstreamer.reset();
+            stop();
+            return false;
+        }
         ++_backendDiagnostics.fallbackCount;
         ++_backendDiagnostics.fallbackEpoch;
         logLine(
@@ -730,6 +745,13 @@ bool MediaRenderHost::audioRecoveryPending() const {
     return false;
 }
 
+bool MediaRenderHost::audioCatchUpRequested() const {
+    if (_gstreamer != nullptr) {
+        return _gstreamer->audioCatchUpRequested();
+    }
+    return false;
+}
+
 void MediaRenderHost::beginBoundary(
     std::uint64_t boundaryEpoch,
     std::string_view reason,
@@ -795,6 +817,7 @@ MediaRenderBackendDiagnostics MediaRenderHost::backendDiagnostics() const {
         }
         result.pipelineState = gstStats.pipelineState;
         result.videoPipelineState = gstStats.videoPipelineState;
+        result.videoCodec = gstStats.videoCodec;
         result.audioPipelineState = gstStats.audioPipelineState;
         result.pipelineEpoch = gstStats.pipelineEpoch;
         result.sessionSerial = gstStats.sessionSerial;

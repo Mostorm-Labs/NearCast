@@ -45,7 +45,7 @@ deviceTargetNs  = targetAnchorNs + (cursorUs - sourceAnchorUs) * 1000
 branchPtsNs     = deviceTargetNs - branchPipelineBaseTimeNs
 ```
 
-映射只在新的 session/handoff epoch 建立。音频停发恢复不能把丢失的静音时间填成 AAC；恢复 AU 以其 cursor 重新建立音频 segment，累计样本从零开始，首个 AU 带 DISCONT。若映射目标已经落后当前 clock，则使用当前可播放目标；否则保留映射目标。视频分支不受该音频重锚影响。
+映射只在新的 session/handoff epoch 建立。音频停发恢复不能把丢失的静音时间填成 AAC；恢复 AU 以其 cursor 重新建立音频 segment，累计样本从零开始，首个 AU 带 DISCONT。SourceSilenceResume 会清理旧 branch timeline/PTS bookkeeping，丢弃 feeder FIFO 中不晚于恢复 cursor 的历史 AU，但不向 Gst pipeline 发送 flush。新 segment 使用当前 Gst clock 加配置的 playout lead（当前默认 300ms）建立 branch-local target；旧 session mapper 产生的未来 phase debt 不会被保留。视频分支不受该音频重锚影响。
 
 音频 segment 复用现有 `HidGstAudioClockDiscipline`，每个 AU 的样本数必须从实际 ADTS/LOAS 内容解析。PTS/duration 由当前 segment 的累计真实 sample count 和高精度累计值生成；`seqId` 只用于重复/缺包分类，不能推导静音期间的样本数。
 
@@ -59,7 +59,7 @@ if candidate < lastSubmittedAudioEndNs:
     candidate = lastSubmittedAudioEndNs + minimumFrameDuration
 ```
 
-不得提交回退的音频 PTS。`SourceSilenceResume`、`SequenceLoss`、`CursorHardJump`、`BacklogCatchUp` 和 `StreamRestart` 都不能作为慢速 PLL 样本；它们必须结束当前 segment，并从下一有效 AU 开始建立新的 segment。
+不得提交回退的音频 PTS。`SourceSilenceResume`、`SequenceLoss`、`CursorHardJump`、`BacklogCatchUp` 和 `StreamRestart` 都不能作为慢速 PLL 样本；它们必须结束当前 segment，并从下一有效 AU 开始建立新的 segment。SourceSilenceResume 还必须清掉旧的未来 PTS 终点，避免单调性保护把恢复 AU 再钳回旧 phase debt。
 
 普通 20–30ppm 漂移不 flush、不重锚。discipline 以设备 cursor 与 sample-count timeline 的相位差计算有界 PLL，修正限制为 ±200ppm、速率变化不超过 2ppm/s。sequence loss、cursor hard jump、显式 stream reset 或超过 500ms 的明确主机积压才触发音频分支恢复。
 

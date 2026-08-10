@@ -10,7 +10,10 @@ $cases = @(
     @{ Name = "missing"; Arguments = @("--hid-video-frame-rate") },
     @{ Name = "negative"; Arguments = @("--hid-video-frame-rate", "-1") },
     @{ Name = "text"; Arguments = @("--hid-video-frame-rate", "fifteen") },
-    @{ Name = "overflow"; Arguments = @("--hid-video-frame-rate", "4294967296") }
+    @{ Name = "overflow"; Arguments = @("--hid-video-frame-rate", "4294967296") },
+    @{ Name = "retired-timeout"; Arguments = @("--hid-timeout-ms", "5000") },
+    @{ Name = "retired-silent-policy"; Arguments = @("--hid-silent-audio-policy", "observe") },
+    @{ Name = "retired-dump-dir"; Arguments = @("--hid-dump-dir", "C:\\temp") }
 )
 
 foreach ($case in $cases) {

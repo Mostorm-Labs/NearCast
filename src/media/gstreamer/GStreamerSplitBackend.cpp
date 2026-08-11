@@ -342,6 +342,81 @@ std::optional<DefaultRenderEndpoint> queryDefaultRenderEndpoint()
                              : std::optional<DefaultRenderEndpoint>{std::move(result)};
 }
 
+class DefaultRenderEndpointNotifier final : public IMMNotificationClient {
+public:
+    DefaultRenderEndpointNotifier(
+        std::atomic<std::uint64_t>& generation,
+        std::condition_variable& wakeup)
+        : generation_(generation), wakeup_(wakeup)
+    {
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
+    {
+        if (object == nullptr) return E_POINTER;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IMMNotificationClient)) {
+            *object = static_cast<IMMNotificationClient*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *object = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override
+    {
+        return refs_.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const auto refs = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (refs == 0) delete this;
+        return refs;
+    }
+
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(
+        EDataFlow flow, ERole, LPCWSTR) override
+    {
+        if (flow == eRender) signal();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD newState) override
+    {
+        if ((newState & (DEVICE_STATE_DISABLED | DEVICE_STATE_NOTPRESENT |
+                         DEVICE_STATE_UNPLUGGED)) != 0) {
+            signal();
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
+
+    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override
+    {
+        signal();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(
+        LPCWSTR, const PROPERTYKEY) override
+    {
+        return S_OK;
+    }
+
+private:
+    void signal()
+    {
+        generation_.fetch_add(1, std::memory_order_release);
+        wakeup_.notify_all();
+    }
+
+    std::atomic<ULONG> refs_{1};
+    std::atomic<std::uint64_t>& generation_;
+    std::condition_variable& wakeup_;
+};
+
 void releaseUnparented(GstElement*& element)
 {
     if (element != nullptr && GST_OBJECT_PARENT(element) == nullptr) {
@@ -2969,6 +3044,95 @@ private:
         return true;
     }
 
+    void stopEndpointNotifications()
+    {
+        if (endpointEnumerator != nullptr && endpointNotifier != nullptr) {
+            endpointEnumerator->UnregisterEndpointNotificationCallback(
+                endpointNotifier.Get());
+        }
+        endpointNotifier.Reset();
+        endpointEnumerator.Reset();
+    }
+
+    void startEndpointNotifications()
+    {
+        stopEndpointNotifications();
+        if (!endpointComReady) {
+            owner->log(
+                "HID GStreamer audio endpoint notifications unavailable; polling enabled");
+            return;
+        }
+        if (FAILED(CoCreateInstance(
+                __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                IID_PPV_ARGS(&endpointEnumerator)))) {
+            owner->log(
+                "HID GStreamer audio endpoint enumerator creation failed; polling enabled");
+            return;
+        }
+        endpointNotifier.Attach(new DefaultRenderEndpointNotifier(
+            endpointNotificationGeneration, queueCv));
+        const auto hr = endpointEnumerator->RegisterEndpointNotificationCallback(
+            endpointNotifier.Get());
+        if (FAILED(hr)) {
+            owner->log(
+                "HID GStreamer audio endpoint notification registration failed; polling enabled");
+            stopEndpointNotifications();
+            return;
+        }
+        endpointHandledGeneration = endpointNotificationGeneration.load(
+            std::memory_order_acquire);
+    }
+
+    void checkDefaultRenderEndpoint(std::chrono::steady_clock::time_point now)
+    {
+        const auto generation = endpointNotificationGeneration.load(
+            std::memory_order_acquire);
+        if (generation == endpointHandledGeneration && now < nextEndpointPoll) {
+            return;
+        }
+        nextEndpointPoll = now + kStatusInterval;
+
+        const auto endpoint = queryDefaultRenderEndpoint();
+        if (!endpoint.has_value()) {
+            owner->log("HID GStreamer audio-sink-device-query-failed");
+            return;
+        }
+        std::string configured;
+        {
+            std::lock_guard<std::mutex> lock(statsMutex);
+            configured = sinkDevice;
+        }
+        const bool activeStream = appliedKey.has_value() &&
+            !streamResetRequired && pipeline != nullptr;
+        if (!activeStream && streamResetRequired) {
+            endpointHandledGeneration = generation;
+            return;
+        }
+        const auto action = defaultRenderEndpointAction(
+            true, configured, endpoint->id, activeStream);
+        if (action == DefaultRenderEndpointAction::Retry) return;
+        if (action == DefaultRenderEndpointAction::None) {
+            endpointHandledGeneration = generation;
+            return;
+        }
+
+        owner->log(
+            "HID GStreamer default render endpoint changed old=" + configured +
+            " new=" + endpoint->id);
+        if (action == DefaultRenderEndpointAction::RecoverActiveStream) {
+            const auto recoveryBefore = recoveryRequestSerial.load(
+                std::memory_order_acquire);
+            recover(appliedKey->streamId, "default-render-device-changed");
+            if (recoveryRequestSerial.load(std::memory_order_acquire) !=
+                recoveryBefore) {
+                endpointHandledGeneration = generation;
+            }
+        } else {
+            streamResetRequired = true;
+            endpointHandledGeneration = generation;
+        }
+    }
+
     void destroyPipeline()
     {
         if (pipeline != nullptr) {
@@ -3004,8 +3168,14 @@ private:
 
     void threadMain()
     {
+        const auto comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        endpointComReady = SUCCEEDED(comResult) || comResult == RPC_E_CHANGED_MODE;
+        endpointComUninitialize = SUCCEEDED(comResult);
         mainContext = g_main_context_new();
         if (mainContext == nullptr) {
+            if (endpointComUninitialize) CoUninitialize();
+            endpointComReady = false;
+            endpointComUninitialize = false;
             publishReady(false, "audio-main-context-create-failed");
             return;
         }
@@ -3017,9 +3187,13 @@ private:
             g_main_context_pop_thread_default(mainContext);
             g_main_context_unref(mainContext);
             mainContext = nullptr;
+            if (endpointComUninitialize) CoUninitialize();
+            endpointComReady = false;
+            endpointComUninitialize = false;
             publishReady(false, reason);
             return;
         }
+        startEndpointNotifications();
         publishReady(true, {});
         auto nextStatus = std::chrono::steady_clock::now();
         for (;;) {
@@ -3027,6 +3201,7 @@ private:
             pollBus();
             while (g_main_context_iteration(mainContext, FALSE)) {}
             const auto now = std::chrono::steady_clock::now();
+            checkDefaultRenderEndpoint(now);
             if (now >= nextStatus) {
                 updateState();
                 nextStatus = now + kStatusInterval;
@@ -3058,10 +3233,14 @@ private:
             }
             if (haveSubmission) push(std::move(submission));
         }
+        stopEndpointNotifications();
         destroyPipeline();
         g_main_context_pop_thread_default(mainContext);
         g_main_context_unref(mainContext);
         mainContext = nullptr;
+        if (endpointComUninitialize) CoUninitialize();
+        endpointComReady = false;
+        endpointComUninitialize = false;
     }
 
     void publishReady(bool success, std::string reason)
@@ -3514,6 +3693,9 @@ private:
                 control.sessionSerial, control.handoffEpoch);
             return;
         }
+        owner->log(
+            "HID GStreamer audio sink recovery begin reason=" +
+            (control.reason.empty() ? std::string("audio-branch-recovered") : control.reason));
         const auto retainedDescriptor = descriptor;
         const auto retainedKey = appliedKey;
         destroyPipeline();
@@ -3524,6 +3706,8 @@ private:
         }
         startFailure.clear();
         if (!buildPipeline()) {
+            owner->log("HID GStreamer audio-sink-recreate-failed reason=" +
+                       (startFailure.empty() ? std::string("unknown") : startFailure));
             owner->markFatal(
                 startFailure.empty() ? "audio-branch-recovery-failed" : startFailure,
                 control.key, control.sessionSerial, control.handoffEpoch);
@@ -3555,6 +3739,16 @@ private:
         discontinuityPending = true;
         timelineReanchors.fetch_add(1, std::memory_order_relaxed);
         recoveryState.complete();
+        std::string recoveredDevice;
+        std::string recoveredState;
+        {
+            std::lock_guard<std::mutex> lock(statsMutex);
+            recoveredDevice = sinkDevice;
+            recoveredState = pipelineState;
+        }
+        owner->log(
+            "HID GStreamer audio sink recovery complete device=" + recoveredDevice +
+            " state=" + recoveredState);
         owner->enqueueEvent(
             BackendEventKind::RecoveryComplete,
             control.key,
@@ -4213,6 +4407,13 @@ private:
     std::thread worker;
     std::atomic<std::uint64_t> recoveryToken{0};
     AudioBranchRecoveryState recoveryState;
+    std::atomic<std::uint64_t> endpointNotificationGeneration{0};
+    std::uint64_t endpointHandledGeneration = 0;
+    std::chrono::steady_clock::time_point nextEndpointPoll{};
+    bool endpointComReady = false;
+    bool endpointComUninitialize = false;
+    Microsoft::WRL::ComPtr<IMMDeviceEnumerator> endpointEnumerator;
+    Microsoft::WRL::ComPtr<IMMNotificationClient> endpointNotifier;
 
     GMainContext* mainContext = nullptr;
     GstElement* pipeline = nullptr;

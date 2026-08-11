@@ -7,6 +7,34 @@
 
 namespace nearcast::media::gstreamer {
 
+enum class DefaultRenderEndpointAction {
+    None,
+    Retry,
+    RecoverActiveStream,
+    RebuildBeforeOpen,
+};
+
+// Endpoint notifications are only hints: Windows can deliver the callback
+// before GetDefaultAudioEndpoint observes the replacement device.  Keep a
+// failed query pending, ignore an unchanged endpoint, and route an actual
+// change through the existing branch recovery/lifecycle fences.
+inline DefaultRenderEndpointAction defaultRenderEndpointAction(
+    bool querySucceeded,
+    std::string_view configuredEndpointId,
+    std::string_view observedEndpointId,
+    bool activeStream) noexcept
+{
+    if (!querySucceeded || observedEndpointId.empty()) {
+        return DefaultRenderEndpointAction::Retry;
+    }
+    if (configuredEndpointId == observedEndpointId) {
+        return DefaultRenderEndpointAction::None;
+    }
+    return activeStream
+        ? DefaultRenderEndpointAction::RecoverActiveStream
+        : DefaultRenderEndpointAction::RebuildBeforeOpen;
+}
+
 inline bool audioRecoveryContainsInsensitive(
     std::string_view value,
     std::string_view needle) noexcept

@@ -24,6 +24,20 @@ if (-not $latestInstaller.Parameters.ContainsKey('ResultPath')) {
     throw 'Install-LatestNearCast.ps1 must accept ResultPath for InstallRun result propagation.'
 }
 
+foreach ($versionScriptName in @('Download-NearCastScriptTools.ps1', 'Install-LatestNearCast.ps1')) {
+    $versionScript = Get-Content -LiteralPath (Join-Path $scriptDir $versionScriptName) -Raw
+    if ($versionScript -match 'filters\[state\]\[\$eq\]=alpha') {
+        throw "$versionScriptName must not hard-code the alpha-only Mosapi filter."
+    }
+    if ($versionScript.IndexOf('Set-MosapiReleaseFilterEndpoint', [System.StringComparison]::Ordinal) -lt 0) {
+        throw "$versionScriptName must normalize the Mosapi state filter in the request URL."
+    }
+    if ($versionScript.IndexOf('ValidateSet("all", "release", "alpha", "beta")', [System.StringComparison]::Ordinal) -lt 0 -or
+        $versionScript.IndexOf('ReleaseFilter = "all"', [System.StringComparison]::Ordinal) -lt 0) {
+        throw "$versionScriptName must expose the all/release/alpha/beta release filter."
+    }
+}
+
 $restart = Get-Content -LiteralPath (Join-Path $scriptDir 'Restart-NearCast.ps1') -Raw
 if ($restart.IndexOf('Stop-NearCast.ps1', [System.StringComparison]::OrdinalIgnoreCase) -lt 0 -or
     $restart.IndexOf('Run-NearCast.bat', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {

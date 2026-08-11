@@ -6,6 +6,8 @@
 namespace {
 
 using nearcast::media::gstreamer::AudioBranchRecoveryState;
+using nearcast::media::gstreamer::DefaultRenderEndpointAction;
+using nearcast::media::gstreamer::defaultRenderEndpointAction;
 using nearcast::media::gstreamer::isAudioSinkMessageSource;
 using nearcast::media::gstreamer::isOrdinaryAudioTimelineReason;
 using nearcast::media::gstreamer::isRecoverableAudioSinkError;
@@ -52,6 +54,16 @@ void testRecoveryAttemptsAreBoundedAndResetPerStream()
     require(state.begin(), "a new stream must receive a fresh recovery budget");
 }
 
+void testSuccessfulDefaultDeviceMigrationResetsRecoveryBudget()
+{
+    AudioBranchRecoveryState state;
+    require(state.begin(), "migration recovery should start");
+    state.complete(true);
+    require(state.begin(),
+            "a successful default-device migration should restore its budget");
+    state.complete();
+}
+
 void testOrdinaryTimelineObservationsNeverRecoverTheSink()
 {
     require(isOrdinaryAudioTimelineReason("arrival-gap"),
@@ -70,13 +82,34 @@ void testOrdinaryTimelineObservationsNeverRecoverTheSink()
             "endpoint invalidation remains recoverable");
 }
 
+void testDefaultRenderEndpointChangePolicy()
+{
+    require(defaultRenderEndpointAction(true, "device-a", "device-a", true) ==
+                DefaultRenderEndpointAction::None,
+            "an unchanged endpoint must not rebuild the audio branch");
+    require(defaultRenderEndpointAction(true, "device-a", "device-b", true) ==
+                DefaultRenderEndpointAction::RecoverActiveStream,
+            "an active stream must recover onto the replacement endpoint");
+    require(defaultRenderEndpointAction(true, "device-a", "device-b", false) ==
+                DefaultRenderEndpointAction::RebuildBeforeOpen,
+            "an idle renderer must defer rebuilding until the next Open");
+    require(defaultRenderEndpointAction(false, "device-a", {}, true) ==
+                DefaultRenderEndpointAction::Retry,
+            "a transient endpoint query failure must remain pending");
+    require(defaultRenderEndpointAction(true, "device-a", {}, true) ==
+                DefaultRenderEndpointAction::Retry,
+            "an empty endpoint id must not be treated as a real device change");
+}
+
 } // namespace
 
 int main()
 {
     testOnlyAudioSinkErrorsAreRecoverable();
     testRecoveryAttemptsAreBoundedAndResetPerStream();
+    testSuccessfulDefaultDeviceMigrationResetsRecoveryBudget();
     testOrdinaryTimelineObservationsNeverRecoverTheSink();
+    testDefaultRenderEndpointChangePolicy();
     std::cout << "GStreamer split audio recovery policy tests passed\n";
     return 0;
 }

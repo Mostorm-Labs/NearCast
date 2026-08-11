@@ -54,6 +54,16 @@ void testRecoveryAttemptsAreBoundedAndResetPerStream()
     require(state.begin(), "a new stream must receive a fresh recovery budget");
 }
 
+void testSuccessfulDefaultDeviceMigrationResetsRecoveryBudget()
+{
+    AudioBranchRecoveryState state;
+    require(state.begin(), "migration recovery should start");
+    state.complete(true);
+    require(state.begin(),
+            "a successful default-device migration should restore its budget");
+    state.complete();
+}
+
 void testOrdinaryTimelineObservationsNeverRecoverTheSink()
 {
     require(isOrdinaryAudioTimelineReason("arrival-gap"),
@@ -97,6 +107,7 @@ int main()
 {
     testOnlyAudioSinkErrorsAreRecoverable();
     testRecoveryAttemptsAreBoundedAndResetPerStream();
+    testSuccessfulDefaultDeviceMigrationResetsRecoveryBudget();
     testOrdinaryTimelineObservationsNeverRecoverTheSink();
     testDefaultRenderEndpointChangePolicy();
     std::cout << "GStreamer split audio recovery policy tests passed\n";

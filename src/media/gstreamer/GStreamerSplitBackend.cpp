@@ -3738,7 +3738,13 @@ private:
         applyMute(requestedMuted);
         discontinuityPending = true;
         timelineReanchors.fetch_add(1, std::memory_order_relaxed);
-        recoveryState.complete();
+        // A default-render-device migration is an expected topology change,
+        // not evidence of a sick audio branch. Successful migrations must not
+        // consume the bounded budget reserved for repeated sink failures;
+        // otherwise the fourth normal device switch escalates to renderer
+        // fatal and unnecessarily tears down the video/session pipeline.
+        recoveryState.complete(
+            control.reason == "default-render-device-changed");
         std::string recoveredDevice;
         std::string recoveredState;
         {

@@ -105,7 +105,11 @@ struct AudioBranchRecoveryState {
         return true;
     }
 
-    void complete() noexcept { inProgress = false; }
+    void complete(bool resetBudget = false) noexcept
+    {
+        inProgress = false;
+        if (resetBudget) attempts = 0;
+    }
     void reset() noexcept
     {
         attempts = 0;

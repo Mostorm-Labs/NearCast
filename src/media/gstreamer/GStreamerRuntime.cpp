@@ -371,16 +371,25 @@ bool ConfigureGStreamerRuntime(const RuntimeConfig& config)
                 effective.pluginScanner = NEARCAST_HID_GSTREAMER_SCANNER_UTF8;
             }
         }
+        if (effective.registryPath.empty()) {
+            effective.registryPath = environmentValue("GST_REGISTRY_1_0");
+            if (effective.registryPath.empty()) {
+                effective.registryPath = environmentValue("GST_REGISTRY");
+            }
+        }
 
         // Environment must be fixed before gst_init_check() scans the registry.
         setEnvironmentIfProvided("GST_PLUGIN_PATH", effective.pluginPath);
         setEnvironmentIfProvided("GST_PLUGIN_SYSTEM_PATH_1_0", effective.pluginSystemPath);
         setEnvironmentIfProvided("GST_PLUGIN_SCANNER", effective.pluginScanner);
+        setEnvironmentIfProvided("GST_REGISTRY", effective.registryPath);
+        setEnvironmentIfProvided("GST_REGISTRY_1_0", effective.registryPath);
 
         gInitializeReport.pluginPath = environmentValue("GST_PLUGIN_PATH");
         gInitializeReport.pluginSystemPath =
             environmentValue("GST_PLUGIN_SYSTEM_PATH_1_0");
         gInitializeReport.pluginScanner = environmentValue("GST_PLUGIN_SCANNER");
+        gInitializeReport.registryPath = environmentValue("GST_REGISTRY_1_0");
         if (effective.runtimeBinDirectory.empty()) {
             effective.runtimeBinDirectory = inferRuntimeBinDirectory(
                 gInitializeReport.pluginPath,

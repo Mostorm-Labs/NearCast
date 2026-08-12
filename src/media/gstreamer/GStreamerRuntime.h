@@ -33,6 +33,10 @@ struct RuntimeConfig {
     std::string pluginPath;
     std::string pluginSystemPath;
     std::string pluginScanner;
+    // A packaged build points this at a NearCast-owned registry under the
+    // current user's LocalAppData directory. Empty preserves GStreamer's
+    // default registry behavior for developer and test builds.
+    std::string registryPath;
 };
 
 struct ProbeRequirement {
@@ -74,6 +78,7 @@ struct ProbeReport {
     std::string pluginPath;
     std::string pluginSystemPath;
     std::string pluginScanner;
+    std::string registryPath;
     bool scannerExists = false;
     bool scannerArchitectureMatches = true;
     std::vector<FeatureProbe> features;

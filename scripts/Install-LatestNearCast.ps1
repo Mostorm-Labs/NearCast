@@ -44,6 +44,12 @@ $ErrorActionPreference = "Stop"
 if ($env:NEARCAST_SCRIPT_TOOLS_GUI_UTF8 -eq "1") {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 }
+
+$prerequisiteModulePath = Join-Path $PSScriptRoot 'NearCast-InstallPrerequisites.psm1'
+if (-not (Test-Path -LiteralPath $prerequisiteModulePath -PathType Leaf)) {
+    throw "NearCast prerequisite module was not found: $prerequisiteModulePath"
+}
+Import-Module $prerequisiteModulePath -Force
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {
@@ -171,6 +177,11 @@ function New-BaseResult {
         sha256Matched = $false
         downloadSkipped = $false
         installResult = $null
+        nearCastInstalled = $false
+        dependenciesReady = $false
+        vcRuntime = $null
+        gstreamer = $null
+        rebootRequired = $false
         logPath = ""
         resultPath = ""
         error = ""
@@ -1458,6 +1469,10 @@ function New-InstallResult {
         preInstallClose = $null
         preInstallDowngrade = $null
         msiexecExitCode = $null
+        nearCastInstalled = $false
+        dependenciesReady = $false
+        vcRuntime = $null
+        gstreamer = $null
         rebootRequired = $false
         logSummary = $null
         installedExe = $null
@@ -1617,8 +1632,6 @@ function Invoke-NearCastMsiInstall {
 
     $msiProcess.WaitForExit()
     $exitCode = $msiProcess.ExitCode
-    $finished = Get-Date
-
     $logSummary = Get-LogSummary -Path $LogPath
     $exePath = Join-Path $ResolvedInstallDir "nearcast.exe"
     $installedExe = Get-ExecutableInfo -ExePath $exePath
@@ -1631,7 +1644,33 @@ function Invoke-NearCastMsiInstall {
     $installResult.installedExe = $installedExe
     $installResult.validation = $validation
     $installResult.reason = $reason
-    $installResult.success = (($exitCode -eq 0 -or $exitCode -eq 3010) -and $validation.versionMatched)
+    $msiSucceeded = ($exitCode -eq 0 -or $exitCode -eq 3010) -and $validation.versionMatched
+    $installResult.nearCastInstalled = $msiSucceeded
+    $installResult.success = $msiSucceeded
+
+    if ($msiSucceeded) {
+        try {
+            $prerequisites = Invoke-NearCastInstalledPrerequisites `
+                -InstallDir $ResolvedInstallDir `
+                -ProgressAction { param($Message) Write-ProgressLine $Message }
+            $installResult.dependenciesReady = [bool]$prerequisites.dependenciesReady
+            $installResult.vcRuntime = $prerequisites.vcRuntime
+            $installResult.gstreamer = $prerequisites.gstreamer
+            $installResult.rebootRequired = [bool]($installResult.rebootRequired -or $prerequisites.rebootRequired)
+            if (-not $prerequisites.success) {
+                $installResult.success = $false
+                $installResult.reason = 'NearCastInstalledDependencyFailed'
+                $installResult.error = "NearCast is installed, but dependency installation or validation failed: $($prerequisites.reason). $($prerequisites.error)"
+            }
+        } catch {
+            $installResult.success = $false
+            $installResult.dependenciesReady = $false
+            $installResult.reason = 'NearCastInstalledDependencyFailed'
+            $installResult.error = "NearCast is installed, but dependency installation or validation failed: $($_.Exception.Message)"
+        }
+    }
+
+    $finished = Get-Date
     $installResult.finishedAtUtc = $finished.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     $installResult.durationSeconds = [Math]::Round(($finished - $script:Started).TotalSeconds, 3)
 
@@ -1782,6 +1821,12 @@ try {
     $result.installResult = $install
     $result.success = [bool]$install.success
     $result.reason = [string]$install.reason
+    $result.error = [string]$install.error
+    $result.nearCastInstalled = [bool]$install.nearCastInstalled
+    $result.dependenciesReady = [bool]$install.dependenciesReady
+    $result.vcRuntime = $install.vcRuntime
+    $result.gstreamer = $install.gstreamer
+    $result.rebootRequired = [bool]$install.rebootRequired
     $result.finishedAtUtc = $install.finishedAtUtc
     $result.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
 

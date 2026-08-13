@@ -24,6 +24,29 @@ if (-not $latestInstaller.Parameters.ContainsKey('ResultPath')) {
     throw 'Install-LatestNearCast.ps1 must accept ResultPath for InstallRun result propagation.'
 }
 
+$prerequisiteModule = Join-Path $scriptDir 'NearCast-InstallPrerequisites.psm1'
+if (-not (Test-Path -LiteralPath $prerequisiteModule -PathType Leaf)) {
+    throw 'NearCast install prerequisite module is missing.'
+}
+foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.ps1')) {
+    $installerText = Get-Content -LiteralPath (Join-Path $scriptDir $installerName) -Raw
+    foreach ($needle in @(
+        'NearCast-InstallPrerequisites.psm1',
+        'Invoke-NearCastInstalledPrerequisites',
+        'nearCastInstalled',
+        'dependenciesReady',
+        'NearCastInstalledDependencyFailed')) {
+        if ($installerText.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
+            throw "$installerName is missing installed dependency behavior: $needle"
+        }
+    }
+}
+
+$installerDispatcher = Get-Content -LiteralPath (Join-Path $scriptDir 'Install-NearCast.ps1') -Raw
+if ($installerDispatcher.IndexOf('$scriptArguments += "-Elevate"', [System.StringComparison]::Ordinal) -lt 0) {
+    throw 'Install-NearCast.ps1 must automatically request one elevation for installation commands.'
+}
+
 foreach ($versionScriptName in @('Download-NearCastScriptTools.ps1', 'Install-LatestNearCast.ps1')) {
     $versionScript = Get-Content -LiteralPath (Join-Path $scriptDir $versionScriptName) -Raw
     if ($versionScript -match 'filters\[state\]\[\$eq\]=alpha') {
@@ -49,6 +72,42 @@ function Assert-LinesEqual {
     if (($Actual -join "`n") -ne ($Expected -join "`n")) {
         throw "$Name mismatch. Expected '$($Expected -join '|')', got '$($Actual -join '|')'."
     }
+}
+
+$dispatcherRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-installer-dispatcher-{0}" -f [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $dispatcherRoot | Out-Null
+try {
+    Copy-Item -LiteralPath (Join-Path $scriptDir 'Install-NearCast.ps1') -Destination $dispatcherRoot -Force
+    foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.ps1')) {
+        @'
+[CmdletBinding()]
+param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
+Set-Content -LiteralPath $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG -Value $Arguments -Encoding UTF8
+exit 0
+'@ | Set-Content -LiteralPath (Join-Path $dispatcherRoot $installerName) -Encoding UTF8
+    }
+    Set-Content -LiteralPath (Join-Path $dispatcherRoot 'test.msi') -Value 'test' -Encoding ASCII
+    $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG = Join-Path $dispatcherRoot 'dispatch.args'
+
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dispatcherRoot 'Install-NearCast.ps1') -latest *> $null
+    if ($LASTEXITCODE -ne 0 -or (Get-Content $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG) -notcontains '-Elevate') {
+        throw 'Latest install did not automatically request elevation.'
+    }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dispatcherRoot 'Install-NearCast.ps1') -local (Join-Path $dispatcherRoot 'test.msi') *> $null
+    if ($LASTEXITCODE -ne 0 -or (Get-Content $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG) -notcontains '-Elevate') {
+        throw 'Local MSI install did not automatically request elevation.'
+    }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dispatcherRoot 'Install-NearCast.ps1') -latest -DownloadOnly *> $null
+    if ($LASTEXITCODE -ne 0 -or (Get-Content $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG) -contains '-Elevate') {
+        throw 'Download-only operation must not request elevation.'
+    }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dispatcherRoot 'Install-NearCast.ps1') -list *> $null
+    if ($LASTEXITCODE -ne 0 -or (Get-Content $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG) -contains '-Elevate') {
+        throw 'Release listing must not request elevation.'
+    }
+} finally {
+    Remove-Item Env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $dispatcherRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $testRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-script-tools-{0}" -f [guid]::NewGuid().ToString('N'))

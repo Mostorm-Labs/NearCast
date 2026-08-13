@@ -55,6 +55,7 @@ namespace NearCast.Tools
     {
         private const string DownloadScriptResource = "NearCast.DownloadScriptTools.ps1";
         private const string InstallScriptResource = "NearCast.InstallLatest.ps1";
+        private const string InstallPrerequisitesResource = "NearCast.InstallPrerequisites.psm1";
         private const string RunBatchResource = "NearCast.RunNearCast.bat";
         private const string DiagnosticsResource = "NearCast.RunDiagnostics.ps1";
         private const string StopScriptResource = "NearCast.StopNearCast.ps1";
@@ -937,6 +938,9 @@ namespace NearCast.Tools
             try {
                 string script = Path.Combine(root, "Install-LatestNearCast.ps1");
                 ExtractResource(InstallScriptResource, script);
+                ExtractResource(
+                    InstallPrerequisitesResource,
+                    Path.Combine(root, "NearCast-InstallPrerequisites.psm1"));
                 List<string> arguments = NewPowerShellArguments(script);
                 arguments.Add("-Source");
                 arguments.Add("Mosapi");
@@ -1282,6 +1286,9 @@ namespace NearCast.Tools
                 ResourceContains(DownloadScriptResource, "Save-ScriptToolsRelease") &&
                 ResourceContains(InstallScriptResource, "DownloadOnly") &&
                 ResourceContains(InstallScriptResource, "Invoke-NearCastMsiInstall") &&
+                ResourceContains(InstallScriptResource, "Invoke-NearCastInstalledPrerequisites") &&
+                ResourceContains(InstallPrerequisitesResource, "Install-NearCastVcRuntimePrerequisite") &&
+                ResourceContains(InstallPrerequisitesResource, "Test-NearCastGStreamerPrerequisite") &&
                 ResourceContains(RunBatchResource, "NEARCAST_GUI_TARGET_PATH") &&
                 ResourceContains(RunBatchResource, "--hid-fps-cap") &&
                 ResourceDoesNotContain(RunBatchResource, "--hid-timeout-ms") &&

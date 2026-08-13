@@ -677,6 +677,7 @@ add_executable(nearcast WIN32
     src/media/gstreamer/GStreamerAudioCaps.cpp
     src/media/gstreamer/GStreamerSplitBackend.cpp
     src/media/gstreamer/GStreamerRuntime.cpp
+    src/runtime/WindowsRuntimePrerequisites.cpp
     src/media/render/win32/MediaRenderHost.cpp
     src/device/UvcDeviceEnumerator.cpp
     src/device/UacDeviceEnumerator.cpp
@@ -1021,6 +1022,26 @@ target_include_directories(GStreamerAudioRecoveryPolicyTest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 add_test(NAME GStreamerAudioRecoveryPolicyTest COMMAND GStreamerAudioRecoveryPolicyTest)
+
+add_executable(WindowsRuntimePrerequisitesTest
+    tests/windows_runtime_prerequisites_test.cpp
+    src/runtime/WindowsRuntimePrerequisites.cpp
+)
+target_compile_features(WindowsRuntimePrerequisitesTest PRIVATE cxx_std_17)
+target_include_directories(WindowsRuntimePrerequisitesTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(WindowsRuntimePrerequisitesTest PRIVATE
+    UNICODE
+    _UNICODE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(WindowsRuntimePrerequisitesTest PRIVATE
+    advapi32
+    shell32
+)
+add_test(NAME WindowsRuntimePrerequisitesTest COMMAND WindowsRuntimePrerequisitesTest)
 
 add_executable(GStreamerH264ContractTest
     tests/gstreamer_h264_contract_test.cpp

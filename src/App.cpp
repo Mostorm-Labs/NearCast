@@ -8,6 +8,7 @@
 #include "audio/WasapiPcmRelay.h"
 #include "control/ControlPlane.h"
 #include "media/gstreamer/GStreamerRuntime.h"
+#include "runtime/WindowsRuntimePrerequisites.h"
 #if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
 #include "sources/EmbeddedAxentSource.h"
 #endif
@@ -33,6 +34,7 @@
 #include <thread>
 
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include <nlohmann/json.hpp>
 
@@ -117,6 +119,27 @@ std::wstring ModuleDirectory()
         }
         path.resize(path.size() * 2);
     }
+}
+
+std::wstring NearCastLocalAppDataDirectory()
+{
+    PWSTR path = nullptr;
+    const HRESULT result = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &path);
+    if (FAILED(result) || path == nullptr) {
+        if (path != nullptr) {
+            CoTaskMemFree(path);
+        }
+        return {};
+    }
+    std::wstring directory = JoinPath(path, L"NearCast");
+    CoTaskMemFree(path);
+    CreateDirectoryW(directory.c_str(), nullptr);
+    directory = JoinPath(directory, L"gstreamer-registry");
+    if (!CreateDirectoryW(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        LogHResult(L"CreateDirectoryW(NearCast GStreamer registry)", HResultFromLastError());
+        return {};
+    }
+    return directory;
 }
 
 void AddUniquePath(std::vector<std::wstring>& paths, const wchar_t* path)
@@ -209,8 +232,195 @@ void ConfigureGStreamerRuntimeEnvironment(const std::vector<std::wstring>& candi
         if (PathExists(scanner, false)) {
             SetEnvironmentVariableLogged(L"GST_PLUGIN_SCANNER", scanner);
         }
+        const std::wstring registryDirectory = NearCastLocalAppDataDirectory();
+        if (!registryDirectory.empty()) {
+            const std::wstring registry = JoinPath(registryDirectory, L"registry-x86_64.bin");
+            SetEnvironmentVariableLogged(L"GST_REGISTRY", registry);
+            SetEnvironmentVariableLogged(L"GST_REGISTRY_1_0", registry);
+        }
         return;
     }
+}
+
+bool SourceNeedsGStreamer(const AppOptions& options)
+{
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+    const bool airPlayNeedsGStreamer =
+        options.sourceMode == AppSourceMode::AirPlay || options.sourceMode == AppSourceMode::All;
+#else
+    const bool airPlayNeedsGStreamer = false;
+#endif
+#if defined(NEARCAST_ENABLE_HID_GSTREAMER)
+    const bool hidNeedsGStreamer =
+        (options.sourceMode == AppSourceMode::Hid || options.sourceMode == AppSourceMode::All) &&
+        options.hid.renderBackend == nearcast::media::RenderBackend::GstreamerD3d11;
+#else
+    const bool hidNeedsGStreamer = false;
+#endif
+    return airPlayNeedsGStreamer || hidNeedsGStreamer;
+}
+
+std::wstring BundledVcRuntimeInstaller()
+{
+    return JoinPath(JoinPath(ModuleDirectory(), L"runtime\\vcredist"), L"VC_redist.x64.exe");
+}
+
+bool EnsureVcRuntimeForGStreamer(const AppOptions& options)
+{
+    if (!SourceNeedsGStreamer(options)) {
+        return true;
+    }
+
+    Log::Checkpoint(L"GStreamer VC Runtime prerequisite check");
+    const auto initial = nearcast::runtime::CheckVcRuntimePrerequisite();
+    Log::Write(
+        L"GStreamer VC Runtime detected version=%s installed=%s required=%u.%u.%u.%u status=%s",
+        nearcast::runtime::FormatVcRuntimeVersion(initial.installedVersion).c_str(),
+        initial.installedVersion.installed ? L"yes" : L"no",
+        nearcast::runtime::kMinimumVcRuntimeMajor,
+        nearcast::runtime::kMinimumVcRuntimeMinor,
+        nearcast::runtime::kMinimumVcRuntimeBuild,
+        nearcast::runtime::kMinimumVcRuntimeRevision,
+        initial.versionSufficient ? L"ready" : L"upgrade-required");
+    if (initial.versionSufficient) {
+        return true;
+    }
+
+    const std::wstring installer = BundledVcRuntimeInstaller();
+    Log::Write(L"GStreamer VC Runtime prerequisite is insufficient; launching bundled installer: %s",
+               installer.c_str());
+    const auto result = nearcast::runtime::EnsureVcRuntimePrerequisite(installer);
+    if (result.versionSufficient) {
+        Log::Write(
+            L"GStreamer VC Runtime prerequisite ready after install version=%s exitCode=%u rebootRequired=%s",
+            nearcast::runtime::FormatVcRuntimeVersion(result.installedVersion).c_str(),
+            result.installerExitCode,
+            result.rebootRequired ? L"yes" : L"no");
+        return true;
+    }
+
+    Log::Write(
+        L"GStreamer VC Runtime prerequisite failed reason=%s installed=%s exitCode=%u",
+        result.failureReason.empty() ? L"unknown" : result.failureReason.c_str(),
+        nearcast::runtime::FormatVcRuntimeVersion(result.installedVersion).c_str(),
+        result.installerExitCode);
+    MessageBoxW(
+        nullptr,
+        L"NearCast needs Microsoft Visual C++ 2015-2022 Redistributable (x64) 14.44.35211 or newer for GStreamer. The bundled runtime could not be installed. Please allow the administrator prompt and try again.",
+        L"NearCast prerequisite required",
+        MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    return false;
+}
+
+std::wstring EnvironmentVariable(const wchar_t* name)
+{
+    const DWORD required = GetEnvironmentVariableW(name, nullptr, 0);
+    if (required == 0) {
+        return {};
+    }
+    std::wstring value(required, L'\0');
+    const DWORD written = GetEnvironmentVariableW(name, value.data(), required);
+    if (written == 0 || written >= required) {
+        return {};
+    }
+    value.resize(written);
+    return value;
+}
+
+bool RunGStreamerD3d11Probe(const std::wstring& inspect, DWORD& exitCode)
+{
+    exitCode = ERROR_GEN_FAILURE;
+    std::wstring commandLine = L"\"" + inspect + L"\" d3d11";
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process = {};
+    if (!CreateProcessW(
+            inspect.c_str(),
+            commandLine.data(),
+            nullptr,
+            nullptr,
+            FALSE,
+            CREATE_NO_WINDOW,
+            nullptr,
+            nullptr,
+            &startup,
+            &process)) {
+        exitCode = GetLastError();
+        return false;
+    }
+
+    CloseHandle(process.hThread);
+    const DWORD waitResult = WaitForSingleObject(process.hProcess, 60000);
+    if (waitResult != WAIT_OBJECT_0) {
+        exitCode = waitResult == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
+        if (waitResult == WAIT_TIMEOUT) {
+            TerminateProcess(process.hProcess, ERROR_TIMEOUT);
+            WaitForSingleObject(process.hProcess, 5000);
+        }
+        CloseHandle(process.hProcess);
+        return false;
+    }
+
+    const BOOL readExitCode = GetExitCodeProcess(process.hProcess, &exitCode);
+    CloseHandle(process.hProcess);
+    return readExitCode != FALSE && exitCode == ERROR_SUCCESS;
+}
+
+bool EnsureGStreamerD3d11CacheHealthy(const AppOptions& options)
+{
+    if (!SourceNeedsGStreamer(options)) {
+        return true;
+    }
+
+    const std::wstring pluginPath = EnvironmentVariable(L"GST_PLUGIN_PATH");
+    if (pluginPath.empty()) {
+        Log::Write(L"GStreamer startup preflight unavailable because GST_PLUGIN_PATH is empty.");
+        return false;
+    }
+
+    const std::wstring root = ParentDirectory(ParentDirectory(pluginPath));
+    const std::wstring inspect = JoinPath(root, L"bin\\gst-inspect-1.0.exe");
+    const std::wstring registry = EnvironmentVariable(L"GST_REGISTRY_1_0");
+    if (!PathExists(inspect, false) || registry.empty()) {
+        Log::Write(
+            L"GStreamer startup preflight unavailable inspect=%s registry=%s",
+            PathExists(inspect, false) ? L"present" : L"missing",
+            registry.empty() ? L"missing" : registry.c_str());
+        return false;
+    }
+
+    Log::Checkpoint(L"GStreamer D3D11 startup preflight");
+    DWORD exitCode = ERROR_GEN_FAILURE;
+    if (RunGStreamerD3d11Probe(inspect, exitCode)) {
+        Log::Write(L"GStreamer D3D11 startup preflight passed registry=%s", registry.c_str());
+        return true;
+    }
+
+    Log::Write(
+        L"GStreamer D3D11 startup preflight failed exitCode=%u; refreshing NearCast registry=%s",
+        exitCode,
+        registry.c_str());
+    if (!DeleteFileW(registry.c_str())) {
+        const DWORD deleteError = GetLastError();
+        if (deleteError != ERROR_FILE_NOT_FOUND) {
+            LogHResult(L"DeleteFileW(NearCast GStreamer registry)", HRESULT_FROM_WIN32(deleteError));
+            return false;
+        }
+    }
+
+    exitCode = ERROR_GEN_FAILURE;
+    if (RunGStreamerD3d11Probe(inspect, exitCode)) {
+        Log::Write(
+            L"GStreamer D3D11 startup preflight passed after registry refresh registry=%s",
+            registry.c_str());
+        return true;
+    }
+
+    Log::Write(
+        L"GStreamer D3D11 startup preflight failed after registry refresh exitCode=%u registry=%s",
+        exitCode,
+        registry.c_str());
+    return false;
 }
 
 void ConfigureAirPlayRuntimeDllSearchPath()
@@ -1274,6 +1484,20 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
     if (initialized_) {
         Log::Write(L"App::Initialize skipped because app is already initialized.");
         return S_OK;
+    }
+    if (SourceNeedsGStreamer(options)) {
+        if (!EnsureVcRuntimeForGStreamer(options)) {
+            return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
+        }
+        ConfigureAirPlayRuntimeDllSearchPath();
+        if (!EnsureGStreamerD3d11CacheHealthy(options)) {
+            MessageBoxW(
+                nullptr,
+                L"NearCast could not initialize the GStreamer D3D11 plugin after refreshing its cache. Run NearCast GStreamer Diagnostics and check the display driver.",
+                L"NearCast GStreamer unavailable",
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        }
     }
     sourceMode_ = options.sourceMode;
     sourceCoordinator_ = std::make_unique<CastSourceCoordinator>();

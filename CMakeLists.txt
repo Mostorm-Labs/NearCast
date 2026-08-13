@@ -885,6 +885,13 @@ add_test(
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/verify_axent_hid_boundary.cmake
 )
 
+add_test(
+    NAME UxPlayReleaseNonceGenerationTest
+    COMMAND ${CMAKE_COMMAND}
+        -DNEARCAST_REPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/verify_uxplay_release_nonce.cmake
+)
+
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     add_executable(AxentBuildProofTest
         tests/axent_build_proof_test.cpp

@@ -21,6 +21,20 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$prerequisiteModulePath = Join-Path $PSScriptRoot 'NearCast-InstallPrerequisites.psm1'
+$script:PrerequisiteModuleAvailable = Test-Path -LiteralPath $prerequisiteModulePath -PathType Leaf
+$script:PrerequisiteMode = if ($script:PrerequisiteModuleAvailable) { 'InstalledDependencyGate' } else { 'LegacyStartupFallback' }
+if ($script:PrerequisiteModuleAvailable) {
+    try {
+        Import-Module $prerequisiteModulePath -Force -ErrorAction Stop
+        if ($null -eq (Get-Command Invoke-NearCastInstalledPrerequisites -ErrorAction SilentlyContinue)) {
+            throw 'Invoke-NearCastInstalledPrerequisites was not exported by the module.'
+        }
+    } catch {
+        throw "NearCast prerequisite module could not be loaded: $($_.Exception.Message)"
+    }
+}
+
 function Join-ProcessArguments {
     param([string[]]$Arguments)
 
@@ -704,6 +718,14 @@ function New-BaseResult {
         preInstallClose = $null
         preInstallDowngrade = $null
         msiexecExitCode = $null
+        nearCastInstalled = $false
+        dependenciesReady = $(if ($script:PrerequisiteModuleAvailable) { $false } else { $null })
+        dependencyCheckSkipped = $false
+        prerequisiteMode = $script:PrerequisiteMode
+        prerequisiteModuleAvailable = $script:PrerequisiteModuleAvailable
+        compatibilityWarning = ''
+        vcRuntime = $null
+        gstreamer = $null
         rebootRequired = $false
         logSummary = $null
         installedExe = $null
@@ -823,8 +845,6 @@ while (-not $msiProcess.HasExited) {
 
 $msiProcess.WaitForExit()
 $exitCode = $msiProcess.ExitCode
-$finished = Get-Date
-
 $logSummary = Get-LogSummary -Path $script:ResolvedLogPath
 $exePath = Join-Path $script:ResolvedInstallDir "nearcast.exe"
 $installedExe = Get-ExecutableInfo -ExePath $exePath
@@ -837,7 +857,38 @@ $result.logSummary = $logSummary
 $result.installedExe = $installedExe
 $result.validation = $validation
 $result.reason = $reason
-$result.success = (($exitCode -eq 0 -or $exitCode -eq 3010) -and $validation.versionMatched)
+$msiSucceeded = ($exitCode -eq 0 -or $exitCode -eq 3010) -and $validation.versionMatched
+$result.nearCastInstalled = $msiSucceeded
+$result.success = $msiSucceeded
+
+if ($msiSucceeded -and $script:PrerequisiteModuleAvailable) {
+    try {
+        $prerequisites = Invoke-NearCastInstalledPrerequisites `
+            -InstallDir $script:ResolvedInstallDir `
+            -StatusCallback { param($Message) Write-ProgressLine $Message }
+        $result.dependenciesReady = [bool]$prerequisites.dependenciesReady
+        $result.vcRuntime = $prerequisites.vcRuntime
+        $result.gstreamer = $prerequisites.gstreamer
+        $result.rebootRequired = [bool]($result.rebootRequired -or $prerequisites.rebootRequired)
+        if (-not $prerequisites.success) {
+            $result.success = $false
+            $result.reason = 'NearCastInstalledDependencyFailed'
+            $result.error = "NearCast is installed, but dependency installation or validation failed: $($prerequisites.reason). $($prerequisites.error)"
+        }
+    } catch {
+        $result.success = $false
+        $result.dependenciesReady = $false
+        $result.reason = 'NearCastInstalledDependencyFailed'
+        $result.error = "NearCast is installed, but dependency installation or validation failed: $($_.Exception.Message)"
+    }
+} elseif ($msiSucceeded) {
+    $result.dependenciesReady = $null
+    $result.dependencyCheckSkipped = $true
+    $result.compatibilityWarning = 'NearCast prerequisite module is unavailable; continuing the legacy install flow. NearCast will verify VC Runtime and GStreamer at first startup.'
+    Write-ProgressLine $result.compatibilityWarning
+}
+
+$finished = Get-Date
 $result.finishedAtUtc = $finished.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 $result.durationSeconds = [Math]::Round(($finished - $script:Started).TotalSeconds, 3)
 

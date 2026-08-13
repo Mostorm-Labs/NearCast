@@ -98,6 +98,7 @@ foreach ($file in @(
     "InstallRun-NearCast.ps1",
     "Install-NearCastMsi.ps1",
     "Install-LatestNearCast.ps1",
+    "NearCast-InstallPrerequisites.psm1",
     "Run-NearCast.bat",
     "Run-nearcast-Diagnostics.ps1",
     "Stop-NearCast.bat",
@@ -107,6 +108,7 @@ foreach ($file in @(
     "Upload-NearCastLogs.bat",
     "Upload-NearCastLogs.ps1",
     "Test-NearCastScriptTools.ps1",
+    "Test-NearCastInstallPrerequisites.ps1",
     "Test-NearCastLogUpload.ps1"
 )) {
     Copy-RequiredFile -Source (Join-Path $repoRoot "scripts\$file") -Destination (Join-Path $toolsRoot $file)
@@ -254,6 +256,21 @@ Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi -LogPath .\install
 If the installed NearCast version is newer than the target version, the scripts
 first close `nearcast.exe`, then quietly uninstall the installed copy through
 MSI ProductCode, and finally install the requested MSI.
+
+## Installed dependency gate
+
+Installation requests elevate once. After the NearCast MSI has completely
+finished, the same administrator PowerShell verifies the Microsoft VC Runtime,
+installs the bundled runtime only when required, and validates GStreamer D3D11.
+InstallRun starts NearCast only when those checks pass. Exit code 3010 or 1641
+is recorded as `rebootRequired` but is not treated as a dependency failure when
+the post-install VC Runtime and GStreamer checks pass.
+
+`NearCast-InstallPrerequisites.psm1` should be included when an external host
+copies installer scripts from this archive. Older hosts whose extraction
+allowlist does not include the module remain compatible: the installer records
+`prerequisiteMode=LegacyStartupFallback`, skips the installed dependency gate,
+and lets NearCast perform its existing first-start prerequisite checks.
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "Install-NearCast-USAGE.md") -Value $installUsage
 
@@ -261,7 +278,7 @@ $installRunUsage = @'
 # NearCast install-and-run tool
 
 `InstallRun-NearCast.bat` installs a package and starts NearCast only when the
-installation succeeds. It waits for the installer and the launcher's startup
+installation and installed dependency checks succeed. It waits for the installer and the launcher's startup
 diagnostics, but it does not wait for `nearcast.exe` to exit.
 
 ```bat

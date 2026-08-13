@@ -224,6 +224,7 @@ jobs:
       - name: Check script tools
         run: |
           $ErrorActionPreference = "Stop"
+          .\scripts\Test-NearCastInstallPrerequisites.ps1
           .\scripts\Test-NearCastScriptTools.ps1
 
       - name: Cache AirPlay dependencies
@@ -347,6 +348,8 @@ jobs:
             "InstallRun-NearCast.ps1",
             "Install-NearCastMsi.ps1",
             "Install-LatestNearCast.ps1",
+            "NearCast-InstallPrerequisites.psm1",
+            "Test-NearCastInstallPrerequisites.ps1",
             "Run-NearCast.bat",
             "Stop-NearCast.bat",
             "Stop-NearCast.ps1",
@@ -382,6 +385,7 @@ jobs:
             "Install-NearCast.ps1",
             "Install-NearCastMsi.ps1",
             "Install-LatestNearCast.ps1",
+            "NearCast-InstallPrerequisites.psm1",
             "Run-NearCast.bat",
             "Run-nearcast-Diagnostics.ps1",
             "Stop-NearCast.bat",
@@ -391,6 +395,7 @@ jobs:
             "Upload-NearCastLogs.bat",
             "Upload-NearCastLogs.ps1",
             "Test-NearCastScriptTools.ps1",
+            "Test-NearCastInstallPrerequisites.ps1",
             "Test-NearCastLogUpload.ps1",
             "axtpctl.exe",
             "NearCastFeedbackUploader.exe",

@@ -85,6 +85,7 @@ jobs:
       - name: Check script tools
         run: |
           $ErrorActionPreference = "Stop"
+          .\scripts\Test-NearCastInstallPrerequisites.ps1
           .\scripts\Test-NearCastScriptTools.ps1
 
       - name: Cache AirPlay dependencies

@@ -24,6 +24,96 @@ if (-not $latestInstaller.Parameters.ContainsKey('ResultPath')) {
     throw 'Install-LatestNearCast.ps1 must accept ResultPath for InstallRun result propagation.'
 }
 
+$prerequisiteModule = Join-Path $scriptDir 'NearCast-InstallPrerequisites.psm1'
+if (-not (Test-Path -LiteralPath $prerequisiteModule -PathType Leaf)) {
+    throw 'NearCast install prerequisite module is missing.'
+}
+foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.ps1')) {
+    $installerText = Get-Content -LiteralPath (Join-Path $scriptDir $installerName) -Raw
+    foreach ($needle in @(
+        'NearCast-InstallPrerequisites.psm1',
+        'Invoke-NearCastInstalledPrerequisites',
+        'LegacyStartupFallback',
+        'dependencyCheckSkipped',
+        'nearCastInstalled',
+        'dependenciesReady',
+        'NearCastInstalledDependencyFailed')) {
+        if ($installerText.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
+            throw "$installerName is missing installed dependency behavior: $needle"
+        }
+    }
+}
+
+$compatibilityRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-installer-compatibility-{0}" -f [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $compatibilityRoot | Out-Null
+try {
+    foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $scriptDir $installerName) -Destination $compatibilityRoot -Force
+    }
+    if (Test-Path -LiteralPath (Join-Path $compatibilityRoot 'NearCast-InstallPrerequisites.psm1')) {
+        throw 'Compatibility test directory must not contain the prerequisite module.'
+    }
+
+    $compatibilityResultPath = Join-Path $compatibilityRoot 'missing-msi.result.json'
+    & powershell.exe `
+        -NoProfile `
+        -ExecutionPolicy Bypass `
+        -File (Join-Path $compatibilityRoot 'Install-NearCastMsi.ps1') `
+        -MsiPath (Join-Path $compatibilityRoot 'missing.msi') `
+        -ResultPath $compatibilityResultPath `
+        -JsonOnly *> $null
+    if ($LASTEXITCODE -ne 3 -or -not (Test-Path -LiteralPath $compatibilityResultPath -PathType Leaf)) {
+        throw 'Module-free local installer did not reach its legacy argument-validation flow.'
+    }
+    $compatibilityResult = Get-Content -LiteralPath $compatibilityResultPath -Raw | ConvertFrom-Json
+    if ($compatibilityResult.reason -ne 'InvalidArguments' -or
+            $compatibilityResult.prerequisiteMode -ne 'LegacyStartupFallback' -or
+            $compatibilityResult.prerequisiteModuleAvailable -ne $false -or
+            $compatibilityResult.dependencyCheckSkipped -ne $false) {
+        throw 'Module-free local installer did not report the expected compatibility mode.'
+    }
+} finally {
+    Remove-Item -LiteralPath $compatibilityRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$brokenModuleRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-installer-broken-module-{0}" -f [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $brokenModuleRoot | Out-Null
+try {
+    Copy-Item -LiteralPath (Join-Path $scriptDir 'Install-NearCastMsi.ps1') -Destination $brokenModuleRoot -Force
+    Set-Content `
+        -LiteralPath (Join-Path $brokenModuleRoot 'NearCast-InstallPrerequisites.psm1') `
+        -Value 'function Broken-Module { this is not valid PowerShell' `
+        -Encoding UTF8
+    $brokenStdout = Join-Path $brokenModuleRoot 'stdout.txt'
+    $brokenStderr = Join-Path $brokenModuleRoot 'stderr.txt'
+    $brokenProcess = Start-Process `
+        -FilePath powershell.exe `
+        -ArgumentList @(
+            '-NoProfile',
+            '-ExecutionPolicy', 'Bypass',
+            '-File', (Join-Path $brokenModuleRoot 'Install-NearCastMsi.ps1'),
+            '-MsiPath', (Join-Path $brokenModuleRoot 'missing.msi'),
+            '-JsonOnly') `
+        -RedirectStandardOutput $brokenStdout `
+        -RedirectStandardError $brokenStderr `
+        -Wait `
+        -PassThru `
+        -WindowStyle Hidden
+    $brokenOutput = ((Get-Content -LiteralPath $brokenStdout -Raw -ErrorAction SilentlyContinue) +
+        (Get-Content -LiteralPath $brokenStderr -Raw -ErrorAction SilentlyContinue))
+    if ($brokenProcess.ExitCode -eq 0 -or
+            $brokenOutput.IndexOf('prerequisite module could not be loaded', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        throw 'A present but invalid prerequisite module must fail instead of using compatibility fallback.'
+    }
+} finally {
+    Remove-Item -LiteralPath $brokenModuleRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$installerDispatcher = Get-Content -LiteralPath (Join-Path $scriptDir 'Install-NearCast.ps1') -Raw
+if ($installerDispatcher.IndexOf('$scriptArguments += "-Elevate"', [System.StringComparison]::Ordinal) -lt 0) {
+    throw 'Install-NearCast.ps1 must automatically request one elevation for installation commands.'
+}
+
 foreach ($versionScriptName in @('Download-NearCastScriptTools.ps1', 'Install-LatestNearCast.ps1')) {
     $versionScript = Get-Content -LiteralPath (Join-Path $scriptDir $versionScriptName) -Raw
     if ($versionScript -match 'filters\[state\]\[\$eq\]=alpha') {
@@ -49,6 +139,42 @@ function Assert-LinesEqual {
     if (($Actual -join "`n") -ne ($Expected -join "`n")) {
         throw "$Name mismatch. Expected '$($Expected -join '|')', got '$($Actual -join '|')'."
     }
+}
+
+$dispatcherRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-installer-dispatcher-{0}" -f [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $dispatcherRoot | Out-Null
+try {
+    Copy-Item -LiteralPath (Join-Path $scriptDir 'Install-NearCast.ps1') -Destination $dispatcherRoot -Force
+    foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.ps1')) {
+        @'
+[CmdletBinding()]
+param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
+Set-Content -LiteralPath $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG -Value $Arguments -Encoding UTF8
+exit 0
+'@ | Set-Content -LiteralPath (Join-Path $dispatcherRoot $installerName) -Encoding UTF8
+    }
+    Set-Content -LiteralPath (Join-Path $dispatcherRoot 'test.msi') -Value 'test' -Encoding ASCII
+    $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG = Join-Path $dispatcherRoot 'dispatch.args'
+
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dispatcherRoot 'Install-NearCast.ps1') -latest *> $null
+    if ($LASTEXITCODE -ne 0 -or (Get-Content $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG) -notcontains '-Elevate') {
+        throw 'Latest install did not automatically request elevation.'
+    }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dispatcherRoot 'Install-NearCast.ps1') -local (Join-Path $dispatcherRoot 'test.msi') *> $null
+    if ($LASTEXITCODE -ne 0 -or (Get-Content $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG) -notcontains '-Elevate') {
+        throw 'Local MSI install did not automatically request elevation.'
+    }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dispatcherRoot 'Install-NearCast.ps1') -latest -DownloadOnly *> $null
+    if ($LASTEXITCODE -ne 0 -or (Get-Content $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG) -contains '-Elevate') {
+        throw 'Download-only operation must not request elevation.'
+    }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dispatcherRoot 'Install-NearCast.ps1') -list *> $null
+    if ($LASTEXITCODE -ne 0 -or (Get-Content $env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG) -contains '-Elevate') {
+        throw 'Release listing must not request elevation.'
+    }
+} finally {
+    Remove-Item Env:NEARCAST_SCRIPT_TEST_DISPATCH_LOG -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $dispatcherRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $testRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-script-tools-{0}" -f [guid]::NewGuid().ToString('N'))
@@ -146,6 +272,15 @@ $resourceTest = Start-Process `
     -PassThru
 if ($resourceTest.ExitCode -ne 0) {
     throw "NearCast Tools Manager embedded-resource self-test returned $($resourceTest.ExitCode)."
+}
+$runningStatusTest = Start-Process `
+    -FilePath $toolsManager `
+    -ArgumentList '--self-test-running-status' `
+    -WindowStyle Hidden `
+    -Wait `
+    -PassThru
+if ($runningStatusTest.ExitCode -ne 0) {
+    throw "NearCast Tools Manager running-status self-test returned $($runningStatusTest.ExitCode)."
 }
 $pairingTool = Join-Path $repoRoot 'tools\windows\na20-nt10-tail-tool\outputs\NA20-NT10-Tail-Tool.exe'
 if (-not (Test-Path -LiteralPath $pairingTool -PathType Leaf)) {

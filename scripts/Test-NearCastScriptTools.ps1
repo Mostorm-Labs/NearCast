@@ -273,6 +273,15 @@ $resourceTest = Start-Process `
 if ($resourceTest.ExitCode -ne 0) {
     throw "NearCast Tools Manager embedded-resource self-test returned $($resourceTest.ExitCode)."
 }
+$runningStatusTest = Start-Process `
+    -FilePath $toolsManager `
+    -ArgumentList '--self-test-running-status' `
+    -WindowStyle Hidden `
+    -Wait `
+    -PassThru
+if ($runningStatusTest.ExitCode -ne 0) {
+    throw "NearCast Tools Manager running-status self-test returned $($runningStatusTest.ExitCode)."
+}
 $pairingTool = Join-Path $repoRoot 'tools\windows\na20-nt10-tail-tool\outputs\NA20-NT10-Tail-Tool.exe'
 if (-not (Test-Path -LiteralPath $pairingTool -PathType Leaf)) {
     throw "Missing checked-in NA20 to NT10 pairing tool: $pairingTool"

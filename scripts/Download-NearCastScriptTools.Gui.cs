@@ -51,6 +51,29 @@ namespace NearCast.Tools
         public string ExecutablePath;
     }
 
+    internal sealed class RunningNearCastInfo
+    {
+        public int ProcessCount;
+        public int InaccessiblePathCount;
+        public string[] ProcessDescriptions;
+    }
+
+    internal enum ProcessStageState
+    {
+        Pending,
+        Running,
+        Success,
+        Warning,
+        Failed,
+        Skipped
+    }
+
+    internal sealed class ProcessStageRow
+    {
+        public Label Indicator;
+        public Label Detail;
+    }
+
     internal sealed class DownloaderForm : Form
     {
         private const string DownloadScriptResource = "NearCast.DownloadScriptTools.ps1";
@@ -80,6 +103,10 @@ namespace NearCast.Tools
         private readonly Button browseNearCastButton = new Button();
         private readonly TextBox installedVersionText = new TextBox();
         private readonly Button refreshInstalledVersionButton = new Button();
+        private readonly Label runningStatusIndicator = new Label();
+        private readonly Label runningStatusText = new Label();
+        private readonly TextBox runningPathsText = new TextBox();
+        private readonly Button refreshRunningStatusButton = new Button();
         private readonly TextBox runArguments = new TextBox();
         private readonly Button runNearCastButton = new Button();
         private readonly Button stopNearCastButton = new Button();
@@ -90,15 +117,21 @@ namespace NearCast.Tools
         private readonly ProgressBar progress = new ProgressBar();
         private readonly ToolStripStatusLabel statusLabel = new ToolStripStatusLabel();
         private readonly BackgroundWorker worker = new BackgroundWorker();
+        private ProcessStageRow installStage;
+        private ProcessStageRow vcRuntimeStage;
+        private ProcessStageRow gstreamerStage;
+        private ProcessStageRow launchStage;
+        private ProcessStageRow stopStage;
         private bool populatingReleaseGrid;
         private bool busy;
+        private string activeOperation = String.Empty;
 
         public DownloaderForm()
         {
             Text = "NearCast Tools Manager";
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(900, 680);
-            Size = new Size(1080, 790);
+            MinimumSize = new Size(900, 760);
+            Size = new Size(1080, 900);
             Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
             BuildLayout();
@@ -115,6 +148,7 @@ namespace NearCast.Tools
             feedbackEmail.Text = "developer@auditoryworks.tech";
             feedbackMessage.Text = "NearCast diagnostic log upload.";
             RefreshInstalledVersion(false);
+            RefreshRunningStatus(false);
             UpdateControls();
         }
 
@@ -124,12 +158,10 @@ namespace NearCast.Tools
             root.Dock = DockStyle.Fill;
             root.Padding = new Padding(12, 10, 12, 8);
             root.ColumnCount = 1;
-            root.RowCount = 7;
+            root.RowCount = 5;
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 124F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 43F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 57F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(root);
@@ -232,12 +264,38 @@ namespace NearCast.Tools
             ConfigureReleaseGrid();
             root.Controls.Add(releasesGrid, 0, 1);
 
+            TableLayoutPanel activitySplit = new TableLayoutPanel();
+            activitySplit.Dock = DockStyle.Fill;
+            activitySplit.ColumnCount = 2;
+            activitySplit.RowCount = 1;
+            activitySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 66F));
+            activitySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34F));
+            root.Controls.Add(activitySplit, 0, 2);
+
+            TableLayoutPanel activityLeft = new TableLayoutPanel();
+            activityLeft.Dock = DockStyle.Fill;
+            activityLeft.ColumnCount = 1;
+            activityLeft.RowCount = 2;
+            activityLeft.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            activityLeft.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            activityLeft.Margin = new Padding(0, 0, 4, 0);
+            activitySplit.Controls.Add(activityLeft, 0, 0);
+
+            TableLayoutPanel activityRight = new TableLayoutPanel();
+            activityRight.Dock = DockStyle.Fill;
+            activityRight.ColumnCount = 1;
+            activityRight.RowCount = 2;
+            activityRight.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            activityRight.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            activityRight.Margin = new Padding(4, 0, 0, 0);
+            activitySplit.Controls.Add(activityRight, 1, 0);
+
             GroupBox localGroup = new GroupBox();
             localGroup.Text = "本机 NearCast 控制";
             localGroup.Dock = DockStyle.Top;
             localGroup.AutoSize = true;
             localGroup.Padding = new Padding(10, 8, 10, 10);
-            root.Controls.Add(localGroup, 0, 2);
+            activityLeft.Controls.Add(localGroup, 0, 0);
 
             TableLayoutPanel localGrid = new TableLayoutPanel();
             localGrid.Dock = DockStyle.Top;
@@ -294,8 +352,73 @@ namespace NearCast.Tools
             localGrid.Controls.Add(feedbackMessage, 1, 4);
             localGrid.SetColumnSpan(feedbackMessage, 4);
 
+            GroupBox runningGroup = new GroupBox();
+            runningGroup.Text = "当前运行状态";
+            runningGroup.Dock = DockStyle.Top;
+            runningGroup.AutoSize = true;
+            runningGroup.Padding = new Padding(9, 7, 9, 9);
+            activityRight.Controls.Add(runningGroup, 0, 0);
+
+            TableLayoutPanel runningGrid = new TableLayoutPanel();
+            runningGrid.Dock = DockStyle.Top;
+            runningGrid.AutoSize = true;
+            runningGrid.ColumnCount = 3;
+            runningGrid.RowCount = 2;
+            runningGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 27F));
+            runningGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            runningGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            runningGroup.Controls.Add(runningGrid);
+
+            runningStatusIndicator.Text = "○";
+            runningStatusIndicator.Font = new Font("Segoe UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
+            runningStatusIndicator.TextAlign = ContentAlignment.MiddleCenter;
+            runningStatusIndicator.Dock = DockStyle.Fill;
+            runningGrid.Controls.Add(runningStatusIndicator, 0, 0);
+            runningStatusText.Text = "尚未查询";
+            runningStatusText.Font = new Font("Segoe UI", 9F, FontStyle.Bold, GraphicsUnit.Point);
+            runningStatusText.AutoSize = true;
+            runningStatusText.Anchor = AnchorStyles.Left;
+            runningGrid.Controls.Add(runningStatusText, 1, 0);
+            ConfigureActionButton(refreshRunningStatusButton, "刷新");
+            refreshRunningStatusButton.Padding = new Padding(4, 0, 4, 0);
+            runningGrid.Controls.Add(refreshRunningStatusButton, 2, 0);
+
+            runningPathsText.Dock = DockStyle.Fill;
+            runningPathsText.Multiline = true;
+            runningPathsText.ReadOnly = true;
+            runningPathsText.WordWrap = false;
+            runningPathsText.ScrollBars = ScrollBars.Both;
+            runningPathsText.BackColor = SystemColors.Window;
+            runningPathsText.Height = 66;
+            runningGrid.Controls.Add(runningPathsText, 0, 1);
+            runningGrid.SetColumnSpan(runningPathsText, 3);
+
+            GroupBox processGroup = new GroupBox();
+            processGroup.Text = "NearCast 过程状态";
+            processGroup.Dock = DockStyle.Fill;
+            processGroup.Padding = new Padding(9, 7, 9, 8);
+            processGroup.Margin = new Padding(0, 6, 0, 0);
+            activityRight.Controls.Add(processGroup, 0, 1);
+
+            TableLayoutPanel processGrid = new TableLayoutPanel();
+            processGrid.Dock = DockStyle.Top;
+            processGrid.AutoSize = true;
+            processGrid.ColumnCount = 3;
+            processGrid.RowCount = 5;
+            processGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 30F));
+            processGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112F));
+            processGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            processGroup.Controls.Add(processGrid);
+
+            installStage = AddProcessStage(processGrid, 0, "NearCast 安装");
+            vcRuntimeStage = AddProcessStage(processGrid, 1, "VC Runtime");
+            gstreamerStage = AddProcessStage(processGrid, 2, "GStreamer");
+            launchStage = AddProcessStage(processGrid, 3, "启动");
+            stopStage = AddProcessStage(processGrid, 4, "停止");
+            ResetProcessStages();
+
             GroupBox logGroup = new GroupBox();
-            logGroup.Text = "运行日志";
+            logGroup.Text = "详细运行日志";
             logGroup.Dock = DockStyle.Fill;
             logGroup.Padding = new Padding(8, 7, 8, 8);
             logText.Dock = DockStyle.Fill;
@@ -304,19 +427,19 @@ namespace NearCast.Tools
             logText.ScrollBars = ScrollBars.Vertical;
             logText.BackColor = SystemColors.Window;
             logGroup.Controls.Add(logText);
-            root.Controls.Add(logGroup, 0, 4);
+            activityLeft.Controls.Add(logGroup, 0, 1);
 
             progress.Dock = DockStyle.Fill;
             progress.Height = 6;
             progress.Style = ProgressBarStyle.Blocks;
             progress.MarqueeAnimationSpeed = 0;
-            root.Controls.Add(progress, 0, 5);
+            root.Controls.Add(progress, 0, 3);
 
             StatusStrip status = new StatusStrip();
             status.SizingGrip = false;
             statusLabel.Text = "就绪";
             status.Items.Add(statusLabel);
-            root.Controls.Add(status, 0, 6);
+            root.Controls.Add(status, 0, 4);
         }
 
         private static Label NewLabel(string text)
@@ -333,6 +456,114 @@ namespace NearCast.Tools
             button.Text = text;
             button.AutoSize = true;
             button.Padding = new Padding(7, 2, 7, 2);
+        }
+
+        private static ProcessStageRow AddProcessStage(TableLayoutPanel grid, int row, string title)
+        {
+            Label indicator = new Label();
+            indicator.Text = "●";
+            indicator.TextAlign = ContentAlignment.MiddleCenter;
+            indicator.Dock = DockStyle.Fill;
+            indicator.Font = new Font("Segoe UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
+            grid.Controls.Add(indicator, 0, row);
+
+            Label name = NewLabel(title);
+            name.Font = new Font("Segoe UI", 9F, FontStyle.Bold, GraphicsUnit.Point);
+            name.Margin = new Padding(0, 4, 8, 3);
+            grid.Controls.Add(name, 1, row);
+
+            Label detail = NewLabel(String.Empty);
+            detail.Dock = DockStyle.Fill;
+            detail.AutoEllipsis = true;
+            detail.Margin = new Padding(0, 4, 0, 3);
+            grid.Controls.Add(detail, 2, row);
+            return new ProcessStageRow { Indicator = indicator, Detail = detail };
+        }
+
+        private static void SetProcessStage(ProcessStageRow row, ProcessStageState state, string detail)
+        {
+            if (row == null) {
+                return;
+            }
+            string marker;
+            Color color;
+            string stateText;
+            switch (state) {
+            case ProcessStageState.Running:
+                marker = "…";
+                color = Color.FromArgb(0, 120, 215);
+                stateText = "进行中";
+                break;
+            case ProcessStageState.Success:
+                marker = "✓";
+                color = Color.FromArgb(0, 150, 70);
+                stateText = "通过";
+                break;
+            case ProcessStageState.Warning:
+                marker = "!";
+                color = Color.FromArgb(210, 125, 0);
+                stateText = "注意";
+                break;
+            case ProcessStageState.Failed:
+                marker = "×";
+                color = Color.FromArgb(200, 40, 40);
+                stateText = "失败";
+                break;
+            case ProcessStageState.Skipped:
+                marker = "–";
+                color = Color.Gray;
+                stateText = "不适用";
+                break;
+            default:
+                marker = "○";
+                color = Color.LightGray;
+                stateText = "待执行";
+                break;
+            }
+            row.Indicator.Text = marker;
+            row.Indicator.ForeColor = color;
+            row.Detail.Text = String.IsNullOrWhiteSpace(detail) ? stateText : stateText + "：" + detail;
+            row.Detail.ForeColor = state == ProcessStageState.Failed ? color : SystemColors.ControlText;
+        }
+
+        private void ResetProcessStages()
+        {
+            SetProcessStage(installStage, ProcessStageState.Pending, "等待操作");
+            SetProcessStage(vcRuntimeStage, ProcessStageState.Pending, "等待安装检测");
+            SetProcessStage(gstreamerStage, ProcessStageState.Pending, "等待插件检测");
+            SetProcessStage(launchStage, ProcessStageState.Pending, "等待启动");
+            SetProcessStage(stopStage, ProcessStageState.Pending, "等待停止");
+        }
+
+        private void PrepareProcessStages(string operation)
+        {
+            ResetProcessStages();
+            activeOperation = operation ?? String.Empty;
+            if (operation == "msi-install" || operation == "msi-install-run") {
+                SetProcessStage(installStage, ProcessStageState.Running, "正在执行 MSI");
+                SetProcessStage(vcRuntimeStage, ProcessStageState.Pending, "等待 MSI 完成");
+                SetProcessStage(gstreamerStage, ProcessStageState.Pending, "等待 VC Runtime 通过");
+                if (operation == "msi-install") {
+                    SetProcessStage(launchStage, ProcessStageState.Skipped, "未请求启动");
+                }
+            } else if (operation == "run") {
+                SetProcessStage(installStage, ProcessStageState.Skipped, "未执行安装");
+                SetProcessStage(vcRuntimeStage, ProcessStageState.Skipped, "由 NearCast 启动时检查");
+                SetProcessStage(gstreamerStage, ProcessStageState.Skipped, "由 NearCast 启动时检查");
+                SetProcessStage(launchStage, ProcessStageState.Running, "正在运行启动诊断");
+            } else if (operation == "stop") {
+                SetProcessStage(installStage, ProcessStageState.Skipped, "未执行安装");
+                SetProcessStage(vcRuntimeStage, ProcessStageState.Skipped, "不适用");
+                SetProcessStage(gstreamerStage, ProcessStageState.Skipped, "不适用");
+                SetProcessStage(launchStage, ProcessStageState.Skipped, "未请求启动");
+                SetProcessStage(stopStage, ProcessStageState.Running, "正在停止进程");
+            } else {
+                SetProcessStage(installStage, ProcessStageState.Skipped, "不适用");
+                SetProcessStage(vcRuntimeStage, ProcessStageState.Skipped, "不适用");
+                SetProcessStage(gstreamerStage, ProcessStageState.Skipped, "不适用");
+                SetProcessStage(launchStage, ProcessStageState.Skipped, "不适用");
+                SetProcessStage(stopStage, ProcessStageState.Skipped, "不适用");
+            }
         }
 
         private void ConfigureReleaseGrid()
@@ -374,6 +605,7 @@ namespace NearCast.Tools
             openFolderButton.Click += OpenFolderButtonClick;
             browseNearCastButton.Click += BrowseNearCastButtonClick;
             refreshInstalledVersionButton.Click += delegate { RefreshInstalledVersion(true); };
+            refreshRunningStatusButton.Click += delegate { RefreshRunningStatus(true); };
             nearCastTarget.TextChanged += delegate {
                 if (!busy) {
                     installedVersionText.Text = "路径已更改，待检测";
@@ -411,6 +643,7 @@ namespace NearCast.Tools
             nearCastTarget.Enabled = enabled;
             browseNearCastButton.Enabled = enabled;
             refreshInstalledVersionButton.Enabled = enabled;
+            refreshRunningStatusButton.Enabled = enabled;
             runArguments.Enabled = enabled;
             runNearCastButton.Enabled = enabled;
             stopNearCastButton.Enabled = enabled;
@@ -482,6 +715,50 @@ namespace NearCast.Tools
                 installedVersionText.Text = "检测失败";
                 if (writeLog) {
                     ShowError("无法读取已安装 NearCast 版本：" + ex.Message);
+                }
+            }
+        }
+
+        private void RefreshRunningStatus(bool writeLog)
+        {
+            try {
+                RunningNearCastInfo info = DetectRunningNearCastProcesses("nearcast");
+                if (info.ProcessCount == 0) {
+                    runningStatusIndicator.Text = "○";
+                    runningStatusIndicator.ForeColor = Color.Gray;
+                    runningStatusText.Text = "未运行";
+                    runningStatusText.ForeColor = SystemColors.ControlText;
+                    runningPathsText.Text = "没有检测到 nearcast.exe 进程。";
+                    if (writeLog) {
+                        AppendLog("运行状态刷新完成：NearCast 未运行。");
+                        statusLabel.Text = "NearCast 未运行";
+                    }
+                    return;
+                }
+
+                runningStatusIndicator.Text = "✓";
+                runningStatusIndicator.ForeColor = Color.FromArgb(0, 150, 70);
+                runningStatusText.Text = String.Format("正在运行（{0} 个进程）", info.ProcessCount);
+                runningStatusText.ForeColor = Color.FromArgb(0, 120, 55);
+                runningPathsText.Lines = info.ProcessDescriptions ?? new string[0];
+                if (writeLog) {
+                    AppendLog(String.Format(
+                        "运行状态刷新完成：检测到 {0} 个 NearCast 进程{1}。",
+                        info.ProcessCount,
+                        info.InaccessiblePathCount > 0
+                            ? String.Format("，其中 {0} 个路径不可访问", info.InaccessiblePathCount)
+                            : String.Empty));
+                    statusLabel.Text = "NearCast 正在运行";
+                }
+            } catch (Exception ex) {
+                runningStatusIndicator.Text = "!";
+                runningStatusIndicator.ForeColor = Color.FromArgb(210, 125, 0);
+                runningStatusText.Text = "查询失败";
+                runningStatusText.ForeColor = Color.FromArgb(170, 90, 0);
+                runningPathsText.Text = ex.Message;
+                if (writeLog) {
+                    AppendLog("运行状态查询失败：" + ex.Message);
+                    statusLabel.Text = "运行状态查询失败";
                 }
             }
         }
@@ -603,6 +880,7 @@ namespace NearCast.Tools
             }
 
             string description = OperationDescription(operation);
+            PrepareProcessStages(operation);
             SetBusy(true, "正在" + description + "...");
             AppendLog("开始" + description + "。" );
             worker.RunWorkerAsync(request);
@@ -638,12 +916,14 @@ namespace NearCast.Tools
         {
             SetBusy(false, "就绪");
             if (e.Error != null) {
+                MarkActiveOperationFailed(e.Error.Message);
                 ShowError(e.Error.Message);
                 return;
             }
 
             ScriptResult result = (ScriptResult)e.Result;
             if (result.ExitCode != 0) {
+                UpdateProcessStagesFromResult(result, false);
                 ShowError(DescribeFailure(result));
                 return;
             }
@@ -678,12 +958,14 @@ namespace NearCast.Tools
 
                 if (result.Operation == "msi-install" || result.Operation == "msi-install-run") {
                     Dictionary<string, object> root = ParseJsonObject(result.JsonOutput);
+                    UpdateProcessStagesFromResult(result, true);
                     string version = GetString(root, "version");
                     AppendOutput(result.StandardOutput);
                     AppendLog(result.Operation == "msi-install-run"
                         ? "NearCast " + version + " 安装成功并已启动。"
                         : "NearCast " + version + " 安装成功。" );
                     RefreshInstalledVersion(true);
+                    RefreshRunningStatus(false);
                     statusLabel.Text = result.Operation == "msi-install-run" ? "安装并启动完成" : "安装完成";
                     MessageBox.Show(
                         this,
@@ -714,11 +996,16 @@ namespace NearCast.Tools
 
                 AppendOutput(result.StandardOutput);
                 if (result.Operation == "run") {
+                    SetProcessStage(launchStage, ProcessStageState.Success, "启动诊断通过");
                     AppendLog("NearCast 启动诊断已通过。" );
                     statusLabel.Text = "NearCast 已启动";
                 } else if (result.Operation == "stop") {
+                    SetProcessStage(stopStage, ProcessStageState.Success, "进程已停止");
                     AppendLog("NearCast 停止操作完成。" );
                     statusLabel.Text = "NearCast 已停止";
+                }
+                if (result.Operation == "run" || result.Operation == "stop") {
+                    RefreshRunningStatus(false);
                 }
             } catch (Exception ex) {
                 ShowError("无法解析操作结果：" + ex.Message + "\r\n" + result.JsonOutput);
@@ -733,6 +1020,100 @@ namespace NearCast.Tools
             progress.Value = 0;
             statusLabel.Text = status;
             UpdateControls();
+        }
+
+        private void MarkActiveOperationFailed(string detail)
+        {
+            if (activeOperation == "run") {
+                SetProcessStage(launchStage, ProcessStageState.Failed, detail);
+            } else if (activeOperation == "stop") {
+                SetProcessStage(stopStage, ProcessStageState.Failed, detail);
+            } else if (activeOperation == "msi-install" || activeOperation == "msi-install-run") {
+                SetProcessStage(installStage, ProcessStageState.Failed, detail);
+                SetProcessStage(vcRuntimeStage, ProcessStageState.Failed, "未能完成依赖检查");
+                SetProcessStage(gstreamerStage, ProcessStageState.Failed, "未能完成插件检查");
+                if (activeOperation == "msi-install-run") {
+                    SetProcessStage(launchStage, ProcessStageState.Skipped, "安装未通过，未启动");
+                }
+            }
+        }
+
+        private void UpdateProcessStagesFromResult(ScriptResult result, bool processSucceeded)
+        {
+            if (result == null) {
+                MarkActiveOperationFailed("没有收到操作结果");
+                return;
+            }
+            if (result.Operation == "run") {
+                SetProcessStage(launchStage, processSucceeded ? ProcessStageState.Success : ProcessStageState.Failed,
+                    processSucceeded ? "启动诊断通过" : DescribeFailure(result));
+                return;
+            }
+            if (result.Operation == "stop") {
+                SetProcessStage(stopStage, processSucceeded ? ProcessStageState.Success : ProcessStageState.Failed,
+                    processSucceeded ? "进程已停止" : DescribeFailure(result));
+                return;
+            }
+            if (result.Operation != "msi-install" && result.Operation != "msi-install-run") {
+                return;
+            }
+
+            Dictionary<string, object> root = null;
+            try {
+                if (!String.IsNullOrWhiteSpace(result.JsonOutput)) {
+                    root = ParseJsonObject(result.JsonOutput);
+                }
+            } catch {
+            }
+            if (root == null) {
+                MarkActiveOperationFailed(DescribeFailure(result));
+                return;
+            }
+
+            bool installed = GetBoolean(root, "nearCastInstalled");
+            SetProcessStage(installStage, installed
+                ? ProcessStageState.Success
+                : ProcessStageState.Failed,
+                installed ? "MSI 安装完成" : GetString(root, "reason"));
+
+            object vcValue;
+            Dictionary<string, object> vc = root.TryGetValue("vcRuntime", out vcValue)
+                ? vcValue as Dictionary<string, object> : null;
+            if (vc == null) {
+                SetProcessStage(vcRuntimeStage, ProcessStageState.Warning, "旧流程，启动时再检查");
+            } else {
+                bool vcSuccess = GetBoolean(vc, "success");
+                bool reboot = GetBoolean(vc, "rebootRequired");
+                SetProcessStage(vcRuntimeStage,
+                    vcSuccess ? (reboot ? ProcessStageState.Warning : ProcessStageState.Success) : ProcessStageState.Failed,
+                    vcSuccess ? (reboot ? "版本通过，重启后生效" : "版本满足要求") : GetString(vc, "reason"));
+            }
+
+            object gstValue;
+            Dictionary<string, object> gst = root.TryGetValue("gstreamer", out gstValue)
+                ? gstValue as Dictionary<string, object> : null;
+            if (gst == null) {
+                SetProcessStage(gstreamerStage, ProcessStageState.Warning, "旧流程，启动时再检查");
+            } else {
+                bool gstSuccess = GetBoolean(gst, "success");
+                SetProcessStage(gstreamerStage, gstSuccess ? ProcessStageState.Success : ProcessStageState.Failed,
+                    gstSuccess ? (GetString(gst, "reason") == "ReadyAfterRegistryRefresh" ? "刷新缓存后通过" : "D3D11 插件通过") : GetString(gst, "reason"));
+            }
+
+            bool dependenciesReady;
+            object dependenciesValue;
+            if (root.TryGetValue("dependenciesReady", out dependenciesValue) && dependenciesValue != null &&
+                Boolean.TryParse(Convert.ToString(dependenciesValue), out dependenciesReady) && !dependenciesReady) {
+                if (result.Operation == "msi-install-run") {
+                    SetProcessStage(launchStage, ProcessStageState.Skipped, "依赖未通过，未启动");
+                }
+            }
+            if (result.Operation == "msi-install") {
+                SetProcessStage(launchStage, ProcessStageState.Skipped, "未请求启动");
+            } else {
+                SetProcessStage(launchStage, processSucceeded ? ProcessStageState.Success : ProcessStageState.Failed,
+                    processSucceeded ? "NearCast 已启动" : "安装完成但启动失败");
+            }
         }
 
         private void AppendLog(string message)
@@ -1214,6 +1595,49 @@ namespace NearCast.Tools
             return result;
         }
 
+        internal static RunningNearCastInfo DetectRunningNearCastProcesses(string processName)
+        {
+            string normalizedName = String.IsNullOrWhiteSpace(processName) ? "nearcast" : processName.Trim();
+            if (normalizedName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
+                normalizedName = Path.GetFileNameWithoutExtension(normalizedName);
+            }
+
+            Process[] processes = Process.GetProcessesByName(normalizedName);
+            List<string> descriptions = new List<string>();
+            int inaccessiblePathCount = 0;
+            try {
+                foreach (Process process in processes) {
+                    try {
+                        string executablePath = process.MainModule == null
+                            ? String.Empty
+                            : process.MainModule.FileName;
+                        if (String.IsNullOrWhiteSpace(executablePath)) {
+                            inaccessiblePathCount++;
+                            descriptions.Add(String.Format("PID {0}  ·  路径不可访问", process.Id));
+                        } else {
+                            descriptions.Add(String.Format("PID {0}  ·  {1}", process.Id, executablePath));
+                        }
+                    } catch (Win32Exception) {
+                        inaccessiblePathCount++;
+                        descriptions.Add(String.Format("PID {0}  ·  路径不可访问（权限不足）", process.Id));
+                    } catch (InvalidOperationException) {
+                        descriptions.Add(String.Format("PID {0}  ·  查询时进程已退出", process.Id));
+                    }
+                }
+            } finally {
+                foreach (Process process in processes) {
+                    process.Dispose();
+                }
+            }
+
+            descriptions.Sort(StringComparer.CurrentCultureIgnoreCase);
+            return new RunningNearCastInfo {
+                ProcessCount = processes.Length,
+                InaccessiblePathCount = inaccessiblePathCount,
+                ProcessDescriptions = descriptions.ToArray()
+            };
+        }
+
         private static string[] SplitCommandLine(string commandLine)
         {
             if (String.IsNullOrWhiteSpace(commandLine)) {
@@ -1419,6 +1843,32 @@ namespace NearCast.Tools
                 DeleteOperationDirectory(root);
             }
         }
+
+        internal static int RunRunningProcessDetectionSelfTest()
+        {
+            using (Process current = Process.GetCurrentProcess())
+            {
+                RunningNearCastInfo result = DetectRunningNearCastProcesses(current.ProcessName);
+                string pidMarker = "PID " + current.Id;
+                if (result.ProcessCount < 1 || result.ProcessDescriptions == null) {
+                    return 94;
+                }
+                foreach (string description in result.ProcessDescriptions) {
+                    if (!String.IsNullOrWhiteSpace(description) && description.Contains(pidMarker)) {
+                        return 0;
+                    }
+                }
+                return 95;
+            }
+        }
+
+        internal bool RunningStatusViewIsValid()
+        {
+            RefreshRunningStatus(false);
+            return !String.IsNullOrWhiteSpace(runningStatusText.Text) &&
+                !String.IsNullOrWhiteSpace(runningPathsText.Text) &&
+                refreshRunningStatusButton.Text == "刷新";
+        }
     }
 
     internal static class Program
@@ -1469,12 +1919,15 @@ namespace NearCast.Tools
             if (args.Length == 1 && String.Equals(args[0], "--self-test-installed-version", StringComparison.OrdinalIgnoreCase)) {
                 return DownloaderForm.RunInstalledVersionDetectionSelfTest();
             }
+            if (args.Length == 1 && String.Equals(args[0], "--self-test-running-status", StringComparison.OrdinalIgnoreCase)) {
+                return DownloaderForm.RunRunningProcessDetectionSelfTest();
+            }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 1 && String.Equals(args[0], "--self-test-ui", StringComparison.OrdinalIgnoreCase)) {
                 using (DownloaderForm testForm = new DownloaderForm()) {
-                    return testForm.VersionSelectionBindingIsValid() ? 0 : 5;
+                    return testForm.VersionSelectionBindingIsValid() && testForm.RunningStatusViewIsValid() ? 0 : 5;
                 }
             }
             if (args.Length == 2 && String.Equals(args[0], "--render-preview", StringComparison.OrdinalIgnoreCase)) {

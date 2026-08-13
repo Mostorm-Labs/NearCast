@@ -1,11 +1,14 @@
 #pragma once
 
+#include "airplay/AirPlayAuthMode.h"
+
 #include <windows.h>
 
 #include <string>
 
 struct AirPlayAppOptions {
     std::wstring name;
+    AirPlayAuthMode authMode = AirPlayAuthMode::None;
     std::wstring pin;
     std::wstring password;
     std::wstring videoSink = L"d3d11videosink";

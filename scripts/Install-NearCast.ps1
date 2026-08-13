@@ -92,11 +92,17 @@ switch -Regex ($command.ToLowerInvariant()) {
         if (-not (Test-ArgumentHasOption -Values $extra -Names @("ResultPath"))) {
             $scriptArguments += @("-ResultPath", (Join-Path (Get-Location).ProviderPath "nearcast-upgrade.result.json"))
         }
+        if (-not (Test-ArgumentHasOption -Values $extra -Names @("Elevate"))) {
+            $scriptArguments += "-Elevate"
+        }
         $scriptArguments += $extra
         Invoke-InstallerScript -ScriptName "Install-NearCastMsi.ps1" -ScriptArguments $scriptArguments
     }
     '^--?latest$' {
         $scriptArguments = @("-Source", "Mosapi", "-DownloadDir", (Get-Location).ProviderPath)
+        if (-not (Test-ArgumentHasOption -Values $remaining -Names @("Elevate", "DownloadOnly"))) {
+            $scriptArguments += "-Elevate"
+        }
         $scriptArguments += $remaining
         Invoke-InstallerScript -ScriptName "Install-LatestNearCast.ps1" -ScriptArguments $scriptArguments
     }
@@ -108,6 +114,9 @@ switch -Regex ($command.ToLowerInvariant()) {
         $version = $remaining[0]
         $extra = Get-TrailingArguments -Values $remaining -StartIndex 1
         $scriptArguments = @("-Source", "Mosapi", "-DownloadDir", (Get-Location).ProviderPath, "-Version", $version)
+        if (-not (Test-ArgumentHasOption -Values $extra -Names @("Elevate", "DownloadOnly"))) {
+            $scriptArguments += "-Elevate"
+        }
         $scriptArguments += $extra
         Invoke-InstallerScript -ScriptName "Install-LatestNearCast.ps1" -ScriptArguments $scriptArguments
     }

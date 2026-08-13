@@ -120,6 +120,39 @@ void UxPlayEventCallback(void* userdata, const char* eventName, const char* payl
 }
 #endif
 
+const wchar_t* AirPlayAuthModeName(AirPlayAuthMode mode)
+{
+    switch (mode) {
+    case AirPlayAuthMode::None: return L"none";
+    case AirPlayAuthMode::Pin: return L"Apple-style PIN pairing";
+    case AirPlayAuthMode::RandomPassword: return L"UxPlay password toast(random 4-digit)";
+    case AirPlayAuthMode::FixedPassword: return L"UxPlay password(fixed 4-digit)";
+    }
+    return L"unknown";
+}
+
+const char* AirPlayAuthConfigMode(AirPlayAuthMode mode, bool fixedPin)
+{
+    switch (mode) {
+    case AirPlayAuthMode::None: return "none";
+    case AirPlayAuthMode::Pin: return fixedPin ? "fixed-pin" : "random-pin";
+    case AirPlayAuthMode::RandomPassword: return "random-password";
+    case AirPlayAuthMode::FixedPassword: return "fixed-password";
+    }
+    return "unknown";
+}
+
+std::wstring ConfiguredAirPlayCredential(const AirPlayAppOptions& options)
+{
+    if (options.authMode == AirPlayAuthMode::Pin) {
+        return options.pin;
+    }
+    if (options.authMode == AirPlayAuthMode::FixedPassword) {
+        return options.password;
+    }
+    return {};
+}
+
 } // namespace
 
 AirPlayReceiverHost::AirPlayReceiverHost() = default;
@@ -132,12 +165,13 @@ AirPlayReceiverHost::~AirPlayReceiverHost()
 HRESULT AirPlayReceiverHost::StartRuntimeLocked()
 {
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-    const std::wstring effectivePassword =
-        !options_.password.empty() ? options_.password : options_.pin;
+    const std::wstring configuredCredential = ConfiguredAirPlayCredential(options_);
 
     UxPlayRuntimeOptions runtimeOptions;
     runtimeOptions.name = WideToUtf8(options_.name);
-    runtimeOptions.password = WideToUtf8(effectivePassword);
+    runtimeOptions.authMode = options_.authMode;
+    runtimeOptions.pin = WideToUtf8(options_.pin);
+    runtimeOptions.password = WideToUtf8(options_.password);
     runtimeOptions.videoSink = WideToUtf8(options_.videoSink);
     runtimeOptions.websocketPort = static_cast<std::uint16_t>(options_.websocketPort);
     runtimeOptions.enableAudio = options_.enableAudio;
@@ -162,7 +196,7 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
         L"NearCast hosted HWND=disabled.",
         options_.name.c_str(),
         options_.videoSink.c_str(),
-        effectivePassword.empty() ? L"UxPlay password toast(random 4-digit)" : L"UxPlay password(fixed 4-digit)",
+        AirPlayAuthModeName(options_.authMode),
         runtimeOptions.startMuted ? L"true" : L"false",
         options_.debug ? L"true" : L"false",
         options_.tracePackets ? L"true" : L"false");
@@ -187,8 +221,8 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
     sessionId_.clear();
     sourceName_.clear();
     pinVisible_ = false;
-    currentPinCode_ = effectivePassword;
-    pinRequired_ = true;
+    currentPinCode_ = configuredCredential;
+    pinRequired_ = options_.authMode != AirPlayAuthMode::None;
     Log::Write(L"UxPlayRuntime started in-process.");
     return S_OK;
 #else
@@ -386,10 +420,11 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
     audioMuted_ = !options_.enableAudio || options_.startMuted;
     receiverPhase_ = L"starting";
     sessionState_ = L"idle";
-    pinRequired_ = true;
+    pinRequired_ = options_.authMode != AirPlayAuthMode::None;
     Log::Checkpoint(L"AirPlayReceiverHost::Initialize");
-    Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s startMuted=%s videoSink='%s' wsPort=%u debug=%s packetTrace=%s",
+    Log::Write(L"AirPlay options: name='%s' auth=%s pin=%s password=%s audio=%s startMuted=%s videoSink='%s' wsPort=%u debug=%s packetTrace=%s",
         options_.name.c_str(),
+        AirPlayAuthModeName(options_.authMode),
         SetText(options_.pin),
         SetText(options_.password),
         EnabledText(options_.enableAudio),
@@ -400,16 +435,22 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
         options_.tracePackets ? L"true" : L"false");
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-    if (!options_.pin.empty() && !IsFourDigitCode(options_.pin)) {
-        Log::Write(L"Invalid --airplay-pin value. The compatibility PIN must be exactly 4 decimal digits and is mapped to UxPlay -pw.");
+    if (options_.authMode == AirPlayAuthMode::Pin &&
+        !options_.pin.empty() && !IsFourDigitCode(options_.pin)) {
+        Log::Write(L"Invalid --airplay-pin value. When supplied, the PIN must be exactly 4 decimal digits.");
         return E_INVALIDARG;
     }
-    if (!options_.pin.empty() && !options_.password.empty()) {
-        Log::Write(L"Invalid AirPlay options. --airplay-pin and --airplay-password cannot be used together.");
+    if (options_.authMode != AirPlayAuthMode::Pin && !options_.pin.empty()) {
+        Log::Write(L"Invalid AirPlay options. A PIN value requires --airplay-pin.");
         return E_INVALIDARG;
     }
-    if (!options_.password.empty() && !IsFourDigitCode(options_.password)) {
+    if (options_.authMode == AirPlayAuthMode::FixedPassword &&
+        !IsFourDigitCode(options_.password)) {
         Log::Write(L"Invalid --airplay-password value. UxPlay password auth must use exactly 4 decimal digits.");
+        return E_INVALIDARG;
+    }
+    if (options_.authMode != AirPlayAuthMode::FixedPassword && !options_.password.empty()) {
+        Log::Write(L"Invalid AirPlay options. A password value requires --airplay-password <1234>.");
         return E_INVALIDARG;
     }
 
@@ -468,8 +509,7 @@ HRESULT AirPlayReceiverHost::ForceStopForPrivacy(std::wstring_view reason)
 AirPlayOverlayStatus AirPlayReceiverHost::OverlayStatusSnapshot() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    const std::wstring configuredPin =
-        !options_.password.empty() ? options_.password : options_.pin;
+    const std::wstring configuredPin = ConfiguredAirPlayCredential(options_);
     const std::wstring effectivePin = !currentPinCode_.empty() ? currentPinCode_ : configuredPin;
     const bool running = RuntimeRunningLocked();
 
@@ -487,8 +527,7 @@ AirPlayOverlayStatus AirPlayReceiverHost::OverlayStatusSnapshot() const
 nlohmann::json AirPlayReceiverHost::PinCodeConfig(bool includeSensitive) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    const std::wstring configuredPin =
-        !options_.password.empty() ? options_.password : options_.pin;
+    const std::wstring configuredPin = ConfiguredAirPlayCredential(options_);
     const bool fixed = !configuredPin.empty();
     const bool hasPin = fixed || !currentPinCode_.empty();
     const std::wstring effectivePin = !currentPinCode_.empty() ? currentPinCode_ : configuredPin;
@@ -496,12 +535,12 @@ nlohmann::json AirPlayReceiverHost::PinCodeConfig(bool includeSensitive) const
         {"supported", true},
         {"protocol", "airplay"},
         {"required", pinRequired_},
-        {"mode", fixed ? "fixed-password" : "random-toast"},
+        {"mode", AirPlayAuthConfigMode(options_.authMode, fixed)},
         {"visible", pinVisible_},
         {"hasPinCode", hasPin},
         {"pinCode", includeSensitive && hasPin ? nlohmann::json(WideToUtf8(effectivePin)) : nlohmann::json(nullptr)},
         {"redacted", hasPin && !includeSensitive},
-        {"source", fixed ? "configured" : "uxplay-event"},
+        {"source", fixed ? "configured" : (options_.authMode == AirPlayAuthMode::None ? "none" : "uxplay-event")},
     };
 }
 
@@ -520,8 +559,7 @@ nlohmann::json AirPlayReceiverHost::StatusSnapshot(bool includeSensitive) const
     std::lock_guard<std::mutex> lock(mutex_);
     const bool running = RuntimeRunningLocked();
     const bool casting = sessionState_ == L"casting";
-    const std::wstring configuredPin =
-        !options_.password.empty() ? options_.password : options_.pin;
+    const std::wstring configuredPin = ConfiguredAirPlayCredential(options_);
     const bool fixedPin = !configuredPin.empty();
     const bool hasPin = fixedPin || !currentPinCode_.empty();
     const std::wstring effectivePin = !currentPinCode_.empty() ? currentPinCode_ : configuredPin;
@@ -543,7 +581,7 @@ nlohmann::json AirPlayReceiverHost::StatusSnapshot(bool includeSensitive) const
             {"supported", true},
             {"protocol", "airplay"},
             {"required", pinRequired_},
-            {"mode", fixedPin ? "fixed-password" : "random-toast"},
+            {"mode", AirPlayAuthConfigMode(options_.authMode, fixedPin)},
             {"visible", pinVisible_},
             {"hasPinCode", hasPin},
             {"pinCode", includeSensitive && hasPin ? nlohmann::json(WideToUtf8(effectivePin)) : nlohmann::json(nullptr)},

@@ -38,6 +38,13 @@ This project now contains two dependency profiles:
 - Purpose: initial AirPlay video/audio rendering path.
 - Packaging note: AirPlay releases must include the required runtime DLLs and plugin directories, and must preserve the relevant notices.
 
+## Microsoft Visual C++ Redistributable
+
+- Expected source: Microsoft Visual C++ 2015-2022 Redistributable (x64), official `VC_redist.x64.exe` distribution.
+- Bundled version: 14.44.35211.0.
+- Purpose: runtime dependency for the packaged GStreamer MSVC x86_64 binaries.
+- License: redistribution is governed by the applicable Microsoft Visual Studio license terms. The installer remains Microsoft-signed and is shipped unmodified.
+
 ## OpenSSL
 
 - Expected source: vcpkg or CMake `find_package(OpenSSL)`

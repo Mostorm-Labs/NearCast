@@ -1,5 +1,7 @@
 #pragma once
 
+#include "airplay/AirPlayAuthMode.h"
+
 #include <cstdint>
 #include <string>
 #include <winerror.h>
@@ -9,6 +11,7 @@ struct UxPlayRuntimeOptions {
     using EventCallback = void (*)(void* userdata, const char* eventName, const char* payloadJson);
 
     std::string name;
+    AirPlayAuthMode authMode = AirPlayAuthMode::None;
     std::string pin;
     std::string password;
     std::string videoSink;

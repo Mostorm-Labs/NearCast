@@ -7,6 +7,8 @@ param(
     [string]$SymbolsPackageName = "",
     [string]$AirPlayPrebuiltRoot = "third_party\prebuilt\airplay",
     [string]$GStreamerRoot = "",
+    [string]$VcRuntimeInstaller = "third_party\redist\VC_redist.x64.exe",
+    [string]$VcRuntimeSha256 = "CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B",
     [switch]$RequireAirPlayRuntime,
     [switch]$RequireHidGStreamerRuntime,
     [switch]$IncludeSymbols,
@@ -651,6 +653,46 @@ if ($IncludeConfig) {
 }
 
 $runtimeRoot = Join-Path $packageDir "runtime"
+if ($requireGStreamerRuntime) {
+    $resolvedVcRuntimeInstaller = Resolve-FullPath $VcRuntimeInstaller
+    if (-not (Test-Path -LiteralPath $resolvedVcRuntimeInstaller -PathType Leaf)) {
+        throw "GStreamer packaging requires the x64 VC Runtime installer: $resolvedVcRuntimeInstaller"
+    }
+
+    $vcRuntimeVersionInfo = (Get-Item -LiteralPath $resolvedVcRuntimeInstaller).VersionInfo
+    $vcRuntimeVersion = [version]$vcRuntimeVersionInfo.ProductVersion
+    $minimumVcRuntimeVersion = [version]"14.44.35211.0"
+    if ($vcRuntimeVersion -lt $minimumVcRuntimeVersion) {
+        throw "VC Runtime installer $vcRuntimeVersion is older than required $minimumVcRuntimeVersion."
+    }
+
+    $actualVcRuntimeSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $resolvedVcRuntimeInstaller).Hash
+    if (-not [string]::Equals(
+            $actualVcRuntimeSha256,
+            $VcRuntimeSha256,
+            [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "VC Runtime installer SHA256 mismatch. Expected $VcRuntimeSha256, got $actualVcRuntimeSha256."
+    }
+
+    $vcRuntimeSignature = Get-AuthenticodeSignature -LiteralPath $resolvedVcRuntimeInstaller
+    if ($vcRuntimeSignature.Status -ne [System.Management.Automation.SignatureStatus]::Valid -or
+            $null -eq $vcRuntimeSignature.SignerCertificate -or
+            $vcRuntimeSignature.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') {
+        throw "VC Runtime installer is not validly signed by Microsoft: $resolvedVcRuntimeInstaller"
+    }
+
+    $vcRuntimeDestination = Join-Path $runtimeRoot "vcredist\VC_redist.x64.exe"
+    Copy-FileIfExists -Source $resolvedVcRuntimeInstaller -Destination $vcRuntimeDestination
+    [ordered]@{
+        product = $vcRuntimeVersionInfo.ProductName
+        version = $vcRuntimeVersion.ToString()
+        minimumVersion = $minimumVcRuntimeVersion.ToString()
+        sha256 = $actualVcRuntimeSha256
+        signer = $vcRuntimeSignature.SignerCertificate.Subject
+        sourceFile = "VC_redist.x64.exe"
+    } | ConvertTo-Json -Depth 4 |
+        Set-Content -LiteralPath (Join-Path $runtimeRoot "vcredist\manifest.json") -Encoding UTF8
+}
 $gstRoot = ""
 if ($requireGStreamerRuntime) {
     $gstRoot = Get-GStreamerRoot `
@@ -875,6 +917,12 @@ Run:
 AirPlay runtime dependencies are bundled under runtime\ and are added by
 nearcast.exe at startup. Run-nearcast-Diagnostics.ps1 can be used for
 dependency probing and crash dump setup.
+
+GStreamer prerequisite note:
+  runtime\vcredist contains the Microsoft Visual C++ 2015-2022 x64 installer.
+  NearCast runs it only when the installed runtime is older than 14.44.35211.0.
+  A failed D3D11 startup probe refreshes only the NearCast-owned GStreamer
+  registry under the current user's LocalAppData directory.
 
 Install, run, stop, and ControlPlane WebSocket debugger tools are distributed
 separately in NearCast-<version>-script-tools.zip. Extract that zip to a normal

@@ -27,6 +27,7 @@ $repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
 $sourcePath = Join-Path $PSScriptRoot "Download-NearCastScriptTools.Gui.cs"
 $embeddedScriptPath = Join-Path $PSScriptRoot "Download-NearCastScriptTools.ps1"
 $installScriptPath = Join-Path $PSScriptRoot "Install-LatestNearCast.ps1"
+$prerequisiteModulePath = Join-Path $PSScriptRoot "NearCast-InstallPrerequisites.psm1"
 $runBatchPath = Join-Path $PSScriptRoot "Run-NearCast.bat"
 $diagnosticsScriptPath = Join-Path $PSScriptRoot "Run-nearcast-Diagnostics.ps1"
 $stopScriptPath = Join-Path $PSScriptRoot "Stop-NearCast.ps1"
@@ -40,6 +41,7 @@ foreach ($required in @(
     $sourcePath,
     $embeddedScriptPath,
     $installScriptPath,
+    $prerequisiteModulePath,
     $runBatchPath,
     $diagnosticsScriptPath,
     $stopScriptPath,
@@ -76,6 +78,7 @@ $arguments = @(
     "/out:$OutputPath",
     "/resource:$embeddedScriptPath,NearCast.DownloadScriptTools.ps1",
     "/resource:$installScriptPath,NearCast.InstallLatest.ps1",
+    "/resource:$prerequisiteModulePath,NearCast.InstallPrerequisites.psm1",
     "/resource:$runBatchPath,NearCast.RunNearCast.bat",
     "/resource:$diagnosticsScriptPath,NearCast.RunDiagnostics.ps1",
     "/resource:$stopScriptPath,NearCast.StopNearCast.ps1",

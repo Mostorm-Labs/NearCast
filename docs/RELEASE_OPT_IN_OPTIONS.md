@@ -193,6 +193,13 @@ element、D3D11 decoder/sink 和音频分支可用时才会成为 effective back
 缺 element、版本过低或启动失败时，NearCast 在媒体播放开始前回退 MF，并通过
 `configuredRenderBackend`、`effectiveRenderBackend` 和 `fallbackReason` 报告原因。
 
+Windows 发布包同时携带 Microsoft Visual C++ 2015-2022 Redistributable (x64)。
+使用 GStreamer 的 source 启动前，NearCast 会读取 64 位 VC Runtime 注册表版本；
+低于 `14.44.35211.0` 时才以静默、禁止自动重启的方式运行包内安装器，已满足版本
+要求时不会启动安装器。GStreamer plugin registry 固定使用
+`%LOCALAPPDATA%\NearCast\gstreamer-registry\registry-x86_64.bin`；D3D11 预检失败时
+NearCast 只删除并重建这个专用缓存，不会清理其他应用的 GStreamer registry。
+
 GStreamer 模式使用一个共享 clock/base-time 的 A/V pipeline，不支持隐式
 “GStreamer 视频 + MF 音频”混合。视频和音频 PTS 均直接使用各帧自带的
 `axent::MediaFrame::timestamp_us` 设备采样时间戳；本功能不要求新增

@@ -16,6 +16,8 @@ param(
     [switch]$Elevate,
     [switch]$JsonOnly,
     [switch]$NoProgress,
+    [switch]$ProgressEvents,
+    [switch]$NoSystemProxy,
     [switch]$ForceDownload,
     [switch]$DownloadOnly,
     [switch]$List,
@@ -44,9 +46,26 @@ $ErrorActionPreference = "Stop"
 if ($env:NEARCAST_SCRIPT_TOOLS_GUI_UTF8 -eq "1") {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 }
+
+$prerequisiteModulePath = Join-Path $PSScriptRoot 'NearCast-InstallPrerequisites.psm1'
+$script:PrerequisiteModuleAvailable = Test-Path -LiteralPath $prerequisiteModulePath -PathType Leaf
+$script:PrerequisiteMode = if ($script:PrerequisiteModuleAvailable) { 'InstalledDependencyGate' } else { 'LegacyStartupFallback' }
+if ($script:PrerequisiteModuleAvailable) {
+    try {
+        Import-Module $prerequisiteModulePath -Force -ErrorAction Stop
+        if ($null -eq (Get-Command Invoke-NearCastInstalledPrerequisites -ErrorAction SilentlyContinue)) {
+            throw 'Invoke-NearCastInstalledPrerequisites was not exported by the module.'
+        }
+    } catch {
+        throw "NearCast prerequisite module could not be loaded: $($_.Exception.Message)"
+    }
+}
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {
+}
+if ($NoSystemProxy) {
+    [System.Net.WebRequest]::DefaultWebProxy = $null
 }
 
 function Join-ProcessArguments {
@@ -85,6 +104,23 @@ function Write-ProgressLine {
     if (-not $script:QuietProgress) {
         Write-Host ("[{0}] {1}" -f (Get-Date).ToString("HH:mm:ss"), $Message)
     }
+}
+
+function Write-GuiProgressEvent {
+    param(
+        [string]$Type,
+        [hashtable]$Data = @{}
+    )
+
+    if (-not $ProgressEvents) {
+        return
+    }
+
+    $eventData = [ordered]@{ type = $Type }
+    foreach ($key in $Data.Keys) {
+        $eventData[$key] = $Data[$key]
+    }
+    [Console]::Error.WriteLine('__NEARCAST_PROGRESS__' + ($eventData | ConvertTo-Json -Compress -Depth 4))
 }
 
 function ConvertTo-JsonText {
@@ -171,6 +207,15 @@ function New-BaseResult {
         sha256Matched = $false
         downloadSkipped = $false
         installResult = $null
+        nearCastInstalled = $false
+        dependenciesReady = $(if ($script:PrerequisiteModuleAvailable) { $false } else { $null })
+        dependencyCheckSkipped = $false
+        prerequisiteMode = $script:PrerequisiteMode
+        prerequisiteModuleAvailable = $script:PrerequisiteModuleAvailable
+        compatibilityWarning = ''
+        vcRuntime = $null
+        gstreamer = $null
+        rebootRequired = $false
         logPath = ""
         resultPath = ""
         error = ""
@@ -826,21 +871,87 @@ function Invoke-FileDownload {
     param(
         [string]$Uri,
         [string]$OutFile,
-        [hashtable]$Headers = @{}
+        [hashtable]$Headers = @{},
+        [switch]$ReportProgress
     )
 
-    $params = @{
-        Uri = $Uri
-        OutFile = $OutFile
-        ErrorAction = "Stop"
+    if (-not $ReportProgress -or -not $ProgressEvents) {
+        $params = @{
+            Uri = $Uri
+            OutFile = $OutFile
+            ErrorAction = "Stop"
+        }
+        if ($Headers.Count -gt 0) {
+            $params["Headers"] = $Headers
+        }
+        if ($PSVersionTable.PSVersion.Major -lt 6) {
+            $params.UseBasicParsing = $true
+        }
+        Invoke-WebRequest @params
+        return
     }
-    if ($Headers.Count -gt 0) {
-        $params["Headers"] = $Headers
+
+    $partialPath = "$OutFile.nearcast-download"
+    Remove-Item -LiteralPath $partialPath -Force -ErrorAction SilentlyContinue
+    $client = New-Object System.Net.WebClient
+    if ($NoSystemProxy) {
+        $client.Proxy = $null
     }
-    if ($PSVersionTable.PSVersion.Major -lt 6) {
-        $params.UseBasicParsing = $true
+    foreach ($key in $Headers.Keys) {
+        $client.Headers[[string]$key] = [string]$Headers[$key]
     }
-    Invoke-WebRequest @params
+
+    $responseStream = $null
+    $output = $null
+    try {
+        $responseStream = $client.OpenRead($Uri)
+        $totalBytes = [int64]$client.ResponseHeaders['Content-Length']
+        Write-GuiProgressEvent -Type 'download-start' -Data @{
+            path = $OutFile
+            totalBytes = $totalBytes
+        }
+
+        $output = New-Object System.IO.FileStream(
+            $partialPath,
+            [System.IO.FileMode]::Create,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None)
+        $buffer = New-Object byte[] (1024 * 1024)
+        $receivedBytes = [int64]0
+        $lastPercent = -1
+        while (($read = $responseStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $output.Write($buffer, 0, $read)
+            $receivedBytes += $read
+            $percent = if ($totalBytes -gt 0) {
+                [Math]::Min(100, [int][Math]::Floor(($receivedBytes * 100.0) / $totalBytes))
+            } else {
+                0
+            }
+            if ($percent -ne $lastPercent) {
+                Write-GuiProgressEvent -Type 'download-progress' -Data @{
+                    path = $OutFile
+                    percent = $percent
+                    receivedBytes = $receivedBytes
+                    totalBytes = $totalBytes
+                }
+                $lastPercent = $percent
+            }
+        }
+        $output.Flush()
+        $output.Dispose()
+        $output = $null
+        Move-Item -LiteralPath $partialPath -Destination $OutFile -Force
+        Write-GuiProgressEvent -Type 'download-complete' -Data @{
+            path = $OutFile
+            receivedBytes = $receivedBytes
+            totalBytes = $totalBytes
+        }
+    } finally {
+        if ($null -ne $output) { $output.Dispose() }
+        if ($null -ne $responseStream) { $responseStream.Dispose() }
+        $client.Dispose()
+        Remove-Item -LiteralPath $partialPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Read-ExpectedSha256 {
@@ -910,9 +1021,10 @@ function Save-PackageFiles {
 
     if ($skipped) {
         Write-ProgressLine "Installer package already exists, skipping download: $($paths.msiPath)"
+        Write-GuiProgressEvent -Type 'download-reused' -Data @{ path = $paths.msiPath }
     } else {
         Write-ProgressLine "Downloading MSI from $($Package.msiUrl)"
-        Invoke-FileDownload -Uri $Package.msiUrl -OutFile $paths.msiPath -Headers $Headers
+        Invoke-FileDownload -Uri $Package.msiUrl -OutFile $paths.msiPath -Headers $Headers -ReportProgress
         Write-ProgressLine "Downloading SHA256 from $($Package.sha256Url)"
         Invoke-FileDownload -Uri $Package.sha256Url -OutFile $paths.sha256Path -Headers $Headers
     }
@@ -1458,6 +1570,14 @@ function New-InstallResult {
         preInstallClose = $null
         preInstallDowngrade = $null
         msiexecExitCode = $null
+        nearCastInstalled = $false
+        dependenciesReady = $(if ($script:PrerequisiteModuleAvailable) { $false } else { $null })
+        dependencyCheckSkipped = $false
+        prerequisiteMode = $script:PrerequisiteMode
+        prerequisiteModuleAvailable = $script:PrerequisiteModuleAvailable
+        compatibilityWarning = ''
+        vcRuntime = $null
+        gstreamer = $null
         rebootRequired = $false
         logSummary = $null
         installedExe = $null
@@ -1505,6 +1625,9 @@ function Invoke-ElevatedSelf {
     }
     if ($NoProgress) {
         $scriptInvocation += "-NoProgress"
+    }
+    if ($NoSystemProxy) {
+        $scriptInvocation += "-NoSystemProxy"
     }
 
     $commands = @(
@@ -1617,8 +1740,6 @@ function Invoke-NearCastMsiInstall {
 
     $msiProcess.WaitForExit()
     $exitCode = $msiProcess.ExitCode
-    $finished = Get-Date
-
     $logSummary = Get-LogSummary -Path $LogPath
     $exePath = Join-Path $ResolvedInstallDir "nearcast.exe"
     $installedExe = Get-ExecutableInfo -ExePath $exePath
@@ -1631,7 +1752,38 @@ function Invoke-NearCastMsiInstall {
     $installResult.installedExe = $installedExe
     $installResult.validation = $validation
     $installResult.reason = $reason
-    $installResult.success = (($exitCode -eq 0 -or $exitCode -eq 3010) -and $validation.versionMatched)
+    $msiSucceeded = ($exitCode -eq 0 -or $exitCode -eq 3010) -and $validation.versionMatched
+    $installResult.nearCastInstalled = $msiSucceeded
+    $installResult.success = $msiSucceeded
+
+    if ($msiSucceeded -and $script:PrerequisiteModuleAvailable) {
+        try {
+            $prerequisites = Invoke-NearCastInstalledPrerequisites `
+                -InstallDir $ResolvedInstallDir `
+                -StatusCallback { param($Message) Write-ProgressLine $Message }
+            $installResult.dependenciesReady = [bool]$prerequisites.dependenciesReady
+            $installResult.vcRuntime = $prerequisites.vcRuntime
+            $installResult.gstreamer = $prerequisites.gstreamer
+            $installResult.rebootRequired = [bool]($installResult.rebootRequired -or $prerequisites.rebootRequired)
+            if (-not $prerequisites.success) {
+                $installResult.success = $false
+                $installResult.reason = 'NearCastInstalledDependencyFailed'
+                $installResult.error = "NearCast is installed, but dependency installation or validation failed: $($prerequisites.reason). $($prerequisites.error)"
+            }
+        } catch {
+            $installResult.success = $false
+            $installResult.dependenciesReady = $false
+            $installResult.reason = 'NearCastInstalledDependencyFailed'
+            $installResult.error = "NearCast is installed, but dependency installation or validation failed: $($_.Exception.Message)"
+        }
+    } elseif ($msiSucceeded) {
+        $installResult.dependenciesReady = $null
+        $installResult.dependencyCheckSkipped = $true
+        $installResult.compatibilityWarning = 'NearCast prerequisite module is unavailable; continuing the legacy install flow. NearCast will verify VC Runtime and GStreamer at first startup.'
+        Write-ProgressLine $installResult.compatibilityWarning
+    }
+
+    $finished = Get-Date
     $installResult.finishedAtUtc = $finished.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     $installResult.durationSeconds = [Math]::Round(($finished - $script:Started).TotalSeconds, 3)
 
@@ -1759,6 +1911,10 @@ try {
         Complete-Result -Result $result -Reason "Sha256Mismatch" -ErrorMessage "Downloaded MSI SHA256 does not match $sha256Path." -ExitCode 4
     }
     Write-ProgressLine "SHA256 validation passed."
+    Write-GuiProgressEvent -Type 'download-ready' -Data @{
+        path = $msiPath
+        reused = [bool]$result.downloadSkipped
+    }
 
     if ($DownloadOnly) {
         $result.success = $true
@@ -1782,6 +1938,16 @@ try {
     $result.installResult = $install
     $result.success = [bool]$install.success
     $result.reason = [string]$install.reason
+    $result.error = [string]$install.error
+    $result.nearCastInstalled = [bool]$install.nearCastInstalled
+    $result.dependenciesReady = $install.dependenciesReady
+    $result.dependencyCheckSkipped = [bool]$install.dependencyCheckSkipped
+    $result.prerequisiteMode = [string]$install.prerequisiteMode
+    $result.prerequisiteModuleAvailable = [bool]$install.prerequisiteModuleAvailable
+    $result.compatibilityWarning = [string]$install.compatibilityWarning
+    $result.vcRuntime = $install.vcRuntime
+    $result.gstreamer = $install.gstreamer
+    $result.rebootRequired = [bool]$install.rebootRequired
     $result.finishedAtUtc = $install.finishedAtUtc
     $result.durationSeconds = [Math]::Round(((Get-Date) - $script:Started).TotalSeconds, 3)
 

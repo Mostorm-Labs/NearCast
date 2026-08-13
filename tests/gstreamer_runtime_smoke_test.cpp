@@ -125,8 +125,6 @@ int wmain(int argc, wchar_t** argv)
         std::filesystem::temp_directory_path() /
         (L"nearcast-gstreamer-smoke-" + std::to_wstring(GetCurrentProcessId()) +
          L"-" + std::to_wstring(GetTickCount64()) + L".bin");
-    SetEnvironmentVariableW(L"GST_REGISTRY", registry.c_str());
-    SetEnvironmentVariableW(L"GST_REGISTRY_1_0", registry.c_str());
 
     nearcast::media::gstreamer::RuntimeConfig config;
     config.runtimeBinDirectory = utf8((root / L"bin").wstring());
@@ -134,6 +132,7 @@ int wmain(int argc, wchar_t** argv)
     config.pluginSystemPath = config.pluginPath;
     config.pluginScanner = utf8(
         (root / L"libexec" / L"gstreamer-1.0" / L"gst-plugin-scanner.exe").wstring());
+    config.registryPath = utf8(registry.wstring());
     if (!nearcast::media::gstreamer::ConfigureGStreamerRuntime(config)) {
         const auto& report = nearcast::media::gstreamer::LastGStreamerProbe();
         std::cerr << "runtime initialization failed: " << report.failureReason << '\n';
@@ -178,6 +177,10 @@ int wmain(int argc, wchar_t** argv)
     }
 
     const auto& report = nearcast::media::gstreamer::LastGStreamerProbe();
+    if (report.registryPath != config.registryPath) {
+        std::cerr << "NearCast registry path was not applied: " << report.registryPath << '\n';
+        return 1;
+    }
     std::cout << "GStreamer " << report.version
               << " bounded READY-to-NULL smoke passed\n";
     // Deliberately do not call gst_deinit(); the production runtime has

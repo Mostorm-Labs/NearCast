@@ -1,4 +1,5 @@
 #include "airplay/uxplay_runtime.h"
+#include "airplay/UxPlayAuthArguments.h"
 #include "WindowIconTheme.h"
 
 #include "native_window.h"
@@ -79,14 +80,23 @@ public:
         if (running_.load()) {
             return HRESULT_FROM_WIN32(ERROR_BUSY);
         }
-        if (!options.pin.empty() && !options.password.empty()) {
-            exitCode_.store(EXIT_FAILURE);
-            return E_INVALIDARG;
-        }
-
-        const std::string password =
-            !options.password.empty() ? options.password : options.pin;
-        if (!password.empty() && !IsFourDigitCode(password)) {
+        const std::string credential = options.authMode == AirPlayAuthMode::Pin
+            ? options.pin
+            : options.password;
+        const bool validAuthOptions = [&]() {
+            switch (options.authMode) {
+            case AirPlayAuthMode::None:
+            case AirPlayAuthMode::RandomPassword:
+                return options.pin.empty() && options.password.empty();
+            case AirPlayAuthMode::Pin:
+                return options.password.empty() &&
+                    (options.pin.empty() || IsFourDigitCode(options.pin));
+            case AirPlayAuthMode::FixedPassword:
+                return options.pin.empty() && IsFourDigitCode(options.password);
+            }
+            return false;
+        }();
+        if (!validAuthOptions) {
             exitCode_.store(EXIT_FAILURE);
             return E_INVALIDARG;
         }
@@ -104,10 +114,8 @@ public:
             // after a new AirPlay frame arrives.
             argvStorage_.push_back("-nofreeze");
         }
-        if (password.empty()) {
-            argvStorage_.push_back("-pw");
-        } else {
-            AddArg("-pw", password);
+        for (const std::string& authArg : BuildUxPlayAuthArguments(options.authMode, credential)) {
+            argvStorage_.push_back(authArg);
         }
         if (!options.videoSink.empty()) {
             AddArg("-vs", options.videoSink);

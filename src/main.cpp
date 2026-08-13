@@ -471,7 +471,9 @@ HID audio/video:
   --hid-audio-delay-ms <0..1000>          Receiver audio playback delay. Default: 0.
 AirPlay:
   --airplay-name <name>                   Receiver display name. Default: nearcast-XXXX using [0-9a-z].
-  --airplay-password <1234>               Fixed UxPlay password. Mutually exclusive with --airplay-pin.
+  --airplay-pin [1234]                    Apple-style PIN pairing; random PIN when omitted.
+  --airplay-password [1234]               UxPlay password auth; random per connection when omitted.
+                                          AirPlay authentication is disabled when neither option is used.
   --airplay-no-audio
   --airplay-video-sink <sink>             Default: d3d11videosink.
   --airplay-ws-port <0..65535>            Embedded UxPlay control/WebSocket port.
@@ -482,7 +484,6 @@ Compatibility aliases:
   --hid-provider axent|axent-embedded     Compatibility selector; only axent-embedded is available.
   --fps-cap <0..240>                      Alias for --hid-fps-cap.
   --hid-catch-up-trigger-ms <0..60000>    Alias for --hid-max-queue-latency-ms.
-  --airplay-pin <1234>                    Compatibility alias for --airplay-password.
 
 Notes:
   Unknown arguments are logged and ignored. Numeric HID fields accept decimal or 0x-prefixed hex.
@@ -954,10 +955,26 @@ ParsedCommandLine ParseCommandLine()
             options.hid.autoKeyframeOnDrop = false;
         } else if (arg == L"--airplay-name" && i + 1 < argc) {
             options.airplay.name = argv[++i];
-        } else if (arg == L"--airplay-pin" && i + 1 < argc) {
-            options.airplay.pin = argv[++i];
-        } else if (arg == L"--airplay-password" && i + 1 < argc) {
-            options.airplay.password = argv[++i];
+        } else if (arg == L"--airplay-pin") {
+            if (options.airplay.authMode != AirPlayAuthMode::None) {
+                parsed.valid = false;
+                Log::Write(L"--airplay-pin and --airplay-password may be specified only once and are mutually exclusive.");
+            } else {
+                options.airplay.authMode = AirPlayAuthMode::Pin;
+                if (i + 1 < argc && argv[i + 1][0] != L'-') {
+                    options.airplay.pin = argv[++i];
+                }
+            }
+        } else if (arg == L"--airplay-password") {
+            if (options.airplay.authMode != AirPlayAuthMode::None) {
+                parsed.valid = false;
+                Log::Write(L"--airplay-pin and --airplay-password may be specified only once and are mutually exclusive.");
+            } else if (i + 1 < argc && argv[i + 1][0] != L'-') {
+                options.airplay.authMode = AirPlayAuthMode::FixedPassword;
+                options.airplay.password = argv[++i];
+            } else {
+                options.airplay.authMode = AirPlayAuthMode::RandomPassword;
+            }
         } else if (arg == L"--airplay-no-audio") {
             options.airplay.enableAudio = false;
         } else if (arg == L"--airplay-video-sink" && i + 1 < argc) {
@@ -1164,8 +1181,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             options.hid.autoKeyframeOnDrop ? L"true" : L"false");
     }
     if (options.sourceMode == AppSourceMode::AirPlay || options.sourceMode == AppSourceMode::All) {
-        Log::Write(L"AirPlay options: name='%s' pin=%s password=%s audio=%s videoSink='%s' wsPort=%u debug=%s packetTrace=%s",
+        Log::Write(L"AirPlay options: name='%s' authMode=%d pin=%s password=%s audio=%s videoSink='%s' wsPort=%u debug=%s packetTrace=%s",
             options.airplay.name.c_str(),
+            static_cast<int>(options.airplay.authMode),
             SetText(options.airplay.pin),
             SetText(options.airplay.password),
             options.airplay.enableAudio ? L"enabled" : L"disabled",

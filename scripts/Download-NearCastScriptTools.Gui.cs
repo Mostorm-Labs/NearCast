@@ -14,8 +14,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("NearCast Tools Manager")]
 [assembly: AssemblyProduct("NearCast Tools Manager")]
 [assembly: AssemblyCompany("Mostorm Labs")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyFileVersion("1.3.1.0")]
 
 namespace NearCast.Tools
 {
@@ -40,6 +40,17 @@ namespace NearCast.Tools
         public int ListLimit;
         public string ReleaseFilter;
         public bool Force;
+        public bool UseSystemProxy = true;
+    }
+
+    internal sealed class OperationProgress
+    {
+        public string Type;
+        public string Path;
+        public int Percent;
+        public long ReceivedBytes;
+        public long TotalBytes;
+        public bool Reused;
     }
 
     internal sealed class InstalledVersionInfo
@@ -76,6 +87,7 @@ namespace NearCast.Tools
 
     internal sealed class DownloaderForm : Form
     {
+        private const string ProgressEventPrefix = "__NEARCAST_PROGRESS__";
         private const string DownloadScriptResource = "NearCast.DownloadScriptTools.ps1";
         private const string InstallScriptResource = "NearCast.InstallLatest.ps1";
         private const string InstallPrerequisitesResource = "NearCast.InstallPrerequisites.psm1";
@@ -93,6 +105,7 @@ namespace NearCast.Tools
         private readonly TextBox downloadDirectory = new TextBox();
         private readonly Button browseDownloadButton = new Button();
         private readonly CheckBox forceCheck = new CheckBox();
+        private readonly CheckBox useSystemProxyCheck = new CheckBox();
         private readonly Button downloadToolsButton = new Button();
         private readonly Button downloadMsiButton = new Button();
         private readonly Button installMsiButton = new Button();
@@ -135,6 +148,7 @@ namespace NearCast.Tools
             Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
             BuildLayout();
+            worker.WorkerReportsProgress = true;
             WireEvents();
 
             latestMode.Checked = true;
@@ -241,9 +255,20 @@ namespace NearCast.Tools
 
             forceCheck.Text = "文件不一致时强制重新下载";
             forceCheck.AutoSize = true;
-            forceCheck.Margin = new Padding(0, 8, 0, 0);
-            onlineGrid.Controls.Add(forceCheck, 0, 2);
-            onlineGrid.SetColumnSpan(forceCheck, 2);
+            forceCheck.Margin = new Padding(0, 0, 12, 0);
+            useSystemProxyCheck.Text = "使用系统代理";
+            useSystemProxyCheck.AutoSize = true;
+            useSystemProxyCheck.Checked = true;
+            useSystemProxyCheck.Margin = Padding.Empty;
+            FlowLayoutPanel downloadOptions = new FlowLayoutPanel();
+            downloadOptions.AutoSize = true;
+            downloadOptions.WrapContents = false;
+            downloadOptions.Anchor = AnchorStyles.Left;
+            downloadOptions.Margin = new Padding(0, 8, 0, 0);
+            downloadOptions.Controls.Add(forceCheck);
+            downloadOptions.Controls.Add(useSystemProxyCheck);
+            onlineGrid.Controls.Add(downloadOptions, 0, 2);
+            onlineGrid.SetColumnSpan(downloadOptions, 2);
 
             FlowLayoutPanel onlineActions = new FlowLayoutPanel();
             onlineActions.AutoSize = true;
@@ -651,6 +676,7 @@ namespace NearCast.Tools
             uploadLogsButton.Click += delegate { StartOperation("upload-logs"); };
             releasesGrid.SelectionChanged += ReleasesGridSelectionChanged;
             worker.DoWork += WorkerDoWork;
+            worker.ProgressChanged += WorkerProgressChanged;
             worker.RunWorkerCompleted += WorkerCompleted;
         }
 
@@ -666,6 +692,7 @@ namespace NearCast.Tools
             downloadDirectory.Enabled = enabled;
             browseDownloadButton.Enabled = enabled;
             forceCheck.Enabled = enabled;
+            useSystemProxyCheck.Enabled = enabled;
             downloadToolsButton.Enabled = enabled;
             downloadMsiButton.Enabled = enabled;
             installMsiButton.Enabled = enabled;
@@ -880,6 +907,7 @@ namespace NearCast.Tools
             request.ListLimit = Decimal.ToInt32(listLimit.Value);
             request.ReleaseFilter = Convert.ToString(releaseFilter.SelectedItem);
             request.Force = forceCheck.Checked;
+            request.UseSystemProxy = useSystemProxyCheck.Checked;
 
             if (versionMode.Checked && String.IsNullOrWhiteSpace(request.Version) &&
                 operation != "list" && operation != "run" && operation != "stop") {
@@ -940,7 +968,82 @@ namespace NearCast.Tools
 
         private void WorkerDoWork(object sender, DoWorkEventArgs e)
         {
-            e.Result = RunOperation((OperationRequest)e.Argument);
+            e.Result = RunOperation((OperationRequest)e.Argument, delegate(OperationProgress update) {
+                worker.ReportProgress(update.Percent, update);
+            });
+        }
+
+        private void WorkerProgressChanged(object sender, ProgressChangedEventArgs e)
+        {
+            OperationProgress update = e.UserState as OperationProgress;
+            if (update == null) {
+                return;
+            }
+
+            if (update.Type == "download-start") {
+                progress.MarqueeAnimationSpeed = update.TotalBytes > 0 ? 0 : 30;
+                progress.Style = update.TotalBytes > 0 ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
+                progress.Value = 0;
+                statusLabel.Text = "正在下载 NearCast MSI：0%";
+                SetProcessStage(installStage, ProcessStageState.Running, "正在下载 MSI");
+                return;
+            }
+            if (update.Type == "download-progress") {
+                if (update.TotalBytes > 0) {
+                    progress.MarqueeAnimationSpeed = 0;
+                    progress.Style = ProgressBarStyle.Continuous;
+                    progress.Value = Math.Max(0, Math.Min(100, update.Percent));
+                    statusLabel.Text = String.Format(
+                        "正在下载 NearCast MSI：{0}%（{1} / {2}）",
+                        progress.Value,
+                        FormatByteCount(update.ReceivedBytes),
+                        FormatByteCount(update.TotalBytes));
+                    SetProcessStage(installStage, ProcessStageState.Running,
+                        String.Format("正在下载 MSI：{0}%", progress.Value));
+                } else {
+                    statusLabel.Text = "正在下载 NearCast MSI：" + FormatByteCount(update.ReceivedBytes);
+                }
+                return;
+            }
+            if (update.Type == "download-reused") {
+                progress.MarqueeAnimationSpeed = 0;
+                progress.Style = ProgressBarStyle.Continuous;
+                progress.Value = 100;
+                statusLabel.Text = "NearCast MSI 已下载完成，正在校验...";
+                SetProcessStage(installStage, ProcessStageState.Running, "MSI 已下载完成，正在校验");
+                AppendLog("本地 MSI 已下载完成，直接复用：" + update.Path);
+                return;
+            }
+            if (update.Type == "download-complete") {
+                progress.MarqueeAnimationSpeed = 0;
+                progress.Style = ProgressBarStyle.Continuous;
+                progress.Value = 100;
+                statusLabel.Text = "NearCast MSI 下载完成，正在校验...";
+                SetProcessStage(installStage, ProcessStageState.Running, "MSI 下载完成，正在校验");
+                AppendLog("NearCast MSI 下载完成：" + update.Path);
+                return;
+            }
+            if (update.Type == "download-ready") {
+                progress.MarqueeAnimationSpeed = 0;
+                progress.Style = ProgressBarStyle.Continuous;
+                progress.Value = 100;
+                statusLabel.Text = update.Reused
+                    ? "已下载的 MSI 校验通过，正在安装..."
+                    : "MSI 下载和校验完成，正在安装...";
+                SetProcessStage(installStage, ProcessStageState.Running,
+                    update.Reused ? "已下载的 MSI 校验通过，正在安装" : "MSI 下载和校验完成，正在安装");
+            }
+        }
+
+        private static string FormatByteCount(long bytes)
+        {
+            if (bytes < 1024) {
+                return bytes.ToString(CultureInfo.InvariantCulture) + " B";
+            }
+            if (bytes < 1024L * 1024L) {
+                return (bytes / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB";
+            }
+            return (bytes / (1024.0 * 1024.0)).ToString("0.0", CultureInfo.InvariantCulture) + " MB";
         }
 
         private void WorkerCompleted(object sender, RunWorkerCompletedEventArgs e)
@@ -991,7 +1094,11 @@ namespace NearCast.Tools
                     Dictionary<string, object> root = ParseJsonObject(result.JsonOutput);
                     UpdateProcessStagesFromResult(result, true);
                     string version = GetString(root, "version");
+                    bool reusedDownload = GetBoolean(root, "downloadSkipped");
                     AppendOutput(result.StandardOutput);
+                    if (reusedDownload) {
+                        AppendLog("检测到 MSI 已下载完成且校验正确，本次安装直接复用本地文件。");
+                    }
                     AppendLog(result.Operation == "msi-install-run"
                         ? "NearCast " + version + " 安装成功并已启动。"
                         : "NearCast " + version + " 安装成功。" );
@@ -1000,7 +1107,8 @@ namespace NearCast.Tools
                     statusLabel.Text = result.Operation == "msi-install-run" ? "安装并启动完成" : "安装完成";
                     MessageBox.Show(
                         this,
-                        result.Operation == "msi-install-run" ? "NearCast 安装成功并已启动。" : "NearCast 安装成功。",
+                        (reusedDownload ? "检测到 MSI 已下载完成且校验正确，本次直接复用。\r\n\r\n" : String.Empty) +
+                            (result.Operation == "msi-install-run" ? "NearCast 安装成功并已启动。" : "NearCast 安装成功。"),
                         "NearCast 安装完成",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
@@ -1282,12 +1390,17 @@ namespace NearCast.Tools
 
         internal static ScriptResult RunOperation(OperationRequest request)
         {
+            return RunOperation(request, null);
+        }
+
+        private static ScriptResult RunOperation(OperationRequest request, Action<OperationProgress> progressCallback)
+        {
             if (request.Operation == "list" || request.Operation == "script-tools") {
                 return RunDownloader(request);
             }
             if (request.Operation == "msi-download" || request.Operation == "msi-install" ||
                 request.Operation == "msi-install-run") {
-                ScriptResult install = RunInstaller(request);
+                ScriptResult install = RunInstaller(request, progressCallback);
                 if (install.ExitCode != 0 || request.Operation != "msi-install-run") {
                     return install;
                 }
@@ -1331,6 +1444,9 @@ namespace NearCast.Tools
                 }
                 arguments.Add("-ReleaseFilter");
                 arguments.Add(String.IsNullOrWhiteSpace(request.ReleaseFilter) ? "all" : request.ReleaseFilter);
+                if (!request.UseSystemProxy) {
+                    arguments.Add("-NoSystemProxy");
+                }
                 if (request.Force && request.Operation != "list") {
                     arguments.Add("-Force");
                 }
@@ -1344,7 +1460,7 @@ namespace NearCast.Tools
             }
         }
 
-        private static ScriptResult RunInstaller(OperationRequest request)
+        private static ScriptResult RunInstaller(OperationRequest request, Action<OperationProgress> progressCallback)
         {
             string root = CreateOperationDirectory();
             try {
@@ -1364,6 +1480,9 @@ namespace NearCast.Tools
                 }
                 arguments.Add("-ReleaseFilter");
                 arguments.Add(String.IsNullOrWhiteSpace(request.ReleaseFilter) ? "all" : request.ReleaseFilter);
+                if (!request.UseSystemProxy) {
+                    arguments.Add("-NoSystemProxy");
+                }
                 if (request.Force) {
                     arguments.Add("-ForceDownload");
                 }
@@ -1378,7 +1497,8 @@ namespace NearCast.Tools
                 arguments.Add(Path.Combine(root, "nearcast-gui-" + request.Operation + ".result.json"));
                 arguments.Add("-JsonOnly");
                 arguments.Add("-NoProgress");
-                ScriptResult result = RunPowerShell(arguments, request.Operation);
+                arguments.Add("-ProgressEvents");
+                ScriptResult result = RunPowerShell(arguments, request.Operation, progressCallback);
                 result.JsonOutput = result.StandardOutput;
                 result.StandardOutput = String.Empty;
                 return result;
@@ -1467,6 +1587,14 @@ namespace NearCast.Tools
 
         private static ScriptResult RunPowerShell(List<string> arguments, string operation)
         {
+            return RunPowerShell(arguments, operation, null);
+        }
+
+        private static ScriptResult RunPowerShell(
+            List<string> arguments,
+            string operation,
+            Action<OperationProgress> progressCallback)
+        {
             ProcessStartInfo start = new ProcessStartInfo();
             start.FileName = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.System),
@@ -1481,10 +1609,18 @@ namespace NearCast.Tools
             start.StandardOutputEncoding = Encoding.UTF8;
             start.StandardErrorEncoding = Encoding.UTF8;
             start.EnvironmentVariables["NEARCAST_SCRIPT_TOOLS_GUI_UTF8"] = "1";
-            return ExecuteProcess(start, operation);
+            return ExecuteProcess(start, operation, progressCallback);
         }
 
         private static ScriptResult ExecuteProcess(ProcessStartInfo start, string operation)
+        {
+            return ExecuteProcess(start, operation, null);
+        }
+
+        private static ScriptResult ExecuteProcess(
+            ProcessStartInfo start,
+            string operation,
+            Action<OperationProgress> progressCallback)
         {
             StringBuilder stdout = new StringBuilder();
             StringBuilder stderr = new StringBuilder();
@@ -1500,7 +1636,14 @@ namespace NearCast.Tools
                 };
                 process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
                     if (e.Data != null) {
-                        lock (errorLock) { stderr.AppendLine(e.Data); }
+                        OperationProgress update;
+                        if (TryParseProgressEvent(e.Data, out update)) {
+                            if (progressCallback != null) {
+                                progressCallback(update);
+                            }
+                        } else {
+                            lock (errorLock) { stderr.AppendLine(e.Data); }
+                        }
                     }
                 };
                 process.Start();
@@ -1516,6 +1659,66 @@ namespace NearCast.Tools
                     JsonOutput = String.Empty
                 };
             }
+        }
+
+        internal static bool TryParseProgressEvent(string line, out OperationProgress update)
+        {
+            update = null;
+            if (String.IsNullOrWhiteSpace(line) ||
+                !line.StartsWith(ProgressEventPrefix, StringComparison.Ordinal)) {
+                return false;
+            }
+
+            try {
+                Dictionary<string, object> value = ParseJsonObject(line.Substring(ProgressEventPrefix.Length));
+                OperationProgress parsed = new OperationProgress();
+                parsed.Type = GetString(value, "type");
+                parsed.Path = GetString(value, "path");
+                parsed.Percent = GetInteger(value, "percent");
+                parsed.ReceivedBytes = GetLong(value, "receivedBytes");
+                parsed.TotalBytes = GetLong(value, "totalBytes");
+                parsed.Reused = GetBoolean(value, "reused");
+                if (String.IsNullOrWhiteSpace(parsed.Type)) {
+                    return false;
+                }
+                update = parsed;
+                return true;
+            } catch {
+                return false;
+            }
+        }
+
+        internal static bool DownloadProgressProtocolIsValid()
+        {
+            OperationProgress update;
+            bool progressValid = TryParseProgressEvent(
+                ProgressEventPrefix + "{\"type\":\"download-progress\",\"path\":\"C:\\\\NearCast.msi\",\"percent\":42,\"receivedBytes\":44040192,\"totalBytes\":104857600}",
+                out update);
+            return progressValid &&
+                update != null &&
+                update.Type == "download-progress" &&
+                update.Path == "C:\\NearCast.msi" &&
+                update.Percent == 42 &&
+                update.ReceivedBytes == 44040192L &&
+                update.TotalBytes == 104857600L &&
+                !TryParseProgressEvent("ordinary error output", out update) &&
+                !TryParseProgressEvent(ProgressEventPrefix + "not-json", out update);
+        }
+
+        private static int GetInteger(Dictionary<string, object> value, string key)
+        {
+            object item;
+            int parsed;
+            return value.TryGetValue(key, out item) && item != null &&
+                Int32.TryParse(Convert.ToString(item, CultureInfo.InvariantCulture), out parsed) ? parsed : 0;
+        }
+
+        private static long GetLong(Dictionary<string, object> value, string key)
+        {
+            object item;
+            long parsed;
+            return value.TryGetValue(key, out item) && item != null &&
+                Int64.TryParse(Convert.ToString(item, CultureInfo.InvariantCulture), out parsed) ? parsed : 0;
         }
 
         private static string CreateOperationDirectory()
@@ -1738,8 +1941,10 @@ namespace NearCast.Tools
         internal static bool EmbeddedResourcesAreValid()
         {
             return ResourceContains(DownloadScriptResource, "Get-AvailableNearCastReleases") &&
+                ResourceContains(DownloadScriptResource, "NoSystemProxy") &&
                 ResourceContains(DownloadScriptResource, "Save-ScriptToolsRelease") &&
                 ResourceContains(InstallScriptResource, "DownloadOnly") &&
+                ResourceContains(InstallScriptResource, "NoSystemProxy") &&
                 ResourceContains(InstallScriptResource, "Invoke-NearCastMsiInstall") &&
                 ResourceContains(InstallScriptResource, "Invoke-NearCastInstalledPrerequisites") &&
                 ResourceContains(InstallPrerequisitesResource, "Install-NearCastVcRuntimePrerequisite") &&
@@ -1864,7 +2069,8 @@ namespace NearCast.Tools
 
                 File.Delete(versionPath);
                 InstalledVersionInfo fallback = DetectInstalledVersion(Assembly.GetExecutingAssembly().Location);
-                if (!fallback.Installed || fallback.Version != "1.2.0.0" || fallback.Source != "nearcast.exe") {
+                string expectedVersion = Assembly.GetExecutingAssembly().GetName().Version.ToString();
+                if (!fallback.Installed || fallback.Version != expectedVersion || fallback.Source != "nearcast.exe") {
                     return 92;
                 }
 
@@ -1915,6 +2121,13 @@ namespace NearCast.Tools
                 browseNearCastButton.Right == refreshInstalledVersionButton.Right &&
                 browseNearCastButton.Right == feedbackMessage.Right &&
                 !feedbackMessage.Multiline;
+        }
+
+        internal bool SystemProxyOptionIsValid()
+        {
+            return useSystemProxyCheck.Checked &&
+                useSystemProxyCheck.Text == "使用系统代理" &&
+                useSystemProxyCheck.Enabled;
         }
     }
 
@@ -1969,6 +2182,9 @@ namespace NearCast.Tools
             if (args.Length == 1 && String.Equals(args[0], "--self-test-running-status", StringComparison.OrdinalIgnoreCase)) {
                 return DownloaderForm.RunRunningProcessDetectionSelfTest();
             }
+            if (args.Length == 1 && String.Equals(args[0], "--self-test-download-progress", StringComparison.OrdinalIgnoreCase)) {
+                return DownloaderForm.DownloadProgressProtocolIsValid() ? 0 : 8;
+            }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -1976,7 +2192,8 @@ namespace NearCast.Tools
                 using (DownloaderForm testForm = new DownloaderForm()) {
                     return testForm.VersionSelectionBindingIsValid() &&
                         testForm.RunningStatusViewIsValid() &&
-                        testForm.CompactButtonAlignmentIsValid() ? 0 : 5;
+                        testForm.CompactButtonAlignmentIsValid() &&
+                        testForm.SystemProxyOptionIsValid() ? 0 : 5;
                 }
             }
             if (args.Length == 2 && String.Equals(args[0], "--render-preview", StringComparison.OrdinalIgnoreCase)) {

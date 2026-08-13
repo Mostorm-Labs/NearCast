@@ -48,7 +48,8 @@ param(
 
     [switch]$Force,
     [switch]$JsonOnly,
-    [switch]$NoProgress
+    [switch]$NoProgress,
+    [switch]$NoSystemProxy
 )
 
 $ErrorActionPreference = "Stop"
@@ -59,6 +60,9 @@ try {
     [Net.ServicePointManager]::SecurityProtocol =
         [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {
+}
+if ($NoSystemProxy) {
+    [System.Net.WebRequest]::DefaultWebProxy = $null
 }
 
 function Write-ProgressLine {

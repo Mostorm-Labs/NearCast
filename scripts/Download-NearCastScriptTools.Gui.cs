@@ -160,8 +160,8 @@ namespace NearCast.Tools
             root.ColumnCount = 1;
             root.RowCount = 5;
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 43F));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 57F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 32F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 68F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(root);
@@ -225,7 +225,8 @@ namespace NearCast.Tools
             onlineGrid.Controls.Add(limitPanel, 4, 0);
 
             queryButton.Text = "查询线上版本";
-            queryButton.AutoSize = true;
+            queryButton.AutoSize = false;
+            queryButton.Size = new Size(106, 27);
             queryButton.Padding = new Padding(6, 2, 6, 2);
             onlineGrid.Controls.Add(queryButton, 5, 0);
 
@@ -234,7 +235,8 @@ namespace NearCast.Tools
             onlineGrid.Controls.Add(downloadDirectory, 1, 1);
             onlineGrid.SetColumnSpan(downloadDirectory, 4);
             browseDownloadButton.Text = "浏览...";
-            browseDownloadButton.AutoSize = true;
+            browseDownloadButton.AutoSize = false;
+            browseDownloadButton.Size = new Size(106, 27);
             onlineGrid.Controls.Add(browseDownloadButton, 5, 1);
 
             forceCheck.Text = "文件不一致时强制重新下载";
@@ -249,7 +251,13 @@ namespace NearCast.Tools
             onlineActions.FlowDirection = FlowDirection.RightToLeft;
             onlineActions.Anchor = AnchorStyles.Right;
             ConfigureActionButton(installRunButton, "安装并运行");
+            installRunButton.AutoSize = false;
+            installRunButton.Size = new Size(106, 27);
+            installRunButton.Margin = Padding.Empty;
             ConfigureActionButton(installMsiButton, "安装 MSI");
+            installMsiButton.AutoSize = false;
+            installMsiButton.Size = new Size(82, 27);
+            installMsiButton.Margin = new Padding(3, 0, 3, 0);
             ConfigureActionButton(downloadMsiButton, "下载 MSI");
             ConfigureActionButton(downloadToolsButton, "下载 script-tools");
             ConfigureActionButton(openFolderButton, "打开下载目录");
@@ -314,7 +322,10 @@ namespace NearCast.Tools
             localGrid.Controls.Add(nearCastTarget, 1, 0);
             localGrid.SetColumnSpan(nearCastTarget, 3);
             browseNearCastButton.Text = "选择 nearcast.exe...";
-            browseNearCastButton.AutoSize = true;
+            ConfigureCompactActionButton(browseNearCastButton, "选择 nearcast.exe...");
+            browseNearCastButton.AutoSize = false;
+            browseNearCastButton.Width = 128;
+            browseNearCastButton.Margin = new Padding(3, 0, 3, 0);
             localGrid.Controls.Add(browseNearCastButton, 4, 0);
 
             localGrid.Controls.Add(NewLabel("当前已安装版本："), 0, 1);
@@ -325,30 +336,40 @@ namespace NearCast.Tools
             installedVersionText.Text = "尚未检测";
             localGrid.Controls.Add(installedVersionText, 1, 1);
             localGrid.SetColumnSpan(installedVersionText, 3);
-            ConfigureActionButton(refreshInstalledVersionButton, "刷新已安装版本");
+            ConfigureCompactActionButton(refreshInstalledVersionButton, "刷新已安装版本");
+            refreshInstalledVersionButton.AutoSize = false;
+            refreshInstalledVersionButton.Width = 128;
+            refreshInstalledVersionButton.Margin = new Padding(3, 0, 3, 0);
             localGrid.Controls.Add(refreshInstalledVersionButton, 4, 1);
 
             localGrid.Controls.Add(NewLabel("启动参数："), 0, 2);
             runArguments.Dock = DockStyle.Fill;
             localGrid.Controls.Add(runArguments, 1, 2);
             localGrid.SetColumnSpan(runArguments, 2);
-            ConfigureActionButton(runNearCastButton, "运行 NearCast");
-            ConfigureActionButton(stopNearCastButton, "停止 NearCast");
-            localGrid.Controls.Add(runNearCastButton, 3, 2);
-            localGrid.Controls.Add(stopNearCastButton, 4, 2);
+            ConfigureCompactActionButton(runNearCastButton, "运行 NearCast");
+            ConfigureCompactActionButton(stopNearCastButton, "停止 NearCast");
+            FlowLayoutPanel runActions = new FlowLayoutPanel();
+            runActions.AutoSize = true;
+            runActions.WrapContents = false;
+            runActions.Anchor = AnchorStyles.Right;
+            runActions.Margin = new Padding(0, 0, 3, 0);
+            runActions.Controls.Add(runNearCastButton);
+            runActions.Controls.Add(stopNearCastButton);
+            localGrid.Controls.Add(runActions, 3, 2);
+            localGrid.SetColumnSpan(runActions, 2);
 
             localGrid.Controls.Add(NewLabel("反馈邮箱："), 0, 3);
             feedbackEmail.Dock = DockStyle.Fill;
             localGrid.Controls.Add(feedbackEmail, 1, 3);
             localGrid.SetColumnSpan(feedbackEmail, 3);
-            ConfigureActionButton(uploadLogsButton, "上传 NearCast 日志");
+            ConfigureCompactActionButton(uploadLogsButton, "上传 NearCast 日志");
+            uploadLogsButton.Margin = new Padding(3, 0, 3, 0);
             localGrid.Controls.Add(uploadLogsButton, 4, 3);
 
             localGrid.Controls.Add(NewLabel("反馈内容："), 0, 4);
             feedbackMessage.Dock = DockStyle.Fill;
-            feedbackMessage.Multiline = true;
-            feedbackMessage.Height = 42;
-            feedbackMessage.ScrollBars = ScrollBars.Vertical;
+            feedbackMessage.Multiline = false;
+            feedbackMessage.ScrollBars = ScrollBars.None;
             localGrid.Controls.Add(feedbackMessage, 1, 4);
             localGrid.SetColumnSpan(feedbackMessage, 4);
 
@@ -456,6 +477,16 @@ namespace NearCast.Tools
             button.Text = text;
             button.AutoSize = true;
             button.Padding = new Padding(7, 2, 7, 2);
+        }
+
+        private static void ConfigureCompactActionButton(Button button, string text)
+        {
+            button.Text = text;
+            button.AutoSize = true;
+            button.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            button.Padding = new Padding(5, 0, 5, 0);
+            button.Margin = new Padding(3, 0, 0, 0);
+            button.MinimumSize = new Size(0, 23);
         }
 
         private static ProcessStageRow AddProcessStage(TableLayoutPanel grid, int row, string title)
@@ -1869,6 +1900,22 @@ namespace NearCast.Tools
                 !String.IsNullOrWhiteSpace(runningPathsText.Text) &&
                 refreshRunningStatusButton.Text == "刷新";
         }
+
+        internal bool CompactButtonAlignmentIsValid()
+        {
+            return queryButton.Width == browseDownloadButton.Width &&
+                queryButton.Width == installRunButton.Width &&
+                queryButton.Height == browseDownloadButton.Height &&
+                queryButton.Height == installRunButton.Height &&
+                installMsiButton.Height == installRunButton.Height &&
+                installMsiButton.Top == installRunButton.Top &&
+                installMsiButton.Bottom == installRunButton.Bottom &&
+                installMsiButton.Text == "安装 MSI" &&
+                browseNearCastButton.Width == refreshInstalledVersionButton.Width &&
+                browseNearCastButton.Right == refreshInstalledVersionButton.Right &&
+                browseNearCastButton.Right == feedbackMessage.Right &&
+                !feedbackMessage.Multiline;
+        }
     }
 
     internal static class Program
@@ -1927,7 +1974,9 @@ namespace NearCast.Tools
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 1 && String.Equals(args[0], "--self-test-ui", StringComparison.OrdinalIgnoreCase)) {
                 using (DownloaderForm testForm = new DownloaderForm()) {
-                    return testForm.VersionSelectionBindingIsValid() && testForm.RunningStatusViewIsValid() ? 0 : 5;
+                    return testForm.VersionSelectionBindingIsValid() &&
+                        testForm.RunningStatusViewIsValid() &&
+                        testForm.CompactButtonAlignmentIsValid() ? 0 : 5;
                 }
             }
             if (args.Length == 2 && String.Equals(args[0], "--render-preview", StringComparison.OrdinalIgnoreCase)) {

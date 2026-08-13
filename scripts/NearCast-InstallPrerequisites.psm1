@@ -128,12 +128,12 @@ function Get-NearCastProcessExitCode {
 
 function Write-NearCastPrerequisiteProgress {
     param(
-        [scriptblock]$ProgressAction,
+        [scriptblock]$StatusCallback,
         [string]$Message
     )
 
-    if ($null -ne $ProgressAction) {
-        & $ProgressAction $Message
+    if ($null -ne $StatusCallback) {
+        & $StatusCallback $Message
     }
 }
 
@@ -148,7 +148,7 @@ function Install-NearCastVcRuntimePrerequisite {
         [scriptblock]$ProcessRunner,
         [scriptblock]$SleepAction,
         [scriptblock]$FileExists,
-        [scriptblock]$ProgressAction
+        [scriptblock]$StatusCallback
     )
 
     if ($null -eq $StateProvider) {
@@ -196,7 +196,7 @@ function Install-NearCastVcRuntimePrerequisite {
     $maximumAttempts = 1 + $RetryDelaysSeconds.Count
     for ($attempt = 1; $attempt -le $maximumAttempts; ++$attempt) {
         Write-NearCastPrerequisiteProgress `
-            -ProgressAction $ProgressAction `
+            -StatusCallback $StatusCallback `
             -Message ("Installing VC Runtime (attempt {0}/{1})." -f $attempt, $maximumAttempts)
         $started = Get-Date
         try {
@@ -241,7 +241,7 @@ function Install-NearCastVcRuntimePrerequisite {
         if ($attempt -lt $maximumAttempts) {
             $delay = [int]$RetryDelaysSeconds[$attempt - 1]
             Write-NearCastPrerequisiteProgress `
-                -ProgressAction $ProgressAction `
+                -StatusCallback $StatusCallback `
                 -Message "Another Windows installation is running; retrying VC Runtime in $delay seconds."
             & $SleepAction $delay
         }
@@ -260,7 +260,7 @@ function Test-NearCastGStreamerPrerequisite {
         [string]$RegistryPath = '',
         [scriptblock]$ProcessRunner,
         [scriptblock]$CacheRemover,
-        [scriptblock]$ProgressAction
+        [scriptblock]$StatusCallback
     )
 
     if ($null -eq $ProcessRunner) {
@@ -334,7 +334,7 @@ function Test-NearCastGStreamerPrerequisite {
 
         for ($probe = 1; $probe -le 2; ++$probe) {
             Write-NearCastPrerequisiteProgress `
-                -ProgressAction $ProgressAction `
+                -StatusCallback $StatusCallback `
                 -Message ("Checking GStreamer D3D11 plugin (attempt {0}/2)." -f $probe)
             $started = Get-Date
             try {
@@ -364,7 +364,7 @@ function Test-NearCastGStreamerPrerequisite {
             if ($probe -eq 1) {
                 $cacheRefreshAttempted = $true
                 Write-NearCastPrerequisiteProgress `
-                    -ProgressAction $ProgressAction `
+                    -StatusCallback $StatusCallback `
                     -Message 'Refreshing the NearCast GStreamer registry before retrying.'
                 & $CacheRemover $RegistryPath
             }
@@ -403,12 +403,12 @@ function Invoke-NearCastInstalledPrerequisites {
         [scriptblock]$GStreamerProcessRunner,
         [scriptblock]$GStreamerCacheRemover,
         [string]$GStreamerRegistryPath = '',
-        [scriptblock]$ProgressAction
+        [scriptblock]$StatusCallback
     )
 
     $vcParameters = @{
         InstallDir = $InstallDir
-        ProgressAction = $ProgressAction
+        StatusCallback = $StatusCallback
     }
     if ($null -ne $VcStateProvider) { $vcParameters.StateProvider = $VcStateProvider }
     if ($null -ne $VcProcessRunner) { $vcParameters.ProcessRunner = $VcProcessRunner }
@@ -431,7 +431,7 @@ function Invoke-NearCastInstalledPrerequisites {
     $gstreamerParameters = @{
         InstallDir = $InstallDir
         RegistryPath = $GStreamerRegistryPath
-        ProgressAction = $ProgressAction
+        StatusCallback = $StatusCallback
     }
     if ($null -ne $GStreamerProcessRunner) { $gstreamerParameters.ProcessRunner = $GStreamerProcessRunner }
     if ($null -ne $GStreamerCacheRemover) { $gstreamerParameters.CacheRemover = $GStreamerCacheRemover }

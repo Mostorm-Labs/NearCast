@@ -1668,7 +1668,7 @@ function Invoke-NearCastMsiInstall {
         try {
             $prerequisites = Invoke-NearCastInstalledPrerequisites `
                 -InstallDir $ResolvedInstallDir `
-                -ProgressAction { param($Message) Write-ProgressLine $Message }
+                -StatusCallback { param($Message) Write-ProgressLine $Message }
             $installResult.dependenciesReady = [bool]$prerequisites.dependenciesReady
             $installResult.vcRuntime = $prerequisites.vcRuntime
             $installResult.gstreamer = $prerequisites.gstreamer

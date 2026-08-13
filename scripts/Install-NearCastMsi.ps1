@@ -865,7 +865,7 @@ if ($msiSucceeded -and $script:PrerequisiteModuleAvailable) {
     try {
         $prerequisites = Invoke-NearCastInstalledPrerequisites `
             -InstallDir $script:ResolvedInstallDir `
-            -ProgressAction { param($Message) Write-ProgressLine $Message }
+            -StatusCallback { param($Message) Write-ProgressLine $Message }
         $result.dependenciesReady = [bool]$prerequisites.dependenciesReady
         $result.vcRuntime = $prerequisites.vcRuntime
         $result.gstreamer = $prerequisites.gstreamer

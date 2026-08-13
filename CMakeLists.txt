@@ -1000,6 +1000,15 @@ target_link_libraries(AirPlayEventPayloadTest PRIVATE
 )
 add_test(NAME AirPlayEventPayloadTest COMMAND AirPlayEventPayloadTest)
 
+add_executable(AirPlayAuthArgumentsTest
+    tests/airplay_auth_arguments_test.cpp
+)
+target_compile_features(AirPlayAuthArgumentsTest PRIVATE cxx_std_17)
+target_include_directories(AirPlayAuthArgumentsTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME AirPlayAuthArgumentsTest COMMAND AirPlayAuthArgumentsTest)
+
 add_executable(AudioTimelineTest
     tests/audio_timeline_test.cpp
 )

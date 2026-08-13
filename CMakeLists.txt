@@ -885,6 +885,13 @@ add_test(
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/verify_axent_hid_boundary.cmake
 )
 
+add_test(
+    NAME UxPlayReleaseNonceGenerationTest
+    COMMAND ${CMAKE_COMMAND}
+        -DNEARCAST_REPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/verify_uxplay_release_nonce.cmake
+)
+
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     add_executable(AxentBuildProofTest
         tests/axent_build_proof_test.cpp
@@ -992,6 +999,15 @@ target_link_libraries(AirPlayEventPayloadTest PRIVATE
     axent::control_contract
 )
 add_test(NAME AirPlayEventPayloadTest COMMAND AirPlayEventPayloadTest)
+
+add_executable(AirPlayAuthArgumentsTest
+    tests/airplay_auth_arguments_test.cpp
+)
+target_compile_features(AirPlayAuthArgumentsTest PRIVATE cxx_std_17)
+target_include_directories(AirPlayAuthArgumentsTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME AirPlayAuthArgumentsTest COMMAND AirPlayAuthArgumentsTest)
 
 add_executable(AudioTimelineTest
     tests/audio_timeline_test.cpp

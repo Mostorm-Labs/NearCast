@@ -16,6 +16,8 @@ param(
     [switch]$Elevate,
     [switch]$JsonOnly,
     [switch]$NoProgress,
+    [switch]$ProgressEvents,
+    [switch]$NoSystemProxy,
     [switch]$ForceDownload,
     [switch]$DownloadOnly,
     [switch]$List,
@@ -62,6 +64,9 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {
 }
+if ($NoSystemProxy) {
+    [System.Net.WebRequest]::DefaultWebProxy = $null
+}
 
 function Join-ProcessArguments {
     param([string[]]$Arguments)
@@ -99,6 +104,23 @@ function Write-ProgressLine {
     if (-not $script:QuietProgress) {
         Write-Host ("[{0}] {1}" -f (Get-Date).ToString("HH:mm:ss"), $Message)
     }
+}
+
+function Write-GuiProgressEvent {
+    param(
+        [string]$Type,
+        [hashtable]$Data = @{}
+    )
+
+    if (-not $ProgressEvents) {
+        return
+    }
+
+    $eventData = [ordered]@{ type = $Type }
+    foreach ($key in $Data.Keys) {
+        $eventData[$key] = $Data[$key]
+    }
+    [Console]::Error.WriteLine('__NEARCAST_PROGRESS__' + ($eventData | ConvertTo-Json -Compress -Depth 4))
 }
 
 function ConvertTo-JsonText {
@@ -849,21 +871,87 @@ function Invoke-FileDownload {
     param(
         [string]$Uri,
         [string]$OutFile,
-        [hashtable]$Headers = @{}
+        [hashtable]$Headers = @{},
+        [switch]$ReportProgress
     )
 
-    $params = @{
-        Uri = $Uri
-        OutFile = $OutFile
-        ErrorAction = "Stop"
+    if (-not $ReportProgress -or -not $ProgressEvents) {
+        $params = @{
+            Uri = $Uri
+            OutFile = $OutFile
+            ErrorAction = "Stop"
+        }
+        if ($Headers.Count -gt 0) {
+            $params["Headers"] = $Headers
+        }
+        if ($PSVersionTable.PSVersion.Major -lt 6) {
+            $params.UseBasicParsing = $true
+        }
+        Invoke-WebRequest @params
+        return
     }
-    if ($Headers.Count -gt 0) {
-        $params["Headers"] = $Headers
+
+    $partialPath = "$OutFile.nearcast-download"
+    Remove-Item -LiteralPath $partialPath -Force -ErrorAction SilentlyContinue
+    $client = New-Object System.Net.WebClient
+    if ($NoSystemProxy) {
+        $client.Proxy = $null
     }
-    if ($PSVersionTable.PSVersion.Major -lt 6) {
-        $params.UseBasicParsing = $true
+    foreach ($key in $Headers.Keys) {
+        $client.Headers[[string]$key] = [string]$Headers[$key]
     }
-    Invoke-WebRequest @params
+
+    $responseStream = $null
+    $output = $null
+    try {
+        $responseStream = $client.OpenRead($Uri)
+        $totalBytes = [int64]$client.ResponseHeaders['Content-Length']
+        Write-GuiProgressEvent -Type 'download-start' -Data @{
+            path = $OutFile
+            totalBytes = $totalBytes
+        }
+
+        $output = New-Object System.IO.FileStream(
+            $partialPath,
+            [System.IO.FileMode]::Create,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None)
+        $buffer = New-Object byte[] (1024 * 1024)
+        $receivedBytes = [int64]0
+        $lastPercent = -1
+        while (($read = $responseStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $output.Write($buffer, 0, $read)
+            $receivedBytes += $read
+            $percent = if ($totalBytes -gt 0) {
+                [Math]::Min(100, [int][Math]::Floor(($receivedBytes * 100.0) / $totalBytes))
+            } else {
+                0
+            }
+            if ($percent -ne $lastPercent) {
+                Write-GuiProgressEvent -Type 'download-progress' -Data @{
+                    path = $OutFile
+                    percent = $percent
+                    receivedBytes = $receivedBytes
+                    totalBytes = $totalBytes
+                }
+                $lastPercent = $percent
+            }
+        }
+        $output.Flush()
+        $output.Dispose()
+        $output = $null
+        Move-Item -LiteralPath $partialPath -Destination $OutFile -Force
+        Write-GuiProgressEvent -Type 'download-complete' -Data @{
+            path = $OutFile
+            receivedBytes = $receivedBytes
+            totalBytes = $totalBytes
+        }
+    } finally {
+        if ($null -ne $output) { $output.Dispose() }
+        if ($null -ne $responseStream) { $responseStream.Dispose() }
+        $client.Dispose()
+        Remove-Item -LiteralPath $partialPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Read-ExpectedSha256 {
@@ -933,9 +1021,10 @@ function Save-PackageFiles {
 
     if ($skipped) {
         Write-ProgressLine "Installer package already exists, skipping download: $($paths.msiPath)"
+        Write-GuiProgressEvent -Type 'download-reused' -Data @{ path = $paths.msiPath }
     } else {
         Write-ProgressLine "Downloading MSI from $($Package.msiUrl)"
-        Invoke-FileDownload -Uri $Package.msiUrl -OutFile $paths.msiPath -Headers $Headers
+        Invoke-FileDownload -Uri $Package.msiUrl -OutFile $paths.msiPath -Headers $Headers -ReportProgress
         Write-ProgressLine "Downloading SHA256 from $($Package.sha256Url)"
         Invoke-FileDownload -Uri $Package.sha256Url -OutFile $paths.sha256Path -Headers $Headers
     }
@@ -1537,6 +1626,9 @@ function Invoke-ElevatedSelf {
     if ($NoProgress) {
         $scriptInvocation += "-NoProgress"
     }
+    if ($NoSystemProxy) {
+        $scriptInvocation += "-NoSystemProxy"
+    }
 
     $commands = @(
         '$ErrorActionPreference = ''Stop''',
@@ -1819,6 +1911,10 @@ try {
         Complete-Result -Result $result -Reason "Sha256Mismatch" -ErrorMessage "Downloaded MSI SHA256 does not match $sha256Path." -ExitCode 4
     }
     Write-ProgressLine "SHA256 validation passed."
+    Write-GuiProgressEvent -Type 'download-ready' -Data @{
+        path = $msiPath
+        reused = [bool]$result.downloadSkipped
+    }
 
     if ($DownloadOnly) {
         $result.success = $true

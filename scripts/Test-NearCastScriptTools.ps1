@@ -23,6 +23,22 @@ $latestInstaller = Get-Command (Join-Path $scriptDir 'Install-LatestNearCast.ps1
 if (-not $latestInstaller.Parameters.ContainsKey('ResultPath')) {
     throw 'Install-LatestNearCast.ps1 must accept ResultPath for InstallRun result propagation.'
 }
+if (-not $latestInstaller.Parameters.ContainsKey('ProgressEvents')) {
+    throw 'Install-LatestNearCast.ps1 must expose the GUI progress event channel.'
+}
+if (-not $latestInstaller.Parameters.ContainsKey('NoSystemProxy')) {
+    throw 'Install-LatestNearCast.ps1 must expose the optional system-proxy bypass.'
+}
+$toolsDownloader = Get-Command (Join-Path $scriptDir 'Download-NearCastScriptTools.ps1')
+if (-not $toolsDownloader.Parameters.ContainsKey('NoSystemProxy')) {
+    throw 'Download-NearCastScriptTools.ps1 must expose the optional system-proxy bypass.'
+}
+$latestInstallerText = Get-Content -LiteralPath (Join-Path $scriptDir 'Install-LatestNearCast.ps1') -Raw
+foreach ($needle in @('__NEARCAST_PROGRESS__', 'download-progress', 'download-reused', 'download-ready')) {
+    if ($latestInstallerText.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
+        throw "Install-LatestNearCast.ps1 is missing progress protocol behavior: $needle"
+    }
+}
 
 $prerequisiteModule = Join-Path $scriptDir 'NearCast-InstallPrerequisites.psm1'
 if (-not (Test-Path -LiteralPath $prerequisiteModule -PathType Leaf)) {
@@ -281,6 +297,15 @@ $runningStatusTest = Start-Process `
     -PassThru
 if ($runningStatusTest.ExitCode -ne 0) {
     throw "NearCast Tools Manager running-status self-test returned $($runningStatusTest.ExitCode)."
+}
+$downloadProgressTest = Start-Process `
+    -FilePath $toolsManager `
+    -ArgumentList '--self-test-download-progress' `
+    -WindowStyle Hidden `
+    -Wait `
+    -PassThru
+if ($downloadProgressTest.ExitCode -ne 0) {
+    throw "NearCast Tools Manager download-progress self-test returned $($downloadProgressTest.ExitCode)."
 }
 $pairingTool = Join-Path $repoRoot 'tools\windows\na20-nt10-tail-tool\outputs\NA20-NT10-Tail-Tool.exe'
 if (-not (Test-Path -LiteralPath $pairingTool -PathType Leaf)) {

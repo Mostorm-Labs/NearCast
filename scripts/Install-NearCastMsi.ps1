@@ -22,10 +22,18 @@ param(
 $ErrorActionPreference = "Stop"
 
 $prerequisiteModulePath = Join-Path $PSScriptRoot 'NearCast-InstallPrerequisites.psm1'
-if (-not (Test-Path -LiteralPath $prerequisiteModulePath -PathType Leaf)) {
-    throw "NearCast prerequisite module was not found: $prerequisiteModulePath"
+$script:PrerequisiteModuleAvailable = Test-Path -LiteralPath $prerequisiteModulePath -PathType Leaf
+$script:PrerequisiteMode = if ($script:PrerequisiteModuleAvailable) { 'InstalledDependencyGate' } else { 'LegacyStartupFallback' }
+if ($script:PrerequisiteModuleAvailable) {
+    try {
+        Import-Module $prerequisiteModulePath -Force -ErrorAction Stop
+        if ($null -eq (Get-Command Invoke-NearCastInstalledPrerequisites -ErrorAction SilentlyContinue)) {
+            throw 'Invoke-NearCastInstalledPrerequisites was not exported by the module.'
+        }
+    } catch {
+        throw "NearCast prerequisite module could not be loaded: $($_.Exception.Message)"
+    }
 }
-Import-Module $prerequisiteModulePath -Force
 
 function Join-ProcessArguments {
     param([string[]]$Arguments)
@@ -711,7 +719,11 @@ function New-BaseResult {
         preInstallDowngrade = $null
         msiexecExitCode = $null
         nearCastInstalled = $false
-        dependenciesReady = $false
+        dependenciesReady = $(if ($script:PrerequisiteModuleAvailable) { $false } else { $null })
+        dependencyCheckSkipped = $false
+        prerequisiteMode = $script:PrerequisiteMode
+        prerequisiteModuleAvailable = $script:PrerequisiteModuleAvailable
+        compatibilityWarning = ''
         vcRuntime = $null
         gstreamer = $null
         rebootRequired = $false
@@ -849,7 +861,7 @@ $msiSucceeded = ($exitCode -eq 0 -or $exitCode -eq 3010) -and $validation.versio
 $result.nearCastInstalled = $msiSucceeded
 $result.success = $msiSucceeded
 
-if ($msiSucceeded) {
+if ($msiSucceeded -and $script:PrerequisiteModuleAvailable) {
     try {
         $prerequisites = Invoke-NearCastInstalledPrerequisites `
             -InstallDir $script:ResolvedInstallDir `
@@ -869,6 +881,11 @@ if ($msiSucceeded) {
         $result.reason = 'NearCastInstalledDependencyFailed'
         $result.error = "NearCast is installed, but dependency installation or validation failed: $($_.Exception.Message)"
     }
+} elseif ($msiSucceeded) {
+    $result.dependenciesReady = $null
+    $result.dependencyCheckSkipped = $true
+    $result.compatibilityWarning = 'NearCast prerequisite module is unavailable; continuing the legacy install flow. NearCast will verify VC Runtime and GStreamer at first startup.'
+    Write-ProgressLine $result.compatibilityWarning
 }
 
 $finished = Get-Date

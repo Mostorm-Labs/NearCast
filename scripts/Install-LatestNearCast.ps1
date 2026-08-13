@@ -46,10 +46,18 @@ if ($env:NEARCAST_SCRIPT_TOOLS_GUI_UTF8 -eq "1") {
 }
 
 $prerequisiteModulePath = Join-Path $PSScriptRoot 'NearCast-InstallPrerequisites.psm1'
-if (-not (Test-Path -LiteralPath $prerequisiteModulePath -PathType Leaf)) {
-    throw "NearCast prerequisite module was not found: $prerequisiteModulePath"
+$script:PrerequisiteModuleAvailable = Test-Path -LiteralPath $prerequisiteModulePath -PathType Leaf
+$script:PrerequisiteMode = if ($script:PrerequisiteModuleAvailable) { 'InstalledDependencyGate' } else { 'LegacyStartupFallback' }
+if ($script:PrerequisiteModuleAvailable) {
+    try {
+        Import-Module $prerequisiteModulePath -Force -ErrorAction Stop
+        if ($null -eq (Get-Command Invoke-NearCastInstalledPrerequisites -ErrorAction SilentlyContinue)) {
+            throw 'Invoke-NearCastInstalledPrerequisites was not exported by the module.'
+        }
+    } catch {
+        throw "NearCast prerequisite module could not be loaded: $($_.Exception.Message)"
+    }
 }
-Import-Module $prerequisiteModulePath -Force
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {
@@ -178,7 +186,11 @@ function New-BaseResult {
         downloadSkipped = $false
         installResult = $null
         nearCastInstalled = $false
-        dependenciesReady = $false
+        dependenciesReady = $(if ($script:PrerequisiteModuleAvailable) { $false } else { $null })
+        dependencyCheckSkipped = $false
+        prerequisiteMode = $script:PrerequisiteMode
+        prerequisiteModuleAvailable = $script:PrerequisiteModuleAvailable
+        compatibilityWarning = ''
         vcRuntime = $null
         gstreamer = $null
         rebootRequired = $false
@@ -1470,7 +1482,11 @@ function New-InstallResult {
         preInstallDowngrade = $null
         msiexecExitCode = $null
         nearCastInstalled = $false
-        dependenciesReady = $false
+        dependenciesReady = $(if ($script:PrerequisiteModuleAvailable) { $false } else { $null })
+        dependencyCheckSkipped = $false
+        prerequisiteMode = $script:PrerequisiteMode
+        prerequisiteModuleAvailable = $script:PrerequisiteModuleAvailable
+        compatibilityWarning = ''
         vcRuntime = $null
         gstreamer = $null
         rebootRequired = $false
@@ -1648,7 +1664,7 @@ function Invoke-NearCastMsiInstall {
     $installResult.nearCastInstalled = $msiSucceeded
     $installResult.success = $msiSucceeded
 
-    if ($msiSucceeded) {
+    if ($msiSucceeded -and $script:PrerequisiteModuleAvailable) {
         try {
             $prerequisites = Invoke-NearCastInstalledPrerequisites `
                 -InstallDir $ResolvedInstallDir `
@@ -1668,6 +1684,11 @@ function Invoke-NearCastMsiInstall {
             $installResult.reason = 'NearCastInstalledDependencyFailed'
             $installResult.error = "NearCast is installed, but dependency installation or validation failed: $($_.Exception.Message)"
         }
+    } elseif ($msiSucceeded) {
+        $installResult.dependenciesReady = $null
+        $installResult.dependencyCheckSkipped = $true
+        $installResult.compatibilityWarning = 'NearCast prerequisite module is unavailable; continuing the legacy install flow. NearCast will verify VC Runtime and GStreamer at first startup.'
+        Write-ProgressLine $installResult.compatibilityWarning
     }
 
     $finished = Get-Date
@@ -1823,7 +1844,11 @@ try {
     $result.reason = [string]$install.reason
     $result.error = [string]$install.error
     $result.nearCastInstalled = [bool]$install.nearCastInstalled
-    $result.dependenciesReady = [bool]$install.dependenciesReady
+    $result.dependenciesReady = $install.dependenciesReady
+    $result.dependencyCheckSkipped = [bool]$install.dependencyCheckSkipped
+    $result.prerequisiteMode = [string]$install.prerequisiteMode
+    $result.prerequisiteModuleAvailable = [bool]$install.prerequisiteModuleAvailable
+    $result.compatibilityWarning = [string]$install.compatibilityWarning
     $result.vcRuntime = $install.vcRuntime
     $result.gstreamer = $install.gstreamer
     $result.rebootRequired = [bool]$install.rebootRequired

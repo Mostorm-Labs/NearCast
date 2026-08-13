@@ -33,6 +33,8 @@ foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.
     foreach ($needle in @(
         'NearCast-InstallPrerequisites.psm1',
         'Invoke-NearCastInstalledPrerequisites',
+        'LegacyStartupFallback',
+        'dependencyCheckSkipped',
         'nearCastInstalled',
         'dependenciesReady',
         'NearCastInstalledDependencyFailed')) {
@@ -40,6 +42,71 @@ foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.
             throw "$installerName is missing installed dependency behavior: $needle"
         }
     }
+}
+
+$compatibilityRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-installer-compatibility-{0}" -f [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $compatibilityRoot | Out-Null
+try {
+    foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $scriptDir $installerName) -Destination $compatibilityRoot -Force
+    }
+    if (Test-Path -LiteralPath (Join-Path $compatibilityRoot 'NearCast-InstallPrerequisites.psm1')) {
+        throw 'Compatibility test directory must not contain the prerequisite module.'
+    }
+
+    $compatibilityResultPath = Join-Path $compatibilityRoot 'missing-msi.result.json'
+    & powershell.exe `
+        -NoProfile `
+        -ExecutionPolicy Bypass `
+        -File (Join-Path $compatibilityRoot 'Install-NearCastMsi.ps1') `
+        -MsiPath (Join-Path $compatibilityRoot 'missing.msi') `
+        -ResultPath $compatibilityResultPath `
+        -JsonOnly *> $null
+    if ($LASTEXITCODE -ne 3 -or -not (Test-Path -LiteralPath $compatibilityResultPath -PathType Leaf)) {
+        throw 'Module-free local installer did not reach its legacy argument-validation flow.'
+    }
+    $compatibilityResult = Get-Content -LiteralPath $compatibilityResultPath -Raw | ConvertFrom-Json
+    if ($compatibilityResult.reason -ne 'InvalidArguments' -or
+            $compatibilityResult.prerequisiteMode -ne 'LegacyStartupFallback' -or
+            $compatibilityResult.prerequisiteModuleAvailable -ne $false -or
+            $compatibilityResult.dependencyCheckSkipped -ne $false) {
+        throw 'Module-free local installer did not report the expected compatibility mode.'
+    }
+} finally {
+    Remove-Item -LiteralPath $compatibilityRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$brokenModuleRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-installer-broken-module-{0}" -f [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $brokenModuleRoot | Out-Null
+try {
+    Copy-Item -LiteralPath (Join-Path $scriptDir 'Install-NearCastMsi.ps1') -Destination $brokenModuleRoot -Force
+    Set-Content `
+        -LiteralPath (Join-Path $brokenModuleRoot 'NearCast-InstallPrerequisites.psm1') `
+        -Value 'function Broken-Module { this is not valid PowerShell' `
+        -Encoding UTF8
+    $brokenStdout = Join-Path $brokenModuleRoot 'stdout.txt'
+    $brokenStderr = Join-Path $brokenModuleRoot 'stderr.txt'
+    $brokenProcess = Start-Process `
+        -FilePath powershell.exe `
+        -ArgumentList @(
+            '-NoProfile',
+            '-ExecutionPolicy', 'Bypass',
+            '-File', (Join-Path $brokenModuleRoot 'Install-NearCastMsi.ps1'),
+            '-MsiPath', (Join-Path $brokenModuleRoot 'missing.msi'),
+            '-JsonOnly') `
+        -RedirectStandardOutput $brokenStdout `
+        -RedirectStandardError $brokenStderr `
+        -Wait `
+        -PassThru `
+        -WindowStyle Hidden
+    $brokenOutput = ((Get-Content -LiteralPath $brokenStdout -Raw -ErrorAction SilentlyContinue) +
+        (Get-Content -LiteralPath $brokenStderr -Raw -ErrorAction SilentlyContinue))
+    if ($brokenProcess.ExitCode -eq 0 -or
+            $brokenOutput.IndexOf('prerequisite module could not be loaded', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        throw 'A present but invalid prerequisite module must fail instead of using compatibility fallback.'
+    }
+} finally {
+    Remove-Item -LiteralPath $brokenModuleRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $installerDispatcher = Get-Content -LiteralPath (Join-Path $scriptDir 'Install-NearCast.ps1') -Raw

@@ -265,6 +265,12 @@ installs the bundled runtime only when required, and validates GStreamer D3D11.
 InstallRun starts NearCast only when those checks pass. Exit code 3010 or 1641
 is recorded as `rebootRequired` but is not treated as a dependency failure when
 the post-install VC Runtime and GStreamer checks pass.
+
+`NearCast-InstallPrerequisites.psm1` should be included when an external host
+copies installer scripts from this archive. Older hosts whose extraction
+allowlist does not include the module remain compatible: the installer records
+`prerequisiteMode=LegacyStartupFallback`, skips the installed dependency gate,
+and lets NearCast perform its existing first-start prerequisite checks.
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "Install-NearCast-USAGE.md") -Value $installUsage
 

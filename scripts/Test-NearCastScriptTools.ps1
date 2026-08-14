@@ -60,6 +60,15 @@ if ($windowsPackager.IndexOf('Copy-DirectoryIfExists -Source $bonjourRoot', [Sys
         $windowsPackager.IndexOf('Copy-FileIfExists -Source $bonjour64Installer', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
     throw 'NearCast product packaging must copy the Bonjour MSI files explicitly and exclude bonjoursdksetup.exe.'
 }
+$airPlayDependencyRestore = Get-Content -LiteralPath (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1') -Raw
+foreach ($needle in @(
+    '$view.Execute() | Out-Null',
+    '$view.Close() | Out-Null',
+    'return [bool]$ready')) {
+    if ($airPlayDependencyRestore.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
+        throw "AirPlay dependency readiness probe must return exactly one Boolean value: $needle"
+    }
+}
 foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.ps1')) {
     $installerText = Get-Content -LiteralPath (Join-Path $scriptDir $installerName) -Raw
     foreach ($needle in @(

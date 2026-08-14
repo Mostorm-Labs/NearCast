@@ -54,18 +54,18 @@ function Test-AirPlayDepsReady {
             $database = $windowsInstaller.OpenDatabase($bonjour64, 0)
             $view = $database.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductVersion'")
             try {
-                $view.Execute()
+                $view.Execute() | Out-Null
                 $record = $view.Fetch()
                 $bonjourReady = $null -ne $record -and [version]$record.StringData(1) -ge [version]'3.0.0.0'
             } finally {
-                $view.Close()
+                $view.Close() | Out-Null
             }
         } catch {
             $bonjourReady = $false
         }
     }
 
-    return (
+    $ready = (
         (Test-Path -LiteralPath $gstPc -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $Root "vcpkg\installed\x64-windows") -PathType Container) -and
         (Test-Path -LiteralPath (Join-Path $Root "dnssd\Include\dns_sd.h") -PathType Leaf) -and
@@ -73,6 +73,7 @@ function Test-AirPlayDepsReady {
         (Test-Path -LiteralPath (Join-Path $Root "webview2\build\native\include\WebView2.h") -PathType Leaf) -and
         (Test-GStreamerFeatureRegistered -Root $gstRoot -Feature "aacparse")
     )
+    return [bool]$ready
 }
 
 function Test-GStreamerFeatureRegistered {

@@ -672,7 +672,72 @@ bool RunElevatedProcessAndWait(const wchar_t* file,
 struct BonjourServiceProbe {
     bool found = false;
     bool running = false;
+    bool versionSufficient = false;
+    std::wstring executablePath;
+    std::array<std::uint16_t, 4> version = {};
 };
+
+constexpr std::array<std::uint16_t, 4> kMinimumBonjourVersion = {3, 0, 0, 0};
+
+std::wstring ExecutablePathFromCommandLine(const std::wstring& commandLine)
+{
+    if (commandLine.empty()) {
+        return {};
+    }
+    if (commandLine.front() == L'"') {
+        const size_t closingQuote = commandLine.find(L'"', 1);
+        return closingQuote == std::wstring::npos
+            ? std::wstring()
+            : commandLine.substr(1, closingQuote - 1);
+    }
+    const size_t separator = commandLine.find_first_of(L" \t");
+    return commandLine.substr(0, separator);
+}
+
+bool QueryServiceExecutablePath(SC_HANDLE service, std::wstring& path)
+{
+    DWORD required = 0;
+    QueryServiceConfigW(service, nullptr, 0, &required);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || required == 0) {
+        LogHResult(L"QueryServiceConfigW(Bonjour size)", HResultFromLastError());
+        return false;
+    }
+    std::vector<BYTE> buffer(required);
+    auto* config = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buffer.data());
+    if (!QueryServiceConfigW(service, config, required, &required)) {
+        LogHResult(L"QueryServiceConfigW(Bonjour)", HResultFromLastError());
+        return false;
+    }
+    path = ExecutablePathFromCommandLine(config->lpBinaryPathName != nullptr
+        ? config->lpBinaryPathName
+        : L"");
+    return !path.empty();
+}
+
+bool QueryFileVersion(const std::wstring& path, std::array<std::uint16_t, 4>& version)
+{
+    DWORD ignored = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    if (size == 0) {
+        return false;
+    }
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) {
+        return false;
+    }
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT infoSize = 0;
+    if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &infoSize) ||
+        info == nullptr || infoSize < sizeof(VS_FIXEDFILEINFO)) {
+        return false;
+    }
+    version = {
+        static_cast<std::uint16_t>(HIWORD(info->dwProductVersionMS)),
+        static_cast<std::uint16_t>(LOWORD(info->dwProductVersionMS)),
+        static_cast<std::uint16_t>(HIWORD(info->dwProductVersionLS)),
+        static_cast<std::uint16_t>(LOWORD(info->dwProductVersionLS))};
+    return true;
+}
 
 BonjourServiceProbe EnsureBonjourServiceByName(SC_HANDLE serviceManager, const wchar_t* serviceName)
 {
@@ -680,7 +745,7 @@ BonjourServiceProbe EnsureBonjourServiceByName(SC_HANDLE serviceManager, const w
     bool canStart = true;
     ScopedServiceHandle service(OpenServiceW(serviceManager,
                                              serviceName,
-                                             SERVICE_QUERY_STATUS | SERVICE_START));
+                                             SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG | SERVICE_START));
     if (!service) {
         const DWORD openError = GetLastError();
         if (openError == ERROR_SERVICE_DOES_NOT_EXIST) {
@@ -688,7 +753,8 @@ BonjourServiceProbe EnsureBonjourServiceByName(SC_HANDLE serviceManager, const w
         }
 
         canStart = false;
-        service = ScopedServiceHandle(OpenServiceW(serviceManager, serviceName, SERVICE_QUERY_STATUS));
+        service = ScopedServiceHandle(OpenServiceW(
+            serviceManager, serviceName, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG));
         if (!service) {
             if (openError == ERROR_ACCESS_DENIED) {
                 Log::Write(L"AirPlay Bonjour service '%s' exists but cannot be queried by this user.",
@@ -703,6 +769,23 @@ BonjourServiceProbe EnsureBonjourServiceByName(SC_HANDLE serviceManager, const w
     }
 
     probe.found = true;
+
+    if (!QueryServiceExecutablePath(service.get(), probe.executablePath) ||
+        !QueryFileVersion(probe.executablePath, probe.version)) {
+        Log::Write(L"AirPlay Bonjour service '%s' version could not be determined from %s.",
+                   serviceName,
+                   probe.executablePath.empty() ? L"<unknown>" : probe.executablePath.c_str());
+        return probe;
+    }
+    probe.versionSufficient = probe.version >= kMinimumBonjourVersion;
+    Log::Write(L"AirPlay Bonjour service '%s' executable=%s version=%u.%u.%u.%u minimum=3.0.0.0",
+               serviceName,
+               probe.executablePath.c_str(),
+               probe.version[0], probe.version[1], probe.version[2], probe.version[3]);
+    if (!probe.versionSufficient) {
+        Log::Write(L"AirPlay Bonjour service '%s' requires an upgrade before it can be used.", serviceName);
+        return probe;
+    }
 
     SERVICE_STATUS_PROCESS status = {};
     if (!QueryServiceStatusProcess(service.get(), status)) {
@@ -763,31 +846,6 @@ BonjourServiceProbe EnsureBonjourServiceByName(SC_HANDLE serviceManager, const w
     return probe;
 }
 
-std::wstring FindFirstMsiInDirectory(const std::wstring& directory)
-{
-    if (!PathExists(directory, true)) {
-        return {};
-    }
-
-    WIN32_FIND_DATAW findData = {};
-    const std::wstring pattern = JoinPath(directory, L"*.msi");
-    const HANDLE findHandle = FindFirstFileW(pattern.c_str(), &findData);
-    if (findHandle == INVALID_HANDLE_VALUE) {
-        return {};
-    }
-
-    std::wstring result;
-    do {
-        if ((findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-            result = JoinPath(directory, findData.cFileName);
-            break;
-        }
-    } while (FindNextFileW(findHandle, &findData));
-
-    FindClose(findHandle);
-    return result;
-}
-
 std::wstring FindBundledBonjourInstaller()
 {
     const std::wstring bonjourDir = JoinPath(JoinPath(ModuleDirectory(), L"runtime"), L"bonjour");
@@ -795,18 +853,14 @@ std::wstring FindBundledBonjourInstaller()
     if (PathExists(bonjour64, false)) {
         return bonjour64;
     }
-
-    const std::wstring bonjour32 = JoinPath(bonjourDir, L"Bonjour.msi");
-    if (PathExists(bonjour32, false)) {
-        return bonjour32;
-    }
-
-    return FindFirstMsiInDirectory(bonjourDir);
+    return {};
 }
 
 bool IsMsiInstallSuccess(DWORD exitCode)
 {
-    return exitCode == ERROR_SUCCESS || exitCode == ERROR_SUCCESS_REBOOT_REQUIRED;
+    return exitCode == ERROR_SUCCESS ||
+           exitCode == ERROR_SUCCESS_REBOOT_REQUIRED ||
+           exitCode == ERROR_SUCCESS_REBOOT_INITIATED;
 }
 
 bool EnsureBonjourServiceAvailable()
@@ -828,9 +882,11 @@ bool EnsureBonjourServiceAvailable()
     }
 
     bool anyServiceFound = false;
+    bool anyCompatibleServiceFound = false;
     for (const wchar_t* serviceName : {L"Bonjour Service", L"mDNSResponder"}) {
         const BonjourServiceProbe probe = EnsureBonjourServiceByName(serviceManager.get(), serviceName);
         anyServiceFound = anyServiceFound || probe.found;
+        anyCompatibleServiceFound = anyCompatibleServiceFound || probe.versionSufficient;
         if (probe.running) {
             Log::Write(L"AirPlay Bonjour service ready: %s", serviceName);
             available = true;
@@ -838,19 +894,20 @@ bool EnsureBonjourServiceAvailable()
         }
     }
 
-    if (anyServiceFound) {
+    if (anyCompatibleServiceFound) {
         Log::Write(L"AirPlay Bonjour service is installed but not running; AirPlay discovery may fail.");
         return false;
     }
 
     const std::wstring installer = FindBundledBonjourInstaller();
     if (installer.empty()) {
-        Log::Write(L"AirPlay Bonjour service is not installed and no bundled installer was found under runtime\\bonjour.");
-        Log::Write(L"AirPlay discovery may fail until Bonjour/mDNSResponder is installed and running.");
+        Log::Write(L"AirPlay Bonjour service is missing or older than 3.0.0.0 and runtime\\bonjour\\Bonjour64.msi was not found.");
         return false;
     }
 
-    Log::Write(L"AirPlay Bonjour service is not installed; launching bundled installer: %s", installer.c_str());
+    Log::Write(L"AirPlay Bonjour service is %s; launching bundled x64 installer: %s",
+               anyServiceFound ? L"older than 3.0.0.0" : L"not installed",
+               installer.c_str());
     const std::wstring params = std::wstring(L"/i \"") + installer + L"\" /qn /norestart";
     DWORD exitCode = ERROR_GEN_FAILURE;
     const bool installerFinished = RunElevatedProcessAndWait(L"msiexec.exe",
@@ -1582,7 +1639,10 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
             }
         }
-        EnsureBonjourServiceAvailable();
+        if (!EnsureBonjourServiceAvailable()) {
+            Log::Write(L"AirPlay startup blocked because Bonjour 3.0.0.0 or newer is unavailable.");
+            return HRESULT_FROM_WIN32(ERROR_SERVICE_DEPENDENCY_FAIL);
+        }
 #endif
         airPlayHost_ = std::make_unique<AirPlayReceiverHost>();
         airPlayHost_->SetSourceCoordinator(sourceCoordinator_.get());

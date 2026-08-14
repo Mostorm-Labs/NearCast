@@ -725,6 +725,7 @@ function New-BaseResult {
         prerequisiteModuleAvailable = $script:PrerequisiteModuleAvailable
         compatibilityWarning = ''
         vcRuntime = $null
+        bonjour = $null
         gstreamer = $null
         rebootRequired = $false
         logSummary = $null
@@ -868,6 +869,7 @@ if ($msiSucceeded -and $script:PrerequisiteModuleAvailable) {
             -StatusCallback { param($Message) Write-ProgressLine $Message }
         $result.dependenciesReady = [bool]$prerequisites.dependenciesReady
         $result.vcRuntime = $prerequisites.vcRuntime
+        $result.bonjour = $prerequisites.bonjour
         $result.gstreamer = $prerequisites.gstreamer
         $result.rebootRequired = [bool]($result.rebootRequired -or $prerequisites.rebootRequired)
         if (-not $prerequisites.success) {
@@ -884,7 +886,7 @@ if ($msiSucceeded -and $script:PrerequisiteModuleAvailable) {
 } elseif ($msiSucceeded) {
     $result.dependenciesReady = $null
     $result.dependencyCheckSkipped = $true
-    $result.compatibilityWarning = 'NearCast prerequisite module is unavailable; continuing the legacy install flow. NearCast will verify VC Runtime and GStreamer at first startup.'
+    $result.compatibilityWarning = 'NearCast prerequisite module is unavailable; continuing the legacy install flow. NearCast will verify VC Runtime, Bonjour, and GStreamer at first startup.'
     Write-ProgressLine $result.compatibilityWarning
 }
 

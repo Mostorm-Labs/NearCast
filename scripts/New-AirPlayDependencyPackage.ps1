@@ -419,28 +419,48 @@ $bonjourRoot = Get-FirstExistingDirectory -Candidates @(
 )
 $bonjourExtractRoot = ""
 $bonjourInstallerFiles = Get-BonjourInstallerFiles -Root $bonjourRoot -ExplicitInstaller $BonjourInstaller
+$setupCandidates = @(
+    $BonjourSetupExe,
+    $env:NEARCAST_BONJOUR_SETUP_EXE,
+    (Join-Path $PSScriptRoot "..\third_party\prebuilt\airplay\bonjour\bonjoursdksetup.exe"),
+    "D:\GitDeps\BonjourPSSetup.exe",
+    "D:\GitDeps\bonjour\BonjourPSSetup.exe",
+    "D:\GitDeps\dnssd\BonjourPSSetup.exe"
+)
+$bonjourSetupSource = @($setupCandidates | Where-Object {
+    -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_ -PathType Leaf)
+} | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath } | Select-Object -First 1)
 if ($bonjourInstallerFiles.Count -eq 0) {
-    $setupCandidates = @(
-        $BonjourSetupExe,
-        $env:NEARCAST_BONJOUR_SETUP_EXE,
-        "D:\GitDeps\BonjourPSSetup.exe",
-        "D:\GitDeps\bonjour\BonjourPSSetup.exe",
-        "D:\GitDeps\dnssd\BonjourPSSetup.exe"
-    )
-    foreach ($setupCandidate in $setupCandidates) {
-        if (-not [string]::IsNullOrWhiteSpace($setupCandidate) -and
-                (Test-Path -LiteralPath $setupCandidate -PathType Leaf)) {
-            $bonjourExtractRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-bonjour-setup-{0}" -f [guid]::NewGuid().ToString("N"))
-            Expand-BonjourSetupExe -SetupExe (Resolve-Path -LiteralPath $setupCandidate).ProviderPath -Destination $bonjourExtractRoot | Out-Null
-            $bonjourInstallerFiles = Get-BonjourInstallerFiles -Root $bonjourExtractRoot
-            break
-        }
+    if ($bonjourSetupSource.Count -gt 0) {
+        $bonjourExtractRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-bonjour-setup-{0}" -f [guid]::NewGuid().ToString("N"))
+        Expand-BonjourSetupExe -SetupExe $bonjourSetupSource[0] -Destination $bonjourExtractRoot | Out-Null
+        $bonjourInstallerFiles = Get-BonjourInstallerFiles -Root $bonjourExtractRoot
     }
 }
 if ($bonjourInstallerFiles.Count -eq 0) {
     Write-Warning "Bonjour installer was not found. Pass -BonjourInstaller, -BonjourRoot, or -BonjourSetupExe to make clean Windows machines auto-install Bonjour for AirPlay discovery."
 } elseif ($bonjourInstallerFiles.Count -eq 1) {
     Write-Warning "Only one Bonjour MSI was found. Include both Bonjour64.msi and Bonjour.msi when possible so the dependency package supports both Windows architectures."
+}
+$bonjour64Installer = @($bonjourInstallerFiles | Where-Object { (Split-Path -Leaf $_) -eq 'Bonjour64.msi' } | Select-Object -First 1)
+if ($bonjour64Installer.Count -eq 0) {
+    throw "Bonjour64.msi is required for the NearCast x64 AirPlay dependency package."
+}
+$windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
+$bonjourDatabase = $windowsInstaller.OpenDatabase($bonjour64Installer[0], 0)
+$bonjourVersionView = $bonjourDatabase.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductVersion'")
+try {
+    $bonjourVersionView.Execute()
+    $bonjourVersionRecord = $bonjourVersionView.Fetch()
+    if ($null -eq $bonjourVersionRecord) {
+        throw "Bonjour64.msi does not declare ProductVersion: $($bonjour64Installer[0])"
+    }
+    $bonjourVersion = [version]$bonjourVersionRecord.StringData(1)
+} finally {
+    $bonjourVersionView.Close()
+}
+if ($bonjourVersion -lt [version]'3.0.0.0') {
+    throw "Bonjour64.msi $bonjourVersion is older than required 3.0.0.0."
 }
 
 $webview2Candidates = @($WebView2Root)
@@ -521,6 +541,9 @@ try {
     foreach ($bonjourInstaller in $bonjourInstallerFiles) {
         Copy-FileIfExists -Source $bonjourInstaller -DestinationDirectory (Join-Path $payloadRoot "bonjour")
     }
+    if ($bonjourSetupSource.Count -gt 0) {
+        Copy-FileIfExists -Source $bonjourSetupSource[0] -DestinationDirectory (Join-Path $payloadRoot "bonjour")
+    }
 
     $webview2Out = Join-Path $payloadRoot "webview2\build\native\include"
     Copy-DirectoryIfExists -Source $webview2Include -Destination $webview2Out
@@ -536,6 +559,8 @@ try {
         layout = "third_party/prebuilt/airplay"
         gstreamerRoot = "gstreamer/1.0/msvc_x86_64"
         gstreamerVersion = $packagedGStreamerVersion
+        bonjourMinimumVersion = "3.0.0.0"
+        bonjourRuntimeVersion = $bonjourVersion.ToString()
         gstreamerScanner = "gstreamer/1.0/msvc_x86_64/libexec/gstreamer-1.0/gst-plugin-scanner.exe"
         gstreamerScannerSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $gstOut "libexec\gstreamer-1.0\gst-plugin-scanner.exe")).Hash
         requiredGstreamerFeatures = $requiredGStreamerFeatures
@@ -549,6 +574,7 @@ try {
             vcpkg = $vcpkgInstalled
             dnssd = $dnssd
             bonjourInstallers = @($bonjourInstallerFiles)
+            bonjourSetupExe = if ($bonjourSetupSource.Count -gt 0) { $bonjourSetupSource[0] } else { "" }
             webview2 = $webview2
         }
     }

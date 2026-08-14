@@ -890,15 +890,34 @@ if ($requireAirPlayRuntimeEffective) {
     if (-not (Test-Path -LiteralPath $dnssdBin -PathType Container)) {
         throw "AirPlay runtime packaging requires DNSSD runtime bin: $dnssdBin"
     }
-    if (-not (Test-Path -LiteralPath $bonjour64Installer -PathType Leaf) -or
-            -not (Test-Path -LiteralPath $bonjourInstaller -PathType Leaf)) {
-        Write-Warning "AirPlay runtime packaging did not find both Bonjour64.msi and Bonjour.msi under $bonjourRoot. Clean machines may need Bonjour installed separately before AirPlay is discoverable."
+    if (-not (Test-Path -LiteralPath $bonjour64Installer -PathType Leaf)) {
+        throw "AirPlay runtime packaging requires the Bonjour x64 installer: $bonjour64Installer"
+    }
+    $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
+    $bonjourDatabase = $windowsInstaller.OpenDatabase($bonjour64Installer, 0)
+    $bonjourVersionView = $bonjourDatabase.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductVersion'")
+    try {
+        $bonjourVersionView.Execute()
+        $bonjourVersionRecord = $bonjourVersionView.Fetch()
+        if ($null -eq $bonjourVersionRecord) {
+            throw "Bonjour x64 installer does not declare ProductVersion: $bonjour64Installer"
+        }
+        $bonjourVersion = [version]$bonjourVersionRecord.StringData(1)
+    } finally {
+        $bonjourVersionView.Close()
+    }
+    if ($bonjourVersion -lt [version]'3.0.0.0') {
+        throw "Bonjour x64 installer $bonjourVersion is older than required 3.0.0.0."
+    }
+    if (-not (Test-Path -LiteralPath $bonjourInstaller -PathType Leaf)) {
+        Write-Warning "Bonjour.msi was not found under $bonjourRoot. NearCast x64 uses Bonjour64.msi; the x86 MSI is retained only for dependency-archive compatibility."
     }
 }
 if ($requireAirPlayRuntimeEffective) {
     Copy-DirectoryIfExists -Source $vcpkgBin -Destination (Join-Path $runtimeRoot "vcpkg\bin")
     Copy-DirectoryIfExists -Source $dnssdBin -Destination (Join-Path $runtimeRoot "dnssd\Bin")
-    Copy-DirectoryIfExists -Source $bonjourRoot -Destination (Join-Path $runtimeRoot "bonjour")
+    Copy-FileIfExists -Source $bonjour64Installer -Destination (Join-Path $runtimeRoot "bonjour\Bonjour64.msi")
+    Copy-FileIfExists -Source $bonjourInstaller -Destination (Join-Path $runtimeRoot "bonjour\Bonjour.msi")
     Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "webview2\runtimes\win-x64\native\WebView2Loader.dll") -Destination (Join-Path $runtimeRoot "webview2\WebView2Loader.dll")
     Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "manifest.json") -Destination (Join-Path $runtimeRoot "airplay-deps-manifest.json")
 }
@@ -930,10 +949,10 @@ working directory outside C:\Program Files\NearCast.
 
 Bonjour/DNS-SD note:
   This package includes dnssd.dll when the AirPlay dependency bundle provides it.
-  If runtime\bonjour contains a Bonjour MSI, nearcast.exe checks the local
-  Bonjour/mDNSResponder service before starting AirPlay, starts it when stopped,
-  and installs it once when missing. Existing Bonjour installations are reused
-  across NearCast updates.
+  NearCast requires Bonjour 3.0.0.0 or newer for AirPlay. It reuses and starts a
+  compatible local service. If the service is missing or too old, the installer
+  prerequisite and nearcast.exe can repair it silently with
+  runtime\bonjour\Bonjour64.msi. The x64 product never executes Bonjour.msi.
 '@
     Set-Content -LiteralPath (Join-Path $packageDir "PACKAGE_README.txt") -Value $packageReadme -Encoding ASCII
 }

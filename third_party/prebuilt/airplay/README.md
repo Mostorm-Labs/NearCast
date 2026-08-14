@@ -27,6 +27,7 @@ third_party/prebuilt/airplay/
   bonjour/
     Bonjour64.msi
     Bonjour.msi
+    bonjoursdksetup.exe
   webview2/
     build/native/include/WebView2.h
 ```
@@ -70,12 +71,15 @@ with the archive's own `gst-inspect-1.0.exe` and plugin scanner, so an archive
 that merely contains similarly named DLLs but cannot register `aacparse` is not
 considered ready for HID GStreamer packaging.
 
-`bonjour/Bonjour64.msi` and `bonjour/Bonjour.msi` are optional for developer
-builds but recommended for release packages. NearCast checks the
-Bonjour/mDNSResponder service before starting AirPlay. If the service already
-exists, it is reused and started when needed; if it is missing and a Bonjour MSI
-is bundled under `runtime\bonjour`, NearCast launches the installer once with
-elevation and then rechecks the service, preferring the 64-bit MSI before the
-32-bit fallback. This lets both MSI and ZIP distributions recover AirPlay
-discovery on clean Windows machines without reinstalling Bonjour on every
-NearCast update.
+`bonjour/Bonjour64.msi` is required for AirPlay release packages and must have a
+ProductVersion of at least 3.0.0.0. `bonjour/Bonjour.msi` remains in the shared
+dependency archive for x86 compatibility, but the NearCast x64 installer and
+application only execute `Bonjour64.msi`. NearCast reuses and starts a compatible
+Bonjour/mDNSResponder service. If the service is missing or too old, the
+installer prerequisite or application startup fallback repairs it silently and
+then verifies the service executable version and running state.
+
+`bonjour/bonjoursdksetup.exe` is the signed Apple SDK installer retained only as
+a dependency-package build input and MSI extraction fallback. The NearCast x64
+product package copies only `Bonjour64.msi` and the optional `Bonjour.msi`; it
+does not ship or execute the SDK setup executable.

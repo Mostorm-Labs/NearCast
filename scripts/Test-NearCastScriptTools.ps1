@@ -44,6 +44,22 @@ $prerequisiteModule = Join-Path $scriptDir 'NearCast-InstallPrerequisites.psm1'
 if (-not (Test-Path -LiteralPath $prerequisiteModule -PathType Leaf)) {
     throw 'NearCast install prerequisite module is missing.'
 }
+
+$airPlayDependencyBuilder = Get-Content -LiteralPath (Join-Path $scriptDir 'New-AirPlayDependencyPackage.ps1') -Raw
+foreach ($needle in @(
+    'third_party\prebuilt\airplay\bonjour\bonjoursdksetup.exe',
+    'bonjourSetupExe',
+    'bonjourMinimumVersion',
+    'bonjourRuntimeVersion')) {
+    if ($airPlayDependencyBuilder.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        throw "AirPlay dependency builder is missing Bonjour build fallback behavior: $needle"
+    }
+}
+$windowsPackager = Get-Content -LiteralPath (Join-Path $scriptDir 'Package-NearCast-Windows.ps1') -Raw
+if ($windowsPackager.IndexOf('Copy-DirectoryIfExists -Source $bonjourRoot', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+        $windowsPackager.IndexOf('Copy-FileIfExists -Source $bonjour64Installer', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    throw 'NearCast product packaging must copy the Bonjour MSI files explicitly and exclude bonjoursdksetup.exe.'
+}
 foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.ps1')) {
     $installerText = Get-Content -LiteralPath (Join-Path $scriptDir $installerName) -Raw
     foreach ($needle in @(
@@ -53,6 +69,7 @@ foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.
         'dependencyCheckSkipped',
         'nearCastInstalled',
         'dependenciesReady',
+        'bonjour',
         'NearCastInstalledDependencyFailed')) {
         if ($installerText.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
             throw "$installerName is missing installed dependency behavior: $needle"

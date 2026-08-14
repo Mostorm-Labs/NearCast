@@ -743,6 +743,7 @@ target_link_libraries(nearcast PRIVATE
     uuid
     avrt
     advapi32
+    version
     mmdevapi
     propsys
     shell32

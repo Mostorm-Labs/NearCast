@@ -677,6 +677,7 @@ add_executable(nearcast WIN32
     src/media/gstreamer/GStreamerAudioCaps.cpp
     src/media/gstreamer/GStreamerSplitBackend.cpp
     src/media/gstreamer/GStreamerRuntime.cpp
+    src/runtime/BonjourInstallRetry.cpp
     src/runtime/WindowsRuntimePrerequisites.cpp
     src/media/render/win32/MediaRenderHost.cpp
     src/device/UvcDeviceEnumerator.cpp
@@ -1039,6 +1040,16 @@ target_include_directories(GStreamerAudioRecoveryPolicyTest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 add_test(NAME GStreamerAudioRecoveryPolicyTest COMMAND GStreamerAudioRecoveryPolicyTest)
+
+add_executable(BonjourInstallRetryTest
+    tests/bonjour_install_retry_test.cpp
+    src/runtime/BonjourInstallRetry.cpp
+)
+target_compile_features(BonjourInstallRetryTest PRIVATE cxx_std_17)
+target_include_directories(BonjourInstallRetryTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME BonjourInstallRetryTest COMMAND BonjourInstallRetryTest)
 
 add_executable(WindowsRuntimePrerequisitesTest
     tests/windows_runtime_prerequisites_test.cpp

@@ -8,6 +8,7 @@
 #include "audio/WasapiPcmRelay.h"
 #include "control/ControlPlane.h"
 #include "media/gstreamer/GStreamerRuntime.h"
+#include "runtime/BonjourInstallRetry.h"
 #include "runtime/WindowsRuntimePrerequisites.h"
 #if defined(NEARCAST_ENABLE_AXENT_EMBEDDED)
 #include "sources/EmbeddedAxentSource.h"
@@ -856,13 +857,6 @@ std::wstring FindBundledBonjourInstaller()
     return {};
 }
 
-bool IsMsiInstallSuccess(DWORD exitCode)
-{
-    return exitCode == ERROR_SUCCESS ||
-           exitCode == ERROR_SUCCESS_REBOOT_REQUIRED ||
-           exitCode == ERROR_SUCCESS_REBOOT_INITIATED;
-}
-
 bool EnsureBonjourServiceAvailable()
 {
     static bool checked = false;
@@ -909,26 +903,95 @@ bool EnsureBonjourServiceAvailable()
                anyServiceFound ? L"older than 3.0.0.0" : L"not installed",
                installer.c_str());
     const std::wstring params = std::wstring(L"/i \"") + installer + L"\" /qn /norestart";
-    DWORD exitCode = ERROR_GEN_FAILURE;
-    const bool installerFinished = RunElevatedProcessAndWait(L"msiexec.exe",
-                                                             params,
-                                                             120000,
-                                                             L"Bonjour installer",
-                                                             exitCode);
-    if (!installerFinished || !IsMsiInstallSuccess(exitCode)) {
-        Log::Write(L"Bonjour installer did not complete successfully; AirPlay discovery may fail.");
-    }
-
-    for (const wchar_t* serviceName : {L"Bonjour Service", L"mDNSResponder"}) {
-        const BonjourServiceProbe probe = EnsureBonjourServiceByName(serviceManager.get(), serviceName);
-        if (probe.running) {
-            Log::Write(L"AirPlay Bonjour service ready after install: %s", serviceName);
-            available = true;
-            return true;
+    const std::vector<std::uint32_t> retryDelaysMilliseconds = {5000, 15000, 30000, 30000};
+    nearcast::runtime::BonjourInstallRetryCallbacks callbacks;
+    callbacks.install = [&](std::size_t, std::size_t) {
+        DWORD exitCode = ERROR_GEN_FAILURE;
+        const bool installerFinished = RunElevatedProcessAndWait(L"msiexec.exe",
+                                                                 params,
+                                                                 120000,
+                                                                 L"Bonjour installer",
+                                                                 exitCode);
+        return nearcast::runtime::BonjourInstallerAttempt{installerFinished, exitCode};
+    };
+    callbacks.serviceReady = [&]() {
+        for (const wchar_t* serviceName : {L"Bonjour Service", L"mDNSResponder"}) {
+            const BonjourServiceProbe probe =
+                EnsureBonjourServiceByName(serviceManager.get(), serviceName);
+            if (probe.running) {
+                Log::Write(L"AirPlay Bonjour service ready during installer recovery: %s", serviceName);
+                return true;
+            }
         }
+        return false;
+    };
+    callbacks.sleep = [](std::uint32_t delayMilliseconds) { Sleep(delayMilliseconds); };
+    callbacks.observe = [](const nearcast::runtime::BonjourInstallRetryEvent& event) {
+        using EventKind = nearcast::runtime::BonjourInstallRetryEventKind;
+        switch (event.kind) {
+        case EventKind::AttemptStarting:
+            Log::Write(L"Bonjour installer attempt %zu/%zu starting.",
+                       event.attempt,
+                       event.maximumAttempts);
+            break;
+        case EventKind::BusyImmediateProbe:
+            Log::Write(L"Bonjour installer attempt %zu/%zu returned 1618; immediate service probe ready=%s.",
+                       event.attempt,
+                       event.maximumAttempts,
+                       event.serviceReady ? L"true" : L"false");
+            break;
+        case EventKind::RetryWaiting:
+            Log::Write(L"Another Windows installation is running; Bonjour installer attempt %zu/%zu will retry in %u seconds.",
+                       event.attempt,
+                       event.maximumAttempts,
+                       event.delayMilliseconds / 1000);
+            break;
+        case EventKind::BusyDelayedProbe:
+            Log::Write(L"Bonjour service probe after waiting %u seconds for attempt %zu/%zu ready=%s.",
+                       event.delayMilliseconds / 1000,
+                       event.attempt,
+                       event.maximumAttempts,
+                       event.serviceReady ? L"true" : L"false");
+            break;
+        case EventKind::ReadyAfterInstall:
+            Log::Write(L"Bonjour installer attempt %zu/%zu completed and the service is ready; exitCode=%u.",
+                       event.attempt,
+                       event.maximumAttempts,
+                       event.exitCode);
+            break;
+        case EventKind::InstallerFailed:
+            Log::Write(L"Bonjour installer attempt %zu/%zu failed without retry; finished=%s exitCode=%u.",
+                       event.attempt,
+                       event.maximumAttempts,
+                       event.installerFinished ? L"true" : L"false",
+                       event.exitCode);
+            break;
+        case EventKind::ServiceUnavailableAfterInstall:
+            Log::Write(L"Bonjour installer attempt %zu/%zu completed with exitCode=%u, but Bonjour 3.0.0.0 or newer is still unavailable.",
+                       event.attempt,
+                       event.maximumAttempts,
+                       event.exitCode);
+            break;
+        case EventKind::BusyRetriesExhausted:
+            Log::Write(L"Bonjour installer busy retries exhausted: attempts=%zu lastExitCode=%u.",
+                       event.attempt,
+                       event.exitCode);
+            break;
+        case EventKind::AttemptFinished:
+            break;
+        }
+    };
+
+    const nearcast::runtime::BonjourInstallRetryResult installResult =
+        nearcast::runtime::RunBonjourInstallWithRetry(retryDelaysMilliseconds, callbacks);
+    if (installResult.success) {
+        available = true;
+        return true;
     }
 
-    Log::Write(L"Bonjour service is still unavailable after install attempt; AirPlay discovery may fail.");
+    Log::Write(L"Bonjour service is still unavailable after bounded install attempts; attempts=%zu lastExitCode=%u. AirPlay discovery may fail.",
+               installResult.attempts,
+               installResult.lastExitCode);
     return false;
 }
 #endif

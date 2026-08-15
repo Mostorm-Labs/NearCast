@@ -740,16 +740,32 @@ bool QueryFileVersion(const std::wstring& path, std::array<std::uint16_t, 4>& ve
     return true;
 }
 
-BonjourServiceProbe EnsureBonjourServiceByName(SC_HANDLE serviceManager, const wchar_t* serviceName)
+BonjourServiceProbe QueryBonjourServiceByName(SC_HANDLE serviceManager,
+                                               const wchar_t* serviceName,
+                                               bool allowStart)
 {
     BonjourServiceProbe probe = {};
-    bool canStart = true;
+    bool canStart = allowStart;
+    const DWORD requestedAccess = SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG |
+        (allowStart ? SERVICE_START : 0);
     ScopedServiceHandle service(OpenServiceW(serviceManager,
                                              serviceName,
-                                             SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG | SERVICE_START));
+                                             requestedAccess));
     if (!service) {
         const DWORD openError = GetLastError();
         if (openError == ERROR_SERVICE_DOES_NOT_EXIST) {
+            return probe;
+        }
+
+        if (!allowStart) {
+            if (openError == ERROR_ACCESS_DENIED) {
+                Log::Write(L"AirPlay Bonjour service '%s' exists but cannot be queried by this user.",
+                           serviceName);
+                probe.found = true;
+            } else {
+                LogHResult((std::wstring(L"OpenServiceW(") + serviceName + L")").c_str(),
+                           HRESULT_FROM_WIN32(openError));
+            }
             return probe;
         }
 
@@ -812,6 +828,10 @@ BonjourServiceProbe EnsureBonjourServiceByName(SC_HANDLE serviceManager, const w
         return probe;
     }
 
+    if (!allowStart) {
+        return probe;
+    }
+
     bool localStartAttempted = false;
     if (canStart) {
         if (StartServiceW(service.get(), 0, nullptr)) {
@@ -847,6 +867,29 @@ BonjourServiceProbe EnsureBonjourServiceByName(SC_HANDLE serviceManager, const w
     return probe;
 }
 
+bool ProbeBonjourServiceAvailable()
+{
+    Log::Checkpoint(L"AirPlay Bonjour read-only service probe");
+    ScopedServiceHandle serviceManager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+    if (!serviceManager) {
+        LogHResult(L"OpenSCManagerW(Bonjour probe)", HResultFromLastError());
+        return false;
+    }
+
+    for (const wchar_t* serviceName : {L"Bonjour Service", L"mDNSResponder"}) {
+        const BonjourServiceProbe probe =
+            QueryBonjourServiceByName(serviceManager.get(), serviceName, false);
+        if (probe.versionSufficient && probe.running) {
+            Log::Write(L"AirPlay Bonjour read-only probe ready: service=%s version=%u.%u.%u.%u.",
+                       serviceName,
+                       probe.version[0], probe.version[1], probe.version[2], probe.version[3]);
+            return true;
+        }
+    }
+    Log::Write(L"AirPlay Bonjour read-only probe did not find a running service at version 3.0.0.0 or newer.");
+    return false;
+}
+
 std::wstring FindBundledBonjourInstaller()
 {
     const std::wstring bonjourDir = JoinPath(JoinPath(ModuleDirectory(), L"runtime"), L"bonjour");
@@ -859,13 +902,6 @@ std::wstring FindBundledBonjourInstaller()
 
 bool EnsureBonjourServiceAvailable()
 {
-    static bool checked = false;
-    static bool available = false;
-    if (checked) {
-        return available;
-    }
-    checked = true;
-
     Log::Checkpoint(L"AirPlay Bonjour service check");
 
     ScopedServiceHandle serviceManager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
@@ -878,12 +914,12 @@ bool EnsureBonjourServiceAvailable()
     bool anyServiceFound = false;
     bool anyCompatibleServiceFound = false;
     for (const wchar_t* serviceName : {L"Bonjour Service", L"mDNSResponder"}) {
-        const BonjourServiceProbe probe = EnsureBonjourServiceByName(serviceManager.get(), serviceName);
+        const BonjourServiceProbe probe =
+            QueryBonjourServiceByName(serviceManager.get(), serviceName, true);
         anyServiceFound = anyServiceFound || probe.found;
         anyCompatibleServiceFound = anyCompatibleServiceFound || probe.versionSufficient;
-        if (probe.running) {
+        if (probe.versionSufficient && probe.running) {
             Log::Write(L"AirPlay Bonjour service ready: %s", serviceName);
-            available = true;
             return true;
         }
     }
@@ -903,7 +939,7 @@ bool EnsureBonjourServiceAvailable()
                anyServiceFound ? L"older than 3.0.0.0" : L"not installed",
                installer.c_str());
     const std::wstring params = std::wstring(L"/i \"") + installer + L"\" /qn /norestart";
-    const std::vector<std::uint32_t> retryDelaysMilliseconds = {5000, 15000, 30000, 30000};
+    const std::vector<std::uint32_t> retryDelaysMilliseconds = {5000, 15000, 30000};
     nearcast::runtime::BonjourInstallRetryCallbacks callbacks;
     callbacks.install = [&](std::size_t, std::size_t) {
         DWORD exitCode = ERROR_GEN_FAILURE;
@@ -917,9 +953,24 @@ bool EnsureBonjourServiceAvailable()
     callbacks.serviceReady = [&]() {
         for (const wchar_t* serviceName : {L"Bonjour Service", L"mDNSResponder"}) {
             const BonjourServiceProbe probe =
-                EnsureBonjourServiceByName(serviceManager.get(), serviceName);
-            if (probe.running) {
-                Log::Write(L"AirPlay Bonjour service ready during installer recovery: %s", serviceName);
+                QueryBonjourServiceByName(serviceManager.get(), serviceName, false);
+            if (probe.versionSufficient && probe.running) {
+                Log::Write(L"AirPlay Bonjour service ready during installer recovery: service=%s version=%u.%u.%u.%u.",
+                           serviceName,
+                           probe.version[0], probe.version[1], probe.version[2], probe.version[3]);
+                return true;
+            }
+        }
+        return false;
+    };
+    callbacks.serviceReadyAfterInstall = [&]() {
+        for (const wchar_t* serviceName : {L"Bonjour Service", L"mDNSResponder"}) {
+            const BonjourServiceProbe probe =
+                QueryBonjourServiceByName(serviceManager.get(), serviceName, true);
+            if (probe.versionSufficient && probe.running) {
+                Log::Write(L"AirPlay Bonjour service ready after installer success: service=%s version=%u.%u.%u.%u.",
+                           serviceName,
+                           probe.version[0], probe.version[1], probe.version[2], probe.version[3]);
                 return true;
             }
         }
@@ -985,7 +1036,6 @@ bool EnsureBonjourServiceAvailable()
     const nearcast::runtime::BonjourInstallRetryResult installResult =
         nearcast::runtime::RunBonjourInstallWithRetry(retryDelaysMilliseconds, callbacks);
     if (installResult.success) {
-        available = true;
         return true;
     }
 
@@ -1569,6 +1619,9 @@ std::string PublishStateFromBackend(const nlohmann::json& backend)
     if (JsonBool(backend, "discoverable", false) || state == "ready") {
         return "published";
     }
+    if (state == "starting") {
+        return "pending";
+    }
     return "unpublished";
 }
 
@@ -1702,13 +1755,14 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
             }
         }
-        if (!EnsureBonjourServiceAvailable()) {
-            Log::Write(L"AirPlay startup blocked because Bonjour 3.0.0.0 or newer is unavailable.");
-            return HRESULT_FROM_WIN32(ERROR_SERVICE_DEPENDENCY_FAIL);
-        }
 #endif
         airPlayHost_ = std::make_unique<AirPlayReceiverHost>();
         airPlayHost_->SetSourceCoordinator(sourceCoordinator_.get());
+#if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
+        airPlayHost_->SetDependencyCallbacks(
+            []() { return EnsureBonjourServiceAvailable(); },
+            []() { return ProbeBonjourServiceAvailable(); });
+#endif
         const HRESULT hr = airPlayHost_->Initialize(options.airplay);
         if (FAILED(hr)) {
             LogHResult(L"AirPlayReceiverHost::Initialize", hr);
@@ -1764,6 +1818,12 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                     eventId = nearcast::control::kCastSessionStarted;
                 } else if (eventName == L"cast.sessionStopped") {
                     eventId = nearcast::control::kCastSessionStopped;
+                } else if (eventName == L"cast.backendChanged") {
+                    // source=all needs an explicit AirPlay event because the
+                    // aggregate top-level backend remains HID until handoff.
+                    // airplay-only uses this direct path too, avoiding a race
+                    // where status coalescing would miss the starting snapshot.
+                    eventId = nearcast::control::kCastBackendChanged;
                 } else {
                     return;
                 }
@@ -1842,10 +1902,15 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 backends["airplay"] = backendForSource(CastSource::AirPlay);
             }
 
+            std::string aggregateReceiverState = protocols.empty() ? "disabled" : "ready";
+            if (!hidSource_ && airPlayHost_) {
+                aggregateReceiverState = JsonString(
+                    ObjectSection(selectedSnapshot, "receiver"), "state", "starting");
+            }
             nlohmann::json receiver = {
                 {"role", "receiver"},
                 {"protocols", protocols},
-                {"state", protocols.empty() ? "disabled" : "ready"},
+                {"state", aggregateReceiverState},
                 {"receiverPhase", selectedSnapshot.empty()
                     ? "idle"
                     : NormalizeSessionState(selectedSnapshot).value("receiverPhase", "idle")},
@@ -1942,6 +2007,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 ControlStatus::success(),
                 {
                     {"displayName", JsonValueOrNull(raw, "displayName")},
+                    {"apply", JsonString(raw, "apply", "immediate")},
                     {"publishState", JsonString(raw, "publishState", "published")},
                 },
             };
@@ -2190,12 +2256,25 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
         };
 
-        LOG_IF_FAILED(
-            controlPlane_->Start(
-                static_cast<std::uint16_t>(options.controlPort),
-                WideToUtf8(options.controlBindAddress),
-                std::move(services)),
-            L"ControlPlane::Start");
+        const HRESULT controlStartHr = controlPlane_->Start(
+            static_cast<std::uint16_t>(options.controlPort),
+            WideToUtf8(options.controlBindAddress),
+            std::move(services));
+        if (FAILED(controlStartHr)) {
+            LogHResult(L"ControlPlane::Start", controlStartHr);
+            if (sourceCoordinator_) {
+                sourceCoordinator_->SetStatusChangedCallback({});
+            }
+            if (hidSource_) {
+                hidSource_->SetStatusChangedCallback({});
+            }
+            if (airPlayHost_) {
+                airPlayHost_->SetStatusChangedCallback({});
+                airPlayHost_->SetControlEventCallback({});
+            }
+            controlPlane_.reset();
+            return;
+        }
         controlPlane_->NotifyStatusChanged();
     };
 
@@ -2317,7 +2396,7 @@ int App::Run()
         std::atomic_bool hostExited{false};
         std::atomic_int exitCode{0};
 
-        auto runHost = [&](const wchar_t* name, auto runFn) {
+        auto runHost = [&](const wchar_t* name, bool terminatesSupervisor, auto runFn) {
             int code = 0;
             try {
                 code = runFn();
@@ -2329,16 +2408,23 @@ int App::Run()
                 code = static_cast<int>(E_FAIL);
                 Log::Write(L"%s receiver loop threw an unknown exception.", name);
             }
-            if (!hostExited.exchange(true)) {
+            if (terminatesSupervisor && !hostExited.exchange(true)) {
                 exitCode.store(code);
+            } else if (!terminatesSupervisor) {
+                Log::Write(L"%s receiver is unavailable; source=all continues with the remaining receiver.",
+                           name);
             }
         };
 
         std::thread hidThread;
         std::thread airPlayThread;
         try {
-            hidThread = std::thread([&]() { runHost(L"HID", [this]() { return hidSource_->Run(); }); });
-            airPlayThread = std::thread([&]() { runHost(L"AirPlay", [this]() { return airPlayHost_->Run(); }); });
+            hidThread = std::thread([&]() {
+                runHost(L"HID", true, [this]() { return hidSource_->Run(); });
+            });
+            airPlayThread = std::thread([&]() {
+                runHost(L"AirPlay", false, [this]() { return airPlayHost_->Run(); });
+            });
         } catch (const std::system_error& ex) {
             Log::Write(
                 L"source=all supervisor failed to start receiver thread: code=%d message=%S",

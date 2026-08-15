@@ -672,6 +672,7 @@ add_executable(nearcast WIN32
     src/control/ControlPlane.cpp
     src/airplay/AirPlayOverlayStatus.cpp
     src/airplay/AirPlayReceiverHost.cpp
+    src/airplay/AirPlayStartupSupervisor.cpp
     src/MainWindow.cpp
     src/media/MediaCore.cpp
     src/media/gstreamer/GStreamerAudioCaps.cpp
@@ -1050,6 +1051,50 @@ target_include_directories(BonjourInstallRetryTest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 add_test(NAME BonjourInstallRetryTest COMMAND BonjourInstallRetryTest)
+
+add_executable(AirPlayStartupSupervisorTest
+    tests/airplay_startup_supervisor_test.cpp
+    src/airplay/AirPlayStartupSupervisor.cpp
+)
+target_compile_features(AirPlayStartupSupervisorTest PRIVATE cxx_std_17)
+target_include_directories(AirPlayStartupSupervisorTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME AirPlayStartupSupervisorTest COMMAND AirPlayStartupSupervisorTest)
+
+if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_executable(AirPlayReceiverHostPendingTest
+        tests/airplay_receiver_host_pending_test.cpp
+        src/airplay/AirPlayReceiverHost.cpp
+        src/airplay/AirPlayStartupSupervisor.cpp
+        src/CastSourceCoordinator.cpp
+        src/Log.cpp
+    )
+    target_compile_features(AirPlayReceiverHostPendingTest PRIVATE cxx_std_17)
+    target_include_directories(AirPlayReceiverHostPendingTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(AirPlayReceiverHostPendingTest PRIVATE
+        NEARCAST_ENABLE_AIRPLAY_UXPLAY=1
+        NEARCAST_AIRPLAY_HOST_TESTING=1
+        UNICODE
+        _UNICODE
+        WINVER=0x0A00
+        _WIN32_WINNT=0x0A00
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+    )
+    target_link_libraries(AirPlayReceiverHostPendingTest PRIVATE
+        nearcast_uxplay_runtime
+        axent::control_contract
+        shell32
+    )
+    add_test(NAME AirPlayReceiverHostPendingTest COMMAND AirPlayReceiverHostPendingTest)
+    set_tests_properties(AirPlayReceiverHostPendingTest PROPERTIES
+        ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}"
+    )
+endif()
 
 add_executable(WindowsRuntimePrerequisitesTest
     tests/windows_runtime_prerequisites_test.cpp

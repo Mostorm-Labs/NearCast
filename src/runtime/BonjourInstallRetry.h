@@ -56,7 +56,11 @@ struct BonjourInstallRetryResult {
 
 struct BonjourInstallRetryCallbacks {
     std::function<BonjourInstallerAttempt(std::size_t attempt, std::size_t maximumAttempts)> install;
+    // Read-only readiness probe used after MSI 1618.
     std::function<bool()> serviceReady;
+    // Optional post-success verification that may start a compatible stopped service.
+    // Falls back to serviceReady when not supplied.
+    std::function<bool()> serviceReadyAfterInstall;
     std::function<void(std::uint32_t delayMilliseconds)> sleep;
     std::function<void(const BonjourInstallRetryEvent& event)> observe;
 };

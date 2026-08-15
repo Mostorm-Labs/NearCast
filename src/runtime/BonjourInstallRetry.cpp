@@ -76,7 +76,9 @@ BonjourInstallRetryResult RunBonjourInstallWithRetry(
         }
 
         if (IsMsiInstallSuccess(installer.exitCode)) {
-            const bool ready = callbacks.serviceReady();
+            const bool ready = callbacks.serviceReadyAfterInstall
+                ? callbacks.serviceReadyAfterInstall()
+                : callbacks.serviceReady();
             Observe(callbacks,
                     ready ? BonjourInstallRetryEventKind::ReadyAfterInstall
                           : BonjourInstallRetryEventKind::ServiceUnavailableAfterInstall,

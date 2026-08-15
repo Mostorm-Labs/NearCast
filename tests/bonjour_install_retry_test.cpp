@@ -15,7 +15,7 @@ using nearcast::runtime::RunBonjourInstallWithRetry;
 
 constexpr std::uint32_t kErrorInstallFailure = 1603;
 constexpr std::uint32_t kErrorTimeout = 1460;
-const std::vector<std::uint32_t> kRetryDelays = {5000, 15000, 30000, 30000};
+const std::vector<std::uint32_t> kRetryDelays = {5000, 15000, 30000};
 
 bool Expect(bool condition, const std::string& message)
 {
@@ -33,6 +33,7 @@ struct Scenario {
     std::vector<BonjourInstallRetryEvent> events;
     std::size_t installCalls = 0;
     std::size_t serviceCalls = 0;
+    std::size_t afterInstallServiceCalls = 0;
 
     BonjourInstallRetryCallbacks Callbacks()
     {
@@ -48,6 +49,15 @@ struct Scenario {
             },
             [this]() {
                 ++serviceCalls;
+                if (serviceStates.empty()) {
+                    return false;
+                }
+                const bool ready = serviceStates.front();
+                serviceStates.pop_front();
+                return ready;
+            },
+            [this]() {
+                ++afterInstallServiceCalls;
                 if (serviceStates.empty()) {
                     return false;
                 }
@@ -73,6 +83,8 @@ bool TestBusyBecomesReadyWhileWaiting()
     ok &= Expect(result.attempts == 1, "service recovery during the first wait must report one attempt");
     ok &= Expect(scenario.installCalls == 1, "service recovery must not launch a second installer");
     ok &= Expect(scenario.serviceCalls == 2, "1618 recovery must probe immediately and after waiting");
+    ok &= Expect(scenario.afterInstallServiceCalls == 0,
+                 "1618 recovery must use only the read-only service probe");
     ok &= Expect(scenario.sleeps == std::vector<std::uint32_t>{5000},
                  "the first busy recovery delay must be five seconds");
     return ok;
@@ -102,19 +114,19 @@ bool TestBusyRetriesExhausted()
 {
     Scenario scenario;
     scenario.installerAttempts = {
-        {true, 1618}, {true, 1618}, {true, 1618}, {true, 1618}, {true, 1618},
+        {true, 1618}, {true, 1618}, {true, 1618}, {true, 1618},
     };
-    scenario.serviceStates = {false, false, false, false, false, false, false, false, false};
+    scenario.serviceStates = {false, false, false, false, false, false, false};
 
     const auto result = RunBonjourInstallWithRetry(kRetryDelays, scenario.Callbacks());
     bool ok = true;
-    ok &= Expect(!result.success, "five busy installer results must fail finitely");
+    ok &= Expect(!result.success, "four busy installer results must fail finitely");
     ok &= Expect(result.failure == BonjourInstallRetryFailure::BusyRetriesExhausted,
                  "busy exhaustion must expose a distinct failure reason");
-    ok &= Expect(result.attempts == 5, "busy exhaustion must stop after five attempts");
+    ok &= Expect(result.attempts == 4, "busy exhaustion must stop after four attempts");
     ok &= Expect(result.lastExitCode == 1618, "busy exhaustion must preserve exit code 1618");
-    ok &= Expect(scenario.installCalls == 5, "busy exhaustion must launch exactly five installers");
-    ok &= Expect(scenario.sleeps == kRetryDelays, "busy exhaustion must wait exactly four times");
+    ok &= Expect(scenario.installCalls == 4, "busy exhaustion must launch exactly four installers");
+    ok &= Expect(scenario.sleeps == kRetryDelays, "busy exhaustion must wait exactly three times");
     return ok;
 }
 
@@ -165,7 +177,10 @@ bool TestSuccessfulMsiCodesRequireReadyService()
         ok &= Expect(result.success, "each documented successful MSI code must be accepted");
         ok &= Expect(result.lastExitCode == exitCode, "the successful MSI code must be preserved");
         ok &= Expect(scenario.installCalls == 1, "a successful MSI must run once");
-        ok &= Expect(scenario.serviceCalls == 1, "a successful MSI must verify the service");
+        ok &= Expect(scenario.afterInstallServiceCalls == 1,
+                     "a successful MSI must run post-install service verification");
+        ok &= Expect(scenario.serviceCalls == 0,
+                     "a successful MSI must not use the 1618 read-only probe");
     }
     return ok;
 }

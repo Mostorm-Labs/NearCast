@@ -173,11 +173,11 @@ bool SetEnvironmentVariableLogged(const wchar_t* name, const std::wstring& value
         LogHResult((std::wstring(L"SetEnvironmentVariableW(") + name + L")").c_str(), HResultFromLastError());
         return false;
     }
-    Log::Write(L"AirPlay runtime environment: %s=%s", name, value.c_str());
+    Log::Write(L"NearCast product runtime environment: %s=%s", name, value.c_str());
     return true;
 }
 
-void PrependAirPlayRuntimePath(const std::vector<std::wstring>& paths)
+void PrependProductRuntimePath(const std::vector<std::wstring>& paths)
 {
     if (paths.empty()) {
         return;
@@ -424,7 +424,7 @@ bool EnsureGStreamerD3d11CacheHealthy(const AppOptions& options)
     return false;
 }
 
-void ConfigureAirPlayRuntimeDllSearchPath()
+void ConfigureProductRuntimeEnvironment()
 {
     static bool configured = false;
     if (configured) {
@@ -453,12 +453,12 @@ void ConfigureAirPlayRuntimeDllSearchPath()
     for (const auto& path : runtimePaths) {
         const DLL_DIRECTORY_COOKIE cookie = AddDllDirectory(path.c_str());
         if (cookie == nullptr) {
-            LogHResult(L"AddDllDirectory(AirPlay runtime path)", HResultFromLastError());
+            LogHResult(L"AddDllDirectory(product runtime path)", HResultFromLastError());
         }
-        Log::Write(L"AirPlay runtime DLL search path enabled: %s", path.c_str());
+        Log::Write(L"NearCast product runtime DLL search path enabled: %s", path.c_str());
     }
 
-    PrependAirPlayRuntimePath(runtimePaths);
+    PrependProductRuntimePath(runtimePaths);
 
     std::vector<std::wstring> gstreamerRoots;
     if (PathExists(packageGStreamerRoot, true)) {
@@ -490,6 +490,34 @@ void ConfigureAirPlayRuntimeDllSearchPath()
             LogHResult(L"SetEnvironmentVariableW(NEARCAST_DNSSD_DLL)", HResultFromLastError());
         }
     }
+}
+
+HRESULT InitializeProductPrerequisites(const AppOptions& options)
+{
+    Log::Checkpoint(L"Initialize Product Prerequisites");
+
+    // Product prerequisites run before source hosts and the ControlPlane.
+    // Source-specific capability probes remain with their owning source,
+    // while process-wide preparation belongs at this stable boundary so
+    // future non-media prerequisites can be added without changing startup
+    // ordering.
+    if (SourceNeedsGStreamer(options)) {
+        if (!EnsureVcRuntimeForGStreamer(options)) {
+            return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
+        }
+        ConfigureProductRuntimeEnvironment();
+        if (!EnsureGStreamerD3d11CacheHealthy(options)) {
+            MessageBoxW(
+                nullptr,
+                L"NearCast could not initialize the GStreamer D3D11 plugin after refreshing its cache. Run NearCast GStreamer Diagnostics and check the display driver.",
+                L"NearCast GStreamer unavailable",
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        }
+    }
+
+    Log::Write(L"Initialize Product Prerequisites completed.");
+    return S_OK;
 }
 
 class ScopedServiceHandle {
@@ -1658,19 +1686,9 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         Log::Write(L"App::Initialize skipped because app is already initialized.");
         return S_OK;
     }
-    if (SourceNeedsGStreamer(options)) {
-        if (!EnsureVcRuntimeForGStreamer(options)) {
-            return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
-        }
-        ConfigureAirPlayRuntimeDllSearchPath();
-        if (!EnsureGStreamerD3d11CacheHealthy(options)) {
-            MessageBoxW(
-                nullptr,
-                L"NearCast could not initialize the GStreamer D3D11 plugin after refreshing its cache. Run NearCast GStreamer Diagnostics and check the display driver.",
-                L"NearCast GStreamer unavailable",
-                MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
-            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-        }
+    const HRESULT prerequisitesHr = InitializeProductPrerequisites(options);
+    if (FAILED(prerequisitesHr)) {
+        return prerequisitesHr;
     }
     sourceMode_ = options.sourceMode;
     sourceCoordinator_ = std::make_unique<CastSourceCoordinator>();
@@ -1684,7 +1702,6 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             // backend. ConfigureGStreamerRuntime() supplies the HID SDK
             // paths emitted by CMake and uses call_once; AirPlay shares the
             // same lifetime when both receivers are present.
-            ConfigureAirPlayRuntimeDllSearchPath();
             if (!nearcast::media::gstreamer::ConfigureGStreamerRuntime()) {
                 const auto& report = nearcast::media::gstreamer::LastGStreamerProbe();
                 Log::Write(L"HID GStreamer runtime unavailable: %hs",
@@ -1717,7 +1734,6 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
     auto startAirPlay = [&]() -> HRESULT {
         Log::Checkpoint(L"App::Initialize AirPlay source mode");
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
-        ConfigureAirPlayRuntimeDllSearchPath();
         if (!nearcast::media::gstreamer::ConfigureGStreamerRuntime()) {
             const auto& report = nearcast::media::gstreamer::LastGStreamerProbe();
             Log::Write(L"AirPlay GStreamer runtime unavailable: %hs",

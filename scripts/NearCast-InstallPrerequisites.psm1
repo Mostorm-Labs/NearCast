@@ -1,5 +1,85 @@
 $script:NearCastMinimumVcRuntimeVersion = [version]'14.44.35211.0'
 $script:NearCastVcRuntimeRegistryPath = 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
+$script:NearCastMinimumBonjourVersion = [version]'3.0.0.0'
+
+function ConvertTo-NearCastExecutablePath {
+    param([string]$CommandLine)
+
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) {
+        return ''
+    }
+    $trimmed = $CommandLine.Trim()
+    if ($trimmed.StartsWith('"')) {
+        $closingQuote = $trimmed.IndexOf('"', 1)
+        if ($closingQuote -gt 1) {
+            return $trimmed.Substring(1, $closingQuote - 1)
+        }
+    }
+    return ($trimmed -split '\s+', 2)[0]
+}
+
+function Get-NearCastBonjourState {
+    [CmdletBinding()]
+    param(
+        [version]$MinimumVersion = $script:NearCastMinimumBonjourVersion,
+        [scriptblock]$ServiceProvider
+    )
+
+    $services = @()
+    $errorMessage = ''
+    try {
+        if ($null -ne $ServiceProvider) {
+            $services = @(& $ServiceProvider)
+        } else {
+            $services = @(Get-CimInstance Win32_Service `
+                -Filter "Name='Bonjour Service' OR Name='mDNSResponder'" `
+                -ErrorAction Stop)
+        }
+    } catch {
+        $errorMessage = $_.Exception.Message
+    }
+
+    $selected = $services | Where-Object { $_.Name -eq 'Bonjour Service' } | Select-Object -First 1
+    if ($null -eq $selected) {
+        $selected = $services | Select-Object -First 1
+    }
+    $executablePath = if ($null -ne $selected) {
+        ConvertTo-NearCastExecutablePath -CommandLine ([string]$selected.PathName)
+    } else { '' }
+    $version = [version]'0.0.0.0'
+    if (-not [string]::IsNullOrWhiteSpace($executablePath) -and
+            (Test-Path -LiteralPath $executablePath -PathType Leaf)) {
+        $versionText = (Get-Item -LiteralPath $executablePath).VersionInfo.ProductVersion
+        if ([string]::IsNullOrWhiteSpace($versionText)) {
+            $versionText = (Get-Item -LiteralPath $executablePath).VersionInfo.FileVersion
+        }
+        $normalized = ([string]$versionText) -replace ',', '.'
+        [version]$parsed = $null
+        if ([version]::TryParse($normalized, [ref]$parsed)) {
+            $version = $parsed
+        }
+    }
+
+    $installed = $null -ne $selected
+    $versionSufficient = $installed -and $version -ge $MinimumVersion
+    $running = $installed -and ([string]$selected.State -eq 'Running')
+    return [pscustomobject][ordered]@{
+        installed = $installed
+        serviceName = if ($installed) { [string]$selected.Name } else { '' }
+        serviceState = if ($installed) { [string]$selected.State } else { '' }
+        running = $running
+        executablePath = $executablePath
+        version = $version.ToString()
+        minimumVersion = $MinimumVersion.ToString()
+        versionSufficient = $versionSufficient
+        reason = if (-not [string]::IsNullOrWhiteSpace($errorMessage)) { 'ServiceQueryFailed' }
+            elseif (-not $installed) { 'Missing' }
+            elseif (-not $versionSufficient) { 'VersionTooOld' }
+            elseif (-not $running) { 'ServiceStopped' }
+            else { 'Ready' }
+        error = $errorMessage
+    }
+}
 
 function ConvertTo-NearCastVcRuntimeVersion {
     param($Values)
@@ -252,6 +332,154 @@ function Install-NearCastVcRuntimePrerequisite {
     return [pscustomobject]$result
 }
 
+function Install-NearCastBonjourPrerequisite {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir,
+        [version]$MinimumVersion = $script:NearCastMinimumBonjourVersion,
+        [int[]]$RetryDelaysSeconds = @(5, 15, 30),
+        [scriptblock]$StateProvider,
+        [scriptblock]$ProcessRunner,
+        [scriptblock]$ServiceStarter,
+        [scriptblock]$SleepAction,
+        [scriptblock]$FileExists,
+        [scriptblock]$StatusCallback
+    )
+
+    if ($null -eq $StateProvider) {
+        $StateProvider = { Get-NearCastBonjourState -MinimumVersion $MinimumVersion }
+    }
+    if ($null -eq $ProcessRunner) {
+        $ProcessRunner = { param($FilePath, $Arguments) Invoke-NearCastPrerequisiteProcess -FilePath $FilePath -Arguments $Arguments }
+    }
+    if ($null -eq $ServiceStarter) {
+        $ServiceStarter = {
+            param($ServiceName)
+            Start-Service -Name $ServiceName -ErrorAction Stop
+        }
+    }
+    if ($null -eq $SleepAction) {
+        $SleepAction = { param($Seconds) Start-Sleep -Seconds $Seconds }
+    }
+    if ($null -eq $FileExists) {
+        $FileExists = { param($Path) Test-Path -LiteralPath $Path -PathType Leaf }
+    }
+
+    $installerPath = Join-Path $InstallDir 'runtime\bonjour\Bonjour64.msi'
+    $before = & $StateProvider
+    $result = [ordered]@{
+        success = $false
+        reason = ''
+        error = ''
+        minimumVersion = $MinimumVersion.ToString()
+        installerPath = $installerPath
+        attempted = $false
+        attempts = 0
+        exitCode = $null
+        rebootRequired = $false
+        before = $before
+        after = $before
+        attemptResults = @()
+    }
+
+    if ([bool]$before.versionSufficient) {
+        if (-not [bool]$before.running) {
+            try {
+                Write-NearCastPrerequisiteProgress -StatusCallback $StatusCallback -Message 'Starting Bonjour service.'
+                & $ServiceStarter $before.serviceName
+                $result.after = & $StateProvider
+            } catch {
+                $result.reason = 'BonjourServiceStartFailed'
+                $result.error = $_.Exception.Message
+                return [pscustomobject]$result
+            }
+        }
+        if ([bool]$result.after.versionSufficient -and [bool]$result.after.running) {
+            $result.success = $true
+            $result.reason = if ([bool]$before.running) { 'AlreadySatisfied' } else { 'ServiceStarted' }
+        } else {
+            $result.reason = 'BonjourServiceNotRunning'
+            $result.error = 'Bonjour is installed at a sufficient version, but its service is not running.'
+        }
+        return [pscustomobject]$result
+    }
+
+    if (-not (& $FileExists $installerPath)) {
+        $result.reason = 'BonjourInstallerMissing'
+        $result.error = "Bundled Bonjour x64 installer was not found: $installerPath"
+        return [pscustomobject]$result
+    }
+
+    $result.attempted = $true
+    $maximumAttempts = 1 + $RetryDelaysSeconds.Count
+    for ($attempt = 1; $attempt -le $maximumAttempts; ++$attempt) {
+        Write-NearCastPrerequisiteProgress `
+            -StatusCallback $StatusCallback `
+            -Message ("Installing Bonjour (attempt {0}/{1})." -f $attempt, $maximumAttempts)
+        $started = Get-Date
+        try {
+            $processResult = & $ProcessRunner 'msiexec.exe' @('/i', $installerPath, '/qn', '/norestart')
+            $exitCode = Get-NearCastProcessExitCode -ProcessResult $processResult
+        } catch {
+            $result.attempts = $attempt
+            $result.reason = 'BonjourInstallerLaunchFailed'
+            $result.error = $_.Exception.Message
+            return [pscustomobject]$result
+        }
+
+        $result.attempts = $attempt
+        $result.exitCode = $exitCode
+        $result.attemptResults += [pscustomobject][ordered]@{
+            attempt = $attempt
+            exitCode = $exitCode
+            durationSeconds = [Math]::Round(((Get-Date) - $started).TotalSeconds, 3)
+        }
+
+        if ($exitCode -eq 0 -or $exitCode -eq 3010 -or $exitCode -eq 1641) {
+            if ($exitCode -eq 3010 -or $exitCode -eq 1641) {
+                $result.rebootRequired = $true
+            }
+            $result.after = & $StateProvider
+            if ([bool]$result.after.versionSufficient -and -not [bool]$result.after.running) {
+                try {
+                    & $ServiceStarter $result.after.serviceName
+                    $result.after = & $StateProvider
+                } catch {
+                    $result.reason = 'BonjourServiceStartFailed'
+                    $result.error = $_.Exception.Message
+                    return [pscustomobject]$result
+                }
+            }
+            if ([bool]$result.after.versionSufficient -and [bool]$result.after.running) {
+                $result.success = $true
+                $result.reason = if ($result.rebootRequired) { 'InstalledRebootRequired' } else { 'Installed' }
+            } else {
+                $result.reason = 'BonjourVersionOrServiceStillInsufficient'
+                $result.error = "Bonjour installer completed, but version $($result.after.version) or service state '$($result.after.serviceState)' is still insufficient."
+            }
+            return [pscustomobject]$result
+        }
+
+        if ($exitCode -ne 1618) {
+            $result.reason = 'BonjourInstallerFailed'
+            $result.error = "Bonjour installer failed with exit code $exitCode."
+            return [pscustomobject]$result
+        }
+        if ($attempt -lt $maximumAttempts) {
+            $delay = [int]$RetryDelaysSeconds[$attempt - 1]
+            Write-NearCastPrerequisiteProgress `
+                -StatusCallback $StatusCallback `
+                -Message "Another Windows installation is running; retrying Bonjour in $delay seconds."
+            & $SleepAction $delay
+        }
+    }
+
+    $result.reason = 'BonjourInstallBusyRetriesExhausted'
+    $result.error = "Bonjour installer remained busy (exit code 1618) after $maximumAttempts attempts."
+    return [pscustomobject]$result
+}
+
 function Test-NearCastGStreamerPrerequisite {
     [CmdletBinding()]
     param(
@@ -400,6 +628,11 @@ function Invoke-NearCastInstalledPrerequisites {
         [scriptblock]$VcProcessRunner,
         [scriptblock]$VcSleepAction,
         [scriptblock]$VcFileExists,
+        [scriptblock]$BonjourStateProvider,
+        [scriptblock]$BonjourProcessRunner,
+        [scriptblock]$BonjourServiceStarter,
+        [scriptblock]$BonjourSleepAction,
+        [scriptblock]$BonjourFileExists,
         [scriptblock]$GStreamerProcessRunner,
         [scriptblock]$GStreamerCacheRemover,
         [string]$GStreamerRegistryPath = '',
@@ -424,7 +657,42 @@ function Invoke-NearCastInstalledPrerequisites {
             error = $vcRuntime.error
             rebootRequired = [bool]$vcRuntime.rebootRequired
             vcRuntime = $vcRuntime
+            bonjour = [pscustomobject][ordered]@{ success = $false; reason = 'SkippedBecauseVcRuntimeFailed'; error = '' }
             gstreamer = [pscustomobject][ordered]@{ success = $false; reason = 'SkippedBecauseVcRuntimeFailed'; error = '' }
+        }
+    }
+
+    $airPlayRuntimePresent = Test-Path -LiteralPath (Join-Path $InstallDir 'runtime\dnssd\Bin\dnssd.dll') -PathType Leaf
+    if ($airPlayRuntimePresent) {
+        $bonjourParameters = @{
+            InstallDir = $InstallDir
+            StatusCallback = $StatusCallback
+        }
+        if ($null -ne $BonjourStateProvider) { $bonjourParameters.StateProvider = $BonjourStateProvider }
+        if ($null -ne $BonjourProcessRunner) { $bonjourParameters.ProcessRunner = $BonjourProcessRunner }
+        if ($null -ne $BonjourServiceStarter) { $bonjourParameters.ServiceStarter = $BonjourServiceStarter }
+        if ($null -ne $BonjourSleepAction) { $bonjourParameters.SleepAction = $BonjourSleepAction }
+        if ($null -ne $BonjourFileExists) { $bonjourParameters.FileExists = $BonjourFileExists }
+        $bonjour = Install-NearCastBonjourPrerequisite @bonjourParameters
+    } else {
+        $bonjour = [pscustomobject][ordered]@{
+            success = $true
+            reason = 'NotRequired'
+            error = ''
+            rebootRequired = $false
+            attempted = $false
+        }
+    }
+    if (-not $bonjour.success) {
+        return [pscustomobject][ordered]@{
+            success = $false
+            dependenciesReady = $false
+            reason = 'BonjourPrerequisiteFailed'
+            error = $bonjour.error
+            rebootRequired = [bool]($vcRuntime.rebootRequired -or $bonjour.rebootRequired)
+            vcRuntime = $vcRuntime
+            bonjour = $bonjour
+            gstreamer = [pscustomobject][ordered]@{ success = $false; reason = 'SkippedBecauseBonjourFailed'; error = '' }
         }
     }
 
@@ -445,8 +713,9 @@ function Invoke-NearCastInstalledPrerequisites {
         } else {
             $gstreamer.error
         }
-        rebootRequired = [bool]$vcRuntime.rebootRequired
+        rebootRequired = [bool]($vcRuntime.rebootRequired -or $bonjour.rebootRequired)
         vcRuntime = $vcRuntime
+        bonjour = $bonjour
         gstreamer = $gstreamer
     }
 }
@@ -455,5 +724,7 @@ Export-ModuleMember -Function @(
     'Test-NearCastVcRuntimeVersion',
     'Get-NearCastVcRuntimeState',
     'Install-NearCastVcRuntimePrerequisite',
+    'Get-NearCastBonjourState',
+    'Install-NearCastBonjourPrerequisite',
     'Test-NearCastGStreamerPrerequisite',
     'Invoke-NearCastInstalledPrerequisites')

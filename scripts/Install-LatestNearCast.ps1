@@ -214,6 +214,7 @@ function New-BaseResult {
         prerequisiteModuleAvailable = $script:PrerequisiteModuleAvailable
         compatibilityWarning = ''
         vcRuntime = $null
+        bonjour = $null
         gstreamer = $null
         rebootRequired = $false
         logPath = ""
@@ -1577,6 +1578,7 @@ function New-InstallResult {
         prerequisiteModuleAvailable = $script:PrerequisiteModuleAvailable
         compatibilityWarning = ''
         vcRuntime = $null
+        bonjour = $null
         gstreamer = $null
         rebootRequired = $false
         logSummary = $null
@@ -1763,6 +1765,7 @@ function Invoke-NearCastMsiInstall {
                 -StatusCallback { param($Message) Write-ProgressLine $Message }
             $installResult.dependenciesReady = [bool]$prerequisites.dependenciesReady
             $installResult.vcRuntime = $prerequisites.vcRuntime
+            $installResult.bonjour = $prerequisites.bonjour
             $installResult.gstreamer = $prerequisites.gstreamer
             $installResult.rebootRequired = [bool]($installResult.rebootRequired -or $prerequisites.rebootRequired)
             if (-not $prerequisites.success) {
@@ -1779,7 +1782,7 @@ function Invoke-NearCastMsiInstall {
     } elseif ($msiSucceeded) {
         $installResult.dependenciesReady = $null
         $installResult.dependencyCheckSkipped = $true
-        $installResult.compatibilityWarning = 'NearCast prerequisite module is unavailable; continuing the legacy install flow. NearCast will verify VC Runtime and GStreamer at first startup.'
+        $installResult.compatibilityWarning = 'NearCast prerequisite module is unavailable; continuing the legacy install flow. NearCast will verify VC Runtime, Bonjour, and GStreamer at first startup.'
         Write-ProgressLine $installResult.compatibilityWarning
     }
 
@@ -1946,6 +1949,7 @@ try {
     $result.prerequisiteModuleAvailable = [bool]$install.prerequisiteModuleAvailable
     $result.compatibilityWarning = [string]$install.compatibilityWarning
     $result.vcRuntime = $install.vcRuntime
+    $result.bonjour = $install.bonjour
     $result.gstreamer = $install.gstreamer
     $result.rebootRequired = [bool]$install.rebootRequired
     $result.finishedAtUtc = $install.finishedAtUtc

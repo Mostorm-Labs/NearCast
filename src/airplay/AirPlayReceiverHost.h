@@ -16,6 +16,7 @@
 
 #include "airplay/AirPlayOverlayStatus.h"
 #include "airplay/AirPlayOptions.h"
+#include "airplay/AirPlayStartupSupervisor.h"
 
 class CastSourceCoordinator;
 
@@ -27,11 +28,17 @@ class AirPlayReceiverHost {
 public:
     using StatusChangedCallback = std::function<void()>;
     using ControlEventCallback = std::function<void(std::wstring_view eventName, nlohmann::json data)>;
+    using RuntimeStartObserver = std::function<void(std::wstring_view displayName)>;
 
     AirPlayReceiverHost();
     ~AirPlayReceiverHost();
 
     HRESULT Initialize(const AirPlayAppOptions& options);
+    void SetDependencyCallbacks(std::function<bool()> ensureDependency,
+                                std::function<bool()> probeDependency);
+#if defined(NEARCAST_AIRPLAY_HOST_TESTING)
+    void SetRuntimeStartObserverForTesting(RuntimeStartObserver observer);
+#endif
     void SetSourceCoordinator(CastSourceCoordinator* coordinator);
     void SetStatusChangedCallback(StatusChangedCallback callback);
     void SetControlEventCallback(ControlEventCallback callback);
@@ -55,6 +62,7 @@ private:
     void MarkRuntimeStoppedLocked();
     void NotifyStatusChanged() const;
     void QueueControlEvent(std::wstring_view eventName, nlohmann::json data);
+    void QueueBackendChangedEvent();
     bool RuntimeRunningLocked() const;
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     struct PendingUxPlayEvent {
@@ -74,6 +82,11 @@ private:
     mutable std::mutex mutex_;
     StatusChangedCallback statusChanged_;
     ControlEventCallback controlEvent_;
+    std::function<bool()> ensureDependency_;
+    std::function<bool()> probeDependency_;
+#if defined(NEARCAST_AIRPLAY_HOST_TESTING)
+    RuntimeStartObserver runtimeStartObserver_;
+#endif
     std::wstring receiverPhase_ = L"disabled";
     std::wstring sessionState_ = L"idle";
     std::wstring sessionId_;
@@ -98,6 +111,7 @@ private:
     bool privacyStopRefreshDiscovery_ = false;
     HRESULT privacyStopResult_ = S_OK;
     std::wstring privacyStopReason_;
+    bool backendStartupPending_ = false;
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     std::deque<PendingUxPlayEvent> pendingUxPlayEvents_;
 #endif

@@ -1,0 +1,110 @@
+%%{init: {
+  "theme": "base",
+  "themeVariables": {
+    "background": "#f8fafc",
+    "primaryColor": "#e8f1ff",
+    "primaryTextColor": "#172033",
+    "primaryBorderColor": "#5b83bd",
+    "secondaryColor": "#edf8f1",
+    "tertiaryColor": "#fff7e6",
+    "lineColor": "#64748b",
+    "clusterBkg": "#f8fafc",
+    "clusterBorder": "#94a3b8",
+    "fontFamily": "Microsoft YaHei, Segoe UI, sans-serif"
+  },
+  "flowchart": { "curve": "basis", "htmlLabels": true, "nodeSpacing": 28, "rankSpacing": 42 }
+}}%%
+flowchart TB
+  TITLE["NearCast Bonjour 依赖全流程<br/><small>最低可用版本：3.0.0.0 · x64 产品只执行 Bonjour64.msi</small>"]
+
+  subgraph BUILD["① 构建与发布：确保正确安装包进入 NearCast"]
+    direction LR
+    B0{"已有 Bonjour64.msi？"}
+    B0 -- "否" --> B1["bonjoursdksetup.exe<br/>构建时可选 fallback"]
+    B1 --> B2["临时提取 Runtime MSI<br/>Bonjour64.msi + Bonjour.msi"]
+    B0 -- "是" --> B3{"Bonjour64.msi 存在？<br/>ProductVersion ≥ 3.0.0.0？"}
+    B2 --> B3
+    B3 -- "否" --> BF["停止生成 / 发布失败"]
+    B3 -- "是" --> B4["写入依赖 manifest<br/>minimumVersion + runtimeVersion"]
+    B4 --> B5["生成 AirPlay 依赖 ZIP<br/>两个 MSI + setup.exe 构建备用源"]
+    B5 --> B6["Restore-AirPlayDependencies<br/>再次校验 Bonjour64 ≥ 3.0"]
+    B6 --> B7["Package-NearCast-Windows<br/>AirPlay 包缺少/低版本 Bonjour64：硬失败"]
+    B7 --> B8["最终 runtime\bonjour<br/>Bonjour64.msi + 可选 Bonjour.msi"]
+  end
+
+  subgraph INSTALL["② 安装工具：NearCast MSI 安装后的 prerequisite gate"]
+    direction LR
+    I0["NearCast MSI 已安装"] --> I1{"NearCast-InstallPrerequisites.psm1<br/>是否随安装工具一起拿到？"}
+    I1 -- "没有" --> IL["LegacyStartupFallback<br/>记录 dependencyCheckSkipped<br/>不阻断旧版上位机流程"]
+    I1 -- "存在且可加载" --> IV["先检查 / 安装 VC Runtime"]
+    IV --> IA{"安装目录是否包含<br/>runtime\dnssd\Bin\dnssd.dll？"}
+    IA -- "否：非 AirPlay 包" --> IN["Bonjour = NotRequired"]
+    IA -- "是：AirPlay runtime" --> IS["查询 Bonjour Service / mDNSResponder<br/>优先 Bonjour Service<br/>读取服务 PathName → mDNSResponder.exe ProductVersion"]
+    IS --> IC{"版本 ≥ 3.0.0.0？"}
+    IC -- "是，Running" --> IR["AlreadySatisfied<br/>不重复安装"]
+    IC -- "是，但停止" --> IST["Start-Service<br/>再检查版本与 Running"]
+    IC -- "缺失 / 低版本 / 版本无法读取" --> IM{"runtime\bonjour\Bonjour64.msi<br/>是否存在？"}
+    IM -- "否" --> IF["BonjourPrerequisiteFailed<br/>NearCast 已安装，但 dependenciesReady=false"]
+    IM -- "是" --> IX["msiexec /i Bonjour64.msi /qn /norestart<br/>1618：等待 5 / 15 / 30 秒重试<br/>0 / 3010 / 1641：进入安装后复检"]
+    IX --> IP{"安装后：版本 ≥ 3.0<br/>且服务 Running？"}
+    IP -- "否" --> IF
+    IP -- "是" --> IR2["Installed / InstalledRebootRequired"]
+    IN --> IG["执行 GStreamer prerequisite probe"]
+    IR --> IG
+    IST --> IG
+    IR2 --> IG
+    IG --> ID{"VC + Bonjour + GStreamer<br/>全部通过？"}
+    ID -- "是" --> IO["安装结果 success=true<br/>dependenciesReady=true"]
+    ID -- "否" --> IF
+  end
+
+  subgraph APP["③ NearCast.exe 启动 AirPlay：应用内二次兜底"]
+    direction LR
+    A0["启动 --source airplay / --source all"] --> A1["配置 runtime 搜索路径<br/>固定 NEARCAST_DNSSD_DLL = runtime\dnssd\Bin\dnssd.dll"]
+    A1 --> A2["完成 GStreamer 启动检查"]
+    A2 --> A3["EnsureBonjourServiceAvailable<br/>每个进程只检查一次"]
+    A3 --> A4["通过 SCM 查询 Bonjour Service / mDNSResponder<br/>读取实际服务 exe 路径和 ProductVersion"]
+    A4 --> A5{"服务版本 ≥ 3.0.0.0？"}
+    A5 -- "是，Running" --> AR["复用当前服务"]
+    A5 -- "是，但停止/暂停" --> AS["StartServiceW<br/>权限不足：提权 sc.exe start<br/>等待服务 Running"]
+    A5 -- "缺失 / 低版本 / 无法读取" --> AM{"runtime\bonjour\Bonjour64.msi<br/>是否存在？"}
+    AM -- "是" --> AX["提权执行 msiexec /i /qn /norestart<br/>仅 Bonjour64.msi；不执行 Bonjour.msi"]
+    AX --> AV["重新查询版本并尝试启动服务"]
+    AM -- "否" --> AF["Bonjour 不可用"]
+    AV --> AOK{"版本 ≥ 3.0<br/>且 Running？"}
+    AS --> AOK
+    AOK -- "是" --> AH["初始化 AirPlayReceiverHost<br/>开始 RAOP / AirPlay 广播"]
+    AOK -- "否" --> AF
+    AR --> AH
+    AF --> AP{"启动模式"}
+    AP -- "--source airplay" --> AE["AirPlay 启动失败并返回依赖错误"]
+    AP -- "--source all" --> AG["跳过 AirPlay<br/>HID 若已成功则继续运行"]
+  end
+
+  subgraph RULES["当前明确边界"]
+    direction LR
+    R1["版本阈值统一：3.0.0.0"]
+    R2["x64 自动修复只运行 Bonjour64.msi"]
+    R3["Bonjour.msi 仅保留给依赖归档的 x86 兼容"]
+    R4["当前不判断 dnssd.dll 3.1 client / 3.0 daemon 组合"]
+  end
+  TITLE --> B0
+  B8 --> I0
+  IL --> A0
+  IO --> A0
+  IF -. "之后手动启动时仍会触发应用兜底" .-> A0
+  AH --> R1
+  AE --> R1
+  AG --> R1
+
+  classDef good fill:#e9f8ef,stroke:#3f8f5f,color:#183d29;
+  classDef warn fill:#fff5dd,stroke:#c58a24,color:#5b3b08;
+  classDef bad fill:#fdecec,stroke:#c65b5b,color:#5c2020;
+  classDef info fill:#e9f2ff,stroke:#5b83bd,color:#172f52;
+  classDef neutral fill:#f4f6f8,stroke:#8793a1,color:#253140;
+
+  class B4,B5,B6,B7,B8,IR,IR2,IO,AR,AH,R1,R2 good;
+  class B0,B3,I1,IA,IC,IM,IP,ID,A5,AM,AOK,AP warn;
+  class BF,IF,AF,AE bad;
+  class TITLE,B1,B2,I0,IV,IS,IX,IG,A0,A1,A2,A3,A4,AX,AV info;
+  class IL,IN,IST,AS,AG,R3,R4 neutral;

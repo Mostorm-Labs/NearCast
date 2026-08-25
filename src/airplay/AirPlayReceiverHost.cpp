@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <chrono>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -166,6 +167,16 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
 {
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     const std::wstring configuredCredential = ConfiguredAirPlayCredential(options_);
+#if defined(NEARCAST_AIRPLAY_HOST_TESTING)
+    if (runtimeStartObserver_) {
+        runtimeStartObserver_(options_.name);
+        backendStartupPending_ = false;
+        receiverPhase_ = L"ready";
+        sessionState_ = L"idle";
+        registrationState_ = "registering";
+        return S_OK;
+    }
+#endif
 
     UxPlayRuntimeOptions runtimeOptions;
     runtimeOptions.name = WideToUtf8(options_.name);
@@ -213,9 +224,11 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
         receiverPhase_ = L"failed";
         sessionState_ = L"failed";
         registrationState_ = "failed";
+        backendStartupPending_ = false;
         return startHr;
     }
 
+    backendStartupPending_ = false;
     receiverPhase_ = L"ready";
     sessionState_ = L"idle";
     sessionId_.clear();
@@ -245,6 +258,7 @@ void AirPlayReceiverHost::MarkRuntimeStoppedLocked()
     registeredServicePort_ = 0;
     registrationErrorCode_ = 0;
     restartInProgress_ = false;
+    backendStartupPending_ = false;
 }
 
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
@@ -409,6 +423,20 @@ void AirPlayReceiverHost::QueueControlEvent(std::wstring_view eventName, nlohman
     }
 }
 
+void AirPlayReceiverHost::QueueBackendChangedEvent()
+{
+    const nlohmann::json snapshot = StatusSnapshot(false);
+    const auto backend = snapshot.find("backend");
+    QueueControlEvent(
+        L"cast.backendChanged",
+        {
+            {"changedFields", nlohmann::json::array({"state", "discoverable"})},
+            {"state", backend != snapshot.end() && backend->is_object()
+                ? *backend
+                : nlohmann::json::object()},
+        });
+}
+
 HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
 {
     if (initialized_) {
@@ -418,7 +446,7 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
 
     options_ = options;
     audioMuted_ = !options_.enableAudio || options_.startMuted;
-    receiverPhase_ = L"starting";
+    receiverPhase_ = L"idle";
     sessionState_ = L"idle";
     pinRequired_ = options_.authMode != AirPlayAuthMode::None;
     Log::Checkpoint(L"AirPlayReceiverHost::Initialize");
@@ -454,17 +482,16 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
         return E_INVALIDARG;
     }
 
-    HRESULT startHr = S_OK;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        startHr = StartRuntimeLocked();
-        if (SUCCEEDED(startHr)) {
-            initialized_ = true;
+        if (!ensureDependency_ || !probeDependency_) {
+            Log::Write(L"AirPlay dependency callbacks were not configured.");
+            return E_INVALIDARG;
         }
+        backendStartupPending_ = true;
+        initialized_ = true;
     }
-    if (FAILED(startHr)) {
-        return startHr;
-    }
+    Log::Write(L"AirPlay host configuration is valid; backend startup is deferred to the runtime supervisor thread.");
     NotifyStatusChanged();
     return S_OK;
 #else
@@ -476,6 +503,22 @@ HRESULT AirPlayReceiverHost::Initialize(const AirPlayAppOptions& options)
     return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 #endif
 }
+
+void AirPlayReceiverHost::SetDependencyCallbacks(std::function<bool()> ensureDependency,
+                                                 std::function<bool()> probeDependency)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    ensureDependency_ = std::move(ensureDependency);
+    probeDependency_ = std::move(probeDependency);
+}
+
+#if defined(NEARCAST_AIRPLAY_HOST_TESTING)
+void AirPlayReceiverHost::SetRuntimeStartObserverForTesting(RuntimeStartObserver observer)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    runtimeStartObserver_ = std::move(observer);
+}
+#endif
 
 void AirPlayReceiverHost::SetSourceCoordinator(CastSourceCoordinator* coordinator)
 {
@@ -563,11 +606,25 @@ nlohmann::json AirPlayReceiverHost::StatusSnapshot(bool includeSensitive) const
     const bool fixedPin = !configuredPin.empty();
     const bool hasPin = fixedPin || !currentPinCode_.empty();
     const std::wstring effectivePin = !currentPinCode_.empty() ? currentPinCode_ : configuredPin;
+    const std::string receiverState = running
+        ? "ready"
+        : (backendStartupPending_
+            ? "starting"
+            : ((receiverPhase_ == L"failed" || receiverPhase_ == L"stopped")
+                ? "failed"
+                : (initialized_ ? "ready" : "disabled")));
+    const std::string backendState = running
+        ? "ready"
+        : (backendStartupPending_
+            ? "starting"
+            : (receiverPhase_ == L"failed"
+                ? "failed"
+                : (receiverPhase_ == L"stopped" ? "exited" : "disabled")));
     return {
         {"receiver", {
             {"role", "receiver"},
             {"protocols", nlohmann::json::array({"airplay"})},
-            {"state", running ? "ready" : (initialized_ ? "stopped" : "disabled")},
+            {"state", receiverState},
             {"receiverPhase", WideToUtf8(receiverPhase_)},
         }},
         {"session", {
@@ -601,8 +658,9 @@ nlohmann::json AirPlayReceiverHost::StatusSnapshot(bool includeSensitive) const
         }},
         {"backend", {
             {"backendType", "uxplay"},
-            {"state", running ? "ready" : "stopped"},
+            {"state", backendState},
             {"discoverable", running},
+            {"restartInProgress", restartInProgress_},
             {"displayName", WideToUtf8(options_.name)},
         }},
         {"flowControl", FlowControlState()},
@@ -633,6 +691,28 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
     }
 
     const std::wstring wideName = Utf8ToWide(name.c_str());
+    std::optional<nlohmann::json> pendingResult;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!RuntimeRunningLocked() && backendStartupPending_) {
+            const std::wstring previous = options_.name;
+            options_.name = wideName;
+            pendingAirPlayName_.clear();
+            pendingResult = {
+                {"accepted", true},
+                {"displayName", name},
+                {"previousDisplayName", WideToUtf8(previous)},
+                {"apply", "onNextBackendStart"},
+                {"publishState", "pending"},
+                {"backendType", "uxplay"},
+            };
+        }
+    }
+    if (pendingResult.has_value()) {
+        Log::Write(L"AirPlay display name saved for first backend start: '%s'.", wideName.c_str());
+        NotifyStatusChanged();
+        return std::move(*pendingResult);
+    }
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
     if (std::this_thread::get_id() == runThreadId_) {
         std::wstring previous;
@@ -648,7 +728,7 @@ nlohmann::json AirPlayReceiverHost::SetAirPlayNameFromControl(nlohmann::json par
         {
             std::lock_guard<std::mutex> lock(mutex_);
             options_.name = wideName;
-            receiverPhase_ = L"starting";
+            receiverPhase_ = L"idle";
             sessionState_ = L"idle";
             hr = StartRuntimeLocked();
         }
@@ -870,6 +950,10 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             registrationState_ = state;
+            // The registered DNS-SD service name is backend diagnostics only.
+            // Keep options_.name as the product-requested display name so a
+            // UxPlay fallback or randomized registration name cannot replace
+            // a value accepted earlier through cast.setAirPlayName.
             registeredServiceName_ = serviceName;
             registeredServicePort_ = port > 0 && port <= 65535
                 ? static_cast<std::uint16_t>(port)
@@ -1041,6 +1125,62 @@ int AirPlayReceiverHost::Run()
 
     runThreadId_ = std::this_thread::get_id();
     Log::Write(L"AirPlayReceiverHost entering runtime supervisor loop.");
+
+    nearcast::airplay::AirPlayStartupCallbacks startupCallbacks;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        startupCallbacks.ensureDependency = ensureDependency_;
+        startupCallbacks.probeDependency = probeDependency_;
+    }
+    startupCallbacks.waitForProbe = [this](std::uint32_t delayMilliseconds) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const bool interrupted = restartCv_.wait_for(
+            lock,
+            std::chrono::milliseconds(delayMilliseconds),
+            [this]() { return shutdownRequested_; });
+        return !interrupted;
+    };
+    startupCallbacks.startupPending = [this]() { NotifyStatusChanged(); };
+    startupCallbacks.startBackend = [this]() {
+        HRESULT hr = S_OK;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (shutdownRequested_) {
+                return nearcast::airplay::AirPlayBackendStartAttempt{
+                    false,
+                    static_cast<std::uint32_t>(HRESULT_FROM_WIN32(ERROR_CANCELLED)),
+                };
+            }
+            receiverPhase_ = L"starting";
+            sessionState_ = L"idle";
+            hr = StartRuntimeLocked();
+        }
+        NotifyStatusChanged();
+        if (SUCCEEDED(hr)) {
+            QueueBackendChangedEvent();
+        }
+        return nearcast::airplay::AirPlayBackendStartAttempt{
+            SUCCEEDED(hr),
+            static_cast<std::uint32_t>(hr),
+        };
+    };
+
+    Log::Write(L"AirPlay runtime thread preparing Bonjour dependency in the background.");
+    const nearcast::airplay::AirPlayStartupResult startupResult =
+        nearcast::airplay::RunAirPlayStartupSupervisor(startupCallbacks);
+    if (startupResult.outcome == nearcast::airplay::AirPlayStartupOutcome::Stopped) {
+        Log::Write(L"AirPlay dependency monitoring stopped during shutdown.");
+        return 0;
+    }
+    if (startupResult.outcome == nearcast::airplay::AirPlayStartupOutcome::BackendStartFailed) {
+        Log::Write(L"AirPlay backend startup failed after Bonjour became ready: 0x%08X.",
+                   startupResult.backendErrorCode);
+        return static_cast<int>(startupResult.backendErrorCode);
+    }
+    if (startupResult.recoveredByReadOnlyProbe) {
+        Log::Write(L"AirPlay Bonjour dependency recovered during read-only monitoring; UxPlay started without restarting NearCast.");
+    }
+
     int exitCode = 0;
     while (true) {
         std::wstring requestedName;
@@ -1184,6 +1324,7 @@ void AirPlayReceiverHost::Shutdown()
     {
         std::lock_guard<std::mutex> lock(mutex_);
         shutdownRequested_ = true;
+        backendStartupPending_ = false;
 #if defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY)
         runtimeToStop = TakeRuntimeForStopLocked();
 #endif

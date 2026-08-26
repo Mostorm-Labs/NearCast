@@ -1,4 +1,5 @@
 #include "sources/EmbeddedAxentSource.h"
+#include "TestJsonHelpers.h"
 
 #include <algorithm>
 #include <atomic>
@@ -156,7 +157,8 @@ bool flowCounterRemains(nearcast::sources::EmbeddedAxentSource& source,
 bool sendHotplugEvent(std::uint32_t vid,
                       std::uint32_t pid,
                       WPARAM event,
-                      std::chrono::milliseconds timeout)
+                      std::chrono::milliseconds timeout,
+                      std::wstring_view deviceTag = L"nearcast-hotplug-test")
 {
     constexpr wchar_t kHotplugWindowClass[] = L"NearCastEmbeddedAxentHotplugWindow";
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -184,7 +186,7 @@ bool sendHotplugEvent(std::uint32_t vid,
     std::wostringstream path;
     path << L"\\\\?\\hid#vid_" << std::hex << std::setw(4) << std::setfill(L'0')
          << (vid & 0xffffU) << L"&pid_" << std::setw(4) << (pid & 0xffffU)
-         << L"#nearcast-hotplug-test";
+         << L"#" << deviceTag;
     const std::wstring pathText = path.str();
     const std::size_t notificationSize =
         offsetof(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name) +
@@ -207,16 +209,19 @@ bool sendHotplugEvent(std::uint32_t vid,
 
 bool sendHotplugRemoval(std::uint32_t vid,
                         std::uint32_t pid,
-                        std::chrono::milliseconds timeout)
+                        std::chrono::milliseconds timeout,
+                        std::wstring_view deviceTag = L"nearcast-hotplug-test")
 {
-    return sendHotplugEvent(vid, pid, DBT_DEVICEREMOVECOMPLETE, timeout);
+    return sendHotplugEvent(
+        vid, pid, DBT_DEVICEREMOVECOMPLETE, timeout, deviceTag);
 }
 
 bool sendHotplugArrival(std::uint32_t vid,
                         std::uint32_t pid,
-                        std::chrono::milliseconds timeout)
+                        std::chrono::milliseconds timeout,
+                        std::wstring_view deviceTag = L"nearcast-hotplug-test")
 {
-    return sendHotplugEvent(vid, pid, DBT_DEVICEARRIVAL, timeout);
+    return sendHotplugEvent(vid, pid, DBT_DEVICEARRIVAL, timeout, deviceTag);
 }
 
 bool waitForHotplugTeardown(nearcast::sources::EmbeddedAxentSource& source,
@@ -676,6 +681,86 @@ axent::AxentHostOptions makeTwoDeviceHostOptions()
     return options;
 }
 
+struct HotplugAttributionAdapterState {
+    std::atomic<bool> deviceAPresent{true};
+    std::atomic<bool> deviceBPresent{true};
+};
+
+class HotplugAttributionAdapter final : public axent::Adapter {
+public:
+    explicit HotplugAttributionAdapter(
+        std::shared_ptr<HotplugAttributionAdapterState> state)
+        : state_(std::move(state))
+    {
+    }
+
+    axent::AdapterMetadata metadata() const override
+    {
+        return {"axtp", "Hotplug attribution test adapter", true, ""};
+    }
+
+    std::vector<axent::Capability> capabilities() const override
+    {
+        return {};
+    }
+
+    std::vector<axent::DeviceSnapshot> discover() override
+    {
+        std::vector<axent::DeviceSnapshot> devices;
+        if (state_->deviceAPresent.load(std::memory_order_relaxed)) {
+            devices.push_back(MakeHotplugDevice(
+                "nearcast-hotplug-test-a", "endpoint/device-a"));
+        }
+        if (state_->deviceBPresent.load(std::memory_order_relaxed)) {
+            devices.push_back(MakeHotplugDevice(
+                "nearcast-hotplug-test-b", "endpoint/device-b"));
+        }
+        return devices;
+    }
+
+    axent::ControlResult call(const std::string&,
+                              const std::string&,
+                              const nlohmann::json&) override
+    {
+        return {axent::ControlStatus::NotFound, {}};
+    }
+
+    axent::ControlResult start_firmware_update(const std::string&,
+                                               const std::string&) override
+    {
+        return {axent::ControlStatus::Unavailable, {}};
+    }
+
+private:
+    static axent::DeviceSnapshot MakeHotplugDevice(
+        std::string tag,
+        std::string endpoint)
+    {
+        axent::DeviceSnapshot device;
+        device.id = "hid:beef:cafe:\\\\?\\hid#vid_beef&pid_cafe#" + tag;
+        device.adapter = "axtp";
+        device.identity.model = "NA20";
+        device.connection.online = true;
+        device.connection.transport = "hid";
+        device.endpoint_id = std::move(endpoint);
+        return device;
+    }
+
+    std::shared_ptr<HotplugAttributionAdapterState> state_;
+};
+
+axent::AxentHostOptions makeHotplugAttributionHostOptions(
+    const std::shared_ptr<HotplugAttributionAdapterState>& state)
+{
+    axent::AxentHostOptions options;
+    options.enable_mock_adapter = false;
+    options.enable_axtp_adapter = true;
+    options.axtp_adapter_factory = [state](axent::AxtpAdapterConfig) {
+        return std::make_unique<HotplugAttributionAdapter>(state);
+    };
+    return options;
+}
+
 } // namespace
 
 int main()
@@ -688,6 +773,88 @@ int main()
     axent::AxentHostOptions hostOptions;
     hostOptions.enable_mock_adapter = true;
     hostOptions.enable_axtp_adapter = false;
+
+    auto hotplugAttributionState =
+        std::make_shared<HotplugAttributionAdapterState>();
+    nearcast::sources::EmbeddedAxentSource hotplugAttributionSource(
+        makeHotplugAttributionHostOptions(hotplugAttributionState));
+    hotplugAttributionSource.DisableMediaCoreForTest();
+    HidAppOptions hotplugAttributionOptions = options;
+    hotplugAttributionOptions.vid = 0xbeef;
+    hotplugAttributionOptions.pid = 0xcafe;
+    hotplugAttributionOptions.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-hotplug-attribution-" +
+          std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+    std::error_code hotplugAttributionStoreError;
+    std::filesystem::remove(
+        hotplugAttributionOptions.selectedDeviceEndpointPath,
+        hotplugAttributionStoreError);
+    if (FAILED(hotplugAttributionSource.Initialize(hotplugAttributionOptions))) {
+        return fail("hotplug attribution source should initialize");
+    }
+    hotplugAttributionState->deviceBPresent.store(
+        false, std::memory_order_relaxed);
+    if (!sendHotplugRemoval(
+            hotplugAttributionOptions.vid,
+            hotplugAttributionOptions.pid,
+            1000ms,
+            L"nearcast-hotplug-test-b") ||
+        !waitForHotplugTeardown(hotplugAttributionSource, 5000ms)) {
+        hotplugAttributionSource.Shutdown();
+        return fail("B removal should reach authoritative hotplug teardown");
+    }
+    auto removedInventory = hotplugAttributionSource.DeviceInventorySnapshot();
+    auto removedA = std::find_if(
+        removedInventory.begin(), removedInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-a";
+        });
+    auto removedB = std::find_if(
+        removedInventory.begin(), removedInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-b";
+        });
+    if (removedA == removedInventory.end() || removedB == removedInventory.end() ||
+        !removedA->online || removedA->diagnostics.offline_events != 0 ||
+        removedB->online || removedB->diagnostics.offline_events != 1) {
+        hotplugAttributionSource.Shutdown();
+        return fail("authoritative B removal must not be guessed onto active A");
+    }
+
+    hotplugAttributionState->deviceBPresent.store(
+        true, std::memory_order_relaxed);
+    if (!sendHotplugArrival(
+            hotplugAttributionOptions.vid,
+            hotplugAttributionOptions.pid,
+            1000ms,
+            L"nearcast-hotplug-test-b") ||
+        !waitForFlowCounter(
+            hotplugAttributionSource, "hidReconnects", 1, 5000ms) ||
+        hotplugAttributionSource.FlowControlState().at("mediaLease") != true) {
+        hotplugAttributionSource.Shutdown();
+        return fail("B arrival should reconnect after authoritative refresh");
+    }
+    const auto arrivedInventory =
+        hotplugAttributionSource.DeviceInventorySnapshot();
+    const auto arrivedA = std::find_if(
+        arrivedInventory.begin(), arrivedInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-a";
+        });
+    const auto arrivedB = std::find_if(
+        arrivedInventory.begin(), arrivedInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-b";
+        });
+    if (arrivedA == arrivedInventory.end() || arrivedB == arrivedInventory.end() ||
+        arrivedA->diagnostics.arrival_events != 1 ||
+        arrivedA->diagnostics.offline_events != 0 ||
+        arrivedB->diagnostics.arrival_events != 2 ||
+        arrivedB->diagnostics.offline_events != 1) {
+        hotplugAttributionSource.Shutdown();
+        return fail("B transition must be recorded once without mutating A diagnostics");
+    }
+    hotplugAttributionSource.Shutdown();
+    std::filesystem::remove(
+        hotplugAttributionOptions.selectedDeviceEndpointPath,
+        hotplugAttributionStoreError);
 
     // Hold reconnect immediately after it captures A's inventory generation.
     // Selecting B while that barrier is held must make the acquired A lease
@@ -750,9 +917,12 @@ int main()
     bool installedB = false;
     while (std::chrono::steady_clock::now() < raceDeadline) {
         const auto status = selectionRaceSource.StatusSnapshot(false);
-        if (status.at("session").value("deviceId", std::string{}) == "provider-b" &&
-            status.at("session").value("inventoryKey", std::string{}) ==
-                "endpoint/device-b" &&
+        const auto deviceId = nearcast::tests::JsonStringField(
+            status.at("session"), "deviceId");
+        const auto inventoryKey = nearcast::tests::JsonStringField(
+            status.at("session"), "inventoryKey");
+        if (deviceId == std::optional<std::string>{"provider-b"} &&
+            inventoryKey == std::optional<std::string>{"endpoint/device-b"} &&
             !status.at("deviceInventory").value("selectionPending", true)) {
             installedB = true;
             break;

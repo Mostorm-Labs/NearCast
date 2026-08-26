@@ -756,6 +756,7 @@ target_link_libraries(nearcast PRIVATE
 
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_sources(nearcast PRIVATE
+        src/sources/AxentDeviceInventory.cpp
         src/sources/AxentMediaBridge.cpp
         src/sources/EmbeddedAxentSource.cpp
     )
@@ -898,6 +899,23 @@ add_test(
 )
 
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+    add_executable(AxentDeviceInventoryTest
+        tests/axent_device_inventory_test.cpp
+        src/sources/AxentDeviceInventory.cpp
+    )
+
+    target_compile_features(AxentDeviceInventoryTest PRIVATE cxx_std_17)
+    target_include_directories(AxentDeviceInventoryTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(AxentDeviceInventoryTest PRIVATE
+        axent::libaxent
+        ole32
+        shell32
+    )
+
+    add_test(NAME AxentDeviceInventoryTest COMMAND AxentDeviceInventoryTest)
+
     add_executable(AxentBuildProofTest
         tests/axent_build_proof_test.cpp
     )
@@ -927,6 +945,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     add_executable(EmbeddedAxentSourceTest
         tests/embedded_axent_source_test.cpp
         src/airplay/AirPlayOverlayStatus.cpp
+        src/sources/AxentDeviceInventory.cpp
         src/sources/EmbeddedAxentSource.cpp
         src/sources/AxentMediaBridge.cpp
         src/CastSourceCoordinator.cpp

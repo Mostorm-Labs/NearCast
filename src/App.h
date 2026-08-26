@@ -71,6 +71,9 @@ enum class HidSessionProbeMode {
 struct HidAppOptions {
     std::wstring path;
     std::wstring serial;
+    // Empty uses the per-user LocalAppData selection store. Tests may inject
+    // an isolated file without touching the user's saved device preference.
+    std::wstring selectedDeviceEndpointPath;
     UINT32 vid = 0x0581;
     UINT32 pid = 0x2582;
     UINT32 usagePage = 0x0081;

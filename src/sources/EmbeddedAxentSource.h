@@ -8,6 +8,7 @@
 #endif
 
 #include "sources/AxentMediaBridge.h"
+#include "sources/AxentDeviceInventory.h"
 #include "sources/NearCastSource.h"
 #include "airplay/AirPlayOverlayStatus.h"
 
@@ -62,6 +63,9 @@ public:
     void SetSourceCoordinator(CastSourceCoordinator* coordinator) override;
     void SetStatusChangedCallback(StatusChangedCallback callback) override;
     void SetAirPlayOverlayStatus(AirPlayOverlayStatus status);
+    DeviceSelectionResult SelectDeviceByInventoryKey(std::string_view key);
+    std::vector<DeviceContext> DeviceInventorySnapshot() const;
+    DeviceInventoryStatus DeviceInventoryState() const;
     HRESULT ForceStopForPrivacy(std::wstring_view reason) override;
     nlohmann::json StatusSnapshot(bool includeSensitive) const override;
     nlohmann::json PinCodeConfig(bool includeSensitive) const override;
@@ -292,6 +296,7 @@ private:
     bool statusNotificationPending_ = false;
     axent::AxentHost host_;
     axent::SessionLease lease_;
+    AxentDeviceInventory deviceInventory_;
     AxentMediaBridge bridge_;
     std::optional<axent::AxentHostOptions> hostOptionsOverride_;
     std::optional<axent::AxentHostOptions> activeHostOptions_;

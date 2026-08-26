@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <iomanip>
 #include <iterator>
 #include <limits>
@@ -455,18 +456,44 @@ axent::control::ControlStatus ProtocolStatusForHostStatus(axent::ControlStatus s
     }
 }
 
-HRESULT AcquireMediaLease(axent::AxentHost& host, axent::SessionLease& lease)
+std::vector<axent::DeviceSnapshot> RefreshInventorySnapshots(
+    axent::AxentHost& host,
+    const axent::AxentHostOptions& hostOptions)
 {
-    const auto devices = host.discover_devices();
-    if (devices.empty()) {
+    // The embedded production host has one configured AXTP adapter. Refresh
+    // that adapter so candidate ordering and HID selector filtering come from
+    // Axent. The mock-only branch preserves the existing source test fixture.
+    return hostOptions.enable_axtp_adapter
+        ? host.refresh_devices()
+        : host.discover_devices();
+}
+
+std::string EligibleInventoryAdapter(const axent::AxentHostOptions& hostOptions)
+{
+    return hostOptions.enable_axtp_adapter ? "axtp" : "mock";
+}
+
+void ConfigureAndRefreshInventory(AxentDeviceInventory& inventory,
+                                  axent::AxentHost& host,
+                                  const axent::AxentHostOptions& hostOptions,
+                                  const HidAppOptions& appOptions)
+{
+    inventory.SetSelectionFilePath(appOptions.selectedDeviceEndpointPath.empty()
+        ? AxentDeviceInventory::DefaultSelectionFilePath()
+        : std::filesystem::path(appOptions.selectedDeviceEndpointPath));
+    inventory.SetEligibleAdapter(EligibleInventoryAdapter(hostOptions));
+    inventory.Reconcile(RefreshInventorySnapshots(host, hostOptions));
+}
+
+HRESULT AcquireMediaLease(axent::AxentHost& host,
+                          const std::optional<axent::SessionAcquireRequest>& request,
+                          axent::SessionLease& lease)
+{
+    if (!request.has_value()) {
         return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     }
 
-    axent::SessionAcquireRequest request;
-    request.client_id = kClientId;
-    request.device_id = devices.front().id;
-    request.media = true;
-    lease = host.acquire_session(request);
+    lease = host.acquire_session(*request);
     return LeaseAcquired(lease) ? S_OK : HRESULT_FROM_WIN32(ERROR_BUSY);
 }
 
@@ -1449,7 +1476,15 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
             hotplugWaitingForArrival_ = false;
             hotplugDisconnectRequested_ = false;
             if (!LeaseAcquired(lease_)) {
-                const HRESULT hr = AcquireMediaLease(host_, lease_);
+                const auto& hostOptions = activeHostOptions_.has_value()
+                    ? *activeHostOptions_
+                    : (hostOptionsOverride_.has_value()
+                        ? *hostOptionsOverride_
+                        : HostOptionsFromAppOptions(options));
+                ConfigureAndRefreshInventory(
+                    deviceInventory_, host_, hostOptions, options);
+                const HRESULT hr = AcquireMediaLease(
+                    host_, deviceInventory_.MediaLeaseRequest(kClientId), lease_);
                 if (FAILED(hr)) {
                     if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
                         // Re-initialization can race an unplugged device just
@@ -1541,7 +1576,10 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                 return E_FAIL;
             }
 
-            const HRESULT hr = AcquireMediaLease(host_, lease_);
+            ConfigureAndRefreshInventory(
+                deviceInventory_, host_, hostOptions, options);
+            const HRESULT hr = AcquireMediaLease(
+                host_, deviceInventory_.MediaLeaseRequest(kClientId), lease_);
             if (FAILED(hr)) {
                 if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
                     // A missing HID at process startup is a normal idle state
@@ -1618,6 +1656,40 @@ void EmbeddedAxentSource::SetAirPlayOverlayStatus(AirPlayOverlayStatus status)
     UpdateStatsOverlay();
 }
 
+DeviceSelectionResult EmbeddedAxentSource::SelectDeviceByInventoryKey(
+    std::string_view key)
+{
+    StatusChangedCallback callback;
+    DeviceSelectionResult result;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        result = deviceInventory_.Select(key);
+        if (result.selected) {
+            callback = statusChanged_;
+        }
+    }
+    NotifyStatusChanged(std::move(callback));
+    return result;
+}
+
+std::vector<DeviceContext> EmbeddedAxentSource::DeviceInventorySnapshot() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<DeviceContext> result;
+    result.reserve(deviceInventory_.contexts().size());
+    for (const auto& [key, context] : deviceInventory_.contexts()) {
+        (void)key;
+        result.push_back(context);
+    }
+    return result;
+}
+
+DeviceInventoryStatus EmbeddedAxentSource::DeviceInventoryState() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return deviceInventory_.status();
+}
+
 HRESULT EmbeddedAxentSource::ForceStopForPrivacy(std::wstring_view reason)
 {
     std::string reasonText = Narrow(std::wstring(reason));
@@ -1641,6 +1713,8 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
         bool acquired = false;
         bool rendering = false;
         std::uint32_t activeStreams = 0;
+        DeviceInventoryStatus inventoryStatus;
+        std::vector<DeviceContext> inventoryContexts;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             options = options_;
@@ -1658,6 +1732,12 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
             activeStreams = rendering
                 ? ((videoActive ? 1U : 0U) + (audioActive ? 1U : 0U))
                 : 0U;
+            inventoryStatus = deviceInventory_.status();
+            inventoryContexts.reserve(deviceInventory_.contexts().size());
+            for (const auto& [key, context] : deviceInventory_.contexts()) {
+                (void)key;
+                inventoryContexts.push_back(context);
+            }
         }
 
         const bool muted = mediaCore ? mediaCore->isMuted() : options.startMuted;
@@ -1675,6 +1755,37 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
         const char* receiverPhase = !initialized ? "stopped" :
             (rendering ? "rendering" : (acquired ? "ready" : "idle"));
         const char* sessionState = rendering ? "casting" : (acquired ? "ready" : "idle");
+        nlohmann::json inventoryDevices = nlohmann::json::array();
+        for (const auto& context : inventoryContexts) {
+            inventoryDevices.push_back({
+                {"key", context.key},
+                {"endpointId", context.snapshot.endpoint_id.empty()
+                    ? nlohmann::json(nullptr)
+                    : nlohmann::json(context.snapshot.endpoint_id)},
+                {"providerDeviceId", context.snapshot.id},
+                {"adapter", context.snapshot.adapter},
+                {"online", context.online},
+                {"stableIdentity", context.stable_identity},
+                {"eligible", context.eligible},
+                {"ambiguous", context.ambiguous},
+                {"selected", context.selected},
+                {"selectionReason", context.selection_reason},
+                {"diagnostics", {
+                    {"refreshCount", context.diagnostics.refresh_count},
+                    {"onlineTransitions", context.diagnostics.online_transitions},
+                    {"offlineTransitions", context.diagnostics.offline_transitions},
+                    {"reconnectAttempts", context.diagnostics.reconnect_attempts},
+                    {"reconnectSuccesses", context.diagnostics.reconnect_successes},
+                    {"sessionAcquires", context.diagnostics.session_acquires},
+                    {"sessionReleases", context.diagnostics.session_releases},
+                    {"mediaStarts", context.diagnostics.media_starts},
+                    {"mediaStops", context.diagnostics.media_stops},
+                    {"controlRequests", context.diagnostics.control_requests},
+                    {"transportErrors", context.diagnostics.transport_errors},
+                    {"lastError", context.diagnostics.last_error},
+                }},
+            });
+        }
         return {
         {"receiver", {
             {"role", "receiver"},
@@ -1716,6 +1827,14 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
             {"sessionId", acquired ? nlohmann::json(sessionId) : nlohmann::json(nullptr)},
             {"hostRunning", hostRunning},
             {"transportOpen", transport.open},
+        }},
+        {"deviceInventory", {
+            {"selectedKey", inventoryStatus.selected_key.empty()
+                ? nlohmann::json(nullptr)
+                : nlohmann::json(inventoryStatus.selected_key)},
+            {"selectionReason", inventoryStatus.selection_reason},
+            {"persistenceDiagnostic", inventoryStatus.persistence_diagnostic},
+            {"devices", std::move(inventoryDevices)},
         }},
         {"flowControl", flow},
     };
@@ -2911,8 +3030,15 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
         return false;
     }
 
+    std::optional<axent::SessionAcquireRequest> leaseRequest;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ConfigureAndRefreshInventory(
+            deviceInventory_, host_, hostOptions, options);
+        leaseRequest = deviceInventory_.MediaLeaseRequest(kClientId);
+    }
     axent::SessionLease lease;
-    const HRESULT acquireHr = AcquireMediaLease(host_, lease);
+    const HRESULT acquireHr = AcquireMediaLease(host_, leaseRequest, lease);
     if (FAILED(acquireHr)) {
         host_.stop();
         std::ostringstream hrText;

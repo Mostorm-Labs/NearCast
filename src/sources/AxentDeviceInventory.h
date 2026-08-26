@@ -97,7 +97,6 @@ public:
     void SetSelectionFilePath(std::filesystem::path selectionFilePath);
     void SetEligibleAdapter(std::string eligibleAdapter);
     void Reconcile(const std::vector<axent::DeviceSnapshot>& snapshots);
-    bool MarkOffline(std::string_view key, std::string reason);
 
     DeviceSelectionResult Select(std::string_view key);
     bool RecordDiagnostic(std::string_view key,
@@ -107,6 +106,10 @@ public:
                      DeviceDiagnosticEvent event,
                      std::string message,
                      std::uint64_t count = 1);
+    bool RecordTransportDiagnostics(
+        std::string_view key,
+        const axent::TransportDiagnostics& current,
+        const axent::TransportDiagnostics& previous);
 
     const std::map<std::string, DeviceContext>& contexts() const noexcept;
     const DeviceContext* Find(std::string_view key) const;

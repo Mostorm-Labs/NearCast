@@ -6,11 +6,13 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "TestJsonHelpers.h"
 #include "sources/AxentDeviceInventory.h"
 
 namespace {
@@ -353,7 +355,7 @@ void TestLifecycleAndSelectionDiagnosticsRemainPerDevice()
 
     const auto bHistoryBeforeAReconnect =
         inventory.Find("endpoint/device-b")->diagnostics.history;
-    assert(inventory.MarkOffline("endpoint/device-a", "hotplug-remove"));
+    inventory.Reconcile({MakeDevice("provider-b", "axtp", "endpoint/device-b")});
     assert(inventory.Find("endpoint/device-a")->diagnostics.offline_events == 1);
     assert(inventory.RecordEvent("endpoint/device-a",
                                  nearcast::sources::DeviceDiagnosticEvent::ReconnectAttempt,
@@ -379,6 +381,104 @@ void TestLifecycleAndSelectionDiagnosticsRemainPerDevice()
     assert(finalB->diagnostics.history == bHistoryBeforeAReconnect);
 }
 
+void TestAuthoritativeMultiDeviceTransitionsAreRecordedOncePerContext()
+{
+    ScopedTestDirectory root;
+    nearcast::sources::AxentDeviceInventory inventory(root.selection_file(), "axtp");
+    inventory.Reconcile({
+        MakeDevice("provider-a", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b", "axtp", "endpoint/device-b"),
+    });
+
+    const auto initialAArrivals =
+        inventory.Find("endpoint/device-a")->diagnostics.arrival_events;
+    const auto initialBArrivals =
+        inventory.Find("endpoint/device-b")->diagnostics.arrival_events;
+    inventory.Reconcile({
+        MakeDevice("provider-a", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b", "axtp", "endpoint/device-b"),
+    });
+    assert(inventory.Find("endpoint/device-a")->diagnostics.arrival_events ==
+           initialAArrivals);
+    assert(inventory.Find("endpoint/device-b")->diagnostics.arrival_events ==
+           initialBArrivals);
+    inventory.Reconcile({});
+    assert(inventory.Find("endpoint/device-a")->diagnostics.offline_events == 1);
+    assert(inventory.Find("endpoint/device-b")->diagnostics.offline_events == 1);
+
+    inventory.Reconcile({
+        MakeDevice("provider-a", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b", "axtp", "endpoint/device-b"),
+    });
+    assert(inventory.Find("endpoint/device-a")->diagnostics.arrival_events ==
+           initialAArrivals + 1);
+    assert(inventory.Find("endpoint/device-b")->diagnostics.arrival_events ==
+           initialBArrivals + 1);
+    assert(inventory.Find("endpoint/device-a")->diagnostics.offline_events == 1);
+    assert(inventory.Find("endpoint/device-b")->diagnostics.offline_events == 1);
+}
+
+void TestTransportDeltasMutateOnlyTheAttributedContext()
+{
+    ScopedTestDirectory root;
+    nearcast::sources::AxentDeviceInventory inventory(root.selection_file(), "axtp");
+    inventory.Reconcile({
+        MakeDevice("provider-a", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b", "axtp", "endpoint/device-b"),
+    });
+    const auto deviceAHistory =
+        inventory.Find("endpoint/device-a")->diagnostics.history;
+    const auto deviceBHistorySize =
+        inventory.Find("endpoint/device-b")->diagnostics.history.size();
+
+    axent::TransportDiagnostics previous;
+    axent::TransportDiagnostics current;
+    current.read_errors = 2;
+    current.write_errors = 3;
+    current.dropped_reports = 4;
+    current.heartbeat_timeouts = 5;
+    current.last_error = "device-b-transport";
+    assert(inventory.RecordTransportDiagnostics(
+        "endpoint/device-b", current, previous));
+
+    const auto* deviceA = inventory.Find("endpoint/device-a");
+    const auto* deviceB = inventory.Find("endpoint/device-b");
+    assert(deviceA->diagnostics.transport_errors == 0);
+    assert(deviceA->diagnostics.read_errors == 0);
+    assert(deviceA->diagnostics.write_errors == 0);
+    assert(deviceA->diagnostics.read_timeouts == 0);
+    assert(deviceA->diagnostics.dropped_reports == 0);
+    assert(deviceA->diagnostics.last_error.empty());
+    assert(deviceA->diagnostics.history == deviceAHistory);
+    assert(deviceB->diagnostics.transport_errors == 10);
+    assert(deviceB->diagnostics.read_errors == 2);
+    assert(deviceB->diagnostics.write_errors == 3);
+    assert(deviceB->diagnostics.read_timeouts == 5);
+    assert(deviceB->diagnostics.dropped_reports == 4);
+    assert(deviceB->diagnostics.last_error == "device-b-transport");
+    assert(deviceB->diagnostics.history.size() == deviceBHistorySize + 4);
+}
+
+void TestJsonStringFieldPollingIsNullSafe()
+{
+    const nlohmann::json noLease = {
+        {"deviceId", nullptr},
+        {"inventoryKey", nullptr},
+    };
+    assert(!nearcast::tests::JsonStringField(noLease, "deviceId").has_value());
+    assert(!nearcast::tests::JsonStringField(noLease, "inventoryKey").has_value());
+    assert(!nearcast::tests::JsonStringField(noLease, "missing").has_value());
+
+    const nlohmann::json activeLease = {
+        {"deviceId", "provider-b"},
+        {"inventoryKey", "endpoint/device-b"},
+    };
+    assert(nearcast::tests::JsonStringField(activeLease, "deviceId") ==
+           std::optional<std::string>{"provider-b"});
+    assert(nearcast::tests::JsonStringField(activeLease, "inventoryKey") ==
+           std::optional<std::string>{"endpoint/device-b"});
+}
+
 } // namespace
 
 int main()
@@ -396,5 +496,8 @@ int main()
     TestCrossAdapterStableClaimCannotMakeAnOfflineAxtpCandidateSelectable();
     TestPerDeviceDiagnosticsAreIsolated();
     TestLifecycleAndSelectionDiagnosticsRemainPerDevice();
+    TestAuthoritativeMultiDeviceTransitionsAreRecordedOncePerContext();
+    TestTransportDeltasMutateOnlyTheAttributedContext();
+    TestJsonStringFieldPollingIsNullSafe();
     return 0;
 }

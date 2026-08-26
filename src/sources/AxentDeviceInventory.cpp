@@ -246,29 +246,6 @@ void AxentDeviceInventory::Reconcile(
     }
 }
 
-bool AxentDeviceInventory::MarkOffline(std::string_view key, std::string reason)
-{
-    const auto position = contexts_.find(std::string(key));
-    if (position == contexts_.end()) {
-        return false;
-    }
-    auto& context = position->second;
-    ++generation_;
-    if (context.online) {
-        context.online = false;
-        context.snapshot.connection.online = false;
-        context.snapshot.connection.last_change_reason = reason;
-        ++context.diagnostics.offline_transitions;
-        RecordEvent(context.key, DeviceDiagnosticEvent::Offline,
-                    std::move(reason));
-    }
-    if (context.key == selected_key_ && context.stable_identity) {
-        selection_reason_ = "preserved-stable-offline";
-        context.selection_reason = selection_reason_;
-    }
-    return true;
-}
-
 DeviceSelectionResult AxentDeviceInventory::Select(std::string_view key)
 {
     const auto position = contexts_.find(std::string(key));
@@ -377,6 +354,45 @@ bool AxentDeviceInventory::RecordEvent(std::string_view key,
     diagnostics.history.push_back(std::move(message));
     if (diagnostics.history.size() > kDiagnosticHistoryLimit) {
         diagnostics.history.erase(diagnostics.history.begin());
+    }
+    return true;
+}
+
+bool AxentDeviceInventory::RecordTransportDiagnostics(
+    std::string_view key,
+    const axent::TransportDiagnostics& current,
+    const axent::TransportDiagnostics& previous)
+{
+    if (Find(key) == nullptr) {
+        return false;
+    }
+    const auto delta = [](std::uint64_t value, std::uint64_t baseline) {
+        return value >= baseline ? value - baseline : value;
+    };
+    const std::string error = current.last_error.empty()
+        ? "transport-diagnostics"
+        : current.last_error;
+    const auto readErrors = delta(current.read_errors, previous.read_errors);
+    const auto writeErrors = delta(current.write_errors, previous.write_errors);
+    const auto droppedReports =
+        delta(current.dropped_reports, previous.dropped_reports);
+    const auto timeouts =
+        delta(current.heartbeat_timeouts, previous.heartbeat_timeouts);
+    if (readErrors != 0) {
+        RecordEvent(key, DeviceDiagnosticEvent::TransportReadError,
+                    error, readErrors);
+    }
+    if (writeErrors != 0) {
+        RecordEvent(key, DeviceDiagnosticEvent::TransportWriteError,
+                    error, writeErrors);
+    }
+    if (droppedReports != 0) {
+        RecordEvent(key, DeviceDiagnosticEvent::DroppedReport,
+                    "transport-dropped-report", droppedReports);
+    }
+    if (timeouts != 0) {
+        RecordEvent(key, DeviceDiagnosticEvent::TransportTimeout,
+                    error, timeouts);
     }
     return true;
 }

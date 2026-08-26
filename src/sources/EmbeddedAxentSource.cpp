@@ -2704,22 +2704,33 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
     Log::Write(L"Embedded Axent HID hotplug %s path=%s",
         arrival ? L"arrival" : L"remove",
         path.c_str());
+
+    axent::AxentHostOptions hostOptions;
+    bool refreshInventory = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!stopping_ && initialized_) {
+            hostOptions = activeHostOptions_.has_value()
+                ? *activeHostOptions_
+                : (hostOptionsOverride_.has_value()
+                    ? *hostOptionsOverride_
+                    : HostOptionsFromAppOptions(options_));
+            refreshInventory = true;
+        }
+    }
+    std::vector<axent::DeviceSnapshot> refreshedSnapshots;
+    bool authoritativeRefresh = false;
+    if (refreshInventory && host_.running()) {
+        refreshedSnapshots = RefreshInventorySnapshots(host_, hostOptions);
+        authoritativeRefresh = host_.running();
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (authoritativeRefresh && !stopping_ && initialized_) {
+            deviceInventory_.Reconcile(refreshedSnapshots);
+        }
         RecordDeviceEventLocked(arrival ? "arrival" : "remove",
                                 arrival ? "device-arrival" : "device-remove");
-        const std::string affectedKey = arrival
-            ? deviceInventory_.selected_key()
-            : (!leaseInventoryKey_.empty()
-                ? leaseInventoryKey_
-                : deviceInventory_.selected_key());
-        if (arrival) {
-            deviceInventory_.RecordEvent(
-                affectedKey, DeviceDiagnosticEvent::Arrival,
-                "hotplug-arrival");
-        } else {
-            deviceInventory_.MarkOffline(affectedKey, "hotplug-remove");
-        }
         if (arrival) {
             const bool newlyPresent = !hotplugExpectedPresent_;
             const bool shouldSchedule = newlyPresent ||
@@ -2890,32 +2901,19 @@ void EmbeddedAxentSource::RecordTransportHealthDeltasLocked(
         DeltaCounter(current.heartbeat_timeouts, previous.heartbeat_timeouts);
     if (readErrorDelta != 0) {
         RecordDeviceEventLocked("read-error", "transport-diagnostics", readErrorDelta);
-        deviceInventory_.RecordEvent(
-            leaseInventoryKey_, DeviceDiagnosticEvent::TransportReadError,
-            current.last_error.empty() ? "transport-read-error" : current.last_error,
-            readErrorDelta);
     }
     if (writeErrorDelta != 0) {
         RecordDeviceEventLocked("write-error", "transport-diagnostics", writeErrorDelta);
-        deviceInventory_.RecordEvent(
-            leaseInventoryKey_, DeviceDiagnosticEvent::TransportWriteError,
-            current.last_error.empty() ? "transport-write-error" : current.last_error,
-            writeErrorDelta);
     }
     if (droppedReportDelta != 0) {
         RecordDeviceEventLocked("report-id", "transport-diagnostics", droppedReportDelta);
-        deviceInventory_.RecordEvent(
-            leaseInventoryKey_, DeviceDiagnosticEvent::DroppedReport,
-            "transport-dropped-report", droppedReportDelta);
     }
     if (heartbeatTimeoutDelta != 0) {
         RecordDeviceEventLocked(
             "read-timeout", "transport-diagnostics", heartbeatTimeoutDelta);
-        deviceInventory_.RecordEvent(
-            leaseInventoryKey_, DeviceDiagnosticEvent::TransportTimeout,
-            current.last_error.empty() ? "transport-heartbeat-timeout" : current.last_error,
-            heartbeatTimeoutDelta);
     }
+    deviceInventory_.RecordTransportDiagnostics(
+        leaseInventoryKey_, current, previous);
 }
 
 EmbeddedAxentSource::DeviceHealthSnapshot EmbeddedAxentSource::DeviceHealthLocked() const
@@ -5782,6 +5780,7 @@ void EmbeddedAxentSource::LogRuntimeStats(std::chrono::steady_clock::time_point 
     std::shared_ptr<MediaCore> mediaCore;
     std::uint64_t sourceEpoch = 0;
     std::string sessionId;
+    std::string deviceId;
     RuntimeStatsSnapshotResult snapshotResult;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -5790,6 +5789,7 @@ void EmbeddedAxentSource::LogRuntimeStats(std::chrono::steady_clock::time_point 
         mediaCore = mediaCore_;
         sourceEpoch = sourceEpoch_;
         sessionId = lease_.session_id;
+        deviceId = lease_.device_id;
     }
 
     const auto bridgeStats = bridge_.Stats();
@@ -5799,7 +5799,9 @@ void EmbeddedAxentSource::LogRuntimeStats(std::chrono::steady_clock::time_point 
     const auto subscriptionStats = mediaSubscription
         ? mediaSubscription->stats()
         : axent::MediaDeliveryStats{};
-    const auto transport = host_.transport_diagnostics();
+    const auto transport = deviceId.empty()
+        ? axent::TransportDiagnostics{}
+        : host_.transport_diagnostics(deviceId);
     MediaCoreStats coreStats;
     MediaCoreOptions coreOptions;
     std::uint32_t videoQueueLimitFrames = 0;
@@ -5814,6 +5816,7 @@ void EmbeddedAxentSource::LogRuntimeStats(std::chrono::steady_clock::time_point 
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (sourceEpoch_ != sourceEpoch || lease_.session_id != sessionId ||
+            lease_.device_id != deviceId ||
             mediaConsumer_.get() != mediaConsumer.get() ||
             mediaSubscription_.get() != mediaSubscription.get() || mediaCore_.get() != mediaCore.get()) {
             return;

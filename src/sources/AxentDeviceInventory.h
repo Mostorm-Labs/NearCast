@@ -63,6 +63,12 @@ struct DeviceContext {
     bool ambiguous = false;
     bool selected = false;
     std::string selection_reason = "not-selected";
+    bool lease_active = false;
+    bool reconnect_pending = false;
+    bool media_active = false;
+    std::uint32_t media_streams = 0;
+    std::string last_control_request;
+    std::string last_control_result;
     DeviceContextDiagnostics diagnostics;
 };
 
@@ -121,6 +127,10 @@ public:
         std::string clientId) const;
     bool IsMediaLeaseRequestCurrent(
         const DeviceMediaLeaseRequest& request) const;
+    void ProjectLeaseState(std::string_view key, bool active, bool reconnectPending,
+                           bool mediaActive, std::uint32_t mediaStreams);
+    void ProjectControlResult(std::string_view key, std::string request,
+                              std::string result);
     DeviceInventoryStatus status() const;
 
 private:

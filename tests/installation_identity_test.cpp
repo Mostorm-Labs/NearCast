@@ -121,6 +121,22 @@ void TestParentSecurityIgnoresCreatorOwnerOnlyInheritedFullAccess()
     assert(!nearcast::identity::detail::HasUntrustedWriteAccess(descriptor.get()));
 }
 
+void TestParentSecurityAllowsOnlyOrdinaryChildCreation()
+{
+    ScopedSecurityDescriptor descriptor(
+        L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x00000006;;;AU)");
+    assert(!nearcast::identity::detail::HasUntrustedTakeoverAccess(descriptor.get()));
+}
+
+void TestParentSecurityRejectsUntrustedTakeoverRights()
+{
+    for (const wchar_t* right : {L"0x00000040", L"0x00010000", L"0x00040000", L"0x00080000", L"GA"}) {
+        const std::wstring sddl = std::wstring(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;") + right + L";;;AU)";
+        ScopedSecurityDescriptor descriptor(sddl.c_str());
+        assert(nearcast::identity::detail::HasUntrustedTakeoverAccess(descriptor.get()));
+    }
+}
+
 void TestIdentitySecurityPolicyRejectsDuplicateAuthenticatedUsersWriteAce()
 {
     ScopedSecurityDescriptor descriptor(
@@ -410,6 +426,8 @@ int main()
     TestIdentitySecurityPolicyRejectsProtectedDaclThatLetsUsersWrite();
     TestIdentitySecurityPolicyRejectsAdminOwnedPreseedWithBuiltinUsersWrite();
     TestParentSecurityIgnoresCreatorOwnerOnlyInheritedFullAccess();
+    TestParentSecurityAllowsOnlyOrdinaryChildCreation();
+    TestParentSecurityRejectsUntrustedTakeoverRights();
     TestIdentitySecurityPolicyRejectsDuplicateAuthenticatedUsersWriteAce();
     TestIdentitySecurityPolicyRejectsInheritOnlyAuthenticatedUsersReadAce();
     TestMachineProvisionCreatesProtectedIdentityDirectory();

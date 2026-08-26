@@ -69,6 +69,9 @@ enum class HidSessionProbeMode {
 };
 
 struct HidAppOptions {
+    // Persistent NearCast installation endpoint used as the AXTP control
+    // source for stable-device calls. Legacy devices leave this empty.
+    std::string sourceEndpointId;
     std::wstring path;
     std::wstring serial;
     // Empty uses the per-user LocalAppData selection store. Tests may inject

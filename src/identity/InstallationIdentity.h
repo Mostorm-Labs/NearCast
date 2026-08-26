@@ -1,0 +1,52 @@
+#pragma once
+
+#include <optional>
+#include <string>
+
+namespace nearcast::identity {
+
+enum class InstallationIdentityState {
+    Ready,
+    Unprovisioned,
+    Corrupt,
+    ConfirmationRequired,
+    IoFailure,
+};
+
+struct InstallationIdentity {
+    std::string persistentInstallationId;
+    std::string endpointKey;
+    std::string sourceEndpointId;
+};
+
+struct InstallationIdentityLoadResult {
+    InstallationIdentityState state = InstallationIdentityState::Unprovisioned;
+    std::optional<InstallationIdentity> identity;
+    std::string detail;
+
+    bool ready() const { return state == InstallationIdentityState::Ready && identity.has_value(); }
+};
+
+// A machine-wide identity store. Normal application startup may only call Load;
+// mutation is reserved for an explicit deployment or maintenance operation.
+class InstallationIdentityStore {
+public:
+    explicit InstallationIdentityStore(std::wstring identityDirectory);
+
+    static std::wstring DefaultMachineIdentityDirectory();
+
+    InstallationIdentityLoadResult Load() const;
+    InstallationIdentityLoadResult Provision() const;
+    InstallationIdentityLoadResult Reprovision(bool confirmed) const;
+    InstallationIdentityLoadResult SealGoldenImage(bool confirmed) const;
+
+    std::wstring IdentityFilePath() const;
+    std::wstring UnprovisionedMarkerPath() const;
+
+private:
+    std::wstring identityDirectory_;
+};
+
+const wchar_t* InstallationIdentityStateName(InstallationIdentityState state);
+
+} // namespace nearcast::identity

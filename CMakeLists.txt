@@ -667,6 +667,7 @@ add_executable(nearcast WIN32
     src/main.cpp
     src/EarlyDiagnostics.cpp
     src/Log.cpp
+    src/identity/InstallationIdentity.cpp
     src/App.cpp
     src/CastSourceCoordinator.cpp
     src/control/ControlPlane.cpp
@@ -749,6 +750,7 @@ target_link_libraries(nearcast PRIVATE
     mmdevapi
     propsys
     shell32
+    rpcrt4
     iphlpapi
 )
 
@@ -1301,6 +1303,31 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
 endif()
 
 add_test(NAME SourceContractCompileTest COMMAND SourceContractCompileTest)
+
+add_executable(InstallationIdentityTest
+    tests/installation_identity_test.cpp
+    src/identity/InstallationIdentity.cpp
+)
+target_compile_features(InstallationIdentityTest PRIVATE cxx_std_17)
+target_include_directories(InstallationIdentityTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(InstallationIdentityTest PRIVATE
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(InstallationIdentityTest PRIVATE
+    axent::libaxent
+    rpcrt4
+    shell32
+    ole32
+    advapi32
+)
+add_test(NAME InstallationIdentityTest COMMAND InstallationIdentityTest)
 
 add_executable(ControlPlaneBrokerTest
     tests/control_plane_broker_test.cpp

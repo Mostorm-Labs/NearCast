@@ -486,14 +486,14 @@ void ConfigureAndRefreshInventory(AxentDeviceInventory& inventory,
 }
 
 HRESULT AcquireMediaLease(axent::AxentHost& host,
-                          const std::optional<axent::SessionAcquireRequest>& request,
+                          const std::optional<DeviceMediaLeaseRequest>& request,
                           axent::SessionLease& lease)
 {
     if (!request.has_value()) {
         return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     }
 
-    lease = host.acquire_session(*request);
+    lease = host.acquire_session(request->request);
     return LeaseAcquired(lease) ? S_OK : HRESULT_FROM_WIN32(ERROR_BUSY);
 }
 
@@ -1202,6 +1202,35 @@ void EmbeddedAxentSource::ReleaseMediaPayloadDrainBarrierForTest()
     cv_.notify_all();
 }
 
+void EmbeddedAxentSource::ArmLeaseAcquireBarrierForTest()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        leaseAcquireBarrierArmedForTest_ = true;
+        leaseAcquireBarrierReachedForTest_ = false;
+        leaseAcquireBarrierReleasedForTest_ = false;
+    }
+    cv_.notify_all();
+}
+
+bool EmbeddedAxentSource::WaitForLeaseAcquireBarrierForTest(
+    std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, timeout, [this]() {
+        return leaseAcquireBarrierReachedForTest_ || stopping_;
+    }) && leaseAcquireBarrierReachedForTest_;
+}
+
+void EmbeddedAxentSource::ReleaseLeaseAcquireBarrierForTest()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        leaseAcquireBarrierReleasedForTest_ = true;
+    }
+    cv_.notify_all();
+}
+
 bool EmbeddedAxentSource::QueueAutoKeyFrameRequestForTest(VideoKeyFrameRequest request)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1483,15 +1512,24 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                         : HostOptionsFromAppOptions(options));
                 ConfigureAndRefreshInventory(
                     deviceInventory_, host_, hostOptions, options);
+                const auto leaseRequest =
+                    deviceInventory_.CaptureMediaLeaseRequest(kClientId);
                 const HRESULT hr = AcquireMediaLease(
-                    host_, deviceInventory_.MediaLeaseRequest(kClientId), lease_);
+                    host_, leaseRequest, lease_);
                 if (FAILED(hr)) {
+                    const std::string affectedKey = leaseRequest.has_value()
+                        ? leaseRequest->inventory_key
+                        : deviceInventory_.selected_key();
+                    deviceInventory_.RecordEvent(
+                        affectedKey, DeviceDiagnosticEvent::LeaseOpenFailure,
+                        "initialize-acquire-failed");
                     if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
                         // Re-initialization can race an unplugged device just
                         // like the first initialization. Keep the host and
                         // hotplug worker alive instead of exposing a transient
                         // "device not found" failure to the application.
                         lease_ = {};
+                        leaseInventoryKey_.clear();
                         hotplugExpectedPresent_ = false;
                         hotplugWaitingForArrival_ = true;
                         stopping_ = false;
@@ -1501,12 +1539,25 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                     } else {
                         return hr;
                     }
+                } else {
+                    leaseInventoryKey_ = leaseRequest->inventory_key;
+                    deviceInventory_.RecordEvent(
+                        leaseInventoryKey_, DeviceDiagnosticEvent::SessionAcquire,
+                        "initialize-acquire");
                 }
                 if (!hotplugWaitingForArrival_) {
                     std::string failureReason;
                     if (!StartMediaPathLocked(options, failureReason, failedMediaCore)) {
                         const std::string sessionId = lease_.session_id;
+                        const std::string inventoryKey = leaseInventoryKey_;
                         lease_ = {};
+                        leaseInventoryKey_.clear();
+                        deviceInventory_.RecordEvent(
+                            inventoryKey, DeviceDiagnosticEvent::LeaseOpenFailure,
+                            failureReason.empty() ? "initialize-media-path-failed" : failureReason);
+                        deviceInventory_.RecordEvent(
+                            inventoryKey, DeviceDiagnosticEvent::SessionRelease,
+                            "initialize-media-path-release");
                         lock.unlock();
                         if (failedMediaCore) {
                             failedMediaCore->stop();
@@ -1578,9 +1629,17 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
 
             ConfigureAndRefreshInventory(
                 deviceInventory_, host_, hostOptions, options);
+            const auto leaseRequest =
+                deviceInventory_.CaptureMediaLeaseRequest(kClientId);
             const HRESULT hr = AcquireMediaLease(
-                host_, deviceInventory_.MediaLeaseRequest(kClientId), lease_);
+                host_, leaseRequest, lease_);
             if (FAILED(hr)) {
+                const std::string affectedKey = leaseRequest.has_value()
+                    ? leaseRequest->inventory_key
+                    : deviceInventory_.selected_key();
+                deviceInventory_.RecordEvent(
+                    affectedKey, DeviceDiagnosticEvent::LeaseOpenFailure,
+                    "initialize-acquire-failed");
                 if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
                     // A missing HID at process startup is a normal idle state
                     // when source=all is used.  Keep the Axent host alive and
@@ -1589,6 +1648,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                     // path will acquire the lease and create MediaCore after
                     // the device arrives; AirPlay remains independent.
                     lease_ = {};
+                    leaseInventoryKey_.clear();
                     hotplugExpectedPresent_ = false;
                     hotplugWaitingForArrival_ = true;
                     initialized_ = true;
@@ -1605,13 +1665,26 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
                     stopping_ = true;
                     return hr;
                 }
+            } else {
+                leaseInventoryKey_ = leaseRequest->inventory_key;
+                deviceInventory_.RecordEvent(
+                    leaseInventoryKey_, DeviceDiagnosticEvent::SessionAcquire,
+                    "initialize-acquire");
             }
 
             if (!waitingForDevice) {
                 std::string failureReason;
                 if (!StartMediaPathLocked(options, failureReason, failedMediaCore)) {
                     const std::string sessionId = lease_.session_id;
+                    const std::string inventoryKey = leaseInventoryKey_;
                     lease_ = {};
+                    leaseInventoryKey_.clear();
+                    deviceInventory_.RecordEvent(
+                        inventoryKey, DeviceDiagnosticEvent::LeaseOpenFailure,
+                        failureReason.empty() ? "initialize-media-path-failed" : failureReason);
+                    deviceInventory_.RecordEvent(
+                        inventoryKey, DeviceDiagnosticEvent::SessionRelease,
+                        "initialize-media-path-release");
                     stopping_ = true;
                     lock.unlock();
                     if (failedMediaCore) {
@@ -1707,6 +1780,7 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
         HidAppOptions options;
         std::string sessionId;
         std::string deviceId;
+        std::string leaseInventoryKey;
         std::uint64_t sourceEpoch = 0;
         std::shared_ptr<MediaCore> mediaCore;
         bool initialized = false;
@@ -1720,6 +1794,7 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
             options = options_;
             sessionId = lease_.session_id;
             deviceId = lease_.device_id;
+            leaseInventoryKey = leaseInventoryKey_;
             sourceEpoch = sourceEpoch_;
             mediaCore = mediaCore_;
             initialized = initialized_;
@@ -1749,6 +1824,8 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
 
         std::lock_guard<std::mutex> lock(mutex_);
         if (sourceEpoch_ != sourceEpoch || lease_.session_id != sessionId ||
+            leaseInventoryKey_ != leaseInventoryKey ||
+            deviceInventory_.selected_key() != inventoryStatus.selected_key ||
             mediaCore_.get() != mediaCore.get()) {
             continue;
         }
@@ -1781,8 +1858,19 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
                     {"mediaStarts", context.diagnostics.media_starts},
                     {"mediaStops", context.diagnostics.media_stops},
                     {"controlRequests", context.diagnostics.control_requests},
+                    {"diagnosticEvents", context.diagnostics.diagnostic_events},
                     {"transportErrors", context.diagnostics.transport_errors},
+                    {"arrivalEvents", context.diagnostics.arrival_events},
+                    {"offlineEvents", context.diagnostics.offline_events},
+                    {"selectionEvents", context.diagnostics.selection_events},
+                    {"openFailures", context.diagnostics.open_failures},
+                    {"readErrors", context.diagnostics.read_errors},
+                    {"writeErrors", context.diagnostics.write_errors},
+                    {"readTimeouts", context.diagnostics.read_timeouts},
+                    {"droppedReports", context.diagnostics.dropped_reports},
+                    {"staleLeaseRejections", context.diagnostics.stale_lease_rejections},
                     {"lastError", context.diagnostics.last_error},
+                    {"history", context.diagnostics.history},
                 }},
             });
         }
@@ -1798,6 +1886,9 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
             {"provider", kProviderName},
             {"sessionId", acquired ? nlohmann::json(sessionId) : nlohmann::json(nullptr)},
             {"deviceId", acquired ? nlohmann::json(deviceId) : nlohmann::json(nullptr)},
+            {"inventoryKey", acquired && !leaseInventoryKey.empty()
+                ? nlohmann::json(leaseInventoryKey)
+                : nlohmann::json(nullptr)},
             {"receiverPhase", receiverPhase},
             {"sessionState", sessionState},
             {"activeStreams", activeStreams},
@@ -1834,6 +1925,11 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
                 : nlohmann::json(inventoryStatus.selected_key)},
             {"selectionReason", inventoryStatus.selection_reason},
             {"persistenceDiagnostic", inventoryStatus.persistence_diagnostic},
+            {"activeLeaseKey", acquired && !leaseInventoryKey.empty()
+                ? nlohmann::json(leaseInventoryKey)
+                : nlohmann::json(nullptr)},
+            {"selectionPending", acquired && !leaseInventoryKey.empty() &&
+                leaseInventoryKey != inventoryStatus.selected_key},
             {"devices", std::move(inventoryDevices)},
         }},
         {"flowControl", flow},
@@ -2467,7 +2563,11 @@ void EmbeddedAxentSource::Shutdown()
         pendingMediaPayloadBlockedOnLifecycle_ = false;
         if (LeaseAcquired(lease_)) {
             sessionId = lease_.session_id;
+            deviceInventory_.RecordEvent(
+                leaseInventoryKey_, DeviceDiagnosticEvent::SessionRelease,
+                "shutdown");
             lease_ = {};
+            leaseInventoryKey_.clear();
         }
         StopMediaLoopLocked();
         statsThreadStopRequested_ = true;
@@ -2608,6 +2708,18 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
         std::lock_guard<std::mutex> lock(mutex_);
         RecordDeviceEventLocked(arrival ? "arrival" : "remove",
                                 arrival ? "device-arrival" : "device-remove");
+        const std::string affectedKey = arrival
+            ? deviceInventory_.selected_key()
+            : (!leaseInventoryKey_.empty()
+                ? leaseInventoryKey_
+                : deviceInventory_.selected_key());
+        if (arrival) {
+            deviceInventory_.RecordEvent(
+                affectedKey, DeviceDiagnosticEvent::Arrival,
+                "hotplug-arrival");
+        } else {
+            deviceInventory_.MarkOffline(affectedKey, "hotplug-remove");
+        }
         if (arrival) {
             const bool newlyPresent = !hotplugExpectedPresent_;
             const bool shouldSchedule = newlyPresent ||
@@ -2774,14 +2886,35 @@ void EmbeddedAxentSource::RecordTransportHealthDeltasLocked(
     const auto readErrorDelta = DeltaCounter(current.read_errors, previous.read_errors);
     const auto writeErrorDelta = DeltaCounter(current.write_errors, previous.write_errors);
     const auto droppedReportDelta = DeltaCounter(current.dropped_reports, previous.dropped_reports);
+    const auto heartbeatTimeoutDelta =
+        DeltaCounter(current.heartbeat_timeouts, previous.heartbeat_timeouts);
     if (readErrorDelta != 0) {
         RecordDeviceEventLocked("read-error", "transport-diagnostics", readErrorDelta);
+        deviceInventory_.RecordEvent(
+            leaseInventoryKey_, DeviceDiagnosticEvent::TransportReadError,
+            current.last_error.empty() ? "transport-read-error" : current.last_error,
+            readErrorDelta);
     }
     if (writeErrorDelta != 0) {
         RecordDeviceEventLocked("write-error", "transport-diagnostics", writeErrorDelta);
+        deviceInventory_.RecordEvent(
+            leaseInventoryKey_, DeviceDiagnosticEvent::TransportWriteError,
+            current.last_error.empty() ? "transport-write-error" : current.last_error,
+            writeErrorDelta);
     }
     if (droppedReportDelta != 0) {
         RecordDeviceEventLocked("report-id", "transport-diagnostics", droppedReportDelta);
+        deviceInventory_.RecordEvent(
+            leaseInventoryKey_, DeviceDiagnosticEvent::DroppedReport,
+            "transport-dropped-report", droppedReportDelta);
+    }
+    if (heartbeatTimeoutDelta != 0) {
+        RecordDeviceEventLocked(
+            "read-timeout", "transport-diagnostics", heartbeatTimeoutDelta);
+        deviceInventory_.RecordEvent(
+            leaseInventoryKey_, DeviceDiagnosticEvent::TransportTimeout,
+            current.last_error.empty() ? "transport-heartbeat-timeout" : current.last_error,
+            heartbeatTimeoutDelta);
     }
 }
 
@@ -2920,7 +3053,11 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         }
         if (LeaseAcquired(lease_)) {
             sessionId = lease_.session_id;
+            deviceInventory_.RecordEvent(
+                leaseInventoryKey_, DeviceDiagnosticEvent::SessionRelease,
+                reason);
             lease_ = {};
+            leaseInventoryKey_.clear();
         }
         subscription = std::move(mediaSubscription_);
         lifecycleSubscription = std::move(mediaLifecycleSubscription_);
@@ -3017,6 +3154,9 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
             : (hostOptionsOverride_.has_value() ? *hostOptionsOverride_ : HostOptionsFromAppOptions(options_));
         options = options_;
         RecordDeviceEventLocked("reconnect", reason);
+        deviceInventory_.RecordEvent(
+            deviceInventory_.selected_key(),
+            DeviceDiagnosticEvent::ReconnectAttempt, reason);
     }
 
     LogUtf8("Embedded Axent reconnecting hotplug session reason=" + reason);
@@ -3026,17 +3166,22 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
     if (!host_.start(hostOptions)) {
         std::lock_guard<std::mutex> lock(mutex_);
         RecordDeviceEventLocked("open-failed", "host-start:" + reason);
+        deviceInventory_.RecordEvent(
+            deviceInventory_.selected_key(),
+            DeviceDiagnosticEvent::LeaseOpenFailure,
+            "host-start:" + reason);
         LogUtf8("Embedded Axent hotplug host restart failed reason=" + reason);
         return false;
     }
 
-    std::optional<axent::SessionAcquireRequest> leaseRequest;
+    std::optional<DeviceMediaLeaseRequest> leaseRequest;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ConfigureAndRefreshInventory(
             deviceInventory_, host_, hostOptions, options);
-        leaseRequest = deviceInventory_.MediaLeaseRequest(kClientId);
+        leaseRequest = deviceInventory_.CaptureMediaLeaseRequest(kClientId);
     }
+    WaitAtLeaseAcquireBarrierForTest();
     axent::SessionLease lease;
     const HRESULT acquireHr = AcquireMediaLease(host_, leaseRequest, lease);
     if (FAILED(acquireHr)) {
@@ -3046,6 +3191,11 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
                << static_cast<unsigned long>(static_cast<std::uint32_t>(acquireHr));
         std::lock_guard<std::mutex> lock(mutex_);
         RecordDeviceEventLocked("open-failed", "acquire:" + reason);
+        deviceInventory_.RecordEvent(
+            leaseRequest.has_value() ? leaseRequest->inventory_key
+                                     : deviceInventory_.selected_key(),
+            DeviceDiagnosticEvent::LeaseOpenFailure,
+            "acquire:" + reason);
         LogUtf8("Embedded Axent hotplug acquire failed reason=" + reason +
             " hr=" + hrText.str());
         return false;
@@ -3055,20 +3205,55 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
     std::string releaseSessionId;
     StatusChangedCallback callback;
     std::shared_ptr<MediaCore> failedMediaCore;
+    bool staleLease = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_ || !initialized_) {
             releaseSessionId = lease.session_id;
+        } else if (!leaseRequest.has_value() ||
+                   !deviceInventory_.IsMediaLeaseRequestCurrent(*leaseRequest)) {
+            releaseSessionId = lease.session_id;
+            staleLease = true;
+            failureReason = "stale-inventory-selection";
+            if (leaseRequest.has_value()) {
+                deviceInventory_.RecordEvent(
+                    leaseRequest->inventory_key,
+                    DeviceDiagnosticEvent::SessionAcquire,
+                    "stale-lease-acquired");
+                deviceInventory_.RecordEvent(
+                    leaseRequest->inventory_key,
+                    DeviceDiagnosticEvent::StaleLeaseRejected,
+                    failureReason);
+                deviceInventory_.RecordEvent(
+                    leaseRequest->inventory_key,
+                    DeviceDiagnosticEvent::SessionRelease,
+                    failureReason);
+            }
+            hotplugWaitingForArrival_ = true;
         } else {
             lease_ = lease;
+            leaseInventoryKey_ = leaseRequest->inventory_key;
+            deviceInventory_.RecordEvent(
+                leaseInventoryKey_, DeviceDiagnosticEvent::SessionAcquire,
+                "reconnect-acquire");
             stopping_ = false;
             if (!StartMediaPathLocked(options, failureReason, failedMediaCore)) {
                 releaseSessionId = lease_.session_id;
+                deviceInventory_.RecordEvent(
+                    leaseInventoryKey_, DeviceDiagnosticEvent::LeaseOpenFailure,
+                    failureReason.empty() ? "reconnect-media-path-failed" : failureReason);
+                deviceInventory_.RecordEvent(
+                    leaseInventoryKey_, DeviceDiagnosticEvent::SessionRelease,
+                    failureReason.empty() ? "reconnect-media-path-release" : failureReason);
                 lease_ = {};
+                leaseInventoryKey_.clear();
                 stopping_ = false;
                 hotplugWaitingForArrival_ = true;
             } else {
                 RecordDeviceEventLocked("open-ok", reason);
+                deviceInventory_.RecordEvent(
+                    leaseInventoryKey_, DeviceDiagnosticEvent::ReconnectSuccess,
+                    reason);
                 hotplugWaitingForArrival_ = false;
                 hasLastRuntimeStats_ = false;
                 lastConsumedFrames_ = consumedFrames_;
@@ -3090,11 +3275,18 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
             failedMediaCore.reset();
         }
         host_.release_session(releaseSessionId, failureReason.empty() ? reason : failureReason);
-        host_.stop();
+        if (!staleLease) {
+            host_.stop();
+        }
         std::lock_guard<std::mutex> lock(mutex_);
-        RecordDeviceEventLocked("open-failed", failureReason.empty() ? "start-path:" + reason : failureReason);
-        LogUtf8("Embedded Axent hotplug media path failed reason=" +
-            (failureReason.empty() ? reason : failureReason));
+        if (!staleLease) {
+            RecordDeviceEventLocked("open-failed", failureReason.empty() ? "start-path:" + reason : failureReason);
+            LogUtf8("Embedded Axent hotplug media path failed reason=" +
+                (failureReason.empty() ? reason : failureReason));
+        } else {
+            LogUtf8("Embedded Axent rejected stale hotplug lease inventoryKey=" +
+                (leaseRequest.has_value() ? leaseRequest->inventory_key : std::string{}));
+        }
         return false;
     }
 
@@ -4491,6 +4683,24 @@ void EmbeddedAxentSource::WaitAtMediaPayloadDrainBarrierForTest()
     mediaPayloadDrainBarrierArmedForTest_ = false;
     mediaPayloadDrainBarrierReachedForTest_ = false;
     mediaPayloadDrainBarrierReleasedForTest_ = false;
+}
+
+void EmbeddedAxentSource::WaitAtLeaseAcquireBarrierForTest()
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!leaseAcquireBarrierArmedForTest_ ||
+        leaseAcquireBarrierReachedForTest_) {
+        return;
+    }
+
+    leaseAcquireBarrierReachedForTest_ = true;
+    cv_.notify_all();
+    cv_.wait(lock, [this]() {
+        return stopping_ || leaseAcquireBarrierReleasedForTest_;
+    });
+    leaseAcquireBarrierArmedForTest_ = false;
+    leaseAcquireBarrierReachedForTest_ = false;
+    leaseAcquireBarrierReleasedForTest_ = false;
 }
 
 void EmbeddedAxentSource::DrainPendingMediaPayloads()

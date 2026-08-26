@@ -182,6 +182,40 @@ void TestMediaLeaseRequestUsesSelectedProviderLocalId()
     assert(request->media);
 }
 
+void TestLeaseCaptureGenerationRejectsSelectionAndProviderIdChanges()
+{
+    ScopedTestDirectory root;
+    nearcast::sources::AxentDeviceInventory inventory(root.selection_file(), "axtp");
+    inventory.Reconcile({
+        MakeDevice("provider-a", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b", "axtp", "endpoint/device-b"),
+    });
+
+    const auto deviceA = inventory.CaptureMediaLeaseRequest("nearcast-hid");
+    assert(deviceA.has_value());
+    assert(deviceA->inventory_key == "endpoint/device-a");
+    assert(deviceA->request.device_id == "provider-a");
+    assert(inventory.IsMediaLeaseRequestCurrent(*deviceA));
+
+    assert(inventory.Select("endpoint/device-b").selected);
+    assert(!inventory.IsMediaLeaseRequestCurrent(*deviceA));
+    const auto deviceB = inventory.CaptureMediaLeaseRequest("nearcast-hid");
+    assert(deviceB.has_value());
+    assert(deviceB->inventory_key == "endpoint/device-b");
+    assert(deviceB->generation != deviceA->generation);
+    assert(inventory.IsMediaLeaseRequestCurrent(*deviceB));
+
+    inventory.Reconcile({
+        MakeDevice("provider-a", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b-new-path", "axtp", "endpoint/device-b"),
+    });
+    assert(!inventory.IsMediaLeaseRequestCurrent(*deviceB));
+    const auto migratedB = inventory.CaptureMediaLeaseRequest("nearcast-hid");
+    assert(migratedB.has_value());
+    assert(migratedB->request.device_id == "provider-b-new-path");
+    assert(inventory.IsMediaLeaseRequestCurrent(*migratedB));
+}
+
 void TestCorruptAndLegacySavedSelectionsFallBackClosed()
 {
     ScopedTestDirectory corruptRoot;
@@ -272,17 +306,77 @@ void TestPerDeviceDiagnosticsAreIsolated()
         MakeDevice("provider-b", "axtp", "endpoint/device-b"),
     });
 
+    const auto initialAEvents =
+        inventory.Find("endpoint/device-a")->diagnostics.diagnostic_events;
+    const auto initialAHistory =
+        inventory.Find("endpoint/device-a")->diagnostics.history.size();
+    const auto initialBEvents =
+        inventory.Find("endpoint/device-b")->diagnostics.diagnostic_events;
+    const auto initialBHistory =
+        inventory.Find("endpoint/device-b")->diagnostics.history.size();
     assert(inventory.RecordDiagnostic("endpoint/device-a", "transport-timeout", true));
     const auto* deviceA = inventory.Find("endpoint/device-a");
     const auto* deviceB = inventory.Find("endpoint/device-b");
-    assert(deviceA->diagnostics.diagnostic_events == 1);
+    assert(deviceA->diagnostics.diagnostic_events == initialAEvents + 1);
     assert(deviceA->diagnostics.transport_errors == 1);
     assert(deviceA->diagnostics.last_error == "transport-timeout");
-    assert(deviceA->diagnostics.history.size() == 1);
-    assert(deviceB->diagnostics.diagnostic_events == 0);
+    assert(deviceA->diagnostics.history.size() == initialAHistory + 1);
+    assert(deviceB->diagnostics.diagnostic_events == initialBEvents);
     assert(deviceB->diagnostics.transport_errors == 0);
     assert(deviceB->diagnostics.last_error.empty());
-    assert(deviceB->diagnostics.history.empty());
+    assert(deviceB->diagnostics.history.size() == initialBHistory);
+}
+
+void TestLifecycleAndSelectionDiagnosticsRemainPerDevice()
+{
+    ScopedTestDirectory root;
+    nearcast::sources::AxentDeviceInventory inventory(root.selection_file(), "axtp");
+    inventory.Reconcile({
+        MakeDevice("provider-a", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b", "axtp", "endpoint/device-b"),
+    });
+
+    const auto* initialA = inventory.Find("endpoint/device-a");
+    const auto* initialB = inventory.Find("endpoint/device-b");
+    assert(initialA->diagnostics.arrival_events == 1);
+    assert(initialB->diagnostics.arrival_events == 1);
+
+    assert(inventory.Find("endpoint/device-a")->diagnostics.selection_events == 1);
+    assert(inventory.Select("endpoint/device-b").selected);
+    assert(inventory.RecordEvent("endpoint/device-b",
+                                 nearcast::sources::DeviceDiagnosticEvent::LeaseOpenFailure,
+                                 "open-failed"));
+    assert(inventory.Find("endpoint/device-b")->diagnostics.selection_events == 1);
+    assert(inventory.Find("endpoint/device-b")->diagnostics.open_failures == 1);
+    assert(inventory.Find("endpoint/device-a")->diagnostics.selection_events == 1);
+    assert(inventory.Find("endpoint/device-a")->diagnostics.open_failures == 0);
+
+    const auto bHistoryBeforeAReconnect =
+        inventory.Find("endpoint/device-b")->diagnostics.history;
+    assert(inventory.MarkOffline("endpoint/device-a", "hotplug-remove"));
+    assert(inventory.Find("endpoint/device-a")->diagnostics.offline_events == 1);
+    assert(inventory.RecordEvent("endpoint/device-a",
+                                 nearcast::sources::DeviceDiagnosticEvent::ReconnectAttempt,
+                                 "reconnect-attempt"));
+    inventory.Reconcile({
+        MakeDevice("provider-a-new", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b", "axtp", "endpoint/device-b"),
+    });
+    assert(inventory.RecordEvent("endpoint/device-a",
+                                 nearcast::sources::DeviceDiagnosticEvent::ReconnectSuccess,
+                                 "reconnect-success"));
+
+    const auto* finalA = inventory.Find("endpoint/device-a");
+    const auto* finalB = inventory.Find("endpoint/device-b");
+    assert(finalA->diagnostics.arrival_events == 2);
+    assert(finalA->diagnostics.offline_events == 1);
+    assert(finalA->diagnostics.reconnect_attempts == 1);
+    assert(finalA->diagnostics.reconnect_successes == 1);
+    assert(finalB->diagnostics.arrival_events == 1);
+    assert(finalB->diagnostics.offline_events == 0);
+    assert(finalB->diagnostics.reconnect_attempts == 0);
+    assert(finalB->diagnostics.reconnect_successes == 0);
+    assert(finalB->diagnostics.history == bHistoryBeforeAReconnect);
 }
 
 } // namespace
@@ -295,10 +389,12 @@ int main()
     TestLegacySelectionUsesCompositeKeyAndIsNeverPersisted();
     TestSavedStableSelectionReloads();
     TestMediaLeaseRequestUsesSelectedProviderLocalId();
+    TestLeaseCaptureGenerationRejectsSelectionAndProviderIdChanges();
     TestCorruptAndLegacySavedSelectionsFallBackClosed();
     TestExplicitSelectionFailsClosed();
     TestDuplicateStableEndpointFailsClosed();
     TestCrossAdapterStableClaimCannotMakeAnOfflineAxtpCandidateSelectable();
     TestPerDeviceDiagnosticsAreIsolated();
+    TestLifecycleAndSelectionDiagnosticsRemainPerDevice();
     return 0;
 }

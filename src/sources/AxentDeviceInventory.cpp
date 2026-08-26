@@ -129,6 +129,7 @@ void AxentDeviceInventory::SetEligibleAdapter(std::string eligibleAdapter)
 void AxentDeviceInventory::Reconcile(
     const std::vector<axent::DeviceSnapshot>& snapshots)
 {
+    ++generation_;
     std::vector<SnapshotGroup> groups;
     std::map<std::string, std::size_t> groupIndexes;
     for (const auto& snapshot : snapshots) {
@@ -173,8 +174,12 @@ void AxentDeviceInventory::Reconcile(
         ++context.diagnostics.refresh_count;
         if (!wasOnline && context.online) {
             ++context.diagnostics.online_transitions;
+            RecordEvent(context.key, DeviceDiagnosticEvent::Arrival,
+                        inserted ? "inventory-arrival" : "inventory-online");
         } else if (wasOnline && !context.online) {
             ++context.diagnostics.offline_transitions;
+            RecordEvent(context.key, DeviceDiagnosticEvent::Offline,
+                        "inventory-offline");
         }
     }
 
@@ -190,6 +195,8 @@ void AxentDeviceInventory::Reconcile(
         ++context.diagnostics.refresh_count;
         if (wasOnline) {
             ++context.diagnostics.offline_transitions;
+            RecordEvent(context.key, DeviceDiagnosticEvent::Offline,
+                        "inventory-missing");
         }
     }
 
@@ -239,6 +246,29 @@ void AxentDeviceInventory::Reconcile(
     }
 }
 
+bool AxentDeviceInventory::MarkOffline(std::string_view key, std::string reason)
+{
+    const auto position = contexts_.find(std::string(key));
+    if (position == contexts_.end()) {
+        return false;
+    }
+    auto& context = position->second;
+    ++generation_;
+    if (context.online) {
+        context.online = false;
+        context.snapshot.connection.online = false;
+        context.snapshot.connection.last_change_reason = reason;
+        ++context.diagnostics.offline_transitions;
+        RecordEvent(context.key, DeviceDiagnosticEvent::Offline,
+                    std::move(reason));
+    }
+    if (context.key == selected_key_ && context.stable_identity) {
+        selection_reason_ = "preserved-stable-offline";
+        context.selection_reason = selection_reason_;
+    }
+    return true;
+}
+
 DeviceSelectionResult AxentDeviceInventory::Select(std::string_view key)
 {
     const auto position = contexts_.find(std::string(key));
@@ -256,6 +286,7 @@ DeviceSelectionResult AxentDeviceInventory::Select(std::string_view key)
         return {false, false, context.key, "ambiguous"};
     }
 
+    ++generation_;
     ApplySelection(context.key, "explicit");
     const bool persisted = context.stable_identity && SaveStableSelection(context.key);
     return {true, persisted, context.key,
@@ -275,6 +306,73 @@ bool AxentDeviceInventory::RecordDiagnostic(std::string_view key,
     if (transportError) {
         ++diagnostics.transport_errors;
         diagnostics.last_error = message;
+    }
+    diagnostics.history.push_back(std::move(message));
+    if (diagnostics.history.size() > kDiagnosticHistoryLimit) {
+        diagnostics.history.erase(diagnostics.history.begin());
+    }
+    return true;
+}
+
+bool AxentDeviceInventory::RecordEvent(std::string_view key,
+                                       DeviceDiagnosticEvent event,
+                                       std::string message,
+                                       std::uint64_t count)
+{
+    const auto position = contexts_.find(std::string(key));
+    if (position == contexts_.end()) {
+        return false;
+    }
+    auto& diagnostics = position->second.diagnostics;
+    diagnostics.diagnostic_events += count;
+    switch (event) {
+    case DeviceDiagnosticEvent::Arrival:
+        diagnostics.arrival_events += count;
+        break;
+    case DeviceDiagnosticEvent::Offline:
+        diagnostics.offline_events += count;
+        break;
+    case DeviceDiagnosticEvent::Selection:
+        diagnostics.selection_events += count;
+        break;
+    case DeviceDiagnosticEvent::ReconnectAttempt:
+        diagnostics.reconnect_attempts += count;
+        break;
+    case DeviceDiagnosticEvent::ReconnectSuccess:
+        diagnostics.reconnect_successes += count;
+        break;
+    case DeviceDiagnosticEvent::SessionAcquire:
+        diagnostics.session_acquires += count;
+        break;
+    case DeviceDiagnosticEvent::SessionRelease:
+        diagnostics.session_releases += count;
+        break;
+    case DeviceDiagnosticEvent::LeaseOpenFailure:
+        diagnostics.open_failures += count;
+        diagnostics.last_error = message;
+        break;
+    case DeviceDiagnosticEvent::TransportReadError:
+        diagnostics.read_errors += count;
+        diagnostics.transport_errors += count;
+        diagnostics.last_error = message;
+        break;
+    case DeviceDiagnosticEvent::TransportWriteError:
+        diagnostics.write_errors += count;
+        diagnostics.transport_errors += count;
+        diagnostics.last_error = message;
+        break;
+    case DeviceDiagnosticEvent::TransportTimeout:
+        diagnostics.read_timeouts += count;
+        diagnostics.transport_errors += count;
+        diagnostics.last_error = message;
+        break;
+    case DeviceDiagnosticEvent::DroppedReport:
+        diagnostics.dropped_reports += count;
+        break;
+    case DeviceDiagnosticEvent::StaleLeaseRejected:
+        diagnostics.stale_lease_rejections += count;
+        diagnostics.last_error = message;
+        break;
     }
     diagnostics.history.push_back(std::move(message));
     if (diagnostics.history.size() > kDiagnosticHistoryLimit) {
@@ -314,15 +412,40 @@ AxentDeviceInventory::selected_snapshot() const
 std::optional<axent::SessionAcquireRequest>
 AxentDeviceInventory::MediaLeaseRequest(std::string clientId) const
 {
+    const auto captured = CaptureMediaLeaseRequest(std::move(clientId));
+    if (!captured.has_value()) {
+        return std::nullopt;
+    }
+    return captured->request;
+}
+
+std::optional<DeviceMediaLeaseRequest>
+AxentDeviceInventory::CaptureMediaLeaseRequest(std::string clientId) const
+{
     const auto snapshot = selected_snapshot();
     if (!snapshot.has_value()) {
         return std::nullopt;
     }
-    axent::SessionAcquireRequest request;
-    request.client_id = std::move(clientId);
-    request.device_id = snapshot->id;
-    request.media = true;
-    return request;
+    DeviceMediaLeaseRequest captured;
+    captured.request.client_id = std::move(clientId);
+    captured.request.device_id = snapshot->id;
+    captured.request.media = true;
+    captured.inventory_key = selected_key_;
+    captured.generation = generation_;
+    return captured;
+}
+
+bool AxentDeviceInventory::IsMediaLeaseRequestCurrent(
+    const DeviceMediaLeaseRequest& captured) const
+{
+    if (captured.generation != generation_ ||
+        captured.inventory_key != selected_key_) {
+        return false;
+    }
+    const auto* context = Find(captured.inventory_key);
+    return context != nullptr && context->online && context->eligible &&
+        !context->ambiguous &&
+        context->snapshot.id == captured.request.device_id;
 }
 
 DeviceInventoryStatus AxentDeviceInventory::status() const
@@ -457,6 +580,8 @@ void AxentDeviceInventory::ApplySelection(std::string key, std::string reason)
 {
     selected_key_ = std::move(key);
     selection_reason_ = std::move(reason);
+    RecordEvent(selected_key_, DeviceDiagnosticEvent::Selection,
+                "selection:" + selection_reason_);
     for (auto& [contextKey, context] : contexts_) {
         context.selected = contextKey == selected_key_;
         context.selection_reason = context.selected ? selection_reason_ : "not-selected";

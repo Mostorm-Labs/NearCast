@@ -10,5 +10,6 @@ namespace nearcast::identity::detail {
 bool HasTrustedIdentityOwner(PSECURITY_DESCRIPTOR descriptor);
 bool HasExpectedIdentityAccess(PSECURITY_DESCRIPTOR descriptor, bool directory);
 bool HasUntrustedWriteAccess(PSECURITY_DESCRIPTOR descriptor);
+bool HasUntrustedTakeoverAccess(PSECURITY_DESCRIPTOR descriptor);
 
 } // namespace nearcast::identity::detail

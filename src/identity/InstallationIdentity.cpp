@@ -285,6 +285,27 @@ bool HasUntrustedWriteAccess(PSECURITY_DESCRIPTOR descriptor)
     return false;
 }
 
+bool HasUntrustedTakeoverAccess(PSECURITY_DESCRIPTOR descriptor)
+{
+    PACL dacl = nullptr;
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    if (!GetDescriptorDacl(descriptor, &dacl, &control)) {
+        return true;
+    }
+    constexpr DWORD takeover = FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL;
+    for (DWORD index = 0; index < dacl->AceCount; ++index) {
+        void* rawAce = nullptr;
+        if (!GetAce(dacl, index, &rawAce) || rawAce == nullptr) return true;
+        const auto* header = static_cast<const ACE_HEADER*>(rawAce);
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || header->AceSize < sizeof(ACCESS_ALLOWED_ACE)) return true;
+        const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(rawAce);
+        const PSID sid = SidFromAccessAllowedAce(ace);
+        if (!IsSystemOrAdministrators(sid) && (ace->Mask & takeover) != 0 &&
+            !((header->AceFlags & INHERIT_ONLY_ACE) != 0 && IsCreatorOwner(sid))) return true;
+    }
+    return false;
+}
+
 } // namespace detail
 
 namespace {
@@ -317,7 +338,7 @@ bool HandleHasTrustedParentSecurity(HANDLE handle)
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const bool trusted = GetHandleSecurityDescriptor(
             handle, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &descriptor) &&
-        detail::HasTrustedIdentityOwner(descriptor);
+        detail::HasTrustedIdentityOwner(descriptor) && !detail::HasUntrustedTakeoverAccess(descriptor);
     LocalFree(descriptor);
     return trusted;
 }

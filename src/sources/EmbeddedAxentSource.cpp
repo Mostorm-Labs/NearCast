@@ -4458,6 +4458,11 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
         } else {
             return;
         }
+        const std::uint32_t mediaStreams =
+            static_cast<std::uint32_t>(cachedVideoDescriptor_.has_value()) +
+            static_cast<std::uint32_t>(cachedAudioDescriptor_.has_value());
+        deviceInventory_.ProjectLeaseState(
+            leaseInventoryKey_, true, false, mediaStreams != 0, mediaStreams);
     }
 
     if (keyFrameOperation) {
@@ -4581,6 +4586,12 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
                 ++mediaLifecycleTerminalActions_;
             }
         }
+        const std::uint32_t mediaStreams =
+            static_cast<std::uint32_t>(cachedVideoDescriptor_.has_value()) +
+            static_cast<std::uint32_t>(cachedAudioDescriptor_.has_value());
+        deviceInventory_.ProjectLeaseState(
+            leaseInventoryKey_, LeaseAcquired(lease_), false,
+            mediaStreams != 0, mediaStreams);
     }
 
     LogUtf8(std::string("Embedded Axent media lifecycle Closed kind=") +

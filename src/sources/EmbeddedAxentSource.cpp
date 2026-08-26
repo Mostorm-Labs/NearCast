@@ -1847,6 +1847,14 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
                 {"ambiguous", context.ambiguous},
                 {"selected", context.selected},
                 {"selectionReason", context.selection_reason},
+                {"leaseActive", context.lease_active},
+                {"reconnectPending", context.reconnect_pending},
+                {"mediaActive", context.media_active},
+                {"mediaStreams", context.media_streams},
+                {"lastControlRequest", context.last_control_request.empty()
+                    ? nlohmann::json(nullptr) : nlohmann::json(context.last_control_request)},
+                {"lastControlResult", context.last_control_result.empty()
+                    ? nlohmann::json(nullptr) : nlohmann::json(context.last_control_result)},
                 {"diagnostics", {
                     {"refreshCount", context.diagnostics.refresh_count},
                     {"onlineTransitions", context.diagnostics.online_transitions},
@@ -2706,6 +2714,8 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
         path.c_str());
 
     axent::AxentHostOptions hostOptions;
+    std::string selectedBeforeRefresh;
+    std::string leaseOwnerBeforeRefresh;
     bool refreshInventory = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2716,6 +2726,8 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
                     ? *hostOptionsOverride_
                     : HostOptionsFromAppOptions(options_));
             refreshInventory = true;
+            selectedBeforeRefresh = deviceInventory_.selected_key();
+            leaseOwnerBeforeRefresh = leaseInventoryKey_;
         }
     }
     std::vector<axent::DeviceSnapshot> refreshedSnapshots;
@@ -2731,7 +2743,8 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
         }
         RecordDeviceEventLocked(arrival ? "arrival" : "remove",
                                 arrival ? "device-arrival" : "device-remove");
-        const auto selectedKey = deviceInventory_.selected_key();
+        const auto selectedKey = !leaseOwnerBeforeRefresh.empty()
+            ? leaseOwnerBeforeRefresh : selectedBeforeRefresh;
         const auto* selected = selectedKey.empty()
             ? nullptr : deviceInventory_.Find(selectedKey);
         // Hotplug notifications identify a physical interface, not an
@@ -2740,6 +2753,8 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
         // unselected device must never tear down the active media lease.
         const bool selectedOnline = selected != nullptr && selected->online &&
             selected->eligible && !selected->ambiguous;
+        const bool ownerChangedState = !leaseOwnerBeforeRefresh.empty() &&
+            !selectedOnline;
         if (arrival) {
             const bool newlyPresent = !hotplugExpectedPresent_ && selectedOnline;
             hotplugExpectedPresent_ = selectedOnline;
@@ -2753,7 +2768,7 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
         } else {
             const bool selectedWasPresent = hotplugExpectedPresent_;
             hotplugExpectedPresent_ = selectedOnline;
-            if (selectedWasPresent && !selectedOnline) {
+            if ((selectedWasPresent && !selectedOnline) || ownerChangedState) {
                 ++hotplugEventEpoch_;
                 hotplugReconnectRequested_ = false;
                 hotplugReconnectReason_.clear();
@@ -3062,9 +3077,11 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         }
         if (LeaseAcquired(lease_)) {
             sessionId = lease_.session_id;
+            const std::string ownerKey = leaseInventoryKey_;
             deviceInventory_.RecordEvent(
                 leaseInventoryKey_, DeviceDiagnosticEvent::SessionRelease,
                 reason);
+            deviceInventory_.ProjectLeaseState(ownerKey, false, true, false, 0);
             lease_ = {};
             leaseInventoryKey_.clear();
         }
@@ -3186,6 +3203,10 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
         ConfigureAndRefreshInventory(
             deviceInventory_, host_, hostOptions, options);
         leaseRequest = deviceInventory_.CaptureMediaLeaseRequest(kClientId);
+        if (leaseRequest.has_value()) {
+            deviceInventory_.ProjectLeaseState(
+                leaseRequest->inventory_key, false, true, false, 0);
+        }
     }
     WaitAtLeaseAcquireBarrierForTest();
     axent::SessionLease lease;
@@ -4078,6 +4099,8 @@ bool EmbeddedAxentSource::StartMediaPathLocked(
             if (mediaCore_) {
                 mediaCore_->setStatusText("Embedded Axent session ready. Waiting for media stream...");
             }
+            deviceInventory_.ProjectLeaseState(
+                leaseInventoryKey_, true, false, true, 0);
             return true;
         }
 
@@ -4106,6 +4129,8 @@ bool EmbeddedAxentSource::StartMediaPathLocked(
     }
     StartMediaLifecycleGateLocked(subscriptionOptions);
     StartVideoStreamParamsSubscriptionLocked();
+    deviceInventory_.ProjectLeaseState(
+        leaseInventoryKey_, true, false, true, 0);
     return true;
 }
 
@@ -6169,6 +6194,12 @@ EmbeddedAxentSource::BuildKeyFrameRequestLocked(nlohmann::json params, bool auto
         request.streamGeneration = deliveredVideoStreamKey_->generation;
     }
     request.sourceEpoch = sourceEpoch_;
+    request.inventoryKey = leaseInventoryKey_;
+    request.sourceEndpointId = options_.sourceEndpointId;
+    if (const auto* context = deviceInventory_.Find(leaseInventoryKey_);
+        context != nullptr) {
+        request.destinationEndpointId = context->snapshot.endpoint_id;
+    }
     request.reason = params.value("reason", automatic ? "queue-latency" : "manual");
     request.automatic = automatic;
     request.queuedAt = std::chrono::steady_clock::now();
@@ -6194,23 +6225,11 @@ nlohmann::json EmbeddedAxentSource::SendKeyFrameRequest(PendingKeyFrameRequest r
     }
 
     axent::ControlResult result;
-    std::string sourceEndpointId;
-    std::string destinationEndpointId;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        sourceEndpointId = options_.sourceEndpointId;
-        if (!leaseInventoryKey_.empty()) {
-            if (const auto* context = deviceInventory_.Find(leaseInventoryKey_);
-                context != nullptr) {
-                destinationEndpointId = context->snapshot.endpoint_id;
-            }
-        }
-    }
-    if (!sourceEndpointId.empty() && !destinationEndpointId.empty()) {
+    if (!request.sourceEndpointId.empty() && !request.destinationEndpointId.empty()) {
         auto operation = host_.call_endpoint(
             axent::EndpointControlRequest{
-                sourceEndpointId,
-                destinationEndpointId,
+                request.sourceEndpointId,
+                request.destinationEndpointId,
                 "video.requestKeyFrame",
                 params,
             });
@@ -6227,6 +6246,10 @@ nlohmann::json EmbeddedAxentSource::SendKeyFrameRequest(PendingKeyFrameRequest r
     {
         std::lock_guard<std::mutex> lock(mutex_);
         CompleteKeyFrameRequestLocked(request, result);
+        deviceInventory_.ProjectControlResult(
+            request.inventoryKey,
+            "video.requestKeyFrame",
+            axent::control_status_name(result.status));
     }
 
     LogUtf8(std::string("Embedded Axent keyframe request ")
@@ -6336,6 +6359,12 @@ bool EmbeddedAxentSource::QueueAutoKeyFrameRequestLocked(
         streamGeneration,
         sourceEpoch_,
         request.recoveryId,
+        leaseInventoryKey_,
+        options_.sourceEndpointId,
+        [&]() {
+            const auto* context = deviceInventory_.Find(leaseInventoryKey_);
+            return context == nullptr ? std::string{} : context->snapshot.endpoint_id;
+        }(),
         request.reason.empty() ? std::string("idr-recovery") : request.reason,
         true,
         now,
@@ -6354,7 +6383,8 @@ bool EmbeddedAxentSource::KeyFrameRequestMatchesActiveStreamLocked(
 {
     if (stopping_ || !LeaseAcquired(lease_) ||
         request.sessionId != lease_.session_id ||
-        request.sourceEpoch != sourceEpoch_) {
+        request.sourceEpoch != sourceEpoch_ ||
+        request.inventoryKey != leaseInventoryKey_) {
         return false;
     }
     if (cachedVideoDescriptor_.has_value() &&
@@ -6412,6 +6442,10 @@ void EmbeddedAxentSource::PumpAutoKeyFrameRequest()
                 autoKeyFrameCatchUpPending_ = pendingAutoKeyFrameRequest_.has_value();
                 if (current) {
                     CompleteKeyFrameRequestLocked(*completedRequest, *completed);
+                    deviceInventory_.ProjectControlResult(
+                        completedRequest->inventoryKey,
+                        "video.requestKeyFrame",
+                        axent::control_status_name(completed->status));
                 }
             }
         }
@@ -6483,24 +6517,12 @@ void EmbeddedAxentSource::PumpAutoKeyFrameRequest()
     if (request->recoveryId != 0) {
         params["recoveryId"] = request->recoveryId;
     }
-    std::string sourceEndpointId;
-    std::string destinationEndpointId;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        sourceEndpointId = options_.sourceEndpointId;
-        if (!leaseInventoryKey_.empty()) {
-            if (const auto* context = deviceInventory_.Find(leaseInventoryKey_);
-                context != nullptr) {
-                destinationEndpointId = context->snapshot.endpoint_id;
-            }
-        }
-    }
     axent::ControlOperationPtr operation;
-    if (!sourceEndpointId.empty() && !destinationEndpointId.empty()) {
+    if (!request->sourceEndpointId.empty() && !request->destinationEndpointId.empty()) {
         operation = host_.call_endpoint(
             axent::EndpointControlRequest{
-                sourceEndpointId,
-                destinationEndpointId,
+                request->sourceEndpointId,
+                request->destinationEndpointId,
                 "video.requestKeyFrame",
                 params,
             },

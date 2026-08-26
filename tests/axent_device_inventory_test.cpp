@@ -145,6 +145,30 @@ void TestLegacySelectionUsesCompositeKeyAndIsNeverPersisted()
     assert(!std::filesystem::exists(root.selection_file()));
 }
 
+void TestLegacySelectionAndProjectedLifecycleStateSurviveOfflineRefresh()
+{
+    ScopedTestDirectory root;
+    nearcast::sources::AxentDeviceInventory inventory(root.selection_file(), "axtp");
+    inventory.Reconcile({
+        MakeDevice("provider-a", "axtp", ""),
+        MakeDevice("provider-b", "axtp", ""),
+    });
+    const std::string keyA = "legacy:axtp:provider-a";
+    assert(inventory.Select(keyA).selected);
+    inventory.ProjectLeaseState(keyA, true, false, true, 2);
+    inventory.ProjectControlResult(keyA, "video.requestKeyFrame", "ok");
+    inventory.Reconcile({MakeDevice("provider-b", "axtp", "")});
+    assert(inventory.selected_key() == keyA);
+    const auto* offlineA = inventory.Find(keyA);
+    assert(offlineA != nullptr && !offlineA->online);
+    assert(offlineA->lease_active && offlineA->media_active);
+    assert(offlineA->media_streams == 2);
+    assert(offlineA->last_control_request == "video.requestKeyFrame");
+    assert(offlineA->diagnostics.media_starts == 1);
+    inventory.ProjectLeaseState(keyA, false, true, false, 0);
+    assert(inventory.Find(keyA)->diagnostics.media_stops == 1);
+}
+
 void TestSavedStableSelectionReloads()
 {
     ScopedTestDirectory root;
@@ -487,6 +511,7 @@ int main()
     TestStableEndpointSurvivesProviderIdChangeAndMissingContextsRemainOffline();
     TestSelectedStableEndpointIsPreservedWhileOffline();
     TestLegacySelectionUsesCompositeKeyAndIsNeverPersisted();
+    TestLegacySelectionAndProjectedLifecycleStateSurviveOfflineRefresh();
     TestSavedStableSelectionReloads();
     TestMediaLeaseRequestUsesSelectedProviderLocalId();
     TestLeaseCaptureGenerationRejectsSelectionAndProviderIdChanges();

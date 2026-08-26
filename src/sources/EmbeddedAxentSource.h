@@ -103,6 +103,9 @@ private:
         std::uint64_t streamGeneration = 0;
         std::uint64_t sourceEpoch = 0;
         std::uint64_t recoveryId = 0;
+        std::string inventoryKey;
+        std::string sourceEndpointId;
+        std::string destinationEndpointId;
         std::string reason;
         bool automatic = false;
         std::chrono::steady_clock::time_point queuedAt;

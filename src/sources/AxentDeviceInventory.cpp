@@ -220,11 +220,14 @@ void AxentDeviceInventory::Reconcile(
         reconciled_ = true;
     } else if (!selected_key_.empty()) {
         const auto* selected = Find(selected_key_);
-        if (selected != nullptr && selected->stable_identity) {
+        if (selected != nullptr && (selected->stable_identity ||
+                                    IsLegacyKey(selected->key))) {
             if (!selected->online || !selected->eligible || selected->ambiguous) {
-                selection_reason_ = "preserved-stable-offline";
-            } else if (selection_reason_ == "preserved-stable-offline") {
-                selection_reason_ = "preserved-stable-selection";
+                selection_reason_ = selected->stable_identity
+                    ? "preserved-stable-offline" : "preserved-legacy-offline";
+            } else if (selection_reason_ == "preserved-stable-offline" ||
+                       selection_reason_ == "preserved-legacy-offline") {
+                selection_reason_ = "preserved-selection";
             }
         } else if (selected == nullptr || !selected->online ||
                    !selected->eligible || selected->ambiguous) {
@@ -602,6 +605,46 @@ void AxentDeviceInventory::ApplySelection(std::string key, std::string reason)
         context.selected = contextKey == selected_key_;
         context.selection_reason = context.selected ? selection_reason_ : "not-selected";
     }
+}
+
+void AxentDeviceInventory::ProjectLeaseState(std::string_view key, bool active,
+                                              bool reconnectPending,
+                                              bool mediaActive,
+                                              std::uint32_t mediaStreams)
+{
+    const auto position = contexts_.find(std::string(key));
+    if (position == contexts_.end()) {
+        return;
+    }
+    auto& context = position->second;
+    if (active && !context.lease_active) {
+        ++context.diagnostics.session_acquires;
+    } else if (!active && context.lease_active) {
+        ++context.diagnostics.session_releases;
+    }
+    if (mediaActive && !context.media_active) {
+        ++context.diagnostics.media_starts;
+    } else if (!mediaActive && context.media_active) {
+        ++context.diagnostics.media_stops;
+    }
+    context.lease_active = active;
+    context.reconnect_pending = reconnectPending;
+    context.media_active = mediaActive;
+    context.media_streams = mediaStreams;
+}
+
+void AxentDeviceInventory::ProjectControlResult(std::string_view key,
+                                                std::string request,
+                                                std::string result)
+{
+    const auto position = contexts_.find(std::string(key));
+    if (position == contexts_.end()) {
+        return;
+    }
+    auto& context = position->second;
+    ++context.diagnostics.control_requests;
+    context.last_control_request = std::move(request);
+    context.last_control_result = std::move(result);
 }
 
 } // namespace nearcast::sources

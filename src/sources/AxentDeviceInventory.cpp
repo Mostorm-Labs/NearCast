@@ -617,11 +617,6 @@ void AxentDeviceInventory::ProjectLeaseState(std::string_view key, bool active,
         return;
     }
     auto& context = position->second;
-    if (active && !context.lease_active) {
-        ++context.diagnostics.session_acquires;
-    } else if (!active && context.lease_active) {
-        ++context.diagnostics.session_releases;
-    }
     if (mediaActive && !context.media_active) {
         ++context.diagnostics.media_starts;
     } else if (!mediaActive && context.media_active) {

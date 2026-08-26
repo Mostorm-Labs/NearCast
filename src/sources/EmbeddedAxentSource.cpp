@@ -2571,9 +2571,11 @@ void EmbeddedAxentSource::Shutdown()
         pendingMediaPayloadBlockedOnLifecycle_ = false;
         if (LeaseAcquired(lease_)) {
             sessionId = lease_.session_id;
+            const std::string ownerKey = leaseInventoryKey_;
             deviceInventory_.RecordEvent(
                 leaseInventoryKey_, DeviceDiagnosticEvent::SessionRelease,
                 "shutdown");
+            deviceInventory_.ProjectLeaseState(ownerKey, false, false, false, 0);
             lease_ = {};
             leaseInventoryKey_.clear();
         }

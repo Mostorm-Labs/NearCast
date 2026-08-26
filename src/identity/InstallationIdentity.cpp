@@ -312,13 +312,12 @@ bool GetHandleSecurityDescriptor(
         *descriptor != nullptr;
 }
 
-bool HandleHasTrustedParentSecurity(HANDLE handle, bool sharedRoot)
+bool HandleHasTrustedParentSecurity(HANDLE handle)
 {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const bool trusted = GetHandleSecurityDescriptor(
             handle, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &descriptor) &&
-        detail::HasTrustedIdentityOwner(descriptor) &&
-        (sharedRoot || !detail::HasUntrustedWriteAccess(descriptor));
+        detail::HasTrustedIdentityOwner(descriptor);
     LocalFree(descriptor);
     return trusted;
 }
@@ -438,12 +437,11 @@ bool MachineIdentityParentsAreTrusted(const std::wstring& directory)
     if (parents.empty()) {
         return false;
     }
-    for (size_t index = 0; index < parents.size(); ++index) {
-        const auto& parent = parents[index];
+    for (const auto& parent : parents) {
         const std::wstring parentPath = parent.wstring();
         HANDLE handle = OpenDirectoryForInspection(parentPath);
         const bool trusted = handle != INVALID_HANDLE_VALUE && HasSafeAttributes(handle, true) &&
-            HandleHasTrustedParentSecurity(handle, index == 0);
+            HandleHasTrustedParentSecurity(handle);
         if (handle != INVALID_HANDLE_VALUE) {
             CloseHandle(handle);
         }
@@ -472,7 +470,7 @@ bool EnsureMachineIdentityParents(const std::wstring& directory)
             handle = OpenDirectoryForInspection(parentPath);
         }
         const bool trusted = handle != INVALID_HANDLE_VALUE && HasSafeAttributes(handle, true) &&
-            HandleHasTrustedParentSecurity(handle, index == 0);
+            HandleHasTrustedParentSecurity(handle);
         if (handle != INVALID_HANDLE_VALUE) {
             CloseHandle(handle);
         }

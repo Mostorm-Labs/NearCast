@@ -31,7 +31,11 @@ struct InstallationIdentityLoadResult {
 // mutation is reserved for an explicit deployment or maintenance operation.
 class InstallationIdentityStore {
 public:
-    explicit InstallationIdentityStore(std::wstring identityDirectory);
+    // Tests may opt into the same ProgramData-backed security policy with a
+    // disposable child directory; production uses the default false value.
+    explicit InstallationIdentityStore(
+        std::wstring identityDirectory,
+        bool enforceMachineSecurityPolicyForTesting = false);
 
     static std::wstring DefaultMachineIdentityDirectory();
 
@@ -45,6 +49,7 @@ public:
 
 private:
     std::wstring identityDirectory_;
+    bool enforceMachineSecurityPolicyForTesting_ = false;
 };
 
 const wchar_t* InstallationIdentityStateName(InstallationIdentityState state);

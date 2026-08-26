@@ -3,13 +3,16 @@
 #endif
 
 #include <cassert>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <windows.h>
+#include <Aclapi.h>
 #include <sddl.h>
 
 #include <nlohmann/json.hpp>
@@ -86,7 +89,7 @@ void TestIdentitySecurityPolicyAllowsNormalUsersToReadAndExecute()
         L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200A9;;;AU)");
 
     assert(nearcast::identity::detail::HasTrustedIdentityOwner(descriptor.get()));
-    assert(nearcast::identity::detail::HasExpectedIdentityAccess(descriptor.get()));
+    assert(nearcast::identity::detail::HasExpectedIdentityAccess(descriptor.get(), true));
     assert(!nearcast::identity::detail::HasUntrustedWriteAccess(descriptor.get()));
 }
 
@@ -96,7 +99,7 @@ void TestIdentitySecurityPolicyRejectsProtectedDaclThatLetsUsersWrite()
         L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;AU)");
 
     assert(nearcast::identity::detail::HasTrustedIdentityOwner(descriptor.get()));
-    assert(!nearcast::identity::detail::HasExpectedIdentityAccess(descriptor.get()));
+    assert(!nearcast::identity::detail::HasExpectedIdentityAccess(descriptor.get(), true));
     assert(nearcast::identity::detail::HasUntrustedWriteAccess(descriptor.get()));
 }
 
@@ -106,7 +109,7 @@ void TestIdentitySecurityPolicyRejectsAdminOwnedPreseedWithBuiltinUsersWrite()
         L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;BU)");
 
     assert(nearcast::identity::detail::HasTrustedIdentityOwner(descriptor.get()));
-    assert(!nearcast::identity::detail::HasExpectedIdentityAccess(descriptor.get()));
+    assert(!nearcast::identity::detail::HasExpectedIdentityAccess(descriptor.get(), true));
     assert(nearcast::identity::detail::HasUntrustedWriteAccess(descriptor.get()));
 }
 
@@ -116,6 +119,154 @@ void TestParentSecurityIgnoresCreatorOwnerOnlyInheritedFullAccess()
         L"O:BAD:PAI(A;OICIIO;FA;;;CO)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200A9;;;AU)");
 
     assert(!nearcast::identity::detail::HasUntrustedWriteAccess(descriptor.get()));
+}
+
+void TestIdentitySecurityPolicyRejectsDuplicateAuthenticatedUsersWriteAce()
+{
+    ScopedSecurityDescriptor descriptor(
+        L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;AU)(A;OICI;0x1200A9;;;AU)");
+
+    assert(!nearcast::identity::detail::HasExpectedIdentityAccess(descriptor.get(), true));
+    assert(nearcast::identity::detail::HasUntrustedWriteAccess(descriptor.get()));
+}
+
+void TestIdentitySecurityPolicyRejectsInheritOnlyAuthenticatedUsersReadAce()
+{
+    ScopedSecurityDescriptor descriptor(
+        L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;0x1200A9;;;AU)");
+
+    assert(!nearcast::identity::detail::HasExpectedIdentityAccess(descriptor.get(), true));
+    assert(!nearcast::identity::detail::HasUntrustedWriteAccess(descriptor.get()));
+}
+
+bool IntegrationEnabled()
+{
+    const char* value = std::getenv("NEARCAST_IDENTITY_INTEGRATION");
+    return value != nullptr && std::string(value) == "1";
+}
+
+bool IsElevatedAdministratorForTest()
+{
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
+    PSID administrators = nullptr;
+    if (!AllocateAndInitializeSid(
+            &authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+            0, 0, 0, 0, 0, 0, &administrators)) {
+        return false;
+    }
+    BOOL elevated = FALSE;
+    const BOOL checked = CheckTokenMembership(nullptr, administrators, &elevated);
+    FreeSid(administrators);
+    return checked != FALSE && elevated != FALSE;
+}
+
+bool RestrictedTokenHasAccess(const std::filesystem::path& path, DWORD desiredAccess)
+{
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    const DWORD descriptorResult = GetNamedSecurityInfoW(
+        const_cast<wchar_t*>(path.c_str()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+        nullptr, nullptr, nullptr, nullptr, &descriptor);
+    assert(descriptorResult == ERROR_SUCCESS && descriptor != nullptr);
+
+    HANDLE processToken = nullptr;
+    assert(OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &processToken) != FALSE);
+    HANDLE restrictedToken = nullptr;
+    assert(CreateRestrictedToken(
+        processToken, DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, 0, nullptr, &restrictedToken) != FALSE);
+    CloseHandle(processToken);
+
+    GENERIC_MAPPING mapping{FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS};
+    PRIVILEGE_SET privileges{};
+    DWORD privilegeBytes = sizeof(privileges);
+    DWORD requested = desiredAccess;
+    MapGenericMask(&requested, &mapping);
+    DWORD granted = 0;
+    BOOL access = FALSE;
+    assert(AccessCheck(
+        descriptor, restrictedToken, requested, &mapping, &privileges, &privilegeBytes, &granted, &access) !=
+        FALSE);
+    CloseHandle(restrictedToken);
+    LocalFree(descriptor);
+    return access != FALSE;
+}
+
+bool CreateTestSymlink(const std::filesystem::path& link, const std::filesystem::path& target, bool directory)
+{
+    const DWORD flags = (directory ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) |
+        SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+    return CreateSymbolicLinkW(link.c_str(), target.c_str(), flags) != FALSE;
+}
+
+void SetProtectedTestParentSecurity(const std::filesystem::path& path)
+{
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    assert(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200A9;;;AU)",
+        SDDL_REVISION_1, &descriptor, nullptr) != FALSE);
+    PSID owner = nullptr;
+    PACL dacl = nullptr;
+    BOOL ownerDefaulted = FALSE;
+    BOOL daclPresent = FALSE;
+    BOOL daclDefaulted = FALSE;
+    assert(GetSecurityDescriptorOwner(descriptor, &owner, &ownerDefaulted) != FALSE);
+    assert(GetSecurityDescriptorDacl(descriptor, &daclPresent, &dacl, &daclDefaulted) != FALSE);
+    assert(SetNamedSecurityInfoW(
+        const_cast<wchar_t*>(path.c_str()), SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        owner, nullptr, dacl, nullptr) == ERROR_SUCCESS);
+    LocalFree(descriptor);
+}
+
+void TestMachineProvisionCreatesProtectedIdentityDirectory()
+{
+    if (!IntegrationEnabled() || !IsElevatedAdministratorForTest()) {
+        std::cout << "SKIP TestMachineProvisionCreatesProtectedIdentityDirectory: "
+                     "set NEARCAST_IDENTITY_INTEGRATION=1 and run elevated.\n";
+        return;
+    }
+
+    const std::filesystem::path programData =
+        std::filesystem::path(nearcast::identity::InstallationIdentityStore::DefaultMachineIdentityDirectory())
+            .parent_path().parent_path().parent_path();
+    wchar_t temporaryName[MAX_PATH] = {};
+    assert(GetTempFileNameW(programData.c_str(), L"nci", 0, temporaryName) != 0);
+    std::filesystem::path disposableRoot(temporaryName);
+    std::filesystem::remove(disposableRoot);
+    std::filesystem::create_directories(disposableRoot);
+    SetProtectedTestParentSecurity(disposableRoot);
+    const auto identityDirectory = disposableRoot / L"identity";
+    const nearcast::identity::InstallationIdentityStore store(identityDirectory.wstring(), true);
+
+    const auto provisioned = store.Provision();
+    assert(provisioned.ready());
+    assert(std::filesystem::is_directory(identityDirectory));
+    assert(RestrictedTokenHasAccess(identityDirectory, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE));
+    assert(!RestrictedTokenHasAccess(identityDirectory, FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY));
+    assert(RestrictedTokenHasAccess(store.IdentityFilePath(), FILE_GENERIC_READ));
+    assert(!RestrictedTokenHasAccess(store.IdentityFilePath(), FILE_GENERIC_WRITE | DELETE));
+
+    const auto targetDirectory = disposableRoot / L"reparse-target";
+    std::filesystem::create_directories(targetDirectory);
+    const auto directoryReparse = disposableRoot / L"identity-reparse";
+    if (CreateTestSymlink(directoryReparse, targetDirectory, true)) {
+        const nearcast::identity::InstallationIdentityStore reparseStore(directoryReparse.wstring(), true);
+        assert(reparseStore.Provision().state == nearcast::identity::InstallationIdentityState::IoFailure);
+    } else {
+        std::cout << "SKIP directory-reparse integration case: symbolic-link creation is unavailable.\n";
+    }
+
+    std::filesystem::remove(store.IdentityFilePath());
+    const auto fileTarget = disposableRoot / L"reparse-target.json";
+    WriteFile(fileTarget, "{}\n");
+    if (CreateTestSymlink(store.IdentityFilePath(), fileTarget, false)) {
+        assert(store.Load().state == nearcast::identity::InstallationIdentityState::Corrupt);
+    } else {
+        std::cout << "SKIP file-reparse integration case: symbolic-link creation is unavailable.\n";
+    }
+
+    std::error_code error;
+    std::filesystem::remove_all(disposableRoot, error);
+    assert(!error);
 }
 
 void TestMissingIdentityIsUnprovisionedWithoutCreatingState()
@@ -253,6 +404,9 @@ int main()
     TestIdentitySecurityPolicyRejectsProtectedDaclThatLetsUsersWrite();
     TestIdentitySecurityPolicyRejectsAdminOwnedPreseedWithBuiltinUsersWrite();
     TestParentSecurityIgnoresCreatorOwnerOnlyInheritedFullAccess();
+    TestIdentitySecurityPolicyRejectsDuplicateAuthenticatedUsersWriteAce();
+    TestIdentitySecurityPolicyRejectsInheritOnlyAuthenticatedUsersReadAce();
+    TestMachineProvisionCreatesProtectedIdentityDirectory();
     TestMissingIdentityIsUnprovisionedWithoutCreatingState();
     TestProvisionCreatesStableEndpointIdentity();
     TestReloadPreservesPersistentIdentityAndEndpoint();

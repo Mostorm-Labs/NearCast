@@ -25,6 +25,17 @@ MSI 升级同样保留该文件。
 启动可以读取身份但不能创建、修改或删除它。现有 `%ProgramData%\Mostorm Labs`
 及 `%ProgramData%\Mostorm Labs\NearCast` 中的其它产品数据不会被重新设置 ACL。
 
+开发者可在一次性、已提权的 Windows 测试机上运行真实 ACL 集成检查（测试仅在
+`%ProgramData%` 下创建随机临时子目录，不会触碰 NearCast 的生产身份）：
+
+```powershell
+$env:NEARCAST_IDENTITY_INTEGRATION = '1'
+ctest --test-dir build -C Release -R '^InstallationIdentityTest$' --output-on-failure
+```
+
+未设置该环境变量或未提权时，该测试会输出明确的 `SKIP` 消息；常规 CTest 不会
+写入 `%ProgramData%`。
+
 构建 golden image 时，安装 NearCast 后不要运行 `Provision`。在封装前，如需
 清理之前的测试身份，必须显式确认破坏性操作：
 

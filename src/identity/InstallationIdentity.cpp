@@ -6,7 +6,6 @@
 #include <rpc.h>
 #include <sddl.h>
 
-#include <array>
 #include <filesystem>
 #include <limits>
 #include <string_view>
@@ -207,7 +206,7 @@ bool HasTrustedIdentityOwner(PSECURITY_DESCRIPTOR descriptor)
         IsSystemOrAdministrators(owner);
 }
 
-bool HasExpectedIdentityAccess(PSECURITY_DESCRIPTOR descriptor)
+bool HasExpectedIdentityAccess(PSECURITY_DESCRIPTOR descriptor, bool directory)
 {
     PACL dacl = nullptr;
     SECURITY_DESCRIPTOR_CONTROL control = 0;
@@ -219,6 +218,7 @@ bool HasExpectedIdentityAccess(PSECURITY_DESCRIPTOR descriptor)
     bool systemFullAccess = false;
     bool administratorsFullAccess = false;
     bool usersReadExecute = false;
+    bool usersReadExecuteInheritable = !directory;
     for (DWORD index = 0; index < dacl->AceCount; ++index) {
         void* rawAce = nullptr;
         if (!GetAce(dacl, index, &rawAce) || rawAce == nullptr) {
@@ -230,17 +230,33 @@ bool HasExpectedIdentityAccess(PSECURITY_DESCRIPTOR descriptor)
         }
         const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(rawAce);
         const PSID sid = SidFromAccessAllowedAce(ace);
+        const bool appliesToObject = (header->AceFlags & INHERIT_ONLY_ACE) == 0;
         if (IsWellKnownSid(sid, WinLocalSystemSid)) {
-            systemFullAccess = (ace->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS;
+            if (appliesToObject && ace->Mask == FILE_ALL_ACCESS) {
+                systemFullAccess = true;
+            } else if (appliesToObject) {
+                return false;
+            }
         } else if (IsWellKnownSid(sid, WinBuiltinAdministratorsSid)) {
-            administratorsFullAccess = (ace->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS;
+            if (appliesToObject && ace->Mask == FILE_ALL_ACCESS) {
+                administratorsFullAccess = true;
+            } else if (appliesToObject) {
+                return false;
+            }
         } else if (IsAuthenticatedUsers(sid)) {
-            usersReadExecute = ace->Mask == kNormalUserReadExecute;
+            if (!appliesToObject || ace->Mask != kNormalUserReadExecute) {
+                return false;
+            }
+            usersReadExecute = true;
+            usersReadExecuteInheritable = !directory ||
+                ((header->AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) ==
+                    (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE));
         } else {
             return false;
         }
     }
-    return systemFullAccess && administratorsFullAccess && usersReadExecute;
+    return systemFullAccess && administratorsFullAccess && usersReadExecute &&
+        usersReadExecuteInheritable;
 }
 
 bool HasUntrustedWriteAccess(PSECURITY_DESCRIPTOR descriptor)
@@ -296,12 +312,13 @@ bool GetHandleSecurityDescriptor(
         *descriptor != nullptr;
 }
 
-bool HandleHasTrustedParentSecurity(HANDLE handle)
+bool HandleHasTrustedParentSecurity(HANDLE handle, bool sharedRoot)
 {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const bool trusted = GetHandleSecurityDescriptor(
             handle, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &descriptor) &&
-        detail::HasTrustedIdentityOwner(descriptor) && !detail::HasUntrustedWriteAccess(descriptor);
+        detail::HasTrustedIdentityOwner(descriptor) &&
+        (sharedRoot || !detail::HasUntrustedWriteAccess(descriptor));
     LocalFree(descriptor);
     return trusted;
 }
@@ -312,7 +329,7 @@ bool HandleHasExpectedIdentitySecurity(HANDLE handle, bool directory)
     const bool trusted = HasSafeAttributes(handle, directory) &&
         GetHandleSecurityDescriptor(
             handle, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &descriptor) &&
-        detail::HasExpectedIdentityAccess(descriptor);
+        detail::HasExpectedIdentityAccess(descriptor, directory);
     LocalFree(descriptor);
     return trusted;
 }
@@ -331,7 +348,7 @@ HANDLE OpenFileForInspection(const std::wstring& path, DWORD desiredAccess = 0)
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
 }
 
-bool SetExpectedIdentitySecurity(HANDLE handle, bool directory)
+PSECURITY_DESCRIPTOR CreateExpectedIdentitySecurityDescriptor(bool directory)
 {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -340,6 +357,15 @@ bool SetExpectedIdentitySecurity(HANDLE handle, bool directory)
                 : L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200A9;;;AU)",
             SDDL_REVISION_1, &descriptor, nullptr) ||
         descriptor == nullptr) {
+        return nullptr;
+    }
+    return descriptor;
+}
+
+bool SetExpectedIdentitySecurity(HANDLE handle, bool directory)
+{
+    PSECURITY_DESCRIPTOR descriptor = CreateExpectedIdentitySecurityDescriptor(directory);
+    if (descriptor == nullptr) {
         return false;
     }
     PSID owner = nullptr;
@@ -361,20 +387,63 @@ bool SetExpectedIdentitySecurity(HANDLE handle, bool directory)
     return result == ERROR_SUCCESS;
 }
 
-std::array<std::filesystem::path, 3> MachineIdentityParentPaths(const std::wstring& directory)
+bool CreateTrustedProductParentDirectory(const std::wstring& path)
 {
-    const std::filesystem::path path(directory);
-    return {path.parent_path().parent_path().parent_path(), path.parent_path().parent_path(),
-        path.parent_path()};
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"O:BA", SDDL_REVISION_1, &descriptor, nullptr) ||
+        descriptor == nullptr) {
+        return false;
+    }
+    SECURITY_ATTRIBUTES attributes{};
+    attributes.nLength = sizeof(attributes);
+    attributes.lpSecurityDescriptor = descriptor;
+    const bool created = CreateDirectoryW(path.c_str(), &attributes) != FALSE;
+    const DWORD error = created ? ERROR_SUCCESS : GetLastError();
+    LocalFree(descriptor);
+    return created || error == ERROR_ALREADY_EXISTS;
+}
+
+std::vector<std::filesystem::path> MachineIdentityParentPaths(const std::wstring& directory)
+{
+    const std::filesystem::path defaultPath(InstallationIdentityStore::DefaultMachineIdentityDirectory());
+    const std::filesystem::path programData =
+        defaultPath.parent_path().parent_path().parent_path().lexically_normal();
+    const std::filesystem::path identityDirectory(directory);
+    const std::filesystem::path relative = identityDirectory.lexically_relative(programData);
+    const auto firstComponent = relative.begin();
+    if (programData.empty() || relative.empty() || relative == L"." ||
+        (firstComponent != relative.end() && *firstComponent == L"..")) {
+        return {};
+    }
+
+    std::vector<std::filesystem::path> parents{programData};
+    std::filesystem::path current = programData;
+    auto component = relative.begin();
+    const auto last = relative.end();
+    while (component != last) {
+        const auto next = component++;
+        if (component == last) {
+            break;
+        }
+        current /= *next;
+        parents.push_back(current);
+    }
+    return parents;
 }
 
 bool MachineIdentityParentsAreTrusted(const std::wstring& directory)
 {
-    for (const auto& parent : MachineIdentityParentPaths(directory)) {
+    const auto parents = MachineIdentityParentPaths(directory);
+    if (parents.empty()) {
+        return false;
+    }
+    for (size_t index = 0; index < parents.size(); ++index) {
+        const auto& parent = parents[index];
         const std::wstring parentPath = parent.wstring();
         HANDLE handle = OpenDirectoryForInspection(parentPath);
         const bool trusted = handle != INVALID_HANDLE_VALUE && HasSafeAttributes(handle, true) &&
-            HandleHasTrustedParentSecurity(handle);
+            HandleHasTrustedParentSecurity(handle, index == 0);
         if (handle != INVALID_HANDLE_VALUE) {
             CloseHandle(handle);
         }
@@ -388,19 +457,22 @@ bool MachineIdentityParentsAreTrusted(const std::wstring& directory)
 bool EnsureMachineIdentityParents(const std::wstring& directory)
 {
     const auto parents = MachineIdentityParentPaths(directory);
+    if (parents.empty()) {
+        return false;
+    }
     for (size_t index = 0; index < parents.size(); ++index) {
         const std::wstring parentPath = parents[index].wstring();
         HANDLE handle = OpenDirectoryForInspection(parentPath);
         if (handle == INVALID_HANDLE_VALUE) {
             const DWORD error = GetLastError();
             if (index == 0 || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) ||
-                (!CreateDirectoryW(parentPath.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)) {
+                !CreateTrustedProductParentDirectory(parentPath)) {
                 return false;
             }
             handle = OpenDirectoryForInspection(parentPath);
         }
         const bool trusted = handle != INVALID_HANDLE_VALUE && HasSafeAttributes(handle, true) &&
-            HandleHasTrustedParentSecurity(handle);
+            HandleHasTrustedParentSecurity(handle, index == 0);
         if (handle != INVALID_HANDLE_VALUE) {
             CloseHandle(handle);
         }
@@ -424,10 +496,10 @@ bool MachineIdentityDirectoryIsTrusted(const std::wstring& directory)
     return trusted;
 }
 
-InstallationIdentityLoadResult EnsureDirectoryExists(const std::wstring& directory)
+InstallationIdentityLoadResult EnsureDirectoryExists(const std::wstring& directory, bool machineIdentityPath)
 {
     std::error_code error;
-    if (!IsMachineIdentityDirectory(directory)) {
+    if (!machineIdentityPath) {
         if (!std::filesystem::create_directories(directory, error) &&
             !std::filesystem::is_directory(directory, error)) {
             return Result(InstallationIdentityState::IoFailure, "identity directory cannot be created");
@@ -440,13 +512,20 @@ InstallationIdentityLoadResult EnsureDirectoryExists(const std::wstring& directo
             "identity parent ownership or access control is unsafe");
     }
 
-    bool created = CreateDirectoryW(directory.c_str(), nullptr) != FALSE;
+    PSECURITY_DESCRIPTOR descriptor = CreateExpectedIdentitySecurityDescriptor(true);
+    if (descriptor == nullptr) {
+        return Result(InstallationIdentityState::IoFailure, "identity security descriptor cannot be created");
+    }
+    SECURITY_ATTRIBUTES attributes{};
+    attributes.nLength = sizeof(attributes);
+    attributes.lpSecurityDescriptor = descriptor;
+    bool created = CreateDirectoryW(directory.c_str(), &attributes) != FALSE;
+    LocalFree(descriptor);
     if (!created && GetLastError() != ERROR_ALREADY_EXISTS) {
         return Result(InstallationIdentityState::IoFailure, "identity directory cannot be created");
     }
     HANDLE handle = OpenDirectoryForInspection(directory);
     const bool secured = handle != INVALID_HANDLE_VALUE &&
-        (created ? SetExpectedIdentitySecurity(handle, true) : HandleHasExpectedIdentitySecurity(handle, true)) &&
         HandleHasExpectedIdentitySecurity(handle, true);
     if (handle == INVALID_HANDLE_VALUE || !secured) {
         if (handle != INVALID_HANDLE_VALUE) {
@@ -462,10 +541,9 @@ InstallationIdentityLoadResult EnsureDirectoryExists(const std::wstring& directo
 InstallationIdentityLoadResult WriteAtomically(
     const std::wstring& destination,
     const InstallationIdentity& identity,
-    bool replaceExisting)
+    bool replaceExisting,
+    bool machineIdentityPath)
 {
-    const std::filesystem::path destinationPath(destination);
-    const bool machineIdentityPath = IsMachineIdentityDirectory(destinationPath.parent_path().wstring());
     if (replaceExisting && machineIdentityPath) {
         HANDLE existing = OpenFileForInspection(destination);
         if (existing != INVALID_HANDLE_VALUE) {
@@ -576,9 +654,10 @@ bool DeleteMachineIdentityChild(const std::wstring& path)
     return deleted;
 }
 
-InstallationIdentityLoadResult WriteUnprovisionedMarker(const std::wstring& directory, const std::wstring& path)
+InstallationIdentityLoadResult WriteUnprovisionedMarker(
+    const std::wstring& path,
+    bool machineIdentityPath)
 {
-    const bool machineIdentityPath = IsMachineIdentityDirectory(directory);
     if (machineIdentityPath && !MachineIdentityChildIsSafeIfPresent(path)) {
         return Result(InstallationIdentityState::IoFailure,
             "unprovisioned marker ownership or access control is unsafe");
@@ -607,8 +686,11 @@ InstallationIdentityLoadResult WriteUnprovisionedMarker(const std::wstring& dire
 
 } // namespace
 
-InstallationIdentityStore::InstallationIdentityStore(std::wstring identityDirectory)
-    : identityDirectory_(std::move(identityDirectory))
+InstallationIdentityStore::InstallationIdentityStore(
+    std::wstring identityDirectory,
+    bool enforceMachineSecurityPolicyForTesting)
+    : identityDirectory_(std::move(identityDirectory)),
+      enforceMachineSecurityPolicyForTesting_(enforceMachineSecurityPolicyForTesting)
 {
 }
 
@@ -644,7 +726,8 @@ InstallationIdentityLoadResult InstallationIdentityStore::Load() const
         return Result(InstallationIdentityState::IoFailure, "identity directory is unavailable");
     }
 
-    const bool machineIdentityPath = IsMachineIdentityDirectory(identityDirectory_);
+    const bool machineIdentityPath = IsMachineIdentityDirectory(identityDirectory_) ||
+        enforceMachineSecurityPolicyForTesting_;
     if (machineIdentityPath) {
         HANDLE directory = OpenDirectoryForInspection(identityDirectory_);
         if (directory == INVALID_HANDLE_VALUE) {
@@ -690,11 +773,13 @@ InstallationIdentityLoadResult InstallationIdentityStore::Provision() const
         return existing;
     }
 
-    const auto directoryResult = EnsureDirectoryExists(identityDirectory_);
+    const bool machineIdentityPath = IsMachineIdentityDirectory(identityDirectory_) ||
+        enforceMachineSecurityPolicyForTesting_;
+    const auto directoryResult = EnsureDirectoryExists(identityDirectory_, machineIdentityPath);
     if (directoryResult.state != InstallationIdentityState::Ready) {
         return directoryResult;
     }
-    if (IsMachineIdentityDirectory(identityDirectory_) &&
+    if (machineIdentityPath &&
         !MachineIdentityChildIsSafeIfPresent(UnprovisionedMarkerPath())) {
         return Result(InstallationIdentityState::IoFailure,
             "unprovisioned marker ownership or access control is unsafe");
@@ -706,12 +791,12 @@ InstallationIdentityLoadResult InstallationIdentityStore::Provision() const
         return Result(InstallationIdentityState::IoFailure, "identity generation failed");
     }
 
-    const auto published = WriteAtomically(IdentityFilePath(), *identity, false);
+    const auto published = WriteAtomically(IdentityFilePath(), *identity, false, machineIdentityPath);
     if (published.state == InstallationIdentityState::Unprovisioned) {
         return Load();
     }
     if (published.state == InstallationIdentityState::Ready) {
-        const bool removed = IsMachineIdentityDirectory(identityDirectory_)
+        const bool removed = machineIdentityPath
             ? DeleteMachineIdentityChild(UnprovisionedMarkerPath())
             : (DeleteFileW(UnprovisionedMarkerPath().c_str()) != FALSE ||
                 GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND);
@@ -728,11 +813,13 @@ InstallationIdentityLoadResult InstallationIdentityStore::Reprovision(bool confi
         return Result(InstallationIdentityState::ConfirmationRequired,
             "reprovision requires explicit confirmation");
     }
-    const auto directoryResult = EnsureDirectoryExists(identityDirectory_);
+    const bool machineIdentityPath = IsMachineIdentityDirectory(identityDirectory_) ||
+        enforceMachineSecurityPolicyForTesting_;
+    const auto directoryResult = EnsureDirectoryExists(identityDirectory_, machineIdentityPath);
     if (directoryResult.state != InstallationIdentityState::Ready) {
         return directoryResult;
     }
-    if (IsMachineIdentityDirectory(identityDirectory_) &&
+    if (machineIdentityPath &&
         !MachineIdentityChildIsSafeIfPresent(UnprovisionedMarkerPath())) {
         return Result(InstallationIdentityState::IoFailure,
             "unprovisioned marker ownership or access control is unsafe");
@@ -743,9 +830,9 @@ InstallationIdentityLoadResult InstallationIdentityStore::Reprovision(bool confi
     if (!identity) {
         return Result(InstallationIdentityState::IoFailure, "identity generation failed");
     }
-    const auto published = WriteAtomically(IdentityFilePath(), *identity, true);
+    const auto published = WriteAtomically(IdentityFilePath(), *identity, true, machineIdentityPath);
     if (published.state == InstallationIdentityState::Ready) {
-        const bool removed = IsMachineIdentityDirectory(identityDirectory_)
+        const bool removed = machineIdentityPath
             ? DeleteMachineIdentityChild(UnprovisionedMarkerPath())
             : (DeleteFileW(UnprovisionedMarkerPath().c_str()) != FALSE ||
                 GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND);
@@ -762,24 +849,26 @@ InstallationIdentityLoadResult InstallationIdentityStore::SealGoldenImage(bool c
         return Result(InstallationIdentityState::ConfirmationRequired,
             "golden-image seal requires explicit confirmation");
     }
-    const auto directoryResult = EnsureDirectoryExists(identityDirectory_);
+    const bool machineIdentityPath = IsMachineIdentityDirectory(identityDirectory_) ||
+        enforceMachineSecurityPolicyForTesting_;
+    const auto directoryResult = EnsureDirectoryExists(identityDirectory_, machineIdentityPath);
     if (directoryResult.state != InstallationIdentityState::Ready) {
         return directoryResult;
     }
-    if (IsMachineIdentityDirectory(identityDirectory_) &&
+    if (machineIdentityPath &&
         !MachineIdentityChildIsSafeIfPresent(UnprovisionedMarkerPath())) {
         return Result(InstallationIdentityState::IoFailure,
             "unprovisioned marker ownership or access control is unsafe");
     }
 
-    const bool deleted = IsMachineIdentityDirectory(identityDirectory_)
+    const bool deleted = machineIdentityPath
         ? DeleteMachineIdentityChild(IdentityFilePath())
         : (DeleteFileW(IdentityFilePath().c_str()) != FALSE ||
             GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND);
     if (!deleted) {
         return Result(InstallationIdentityState::IoFailure, "identity cannot be removed for golden-image seal");
     }
-    return WriteUnprovisionedMarker(identityDirectory_, UnprovisionedMarkerPath());
+    return WriteUnprovisionedMarker(UnprovisionedMarkerPath(), machineIdentityPath);
 }
 
 const wchar_t* InstallationIdentityStateName(InstallationIdentityState state)

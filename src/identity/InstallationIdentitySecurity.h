@@ -8,7 +8,7 @@ namespace nearcast::identity::detail {
 // than only the protected-DACL bit. They are shared by the handle-based path
 // checks and focused Windows behavior tests.
 bool HasTrustedIdentityOwner(PSECURITY_DESCRIPTOR descriptor);
-bool HasExpectedIdentityAccess(PSECURITY_DESCRIPTOR descriptor);
+bool HasExpectedIdentityAccess(PSECURITY_DESCRIPTOR descriptor, bool directory);
 bool HasUntrustedWriteAccess(PSECURITY_DESCRIPTOR descriptor);
 
 } // namespace nearcast::identity::detail

@@ -97,6 +97,7 @@ foreach ($file in @(
     "InstallRun-NearCast.bat",
     "InstallRun-NearCast.ps1",
     "Install-NearCastMsi.ps1",
+    "Provision-NearCastInstallationIdentity.ps1",
     "Install-LatestNearCast.ps1",
     "NearCast-InstallPrerequisites.psm1",
     "Run-NearCast.bat",

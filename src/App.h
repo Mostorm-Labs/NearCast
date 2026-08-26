@@ -11,6 +11,7 @@
 #include <string>
 
 #include "airplay/AirPlayOptions.h"
+#include "identity/InstallationIdentity.h"
 #include "media/render/win32/MediaRenderHost.h"
 #include "video/IVideoPlayer.h"
 
@@ -142,6 +143,9 @@ struct AppOptions {
     UINT32 controlPort = 7020;
     PreviewSinkMode previewSinkMode = PreviewSinkMode::Default;
     bool enableOverlay = true;
+    nearcast::identity::InstallationIdentityState installationIdentityState =
+        nearcast::identity::InstallationIdentityState::Unprovisioned;
+    nearcast::identity::InstallationIdentity installationIdentity;
     HidAppOptions hid;
     AirPlayAppOptions airplay;
 };

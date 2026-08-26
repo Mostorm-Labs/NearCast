@@ -2,6 +2,42 @@
 
 `scripts\Install-NearCastMsi.ps1` 是面向 CI 和运维集成的 MSI 安装包装脚本。它封装了 `msiexec` 调用，负责解析绝对路径、处理可选提权、监控 MSI 安装过程、写入详细 MSI 日志、输出 JSON 结果文件，并在 MSI 退出后校验安装目录中的 `nearcast.exe` 版本。
 
+## 每台机器的 Endpoint 身份（OOBE / 部署）
+
+MSI **不会**生成、删除或轮换 NearCast 的机器身份。这样从 golden image
+克隆出的计算机不会意外共享同一个 Endpoint。安装后的普通最终机器必须在
+OOBE 或部署流程中，以管理员身份显式运行一次 script-tools 包中的：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\Provision-NearCastInstallationIdentity.ps1 `
+  -Action Provision
+```
+
+该命令在 `%ProgramData%\Mostorm Labs\NearCast\identity\installation-identity.json`
+创建 UUID，并派生 `app:com.mostormlabs.nearcast:<UUID>`。它可安全地被并发
+部署调用：只有一个 create-new/原子发布者获胜，其它调用会读取获胜者。
+正常启动绝不会补建缺失文件；缺失身份或损坏/截断/不一致的文件都会 fail-closed。
+MSI 升级同样保留该文件。
+
+只有专用 `identity` 子目录会被设置为受保护的产品 ACL：`SYSTEM` 和
+`Administrators` 可维护它，而普通已认证桌面用户仅有读取/执行权限，因此正常
+启动可以读取身份但不能创建、修改或删除它。现有 `%ProgramData%\Mostorm Labs`
+及 `%ProgramData%\Mostorm Labs\NearCast` 中的其它产品数据不会被重新设置 ACL。
+
+构建 golden image 时，安装 NearCast 后不要运行 `Provision`。在封装前，如需
+清理之前的测试身份，必须显式确认破坏性操作：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\Provision-NearCastInstallationIdentity.ps1 `
+  -Action SealGoldenImage -Confirm
+```
+
+这会移除身份 JSON 并留下 unprovisioned marker。`Reprovision` 也会轮换
+Endpoint，且同样要求 `-Confirm`；它仅适用于有意恢复机器身份的管理员维护，
+不是损坏身份的自动恢复路径。
+
 这份脚本只放在源码仓库中，当前不随 NearCast 发布主包一起分发。
 
 ## CI 调用

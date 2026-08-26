@@ -401,6 +401,11 @@ General:
   --help, -h, /?                         Show this help text.
   --version                              Print build version and exit.
   --log                                  Enable UTF-8 file logging.
+  --identity-provision                   Explicitly provision this machine, then exit.
+  --identity-reprovision --identity-confirm
+                                         Explicitly rotate this machine identity, then exit.
+  --identity-seal-golden-image --identity-confirm
+                                         Remove identity and mark this image unprovisioned, then exit.
   --source all|hid|airplay|uvc           Select receiver source. Default: all (HID + AirPlay; UVC is explicit).
   --debug                                Show HID debug UI and raise diagnostic log level.
   --no-overlay                           Disable on-screen overlay controls.
@@ -719,6 +724,112 @@ struct ParsedCommandLine {
     AppOptions options;
     bool valid = true;
 };
+
+struct IdentityMaintenanceCommand {
+    enum class Operation {
+        None,
+        Provision,
+        Reprovision,
+        SealGoldenImage,
+    } operation = Operation::None;
+    bool confirmationProvided = false;
+    bool valid = true;
+};
+
+bool IsElevatedAdministrator()
+{
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
+    PSID administrators = nullptr;
+    if (!AllocateAndInitializeSid(
+            &authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+            0, 0, 0, 0, 0, 0, &administrators)) {
+        return false;
+    }
+
+    BOOL isAdministrator = FALSE;
+    const BOOL checked = CheckTokenMembership(nullptr, administrators, &isAdministrator);
+    FreeSid(administrators);
+    return checked != FALSE && isAdministrator != FALSE;
+}
+
+IdentityMaintenanceCommand ParseIdentityMaintenanceCommand()
+{
+    IdentityMaintenanceCommand command;
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv == nullptr) {
+        command.valid = false;
+        return command;
+    }
+
+    unsigned int operationCount = 0;
+    for (int index = 1; index < argc; ++index) {
+        const std::wstring argument = argv[index];
+        if (argument == L"--identity-provision") {
+            command.operation = IdentityMaintenanceCommand::Operation::Provision;
+            ++operationCount;
+        } else if (argument == L"--identity-reprovision") {
+            command.operation = IdentityMaintenanceCommand::Operation::Reprovision;
+            ++operationCount;
+        } else if (argument == L"--identity-seal-golden-image") {
+            command.operation = IdentityMaintenanceCommand::Operation::SealGoldenImage;
+            ++operationCount;
+        } else if (argument == L"--identity-confirm") {
+            command.confirmationProvided = true;
+        }
+    }
+    LocalFree(argv);
+
+    if (operationCount > 1 || (operationCount == 0 && command.confirmationProvided) ||
+        ((command.operation == IdentityMaintenanceCommand::Operation::Reprovision ||
+          command.operation == IdentityMaintenanceCommand::Operation::SealGoldenImage) &&
+         !command.confirmationProvided)) {
+        command.valid = false;
+    }
+    return command;
+}
+
+int RunIdentityMaintenanceCommand(const IdentityMaintenanceCommand& command)
+{
+    if (!command.valid) {
+        PrintTextAndExit(
+            L"Identity maintenance requires exactly one operation; reprovision and golden-image seal "
+            L"also require --identity-confirm.\r\n");
+        return static_cast<int>(E_INVALIDARG);
+    }
+    if (!IsElevatedAdministrator()) {
+        PrintTextAndExit(
+            L"Machine-wide NearCast identity maintenance requires an elevated Administrator session.\r\n");
+        return static_cast<int>(HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED));
+    }
+
+    nearcast::identity::InstallationIdentityStore store(
+        nearcast::identity::InstallationIdentityStore::DefaultMachineIdentityDirectory());
+    nearcast::identity::InstallationIdentityLoadResult result;
+    switch (command.operation) {
+    case IdentityMaintenanceCommand::Operation::Provision:
+        result = store.Provision();
+        break;
+    case IdentityMaintenanceCommand::Operation::Reprovision:
+        result = store.Reprovision(command.confirmationProvided);
+        break;
+    case IdentityMaintenanceCommand::Operation::SealGoldenImage:
+        result = store.SealGoldenImage(command.confirmationProvided);
+        break;
+    case IdentityMaintenanceCommand::Operation::None:
+    default:
+        return static_cast<int>(E_INVALIDARG);
+    }
+
+    std::wstring message = L"NearCast installation identity maintenance result: ";
+    message += nearcast::identity::InstallationIdentityStateName(result.state);
+    message += L".\r\n";
+    PrintTextAndExit(message);
+    return result.state == nearcast::identity::InstallationIdentityState::Ready ||
+            result.state == nearcast::identity::InstallationIdentityState::Unprovisioned
+        ? 0
+        : static_cast<int>(E_FAIL);
+}
 
 ParsedCommandLine ParseCommandLine()
 {
@@ -1045,6 +1156,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         return 0;
     }
 
+    const IdentityMaintenanceCommand identityMaintenance = ParseIdentityMaintenanceCommand();
+    if (identityMaintenance.operation != IdentityMaintenanceCommand::Operation::None ||
+        !identityMaintenance.valid) {
+        return RunIdentityMaintenanceCommand(identityMaintenance);
+    }
+
     const bool fileLoggingEnabled = CommandLineHasFlag(L"--log");
     EarlyDiagnostics::SetFileLoggingEnabled(fileLoggingEnabled);
     EarlyDiagnostics::Checkpoint(L"wWinMain entered before early exception handler");
@@ -1059,6 +1176,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     Log::Checkpoint(L"wWinMain entered. instance=0x%p showCommand=%d", instance, showCommand);
     Log::Write(L"Command line: %s", GetCommandLineW());
     LogStartupEnvironment();
+
+    Log::Checkpoint(L"ParseCommandLine before media initialization");
+    const ParsedCommandLine parsedCommandLine = ParseCommandLine();
+    if (!parsedCommandLine.valid) {
+        Log::Shutdown();
+        return static_cast<int>(E_INVALIDARG);
+    }
+
+    AppOptions options = parsedCommandLine.options;
+    nearcast::identity::InstallationIdentityStore identityStore(
+        nearcast::identity::InstallationIdentityStore::DefaultMachineIdentityDirectory());
+    const auto identityLoad = identityStore.Load();
+    options.installationIdentityState = identityLoad.state;
+    if (!identityLoad.ready()) {
+        Log::Write(L"NearCast installation identity state=%s; refusing startup before window/media initialization.",
+            nearcast::identity::InstallationIdentityStateName(identityLoad.state));
+        Log::Shutdown();
+        return static_cast<int>(HRESULT_FROM_WIN32(ERROR_NOT_READY));
+    }
+    options.installationIdentity = *identityLoad.identity;
+    Log::Write(L"NearCast installation identity state=ready sourceEndpointId=%hs",
+        options.installationIdentity.sourceEndpointId.c_str());
 
     Log::Checkpoint(L"EnableDpiAwareness");
     EnableDpiAwareness();
@@ -1082,17 +1221,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     }
     Log::Write(L"MFStartup succeeded. MF_VERSION=0x%08X", static_cast<unsigned int>(MF_VERSION));
 
-    Log::Checkpoint(L"ParseCommandLine");
-    const ParsedCommandLine parsedCommandLine = ParseCommandLine();
-    if (!parsedCommandLine.valid) {
-        Log::Checkpoint(L"MFShutdown after command-line validation");
-        LOG_IF_FAILED(MFShutdown(), L"MFShutdown");
-        Log::Checkpoint(L"CoUninitialize after command-line validation");
-        CoUninitialize();
-        Log::Shutdown();
-        return static_cast<int>(E_INVALIDARG);
-    }
-    const AppOptions& options = parsedCommandLine.options;
     if (options.hid.debugUi) {
         Log::SetMinimumLevel(Log::LogLevel::Debug);
         Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Log level raised to debug by --debug.");

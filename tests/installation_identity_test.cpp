@@ -160,20 +160,37 @@ bool IsElevatedAdministratorForTest()
     return checked != FALSE && elevated != FALSE;
 }
 
-bool RestrictedTokenHasAccess(const std::filesystem::path& path, DWORD desiredAccess)
+HANDLE CreateStandardUserImpersonationToken()
+{
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
+    PSID administrators = nullptr;
+    assert(AllocateAndInitializeSid(
+        &authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+        0, 0, 0, 0, 0, 0, &administrators) != FALSE);
+    SID_AND_ATTRIBUTES disabledAdministrator{administrators, 0};
+    HANDLE processToken = nullptr;
+    assert(OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &processToken) != FALSE);
+    HANDLE restrictedPrimary = nullptr;
+    assert(CreateRestrictedToken(
+        processToken, DISABLE_MAX_PRIVILEGE, 1, &disabledAdministrator, 0, nullptr, 0, nullptr,
+        &restrictedPrimary) != FALSE);
+    CloseHandle(processToken);
+    FreeSid(administrators);
+    HANDLE impersonation = nullptr;
+    assert(DuplicateTokenEx(
+        restrictedPrimary, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation, TokenImpersonation,
+        &impersonation) != FALSE);
+    CloseHandle(restrictedPrimary);
+    return impersonation;
+}
+
+bool RestrictedTokenHasAccess(HANDLE restrictedToken, const std::filesystem::path& path, DWORD desiredAccess)
 {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const DWORD descriptorResult = GetNamedSecurityInfoW(
         const_cast<wchar_t*>(path.c_str()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
         nullptr, nullptr, nullptr, nullptr, &descriptor);
     assert(descriptorResult == ERROR_SUCCESS && descriptor != nullptr);
-
-    HANDLE processToken = nullptr;
-    assert(OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &processToken) != FALSE);
-    HANDLE restrictedToken = nullptr;
-    assert(CreateRestrictedToken(
-        processToken, DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, 0, nullptr, &restrictedToken) != FALSE);
-    CloseHandle(processToken);
 
     GENERIC_MAPPING mapping{FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS};
     PRIVILEGE_SET privileges{};
@@ -185,7 +202,6 @@ bool RestrictedTokenHasAccess(const std::filesystem::path& path, DWORD desiredAc
     assert(AccessCheck(
         descriptor, restrictedToken, requested, &mapping, &privileges, &privilegeBytes, &granted, &access) !=
         FALSE);
-    CloseHandle(restrictedToken);
     LocalFree(descriptor);
     return access != FALSE;
 }
@@ -195,26 +211,6 @@ bool CreateTestSymlink(const std::filesystem::path& link, const std::filesystem:
     const DWORD flags = (directory ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) |
         SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
     return CreateSymbolicLinkW(link.c_str(), target.c_str(), flags) != FALSE;
-}
-
-void SetProtectedTestParentSecurity(const std::filesystem::path& path)
-{
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    assert(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200A9;;;AU)",
-        SDDL_REVISION_1, &descriptor, nullptr) != FALSE);
-    PSID owner = nullptr;
-    PACL dacl = nullptr;
-    BOOL ownerDefaulted = FALSE;
-    BOOL daclPresent = FALSE;
-    BOOL daclDefaulted = FALSE;
-    assert(GetSecurityDescriptorOwner(descriptor, &owner, &ownerDefaulted) != FALSE);
-    assert(GetSecurityDescriptorDacl(descriptor, &daclPresent, &dacl, &daclDefaulted) != FALSE);
-    assert(SetNamedSecurityInfoW(
-        const_cast<wchar_t*>(path.c_str()), SE_FILE_OBJECT,
-        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-        owner, nullptr, dacl, nullptr) == ERROR_SUCCESS);
-    LocalFree(descriptor);
 }
 
 void TestMachineProvisionCreatesProtectedIdentityDirectory()
@@ -233,17 +229,27 @@ void TestMachineProvisionCreatesProtectedIdentityDirectory()
     std::filesystem::path disposableRoot(temporaryName);
     std::filesystem::remove(disposableRoot);
     std::filesystem::create_directories(disposableRoot);
-    SetProtectedTestParentSecurity(disposableRoot);
     const auto identityDirectory = disposableRoot / L"identity";
     const nearcast::identity::InstallationIdentityStore store(identityDirectory.wstring(), true);
 
     const auto provisioned = store.Provision();
     assert(provisioned.ready());
     assert(std::filesystem::is_directory(identityDirectory));
-    assert(RestrictedTokenHasAccess(identityDirectory, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE));
-    assert(!RestrictedTokenHasAccess(identityDirectory, FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY));
-    assert(RestrictedTokenHasAccess(store.IdentityFilePath(), FILE_GENERIC_READ));
-    assert(!RestrictedTokenHasAccess(store.IdentityFilePath(), FILE_GENERIC_WRITE | DELETE));
+    HANDLE standardUser = CreateStandardUserImpersonationToken();
+    assert(RestrictedTokenHasAccess(standardUser, identityDirectory, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE));
+    assert(!RestrictedTokenHasAccess(standardUser, identityDirectory, FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY));
+    assert(RestrictedTokenHasAccess(standardUser, store.IdentityFilePath(), FILE_GENERIC_READ));
+    assert(!RestrictedTokenHasAccess(standardUser, store.IdentityFilePath(), FILE_GENERIC_WRITE | DELETE));
+    assert(SetThreadToken(nullptr, standardUser) != FALSE);
+    assert(store.Load().ready());
+    const auto deniedChild = identityDirectory / L"normal-user-denied.tmp";
+    assert(CreateFileW(deniedChild.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr) ==
+        INVALID_HANDLE_VALUE);
+    assert(CreateFileW(store.IdentityFilePath().c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr) == INVALID_HANDLE_VALUE);
+    assert(DeleteFileW(store.IdentityFilePath().c_str()) == FALSE);
+    assert(RevertToSelf() != FALSE);
+    CloseHandle(standardUser);
 
     const auto targetDirectory = disposableRoot / L"reparse-target";
     std::filesystem::create_directories(targetDirectory);

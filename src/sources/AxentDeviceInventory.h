@@ -12,6 +12,22 @@
 
 namespace nearcast::sources {
 
+enum class DeviceDiagnosticEvent {
+    Arrival,
+    Offline,
+    Selection,
+    ReconnectAttempt,
+    ReconnectSuccess,
+    SessionAcquire,
+    SessionRelease,
+    LeaseOpenFailure,
+    TransportReadError,
+    TransportWriteError,
+    TransportTimeout,
+    DroppedReport,
+    StaleLeaseRejected,
+};
+
 struct DeviceContextDiagnostics {
     std::uint64_t refresh_count = 0;
     std::uint64_t online_transitions = 0;
@@ -25,6 +41,15 @@ struct DeviceContextDiagnostics {
     std::uint64_t control_requests = 0;
     std::uint64_t diagnostic_events = 0;
     std::uint64_t transport_errors = 0;
+    std::uint64_t arrival_events = 0;
+    std::uint64_t offline_events = 0;
+    std::uint64_t selection_events = 0;
+    std::uint64_t open_failures = 0;
+    std::uint64_t read_errors = 0;
+    std::uint64_t write_errors = 0;
+    std::uint64_t read_timeouts = 0;
+    std::uint64_t dropped_reports = 0;
+    std::uint64_t stale_lease_rejections = 0;
     std::string last_error;
     std::vector<std::string> history;
 };
@@ -54,6 +79,12 @@ struct DeviceInventoryStatus {
     std::string persistence_diagnostic;
 };
 
+struct DeviceMediaLeaseRequest {
+    axent::SessionAcquireRequest request;
+    std::string inventory_key;
+    std::uint64_t generation = 0;
+};
+
 class AxentDeviceInventory {
 public:
     explicit AxentDeviceInventory(
@@ -66,11 +97,16 @@ public:
     void SetSelectionFilePath(std::filesystem::path selectionFilePath);
     void SetEligibleAdapter(std::string eligibleAdapter);
     void Reconcile(const std::vector<axent::DeviceSnapshot>& snapshots);
+    bool MarkOffline(std::string_view key, std::string reason);
 
     DeviceSelectionResult Select(std::string_view key);
     bool RecordDiagnostic(std::string_view key,
                           std::string message,
                           bool transportError = false);
+    bool RecordEvent(std::string_view key,
+                     DeviceDiagnosticEvent event,
+                     std::string message,
+                     std::uint64_t count = 1);
 
     const std::map<std::string, DeviceContext>& contexts() const noexcept;
     const DeviceContext* Find(std::string_view key) const;
@@ -78,6 +114,10 @@ public:
     std::optional<axent::DeviceSnapshot> selected_snapshot() const;
     std::optional<axent::SessionAcquireRequest> MediaLeaseRequest(
         std::string clientId) const;
+    std::optional<DeviceMediaLeaseRequest> CaptureMediaLeaseRequest(
+        std::string clientId) const;
+    bool IsMediaLeaseRequestCurrent(
+        const DeviceMediaLeaseRequest& request) const;
     DeviceInventoryStatus status() const;
 
 private:
@@ -95,6 +135,7 @@ private:
     std::string selection_reason_;
     std::string persistence_diagnostic_;
     bool reconciled_ = false;
+    std::uint64_t generation_ = 0;
 };
 
 } // namespace nearcast::sources

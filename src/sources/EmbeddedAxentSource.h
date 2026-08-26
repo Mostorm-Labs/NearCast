@@ -47,6 +47,9 @@ public:
     void ArmMediaPayloadDrainBarrierForTest();
     bool WaitForMediaPayloadDrainBarrierForTest(std::chrono::milliseconds timeout);
     void ReleaseMediaPayloadDrainBarrierForTest();
+    void ArmLeaseAcquireBarrierForTest();
+    bool WaitForLeaseAcquireBarrierForTest(std::chrono::milliseconds timeout);
+    void ReleaseLeaseAcquireBarrierForTest();
     bool QueueAutoKeyFrameRequestForTest(VideoKeyFrameRequest request);
     void RecordDeviceEventForTest(std::string kind, std::string reason);
 #ifdef NEARCAST_MEDIA_CORE_TESTING
@@ -227,6 +230,7 @@ private:
     bool QueueMediaPayloadFromCallback(AxentMediaPayload payload,
                                        std::shared_ptr<MediaLifecycleGate> lifecycleGate);
     void WaitAtMediaPayloadDrainBarrierForTest();
+    void WaitAtLeaseAcquireBarrierForTest();
     void DrainPendingMediaPayloads();
     bool AuthorizeMediaPayload(const AxentMediaPayload& payload);
     void ReapFinishedHandoffThread();
@@ -296,6 +300,7 @@ private:
     bool statusNotificationPending_ = false;
     axent::AxentHost host_;
     axent::SessionLease lease_;
+    std::string leaseInventoryKey_;
     AxentDeviceInventory deviceInventory_;
     AxentMediaBridge bridge_;
     std::optional<axent::AxentHostOptions> hostOptionsOverride_;
@@ -337,6 +342,9 @@ private:
     bool mediaPayloadDrainBarrierArmedForTest_ = false;
     bool mediaPayloadDrainBarrierReachedForTest_ = false;
     bool mediaPayloadDrainBarrierReleasedForTest_ = false;
+    bool leaseAcquireBarrierArmedForTest_ = false;
+    bool leaseAcquireBarrierReachedForTest_ = false;
+    bool leaseAcquireBarrierReleasedForTest_ = false;
     bool hasLastRuntimeStats_ = false;
     std::chrono::steady_clock::time_point lastRuntimeStatsTime_;
     std::chrono::steady_clock::time_point nextProductStatsSummary_;

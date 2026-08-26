@@ -1,10 +1,12 @@
 #include "sources/EmbeddedAxentSource.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -622,6 +624,58 @@ axent::AxentHostOptions makeDeferredDeviceHostOptions(
     return options;
 }
 
+class TwoDeviceAdapter final : public axent::Adapter {
+public:
+    axent::AdapterMetadata metadata() const override
+    {
+        return {"axtp", "Two-device selection test adapter", true, ""};
+    }
+
+    std::vector<axent::Capability> capabilities() const override
+    {
+        return {};
+    }
+
+    std::vector<axent::DeviceSnapshot> discover() override
+    {
+        axent::DeviceSnapshot deviceA;
+        deviceA.id = "provider-a";
+        deviceA.adapter = "axtp";
+        deviceA.identity.model = "NA20";
+        deviceA.connection.online = true;
+        deviceA.connection.transport = "hid";
+        deviceA.endpoint_id = "endpoint/device-a";
+        auto deviceB = deviceA;
+        deviceB.id = "provider-b";
+        deviceB.endpoint_id = "endpoint/device-b";
+        return {std::move(deviceA), std::move(deviceB)};
+    }
+
+    axent::ControlResult call(const std::string&,
+                              const std::string&,
+                              const nlohmann::json&) override
+    {
+        return {axent::ControlStatus::NotFound, {}};
+    }
+
+    axent::ControlResult start_firmware_update(const std::string&,
+                                               const std::string&) override
+    {
+        return {axent::ControlStatus::Unavailable, {}};
+    }
+};
+
+axent::AxentHostOptions makeTwoDeviceHostOptions()
+{
+    axent::AxentHostOptions options;
+    options.enable_mock_adapter = false;
+    options.enable_axtp_adapter = true;
+    options.axtp_adapter_factory = [](axent::AxtpAdapterConfig) {
+        return std::make_unique<TwoDeviceAdapter>();
+    };
+    return options;
+}
+
 } // namespace
 
 int main()
@@ -634,6 +688,97 @@ int main()
     axent::AxentHostOptions hostOptions;
     hostOptions.enable_mock_adapter = true;
     hostOptions.enable_axtp_adapter = false;
+
+    // Hold reconnect immediately after it captures A's inventory generation.
+    // Selecting B while that barrier is held must make the acquired A lease
+    // stale; it may never be installed after the source mutex is reacquired.
+    nearcast::sources::EmbeddedAxentSource selectionRaceSource(
+        makeTwoDeviceHostOptions());
+    selectionRaceSource.DisableMediaCoreForTest();
+    HidAppOptions selectionRaceOptions = options;
+    selectionRaceOptions.vid = 0xbeef;
+    selectionRaceOptions.pid = 0xcafe;
+    selectionRaceOptions.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-selection-race-" + std::to_wstring(GetCurrentProcessId()) +
+          L".json")).wstring();
+    std::error_code selectionStoreError;
+    std::filesystem::remove(
+        selectionRaceOptions.selectedDeviceEndpointPath, selectionStoreError);
+    if (FAILED(selectionRaceSource.Initialize(selectionRaceOptions))) {
+        return fail("two-device selection-race source should initialize");
+    }
+    auto initialRaceStatus = selectionRaceSource.StatusSnapshot(false);
+    if (initialRaceStatus.at("session").value("inventoryKey", std::string{}) !=
+            "endpoint/device-a" ||
+        initialRaceStatus.at("session").value("deviceId", std::string{}) !=
+            "provider-a") {
+        return fail("initial lease should identify the first eligible inventory device");
+    }
+    if (!selectionRaceSource.SelectDeviceByInventoryKey("endpoint/device-b").selected) {
+        return fail("explicit B selection should succeed while A lease remains active");
+    }
+    auto pendingRaceStatus = selectionRaceSource.StatusSnapshot(false);
+    if (!pendingRaceStatus.at("deviceInventory").value("selectionPending", false) ||
+        pendingRaceStatus.at("deviceInventory").value("activeLeaseKey", std::string{}) !=
+            "endpoint/device-a" ||
+        pendingRaceStatus.at("session").value("inventoryKey", std::string{}) !=
+            "endpoint/device-a") {
+        return fail("active A lease must remain attributable while B selection is pending");
+    }
+    if (!selectionRaceSource.SelectDeviceByInventoryKey("endpoint/device-a").selected) {
+        return fail("selection-race setup should restore A before reconnect");
+    }
+    selectionRaceSource.ArmLeaseAcquireBarrierForTest();
+    if (!sendHotplugRemoval(
+            selectionRaceOptions.vid, selectionRaceOptions.pid, 1000ms) ||
+        !sendHotplugArrival(
+            selectionRaceOptions.vid, selectionRaceOptions.pid, 1000ms) ||
+        !selectionRaceSource.WaitForLeaseAcquireBarrierForTest(5000ms)) {
+        selectionRaceSource.ReleaseLeaseAcquireBarrierForTest();
+        selectionRaceSource.Shutdown();
+        return fail("reconnect should reach the deterministic lease-acquire barrier");
+    }
+    if (!selectionRaceSource.SelectDeviceByInventoryKey("endpoint/device-b").selected) {
+        selectionRaceSource.ReleaseLeaseAcquireBarrierForTest();
+        selectionRaceSource.Shutdown();
+        return fail("B selection should succeed after reconnect captured A");
+    }
+    selectionRaceSource.ReleaseLeaseAcquireBarrierForTest();
+
+    const auto raceDeadline = std::chrono::steady_clock::now() + 5000ms;
+    bool installedB = false;
+    while (std::chrono::steady_clock::now() < raceDeadline) {
+        const auto status = selectionRaceSource.StatusSnapshot(false);
+        if (status.at("session").value("deviceId", std::string{}) == "provider-b" &&
+            status.at("session").value("inventoryKey", std::string{}) ==
+                "endpoint/device-b" &&
+            !status.at("deviceInventory").value("selectionPending", true)) {
+            installedB = true;
+            break;
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    const auto raceInventory = selectionRaceSource.DeviceInventorySnapshot();
+    const auto deviceAContext = std::find_if(
+        raceInventory.begin(), raceInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-a";
+        });
+    const auto deviceBContext = std::find_if(
+        raceInventory.begin(), raceInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-b";
+        });
+    if (!installedB || deviceAContext == raceInventory.end() ||
+        deviceBContext == raceInventory.end() ||
+        deviceAContext->diagnostics.stale_lease_rejections != 1 ||
+        deviceBContext->diagnostics.stale_lease_rejections != 0 ||
+        deviceBContext->diagnostics.reconnect_successes != 1) {
+        selectionRaceSource.Shutdown();
+        return fail("stale A lease must be rejected and retried under selected B diagnostics");
+    }
+    selectionRaceSource.Shutdown();
+    std::filesystem::remove(
+        selectionRaceOptions.selectedDeviceEndpointPath, selectionStoreError);
 
     // A missing HID at process startup is an idle state, not a source
     // initialization failure. Verify that the host and hotplug window remain

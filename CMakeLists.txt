@@ -916,6 +916,23 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
 
     add_test(NAME AxentDeviceInventoryTest COMMAND AxentDeviceInventoryTest)
 
+    add_executable(AxentDeviceInventoryHostTest
+        tests/axent_device_inventory_host_test.cpp
+        src/sources/AxentDeviceInventory.cpp
+    )
+
+    target_compile_features(AxentDeviceInventoryHostTest PRIVATE cxx_std_17)
+    target_include_directories(AxentDeviceInventoryHostTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(AxentDeviceInventoryHostTest PRIVATE
+        axent::libaxent
+        ole32
+        shell32
+    )
+
+    add_test(NAME AxentDeviceInventoryHostTest COMMAND AxentDeviceInventoryHostTest)
+
     add_executable(AxentBuildProofTest
         tests/axent_build_proof_test.cpp
     )

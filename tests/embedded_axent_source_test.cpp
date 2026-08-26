@@ -800,9 +800,11 @@ int main()
             hotplugAttributionOptions.pid,
             1000ms,
             L"nearcast-hotplug-test-b") ||
-        !waitForHotplugTeardown(hotplugAttributionSource, 5000ms)) {
+        !flowCounterRemains(hotplugAttributionSource, "hidDisconnectCleanups", 0, 750ms) ||
+        hotplugAttributionSource.FlowControlState().at("mediaLease") != true ||
+        hotplugAttributionSource.StatusSnapshot(false).at("backend").value("hostRunning", false) != true) {
         hotplugAttributionSource.Shutdown();
-        return fail("B removal should reach authoritative hotplug teardown");
+        return fail("unselected B removal must not tear down selected A media");
     }
     auto removedInventory = hotplugAttributionSource.DeviceInventorySnapshot();
     auto removedA = std::find_if(
@@ -827,11 +829,10 @@ int main()
             hotplugAttributionOptions.pid,
             1000ms,
             L"nearcast-hotplug-test-b") ||
-        !waitForFlowCounter(
-            hotplugAttributionSource, "hidReconnects", 1, 5000ms) ||
+        !flowCounterRemains(hotplugAttributionSource, "hidReconnects", 0, 750ms) ||
         hotplugAttributionSource.FlowControlState().at("mediaLease") != true) {
         hotplugAttributionSource.Shutdown();
-        return fail("B arrival should reconnect after authoritative refresh");
+        return fail("unselected B arrival must not reconnect selected A media");
     }
     const auto arrivedInventory =
         hotplugAttributionSource.DeviceInventorySnapshot();
@@ -850,6 +851,40 @@ int main()
         arrivedB->diagnostics.offline_events != 1) {
         hotplugAttributionSource.Shutdown();
         return fail("B transition must be recorded once without mutating A diagnostics");
+    }
+
+    // The selected A lifecycle is independent: removing A tears down only
+    // its media lease while the inventory context for B remains online, and
+    // A can later reacquire without losing B diagnostics/state.
+    hotplugAttributionState->deviceAPresent.store(false, std::memory_order_relaxed);
+    if (!sendHotplugRemoval(
+            hotplugAttributionOptions.vid,
+            hotplugAttributionOptions.pid,
+            1000ms,
+            L"nearcast-hotplug-test-a") ||
+        !waitForHotplugTeardown(hotplugAttributionSource, 5000ms)) {
+        hotplugAttributionSource.Shutdown();
+        return fail("selected A removal should tear down only A media");
+    }
+    auto aRemovedInventory = hotplugAttributionSource.DeviceInventorySnapshot();
+    auto aRemovedB = std::find_if(
+        aRemovedInventory.begin(), aRemovedInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-b";
+        });
+    if (aRemovedB == aRemovedInventory.end() || !aRemovedB->online) {
+        hotplugAttributionSource.Shutdown();
+        return fail("selected A removal must preserve online B context");
+    }
+    hotplugAttributionState->deviceAPresent.store(true, std::memory_order_relaxed);
+    if (!sendHotplugArrival(
+            hotplugAttributionOptions.vid,
+            hotplugAttributionOptions.pid,
+            1000ms,
+            L"nearcast-hotplug-test-a") ||
+        !waitForFlowCounter(hotplugAttributionSource, "hidReconnects", 1, 5000ms) ||
+        hotplugAttributionSource.FlowControlState().at("mediaLease") != true) {
+        hotplugAttributionSource.Shutdown();
+        return fail("selected A arrival should reacquire without clearing B");
     }
     hotplugAttributionSource.Shutdown();
     std::filesystem::remove(

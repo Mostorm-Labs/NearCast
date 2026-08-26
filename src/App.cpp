@@ -1726,7 +1726,9 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         hidSource_ = std::make_unique<nearcast::sources::EmbeddedAxentSource>();
 #endif
         hidSource_->SetSourceCoordinator(sourceCoordinator_.get());
-        const HRESULT hr = hidSource_->Initialize(options.hid);
+        HidAppOptions hidOptions = options.hid;
+        hidOptions.sourceEndpointId = options.installationIdentity.sourceEndpointId;
+        const HRESULT hr = hidSource_->Initialize(hidOptions);
         if (FAILED(hr)) {
             LogHResult(L"HID source Initialize", hr);
             hidSource_.reset();

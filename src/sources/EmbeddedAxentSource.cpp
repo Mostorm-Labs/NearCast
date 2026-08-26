@@ -2731,25 +2731,36 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
         }
         RecordDeviceEventLocked(arrival ? "arrival" : "remove",
                                 arrival ? "device-arrival" : "device-remove");
+        const auto selectedKey = deviceInventory_.selected_key();
+        const auto* selected = selectedKey.empty()
+            ? nullptr : deviceInventory_.Find(selectedKey);
+        // Hotplug notifications identify a physical interface, not an
+        // inventory endpoint.  Reconcile the authoritative snapshot first,
+        // then attribute lifecycle work only to the selected context. An
+        // unselected device must never tear down the active media lease.
+        const bool selectedOnline = selected != nullptr && selected->online &&
+            selected->eligible && !selected->ambiguous;
         if (arrival) {
-            const bool newlyPresent = !hotplugExpectedPresent_;
-            const bool shouldSchedule = newlyPresent ||
-                hotplugWaitingForArrival_ || hotplugDisconnectRequested_;
-            hotplugExpectedPresent_ = true;
+            const bool newlyPresent = !hotplugExpectedPresent_ && selectedOnline;
+            hotplugExpectedPresent_ = selectedOnline;
             if (newlyPresent) {
                 ++hotplugEventEpoch_;
             }
-            if (shouldSchedule) {
+            if (selectedOnline && (newlyPresent || hotplugWaitingForArrival_ ||
+                                   hotplugDisconnectRequested_)) {
                 RequestHotplugReconnectLocked("device-arrival");
             }
         } else {
-            hotplugExpectedPresent_ = false;
-            ++hotplugEventEpoch_;
-            hotplugReconnectRequested_ = false;
-            hotplugReconnectReason_.clear();
-            hotplugReconnectEpoch_ = 0;
-            nextHotplugReconnectAttempt_ = {};
-            RequestHotplugDisconnectLocked("device-remove");
+            const bool selectedWasPresent = hotplugExpectedPresent_;
+            hotplugExpectedPresent_ = selectedOnline;
+            if (selectedWasPresent && !selectedOnline) {
+                ++hotplugEventEpoch_;
+                hotplugReconnectRequested_ = false;
+                hotplugReconnectReason_.clear();
+                hotplugReconnectEpoch_ = 0;
+                nextHotplugReconnectAttempt_ = {};
+                RequestHotplugDisconnectLocked("device-remove");
+            }
         }
     }
 }
@@ -3129,9 +3140,6 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
     if (mediaCore) {
         mediaCore->stop();
     }
-    if (host_.running()) {
-        host_.stop();
-    }
     if (coordinator) {
         coordinator->Release(CastSource::Hid, Widen(reason));
     }
@@ -3158,10 +3166,10 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
     }
 
     LogUtf8("Embedded Axent reconnecting hotplug session reason=" + reason);
-    if (host_.running()) {
-        host_.stop();
-    }
-    if (!host_.start(hostOptions)) {
+    // Hotplug recovery must not mutate host lifecycle. Host start/stop is
+    // owned by startup and final Shutdown; recovery only refreshes inventory
+    // and reacquires the selected context on the already-running host.
+    if (!host_.running()) {
         std::lock_guard<std::mutex> lock(mutex_);
         RecordDeviceEventLocked("open-failed", "host-start:" + reason);
         deviceInventory_.RecordEvent(
@@ -3183,7 +3191,6 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
     axent::SessionLease lease;
     const HRESULT acquireHr = AcquireMediaLease(host_, leaseRequest, lease);
     if (FAILED(acquireHr)) {
-        host_.stop();
         std::ostringstream hrText;
         hrText << "0x" << std::hex << std::uppercase
                << static_cast<unsigned long>(static_cast<std::uint32_t>(acquireHr));
@@ -3273,9 +3280,6 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
             failedMediaCore.reset();
         }
         host_.release_session(releaseSessionId, failureReason.empty() ? reason : failureReason);
-        if (!staleLease) {
-            host_.stop();
-        }
         std::lock_guard<std::mutex> lock(mutex_);
         if (!staleLease) {
             RecordDeviceEventLocked("open-failed", failureReason.empty() ? "start-path:" + reason : failureReason);
@@ -3850,6 +3854,7 @@ void EmbeddedAxentSource::MediaLoop()
         // while the source is idle without a lease; the normal media path is
         // event-driven and never pays this discovery cost.
         bool probeForDevice = false;
+        axent::AxentHostOptions probeHostOptions;
         const auto now = std::chrono::steady_clock::now();
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -3857,15 +3862,30 @@ void EmbeddedAxentSource::MediaLoop()
                 !hotplugReconnectRequested_ &&
                 !hotplugDisconnectRequested_ &&
                 !LeaseAcquired(lease_) && now >= nextDeviceProbe;
+            if (probeForDevice) {
+                probeHostOptions = activeHostOptions_.has_value()
+                    ? *activeHostOptions_
+                    : (hostOptionsOverride_.has_value()
+                        ? *hostOptionsOverride_
+                        : HostOptionsFromAppOptions(options_));
+            }
         }
         if (probeForDevice) {
             nextDeviceProbe = now + kStatsTickInterval;
-            const auto devices = host_.discover_devices();
-            if (!devices.empty()) {
+            const auto devices = RefreshInventorySnapshots(host_, probeHostOptions);
+            bool selectedOnline = false;
+            {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (!stopping_ && initialized_ &&
-                    hotplugWaitingForArrival_ && !LeaseAcquired(lease_) &&
-                    !hotplugReconnectRequested_) {
+                if (!stopping_ && initialized_) {
+                    deviceInventory_.Reconcile(devices);
+                    const auto selectedKey = deviceInventory_.selected_key();
+                    const auto* selected = selectedKey.empty()
+                        ? nullptr : deviceInventory_.Find(selectedKey);
+                    selectedOnline = selected != nullptr && selected->online &&
+                        selected->eligible && !selected->ambiguous;
+                }
+                if (selectedOnline && hotplugWaitingForArrival_ &&
+                    !LeaseAcquired(lease_) && !hotplugReconnectRequested_) {
                     hotplugExpectedPresent_ = true;
                     ++hotplugEventEpoch_;
                     RequestHotplugReconnectLocked("device-probe");
@@ -6173,7 +6193,36 @@ nlohmann::json EmbeddedAxentSource::SendKeyFrameRequest(PendingKeyFrameRequest r
         params["recoveryId"] = request.recoveryId;
     }
 
-    const auto result = host_.call(request.sessionId, "video.requestKeyFrame", params);
+    axent::ControlResult result;
+    std::string sourceEndpointId;
+    std::string destinationEndpointId;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sourceEndpointId = options_.sourceEndpointId;
+        if (!leaseInventoryKey_.empty()) {
+            if (const auto* context = deviceInventory_.Find(leaseInventoryKey_);
+                context != nullptr) {
+                destinationEndpointId = context->snapshot.endpoint_id;
+            }
+        }
+    }
+    if (!sourceEndpointId.empty() && !destinationEndpointId.empty()) {
+        auto operation = host_.call_endpoint(
+            axent::EndpointControlRequest{
+                sourceEndpointId,
+                destinationEndpointId,
+                "video.requestKeyFrame",
+                params,
+            });
+        result = operation ? operation->wait()
+                           : axent::ControlResult{
+                                 axent::ControlStatus::Unavailable,
+                                 nlohmann::json::object()};
+    } else {
+        // Legacy inventory entries have no endpoint identity and retain the
+        // session/provider-local control path. Never fabricate an endpoint.
+        result = host_.call(request.sessionId, "video.requestKeyFrame", params);
+    }
     const bool accepted = ControlStatusAccepted(result.status);
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -6434,11 +6483,37 @@ void EmbeddedAxentSource::PumpAutoKeyFrameRequest()
     if (request->recoveryId != 0) {
         params["recoveryId"] = request->recoveryId;
     }
-    auto operation = host_.call_async(
-        request->sessionId,
-        "video.requestKeyFrame",
-        params,
-        axent::ControlCallOptions{kAutoKeyFrameRequestTimeout});
+    std::string sourceEndpointId;
+    std::string destinationEndpointId;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sourceEndpointId = options_.sourceEndpointId;
+        if (!leaseInventoryKey_.empty()) {
+            if (const auto* context = deviceInventory_.Find(leaseInventoryKey_);
+                context != nullptr) {
+                destinationEndpointId = context->snapshot.endpoint_id;
+            }
+        }
+    }
+    axent::ControlOperationPtr operation;
+    if (!sourceEndpointId.empty() && !destinationEndpointId.empty()) {
+        operation = host_.call_endpoint(
+            axent::EndpointControlRequest{
+                sourceEndpointId,
+                destinationEndpointId,
+                "video.requestKeyFrame",
+                params,
+            },
+            axent::ControlCallOptions{kAutoKeyFrameRequestTimeout});
+    } else {
+        // Legacy inventory entries have no endpoint identity and retain the
+        // session/provider-local control path. Never fabricate an endpoint.
+        operation = host_.call_async(
+            request->sessionId,
+            "video.requestKeyFrame",
+            params,
+            axent::ControlCallOptions{kAutoKeyFrameRequestTimeout});
+    }
 
     bool cancelOperation = false;
     {

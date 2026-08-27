@@ -2582,6 +2582,11 @@ void EmbeddedAxentSource::Shutdown()
             deviceInventory_.ProjectLeaseState(ownerKey, {}, false, false, false, 0);
             lease_ = {};
             leaseInventoryKey_.clear();
+            reconnectOwnerKey_.clear();
+        } else if (!reconnectOwnerKey_.empty()) {
+            deviceInventory_.ProjectLeaseState(
+                reconnectOwnerKey_, {}, false, false, false, 0);
+            reconnectOwnerKey_.clear();
         }
         StopMediaLoopLocked();
         statsThreadStopRequested_ = true;
@@ -3210,6 +3215,7 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
             deviceInventory_, host_, hostOptions, options);
         leaseRequest = deviceInventory_.CaptureMediaLeaseRequest(kClientId);
         if (leaseRequest.has_value()) {
+            reconnectOwnerKey_ = leaseRequest->inventory_key;
             deviceInventory_.ProjectLeaseState(
                 leaseRequest->inventory_key, {}, false, true, false, 0);
         }
@@ -3231,6 +3237,7 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
         if (leaseRequest.has_value()) {
             deviceInventory_.ProjectLeaseState(
                 leaseRequest->inventory_key, {}, false, false, false, 0);
+            reconnectOwnerKey_.clear();
         }
         LogUtf8("Embedded Axent hotplug acquire failed reason=" + reason +
             " hr=" + hrText.str());
@@ -3266,6 +3273,7 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
                     failureReason);
                 deviceInventory_.ProjectLeaseState(
                     leaseRequest->inventory_key, {}, false, false, false, 0);
+                reconnectOwnerKey_.clear();
             }
             hotplugWaitingForArrival_ = true;
         } else {
@@ -3294,6 +3302,7 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
                 deviceInventory_.RecordEvent(
                     leaseInventoryKey_, DeviceDiagnosticEvent::ReconnectSuccess,
                     reason);
+                reconnectOwnerKey_.clear();
                 hotplugWaitingForArrival_ = false;
                 hasLastRuntimeStats_ = false;
                 lastConsumedFrames_ = consumedFrames_;

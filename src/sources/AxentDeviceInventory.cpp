@@ -607,7 +607,8 @@ void AxentDeviceInventory::ApplySelection(std::string key, std::string reason)
     }
 }
 
-void AxentDeviceInventory::ProjectLeaseState(std::string_view key, bool active,
+void AxentDeviceInventory::ProjectLeaseState(std::string_view key,
+                                              std::string sessionId, bool active,
                                               bool reconnectPending,
                                               bool mediaActive,
                                               std::uint32_t mediaStreams)
@@ -626,6 +627,18 @@ void AxentDeviceInventory::ProjectLeaseState(std::string_view key, bool active,
     context.reconnect_pending = reconnectPending;
     context.media_active = mediaActive;
     context.media_streams = mediaStreams;
+    context.session_id = active ? std::move(sessionId) : std::string{};
+    context.owner_identity = active ? context.key : std::string{};
+}
+
+void AxentDeviceInventory::ProjectControlDispatch(std::string_view key,
+                                                  std::string request)
+{
+    const auto position = contexts_.find(std::string(key));
+    if (position == contexts_.end()) return;
+    auto& context = position->second;
+    ++context.diagnostics.control_requests;
+    context.last_control_request = std::move(request);
 }
 
 void AxentDeviceInventory::ProjectControlResult(std::string_view key,
@@ -637,7 +650,6 @@ void AxentDeviceInventory::ProjectControlResult(std::string_view key,
         return;
     }
     auto& context = position->second;
-    ++context.diagnostics.control_requests;
     context.last_control_request = std::move(request);
     context.last_control_result = std::move(result);
 }

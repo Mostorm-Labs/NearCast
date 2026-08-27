@@ -684,6 +684,7 @@ axent::AxentHostOptions makeTwoDeviceHostOptions()
 struct HotplugAttributionAdapterState {
     std::atomic<bool> deviceAPresent{true};
     std::atomic<bool> deviceBPresent{true};
+    bool legacyIdentity = false;
 };
 
 class HotplugAttributionAdapter final : public axent::Adapter {
@@ -709,11 +710,11 @@ public:
         std::vector<axent::DeviceSnapshot> devices;
         if (state_->deviceAPresent.load(std::memory_order_relaxed)) {
             devices.push_back(MakeHotplugDevice(
-                "nearcast-hotplug-test-a", "endpoint/device-a"));
+                "nearcast-hotplug-test-a", state_->legacyIdentity ? "" : "endpoint/device-a"));
         }
         if (state_->deviceBPresent.load(std::memory_order_relaxed)) {
             devices.push_back(MakeHotplugDevice(
-                "nearcast-hotplug-test-b", "endpoint/device-b"));
+                "nearcast-hotplug-test-b", state_->legacyIdentity ? "" : "endpoint/device-b"));
         }
         return devices;
     }
@@ -890,6 +891,40 @@ int main()
     std::filesystem::remove(
         hotplugAttributionOptions.selectedDeviceEndpointPath,
         hotplugAttributionStoreError);
+
+    auto legacyHotplugState = std::make_shared<HotplugAttributionAdapterState>();
+    legacyHotplugState->legacyIdentity = true;
+    nearcast::sources::EmbeddedAxentSource legacyHotplugSource(
+        makeHotplugAttributionHostOptions(legacyHotplugState));
+    legacyHotplugSource.DisableMediaCoreForTest();
+    HidAppOptions legacyHotplugOptions = options;
+    legacyHotplugOptions.vid = 0xbeef;
+    legacyHotplugOptions.pid = 0xcafe;
+    if (FAILED(legacyHotplugSource.Initialize(legacyHotplugOptions))) {
+        return fail("legacy hotplug source should initialize with A selected");
+    }
+    legacyHotplugState->deviceAPresent.store(false, std::memory_order_relaxed);
+    if (!sendHotplugRemoval(legacyHotplugOptions.vid, legacyHotplugOptions.pid, 1000ms,
+                            L"nearcast-hotplug-test-a") ||
+        !waitForHotplugTeardown(legacyHotplugSource, 5000ms) ||
+        !legacyHotplugSource.StatusSnapshot(false).at("backend").value("hostRunning", false)) {
+        legacyHotplugSource.Shutdown();
+        return fail("legacy selected A removal must tear down A while keeping host running");
+    }
+    const auto legacyInventory = legacyHotplugSource.DeviceInventorySnapshot();
+    const auto legacyA = std::find_if(legacyInventory.begin(), legacyInventory.end(), [](const auto& context) {
+        return context.key == "legacy:axtp:hid:beef:cafe:\\\\?\\hid#vid_beef&pid_cafe#nearcast-hotplug-test-a";
+    });
+    const auto legacyB = std::find_if(legacyInventory.begin(), legacyInventory.end(), [](const auto& context) {
+        return context.key == "legacy:axtp:hid:beef:cafe:\\\\?\\hid#vid_beef&pid_cafe#nearcast-hotplug-test-b";
+    });
+    if (legacyA == legacyInventory.end() || legacyB == legacyInventory.end() ||
+        legacyA->lease_active || legacyB->lease_active || !legacyB->online ||
+        legacyB->diagnostics.offline_events != 0) {
+        legacyHotplugSource.Shutdown();
+        return fail("legacy A teardown must remain attributable and preserve B context");
+    }
+    legacyHotplugSource.Shutdown();
 
     // Hold reconnect immediately after it captures A's inventory generation.
     // Selecting B while that barrier is held must make the acquired A lease

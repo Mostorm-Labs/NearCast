@@ -50,6 +50,9 @@ public:
     void ArmLeaseAcquireBarrierForTest();
     bool WaitForLeaseAcquireBarrierForTest(std::chrono::milliseconds timeout);
     void ReleaseLeaseAcquireBarrierForTest();
+    void ArmControlDispatchBarrierForTest();
+    bool WaitForControlDispatchBarrierForTest(std::chrono::milliseconds timeout);
+    void ReleaseControlDispatchBarrierForTest();
     bool QueueAutoKeyFrameRequestForTest(VideoKeyFrameRequest request);
     void RecordDeviceEventForTest(std::string kind, std::string reason);
 #ifdef NEARCAST_MEDIA_CORE_TESTING
@@ -234,6 +237,7 @@ private:
                                        std::shared_ptr<MediaLifecycleGate> lifecycleGate);
     void WaitAtMediaPayloadDrainBarrierForTest();
     void WaitAtLeaseAcquireBarrierForTest();
+    void WaitAtControlDispatchBarrierForTest();
     void DrainPendingMediaPayloads();
     bool AuthorizeMediaPayload(const AxentMediaPayload& payload);
     void ReapFinishedHandoffThread();
@@ -348,6 +352,9 @@ private:
     bool leaseAcquireBarrierArmedForTest_ = false;
     bool leaseAcquireBarrierReachedForTest_ = false;
     bool leaseAcquireBarrierReleasedForTest_ = false;
+    bool controlDispatchBarrierArmedForTest_ = false;
+    bool controlDispatchBarrierReachedForTest_ = false;
+    bool controlDispatchBarrierReleasedForTest_ = false;
     bool hasLastRuntimeStats_ = false;
     std::chrono::steady_clock::time_point lastRuntimeStatsTime_;
     std::chrono::steady_clock::time_point nextProductStatsSummary_;

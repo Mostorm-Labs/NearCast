@@ -1231,6 +1231,35 @@ void EmbeddedAxentSource::ReleaseLeaseAcquireBarrierForTest()
     cv_.notify_all();
 }
 
+void EmbeddedAxentSource::ArmControlDispatchBarrierForTest()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        controlDispatchBarrierArmedForTest_ = true;
+        controlDispatchBarrierReachedForTest_ = false;
+        controlDispatchBarrierReleasedForTest_ = false;
+    }
+    cv_.notify_all();
+}
+
+bool EmbeddedAxentSource::WaitForControlDispatchBarrierForTest(
+    std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, timeout, [this]() {
+        return controlDispatchBarrierReachedForTest_ || stopping_;
+    }) && controlDispatchBarrierReachedForTest_;
+}
+
+void EmbeddedAxentSource::ReleaseControlDispatchBarrierForTest()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        controlDispatchBarrierReleasedForTest_ = true;
+    }
+    cv_.notify_all();
+}
+
 bool EmbeddedAxentSource::QueueAutoKeyFrameRequestForTest(VideoKeyFrameRequest request)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -3093,6 +3122,7 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
                 leaseInventoryKey_, DeviceDiagnosticEvent::SessionRelease,
                 reason);
             deviceInventory_.ProjectLeaseState(ownerKey, {}, false, true, false, 0);
+            reconnectOwnerKey_ = ownerKey;
             lease_ = {};
             leaseInventoryKey_.clear();
         }
@@ -3215,6 +3245,18 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
             deviceInventory_, host_, hostOptions, options);
         leaseRequest = deviceInventory_.CaptureMediaLeaseRequest(kClientId);
         if (leaseRequest.has_value()) {
+            if (!reconnectOwnerKey_.empty() &&
+                reconnectOwnerKey_ != leaseRequest->inventory_key) {
+                const auto* previousOwner =
+                    deviceInventory_.Find(reconnectOwnerKey_);
+                if (previousOwner != nullptr) {
+                    deviceInventory_.ProjectLeaseState(
+                        reconnectOwnerKey_, previousOwner->session_id,
+                        previousOwner->lease_active, false,
+                        previousOwner->media_active,
+                        previousOwner->media_streams);
+                }
+            }
             reconnectOwnerKey_ = leaseRequest->inventory_key;
             deviceInventory_.ProjectLeaseState(
                 leaseRequest->inventory_key, {}, false, true, false, 0);
@@ -4780,6 +4822,24 @@ void EmbeddedAxentSource::WaitAtLeaseAcquireBarrierForTest()
     leaseAcquireBarrierReleasedForTest_ = false;
 }
 
+void EmbeddedAxentSource::WaitAtControlDispatchBarrierForTest()
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!controlDispatchBarrierArmedForTest_ ||
+        controlDispatchBarrierReachedForTest_) {
+        return;
+    }
+
+    controlDispatchBarrierReachedForTest_ = true;
+    cv_.notify_all();
+    cv_.wait(lock, [this]() {
+        return stopping_ || controlDispatchBarrierReleasedForTest_;
+    });
+    controlDispatchBarrierArmedForTest_ = false;
+    controlDispatchBarrierReachedForTest_ = false;
+    controlDispatchBarrierReleasedForTest_ = false;
+}
+
 void EmbeddedAxentSource::DrainPendingMediaPayloads()
 {
     std::deque<PendingMediaPayload> pending;
@@ -6261,6 +6321,10 @@ nlohmann::json EmbeddedAxentSource::SendKeyFrameRequest(PendingKeyFrameRequest r
     axent::ControlResult result;
     bool dispatched = false;
     if (!request.sourceEndpointId.empty() && !request.destinationEndpointId.empty()) {
+        // Test-only handoff barrier: the request has already captured its
+        // source/destination identity, but selection may change before the
+        // ownership fence below admits the endpoint call.
+        WaitAtControlDispatchBarrierForTest();
         axent::ControlOperationPtr operation;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -6587,6 +6651,13 @@ void EmbeddedAxentSource::PumpAutoKeyFrameRequest()
     }
     axent::ControlOperationPtr operation;
     {
+        if (!request->sourceEndpointId.empty() &&
+            !request->destinationEndpointId.empty()) {
+            // Keep the captured endpoint request pending while tests switch
+            // ownership; the lock-protected fence below then either submits
+            // to the captured destination or drops it as stale.
+            WaitAtControlDispatchBarrierForTest();
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         const auto* owner = deviceInventory_.Find(request->inventoryKey);
         const bool current = submittingAutoKeyFrameRequest_.has_value() &&

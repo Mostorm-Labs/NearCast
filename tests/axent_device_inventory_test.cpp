@@ -155,7 +155,7 @@ void TestLegacySelectionAndProjectedLifecycleStateSurviveOfflineRefresh()
     });
     const std::string keyA = "legacy:axtp:provider-a";
     assert(inventory.Select(keyA).selected);
-    inventory.ProjectLeaseState(keyA, true, false, true, 2);
+    inventory.ProjectLeaseState(keyA, "session-a", true, false, true, 2);
     inventory.ProjectControlResult(keyA, "video.requestKeyFrame", "ok");
     inventory.Reconcile({MakeDevice("provider-b", "axtp", "")});
     assert(inventory.selected_key() == keyA);
@@ -163,10 +163,14 @@ void TestLegacySelectionAndProjectedLifecycleStateSurviveOfflineRefresh()
     assert(offlineA != nullptr && !offlineA->online);
     assert(offlineA->lease_active && offlineA->media_active);
     assert(offlineA->media_streams == 2);
+    assert(offlineA->session_id == "session-a");
+    assert(offlineA->owner_identity == keyA);
     assert(offlineA->last_control_request == "video.requestKeyFrame");
     assert(offlineA->diagnostics.media_starts == 1);
-    inventory.ProjectLeaseState(keyA, false, true, false, 0);
+    inventory.ProjectLeaseState(keyA, {}, false, true, false, 0);
     assert(inventory.Find(keyA)->diagnostics.media_stops == 1);
+    assert(inventory.Find(keyA)->session_id.empty());
+    assert(inventory.Find(keyA)->owner_identity.empty());
 }
 
 void TestSavedStableSelectionReloads()

@@ -1851,6 +1851,10 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
                 {"reconnectPending", context.reconnect_pending},
                 {"mediaActive", context.media_active},
                 {"mediaStreams", context.media_streams},
+                {"sessionId", context.session_id.empty()
+                    ? nlohmann::json(nullptr) : nlohmann::json(context.session_id)},
+                {"ownerIdentity", context.owner_identity.empty()
+                    ? nlohmann::json(nullptr) : nlohmann::json(context.owner_identity)},
                 {"lastControlRequest", context.last_control_request.empty()
                     ? nlohmann::json(nullptr) : nlohmann::json(context.last_control_request)},
                 {"lastControlResult", context.last_control_result.empty()
@@ -2575,7 +2579,7 @@ void EmbeddedAxentSource::Shutdown()
             deviceInventory_.RecordEvent(
                 leaseInventoryKey_, DeviceDiagnosticEvent::SessionRelease,
                 "shutdown");
-            deviceInventory_.ProjectLeaseState(ownerKey, false, false, false, 0);
+            deviceInventory_.ProjectLeaseState(ownerKey, {}, false, false, false, 0);
             lease_ = {};
             leaseInventoryKey_.clear();
         }
@@ -3083,7 +3087,7 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
             deviceInventory_.RecordEvent(
                 leaseInventoryKey_, DeviceDiagnosticEvent::SessionRelease,
                 reason);
-            deviceInventory_.ProjectLeaseState(ownerKey, false, true, false, 0);
+            deviceInventory_.ProjectLeaseState(ownerKey, {}, false, true, false, 0);
             lease_ = {};
             leaseInventoryKey_.clear();
         }
@@ -3207,7 +3211,7 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
         leaseRequest = deviceInventory_.CaptureMediaLeaseRequest(kClientId);
         if (leaseRequest.has_value()) {
             deviceInventory_.ProjectLeaseState(
-                leaseRequest->inventory_key, false, true, false, 0);
+                leaseRequest->inventory_key, {}, false, true, false, 0);
         }
     }
     WaitAtLeaseAcquireBarrierForTest();
@@ -3224,6 +3228,10 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
                                      : deviceInventory_.selected_key(),
             DeviceDiagnosticEvent::LeaseOpenFailure,
             "acquire:" + reason);
+        if (leaseRequest.has_value()) {
+            deviceInventory_.ProjectLeaseState(
+                leaseRequest->inventory_key, {}, false, false, false, 0);
+        }
         LogUtf8("Embedded Axent hotplug acquire failed reason=" + reason +
             " hr=" + hrText.str());
         return false;
@@ -3256,6 +3264,8 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
                     leaseRequest->inventory_key,
                     DeviceDiagnosticEvent::SessionRelease,
                     failureReason);
+                deviceInventory_.ProjectLeaseState(
+                    leaseRequest->inventory_key, {}, false, false, false, 0);
             }
             hotplugWaitingForArrival_ = true;
         } else {
@@ -3275,6 +3285,8 @@ bool EmbeddedAxentSource::TryHotplugReconnect(std::string reason)
                     failureReason.empty() ? "reconnect-media-path-release" : failureReason);
                 lease_ = {};
                 leaseInventoryKey_.clear();
+                deviceInventory_.ProjectLeaseState(
+                    leaseRequest->inventory_key, {}, false, false, false, 0);
                 stopping_ = false;
                 hotplugWaitingForArrival_ = true;
             } else {
@@ -4102,7 +4114,7 @@ bool EmbeddedAxentSource::StartMediaPathLocked(
                 mediaCore_->setStatusText("Embedded Axent session ready. Waiting for media stream...");
             }
             deviceInventory_.ProjectLeaseState(
-                leaseInventoryKey_, true, false, true, 0);
+                leaseInventoryKey_, lease_.session_id, true, false, true, 0);
             return true;
         }
 
@@ -4132,7 +4144,7 @@ bool EmbeddedAxentSource::StartMediaPathLocked(
     StartMediaLifecycleGateLocked(subscriptionOptions);
     StartVideoStreamParamsSubscriptionLocked();
     deviceInventory_.ProjectLeaseState(
-        leaseInventoryKey_, true, false, true, 0);
+        leaseInventoryKey_, lease_.session_id, true, false, true, 0);
     return true;
 }
 
@@ -4464,7 +4476,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
             static_cast<std::uint32_t>(cachedVideoDescriptor_.has_value()) +
             static_cast<std::uint32_t>(cachedAudioDescriptor_.has_value());
         deviceInventory_.ProjectLeaseState(
-            leaseInventoryKey_, true, false, mediaStreams != 0, mediaStreams);
+            leaseInventoryKey_, lease_.session_id, true, false, mediaStreams != 0, mediaStreams);
     }
 
     if (keyFrameOperation) {
@@ -4592,7 +4604,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
             static_cast<std::uint32_t>(cachedVideoDescriptor_.has_value()) +
             static_cast<std::uint32_t>(cachedAudioDescriptor_.has_value());
         deviceInventory_.ProjectLeaseState(
-            leaseInventoryKey_, LeaseAcquired(lease_), false,
+            leaseInventoryKey_, lease_.session_id, LeaseAcquired(lease_), false,
             mediaStreams != 0, mediaStreams);
     }
 
@@ -6238,14 +6250,31 @@ nlohmann::json EmbeddedAxentSource::SendKeyFrameRequest(PendingKeyFrameRequest r
     }
 
     axent::ControlResult result;
+    bool dispatched = false;
     if (!request.sourceEndpointId.empty() && !request.destinationEndpointId.empty()) {
-        auto operation = host_.call_endpoint(
-            axent::EndpointControlRequest{
-                request.sourceEndpointId,
-                request.destinationEndpointId,
-                "video.requestKeyFrame",
-                params,
-            });
+        axent::ControlOperationPtr operation;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto* owner = deviceInventory_.Find(request.inventoryKey);
+            const bool current = !stopping_ && LeaseAcquired(lease_) &&
+                request.sessionId == lease_.session_id &&
+                request.sourceEpoch == sourceEpoch_ &&
+                request.inventoryKey == leaseInventoryKey_ &&
+                options_.sourceEndpointId == request.sourceEndpointId &&
+                owner != nullptr && owner->snapshot.endpoint_id == request.destinationEndpointId;
+            if (current) {
+                deviceInventory_.ProjectControlDispatch(
+                    request.inventoryKey, "video.requestKeyFrame");
+                operation = host_.call_endpoint(
+                    axent::EndpointControlRequest{
+                        request.sourceEndpointId,
+                        request.destinationEndpointId,
+                        "video.requestKeyFrame",
+                        params,
+                    });
+                dispatched = operation != nullptr;
+            }
+        }
         result = operation ? operation->wait()
                            : axent::ControlResult{
                                  axent::ControlStatus::Unavailable,
@@ -6253,16 +6282,33 @@ nlohmann::json EmbeddedAxentSource::SendKeyFrameRequest(PendingKeyFrameRequest r
     } else {
         // Legacy inventory entries have no endpoint identity and retain the
         // session/provider-local control path. Never fabricate an endpoint.
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!stopping_ && LeaseAcquired(lease_) &&
+                request.sessionId == lease_.session_id &&
+                request.sourceEpoch == sourceEpoch_ &&
+                request.inventoryKey == leaseInventoryKey_) {
+                deviceInventory_.ProjectControlDispatch(
+                    request.inventoryKey, "video.requestKeyFrame");
+                dispatched = true;
+            }
+        }
+        if (!dispatched) {
+            result = {axent::ControlStatus::Unavailable, nlohmann::json::object()};
+        } else {
         result = host_.call(request.sessionId, "video.requestKeyFrame", params);
+        }
     }
     const bool accepted = ControlStatusAccepted(result.status);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         CompleteKeyFrameRequestLocked(request, result);
-        deviceInventory_.ProjectControlResult(
-            request.inventoryKey,
-            "video.requestKeyFrame",
-            axent::control_status_name(result.status));
+        if (dispatched) {
+            deviceInventory_.ProjectControlResult(
+                request.inventoryKey,
+                "video.requestKeyFrame",
+                axent::control_status_name(result.status));
+        }
     }
 
     LogUtf8(std::string("Embedded Axent keyframe request ")
@@ -6531,23 +6577,36 @@ void EmbeddedAxentSource::PumpAutoKeyFrameRequest()
         params["recoveryId"] = request->recoveryId;
     }
     axent::ControlOperationPtr operation;
-    if (!request->sourceEndpointId.empty() && !request->destinationEndpointId.empty()) {
-        operation = host_.call_endpoint(
-            axent::EndpointControlRequest{
-                request->sourceEndpointId,
-                request->destinationEndpointId,
-                "video.requestKeyFrame",
-                params,
-            },
-            axent::ControlCallOptions{kAutoKeyFrameRequestTimeout});
-    } else {
-        // Legacy inventory entries have no endpoint identity and retain the
-        // session/provider-local control path. Never fabricate an endpoint.
-        operation = host_.call_async(
-            request->sessionId,
-            "video.requestKeyFrame",
-            params,
-            axent::ControlCallOptions{kAutoKeyFrameRequestTimeout});
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto* owner = deviceInventory_.Find(request->inventoryKey);
+        const bool current = submittingAutoKeyFrameRequest_.has_value() &&
+            KeyFrameRequestMatchesActiveStreamLocked(*request) &&
+            request->sourceEndpointId == options_.sourceEndpointId &&
+            (request->destinationEndpointId.empty() ||
+             (owner != nullptr && owner->snapshot.endpoint_id == request->destinationEndpointId));
+        if (current) {
+            deviceInventory_.ProjectControlDispatch(
+                request->inventoryKey, "video.requestKeyFrame");
+            if (!request->sourceEndpointId.empty() && !request->destinationEndpointId.empty()) {
+                operation = host_.call_endpoint(
+                    axent::EndpointControlRequest{
+                        request->sourceEndpointId,
+                        request->destinationEndpointId,
+                        "video.requestKeyFrame",
+                        params,
+                    },
+                    axent::ControlCallOptions{kAutoKeyFrameRequestTimeout});
+            } else {
+                // Legacy inventory entries have no endpoint identity and retain the
+                // session/provider-local control path. Never fabricate an endpoint.
+                operation = host_.call_async(
+                    request->sessionId,
+                    "video.requestKeyFrame",
+                    params,
+                    axent::ControlCallOptions{kAutoKeyFrameRequestTimeout});
+            }
+        }
     }
 
     bool cancelOperation = false;

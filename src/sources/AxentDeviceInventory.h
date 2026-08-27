@@ -67,6 +67,8 @@ struct DeviceContext {
     bool reconnect_pending = false;
     bool media_active = false;
     std::uint32_t media_streams = 0;
+    std::string session_id;
+    std::string owner_identity;
     std::string last_control_request;
     std::string last_control_result;
     DeviceContextDiagnostics diagnostics;
@@ -127,8 +129,10 @@ public:
         std::string clientId) const;
     bool IsMediaLeaseRequestCurrent(
         const DeviceMediaLeaseRequest& request) const;
-    void ProjectLeaseState(std::string_view key, bool active, bool reconnectPending,
+    void ProjectLeaseState(std::string_view key, std::string sessionId,
+                           bool active, bool reconnectPending,
                            bool mediaActive, std::uint32_t mediaStreams);
+    void ProjectControlDispatch(std::string_view key, std::string request);
     void ProjectControlResult(std::string_view key, std::string request,
                               std::string result);
     DeviceInventoryStatus status() const;

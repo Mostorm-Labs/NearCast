@@ -455,6 +455,7 @@ private:
     std::string hotplugDisconnectReason_;
     bool hotplugReconnectRequested_ = false;
     std::string hotplugReconnectReason_;
+    std::string reconnectOwnerKey_;
     std::chrono::steady_clock::time_point nextHotplugReconnectAttempt_;
     HWND hotplugWindow_ = nullptr;
     HDEVNOTIFY hotplugNotification_ = nullptr;

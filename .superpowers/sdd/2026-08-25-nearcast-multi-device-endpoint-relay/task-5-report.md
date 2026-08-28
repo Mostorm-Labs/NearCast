@@ -29,6 +29,7 @@ No NearCast production file includes cpp-runtime headers or generated IDs. Stand
 ## Commits
 
 - `c96a0337e168ca9acc53f551de98624089da0c6e` — `nearcast: wire native AXTP endpoint relay`
+- `76f9164a2ac8568fb0d735a8af9fe90e4a789ba3` — `test: cover native endpoint relay routing`
 
 ## Self-review
 

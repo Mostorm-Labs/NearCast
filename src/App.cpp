@@ -29,6 +29,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -2280,6 +2281,83 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             }
             return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
         };
+
+        if (hidSource_) {
+            if (auto* embedded = dynamic_cast<nearcast::sources::EmbeddedAxentSource*>(hidSource_.get());
+                embedded != nullptr) {
+                services.installationSourceEndpoint = [embedded]() {
+                    return embedded->ControlSourceEndpoint();
+                };
+                services.resolveEndpoint = [embedded](std::string_view endpoint) {
+                    return embedded->ResolveControlEndpoint(endpoint);
+                };
+                services.selectedEndpoint = [embedded]() {
+                    return embedded->SelectedControlEndpoint();
+                };
+                services.axentHost = [embedded]() {
+                    return embedded->ControlHost();
+                };
+                services.getDevices = [embedded](const nlohmann::json&) {
+                    nlohmann::json devices = nlohmann::json::array();
+                    for (const auto& context : embedded->DeviceInventorySnapshot()) {
+                        devices.push_back({
+                            {"key", context.key},
+                            {"inventoryKey", context.key},
+                            {"endpointId", context.snapshot.endpoint_id.empty()
+                                ? nlohmann::json(nullptr)
+                                : nlohmann::json(context.snapshot.endpoint_id)},
+                            {"providerDeviceId", context.snapshot.id},
+                            {"adapter", context.snapshot.adapter},
+                            {"online", context.online},
+                            {"eligible", context.eligible},
+                            {"ambiguous", context.ambiguous},
+                            {"selected", context.selected},
+                            {"selectionReason", context.selection_reason},
+                            {"leaseActive", context.lease_active},
+                            {"mediaActive", context.media_active},
+                            {"mediaStreams", context.media_streams},
+                            {"sessionId", context.session_id.empty()
+                                ? nlohmann::json(nullptr)
+                                : nlohmann::json(context.session_id)},
+                        });
+                    }
+                    const auto state = embedded->DeviceInventoryState();
+                    return nearcast::control::ControlPlaneResult{
+                        ControlStatus::success(),
+                        {
+                            {"selectedKey", state.selected_key.empty()
+                                ? nlohmann::json(nullptr)
+                                : nlohmann::json(state.selected_key)},
+                            {"selectionReason", state.selection_reason},
+                            {"persistenceDiagnostic", state.persistence_diagnostic},
+                            {"devices", std::move(devices)},
+                        },
+                    };
+                };
+                services.selectDevice = [embedded](const nlohmann::json& params) {
+                    const char* keyField = params.is_object() && params.contains("inventoryKey")
+                        ? "inventoryKey" : "key";
+                    if (!params.is_object() || !params.contains(keyField) ||
+                        !params.at(keyField).is_string()) {
+                        return nearcast::control::ControlPlaneResult{
+                            ControlStatus::invalid_argument(), nlohmann::json::object()};
+                    }
+                    const auto result = embedded->SelectDeviceByInventoryKey(
+                        params.at(keyField).get<std::string>());
+                    if (!result.selected) {
+                        return nearcast::control::ControlPlaneResult{
+                            ControlStatus::not_found(),
+                            {{"selected", false}, {"reason", result.reason}, {"key", result.key}},
+                        };
+                    }
+                    return nearcast::control::ControlPlaneResult{
+                        ControlStatus::success(),
+                        {{"selected", true}, {"persisted", result.persisted},
+                         {"key", result.key}, {"reason", result.reason}},
+                    };
+                };
+            }
+        }
 
         const HRESULT controlStartHr = controlPlane_->Start(
             static_cast<std::uint16_t>(options.controlPort),

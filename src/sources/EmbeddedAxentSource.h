@@ -73,6 +73,10 @@ public:
     DeviceSelectionResult SelectDeviceByInventoryKey(std::string_view key);
     std::vector<DeviceContext> DeviceInventorySnapshot() const;
     DeviceInventoryStatus DeviceInventoryState() const;
+    std::string ControlSourceEndpoint() const;
+    std::optional<std::string> ResolveControlEndpoint(std::string_view endpoint) const;
+    std::optional<std::string> SelectedControlEndpoint() const;
+    axent::AxentHost* ControlHost() noexcept;
     HRESULT ForceStopForPrivacy(std::wstring_view reason) override;
     nlohmann::json StatusSnapshot(bool includeSensitive) const override;
     nlohmann::json PinCodeConfig(bool includeSensitive) const override;

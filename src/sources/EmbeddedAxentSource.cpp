@@ -1803,6 +1803,54 @@ DeviceInventoryStatus EmbeddedAxentSource::DeviceInventoryState() const
     return deviceInventory_.status();
 }
 
+std::string EmbeddedAxentSource::ControlSourceEndpoint() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return options_.sourceEndpointId;
+}
+
+std::optional<std::string> EmbeddedAxentSource::ResolveControlEndpoint(
+    std::string_view endpoint) const
+{
+    if (endpoint.empty()) {
+        return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::optional<std::string> resolved;
+    for (const auto& [key, context] : deviceInventory_.contexts()) {
+        (void)key;
+        if (context.snapshot.endpoint_id != endpoint || !context.online ||
+            !context.eligible || context.ambiguous) {
+            continue;
+        }
+        if (resolved.has_value()) {
+            return std::nullopt;
+        }
+        resolved = context.snapshot.endpoint_id;
+    }
+    return resolved;
+}
+
+std::optional<std::string> EmbeddedAxentSource::SelectedControlEndpoint() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto selected = deviceInventory_.selected_key();
+    if (selected.empty()) {
+        return std::nullopt;
+    }
+    const auto* context = deviceInventory_.Find(selected);
+    if (context == nullptr || !context->online || !context->eligible ||
+        context->ambiguous || context->snapshot.endpoint_id.empty()) {
+        return std::nullopt;
+    }
+    return context->snapshot.endpoint_id;
+}
+
+axent::AxentHost* EmbeddedAxentSource::ControlHost() noexcept
+{
+    return &host_;
+}
+
 HRESULT EmbeddedAxentSource::ForceStopForPrivacy(std::wstring_view reason)
 {
     std::string reasonText = Narrow(std::wstring(reason));

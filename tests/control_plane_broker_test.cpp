@@ -23,7 +23,8 @@ nearcast::control::ControlPlaneResult Dispatch(
         bindings.begin(),
         bindings.end(),
         [methodId, methodName](const nearcast::control::ControlPlaneMethodBinding& candidate) {
-            return candidate.route.protocolId == methodId && candidate.route.name == methodName;
+            return candidate.route.protocolId.has_value() &&
+                *candidate.route.protocolId == methodId && candidate.route.name == methodName;
         });
     assert(binding != bindings.end());
     return binding->handler(axent::control::ControlRequest{
@@ -269,17 +270,57 @@ int main()
         assert(bindings[index].route.allowPrivate ==
                nearcast::control::kControlPlaneMethodRoutes[index].allowPrivate);
     }
-    assert(nearcast::control::kCastGetStatusRoute.protocolId == 0x1612);
-    assert(nearcast::control::kCastSetAudioDelayRoute.protocolId == 0x1613);
-    assert(nearcast::control::kCastSetVideoStreamParamsRoute.protocolId == 0x1614);
-    assert(nearcast::control::kCastSubscribeEventsRoute.protocolId == 0x7F23);
+    assert(*nearcast::control::kCastGetStatusRoute.protocolId == 0x1612);
+    assert(*nearcast::control::kCastSetAudioDelayRoute.protocolId == 0x1613);
+    assert(*nearcast::control::kCastSetVideoStreamParamsRoute.protocolId == 0x1614);
+    assert(*nearcast::control::kCastSubscribeEventsRoute.protocolId == 0x7F23);
     assert(nearcast::control::kCastSubscribeEventsRoute.allowPrivate);
+    assert(*nearcast::control::kCastGetDevicesRoute.protocolId == 0x7F24);
+    assert(*nearcast::control::kCastSelectDeviceRoute.protocolId == 0x7F25);
+    assert(nearcast::control::kCastGetDevicesRoute.allowPrivate);
+    assert(nearcast::control::kCastSelectDeviceRoute.allowPrivate);
     assert(std::none_of(
         bindings.begin(),
         bindings.end(),
         [](const nearcast::control::ControlPlaneMethodBinding& binding) {
             return binding.route.name == "cast.requestKeyFrame";
         }));
+
+    // Product cast handlers reject a routed destination unless it is exactly
+    // the persistent NearCast installation Endpoint.
+    nearcast::control::ControlPlaneServices isolatedServices;
+    isolatedServices.installationSourceEndpoint = []() {
+        return std::string("installation/source-endpoint");
+    };
+    int isolatedCalls = 0;
+    isolatedServices.getStatus = [&](const nlohmann::json&) {
+        ++isolatedCalls;
+        return nearcast::control::ControlPlaneResult{
+            ControlStatus::success(), nlohmann::json{{"ok", true}}};
+    };
+    auto isolatedBindings =
+        nearcast::control::BuildControlPlaneMethodBindings(std::move(isolatedServices));
+    auto wrongDestination = isolatedBindings.front().handler(axent::control::ControlRequest{
+        1, "cast.getSession", nlohmann::json::object(), "client/a", "other/destination"});
+    assert(wrongDestination.status == ControlStatus::invalid_argument());
+    assert(isolatedCalls == 0);
+    const auto statusBinding = std::find_if(
+        isolatedBindings.begin(), isolatedBindings.end(), [](const auto& binding) {
+            return binding.route.name == "cast.getStatus";
+        });
+    assert(statusBinding != isolatedBindings.end());
+    const auto correctDestination = statusBinding->handler(axent::control::ControlRequest{
+        2, "cast.getStatus", nlohmann::json::object(), "client/a", "installation/source-endpoint"});
+    assert(correctDestination.status == ControlStatus::success());
+    assert(isolatedCalls == 1);
+
+    auto endpointBindings =
+        nearcast::control::BuildControlPlaneEndpointBindings({});
+    assert(endpointBindings.size() == 2);
+    assert(endpointBindings[0].route.name == "device.getInfo");
+    assert(endpointBindings[1].route.name == "video.requestKeyFrame");
+    assert(!endpointBindings[0].route.protocolId.has_value());
+    assert(!endpointBindings[1].route.protocolId.has_value());
 
     auto status = Dispatch(bindings, nearcast::control::kCastGetStatus, "cast.getStatus", R"({})");
     assert(status.status == ControlStatus::success());

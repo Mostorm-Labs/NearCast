@@ -30,6 +30,7 @@ No NearCast production file includes cpp-runtime headers or generated IDs. Stand
 
 - `c96a0337e168ca9acc53f551de98624089da0c6e` — `nearcast: wire native AXTP endpoint relay`
 - `76f9164a2ac8568fb0d735a8af9fe90e4a789ba3` — `test: cover native endpoint relay routing`
+- `c2197cbc2ec14b0f84bc43aa10f19afea2578d4f` — `test: exercise deferred endpoint routing lanes`
 
 ## Self-review
 
@@ -46,3 +47,4 @@ Added deterministic broker coverage using a real public `AxentHost` with its moc
 - `c++ -std=c++17 -I/tmp/fakewin -Isrc -Ithird_party/axent/include -Ithird_party/axent/third_party/axtp-cpp-runtime/include -Ithird_party/axent/third_party/axtp-cpp-runtime/third_party/json/include -fsyntax-only tests/control_plane_broker_test.cpp` — passed.
 - `git diff --check` — passed.
 - Windows CMake/CTest and live WebSocket execution remain unavailable on macOS (RC compiler and Windows-only project guard); `pwsh` boundary scan is also unavailable.
+- `c++ -std=c++17 ... -fsyntax-only tests/control_plane_websocket_characterization_test.cpp` — passed with temporary Windows and IXWebSocket include paths; runtime execution remains Windows-only.

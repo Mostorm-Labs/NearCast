@@ -332,7 +332,6 @@ private:
 nearcast::control::ControlPlaneServices MakeServices(
     nearcast::control::ControlPlane& controlPlane,
     axent::AxentHost& host,
-    const std::shared_ptr<EndpointAdapterState>& endpointState,
     WorkerTrace& workerTrace,
     std::atomic<int>& statusCalls,
     std::atomic<int>& renameCalls,
@@ -348,9 +347,6 @@ nearcast::control::ControlPlaneServices MakeServices(
             return std::optional<std::string>(std::string(endpoint));
         }
         return std::optional<std::string>{};
-    };
-    services.installationSourceEndpoint = []() {
-        return std::string("installation/source");
     };
     services.getStatus = [&statusCalls, &workerTrace, &videoParamsPhase](const Json& params) {
         ++statusCalls;
@@ -467,7 +463,6 @@ int main()
             MakeServices(
                 controlPlane,
                 host,
-                endpointState,
                 workerTrace,
                 statusCalls,
                 renameCalls,
@@ -707,7 +702,7 @@ int main()
                     bResponse.at("m").at("dst") == "client/b",
                 "B response metadata did not reverse");
         Require(!reconnected.HasMessageFor(250ms),
-                "A deferred response leaked to another client");
+                "B deferred response leaked to the other client");
         std::shared_ptr<axent::ControlOperationSource> blockedA;
         {
             std::lock_guard<std::mutex> lock(endpointState->mutex);
@@ -721,6 +716,8 @@ int main()
         Require(aResponse.at("m").at("src") == "endpoint/device-a" &&
                     aResponse.at("m").at("dst") == "client/a",
                 "A response metadata did not reverse");
+        Require(!passive.HasMessageFor(250ms),
+                "A deferred response leaked to the non-originating client");
 
         reconnected.Send(Request(secondSid, 2002, "device.getInfo", Json::object()));
         const Json metadataFree = reconnected.TakeMessage("metadata-free endpoint response");

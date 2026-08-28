@@ -1209,6 +1209,7 @@ void EmbeddedAxentSource::ArmLeaseAcquireBarrierForTest()
         leaseAcquireBarrierArmedForTest_ = true;
         leaseAcquireBarrierReachedForTest_ = false;
         leaseAcquireBarrierReleasedForTest_ = false;
+        shutdownCommitReachedForTest_ = false;
     }
     cv_.notify_all();
 }
@@ -1229,6 +1230,15 @@ void EmbeddedAxentSource::ReleaseLeaseAcquireBarrierForTest()
         leaseAcquireBarrierReleasedForTest_ = true;
     }
     cv_.notify_all();
+}
+
+bool EmbeddedAxentSource::WaitForShutdownCommitForTest(
+    std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, timeout, [this]() {
+        return shutdownCommitReachedForTest_;
+    });
 }
 
 void EmbeddedAxentSource::ArmControlDispatchBarrierForTest()
@@ -1522,6 +1532,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
 
     {
         std::unique_lock<std::mutex> lock(mutex_);
+        shutdownCommitReachedForTest_ = false;
         if (initialized_) {
             options_ = options;
             hidMuteState_ = options.startMuted;
@@ -2616,6 +2627,13 @@ void EmbeddedAxentSource::Shutdown()
             deviceInventory_.ProjectLeaseState(
                 reconnectOwnerKey_, {}, false, false, false, 0);
             reconnectOwnerKey_.clear();
+        }
+        // Publish the committed stopping/projection state before the media
+        // worker is allowed past its test acquire barrier.  The test waits
+        // for this acknowledgement, then explicitly releases that barrier.
+        if (leaseAcquireBarrierArmedForTest_) {
+            shutdownCommitReachedForTest_ = true;
+            cv_.notify_all();
         }
         StopMediaLoopLocked();
         statsThreadStopRequested_ = true;
@@ -4815,7 +4833,11 @@ void EmbeddedAxentSource::WaitAtLeaseAcquireBarrierForTest()
     leaseAcquireBarrierReachedForTest_ = true;
     cv_.notify_all();
     cv_.wait(lock, [this]() {
-        return stopping_ || leaseAcquireBarrierReleasedForTest_;
+        // Once armed, this barrier is released only by the test.  Shutdown
+        // may commit stopping/projection state while the reconnect worker is
+        // still paused here; letting `stopping_` implicitly release would
+        // erase that deterministic interleaving.
+        return leaseAcquireBarrierReleasedForTest_;
     });
     leaseAcquireBarrierArmedForTest_ = false;
     leaseAcquireBarrierReachedForTest_ = false;

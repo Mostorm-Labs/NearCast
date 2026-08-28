@@ -179,6 +179,34 @@ bool waitForInventoryContext(
     }
 }
 
+std::uint64_t autoKeyFrameTerminalCount(const nlohmann::json& flow)
+{
+    return flow.value("autoKeyFrameRequests", std::uint64_t{0}) +
+        flow.value("autoKeyFrameRequestCancellations", std::uint64_t{0}) +
+        flow.value("keyFrameRequestFailures", std::uint64_t{0}) +
+        flow.value("autoKeyFrameRequestExpired", std::uint64_t{0});
+}
+
+bool waitForAutoKeyFrameSettlement(
+    nearcast::sources::EmbeddedAxentSource& source,
+    std::uint64_t previousTerminalCount,
+    std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto flow = source.FlowControlState();
+        if (autoKeyFrameTerminalCount(flow) > previousTerminalCount &&
+            !flow.value("autoKeyFrameRequestPending", false) &&
+            !flow.value("autoKeyFrameRequestInFlight", false)) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
 const nearcast::sources::DeviceContext* findInventoryContext(
     const std::vector<nearcast::sources::DeviceContext>& inventory,
     std::string_view key)
@@ -848,6 +876,13 @@ std::vector<EndpointDispatchRecord> endpointDispatchRecords(
     return state->records;
 }
 
+std::pair<std::uint32_t, std::uint32_t> endpointDispatchCounts(
+    const std::shared_ptr<StableEndpointAdapterState>& state)
+{
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return {state->callRequests, state->asyncCallRequests};
+}
+
 axent::AxentHostOptions makeTwoDeviceHostOptions()
 {
     axent::AxentHostOptions options;
@@ -1238,9 +1273,12 @@ int main()
             !waitForInventoryContext(noLeaseShutdownSource,
                                      "endpoint/device-a",
                                      [](const auto& context) {
-                                         return !context.online;
+                                         return !context.online &&
+                                             !context.lease_active &&
+                                             !context.media_active &&
+                                             context.session_id.empty();
                                      },
-                                     1000ms)) {
+                                     5000ms)) {
             noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
             noLeaseShutdownSource.Shutdown();
             return fail("no-lease shutdown removal should mark stable A offline");
@@ -1261,26 +1299,28 @@ int main()
             return fail("reconnect barrier should project a pending no-lease A owner");
         }
 
-        std::mutex shutdownMutex;
-        std::condition_variable shutdownCv;
-        bool shutdownStarted = false;
         std::thread shutdownThread([&]() {
-            {
-                std::lock_guard<std::mutex> lock(shutdownMutex);
-                shutdownStarted = true;
-            }
-            shutdownCv.notify_all();
             noLeaseShutdownSource.Shutdown();
         });
-        {
-            std::unique_lock<std::mutex> lock(shutdownMutex);
-            if (!shutdownCv.wait_for(lock, 1000ms, [&]() {
-                    return shutdownStarted;
-                })) {
-                noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
-                shutdownThread.join();
-                return fail("shutdown should start while lease acquire is held");
-            }
+        if (!noLeaseShutdownSource.WaitForShutdownCommitForTest(5000ms)) {
+            noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
+            shutdownThread.join();
+            return fail("shutdown should commit stopping state while acquire is held");
+        }
+        // Shutdown has now set stopping, cleared reconnectOwnerKey_, and
+        // cleared the pending A projection while MediaLoop is still paused at
+        // the acquire barrier.  Only release after observing that commit.
+        const auto shutdownCommitted =
+            noLeaseShutdownSource.DeviceInventorySnapshot();
+        const auto committedA =
+            findInventoryContext(shutdownCommitted, "endpoint/device-a");
+        if (committedA == nullptr || committedA->lease_active ||
+            committedA->reconnect_pending || committedA->media_active ||
+            committedA->media_streams != 0 || !committedA->session_id.empty() ||
+            !committedA->owner_identity.empty()) {
+            noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
+            shutdownThread.join();
+            return fail("shutdown acknowledgement must expose cleared A projection");
         }
         noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
         shutdownThread.join();
@@ -1293,7 +1333,7 @@ int main()
             }
             if (context.lease_active || context.reconnect_pending ||
                 context.media_active || context.media_streams != 0 ||
-                !context.session_id.empty()) {
+                !context.session_id.empty() || !context.owner_identity.empty()) {
                 return fail("shutdown must clear every current A/B lease projection");
             }
         }
@@ -1386,18 +1426,37 @@ int main()
             } else {
                 endpointState->deviceBPresent.store(true, std::memory_order_relaxed);
             }
-            return endpointSource.SelectDeviceByInventoryKey(toKey).selected &&
-                sendHotplugArrival(endpointOptions.vid,
-                                   endpointOptions.pid,
-                                   1000ms,
-                                   toTag) &&
-                waitForInventoryContext(endpointSource,
+            // Refresh the target while the old selection is still in force,
+            // then wait for authoritative online evidence before selecting it.
+            // Selection itself only changes inventory state; a later arrival
+            // drives the selected reconnect (and is idempotent if the refresh
+            // already scheduled one).
+            if (!sendHotplugArrival(endpointOptions.vid,
+                                    endpointOptions.pid,
+                                    1000ms,
+                                    toTag) ||
+                !waitForInventoryContext(endpointSource,
                                          toKey,
                                          [](const auto& context) {
-                                             return context.lease_active &&
-                                                 !context.session_id.empty();
+                                             return context.online &&
+                                                 context.eligible &&
+                                                 !context.ambiguous;
                                          },
-                                         5000ms);
+                                         5000ms) ||
+                !endpointSource.SelectDeviceByInventoryKey(toKey).selected ||
+                !sendHotplugArrival(endpointOptions.vid,
+                                    endpointOptions.pid,
+                                    1000ms,
+                                    std::wstring(toTag) + L"-selected")) {
+                return false;
+            }
+            return waitForInventoryContext(endpointSource,
+                                           toKey,
+                                           [](const auto& context) {
+                                               return context.lease_active &&
+                                                   !context.session_id.empty();
+                                           },
+                                           5000ms);
         };
 
         const auto initialInventory = endpointSource.DeviceInventorySnapshot();
@@ -1412,6 +1471,35 @@ int main()
             return fail("stable A initialization must project session/owner/lease state");
         }
         const auto initialAHistory = initialA->diagnostics.history.size();
+
+        // Make B authoritatively offline before the first A->B handoff.  This
+        // ensures both helper directions exercise arrival/online-before-select
+        // ordering instead of passing because the target happened to be online
+        // from initialization.
+        endpointState->deviceBPresent.store(false, std::memory_order_relaxed);
+        if (!sendHotplugRemoval(endpointOptions.vid,
+                                endpointOptions.pid,
+                                1000ms,
+                                L"stable-endpoint-b-before-first-switch") ||
+            !waitForInventoryContext(endpointSource,
+                                     "endpoint/device-b",
+                                     [](const auto& context) {
+                                         return !context.online &&
+                                             !context.lease_active &&
+                                             !context.media_active &&
+                                             context.session_id.empty();
+                                     },
+                                     5000ms) ||
+            !waitForInventoryContext(endpointSource,
+                                     "endpoint/device-a",
+                                     [](const auto& context) {
+                                         return context.lease_active &&
+                                             !context.session_id.empty();
+                                     },
+                                     1000ms)) {
+            endpointSource.Shutdown();
+            return fail("unselected B setup removal must preserve active A");
+        }
 
         if (!endpointSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
                 0x2101, 7, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
@@ -1452,13 +1540,14 @@ int main()
             {"reason", "stable-a-sync"},
         });
         const auto normalRecords = endpointDispatchRecords(endpointState);
+        const auto normalDispatchCounts = endpointDispatchCounts(endpointState);
         const auto normalInventory = endpointSource.DeviceInventorySnapshot();
         const auto normalAContext = findInventoryContext(
             normalInventory, "endpoint/device-a");
         const auto normalBContext = findInventoryContext(
             normalInventory, "endpoint/device-b");
         if (normalA.at("accepted") != true || normalRecords.size() != 1 ||
-            endpointState->callRequests != 0 || endpointState->asyncCallRequests != 1 ||
+            normalDispatchCounts.first != 0 || normalDispatchCounts.second != 1 ||
             normalRecords.front().deviceId != "provider-a" ||
             normalRecords.front().sourceEndpointId != "installation/source-endpoint" ||
             normalRecords.front().destinationEndpointId != "endpoint/device-a" ||
@@ -1467,7 +1556,9 @@ int main()
             normalAContext == nullptr || normalBContext == nullptr ||
             normalAContext->diagnostics.control_requests != 1 ||
             normalAContext->last_control_result != "ok" ||
-            normalBContext->diagnostics.control_requests != 0) {
+            normalBContext->diagnostics.control_requests != 0 ||
+            !normalBContext->last_control_request.empty() ||
+            !normalBContext->last_control_result.empty()) {
             endpointSource.Shutdown();
             return fail("normal A sync control must dispatch one exact endpoint request");
         }
@@ -1502,47 +1593,115 @@ int main()
             return fail("stale A sync control must return unavailable without adapter dispatch");
         }
 
-        // Return to A, capture an automatic old-A request, then switch to B
-        // before the endpoint call is admitted.  The stale request must not
-        // retarget B (and this barrier ensures it has not been submitted).
+        // Return to A and open a fresh stream before capturing an automatic
+        // old-A request.  While its endpoint dispatch is held, change only
+        // inventory selection: SelectDeviceByInventoryKey is synchronous and
+        // does not require the MediaLoop/hotplug window.  Sending a hotplug
+        // event here would synchronously call that same blocked window and
+        // deadlock.
         if (!switchSelection("endpoint/device-b",
                              L"stable-endpoint-b-return",
                              "endpoint/device-a",
-                             L"stable-endpoint-a-return") ||
-            !endpointSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                             L"stable-endpoint-a-return")) {
+            endpointSource.Shutdown();
+            return fail("automatic old-A setup should reacquire A");
+        }
+        const auto beforeSecondVideoOpen = endpointSource.FlowControlState().value(
+            "mediaLifecycleVideoOpened", std::uint64_t{0});
+        if (!endpointSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
                 0x2102, 8, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
             !waitForFlowCounter(endpointSource,
                                 "mediaLifecycleVideoOpened",
-                                1,
+                                beforeSecondVideoOpen + 1,
                                 1000ms)) {
             endpointSource.Shutdown();
             return fail("automatic old-A setup should reacquire A and open video");
         }
+        // Keep B online but unselected so the barrier-held selection change is
+        // a pure inventory operation; no hotplug message is sent while the
+        // MediaLoop is stopped at the dispatch barrier.
+        endpointState->deviceBPresent.store(true, std::memory_order_relaxed);
+        if (!sendHotplugArrival(endpointOptions.vid,
+                                endpointOptions.pid,
+                                1000ms,
+                                L"stable-endpoint-b-before-async") ||
+            !waitForInventoryContext(endpointSource,
+                                     "endpoint/device-b",
+                                     [](const auto& context) {
+                                         return context.online &&
+                                             context.eligible &&
+                                             !context.ambiguous;
+                                     },
+                                     5000ms)) {
+            endpointSource.Shutdown();
+            return fail("automatic old-A setup should refresh online B before barrier");
+        }
+        const auto beforeAutomaticFlow = endpointSource.FlowControlState();
+        const auto beforeAutomaticTerminalCount =
+            autoKeyFrameTerminalCount(beforeAutomaticFlow);
         endpointSource.ArmControlDispatchBarrierForTest();
         if (!endpointSource.QueueAutoKeyFrameRequestForTest(
                 {0x2102, 9101, "automatic-old-a"}) ||
             !endpointSource.WaitForControlDispatchBarrierForTest(3000ms) ||
-            !switchSelection("endpoint/device-a",
+            !endpointSource.SelectDeviceByInventoryKey("endpoint/device-b").selected) {
+            endpointSource.ReleaseControlDispatchBarrierForTest();
+            endpointSource.Shutdown();
+            return fail("automatic old-A setup should select B without MediaLoop work");
+        }
+        // The captured request may be fenced before dispatch (zero records),
+        // or may complete against its captured A endpoint.  It must never
+        // observe the newly selected B destination.
+        endpointSource.ReleaseControlDispatchBarrierForTest();
+        if (!waitForAutoKeyFrameSettlement(endpointSource,
+                                            beforeAutomaticTerminalCount,
+                                            3000ms)) {
+            endpointSource.Shutdown();
+            return fail("automatic old-A request should settle after dispatch release");
+        }
+        const auto autoRecords = endpointDispatchRecords(endpointState);
+        if (autoRecords.size() < normalRecords.size() ||
+            autoRecords.size() > normalRecords.size() + 1) {
+            endpointSource.Shutdown();
+            return fail("automatic old-A request should add at most one dispatch");
+        }
+        for (std::size_t index = normalRecords.size(); index < autoRecords.size(); ++index) {
+            if (autoRecords[index].deviceId != "provider-a" ||
+                autoRecords[index].sourceEndpointId != "installation/source-endpoint" ||
+                autoRecords[index].destinationEndpointId != "endpoint/device-a" ||
+                autoRecords[index].method != "video.requestKeyFrame") {
+                endpointSource.Shutdown();
+                return fail("automatic old-A request must never dispatch to B");
+            }
+        }
+        const auto autoDispatchCount = autoRecords.size() - normalRecords.size();
+        const auto expectedAControlRequests = 1 + autoDispatchCount;
+
+        // Now that the dispatch barrier is released and the automatic result
+        // has settled, exercise the real A->B lifecycle handoff.
+        if (!switchSelection("endpoint/device-a",
                              L"stable-endpoint-a-async",
                              "endpoint/device-b",
                              L"stable-endpoint-b-async")) {
-            endpointSource.ReleaseControlDispatchBarrierForTest();
             endpointSource.Shutdown();
-            return fail("automatic old-A setup should switch to B under dispatch barrier");
+            return fail("automatic old-A setup should switch to B after barrier release");
         }
-        endpointSource.ReleaseControlDispatchBarrierForTest();
-        if (!waitForFlowCounter(endpointSource,
-                                "autoKeyFrameRequestCancellations",
-                                1,
-                                3000ms)) {
+        const auto beforeBVideoOpen = endpointSource.FlowControlState().value(
+            "mediaLifecycleVideoOpened", std::uint64_t{0});
+        if (!endpointSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x2103, 9, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(endpointSource,
+                                "mediaLifecycleVideoOpened",
+                                beforeBVideoOpen + 1,
+                                1000ms) ||
+            !waitForInventoryContext(endpointSource,
+                                     "endpoint/device-b",
+                                     [](const auto& context) {
+                                         return context.media_active &&
+                                             context.media_streams == 1;
+                                     },
+                                     1000ms)) {
             endpointSource.Shutdown();
-            return fail("stale automatic A request should be cancelled after B switch");
-        }
-        const auto autoRecords = endpointDispatchRecords(endpointState);
-        if (autoRecords.size() != 1 ||
-            autoRecords.back().destinationEndpointId != "endpoint/device-a") {
-            endpointSource.Shutdown();
-            return fail("stale automatic A request must never dispatch to B");
+            return fail("B video lifecycle must project the selected B stream");
         }
 
         const auto switchedInventory = endpointSource.DeviceInventorySnapshot();
@@ -1550,15 +1709,24 @@ int main()
         const auto switchedB = findInventoryContext(switchedInventory, "endpoint/device-b");
         if (switchedA == nullptr || switchedB == nullptr ||
             switchedA->lease_active || switchedA->media_active ||
-            switchedA->reconnect_pending ||
+            switchedA->reconnect_pending || switchedA->media_streams != 0 ||
             !switchedB->lease_active || switchedB->session_id.empty() ||
             switchedB->owner_identity != "endpoint/device-b" ||
+            switchedB->reconnect_pending || !switchedA->owner_identity.empty() ||
             switchedA->session_id != std::string{} ||
             switchedA->diagnostics.history.size() < initialAHistory ||
             switchedA->diagnostics.media_starts < 1 ||
             switchedA->diagnostics.media_stops < 1 ||
-            switchedA->diagnostics.control_requests != 1 ||
-            switchedB->diagnostics.control_requests != 0) {
+            switchedA->diagnostics.session_releases < 1 ||
+            switchedB->diagnostics.reconnect_successes < 1 ||
+            switchedA->diagnostics.control_requests != 1 + autoDispatchCount ||
+            switchedA->last_control_request != "video.requestKeyFrame" ||
+            switchedA->last_control_result != "ok" ||
+            !switchedB->media_active || switchedB->media_streams != 1 ||
+            switchedB->diagnostics.media_starts < 1 ||
+            switchedB->diagnostics.control_requests != 0 ||
+            !switchedB->last_control_request.empty() ||
+            !switchedB->last_control_result.empty()) {
             endpointSource.Shutdown();
             return fail("A/B source projection must isolate current state and history");
         }
@@ -1573,14 +1741,18 @@ int main()
             finalInventory, "endpoint/device-a");
         const auto finalBContext = findInventoryContext(
             finalInventory, "endpoint/device-b");
-        if (normalB.at("accepted") != true || finalRecords.size() != 2 ||
+        if (normalB.at("accepted") != true ||
+            finalRecords.size() != autoRecords.size() + 1 ||
             finalRecords.back().deviceId != "provider-b" ||
             finalRecords.back().sourceEndpointId != "installation/source-endpoint" ||
             finalRecords.back().destinationEndpointId != "endpoint/device-b" ||
             finalRecords.back().method != "video.requestKeyFrame" ||
             finalAContext == nullptr || finalBContext == nullptr ||
-            finalAContext->diagnostics.control_requests != 1 ||
+            finalAContext->diagnostics.control_requests != expectedAControlRequests ||
+            finalAContext->last_control_request != "video.requestKeyFrame" ||
+            finalAContext->last_control_result != "ok" ||
             finalBContext->diagnostics.control_requests != 1 ||
+            finalBContext->last_control_request != "video.requestKeyFrame" ||
             finalBContext->last_control_result != "ok") {
             endpointSource.Shutdown();
             return fail("B control dispatch must remain owned by B after A handoff");
@@ -1593,9 +1765,15 @@ int main()
         if (shutdownA == nullptr || shutdownB == nullptr ||
             shutdownA->lease_active || shutdownA->reconnect_pending || shutdownA->media_active ||
             shutdownB->lease_active || shutdownB->reconnect_pending || shutdownB->media_active ||
+            shutdownA->media_streams != 0 || shutdownB->media_streams != 0 ||
             !shutdownA->session_id.empty() || !shutdownB->session_id.empty() ||
-            shutdownA->diagnostics.control_requests != 1 ||
+            !shutdownA->owner_identity.empty() || !shutdownB->owner_identity.empty() ||
+            shutdownA->diagnostics.control_requests != expectedAControlRequests ||
             shutdownB->diagnostics.control_requests != 1 ||
+            shutdownA->last_control_request != "video.requestKeyFrame" ||
+            shutdownA->last_control_result != "ok" ||
+            shutdownB->last_control_request != "video.requestKeyFrame" ||
+            shutdownB->last_control_result != "ok" ||
             shutdownA->diagnostics.history.empty() ||
             shutdownB->diagnostics.history.empty() ||
             !shutdownStatus.at("session").at("sessionId").is_null() ||

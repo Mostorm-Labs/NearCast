@@ -148,7 +148,7 @@ InstallationIdentityLoadResult ParseIdentityFile(HANDLE file)
     }
 }
 
-bool IsWellKnownSid(PSID sid, WELL_KNOWN_SID_TYPE type)
+bool IsMatchingWellKnownSid(PSID sid, WELL_KNOWN_SID_TYPE type)
 {
     std::vector<BYTE> buffer(SECURITY_MAX_SID_SIZE);
     DWORD size = static_cast<DWORD>(buffer.size());
@@ -158,17 +158,18 @@ bool IsWellKnownSid(PSID sid, WELL_KNOWN_SID_TYPE type)
 
 bool IsSystemOrAdministrators(PSID sid)
 {
-    return IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
+    return IsMatchingWellKnownSid(sid, WinLocalSystemSid) ||
+        IsMatchingWellKnownSid(sid, WinBuiltinAdministratorsSid);
 }
 
 bool IsAuthenticatedUsers(PSID sid)
 {
-    return IsWellKnownSid(sid, WinAuthenticatedUserSid);
+    return IsMatchingWellKnownSid(sid, WinAuthenticatedUserSid);
 }
 
 bool IsCreatorOwner(PSID sid)
 {
-    return IsWellKnownSid(sid, WinCreatorOwnerSid);
+    return IsMatchingWellKnownSid(sid, WinCreatorOwnerSid);
 }
 
 bool GetDescriptorDacl(PSECURITY_DESCRIPTOR descriptor, PACL* dacl, SECURITY_DESCRIPTOR_CONTROL* control)
@@ -231,13 +232,13 @@ bool HasExpectedIdentityAccess(PSECURITY_DESCRIPTOR descriptor, bool directory)
         const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(rawAce);
         const PSID sid = SidFromAccessAllowedAce(ace);
         const bool appliesToObject = (header->AceFlags & INHERIT_ONLY_ACE) == 0;
-        if (IsWellKnownSid(sid, WinLocalSystemSid)) {
+        if (IsMatchingWellKnownSid(sid, WinLocalSystemSid)) {
             if (appliesToObject && ace->Mask == FILE_ALL_ACCESS) {
                 systemFullAccess = true;
             } else if (appliesToObject) {
                 return false;
             }
-        } else if (IsWellKnownSid(sid, WinBuiltinAdministratorsSid)) {
+        } else if (IsMatchingWellKnownSid(sid, WinBuiltinAdministratorsSid)) {
             if (appliesToObject && ace->Mask == FILE_ALL_ACCESS) {
                 administratorsFullAccess = true;
             } else if (appliesToObject) {

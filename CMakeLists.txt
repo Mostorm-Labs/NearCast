@@ -1374,6 +1374,10 @@ add_executable(ControlPlaneBrokerTest
 target_compile_features(ControlPlaneBrokerTest PRIVATE cxx_std_17)
 target_include_directories(ControlPlaneBrokerTest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    # ControlOperationSource is an intentionally private Axent producer
+    # seam used only by this characterization target. Keep the seam scoped to
+    # tests; production NearCast targets must use Axent public contracts only.
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/axent/src
 )
 target_compile_definitions(ControlPlaneBrokerTest PRIVATE
     UNICODE
@@ -1403,6 +1407,10 @@ add_executable(ControlPlaneWebSocketCharacterizationTest
 target_compile_features(ControlPlaneWebSocketCharacterizationTest PRIVATE cxx_std_17)
 target_include_directories(ControlPlaneWebSocketCharacterizationTest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    # ControlOperationSource is an intentionally private Axent producer
+    # seam used only by this characterization target. Keep the seam scoped to
+    # tests; production NearCast targets must use Axent public contracts only.
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/axent/src
 )
 target_compile_definitions(ControlPlaneWebSocketCharacterizationTest PRIVATE
     UNICODE

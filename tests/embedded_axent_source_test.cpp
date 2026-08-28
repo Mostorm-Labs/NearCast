@@ -3333,12 +3333,24 @@ int main()
     }
     gstFatalFallbackSource.Shutdown();
 
+    auto hotplugState = std::make_shared<HotplugAttributionAdapterState>();
     CastSourceCoordinator hotplugCoordinator;
     hotplugCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
     HidAppOptions hotplugOptions = lifecycleOptions;
     hotplugOptions.vid = 0xbeef;
     hotplugOptions.pid = 0xcafe;
-    nearcast::sources::EmbeddedAxentSource hotplugSource(hostOptions);
+    hotplugOptions.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-hotplug-teardown-" +
+          std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+    std::error_code hotplugStoreError;
+    std::filesystem::remove(
+        hotplugOptions.selectedDeviceEndpointPath, hotplugStoreError);
+    // Use an authoritative, stateful discovery fixture. The hotplug message
+    // identifies a VID/PID interface, while refresh_devices() determines
+    // whether the selected inventory endpoint is actually present.
+    nearcast::sources::EmbeddedAxentSource hotplugSource(
+        makeHotplugAttributionHostOptions(hotplugState));
     hotplugSource.DisableMediaCoreForTest();
     hotplugSource.SetSourceCoordinator(&hotplugCoordinator);
     hotplugCoordinator.RegisterSource(CastSource::Hid,
@@ -3380,12 +3392,14 @@ int main()
     if (hotplugActiveStatus.at("session").at("activeStreams") != 2) {
         return fail("hotplug teardown precondition should expose two active product streams");
     }
+    hotplugState->deviceAPresent.store(false, std::memory_order_relaxed);
     if (!sendHotplugRemoval(hotplugOptions.vid, hotplugOptions.pid, 1000ms)) {
         return fail("hotplug teardown should find the listener and deliver a removal message");
     }
     // Queue an arrival before the media loop has completed removal cleanup.
     // The latest expected-presence epoch must survive cleanup and schedule a
     // single reconnect instead of dropping this arrival.
+    hotplugState->deviceAPresent.store(true, std::memory_order_relaxed);
     if (!sendHotplugArrival(hotplugOptions.vid, hotplugOptions.pid, 1000ms)) {
         return fail("hotplug arrival before cleanup should be retained");
     }
@@ -3417,6 +3431,8 @@ int main()
         return fail("arrival-before-cleanup should schedule one reconnect after the settle window");
     }
     hotplugSource.Shutdown();
+    std::filesystem::remove(
+        hotplugOptions.selectedDeviceEndpointPath, hotplugStoreError);
 
     CastSourceCoordinator interleavedCoordinator;
     interleavedCoordinator.SetPrivacyMode(CastPrivacyMode::Product);

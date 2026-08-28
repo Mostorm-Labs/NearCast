@@ -1858,15 +1858,6 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             publishAirPlayOverlay();
         }
 
-        // Product cast routes are addressed to the provisioned installation
-        // Endpoint even when HID is unavailable (for example AirPlay-only
-        // mode or source=all with a failed HID startup). Keep this identity
-        // plumbing independent from the optional HID source callbacks below.
-        const std::string installationSourceEndpoint =
-            options.installationIdentity.sourceEndpointId;
-        services.installationSourceEndpoint =
-            [installationSourceEndpoint]() { return installationSourceEndpoint; };
-
         auto activeSource = [this]() {
             return sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
         };
@@ -1921,6 +1912,14 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         };
 
         nearcast::control::ControlPlaneServices services;
+        // Product cast routes are addressed to the provisioned installation
+        // Endpoint even when HID is unavailable (for example AirPlay-only
+        // mode or source=all with a failed HID startup). Keep this identity
+        // plumbing independent from the optional HID source callbacks below.
+        const std::string installationSourceEndpoint =
+            options.installationIdentity.sourceEndpointId;
+        services.installationSourceEndpoint =
+            [installationSourceEndpoint]() { return installationSourceEndpoint; };
         services.getStatus = [this, activeSource, fallbackSource, snapshotForSource, backendForSource, flowForSource](const nlohmann::json& params) {
             const bool includeSensitive = params.value("includeSensitive", false);
             const CastSource selected = fallbackSource();

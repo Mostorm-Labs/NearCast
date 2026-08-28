@@ -341,33 +341,38 @@ int main()
             return binding.route.name == "cast.requestKeyFrame";
         }));
 
-    // Product cast handlers reject a routed destination unless it is exactly
-    // the persistent NearCast installation Endpoint.
-    nearcast::control::ControlPlaneServices isolatedServices;
-    isolatedServices.installationSourceEndpoint = []() {
+    // Product cast handlers must retain installation Endpoint routing even
+    // when no HID source exists.  A destination equal to the provisioned
+    // Endpoint is accepted; every other non-empty destination is rejected.
+    nearcast::control::ControlPlaneServices noHidServices;
+    noHidServices.installationSourceEndpoint = []() {
         return std::string("installation/source-endpoint");
     };
-    int isolatedCalls = 0;
-    isolatedServices.getStatus = [&](const nlohmann::json&) {
-        ++isolatedCalls;
+    int noHidCalls = 0;
+    noHidServices.getStatus = [&](const nlohmann::json&) {
+        ++noHidCalls;
         return nearcast::control::ControlPlaneResult{
             ControlStatus::success(), nlohmann::json{{"ok", true}}};
     };
-    auto isolatedBindings =
-        nearcast::control::BuildControlPlaneMethodBindings(std::move(isolatedServices));
-    auto wrongDestination = isolatedBindings.front().handler(axent::control::ControlRequest{
+    auto noHidBindings =
+        nearcast::control::BuildControlPlaneMethodBindings(std::move(noHidServices));
+    auto wrongDestination = noHidBindings.front().handler(axent::control::ControlRequest{
         1, "cast.getSession", nlohmann::json::object(), "client/a", "other/destination"});
     assert(wrongDestination.status == ControlStatus::invalid_argument());
-    assert(isolatedCalls == 0);
+    assert(noHidCalls == 0);
     const auto statusBinding = std::find_if(
-        isolatedBindings.begin(), isolatedBindings.end(), [](const auto& binding) {
+        noHidBindings.begin(), noHidBindings.end(), [](const auto& binding) {
             return binding.route.name == "cast.getStatus";
         });
-    assert(statusBinding != isolatedBindings.end());
+    assert(statusBinding != noHidBindings.end());
     const auto correctDestination = statusBinding->handler(axent::control::ControlRequest{
         2, "cast.getStatus", nlohmann::json::object(), "client/a", "installation/source-endpoint"});
     assert(correctDestination.status == ControlStatus::success());
-    assert(isolatedCalls == 1);
+    assert(noHidCalls == 1);
+    const auto wrongStatusDestination = statusBinding->handler(axent::control::ControlRequest{
+        3, "cast.getStatus", nlohmann::json::object(), "client/a", "other/destination"});
+    assert(wrongStatusDestination.status == ControlStatus::invalid_argument());
+    assert(noHidCalls == 1);
 
     auto endpointBindings =
         nearcast::control::BuildControlPlaneEndpointBindings({});

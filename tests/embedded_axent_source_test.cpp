@@ -1105,6 +1105,74 @@ int main()
         hotplugAttributionOptions.selectedDeviceEndpointPath,
         hotplugAttributionStoreError);
 
+    // Explicit selection must hand off the product lease/media owner even
+    // when both stable devices remain online.  This is intentionally a direct
+    // API call: no synthetic hotplug event may be required to move A -> B.
+    auto directSelectionState = std::make_shared<StableEndpointAdapterState>();
+    nearcast::sources::EmbeddedAxentSource directSelectionSource(
+        makeStableEndpointHostOptions(directSelectionState));
+    directSelectionSource.DisableMediaCoreForTest();
+    HidAppOptions directSelectionOptions = options;
+    directSelectionOptions.vid = 0xbeef;
+    directSelectionOptions.pid = 0xcafe;
+    directSelectionOptions.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-direct-selection-" +
+          std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+    std::error_code directSelectionStoreError;
+    std::filesystem::remove(
+        directSelectionOptions.selectedDeviceEndpointPath,
+        directSelectionStoreError);
+    if (FAILED(directSelectionSource.Initialize(directSelectionOptions))) {
+        return fail("direct selection source should initialize");
+    }
+    const auto directInitialInventory = directSelectionSource.DeviceInventorySnapshot();
+    const auto directInitialA = findInventoryContext(
+        directInitialInventory, "endpoint/device-a");
+    const auto directInitialB = findInventoryContext(
+        directInitialInventory, "endpoint/device-b");
+    if (directInitialA == nullptr || directInitialB == nullptr ||
+        !directInitialA->lease_active || directInitialA->session_id.empty() ||
+        directInitialB->lease_active) {
+        directSelectionSource.Shutdown();
+        return fail("direct selection setup should own stable A only");
+    }
+    const auto directBHistory = directInitialB->diagnostics.history.size();
+    const auto directResult =
+        directSelectionSource.SelectDeviceByInventoryKey("endpoint/device-b");
+    if (!directResult.selected) {
+        directSelectionSource.Shutdown();
+        return fail("direct A-to-B selection should be accepted");
+    }
+    const bool directHandoff = waitForInventoryContext(
+        directSelectionSource,
+        "endpoint/device-b",
+        [](const auto& context) {
+            return context.lease_active && context.media_active &&
+                !context.session_id.empty() && context.owner_identity == context.key;
+        },
+        5000ms);
+    const auto directFinalInventory = directSelectionSource.DeviceInventorySnapshot();
+    const auto directFinalA = findInventoryContext(
+        directFinalInventory, "endpoint/device-a");
+    const auto directFinalB = findInventoryContext(
+        directFinalInventory, "endpoint/device-b");
+    const auto directFinalStatus = directSelectionSource.StatusSnapshot(false);
+    if (!directHandoff || directFinalA == nullptr || directFinalB == nullptr ||
+        directFinalA->lease_active || directFinalA->media_active ||
+        directFinalA->media_streams != 0 || !directFinalA->session_id.empty() ||
+        directFinalB->media_streams != 0 || directFinalB->session_id.empty() ||
+        directFinalStatus.at("session").value("inventoryKey", std::string{}) !=
+            "endpoint/device-b" ||
+        directFinalB->diagnostics.history.size() < directBHistory) {
+        directSelectionSource.Shutdown();
+        return fail("direct selection must clear A and activate B without erasing B history");
+    }
+    directSelectionSource.Shutdown();
+    std::filesystem::remove(
+        directSelectionOptions.selectedDeviceEndpointPath,
+        directSelectionStoreError);
+
     auto legacyHotplugState = std::make_shared<HotplugAttributionAdapterState>();
     legacyHotplugState->legacyIdentity = true;
     nearcast::sources::EmbeddedAxentSource legacyHotplugSource(
@@ -1179,6 +1247,30 @@ int main()
     if (!selectionRaceSource.SelectDeviceByInventoryKey("endpoint/device-a").selected) {
         return fail("selection-race setup should restore A before reconnect");
     }
+    if (!waitForInventoryContext(
+            selectionRaceSource,
+            "endpoint/device-a",
+            [](const auto& context) {
+                return context.lease_active && context.media_active &&
+                    !context.session_id.empty();
+            },
+            5000ms) ||
+        selectionRaceSource.StatusSnapshot(false).at("deviceInventory").value(
+            "selectionPending", true)) {
+        selectionRaceSource.Shutdown();
+        return fail("selection-race setup should settle the explicit A handoff");
+    }
+    const auto raceBaselineInventory = selectionRaceSource.DeviceInventorySnapshot();
+    const auto raceBaselineA = findInventoryContext(
+        raceBaselineInventory, "endpoint/device-a");
+    const auto raceBaselineB = findInventoryContext(
+        raceBaselineInventory, "endpoint/device-b");
+    if (raceBaselineA == nullptr || raceBaselineB == nullptr) {
+        selectionRaceSource.Shutdown();
+        return fail("selection-race setup should retain both device contexts");
+    }
+    const auto raceBaselineAStale = raceBaselineA->diagnostics.stale_lease_rejections;
+    const auto raceBaselineBReconnects = raceBaselineB->diagnostics.reconnect_successes;
     selectionRaceSource.ArmLeaseAcquireBarrierForTest();
     if (!sendHotplugRemoval(
             selectionRaceOptions.vid, selectionRaceOptions.pid, 1000ms) ||
@@ -1223,9 +1315,9 @@ int main()
         });
     if (!installedB || deviceAContext == raceInventory.end() ||
         deviceBContext == raceInventory.end() ||
-        deviceAContext->diagnostics.stale_lease_rejections != 1 ||
+        deviceAContext->diagnostics.stale_lease_rejections != raceBaselineAStale + 1 ||
         deviceBContext->diagnostics.stale_lease_rejections != 0 ||
-        deviceBContext->diagnostics.reconnect_successes != 1) {
+        deviceBContext->diagnostics.reconnect_successes != raceBaselineBReconnects + 1) {
         selectionRaceSource.Shutdown();
         return fail("stale A lease must be rejected and retried under selected B diagnostics");
     }
@@ -1428,9 +1520,9 @@ int main()
             }
             // Refresh the target while the old selection is still in force,
             // then wait for authoritative online evidence before selecting it.
-            // Selection itself only changes inventory state; a later arrival
-            // drives the selected reconnect (and is idempotent if the refresh
-            // already scheduled one).
+            // Explicit selection schedules the lifecycle handoff on the media
+            // worker; the extra arrival is harmless and keeps this helper
+            // compatible with the hotplug-driven path.
             if (!sendHotplugArrival(endpointOptions.vid,
                                     endpointOptions.pid,
                                     1000ms,
@@ -1594,11 +1686,9 @@ int main()
         }
 
         // Return to A and open a fresh stream before capturing an automatic
-        // old-A request.  While its endpoint dispatch is held, change only
-        // inventory selection: SelectDeviceByInventoryKey is synchronous and
-        // does not require the MediaLoop/hotplug window.  Sending a hotplug
-        // event here would synchronously call that same blocked window and
-        // deadlock.
+        // old-A request. While its endpoint dispatch is held, invoke the
+        // synchronous selection API; the lifecycle handoff itself remains on
+        // the MediaLoop and therefore does not deadlock on the dispatch gate.
         if (!switchSelection("endpoint/device-b",
                              L"stable-endpoint-b-return",
                              "endpoint/device-a",
@@ -1617,9 +1707,9 @@ int main()
             endpointSource.Shutdown();
             return fail("automatic old-A setup should reacquire A and open video");
         }
-        // Keep B online but unselected so the barrier-held selection change is
-        // a pure inventory operation; no hotplug message is sent while the
-        // MediaLoop is stopped at the dispatch barrier.
+        // Keep B online but unselected until the barrier-held selection change;
+        // no hotplug message is sent while the MediaLoop is stopped at the
+        // dispatch barrier.
         endpointState->deviceBPresent.store(true, std::memory_order_relaxed);
         if (!sendHotplugArrival(endpointOptions.vid,
                                 endpointOptions.pid,

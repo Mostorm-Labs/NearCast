@@ -1774,12 +1774,39 @@ DeviceSelectionResult EmbeddedAxentSource::SelectDeviceByInventoryKey(
 {
     StatusChangedCallback callback;
     DeviceSelectionResult result;
+    bool handoffRequested = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        const std::string previousLeaseOwner = leaseInventoryKey_;
         result = deviceInventory_.Select(key);
         if (result.selected) {
             callback = statusChanged_;
+            // Selection is a product lifecycle boundary, not just an
+            // inventory projection.  Ask the existing media worker to tear
+            // down the old selected owner and reacquire the newly selected
+            // online target.  Keep all host/lease operations off this caller
+            // (which may be the ControlPlane endpoint worker) to avoid lock
+            // inversion and preserve the single renderer path.
+            if (initialized_ && !stopping_ && result.key != previousLeaseOwner) {
+                hotplugReconnectRequested_ = false;
+                hotplugReconnectReason_.clear();
+                hotplugReconnectEpoch_ = 0;
+                nextHotplugReconnectAttempt_ = {};
+                hotplugExpectedPresent_ = true;
+                ++hotplugEventEpoch_;
+                if (LeaseAcquired(lease_)) {
+                    hotplugWaitingForArrival_ = false;
+                    RequestHotplugDisconnectLocked("explicit-selection");
+                } else {
+                    hotplugWaitingForArrival_ = true;
+                    RequestHotplugReconnectLocked("explicit-selection");
+                }
+                handoffRequested = true;
+            }
         }
+    }
+    if (handoffRequested) {
+        cv_.notify_all();
     }
     NotifyStatusChanged(std::move(callback));
     return result;

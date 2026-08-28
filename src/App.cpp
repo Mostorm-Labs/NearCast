@@ -1858,6 +1858,15 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             publishAirPlayOverlay();
         }
 
+        // Product cast routes are addressed to the provisioned installation
+        // Endpoint even when HID is unavailable (for example AirPlay-only
+        // mode or source=all with a failed HID startup). Keep this identity
+        // plumbing independent from the optional HID source callbacks below.
+        const std::string installationSourceEndpoint =
+            options.installationIdentity.sourceEndpointId;
+        services.installationSourceEndpoint =
+            [installationSourceEndpoint]() { return installationSourceEndpoint; };
+
         auto activeSource = [this]() {
             return sourceCoordinator_ ? sourceCoordinator_->ActiveSource() : CastSource::None;
         };
@@ -2285,9 +2294,6 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         if (hidSource_) {
             if (auto* embedded = dynamic_cast<nearcast::sources::EmbeddedAxentSource*>(hidSource_.get());
                 embedded != nullptr) {
-                services.installationSourceEndpoint = [embedded]() {
-                    return embedded->ControlSourceEndpoint();
-                };
                 services.resolveEndpoint = [embedded](std::string_view endpoint) {
                     return embedded->ResolveControlEndpoint(endpoint);
                 };

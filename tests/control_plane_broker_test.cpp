@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "control/ControlPlane.h"
+#include "axent/host/axent_host.hpp"
 
 namespace {
 
@@ -259,6 +260,18 @@ int main()
             },
         };
     };
+    services.getDevices = [](const nlohmann::json&) {
+        return nearcast::control::ControlPlaneResult{
+            ControlStatus::success(),
+            {{"selectedKey", "endpoint/device-a"},
+             {"devices", nlohmann::json::array({{{"key", "endpoint/device-a"}}})}}};
+    };
+    services.selectDevice = [](const nlohmann::json& params) {
+        return nearcast::control::ControlPlaneResult{
+            params.value("inventoryKey", "") == "endpoint/device-b"
+                ? ControlStatus::success() : ControlStatus::not_found(),
+            {{"selected", params.value("inventoryKey", "") == "endpoint/device-b"}}};
+    };
 
     auto bindings = nearcast::control::BuildControlPlaneMethodBindings(std::move(services));
     assert(bindings.size() == nearcast::control::kControlPlaneMethodRoutes.size());
@@ -321,6 +334,38 @@ int main()
     assert(endpointBindings[1].route.name == "video.requestKeyFrame");
     assert(!endpointBindings[0].route.protocolId.has_value());
     assert(!endpointBindings[1].route.protocolId.has_value());
+
+    nearcast::control::ControlPlaneServices endpointServices;
+    endpointServices.installationSourceEndpoint = []() {
+        return std::string("installation/source");
+    };
+    endpointServices.selectedEndpoint = []() {
+        return std::optional<std::string>("endpoint/mock-primary");
+    };
+    endpointServices.resolveEndpoint = [](std::string_view endpoint) {
+        return endpoint == "endpoint/mock-primary"
+            ? std::optional<std::string>(std::string(endpoint))
+            : std::nullopt;
+    };
+    axent::AxentHost host;
+    assert(host.start());
+    endpointServices.axentHost = [&host]() { return &host; };
+    auto realEndpointBindings =
+        nearcast::control::BuildControlPlaneEndpointBindings(endpointServices);
+    const auto infoBinding = std::find_if(realEndpointBindings.begin(), realEndpointBindings.end(),
+        [](const auto& binding) { return binding.route.name == "device.getInfo"; });
+    assert(infoBinding != realEndpointBindings.end());
+    auto operation = infoBinding->handler(axent::control::ControlRequest{
+        7, "device.getInfo", nlohmann::json::object(), "", ""});
+    assert(operation != nullptr);
+    const auto operationResult = operation->wait();
+    assert(operationResult.status == axent::ControlStatus::NotFound ||
+           operationResult.status == axent::ControlStatus::NotSupported);
+    auto rejected = infoBinding->handler(axent::control::ControlRequest{
+        8, "device.getInfo", nlohmann::json::object(), "client/a", "endpoint/unknown"});
+    assert(rejected != nullptr);
+    assert(rejected->wait().status == axent::ControlStatus::Unavailable);
+    host.stop();
 
     auto status = Dispatch(bindings, nearcast::control::kCastGetStatus, "cast.getStatus", R"({})");
     assert(status.status == ControlStatus::success());
@@ -464,6 +509,15 @@ int main()
     assert(Body(videoParams).at("state") == "pending");
     assert(Body(videoParams).at("reconfigureId") == "vr-1");
     assert(Body(videoParams).at("sourceVideo").at("desiredFrameRate") == 15);
+
+    const auto devices = Dispatch(bindings, nearcast::control::kCastGetDevices,
+                                   "cast.getDevices", R"({})");
+    assert(devices.status == ControlStatus::success());
+    assert(Body(devices).at("selectedKey") == "endpoint/device-a");
+    const auto selected = Dispatch(bindings, nearcast::control::kCastSelectDevice,
+                                   "cast.selectDevice", R"({"inventoryKey":"endpoint/device-b"})");
+    assert(selected.status == ControlStatus::success());
+    assert(Body(selected).at("selected") == true);
 
     assert(statusCalls == 2);
     assert(sessionCalls == 1);

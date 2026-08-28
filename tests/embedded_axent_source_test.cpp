@@ -3421,10 +3421,10 @@ int main()
     const auto hotplugTerminalStatus = hotplugSource.StatusSnapshot(false);
     if (hotplugTerminalStatus.at("session").at("activeStreams") != 0 ||
         hotplugTerminalStatus.at("backend").at("connected") != false ||
-        hotplugTerminalStatus.at("backend").at("hostRunning") != false ||
+        hotplugTerminalStatus.at("backend").at("hostRunning") != true ||
         hotplugTerminalStatus.at("window").at("hasWindow") != false ||
         hotplugTerminalStatus.at("window").at("visible") != false) {
-        return fail("hotplug teardown should release the session and expose a closed product window");
+        return fail("hotplug teardown should release the session and expose a closed product window while the host remains running");
     }
     if (!waitForFlowCounter(hotplugSource, "hidReconnects", 1, 3000ms) ||
         hotplugSource.FlowControlState().at("mediaLease") != true) {

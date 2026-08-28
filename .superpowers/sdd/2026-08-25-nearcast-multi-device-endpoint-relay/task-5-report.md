@@ -1,0 +1,39 @@
+# Task 5 implementation report
+
+Status: DONE_WITH_CONCERNS
+
+## Files changed
+
+- `src/control/ControlPlane.h`
+- `src/control/ControlPlane.cpp`
+- `src/App.cpp`
+- `src/sources/EmbeddedAxentSource.h`
+- `src/sources/EmbeddedAxentSource.cpp`
+- `tests/control_plane_broker_test.cpp`
+
+## RED
+
+- `cmake -S . -B /tmp/nearcast-build-task5 -DNEARCAST_BUILD_TESTS=ON` — expected platform limitation: configuration failed because macOS has no Windows RC compiler (`No CMAKE_RC_COMPILER could be found`).
+- The new broker assertions were added before implementation; the expected pre-change failures were missing `cast.getDevices`/`cast.selectDevice`, endpoint bindings, and destination validation.
+
+## GREEN/refactor
+
+- `c++ -std=c++17 -I/tmp/fakewin -Isrc -Ithird_party/axent/include -Ithird_party/axent/third_party/axtp-cpp-runtime/include -Ithird_party/axent/third_party/axtp-cpp-runtime/third_party/json/include -fsyntax-only tests/control_plane_broker_test.cpp` — passed (syntax-only; a temporary Windows type stub was required on macOS).
+- `git diff --check` — passed.
+- `RC=/usr/bin/true cmake -S . -B /tmp/nearcast-build-task5b -DNEARCAST_BUILD_TESTS=ON` — expected Windows-only limitation; project intentionally rejects non-Windows hosts.
+
+## Boundary/diff checks
+
+No NearCast production file includes cpp-runtime headers or generated IDs. Standard endpoint routes resolve by public Axent route name with `protocol_id = std::nullopt`; only the two explicitly private product routes use private IDs. `git diff --check` passed. PowerShell boundary scan was unavailable because `pwsh` is not installed on macOS.
+
+## Commits
+
+- `bed2d89221f356f74da2548eb39db60bad3089ee` — `nearcast: wire native AXTP endpoint relay`
+
+## Self-review
+
+ControlPlane now validates `m.dst` for every synchronous `cast.*` route, registers `device.getInfo` and `video.requestKeyFrame` as deferred endpoint handlers, and returns `AxentHost::call_endpoint()` operations without waiting. Metadata-free requests use the persistent installation source and selected eligible endpoint; routed requests preserve source metadata and fail closed for unknown/offline/ineligible/ambiguous destinations. Product inventory/select callbacks expose existing EmbeddedAxentSource inventory state. App shutdown already stops ControlPlane before the embedded source, and stopped hosts return completed unavailable operations safely.
+
+## Concerns/limitations
+
+Windows-native ControlPlane and WebSocket targets could not run on macOS. Full runtime routing, response reversal, and cross-client deferred correlation therefore require Windows CI validation.

@@ -156,6 +156,14 @@ Json Request(std::string sid, std::uint32_t id, const char* method, Json params)
     };
 }
 
+Json RoutedRequest(std::string sid, std::uint32_t id, const char* method,
+                   Json params, std::string src, std::string dst)
+{
+    auto request = Request(std::move(sid), id, method, std::move(params));
+    request["m"] = {{"src", std::move(src)}, {"dst", std::move(dst)}};
+    return request;
+}
+
 Json ExpectedError(
     std::string sid,
     std::uint32_t id,
@@ -257,6 +265,9 @@ nearcast::control::ControlPlaneServices MakeServices(
     std::atomic<int>& videoParamsPhase)
 {
     nearcast::control::ControlPlaneServices services;
+    services.installationSourceEndpoint = []() {
+        return std::string("installation/source");
+    };
     services.getStatus = [&statusCalls, &workerTrace, &videoParamsPhase](const Json& params) {
         ++statusCalls;
         Require(params.contains("includeSensitive") && params.at("includeSensitive").is_boolean(),
@@ -427,6 +438,21 @@ int main()
                     "INVALID_ARGUMENT"),
                 "Handler error");
 
+            first.Send(RoutedRequest(firstSid, 1006, "cast.getStatus", Json::object(),
+                                     "client/a", "wrong/local-destination"));
+            const Json wrongLocalDestination = first.TakeMessage("wrong local cast destination");
+            Require(wrongLocalDestination.at("d").at("status").at("code") ==
+                        nearcast::control::ControlStatus::invalid_argument().code,
+                    "cast handler accepted a non-local destination");
+
+            first.Send(RoutedRequest(firstSid, 1007, "cast.getStatus", Json::object(),
+                                     "client/a", "installation/source"));
+            const Json reversed = first.TakeMessage("reversed cast response");
+            Require(reversed.contains("m"), "routed response omitted endpoint metadata");
+            Require(reversed.at("m").at("src") == "installation/source" &&
+                        reversed.at("m").at("dst") == "client/a",
+                    "routed response did not reverse endpoint metadata");
+
             first.Send(Request(
                 firstSid,
                 1003,
@@ -557,7 +583,7 @@ int main()
         Require(reconnectedResponse.at("d").at("status") == Json({{"ok", true}, {"code", 0}}),
                 "Reconnect response status changed");
 
-        Require(statusCalls.load() == 6, "Unexpected getStatus handler call count");
+        Require(statusCalls.load() == 7, "Unexpected getStatus handler call count");
         Require(renameCalls.load() == 2, "Unexpected setAirPlayName handler call count");
         Require(videoParamsCalls.load() == 1, "Unexpected setVideoStreamParams handler call count");
 

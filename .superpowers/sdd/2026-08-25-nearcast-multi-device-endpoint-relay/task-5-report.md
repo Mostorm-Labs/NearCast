@@ -37,3 +37,11 @@ ControlPlane now validates `m.dst` for every synchronous `cast.*` route, registe
 ## Concerns/limitations
 
 Windows-native ControlPlane and WebSocket targets could not run on macOS. Full runtime routing, response reversal, and cross-client deferred correlation therefore require Windows CI validation.
+
+## Round 1 fix report
+
+Added deterministic broker coverage using a real public `AxentHost` with its mock adapter, including metadata-free endpoint dispatch, unknown-destination fail-closed behavior, and product inventory/select route calls. Extended the WebSocket characterization with native AXTP `m.src`/`m.dst` requests, wrong local cast destination rejection, and response metadata reversal assertions.
+
+- `c++ -std=c++17 -I/tmp/fakewin -Isrc -Ithird_party/axent/include -Ithird_party/axent/third_party/axtp-cpp-runtime/include -Ithird_party/axent/third_party/axtp-cpp-runtime/third_party/json/include -fsyntax-only tests/control_plane_broker_test.cpp` — passed.
+- `git diff --check` — passed.
+- Windows CMake/CTest and live WebSocket execution remain unavailable on macOS (RC compiler and Windows-only project guard); `pwsh` boundary scan is also unavailable.

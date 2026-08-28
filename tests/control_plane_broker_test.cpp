@@ -10,6 +10,8 @@
 
 #include "control/ControlPlane.h"
 #include "axent/host/axent_host.hpp"
+#include "axent/core/adapter.hpp"
+#include "core/control_operation_internal.hpp"
 
 namespace {
 
@@ -39,6 +41,46 @@ nlohmann::json Body(const nearcast::control::ControlPlaneResult& result)
 {
     return result.body.is_null() ? nlohmann::json::object() : result.body;
 }
+
+struct BrokerAdapterState {
+    std::vector<axent::AdapterControlRequest> requests;
+    std::shared_ptr<axent::ControlOperationSource> pending;
+};
+
+class BrokerEndpointAdapter final : public axent::Adapter {
+public:
+    explicit BrokerEndpointAdapter(std::shared_ptr<BrokerAdapterState> state)
+        : state_(std::move(state)) {}
+    axent::AdapterMetadata metadata() const override { return {"axtp", "broker-test", true, ""}; }
+    std::vector<axent::Capability> capabilities() const override { return {}; }
+    std::vector<axent::DeviceSnapshot> discover() override {
+        auto make = [](const char* id, const char* endpoint) {
+            axent::DeviceSnapshot d;
+            d.id = id; d.adapter = "axtp"; d.endpoint_id = endpoint;
+            d.endpoint_delivery_mode = axent::EndpointDeliveryMode::NativeRelay;
+            d.connection.online = true; return d;
+        };
+        return {make("device-a", "endpoint/device-a"), make("device-b", "endpoint/device-b")};
+    }
+    axent::ControlResult call(const std::string&, const std::string&, const nlohmann::json&) override {
+        return {axent::ControlStatus::Ok, nlohmann::json::object()};
+    }
+    axent::ControlOperationPtr call_async(const std::string&, const std::string&, const nlohmann::json&, axent::ControlCallOptions = {}) override {
+        return axent::make_completed_control_operation({axent::ControlStatus::Ok, nlohmann::json::object()});
+    }
+    axent::ControlOperationPtr call_async(const axent::AdapterControlRequest& request, axent::ControlCallOptions = {}) override {
+        auto source = std::make_shared<axent::ControlOperationSource>();
+        state_->requests.push_back(request);
+        if (state_->pending == nullptr) state_->pending = source;
+        else source->complete({axent::ControlStatus::Ok, {{"accepted", true}}});
+        return source->operation();
+    }
+    axent::ControlResult start_firmware_update(const std::string&, const std::string&) override {
+        return {axent::ControlStatus::Unavailable, nlohmann::json::object()};
+    }
+private:
+    std::shared_ptr<BrokerAdapterState> state_;
+};
 
 } // namespace
 
@@ -347,8 +389,15 @@ int main()
             ? std::optional<std::string>(std::string(endpoint))
             : std::nullopt;
     };
+    auto brokerState = std::make_shared<BrokerAdapterState>();
     axent::AxentHost host;
-    assert(host.start());
+    axent::AxentHostOptions brokerOptions;
+    brokerOptions.enable_mock_adapter = false;
+    brokerOptions.enable_axtp_adapter = true;
+    brokerOptions.axtp_adapter_factory = [brokerState](axent::AxtpAdapterConfig) {
+        return std::make_unique<BrokerEndpointAdapter>(brokerState);
+    };
+    assert(host.start(brokerOptions));
     endpointServices.axentHost = [&host]() { return &host; };
     auto realEndpointBindings =
         nearcast::control::BuildControlPlaneEndpointBindings(endpointServices);
@@ -358,9 +407,15 @@ int main()
     auto operation = infoBinding->handler(axent::control::ControlRequest{
         7, "device.getInfo", nlohmann::json::object(), "", ""});
     assert(operation != nullptr);
+    assert(brokerState->pending != nullptr);
+    assert(brokerState->pending->complete({axent::ControlStatus::Ok, {{"deviceId", "device-a"}}}));
     const auto operationResult = operation->wait();
-    assert(operationResult.status == axent::ControlStatus::NotFound ||
-           operationResult.status == axent::ControlStatus::NotSupported);
+    assert(operationResult.status == axent::ControlStatus::Ok);
+    assert(brokerState->requests.size() == 1);
+    assert(brokerState->requests.front().device_id == "device-a");
+    assert(brokerState->requests.front().source_endpoint_id == "installation/source");
+    assert(brokerState->requests.front().destination_endpoint_id == "endpoint/device-a");
+    assert(brokerState->requests.front().method == "device.getInfo");
     auto rejected = infoBinding->handler(axent::control::ControlRequest{
         8, "device.getInfo", nlohmann::json::object(), "client/a", "endpoint/unknown"});
     assert(rejected != nullptr);

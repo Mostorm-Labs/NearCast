@@ -50,6 +50,7 @@ public:
     void ArmLeaseAcquireBarrierForTest();
     bool WaitForLeaseAcquireBarrierForTest(std::chrono::milliseconds timeout);
     void ReleaseLeaseAcquireBarrierForTest();
+    bool WaitForShutdownCommitForTest(std::chrono::milliseconds timeout);
     void ArmControlDispatchBarrierForTest();
     bool WaitForControlDispatchBarrierForTest(std::chrono::milliseconds timeout);
     void ReleaseControlDispatchBarrierForTest();
@@ -352,6 +353,9 @@ private:
     bool leaseAcquireBarrierArmedForTest_ = false;
     bool leaseAcquireBarrierReachedForTest_ = false;
     bool leaseAcquireBarrierReleasedForTest_ = false;
+    // Set only as an observable test acknowledgement after Shutdown commits
+    // stopping and clears the reconnect owner projection.
+    bool shutdownCommitReachedForTest_ = false;
     bool controlDispatchBarrierArmedForTest_ = false;
     bool controlDispatchBarrierReachedForTest_ = false;
     bool controlDispatchBarrierReleasedForTest_ = false;

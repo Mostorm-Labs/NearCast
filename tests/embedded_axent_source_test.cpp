@@ -416,6 +416,7 @@ struct AsyncKeyFrameAdapterState {
     std::condition_variable cv;
     std::vector<nlohmann::json> calls;
     std::vector<std::shared_ptr<axent::ControlOperationSource>> sources;
+    std::atomic<bool> present{true};
     bool blockFirstReturn = false;
     bool firstCallEntered = false;
     bool releaseFirstReturn = false;
@@ -472,6 +473,9 @@ public:
 
     std::vector<axent::DeviceSnapshot> discover() override
     {
+        if (!state_->present.load(std::memory_order_relaxed)) {
+            return {};
+        }
         axent::DeviceSnapshot device;
         device.id = "fake-axtp-device";
         device.adapter = "axtp";
@@ -3925,8 +3929,12 @@ int main()
             return fail("logical stream replacement must retain automatic key-frame session latches");
         }
 
-        if (!sendHotplugRemoval(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
-            !sendHotplugArrival(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
+        sessionState->present.store(false, std::memory_order_relaxed);
+        if (!sendHotplugRemoval(sessionOptions.vid, sessionOptions.pid, 1000ms)) {
+            return fail("physical session recovery should remove the device from authoritative discovery");
+        }
+        sessionState->present.store(true, std::memory_order_relaxed);
+        if (!sendHotplugArrival(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
             !waitForFlowCounter(sessionSource, "hidReconnects", 1, 3000ms) ||
             sessionSource.FlowControlState().at("mediaLease") != true ||
             !openAsyncKeyFrameVideoStream(sessionSource, 0x1001, 43)) {

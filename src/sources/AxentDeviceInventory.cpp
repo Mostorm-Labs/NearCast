@@ -173,6 +173,7 @@ void AxentDeviceInventory::Reconcile(
         context.snapshot.connection.online = context.online;
         ++context.diagnostics.refresh_count;
         if (!wasOnline && context.online) {
+            context.online_generation = ++online_sequence_;
             ++context.diagnostics.online_transitions;
             RecordEvent(context.key, DeviceDiagnosticEvent::Arrival,
                         inserted ? "inventory-arrival" : "inventory-online");
@@ -410,6 +411,44 @@ const DeviceContext* AxentDeviceInventory::Find(std::string_view key) const
 {
     const auto position = contexts_.find(std::string(key));
     return position == contexts_.end() ? nullptr : &position->second;
+}
+
+std::uint64_t AxentDeviceInventory::generation() const noexcept
+{
+    return generation_;
+}
+
+std::uint64_t AxentDeviceInventory::online_transition_generation() const noexcept
+{
+    return online_sequence_;
+}
+
+std::optional<std::string> AxentDeviceInventory::NewestEligibleOnlineKey() const
+{
+    return NewestEligibleOnlineKeySince(0);
+}
+
+std::optional<std::string> AxentDeviceInventory::NewestEligibleOnlineKeySince(
+    std::uint64_t previousOnlineTransitionGeneration) const
+{
+    const DeviceContext* newest = nullptr;
+    for (const auto& [key, context] : contexts_) {
+        (void)key;
+        if (!context.online || !context.eligible || context.ambiguous ||
+            context.online_generation <= previousOnlineTransitionGeneration) {
+            continue;
+        }
+        if (newest == nullptr ||
+            context.online_generation > newest->online_generation ||
+            (context.online_generation == newest->online_generation &&
+             context.key > newest->key)) {
+            newest = &context;
+        }
+    }
+    if (newest == nullptr) {
+        return std::nullopt;
+    }
+    return newest->key;
 }
 
 std::string AxentDeviceInventory::selected_key() const

@@ -507,6 +507,52 @@ void TestJsonStringFieldPollingIsNullSafe()
            std::optional<std::string>{"endpoint/device-b"});
 }
 
+void TestNewestEligibleOnlineTransitionTracksHotplugRecency()
+{
+    ScopedTestDirectory root;
+    nearcast::sources::AxentDeviceInventory inventory(root.selection_file(), "axtp");
+    inventory.Reconcile({
+        MakeDevice("provider-a", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b", "axtp", "endpoint/device-b", false),
+        MakeDevice("unrelated", "mock", "endpoint/unrelated"),
+    });
+    const auto beforeBArrival = inventory.online_transition_generation();
+
+    inventory.Reconcile({
+        MakeDevice("provider-a", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b", "axtp", "endpoint/device-b"),
+        MakeDevice("unrelated", "mock", "endpoint/unrelated"),
+    });
+    assert(inventory.NewestEligibleOnlineKeySince(beforeBArrival) ==
+           std::optional<std::string>{"endpoint/device-b"});
+    assert(inventory.NewestEligibleOnlineKey() ==
+           std::optional<std::string>{"endpoint/device-b"});
+    const auto afterBArrival = inventory.online_transition_generation();
+
+    inventory.Reconcile({
+        MakeDevice("provider-a-new-path", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b-new-path", "axtp", "endpoint/device-b"),
+        MakeDevice("unrelated", "mock", "endpoint/unrelated"),
+    });
+    assert(!inventory.NewestEligibleOnlineKeySince(afterBArrival).has_value());
+
+    inventory.Reconcile({
+        MakeDevice("provider-a-new-path", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b-new-path", "axtp", "endpoint/device-b", false),
+        MakeDevice("unrelated", "mock", "endpoint/unrelated"),
+    });
+    assert(inventory.NewestEligibleOnlineKey() ==
+           std::optional<std::string>{"endpoint/device-a"});
+    const auto beforeBRearrival = inventory.online_transition_generation();
+    inventory.Reconcile({
+        MakeDevice("provider-a-new-path", "axtp", "endpoint/device-a"),
+        MakeDevice("provider-b-new-path", "axtp", "endpoint/device-b"),
+        MakeDevice("unrelated", "mock", "endpoint/unrelated"),
+    });
+    assert(inventory.NewestEligibleOnlineKeySince(beforeBRearrival) ==
+           std::optional<std::string>{"endpoint/device-b"});
+}
+
 } // namespace
 
 int main()
@@ -528,5 +574,6 @@ int main()
     TestAuthoritativeMultiDeviceTransitionsAreRecordedOncePerContext();
     TestTransportDeltasMutateOnlyTheAttributedContext();
     TestJsonStringFieldPollingIsNullSafe();
+    TestNewestEligibleOnlineTransitionTracksHotplugRecency();
     return 0;
 }

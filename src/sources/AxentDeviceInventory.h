@@ -71,6 +71,11 @@ struct DeviceContext {
     std::string owner_identity;
     std::string last_control_request;
     std::string last_control_result;
+    // Monotonic NearCast-local sequence assigned when this endpoint becomes
+    // online.  A provider path migration while already online does not
+    // change the sequence, so hotplug policy can distinguish a real arrival
+    // from a routine inventory refresh.
+    std::uint64_t online_generation = 0;
     DeviceContextDiagnostics diagnostics;
 };
 
@@ -121,6 +126,11 @@ public:
 
     const std::map<std::string, DeviceContext>& contexts() const noexcept;
     const DeviceContext* Find(std::string_view key) const;
+    std::uint64_t generation() const noexcept;
+    std::uint64_t online_transition_generation() const noexcept;
+    std::optional<std::string> NewestEligibleOnlineKey() const;
+    std::optional<std::string> NewestEligibleOnlineKeySince(
+        std::uint64_t previousOnlineTransitionGeneration) const;
     std::string selected_key() const;
     std::optional<axent::DeviceSnapshot> selected_snapshot() const;
     std::optional<axent::SessionAcquireRequest> MediaLeaseRequest(
@@ -153,6 +163,7 @@ private:
     std::string persistence_diagnostic_;
     bool reconciled_ = false;
     std::uint64_t generation_ = 0;
+    std::uint64_t online_sequence_ = 0;
 };
 
 } // namespace nearcast::sources

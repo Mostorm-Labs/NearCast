@@ -233,6 +233,7 @@ private:
     bool HandleHotplugRequests();
     void RequestHotplugDisconnectLocked(std::string_view reason);
     void RequestHotplugReconnectLocked(std::string_view reason);
+    bool HidCastActiveLocked() const;
     void CloseProductCastingSessionDispatchLocked(std::string_view reason, bool armLatch);
     void CleanupHotplugDisconnect(std::string reason);
     bool TryHotplugReconnect(std::string reason);
@@ -471,6 +472,7 @@ private:
     bool hotplugReconnectRequested_ = false;
     std::string hotplugReconnectReason_;
     std::string reconnectOwnerKey_;
+    std::optional<std::string> pendingHotplugSelectionKey_;
     std::chrono::steady_clock::time_point nextHotplugReconnectAttempt_;
     HWND hotplugWindow_ = nullptr;
     HDEVNOTIFY hotplugNotification_ = nullptr;

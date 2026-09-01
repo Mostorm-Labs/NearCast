@@ -1,10 +1,10 @@
 # nearcast 后续路线图
 
-最后更新：2026-07-18
+最后更新：2026-09-01
 
 本文档用于记录 `nearcast` 后续的主要研发规划。当前重点收敛为六条主线：
 
-1. 继续把 HID/AXTP 作为产品主路径做长稳、热插拔、崩溃回归和隐私抢占验证。
+1. 继续把 HID/AXTP 作为产品主路径做长稳、多 NA20 热插拔接管、崩溃回归和隐私抢占验证。
 2. AirPlay/UxPlay 已进入同进程最小可用阶段，下一步重点是 mDNS/DNSSD 发现可靠性、真机长稳、认证/音频/抢占回归。
 3. HID product UI 已先落地 UxPlay 风格原生 overlay；后续再把同一套状态模型、PIN 小窗和控制语义接到 AirPlay。
 4. 统一 WebSocket `ControlPlane` 已有 `cast.*` 初版，HID 的 `cast.setFlowPolicy` / realtime flow 已可用；后续补事件可靠性、确定性命令和跨 source FlowController 抽象。
@@ -20,7 +20,7 @@
 | P0-1 | AirPlay mDNS/DNSSD 发现可靠性 | 部分完成，当前最高阻断 | 已有 Bonjour service 检查、`dnssd.dll` 路径探测、AirPlay runtime 启动日志和 UxPlay DNSSD 日志转发；`AirPlayReceiverHost::StatusSnapshot()` 仍只有粗粒度 `discoverable=running`，没有 DNSSD advertising 状态、last callback、conflict、republish 计数和网络变化自愈。 | 实现 advertising 状态模型、DNSSD callback/错误观测、network/Bonjour 变化 debounce、自愈重发布，并接入 `cast.getBackendStatus` / `cast.backendChanged` / `cast.getStatus`。 | iOS/macOS 能稳定发现；断网/切网/睡眠恢复/Bonjour restart 后能受控恢复；服务名冲突能被日志和状态面解释。 |
 | P0-2 | ControlPlane 4A 状态面硬化 | 部分完成，基础可用 | `cast.getStatus`、`cast.subscribeEvents`、`cast.getPinCodeConfig`、`cast.getBackendStatus`、`cast.getFlowControlState` 已有；PIN/session/audio/window/backend/flow 有统一快照；feature-specific events 已替代旧聚合 `cast.statusChanged`，但 AirPlay DNSSD advertising 缺失，事件可靠性、节流、字段准确性和真机 smoke 仍需回归。 | 补 DNSSD/PIN/session/active source 事件覆盖，固化 JSON 示例和 runtime smoke，确认事件低频可靠。 | 外部软件不看日志也能判断 receiver、session、PIN、active source、AirPlay advertise 是否正常。 |
 | P0-3 | HID/AirPlay 隐私抢占回归 | 已实现待回归 | `CastSourceCoordinator` 已实现 product 新源抢占旧源、debug 不踢；AirPlay 只有 `cast.sessionStarted` 后才 `RequestActivate`，PIN 阶段不应抢占 HID。 | 真机交替投屏，覆盖 AirPlay PIN required、sessionStarted、HID 再来、AirPlay stop/reconnect。 | 任意时刻 product 只有一个 source 正在显示/拉流；被抢占 source 不残留后台投屏。 |
-| P0-4 | HID/AXTP product 长稳和性能回归 | 已实现待回归 | HID product lifecycle、lazy window、默认静音、NA20 热插拔、stop/close/sender disconnect 清理、product overlay、日志降噪已落地；HID realtime flow-control、`--hid-flow-mode`、`--hid-max-video-frames`、队列时延预算、catch-up、adaptive drain、WASAPI overflow 摘要和左上角 flow overlay 已实现。 | 跑 1080p25/30 长稳、NA20/NT10 1024 report size、拔插/断流/抢占；对比 `--hid-flow-mode conservative`、`realtime`、`off` 和 `--fps-cap 0/30/60`。 | `hidQueuedReports`、`queueLatencyMs`、`catchUps`、`coreDropQueue/Late`、`seqGaps`、`resyncs` 不持续增长；无窗口卡死、无后台残留、无日志风暴。 |
+| P0-4 | HID/AXTP product 长稳和性能回归 | 部分完成，热插拔接管已落地 | HID product lifecycle、lazy window、默认静音、NA20 热插拔、stop/close/sender disconnect 清理、product overlay、日志降噪已落地；多设备 Phase 1 已增加“空闲时最新在线设备接管、投屏期间延迟切换、结束信号后接管、选中设备离线兜底”，仍保持单租约/单解码渲染管道。 | 跑 1080p25/30 长稳、NA20/NT10 1024 report size、两台 NA20 交替插拔/投屏/结束；对比 `--hid-flow-mode conservative`、`realtime`、`off` 和 `--fps-cap 0/30/60`。 | `cast.getStatus` 能区分在线设备、选中设备、活动租约和待切换设备；新设备不会打断活动投屏，结束后能切换；选中设备离线时在线设备能接管；无窗口卡死、无后台残留、无日志风暴。 |
 | P0-5 | AirPlay 真机长稳 | 部分完成 | 进程内 UxPlay native window、4 位 password、默认静音、`StopCurrentSession`、PIN/session event 映射已有；真实发现、连接、音频、断开重连和多设备交替仍缺完整回归。 | 两台 iOS/macOS 覆盖发现、连接、PIN、默认静音、stop/reconnect、10 分钟镜像播放。 | AirPlay 能作为 release opt-in 功能稳定使用；失败能从 DNSSD/RAOP/GStreamer/native HWND 日志定位。 |
 | P0-6 | Release clean-machine smoke | 部分完成 | release runtime 路径探测、AirPlay 依赖打包脚本、Bonjour installer 检查、中文 opt-in 启动命令文档、`OPT_IN_OPTIONS.md` 包内容检查和 docs 白名单打包已落地；干净机器 Bonjour/mDNSResponder、runtime DLL 和防火墙/网络环境仍需验证。 | 在干净 Windows 上跑 release ZIP，验证 HID、AirPlay dependency runtime、Bonjour service、日志路径、诊断脚本和包内文档。 | 同一个 ZIP 能明确报告依赖状态；AirPlay discovery 失败时能给出可行动诊断；发布包不携带旧开发线程文档或全量 docs 噪声。 |
 | P0-7 | 日志 P0/P1 回归 | 已实现待回归 | `LogLevel`、`LogCategory`、`SetMinimumLevel`、`Enabled`、bounded queue、dropped summary、10 MiB/5 segment rotation、checkpoint/crash flush、`LogTest` 已落地；HID 热路径已开始使用 `Enabled`。 | 保持 `LogTest` 和 HID 长跑回归，观察 product/debug 日志量、rotation、dropped summary。 | 长跑不无限涨日志/内存；`--debug` 能恢复 debug 日志；checkpoint/crash 仍强制落盘。 |
@@ -86,6 +86,19 @@
 - 统一 WebSocket `ControlPlane` 已有基础实现：`src/control/ControlPlane.*` 监听 `127.0.0.1:7020`，只暴露 `cast.*`，支持 `cast.getStatus`、`cast.getPinCodeConfig`、`cast.getBackendStatus`、`cast.setAirPlayName`、`cast.subscribeEvents`、`cast.getFlowControlState`、`cast.requestKeyFrame`、`cast.stopSession`。`cast.setRenderFps` 和 `cast.setFlowPolicy` 已能作用于 HID `MediaCore`；AirPlay/UVC 对 flow policy 返回 `notApplicable` / `unavailable`。4A 仍需补齐事件可靠性和状态准确性验证；4B 的 muted/window/PIN 确定命令尚未完成；4C 的跨 source FlowController 抽象尚未完成。
 - 日志 P0/P1 已完成代码层落地：`LogLevel` / `LogCategory` / `Log::Enabled`、`--debug` 提升到 debug level、8192 行有界队列、dropped summary、10 MiB/5 segment 文件轮转、checkpoint/crash/terminate 强 flush、`LogTest` 和 HID 热路径局部 `Enabled` 保护已经存在。后续只保留回归和 P2 诊断产品化。
 - 单实例保护、AirPlay 依赖打包脚本、release ZIP runtime 目录探测、通用 opt-in 启动命令中文文档、发布包根目录 `OPT_IN_OPTIONS.md` 和 docs 白名单复制已经落地；Bonjour/mDNSResponder 的安装/修复和干净机器发现验证仍是发布阻断风险。
+
+### NA20 多设备连接演进（2026-09-01）
+
+当前先落地最小可用的 Phase 1，解决“在线设备存在但选中设备离线后没有接管”的现场问题：
+
+- NearCast inventory 为每个 Endpoint 记录在线转换序号；只有真实从离线到在线才算新设备，单纯路径/Provider 重新枚举不会抢占选择。
+- 空闲时，热插拔刷新发现的最新可用 NA20 立即成为选中设备，并沿用现有单租约重连流程。
+- HID 投屏进行中时，新设备只记录为 `pendingSelectionKey`，不修改当前选中设备、租约或渲染管道。
+- 收到 `source_disconnected`、`cast.stopSession` 或媒体 terminal/closed 等真实结束信号后，MediaLoop 才应用待切换设备；不使用固定超时。
+- 当前选中设备离线且没有活动投屏时，从仍在线的候选中选择最新设备兜底接管。
+- 本阶段明确保持一个活动租约和一条解码/渲染管道；“所有设备均选中”和“每台设备独立解码并同时渲染到一个窗口”列为 Phase 2/3，不能在本阶段混入。
+
+验收重点是两台 NA20 的交替插拔和 NT10 投屏：投屏期间画面和租约不因新设备插入而抖动，结束信号后状态面显示新的 `selectedKey`/`activeLeaseKey`，选中设备拔出时另一台在线设备能够自动接管。
 
 ### 排期说明
 

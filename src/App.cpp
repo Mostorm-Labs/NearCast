@@ -1075,6 +1075,16 @@ bool EnsureBonjourServiceAvailable()
 }
 #endif
 
+#if !defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY) && !defined(NEARCAST_ENABLE_HID_GSTREAMER)
+HRESULT InitializeProductPrerequisites(const AppOptions& options)
+{
+    (void)options;
+    Log::Checkpoint(L"Initialize Product Prerequisites");
+    Log::Write(L"Initialize Product Prerequisites completed; no optional runtime prerequisites enabled.");
+    return S_OK;
+}
+#endif
+
 std::string SourceName(CastSource source)
 {
     switch (source) {

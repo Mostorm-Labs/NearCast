@@ -233,6 +233,12 @@ ControlPlane 默认只监听本机回环地址。远端调试时可以显式启�
 
 客户端不应依赖旧版 `activeSource`、`sources.hid`、`sources.airplay` 这类 ControlPlane 聚合树。当前前台状态应由 `cast.getSession` 与 feature-specific events 判断；需要全量重新校准时再调用 `cast.getStatus`。
 
+HID 多设备状态位于 `deviceInventory`：`selectedKey` 是当前 NearCast
+产品选择，`activeLeaseKey` 是实际持有媒体租约的设备；投屏期间如果检测到
+更新的可用 NA20，`pendingSelectionKey` 会暂存待切换 Endpoint，直到
+`source_disconnected`、`cast.stopSession` 或媒体 terminal/closed 信号后才应用。
+这些字段是诊断和状态校准用的可选字段，不改变单租约/单渲染管道约束。
+
 ## 5. Session 与 AirPlay 名称
 
 ### 5.1 `cast.getSession`

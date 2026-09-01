@@ -1544,6 +1544,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
             nextHotplugReconnectAttempt_ = {};
             hotplugWaitingForArrival_ = false;
             hotplugDisconnectRequested_ = false;
+            pendingHotplugSelectionKey_.reset();
             if (!LeaseAcquired(lease_)) {
                 const auto& hostOptions = activeHostOptions_.has_value()
                     ? *activeHostOptions_
@@ -1637,6 +1638,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
             nextHotplugReconnectAttempt_ = {};
             hotplugWaitingForArrival_ = false;
             hotplugDisconnectRequested_ = false;
+            pendingHotplugSelectionKey_.reset();
             productStopLatch_ = false;
             productStopLatchLogged_ = false;
             productStopReason_.clear();
@@ -1780,6 +1782,7 @@ DeviceSelectionResult EmbeddedAxentSource::SelectDeviceByInventoryKey(
         const std::string previousLeaseOwner = leaseInventoryKey_;
         result = deviceInventory_.Select(key);
         if (result.selected) {
+            pendingHotplugSelectionKey_.reset();
             callback = statusChanged_;
             // Selection is a product lifecycle boundary, not just an
             // inventory projection.  Ask the existing media worker to tear
@@ -2057,6 +2060,9 @@ nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
                 : nlohmann::json(nullptr)},
             {"selectionPending", acquired && !leaseInventoryKey.empty() &&
                 leaseInventoryKey != inventoryStatus.selected_key},
+            {"pendingSelectionKey", pendingHotplugSelectionKey_.has_value()
+                ? nlohmann::json(*pendingHotplugSelectionKey_)
+                : nlohmann::json(nullptr)},
             {"devices", std::move(inventoryDevices)},
         }},
         {"flowControl", flow},
@@ -2668,6 +2674,7 @@ void EmbeddedAxentSource::Shutdown()
         stopping_ = true;
         ++sourceEpoch_;
         ++handoffEpoch_;
+        pendingHotplugSelectionKey_.reset();
         handoffState_ = HandoffState::Failed;
         handoffReplayInProgress_ = false;
         handoffThread = std::move(handoffThread_);
@@ -2849,6 +2856,7 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
     axent::AxentHostOptions hostOptions;
     std::string selectedBeforeRefresh;
     std::string leaseOwnerBeforeRefresh;
+    std::uint64_t onlineTransitionGenerationBeforeRefresh = 0;
     bool refreshInventory = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2861,6 +2869,8 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
             refreshInventory = true;
             selectedBeforeRefresh = deviceInventory_.selected_key();
             leaseOwnerBeforeRefresh = leaseInventoryKey_;
+            onlineTransitionGenerationBeforeRefresh =
+                deviceInventory_.online_transition_generation();
         }
     }
     std::vector<axent::DeviceSnapshot> refreshedSnapshots;
@@ -2869,15 +2879,40 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
         refreshedSnapshots = RefreshInventorySnapshots(host_, hostOptions);
         authoritativeRefresh = host_.running();
     }
+    std::optional<std::string> immediateSelection;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (authoritativeRefresh && !stopping_ && initialized_) {
             deviceInventory_.Reconcile(refreshedSnapshots);
+            const auto selectedInventoryKey = deviceInventory_.selected_key();
+            const auto* selectedInventory = selectedInventoryKey.empty()
+                ? nullptr : deviceInventory_.Find(selectedInventoryKey);
+            const bool selectedInventoryOnline = selectedInventory != nullptr &&
+                selectedInventory->online && selectedInventory->eligible &&
+                !selectedInventory->ambiguous;
+            auto candidate = deviceInventory_.NewestEligibleOnlineKeySince(
+                onlineTransitionGenerationBeforeRefresh);
+            if (!selectedInventoryOnline) {
+                candidate = deviceInventory_.NewestEligibleOnlineKey();
+            }
+            if (candidate.has_value() && *candidate != selectedInventoryKey) {
+                if (HidCastActiveLocked()) {
+                    pendingHotplugSelectionKey_ = *candidate;
+                    LogUtf8("Embedded Axent deferred hotplug selection key=" +
+                        *candidate + " reason=active-cast");
+                } else {
+                    pendingHotplugSelectionKey_.reset();
+                    immediateSelection = std::move(candidate);
+                }
+            }
         }
         RecordDeviceEventLocked(arrival ? "arrival" : "remove",
                                 arrival ? "device-arrival" : "device-remove");
         const auto selectedKey = !leaseOwnerBeforeRefresh.empty()
-            ? leaseOwnerBeforeRefresh : selectedBeforeRefresh;
+            ? leaseOwnerBeforeRefresh
+            : (!selectedBeforeRefresh.empty()
+                ? selectedBeforeRefresh
+                : deviceInventory_.selected_key());
         const auto* selected = selectedKey.empty()
             ? nullptr : deviceInventory_.Find(selectedKey);
         // Hotplug notifications identify a physical interface, not an
@@ -2909,6 +2944,13 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
                 nextHotplugReconnectAttempt_ = {};
                 RequestHotplugDisconnectLocked("device-remove");
             }
+        }
+    }
+    if (immediateSelection.has_value()) {
+        const auto result = SelectDeviceByInventoryKey(*immediateSelection);
+        if (!result.selected) {
+            LogUtf8("Embedded Axent hotplug selection rejected key=" +
+                *immediateSelection + " reason=" + result.reason);
         }
     }
 }
@@ -3111,10 +3153,25 @@ void EmbeddedAxentSource::RequestHotplugReconnectLocked(std::string_view reason)
             std::chrono::duration_cast<std::chrono::milliseconds>(kHotplugArrivalSettleDelay).count()));
 }
 
+bool EmbeddedAxentSource::HidCastActiveLocked() const
+{
+    if (productStopLatch_) {
+        return false;
+    }
+    return deliveredVideoStreamKey_.has_value() ||
+        deliveredAudioStreamKey_.has_value() ||
+        cachedVideoDescriptor_.has_value() ||
+        cachedAudioDescriptor_.has_value() ||
+        openedVideoStreamId_ != 0 ||
+        openedAudioStreamId_ != 0 ||
+        coordinatedVideoStreamId_ != 0;
+}
+
 bool EmbeddedAxentSource::HandleHotplugRequests()
 {
     std::optional<std::string> disconnectReason;
     std::optional<std::string> reconnectReason;
+    std::optional<std::string> pendingSelection;
     const auto now = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -3127,6 +3184,18 @@ bool EmbeddedAxentSource::HandleHotplugRequests()
                 : hotplugDisconnectReason_;
             hotplugDisconnectRequested_ = false;
             hotplugDisconnectReason_.clear();
+        } else if (pendingHotplugSelectionKey_.has_value() &&
+                   !HidCastActiveLocked()) {
+            const auto* candidate = deviceInventory_.Find(
+                *pendingHotplugSelectionKey_);
+            if (candidate != nullptr && candidate->online && candidate->eligible &&
+                !candidate->ambiguous &&
+                *pendingHotplugSelectionKey_ != deviceInventory_.selected_key()) {
+                pendingSelection = std::move(pendingHotplugSelectionKey_);
+                pendingHotplugSelectionKey_.reset();
+            } else {
+                pendingHotplugSelectionKey_.reset();
+            }
         } else if (hotplugReconnectRequested_ && hotplugExpectedPresent_ &&
                    hotplugReconnectEpoch_ == hotplugEventEpoch_ &&
                    (nextHotplugReconnectAttempt_.time_since_epoch().count() == 0 ||
@@ -3146,6 +3215,15 @@ bool EmbeddedAxentSource::HandleHotplugRequests()
 
     if (disconnectReason.has_value()) {
         CleanupHotplugDisconnect(*disconnectReason);
+        return true;
+    }
+
+    if (pendingSelection.has_value()) {
+        const auto result = SelectDeviceByInventoryKey(*pendingSelection);
+        if (!result.selected) {
+            LogUtf8("Embedded Axent deferred hotplug selection rejected key=" +
+                *pendingSelection + " reason=" + result.reason);
+        }
         return true;
     }
 

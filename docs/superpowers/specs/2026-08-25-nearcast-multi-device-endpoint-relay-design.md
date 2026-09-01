@@ -151,9 +151,18 @@ Axent).  Selection order is:
 3. never `front()` from unrelated adapter/HID discovery results.
 
 When multiple NA20 devices match the configured NA20 VID/PID and no saved
-selection exists, selecting the first NA20 is intentional.  A selection API
-may switch to another eligible key.  Only stable Endpoint selections are
-persisted.
+selection exists, selecting the first NA20 at startup is intentional.  After
+initialization, hotplug policy is different: a genuinely newly-online
+eligible Endpoint is the preferred candidate.  If the product is idle, NearCast
+switches to that newest candidate immediately through the normal single-lease
+handoff.  If HID media is active, NearCast keeps the current selected key,
+lease and renderer, records the newest candidate as a pending selection, and
+applies it only after the confirmed product terminal boundary
+(`source_disconnected`, `cast.stopSession`, or media lifecycle terminal/closed).
+No fixed timeout is used.  If the selected Endpoint goes offline while the
+product is idle, the newest still-online eligible Endpoint is selected as a
+fallback.  A selection API may still switch to another eligible key.  Only
+stable Endpoint selections are persisted.
 
 ## Hotplug and media isolation
 
@@ -165,7 +174,14 @@ whole Host.  After `refresh_devices()`:
   path, while AxentHost and other contexts remain intact;
 - arrival/re-enumeration reconciles by Endpoint and may reacquire the selected
   device without replacing its product key;
+- a newly-online device becomes the selected product key only while idle; an
+  active HID cast defers the newest candidate until its terminal lifecycle
+  signal, and selected-device offline falls back to the newest online key;
 - legacy devices reconcile only by their explicit adapter/local composite key.
+
+This phase intentionally keeps one active lease and one decoder/renderer
+pipeline.  Selecting all devices concurrently and rendering multiple device
+pipelines into one window are later phases, not part of this handoff policy.
 
 NearCast adds no global control queue.  It calls `AxentHost::call_endpoint()`;
 Axent keeps aliases of one physical device FIFO and permits different physical

@@ -171,10 +171,59 @@ $airPlayDependencyRestore = Get-Content -LiteralPath (Join-Path $scriptDir 'Rest
 foreach ($needle in @(
     '$view.Execute() | Out-Null',
     '$view.Close() | Out-Null',
+    'FinalReleaseComObject',
     'return [bool]$ready')) {
     if ($airPlayDependencyRestore.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
-        throw "AirPlay dependency readiness probe must return exactly one Boolean value: $needle"
+        throw "AirPlay dependency readiness probe is missing required behavior: $needle"
     }
+}
+
+$bonjourRestoreRoot = Join-Path $repoRoot ("build\script-tool-tests\bonjour-restore-lock-{0}" -f [guid]::NewGuid().ToString('N'))
+$bonjourDestination = Join-Path $bonjourRestoreRoot 'destination'
+$bonjourPayload = Join-Path $bonjourRestoreRoot 'payload'
+$bonjourArchive = Join-Path $bonjourRestoreRoot 'payload.zip'
+New-Item -ItemType Directory -Force -Path (Join-Path $bonjourDestination 'bonjour') | Out-Null
+New-Item -ItemType Directory -Force -Path $bonjourPayload | Out-Null
+try {
+    Copy-Item `
+        -LiteralPath (Join-Path $repoRoot 'third_party\prebuilt\airplay\bonjour\Bonjour64.msi') `
+        -Destination (Join-Path $bonjourDestination 'bonjour\Bonjour64.msi') `
+        -Force
+    Set-Content -LiteralPath (Join-Path $bonjourPayload 'manifest.json') -Value '{}' -Encoding UTF8
+    Compress-Archive `
+        -Path (Join-Path $bonjourPayload '*') `
+        -DestinationPath $bonjourArchive `
+        -Force
+
+    $restoreStdout = Join-Path $bonjourRestoreRoot 'restore.stdout.txt'
+    $restoreStderr = Join-Path $bonjourRestoreRoot 'restore.stderr.txt'
+    $restoreHost = (Get-Process -Id $PID).Path
+    $restoreProcess = Start-Process `
+        -FilePath $restoreHost `
+        -ArgumentList @(
+            '-NoProfile',
+            '-ExecutionPolicy', 'Bypass',
+            '-File', (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1'),
+            '-ArchivePath', $bonjourArchive,
+            '-DestinationRoot', $bonjourDestination) `
+        -RedirectStandardOutput $restoreStdout `
+        -RedirectStandardError $restoreStderr `
+        -Wait `
+        -PassThru `
+        -WindowStyle Hidden
+    $restoreOutput = ((Get-Content -LiteralPath $restoreStdout -Raw -ErrorAction SilentlyContinue) +
+        (Get-Content -LiteralPath $restoreStderr -Raw -ErrorAction SilentlyContinue))
+    $expectedIncompleteArchive = 'Restored dependency archive does not match the expected AirPlay layout'
+    $bonjourLockError = 'because it is being used by another process'
+    if ($restoreProcess.ExitCode -eq 0 -or
+            $restoreOutput.IndexOf($expectedIncompleteArchive, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        if ($restoreOutput.IndexOf($bonjourLockError, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw 'Restore-AirPlayDependencies.ps1 retained a Bonjour MSI COM handle while replacing the dependency root.'
+        }
+        throw 'Restore-AirPlayDependencies.ps1 did not reach the expected post-replacement layout validation.'
+    }
+} finally {
+    Remove-Item -LiteralPath $bonjourRestoreRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.ps1')) {
     $installerText = Get-Content -LiteralPath (Join-Path $scriptDir $installerName) -Raw

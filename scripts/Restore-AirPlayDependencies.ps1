@@ -36,6 +36,15 @@ function Assert-ChildPath {
     }
 }
 
+function Release-ComObject {
+    param([object]$ComObject)
+
+    if ($null -ne $ComObject -and
+        [System.Runtime.InteropServices.Marshal]::IsComObject($ComObject)) {
+        [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($ComObject)
+    }
+}
+
 function Test-AirPlayDepsReady {
     param([string]$Root)
 
@@ -49,19 +58,33 @@ function Test-AirPlayDepsReady {
     $bonjour64 = Join-Path $Root "bonjour\Bonjour64.msi"
     $bonjourReady = $false
     if (Test-Path -LiteralPath $bonjour64 -PathType Leaf) {
+        $windowsInstaller = $null
+        $database = $null
+        $view = $null
+        $record = $null
         try {
             $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
             $database = $windowsInstaller.OpenDatabase($bonjour64, 0)
             $view = $database.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductVersion'")
-            try {
-                $view.Execute() | Out-Null
-                $record = $view.Fetch()
-                $bonjourReady = $null -ne $record -and [version]$record.StringData(1) -ge [version]'3.0.0.0'
-            } finally {
-                $view.Close() | Out-Null
-            }
+            $view.Execute() | Out-Null
+            $record = $view.Fetch()
+            $bonjourReady = $null -ne $record -and [version]$record.StringData(1) -ge [version]'3.0.0.0'
         } catch {
             $bonjourReady = $false
+        } finally {
+            if ($null -ne $view) {
+                try {
+                    $view.Close() | Out-Null
+                } catch {
+                }
+            }
+            foreach ($comObject in @($record, $view, $database, $windowsInstaller)) {
+                Release-ComObject -ComObject $comObject
+            }
+            $record = $null
+            $view = $null
+            $database = $null
+            $windowsInstaller = $null
         }
     }
 

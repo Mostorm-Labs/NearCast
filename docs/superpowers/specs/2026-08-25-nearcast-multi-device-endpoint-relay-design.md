@@ -183,6 +183,25 @@ This phase intentionally keeps one active lease and one decoder/renderer
 pipeline.  Selecting all devices concurrently and rendering multiple device
 pipelines into one window are later phases, not part of this handoff policy.
 
+### Future Phase 2/3 boundary
+
+The next multi-device phase is intentionally stream-driven rather than
+hotplug-driven. Every NA20 endpoint that NearCast discovers and manages is
+treated as already paired and authorized. Hotplug events update endpoint
+availability only; they do not directly change the visible render target.
+
+Each endpoint may establish its own media session. A session becomes eligible
+for rendering only after it is opened and has produced a first decodable key
+frame. A NearCast-owned render arbiter can then make the most recently
+admitted valid session the single visible render owner, while stale frames and
+late lifecycle callbacks from older sessions are rejected by endpoint/session
+identity and a local arbitration generation.
+
+Phase 2 still has one visible window and one active audio output. Multi-device
+simultaneous rendering and compositor layout are deferred to Phase 3. The
+current Phase 1 selected-device/pending-selection hotplug policy must not run
+in parallel with the Phase 2 render arbiter as competing sources of truth.
+
 NearCast adds no global control queue.  It calls `AxentHost::call_endpoint()`;
 Axent keeps aliases of one physical device FIFO and permits different physical
 lanes to progress independently.

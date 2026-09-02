@@ -87,7 +87,7 @@
 - 日志 P0/P1 已完成代码层落地：`LogLevel` / `LogCategory` / `Log::Enabled`、`--debug` 提升到 debug level、8192 行有界队列、dropped summary、10 MiB/5 segment 文件轮转、checkpoint/crash/terminate 强 flush、`LogTest` 和 HID 热路径局部 `Enabled` 保护已经存在。后续只保留回归和 P2 诊断产品化。
 - 单实例保护、AirPlay 依赖打包脚本、release ZIP runtime 目录探测、通用 opt-in 启动命令中文文档、发布包根目录 `OPT_IN_OPTIONS.md` 和 docs 白名单复制已经落地；Bonjour/mDNSResponder 的安装/修复和干净机器发现验证仍是发布阻断风险。
 
-### NA20 多设备连接演进（2026-09-01）
+### NA20 多设备连接演进（2026-09-02）
 
 当前先落地最小可用的 Phase 1，解决“在线设备存在但选中设备离线后没有接管”的现场问题：
 
@@ -96,7 +96,23 @@
 - HID 投屏进行中时，新设备只记录为 `pendingSelectionKey`，不修改当前选中设备、租约或渲染管道。
 - 收到 `source_disconnected`、`cast.stopSession` 或媒体 terminal/closed 等真实结束信号后，MediaLoop 才应用待切换设备；不使用固定超时。
 - 当前选中设备离线且没有活动投屏时，从仍在线的候选中选择最新设备兜底接管。
-- 本阶段明确保持一个活动租约和一条解码/渲染管道；“所有设备均选中”和“每台设备独立解码并同时渲染到一个窗口”列为 Phase 2/3，不能在本阶段混入。
+- 本阶段明确保持一个活动租约和一条解码/渲染管道；“所有设备均在线并可独立产生媒体会话、由后来建立的有效媒体流决定当前渲染源”列为 Phase 2，“每台设备独立解码并同时渲染到一个窗口”列为 Phase 3，不能在本阶段混入。
+
+#### Phase 1 当前收敛范围
+
+Phase 1 的后续修复只保证设备热插拔后的可用性：最终插入并被 NearCast 识别的 NA20，能够重新建立对应的租约/媒体路径并继续被投屏。设备插拔不再扩展为多设备上下屏、媒体流抢占或 AirPlay 联动设计；这些行为留待后续阶段统一处理。
+
+#### Phase 2 预定义方向（后续设计，当前不实施）
+
+Phase 2 将从“设备选中”演进为“媒体会话仲裁”：
+
+- 所有被 NearCast 识别并纳入管理的 NA20 均视为已配对、已授权设备，保持独立在线状态；热插拔只更新设备 inventory，不直接改变当前渲染目标。
+- 每个设备可以独立建立媒体会话。只有已打开且收到首个可解码关键帧的有效新媒体会话，才具备成为当前渲染源的资格。
+- `RenderArbiter` 按媒体会话的建立顺序选择后来者作为当前可见画面；设备插入本身、重复帧、重复生命周期事件和未形成有效画面的会话不得触发切换。
+- Phase 2 仍只保留一个可见窗口和一个活动音频输出；多设备同时上下屏、每设备独立解码渲染和窗口合成归入 Phase 3。
+- Phase 2 需要以 endpoint、session ID、stream generation 和 NearCast 仲裁代际隔离异步回调，不能与 Phase 1 的 `selectedKey`/`pendingSelectionKey` 热插拔选择逻辑并行作为两个决策源。
+
+Phase 2 的媒体会话轮换还需要与 AirPlay source arbitration、音频切换、旧会话排空和失败回退一起设计；在这些边界明确前，不提前实现“后来者上屏”。
 
 验收重点是两台 NA20 的交替插拔和 NT10 投屏：投屏期间画面和租约不因新设备插入而抖动，结束信号后状态面显示新的 `selectedKey`/`activeLeaseKey`，选中设备拔出时另一台在线设备能够自动接管。
 

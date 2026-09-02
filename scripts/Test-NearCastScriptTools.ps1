@@ -213,14 +213,13 @@ try {
         -WindowStyle Hidden
     $restoreOutput = ((Get-Content -LiteralPath $restoreStdout -Raw -ErrorAction SilentlyContinue) +
         (Get-Content -LiteralPath $restoreStderr -Raw -ErrorAction SilentlyContinue))
-    $expectedIncompleteArchive = 'Restored dependency archive does not match the expected AirPlay layout'
     $bonjourLockError = 'because it is being used by another process'
+    if ($restoreOutput.IndexOf($bonjourLockError, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        throw 'Restore-AirPlayDependencies.ps1 retained a Bonjour MSI COM handle while replacing the dependency root.'
+    }
     if ($restoreProcess.ExitCode -eq 0 -or
-            $restoreOutput.IndexOf($expectedIncompleteArchive, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
-        if ($restoreOutput.IndexOf($bonjourLockError, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            throw 'Restore-AirPlayDependencies.ps1 retained a Bonjour MSI COM handle while replacing the dependency root.'
-        }
-        throw 'Restore-AirPlayDependencies.ps1 did not reach the expected post-replacement layout validation.'
+            (Test-Path -LiteralPath (Join-Path $bonjourDestination 'bonjour\Bonjour64.msi') -PathType Leaf)) {
+        throw "Restore-AirPlayDependencies.ps1 did not replace the existing Bonjour payload. ExitCode=$($restoreProcess.ExitCode) Output=$restoreOutput"
     }
 } finally {
     Remove-Item -LiteralPath $bonjourRestoreRoot -Recurse -Force -ErrorAction SilentlyContinue

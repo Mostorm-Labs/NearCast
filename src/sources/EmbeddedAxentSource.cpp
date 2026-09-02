@@ -2895,8 +2895,13 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
             if (!selectedInventoryOnline) {
                 candidate = deviceInventory_.NewestEligibleOnlineKey();
             }
-            if (candidate.has_value() && *candidate != selectedInventoryKey) {
-                if (HidCastActiveLocked()) {
+            if (candidate.has_value()) {
+                if (*candidate == selectedInventoryKey) {
+                    // The selected endpoint came back.  Any deferred target
+                    // belongs to the previous physical session and must not
+                    // override the endpoint that just reappeared.
+                    pendingHotplugSelectionKey_.reset();
+                } else if (HidCastActiveLocked()) {
                     pendingHotplugSelectionKey_ = *candidate;
                     LogUtf8("Embedded Axent deferred hotplug selection key=" +
                         *candidate + " reason=active-cast");
@@ -3329,6 +3334,11 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         productStopVideoStreamId_ = 0;
         productStopAudioStreamId_ = 0;
         ResetOpenedMediaStreamsLocked();
+        // A physical detach invalidates lifecycle descriptors as well.  Keep
+        // stale descriptors from making the cleared session look active and
+        // blocking the next hotplug selection.
+        cachedVideoDescriptor_.reset();
+        cachedAudioDescriptor_.reset();
         keyFrameOperation = TakeInFlightKeyFrameRequestLocked();
         ResetKeyFrameRequestSessionStateLocked();
         hasLastRuntimeStats_ = false;

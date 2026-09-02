@@ -1094,11 +1094,103 @@ bool TestHotplugNewestSelectionAndDeferredCastHandoff()
     return true;
 }
 
+bool TestHotplugRearrivalSupersedesStalePendingSelection()
+{
+    using namespace std::chrono_literals;
+
+    auto state = std::make_shared<HotplugAttributionAdapterState>();
+    state->deviceBPresent.store(false, std::memory_order_relaxed);
+    nearcast::sources::EmbeddedAxentSource source(
+        makeHotplugAttributionHostOptions(state));
+    source.DisableMediaCoreForTest();
+
+    HidAppOptions options;
+    options.provider = HidProviderMode::AxentEmbedded;
+    options.vid = 0xbeef;
+    options.pid = 0xcafe;
+    options.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-hotplug-rearrival-" +
+          std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+    std::error_code storeError;
+    std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+    if (FAILED(source.Initialize(options))) {
+        return false;
+    }
+
+    const auto cleanup = [&]() {
+        source.Shutdown();
+        std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+    };
+
+    if (!waitForInventoryContext(source, "endpoint/device-a",
+                                 [](const auto& context) {
+                                     return context.lease_active &&
+                                         !context.session_id.empty();
+                                 },
+                                 5000ms)) {
+        cleanup();
+        return false;
+    }
+
+    if (!source.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x5501, 91, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !waitForFlowCounter(source, "mediaLifecycleVideoOpened", 1, 1000ms) ||
+        !source.InjectMediaFrameForTest(makeAxentFrame(0x5501, 1, 1000, true, 91)) ||
+        !source.WaitForConsumedFramesForTest(1, 1000ms)) {
+        cleanup();
+        return false;
+    }
+
+    state->deviceAPresent.store(false, std::memory_order_relaxed);
+    state->deviceBPresent.store(true, std::memory_order_relaxed);
+    if (!sendHotplugRemoval(options.vid, options.pid, 1000ms,
+                            L"nearcast-hotplug-rearrival-a") ||
+        !waitForInventoryContext(source, "endpoint/device-a",
+                                 [](const auto& context) {
+                                     return !context.online;
+                                 },
+                                 5000ms)) {
+        cleanup();
+        return false;
+    }
+
+    // Reinsert A promptly after the physical disconnect.  A must be restored
+    // as the selected endpoint instead of leaving the stale B handoff behind.
+    state->deviceAPresent.store(true, std::memory_order_relaxed);
+    if (!sendHotplugArrival(options.vid, options.pid, 1000ms,
+                            L"nearcast-hotplug-rearrival-a-reinserted")) {
+        cleanup();
+        return false;
+    }
+
+    const bool reconnected = waitForInventoryContext(
+        source, "endpoint/device-a", [](const auto& context) {
+            return context.lease_active && !context.session_id.empty();
+        }, 8000ms);
+    const auto status = source.StatusSnapshot(false);
+    const auto& inventory = status.at("deviceInventory");
+    const bool selectedA = inventory.value(
+        "selectedKey", std::string{}) == "endpoint/device-a";
+    const bool noPendingSelection = inventory.at("pendingSelectionKey").is_null();
+    if (!reconnected || !selectedA || !noPendingSelection) {
+        cleanup();
+        return false;
+    }
+
+    cleanup();
+    return true;
+}
+
 } // namespace
 
 int main()
 {
     using namespace std::chrono_literals;
+
+    if (!TestHotplugRearrivalSupersedesStalePendingSelection()) {
+        return fail("reinserted selected hotplug device must supersede stale deferred selection");
+    }
 
     if (!TestHotplugNewestSelectionAndDeferredCastHandoff()) {
         return fail("hotplug newest selection must defer active-cast handoff and fall back after offline");

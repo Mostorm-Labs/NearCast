@@ -194,6 +194,7 @@ try {
         -Path (Join-Path $bonjourPayload '*') `
         -DestinationPath $bonjourArchive `
         -Force
+    $bonjourArchiveSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $bonjourArchive).Hash
 
     $restoreStdout = Join-Path $bonjourRestoreRoot 'restore.stdout.txt'
     $restoreStderr = Join-Path $bonjourRestoreRoot 'restore.stderr.txt'
@@ -205,7 +206,8 @@ try {
             '-ExecutionPolicy', 'Bypass',
             '-File', (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1'),
             '-ArchivePath', $bonjourArchive,
-            '-DestinationRoot', $bonjourDestination) `
+            '-DestinationRoot', $bonjourDestination,
+            '-Sha256', $bonjourArchiveSha256) `
         -RedirectStandardOutput $restoreStdout `
         -RedirectStandardError $restoreStderr `
         -Wait `

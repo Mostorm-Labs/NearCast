@@ -891,6 +891,12 @@ InstallationIdentityLoadResult InstallationIdentityStore::SealGoldenImage(bool c
     return WriteUnprovisionedMarker(UnprovisionedMarkerPath(), machineIdentityPath);
 }
 
+bool AllowsNormalStartup(InstallationIdentityState state)
+{
+    return state == InstallationIdentityState::Ready ||
+        state == InstallationIdentityState::Unprovisioned;
+}
+
 const wchar_t* InstallationIdentityStateName(InstallationIdentityState state)
 {
     switch (state) {

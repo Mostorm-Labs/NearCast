@@ -13,6 +13,10 @@ enum class InstallationIdentityState {
     IoFailure,
 };
 
+// Missing identity is a supported legacy-startup state. Corrupt or unsafe
+// identity state remains terminal until an administrator repairs it.
+bool AllowsNormalStartup(InstallationIdentityState state);
+
 struct InstallationIdentity {
     std::string persistentInstallationId;
     std::string endpointKey;

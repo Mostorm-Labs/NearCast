@@ -1189,15 +1189,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         nearcast::identity::InstallationIdentityStore::DefaultMachineIdentityDirectory());
     const auto identityLoad = identityStore.Load();
     options.installationIdentityState = identityLoad.state;
-    if (!identityLoad.ready()) {
+    if (!nearcast::identity::AllowsNormalStartup(identityLoad.state)) {
         Log::Write(L"NearCast installation identity state=%s; refusing startup before window/media initialization.",
             nearcast::identity::InstallationIdentityStateName(identityLoad.state));
         Log::Shutdown();
         return static_cast<int>(HRESULT_FROM_WIN32(ERROR_NOT_READY));
     }
-    options.installationIdentity = *identityLoad.identity;
-    Log::Write(L"NearCast installation identity state=ready sourceEndpointId=%hs",
-        options.installationIdentity.sourceEndpointId.c_str());
+    if (identityLoad.ready()) {
+        options.installationIdentity = *identityLoad.identity;
+        Log::Write(L"NearCast installation identity state=ready sourceEndpointId=%hs",
+            options.installationIdentity.sourceEndpointId.c_str());
+    } else {
+        Log::Write(L"NearCast installation identity state=unprovisioned; continuing with legacy endpoint behavior.");
+    }
 
     Log::Checkpoint(L"EnableDpiAwareness");
     EnableDpiAwareness();

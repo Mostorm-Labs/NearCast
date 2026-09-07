@@ -303,6 +303,18 @@ void TestMissingIdentityIsUnprovisionedWithoutCreatingState()
     assert(!std::filesystem::exists(store.IdentityFilePath()));
 }
 
+void TestUnprovisionedIdentityAllowsLegacyStartup()
+{
+    assert(nearcast::identity::AllowsNormalStartup(
+        nearcast::identity::InstallationIdentityState::Unprovisioned));
+    assert(nearcast::identity::AllowsNormalStartup(
+        nearcast::identity::InstallationIdentityState::Ready));
+    assert(!nearcast::identity::AllowsNormalStartup(
+        nearcast::identity::InstallationIdentityState::Corrupt));
+    assert(!nearcast::identity::AllowsNormalStartup(
+        nearcast::identity::InstallationIdentityState::IoFailure));
+}
+
 void TestProvisionCreatesStableEndpointIdentity()
 {
     ScopedTestRoot root;
@@ -432,6 +444,7 @@ int main()
     TestIdentitySecurityPolicyRejectsInheritOnlyAuthenticatedUsersReadAce();
     TestMachineProvisionCreatesProtectedIdentityDirectory();
     TestMissingIdentityIsUnprovisionedWithoutCreatingState();
+    TestUnprovisionedIdentityAllowsLegacyStartup();
     TestProvisionCreatesStableEndpointIdentity();
     TestReloadPreservesPersistentIdentityAndEndpoint();
     TestConcurrentProvisionersReloadTheSameWinner();

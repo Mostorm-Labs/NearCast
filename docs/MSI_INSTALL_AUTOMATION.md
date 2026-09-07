@@ -21,8 +21,10 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 该命令在 `%ProgramData%\Mostorm Labs\NearCast\identity\installation-identity.json`
 创建 UUID，并派生 `app:com.mostormlabs.nearcast:<UUID>`。它可安全地被并发
 部署调用：只有一个 create-new/原子发布者获胜，其它调用会读取获胜者。
-正常启动绝不会补建缺失文件；缺失身份或损坏/截断/不一致的文件都会 fail-closed。
-MSI 升级同样保留该文件。
+正常启动绝不会补建缺失文件。缺失身份时 NearCast 会继续使用 legacy endpoint
+行为，因此现有机器只安装/启动即可继续工作；只有完成 Provision 后才启用稳定的
+多设备安装实例 endpoint。损坏、截断、不一致或安全属性不合规的现有身份文件仍会
+fail-closed，避免静默使用不可信身份。MSI 升级同样保留该文件。
 
 只有专用 `identity` 子目录会被设置为受保护的产品 ACL：`SYSTEM` 和
 `Administrators` 可维护它，而普通已认证桌面用户仅有读取/执行权限，因此正常

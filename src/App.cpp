@@ -1697,12 +1697,19 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         Log::Write(L"App::Initialize skipped because app is already initialized.");
         return S_OK;
     }
-    if (options.installationIdentityState != nearcast::identity::InstallationIdentityState::Ready ||
-        options.installationIdentity.persistentInstallationId.empty() ||
-        options.installationIdentity.endpointKey.empty() ||
-        options.installationIdentity.sourceEndpointId.empty()) {
+    const bool identityReady =
+        options.installationIdentityState == nearcast::identity::InstallationIdentityState::Ready;
+    const bool identityFieldsValid =
+        !options.installationIdentity.persistentInstallationId.empty() &&
+        !options.installationIdentity.endpointKey.empty() &&
+        !options.installationIdentity.sourceEndpointId.empty();
+    if (!nearcast::identity::AllowsNormalStartup(options.installationIdentityState) ||
+        (identityReady && !identityFieldsValid)) {
         Log::Write(L"NearCast installation identity is not ready; refusing normal startup.");
         return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+    }
+    if (!identityReady) {
+        Log::Write(L"NearCast installation identity is unprovisioned; using legacy endpoint behavior.");
     }
     const HRESULT prerequisitesHr = InitializeProductPrerequisites(options);
     if (FAILED(prerequisitesHr)) {

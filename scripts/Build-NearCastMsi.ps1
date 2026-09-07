@@ -94,7 +94,14 @@ function Write-DirectoryXml {
         $fileId = ConvertTo-WixId -Prefix "fil" -Value $relative
         $ComponentIds.Add($componentId)
         $xml.Add(("{0}<Component Id=""{1}"" Guid=""*"">" -f $pad, $componentId))
-        $xml.Add(("{0}  <File Id=""{1}"" Source=""{2}"" KeyPath=""yes"" />" -f $pad, $fileId, (Escape-Xml $file.FullName)))
+        if ([string]::Equals($relative, 'nearcast.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $xml.Add(("{0}  <File Id=""{1}"" Source=""{2}"" KeyPath=""yes"">" -f $pad, $fileId, (Escape-Xml $file.FullName)))
+            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastAirPlayFirewallDomain"" Name=""NearCast AirPlay Receiver (Domain)"" Description=""Allow inbound AirPlay TCP connections to NearCast on domain networks."" Protocol=""tcp"" Profile=""domain"" Scope=""any"" />" -f $pad))
+            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastAirPlayFirewallPrivate"" Name=""NearCast AirPlay Receiver (Private)"" Description=""Allow inbound AirPlay TCP connections to NearCast on private networks."" Protocol=""tcp"" Profile=""private"" Scope=""any"" />" -f $pad))
+            $xml.Add(("{0}  </File>" -f $pad))
+        } else {
+            $xml.Add(("{0}  <File Id=""{1}"" Source=""{2}"" KeyPath=""yes"" />" -f $pad, $fileId, (Escape-Xml $file.FullName)))
+        }
         $xml.Add(("{0}</Component>" -f $pad))
     }
 
@@ -147,7 +154,7 @@ $featureRefs = $componentIds | ForEach-Object { "      <ComponentRef Id=""$_"" /
 
 $wxs = New-Object System.Collections.Generic.List[string]
 $wxs.Add('<?xml version="1.0" encoding="UTF-8"?>')
-$wxs.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">')
+$wxs.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util" xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall">')
 $wxs.Add(('  <Package Name="{0}" Manufacturer="{1}" Version="{2}" UpgradeCode="{3}" Scope="perMachine">' -f (Escape-Xml $ProductName), (Escape-Xml $Manufacturer), $msiVersion, $UpgradeCode))
 $wxs.Add('    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallExecute" />')
 $wxs.Add('    <util:CloseApplication Id="CloseNearCastBeforeInstall" Target="nearcast.exe" Description="NearCast" CloseMessage="yes" ElevatedCloseMessage="yes" TerminateProcess="1" Timeout="10" RebootPrompt="no" />')
@@ -197,7 +204,7 @@ if (-not $wix) {
     throw "wix.exe was not found. Install WiX Toolset with: dotnet tool install --global wix"
 }
 
-& $wix.Source build $wxsPath -arch x64 -ext WixToolset.Util.wixext -out $msiPath
+& $wix.Source build $wxsPath -arch x64 -ext WixToolset.Util.wixext -ext WixToolset.Firewall.wixext -out $msiPath
 if ($LASTEXITCODE -ne 0) {
     throw "WiX build failed with exit code $LASTEXITCODE"
 }

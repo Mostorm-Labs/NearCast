@@ -2,6 +2,10 @@
 
 `scripts\Install-NearCastMsi.ps1` 是面向 CI 和运维集成的 MSI 安装包装脚本。它封装了 `msiexec` 调用，负责解析绝对路径、处理可选提权、监控 MSI 安装过程、写入详细 MSI 日志、输出 JSON 结果文件，并在 MSI 退出后校验安装目录中的 `nearcast.exe` 版本。
 
+NearCast MSI 使用 WiX Firewall Extension 为安装目录中的 `nearcast.exe` 注册程序级入站 TCP 例外。规则分别作用于 Domain 和 Private 网络配置文件，以覆盖 UxPlay 动态分配的 AirPlay 服务端口；默认不开放 Public 网络。防火墙例外与 `nearcast.exe` 文件组件同生命周期，卸载 NearCast 时由 MSI 移除。
+
+NearCast MSI 不创建 Bonjour 或 UDP 5353 防火墙规则。Bonjour service、`mDNSResponder.exe` 和对应的 mDNS 防火墙例外由随包提供的 `Bonjour64.msi` 负责，NearCast 只安装、检查并使用该依赖，避免两个安装器重复管理同一条第三方规则。
+
 这份脚本只放在源码仓库中，当前不随 NearCast 发布主包一起分发。
 
 ## CI 调用

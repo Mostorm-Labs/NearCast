@@ -60,6 +60,113 @@ if ($windowsPackager.IndexOf('Copy-DirectoryIfExists -Source $bonjourRoot', [Sys
         $windowsPackager.IndexOf('Copy-FileIfExists -Source $bonjour64Installer', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
     throw 'NearCast product packaging must copy the Bonjour MSI files explicitly and exclude bonjoursdksetup.exe.'
 }
+
+$msiBuilderTestRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-msi-builder-{0}" -f [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $msiBuilderTestRoot | Out-Null
+$previousPath = $env:PATH
+$previousWixArgsPath = $env:NEARCAST_WIX_TEST_ARGS
+try {
+    $msiPackageRoot = Join-Path $msiBuilderTestRoot 'package'
+    $msiOutputRoot = Join-Path $msiBuilderTestRoot 'output'
+    $fakeWixPath = Join-Path $msiBuilderTestRoot 'wix.exe'
+    $fakeWixSourcePath = Join-Path $msiBuilderTestRoot 'FakeWix.cs'
+    $fakeWixArgsPath = Join-Path $msiBuilderTestRoot 'wix.args'
+    $fakeIconPath = Join-Path $msiBuilderTestRoot 'nearcast.ico'
+    New-Item -ItemType Directory -Force -Path $msiPackageRoot | Out-Null
+    Set-Content -LiteralPath (Join-Path $msiPackageRoot 'nearcast.exe') -Value 'test' -Encoding ASCII
+    Set-Content -LiteralPath $fakeIconPath -Value 'test' -Encoding ASCII
+
+    $fakeWixSource = @'
+using System;
+using System.IO;
+
+public static class FakeWix
+{
+    public static int Main(string[] args)
+    {
+        File.WriteAllLines(Environment.GetEnvironmentVariable("NEARCAST_WIX_TEST_ARGS"), args);
+        for (int index = 0; index + 1 < args.Length; ++index)
+        {
+            if (string.Equals(args[index], "-out", StringComparison.OrdinalIgnoreCase))
+            {
+                string outputPath = Path.GetFullPath(args[index + 1]);
+                Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
+                File.WriteAllText(outputPath, "fake msi");
+                return 0;
+            }
+        }
+        return 2;
+    }
+}
+'@
+    Set-Content -LiteralPath $fakeWixSourcePath -Value $fakeWixSource -Encoding UTF8
+    $csc = Get-Item -LiteralPath (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe')
+    & $csc.FullName /nologo /nowarn:1668 /target:exe "/out:$fakeWixPath" $fakeWixSourcePath
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $fakeWixPath -PathType Leaf)) {
+        throw 'Failed to compile the fake WiX command used by the MSI builder test.'
+    }
+    $env:PATH = "$msiBuilderTestRoot;$previousPath"
+    $env:NEARCAST_WIX_TEST_ARGS = $fakeWixArgsPath
+
+    & powershell.exe `
+        -NoProfile `
+        -ExecutionPolicy Bypass `
+        -File (Join-Path $scriptDir 'Build-NearCastMsi.ps1') `
+        -PackageRoot $msiPackageRoot `
+        -OutputRoot $msiOutputRoot `
+        -Version 0.1.0 `
+        -IconPath $fakeIconPath *> $null
+    if ($LASTEXITCODE -ne 0) {
+        throw "NearCast MSI builder test returned $LASTEXITCODE."
+    }
+
+    $wxsPath = Join-Path $msiOutputRoot 'NearCast.generated.wxs'
+    [xml]$wxs = Get-Content -LiteralPath $wxsPath -Raw
+    $namespaces = New-Object System.Xml.XmlNamespaceManager($wxs.NameTable)
+    $namespaces.AddNamespace('wix', 'http://wixtoolset.org/schemas/v4/wxs')
+    $namespaces.AddNamespace('firewall', 'http://wixtoolset.org/schemas/v4/wxs/firewall')
+    $firewallRules = @($wxs.SelectNodes('//firewall:FirewallException', $namespaces))
+    if ($firewallRules.Count -ne 2) {
+        throw "NearCast MSI must contain exactly two program firewall rules, one for Domain and one for Private; found $($firewallRules.Count)."
+    }
+    $profiles = @($firewallRules | ForEach-Object { $_.Profile } | Sort-Object)
+    if (($profiles -join ',') -ne 'domain,private') {
+        throw "NearCast MSI firewall profiles must be domain and private; found '$($profiles -join ',')'."
+    }
+    foreach ($rule in $firewallRules) {
+        if ($rule.Protocol -ne 'tcp' -or $rule.Outbound -eq 'yes') {
+            throw 'NearCast MSI firewall exceptions must be inbound TCP rules.'
+        }
+        if ($rule.Scope -ne 'any') {
+            throw "NearCast MSI firewall exceptions must accept AirPlay clients from any remote address within the selected network profiles; found scope '$($rule.Scope)'."
+        }
+        $file = $rule.ParentNode
+        if ($file.LocalName -ne 'File' -or [System.IO.Path]::GetFileName([string]$file.Source) -ne 'nearcast.exe') {
+            throw 'NearCast MSI firewall exceptions must be owned by the installed nearcast.exe file component.'
+        }
+    }
+    $wxsText = Get-Content -LiteralPath $wxsPath -Raw
+    if ($wxsText -match 'Bonjour|mDNSResponder|5353') {
+        throw 'NearCast MSI must not manage Bonjour or mDNS firewall rules.'
+    }
+    $wixArgs = @(Get-Content -LiteralPath $fakeWixArgsPath)
+    if ($wixArgs -notcontains 'WixToolset.Firewall.wixext') {
+        throw 'NearCast MSI build must load WixToolset.Firewall.wixext.'
+    }
+    $releaseWorkflow = Get-Content -LiteralPath (Join-Path $repoRoot '.github\workflows\windows-release.yml') -Raw
+    if ($releaseWorkflow.IndexOf('wix extension add -g WixToolset.Firewall.wixext/4.0.5', [System.StringComparison]::Ordinal) -lt 0) {
+        throw 'Windows release workflow must install WixToolset.Firewall.wixext at the pinned WiX version.'
+    }
+} finally {
+    $env:PATH = $previousPath
+    if ($null -eq $previousWixArgsPath) {
+        Remove-Item Env:NEARCAST_WIX_TEST_ARGS -ErrorAction SilentlyContinue
+    } else {
+        $env:NEARCAST_WIX_TEST_ARGS = $previousWixArgsPath
+    }
+    Remove-Item -LiteralPath $msiBuilderTestRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 $airPlayDependencyRestore = Get-Content -LiteralPath (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1') -Raw
 foreach ($needle in @(
     '$view.Execute() | Out-Null',

@@ -55,6 +55,43 @@ foreach ($needle in @(
         throw "AirPlay dependency builder is missing Bonjour build fallback behavior: $needle"
     }
 }
+
+$restoreCommand = Get-Command (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1')
+if (-not $restoreCommand.Parameters.ContainsKey('VerifiedArchiveOutputPath')) {
+    throw 'Restore-AirPlayDependencies.ps1 must expose VerifiedArchiveOutputPath for seed adoption.'
+}
+$restoreText = Get-Content -LiteralPath (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1') -Raw
+foreach ($needle in @(
+    'Get-FileHash -Algorithm SHA256',
+    'VerifiedArchiveOutputPath',
+    'Copy-Item -LiteralPath $archive',
+    '[Runtime.InteropServices.Marshal]::FinalReleaseComObject')) {
+    if ($restoreText.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
+        throw "AirPlay restore is missing verified archive preservation behavior: $needle"
+    }
+}
+
+$seedWorkflowPath = Join-Path $repoRoot '.github\workflows\airplay-sdk-seed-release.yml'
+if (-not (Test-Path -LiteralPath $seedWorkflowPath -PathType Leaf)) {
+    throw 'AirPlay seed-release workflow is missing.'
+}
+$seedWorkflow = Get-Content -LiteralPath $seedWorkflowPath -Raw
+foreach ($needle in @(
+    'workflow_dispatch:',
+    'contents: write',
+    'github.event.repository.private',
+    '863238a718045f320ceb5715d235ccc895fa6e57',
+    'VerifiedArchiveOutputPath',
+    'nearcast-airplay-sdk-index.json',
+    'nearcast-airplay-provenance.json',
+    '--prerelease',
+    'gh release view',
+    'gh release create')) {
+    if ($seedWorkflow.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
+        throw "AirPlay seed-release workflow is missing required behavior: $needle"
+    }
+}
+
 $windowsPackager = Get-Content -LiteralPath (Join-Path $scriptDir 'Package-NearCast-Windows.ps1') -Raw
 if ($windowsPackager.IndexOf('Copy-DirectoryIfExists -Source $bonjourRoot', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
         $windowsPackager.IndexOf('Copy-FileIfExists -Source $bonjour64Installer', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {

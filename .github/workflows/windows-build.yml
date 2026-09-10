@@ -88,6 +88,17 @@ jobs:
           .\scripts\Test-NearCastInstallPrerequisites.ps1
           .\scripts\Test-NearCastScriptTools.ps1
 
+      - name: Set up Python for AxBuild integration tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test NearCast AxBuild integration
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install "git+https://github.com/Mostorm-Labs/axbuild.git@863238a718045f320ceb5715d235ccc895fa6e57"
+          python -m unittest discover -s tools/axbuild/tests -p "test_*.py" -v
+
       - name: Cache AirPlay dependencies
         uses: actions/cache@v4
         with:

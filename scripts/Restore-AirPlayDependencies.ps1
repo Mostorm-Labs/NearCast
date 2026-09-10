@@ -3,6 +3,7 @@ param(
     [string]$Url = $env:NEARCAST_AIRPLAY_DEPS_URL,
     [string]$Sha256 = $env:NEARCAST_AIRPLAY_DEPS_SHA256,
     [string]$ArchivePath = "",
+    [string]$VerifiedArchiveOutputPath = "",
     [string]$DestinationRoot = "",
     [switch]$Force,
     [switch]$RequireSha256,
@@ -49,6 +50,10 @@ function Test-AirPlayDepsReady {
     $bonjour64 = Join-Path $Root "bonjour\Bonjour64.msi"
     $bonjourReady = $false
     if (Test-Path -LiteralPath $bonjour64 -PathType Leaf) {
+        $windowsInstaller = $null
+        $database = $null
+        $view = $null
+        $record = $null
         try {
             $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
             $database = $windowsInstaller.OpenDatabase($bonjour64, 0)
@@ -62,6 +67,13 @@ function Test-AirPlayDepsReady {
             }
         } catch {
             $bonjourReady = $false
+        } finally {
+            foreach ($comObject in @($record, $view, $database, $windowsInstaller)) {
+                if ($null -ne $comObject -and
+                        [Runtime.InteropServices.Marshal]::IsComObject($comObject)) {
+                    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($comObject)
+                }
+            }
         }
     }
 
@@ -189,7 +201,9 @@ if ([string]::IsNullOrWhiteSpace($DestinationRoot)) {
 $DestinationRoot = Resolve-FullPath $DestinationRoot
 Assert-ChildPath -Parent $repoRoot -Child $DestinationRoot
 
-if (-not $Force -and (Test-AirPlayDepsReady -Root $DestinationRoot)) {
+if (-not $Force -and
+        [string]::IsNullOrWhiteSpace($VerifiedArchiveOutputPath) -and
+        (Test-AirPlayDepsReady -Root $DestinationRoot)) {
     Write-Host "AirPlay dependency root is already populated: $DestinationRoot"
     exit 0
 }
@@ -240,6 +254,22 @@ try {
         Write-Host "Dependency archive SHA256 verified: $actualHash"
     } else {
         Write-Warning "Dependency archive SHA256 was not supplied. This is acceptable for local experiments only."
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($VerifiedArchiveOutputPath)) {
+        $VerifiedArchiveOutputPath = Resolve-FullPath $VerifiedArchiveOutputPath
+        Assert-ChildPath -Parent $repoRoot -Child $VerifiedArchiveOutputPath
+        $verifiedParent = Split-Path -Parent $VerifiedArchiveOutputPath
+        New-Item -ItemType Directory -Force -Path $verifiedParent | Out-Null
+        if ((Resolve-FullPath $archive) -ne $VerifiedArchiveOutputPath) {
+            Copy-Item -LiteralPath $archive -Destination $VerifiedArchiveOutputPath -Force
+        }
+        if (-not [string]::IsNullOrWhiteSpace($Sha256)) {
+            $preservedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $VerifiedArchiveOutputPath).Hash.ToLowerInvariant()
+            if ($preservedHash -ne $Sha256.Trim().ToLowerInvariant()) {
+                throw "Preserved dependency archive SHA256 mismatch. Expected=$($Sha256.Trim().ToLowerInvariant()) Actual=$preservedHash"
+            }
+        }
     }
 
     $extractRoot = Join-Path $workRoot "extract"

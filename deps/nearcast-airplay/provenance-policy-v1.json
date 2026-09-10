@@ -1,0 +1,42 @@
+{
+  "distributionScope": "internal-ci-only",
+  "externalRedistributionQualified": false,
+  "family": "nearcast-airplay",
+  "format": "nearcast-airplay-provenance-policy-v1",
+  "legacyAdoption": true,
+  "packageContract": "nearcast-airplay-bundle-v1",
+  "portableManifestFields": [
+    "target",
+    "layout",
+    "gstreamerRoot",
+    "gstreamerVersion",
+    "bonjourMinimumVersion",
+    "bonjourRuntimeVersion",
+    "gstreamerScanner",
+    "gstreamerScannerSha256",
+    "requiredGstreamerFeatures",
+    "optionalGstreamerFeatures",
+    "resolvedGstreamerPlugins",
+    "copiedRuntimeFeatureProbe",
+    "vcpkgTriplet",
+    "gstreamerPlugins"
+  ],
+  "qualification": {
+    "bonjourRuntimeMinimum": "3.0.0.0",
+    "copiedRuntimeFeatureProbe": "passed",
+    "gstreamerMinimum": "1.22",
+    "layout": "third_party/prebuilt/airplay",
+    "target": "windows-x64",
+    "vcpkgTriplet": "x64-windows"
+  },
+  "requiredContentEvidence": [
+    "manifest.json",
+    "gstreamer/1.0/msvc_x86_64/lib/pkgconfig/gstreamer-1.0.pc",
+    "gstreamer/1.0/msvc_x86_64/bin/gst-inspect-1.0.exe",
+    "gstreamer/1.0/msvc_x86_64/libexec/gstreamer-1.0/gst-plugin-scanner.exe",
+    "dnssd/Include/dns_sd.h",
+    "bonjour/Bonjour64.msi",
+    "webview2/build/native/include/WebView2.h",
+    "vcpkg/installed/x64-windows"
+  ]
+}

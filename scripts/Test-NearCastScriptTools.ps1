@@ -55,6 +55,21 @@ foreach ($needle in @(
         throw "AirPlay dependency builder is missing Bonjour build fallback behavior: $needle"
     }
 }
+
+$restoreCommand = Get-Command (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1')
+if (-not $restoreCommand.Parameters.ContainsKey('VerifiedArchiveOutputPath')) {
+    throw 'Restore-AirPlayDependencies.ps1 must expose VerifiedArchiveOutputPath for seed adoption.'
+}
+$restoreText = Get-Content -LiteralPath (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1') -Raw
+foreach ($needle in @(
+    'Get-FileHash -Algorithm SHA256',
+    'VerifiedArchiveOutputPath',
+    'Copy-Item -LiteralPath $archive')) {
+    if ($restoreText.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
+        throw "AirPlay restore is missing verified archive preservation behavior: $needle"
+    }
+}
+
 $windowsPackager = Get-Content -LiteralPath (Join-Path $scriptDir 'Package-NearCast-Windows.ps1') -Raw
 if ($windowsPackager.IndexOf('Copy-DirectoryIfExists -Source $bonjourRoot', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
         $windowsPackager.IndexOf('Copy-FileIfExists -Source $bonjour64Installer', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {

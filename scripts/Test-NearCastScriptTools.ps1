@@ -64,7 +64,8 @@ $restoreText = Get-Content -LiteralPath (Join-Path $scriptDir 'Restore-AirPlayDe
 foreach ($needle in @(
     'Get-FileHash -Algorithm SHA256',
     'VerifiedArchiveOutputPath',
-    'Copy-Item -LiteralPath $archive')) {
+    'Copy-Item -LiteralPath $archive',
+    '[Runtime.InteropServices.Marshal]::FinalReleaseComObject')) {
     if ($restoreText.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
         throw "AirPlay restore is missing verified archive preservation behavior: $needle"
     }

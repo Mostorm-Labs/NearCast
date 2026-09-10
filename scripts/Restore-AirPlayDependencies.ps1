@@ -50,6 +50,10 @@ function Test-AirPlayDepsReady {
     $bonjour64 = Join-Path $Root "bonjour\Bonjour64.msi"
     $bonjourReady = $false
     if (Test-Path -LiteralPath $bonjour64 -PathType Leaf) {
+        $windowsInstaller = $null
+        $database = $null
+        $view = $null
+        $record = $null
         try {
             $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
             $database = $windowsInstaller.OpenDatabase($bonjour64, 0)
@@ -63,6 +67,13 @@ function Test-AirPlayDepsReady {
             }
         } catch {
             $bonjourReady = $false
+        } finally {
+            foreach ($comObject in @($record, $view, $database, $windowsInstaller)) {
+                if ($null -ne $comObject -and
+                        [Runtime.InteropServices.Marshal]::IsComObject($comObject)) {
+                    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($comObject)
+                }
+            }
         }
     }
 

@@ -1,0 +1,118 @@
+name: AirPlay SDK Seed Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  NEARCAST_AIRPLAY_DEPS_URL: ${{ vars.NEARCAST_AIRPLAY_DEPS_URL }}
+  NEARCAST_AIRPLAY_DEPS_SHA256: ${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
+  NEARCAST_AIRPLAY_DEPS_TOKEN: ${{ secrets.NEARCAST_AIRPLAY_DEPS_TOKEN }}
+  GH_TOKEN: ${{ github.token }}
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  seed:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Guard internal-only repository boundary
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ('${{ github.event.repository.private }}' -ne 'true') {
+            throw 'NearCast AirPlay seed assets are internal-only and may only be published from a private repository.'
+          }
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install exact AxBuild revision
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install "git+https://github.com/Mostorm-Labs/axbuild.git@863238a718045f320ceb5715d235ccc895fa6e57"
+
+      - name: Restore and preserve verified AirPlay archive
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\Restore-AirPlayDependencies.ps1 `
+            -RequireSha256 `
+            -Force `
+            -DestinationRoot (Join-Path $PWD 'dist\airplay-seed\bundle') `
+            -VerifiedArchiveOutputPath (Join-Path $PWD 'dist\airplay-seed\source.zip')
+
+      - name: Generate and validate seed metadata
+        run: |
+          $ErrorActionPreference = "Stop"
+          python tools/axbuild/nearcast_airplay_seed.py `
+            --archive dist/airplay-seed/source.zip `
+            --bundle-root dist/airplay-seed/bundle `
+            --repository Mostorm-Labs/NearCast `
+            --out-dir dist/airplay-seed/release
+          axbuild validate-index dist/airplay-seed/release/nearcast-airplay-sdk-index.json
+          axbuild validate-lock dist/airplay-seed/release/nearcast-airplay-sdk.lock.json
+
+      - name: Refuse existing immutable release tag
+        id: release
+        run: |
+          $ErrorActionPreference = "Stop"
+          $lock = Get-Content dist/airplay-seed/release/nearcast-airplay-sdk.lock.json -Raw | ConvertFrom-Json
+          $tag = [string]$lock.releaseTag
+          $existing = gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "Seed release tag already exists and is immutable: $tag"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Create immutable internal prerelease
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = '${{ steps.release.outputs.tag }}'
+          gh release create $tag `
+            dist/airplay-seed/release/nearcast-airplay-runtime-windows-x64-release.zip `
+            dist/airplay-seed/release/nearcast-airplay-sdk-index.json `
+            dist/airplay-seed/release/nearcast-airplay-provenance.json `
+            --prerelease `
+            --title $tag `
+            --notes-file dist/airplay-seed/release/nearcast-airplay-release-notes.md
+
+      - name: Prove clean Store and offline replay
+        run: |
+          $ErrorActionPreference = "Stop"
+          python tools/axbuild/resolve_nearcast_airplay.py `
+            --lock dist/airplay-seed/release/nearcast-airplay-sdk.lock.json `
+            --store dist/airplay-seed/clean-store `
+            --target windows-x64 `
+            --facts-out dist/airplay-seed/online-resolution.json
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          python tools/axbuild/resolve_nearcast_airplay.py `
+            --lock dist/airplay-seed/release/nearcast-airplay-sdk.lock.json `
+            --store dist/airplay-seed/clean-store `
+            --target windows-x64 `
+            --offline `
+            --facts-out dist/airplay-seed/offline-resolution.json
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Upload promotion candidate evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: nearcast-airplay-seed-${{ steps.release.outputs.tag }}
+          path: |
+            dist/airplay-seed/release/nearcast-airplay-sdk.lock.json
+            dist/airplay-seed/online-resolution.json
+            dist/airplay-seed/offline-resolution.json
+          if-no-files-found: error
+          retention-days: 14

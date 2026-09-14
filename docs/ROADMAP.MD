@@ -24,13 +24,16 @@ Ingress hard limit:                 16 sessions
 Presentation software hard limit:   16 sessions
 Product presentation limit:         configurable 1..16
 Typical presets:                    1 / 2 / 4 / 9 / 16
-Audible sessions:                   1
+Default audio policy:               single-focus
+Audio mixing architecture:          multi-input capable
 Default overflow policy:            disconnect-oldest
 Full-capacity replacement:          FIFO victim, in-place slot replacement
 Below-capacity layout:              adaptive grid, incomplete final row centered
 ```
 
 The presentation limit is a product/platform policy, not a separate code path. The same runtime must support, for example, a 4-view SKU and a 9-view SKU by changing capacity/profile configuration rather than changing layout or session architecture.
+
+Audio follows the same principle: the default product policy is `single-focus`, which intrinsically permits at most one audible session, while the runtime architecture remains capable of multi-input mixing. Multi-audio behavior is selected by audio policy rather than by replacing the underlying audio pipeline.
 
 ---
 
@@ -140,18 +143,55 @@ keep-standby
 
 A displaced session is therefore normally terminated after replacement and its receiver/media resources released.
 
-## NR-M0.6 — Audio focus
+## NR-M0.6 — Audio presentation and mixing foundation
 
-Introduce explicit `AudioFocusManager`.
+Introduce a protocol-neutral `AudioPresentationRuntime` rather than a single-purpose audio-focus abstraction.
 
-Default invariant:
+Target modules:
 
 ```text
-presented video sessions: configurable 1..16
-audible sessions: 1
+AudioPresentationRuntime
+AudioMixPolicy
+AudioInputRegistry
+AudioMixer
+AudioGainController
+AudioOutput
 ```
 
-Audio focus must not be inferred from protocol or fixed slot number.
+The audio pipeline must be structurally multi-input capable even when the default product mode activates only one input.
+
+Default product policy:
+
+```text
+mode = single-focus
+```
+
+`single-focus` intrinsically means:
+
+```text
+|audibleSet| <= 1
+```
+
+It must not carry redundant fields such as `maxMixInputs=1` or `followPresentation=true`.
+
+The policy model must support:
+
+```text
+SingleFocus
+MixPresented { optional limit, selection }
+MixSelected  { limit }
+```
+
+Platform capability separately reports the validated maximum concurrent mix inputs; product policy must not reuse that capability value as behavior semantics.
+
+Required behavior:
+
+- mixer input eligibility is policy-driven, never inferred from protocol type or fixed slot index;
+- per-session mute and gain are independent;
+- master gain and basic clipping protection exist at the product output boundary;
+- each session keeps source-local audio timing/discipline;
+- the final mixed stream follows the product audio-output/device timeline;
+- enabling multi-input mixing later must not require replacing the product audio pipeline shape.
 
 ## NR-M0.7 — Session/media failure isolation
 
@@ -159,6 +199,7 @@ Prove that lifecycle and recovery are session-local:
 
 - disconnect one session without resetting others;
 - decoder/backend failure for one session does not stop unrelated sessions;
+- audio-path failure or recovery for one session does not reset unrelated audio inputs;
 - replacement teardown cannot accidentally stop another slot;
 - flow-control and timing state are per session where required.
 
@@ -172,7 +213,8 @@ Targets:
 
 - prove at least two concurrent AirPlay sessions where platform/runtime permits;
 - prove mixed HID + AirPlay presentation;
-- keep AirPlay-specific limitations below the generic session/presentation layer.
+- adapt AirPlay decoded audio into the common audio-presentation boundary;
+- keep AirPlay-specific limitations below the generic session/presentation/audio layers.
 
 ## NR-M0 exit criteria
 
@@ -185,9 +227,10 @@ At minimum:
 - centered-final-row layout is deterministic;
 - full-capacity FIFO replacement is in-place;
 - displaced sessions default to disconnect;
-- audio focus is independent;
-- session failures are isolated;
-- AirPlay concurrency behavior is characterized and integrated without changing generic presentation semantics.
+- audio presentation is policy-driven and the runtime is multi-input capable;
+- default `single-focus` behavior works without redundant capacity fields;
+- session and audio-path failures are isolated;
+- AirPlay concurrency behavior is characterized and integrated without changing generic presentation or audio semantics.
 
 ---
 
@@ -208,10 +251,11 @@ SessionRegistry
 PresentationAdmissionPolicy
 PresentationSlotManager
 SessionRetentionPolicy
-AudioFocusManager
+AudioPresentationRuntime
+AudioMixPolicy
 ```
 
-Receiver implementations become adapters/providers of sessions rather than owners of product presentation behavior.
+Receiver implementations become adapters/providers of sessions rather than owners of product presentation or audio behavior.
 
 ## Key work
 
@@ -219,12 +263,13 @@ Receiver implementations become adapters/providers of sessions rather than owner
 - normalize connect/start/media-ready/stop/error lifecycle;
 - normalize session status and capability reporting;
 - make ControlPlane session-oriented rather than HID-vs-AirPlay-oriented;
+- make audio policy and per-session audio state observable/configurable without protocol-specific branches;
 - preserve privacy and stop semantics without preserving the single-active-source architecture;
 - make capacity/profile configuration first-class and observable.
 
 ## NR0 exit criteria
 
-Adding a new receiver family must not require adding protocol-specific branches to layout, slot replacement, retention, or audio-focus logic.
+Adding a new receiver family must not require adding protocol-specific branches to layout, slot replacement, retention, or audio-mixing policy logic.
 
 ---
 
@@ -234,7 +279,7 @@ Adding a new receiver family must not require adding protocol-specific branches 
 
 Converge HID and AirPlay onto one NearCast-owned presentation/runtime model.
 
-Today HID already flows through `MediaCore` / `MediaRenderHost`, while AirPlay still owns a UxPlay/GStreamer native window path. NR1 removes protocol-owned product windows.
+Today HID already flows through `MediaCore` / `MediaRenderHost`, while AirPlay still owns a UxPlay/GStreamer native window/audio path. NR1 removes protocol-owned product windows and converges decoded audio into the common product audio runtime.
 
 Target direction:
 
@@ -242,6 +287,10 @@ Target direction:
 HID -------> media adapter --\
                              -> per-session media pipeline -> presentation surface --\
 AirPlay ---> media adapter --/                                                -> compositor/window
+
+HID decoded audio ------\
+                         -> AudioPresentationRuntime -> AudioMixer -> AudioOutput
+AirPlay decoded audio --/
 ```
 
 ## Key work
@@ -251,14 +300,15 @@ AirPlay ---> media adapter --/                                                ->
 - support multiple session surfaces;
 - introduce shared compositor/presentation target where needed for higher view counts;
 - adapt AirPlay media output into the NearCast presentation path;
-- unify overlay, fullscreen/focus, mute, status, and stop behavior;
-- retire AirPlay-owned product window as the normal path, retaining fallback only where explicitly necessary.
+- adapt HID/AirPlay decoded audio into the same `AudioPresentationRuntime`;
+- unify overlay, fullscreen/focus, mute, volume, audio policy, status, and stop behavior;
+- retire AirPlay-owned product window/audio-output ownership as the normal path, retaining fallback only where explicitly necessary.
 
-NR1 must preserve every NR-M0 invariant, including centered incomplete rows and FIFO in-place replacement.
+NR1 must preserve every NR-M0 invariant, including centered incomplete rows, FIFO in-place replacement, and policy-driven audio mixing.
 
 ## NR1 exit criteria
 
-HID and AirPlay can coexist in the same multi-view layout without protocol-specific window ownership or layout behavior.
+HID and AirPlay can coexist in the same multi-view layout and audio runtime without protocol-specific window ownership, layout behavior, or product-level audio-output ownership.
 
 ---
 
@@ -276,7 +326,7 @@ Browser
   -> WebRTC
   -> WebCastReceiver
   -> media adapter
-  -> common session/media/presentation runtime
+  -> common session/media/presentation/audio runtime
 ```
 
 ## Initial product scope
@@ -288,11 +338,12 @@ Browser
 - audio supported after the base video path is stable;
 - multiple simultaneous WebCast sessions up to configured capacity;
 - mixed HID/AirPlay/WebCast layouts;
+- WebCast decoded audio enters the same `AudioPresentationRuntime` and obeys the same audio policy;
 - same FIFO replacement and retention policy as every other protocol.
 
 ## Architecture success criterion
 
-WebCast integration must not require new protocol-specific layout algorithms, slot-replacement rules, or product-window ownership.
+WebCast integration must not require new protocol-specific layout algorithms, slot-replacement rules, product-window ownership, or product-level audio-mixing rules.
 
 ---
 
@@ -306,7 +357,7 @@ The following are intentionally not scheduled in this roadmap cycle:
 - AirPlay P2P;
 - Linux/Android product convergence;
 - advanced freeform layouts;
-- multi-audio mixing;
+- advanced DSP beyond basic gain/mute/mixing/clipping protection;
 - remote/internet WebCast relay beyond the initial product requirement.
 
 They may be reconsidered only after NR2 is stable and product demand justifies a successor roadmap.
@@ -319,13 +370,13 @@ NR-M0.2  HID multi-ingress
 NR-M0.3  Stable presentation slots
 NR-M0.4  Parameterized centered grid
 NR-M0.5  FIFO in-place replacement + retention policy
-NR-M0.6  Audio focus
+NR-M0.6  Audio presentation + mixing foundation
 NR-M0.7  Failure isolation
-NR-M0.8  AirPlay concurrency + mixed presentation
+NR-M0.8  AirPlay concurrency + mixed presentation/audio
 
 NR0      Unified Cast Runtime
 NR1      Unified Presentation & Rendering
 NR2      WebCast
 ```
 
-The design rule for this cycle is simple: session concurrency and product presentation semantics are frozen first; protocol and renderer convergence happen on top of that foundation, not the other way around.
+The design rule for this cycle is simple: session concurrency and product presentation/audio semantics are frozen first; protocol and renderer convergence happen on top of that foundation, not the other way around.

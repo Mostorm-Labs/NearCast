@@ -608,3 +608,473 @@ The current HID design in which audio and video maintain independent branch anch
 AirPlay currently owns a separate UxPlay runtime/window/audio path. NR1 will converge its decoded media and recovered timing onto the same `SessionTimeMapper` + `PresentationPipeline` model.
 
 WebCast/WebRTC is the key extensibility proof. WebRTC RTP/RTCP/jitter recovery remains receiver/media-runtime responsibility; once usable session-local media timing exists, WebCast must enter the same `SessionTimeMapper`, shared compositor, shared audio mixer, and product presentation clock as HID and AirPlay. WebCast must not introduce a third product-level timing or rendering authority.
+
+## 11. P14 runtime ownership and timing contract refinement
+
+This section freezes the NR-M0 / NR0 / NR1 system-architecture decisions that were previously described only at a conceptual level. It is intentionally specific about authority and lifecycle while leaving exact C++ API spelling, queue sizes, timeout constants, and validated platform limits to P15-P18.
+
+### 11.1 Module ownership matrix
+
+| Module | Owns | Must not own |
+| --- | --- | --- |
+| `SessionRegistry` | logical connected-session identity, lookup, lifecycle registration, session generation | Gst elements, layout, victim selection, protocol clocks |
+| `ReceiverSession` | one logical receiver session FSM, protocol-adapter coordination, advertised/observed media capabilities | product slot geometry, global presentation clock, whole-graph Gst lifecycle |
+| `ProtocolMediaAdapter` | protocol-specific ingress, packet/order/jitter recovery where required, protocol clock recovery, discontinuity classification, recovered media-unit emission | product layout, FIFO policy, presentation slots, global mixer/compositor policy |
+| `PresentationTimeDomain` | current `presentationEpoch`, protocol-neutral presentation running-time origin, access to presentation `now()`, mapping to the active Gst pipeline running-time domain | source clock recovery, audio PLL, admission policy |
+| `SessionTimeMapper` | per-session recovered-media-time to Presentation Running Time phase mapping, mapper segment/revision state, session/track mapping fences | RTP reorder/jitter buffering, decoding, Gst graph ownership, product slot selection |
+| `PresentationAdmissionPolicy` | admit/reject decision and FIFO victim selection when capacity is full | slot geometry, Gst lifecycle, retention teardown |
+| `PresentationSlotManager` | stable `slotId`, slot occupant, admission sequence, binding generation, atomic occupant replacement | grid geometry algorithm, decoder state |
+| `GridLayoutEngine` | deterministic slot rectangles from active slot count/capacity | session lifecycle, protocol knowledge, Gst ownership |
+| `SessionRetentionPolicy` | post-displacement action: disconnect, standby, or future explicit policy | victim selection, layout geometry |
+| `PresentationPipeline` | one product presentation graph, active Gst pipeline/clock/base-time bridge, global graph-control context, shared compositor/mixer/output bins | product admission and layout policy decisions |
+| `SessionMediaBin` | Gst lifecycle for one presented session, per-track queues/valves/decoders, request-pad attachment, local flush/rebuild/recovery | global pipeline reset, FIFO decisions, unrelated session state |
+| `VideoCompositor` | compositor request pads and execution of NearCast-provided geometry/z-order | choosing which session owns a slot |
+| `AudioPresentationRuntime` | product audio policy evaluation, effective audible set, gain/mute state, capability conflict handling | protocol decode/jitter behavior |
+| `AudioMixPolicy` | pure `SingleFocus` / `MixPresented` / `MixSelected` selection semantics | Gst elements, platform probing |
+| `AudioMixer` | mixer request pads and execution of effective per-session gain/mute | deciding product policy |
+| `AudioOutput` | one physical audio output path and output-device lifecycle | becoming the master source clock for sessions |
+| `PresentationPipelineSupervisor` | classification of shared-vs-local Gst failures and authority for whole presentation-graph rebuild | protocol-specific recovery decisions that can remain session-local |
+
+Authority must flow downward. A low-level Gst error or protocol callback can request recovery, but it cannot directly reinterpret product policy or reset unrelated sessions.
+
+### 11.2 PresentationTimeDomain is logical NearCast time with a 1:1 execution mapping
+
+NearCast retains a protocol-neutral `PresentationTime` abstraction rather than exposing `GstClockTime`, pipeline base-time, or absolute `GstSystemClock` values to protocol adapters.
+
+The reason for retaining the logical layer is not to create a fourth independent clock. It provides:
+
+- a Gst-independent module contract;
+- explicit presentation-epoch fencing;
+- deterministic unit testing without constructing a Gst pipeline;
+- a stable boundary for future non-GStreamer execution backends;
+- a place to express graph rebuild / discontinuity semantics without leaking pipeline base-time into session code.
+
+Within one active `presentationEpoch`, the Windows GStreamer realization maps it 1:1 to the shared presentation pipeline running-time:
+
+```text
+PresentationTimeDomain.now()
+    == gst_clock_get_time(presentationClock) - gst_element_get_base_time(PresentationPipeline)
+```
+
+For a media buffer admitted to the shared graph:
+
+```text
+gst_segment_to_running_time(buffer PTS)
+    == MappedPresentationTime.runningTimeNs
+```
+
+The execution adapter should normally configure TIME segments so this relation is identity-like. The architectural contract is the running-time equality above, not a requirement that every raw `GST_BUFFER_PTS` numerically equal running time under every segment operation.
+
+A full presentation-graph rebuild or base-time discontinuity increments `presentationEpoch`. Monotonicity is required inside one epoch; cross-epoch numeric continuity is not required. Stale work carrying an older epoch must be rejected.
+
+The presentation clock is never supplied by one receiver session. On Windows NR1 the default clock authority is the clock selected/owned for the shared `PresentationPipeline`; audio sinks must not replace it with one session's source clock.
+
+### 11.3 Formal SessionTimeMapper contract
+
+`SessionTimeMapper` accepts **recovered session media time**, not raw protocol packet time.
+
+Conceptual input:
+
+```text
+RecoveredMediaTime {
+    sessionId
+    sessionGeneration
+    trackId                 # video or audio track identity
+    trackGeneration
+    syncDomainId            # identifies tracks whose recovered timing relationship is meaningful
+    mediaSegmentId          # protocol/session-local continuity segment
+    mediaTimeNs             # recovered session-local media time
+    durationNs              # when known
+    discontinuity           # explicit new timing segment / re-anchor fence
+}
+```
+
+The corresponding media payload may still be encoded or may already be decoded. Timing authority does not depend on codec representation. The required condition is that protocol-specific packet ordering, jitter handling, and clock recovery needed to make `mediaTimeNs` meaningful have already completed.
+
+Mapper context:
+
+```text
+PresentationMappingContext {
+    presentationEpoch
+    presentationNowNs
+    targetPresentationLeadNs
+    sessionGeneration
+}
+```
+
+Conceptual output:
+
+```text
+MappedPresentationTime {
+    presentationEpoch
+    sessionGeneration
+    trackGeneration
+    mapperSegmentId
+    mappingRevision
+    runningTimeNs
+    durationNs
+    discontinuity
+}
+```
+
+Required invariants:
+
+1. `SessionTimeMapper` never performs RTP packet reordering or protocol jitter buffering.
+2. A mapper instance is scoped to one logical session generation; it never shares source phase state between unrelated sessions.
+3. Tracks that share a protocol-recovered `syncDomainId` preserve their content-level A/V relationship when mapped into presentation time.
+4. Track-local discipline remains permitted. In particular, HID audio sample-count PLL/rate correction and video branch re-anchor remain independent; neither track becomes the other's master.
+5. `runningTimeNs` is monotonic within one `(presentationEpoch, sessionGeneration, trackGeneration, mapperSegmentId)` continuity segment.
+6. A discontinuity creates a new mapper segment/revision rather than forcing fake monotonic continuity across a source restart.
+7. Mapper output is fenced by presentation/session/track generations. A late callback from an old generation must fail closed.
+8. The mapper does not decide product latency policy. It receives the current presentation lead/re-anchor target from the presentation-time authority and applies the phase mapping.
+9. The mapper does not own Gst element state. A mapping decision may request a local re-anchor/flush, but `SessionMediaBin` executes the Gst lifecycle action.
+
+This contract generalizes the current HID model without invalidating it. The existing HID clock discipline may remain an implementation component, but protocol code must no longer depend on a private pipeline base-time as its public contract.
+
+### 11.4 Protocol timing-authority boundaries
+
+The point at which protocol timing authority ends is frozen as follows.
+
+#### HID
+
+```text
+device cursor / encoded AU cadence
+    -> HID cursor continuity + existing branch-local timing discipline
+    -> recovered HID session media time
+    -> SessionTimeMapper
+```
+
+`HidGstAudioClockDiscipline`, sample-count timing, source-silence classification, audio rephase, safe video re-anchor, and independent audio/video anchors remain source/session-local mechanisms. The migration changes where their result is expressed: the target architecture emits Presentation Running Time instead of treating branch-specific Gst pipeline base-time as a public scheduling model.
+
+#### AirPlay
+
+```text
+AirPlay transport/media clock
+    -> AirPlay/UxPlay protocol timing recovery
+    -> packet/order/jitter handling required by that protocol path
+    -> recovered AirPlay session media time
+    -> SessionTimeMapper
+```
+
+AirPlay loses timing authority once it has produced a stable session-local media timeline and discontinuity semantics. It does not own the product presentation clock or final window/audio sink.
+
+#### WebRTC
+
+```text
+RTP / RTCP / network arrival
+    -> webrtcbin / rtpbin jitter and reorder handling
+    -> RTP/RTCP clock recovery / timestamp extension
+    -> recovered WebRTC session media time
+    -> SessionTimeMapper
+```
+
+NearCast must not pre-rewrite raw RTP timestamps before `webrtcbin` / `rtpbin` has completed the timing work it owns.
+
+A protocol adapter is allowed to use its own helper Gst graph below this boundary. For example, WebRTC may use a protocol-owned `webrtcbin`/`rtpbin` graph for networking, jitter, depayloading, and timing recovery. That graph is **not** a product `PresentationPipeline`. Recovered media units then cross the `ProtocolMediaAdapter` contract into the one shared presentation graph. This keeps one high-jitter WebRTC source from implicitly becoming global pipeline-latency authority for HID or AirPlay sessions.
+
+### 11.5 Windows NR1 topology: one product GstPipeline
+
+The preferred Windows NR1 realization is now frozen as:
+
+```text
+PresentationPipeline : GstPipeline
+|
+|-- SessionMediaBin[A] : GstBin
+|    |-- VideoTrackBin
+|    |    `-- appsrc/ingress -> queue -> parser -> D3D11 decoder -> valve/queue -> compositor pad
+|    `-- AudioTrackBin
+|         `-- appsrc/ingress -> queue -> parser/decoder -> convert/resample -> volume/valve -> mixer pad
+|
+|-- SessionMediaBin[B]
+|-- SessionMediaBin[C]
+|-- ... up to effective presentation capacity
+|
+|-- VideoCompositorBin
+|    `-- d3d11compositor -> final video output
+|
+`-- AudioMixerBin
+     `-- audiomixer -> master processing -> AudioOutput
+```
+
+Both `VideoCompositorBin` and `AudioMixerBin` live in the same product `GstPipeline` and therefore share one presentation clock and one pipeline base-time/running-time domain.
+
+This is preferred over multiple product pipelines sharing only a clock because separate pipelines still have separate base-times, independent state transitions, and awkward cross-pipeline composition. The current HID split audio/video pipelines are therefore a migration source, not the final NR1 topology.
+
+Protocol-owned helper pipelines below `ProtocolMediaAdapter` are still permitted. The architectural rule is **one product presentation pipeline**, not "only one GstPipeline process-wide."
+
+### 11.6 Dynamic SessionMediaBin attach/detach contract
+
+All Gst graph mutation is serialized by a dedicated `PresentationGraphControl` context owned by `PresentationPipeline`. Receiver callback threads may enqueue commands but must not directly perform global Gst state transitions.
+
+Attach sequence:
+
+```text
+AdmissionAccepted
+    -> allocate sessionGeneration / SessionMediaBin
+    -> construct bin while output is isolated (locked state and/or closed valves)
+    -> request compositor/mixer pads
+    -> add bin to PresentationPipeline
+    -> sync bin state with parent while downstream remains blocked
+    -> establish SessionTimeMapper segment against current presentationEpoch
+    -> feed media
+    -> MediaReady
+    -> arm cutover
+```
+
+`MediaReady` is capability- and policy-aware:
+
+- video session: a valid mapped keyframe / first composable decoded frame has crossed the local decode boundary;
+- audible audio track: a valid mapped PCM buffer has reached the mixer-ready boundary;
+- audio that is muted or excluded by the current `AudioPolicy` must not unnecessarily block a visual replacement;
+- audio-only or video-only sessions use only the readiness criteria for tracks they actually present.
+
+Attach must not pause or NULL the whole `PresentationPipeline`.
+
+Detach sequence:
+
+```text
+quiesce victim outputs
+    -> block/close victim compositor and mixer paths
+    -> invalidate victim slotBindingGeneration
+    -> flush only victim track/bin queues as needed
+    -> unlink and release victim request pads
+    -> set victim SessionMediaBin to NULL
+    -> remove victim bin
+    -> apply SessionRetentionPolicy to ReceiverSession
+```
+
+EOS from one removed branch must not be allowed to terminate or drain the shared product graph. Branch-local flush/blocking is preferred to broadcasting global pipeline events.
+
+### 11.7 Failure containment and recovery authority
+
+The shared pipeline is divided into explicit recovery domains.
+
+#### Track-local / session-local failures
+
+Examples:
+
+- one parser or decoder error;
+- one appsrc flow failure;
+- HID audio source-silence resume or cursor discontinuity;
+- WebRTC discontinuity after protocol recovery;
+- one session queue/backpressure episode;
+- one sender disconnect.
+
+Required action:
+
+```text
+quarantine affected track/session output
+    -> advance track/session generation fence
+    -> flush/re-anchor/rebuild only affected TrackBin or SessionMediaBin
+    -> reattach to existing compositor/mixer pads or replacement pads
+    -> resume
+```
+
+Unrelated SessionMediaBins remain PLAYING.
+
+#### Shared-output failures
+
+Examples:
+
+- default audio endpoint changes or audio sink failure;
+- final video sink failure where compositor input branches remain healthy.
+
+Prefer rebuilding the smallest shared output subgraph (`AudioOutputBin`, `VideoOutputBin`) while keeping SessionMediaBins alive. An audio endpoint migration must not by itself reset video sessions.
+
+#### Presentation-global failures
+
+Whole `PresentationPipeline` rebuild is permitted only when the failure genuinely belongs to shared presentation authority, for example:
+
+- presentation clock/base-time becomes unusable;
+- shared GstPipeline state machine is corrupted or cannot return to PLAYING;
+- compositor/mixer shared core fails in a way that cannot be isolated/recreated in place;
+- D3D11 device loss invalidates the shared video graph and local output recovery is impossible;
+- graph-control invariant violation makes pad ownership/bindings untrustworthy;
+- controlled product shutdown/restart.
+
+Only `PresentationPipelineSupervisor` may authorize a whole-graph rebuild. `ReceiverSession`, `ProtocolMediaAdapter`, `SessionTimeMapper`, or one `SessionMediaBin` may report a fatal local condition but may not directly set the product pipeline to NULL.
+
+### 11.8 Generation and stale-callback fencing
+
+The current HID backend already demonstrates why asynchronous callbacks must be fenced. NR1 generalizes that model to the following logical tuple:
+
+```text
+presentationEpoch
+sessionGeneration
+trackGeneration
+streamGeneration
+slotBindingGeneration
+```
+
+Every asynchronous media-ready, decoded, presented, error, recovery-complete, and graph-control callback that can mutate state must carry enough of this tuple to prove it still belongs to the active object graph.
+
+A stale event is dropped; it must never bootstrap a replacement session, publish readiness for a new slot occupant, or escalate an old branch error into a global pipeline reset.
+
+### 11.9 FIFO replacement media-ready / cutover / teardown sequence
+
+Full-capacity replacement is a two-party transaction between the incoming candidate and one victim slot. Other slots are not participants.
+
+```text
+CandidateAccepted
+    -> CandidateBinBuilding
+    -> CandidateTimingMapped
+    -> CandidateMediaReady
+    -> CutoverArmed
+    -> SlotBindingCommit
+    -> VictimQuiescing
+    -> VictimBinRemoved
+    -> VictimRetentionAction
+```
+
+Rules:
+
+1. FIFO selects the victim session only; `PresentationSlotManager` supplies the victim's existing `slotId` and geometry.
+2. The incoming session is prepared before victim teardown whenever ingress/resource headroom permits.
+3. A `cutoverRunningTimeNs` is chosen in the active `presentationEpoch`; the candidate's first committed presentation timestamp must not be earlier than that fence.
+4. At commit, `slotBindingGeneration` advances atomically and the slot occupant changes from victim to candidate. B/C/D-style unaffected slots keep both identity and geometry.
+5. Video compositor geometry for the slot is unchanged during an in-place full-capacity replacement.
+6. Audio participation is recalculated from `AudioMixPolicy`; it is not inferred from FIFO replacement itself.
+7. Only after the slot-binding commit succeeds may the victim's presentation branch be destroyed and `SessionRetentionPolicy` applied.
+8. If candidate preparation fails before commit, the victim remains the active occupant.
+9. If the system is already at the 16-ingress hard limit and cannot create a candidate before releasing resources, the runtime may use an explicit preemption path that terminates the selected victim first. This is a capacity exception, not the normal seamless-cutover path, and must be observable.
+
+### 11.10 WebRTC jitter buffer versus NearCast latency policy
+
+Latency authority is split deliberately.
+
+WebRTC/RTP layer owns:
+
+```text
+packet reorder window
+jitter-buffer occupancy
+late/lost packet handling
+RTP timestamp extension
+RTCP-based clock recovery
+NACK/retransmission interaction where enabled
+protocol-level recovered playout timestamps
+```
+
+NearCast presentation layer owns:
+
+```text
+post-recovery target presentation lead
+SessionTimeMapper phase placement
+per-session presentation queue budgets
+candidate media-ready deadline
+late presentation/drop policy after protocol recovery
+shared compositor/mixer scheduling
+```
+
+A product may expose a high-level latency class that configures both layers, but the two authorities remain separate. NearCast must not classify legitimate WebRTC jitter-buffer residence as a presentation queue backlog, and WebRTC must not unilaterally change the timing of HID/AirPlay sessions.
+
+In the preferred architecture, `webrtcbin`/`rtpbin` lives below the shared product presentation graph and emits recovered media through `ProtocolMediaAdapter`. This prevents WebRTC's protocol latency negotiation from forcing a global maximum-latency decision across all presentation sessions.
+
+### 11.11 Unified mixed-protocol timing diagnostics
+
+Diagnostics become per-session and protocol-neutral above the adapter boundary while retaining protocol-specific detail below it.
+
+Every presented session should expose at least:
+
+```text
+identity:
+  sessionId
+  protocol
+  sessionGeneration
+  slotId
+  slotBindingGeneration
+  presentationEpoch
+
+source/recovery:
+  sourceClockKind
+  recoveredMediaTimeNs
+  mediaSegmentId
+  protocolJitterMs            # where applicable
+  protocolReorderDepth        # where applicable
+  protocolDiscontinuities
+
+mapper:
+  mapperSegmentId
+  mappingRevision
+  presentationPtsNs
+  presentationNowNs
+  ptsAheadNs
+  phaseErrorNs
+  rateEstimatePpm             # where meaningful
+  rateCorrectionPpm           # where meaningful
+  mapperReanchorCount
+
+execution:
+  ingressQueueMs
+  appsrcQueueMs
+  decodeQueueMs
+  compositorOrMixerQueueMs
+  decodedFramesOrBuffers
+  presentedFramesOrBuffers
+  droppedFramesOrBuffers
+  negotiatedCaps
+  memoryType
+
+recovery:
+  localRecoveryState
+  lastRecoveryReason
+  localRecoveryCount
+  staleEventDropCount
+  lastTrackGeneration
+```
+
+Audio diagnostics additionally retain segment ID, sample-rate discipline, audible/mute/gain, sink queue, sink render/drop, and phase-debt data. Video diagnostics retain keyframe, decode/present cadence, compositor pad identity, and D3D11 memory/adapter state.
+
+Existing HID diagnostics such as pipeline/session/handoff epochs, queue levels, audio gap/recovery action, phase error, rate estimate/correction, timestamp clamps, and running-time deltas should be promoted into this per-session schema rather than discarded.
+
+### 11.12 Migration from the current split HID GStreamer backend
+
+The current implementation provides a useful starting point but not the final topology:
+
+```text
+current:
+  HidGstVideoRenderer -> its own GstPipeline/base-time
+  HidGstAudioRenderer -> its own GstPipeline/base-time
+  both share GstSystemClock and HidGstSessionClock
+
+target NR1:
+  one PresentationPipeline/base-time
+  SessionMediaBin[HID]
+      -> VideoTrackBin
+      -> AudioTrackBin
+  both tracks map into PresentationTimeDomain
+```
+
+The following current behaviors are preserved:
+
+- shared monotonic presentation clock concept;
+- `HidGstAudioClockDiscipline` and source-silence/rephase semantics;
+- independent audio and video recovery/anchors;
+- safe video keyframe re-anchor;
+- audio sink resampling rather than using the sink as the session/master clock;
+- lifecycle epochs/fences that drop stale callbacks;
+- branch-local queues and recovery control contexts.
+
+The following current assumptions are intentionally retired by NR1:
+
+- one backend instance representing only one product session;
+- `currentSession` as global presentation authority;
+- separate product video/audio Gst pipelines with separate base-times;
+- a branch-local fatal error automatically implying the entire product media backend is fatal;
+- one private HID phase mapper being the public product-level presentation-time contract.
+
+P15 should therefore package migration around seams, not rewrite timing algorithms from scratch: first introduce the protocol-neutral time/identity contracts and per-session controller boundaries, then move Gst execution into `SessionMediaBin`, then converge compositor/mixer/output into the shared `PresentationPipeline`.
+
+## 12. P14 decisions answering the open architecture questions
+
+1. **`SessionTimeMapper` input/output:** input is recovered, session-local media time plus continuity/generation metadata; output is a fenced `MappedPresentationTime` in the current NearCast `PresentationTimeDomain`. Raw RTP/device packet time is not valid mapper input until protocol recovery has made it meaningful.
+2. **Protocol timing authority end:** HID ends after cursor/sample/discontinuity discipline; AirPlay ends after its protocol/media-clock recovery; WebRTC ends after `webrtcbin`/`rtpbin` jitter/reorder/RTP-RTCP recovery. All then cross the same mapper boundary.
+3. **Presentation Running Time:** NearCast keeps a logical `PresentationTime` abstraction, but within one presentation epoch it maps 1:1 to shared Gst pipeline running-time. It is not a second independent clock.
+4. **Shared pipeline topology:** the product presentation layer is one `GstPipeline` plus N independently controlled `SessionMediaBin` `GstBin`s. Protocol-owned helper pipelines below the adapter boundary are allowed.
+5. **AudioMixer and VideoCompositor:** both live in the same product `GstPipeline`; track-local discipline stays independent before their inputs.
+6. **Dynamic attach/detach:** graph mutations run on one presentation graph-control context; candidate bins join isolated/blocked, reach policy-aware `MediaReady`, cut over by generation-fenced pad/valve operations, and detach without globally pausing the pipeline.
+7. **Session-local recovery:** errors are attributed to track/session ancestry and recover the smallest TrackBin/SessionMediaBin possible. Only shared-core failures may escalate to `PresentationPipelineSupervisor`.
+8. **FIFO sequencing:** prepare -> timing map -> media-ready -> arm cutover -> atomic slot-binding commit -> quiesce/remove victim -> retention action. Unaffected slots never participate.
+9. **WebRTC latency boundary:** WebRTC owns network jitter/reorder/clock recovery; NearCast owns post-recovery presentation lead and shared-output scheduling. One WebRTC jitter buffer may not become global latency authority.
+10. **Mixed-protocol observability:** all sessions export one protocol-neutral identity/timing/mapper/execution/recovery schema with protocol-specific recovery metrics nested below the adapter boundary.
+
+These decisions are the P14 architecture baseline for subsequent P15 module-contract refinement. Exact class signatures, queue capacities, timeout values, D3D11/GStreamer element property choices, and validated 4/9/16-session performance thresholds remain downstream design/verification work and must not silently change the authority boundaries above.

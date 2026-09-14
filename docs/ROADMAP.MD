@@ -2,7 +2,7 @@
 
 Last updated: 2026-09-14
 
-This document is the current forward-looking roadmap for NearCast. The previous single-active-source roadmap has been preserved as `docs/ROADMAP_LEGACY_2026-07.md` for historical implementation context, but its single-active-source assumptions are superseded by the multi-session direction defined here and in `docs/architecture/MULTI_SESSION_PRESENTATION_ARCHITECTURE.md`.
+This document is the current forward-looking roadmap for NearCast. The previous single-active-source roadmap is preserved as `docs/ROADMAP_LEGACY_2026-07.md` for historical implementation context, but its single-active-source assumptions are superseded by the multi-session direction defined here and in `docs/architecture/MULTI_SESSION_PRESENTATION_ARCHITECTURE.md`.
 
 ## Scope
 
@@ -29,14 +29,15 @@ Audio mixing architecture:          multi-input capable
 Default overflow policy:            disconnect-oldest
 Full-capacity replacement:          FIFO victim, in-place slot replacement
 Below-capacity layout:              adaptive grid, incomplete final row centered
-Presentation timing:                protocol-local recovery -> SessionTimeMapper -> shared running time
+Presentation timing:                protocol-local recovery -> SessionTimeMapper -> absolute presentation-clock target
+Windows media execution:            separate video/audio GstPipelines, each with its own base-time
 ```
 
 The presentation limit is a product/platform policy, not a separate code path. The same runtime must support, for example, a 4-view SKU and a 9-view SKU by changing capacity/profile configuration rather than changing layout or session architecture.
 
-Audio follows the same principle: the default product policy is `single-focus`, which intrinsically permits at most one audible session, while the runtime architecture remains capable of multi-input mixing. Multi-audio behavior is selected by audio policy rather than by replacing the underlying audio pipeline.
+Audio follows the same principle: the default product policy is `single-focus`, which intrinsically permits at most one audible session, while the runtime architecture remains capable of multi-input mixing. Multi-audio behavior is selected by audio policy rather than by replacing product-level audio semantics.
 
-Media timing follows a similar separation: each receiver retains its own source-clock/jitter/discontinuity recovery, then maps recovered session media time through a protocol-neutral `SessionTimeMapper` into one NearCast Presentation Running Time used by the shared presentation execution layer.
+Media timing preserves protocol and pipeline boundaries. Each receiver retains its own source-clock/jitter/discontinuity recovery. `SessionTimeMapper` converts recovered session timing to an absolute presentation-clock target. Each product media pipeline then independently converts that target through its own current GstPipeline base-time. NearCast does not require audio and video pipelines to share a numeric PTS or base-time.
 
 ---
 
@@ -46,7 +47,7 @@ Media timing follows a similar separation: each receiver retains its own source-
 
 Replace the current single-active-source assumption with a generic multi-session model before unifying protocol rendering.
 
-NR-M0 must establish the invariants that every later receiver family consumes.
+NR-M0 establishes the invariants every later receiver family consumes.
 
 ## NR-M0.1 — Session identity and registry
 
@@ -83,11 +84,20 @@ Targets:
 
 This phase proves session concurrency before AirPlay and before renderer convergence.
 
+The current HID timing pattern is a compatibility constraint, not temporary scaffolding:
+
+```text
+shared monotonic/GstSystemClock semantics
+    -> per-session absolute target
+    -> video GstPipeline own base-time -> video PTS
+    -> audio GstPipeline own base-time -> audio PTS
+```
+
+Multi-session work must preserve `HidGstAudioClockDiscipline`, independent audio/video recovery anchors, safe video re-anchor, and branch-local queue/backpressure behavior.
+
 ## NR-M0.3 — Presentation slot model
 
 Introduce stable `PresentationSlot` identity separate from session identity.
-
-A session may bind to a slot, but a slot is not the session and does not derive its identity from protocol type.
 
 Required behavior:
 
@@ -121,8 +131,6 @@ Important transition examples:
 13-16 -> 4x4
 ```
 
-The same algorithm is used regardless of whether the content is HID, AirPlay, or later WebCast.
-
 ## NR-M0.5 — FIFO admission and retention
 
 Introduce separate policies for admission and retention.
@@ -136,48 +144,32 @@ replacement = in-place
 retention = disconnect-oldest
 ```
 
-When presentation is already full, the incoming session replaces only the selected victim's slot. All unaffected slots retain both their identity and physical geometry.
-
 Optional retention:
 
 ```text
 keep-standby
 ```
 
-A displaced session is therefore normally terminated after replacement and its receiver/media resources released.
+When presentation is full, only the selected victim's slot changes. Unaffected slots retain both identity and physical geometry.
 
 ## NR-M0.6 — Audio presentation and mixing foundation
 
-Introduce a protocol-neutral `AudioPresentationRuntime` rather than a single-purpose audio-focus abstraction.
+Introduce a protocol-neutral `AudioPresentationRuntime`.
 
-Target modules:
+Target logical modules:
 
 ```text
 AudioPresentationRuntime
 AudioMixPolicy
 AudioInputRegistry
-AudioMixer
+AudioMixNode
 AudioGainController
 AudioOutput
 ```
 
-The audio pipeline must be structurally multi-input capable even when the default product mode activates only one input.
+The runtime must be multi-input capable even when the default product mode activates only one input.
 
-Default product policy:
-
-```text
-mode = single-focus
-```
-
-`single-focus` intrinsically means:
-
-```text
-|audibleSet| <= 1
-```
-
-It must not carry redundant fields such as `maxMixInputs=1` or `followPresentation=true`.
-
-The policy model must support:
+Policy model:
 
 ```text
 SingleFocus
@@ -185,40 +177,47 @@ MixPresented { optional limit, selection }
 MixSelected  { limit }
 ```
 
-Platform capability separately reports the validated maximum concurrent mix inputs; product policy must not reuse that capability value as behavior semantics.
+`SingleFocus` intrinsically means `|audibleSet| <= 1` and carries no redundant mix-input limit.
+
+Platform capability separately reports validated mix capacity.
 
 Required behavior:
 
-- mixer input eligibility is policy-driven, never inferred from protocol type or fixed slot index;
-- per-session mute and gain are independent;
-- master gain and basic clipping protection exist at the product output boundary;
+- mixer eligibility is policy-driven, never inferred from protocol type or fixed slot index;
+- per-session mute/gain and master gain are supported;
 - each session keeps source-local audio timing/discipline;
-- the final mixed stream follows the product presentation/audio-output clock;
-- enabling multi-input mixing later must not require replacing the product audio pipeline shape.
+- encoded protocol media may remain encoded until its session audio branch decodes/normalizes it;
+- the logical mixer consumes normalized PCM, not AAC/ALAC/Opus;
+- enabling multi-input behavior later must not require changing product audio-policy semantics.
 
 ## NR-M0.7 — Session/media failure isolation
 
-Prove that lifecycle and recovery are session-local:
+Prove that lifecycle and recovery are scoped correctly:
 
 - disconnect one session without resetting others;
-- decoder/backend failure for one session does not stop unrelated sessions;
-- audio-path failure or recovery for one session does not reset unrelated audio inputs;
-- replacement teardown cannot accidentally stop another slot;
+- one session decoder/backend failure does not stop unrelated sessions;
+- one session audio timing/decode recovery does not reset unrelated audio inputs;
+- one session video recovery does not restart the shared multi-session video pipeline;
+- audio shared-output recovery does not restart video;
+- video shared-output recovery does not restart audio;
+- replacement teardown cannot stop another slot;
 - flow-control and timing state are per session where required.
+
+The current single-session HID implementation may reset its whole video or audio pipeline for a stream boundary because no unrelated session is present. NR-M0/NR1 must narrow those operations to the affected branch once the corresponding pipeline becomes multi-session shared.
 
 ## NR-M0.8 — AirPlay concurrency feasibility and multi-session integration
 
 After HID multi-session semantics are stable, characterize UxPlay/AirPlay concurrency.
 
-Do not assume one UxPlay runtime natively supports arbitrary simultaneous mirror sessions. The architecture must allow an AirPlay receiver manager to own multiple runtime/receiver instances if necessary.
+Do not assume one UxPlay runtime natively supports arbitrary simultaneous mirror sessions. The architecture may use multiple protocol runtime/receiver instances below the common session layer.
 
 Targets:
 
 - prove at least two concurrent AirPlay sessions where platform/runtime permits;
 - prove mixed HID + AirPlay presentation;
-- adapt AirPlay decoded audio into the common audio-presentation boundary;
-- characterize AirPlay source/session timing so NR0 can bind it to the common timing contract;
-- keep AirPlay-specific limitations below the generic session/presentation/audio layers.
+- adapt AirPlay media into common presentation/audio boundaries;
+- characterize AirPlay timing for the common absolute-clock-target contract;
+- keep AirPlay-specific limitations below generic presentation/audio policy.
 
 ## NR-M0 exit criteria
 
@@ -227,14 +226,13 @@ At minimum:
 - 16-session ingress architecture exists and is enforced;
 - product presentation capacity is configurable without code-path forks;
 - HID supports real multi-session operation;
-- stable presentation slots exist;
-- centered-final-row layout is deterministic;
+- current HID A/V timing discipline has not regressed;
+- stable presentation slots and centered-final-row layout are deterministic;
 - full-capacity FIFO replacement is in-place;
 - displaced sessions default to disconnect;
-- audio presentation is policy-driven and the runtime is multi-input capable;
-- default `single-focus` behavior works without redundant capacity fields;
-- session and audio-path failures are isolated;
-- AirPlay concurrency/timing behavior is characterized without changing generic presentation or audio semantics.
+- audio presentation is policy-driven and multi-input capable;
+- session and media-path failures are isolated;
+- AirPlay concurrency/timing is characterized without changing generic semantics.
 
 ---
 
@@ -242,7 +240,7 @@ At minimum:
 
 ## Goal
 
-Generalize receiver/session lifecycle and the common media-time boundary after NR-M0 has proven the semantics.
+Generalize receiver/session lifecycle and the common media-time boundary after NR-M0 proves the semantics.
 
 Replace the long-term role of the current single-active `CastSourceCoordinator` with protocol-neutral runtime ownership.
 
@@ -253,6 +251,7 @@ CastRuntime
 ReceiverRegistry
 SessionRegistry
 SessionTimeMapper
+PresentationClockDomain
 PresentationAdmissionPolicy
 PresentationSlotManager
 SessionRetentionPolicy
@@ -260,23 +259,24 @@ AudioPresentationRuntime
 AudioMixPolicy
 ```
 
-Receiver implementations become adapters/providers of sessions and recovered session-local media timing rather than owners of product presentation, audio, or final scheduling behavior.
+Receiver implementations become adapters/providers of sessions and recovered session-local media timing rather than owners of product presentation, audio policy, or final output behavior.
 
 ## Key work
 
 - define common receiver contract;
 - normalize connect/start/media-ready/stop/error lifecycle;
-- define the `SessionTimeMapper` contract from recovered session media time to NearCast Presentation Running Time;
-- keep protocol clock/jitter/discontinuity recovery below that mapping boundary;
+- define `SessionTimeMapper` from recovered session timing to an absolute `PresentationClockTarget`;
+- keep protocol clock/jitter/discontinuity recovery below that boundary;
+- keep GstPipeline base-time below the product timing boundary;
 - normalize session status and capability reporting;
-- make ControlPlane session-oriented rather than HID-vs-AirPlay-oriented;
-- make audio policy and per-session audio state observable/configurable without protocol-specific branches;
+- make ControlPlane session-oriented instead of HID-vs-AirPlay-oriented;
+- make audio policy/per-session audio state observable without protocol branches;
 - preserve privacy and stop semantics without preserving the single-active-source architecture;
 - make capacity/profile configuration first-class and observable.
 
 ## NR0 exit criteria
 
-Adding a new receiver family must not require adding protocol-specific branches to layout, slot replacement, retention, audio-mixing policy, or product-level presentation-time semantics. A receiver may have a protocol-specific source clock, but it must expose recovered media timing through the common session-time boundary.
+Adding a receiver family must not require protocol-specific branches in layout, slot replacement, retention, audio policy, or product timing authority. A receiver may have a protocol-specific source clock, but it exposes recovered timing through the common mapper boundary.
 
 ---
 
@@ -284,54 +284,54 @@ Adding a new receiver family must not require adding protocol-specific branches 
 
 ## Goal
 
-Converge HID and AirPlay onto one NearCast-owned presentation model and one logical shared presentation-time domain, with GStreamer as the preferred Windows media execution layer.
+Converge HID and AirPlay onto one NearCast-owned presentation model while preserving separate video/audio product pipelines and their independent base-times. GStreamer remains the preferred Windows media execution layer.
 
-Today HID already flows through `MediaCore` / `MediaRenderHost`, while AirPlay still owns a UxPlay/GStreamer native window/audio path. NR1 removes protocol-owned product windows/output ownership and evolves the renderer into a shared `PresentationPipeline`.
+Today HID already flows through `MediaCore` / `MediaRenderHost`, while AirPlay still owns a UxPlay/GStreamer native window/audio path. NR1 removes protocol-owned product window/output ownership and generalizes the proven HID split-pipeline clock model for multi-session composition and mixing.
 
 Target direction:
 
 ```text
 HID source time --------> HID timing recovery --------\
-                                                   -> SessionTimeMapper -> Presentation Running Time
-AirPlay source time ----> AirPlay timing recovery ---/
-                                                        |
-                                                        v
-                                                PresentationPipeline
-                                                (preferred: GStreamer)
-                                                   /             \
-                                                  /               \
-                                     per-session video         per-session audio
-                                             |                        |
-                                             v                        v
-                                      d3d11compositor             audiomixer
-                                             |                        |
-                                             v                        v
-                                      VideoOutput                AudioOutput
+AirPlay source time ----> AirPlay timing recovery -----+-> SessionTimeMapper
+future WebRTC ----------> protocol timing recovery ----/          |
+                                                                 v
+                                                   absolute PresentationClockTarget
+                                                                 |
+                                       +-------------------------+-------------------------+
+                                       |                                                   |
+                                       v                                                   v
+                            VideoPresentationPipeline                         AudioPresentationPipeline
+                            own GstPipeline/base-time                         own GstPipeline/base-time
+                                       |                                                   |
+                              per-session video                                       per-session audio
+                                       |                                                   |
+                              d3d11compositor                                          AudioMixNode
+                                       |                                                   |
+                                  VideoOutput                                           AudioOutput
 ```
 
-The preferred shared GStreamer realization should use independently recoverable session branches (`SessionBin`s) inside one logical presentation graph rather than one complete product window/audio sink per protocol/session.
+The two product pipelines may use the same `GstSystemClock`, but each independently converts the absolute target through its own base-time. Raw audio/video PTS equality across the pipelines is neither expected nor required.
 
 ## Key work
 
-- freeze three media-time domains: Source Time -> Session Media Time -> Presentation Running Time;
-- define and implement `SessionTimeMapper` against the shared presentation clock;
-- preserve HID `DevicePhaseMapper` / sample-count discipline as source/session-local timing machinery rather than global clock authority;
-- adapt AirPlay recovered media timing into the same mapper contract;
-- define one logical `PresentationPipeline` with one product scheduling clock/running-time domain;
-- define independently addable/removable/recoverable `SessionBin` boundaries;
-- ensure a single session decoder/timing failure does not require restarting the full presentation pipeline;
+- freeze Source Time -> Recovered Session Media Time -> absolute PresentationClockTarget -> pipeline-local running-time/PTS;
+- preserve HID `HidGstSessionClock` semantics as the reference absolute-target/base-time pattern;
+- preserve `HidGstAudioClockDiscipline`, sample-count PLL, source-silence rephase, and safe video re-anchor;
+- adapt AirPlay recovered timing into the same absolute-target contract;
+- define separate `VideoPresentationPipeline` and `AudioPresentationPipeline` lifecycle/failure domains;
+- define independently addable/removable/recoverable per-session video and audio bins;
+- make session-local recovery branch-scoped once a media pipeline contains multiple sessions;
 - define `PresentationSurface` / compositor input contract;
-- separate decode/render surface from product window ownership;
-- support multiple session surfaces;
-- use a shared GPU compositor path on Windows, preferably retaining D3D11 surfaces through `d3d11compositor` where feasible;
-- adapt HID/AirPlay decoded audio into the same `AudioPresentationRuntime` / mixer path;
-- use a shared audio mixer/output path rather than per-protocol product audio sinks;
-- make `GridLayoutEngine` geometry drive compositor slot/pad geometry without giving GStreamer layout-policy authority;
-- implement FIFO in-place replacement as dynamic session-branch replacement without restarting unaffected branches;
+- separate decode/render surfaces from product window ownership;
+- use a shared GPU compositor path on Windows, preferably retaining D3D11 surfaces where feasible;
+- adapt all audible sessions into the same audio presentation runtime and physical output;
+- make `GridLayoutEngine` geometry drive video compositor geometry without giving GStreamer policy authority;
+- implement FIFO in-place replacement using an absolute cutover clock target independently mapped by both media pipelines;
+- keep video-pipeline, audio-pipeline, and common-clock recovery scopes distinct;
 - unify overlay, fullscreen/focus, mute, volume, audio policy, status, and stop behavior;
 - retire AirPlay-owned product window/audio-output ownership as the normal path, retaining fallback only where explicitly necessary.
 
-NR1 must preserve every NR-M0 invariant, including centered incomplete rows, FIFO in-place replacement, policy-driven audio mixing, and session-local recovery isolation.
+NR1 must preserve every NR-M0 invariant, including HID single-session A/V behavior, centered incomplete rows, FIFO in-place replacement, policy-driven audio mixing, and failure isolation.
 
 ## Timing invariants
 
@@ -339,17 +339,21 @@ NR1 must preserve every NR-M0 invariant, including centered incomplete rows, FIF
 HID device cursor != global presentation clock
 AirPlay/RTP clock != global presentation clock
 future WebRTC RTP timestamp != global presentation clock
+video GstPipeline base-time != audio GstPipeline base-time
+video raw PTS need not equal audio raw PTS
 ```
 
-Each receiver recovers its own source/session timeline first. Only then does `SessionTimeMapper` map it into NearCast Presentation Running Time.
+Each receiver recovers its own source/session timeline first. `SessionTimeMapper` then chooses an absolute presentation-clock target. Each GstPipeline maps that target through its own base-time.
 
-Within one session, audio and video preserve that sender's/content's A/V timing relationship. Across unrelated sessions, NearCast requires scheduling alignment to one presentation clock, not shared capture timestamps.
+Within one session, audio and video preserve that sender's/content's A/V relationship during continuous operation and re-establish a bounded live relationship after explicit branch recovery. Across unrelated sessions, NearCast imposes no content A/V synchronization requirement.
 
 ## NR1 exit criteria
 
-HID and AirPlay can coexist in the same multi-view layout, shared presentation clock, compositor, and audio runtime without protocol-specific product-window ownership, layout behavior, product-level audio-output ownership, or competing product-level timing authorities.
+HID and AirPlay can coexist in the same multi-view product presentation model, video compositor, and audio runtime without protocol-specific product-window ownership, layout behavior, audio-output ownership, or competing timing authorities.
 
-A session may be added, replaced, removed, flushed, or recovered without restarting unaffected session branches or the full presentation graph.
+A session may be added, replaced, removed, flushed, or recovered without restarting unrelated session branches. An audio shared-output failure may recover without restarting video, and a video shared-output failure may recover without restarting audio.
+
+Single-session HID must not regress because of duplicate latency budgets, cross-pipeline PTS unification, loss of `HidGstAudioClockDiscipline`, or replacement of branch-local recovery with a global reset.
 
 ---
 
@@ -357,7 +361,7 @@ A session may be added, replaced, removed, flushed, or recovered without restart
 
 ## Goal
 
-Use WebCast as the first truly new receiver family to validate the extensibility of NR-M0/NR0/NR1, including the common media-time architecture.
+Use WebCast as the first new receiver family to validate NR-M0/NR0/NR1 extensibility and the common timing architecture.
 
 Suggested path:
 
@@ -367,14 +371,15 @@ Browser
   -> WebRTC
   -> WebCastReceiver
   -> WebRTC/RTP jitter + reorder + clock recovery
-  -> recovered WebRTC session media time
+  -> recovered WebRTC session timing
   -> SessionTimeMapper
-  -> shared PresentationPipeline
-       -> video compositor
-       -> audio mixer
+  -> absolute PresentationClockTarget
+  -> VideoPresentationPipeline / AudioPresentationPipeline
 ```
 
-If GStreamer `webrtcbin` / RTP components are used, their RTP/RTCP/jitter recovery stays below the `SessionTimeMapper` boundary. NearCast must not rewrite raw RTP packet timestamps into product PTS before protocol timing recovery is complete.
+If GStreamer `webrtcbin` / RTP components are used, their RTP/RTCP/jitter recovery stays below the `SessionTimeMapper` boundary. NearCast must not rewrite raw RTP packet timestamps into product PTS before protocol timing recovery completes.
+
+Protocol helper GstPipelines are allowed below the adapter boundary; they are not product presentation pipelines and may not make their latency/base-time the timing authority for HID or AirPlay.
 
 ## Initial product scope
 
@@ -385,15 +390,13 @@ If GStreamer `webrtcbin` / RTP components are used, their RTP/RTCP/jitter recove
 - audio supported after the base video path is stable;
 - multiple simultaneous WebCast sessions up to configured capacity;
 - mixed HID/AirPlay/WebCast layouts;
-- WebCast decoded audio enters the same `AudioPresentationRuntime` and obeys the same audio policy;
-- WebCast video/audio participate in the same Presentation Running Time after WebRTC timing recovery;
-- same FIFO replacement and retention policy as every other protocol.
+- WebCast audio obeys the same `AudioPresentationRuntime` policy;
+- same FIFO replacement and retention policy as every other protocol;
+- WebRTC network jitter and NearCast post-recovery presentation lead are separately observable and never double-counted.
 
 ## Architecture success criterion
 
-WebCast integration must not require new protocol-specific layout algorithms, slot-replacement rules, product-window ownership, product-level audio-mixing rules, or a third product-level timing/rendering authority.
-
-WebRTC may have protocol-specific RTP/RTCP clock recovery, but after that recovery it must enter the same `SessionTimeMapper`, shared compositor/mixer, and presentation clock used by HID and AirPlay.
+WebCast integration must not require new protocol-specific layout algorithms, slot-replacement rules, product-window ownership, product audio-policy rules, or another product timing authority.
 
 ---
 
@@ -424,9 +427,9 @@ NR-M0.6  Audio presentation + mixing foundation
 NR-M0.7  Failure isolation
 NR-M0.8  AirPlay concurrency + mixed presentation/audio/timing characterization
 
-NR0      Unified Cast Runtime + SessionTimeMapper contract
-NR1      Shared Presentation Time + GStreamer PresentationPipeline
-NR2      WebCast / WebRTC on the same timing and presentation runtime
+NR0      Unified Cast Runtime + SessionTimeMapper absolute-target contract
+NR1      Split video/audio Presentation Pipelines + common presentation clock semantics
+NR2      WebCast / WebRTC on the same product presentation runtime
 ```
 
-The design rule for this cycle is simple: session concurrency and product presentation/audio semantics are frozen first; protocol timing is normalized at one explicit boundary; composition, mixing, and output then converge onto one shared presentation execution model rather than multiplying protocol-specific pipelines.
+The design rule for this cycle is simple: freeze session concurrency and product presentation/audio semantics first; normalize protocol timing at one explicit recovered-media boundary; schedule live media by absolute presentation-clock targets; then let each independently recoverable media pipeline translate those targets through its own base-time. Composition and mixing converge at the product media-type level without recreating protocol-specific output stacks.

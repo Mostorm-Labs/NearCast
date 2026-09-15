@@ -1,0 +1,63 @@
+#include "media/gstreamer/presentation/VideoPresentationPipeline.h"
+#include "media/gstreamer/presentation/ProductPresentationPipeline.h"
+
+namespace nearcast::media::gstreamer::presentation {
+
+class VideoPresentationPipeline::Impl
+{
+  public:
+    ProductPresentationPipeline pipeline{nearcast::presentation::MediaKind::Video};
+};
+
+VideoPresentationPipeline::VideoPresentationPipeline() : impl_(std::make_unique<Impl>()) {}
+VideoPresentationPipeline::~VideoPresentationPipeline() = default;
+bool VideoPresentationPipeline::Start(PresentationClockDomainWinGst& clock,
+                                      const VideoPipelineConfig& config)
+{
+    return impl_->pipeline.Start(clock, config.outputMode, config.syntheticWidth,
+                                 config.syntheticHeight, config.ingressBufferCapacity,
+                                 config.ingressByteCapacity);
+}
+void VideoPresentationPipeline::Stop() { impl_->pipeline.Stop(); }
+std::future<BranchCommandResult>
+VideoPresentationPipeline::PrepareSyntheticBranch(const nearcast::presentation::SessionKey& s,
+                                                  std::uint64_t t, std::uint64_t b)
+{
+    return impl_->pipeline.PrepareSyntheticBranch(s, t, b);
+}
+std::future<bool> VideoPresentationPipeline::Prime(const PresentationBranchHandle& h)
+{
+    return impl_->pipeline.Prime(h);
+}
+std::future<bool> VideoPresentationPipeline::Activate(const PresentationBranchHandle& h)
+{
+    return impl_->pipeline.Activate(h);
+}
+std::future<bool> VideoPresentationPipeline::Detach(const PresentationBranchHandle& h)
+{
+    return impl_->pipeline.Detach(h);
+}
+IngressSubmitResult VideoPresentationPipeline::Submit(const PresentationBranchHandle& h,
+                                                      IngressSample s)
+{
+    return impl_->pipeline.Submit(h, std::move(s));
+}
+std::optional<BranchSnapshot>
+VideoPresentationPipeline::Branch(const PresentationBranchHandle& h) const
+{
+    return impl_->pipeline.Branch(h);
+}
+ProductPipelineSnapshot VideoPresentationPipeline::Snapshot() const
+{
+    return impl_->pipeline.Snapshot();
+}
+std::vector<ExecutionEvent> VideoPresentationPipeline::Events() const
+{
+    return impl_->pipeline.Events();
+}
+std::future<PipelineRebuildResult> VideoPresentationPipeline::Rebuild()
+{
+    return impl_->pipeline.Rebuild();
+}
+
+} // namespace nearcast::media::gstreamer::presentation

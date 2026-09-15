@@ -1,4 +1,5 @@
 #include "media/gstreamer/GStreamerRuntime.h"
+#include "media/gstreamer/presentation/PresentationWinGstCapabilities.h"
 
 #include <gst/gst.h>
 
@@ -136,6 +137,27 @@ int wmain(int argc, wchar_t** argv)
     if (!nearcast::media::gstreamer::ConfigureGStreamerRuntime(config)) {
         const auto& report = nearcast::media::gstreamer::LastGStreamerProbe();
         std::cerr << "runtime initialization failed: " << report.failureReason << '\n';
+        return 1;
+    }
+
+    const auto unified =
+        nearcast::media::gstreamer::presentation::ProbeUnifiedPresentationCapabilities();
+    if (unified.availability !=
+            nearcast::media::gstreamer::presentation::FoundationAvailability::Available ||
+        !unified.unifiedPresentationAvailable ||
+        !unified.d3d11CompositorAvailable ||
+        !unified.d3d11CompositorIgnoreInactivePads ||
+        !unified.d3d11CompositorAdapterSelectable ||
+        !unified.d3d11MemoryCompositionAvailable ||
+        !unified.d3d11VideoSinkAvailable ||
+        !unified.d3d11VideoSinkAdapterSelectable ||
+        !unified.audioMixerAvailable ||
+        !unified.audioMixerIgnoreInactivePads ||
+        unified.audioSinkFactory.empty() || !unified.d3d11Domain.available ||
+        unified.unifiedProfileDefault) {
+        std::cerr << "packaged runtime does not satisfy the non-default Unified "
+                     "presentation foundation capability profile: "
+                  << unified.unavailableReason << '\n';
         return 1;
     }
 

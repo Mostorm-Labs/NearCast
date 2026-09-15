@@ -1,0 +1,37 @@
+#pragma once
+
+#include "media/gstreamer/presentation/PresentationClockDomainWinGst.h"
+
+#include <future>
+#include <memory>
+
+namespace nearcast::media::gstreamer::presentation {
+
+class AudioPresentationPipeline
+{
+  public:
+    AudioPresentationPipeline();
+    ~AudioPresentationPipeline();
+    AudioPresentationPipeline(const AudioPresentationPipeline&) = delete;
+    AudioPresentationPipeline& operator=(const AudioPresentationPipeline&) = delete;
+
+    bool Start(PresentationClockDomainWinGst& clock, const AudioPipelineConfig& config);
+    void Stop();
+    std::future<BranchCommandResult>
+    PrepareSyntheticBranch(const nearcast::presentation::SessionKey& session,
+                           std::uint64_t trackGeneration, std::uint64_t slotBindingGeneration);
+    std::future<bool> Prime(const PresentationBranchHandle& handle);
+    std::future<bool> Activate(const PresentationBranchHandle& handle);
+    std::future<bool> Detach(const PresentationBranchHandle& handle);
+    IngressSubmitResult Submit(const PresentationBranchHandle& handle, IngressSample sample);
+    std::optional<BranchSnapshot> Branch(const PresentationBranchHandle& handle) const;
+    ProductPipelineSnapshot Snapshot() const;
+    std::vector<ExecutionEvent> Events() const;
+    std::future<PipelineRebuildResult> Rebuild();
+
+  private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace nearcast::media::gstreamer::presentation

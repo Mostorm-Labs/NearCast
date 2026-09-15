@@ -868,6 +868,49 @@ target_include_directories(nearcast_presentation_semantics PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+add_library(nearcast_presentation_win_gst_foundation STATIC
+    src/media/gstreamer/presentation/AudioPresentationPipeline.cpp
+    src/media/gstreamer/presentation/PresentationClockDomainWinGst.cpp
+    src/media/gstreamer/presentation/PresentationWinGstCapabilities.cpp
+    src/media/gstreamer/presentation/ProductPresentationPipeline.cpp
+    src/media/gstreamer/presentation/VideoPresentationPipeline.cpp
+)
+target_compile_features(nearcast_presentation_win_gst_foundation PUBLIC cxx_std_17)
+target_include_directories(nearcast_presentation_win_gst_foundation PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(nearcast_presentation_win_gst_foundation PRIVATE
+    UNICODE
+    _UNICODE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(nearcast_presentation_win_gst_foundation PUBLIC
+    nearcast_presentation_semantics
+)
+if(NEARCAST_HID_GSTREAMER_ENABLED)
+    target_compile_definitions(nearcast_presentation_win_gst_foundation PUBLIC
+        NEARCAST_ENABLE_GSTREAMER_RUNTIME=1
+    )
+    target_link_libraries(nearcast_presentation_win_gst_foundation PRIVATE
+        PkgConfig::GSTREAMER_HID
+        dxgi
+    )
+elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    target_compile_definitions(nearcast_presentation_win_gst_foundation PUBLIC
+        NEARCAST_ENABLE_GSTREAMER_RUNTIME=1
+    )
+    target_link_libraries(nearcast_presentation_win_gst_foundation PRIVATE
+        PkgConfig::GSTREAMER_RENDERER
+        dxgi
+    )
+else()
+    target_compile_definitions(nearcast_presentation_win_gst_foundation PUBLIC
+        NEARCAST_ENABLE_GSTREAMER_RUNTIME=0
+    )
+endif()
+target_link_libraries(nearcast PRIVATE nearcast_presentation_win_gst_foundation)
+
 add_executable(PresentationSemanticKernelTest
     tests/presentation_semantic_kernel_test.cpp
 )
@@ -876,6 +919,54 @@ target_link_libraries(PresentationSemanticKernelTest PRIVATE
     nearcast_presentation_semantics
 )
 add_test(NAME PresentationSemanticKernelTest COMMAND PresentationSemanticKernelTest)
+
+add_executable(PresentationWinGstExecutionFoundationTest
+    tests/presentation_win_gst_execution_foundation_test.cpp
+    src/media/gstreamer/GStreamerRuntime.cpp
+)
+target_compile_features(PresentationWinGstExecutionFoundationTest PRIVATE cxx_std_17)
+target_include_directories(PresentationWinGstExecutionFoundationTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(PresentationWinGstExecutionFoundationTest PRIVATE
+    UNICODE
+    _UNICODE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(PresentationWinGstExecutionFoundationTest PRIVATE
+    nearcast_presentation_win_gst_foundation
+    nearcast_presentation_semantics
+)
+if(NEARCAST_HID_GSTREAMER_ENABLED)
+    target_link_libraries(PresentationWinGstExecutionFoundationTest PRIVATE
+        PkgConfig::GSTREAMER_HID
+    )
+    set(_nearcast_presentation_foundation_runtime_root "${_nearcast_hid_gstreamer_root}")
+elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    target_link_libraries(PresentationWinGstExecutionFoundationTest PRIVATE
+        PkgConfig::GSTREAMER_RENDERER
+    )
+    set(_nearcast_presentation_foundation_runtime_root "${_gstreamer_root}")
+endif()
+if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+    target_link_libraries(PresentationWinGstExecutionFoundationTest PRIVATE delayimp)
+    target_link_options(PresentationWinGstExecutionFoundationTest PRIVATE
+        /DELAYLOAD:gstapp-1.0-0.dll
+        /DELAYLOAD:gstreamer-1.0-0.dll
+        /DELAYLOAD:gobject-2.0-0.dll
+        /DELAYLOAD:glib-2.0-0.dll
+    )
+endif()
+if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_test(NAME PresentationWinGstExecutionFoundationTest
+        COMMAND PresentationWinGstExecutionFoundationTest
+            "${_nearcast_presentation_foundation_runtime_root}")
+else()
+    add_test(NAME PresentationWinGstExecutionFoundationTest
+        COMMAND PresentationWinGstExecutionFoundationTest)
+endif()
+set_tests_properties(PresentationWinGstExecutionFoundationTest PROPERTIES TIMEOUT 45)
 
 add_executable(PresentationEvidenceRecorderTest
     tests/presentation_evidence_recorder_test.cpp
@@ -1226,6 +1317,9 @@ if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         _UNICODE
         WIN32_LEAN_AND_MEAN
         NOMINMAX
+    )
+    target_link_libraries(GStreamerRuntimeSmokeTest PRIVATE
+        nearcast_presentation_win_gst_foundation
     )
     if(NEARCAST_HID_GSTREAMER_ENABLED)
         set(_nearcast_gstreamer_smoke_root "${_nearcast_hid_gstreamer_root}")

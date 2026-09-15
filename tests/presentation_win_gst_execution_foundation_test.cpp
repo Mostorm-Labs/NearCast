@@ -1,0 +1,482 @@
+#include "media/gstreamer/GStreamerRuntime.h"
+#include "media/gstreamer/presentation/AudioPresentationPipeline.h"
+#include "media/gstreamer/presentation/PresentationClockDomainWinGst.h"
+#include "media/gstreamer/presentation/PresentationWinGstCapabilities.h"
+#include "media/gstreamer/presentation/VideoPresentationPipeline.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <future>
+#include <iostream>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace nearcast::media::gstreamer;
+using namespace nearcast::media::gstreamer::presentation;
+using nearcast::presentation::MediaKind;
+using nearcast::presentation::PresentationClockTarget;
+using nearcast::presentation::SessionKey;
+
+constexpr auto kWaitLimit = std::chrono::seconds(5);
+
+void require(bool condition, const char* message)
+{
+    if (!condition) {
+        std::cerr << "FAIL: " << message << '\n';
+        std::exit(1);
+    }
+}
+
+std::string utf8(const std::wstring& value)
+{
+    if (value.empty()) {
+        return {};
+    }
+    const int required =
+        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+                            static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (required <= 0) {
+        return {};
+    }
+    std::string result(static_cast<std::size_t>(required), '\0');
+    require(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+                                static_cast<int>(value.size()), result.data(), required, nullptr,
+                                nullptr) == required,
+            "runtime path must convert to UTF-8");
+    return result;
+}
+
+template <typename Predicate> bool waitUntil(Predicate predicate)
+{
+    const auto deadline = std::chrono::steady_clock::now() + kWaitLimit;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (predicate()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return predicate();
+}
+
+PresentationClockTarget targetAt(const ClockDomainSnapshot& clock, std::uint64_t offsetNs,
+                                 std::uint64_t durationNs)
+{
+    PresentationClockTarget target;
+    target.presentationClockEpoch = clock.presentationClockEpoch;
+    target.sessionGeneration = 1;
+    target.trackGeneration = 1;
+    target.mapperSegmentId = 1;
+    target.mappingRevision = 1;
+    target.targetClockTimeNs = clock.nowClockTimeNs + offsetNs;
+    target.durationNs = durationNs;
+    return target;
+}
+
+IngressSample videoSample(const PresentationClockTarget& target)
+{
+    IngressSample sample;
+    sample.target = target;
+    sample.payload.resize(64U * 64U * 4U, 0x40);
+    return sample;
+}
+
+IngressSample audioSample(const PresentationClockTarget& target)
+{
+    IngressSample sample;
+    sample.target = target;
+    sample.payload.resize(480U * 2U * sizeof(float), 0);
+    return sample;
+}
+
+bool hasLifecycleEvent(const std::vector<ExecutionEvent>& events, MediaKind kind,
+                       BranchLifecycleState state)
+{
+    return std::any_of(events.begin(), events.end(), [kind, state](const ExecutionEvent& event) {
+        return event.mediaKind == kind && event.branchState == state;
+    });
+}
+
+void verifySerializedMutationEvents(const std::vector<ExecutionEvent>& events,
+                                    std::uint64_t graphThreadToken)
+{
+    std::uint64_t previous = 0;
+    bool observed = false;
+    for (const auto& event : events) {
+        if (!event.structuralMutation) {
+            continue;
+        }
+        require(event.graphThreadToken == graphThreadToken,
+                "every structural event must originate on its owning graph-control "
+                "thread");
+        require(event.mutationSequence > previous,
+                "structural mutation events must be totally ordered by one sequence");
+        previous = event.mutationSequence;
+        observed = true;
+    }
+    require(observed, "the integration run must observe structural mutation events");
+}
+
+void verifyUnavailableBuild()
+{
+    const auto capabilities = ProbeUnifiedPresentationCapabilities();
+    require(capabilities.availability == FoundationAvailability::BuildDisabled,
+            "a no-GStreamer build must report BuildDisabled explicitly");
+    require(!capabilities.unifiedPresentationAvailable && !capabilities.unifiedProfileDefault &&
+                capabilities.defaultExecutionProfile == "LegacySplitSingleSession",
+            "a disabled optional feature must not silently promote or emulate "
+            "UnifiedPresentation");
+
+    PresentationClockDomainWinGst clock;
+    require(!clock.Start() &&
+                clock.Snapshot().availability == FoundationAvailability::BuildDisabled,
+            "clock creation must fail closed when the platform feature is "
+            "compiled out");
+}
+
+void verifyCapabilities(const UnifiedPresentationCapabilities& capabilities)
+{
+    require(capabilities.availability == FoundationAvailability::Available &&
+                capabilities.unifiedPresentationAvailable,
+            "the packaged Windows runtime must expose the Unified foundation "
+            "profile");
+    require(capabilities.gstreamerVersionAtLeast124 && capabilities.appsrcAvailable &&
+                capabilities.queueAvailable,
+            "Unified capability requires GStreamer 1.24+, appsrc, and queue");
+    require(
+        capabilities.d3d11CompositorAvailable && capabilities.d3d11CompositorIgnoreInactivePads &&
+            capabilities.d3d11CompositorAdapterSelectable &&
+            capabilities.d3d11MemoryCompositionAvailable && capabilities.d3d11VideoSinkAvailable &&
+            capabilities.d3d11VideoSinkAdapterSelectable,
+        "video capability must expose composed D3D11Memory topology and "
+        "inactive-pad isolation");
+    require(capabilities.audioMixerAvailable && capabilities.audioMixerIgnoreInactivePads &&
+                !capabilities.audioSinkFactory.empty(),
+            "audio capability must expose audiomixer, inactive-pad isolation, "
+            "and a WASAPI sink");
+    require(capabilities.audioFormat == "F32LE" && capabilities.audioRate == 48'000 &&
+                capabilities.audioChannels == 2 && capabilities.audioLayout == "interleaved" &&
+                capabilities.audioSinkSync && !capabilities.audioSinkProvidesClock &&
+                capabilities.audioSinkResampleSlave,
+            "audio capability must retain the frozen normalized and clock-following "
+            "output contract");
+    require(capabilities.d3d11Domain.available && !capabilities.d3d11Domain.adapterName.empty() &&
+                capabilities.d3d11Domain.adapterLuid != 0,
+            "selected D3D11 adapter identity must be observable");
+    require(!capabilities.unifiedProfileDefault &&
+                capabilities.defaultExecutionProfile == "LegacySplitSingleSession" &&
+                capabilities.effectiveExecutionProfile == "UnifiedPresentationFoundation" &&
+                capabilities.validatedVideoPresentationCapacity == 1 &&
+                capabilities.validatedAudioMixCapacity == 1,
+            "the foundation must remain capacity-one and non-default without a "
+            "promotion claim");
+
+    const VideoInputDomain matching{true, capabilities.d3d11Domain.adapterLuid};
+    require(EvaluateVideoInputDomain(capabilities, matching) ==
+                VideoInputDomainDecision::AcceptedSelectedD3D11Domain,
+            "matching selected-adapter D3D11 input must be accepted");
+    const VideoInputDomain mismatch{true, capabilities.d3d11Domain.adapterLuid ^ 0x1ULL};
+    require(EvaluateVideoInputDomain(capabilities, mismatch) ==
+                VideoInputDomainDecision::RejectedCrossAdapter,
+            "cross-adapter D3D11 input must fail explicitly");
+    require(EvaluateVideoInputDomain(capabilities, VideoInputDomain{false, 0}) ==
+                VideoInputDomainDecision::ExplicitSystemMemoryFallbackRequired,
+            "system-memory input must be labeled as an explicit fallback, never "
+            "silently accepted as the normal path");
+}
+
+void verifyExecutionFoundation()
+{
+    const auto capabilities = ProbeUnifiedPresentationCapabilities();
+    verifyCapabilities(capabilities);
+
+    PresentationClockDomainWinGst clock;
+    require(clock.Start(), "the shared presentation GstSystemClock must start");
+    const auto clockSnapshot = clock.Snapshot();
+    require(clockSnapshot.availability == FoundationAvailability::Available &&
+                clockSnapshot.presentationClockEpoch != 0 && !clockSnapshot.clockIdentity.empty() &&
+                clockSnapshot.nowClockTimeNs != 0,
+            "clock identity, epoch, and current absolute time must be observable");
+
+    VideoPresentationPipeline video;
+    VideoPipelineConfig videoConfig;
+    videoConfig.outputMode = PresentationOutputMode::SyntheticTest;
+    videoConfig.syntheticWidth = 64;
+    videoConfig.syntheticHeight = 64;
+    videoConfig.ingressBufferCapacity = 4;
+    videoConfig.ingressByteCapacity = 8U * 1024U * 1024U;
+    require(video.Start(clock, videoConfig), "the synthetic video product pipeline must start");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+    AudioPresentationPipeline audio;
+    AudioPipelineConfig audioConfig;
+    audioConfig.outputMode = PresentationOutputMode::SyntheticTest;
+    audioConfig.ingressBufferCapacity = 16;
+    audioConfig.ingressByteCapacity = 2U * 1024U * 1024U;
+    require(audio.Start(clock, audioConfig), "the synthetic audio product pipeline must start");
+
+    const SessionKey sessionA{"session-a", 1};
+    const SessionKey sessionB{"session-b", 1};
+    auto videoA = video.PrepareSyntheticBranch(sessionA, 1, 5).get();
+    auto audioA = audio.PrepareSyntheticBranch(sessionA, 1, 5).get();
+    require(videoA.accepted && videoA.handle && audioA.accepted && audioA.handle,
+            "one video and audio branch must build inside their shared product "
+            "pipelines");
+    require(video.Branch(*videoA.handle)->state == BranchLifecycleState::AttachedBlocked &&
+                audio.Branch(*audioA.handle)->state == BranchLifecycleState::AttachedBlocked,
+            "new branches must attach blocked before priming");
+
+    require(video.Prime(*videoA.handle).get() && audio.Prime(*audioA.handle).get(),
+            "both branches must enter Priming on their owning graph-control threads");
+    const auto commonTarget = targetAt(clock.Snapshot(), 250'000'000ULL, 33'333'333ULL);
+    auto videoFirst = videoSample(commonTarget);
+    auto audioFirst = audioSample(commonTarget);
+    require(video.Submit(*videoA.handle, std::move(videoFirst)).status ==
+                    IngressSubmitStatus::Submitted &&
+                audio.Submit(*audioA.handle, std::move(audioFirst)).status ==
+                    IngressSubmitStatus::Submitted,
+            "receiver-style ingress must enqueue current fenced media without "
+            "structural mutation");
+    require(waitUntil([&]() {
+                const auto state = video.Branch(*videoA.handle);
+                return state && state->state == BranchLifecycleState::Ready;
+            }) &&
+                waitUntil([&]() {
+                    const auto state = audio.Branch(*audioA.handle);
+                    return state && state->state == BranchLifecycleState::Ready;
+                }),
+            "a real buffer reaching each blocked branch boundary must publish Ready");
+
+    const auto videoReady = *video.Branch(*videoA.handle);
+    const auto audioReady = *audio.Branch(*audioA.handle);
+    const auto videoPipeline = video.Snapshot();
+    const auto audioPipeline = audio.Snapshot();
+    require(videoPipeline.clockIdentity == clockSnapshot.clockIdentity &&
+                audioPipeline.clockIdentity == clockSnapshot.clockIdentity &&
+                videoPipeline.presentationClockEpoch == clockSnapshot.presentationClockEpoch &&
+                audioPipeline.presentationClockEpoch == clockSnapshot.presentationClockEpoch,
+            "video and audio product pipelines must bind the same presentation "
+            "clock identity");
+    require(videoPipeline.pipelineId != audioPipeline.pipelineId && videoPipeline.baseTimeNs != 0 &&
+                audioPipeline.baseTimeNs != 0 &&
+                videoPipeline.baseTimeNs != audioPipeline.baseTimeNs,
+            "video and audio must remain separate GstPipelines with independent "
+            "base-times");
+    require(videoReady.lastPipelinePtsNs + videoPipeline.baseTimeNs ==
+                    commonTarget.targetClockTimeNs &&
+                audioReady.lastPipelinePtsNs + audioPipeline.baseTimeNs ==
+                    commonTarget.targetClockTimeNs,
+            "each pipeline-local PTS plus its own base-time must reconstruct the "
+            "common absolute target");
+
+    require(video.Activate(*videoA.handle).get() && audio.Activate(*audioA.handle).get(),
+            "Ready branches must activate through serialized graph control");
+    require(waitUntil([&]() {
+                return video.Branch(*videoA.handle)->state == BranchLifecycleState::Active &&
+                       audio.Branch(*audioA.handle)->state == BranchLifecycleState::Active;
+            }),
+            "activated branch state must be observable");
+
+    auto nextVideoTarget = targetAt(clock.Snapshot(), 260'000'000ULL, 33'333'333ULL);
+    auto nextAudioTarget = targetAt(clock.Snapshot(), 260'000'000ULL, 10'000'000ULL);
+    require(video.Submit(*videoA.handle, videoSample(nextVideoTarget)).status ==
+                    IngressSubmitStatus::Submitted &&
+                audio.Submit(*audioA.handle, audioSample(nextAudioTarget)).status ==
+                    IngressSubmitStatus::Submitted,
+            "active branches must continue accepting bounded ingress");
+    require(waitUntil([&]() {
+                return video.Snapshot().outputProgress > 0 && audio.Snapshot().outputProgress > 0;
+            }),
+            "both synthetic shared outputs must make real GStreamer progress");
+
+    const auto videoProgressBeforeInactive = video.Snapshot().outputProgress;
+    const auto audioProgressBeforeInactive = audio.Snapshot().outputProgress;
+    auto videoB = video.PrepareSyntheticBranch(sessionB, 1, 6).get();
+    auto audioB = audio.PrepareSyntheticBranch(sessionB, 1, 6).get();
+    require(videoB.accepted && videoB.handle && audioB.accepted && audioB.handle,
+            "a second branch may be prepared to prove inactive-pad isolation "
+            "without product-capacity promotion");
+    for (std::uint64_t index = 0; index < 4; ++index) {
+        const auto offset = 300'000'000ULL + index * 35'000'000ULL;
+        require(video.Submit(*videoA.handle,
+                             videoSample(targetAt(clock.Snapshot(), offset, 33'333'333ULL)))
+                        .status == IngressSubmitStatus::Submitted,
+                "active video ingress must remain available beside an unready "
+                "requested pad");
+        require(audio.Submit(*audioA.handle,
+                             audioSample(targetAt(clock.Snapshot(), offset, 10'000'000ULL)))
+                        .status == IngressSubmitStatus::Submitted,
+                "active audio ingress must remain available beside an unready "
+                "requested pad");
+    }
+    require(waitUntil([&]() {
+                return video.Snapshot().outputProgress > videoProgressBeforeInactive &&
+                       audio.Snapshot().outputProgress > audioProgressBeforeInactive;
+            }),
+            "inactive compositor/mixer inputs must not stall already-active "
+            "branches");
+
+    require(video.Prime(*videoB.handle).get() && audio.Prime(*audioB.handle).get(),
+            "backpressure fixtures must enter Priming while remaining "
+            "output-blocked");
+    bool videoWouldBlock = false;
+    bool audioWouldBlock = false;
+    const auto boundedStart = std::chrono::steady_clock::now();
+    for (std::uint64_t index = 0; index < 256; ++index) {
+        const auto offset = 500'000'000ULL + index * 35'000'000ULL;
+        videoWouldBlock =
+            videoWouldBlock ||
+            video.Submit(*videoB.handle,
+                         videoSample(targetAt(clock.Snapshot(), offset, 33'333'333ULL)))
+                    .status == IngressSubmitStatus::WouldBlock;
+        audioWouldBlock =
+            audioWouldBlock ||
+            audio.Submit(*audioB.handle,
+                         audioSample(targetAt(clock.Snapshot(), offset, 10'000'000ULL)))
+                    .status == IngressSubmitStatus::WouldBlock;
+        if (videoWouldBlock && audioWouldBlock) {
+            break;
+        }
+    }
+    const auto boundedElapsed = std::chrono::steady_clock::now() - boundedStart;
+    require(videoWouldBlock && audioWouldBlock && boundedElapsed < std::chrono::seconds(1),
+            "full branch ingress must return WouldBlock promptly for both media "
+            "domains");
+
+    const auto concurrentVideoProgress = video.Snapshot().outputProgress;
+    const auto concurrentAudioProgress = audio.Snapshot().outputProgress;
+    auto videoFuture = std::async(std::launch::async, [&]() {
+        return video.Submit(*videoA.handle,
+                            videoSample(targetAt(clock.Snapshot(), 900'000'000ULL, 33'333'333ULL)));
+    });
+    auto audioFuture = std::async(std::launch::async, [&]() {
+        return audio.Submit(*audioA.handle,
+                            audioSample(targetAt(clock.Snapshot(), 900'000'000ULL, 10'000'000ULL)));
+    });
+    require(videoFuture.get().status == IngressSubmitStatus::Submitted &&
+                audioFuture.get().status == IngressSubmitStatus::Submitted && waitUntil([&]() {
+                    return video.Snapshot().outputProgress > concurrentVideoProgress &&
+                           audio.Snapshot().outputProgress > concurrentAudioProgress;
+                }),
+            "a full Session B branch must not block concurrent Session A video or "
+            "audio progress");
+
+    auto staleVideoHandle = *videoA.handle;
+    --staleVideoHandle.pipelineEpoch;
+    require(video.Submit(staleVideoHandle, videoSample(commonTarget)).status ==
+                IngressSubmitStatus::Stale,
+            "stale pipeline generation must fail closed before submission");
+    auto staleAudioHandle = *audioA.handle;
+    --staleAudioHandle.branchGeneration;
+    require(audio.Submit(staleAudioHandle, audioSample(commonTarget)).status ==
+                IngressSubmitStatus::Stale,
+            "stale branch generation must fail closed before submission");
+    auto staleClockTarget = commonTarget;
+    --staleClockTarget.presentationClockEpoch;
+    require(video.Submit(*videoA.handle, videoSample(staleClockTarget)).status ==
+                IngressSubmitStatus::Stale,
+            "stale presentation-clock generation must fail closed before timestamp mapping");
+
+    const auto videoEpochBeforeDetach = video.Snapshot().pipelineEpoch;
+    const auto audioEpochBeforeDetach = audio.Snapshot().pipelineEpoch;
+    require(video.Detach(*videoB.handle).get() && audio.Detach(*audioB.handle).get() &&
+                video.Detach(*videoA.handle).get() && audio.Detach(*audioA.handle).get(),
+            "video and audio branches must detach on their graph-control owners");
+    require(!video.Branch(*videoA.handle) && !audio.Branch(*audioA.handle) &&
+                video.Snapshot().pipelineEpoch == videoEpochBeforeDetach &&
+                audio.Snapshot().pipelineEpoch == audioEpochBeforeDetach &&
+                !video.Snapshot().wholePipelineEosEmitted &&
+                !audio.Snapshot().wholePipelineEosEmitted,
+            "branch detach must invalidate handles without EOS or whole-pipeline "
+            "restart");
+
+    const auto audioEpochBeforeVideoRebuild = audio.Snapshot().pipelineEpoch;
+    const auto videoRebuild = video.Rebuild().get();
+    require(videoRebuild.rebuilt &&
+                videoRebuild.newPipelineEpoch == videoRebuild.oldPipelineEpoch + 1 &&
+                audio.Snapshot().pipelineEpoch == audioEpochBeforeVideoRebuild &&
+                video.Snapshot().clockIdentity == clockSnapshot.clockIdentity,
+            "video rebuild must advance only video epoch and rebind the shared "
+            "clock");
+    const auto videoEpochBeforeAudioRebuild = video.Snapshot().pipelineEpoch;
+    const auto audioRebuild = audio.Rebuild().get();
+    require(audioRebuild.rebuilt &&
+                audioRebuild.newPipelineEpoch == audioRebuild.oldPipelineEpoch + 1 &&
+                video.Snapshot().pipelineEpoch == videoEpochBeforeAudioRebuild &&
+                audio.Snapshot().clockIdentity == clockSnapshot.clockIdentity,
+            "audio rebuild must advance only audio epoch and rebind the shared "
+            "clock");
+
+    const auto videoEvents = video.Events();
+    const auto audioEvents = audio.Events();
+    require(hasLifecycleEvent(videoEvents, MediaKind::Video, BranchLifecycleState::Ready) &&
+                hasLifecycleEvent(videoEvents, MediaKind::Video, BranchLifecycleState::Active) &&
+                hasLifecycleEvent(videoEvents, MediaKind::Video, BranchLifecycleState::Detached) &&
+                hasLifecycleEvent(audioEvents, MediaKind::Audio, BranchLifecycleState::Ready) &&
+                hasLifecycleEvent(audioEvents, MediaKind::Audio, BranchLifecycleState::Active) &&
+                hasLifecycleEvent(audioEvents, MediaKind::Audio, BranchLifecycleState::Detached),
+            "structured lifecycle events must cover Ready, Active, and Detached "
+            "for both branches");
+    require(video.Snapshot().lastFailureScope == FailureScope::None &&
+                audio.Snapshot().lastFailureScope == FailureScope::None,
+            "healthy foundation snapshots must report explicit no-failure scope");
+    verifySerializedMutationEvents(videoEvents, video.Snapshot().graphThreadToken);
+    verifySerializedMutationEvents(audioEvents, audio.Snapshot().graphThreadToken);
+    require(video.Snapshot().graphThreadToken != audio.Snapshot().graphThreadToken,
+            "video and audio structural mutation authorities must use "
+            "independent execution contexts");
+
+    audio.Stop();
+    video.Stop();
+    clock.Stop();
+}
+
+} // namespace
+
+int wmain(int argc, wchar_t** argv)
+{
+    std::wstring runtimeRoot;
+    if (argc >= 2 && argv[1] != nullptr) {
+        runtimeRoot = argv[1];
+    }
+
+    RuntimeConfig config;
+    if (!runtimeRoot.empty()) {
+        const std::filesystem::path root(runtimeRoot);
+        const auto registry =
+            std::filesystem::temp_directory_path() /
+            (L"nearcast-unified-foundation-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+             std::to_wstring(GetTickCount64()) + L".bin");
+        config.runtimeBinDirectory = utf8((root / L"bin").wstring());
+        config.pluginPath = utf8((root / L"lib" / L"gstreamer-1.0").wstring());
+        config.pluginSystemPath = config.pluginPath;
+        config.pluginScanner =
+            utf8((root / L"libexec" / L"gstreamer-1.0" / L"gst-plugin-scanner.exe").wstring());
+        config.registryPath = utf8(registry.wstring());
+    }
+
+    if (!ConfigureGStreamerRuntime(config)) {
+        const auto& report = LastGStreamerProbe();
+        if (report.state == RuntimeState::BuildDisabled) {
+            verifyUnavailableBuild();
+            std::cout << "Unified Windows execution foundation unavailable profile "
+                         "passed\n";
+            return 0;
+        }
+        std::cerr << "runtime initialization failed: " << report.failureReason << '\n';
+        return 1;
+    }
+
+    verifyExecutionFoundation();
+    std::cout << "Unified Windows execution foundation tests passed\n";
+    return 0;
+}

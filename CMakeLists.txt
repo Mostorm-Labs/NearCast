@@ -681,6 +681,7 @@ add_executable(nearcast WIN32
     src/media/gstreamer/GStreamerRuntime.cpp
     src/runtime/BonjourInstallRetry.cpp
     src/runtime/WindowsRuntimePrerequisites.cpp
+    src/verification/PresentationEvidenceRecorder.cpp
     src/media/render/win32/MediaRenderHost.cpp
     src/device/UvcDeviceEnumerator.cpp
     src/device/UacDeviceEnumerator.cpp
@@ -852,6 +853,19 @@ endif()
 
 enable_testing()
 
+add_executable(PresentationEvidenceRecorderTest
+    tests/presentation_evidence_recorder_test.cpp
+    src/verification/PresentationEvidenceRecorder.cpp
+)
+target_compile_features(PresentationEvidenceRecorderTest PRIVATE cxx_std_17)
+target_include_directories(PresentationEvidenceRecorderTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(PresentationEvidenceRecorderTest PRIVATE
+    nlohmann_json::nlohmann_json
+)
+add_test(NAME PresentationEvidenceRecorderTest COMMAND PresentationEvidenceRecorderTest)
+
 add_test(
     NAME NearCastCliVideoFrameRateValidationTest
     COMMAND powershell.exe
@@ -970,6 +984,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         src/media/gstreamer/GStreamerAudioCaps.cpp
         src/media/gstreamer/GStreamerSplitBackend.cpp
         src/media/render/win32/MediaRenderHost.cpp
+        src/verification/PresentationEvidenceRecorder.cpp
         src/Log.cpp
     )
 

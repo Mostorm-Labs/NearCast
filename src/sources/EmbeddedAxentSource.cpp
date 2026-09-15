@@ -20,6 +20,7 @@
 #include "CastSourceCoordinator.h"
 #include "axent/adapters/axtp_adapter.hpp"
 #include "axent/control/control_contract.hpp"
+#include "verification/PresentationEvidenceRecorder.h"
 #if defined(NEARCAST_ENABLE_HID_GSTREAMER)
 #include "media/gstreamer/GStreamerRuntime.h"
 #endif
@@ -6167,6 +6168,134 @@ void EmbeddedAxentSource::LogRuntimeStats(std::chrono::steady_clock::time_point 
             snapshotResult.runtimeStatsLogText,
             snapshotResult.runtimeStatsDebug ? Log::LogLevel::Debug : Log::LogLevel::Info,
             Log::LogCategory::Hid);
+    }
+
+    // The recorder is opt-in and diagnostics-only.  Its snapshot is assembled
+    // exclusively from the stable copies above, and file I/O occurs here only
+    // after mutex_ has been released.  Recording failure cannot affect media.
+    static auto evidenceRecorder =
+        nearcast::verification::PresentationEvidenceRecorder::FromEnvironment();
+    if (evidenceRecorder.enabled()) {
+        nearcast::verification::PresentationEvidenceSnapshot evidence;
+        evidence.monotonicObservationUs =
+            std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
+        evidence.sourceEpoch = sourceEpoch;
+        evidence.sessionId = sessionId;
+        evidence.deviceId = deviceId;
+        evidence.values = {
+            {"backendSessionSerial", coreStats.backendSessionSerial},
+            {"backendHandoffEpoch", coreStats.backendHandoffEpoch},
+            {"configuredBackend", coreStats.configuredRenderBackend},
+            {"effectiveBackend", coreStats.effectiveRenderBackend},
+            {"videoCodec", coreStats.videoCodec},
+            {"gstreamerVersion", coreStats.gstreamerVersion},
+            {"playoutLeadMs", coreStats.gstreamerPlayoutDelayMs},
+            {"pipelineState", coreStats.pipelineState},
+            {"videoPipelineState", coreStats.videoPipelineState},
+            {"audioPipelineState", coreStats.audioPipelineState},
+            {"videoInputFrames", coreStats.backendVideoInput},
+            {"videoSubmittedFrames", coreStats.backendVideoSubmitted},
+            {"videoDecodedFrames", coreStats.backendVideoDecoded},
+            {"videoSinkFrames", coreStats.backendVideoSink},
+            {"videoPresentedFrames", coreStats.backendVideoPresented},
+            {"videoInputFps", coreStats.backendVideoRatesValid
+                ? nlohmann::json(coreStats.inputFps) : nlohmann::json(nullptr)},
+            {"videoSubmitFps", coreStats.backendVideoRatesValid
+                ? nlohmann::json(coreStats.submitFps) : nlohmann::json(nullptr)},
+            {"videoDecodeFps", coreStats.backendVideoRatesValid
+                ? nlohmann::json(coreStats.decodeFps) : nlohmann::json(nullptr)},
+            {"videoSinkFps", coreStats.backendVideoRatesValid
+                ? nlohmann::json(coreStats.sinkFps) : nlohmann::json(nullptr)},
+            {"videoPresentFps", coreStats.backendVideoRatesValid
+                ? nlohmann::json(coreStats.renderFps) : nlohmann::json(nullptr)},
+            {"sourceToSubmitMs", coreStats.sourceToSubmitMs},
+            {"submitToDecodeMs", coreStats.submitToDecodeMs},
+            {"decodeToPresentMs", coreStats.decodeToPresentMs},
+            {"videoQueueFrames", coreStats.currentVideoQueueFrames},
+            {"videoQueueBytes", coreStats.currentVideoQueueBytes},
+            {"videoQueueHighWaterFrames", coreStats.maxVideoQueueFrames},
+            {"videoQueueHighWaterBytes", coreStats.maxVideoQueueBytes},
+            {"videoBackpressure", coreStats.appsrcBackpressure},
+            {"videoQueueDrops", coreStats.videoQueueDropped},
+            {"videoLateDrops", coreStats.videoLateDropped},
+            {"videoRecoveries", coreStats.recoveries},
+            {"lastVideoSourceTimestampUs", coreStats.lastBackendVideoSourceTimestampUs},
+            {"lastVideoSubmittedPtsNs", coreStats.lastBackendVideoPtsNs},
+            {"lastVideoPresentedPtsNs", coreStats.lastBackendPresentedPtsNs},
+            {"decodeLatency", {
+                {"samples", coreStats.decodeMs.samples},
+                {"p50Ms", coreStats.decodeMs.p50},
+                {"p95Ms", coreStats.decodeMs.p95},
+                {"p99Ms", coreStats.decodeMs.p99},
+            }},
+            {"presentLatency", {
+                {"samples", coreStats.presentCallMs.samples},
+                {"p50Ms", coreStats.presentCallMs.p50},
+                {"p95Ms", coreStats.presentCallMs.p95},
+                {"p99Ms", coreStats.presentCallMs.p99},
+            }},
+            {"presentInterval", {
+                {"samples", coreStats.presentIntervalMs.samples},
+                {"p50Ms", coreStats.presentIntervalMs.p50},
+                {"p95Ms", coreStats.presentIntervalMs.p95},
+                {"p99Ms", coreStats.presentIntervalMs.p99},
+            }},
+            {"lastVideoMediaUs", coreStats.lastVideoMediaUs},
+            {"lastPresentedVideoMediaUs", coreStats.hasPresentedVideoMedia
+                ? nlohmann::json(coreStats.lastPresentedVideoMediaUs) : nlohmann::json(nullptr)},
+            {"lastAudioMediaUs", coreStats.lastAudioMediaUs},
+            {"avDeltaUs", coreStats.hasAvDelta
+                ? nlohmann::json(coreStats.lastAvDeltaUs) : nlohmann::json(nullptr)},
+            {"playoutAvDeltaUs", coreStats.hasPlayoutAvDelta
+                ? nlohmann::json(coreStats.playoutAvDeltaUs) : nlohmann::json(nullptr)},
+            {"audioInputFrames", coreStats.backendAudioInput},
+            {"audioSubmittedFrames", coreStats.backendAudioSubmitted},
+            {"audioDecodedFrames", coreStats.backendAudioDecoded},
+            {"audioSinkFrames", coreStats.backendAudioSink},
+            {"audioInputFps", coreStats.backendAudioRatesValid
+                ? nlohmann::json(coreStats.audioInputFps) : nlohmann::json(nullptr)},
+            {"audioSubmitFps", coreStats.backendAudioRatesValid
+                ? nlohmann::json(coreStats.audioSubmitFps) : nlohmann::json(nullptr)},
+            {"audioDecodeFps", coreStats.backendAudioRatesValid
+                ? nlohmann::json(coreStats.audioDecodeFps) : nlohmann::json(nullptr)},
+            {"audioSinkFps", coreStats.backendAudioRatesValid
+                ? nlohmann::json(coreStats.audioSinkFps) : nlohmann::json(nullptr)},
+            {"audioSinkRendered", coreStats.audioSinkRendered},
+            {"audioSinkDropped", coreStats.audioSinkDropped},
+            {"audioCoreQueueMs", coreStats.audioCoreQueueMs},
+            {"audioFeederQueueMs", coreStats.audioFeederQueueMs},
+            {"audioAppsrcQueueMs", coreStats.audioAppsrcQueueMs},
+            {"audioGstQueueMs", coreStats.audioGstQueueMs},
+            {"audioPhaseDebtMs", coreStats.audioSourcePhaseDebtMs},
+            {"audioPhaseErrorMs", coreStats.audioPhaseErrorMs},
+            {"audioRateEstimatePpm", coreStats.audioRateEstimatePpm},
+            {"audioRateCorrectionPpm", coreStats.audioRateCorrectionPpm},
+            {"audioRephaseCount", coreStats.audioRephaseCount},
+            {"audioCatchupCount", coreStats.audioCatchupCount},
+            {"audioGapReason", coreStats.audioGapReason},
+            {"audioRecoveryAction", coreStats.audioRecoveryAction},
+            {"audioSegmentId", coreStats.audioSegmentId},
+            {"audioSinkBufferTimeUs", coreStats.audioSinkStatsValid
+                ? nlohmann::json(coreStats.audioSinkBufferTimeUs) : nlohmann::json(nullptr)},
+            {"audioSinkLatencyTimeUs", coreStats.audioSinkStatsValid
+                ? nlohmann::json(coreStats.audioSinkLatencyTimeUs) : nlohmann::json(nullptr)},
+            {"pipelineMemoryType", coreStats.pipelineMemoryType},
+            {"pipelineGpuAdapter", coreStats.pipelineGpuAdapter},
+            {"pipelineGpuAdapterLuid", coreStats.pipelineGpuAdapterLuid},
+            {"gpuMemoryBudgetBytes", coreStats.gpuMemoryBudgetBytes},
+            {"gpuMemoryUsageBytes", coreStats.gpuMemoryUsageBytes},
+            {"fallbackReason", coreStats.fallbackReason},
+            {"deviceRemovedReason", coreStats.deviceRemovedReason},
+            {"transportOpen", transport.open},
+            {"activeVideoStreamId", transport.active_video_stream_id},
+            {"activeAudioStreamId", transport.active_audio_stream_id},
+            {"transportReadErrors", transport.read_errors},
+            {"transportWriteErrors", transport.write_errors},
+            {"transportDroppedReports", transport.dropped_reports},
+            {"bridgeVideoFrames", bridgeStats.videoFrames},
+            {"bridgeAudioFrames", bridgeStats.audioFrames},
+        };
+        (void)evidenceRecorder.Record(evidence);
     }
     if (mediaCore && !snapshotResult.overlayText.empty()) {
         mediaCore->setStatsOverlayExtraText(std::move(snapshotResult.overlayText));

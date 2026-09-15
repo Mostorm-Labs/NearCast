@@ -88,6 +88,11 @@ jobs:
           .\scripts\Test-NearCastInstallPrerequisites.ps1
           .\scripts\Test-NearCastScriptTools.ps1
 
+      - name: Test presentation verification calculators and harness
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\verification\Test-NearCastPresentationVerification.ps1
+
       - name: Cache AirPlay dependencies
         uses: actions/cache@v4
         with:
@@ -117,6 +122,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
+
+      - name: Generate synthetic presentation evidence bundle
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\verification\Invoke-NearCastPresentationVerification.ps1 `
+            -Scenario W0 `
+            -ExePath .\build\Release\nearcast.exe `
+            -OutputRoot .\artifacts\presentation-verification `
+            -SyntheticFixture KnownPass
 
       - name: Test
         run: |
@@ -181,6 +195,14 @@ jobs:
             dist/NearCast-windows-x64-Release-symbols.zip
             dist/NearCast-windows-x64-Release-symbols.zip.sha256
           retention-days: 3
+
+      - name: Upload presentation verification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: NearCast-presentation-verification-${{ github.sha }}
+          path: artifacts/presentation-verification
+          if-no-files-found: error
+          retention-days: 14
 
   promotion_notice:
     name: Promotion build delegated

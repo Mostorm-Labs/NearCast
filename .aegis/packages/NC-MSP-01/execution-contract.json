@@ -1,0 +1,186 @@
+{
+  "authorized_mutation_scope": {
+    "forbidden": [
+      "src/sources/EmbeddedAxentSource.cpp",
+      "src/media/gstreamer/GStreamerSplitBackend.cpp",
+      "src/media/gstreamer/HidGstSessionClock.h",
+      "src/media/gstreamer/HidGstAudioClockDiscipline.h",
+      "src/media/gstreamer/HidGstSplitPolicy.h",
+      "src/media/render/**",
+      "third_party/**",
+      "docs/architecture/**",
+      "docs/verification/**"
+    ],
+    "read_only_reference": [
+      "src/media/gstreamer/HidGstSessionClock.h",
+      "src/media/gstreamer/HidGstAudioClockDiscipline.h",
+      "src/media/gstreamer/HidGstSplitPolicy.h",
+      "tests/hid_gst_split_policy_test.cpp",
+      "docs/architecture/MULTI_SESSION_PRESENTATION_*.md",
+      "docs/verification/MULTI_SESSION_PRESENTATION_VERIFICATION_DESIGN.md",
+      "docs/implementation/MULTI_SESSION_PRESENTATION_IMPLEMENTATION_PLAN.md"
+    ],
+    "required_or_allowed": [
+      "src/presentation/**",
+      "tests/presentation_semantic_kernel_test.cpp",
+      "CMakeLists.txt"
+    ]
+  },
+  "contract": "EXECUTION_CLOSURE_CONTRACT",
+  "evidence": {
+    "blocking": [
+      "E1",
+      "E2",
+      "E3",
+      "E4",
+      "E5",
+      "E6",
+      "E7",
+      "E8",
+      "E9"
+    ],
+    "corroborative": [
+      "C1",
+      "C2",
+      "C3",
+      "C4"
+    ]
+  },
+  "hosted_verification": {
+    "optional": [
+      "extra non-blocking hardening jobs"
+    ],
+    "required": [
+      "exact GitHub Actions Windows run on result_revision",
+      "exact job identity and reviewer-accessible logs",
+      "PresentationSemanticKernelTest PASS",
+      "full applicable CTest PASS",
+      "Windows Release build PASS",
+      "verification-foundation deterministic PowerShell test PASS",
+      "git diff --check PASS"
+    ]
+  },
+  "implementation": {
+    "forbidden_changes": [
+      "any Gst element/runtime integration",
+      "any Axent call or Axent type dependency in src/presentation",
+      "LegacySplit renderer/output/timing mutation",
+      "HidGstSessionClock or HidGstAudioClockDiscipline mutation",
+      "additional generic 300ms delay",
+      "execution-profile/default-path promotion",
+      "multi-view/capability promotion",
+      "physical qualification claims",
+      "architecture/verification authority rewrite"
+    ],
+    "required_changes": [
+      "create framework-neutral src/presentation semantic kernel",
+      "implement frozen value contracts and absolute-target mapping algebra",
+      "implement deterministic committed-admission FIFO policy",
+      "implement stable slot reservation/commit/cancel behavior",
+      "implement centered deterministic grid layout through hard limit 16",
+      "implement pure cutover transaction state machine",
+      "implement SingleFocus audio policy",
+      "implement evidence-bounded presentation capability clamp",
+      "implement scoped fail-closed fence helpers",
+      "add deterministic PresentationSemanticKernelTest",
+      "integrate semantic target/test into CMake without GStreamer/Axent dependency"
+    ]
+  },
+  "implementation_design_preflight": {
+    "current_flow": [
+      "existing HID absolute-target and branch base-time behavior remains Legacy implementation reality"
+    ],
+    "required": true,
+    "required_clean_fields": {
+      "authority_conflict": false,
+      "package_scope_conflict": false,
+      "unresolved_semantic_decisions": [],
+      "verification_conflict": false
+    },
+    "target_owner_flow": [
+      "SessionTimeMapper owns protocol-neutral absolute presentation targets",
+      "PipelineTimeAdapter owns framework-neutral base-time subtraction algebra",
+      "AdmissionPolicy chooses policy result only",
+      "SlotManager owns reservation/commit/stable slot generations",
+      "CutoverCoordinator owns pure transaction state",
+      "AudioMixPolicy owns pure audible-set decision",
+      "PresentationCapability owns evidence-bounded capacity calculation"
+    ]
+  },
+  "oracle_precondition": {
+    "reason": "Kernel does not yet exist; deterministic semantic tests plus retained HID regression are the frozen Standard-profile proof surface.",
+    "red_required": false
+  },
+  "return_policy": {
+    "continue_until_terminal_state": true,
+    "official_gate_verdict": null,
+    "return_surface": "CONTROL_REVIEW",
+    "success_status": "READY_FOR_CONTROL_REVIEW"
+  },
+  "schema_version": "0.1",
+  "state": "FROZEN",
+  "task_id": "NC-MSP-01",
+  "terminal_blockers": {
+    "explicit_classes": [
+      "BLOCKED_REPOSITORY_IDENTITY",
+      "AUTHORITY_CONFLICT",
+      "MISSING_REQUIRED_INPUT",
+      "PACKAGE_SCOPE_CONFLICT",
+      "ENVIRONMENT_BLOCKER",
+      "FROZEN_VERIFICATION_FAILURE",
+      "NEW_HIGH_IMPACT_FAILURE_MODE"
+    ]
+  },
+  "terminal_success": {
+    "all_of": [
+      "all required semantic modules exist under src/presentation",
+      "no forbidden platform/runtime dependency leaks into src/presentation",
+      "all MSP01-O01 through MSP01-O10 obligations satisfy their frozen acceptance mappings",
+      "all required local tests/build checks pass",
+      "exact result_revision is committed and reviewer-resolvable",
+      "required hosted verification on exact result_revision passes",
+      "durable return includes exact result_revision and hosted run/job identities",
+      "execution return status is READY_FOR_CONTROL_REVIEW and does not claim P34 PASS"
+    ]
+  },
+  "tests": {
+    "required": [
+      {
+        "blocking_reason": "owns NC-MSP-01 V0 semantic obligations",
+        "command_or_oracle": "PresentationSemanticKernelTest",
+        "expected_result": "PASS for all frozen semantic cases",
+        "id": "MSP01-T1"
+      },
+      {
+        "blocking_reason": "protects existing HID absolute-target/base-time/lead semantics",
+        "command_or_oracle": "HidGstSplitPolicyTest",
+        "expected_result": "PASS",
+        "id": "MSP01-T2"
+      },
+      {
+        "blocking_reason": "required P20 V0 repository regression coverage",
+        "command_or_oracle": "full applicable CTest Release suite",
+        "expected_result": "100 percent PASS",
+        "id": "MSP01-T3"
+      },
+      {
+        "blocking_reason": "preserves NC-MSP-00 deterministic verification foundation",
+        "command_or_oracle": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\verification\\Test-NearCastPresentationVerification.ps1",
+        "expected_result": "PASS",
+        "id": "MSP01-T4"
+      },
+      {
+        "blocking_reason": "P20 V0 build contract",
+        "command_or_oracle": "Windows Release configure/build",
+        "expected_result": "PASS",
+        "id": "MSP01-T5"
+      },
+      {
+        "blocking_reason": "repository hygiene",
+        "command_or_oracle": "git diff --check",
+        "expected_result": "PASS",
+        "id": "MSP01-T6"
+      }
+    ]
+  }
+}

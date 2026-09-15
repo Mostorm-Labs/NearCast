@@ -853,6 +853,30 @@ endif()
 
 enable_testing()
 
+add_library(nearcast_presentation_semantics STATIC
+    src/presentation/AudioMixPolicy.cpp
+    src/presentation/GridLayoutEngine.cpp
+    src/presentation/PipelineTimeAdapter.cpp
+    src/presentation/PresentationAdmissionPolicy.cpp
+    src/presentation/PresentationCapability.cpp
+    src/presentation/PresentationCutoverCoordinator.cpp
+    src/presentation/PresentationSlotManager.cpp
+    src/presentation/SessionTimeMapper.cpp
+)
+target_compile_features(nearcast_presentation_semantics PUBLIC cxx_std_17)
+target_include_directories(nearcast_presentation_semantics PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+add_executable(PresentationSemanticKernelTest
+    tests/presentation_semantic_kernel_test.cpp
+)
+target_compile_features(PresentationSemanticKernelTest PRIVATE cxx_std_17)
+target_link_libraries(PresentationSemanticKernelTest PRIVATE
+    nearcast_presentation_semantics
+)
+add_test(NAME PresentationSemanticKernelTest COMMAND PresentationSemanticKernelTest)
+
 add_executable(PresentationEvidenceRecorderTest
     tests/presentation_evidence_recorder_test.cpp
     src/verification/PresentationEvidenceRecorder.cpp

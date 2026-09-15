@@ -1,0 +1,105 @@
+{
+  "blocking": [
+    {
+      "acceptance": "result_revision is committed, repository-resolvable, and descends from trusted task anchor",
+      "id": "E1",
+      "name": "exact-result-revision"
+    },
+    {
+      "acceptance": "PresentationSemanticKernelTest passes all frozen minimum cases and obligation acceptance mappings",
+      "id": "E2",
+      "name": "semantic-kernel-oracle"
+    },
+    {
+      "acceptance": "HidGstSplitPolicyTest passes without mutation of frozen HID timing implementation",
+      "id": "E3",
+      "name": "hid-regression-oracle"
+    },
+    {
+      "acceptance": "full applicable CTest Release suite passes",
+      "id": "E4",
+      "name": "ctest-regression"
+    },
+    {
+      "acceptance": "Windows Release configure/build passes",
+      "id": "E5",
+      "name": "windows-release-build"
+    },
+    {
+      "acceptance": "scripts/verification/Test-NearCastPresentationVerification.ps1 passes",
+      "id": "E6",
+      "name": "verification-foundation-regression"
+    },
+    {
+      "acceptance": "git diff --check passes",
+      "id": "E7",
+      "name": "repository-hygiene"
+    },
+    {
+      "acceptance": "src/presentation remains framework-neutral and no forbidden mutation path changed",
+      "id": "E8",
+      "name": "scope-and-dependency-audit"
+    },
+    {
+      "acceptance": "reviewer-accessible GitHub Actions run and exact Windows job are bound to result_revision and represent required build/tests",
+      "id": "E9",
+      "name": "hosted-exact-run"
+    }
+  ],
+  "corroborative": [
+    {
+      "id": "C1",
+      "name": "extra-local-toolchains"
+    },
+    {
+      "id": "C2",
+      "name": "extra-property-or-fuzz-tests"
+    },
+    {
+      "id": "C3",
+      "name": "parallel-physical-W0"
+    },
+    {
+      "id": "C4",
+      "name": "non-integrated-performance-observations"
+    }
+  ],
+  "materialization": {
+    "evidence_only_commit_required": false,
+    "local_only_is_sufficient": false,
+    "result_boundary": "Exact committed result_revision on repository execution ref plus reviewer-accessible GitHub Actions evidence on that exact revision."
+  },
+  "profile": "Standard",
+  "required_return_fields": [
+    "status",
+    "task_id",
+    "repository.provider",
+    "repository.full_name",
+    "package_ref",
+    "package_path",
+    "task_anchor.revision",
+    "task_anchor.relation",
+    "result_revision",
+    "materialized_ref",
+    "evidence_input_refs.hosted_run",
+    "evidence_input_refs.hosted_job",
+    "official_gate_verdict"
+  ],
+  "return_constraints": {
+    "must_not_claim": [
+      "P34 PASS",
+      "Capability PASS",
+      "W0 PASS",
+      "W1 PASS",
+      "W2 PASS",
+      "W4 PASS",
+      "W9 PASS",
+      "W16 PASS"
+    ],
+    "official_gate_verdict": null,
+    "status": "READY_FOR_CONTROL_REVIEW"
+  },
+  "schema_version": "0.1",
+  "state": "FROZEN",
+  "task_id": "NC-MSP-01"
+}

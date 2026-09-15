@@ -1,0 +1,69 @@
+{
+  "frozen_statements": [
+    {
+      "bindings": ["P15", "P17", "P30"],
+      "id": "A1",
+      "statement": "NC-MSP-01 creates a framework-neutral C++17 presentation semantic kernel under src/presentation and does not integrate GStreamer, Axent, Win32, D3D11, or the current renderer path."
+    },
+    {
+      "bindings": ["P15", "P16", "P18"],
+      "id": "A2",
+      "statement": "SessionTimeMapper owns protocol-neutral mapping into an absolute presentation-clock target, does not read pipeline base-time, and must not add a hidden protocol-specific 300 ms delay."
+    },
+    {
+      "bindings": ["P15", "P16", "P18"],
+      "id": "A3",
+      "statement": "PipelineTimeAdapter converts an absolute target independently for each pipeline using pipelineRunningTimeTarget = targetClockTimeNs - pipelineBaseTimeNs; equal local PTS across pipelines is not required."
+    },
+    {
+      "bindings": ["P15", "P16"],
+      "id": "A4",
+      "statement": "Admission FIFO is ordered by committed presentation admission, not discovery/hotplug order; replacement reserves the exact victim slot and unaffected slots retain identity."
+    },
+    {
+      "bindings": ["P15", "P30"],
+      "id": "A5",
+      "statement": "Grid layout is deterministic through software hard limit 16 and centers an incomplete final row."
+    },
+    {
+      "bindings": ["P15", "P16"],
+      "id": "A6",
+      "statement": "Cutover is pre-commit safe: victim remains logically current before commit, pre-commit cancel/failure preserves it, and stale expected slot binding generation cannot commit."
+    },
+    {
+      "bindings": ["P15"],
+      "id": "A7",
+      "statement": "SingleFocus audio policy yields at most one audible presented/eligible session and remains a pure semantic decision without Gst objects."
+    },
+    {
+      "bindings": ["P18", "P30"],
+      "id": "A8",
+      "statement": "Effective presentation capacity never exceeds configured capacity, validated evidence-backed capacity, or software hard limit 16; unavailable validation fails closed rather than promoting capacity."
+    },
+    {
+      "bindings": ["P15"],
+      "id": "A9",
+      "statement": "Applicable session, track/stream, pipeline epoch, and slot binding generations are independently fail-closed; unrelated sessions remain independent."
+    },
+    {
+      "bindings": ["P20", "P30"],
+      "id": "A10",
+      "statement": "Fresh physical W0/Q0 is not an implementation-entry dependency for NC-MSP-01; it remains required before W1 comparative qualification, and this slice cannot promote Unified/multi-view/capability defaults."
+    }
+  ],
+  "repository": {"full_name": "Mostorm-Labs/NearCast", "provider": "github"},
+  "schema_version": "0.1",
+  "sources": [
+    {"content_hash":{"algorithm":"git-blob-sha1","value":"a28d0531d0f5843307843d16d84f9e0c3c2248ee"},"id":"system-architecture","path":"docs/architecture/MULTI_SESSION_PRESENTATION_ARCHITECTURE.md","revision":"d82d77ed7846c372a178487e9a97a083ee57e83b","stage":"P14","trusted_sections":["multi-session presentation architecture","presentation clock domain","capacity/promotion boundaries"]},
+    {"content_hash":{"algorithm":"git-blob-sha1","value":"4081aaa1e1c4a58d82a0b327a809adf6a4143f26"},"id":"module-design","path":"docs/architecture/MULTI_SESSION_PRESENTATION_MODULE_DESIGN.md","revision":"d82d77ed7846c372a178487e9a97a083ee57e83b","stage":"P15","trusted_sections":["presentation semantic modules","SessionTimeMapper","PipelineTimeAdapter","AudioMixPolicy","fences","FIFO/slot/grid/cutover contracts"]},
+    {"content_hash":{"algorithm":"git-blob-sha1","value":"869a733d6b1a17db4285308084ff973cae13e0bf"},"id":"runtime-data-flow","path":"docs/architecture/MULTI_SESSION_PRESENTATION_RUNTIME_DATA_FLOW.md","revision":"d82d77ed7846c372a178487e9a97a083ee57e83b","stage":"P16","trusted_sections":["runtime timing flow","admission/slot/cutover commit behavior","failure rollback"]},
+    {"content_hash":{"algorithm":"git-blob-sha1","value":"e75602be4d78afea3ab61256551062274dd0aa18"},"id":"platform-contract","path":"docs/architecture/MULTI_SESSION_PRESENTATION_PLATFORM_CONTRACT.md","revision":"d82d77ed7846c372a178487e9a97a083ee57e83b","stage":"P17","trusted_sections":["platform-neutral semantic boundary","Windows execution separation"]},
+    {"content_hash":{"algorithm":"git-blob-sha1","value":"1485d8b5c824e6c82d860169db14d54475908f90"},"id":"engineering-optimization","path":"docs/architecture/MULTI_SESSION_PRESENTATION_ENGINEERING_OPTIMIZATION.md","revision":"d82d77ed7846c372a178487e9a97a083ee57e83b","stage":"P18","trusted_sections":["validated-capacity clamp","timing/base-time/lead invariants","optimization constraints"]},
+    {"content_hash":{"algorithm":"git-blob-sha1","value":"08871ce356a23a79a47a89c97c09ec3018b5e861"},"id":"implementation-plan","path":"docs/implementation/MULTI_SESSION_PRESENTATION_IMPLEMENTATION_PLAN.md","revision":"d82d77ed7846c372a178487e9a97a083ee57e83b","stage":"P30","trusted_sections":["NC-MSP-01 Presentation Semantic Kernel","implementation dependency graph","qualification/promotion separation"]},
+    {"content_hash":{"algorithm":"git-blob-sha1","value":"baf2094ebc7ecbe2ef1b8f50e8f8a46e48f5b432"},"id":"human-readable-package","note":"Retained as control-plane narrative; superseded as executor entrypoint by this repo-materialized package.","path":"docs/implementation/packages/NC-MSP-01_PRESENTATION_SEMANTIC_KERNEL.md","revision":"88cedd808328a3834e899c93fbf5d4c5a7ecaad5","stage":"P31-legacy","trusted_sections":["human-readable P31 intent","obligation set","execution closure contract"]}
+  ],
+  "state": "CURRENT",
+  "supersession": {"checked_at_packaging":"2026-09-15","status":"not_superseded"},
+  "task_id": "NC-MSP-01",
+  "trusted_basis_revision": "d82d77ed7846c372a178487e9a97a083ee57e83b"
+}

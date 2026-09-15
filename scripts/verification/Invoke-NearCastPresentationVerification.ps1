@@ -114,28 +114,6 @@ $gpuDriverVersion = Get-CimValue -ClassName Win32_VideoController -PropertyName 
 $dedicatedVideoBytes = Get-CimValue -ClassName Win32_VideoController -PropertyName AdapterRAM
 $windowsBuild = [System.Environment]::OSVersion.Version.ToString()
 
-$unavailableReasons = [ordered]@{}
-foreach ($field in @(
-    @('nearcastRevision', $nearcastRevision),
-    @('axentRevision', $axentRevision),
-    @('gstreamerVersion', $gstreamerVersion),
-    @('cpuModel', $cpuName),
-    @('physicalCoreCount', $physicalCoreCount),
-    @('logicalCoreCount', $logicalCoreCount),
-    @('systemMemoryBytes', $systemMemoryBytes),
-    @('gpuVendorOrName', $gpuName),
-    @('gpuDeviceOrPnPIdentity', $gpuPnpIdentity),
-    @('gpuDriverVersion', $gpuDriverVersion),
-    @('dedicatedVideoBytes', $dedicatedVideoBytes)
-)) {
-    if ($null -eq $field[1] -or [string]::IsNullOrWhiteSpace([string]$field[1])) {
-        $unavailableReasons[$field[0]] = 'not-resolvable-on-this-host'
-    }
-}
-foreach ($fieldName in @('adapterLuid', 'dxgiBudgetBytes', 'displayResolution', 'displayRefreshHz', 'powerMode')) {
-    $unavailableReasons[$fieldName] = 'not-exposed-by-the-NC-MSP-00-legacy-capture-seam'
-}
-
 $synthetic = -not [string]::IsNullOrWhiteSpace($SyntheticFixture)
 $events = [System.Collections.Generic.List[object]]::new()
 
@@ -154,11 +132,17 @@ if ($synthetic) {
             deviceId = 'synthetic-device'
             generation = 1
             inRecoveryWindow = $false
-            sourceToPresentUs = $latencies[$index]
+            sourceToSubmitMs = [double]$latencies[$index] / 1000.0
+            submitToDecodeMs = 0.0
+            decodeToPresentMs = 0.0
             presentIntervalUs = if ($index -eq 0) { 0 } else { 33333 }
             absoluteVideoTargetUs = [long](1000000 + ($index * 33333))
             absoluteAudioTargetUs = [long](999000 + ($index * 33333))
             avDeltaUs = 1000
+            gstreamerVersion = 'GStreamer synthetic-recorder-fixture'
+            pipelineGpuAdapter = 'Synthetic Media GPU'
+            pipelineGpuAdapterLuid = 4242
+            gpuMemoryBudgetBytes = 4294967296
         })
     }
     $jsonLines = @($events | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 20 })
@@ -225,9 +209,50 @@ if (Test-Path -LiteralPath $eventsPath) {
     }
 }
 
-$latencySamples = @($parsedEvents | Where-Object { $null -ne $_.PSObject.Properties['sourceToPresentUs'] } | ForEach-Object { [double]$_.sourceToPresentUs })
-$intervalSamples = @($parsedEvents | Where-Object { $null -ne $_.PSObject.Properties['presentIntervalUs'] -and [double]$_.presentIntervalUs -gt 0 } | ForEach-Object { [double]$_.presentIntervalUs })
-$avSamples = @($parsedEvents | Where-Object { $null -ne $_.PSObject.Properties['avDeltaUs'] } | ForEach-Object { [double]$_.avDeltaUs })
+$canonicalEvents = @($parsedEvents | ForEach-Object { ConvertTo-NearCastCanonicalPresentationEvent -Event $_ })
+$runtimeFingerprint = Get-NearCastRuntimeFingerprint -Events $canonicalEvents
+if (-not [string]::IsNullOrWhiteSpace([string]$runtimeFingerprint.gstreamerVersion)) {
+    $gstreamerVersion = $runtimeFingerprint.gstreamerVersion
+}
+if (-not [string]::IsNullOrWhiteSpace([string]$runtimeFingerprint.pipelineGpuAdapter)) {
+    $gpuName = $runtimeFingerprint.pipelineGpuAdapter
+}
+$adapterLuid = $runtimeFingerprint.adapterLuid
+$dxgiBudgetBytes = $runtimeFingerprint.dxgiBudgetBytes
+
+$unavailableReasons = [ordered]@{}
+foreach ($field in @(
+    @('nearcastRevision', $nearcastRevision),
+    @('axentRevision', $axentRevision),
+    @('gstreamerVersion', $gstreamerVersion),
+    @('cpuModel', $cpuName),
+    @('physicalCoreCount', $physicalCoreCount),
+    @('logicalCoreCount', $logicalCoreCount),
+    @('systemMemoryBytes', $systemMemoryBytes),
+    @('gpuVendorOrName', $gpuName),
+    @('gpuDeviceOrPnPIdentity', $gpuPnpIdentity),
+    @('gpuDriverVersion', $gpuDriverVersion),
+    @('dedicatedVideoBytes', $dedicatedVideoBytes)
+)) {
+    if ($null -eq $field[1] -or [string]::IsNullOrWhiteSpace([string]$field[1])) {
+        $unavailableReasons[$field[0]] = 'not-resolvable-after-runtime-and-host-resolution'
+    }
+}
+foreach ($field in @(
+    @('adapterLuid', $adapterLuid),
+    @('dxgiBudgetBytes', $dxgiBudgetBytes)
+)) {
+    if ($null -eq $field[1]) {
+        $unavailableReasons[$field[0]] = 'runtime-events-reported-no-usable-value'
+    }
+}
+foreach ($fieldName in @('displayResolution', 'displayRefreshHz', 'powerMode')) {
+    $unavailableReasons[$fieldName] = 'not-exposed-by-the-NC-MSP-00-legacy-capture-seam'
+}
+
+$latencySamples = @($canonicalEvents | Where-Object { $null -ne $_.PSObject.Properties['sourceToPresentUs'] } | ForEach-Object { [double]$_.sourceToPresentUs })
+$intervalSamples = @($canonicalEvents | Where-Object { $null -ne $_.PSObject.Properties['presentIntervalUs'] -and [double]$_.presentIntervalUs -gt 0 } | ForEach-Object { [double]$_.presentIntervalUs })
+$avSamples = @($canonicalEvents | Where-Object { $null -ne $_.PSObject.Properties['avDeltaUs'] } | ForEach-Object { [double]$_.avDeltaUs })
 
 function Get-PercentileSummary {
     param([double[]]$Samples)
@@ -296,10 +321,10 @@ $manifest = [ordered]@{
     systemMemoryBytes = $systemMemoryBytes
     gpuVendorOrName = $gpuName
     gpuDeviceOrPnPIdentity = $gpuPnpIdentity
-    adapterLuid = $null
+    adapterLuid = $adapterLuid
     gpuDriverVersion = $gpuDriverVersion
     dedicatedVideoBytes = $dedicatedVideoBytes
-    dxgiBudgetBytes = $null
+    dxgiBudgetBytes = $dxgiBudgetBytes
     displayResolution = $null
     displayRefreshHz = $null
     powerMode = $null

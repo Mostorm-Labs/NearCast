@@ -131,7 +131,12 @@ try {
     Assert-Equal $gate.result 'PASS' 'the known-PASS fixture must exercise a machine-derived PASS'
     Assert-True (-not [bool]$gate.promotional) 'a synthetic PASS must remain non-promotional'
     Assert-True ($eventLines.Count -ge 2) 'the synthetic bundle must contain independently parseable event lines'
-    foreach ($unavailableField in @('adapterLuid', 'dxgiBudgetBytes', 'displayResolution', 'displayRefreshHz', 'powerMode')) {
+    Assert-Equal $metrics.sourceToPresentUs.count 4 'synthetic recorder-shaped latency must enter canonical metrics'
+    Assert-Equal $manifest.gstreamerVersion 'GStreamer synthetic-recorder-fixture' 'synthetic runtime fingerprint must use the recorder normalization path'
+    Assert-Equal $manifest.gpuVendorOrName 'Synthetic Media GPU' 'synthetic runtime GPU identity must use the recorder normalization path'
+    Assert-Equal $manifest.adapterLuid 4242 'synthetic runtime adapter LUID must use the recorder normalization path'
+    Assert-Equal $manifest.dxgiBudgetBytes 4294967296 'synthetic runtime budget must use the recorder normalization path'
+    foreach ($unavailableField in @('displayResolution', 'displayRefreshHz', 'powerMode')) {
         Assert-True ($null -ne $manifest.unavailableReasons.PSObject.Properties[$unavailableField]) "a null $unavailableField fingerprint must carry an explicit reason"
     }
     foreach ($eventLine in $eventLines) {
@@ -149,6 +154,72 @@ try {
     $failedRun = @(Get-ChildItem -Path (Join-Path $testRoot 'known-fail') -Directory)[0]
     $failedGate = Get-Content -Raw (Join-Path $failedRun.FullName 'gate.json') | ConvertFrom-Json
     Assert-True (@($failedGate.failedChecks.id) -contains 'nonnegative-source-to-present') 'the known-FAIL Gate must be derived from structurally invalid latency evidence'
+
+    # Removing recorder-event normalization must turn valid runtime latency into an
+    # environment blocker and hide the fingerprint of the media execution path.
+    $recorderInputPath = Join-Path $testRoot 'real-recorder-shaped-events.jsonl'
+    $recorderEvents = @(
+        [ordered]@{
+            schema = 'nearcast.presentation.event/v1'
+            version = 1
+            type = 'legacy-runtime-snapshot'
+            monotonicObservationUs = 1000000
+            sourceEpoch = 9
+            sessionId = 'runtime-session'
+            deviceId = 'runtime-device'
+            sourceToSubmitMs = 1
+            submitToDecodeMs = 2
+            decodeToPresentMs = 3
+            gstreamerVersion = 'GStreamer 1.26.2 (runtime recorder)'
+            pipelineGpuAdapter = 'Runtime Media GPU'
+            pipelineGpuAdapterLuid = 123456789
+            gpuMemoryBudgetBytes = 8589934592
+        },
+        [ordered]@{
+            schema = 'nearcast.presentation.event/v1'
+            version = 1
+            type = 'legacy-runtime-snapshot'
+            monotonicObservationUs = 1033333
+            sourceEpoch = 9
+            sessionId = 'runtime-session'
+            deviceId = 'runtime-device'
+            sourceToSubmitMs = 2.0
+            submitToDecodeMs = 3.0
+            decodeToPresentMs = 4.0
+            gstreamerVersion = 'GStreamer 1.26.2 (runtime recorder)'
+            pipelineGpuAdapter = 'Runtime Media GPU'
+            pipelineGpuAdapterLuid = 123456789
+            gpuMemoryBudgetBytes = 8589934592
+        }
+    )
+    $recorderJsonl = (($recorderEvents | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 20 }) -join "`n") + "`n"
+    [System.IO.File]::WriteAllText($recorderInputPath, $recorderJsonl, [System.Text.UTF8Encoding]::new($false))
+
+    $recorderOutputRoot = Join-Path $testRoot 'recorder-shaped'
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+        -Scenario W0 `
+        -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+        -OutputRoot $recorderOutputRoot `
+        -InputEventsPath $recorderInputPath
+    Assert-Equal $LASTEXITCODE 0 'real-recorder-shaped W0 evidence must produce a valid non-promotional result'
+
+    $recorderRun = @(Get-ChildItem -Path $recorderOutputRoot -Directory)[0]
+    $recorderManifest = Get-Content -Raw (Join-Path $recorderRun.FullName 'manifest.json') | ConvertFrom-Json
+    $recorderMetrics = Get-Content -Raw (Join-Path $recorderRun.FullName 'metrics.json') | ConvertFrom-Json
+    $recorderGate = Get-Content -Raw (Join-Path $recorderRun.FullName 'gate.json') | ConvertFrom-Json
+
+    Assert-Equal $recorderMetrics.sourceToPresentUs.count 2 'both recorder-shaped latency samples must enter canonical metrics'
+    Assert-Equal $recorderMetrics.sourceToPresentUs.p50 6000 'recorder millisecond segments must normalize to canonical microseconds'
+    Assert-Equal $recorderMetrics.sourceToPresentUs.p95 9000 'normalized recorder latency must drive percentile calculation'
+    Assert-Equal $recorderGate.result 'PASS' 'producer/consumer schema compatibility must not become BLOCKED_ENVIRONMENT'
+    Assert-True (-not [bool]$recorderGate.promotional) 'runtime-input analysis remains non-promotional without physical qualification'
+    Assert-Equal $recorderManifest.gstreamerVersion 'GStreamer 1.26.2 (runtime recorder)' 'runtime GStreamer identity must override a host probe'
+    Assert-Equal $recorderManifest.gpuVendorOrName 'Runtime Media GPU' 'runtime pipeline GPU must identify the actual media execution path'
+    Assert-Equal $recorderManifest.adapterLuid 123456789 'runtime pipeline adapter LUID must enter the canonical manifest'
+    Assert-Equal $recorderManifest.dxgiBudgetBytes 8589934592 'runtime DXGI budget must enter the canonical manifest'
+    foreach ($availableRuntimeField in @('gstreamerVersion', 'gpuVendorOrName', 'adapterLuid', 'dxgiBudgetBytes')) {
+        Assert-True ($null -eq $recorderManifest.unavailableReasons.PSObject.Properties[$availableRuntimeField]) "an available runtime $availableRuntimeField must not carry an unavailable reason"
+    }
 
     & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
         -Scenario W2 `

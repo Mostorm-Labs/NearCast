@@ -1,5 +1,85 @@
 Set-StrictMode -Version Latest
 
+function ConvertTo-NearCastCanonicalPresentationEvent {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Event
+    )
+
+    $normalized = [ordered]@{}
+    foreach ($property in $Event.PSObject.Properties) {
+        $normalized[$property.Name] = $property.Value
+    }
+
+    $canonicalProperty = $Event.PSObject.Properties['sourceToPresentUs']
+    if ($null -ne $canonicalProperty -and $null -ne $canonicalProperty.Value) {
+        $normalized['sourceToPresentUs'] = [double]$canonicalProperty.Value
+        return [pscustomobject]$normalized
+    }
+
+    $segmentNames = @('sourceToSubmitMs', 'submitToDecodeMs', 'decodeToPresentMs')
+    $segmentValues = [System.Collections.Generic.List[double]]::new()
+    foreach ($segmentName in $segmentNames) {
+        $segmentProperty = $Event.PSObject.Properties[$segmentName]
+        if ($null -eq $segmentProperty -or $null -eq $segmentProperty.Value) {
+            return [pscustomobject]$normalized
+        }
+        $segmentValues.Add([double]$segmentProperty.Value)
+    }
+
+    $normalized['sourceToPresentUs'] = [double](
+        ($segmentValues[0] + $segmentValues[1] + $segmentValues[2]) * 1000.0)
+    return [pscustomobject]$normalized
+}
+
+function Get-NearCastRuntimeFingerprint {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [object[]]$Events
+    )
+
+    function Get-LatestReliableValue {
+        param(
+            [Parameter(Mandatory = $true)][string]$PropertyName,
+            [Parameter(Mandatory = $true)][ValidateSet('Text', 'PositiveNumber')][string]$Kind
+        )
+
+        for ($index = $Events.Count - 1; $index -ge 0; $index--) {
+            $property = $Events[$index].PSObject.Properties[$PropertyName]
+            if ($null -eq $property -or $null -eq $property.Value) {
+                continue
+            }
+
+            if ($Kind -eq 'Text') {
+                if (-not [string]::IsNullOrWhiteSpace([string]$property.Value)) {
+                    return [string]$property.Value
+                }
+                continue
+            }
+
+            try {
+                $number = [double]$property.Value
+                if ($number -gt 0) {
+                    return $property.Value
+                }
+            } catch {
+                continue
+            }
+        }
+        return $null
+    }
+
+    return [pscustomobject]@{
+        gstreamerVersion = Get-LatestReliableValue -PropertyName 'gstreamerVersion' -Kind Text
+        pipelineGpuAdapter = Get-LatestReliableValue -PropertyName 'pipelineGpuAdapter' -Kind Text
+        adapterLuid = Get-LatestReliableValue -PropertyName 'pipelineGpuAdapterLuid' -Kind PositiveNumber
+        dxgiBudgetBytes = Get-LatestReliableValue -PropertyName 'gpuMemoryBudgetBytes' -Kind PositiveNumber
+    }
+}
+
 function Get-NearCastPercentile {
     [CmdletBinding()]
     param(
@@ -168,6 +248,8 @@ function Get-NearCastGateResult {
 }
 
 Export-ModuleMember -Function @(
+    'ConvertTo-NearCastCanonicalPresentationEvent',
+    'Get-NearCastRuntimeFingerprint',
     'Get-NearCastPercentile',
     'Select-NearCastEligibleEvents',
     'Get-NearCastAbsolutePresentationUs',

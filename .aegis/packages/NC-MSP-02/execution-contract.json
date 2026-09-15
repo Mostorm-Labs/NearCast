@@ -1,0 +1,221 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-MSP-02",
+  "state": "FROZEN",
+  "contract": "EXECUTION_CLOSURE_CONTRACT",
+  "implementation": {
+    "required_changes": [
+      "create an additive Windows/GStreamer UnifiedPresentation execution foundation under src/media/gstreamer/presentation",
+      "implement PresentationClockDomainWinGst around one shared GstSystemClock without exposing raw Gst types to src/presentation",
+      "implement separate VideoPresentationPipeline and AudioPresentationPipeline product GstPipeline owners with independent base-time snapshots and pipeline epochs",
+      "implement Windows pipeline-local time adaptation from PresentationClockTarget using each pipeline's current base-time",
+      "implement serialized VideoGraphControl and AudioGraphControl execution contexts for structural graph mutation",
+      "implement opaque video/audio branch handles and generation/fence validation without leaking raw Gst objects into generic presentation modules",
+      "implement one synthetic/test SessionVideoBin path that can build, prime, become Ready/Active, and detach without whole-pipeline EOS",
+      "implement one synthetic/test SessionAudioBin path that can build, prime, become Ready/Active, and detach without whole-pipeline EOS",
+      "keep d3d11compositor in the Unified video topology at capacity one and explicitly probe required compositor/runtime capabilities including inactive-pad isolation",
+      "keep audiomixer in the Unified audio topology at capacity one and preserve normalized F32LE/48000Hz/stereo/interleaved output semantics",
+      "implement explicit D3D11 execution-domain selection/capability reporting with observable adapter identity and fail-closed cross-adapter handling",
+      "preserve WASAPI clock-following semantics: sync=true, provide-clock=false, resample slave behavior",
+      "implement bounded non-blocking ingress/feeder seams so receiver-style callers do not perform structural Gst mutation or blocking state transitions",
+      "expose structured execution snapshots/events for clock identity, per-pipeline base-time/epoch, capability profile, branch lifecycle, and failure scope",
+      "add PresentationWinGstExecutionFoundationTest covering all MSP02 semantic/integration obligations",
+      "extend GStreamerRuntimeSmokeTest only as necessary to prove the required Unified factory/capability profile",
+      "integrate the new foundation and tests into CMake/CTest while preserving builds where the optional GStreamer feature is disabled via explicit unavailable capability rather than semantic fallback"
+    ],
+    "forbidden_changes": [
+      "route normal HID sessions into UnifiedPresentation by default",
+      "remove or rewrite LegacySplitSingleSession as part of this slice",
+      "modify current HID 300ms lead ownership or add another generic 300ms delay",
+      "force video and audio to share numeric PTS or pipeline base-time",
+      "create one complete product GstPipeline/output per session",
+      "enable product multi-view or raise published presentation capacity",
+      "claim Fresh W0, W1, Capacity1Concurrent, W2, W4, W9, or W16 qualification",
+      "change Axent physical-device/session ownership",
+      "change product admission/FIFO/slot/audio-policy semantics frozen in src/presentation",
+      "let receiver callbacks synchronously mutate Gst graph structure or wait on blocking Gst state transitions",
+      "allow branch EOS to terminate a shared product pipeline",
+      "silently accept cross-adapter D3D11 surfaces or silently download/re-upload as the normal D3D11 path",
+      "make the WASAPI sink a presentation clock master",
+      "rewrite P14-P20/P30 authority or verification thresholds"
+    ]
+  },
+  "authorized_mutation_scope": {
+    "required_or_allowed": [
+      "src/media/gstreamer/presentation/**",
+      "tests/presentation_win_gst_execution_foundation_test.cpp",
+      "tests/gstreamer_runtime_smoke_test.cpp",
+      "CMakeLists.txt"
+    ],
+    "read_only_reference": [
+      "src/presentation/**",
+      "src/media/gstreamer/GStreamerRuntime.h",
+      "src/media/gstreamer/GStreamerRuntime.cpp",
+      "src/media/gstreamer/GStreamerSplitBackend.cpp",
+      "src/media/gstreamer/HidGstSessionClock.h",
+      "src/media/gstreamer/HidGstAudioClockDiscipline.h",
+      "src/media/gstreamer/HidGstSplitPolicy.h",
+      "tests/presentation_semantic_kernel_test.cpp",
+      "tests/hid_gst_split_policy_test.cpp",
+      "scripts/verification/**",
+      "docs/architecture/MULTI_SESSION_PRESENTATION_*.md",
+      "docs/verification/MULTI_SESSION_PRESENTATION_VERIFICATION_DESIGN.md",
+      "docs/implementation/MULTI_SESSION_PRESENTATION_IMPLEMENTATION_PLAN.md"
+    ],
+    "forbidden": [
+      "src/sources/EmbeddedAxentSource.cpp",
+      "src/media/gstreamer/GStreamerSplitBackend.cpp",
+      "src/media/gstreamer/HidGstSessionClock.h",
+      "src/media/gstreamer/HidGstAudioClockDiscipline.h",
+      "src/media/gstreamer/HidGstSplitPolicy.h",
+      "src/presentation/**",
+      "src/media/render/**",
+      "third_party/**",
+      "scripts/verification/**",
+      ".github/workflows/**",
+      "docs/architecture/**",
+      "docs/verification/**"
+    ]
+  },
+  "implementation_design_preflight": {
+    "required": true,
+    "required_clean_fields": {
+      "unresolved_semantic_decisions": [],
+      "authority_conflict": false,
+      "verification_conflict": false,
+      "package_scope_conflict": false
+    },
+    "current_flow": [
+      "LegacySplitSingleSession remains the default product HID path",
+      "existing HID uses separate video/audio GstPipelines with a shared GstSystemClock and independent base-times",
+      "NC-MSP-01 semantic kernel at result revision 3b3286e5aff8126c46413ae2242bded2f055963f is trusted and must be consumed rather than redesigned"
+    ],
+    "target_owner_flow": [
+      "PresentationClockDomainWinGst owns the shared presentation Gst clock",
+      "VideoPresentationPipeline owns one shared video product GstPipeline, video base-time, video epoch, d3d11compositor, and video output execution",
+      "AudioPresentationPipeline owns one shared audio product GstPipeline, audio base-time, audio epoch, audiomixer, and audio output execution",
+      "VideoGraphControl and AudioGraphControl exclusively own structural graph mutation on their respective serialized execution contexts",
+      "SessionVideoBin and SessionAudioBin own branch-local decode/normalize/priming state inside the shared product pipelines",
+      "bounded feeder seams own non-blocking appsrc submission and never own structural graph mutation",
+      "generic src/presentation modules remain the semantic owners of targets, admission, slots, layout, cutover, audio policy, capability clamp, and fences"
+    ],
+    "required_record": [
+      "exact existing GStreamer runtime/bootstrap seams reused",
+      "exact new files/types to be added under src/media/gstreamer/presentation",
+      "prepare/activate/detach and abort flow for video and audio branches",
+      "pipeline rebuild and epoch publication flow",
+      "D3D11 execution-domain selection and mismatch behavior",
+      "obligation-to-test mapping for MSP02-O01 through MSP02-O10"
+    ]
+  },
+  "oracle_precondition": {
+    "red_required": false,
+    "reason": "The Unified Windows execution foundation does not yet exist as a production module; the frozen proof surface is the new integration oracle plus retained semantic/HID regressions rather than a pre-existing behavior that must first fail."
+  },
+  "tests": {
+    "required": [
+      {
+        "id": "MSP02-T1",
+        "command_or_oracle": "PresentationWinGstExecutionFoundationTest",
+        "expected_result": "PASS for MSP02-O01 through MSP02-O08 foundation cases",
+        "blocking_reason": "primary deterministic/integration oracle for Unified Windows execution foundation"
+      },
+      {
+        "id": "MSP02-T2",
+        "command_or_oracle": "GStreamerRuntimeSmokeTest",
+        "expected_result": "PASS including required Unified factory/capability-profile checks",
+        "blocking_reason": "proves packaged Windows GStreamer runtime exposes the required execution factories/capabilities"
+      },
+      {
+        "id": "MSP02-T3",
+        "command_or_oracle": "PresentationSemanticKernelTest",
+        "expected_result": "PASS",
+        "blocking_reason": "protects trusted NC-MSP-01 semantic kernel consumed by this platform layer"
+      },
+      {
+        "id": "MSP02-T4",
+        "command_or_oracle": "HidGstSplitPolicyTest",
+        "expected_result": "PASS",
+        "blocking_reason": "protects Legacy HID absolute-target/base-time/lead semantics while the new profile remains non-default"
+      },
+      {
+        "id": "MSP02-T5",
+        "command_or_oracle": "ctest --test-dir build -C Release --output-on-failure",
+        "expected_result": "100 percent PASS for the full applicable Release suite",
+        "blocking_reason": "required V0 repository regression coverage"
+      },
+      {
+        "id": "MSP02-T6",
+        "command_or_oracle": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\verification\\Test-NearCastPresentationVerification.ps1",
+        "expected_result": "PASS",
+        "blocking_reason": "preserves the NC-MSP-00 deterministic verification foundation"
+      },
+      {
+        "id": "MSP02-T7",
+        "command_or_oracle": "Windows x64 Release configure/build with NEARCAST_ENABLE_HID_GSTREAMER=ON and packaged AirPlay/GStreamer dependencies",
+        "expected_result": "PASS",
+        "blocking_reason": "P20 V0 Windows platform build contract"
+      },
+      {
+        "id": "MSP02-T8",
+        "command_or_oracle": "git diff --check",
+        "expected_result": "PASS",
+        "blocking_reason": "repository hygiene"
+      }
+    ]
+  },
+  "hosted_verification": {
+    "required": [
+      "exact GitHub Actions Windows run whose head_sha equals result_revision",
+      "exact Build Windows x64 Release job identity with reviewer-accessible step summaries/logs",
+      "PresentationWinGstExecutionFoundationTest PASS",
+      "GStreamerRuntimeSmokeTest PASS",
+      "PresentationSemanticKernelTest PASS",
+      "HidGstSplitPolicyTest PASS",
+      "full applicable CTest PASS",
+      "Windows Release build PASS",
+      "verification-foundation deterministic PowerShell test PASS",
+      "git diff --check PASS",
+      "reviewer-accessible presentation verification artifact bound to result_revision when produced by the canonical workflow"
+    ],
+    "optional": [
+      "extra non-blocking GPU characterization on target hardware",
+      "Fresh physical W0/Q0 captured in parallel",
+      "additional sanitizer/fuzz/property jobs"
+    ]
+  },
+  "evidence": {
+    "blocking": ["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E9", "E10"],
+    "corroborative": ["C1", "C2", "C3"]
+  },
+  "terminal_success": {
+    "all_of": [
+      "all required Unified Windows execution-foundation modules exist inside authorized scope",
+      "MSP02-O01 through MSP02-O10 satisfy their frozen acceptance mappings",
+      "no forbidden product/default/HID/Legacy/semantic-authority path mutation occurred",
+      "UnifiedPresentation foundation remains non-default and makes no qualification/promotion claim",
+      "all required tests/build/hygiene checks pass on the exact result revision",
+      "result_revision is committed to the declared execution ref and reviewer-resolvable",
+      "required hosted Windows evidence is bound to the exact result_revision",
+      "durable return includes exact result_revision, materialized_ref, hosted run/job identities, and required artifact identity when produced",
+      "execution return status is READY_FOR_CONTROL_REVIEW and does not claim P34 PASS"
+    ]
+  },
+  "terminal_blockers": {
+    "explicit_classes": [
+      "BLOCKED_REPOSITORY_IDENTITY",
+      "AUTHORITY_CONFLICT",
+      "MISSING_REQUIRED_INPUT",
+      "PACKAGE_SCOPE_CONFLICT",
+      "ENVIRONMENT_BLOCKER",
+      "FROZEN_VERIFICATION_FAILURE",
+      "NEW_HIGH_IMPACT_FAILURE_MODE"
+    ]
+  },
+  "return_policy": {
+    "continue_until_terminal_state": true,
+    "return_surface": "CONTROL_REVIEW",
+    "success_status": "READY_FOR_CONTROL_REVIEW",
+    "official_gate_verdict": null
+  }
+}

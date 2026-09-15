@@ -1,0 +1,100 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-MSP-02",
+  "state": "FROZEN",
+  "profile": "Standard",
+  "blocking": [
+    {
+      "id": "E1",
+      "name": "exact-result-revision",
+      "acceptance": "result_revision is committed, reviewer-resolvable in Mostorm-Labs/NearCast, and descends from task anchor 3b3286e5aff8126c46413ae2242bded2f055963f"
+    },
+    {
+      "id": "E2",
+      "name": "unified-execution-foundation-oracle",
+      "acceptance": "PresentationWinGstExecutionFoundationTest passes all frozen MSP02 foundation acceptance mappings"
+    },
+    {
+      "id": "E3",
+      "name": "gstreamer-capability-runtime-oracle",
+      "acceptance": "GStreamerRuntimeSmokeTest passes the required Unified factory/capability profile checks on the packaged Windows runtime"
+    },
+    {
+      "id": "E4",
+      "name": "semantic-kernel-regression",
+      "acceptance": "PresentationSemanticKernelTest passes unchanged semantic contracts"
+    },
+    {
+      "id": "E5",
+      "name": "legacy-hid-timing-regression",
+      "acceptance": "HidGstSplitPolicyTest passes without mutation of frozen Legacy HID timing/lead implementation"
+    },
+    {
+      "id": "E6",
+      "name": "ctest-regression",
+      "acceptance": "full applicable Windows Release CTest suite passes"
+    },
+    {
+      "id": "E7",
+      "name": "windows-release-build",
+      "acceptance": "Windows x64 Release configure/build succeeds with the packaged GStreamer dependencies and new Unified foundation compiled"
+    },
+    {
+      "id": "E8",
+      "name": "verification-foundation-regression",
+      "acceptance": "scripts/verification/Test-NearCastPresentationVerification.ps1 passes"
+    },
+    {
+      "id": "E9",
+      "name": "scope-and-dependency-audit",
+      "acceptance": "result delta stays inside authorized mutation scope, does not mutate forbidden Legacy/HID/Axent/generic semantic paths, keeps Unified non-default, and introduces no raw Gst/Win32/D3D11/COM dependency into src/presentation"
+    },
+    {
+      "id": "E10",
+      "name": "hosted-exact-run",
+      "acceptance": "reviewer-accessible GitHub Actions Windows run/job/logs are bound to exact result_revision and execute the frozen blocking build/tests; canonical workflow artifact identities are returned when produced"
+    }
+  ],
+  "corroborative": [
+    {"id": "C1", "name": "target-hardware-gpu-characterization"},
+    {"id": "C2", "name": "parallel-fresh-physical-W0"},
+    {"id": "C3", "name": "extra-property-fuzz-sanitizer-evidence"}
+  ],
+  "materialization": {
+    "local_only_is_sufficient": false,
+    "evidence_only_commit_required": false,
+    "result_boundary": "Exact committed result_revision on refs/heads/codex/nc-msp-02-unified-windows-execution-foundation plus reviewer-accessible GitHub Actions evidence on that exact revision."
+  },
+  "required_return_fields": [
+    "status",
+    "task_id",
+    "repository.provider",
+    "repository.full_name",
+    "package_ref",
+    "package_path",
+    "task_anchor.revision",
+    "task_anchor.relation",
+    "result_revision",
+    "materialized_ref",
+    "implementation_design_preflight",
+    "evidence_input_refs.hosted_run",
+    "evidence_input_refs.hosted_job",
+    "evidence_input_refs.presentation_verification_artifact_when_produced",
+    "official_gate_verdict"
+  ],
+  "return_constraints": {
+    "status": "READY_FOR_CONTROL_REVIEW",
+    "official_gate_verdict": null,
+    "must_not_claim": [
+      "P34 PASS",
+      "Fresh W0/Q0 PASS",
+      "W1 PASS",
+      "Capacity1Concurrent PASS",
+      "W2 PASS",
+      "W4 PASS",
+      "W9 PASS",
+      "W16 PASS",
+      "UnifiedPresentation default-path promotion"
+    ]
+  }
+}

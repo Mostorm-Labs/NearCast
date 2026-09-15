@@ -163,3 +163,4 @@ try {
 }
 
 Write-Host "NearCast presentation verification tests passed ($script:assertions assertions)."
+exit 0

@@ -1,73 +1,50 @@
-# NC-MSP-02 Implementation Context
+# NC-MSP-02 Implementation Context - P31 Repair / P33 Resume
 
 ## Current trusted position
 
 - Repository: `Mostorm-Labs/NearCast`
 - Task anchor: `3b3286e5aff8126c46413ae2242bded2f055963f`
-- NC-MSP-00 Verification Foundation: P34 PASS.
-- NC-MSP-01 Presentation Semantic Kernel: P34 PASS at the task anchor.
-- `src/presentation/` now contains the trusted framework-neutral semantic kernel and is read-only for this task.
-- The current product HID path is still `LegacySplitSingleSession`; it remains the default/fallback and comparison oracle.
+- Original P31 package: `1b596fc4576e4299b198432a0dcb33848777a3a5`
+- Accepted implementation revision: `32cce9435c3d330281c13a1d515b30a62608e552`
+- NC-MSP-01 remains P34 PASS.
+- P14-P20 and P30 remain trusted; this repair does not change Authority or Verification Design.
 
-## Current execution reality to preserve
+## Why P31 was repaired
 
-The existing HID GStreamer path already demonstrates these platform behaviors that NC-MSP-02 must generalize rather than replace:
+The original package froze `audiomixer` as a required Unified runtime capability but did not bind or authorize repair of the external AirPlay/GStreamer dependency artifact that supplies runtime factories. Hosted run `35006669399` restored the official dependency ZIP successfully, built the Windows Release target successfully, then failed `PresentationWinGstExecutionFoundationTest` and `GStreamerRuntimeSmokeTest` because the packaged runtime could not satisfy the Unified capability profile.
 
-- video and audio use separate GstPipeline instances;
-- both can use one shared GstSystemClock while retaining independent base-times;
-- HID maps an absolute target first and subtracts the active pipeline's own base-time;
-- appsrc is live/TIME/non-blocking and NearCast owns timestamps;
-- the normal video path uses D3D11Memory and validates adapter identity;
-- audio normalizes to F32LE/48000Hz/stereo/interleaved;
-- WASAPI follows the presentation clock (`sync=true`, `provide-clock=false`, resample slave);
-- Gst structural work is owned by private execution contexts rather than receiver callbacks.
+This is classified as `TASK_PACKAGE_DEFECT` owned by P31, with operational blocker `MISSING_REQUIRED_INPUT`. It is not a P20 defect and does not invalidate the implementation already materialized at `32cce943...`.
 
-Do not move these existing Legacy implementations into the new profile by editing the monolithic Legacy backend. Build additive seams under `src/media/gstreamer/presentation/`.
+## Accepted resume cursor
 
-## Target owner flow
+Preserve the implementation revision `32cce9435c3d330281c13a1d515b30a62608e552`. Do not replay NC-MSP-02 from the task anchor. Inspect only descendants after this cursor.
 
-`PresentationClockDomainWinGst`
--> one shared presentation `GstSystemClock`
+Completed through the cursor:
 
-`VideoPresentationPipeline`
--> one product GstPipeline
--> independent video base-time / video pipeline epoch
--> `d3d11compositor`
--> selected D3D11 execution domain
--> one product video output
-
-`AudioPresentationPipeline`
--> one product GstPipeline
--> independent audio base-time / audio pipeline epoch
--> `audiomixer`
--> normalized mix boundary
--> one clock-following WASAPI output
-
-`SessionVideoBin` / `SessionAudioBin`
--> branch-local build/prime/Ready/Active/detach state inside the shared product pipelines
-
-`VideoGraphControl` / `AudioGraphControl`
--> exclusive serialized structural mutation authority for their pipeline
-
-bounded feeder/ingress seams
--> non-blocking appsrc submission
--> no structural graph mutation
--> fence validation before submission
-
-## Known incomplete boundary
-
-The final Windows Unified execution topology does not yet exist as an additive product-pipeline foundation. This task creates and proves that foundation only. Real HID product ownership migration belongs to NC-MSP-03 and later slices.
+- additive Unified Windows/GStreamer foundation implementation is committed;
+- source delta is inside the original authorized production scope;
+- local Windows Release build was reported PASS;
+- local CTest was reported 33/33 PASS;
+- local presentation verification was reported 72 assertions PASS;
+- hosted Windows Release build completed before hosted CTest reached the dependency capability failure.
 
 ## First incomplete action
 
-Before edits, run the frozen `ImplementationDesignPreflight`: inspect the existing GStreamer bootstrap, CMake feature guards, semantic kernel APIs, runtime smoke test, and Legacy split timing seams; record exact new files/types and branch prepare/activate/detach/abort flows. If any semantic or scope decision cannot be resolved from the package/repository, fail closed rather than editing upstream authority.
+Provision a new exact NearCast AirPlay/GStreamer dependency release asset without mutating the old 2026-08-14 asset in place. Keep GStreamer 1.28.4 and preserve existing payload contents except additions/supporting files required for the frozen capability profile. The restored runtime must make `gst-inspect-1.0.exe` succeed for `aacparse`, `d3d11compositor`, and `audiomixer`.
+
+Then update the repository Actions variables `NEARCAST_AIRPLAY_DEPS_URL` and `NEARCAST_AIRPLAY_DEPS_SHA256` to the exact new asset identity and rerun hosted Windows verification.
+
+## Existing hosted observation
+
+The same hosted run also saw `EmbeddedAxentSourceTest` fail physical-session recovery even though local execution reportedly passed. Do not weaken or skip it. The frozen full-CTest requirement already covers it. Rerun after dependency repair; if it is reproducible, return a distinct frozen-verification blocker for classification.
 
 ## Critical non-goals
 
+- no change to P14-P20/P30 Authority;
+- no lowering of the `audiomixer` requirement;
+- no direct-audio-sink workaround;
 - no normal HID routing into Unified;
 - no LegacySplit removal/rewrite;
-- no multi-view enablement or product-capacity promotion;
+- no multi-view or product-capacity promotion;
 - no Fresh W0/W1 qualification claim;
-- no duplicate generic 300 ms lead;
-- no raw Gst/Win32/D3D11/COM types in `src/presentation`;
-- no one-complete-product-pipeline-per-session architecture.
+- no edit of `EmbeddedAxentSource.cpp` under this repaired package.

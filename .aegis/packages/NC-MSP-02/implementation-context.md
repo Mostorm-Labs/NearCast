@@ -1,50 +1,31 @@
-# NC-MSP-02 Implementation Context - P31 Repair / P33 Resume
+# NC-MSP-02 Implementation Context — P31 Repair Iteration 2
 
-## Current trusted position
+## Resume
 
-- Repository: `Mostorm-Labs/NearCast`
-- Task anchor: `3b3286e5aff8126c46413ae2242bded2f055963f`
-- Original P31 package: `1b596fc4576e4299b198432a0dcb33848777a3a5`
-- Accepted implementation revision: `32cce9435c3d330281c13a1d515b30a62608e552`
-- NC-MSP-01 remains P34 PASS.
-- P14-P20 and P30 remain trusted; this repair does not change Authority or Verification Design.
+- Task anchor: `3b3286e5aff8126c46413ae2242bded2f055963f`.
+- Accepted C++ implementation: `32cce9435c3d330281c13a1d515b30a62608e552`.
+- Resume cursor: `020832f30edb0884d23726b3b797d09994f64156`.
+- Do not replay or modify the C++ foundation.
 
-## Why P31 was repaired
+## Already resolved
 
-The original package froze `audiomixer` as a required Unified runtime capability but did not bind or authorize repair of the external AirPlay/GStreamer dependency artifact that supplies runtime factories. Hosted run `35006669399` restored the official dependency ZIP successfully, built the Windows Release target successfully, then failed `PresentationWinGstExecutionFoundationTest` and `GStreamerRuntimeSmokeTest` because the packaged runtime could not satisfy the Unified capability profile.
+Replacement dependency `airplay-deps-windows-x64-20260916-nc-msp-02` is published, Actions variables select it, and SHA-256 is `6878eaa958e4177b517c157b492929374fa01fde41c801e99f653c5c9bab4db0`. Hosted run `35049681708` restored that exact asset, built successfully, passed presentation verification and all 33 CTests, including the NC-MSP-02, Legacy HID, and EmbeddedAxentSource tests. Do not republish the dependency.
 
-This is classified as `TASK_PACKAGE_DEFECT` owned by P31, with operational blocker `MISSING_REQUIRED_INPUT`. It is not a P20 defect and does not invalidate the implementation already materialized at `32cce943...`.
+## Remaining root cause
 
-## Accepted resume cursor
+`scripts/Package-NearCast-Windows.ps1` derives copied plugins from Legacy HID/AirPlay feature probes. UnifiedPresentation is not an explicit packaging input, so `gstaudiomixer.dll` is omitted from the final package even though it exists in the source dependency. The canonical Package step then fails its packaged READY-to-NULL smoke.
 
-Preserve the implementation revision `32cce9435c3d330281c13a1d515b30a62608e552`. Do not replay NC-MSP-02 from the task anchor. Inspect only descendants after this cursor.
+## Authorized repair
 
-Completed through the cursor:
+Only these source files may change:
 
-- additive Unified Windows/GStreamer foundation implementation is committed;
-- source delta is inside the original authorized production scope;
-- local Windows Release build was reported PASS;
-- local CTest was reported 33/33 PASS;
-- local presentation verification was reported 72 assertions PASS;
-- hosted Windows Release build completed before hosted CTest reached the dependency capability failure.
+- `scripts/Package-NearCast-Windows.ps1`
+- `scripts/Test-NearCastScriptTools.ps1`
+
+Make the UnifiedPresentation factory profile an explicit input to source probing, feature-derived plugin selection, packaged-runtime probing and manifest evidence. Preserve minimal feature-derived packaging; `-IncludeAllGStreamerPlugins` is not an acceptable workaround. Add deterministic script regression coverage.
 
 ## First incomplete action
 
-Provision a new exact NearCast AirPlay/GStreamer dependency release asset without mutating the old 2026-08-14 asset in place. Keep GStreamer 1.28.4 and preserve existing payload contents except additions/supporting files required for the frozen capability profile. The restored runtime must make `gst-inspect-1.0.exe` succeed for `aacparse`, `d3d11compositor`, and `audiomixer`.
+Confirm HEAD descends from `020832f...` with no source delta after the cursor. Add a failing script regression for the missing Unified factory closure, make the smallest packager fix, then run script tools and canonical Windows hosted verification through Package and artifact upload.
 
-Then update the repository Actions variables `NEARCAST_AIRPLAY_DEPS_URL` and `NEARCAST_AIRPLAY_DEPS_SHA256` to the exact new asset identity and rerun hosted Windows verification.
-
-## Existing hosted observation
-
-The same hosted run also saw `EmbeddedAxentSourceTest` fail physical-session recovery even though local execution reportedly passed. Do not weaken or skip it. The frozen full-CTest requirement already covers it. Rerun after dependency repair; if it is reproducible, return a distinct frozen-verification blocker for classification.
-
-## Critical non-goals
-
-- no change to P14-P20/P30 Authority;
-- no lowering of the `audiomixer` requirement;
-- no direct-audio-sink workaround;
-- no normal HID routing into Unified;
-- no LegacySplit removal/rewrite;
-- no multi-view or product-capacity promotion;
-- no Fresh W0/W1 qualification claim;
-- no edit of `EmbeddedAxentSource.cpp` under this repaired package.
+If any new failure needs edits outside the two authorized scripts, fail closed and classify it.

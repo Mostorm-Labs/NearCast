@@ -1,0 +1,20 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-MSP-03",
+  "profile": "Standard",
+  "review_boundary": "exact_result_revision_plus_hosted_ci_and_artifacts",
+  "required_inputs": [
+    {"id":"E1","type":"git_revision","description":"Exact NC-MSP-03 implementation result revision"},
+    {"id":"E2","type":"github_actions_run","description":"Canonical Windows Build run for exact result revision"},
+    {"id":"E3","type":"github_actions_job","description":"Build Windows x64 Release job with required steps successful"},
+    {"id":"E4","type":"artifact","description":"Presentation verification evidence artifact tied to exact result revision"},
+    {"id":"E5","type":"artifact","description":"Windows Release artifact tied to exact result revision when canonical workflow produces it"},
+    {"id":"E6","type":"diff_scope","description":"Repository diff proving changes stay within authorized P31 scope"}
+  ],
+  "not_required_for_implementation_gate": ["Fresh physical W0/Q0","Physical W1/Q1","Unified default-path promotion"],
+  "physical_qualification_boundary": {
+    "Fresh_W0": "required before Q1 comparative qualification",
+    "W1": "required for Q1",
+    "Q1_PASS": "required before Unified Capacity-One default promotion"
+  }
+}

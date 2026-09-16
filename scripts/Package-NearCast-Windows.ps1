@@ -234,6 +234,57 @@ function Invoke-CapturedProcess {
     }
 }
 
+function Get-UnifiedPresentationGStreamerPackagingProfile {
+    return [ordered]@{
+        requiredFactories = @(
+            "appsrc",
+            "queue",
+            "capsfilter",
+            "d3d11compositor",
+            "d3d11videosink",
+            "audiomixer",
+            "audioconvert",
+            "audioresample",
+            "fakesink"
+        )
+        audioSinkAnyOf = @(
+            "wasapi2sink",
+            "wasapisink"
+        )
+    }
+}
+
+function Add-UnifiedPresentationGStreamerProfileEvidence {
+    param(
+        [System.Collections.IDictionary]$Manifest,
+        [System.Collections.IDictionary]$Profile,
+        [string]$ProbeName
+    )
+
+    $availableFactories = @($Manifest.features | ForEach-Object { $_.factory })
+    foreach ($factory in $Profile.requiredFactories) {
+        if ($availableFactories -notcontains $factory) {
+            throw "$ProbeName GStreamer runtime is missing required UnifiedPresentation factory: $factory"
+        }
+    }
+
+    $availableAudioSinks = @(
+        $Profile.audioSinkAnyOf |
+            Where-Object { $availableFactories -contains $_ }
+    )
+    if ($availableAudioSinks.Count -eq 0) {
+        throw ("{0} GStreamer runtime must expose at least one UnifiedPresentation audio sink: {1}" -f `
+            $ProbeName, ($Profile.audioSinkAnyOf -join ", "))
+    }
+
+    $Manifest["unifiedPresentation"] = [ordered]@{
+        requiredFactories = @($Profile.requiredFactories)
+        audioSinkAnyOf = @($Profile.audioSinkAnyOf)
+        availableAudioSinks = $availableAudioSinks
+        validated = $true
+    }
+}
+
 function Get-GStreamerRuntimeProbe {
     param(
         [string]$Root,
@@ -707,6 +758,11 @@ if ($requireGStreamerRuntime -and [string]::IsNullOrWhiteSpace($gstRoot)) {
 
 $requiredGStreamerFeatures = @("fakesrc", "fakesink")
 $optionalGStreamerFeatures = @()
+$unifiedPresentationGStreamerProfile = Get-UnifiedPresentationGStreamerPackagingProfile
+if ($requireGStreamerRuntime) {
+    $requiredGStreamerFeatures += $unifiedPresentationGStreamerProfile.requiredFactories
+    $optionalGStreamerFeatures += $unifiedPresentationGStreamerProfile.audioSinkAnyOf
+}
 $hidAudioDecoderCandidates = @("fdkaacdec", "faad", "avdec_aac")
 if ($hidGStreamerRuntimeRequired) {
     $requiredGStreamerFeatures += @(
@@ -787,6 +843,10 @@ if ($requireGStreamerRuntime) {
         -RequiredFeatures $requiredGStreamerFeatures `
         -OptionalFeatures $optionalGStreamerFeatures `
         -HeadlessOptionalFeatures $headlessOptionalGStreamerFeatures
+    Add-UnifiedPresentationGStreamerProfileEvidence `
+        -Manifest $sourceGStreamerManifest `
+        -Profile $unifiedPresentationGStreamerProfile `
+        -ProbeName "Source"
     if ($hidGStreamerRuntimeRequired) {
         $availableHidDecoders = @(
             $sourceGStreamerManifest.features |
@@ -851,6 +911,10 @@ if ($requireGStreamerRuntime) {
         -RequiredFeatures $requiredGStreamerFeatures `
         -OptionalFeatures $optionalGStreamerFeatures `
         -HeadlessOptionalFeatures $headlessOptionalGStreamerFeatures
+    Add-UnifiedPresentationGStreamerProfileEvidence `
+        -Manifest $gstreamerManifest `
+        -Profile $unifiedPresentationGStreamerProfile `
+        -ProbeName "Packaged"
     if ($hidGStreamerRuntimeRequired) {
         $packagedHidDecoders = @(
             $gstreamerManifest.features |

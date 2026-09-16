@@ -61,6 +61,101 @@ if ($windowsPackager.IndexOf('Copy-DirectoryIfExists -Source $bonjourRoot', [Sys
     throw 'NearCast product packaging must copy the Bonjour MSI files explicitly and exclude bonjoursdksetup.exe.'
 }
 
+$packagerPath = Join-Path $scriptDir 'Package-NearCast-Windows.ps1'
+$packagerTokens = $null
+$packagerParseErrors = $null
+$packagerAst = [System.Management.Automation.Language.Parser]::ParseFile(
+    $packagerPath,
+    [ref]$packagerTokens,
+    [ref]$packagerParseErrors)
+if ($packagerParseErrors.Count -ne 0) {
+    throw "Package-NearCast-Windows.ps1 has PowerShell parse errors: $($packagerParseErrors -join '; ')"
+}
+
+$profileFunction = $packagerAst.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Get-UnifiedPresentationGStreamerPackagingProfile'
+}, $true)
+if ($null -eq $profileFunction) {
+    throw 'NearCast product packaging must expose the UnifiedPresentation GStreamer packaging profile.'
+}
+. ([scriptblock]::Create($profileFunction.Extent.Text))
+$unifiedProfile = Get-UnifiedPresentationGStreamerPackagingProfile
+$expectedUnifiedFactories = @(
+    'appsrc',
+    'queue',
+    'capsfilter',
+    'd3d11compositor',
+    'd3d11videosink',
+    'audiomixer',
+    'audioconvert',
+    'audioresample',
+    'fakesink'
+)
+$expectedUnifiedAudioSinks = @('wasapi2sink', 'wasapisink')
+if ((@($unifiedProfile.requiredFactories | Sort-Object) -join ',') -ne
+        (@($expectedUnifiedFactories | Sort-Object) -join ',')) {
+    throw "UnifiedPresentation packaging factories are incomplete: $($unifiedProfile.requiredFactories -join ',')."
+}
+if ((@($unifiedProfile.audioSinkAnyOf | Sort-Object) -join ',') -ne
+        (@($expectedUnifiedAudioSinks | Sort-Object) -join ',')) {
+    throw "UnifiedPresentation packaging audio sink alternatives are incomplete: $($unifiedProfile.audioSinkAnyOf -join ',')."
+}
+
+$evidenceFunction = $packagerAst.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Add-UnifiedPresentationGStreamerProfileEvidence'
+}, $true)
+if ($null -eq $evidenceFunction) {
+    throw 'NearCast product packaging must validate and record the UnifiedPresentation GStreamer closure.'
+}
+. ([scriptblock]::Create($evidenceFunction.Extent.Text))
+$probeFeatures = @($expectedUnifiedFactories | ForEach-Object {
+    [pscustomobject]@{ factory = $_; pluginFile = "gst-$_.dll" }
+}) + [pscustomobject]@{ factory = 'wasapisink'; pluginFile = 'gstwasapi.dll' }
+$probeManifest = [ordered]@{ features = $probeFeatures }
+Add-UnifiedPresentationGStreamerProfileEvidence `
+    -Manifest $probeManifest `
+    -Profile $unifiedProfile `
+    -ProbeName 'script-regression'
+if (($probeManifest.unifiedPresentation.requiredFactories -join ',') -ne
+        ($expectedUnifiedFactories -join ',') -or
+        ($probeManifest.unifiedPresentation.availableAudioSinks -join ',') -ne 'wasapisink') {
+    throw 'UnifiedPresentation packaging manifest evidence did not preserve the validated closure.'
+}
+
+$missingMixerManifest = [ordered]@{
+    features = @($probeFeatures | Where-Object { $_.factory -ne 'audiomixer' })
+}
+$missingMixerRejected = $false
+try {
+    Add-UnifiedPresentationGStreamerProfileEvidence `
+        -Manifest $missingMixerManifest `
+        -Profile $unifiedProfile `
+        -ProbeName 'missing-mixer-regression'
+} catch {
+    $missingMixerRejected = $_.Exception.Message -match 'audiomixer'
+}
+if (-not $missingMixerRejected) {
+    throw 'UnifiedPresentation packaging closure must reject a runtime without audiomixer.'
+}
+
+$profileCalls = @($packagerAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and
+        $node.GetCommandName() -eq 'Get-UnifiedPresentationGStreamerPackagingProfile'
+}, $true))
+$evidenceCalls = @($packagerAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and
+        $node.GetCommandName() -eq 'Add-UnifiedPresentationGStreamerProfileEvidence'
+}, $true))
+if ($profileCalls.Count -lt 1 -or $evidenceCalls.Count -lt 2) {
+    throw 'The canonical packager must consume the Unified profile and validate both source and packaged runtimes.'
+}
+
 $msiBuilderTestRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-msi-builder-{0}" -f [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $msiBuilderTestRoot | Out-Null
 $previousPath = $env:PATH

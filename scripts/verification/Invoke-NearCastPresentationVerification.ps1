@@ -80,7 +80,7 @@ function Get-CimValue {
     }
 }
 
-if ($Scenario -ne 'W0') {
+if ($Scenario -notin @('W0', 'W1')) {
     Write-Host "scenario-not-implemented: $Scenario"
     exit 3
 }
@@ -123,7 +123,7 @@ if ($synthetic) {
         $events.Add([ordered]@{
             schema = 'nearcast.presentation.event/v1'
             version = 1
-            type = 'legacy-runtime-snapshot'
+            type = if ($Scenario -eq 'W1') { 'unified-runtime-snapshot' } else { 'legacy-runtime-snapshot' }
             runId = $runId
             synthetic = $true
             monotonicObservationUs = [long](1000000 + ($index * 33333))
@@ -167,8 +167,12 @@ if ($synthetic) {
     } else {
         $stderrPath = Join-Path $runDirectory 'nearcast.stderr.log'
         $previousEvidencePath = [Environment]::GetEnvironmentVariable('NEARCAST_PRESENTATION_EVIDENCE_EVENTS', 'Process')
+        $previousPresentationProfile = [Environment]::GetEnvironmentVariable('NEARCAST_HID_PRESENTATION_PROFILE', 'Process')
         try {
             [Environment]::SetEnvironmentVariable('NEARCAST_PRESENTATION_EVIDENCE_EVENTS', $eventsPath, 'Process')
+            if ($Scenario -eq 'W1') {
+                [Environment]::SetEnvironmentVariable('NEARCAST_HID_PRESENTATION_PROFILE', 'unified', 'Process')
+            }
             $process = Start-Process -FilePath $resolvedExePath -ArgumentList $SourceArguments -PassThru `
                 -RedirectStandardOutput $logPath -RedirectStandardError $stderrPath
             if ($WarmupDurationSeconds -gt 0) {
@@ -181,6 +185,7 @@ if ($synthetic) {
             }
         } finally {
             [Environment]::SetEnvironmentVariable('NEARCAST_PRESENTATION_EVIDENCE_EVENTS', $previousEvidencePath, 'Process')
+            [Environment]::SetEnvironmentVariable('NEARCAST_HID_PRESENTATION_PROFILE', $previousPresentationProfile, 'Process')
             if (-not (Test-Path -LiteralPath $eventsPath)) {
                 Write-Utf8File -Path $eventsPath -Content ''
             }
@@ -328,7 +333,7 @@ $manifest = [ordered]@{
     displayResolution = $null
     displayRefreshHz = $null
     powerMode = $null
-    executionProfile = 'Legacy-HID-split'
+    executionProfile = if ($Scenario -eq 'W1') { 'UnifiedPresentation' } else { 'Legacy-HID-split' }
     configuredPresentationCapacity = 1
     configuredAudioPolicy = 'SingleFocus'
     inputSessionCount = if ($parsedEvents.Count -gt 0) { 1 } else { 0 }
@@ -344,7 +349,7 @@ $manifest = [ordered]@{
 $gate = [ordered]@{
     schema = 'nearcast.presentation.gate/v1'
     version = 1
-    gateName = 'NC-MSP-00-W0-CaptureCapability'
+    gateName = if ($Scenario -eq 'W1') { 'NC-MSP-03-W1-EvidenceSurface' } else { 'NC-MSP-00-W0-CaptureCapability' }
     result = $gateCalculation.result
     promotional = $false
     blockingChecks = @($gateCalculation.blockingChecks)

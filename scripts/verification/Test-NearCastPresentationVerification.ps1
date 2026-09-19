@@ -221,6 +221,25 @@ try {
         Assert-True ($null -eq $recorderManifest.unavailableReasons.PSObject.Properties[$availableRuntimeField]) "an available runtime $availableRuntimeField must not carry an unavailable reason"
     }
 
+    $w1OutputRoot = Join-Path $testRoot 'w1-unified'
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+        -Scenario W1 `
+        -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+        -OutputRoot $w1OutputRoot `
+        -SyntheticFixture KnownPass
+    Assert-Equal $LASTEXITCODE 0 'the W1 Unified synthetic surface must produce a valid non-promotional result'
+
+    $w1Run = @(Get-ChildItem -Path $w1OutputRoot -Directory)[0]
+    $w1Manifest = Get-Content -Raw (Join-Path $w1Run.FullName 'manifest.json') | ConvertFrom-Json
+    $w1Metrics = Get-Content -Raw (Join-Path $w1Run.FullName 'metrics.json') | ConvertFrom-Json
+    $w1Gate = Get-Content -Raw (Join-Path $w1Run.FullName 'gate.json') | ConvertFrom-Json
+    Assert-Equal $w1Manifest.scenario 'W1' 'the canonical manifest must retain the selected W1 scenario'
+    Assert-Equal $w1Manifest.executionProfile 'UnifiedPresentation' 'W1 must identify the non-default Unified execution profile'
+    Assert-Equal $w1Metrics.scenario 'W1' 'W1 metrics must remain scenario-addressable'
+    Assert-Equal $w1Metrics.sourceToPresentUs.count 4 'W1 recorder-shaped samples must use the canonical normalization path'
+    Assert-Equal $w1Gate.gateName 'NC-MSP-03-W1-EvidenceSurface' 'W1 output must identify the implementation evidence surface without claiming Q1'
+    Assert-True (-not [bool]$w1Gate.promotional) 'a synthetic W1 result must never become a Q1 promotion claim'
+
     & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
         -Scenario W2 `
         -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `

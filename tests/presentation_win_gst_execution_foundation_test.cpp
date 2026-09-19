@@ -1,5 +1,6 @@
 #include "media/gstreamer/GStreamerRuntime.h"
 #include "media/gstreamer/presentation/AudioPresentationPipeline.h"
+#include "media/gstreamer/presentation/HidUnifiedPresentationSession.h"
 #include "media/gstreamer/presentation/PresentationClockDomainWinGst.h"
 #include "media/gstreamer/presentation/PresentationWinGstCapabilities.h"
 #include "media/gstreamer/presentation/VideoPresentationPipeline.h"
@@ -438,6 +439,83 @@ void verifyExecutionFoundation()
     audio.Stop();
     video.Stop();
     clock.Stop();
+
+    HidUnifiedPresentationSession hid;
+    HidUnifiedPresentationOptions hidOptions;
+    hidOptions.outputMode = PresentationOutputMode::SyntheticTest;
+    hidOptions.presentationLeadMs = 300;
+    require(hid.Start(SessionKey{"hid-runtime-session", 1}, hidOptions),
+            "the non-default Unified HID capacity-one runtime must start on the product pipelines");
+
+    nearcast::media::EncodedMediaDescriptor hidVideo;
+    hidVideo.key = {"hid-runtime-session", 0x1001, 7};
+    hidVideo.kind = nearcast::media::EncodedMediaKind::Video;
+    hidVideo.codec = "h264";
+    hidVideo.transportFormat = "annexb";
+    hidVideo.alignment = "au";
+    hidVideo.frameRate = 30;
+    nearcast::media::EncodedMediaDescriptor hidAudio;
+    hidAudio.key = {"hid-runtime-session", 0x2001, 9};
+    hidAudio.kind = nearcast::media::EncodedMediaKind::Audio;
+    hidAudio.codec = "aac";
+    hidAudio.transportFormat = "adts";
+    hidAudio.sampleRate = 48'000;
+    hidAudio.channels = 2;
+    require(hid.OpenStream(hidVideo) && hid.OpenStream(hidAudio),
+            "real encoded HID descriptors must build one video and one audio session branch");
+
+    nearcast::media::EncodedMediaChunk unsafeVideo;
+    unsafeVideo.key = hidVideo.key;
+    unsafeVideo.seqId = 1;
+    unsafeVideo.cursor = 1'000'000;
+    unsafeVideo.sourceTimestampUs = 1'000'000;
+    unsafeVideo.sourceTimestampValid = true;
+    unsafeVideo.data = {0x00, 0x00, 0x01, 0x41, 0x00};
+    require(hid.Submit(nearcast::media::EncodedMediaKind::Video, unsafeVideo) ==
+                HidUnifiedRouteStatus::AwaitingSafeKeyFrame,
+            "the runtime seam must preserve safe-IDR gating before appsrc submission");
+
+    auto safeVideo = unsafeVideo;
+    safeVideo.seqId = 2;
+    safeVideo.sourceTimestampUs = 1'033'333;
+    safeVideo.cursor = safeVideo.sourceTimestampUs;
+    safeVideo.flags = nearcast::media::EncodedMediaChunkFlag::KeyFrame |
+        nearcast::media::EncodedMediaChunkFlag::Config;
+    safeVideo.data = {
+        0x00, 0x00, 0x01, 0x67, 0x42, 0x00,
+        0x00, 0x00, 0x01, 0x68, 0xCE,
+        0x00, 0x00, 0x01, 0x65, 0x88,
+    };
+    nearcast::media::EncodedMediaChunk firstAudio;
+    firstAudio.key = hidAudio.key;
+    firstAudio.seqId = 1;
+    firstAudio.cursor = safeVideo.sourceTimestampUs;
+    firstAudio.sourceTimestampUs = safeVideo.sourceTimestampUs;
+    firstAudio.sourceTimestampValid = true;
+    firstAudio.data = {0xFF, 0xF1, 0x50, 0x80, 0x01, 0x3F, 0xFC, 0x00, 0x00};
+    require(hid.Submit(nearcast::media::EncodedMediaKind::Video, safeVideo) ==
+                    HidUnifiedRouteStatus::Routed &&
+                hid.Submit(nearcast::media::EncodedMediaKind::Audio, firstAudio) ==
+                    HidUnifiedRouteStatus::Routed,
+            "encoded HID audio/video must enter their Unified session bins through one adapter mapping");
+    const auto hidSnapshot = hid.Snapshot();
+    require(hidSnapshot.started && hidSnapshot.model.videoTrackOpen &&
+                hidSnapshot.model.audioTrackOpen &&
+                hidSnapshot.videoPipeline.pipelineId != hidSnapshot.audioPipeline.pipelineId &&
+                hidSnapshot.videoPipeline.baseTimeNs != hidSnapshot.audioPipeline.baseTimeNs,
+            "the HID runtime must retain one logical session over independent video/audio pipeline base-times");
+
+    require(hid.CloseStream(nearcast::media::EncodedMediaKind::Video, hidVideo.key),
+            "the current HID video generation must detach from its product pipeline");
+    require(hid.Submit(nearcast::media::EncodedMediaKind::Video, safeVideo) ==
+                HidUnifiedRouteStatus::TrackNotOpen,
+            "late callbacks after branch detach must fail the generation fence");
+    hid.Stop();
+    require(hid.Start(SessionKey{"hid-runtime-session", 2}, hidOptions) &&
+                !hid.Snapshot().model.videoTrackOpen &&
+                !hid.Snapshot().model.audioTrackOpen,
+            "a physical reconnect must start a clean capacity-one generation");
+    hid.Stop();
 }
 
 } // namespace

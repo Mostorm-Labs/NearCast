@@ -1,5 +1,6 @@
 #pragma once
 
+#include "media/EncodedMedia.h"
 #include "presentation/PresentationTypes.h"
 
 #include <cstddef>
@@ -44,6 +45,14 @@ enum class IngressSubmitStatus
     Stopped,
     Stale,
     Rejected
+};
+
+enum class BranchRecoveryAction
+{
+    None,
+    NewSegment,
+    FlushSegment,
+    ResetBranch,
 };
 enum class FailureScope
 {
@@ -162,6 +171,7 @@ struct IngressSample
 {
     nearcast::presentation::PresentationClockTarget target;
     std::vector<std::uint8_t> payload;
+    BranchRecoveryAction recovery = BranchRecoveryAction::None;
 };
 
 struct IngressSubmitResult

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <iomanip>
@@ -72,6 +73,14 @@ constexpr std::uint64_t kReplacementCursorRollbackUs = 250000;
 // approximately that wall-clock duration.  Keep no historical audio tail on
 // the HID resume path; the next AU at/after this cursor is the live point.
 constexpr std::uint64_t kAirPlayHandoffAudioCursorToleranceUs = 50000;
+
+std::optional<nearcast::media::gstreamer::presentation::PresentationExecutionProfile>
+ConfiguredPresentationExecutionProfile()
+{
+    const char* value = std::getenv("NEARCAST_HID_PRESENTATION_PROFILE");
+    return nearcast::media::gstreamer::presentation::ParsePresentationExecutionProfile(
+        value == nullptr ? std::string_view{} : std::string_view(value));
+}
 
 std::wstring Widen(std::string_view value)
 {
@@ -362,6 +371,24 @@ nearcast::media::EncodedMediaDescriptor MakeEncodedMediaDescriptor(
     }
 
     return info;
+}
+
+nearcast::media::EncodedMediaDescriptor MakeEncodedMediaDescriptor(
+    const axent::MediaStreamDescriptor& descriptor,
+    const HidAppOptions& options)
+{
+    AxentMediaPayload payload;
+    payload.kind = descriptor.kind == axent::MediaKind::Audio
+        ? nearcast::media::EncodedMediaKind::Audio
+        : nearcast::media::EncodedMediaKind::Video;
+    payload.stream.key = {
+        descriptor.key.session_id,
+        descriptor.key.stream_id,
+        descriptor.key.generation,
+    };
+    payload.codec = AxentMediaCodecName(descriptor.codec);
+    payload.deviceId = descriptor.device_id;
+    return MakeEncodedMediaDescriptor(payload, options, &descriptor);
 }
 
 const char* FlowModeName(MediaCoreFlowMode mode)
@@ -1381,6 +1408,8 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
     bool armLatch)
 {
     MediaCore* mediaCore = nullptr;
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+        unifiedPresentation;
     CastSourceCoordinator* coordinator = nullptr;
     StatusChangedCallback callback;
     axent::ControlOperationPtr keyFrameOperation;
@@ -1392,16 +1421,24 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
     {
         std::lock_guard<std::mutex> lock(mutex_);
         mediaCore = mediaCore_.get();
+        unifiedPresentation = unifiedPresentation_;
         videoStreamId = openedVideoStreamId_;
         audioStreamId = openedAudioStreamId_;
         if (deliveredVideoStreamKey_.has_value()) {
             videoStreamKey = ToEncodedStreamKey(*deliveredVideoStreamKey_);
+        } else if (unifiedPresentation && cachedVideoDescriptor_.has_value()) {
+            // Unified opens from lifecycle, before the first payload is
+            // delivered.  A stop in that interval must still detach the exact
+            // generation instead of leaving a primed branch behind.
+            videoStreamKey = ToEncodedStreamKey(cachedVideoDescriptor_->key);
         } else if (cachedVideoDescriptor_.has_value() &&
                    cachedVideoDescriptor_->key.stream_id == videoStreamId) {
             videoStreamKey = ToEncodedStreamKey(cachedVideoDescriptor_->key);
         }
         if (deliveredAudioStreamKey_.has_value()) {
             audioStreamKey = ToEncodedStreamKey(*deliveredAudioStreamKey_);
+        } else if (unifiedPresentation && cachedAudioDescriptor_.has_value()) {
+            audioStreamKey = ToEncodedStreamKey(cachedAudioDescriptor_->key);
         } else if (cachedAudioDescriptor_.has_value() &&
                    cachedAudioDescriptor_->key.stream_id == audioStreamId) {
             audioStreamKey = ToEncodedStreamKey(cachedAudioDescriptor_->key);
@@ -1462,6 +1499,16 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
         mediaCore->setMuted(true);
         mediaCore->closeWindow();
         mediaCore->setStatusText("Casting window closed. HID AXTP session remains open.");
+    }
+    if (unifiedPresentation) {
+        if (videoStreamKey.has_value()) {
+            unifiedPresentation->CloseStream(
+                nearcast::media::EncodedMediaKind::Video, *videoStreamKey);
+        }
+        if (audioStreamKey.has_value()) {
+            unifiedPresentation->CloseStream(
+                nearcast::media::EncodedMediaKind::Audio, *audioStreamKey);
+        }
     }
     if (releaseSource && coordinator) {
         coordinator->Release(CastSource::Hid, Widen(reason));
@@ -2658,6 +2705,8 @@ void EmbeddedAxentSource::Shutdown()
     axent::MediaSubscriptionPtr mediaSubscription;
     std::shared_ptr<axent::MediaConsumer> mediaConsumer;
     std::shared_ptr<MediaCore> mediaCore;
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+        unifiedPresentation;
     std::string sessionId;
     bool stopHost = false;
     bool shouldCleanupMedia = false;
@@ -2668,7 +2717,8 @@ void EmbeddedAxentSource::Shutdown()
         // status accessor takes its own session/pump mutex, and callbacks can
         // take the locks in the opposite order during teardown.
         alreadyStopped = stopping_ && !initialized_ && !LeaseAcquired(lease_) &&
-            !mediaThread_.joinable() && !statsThread_.joinable() && !mediaCore_ && !mediaConsumer_ &&
+            !mediaThread_.joinable() && !statsThread_.joinable() && !mediaCore_ &&
+            !unifiedPresentation_ && !mediaConsumer_ &&
             !mediaSubscription_ && !mediaLifecycleSubscription_ &&
             !videoStreamParamsSubscription_;
 
@@ -2778,6 +2828,7 @@ void EmbeddedAxentSource::Shutdown()
             mediaSubscription = std::move(mediaSubscription_);
             mediaConsumer = std::move(mediaConsumer_);
             mediaCore = std::move(mediaCore_);
+            unifiedPresentation = std::move(unifiedPresentation_);
             rendererWaitingForVideoStream_ = false;
             ResetOpenedMediaStreamsLocked();
             ResetKeyFrameRequestSessionStateLocked();
@@ -2799,6 +2850,10 @@ void EmbeddedAxentSource::Shutdown()
     if (mediaCore) {
         mediaCore->stop();
         mediaCore.reset();
+    }
+    if (unifiedPresentation) {
+        unifiedPresentation->Stop();
+        unifiedPresentation.reset();
     }
 
     cv_.notify_all();
@@ -3275,6 +3330,8 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     std::shared_ptr<axent::MediaConsumer> consumer;
     std::shared_ptr<MediaCore> mediaCore;
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+        unifiedPresentation;
     axent::ControlOperationPtr keyFrameOperation;
     std::string sessionId;
     CastSourceCoordinator* coordinator = nullptr;
@@ -3310,6 +3367,7 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
         lifecycleGate = std::move(mediaLifecycleGate_);
         consumer = std::move(mediaConsumer_);
         mediaCore = std::move(mediaCore_);
+        unifiedPresentation = std::move(unifiedPresentation_);
         statsThreadStopRequested_ = true;
         statsThread = std::move(statsThread_);
         // Invalidate and join a pending AirPlay→HID worker as part of the
@@ -3379,6 +3437,9 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
     consumer.reset();
     if (mediaCore) {
         mediaCore->stop();
+    }
+    if (unifiedPresentation) {
+        unifiedPresentation->Stop();
     }
     if (coordinator) {
         coordinator->Release(CastSource::Hid, Widen(reason));
@@ -3612,6 +3673,12 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"supported", true},
         {"source", "hid"},
         {"provider", kProviderName},
+        {"presentationExecutionProfile",
+         nearcast::media::gstreamer::presentation::PresentationExecutionProfileName(
+             presentationExecutionProfile_)},
+        {"presentationOwner", !startMediaCore_
+             ? "disabled-for-test"
+             : (unifiedPresentation_ ? "unified-presentation" : "legacy-media-core")},
         {"sourceVideo", VideoStreamParamsStateJson(videoStreamParamsState_)},
         {"mode", FlowModeName(coreOptions.flowMode)},
         {"mediaLease", LeaseAcquired(lease_)},
@@ -4355,6 +4422,10 @@ bool EmbeddedAxentSource::StartMediaPathLocked(
             options.mediaDeliveryMode == HidMediaDeliveryMode::PushAsync) {
             StopMediaLoopLocked();
             mediaCoreToStop = std::move(mediaCore_);
+            if (unifiedPresentation_) {
+                unifiedPresentation_->Stop();
+                unifiedPresentation_.reset();
+            }
             rendererWaitingForVideoStream_ = false;
             failureReason = "media-subscription-unavailable";
             return false;
@@ -4367,6 +4438,10 @@ bool EmbeddedAxentSource::StartMediaPathLocked(
     if (!mediaConsumer_) {
         StopMediaLoopLocked();
         mediaCoreToStop = std::move(mediaCore_);
+        if (unifiedPresentation_) {
+            unifiedPresentation_->Stop();
+            unifiedPresentation_.reset();
+        }
         rendererWaitingForVideoStream_ = false;
         failureReason = "media-consumer-unavailable";
         return false;
@@ -4452,9 +4527,46 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
 {
     ResetOpenedMediaStreamsLocked();
     ResetKeyFrameRequestSessionStateLocked();
+    const auto configuredProfile = ConfiguredPresentationExecutionProfile();
+    if (!configuredProfile.has_value()) {
+        LogUtf8("Embedded Axent rejected unknown NEARCAST_HID_PRESENTATION_PROFILE",
+            Log::LogLevel::Error);
+        return false;
+    }
+    presentationExecutionProfile_ = *configuredProfile;
     if (!startMediaCore_) {
         mediaCoreToStop = std::move(mediaCore_);
+        unifiedPresentation_.reset();
         rendererWaitingForVideoStream_ = false;
+        return true;
+    }
+
+    if (presentationExecutionProfile_ == nearcast::media::gstreamer::presentation::
+            PresentationExecutionProfile::UnifiedPresentation) {
+        if (options.renderBackend != nearcast::media::RenderBackend::GstreamerD3d11 ||
+            unifiedPresentation_ || mediaCore_) {
+            return false;
+        }
+        auto unified = std::make_shared<
+            nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>();
+        nearcast::media::gstreamer::presentation::HidUnifiedPresentationOptions unifiedOptions;
+        unifiedOptions.outputMode = nearcast::media::gstreamer::presentation::
+            PresentationOutputMode::Product;
+        unifiedOptions.enableVideo = options.enableVideo;
+        unifiedOptions.enableAudio = options.enableAudio;
+        unifiedOptions.presentationLeadMs = options.gstreamerPlayoutDelayMs;
+        unifiedOptions.videoBufferCapacity = 4;
+        unifiedOptions.videoByteCapacity = 8U * 1024U * 1024U;
+        unifiedOptions.audioBufferCapacity = 16;
+        unifiedOptions.audioByteCapacity = 2U * 1024U * 1024U;
+        if (!unified->Start(
+                nearcast::presentation::SessionKey{lease_.session_id, handoffEpoch_},
+                unifiedOptions)) {
+            return false;
+        }
+        unifiedPresentation_ = std::move(unified);
+        rendererWaitingForVideoStream_ = false;
+        LogUtf8("Embedded Axent presentation profile=UnifiedPresentation capacity=1");
         return true;
     }
 
@@ -4525,6 +4637,8 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
     rendererWaitingForVideoStream_ = options.enableVideo;
     mediaCore->setStatusText("Embedded Axent receiver starting...");
     mediaCore_ = std::move(mediaCore);
+    unifiedPresentation_.reset();
+    LogUtf8("Embedded Axent presentation profile=LegacySplitSingleSession");
     return true;
 }
 
@@ -4617,6 +4731,8 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
     }
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+        unifiedPresentation;
     axent::ControlOperationPtr keyFrameOperation;
     std::optional<std::pair<nearcast::media::EncodedMediaKind,
                             nearcast::media::EncodedStreamKey>> streamToClose;
@@ -4635,6 +4751,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
             }
         }
         mediaCore = mediaCore_.get();
+        unifiedPresentation = unifiedPresentation_;
         if (descriptor.kind == axent::MediaKind::Video) {
             // A source stop closes MediaCore before the next generation is
             // opened. Re-arm the first-frame renderer gate so a same-ID
@@ -4669,7 +4786,8 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
                 videoResumeStreamKey_ = descriptor.key;
             }
             cachedVideoDescriptor_ = descriptor;
-            if (mediaCore != nullptr && options_.enableVideo &&
+            if ((mediaCore != nullptr || unifiedPresentation != nullptr) &&
+                options_.enableVideo &&
                 options_.autoKeyframeOnDrop && LeaseAcquired(lease_)) {
                 pendingLifecycleKeyFrameRequest_ = VideoKeyFrameRequest{
                     descriptor.key.stream_id,
@@ -4717,6 +4835,16 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
     }
     if (mediaCore && streamToClose.has_value()) {
         mediaCore->closeStream(streamToClose->first, streamToClose->second);
+    }
+    if (unifiedPresentation && streamToClose.has_value()) {
+        unifiedPresentation->CloseStream(streamToClose->first, streamToClose->second);
+    }
+    if (unifiedPresentation &&
+        !unifiedPresentation->OpenStream(MakeEncodedMediaDescriptor(descriptor, options_))) {
+        LogUtf8("Embedded Axent failed to open Unified presentation branch streamId=" +
+            std::to_string(descriptor.key.stream_id) +
+            " generation=" + std::to_string(descriptor.key.generation),
+            Log::LogLevel::Error);
     }
     if (mediaCore && descriptor.kind == axent::MediaKind::Video) {
         bool hidMuteState = false;
@@ -4773,15 +4901,19 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
 {
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+        unifiedPresentation;
     StatusChangedCallback callback;
     std::optional<nearcast::media::EncodedStreamKey> audioStreamKey;
     bool closeProduct = false;
     bool audioLifecycleMatched = false;
+    bool unifiedLifecycleMatched = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_) {
             return;
         }
+        unifiedPresentation = unifiedPresentation_;
         if (reason == axent::MediaStreamEventReason::SessionRecovery &&
             descriptor.kind == axent::MediaKind::Video &&
             sessionRecoveryStreamKey_.has_value() &&
@@ -4799,6 +4931,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
             if (cachedVideoDescriptor_.has_value() &&
                 cachedVideoDescriptor_->key == descriptor.key) {
                 cachedVideoDescriptor_.reset();
+                unifiedLifecycleMatched = true;
             }
             if (awaitingReplacement) {
                 videoResumeStreamKey_.reset();
@@ -4808,6 +4941,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
                 (awaitingReplacement && coordinatedVideoStreamId_ != 0);
             if (closeProduct) {
                 mediaCore = mediaCore_.get();
+                unifiedPresentation = unifiedPresentation_;
                 deliveredVideoStreamKey_.reset();
                 ++mediaLifecycleTerminalActions_;
             }
@@ -4815,6 +4949,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
             if (cachedAudioDescriptor_.has_value() &&
                 cachedAudioDescriptor_->key == descriptor.key) {
                 cachedAudioDescriptor_.reset();
+                unifiedLifecycleMatched = true;
                 // A stream may be closed before its first AU is delivered
                 // (for example while the AirPlay handoff trim is active).
                 // The exact descriptor lifecycle still needs a terminal ack.
@@ -4826,6 +4961,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
                 deliveredAudioStreamKey_.reset();
                 openedAudioStreamId_ = 0;
                 mediaCore = mediaCore_.get();
+                unifiedPresentation = unifiedPresentation_;
                 callback = statusChanged_;
                 audioLifecycleMatched = true;
             }
@@ -4846,6 +4982,14 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
         " streamId=" + std::to_string(descriptor.key.stream_id) +
         " generation=" + std::to_string(descriptor.key.generation) +
         " matchedProduct=" + ((closeProduct || audioStreamKey.has_value()) ? "true" : "false"));
+
+    if (unifiedPresentation && unifiedLifecycleMatched) {
+        unifiedPresentation->CloseStream(
+            descriptor.kind == axent::MediaKind::Audio
+                ? nearcast::media::EncodedMediaKind::Audio
+                : nearcast::media::EncodedMediaKind::Video,
+            ToEncodedStreamKey(descriptor.key));
+    }
 
     if (closeProduct) {
         if (mediaCore) {
@@ -5724,6 +5868,8 @@ EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayloa
 
     MediaPayloadSink sink;
     MediaCore* mediaCore = nullptr;
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+        unifiedPresentation;
     std::optional<nearcast::media::EncodedMediaDescriptor> streamToOpen;
     std::optional<std::pair<nearcast::media::EncodedMediaKind,
                             nearcast::media::EncodedStreamKey>> streamToClose;
@@ -5735,6 +5881,7 @@ EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayloa
         std::lock_guard<std::mutex> lock(mutex_);
         sink = mediaPayloadSink_;
         mediaCore = mediaCore_.get();
+        unifiedPresentation = unifiedPresentation_;
         // Capture the key that was active before publishing this payload.
         // A device may reuse a stream id for a new generation; overwriting
         // delivered*StreamKey_ before preparing the close command would make
@@ -5859,6 +6006,17 @@ EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayloa
             mediaCore->openStream(*streamToOpen);
         }
         mediaCore->pushFrame(payload.kind, payload.stream);
+    }
+    if (unifiedPresentation) {
+        const auto route = unifiedPresentation->Submit(payload.kind, payload.stream);
+        if (route != nearcast::media::gstreamer::presentation::HidUnifiedRouteStatus::Routed &&
+            route != nearcast::media::gstreamer::presentation::
+                HidUnifiedRouteStatus::AwaitingSafeKeyFrame) {
+            LogUtf8("Embedded Axent Unified presentation rejected media streamId=" +
+                std::to_string(payload.stream.key.streamId) +
+                " generation=" + std::to_string(payload.stream.key.generation),
+                Log::LogLevel::Warn);
+        }
     }
     if (sink) {
         sink(payload);

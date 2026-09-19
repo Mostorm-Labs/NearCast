@@ -870,6 +870,7 @@ target_include_directories(nearcast_presentation_semantics PUBLIC
 
 add_library(nearcast_presentation_win_gst_foundation STATIC
     src/media/gstreamer/presentation/AudioPresentationPipeline.cpp
+    src/media/gstreamer/presentation/HidUnifiedPresentationSession.cpp
     src/media/gstreamer/presentation/PresentationClockDomainWinGst.cpp
     src/media/gstreamer/presentation/PresentationWinGstCapabilities.cpp
     src/media/gstreamer/presentation/ProductPresentationPipeline.cpp
@@ -919,6 +920,16 @@ target_link_libraries(PresentationSemanticKernelTest PRIVATE
     nearcast_presentation_semantics
 )
 add_test(NAME PresentationSemanticKernelTest COMMAND PresentationSemanticKernelTest)
+
+add_executable(HidUnifiedPresentationSessionTest
+    tests/hid_unified_presentation_session_test.cpp
+)
+target_compile_features(HidUnifiedPresentationSessionTest PRIVATE cxx_std_17)
+target_link_libraries(HidUnifiedPresentationSessionTest PRIVATE
+    nearcast_presentation_win_gst_foundation
+    nearcast_presentation_semantics
+)
+add_test(NAME HidUnifiedPresentationSessionTest COMMAND HidUnifiedPresentationSessionTest)
 
 add_executable(PresentationWinGstExecutionFoundationTest
     tests/presentation_win_gst_execution_foundation_test.cpp
@@ -1125,6 +1136,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_link_libraries(EmbeddedAxentSourceTest PRIVATE
         axent::libaxent
         axent::control_contract
+        nearcast_presentation_win_gst_foundation
         mfplat
         mf
         mfreadwrite
@@ -1144,6 +1156,16 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         propsys
         shell32
     )
+    if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+        target_link_libraries(EmbeddedAxentSourceTest PRIVATE delayimp)
+        target_link_options(EmbeddedAxentSourceTest PRIVATE
+            /DELAYLOAD:gstapp-1.0-0.dll
+            /DELAYLOAD:gstreamer-1.0-0.dll
+            /DELAYLOAD:gobject-2.0-0.dll
+            /DELAYLOAD:glib-2.0-0.dll
+            /DELAYLOAD:gstaudio-1.0-0.dll
+        )
+    endif()
 
     add_test(NAME EmbeddedAxentSourceTest COMMAND EmbeddedAxentSourceTest)
     set_tests_properties(EmbeddedAxentSourceTest PROPERTIES TIMEOUT 30)

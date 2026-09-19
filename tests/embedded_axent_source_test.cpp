@@ -2232,6 +2232,8 @@ int main()
         !flow.contains("subscriptionDroppedFrames") ||
         !flow.contains("subscriptionQueuedFrames") ||
         !flow.contains("subscriptionQueueLimitFrames") ||
+        !flow.contains("presentationExecutionProfile") ||
+        !flow.contains("presentationOwner") ||
         !flow.contains("configuredDeliveryMode") ||
         !flow.contains("deliveryMode") ||
         !flow.contains("subscriptionDispatch") ||
@@ -2252,6 +2254,10 @@ int main()
         !flow.contains("transportOpen") ||
         !flow.contains("consumedFrames")) {
         return fail("flow should expose embedded Axent observability fields");
+    }
+    if (flow.at("presentationExecutionProfile") != "LegacySplitSingleSession" ||
+        flow.at("presentationOwner") != "disabled-for-test") {
+        return fail("LegacySplit must remain the default and sole presentation owner");
     }
     if (flow.at("configuredDeliveryMode") != "push") {
         return fail("embedded Axent should report the configured push delivery mode");

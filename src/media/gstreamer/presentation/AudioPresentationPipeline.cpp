@@ -24,6 +24,14 @@ AudioPresentationPipeline::PrepareSyntheticBranch(const nearcast::presentation::
 {
     return impl_->pipeline.PrepareSyntheticBranch(s, t, b);
 }
+std::future<BranchCommandResult>
+AudioPresentationPipeline::PrepareEncodedBranch(
+    const nearcast::presentation::SessionKey& s,
+    const nearcast::media::EncodedMediaDescriptor& d,
+    std::uint64_t b)
+{
+    return impl_->pipeline.PrepareEncodedBranch(s, d, b);
+}
 std::future<bool> AudioPresentationPipeline::Prime(const PresentationBranchHandle& h)
 {
     return impl_->pipeline.Prime(h);

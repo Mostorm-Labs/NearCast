@@ -20,6 +20,10 @@ class VideoPresentationPipeline
     std::future<BranchCommandResult>
     PrepareSyntheticBranch(const nearcast::presentation::SessionKey& session,
                            std::uint64_t trackGeneration, std::uint64_t slotBindingGeneration);
+    std::future<BranchCommandResult>
+    PrepareEncodedBranch(const nearcast::presentation::SessionKey& session,
+                         const nearcast::media::EncodedMediaDescriptor& descriptor,
+                         std::uint64_t slotBindingGeneration);
     std::future<bool> Prime(const PresentationBranchHandle& handle);
     std::future<bool> Activate(const PresentationBranchHandle& handle);
     std::future<bool> Detach(const PresentationBranchHandle& handle);

@@ -100,6 +100,7 @@ struct ProductPresentationPipeline::Impl
     struct BranchData
     {
         PresentationBranchHandle handle;
+        std::optional<nearcast::media::EncodedMediaDescriptor> encodedDescriptor;
         BranchLifecycleState state = BranchLifecycleState::Building;
         std::deque<IngressSample> ingress;
         std::size_t queuedBytes = 0;
@@ -110,6 +111,11 @@ struct ProductPresentationPipeline::Impl
         GstElement* bin = nullptr;
         GstElement* appsrc = nullptr;
         GstElement* queue = nullptr;
+        GstElement* parser = nullptr;
+        GstElement* decoder = nullptr;
+        GstElement* converter = nullptr;
+        GstElement* resampler = nullptr;
+        GstElement* capsFilter = nullptr;
         GstPad* mixerPad = nullptr;
         gulong boundaryProbeId = 0;
 #endif
@@ -178,9 +184,18 @@ struct ProductPresentationPipeline::Impl
             return GST_PAD_PROBE_OK;
         }
         auto* branch = static_cast<BranchData*>(data);
-        if (branch == nullptr || branch->owner == nullptr ||
-            branch->readyMutationPending.exchange(true, std::memory_order_acq_rel)) {
+        if (branch == nullptr || branch->owner == nullptr) {
             return GST_PAD_PROBE_DROP;
+        }
+        // Raw synthetic branches use the first buffer only as a readiness
+        // boundary. Encoded HID video cannot do that: its first accepted
+        // buffer is the safe IDR/config AU and dropping it would let a later
+        // delta frame activate a decoder that has never seen its keyframe.
+        const auto primingResult = branch->encodedDescriptor.has_value()
+            ? GST_PAD_PROBE_OK
+            : GST_PAD_PROBE_DROP;
+        if (branch->readyMutationPending.exchange(true, std::memory_order_acq_rel)) {
+            return primingResult;
         }
         auto* owner = branch->owner;
         const auto handle = branch->handle;
@@ -195,7 +210,7 @@ struct ProductPresentationPipeline::Impl
             owner->RecordLocked(found->second.get(), BranchLifecycleState::Ready, true);
             return true;
         });
-        return GST_PAD_PROBE_DROP;
+        return primingResult;
     }
 
     bool BuildPipelineLocked()
@@ -324,17 +339,73 @@ struct ProductPresentationPipeline::Impl
         if (branch.bin == nullptr || branch.appsrc == nullptr || branch.queue == nullptr) {
             return false;
         }
+        const bool encoded = branch.encodedDescriptor.has_value();
         GstCaps* caps = nullptr;
-        if (kind == nearcast::presentation::MediaKind::Video) {
+        if (!encoded && kind == nearcast::presentation::MediaKind::Video) {
             const auto capsText = std::string("video/x-raw,format=BGRA,width=") +
                                   std::to_string(width) + ",height=" + std::to_string(height) +
                                   ",framerate=30/1";
             caps = gst_caps_from_string(capsText.c_str());
-        } else {
+        } else if (!encoded) {
             caps = gst_caps_new_simple("audio/x-raw", "format", G_TYPE_STRING, "F32LE", "rate",
                                        G_TYPE_INT, 48000, "channels", G_TYPE_INT, 2, "layout",
                                        G_TYPE_STRING, "interleaved", nullptr);
+        } else if (kind == nearcast::presentation::MediaKind::Video) {
+            const auto codec = nearcast::media::CanonicalVideoCodecName(
+                branch.encodedDescriptor->codec);
+            caps = gst_caps_new_simple(
+                codec == "h265" ? "video/x-h265" : "video/x-h264",
+                "stream-format", G_TYPE_STRING, "byte-stream",
+                "alignment", G_TYPE_STRING, "au", nullptr);
+            branch.parser = gst_element_factory_make(
+                codec == "h265" ? "h265parse" : "h264parse", nullptr);
+            branch.decoder = gst_element_factory_make(
+                codec == "h265" ? "d3d11h265dec" : "d3d11h264dec", nullptr);
+            branch.converter = gst_element_factory_make("d3d11convert", nullptr);
+            branch.capsFilter = gst_element_factory_make("capsfilter", nullptr);
+            if (branch.parser == nullptr || branch.decoder == nullptr ||
+                branch.converter == nullptr || branch.capsFilter == nullptr) {
+                if (caps != nullptr) gst_caps_unref(caps);
+                return false;
+            }
+            GstCaps* outputCaps = gst_caps_from_string("video/x-raw(memory:D3D11Memory)");
+            if (outputCaps == nullptr) {
+                gst_caps_unref(caps);
+                return false;
+            }
+            g_object_set(branch.capsFilter, "caps", outputCaps, nullptr);
+            gst_caps_unref(outputCaps);
+        } else {
+            auto transport = nearcast::media::CanonicalVideoContractToken(
+                branch.encodedDescriptor->transportFormat);
+            if (transport.empty()) transport = "adts";
+            caps = gst_caps_new_simple("audio/mpeg",
+                                       "mpegversion", G_TYPE_INT, 4,
+                                       "stream-format", G_TYPE_STRING, transport.c_str(), nullptr);
+            branch.parser = gst_element_factory_make("aacparse", nullptr);
+            for (const char* candidate : {"fdkaacdec", "faad", "avdec_aac"}) {
+                branch.decoder = gst_element_factory_make(candidate, nullptr);
+                if (branch.decoder != nullptr) break;
+            }
+            branch.converter = gst_element_factory_make("audioconvert", nullptr);
+            branch.resampler = gst_element_factory_make("audioresample", nullptr);
+            branch.capsFilter = gst_element_factory_make("capsfilter", nullptr);
+            if (branch.parser == nullptr || branch.decoder == nullptr ||
+                branch.converter == nullptr || branch.resampler == nullptr ||
+                branch.capsFilter == nullptr) {
+                if (caps != nullptr) gst_caps_unref(caps);
+                return false;
+            }
+            GstCaps* outputCaps = gst_caps_from_string(
+                "audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved");
+            if (outputCaps == nullptr) {
+                gst_caps_unref(caps);
+                return false;
+            }
+            g_object_set(branch.capsFilter, "caps", outputCaps, nullptr);
+            gst_caps_unref(outputCaps);
         }
+        if (caps == nullptr) return false;
         g_object_set(branch.appsrc, "caps", caps, "format", GST_FORMAT_TIME, "is-live", TRUE,
                      "block", FALSE, "do-timestamp", FALSE, nullptr);
         gst_caps_unref(caps);
@@ -342,14 +413,33 @@ struct ProductPresentationPipeline::Impl
                      "max-size-bytes",
                      static_cast<guint>(std::min<std::size_t>(byteCapacity, G_MAXUINT)),
                      "max-size-time", static_cast<guint64>(0), nullptr);
-        gst_bin_add_many(GST_BIN(branch.bin), branch.appsrc, branch.queue, nullptr);
-        if (!gst_element_link(branch.appsrc, branch.queue)) {
+        if (!encoded) {
+            gst_bin_add_many(GST_BIN(branch.bin), branch.appsrc, branch.queue, nullptr);
+        } else if (kind == nearcast::presentation::MediaKind::Video) {
+            gst_bin_add_many(GST_BIN(branch.bin), branch.appsrc, branch.queue, branch.parser,
+                             branch.decoder, branch.converter, branch.capsFilter, nullptr);
+        } else {
+            gst_bin_add_many(GST_BIN(branch.bin), branch.appsrc, branch.queue, branch.parser,
+                             branch.decoder, branch.converter, branch.resampler,
+                             branch.capsFilter, nullptr);
+        }
+        const bool branchLinked = !encoded
+            ? gst_element_link(branch.appsrc, branch.queue)
+            : (kind == nearcast::presentation::MediaKind::Video
+                ? gst_element_link_many(branch.appsrc, branch.queue, branch.parser,
+                                        branch.decoder, branch.converter, branch.capsFilter,
+                                        nullptr)
+                : gst_element_link_many(branch.appsrc, branch.queue, branch.parser,
+                                        branch.decoder, branch.converter, branch.resampler,
+                                        branch.capsFilter, nullptr));
+        if (!branchLinked) {
             return false;
         }
-        GstPad* queueSrc = gst_element_get_static_pad(branch.queue, "src");
-        GstPad* ghostSrc = queueSrc == nullptr ? nullptr : gst_ghost_pad_new("src", queueSrc);
-        if (queueSrc != nullptr)
-            gst_object_unref(queueSrc);
+        GstElement* terminal = encoded ? branch.capsFilter : branch.queue;
+        GstPad* terminalSrc = gst_element_get_static_pad(terminal, "src");
+        GstPad* ghostSrc = terminalSrc == nullptr ? nullptr : gst_ghost_pad_new("src", terminalSrc);
+        if (terminalSrc != nullptr)
+            gst_object_unref(terminalSrc);
         if (ghostSrc == nullptr || !gst_element_add_pad(branch.bin, ghostSrc)) {
             if (ghostSrc != nullptr)
                 gst_object_unref(ghostSrc);
@@ -384,6 +474,16 @@ struct ProductPresentationPipeline::Impl
 
     void DestroyBranchLocked(BranchData& branch)
     {
+        // A factory/link failure may occur before all elements are adopted by
+        // the branch bin.  Release those parentless objects while their
+        // pointers are still valid; unreffing the bin below owns the rest.
+        for (GstElement* element : {branch.appsrc, branch.queue, branch.parser,
+                                    branch.decoder, branch.converter, branch.resampler,
+                                    branch.capsFilter}) {
+            if (element != nullptr && GST_OBJECT_PARENT(element) == nullptr) {
+                gst_object_unref(element);
+            }
+        }
         if (branch.bin != nullptr && branch.mixerPad != nullptr) {
             GstPad* binSrc = gst_element_get_static_pad(branch.bin, "src");
             if (binSrc != nullptr) {
@@ -406,17 +506,15 @@ struct ProductPresentationPipeline::Impl
             gst_bin_remove(GST_BIN(pipeline), branch.bin);
         } else if (branch.bin != nullptr) {
             gst_object_unref(branch.bin);
-        } else {
-            if (branch.appsrc != nullptr && GST_OBJECT_PARENT(branch.appsrc) == nullptr) {
-                gst_object_unref(branch.appsrc);
-            }
-            if (branch.queue != nullptr && GST_OBJECT_PARENT(branch.queue) == nullptr) {
-                gst_object_unref(branch.queue);
-            }
         }
         branch.bin = nullptr;
         branch.appsrc = nullptr;
         branch.queue = nullptr;
+        branch.parser = nullptr;
+        branch.decoder = nullptr;
+        branch.converter = nullptr;
+        branch.resampler = nullptr;
+        branch.capsFilter = nullptr;
     }
 #endif
 
@@ -554,6 +652,21 @@ struct ProductPresentationPipeline::Impl
                     continue;
                 }
                 branch->lastPipelinePtsNs = mapped.timestamp->ptsNs;
+                if (sample.recovery == BranchRecoveryAction::ResetBranch) {
+                    continue;
+                }
+                if (sample.recovery == BranchRecoveryAction::FlushSegment) {
+                    gst_element_send_event(branch->appsrc, gst_event_new_flush_start());
+                    gst_element_send_event(branch->appsrc, gst_event_new_flush_stop(TRUE));
+                }
+                if (sample.recovery == BranchRecoveryAction::NewSegment ||
+                    sample.recovery == BranchRecoveryAction::FlushSegment) {
+                    GstSegment segment;
+                    gst_segment_init(&segment, GST_FORMAT_TIME);
+                    segment.start = mapped.timestamp->ptsNs;
+                    segment.time = mapped.timestamp->ptsNs;
+                    gst_element_send_event(branch->appsrc, gst_event_new_segment(&segment));
+                }
                 GstBuffer* buffer =
                     gst_buffer_new_allocate(nullptr, sample.payload.size(), nullptr);
                 if (buffer == nullptr)
@@ -562,6 +675,10 @@ struct ProductPresentationPipeline::Impl
                 GST_BUFFER_PTS(buffer) = mapped.timestamp->ptsNs;
                 GST_BUFFER_DTS(buffer) = mapped.timestamp->dtsNs;
                 GST_BUFFER_DURATION(buffer) = mapped.timestamp->durationNs;
+                if (mapped.timestamp->discontinuity ||
+                    sample.recovery != BranchRecoveryAction::None) {
+                    GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DISCONT);
+                }
                 const auto flow = gst_app_src_push_buffer(GST_APP_SRC(branch->appsrc), buffer);
                 if (flow != GST_FLOW_OK) {
                     snapshot.lastFailureScope = SessionFailure();
@@ -649,6 +766,65 @@ std::future<BranchCommandResult> ProductPresentationPipeline::PrepareSyntheticBr
             branch->state = BranchLifecycleState::Failed;
             impl_->RecordLocked(branch.get(), branch->state, true, impl_->SessionFailure());
             result.failureScope = impl_->SessionFailure();
+            return result;
+        }
+#endif
+        branch->state = BranchLifecycleState::AttachedBlocked;
+        impl_->branches.emplace(branch->handle.opaqueId, branch);
+        impl_->RecordLocked(branch.get(), branch->state, true);
+        result.accepted = true;
+        result.handle = branch->handle;
+        return result;
+    });
+}
+
+std::future<BranchCommandResult> ProductPresentationPipeline::PrepareEncodedBranch(
+    const nearcast::presentation::SessionKey& session,
+    const nearcast::media::EncodedMediaDescriptor& descriptor,
+    std::uint64_t slotBindingGeneration)
+{
+    return impl_->graph.Invoke([this, session, descriptor, slotBindingGeneration]() {
+        BranchCommandResult result;
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        const bool descriptorIsAudio =
+            descriptor.kind == nearcast::media::EncodedMediaKind::Audio;
+        const bool pipelineIsAudio =
+            impl_->kind == nearcast::presentation::MediaKind::Audio;
+        if (!impl_->started || descriptorIsAudio != pipelineIsAudio ||
+            descriptor.key.sessionId != session.id || descriptor.key.generation == 0) {
+            result.failureScope = impl_->SessionFailure();
+            result.detail = "encoded-branch-contract-mismatch";
+            return result;
+        }
+        if (!descriptorIsAudio &&
+            !nearcast::media::ResolveVideoStreamContract(descriptor).has_value()) {
+            result.failureScope = impl_->SessionFailure();
+            result.detail = "unsupported-video-contract";
+            return result;
+        }
+        if (descriptorIsAudio &&
+            nearcast::media::CanonicalVideoContractToken(descriptor.codec) != "aac") {
+            result.failureScope = impl_->SessionFailure();
+            result.detail = "unsupported-audio-contract";
+            return result;
+        }
+        auto branch = std::make_shared<Impl::BranchData>();
+        branch->handle.mediaKind = impl_->kind;
+        branch->handle.session = session;
+        branch->handle.trackGeneration = descriptor.key.generation;
+        branch->handle.slotBindingGeneration = slotBindingGeneration;
+        branch->handle.pipelineEpoch = impl_->snapshot.pipelineEpoch;
+        branch->handle.branchGeneration = 1;
+        branch->handle.opaqueId = ++impl_->nextBranchId;
+        branch->encodedDescriptor = descriptor;
+        impl_->RecordLocked(branch.get(), BranchLifecycleState::Building, true);
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        if (!impl_->BuildBranchLocked(*branch)) {
+            impl_->DestroyBranchLocked(*branch);
+            branch->state = BranchLifecycleState::Failed;
+            impl_->RecordLocked(branch.get(), branch->state, true, impl_->SessionFailure());
+            result.failureScope = impl_->SessionFailure();
+            result.detail = "encoded-branch-build-failed";
             return result;
         }
 #endif

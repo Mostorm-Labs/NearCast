@@ -1,0 +1,154 @@
+#pragma once
+
+#include "media/EncodedMedia.h"
+#include "media/gstreamer/HidGstAudioClockDiscipline.h"
+#include "media/gstreamer/HidGstSessionClock.h"
+#include "presentation/PresentationTypes.h"
+#include "presentation/SessionTimeMapper.h"
+#include "media/gstreamer/presentation/PresentationWinGstTypes.h"
+
+#include <cstdint>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string_view>
+
+namespace nearcast::media::gstreamer::presentation {
+
+enum class PresentationExecutionProfile
+{
+    LegacySplitSingleSession,
+    UnifiedPresentation,
+};
+
+const char* PresentationExecutionProfileName(PresentationExecutionProfile profile) noexcept;
+std::optional<PresentationExecutionProfile>
+ParsePresentationExecutionProfile(std::string_view value);
+
+enum class HidUnifiedRouteStatus
+{
+    Routed,
+    AwaitingSafeKeyFrame,
+    SessionNotOpen,
+    ProfileMismatch,
+    StaleSession,
+    TrackNotOpen,
+    StaleTrack,
+    Rejected,
+};
+
+enum class HidUnifiedRecoveryDirective
+{
+    None,
+    NewSegment,
+    FlushSegment,
+    ResetBranch,
+};
+
+struct HidUnifiedRouteResult
+{
+    HidUnifiedRouteStatus status = HidUnifiedRouteStatus::Rejected;
+    HidUnifiedRecoveryDirective recovery = HidUnifiedRecoveryDirective::None;
+    std::optional<nearcast::presentation::PresentationClockTarget> target;
+};
+
+struct HidUnifiedSessionSnapshot
+{
+    bool open = false;
+    nearcast::presentation::SessionKey session;
+    PresentationExecutionProfile profile =
+        PresentationExecutionProfile::LegacySplitSingleSession;
+    bool videoTrackOpen = false;
+    bool audioTrackOpen = false;
+    std::uint64_t videoTrackGeneration = 0;
+    std::uint64_t audioTrackGeneration = 0;
+    bool awaitingSafeVideoKeyFrame = false;
+};
+
+// Protocol-neutral product projection for one HID logical session. Axent
+// remains the physical device/session owner; this model consumes only the
+// NearCast encoded-media contract and publishes absolute presentation targets.
+class HidUnifiedSessionModel
+{
+  public:
+    HidUnifiedSessionModel();
+    ~HidUnifiedSessionModel();
+    HidUnifiedSessionModel(const HidUnifiedSessionModel&) = delete;
+    HidUnifiedSessionModel& operator=(const HidUnifiedSessionModel&) = delete;
+
+    bool Begin(const nearcast::presentation::SessionKey& session,
+               PresentationExecutionProfile profile,
+               std::uint32_t presentationLeadMs);
+    void End(std::uint64_t expectedSessionGeneration);
+
+    bool OpenTrack(const nearcast::media::EncodedMediaDescriptor& descriptor);
+    bool CloseTrack(nearcast::media::EncodedMediaKind kind,
+                    const nearcast::media::EncodedStreamKey& key);
+
+    HidUnifiedRouteResult Route(
+        nearcast::media::EncodedMediaKind kind,
+        const nearcast::media::EncodedMediaChunk& chunk,
+        const nearcast::presentation::PresentationClockSnapshot& clock,
+        std::uint64_t arrivalNs,
+        std::uint64_t queueAgeMs = 0);
+
+    HidUnifiedSessionSnapshot Snapshot() const;
+
+  private:
+    struct TrackState;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+struct HidUnifiedPresentationOptions
+{
+    PresentationOutputMode outputMode = PresentationOutputMode::Product;
+    bool enableVideo = true;
+    bool enableAudio = true;
+    std::uint32_t presentationLeadMs = 300;
+    std::size_t videoBufferCapacity = 4;
+    std::size_t videoByteCapacity = 8U * 1024U * 1024U;
+    std::size_t audioBufferCapacity = 16;
+    std::size_t audioByteCapacity = 2U * 1024U * 1024U;
+};
+
+struct HidUnifiedPresentationSnapshot
+{
+    bool started = false;
+    HidUnifiedSessionSnapshot model;
+    ProductPipelineSnapshot videoPipeline;
+    ProductPipelineSnapshot audioPipeline;
+    std::uint64_t submittedVideo = 0;
+    std::uint64_t submittedAudio = 0;
+    std::uint64_t rejected = 0;
+};
+
+// Runtime owner for the one-session Unified profile. It owns only NearCast
+// presentation state and product pipelines; it never creates or duplicates an
+// Axent transport/device/session pump.
+class HidUnifiedPresentationSession
+{
+  public:
+    HidUnifiedPresentationSession();
+    ~HidUnifiedPresentationSession();
+    HidUnifiedPresentationSession(const HidUnifiedPresentationSession&) = delete;
+    HidUnifiedPresentationSession& operator=(const HidUnifiedPresentationSession&) = delete;
+
+    bool Start(const nearcast::presentation::SessionKey& session,
+               const HidUnifiedPresentationOptions& options = {});
+    void Stop();
+    bool OpenStream(const nearcast::media::EncodedMediaDescriptor& descriptor);
+    bool CloseStream(nearcast::media::EncodedMediaKind kind,
+                     const nearcast::media::EncodedStreamKey& key);
+    HidUnifiedRouteStatus Submit(nearcast::media::EncodedMediaKind kind,
+                                 const nearcast::media::EncodedMediaChunk& chunk,
+                                 std::uint64_t arrivalNs = 0,
+                                 std::uint64_t queueAgeMs = 0);
+    HidUnifiedPresentationSnapshot Snapshot() const;
+
+  private:
+    struct RuntimeImpl;
+    std::unique_ptr<RuntimeImpl> runtime_;
+};
+
+} // namespace nearcast::media::gstreamer::presentation

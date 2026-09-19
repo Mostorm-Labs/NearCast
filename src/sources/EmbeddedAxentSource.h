@@ -25,6 +25,7 @@
 
 #include "axent/host/axent_host.hpp"
 #include "media/MediaCore.h"
+#include "media/gstreamer/presentation/HidUnifiedPresentationSession.h"
 
 class CastSourceCoordinator;
 
@@ -323,6 +324,11 @@ private:
     // replacement session reuses options_.renderBackend, so an explicit Gst
     // selection is retried and can fall back only through fresh startup.
     std::shared_ptr<MediaCore> mediaCore_;
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+        unifiedPresentation_;
+    nearcast::media::gstreamer::presentation::PresentationExecutionProfile
+        presentationExecutionProfile_ = nearcast::media::gstreamer::presentation::
+            PresentationExecutionProfile::LegacySplitSingleSession;
     // Keep HID mute state separate from AirPlay. Product teardown mutes the
     // HID renderer, so a later HID generation must restore this state.
     bool hidMuteState_ = false;

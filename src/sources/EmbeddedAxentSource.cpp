@@ -4283,6 +4283,19 @@ void EmbeddedAxentSource::MediaLoop()
             const auto providerSnapshot = unifiedReceiverProvider->Snapshot();
             std::lock_guard<std::mutex> lock(mutex_);
             if (unifiedReceiverProvider_ == unifiedReceiverProvider) {
+                for (const auto& entry : deviceInventory_.contexts()) {
+                    const auto projection = std::find_if(
+                        providerSnapshot.projections.begin(),
+                        providerSnapshot.projections.end(), [&](const auto& candidate) {
+                            return candidate.inventoryKey == entry.first;
+                        });
+                    deviceInventory_.ProjectLeaseState(
+                        entry.first,
+                        projection == providerSnapshot.projections.end()
+                            ? std::string{} : projection->axentSessionId,
+                        projection != providerSnapshot.projections.end(), false,
+                        projection != providerSnapshot.projections.end(), 0);
+                }
                 const auto current = std::find_if(
                     providerSnapshot.projections.begin(),
                     providerSnapshot.projections.end(), [&](const auto& projection) {

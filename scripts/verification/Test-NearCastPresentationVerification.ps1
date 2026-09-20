@@ -240,6 +240,46 @@ try {
     Assert-Equal $w1Gate.gateName 'NC-MSP-03-W1-EvidenceSurface' 'W1 output must identify the implementation evidence surface without claiming Q1'
     Assert-True (-not [bool]$w1Gate.promotional) 'a synthetic W1 result must never become a Q1 promotion claim'
 
+    $capacityOutputRoot = Join-Path $testRoot 'capacity-one-concurrent'
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+        -Scenario Capacity1Concurrent `
+        -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+        -OutputRoot $capacityOutputRoot `
+        -SyntheticFixture KnownPass
+    Assert-Equal $LASTEXITCODE 0 'Capacity1Concurrent must materialize blocking synthetic implementation evidence'
+
+    $capacityRun = @(Get-ChildItem -Path $capacityOutputRoot -Directory)[0]
+    $capacityManifest = Get-Content -Raw (Join-Path $capacityRun.FullName 'manifest.json') | ConvertFrom-Json
+    $capacityMetrics = Get-Content -Raw (Join-Path $capacityRun.FullName 'metrics.json') | ConvertFrom-Json
+    $capacityGate = Get-Content -Raw (Join-Path $capacityRun.FullName 'gate.json') | ConvertFrom-Json
+    $capacityEvents = @(Get-Content (Join-Path $capacityRun.FullName 'events.jsonl') |
+        Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+    Assert-Equal $capacityManifest.scenario 'Capacity1Concurrent' 'capacity-one evidence must remain scenario-addressable'
+    Assert-Equal $capacityManifest.executionProfile 'UnifiedPresentationCapacity1Concurrent' 'the evidence profile must identify the non-default concurrent Unified surface'
+    Assert-Equal $capacityManifest.inputSessionCount 2 'two independent logical HID sessions must be represented'
+    Assert-Equal $capacityManifest.presentedSessionCount 1 'presentation capacity must remain exactly one'
+    Assert-Equal $capacityMetrics.capacityOne.maximumPresentedSessions 1 'metrics must expose the observed one-slot ceiling'
+    Assert-Equal $capacityGate.gateName 'NC-MSP-04-Capacity1Concurrent-EvidenceSurface' 'the Gate identity must remain implementation-only'
+    Assert-Equal $capacityGate.result 'PASS' 'the known capacity-one fixture must satisfy deterministic V3/V7 checks'
+    Assert-True (-not [bool]$capacityGate.promotional) 'synthetic concurrent evidence must never claim physical Q2'
+    $capacityKinds = @($capacityEvents | ForEach-Object { $_.type })
+    foreach ($requiredKind in @('CandidateBranchesBuilding', 'CandidateTimingReady', 'CandidateMediaReady', 'CandidateAccepted', 'CutoverArmed', 'SlotBindingCommit', 'CandidateActivated', 'VictimQuiescing', 'VictimBranchesRemoved', 'VictimRetentionAction')) {
+        Assert-True ($capacityKinds -contains $requiredKind) "Capacity1Concurrent evidence must include $requiredKind"
+    }
+    $replacementEvents = @($capacityEvents | Where-Object { $_.candidateSessionId -eq 'session-b' })
+    $replacementKinds = @($replacementEvents | ForEach-Object { $_.type })
+    Assert-True (($replacementKinds.IndexOf('CandidateBranchesBuilding') -lt $replacementKinds.IndexOf('CandidateTimingReady')) -and
+        ($replacementKinds.IndexOf('CandidateTimingReady') -lt $replacementKinds.IndexOf('CandidateMediaReady')) -and
+        ($replacementKinds.IndexOf('CandidateMediaReady') -lt $replacementKinds.IndexOf('CandidateAccepted')) -and
+        ($replacementKinds.IndexOf('CandidateAccepted') -lt $replacementKinds.IndexOf('CutoverArmed')) -and
+        ($replacementKinds.IndexOf('CutoverArmed') -lt $replacementKinds.IndexOf('SlotBindingCommit')) -and
+        ($replacementKinds.IndexOf('CandidateAccepted') -lt $replacementKinds.IndexOf('SlotBindingCommit')) -and
+        ($replacementKinds.IndexOf('SlotBindingCommit') -lt $replacementKinds.IndexOf('CandidateActivated')) -and
+        ($replacementKinds.IndexOf('CandidateActivated') -lt $replacementKinds.IndexOf('VictimQuiescing')) -and
+        ($replacementKinds.IndexOf('VictimQuiescing') -lt $replacementKinds.IndexOf('VictimBranchesRemoved')) -and
+        ($replacementKinds.IndexOf('SlotBindingCommit') -lt $replacementKinds.IndexOf('VictimBranchesRemoved')) -and
+        ($replacementKinds.IndexOf('VictimBranchesRemoved') -lt $replacementKinds.IndexOf('VictimRetentionAction'))) 'replacement ordering must prove MediaReady-only admission and post-commit teardown/retention'
+
     & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
         -Scenario W2 `
         -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `

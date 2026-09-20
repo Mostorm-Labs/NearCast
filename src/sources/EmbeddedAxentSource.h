@@ -324,7 +324,7 @@ private:
     // replacement session reuses options_.renderBackend, so an explicit Gst
     // selection is retried and can fall back only through fresh startup.
     std::shared_ptr<MediaCore> mediaCore_;
-    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation_;
     nearcast::media::gstreamer::presentation::PresentationExecutionProfile
         presentationExecutionProfile_ = nearcast::media::gstreamer::presentation::

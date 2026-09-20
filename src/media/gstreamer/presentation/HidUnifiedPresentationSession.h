@@ -3,6 +3,7 @@
 #include "media/EncodedMedia.h"
 #include "media/gstreamer/HidGstAudioClockDiscipline.h"
 #include "media/gstreamer/HidGstSessionClock.h"
+#include "presentation/HidCapacityOneSessionCoordinator.h"
 #include "presentation/PresentationTypes.h"
 #include "presentation/SessionTimeMapper.h"
 #include "media/gstreamer/presentation/PresentationWinGstTypes.h"
@@ -12,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace nearcast::media::gstreamer::presentation {
 
@@ -145,6 +147,82 @@ class HidUnifiedPresentationSession
                                  std::uint64_t arrivalNs = 0,
                                  std::uint64_t queueAgeMs = 0);
     HidUnifiedPresentationSnapshot Snapshot() const;
+
+  private:
+    struct RuntimeImpl;
+    std::unique_ptr<RuntimeImpl> runtime_;
+};
+
+struct HidConcurrentPresentationSnapshot
+{
+    bool started = false;
+    std::size_t sessionCount = 0;
+    std::optional<nearcast::presentation::SessionKey> presentedSession;
+    ProductPipelineSnapshot videoPipeline;
+    ProductPipelineSnapshot audioPipeline;
+    std::uint64_t submittedVideo = 0;
+    std::uint64_t submittedAudio = 0;
+    std::uint64_t rejected = 0;
+};
+
+struct HidConcurrentSessionRuntimeSnapshot
+{
+    nearcast::presentation::SessionKey session;
+    nearcast::presentation::ReceiverFence receiverFence;
+    HidUnifiedSessionSnapshot model;
+    nearcast::presentation::ConcurrentSessionSnapshot semantic;
+    std::optional<BranchSnapshot> videoBranch;
+    std::optional<BranchSnapshot> audioBranch;
+};
+
+// Capacity-one multi-session owner for the non-default Unified profile. All
+// logical HID sessions have independent timing/track/branch state while this
+// runtime owns exactly one product video pipeline and one product audio
+// pipeline. Axent receiver resources remain below this boundary.
+class HidConcurrentPresentationRuntime
+{
+  public:
+    HidConcurrentPresentationRuntime();
+    ~HidConcurrentPresentationRuntime();
+    HidConcurrentPresentationRuntime(const HidConcurrentPresentationRuntime&) = delete;
+    HidConcurrentPresentationRuntime& operator=(const HidConcurrentPresentationRuntime&) = delete;
+
+    bool Start(const HidUnifiedPresentationOptions& options = {});
+    void Stop();
+    std::optional<nearcast::presentation::SessionKey> OpenReceiverSession(
+        const nearcast::presentation::ReceiverBinding& binding,
+        const nearcast::presentation::ReceiverFence& receiverFence);
+    bool CloseReceiverSession(
+        const nearcast::presentation::SessionKey& session,
+        const nearcast::presentation::ReceiverFence& receiverFence);
+    bool OpenStream(const nearcast::presentation::SessionKey& session,
+                    const nearcast::presentation::ReceiverFence& receiverFence,
+                    const nearcast::media::EncodedMediaDescriptor& descriptor);
+    bool OpenStream(const nearcast::media::EncodedMediaDescriptor& descriptor);
+    bool CloseStream(const nearcast::presentation::SessionKey& session,
+                     const nearcast::presentation::ReceiverFence& receiverFence,
+                     nearcast::media::EncodedMediaKind kind,
+                     const nearcast::media::EncodedStreamKey& key);
+    bool CloseStream(nearcast::media::EncodedMediaKind kind,
+                     const nearcast::media::EncodedStreamKey& key);
+    HidUnifiedRouteStatus Submit(
+        const nearcast::presentation::SessionKey& session,
+        const nearcast::presentation::ReceiverFence& receiverFence,
+        nearcast::media::EncodedMediaKind kind,
+        const nearcast::media::EncodedMediaChunk& chunk,
+        std::uint64_t arrivalNs = 0,
+        std::uint64_t queueAgeMs = 0);
+    HidUnifiedRouteStatus Submit(
+        nearcast::media::EncodedMediaKind kind,
+        const nearcast::media::EncodedMediaChunk& chunk,
+        std::uint64_t arrivalNs = 0,
+        std::uint64_t queueAgeMs = 0);
+    void PollPresentation();
+    std::vector<nearcast::presentation::RetentionRequest> TakeRetentionRequests();
+    HidConcurrentPresentationSnapshot Snapshot() const;
+    std::optional<HidConcurrentSessionRuntimeSnapshot> SessionSnapshot(
+        const nearcast::presentation::SessionKey& session) const;
+    std::vector<nearcast::presentation::PresentationControlEvent> ControlEvents() const;
 
   private:
     struct RuntimeImpl;

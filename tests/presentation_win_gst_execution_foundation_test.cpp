@@ -518,6 +518,154 @@ void verifyExecutionFoundation()
                 !hid.Snapshot().model.audioTrackOpen,
             "a physical reconnect must start a clean capacity-one generation");
     hid.Stop();
+
+    HidConcurrentPresentationRuntime concurrent;
+    HidUnifiedPresentationOptions concurrentOptions;
+    concurrentOptions.outputMode = PresentationOutputMode::SyntheticTest;
+    concurrentOptions.enableAudio = true;
+    concurrentOptions.presentationLeadMs = 300;
+    require(concurrent.Start(concurrentOptions),
+            "the non-default concurrent HID runtime must start one shared product pipeline");
+    const nearcast::presentation::ReceiverFence receiverA{1, 1, 1};
+    const nearcast::presentation::ReceiverFence receiverB{1, 1, 1};
+    const auto concurrentA = concurrent.OpenReceiverSession(
+        nearcast::presentation::ReceiverBinding{"hid", "axent", "concurrent-a", 1,
+                                                "endpoint-a"},
+        receiverA);
+    const auto concurrentB = concurrent.OpenReceiverSession(
+        nearcast::presentation::ReceiverBinding{"hid", "axent", "concurrent-b", 1,
+                                                "endpoint-b"},
+        receiverB);
+    require(concurrentA && concurrentB,
+            "two independent Axent-backed receiver projections must coexist");
+
+    auto descriptorA = hidVideo;
+    descriptorA.key.sessionId = concurrentA->id;
+    auto descriptorB = hidVideo;
+    descriptorB.key.sessionId = concurrentB->id;
+    auto audioDescriptorA = hidAudio;
+    audioDescriptorA.key.sessionId = concurrentA->id;
+    auto audioDescriptorB = hidAudio;
+    audioDescriptorB.key.sessionId = concurrentB->id;
+    require(concurrent.OpenStream(*concurrentA, receiverA, descriptorA) &&
+                concurrent.OpenStream(*concurrentA, receiverA, audioDescriptorA) &&
+                concurrent.OpenStream(*concurrentB, receiverB, descriptorB) &&
+                concurrent.OpenStream(*concurrentB, receiverB, audioDescriptorB),
+            "both sessions must prepare video and audio branches inside the shared product pipelines");
+    const auto sharedBefore = concurrent.Snapshot();
+    const auto sessionBeforeA = concurrent.SessionSnapshot(*concurrentA);
+    const auto sessionBeforeB = concurrent.SessionSnapshot(*concurrentB);
+    require(sharedBefore.sessionCount == 2 &&
+                !sharedBefore.presentedSession.has_value() &&
+                !sharedBefore.videoPipeline.pipelineId.empty() &&
+                !sharedBefore.audioPipeline.pipelineId.empty() &&
+                sessionBeforeA && sessionBeforeA->videoBranch &&
+                sessionBeforeA->semantic.eligibility ==
+                    nearcast::presentation::PresentationEligibility::Priming &&
+                sessionBeforeB && sessionBeforeB->videoBranch &&
+                sessionBeforeB->semantic.eligibility ==
+                    nearcast::presentation::PresentationEligibility::Priming,
+            "presence and priming must keep both sessions alive without selecting a renderer");
+
+    auto concurrentFrameA = safeVideo;
+    concurrentFrameA.key = descriptorA.key;
+    concurrentFrameA.data.assign(64U * 64U * 4U, 0x20);
+    auto concurrentFrameB = safeVideo;
+    concurrentFrameB.key = descriptorB.key;
+    concurrentFrameB.data.assign(64U * 64U * 4U, 0x60);
+    require(concurrent.Submit(*concurrentA, receiverA,
+                              nearcast::media::EncodedMediaKind::Video,
+                              concurrentFrameA) == HidUnifiedRouteStatus::Routed,
+            "session A safe media must enter only A's branch");
+    const bool sessionAPresented = waitUntil([&]() {
+                return concurrent.Snapshot().presentedSession == concurrentA;
+            });
+    if (!sessionAPresented) {
+        const auto diagnostic = concurrent.SessionSnapshot(*concurrentA);
+        std::cerr << "session-a branch-state="
+                  << (diagnostic && diagnostic->videoBranch
+                          ? static_cast<int>(diagnostic->videoBranch->state)
+                          : -1)
+                  << " semantic-eligibility="
+                  << (diagnostic
+                          ? static_cast<int>(diagnostic->semantic.eligibility)
+                          : -1)
+                  << " queued="
+                  << (diagnostic ? diagnostic->semantic.queuedBuffers : 0)
+                  << " control-events=" << concurrent.ControlEvents().size() << '\n';
+    }
+    require(sessionAPresented,
+            "only A reaching MediaReady must commit A to the capacity-one slot");
+    auto concurrentAudioA = firstAudio;
+    concurrentAudioA.key = audioDescriptorA.key;
+    concurrentAudioA.data.assign(480U * 2U * sizeof(float), 0);
+    require(concurrent.Submit(*concurrentA, receiverA,
+                              nearcast::media::EncodedMediaKind::Audio,
+                              concurrentAudioA) == HidUnifiedRouteStatus::Routed &&
+                waitUntil([&]() {
+                    const auto session = concurrent.SessionSnapshot(*concurrentA);
+                    return session && session->audioBranch &&
+                        session->audioBranch->state == BranchLifecycleState::Active;
+                }),
+            "presented A audio must activate asynchronously without changing the slot owner");
+
+    require(concurrent.Submit(*concurrentB, receiverB,
+                              nearcast::media::EncodedMediaKind::Video,
+                              concurrentFrameB) == HidUnifiedRouteStatus::Routed,
+            "session B safe media must progress while A remains active");
+    require(waitUntil([&]() {
+                return concurrent.Snapshot().presentedSession == concurrentB;
+            }),
+            "later MediaReady B must replace A through the capacity-one controller");
+    auto concurrentAudioB = firstAudio;
+    concurrentAudioB.key = audioDescriptorB.key;
+    concurrentAudioB.data.assign(480U * 2U * sizeof(float), 0);
+    require(concurrent.Submit(*concurrentB, receiverB,
+                              nearcast::media::EncodedMediaKind::Audio,
+                              concurrentAudioB) == HidUnifiedRouteStatus::Routed &&
+                waitUntil([&]() {
+                    const auto session = concurrent.SessionSnapshot(*concurrentB);
+                    return session && session->audioBranch &&
+                        session->audioBranch->state == BranchLifecycleState::Active;
+                }),
+            "late B audio readiness must activate only B's branch after video cutover");
+    const auto sharedAfter = concurrent.Snapshot();
+    const auto concurrentRetention = concurrent.TakeRetentionRequests();
+    require(sharedAfter.sessionCount == 2 &&
+                sharedAfter.videoPipeline.pipelineId ==
+                    sharedBefore.videoPipeline.pipelineId &&
+                sharedAfter.videoPipeline.pipelineEpoch ==
+                    sharedBefore.videoPipeline.pipelineEpoch &&
+                sharedAfter.audioPipeline.pipelineId ==
+                    sharedBefore.audioPipeline.pipelineId &&
+                sharedAfter.audioPipeline.pipelineEpoch ==
+                    sharedBefore.audioPipeline.pipelineEpoch &&
+                concurrentRetention.size() == 1 &&
+                concurrentRetention.front().session == *concurrentA,
+            "cutover must reuse one shared pipeline and defer displaced-session disconnect to the provider boundary");
+    auto replacementB = descriptorB;
+    ++replacementB.key.generation;
+    auto replacementFrameB = concurrentFrameB;
+    replacementFrameB.key = replacementB.key;
+    ++replacementFrameB.seqId;
+    require(concurrent.OpenStream(*concurrentB, receiverB, replacementB) &&
+                concurrent.Submit(*concurrentB, receiverB,
+                                  nearcast::media::EncodedMediaKind::Video,
+                                  replacementFrameB) == HidUnifiedRouteStatus::Routed &&
+                waitUntil([&]() {
+                    const auto session = concurrent.SessionSnapshot(*concurrentB);
+                    return session && session->videoBranch &&
+                        session->videoBranch->state == BranchLifecycleState::Active;
+                }) &&
+                concurrent.Snapshot().presentedSession == concurrentB &&
+                concurrent.Snapshot().videoPipeline.pipelineEpoch ==
+                    sharedAfter.videoPipeline.pipelineEpoch,
+            "a presented receiver may replace its track generation without rebinding the slot or rebuilding the pipeline");
+    require(concurrent.CloseReceiverSession(*concurrentA, receiverA) &&
+                concurrent.Snapshot().sessionCount == 1 &&
+                concurrent.Snapshot().presentedSession == concurrentB,
+            "provider retention must close only the displaced receiver session");
+    concurrent.Stop();
 }
 
 } // namespace

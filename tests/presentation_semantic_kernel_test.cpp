@@ -338,6 +338,33 @@ void testCutoverTransactionSafety()
                 !cancelSlots.LookupBySession(candidate).has_value(),
             "pre-commit cancel must release reservation without replacing victim");
 
+    for (int failurePoint = 0; failurePoint != 4; ++failurePoint) {
+        PresentationSlotManager failureSlots(1);
+        seedVictim(failureSlots, victim);
+        const auto bindingBefore = failureSlots.LookupBySession(victim)->bindingGeneration;
+        const auto failureReservation =
+            failureSlots.ReserveReplacement(candidate, victim);
+        require(failureReservation.has_value(),
+                "each failure fixture must reserve the victim slot");
+        PresentationCutoverCoordinator failed(CutoverToken::FromReservation(
+            100 + static_cast<std::uint64_t>(failurePoint),
+            *failureReservation, 95'000));
+        if (failurePoint >= 1) require(failed.BeginPreparing(),
+            "Preparing failure fixture must enter Preparing");
+        if (failurePoint >= 2) require(failed.MarkReady(),
+            "Ready failure fixture must enter Ready");
+        if (failurePoint >= 3) require(failed.Arm(),
+            "Armed failure fixture must enter Armed");
+        require(failed.FailPreCommit(failureSlots) &&
+                    failed.State() == CutoverState::FailedPreCommit &&
+                    failed.VictimRemainsCurrent() &&
+                    failureSlots.LookupBySession(victim).has_value() &&
+                    failureSlots.LookupBySession(victim)->bindingGeneration ==
+                        bindingBefore &&
+                    !failureSlots.LookupBySession(candidate).has_value(),
+                "Reserved/Preparing/Ready/Armed failures must preserve victim and binding generation");
+    }
+
     PresentationSlotManager staleSlots(1);
     seedVictim(staleSlots, victim);
     const auto staleReservation = staleSlots.ReserveReplacement(candidate, victim);

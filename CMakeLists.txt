@@ -856,6 +856,7 @@ enable_testing()
 add_library(nearcast_presentation_semantics STATIC
     src/presentation/AudioMixPolicy.cpp
     src/presentation/GridLayoutEngine.cpp
+    src/presentation/HidCapacityOneSessionCoordinator.cpp
     src/presentation/PipelineTimeAdapter.cpp
     src/presentation/PresentationAdmissionPolicy.cpp
     src/presentation/PresentationCapability.cpp
@@ -870,6 +871,7 @@ target_include_directories(nearcast_presentation_semantics PUBLIC
 
 add_library(nearcast_presentation_win_gst_foundation STATIC
     src/media/gstreamer/presentation/AudioPresentationPipeline.cpp
+    src/media/gstreamer/presentation/HidConcurrentPresentationRuntime.cpp
     src/media/gstreamer/presentation/HidUnifiedPresentationSession.cpp
     src/media/gstreamer/presentation/PresentationClockDomainWinGst.cpp
     src/media/gstreamer/presentation/PresentationWinGstCapabilities.cpp
@@ -920,6 +922,15 @@ target_link_libraries(PresentationSemanticKernelTest PRIVATE
     nearcast_presentation_semantics
 )
 add_test(NAME PresentationSemanticKernelTest COMMAND PresentationSemanticKernelTest)
+
+add_executable(HidConcurrentCapacityOneTest
+    tests/hid_concurrent_capacity_one_test.cpp
+)
+target_compile_features(HidConcurrentCapacityOneTest PRIVATE cxx_std_17)
+target_link_libraries(HidConcurrentCapacityOneTest PRIVATE
+    nearcast_presentation_semantics
+)
+add_test(NAME HidConcurrentCapacityOneTest COMMAND HidConcurrentCapacityOneTest)
 
 add_executable(HidUnifiedPresentationSessionTest
     tests/hid_unified_presentation_session_test.cpp

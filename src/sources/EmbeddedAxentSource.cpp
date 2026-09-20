@@ -1408,7 +1408,7 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
     bool armLatch)
 {
     MediaCore* mediaCore = nullptr;
-    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation;
     CastSourceCoordinator* coordinator = nullptr;
     StatusChangedCallback callback;
@@ -2705,7 +2705,7 @@ void EmbeddedAxentSource::Shutdown()
     axent::MediaSubscriptionPtr mediaSubscription;
     std::shared_ptr<axent::MediaConsumer> mediaConsumer;
     std::shared_ptr<MediaCore> mediaCore;
-    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation;
     std::string sessionId;
     bool stopHost = false;
@@ -3330,7 +3330,7 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
     std::shared_ptr<MediaLifecycleGate> lifecycleGate;
     std::shared_ptr<axent::MediaConsumer> consumer;
     std::shared_ptr<MediaCore> mediaCore;
-    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation;
     axent::ControlOperationPtr keyFrameOperation;
     std::string sessionId;
@@ -3669,6 +3669,9 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
             {"p99", timing.p99},
         };
     };
+    const auto unifiedSnapshot = unifiedPresentation_
+        ? std::optional(unifiedPresentation_->Snapshot())
+        : std::nullopt;
     return {
         {"supported", true},
         {"source", "hid"},
@@ -3679,6 +3682,15 @@ nlohmann::json EmbeddedAxentSource::FlowControlStateSnapshotLocked(
         {"presentationOwner", !startMediaCore_
              ? "disabled-for-test"
              : (unifiedPresentation_ ? "unified-presentation" : "legacy-media-core")},
+        {"presentationSessionCount", unifiedSnapshot
+             ? nlohmann::json(unifiedSnapshot->sessionCount)
+             : nlohmann::json(0)},
+        {"presentedSessionId", unifiedSnapshot && unifiedSnapshot->presentedSession
+             ? nlohmann::json(unifiedSnapshot->presentedSession->id)
+             : nlohmann::json(nullptr)},
+        {"presentedSessionGeneration", unifiedSnapshot && unifiedSnapshot->presentedSession
+             ? nlohmann::json(unifiedSnapshot->presentedSession->generation)
+             : nlohmann::json(nullptr)},
         {"sourceVideo", VideoStreamParamsStateJson(videoStreamParamsState_)},
         {"mode", FlowModeName(coreOptions.flowMode)},
         {"mediaLease", LeaseAcquired(lease_)},
@@ -4548,7 +4560,7 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
             return false;
         }
         auto unified = std::make_shared<
-            nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>();
+            nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>();
         nearcast::media::gstreamer::presentation::HidUnifiedPresentationOptions unifiedOptions;
         unifiedOptions.outputMode = nearcast::media::gstreamer::presentation::
             PresentationOutputMode::Product;
@@ -4559,14 +4571,26 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
         unifiedOptions.videoByteCapacity = 8U * 1024U * 1024U;
         unifiedOptions.audioBufferCapacity = 16;
         unifiedOptions.audioByteCapacity = 2U * 1024U * 1024U;
-        if (!unified->Start(
-                nearcast::presentation::SessionKey{lease_.session_id, handoffEpoch_},
-                unifiedOptions)) {
+        if (!unified->Start(unifiedOptions)) {
+            return false;
+        }
+        const nearcast::presentation::ReceiverBinding receiverBinding{
+            "hid",
+            "embedded-axent",
+            lease_.session_id,
+            handoffEpoch_,
+            leaseInventoryKey_.empty() ? lease_.device_id : leaseInventoryKey_,
+        };
+        const nearcast::presentation::ReceiverFence receiverFence{
+            handoffEpoch_, 1, handoffEpoch_};
+        if (!unified->OpenReceiverSession(receiverBinding, receiverFence)) {
+            unified->Stop();
             return false;
         }
         unifiedPresentation_ = std::move(unified);
         rendererWaitingForVideoStream_ = false;
-        LogUtf8("Embedded Axent presentation profile=UnifiedPresentation capacity=1");
+        LogUtf8("Embedded Axent presentation profile=UnifiedPresentation "
+                "receiverCollection=enabled capacity=1");
         return true;
     }
 
@@ -4731,7 +4755,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleOpened(
     }
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
-    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation;
     axent::ControlOperationPtr keyFrameOperation;
     std::optional<std::pair<nearcast::media::EncodedMediaKind,
@@ -4901,7 +4925,7 @@ void EmbeddedAxentSource::HandleMediaLifecycleClosed(
 {
     std::lock_guard<std::recursive_mutex> dispatchLock(mediaDispatchMutex_);
     MediaCore* mediaCore = nullptr;
-    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation;
     StatusChangedCallback callback;
     std::optional<nearcast::media::EncodedStreamKey> audioStreamKey;
@@ -5868,7 +5892,7 @@ EmbeddedAxentSource::MediaPayloadPushResult EmbeddedAxentSource::PushMediaPayloa
 
     MediaPayloadSink sink;
     MediaCore* mediaCore = nullptr;
-    std::shared_ptr<nearcast::media::gstreamer::presentation::HidUnifiedPresentationSession>
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation;
     std::optional<nearcast::media::EncodedMediaDescriptor> streamToOpen;
     std::optional<std::pair<nearcast::media::EncodedMediaKind,

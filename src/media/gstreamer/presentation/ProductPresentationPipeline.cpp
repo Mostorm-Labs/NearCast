@@ -359,16 +359,27 @@ struct ProductPresentationPipeline::Impl
                 "alignment", G_TYPE_STRING, "au", nullptr);
             branch.parser = gst_element_factory_make(
                 codec == "h265" ? "h265parse" : "h264parse", nullptr);
+            // The product path must retain the selected D3D11 decode domain.
+            // Synthetic execution is deliberately hardware-independent so
+            // the exact same encoded adapter/branch lifecycle remains a
+            // deterministic CI oracle on headless Windows runners.
+            const bool syntheticOutput = outputMode == PresentationOutputMode::SyntheticTest;
             branch.decoder = gst_element_factory_make(
-                codec == "h265" ? "d3d11h265dec" : "d3d11h264dec", nullptr);
-            branch.converter = gst_element_factory_make("d3d11convert", nullptr);
+                syntheticOutput
+                    ? (codec == "h265" ? "avdec_h265" : "avdec_h264")
+                    : (codec == "h265" ? "d3d11h265dec" : "d3d11h264dec"),
+                nullptr);
+            branch.converter = gst_element_factory_make(
+                syntheticOutput ? "videoconvert" : "d3d11convert", nullptr);
             branch.capsFilter = gst_element_factory_make("capsfilter", nullptr);
             if (branch.parser == nullptr || branch.decoder == nullptr ||
                 branch.converter == nullptr || branch.capsFilter == nullptr) {
                 if (caps != nullptr) gst_caps_unref(caps);
                 return false;
             }
-            GstCaps* outputCaps = gst_caps_from_string("video/x-raw(memory:D3D11Memory)");
+            GstCaps* outputCaps = gst_caps_from_string(
+                syntheticOutput ? "video/x-raw,format=BGRA"
+                                : "video/x-raw(memory:D3D11Memory)");
             if (outputCaps == nullptr) {
                 gst_caps_unref(caps);
                 return false;

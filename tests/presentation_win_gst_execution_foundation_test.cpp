@@ -461,8 +461,10 @@ void verifyExecutionFoundation()
     hidAudio.transportFormat = "adts";
     hidAudio.sampleRate = 48'000;
     hidAudio.channels = 2;
-    require(hid.OpenStream(hidVideo) && hid.OpenStream(hidAudio),
-            "real encoded HID descriptors must build one video and one audio session branch");
+    require(hid.OpenStream(hidVideo),
+            "the encoded HID video descriptor must build its session branch");
+    require(hid.OpenStream(hidAudio),
+            "the encoded HID audio descriptor must build its session branch");
 
     nearcast::media::EncodedMediaChunk unsafeVideo;
     unsafeVideo.key = hidVideo.key;

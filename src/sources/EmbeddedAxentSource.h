@@ -9,6 +9,7 @@
 
 #include "sources/AxentMediaBridge.h"
 #include "sources/AxentDeviceInventory.h"
+#include "sources/HidReceiverProvider.h"
 #include "sources/NearCastSource.h"
 #include "airplay/AirPlayOverlayStatus.h"
 
@@ -326,6 +327,7 @@ private:
     std::shared_ptr<MediaCore> mediaCore_;
     std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation_;
+    std::shared_ptr<HidReceiverProvider> unifiedReceiverProvider_;
     nearcast::media::gstreamer::presentation::PresentationExecutionProfile
         presentationExecutionProfile_ = nearcast::media::gstreamer::presentation::
             PresentationExecutionProfile::LegacySplitSingleSession;

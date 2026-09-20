@@ -1,0 +1,72 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "axent/host/axent_host.hpp"
+#include "media/gstreamer/presentation/HidUnifiedPresentationSession.h"
+
+namespace nearcast::sources {
+
+struct AxentMediaPayload;
+
+struct HidReceiverProjectionRequest {
+    std::string inventoryKey;
+    axent::SessionAcquireRequest acquire;
+    std::uint64_t receiverGeneration = 1;
+};
+
+struct HidReceiverProviderOptions {
+    std::uint32_t defaultAudioSampleRate = 48'000;
+    std::uint32_t defaultAudioChannels = 1;
+    std::size_t maxPendingEvents = 64;
+    std::size_t maxPendingFrames = 16;
+    std::size_t maxPendingBytes = 8U * 1024U * 1024U;
+    std::function<bool(const AxentMediaPayload&)> authorizePayload;
+};
+
+struct HidReceiverProjectionSnapshot {
+    std::string inventoryKey;
+    std::string deviceId;
+    std::string axentSessionId;
+    nearcast::presentation::SessionKey presentationSession;
+    nearcast::presentation::ReceiverFence receiverFence;
+    std::uint64_t droppedLifecycleEvents = 0;
+};
+
+struct HidReceiverProviderSnapshot {
+    std::size_t activeProjectionCount = 0;
+    std::uint64_t droppedLifecycleEvents = 0;
+    std::vector<HidReceiverProjectionSnapshot> projections;
+};
+
+class HidReceiverProvider {
+public:
+    HidReceiverProvider(
+        axent::AxentHost& host,
+        std::shared_ptr<nearcast::media::gstreamer::presentation::
+            HidConcurrentPresentationRuntime> runtime,
+        HidReceiverProviderOptions options = {});
+    ~HidReceiverProvider();
+
+    HidReceiverProvider(const HidReceiverProvider&) = delete;
+    HidReceiverProvider& operator=(const HidReceiverProvider&) = delete;
+
+    bool Reconcile(
+        const std::vector<HidReceiverProjectionRequest>& requests,
+        std::optional<axent::SessionLease> adoptedLease = std::nullopt);
+    void DrainRetentionRequests();
+    void Stop();
+    HidReceiverProviderSnapshot Snapshot() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace nearcast::sources

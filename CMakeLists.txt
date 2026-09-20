@@ -760,6 +760,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         src/sources/AxentDeviceInventory.cpp
         src/sources/AxentMediaBridge.cpp
         src/sources/EmbeddedAxentSource.cpp
+        src/sources/HidReceiverProvider.cpp
     )
     target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)
     target_link_libraries(nearcast PRIVATE axent::libaxent)
@@ -1110,12 +1111,46 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
 
     add_test(NAME AxentMediaBridgeTest COMMAND AxentMediaBridgeTest)
 
+    add_executable(HidReceiverProviderIntegrationTest
+        tests/hid_receiver_provider_integration_test.cpp
+        src/media/gstreamer/GStreamerRuntime.cpp
+        src/sources/AxentMediaBridge.cpp
+        src/sources/HidReceiverProvider.cpp
+    )
+
+    target_compile_features(HidReceiverProviderIntegrationTest PRIVATE cxx_std_17)
+    target_include_directories(HidReceiverProviderIntegrationTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(HidReceiverProviderIntegrationTest PRIVATE
+        axent::libaxent
+        nearcast_presentation_win_gst_foundation
+    )
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(HidReceiverProviderIntegrationTest PRIVATE
+            PkgConfig::GSTREAMER_HID)
+    elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+        target_link_libraries(HidReceiverProviderIntegrationTest PRIVATE
+            PkgConfig::GSTREAMER_RENDERER)
+    endif()
+
+    if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+        add_test(NAME HidReceiverProviderIntegrationTest
+            COMMAND HidReceiverProviderIntegrationTest
+                "${_nearcast_presentation_foundation_runtime_root}")
+        set_tests_properties(HidReceiverProviderIntegrationTest PROPERTIES
+            TIMEOUT 30
+            ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}"
+        )
+    endif()
+
     add_executable(EmbeddedAxentSourceTest
         tests/embedded_axent_source_test.cpp
         src/airplay/AirPlayOverlayStatus.cpp
         src/sources/AxentDeviceInventory.cpp
         src/sources/EmbeddedAxentSource.cpp
         src/sources/AxentMediaBridge.cpp
+        src/sources/HidReceiverProvider.cpp
         src/CastSourceCoordinator.cpp
         src/media/MediaCore.cpp
         src/media/gstreamer/GStreamerAudioCaps.cpp

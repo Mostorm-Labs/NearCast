@@ -525,6 +525,26 @@ HRESULT AcquireMediaLease(axent::AxentHost& host,
     return LeaseAcquired(lease) ? S_OK : HRESULT_FROM_WIN32(ERROR_BUSY);
 }
 
+std::vector<HidReceiverProjectionRequest> CaptureUnifiedReceiverRequests(
+    const AxentDeviceInventory& inventory,
+    std::string_view clientId)
+{
+    std::vector<HidReceiverProjectionRequest> requests;
+    for (const auto& entry : inventory.contexts()) {
+        const auto& context = entry.second;
+        if (!context.online || !context.eligible || context.ambiguous) continue;
+        HidReceiverProjectionRequest request;
+        request.inventoryKey = context.key;
+        request.acquire.client_id.assign(clientId);
+        request.acquire.device_id = context.snapshot.id;
+        request.acquire.media = true;
+        request.receiverGeneration = std::max<std::uint64_t>(
+            std::uint64_t{1}, context.online_generation);
+        requests.push_back(std::move(request));
+    }
+    return requests;
+}
+
 void StopMediaThread(std::thread& mediaThread)
 {
     if (mediaThread.joinable()) {
@@ -1593,7 +1613,7 @@ HRESULT EmbeddedAxentSource::Initialize(const HidAppOptions& options)
             hotplugWaitingForArrival_ = false;
             hotplugDisconnectRequested_ = false;
             pendingHotplugSelectionKey_.reset();
-            if (!LeaseAcquired(lease_)) {
+            if (!LeaseAcquired(lease_) && !unifiedReceiverProvider_) {
                 const auto& hostOptions = activeHostOptions_.has_value()
                     ? *activeHostOptions_
                     : (hostOptionsOverride_.has_value()
@@ -1838,7 +1858,8 @@ DeviceSelectionResult EmbeddedAxentSource::SelectDeviceByInventoryKey(
             // online target.  Keep all host/lease operations off this caller
             // (which may be the ControlPlane endpoint worker) to avoid lock
             // inversion and preserve the single renderer path.
-            if (initialized_ && !stopping_ && result.key != previousLeaseOwner) {
+            if (initialized_ && !stopping_ && !unifiedReceiverProvider_ &&
+                result.key != previousLeaseOwner) {
                 hotplugReconnectRequested_ = false;
                 hotplugReconnectReason_.clear();
                 hotplugReconnectEpoch_ = 0;
@@ -2707,6 +2728,7 @@ void EmbeddedAxentSource::Shutdown()
     std::shared_ptr<MediaCore> mediaCore;
     std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation;
+    std::shared_ptr<HidReceiverProvider> unifiedReceiverProvider;
     std::string sessionId;
     bool stopHost = false;
     bool shouldCleanupMedia = false;
@@ -2718,7 +2740,7 @@ void EmbeddedAxentSource::Shutdown()
         // take the locks in the opposite order during teardown.
         alreadyStopped = stopping_ && !initialized_ && !LeaseAcquired(lease_) &&
             !mediaThread_.joinable() && !statsThread_.joinable() && !mediaCore_ &&
-            !unifiedPresentation_ && !mediaConsumer_ &&
+            !unifiedPresentation_ && !unifiedReceiverProvider_ && !mediaConsumer_ &&
             !mediaSubscription_ && !mediaLifecycleSubscription_ &&
             !videoStreamParamsSubscription_;
 
@@ -2746,8 +2768,9 @@ void EmbeddedAxentSource::Shutdown()
         pendingMediaPayloadBytes_ = 0;
         pendingMediaPayloadDiscontinuity_ = false;
         pendingMediaPayloadBlockedOnLifecycle_ = false;
+        unifiedReceiverProvider = std::move(unifiedReceiverProvider_);
         if (LeaseAcquired(lease_)) {
-            sessionId = lease_.session_id;
+            if (!unifiedReceiverProvider) sessionId = lease_.session_id;
             const std::string ownerKey = leaseInventoryKey_;
             deviceInventory_.RecordEvent(
                 leaseInventoryKey_, DeviceDiagnosticEvent::SessionRelease,
@@ -2814,6 +2837,9 @@ void EmbeddedAxentSource::Shutdown()
     // cannot race session teardown.  The Axent async contract guarantees the
     // submit itself is bounded and never waits for an active client RPC.
     StopMediaThread(mediaThread);
+    if (unifiedReceiverProvider) {
+        unifiedReceiverProvider->Stop();
+    }
     if (!sessionId.empty()) {
         host_.release_session(sessionId, "shutdown");
     }
@@ -2934,6 +2960,63 @@ void EmbeddedAxentSource::HandleHotplugMessage(WPARAM wParam, LPARAM lParam)
     if (refreshInventory && host_.running()) {
         refreshedSnapshots = RefreshInventorySnapshots(host_, hostOptions);
         authoritativeRefresh = host_.running();
+    }
+    std::shared_ptr<HidReceiverProvider> unifiedReceiverProvider;
+    std::vector<HidReceiverProjectionRequest> unifiedRequests;
+    StatusChangedCallback unifiedCallback;
+    if (authoritativeRefresh) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!stopping_ && initialized_ && unifiedReceiverProvider_) {
+                deviceInventory_.Reconcile(refreshedSnapshots);
+                unifiedReceiverProvider = unifiedReceiverProvider_;
+                unifiedRequests = CaptureUnifiedReceiverRequests(deviceInventory_, kClientId);
+                RecordDeviceEventLocked(arrival ? "arrival" : "remove",
+                                        arrival ? "device-arrival" : "device-remove");
+                unifiedCallback = statusChanged_;
+            }
+        }
+        if (unifiedReceiverProvider) {
+            (void)unifiedReceiverProvider->Reconcile(unifiedRequests);
+            unifiedReceiverProvider->DrainRetentionRequests();
+            const auto snapshot = unifiedReceiverProvider->Snapshot();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (unifiedReceiverProvider_ == unifiedReceiverProvider) {
+                    for (const auto& entry : deviceInventory_.contexts()) {
+                        const auto projection = std::find_if(
+                            snapshot.projections.begin(), snapshot.projections.end(),
+                            [&](const auto& candidate) {
+                                return candidate.inventoryKey == entry.first;
+                            });
+                        deviceInventory_.ProjectLeaseState(
+                            entry.first,
+                            projection == snapshot.projections.end()
+                                ? std::string{} : projection->axentSessionId,
+                            projection != snapshot.projections.end(), false,
+                            projection != snapshot.projections.end(), 0);
+                    }
+                    const auto selected = std::find_if(
+                        snapshot.projections.begin(), snapshot.projections.end(),
+                        [&](const auto& candidate) {
+                            return candidate.inventoryKey == deviceInventory_.selected_key();
+                        });
+                    const auto active = selected != snapshot.projections.end()
+                        ? selected : snapshot.projections.begin();
+                    if (active != snapshot.projections.end()) {
+                        lease_ = {true, active->axentSessionId, active->deviceId,
+                                  kClientId, true, "", axent::ControlStatus::Ok};
+                        leaseInventoryKey_ = active->inventoryKey;
+                    } else {
+                        lease_ = {};
+                        leaseInventoryKey_.clear();
+                    }
+                }
+            }
+            cv_.notify_all();
+            NotifyStatusChanged(std::move(unifiedCallback));
+            return;
+        }
     }
     std::optional<std::string> immediateSelection;
     {
@@ -3332,6 +3415,7 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
     std::shared_ptr<MediaCore> mediaCore;
     std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation;
+    std::shared_ptr<HidReceiverProvider> unifiedReceiverProvider;
     axent::ControlOperationPtr keyFrameOperation;
     std::string sessionId;
     CastSourceCoordinator* coordinator = nullptr;
@@ -3349,8 +3433,9 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
                    hotplugReconnectEpoch_ != hotplugEventEpoch_) {
             RequestHotplugReconnectLocked("device-arrival");
         }
+        unifiedReceiverProvider = std::move(unifiedReceiverProvider_);
         if (LeaseAcquired(lease_)) {
-            sessionId = lease_.session_id;
+            if (!unifiedReceiverProvider) sessionId = lease_.session_id;
             const std::string ownerKey = leaseInventoryKey_;
             deviceInventory_.RecordEvent(
                 leaseInventoryKey_, DeviceDiagnosticEvent::SessionRelease,
@@ -3427,6 +3512,9 @@ void EmbeddedAxentSource::CleanupHotplugDisconnect(std::string reason)
     StopMediaThread(statsThread);
     if (handoffThread.joinable()) {
         handoffThread.join();
+    }
+    if (unifiedReceiverProvider) {
+        unifiedReceiverProvider->Stop();
     }
     if (!sessionId.empty()) {
         host_.release_session(sessionId, reason);
@@ -4185,6 +4273,40 @@ void EmbeddedAxentSource::MediaLoop()
             PumpHotplugMessages();
         }
         HandlePendingMediaLifecycleActions();
+        std::shared_ptr<HidReceiverProvider> unifiedReceiverProvider;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            unifiedReceiverProvider = unifiedReceiverProvider_;
+        }
+        if (unifiedReceiverProvider) {
+            unifiedReceiverProvider->DrainRetentionRequests();
+            const auto providerSnapshot = unifiedReceiverProvider->Snapshot();
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (unifiedReceiverProvider_ == unifiedReceiverProvider) {
+                const auto current = std::find_if(
+                    providerSnapshot.projections.begin(),
+                    providerSnapshot.projections.end(), [&](const auto& projection) {
+                        return projection.axentSessionId == lease_.session_id;
+                    });
+                if (current == providerSnapshot.projections.end()) {
+                    const auto selected = std::find_if(
+                        providerSnapshot.projections.begin(),
+                        providerSnapshot.projections.end(), [&](const auto& projection) {
+                            return projection.inventoryKey == deviceInventory_.selected_key();
+                        });
+                    const auto active = selected != providerSnapshot.projections.end()
+                        ? selected : providerSnapshot.projections.begin();
+                    if (active == providerSnapshot.projections.end()) {
+                        lease_ = {};
+                        leaseInventoryKey_.clear();
+                    } else {
+                        lease_ = {true, active->axentSessionId, active->deviceId,
+                                  kClientId, true, "", axent::ControlStatus::Ok};
+                        leaseInventoryKey_ = active->inventoryKey;
+                    }
+                }
+            }
+        }
         WaitAtMediaPayloadDrainBarrierForTest();
         DrainPendingMediaPayloads();
         DrainPendingStatusNotification();
@@ -4251,10 +4373,12 @@ void EmbeddedAxentSource::MediaLoop()
         {
             std::lock_guard<std::mutex> lock(mutex_);
             hotplugWaiting = hotplugWaitingForArrival_ || hotplugReconnectRequested_;
-            if (stopping_ || (!mediaConsumer_ && !mediaSubscription_ && !hotplugWaiting)) {
+            if (stopping_ || (!mediaConsumer_ && !mediaSubscription_ &&
+                              !unifiedReceiverProvider_ && !hotplugWaiting)) {
                 break;
             }
-            subscriptionActive = mediaSubscription_ != nullptr;
+            subscriptionActive = unifiedReceiverProvider_ != nullptr ||
+                mediaSubscription_ != nullptr;
             consumer = mediaConsumer_.get();
         }
 
@@ -4400,6 +4524,52 @@ bool EmbeddedAxentSource::StartMediaPathLocked(
         mediaConsumer_.reset();
         failureReason = "media-core-start-failed";
         return false;
+    }
+
+    if (unifiedPresentation_) {
+        HidReceiverProviderOptions providerOptions;
+        providerOptions.defaultAudioSampleRate =
+            options.audioSampleRate == 0 ? 48'000 : options.audioSampleRate;
+        providerOptions.defaultAudioChannels =
+            options.audioChannels == 0 ? 1 : options.audioChannels;
+        providerOptions.authorizePayload = [this](const AxentMediaPayload& payload) {
+            return AuthorizeMediaPayload(payload);
+        };
+        auto provider = std::make_shared<HidReceiverProvider>(
+            host_, unifiedPresentation_, providerOptions);
+        const auto requests = CaptureUnifiedReceiverRequests(deviceInventory_, kClientId);
+        const bool allOpened = provider->Reconcile(requests, lease_);
+        const auto providerSnapshot = provider->Snapshot();
+        if (providerSnapshot.activeProjectionCount == 0) {
+            provider->Stop();
+            unifiedPresentation_->Stop();
+            unifiedPresentation_.reset();
+            failureReason = "unified-receiver-provider-unavailable";
+            return false;
+        }
+        unifiedReceiverProvider_ = std::move(provider);
+        for (const auto& projection : providerSnapshot.projections) {
+            deviceInventory_.ProjectLeaseState(
+                projection.inventoryKey, projection.axentSessionId,
+                true, false, true, 0);
+        }
+        const auto selectedProjection = std::find_if(
+            providerSnapshot.projections.begin(), providerSnapshot.projections.end(),
+            [&](const auto& projection) {
+                return projection.inventoryKey == deviceInventory_.selected_key();
+            });
+        const auto compatibilityProjection =
+            selectedProjection != providerSnapshot.projections.end()
+            ? selectedProjection : providerSnapshot.projections.begin();
+        lease_ = {true, compatibilityProjection->axentSessionId,
+                  compatibilityProjection->deviceId, kClientId, true, "",
+                  axent::ControlStatus::Ok};
+        leaseInventoryKey_ = compatibilityProjection->inventoryKey;
+        if (!allOpened) {
+            LogUtf8("Embedded Axent Unified receiver collection started with partial device availability",
+                    Log::LogLevel::Warn);
+        }
+        return true;
     }
 
     axent::MediaSubscriptionOptions subscriptionOptions;
@@ -4572,19 +4742,6 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
         unifiedOptions.audioBufferCapacity = 16;
         unifiedOptions.audioByteCapacity = 2U * 1024U * 1024U;
         if (!unified->Start(unifiedOptions)) {
-            return false;
-        }
-        const nearcast::presentation::ReceiverBinding receiverBinding{
-            "hid",
-            "embedded-axent",
-            lease_.session_id,
-            handoffEpoch_,
-            leaseInventoryKey_.empty() ? lease_.device_id : leaseInventoryKey_,
-        };
-        const nearcast::presentation::ReceiverFence receiverFence{
-            handoffEpoch_, 1, handoffEpoch_};
-        if (!unified->OpenReceiverSession(receiverBinding, receiverFence)) {
-            unified->Stop();
             return false;
         }
         unifiedPresentation_ = std::move(unified);

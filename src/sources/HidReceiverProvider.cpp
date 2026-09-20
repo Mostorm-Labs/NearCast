@@ -1,0 +1,471 @@
+#include "sources/HidReceiverProvider.h"
+
+#include "sources/AxentMediaBridge.h"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <utility>
+
+namespace nearcast::sources {
+namespace {
+
+using nearcast::media::EncodedMediaDescriptor;
+using nearcast::media::EncodedMediaKind;
+using nearcast::media::EncodedStreamKey;
+using nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime;
+using nearcast::presentation::ReceiverBinding;
+using nearcast::presentation::ReceiverFence;
+using nearcast::presentation::RetentionAction;
+using nearcast::presentation::SessionKey;
+
+const char* codecName(axent::MediaCodec codec)
+{
+    switch (codec) {
+    case axent::MediaCodec::H264: return "h264";
+    case axent::MediaCodec::H265: return "h265";
+    case axent::MediaCodec::Aac: return "aac";
+    case axent::MediaCodec::Pcm: return "pcm";
+    case axent::MediaCodec::Opaque: return "opaque";
+    case axent::MediaCodec::Unknown:
+    default: return "";
+    }
+}
+
+EncodedMediaKind mediaKind(axent::MediaKind kind)
+{
+    return kind == axent::MediaKind::Audio
+        ? EncodedMediaKind::Audio
+        : EncodedMediaKind::Video;
+}
+
+EncodedStreamKey streamKey(const axent::StreamKey& key)
+{
+    return {key.session_id, key.stream_id, key.generation};
+}
+
+EncodedMediaDescriptor descriptorFor(
+    const axent::MediaStreamDescriptor& source,
+    const HidReceiverProviderOptions& options)
+{
+    EncodedMediaDescriptor result;
+    result.key = streamKey(source.key);
+    result.deviceId = source.device_id;
+    result.kind = mediaKind(source.kind);
+    result.codec = codecName(source.codec);
+    result.source = source.source.empty()
+        ? (result.kind == EncodedMediaKind::Audio
+            ? "wireless_cast_audio" : "wireless_cast_video")
+        : source.source;
+    result.transportFormat = source.transport_format;
+    result.alignment = source.alignment;
+    result.streamProfile = source.stream_profile.empty()
+        ? (result.kind == EncodedMediaKind::Audio ? "media.audio" : "media.video")
+        : source.stream_profile;
+    result.cursorUnit = source.cursor_unit.empty() ? "timestampUs" : source.cursor_unit;
+    result.sampleRate = source.sample_rate;
+    result.channels = source.channels;
+    result.width = source.width;
+    result.height = source.height;
+    result.frameRate = source.frame_rate;
+    result.reorderDepth = source.reorder_depth;
+    if (result.kind == EncodedMediaKind::Audio) {
+        if (result.sampleRate == 0) result.sampleRate = options.defaultAudioSampleRate;
+        if (result.channels == 0) result.channels = options.defaultAudioChannels;
+    }
+    return result;
+}
+
+bool sameSession(const SessionKey& lhs, const SessionKey& rhs)
+{
+    return lhs.id == rhs.id && lhs.generation == rhs.generation;
+}
+
+} // namespace
+
+struct HidReceiverProvider::Impl {
+    struct Projection;
+
+    struct ProjectionSink final : axent::IMediaStreamSink {
+        explicit ProjectionSink(std::weak_ptr<Projection> projection)
+            : projection_(std::move(projection))
+        {
+        }
+
+        void on_media_stream_event(axent::MediaStreamEvent event) override;
+        void on_media_stream_frame(axent::MediaFrame frame) override;
+        void on_media_delivery_event(axent::MediaDeliveryEvent) override {}
+
+        std::weak_ptr<Projection> projection_;
+    };
+
+    struct Projection : std::enable_shared_from_this<Projection> {
+        enum class ItemKind { StreamEvent, Frame };
+        struct Item {
+            ItemKind kind = ItemKind::StreamEvent;
+            axent::MediaStreamEvent event;
+            axent::MediaFrame frame;
+            std::size_t bytes = 0;
+        };
+
+        axent::AxentHost& host;
+        std::shared_ptr<HidConcurrentPresentationRuntime> runtime;
+        HidReceiverProviderOptions options;
+        HidReceiverProjectionRequest request;
+        axent::SessionLease lease;
+        SessionKey session;
+        ReceiverFence fence;
+        AxentMediaBridge bridge;
+        axent::MediaStreamSubscriptionPtr subscription;
+        std::shared_ptr<ProjectionSink> sink;
+        mutable std::mutex mutex;
+        std::condition_variable wake;
+        std::deque<Item> pending;
+        std::size_t pendingEvents = 0;
+        std::size_t pendingFrames = 0;
+        std::size_t pendingBytes = 0;
+        std::uint64_t droppedLifecycleEvents = 0;
+        bool stopping = false;
+        std::thread worker;
+
+        Projection(axent::AxentHost& hostValue,
+                   std::shared_ptr<HidConcurrentPresentationRuntime> runtimeValue,
+                   HidReceiverProviderOptions optionsValue,
+                   HidReceiverProjectionRequest requestValue)
+            : host(hostValue),
+              runtime(std::move(runtimeValue)),
+              options(optionsValue),
+              request(std::move(requestValue))
+        {
+        }
+
+        bool Start(std::uint64_t generation,
+                   std::optional<axent::SessionLease> adoptedLease)
+        {
+            lease = adoptedLease.has_value()
+                ? std::move(*adoptedLease)
+                : host.acquire_session(request.acquire);
+            if (!lease.acquired || lease.session_id.empty()) return false;
+
+            const ReceiverBinding binding{
+                "hid", "embedded-axent", lease.session_id, generation,
+                request.inventoryKey.empty() ? lease.device_id : request.inventoryKey};
+            fence = ReceiverFence{generation, 1, generation};
+            const auto opened = runtime->OpenReceiverSession(binding, fence);
+            if (!opened) {
+                host.release_session(lease.session_id, "presentation-session-open-failed");
+                lease = {};
+                return false;
+            }
+            session = *opened;
+
+            sink = std::make_shared<ProjectionSink>(weak_from_this());
+            axent::MediaSubscriptionOptions subscriptionOptions;
+            subscriptionOptions.delivery_mode = axent::MediaDeliveryMode::LatestDecodable;
+            subscriptionOptions.dispatch = axent::MediaSubscriptionDispatch::Direct;
+            subscriptionOptions.max_frames = options.maxPendingFrames;
+            subscriptionOptions.max_bytes = options.maxPendingBytes;
+            subscription = host.subscribe_media_stream(
+                lease.session_id, sink, subscriptionOptions);
+            if (!subscription) {
+                runtime->CloseReceiverSession(session, fence);
+                host.release_session(lease.session_id, "media-stream-subscription-failed");
+                lease = {};
+                return false;
+            }
+            worker = std::thread([self = shared_from_this()] { self->Run(); });
+            return true;
+        }
+
+        void Enqueue(axent::MediaStreamEvent event)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (stopping) return;
+            if (options.maxPendingEvents == 0) {
+                ++droppedLifecycleEvents;
+                return;
+            }
+            while (pendingEvents >= options.maxPendingEvents) {
+                const auto eventItem = std::find_if(
+                    pending.begin(), pending.end(), [](const Item& item) {
+                        return item.kind == ItemKind::StreamEvent;
+                    });
+                if (eventItem == pending.end()) break;
+                pending.erase(eventItem);
+                --pendingEvents;
+                ++droppedLifecycleEvents;
+            }
+            pending.push_back(Item{ItemKind::StreamEvent, std::move(event), {}, 0});
+            ++pendingEvents;
+            wake.notify_one();
+        }
+
+        void Enqueue(axent::MediaFrame frame)
+        {
+            const auto bytes = frame.payload.size();
+            std::lock_guard<std::mutex> lock(mutex);
+            if (stopping || bytes > options.maxPendingBytes) return;
+            while ((pendingFrames >= options.maxPendingFrames ||
+                    pendingBytes + bytes > options.maxPendingBytes) &&
+                   !pending.empty()) {
+                const auto frameItem = std::find_if(
+                    pending.begin(), pending.end(), [](const Item& item) {
+                        return item.kind == ItemKind::Frame;
+                    });
+                if (frameItem == pending.end()) return;
+                --pendingFrames;
+                pendingBytes -= frameItem->bytes;
+                pending.erase(frameItem);
+            }
+            pending.push_back(Item{ItemKind::Frame, {}, std::move(frame), bytes});
+            ++pendingFrames;
+            pendingBytes += bytes;
+            wake.notify_one();
+        }
+
+        void Run()
+        {
+            for (;;) {
+                Item item;
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    wake.wait(lock, [this] { return stopping || !pending.empty(); });
+                    if (stopping && pending.empty()) return;
+                    item = std::move(pending.front());
+                    pending.pop_front();
+                    if (item.kind == ItemKind::Frame) {
+                        --pendingFrames;
+                        pendingBytes -= item.bytes;
+                    } else {
+                        --pendingEvents;
+                    }
+                }
+                if (item.kind == ItemKind::StreamEvent) {
+                    const auto kind = mediaKind(item.event.descriptor.kind);
+                    if (item.event.kind == axent::MediaStreamEventKind::Opened) {
+                        runtime->OpenStream(
+                            session, fence, descriptorFor(item.event.descriptor, options));
+                    } else {
+                        runtime->CloseStream(
+                            session, fence, kind, streamKey(item.event.descriptor.key));
+                    }
+                    continue;
+                }
+                if (item.frame.session_id != lease.session_id) continue;
+                const auto payload = bridge.Convert(item.frame);
+                if (!payload) continue;
+                if (options.authorizePayload && !options.authorizePayload(*payload)) {
+                    continue;
+                }
+                runtime->Submit(
+                    session, fence, payload->kind, payload->stream,
+                    static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch()).count()),
+                    0);
+            }
+        }
+
+        void Stop(std::string reason)
+        {
+            auto oldSubscription = std::move(subscription);
+            if (oldSubscription) oldSubscription->cancel();
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                stopping = true;
+                pending.clear();
+                pendingEvents = 0;
+                pendingFrames = 0;
+                pendingBytes = 0;
+            }
+            wake.notify_all();
+            if (worker.joinable()) worker.join();
+            if (!session.id.empty()) runtime->CloseReceiverSession(session, fence);
+            if (lease.acquired && !lease.session_id.empty()) {
+                host.release_session(lease.session_id, reason);
+            }
+            sink.reset();
+            lease = {};
+            session = {};
+        }
+
+        HidReceiverProjectionSnapshot Snapshot() const
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            return {request.inventoryKey, lease.device_id, lease.session_id, session, fence,
+                    droppedLifecycleEvents};
+        }
+    };
+
+    axent::AxentHost& host;
+    std::shared_ptr<HidConcurrentPresentationRuntime> runtime;
+    HidReceiverProviderOptions options;
+    mutable std::mutex operationMutex;
+    mutable std::mutex mutex;
+    std::map<std::string, std::shared_ptr<Projection>> projections;
+    std::map<std::string, std::uint64_t> generations;
+    bool stopped = false;
+
+    Impl(axent::AxentHost& hostValue,
+         std::shared_ptr<HidConcurrentPresentationRuntime> runtimeValue,
+         HidReceiverProviderOptions optionsValue)
+        : host(hostValue), runtime(std::move(runtimeValue)), options(optionsValue)
+    {
+    }
+
+    std::shared_ptr<Projection> RemoveExact(const SessionKey& session)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found = std::find_if(
+            projections.begin(), projections.end(), [&](const auto& entry) {
+                return sameSession(entry.second->session, session);
+            });
+        if (found == projections.end()) return {};
+        auto result = std::move(found->second);
+        projections.erase(found);
+        return result;
+    }
+};
+
+void HidReceiverProvider::Impl::ProjectionSink::on_media_stream_event(
+    axent::MediaStreamEvent event)
+{
+    if (auto projection = projection_.lock()) projection->Enqueue(std::move(event));
+}
+
+void HidReceiverProvider::Impl::ProjectionSink::on_media_stream_frame(
+    axent::MediaFrame frame)
+{
+    if (auto projection = projection_.lock()) projection->Enqueue(std::move(frame));
+}
+
+HidReceiverProvider::HidReceiverProvider(
+    axent::AxentHost& host,
+    std::shared_ptr<HidConcurrentPresentationRuntime> runtime,
+    HidReceiverProviderOptions options)
+    : impl_(std::make_unique<Impl>(host, std::move(runtime), options))
+{
+}
+
+HidReceiverProvider::~HidReceiverProvider()
+{
+    Stop();
+}
+
+bool HidReceiverProvider::Reconcile(
+    const std::vector<HidReceiverProjectionRequest>& requests,
+    std::optional<axent::SessionLease> adoptedLease)
+{
+    std::lock_guard<std::mutex> operationLock(impl_->operationMutex);
+    std::map<std::string, HidReceiverProjectionRequest> desired;
+    for (const auto& request : requests) {
+        if (request.inventoryKey.empty() || request.acquire.device_id.empty() ||
+            !request.acquire.media || !desired.emplace(request.inventoryKey, request).second) {
+            return false;
+        }
+    }
+
+    std::vector<std::shared_ptr<Impl::Projection>> removed;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->stopped || !impl_->runtime) return false;
+        for (auto current = impl_->projections.begin(); current != impl_->projections.end();) {
+            const auto wanted = desired.find(current->first);
+            if (wanted == desired.end() ||
+                wanted->second.acquire.device_id != current->second->lease.device_id) {
+                removed.push_back(std::move(current->second));
+                current = impl_->projections.erase(current);
+            } else {
+                desired.erase(wanted);
+                ++current;
+            }
+        }
+    }
+    for (auto& projection : removed) projection->Stop("receiver-reconcile-remove");
+
+    bool complete = true;
+    for (auto& entry : desired) {
+        std::uint64_t generation = 0;
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            auto& stored = impl_->generations[entry.first];
+            const auto requested = entry.second.receiverGeneration == 0
+                ? std::uint64_t{1} : entry.second.receiverGeneration;
+            stored = std::max(stored + 1, requested);
+            generation = stored;
+        }
+        auto projection = std::make_shared<Impl::Projection>(
+            impl_->host, impl_->runtime, impl_->options, entry.second);
+        std::optional<axent::SessionLease> projectionLease;
+        if (adoptedLease.has_value() &&
+            adoptedLease->device_id == entry.second.acquire.device_id) {
+            projectionLease = std::move(adoptedLease);
+            adoptedLease.reset();
+        }
+        if (!projection->Start(generation, std::move(projectionLease))) {
+            complete = false;
+            continue;
+        }
+        bool inserted = false;
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (!impl_->stopped) {
+                inserted = impl_->projections.emplace(entry.first, projection).second;
+            }
+        }
+        if (!inserted) {
+            projection->Stop("receiver-reconcile-race");
+            complete = false;
+        }
+    }
+    return complete;
+}
+
+void HidReceiverProvider::DrainRetentionRequests()
+{
+    std::lock_guard<std::mutex> operationLock(impl_->operationMutex);
+    const auto requests = impl_->runtime
+        ? impl_->runtime->TakeRetentionRequests()
+        : std::vector<nearcast::presentation::RetentionRequest>{};
+    for (const auto& request : requests) {
+        if (request.action != RetentionAction::Disconnect) continue;
+        auto projection = impl_->RemoveExact(request.session);
+        if (projection) projection->Stop("presentation-retention-disconnect");
+    }
+}
+
+void HidReceiverProvider::Stop()
+{
+    std::lock_guard<std::mutex> operationLock(impl_->operationMutex);
+    std::vector<std::shared_ptr<Impl::Projection>> projections;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->stopped) return;
+        impl_->stopped = true;
+        for (auto& entry : impl_->projections) {
+            projections.push_back(std::move(entry.second));
+        }
+        impl_->projections.clear();
+    }
+    for (auto& projection : projections) projection->Stop("receiver-provider-stop");
+}
+
+HidReceiverProviderSnapshot HidReceiverProvider::Snapshot() const
+{
+    HidReceiverProviderSnapshot result;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    result.activeProjectionCount = impl_->projections.size();
+    result.projections.reserve(impl_->projections.size());
+    for (const auto& entry : impl_->projections) {
+        auto projection = entry.second->Snapshot();
+        result.droppedLifecycleEvents += projection.droppedLifecycleEvents;
+        result.projections.push_back(std::move(projection));
+    }
+    return result;
+}
+
+} // namespace nearcast::sources

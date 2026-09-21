@@ -1,6 +1,7 @@
 #pragma once
 
 #include "media/EncodedMedia.h"
+#include "presentation/GridLayoutEngine.h"
 #include "presentation/PresentationTypes.h"
 
 #include <cstddef>
@@ -194,6 +195,30 @@ struct BranchSnapshot
     std::uint64_t lastPipelinePtsNs = 0;
     std::size_t queuedBuffers = 0;
     std::size_t queuedBytes = 0;
+    std::uint64_t serviceCount = 0;
+    std::uint64_t wouldBlockCount = 0;
+    bool visible = false;
+    bool audible = false;
+    std::optional<nearcast::presentation::SlotGeometry> geometry;
+};
+
+struct VideoBranchLayout
+{
+    PresentationBranchHandle handle;
+    std::uint64_t slotBindingGeneration = 0;
+    nearcast::presentation::SlotGeometry geometry;
+};
+
+struct VideoLayoutCommandResult
+{
+    bool applied = false;
+    std::vector<PresentationBranchHandle> handles;
+};
+
+struct AudioBranchParticipation
+{
+    PresentationBranchHandle handle;
+    bool audible = false;
 };
 
 struct ProductPipelineSnapshot
@@ -205,6 +230,8 @@ struct ProductPipelineSnapshot
     std::uint64_t baseTimeNs = 0;
     std::uint64_t pipelineEpoch = 0;
     std::uint64_t outputProgress = 0;
+    std::size_t branchCount = 0;
+    std::size_t activeBranchCount = 0;
     bool wholePipelineEosEmitted = false;
     FailureScope lastFailureScope = FailureScope::None;
     std::uint64_t graphThreadToken = 0;

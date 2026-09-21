@@ -2,8 +2,10 @@
 
 #include "presentation/PipelineTimeAdapter.h"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cmath>
 #include <deque>
 #include <functional>
 #include <future>
@@ -105,6 +107,11 @@ struct ProductPresentationPipeline::Impl
         std::deque<IngressSample> ingress;
         std::size_t queuedBytes = 0;
         std::uint64_t lastPipelinePtsNs = 0;
+        std::uint64_t serviceCount = 0;
+        std::uint64_t wouldBlockCount = 0;
+        bool visible = false;
+        bool audible = false;
+        std::optional<nearcast::presentation::SlotGeometry> geometry;
         std::atomic<bool> readyMutationPending{false};
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
         Impl* owner = nullptr;
@@ -637,17 +644,32 @@ struct ProductPresentationPipeline::Impl
                 });
                 if (feederStop)
                     return;
+                std::shared_ptr<BranchData> wrapped;
                 for (auto& entry : branches) {
                     auto& candidate = *entry.second;
-                    if (!candidate.ingress.empty() &&
-                        (candidate.state == BranchLifecycleState::Priming ||
-                         candidate.state == BranchLifecycleState::Active)) {
-                        branch = entry.second;
-                        sample = std::move(candidate.ingress.front());
-                        candidate.ingress.pop_front();
-                        candidate.queuedBytes -= sample.payload.size();
-                        break;
+                    if (candidate.ingress.empty() ||
+                        (candidate.state != BranchLifecycleState::Priming &&
+                         candidate.state != BranchLifecycleState::Active)) {
+                        continue;
                     }
+                    if (entry.first > lastServicedBranchId &&
+                        (!branch || entry.first < branch->handle.opaqueId)) {
+                        branch = entry.second;
+                    }
+                    if (!wrapped || entry.first < wrapped->handle.opaqueId) {
+                        wrapped = entry.second;
+                    }
+                }
+                if (!branch) {
+                    branch = wrapped;
+                }
+                if (branch) {
+                    auto& candidate = *branch;
+                    sample = std::move(candidate.ingress.front());
+                    candidate.ingress.pop_front();
+                    candidate.queuedBytes -= sample.payload.size();
+                    ++candidate.serviceCount;
+                    lastServicedBranchId = candidate.handle.opaqueId;
                 }
                 if (!branch || !HandleCurrentLocked(branch->handle))
                     continue;
@@ -713,6 +735,7 @@ struct ProductPresentationPipeline::Impl
     std::size_t bufferCapacity = 1;
     std::size_t byteCapacity = 1;
     std::uint64_t nextBranchId = 0;
+    std::uint64_t lastServicedBranchId = 0;
     std::uint64_t mutationSequence = 0;
     std::atomic<std::uint64_t> outputProgress{0};
     ProductPipelineSnapshot snapshot;
@@ -894,6 +917,122 @@ std::future<bool> ProductPresentationPipeline::Activate(const PresentationBranch
     });
 }
 
+std::future<VideoLayoutCommandResult> ProductPresentationPipeline::ApplyVideoLayout(
+    const std::vector<VideoBranchLayout>& layout,
+    const std::vector<PresentationBranchHandle>& withdrawing)
+{
+    return impl_->graph.Invoke([this, layout, withdrawing]() {
+        VideoLayoutCommandResult result;
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->kind != nearcast::presentation::MediaKind::Video) {
+            return result;
+        }
+        for (const auto& binding : layout) {
+            if (!impl_->HandleCurrentLocked(binding.handle) ||
+                binding.slotBindingGeneration == 0 ||
+                binding.geometry.width <= 0.0 || binding.geometry.height <= 0.0) {
+                return result;
+            }
+            const auto& branch = *impl_->branches.at(binding.handle.opaqueId);
+            if (branch.state != BranchLifecycleState::Ready &&
+                branch.state != BranchLifecycleState::Active) {
+                return result;
+            }
+        }
+        for (const auto& handle : withdrawing) {
+            if (!impl_->HandleCurrentLocked(handle)) {
+                return result;
+            }
+        }
+
+        for (const auto& handle : withdrawing) {
+            auto& victim = *impl_->branches.at(handle.opaqueId);
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+            g_object_set(victim.mixerPad, "alpha", 0.0, nullptr);
+#endif
+            victim.visible = false;
+            victim.geometry.reset();
+        }
+        result.handles.reserve(layout.size());
+        for (const auto& binding : layout) {
+            auto& branch = *impl_->branches.at(binding.handle.opaqueId);
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+            g_object_set(branch.mixerPad,
+                         "xpos", static_cast<gint>(std::lround(binding.geometry.x)),
+                         "ypos", static_cast<gint>(std::lround(binding.geometry.y)),
+                         "width", static_cast<gint>(std::lround(binding.geometry.width)),
+                         "height", static_cast<gint>(std::lround(binding.geometry.height)),
+                         "alpha", 1.0, nullptr);
+            if (branch.state == BranchLifecycleState::Ready) {
+                GstPad* binSrc = gst_element_get_static_pad(branch.bin, "src");
+                if (binSrc != nullptr && branch.boundaryProbeId != 0) {
+                    gst_pad_remove_probe(binSrc, branch.boundaryProbeId);
+                    branch.boundaryProbeId = 0;
+                }
+                if (binSrc != nullptr) {
+                    gst_object_unref(binSrc);
+                }
+            }
+#endif
+            branch.handle.slotBindingGeneration = binding.slotBindingGeneration;
+            branch.geometry = binding.geometry;
+            branch.visible = true;
+            if (branch.state == BranchLifecycleState::Ready) {
+                branch.state = BranchLifecycleState::Active;
+                impl_->RecordLocked(&branch, branch.state, true);
+            }
+            result.handles.push_back(branch.handle);
+        }
+        impl_->feederWake.notify_all();
+        result.applied = true;
+        return result;
+    });
+}
+
+std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
+    const std::vector<AudioBranchParticipation>& participation)
+{
+    return impl_->graph.Invoke([this, participation]() {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->kind != nearcast::presentation::MediaKind::Audio) {
+            return false;
+        }
+        for (const auto& item : participation) {
+            if (!impl_->HandleCurrentLocked(item.handle)) {
+                return false;
+            }
+            const auto& branch = *impl_->branches.at(item.handle.opaqueId);
+            if (branch.state != BranchLifecycleState::Ready &&
+                branch.state != BranchLifecycleState::Active) {
+                return false;
+            }
+        }
+        for (const auto& item : participation) {
+            auto& branch = *impl_->branches.at(item.handle.opaqueId);
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+            g_object_set(branch.mixerPad, "volume", item.audible ? 1.0 : 0.0, nullptr);
+            if (branch.state == BranchLifecycleState::Ready) {
+                GstPad* binSrc = gst_element_get_static_pad(branch.bin, "src");
+                if (binSrc != nullptr && branch.boundaryProbeId != 0) {
+                    gst_pad_remove_probe(binSrc, branch.boundaryProbeId);
+                    branch.boundaryProbeId = 0;
+                }
+                if (binSrc != nullptr) {
+                    gst_object_unref(binSrc);
+                }
+            }
+#endif
+            branch.audible = item.audible;
+            if (branch.state == BranchLifecycleState::Ready) {
+                branch.state = BranchLifecycleState::Active;
+                impl_->RecordLocked(&branch, branch.state, true);
+            }
+        }
+        impl_->feederWake.notify_all();
+        return true;
+    });
+}
+
 std::future<bool> ProductPresentationPipeline::Detach(const PresentationBranchHandle& handle)
 {
     return impl_->graph.Invoke([this, handle]() {
@@ -935,6 +1074,7 @@ IngressSubmitResult ProductPresentationPipeline::Submit(const PresentationBranch
     if (branch.ingress.size() >= impl_->bufferCapacity ||
         sample.payload.size() >
             impl_->byteCapacity - std::min(impl_->byteCapacity, branch.queuedBytes)) {
+        ++branch.wouldBlockCount;
         return {IngressSubmitStatus::WouldBlock, "bounded-ingress-full"};
     }
     branch.queuedBytes += sample.payload.size();
@@ -951,7 +1091,8 @@ ProductPresentationPipeline::Branch(const PresentationBranchHandle& handle) cons
         return std::nullopt;
     const auto& branch = *impl_->branches.at(handle.opaqueId);
     return BranchSnapshot{branch.state, branch.lastPipelinePtsNs, branch.ingress.size(),
-                          branch.queuedBytes};
+                          branch.queuedBytes, branch.serviceCount, branch.wouldBlockCount,
+                          branch.visible, branch.audible, branch.geometry};
 }
 
 ProductPipelineSnapshot ProductPresentationPipeline::Snapshot() const
@@ -959,6 +1100,11 @@ ProductPipelineSnapshot ProductPresentationPipeline::Snapshot() const
     std::lock_guard<std::mutex> lock(impl_->mutex);
     auto result = impl_->snapshot;
     result.outputProgress = impl_->outputProgress.load(std::memory_order_relaxed);
+    result.branchCount = impl_->branches.size();
+    result.activeBranchCount = static_cast<std::size_t>(std::count_if(
+        impl_->branches.begin(), impl_->branches.end(), [](const auto& entry) {
+            return entry.second->state == BranchLifecycleState::Active;
+        }));
     return result;
 }
 

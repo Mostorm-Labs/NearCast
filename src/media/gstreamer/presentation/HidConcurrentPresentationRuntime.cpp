@@ -4,7 +4,10 @@
 #include "media/gstreamer/presentation/PresentationClockDomainWinGst.h"
 #include "media/gstreamer/presentation/PresentationWinGstCapabilities.h"
 #include "media/gstreamer/presentation/VideoPresentationPipeline.h"
+#include "presentation/AudioMixPolicy.h"
+#include "presentation/GridLayoutEngine.h"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <limits>
@@ -63,6 +66,9 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     nearcast::presentation::HidCapacityOneSessionCoordinator coordinator;
     std::map<std::pair<std::string, std::uint64_t>, std::unique_ptr<SessionState>> sessions;
     std::vector<nearcast::presentation::RetentionRequest> retention;
+    std::vector<nearcast::presentation::SlotGeometry> slotGeometry;
+    std::optional<SessionKey> audioFocus;
+    std::vector<SessionKey> audibleSessions;
     std::uint64_t submittedVideo = 0;
     std::uint64_t submittedAudio = 0;
     std::uint64_t rejected = 0;
@@ -111,6 +117,58 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         wake.notify_one();
     }
 
+    void ApplyAudioPolicyLocked(const std::vector<SessionKey>& presented)
+    {
+        if (!audio) {
+            return;
+        }
+        std::vector<nearcast::presentation::AudioSessionState> audioStates;
+        for (const auto& session : presented) {
+            const auto* state = Find(session);
+            if (!state || !state->audioHandle) {
+                continue;
+            }
+            const auto branch = audio->Branch(*state->audioHandle);
+            const bool ready = branch &&
+                (branch->state == BranchLifecycleState::Ready ||
+                 branch->state == BranchLifecycleState::Active);
+            audioStates.push_back(
+                nearcast::presentation::AudioSessionState{session, true, ready, true});
+        }
+        const auto focusUsable = audioFocus && std::any_of(
+            audioStates.begin(), audioStates.end(), [this](const auto& state) {
+                return state.session == *audioFocus && state.ready;
+            });
+        if (!focusUsable) {
+            const auto firstReady = std::find_if(
+                audioStates.begin(), audioStates.end(),
+                [](const auto& state) { return state.ready; });
+            audioFocus = firstReady == audioStates.end()
+                ? std::optional<SessionKey>{}
+                : std::optional<SessionKey>{firstReady->session};
+        }
+        const auto effective = nearcast::presentation::AudioMixPolicy::Evaluate(
+            nearcast::presentation::AudioPolicy::SingleFocus, audioStates, audioFocus,
+            nearcast::presentation::AudioPlatformCapability{1});
+        std::vector<AudioBranchParticipation> participation;
+        for (const auto& state : audioStates) {
+            if (!state.ready) {
+                continue;
+            }
+            const auto* runtimeState = Find(state.session);
+            const bool audible = std::find(
+                effective.audibleSessions.begin(), effective.audibleSessions.end(),
+                state.session) != effective.audibleSessions.end();
+            participation.push_back(
+                AudioBranchParticipation{*runtimeState->audioHandle, audible});
+        }
+        if (participation.empty()) {
+            audibleSessions.clear();
+        } else if (audio->ApplyParticipation(participation).get()) {
+            audibleSessions = effective.audibleSessions;
+        }
+    }
+
     bool ProcessPresentationLocked()
     {
         if (!started) {
@@ -146,21 +204,68 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         }
 
         const auto displaced = coordinator.DrainMediaReady();
-        const auto presented = coordinator.PresentedSession();
-        if (presented) {
-            if (auto* candidate = Find(*presented)) {
-                if (candidate->videoHandle && video) {
-                    const auto branch = video->Branch(*candidate->videoHandle);
-                    if (branch && branch->state == BranchLifecycleState::Ready)
-                        video->Activate(*candidate->videoHandle);
+        const auto presented = coordinator.PresentedSessions();
+        const auto slots = coordinator.Slots();
+        if (presented.empty()) {
+            slotGeometry.clear();
+        }
+
+        if (video && !presented.empty()) {
+            std::vector<nearcast::presentation::SlotId> activeSlots;
+            for (const auto& slot : slots) {
+                if (slot.occupant) {
+                    activeSlots.push_back(slot.slotId);
                 }
-                if (candidate->audioHandle && audio) {
-                    const auto branch = audio->Branch(*candidate->audioHandle);
-                    if (branch && branch->state == BranchLifecycleState::Ready)
-                        audio->Activate(*candidate->audioHandle);
+            }
+            const auto layout = nearcast::presentation::GridLayoutEngine::Layout(
+                activeSlots,
+                nearcast::presentation::SurfaceExtent{
+                    static_cast<double>(options.presentationSurfaceWidth),
+                    static_cast<double>(options.presentationSurfaceHeight)});
+            if (layout) {
+                std::vector<VideoBranchLayout> bindings;
+                for (const auto& geometry : *layout) {
+                    const auto slot = std::find_if(
+                        slots.begin(), slots.end(), [&geometry](const auto& candidate) {
+                            return candidate.slotId == geometry.slotId;
+                        });
+                    if (slot == slots.end() || !slot->occupant) {
+                        continue;
+                    }
+                    auto* state = Find(*slot->occupant);
+                    if (!state || !state->videoHandle) {
+                        continue;
+                    }
+                    const auto branch = video->Branch(*state->videoHandle);
+                    if (!branch || (branch->state != BranchLifecycleState::Ready &&
+                                    branch->state != BranchLifecycleState::Active)) {
+                        continue;
+                    }
+                    bindings.push_back(VideoBranchLayout{
+                        *state->videoHandle, slot->bindingGeneration, geometry});
+                }
+                std::vector<PresentationBranchHandle> withdrawing;
+                for (const auto& request : displaced) {
+                    if (const auto* victim = Find(request.session);
+                        victim && victim->videoHandle) {
+                        withdrawing.push_back(*victim->videoHandle);
+                    }
+                }
+                if (bindings.size() == presented.size()) {
+                    const auto applied = video->ApplyLayout(bindings, withdrawing).get();
+                    if (applied.applied && applied.handles.size() == bindings.size()) {
+                        for (std::size_t index = 0; index < bindings.size(); ++index) {
+                            if (auto* state = Find(bindings[index].handle.session)) {
+                                state->videoHandle = applied.handles[index];
+                            }
+                        }
+                        slotGeometry = *layout;
+                    }
                 }
             }
         }
+
+        ApplyAudioPolicyLocked(presented);
         for (const auto& request : displaced) {
             if (auto* victim = Find(request.session)) {
                 Detach(*victim, EncodedMediaKind::Video, false);
@@ -279,6 +384,9 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         }
         sessions.clear();
         retention.clear();
+        slotGeometry.clear();
+        audioFocus.reset();
+        audibleSessions.clear();
         if (audio) audio->Stop();
         if (video) video->Stop();
         if (clock) clock->Stop();
@@ -304,7 +412,9 @@ bool HidConcurrentPresentationRuntime::Start(
 {
     Stop();
     std::lock_guard<std::mutex> lock(runtime_->mutex);
-    if (!options.enableVideo && !options.enableAudio) {
+    if ((!options.enableVideo && !options.enableAudio) ||
+        options.presentationCapacity < 1 || options.presentationCapacity > 2 ||
+        options.presentationSurfaceWidth == 0 || options.presentationSurfaceHeight == 0) {
         return false;
     }
     const auto capabilities = ProbeUnifiedPresentationCapabilities();
@@ -340,7 +450,7 @@ bool HidConcurrentPresentationRuntime::Start(
         }
     }
     runtime_->coordinator = nearcast::presentation::HidCapacityOneSessionCoordinator(
-        1,
+        options.presentationCapacity,
         options.videoBufferCapacity,
         options.videoByteCapacity);
     runtime_->submittedVideo = 0;
@@ -425,6 +535,7 @@ bool HidConcurrentPresentationRuntime::CloseReceiverSession(
     const bool closed = runtime_->coordinator.CloseSession(session, receiverFence);
     if (closed) {
         runtime_->sessions.erase(std::make_pair(session.id, session.generation));
+        runtime_->RequestPresentationPoll();
     }
     return videoDetached && audioDetached && closed;
 }
@@ -452,7 +563,11 @@ bool HidConcurrentPresentationRuntime::QuiesceReceiverSession(
     }
     state->lastVideoTargetNs = 0;
     state->lastAudioTargetNs = 0;
-    return runtime_->coordinator.QuiescePresentation(session, receiverFence);
+    const bool quiesced = runtime_->coordinator.QuiescePresentation(session, receiverFence);
+    if (quiesced) {
+        runtime_->RequestPresentationPoll();
+    }
+    return quiesced;
 }
 
 bool HidConcurrentPresentationRuntime::OpenStream(
@@ -685,6 +800,26 @@ void HidConcurrentPresentationRuntime::PollPresentation()
     runtime_->ProcessPresentationLocked();
 }
 
+bool HidConcurrentPresentationRuntime::SetAudioFocus(const SessionKey& session)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    const auto presented = runtime_->coordinator.PresentedSessions();
+    const auto* state = runtime_->Find(session);
+    if (!runtime_->started || !state || !state->audioHandle ||
+        std::find(presented.begin(), presented.end(), session) == presented.end()) {
+        return false;
+    }
+    const auto branch = runtime_->audio ? runtime_->audio->Branch(*state->audioHandle)
+                                       : std::optional<BranchSnapshot>{};
+    if (!branch || (branch->state != BranchLifecycleState::Ready &&
+                    branch->state != BranchLifecycleState::Active)) {
+        return false;
+    }
+    runtime_->audioFocus = session;
+    runtime_->ApplyAudioPolicyLocked(presented);
+    return true;
+}
+
 std::vector<nearcast::presentation::RetentionRequest>
 HidConcurrentPresentationRuntime::TakeRetentionRequests()
 {
@@ -700,7 +835,13 @@ HidConcurrentPresentationSnapshot HidConcurrentPresentationRuntime::Snapshot() c
     HidConcurrentPresentationSnapshot result;
     result.started = runtime_->started;
     result.sessionCount = runtime_->sessions.size();
+    result.presentationCapacity = runtime_->options.presentationCapacity;
     result.presentedSession = runtime_->coordinator.PresentedSession();
+    result.presentedSessions = runtime_->coordinator.PresentedSessions();
+    result.slots = runtime_->coordinator.Slots();
+    result.slotGeometry = runtime_->slotGeometry;
+    result.audioFocus = runtime_->audioFocus;
+    result.audibleSessions = runtime_->audibleSessions;
     if (runtime_->video) result.videoPipeline = runtime_->video->Snapshot();
     if (runtime_->audio) result.audioPipeline = runtime_->audio->Snapshot();
     result.submittedVideo = runtime_->submittedVideo;

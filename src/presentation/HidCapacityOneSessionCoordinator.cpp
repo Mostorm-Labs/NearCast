@@ -368,9 +368,26 @@ HidCapacityOneSessionCoordinator::PresentedSession() const
     return slots_.Slots().front().occupant;
 }
 
+std::vector<SessionKey>
+HidCapacityOneSessionCoordinator::PresentedSessions() const
+{
+    std::vector<SessionKey> presented;
+    for (const auto& slot : slots_.Slots()) {
+        if (slot.occupant) {
+            presented.push_back(*slot.occupant);
+        }
+    }
+    return presented;
+}
+
 PresentationSlot HidCapacityOneSessionCoordinator::Slot() const
 {
     return slots_.Slots().empty() ? PresentationSlot{} : slots_.Slots().front();
+}
+
+std::vector<PresentationSlot> HidCapacityOneSessionCoordinator::Slots() const
+{
+    return slots_.Slots();
 }
 
 const std::vector<PresentationControlEvent>&

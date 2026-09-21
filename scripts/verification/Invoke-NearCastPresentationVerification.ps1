@@ -80,7 +80,20 @@ function Get-CimValue {
     }
 }
 
-if ($Scenario -notin @('W0', 'W1', 'Capacity1Concurrent')) {
+function Get-EventPropertyValue {
+    param(
+        [Parameter(Mandatory = $true)][object]$Event,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    $property = $Event.PSObject.Properties[$Name]
+    if ($null -eq $property) {
+        return $null
+    }
+    return $property.Value
+}
+
+if ($Scenario -notin @('W0', 'W1', 'Capacity1Concurrent', 'W2')) {
     Write-Host "scenario-not-implemented: $Scenario"
     exit 3
 }
@@ -118,7 +131,85 @@ $synthetic = -not [string]::IsNullOrWhiteSpace($SyntheticFixture)
 $events = [System.Collections.Generic.List[object]]::new()
 
 if ($synthetic) {
-    if ($Scenario -eq 'Capacity1Concurrent') {
+    if ($Scenario -eq 'W2') {
+        $w2Specs = @(
+            @{ type = 'ReceiverSessionOpened'; session = 'session-a'; inputs = 3; presented = 0 },
+            @{ type = 'ReceiverSessionOpened'; session = 'session-b'; inputs = 3; presented = 0 },
+            @{ type = 'ReceiverSessionOpened'; session = 'session-c'; inputs = 3; presented = 0 },
+            @{ type = 'SlotBindingCommit'; session = 'session-a'; inputs = 3; presented = 1; slot = 0; binding = 1; layout = 1; x = 0; width = 1280 },
+            @{ type = 'SlotGeometryApplied'; session = 'session-a'; inputs = 3; presented = 1; slot = 0; binding = 1; layout = 1; x = 0; width = 1280 },
+            @{ type = 'SlotBindingCommit'; session = 'session-b'; inputs = 3; presented = 2; slot = 1; binding = 1; layout = 2; x = 640; width = 640 },
+            @{ type = 'SlotGeometryApplied'; session = 'session-a'; inputs = 3; presented = 2; slot = 0; binding = 1; layout = 2; x = 0; width = 640 },
+            @{ type = 'SlotGeometryApplied'; session = 'session-b'; inputs = 3; presented = 2; slot = 1; binding = 1; layout = 2; x = 640; width = 640 },
+            @{ type = 'AudioParticipationChanged'; session = 'session-a'; inputs = 3; presented = 2; audible = $true; focus = 'session-a' },
+            @{ type = 'AudioParticipationChanged'; session = 'session-b'; inputs = 3; presented = 2; audible = $false; focus = 'session-a' },
+            @{ type = 'BranchService'; session = 'session-a'; inputs = 3; presented = 2; service = 1 },
+            @{ type = 'BranchWouldBlock'; session = 'session-b'; inputs = 3; presented = 2; skipped = 1 },
+            @{ type = 'BranchService'; session = 'session-a'; inputs = 3; presented = 2; service = 2 },
+            @{ type = 'CandidateBranchesBuilding'; session = 'session-c'; victim = 'session-a'; inputs = 3; presented = 2; slot = 0; binding = 1 },
+            @{ type = 'CandidateTimingReady'; session = 'session-c'; victim = 'session-a'; inputs = 3; presented = 2; slot = 0; binding = 1 },
+            @{ type = 'CandidateMediaReady'; session = 'session-c'; victim = 'session-a'; inputs = 3; presented = 2; slot = 0; binding = 1 },
+            @{ type = 'CandidateAccepted'; session = 'session-c'; victim = 'session-a'; inputs = 3; presented = 2; slot = 0; binding = 1 },
+            @{ type = 'CutoverArmed'; session = 'session-c'; victim = 'session-a'; inputs = 3; presented = 2; slot = 0; binding = 1 },
+            @{ type = 'SlotBindingCommit'; session = 'session-c'; victim = 'session-a'; inputs = 3; presented = 2; slot = 0; binding = 2; layout = 3; x = 0; width = 640 },
+            @{ type = 'SlotGeometryApplied'; session = 'session-c'; inputs = 3; presented = 2; slot = 0; binding = 2; layout = 3; x = 0; width = 640 },
+            @{ type = 'SlotGeometryApplied'; session = 'session-b'; inputs = 3; presented = 2; slot = 1; binding = 1; layout = 3; x = 640; width = 640 },
+            @{ type = 'VictimQuiescing'; session = 'session-c'; victim = 'session-a'; inputs = 3; presented = 2; slot = 0; binding = 2 },
+            @{ type = 'VictimBranchesRemoved'; session = 'session-c'; victim = 'session-a'; inputs = 3; presented = 2; slot = 0; binding = 2 },
+            @{ type = 'VictimRetentionAction'; session = 'session-c'; victim = 'session-a'; inputs = 3; presented = 2; slot = 0; binding = 2 },
+            @{ type = 'AudioParticipationChanged'; session = 'session-b'; inputs = 3; presented = 2; audible = $true; focus = 'session-b' },
+            @{ type = 'AudioParticipationChanged'; session = 'session-c'; inputs = 3; presented = 2; audible = $false; focus = 'session-b' }
+        )
+        for ($index = 0; $index -lt $w2Specs.Count; $index++) {
+            $spec = $w2Specs[$index]
+            $events.Add([ordered]@{
+                schema = 'nearcast.presentation.event/v1'
+                version = 1
+                type = [string]$spec.type
+                runId = $runId
+                synthetic = $true
+                promotional = $false
+                monotonicObservationUs = [long](1000000 + ($index * 1000))
+                eventOrder = [long]($index + 1)
+                sourceEpoch = 1
+                sessionId = [string]$spec.session
+                candidateSessionId = [string]$spec.session
+                victimSessionId = if ($spec.ContainsKey('victim')) { $spec.victim } else { $null }
+                generation = 1
+                configuredPresentationCapacity = 2
+                inputSessionCount = [int]$spec.inputs
+                presentedSessionCount = [int]$spec.presented
+                slotId = if ($spec.ContainsKey('slot')) { [int]$spec.slot } else { $null }
+                slotBindingGeneration = if ($spec.ContainsKey('binding')) { [long]$spec.binding } else { $null }
+                layoutRevision = if ($spec.ContainsKey('layout')) { [long]$spec.layout } else { $null }
+                geometryX = if ($spec.ContainsKey('x')) { [double]$spec.x } else { $null }
+                geometryY = if ($spec.ContainsKey('x')) { 0.0 } else { $null }
+                geometryWidth = if ($spec.ContainsKey('width')) { [double]$spec.width } else { $null }
+                geometryHeight = if ($spec.ContainsKey('width')) { 720.0 } else { $null }
+                audioFocusSessionId = if ($spec.ContainsKey('focus')) { $spec.focus } else { $null }
+                audible = if ($spec.ContainsKey('audible')) { [bool]$spec.audible } else { $null }
+                serviceCount = if ($spec.ContainsKey('service')) { [long]$spec.service } else { $null }
+                skippedFullCount = if ($spec.ContainsKey('skipped')) { [long]$spec.skipped } else { $null }
+                videoPipelineId = 'video-shared-1'
+                audioPipelineId = 'audio-shared-1'
+                videoPipelineEpoch = 1
+                audioPipelineEpoch = 1
+                videoBranchCount = 3
+                activeVideoBranchCount = [int]$spec.presented
+                audioBranchCount = 3
+                activeAudioBranchCount = [int]$spec.presented
+                wholePipelineEosEmitted = $false
+                sourceToPresentUs = 20000
+                inRecoveryWindow = $false
+                gstreamerVersion = 'GStreamer synthetic-w2-fixture'
+                pipelineGpuAdapter = 'Synthetic D3D11 Media GPU'
+                pipelineGpuAdapterLuid = 4242
+                gpuMemoryBudgetBytes = 4294967296
+                videoMemoryDomain = 'D3D11Memory'
+                compositorFactory = 'd3d11compositor'
+            })
+        }
+    } elseif ($Scenario -eq 'Capacity1Concurrent') {
         $capacitySpecs = @(
             @('ReceiverSessionOpened', 'session-a', $null, 2, 0, 0),
             @('ReceiverSessionOpened', 'session-b', $null, 2, 0, 0),
@@ -222,10 +313,14 @@ if ($synthetic) {
         $stderrPath = Join-Path $runDirectory 'nearcast.stderr.log'
         $previousEvidencePath = [Environment]::GetEnvironmentVariable('NEARCAST_PRESENTATION_EVIDENCE_EVENTS', 'Process')
         $previousPresentationProfile = [Environment]::GetEnvironmentVariable('NEARCAST_HID_PRESENTATION_PROFILE', 'Process')
+        $previousPresentationCapacity = [Environment]::GetEnvironmentVariable('NEARCAST_HID_PRESENTATION_CAPACITY', 'Process')
         try {
             [Environment]::SetEnvironmentVariable('NEARCAST_PRESENTATION_EVIDENCE_EVENTS', $eventsPath, 'Process')
-            if ($Scenario -eq 'W1') {
+            if ($Scenario -in @('W1', 'W2')) {
                 [Environment]::SetEnvironmentVariable('NEARCAST_HID_PRESENTATION_PROFILE', 'unified', 'Process')
+            }
+            if ($Scenario -eq 'W2') {
+                [Environment]::SetEnvironmentVariable('NEARCAST_HID_PRESENTATION_CAPACITY', '2', 'Process')
             }
             $process = Start-Process -FilePath $resolvedExePath -ArgumentList $SourceArguments -PassThru `
                 -RedirectStandardOutput $logPath -RedirectStandardError $stderrPath
@@ -240,6 +335,7 @@ if ($synthetic) {
         } finally {
             [Environment]::SetEnvironmentVariable('NEARCAST_PRESENTATION_EVIDENCE_EVENTS', $previousEvidencePath, 'Process')
             [Environment]::SetEnvironmentVariable('NEARCAST_HID_PRESENTATION_PROFILE', $previousPresentationProfile, 'Process')
+            [Environment]::SetEnvironmentVariable('NEARCAST_HID_PRESENTATION_CAPACITY', $previousPresentationCapacity, 'Process')
             if (-not (Test-Path -LiteralPath $eventsPath)) {
                 Write-Utf8File -Path $eventsPath -Content ''
             }
@@ -348,6 +444,26 @@ if ($Scenario -eq 'Capacity1Concurrent') {
         maximumPresentedSessions = if ($presentedCounts.Count -gt 0) { ($presentedCounts | Measure-Object -Maximum).Maximum } else { 0 }
         slotCommitCount = @($canonicalEvents | Where-Object { $_.type -eq 'SlotBindingCommit' }).Count
     }
+} elseif ($Scenario -eq 'W2') {
+    $presentedCounts = @($canonicalEvents | Where-Object {
+        $null -ne $_.PSObject.Properties['presentedSessionCount']
+    } | ForEach-Object { [int]$_.presentedSessionCount })
+    $inputCounts = @($canonicalEvents | Where-Object {
+        $null -ne $_.PSObject.Properties['inputSessionCount']
+    } | ForEach-Object { [int]$_.inputSessionCount })
+    $metrics['w2'] = [ordered]@{
+        configuredPresentationCapacity = 2
+        maximumInputSessions = if ($inputCounts.Count -gt 0) { ($inputCounts | Measure-Object -Maximum).Maximum } else { 0 }
+        maximumPresentedSessions = if ($presentedCounts.Count -gt 0) { ($presentedCounts | Measure-Object -Maximum).Maximum } else { 0 }
+        committedSlotCount = @($canonicalEvents | Where-Object { $_.type -eq 'SlotBindingCommit' }).Count
+        geometryEventCount = @($canonicalEvents | Where-Object { $_.type -eq 'SlotGeometryApplied' }).Count
+        videoPipelineCount = @($canonicalEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'videoPipelineId' } | Where-Object { $_ } | Sort-Object -Unique).Count
+        audioPipelineCount = @($canonicalEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'audioPipelineId' } | Where-Object { $_ } | Sort-Object -Unique).Count
+        maximumActiveVideoBranches = ($canonicalEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'activeVideoBranchCount' } | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum
+        maximumActiveAudioBranches = ($canonicalEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'activeAudioBranchCount' } | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum
+        wouldBlockObservationCount = @($canonicalEvents | Where-Object { $_.type -eq 'BranchWouldBlock' }).Count
+        serviceObservationCount = @($canonicalEvents | Where-Object { $_.type -eq 'BranchService' }).Count
+    }
 }
 
 $checks = [System.Collections.Generic.List[object]]::new()
@@ -404,6 +520,83 @@ if ($Scenario -eq 'Capacity1Concurrent') {
         result = if ($orderedReplacement) { 'PASS' } else { 'FAIL' }
         detail = if ($orderedReplacement) { 'build < timing < MediaReady < admission < arm < commit < activate < quiesce < detach < retention' } else { 'required replacement order was not reconstructable' }
     })
+} elseif ($Scenario -eq 'W2') {
+    $eventTypes = @($canonicalEvents | ForEach-Object { [string]$_.type })
+    $requiredTypes = @('SlotBindingCommit', 'SlotGeometryApplied', 'AudioParticipationChanged', 'BranchService', 'BranchWouldBlock', 'CandidateMediaReady', 'CutoverArmed', 'VictimBranchesRemoved', 'VictimRetentionAction')
+    $missingTypes = @($requiredTypes | Where-Object { $eventTypes -notcontains $_ })
+    $checks.Add([pscustomobject]@{
+        id = 'w2-structured-evidence-surface'
+        required = $true
+        result = if ($missingTypes.Count -eq 0) { 'PASS' } else { 'FAIL' }
+        detail = if ($missingTypes.Count -eq 0) { 'slot/layout/audio/isolation/cutover observations present' } else { 'missing=' + ($missingTypes -join ',') }
+    })
+    $checks.Add([pscustomobject]@{
+        id = 'two-presented-one-shared-pipeline-pair'
+        required = $true
+        result = if ([int]$metrics.w2.maximumPresentedSessions -eq 2 -and
+            [int]$metrics.w2.videoPipelineCount -eq 1 -and
+            [int]$metrics.w2.audioPipelineCount -eq 1 -and
+            [int]$metrics.w2.maximumActiveVideoBranches -eq 2 -and
+            [int]$metrics.w2.maximumActiveAudioBranches -eq 2) { 'PASS' } else { 'FAIL' }
+        detail = "maximumPresentedSessions=$($metrics.w2.maximumPresentedSessions) videoPipelines=$($metrics.w2.videoPipelineCount) audioPipelines=$($metrics.w2.audioPipelineCount) activeVideoBranches=$($metrics.w2.maximumActiveVideoBranches) activeAudioBranches=$($metrics.w2.maximumActiveAudioBranches)"
+    })
+    $layoutTwo = @($canonicalEvents | Where-Object { $_.type -eq 'SlotGeometryApplied' -and (Get-EventPropertyValue -Event $_ -Name 'layoutRevision') -eq 2 })
+    $layoutThree = @($canonicalEvents | Where-Object { $_.type -eq 'SlotGeometryApplied' -and (Get-EventPropertyValue -Event $_ -Name 'layoutRevision') -eq 3 })
+    $bBefore = @($layoutTwo | Where-Object { $_.sessionId -eq 'session-b' -and (Get-EventPropertyValue -Event $_ -Name 'slotId') -eq 1 })
+    $bAfter = @($layoutThree | Where-Object { $_.sessionId -eq 'session-b' -and (Get-EventPropertyValue -Event $_ -Name 'slotId') -eq 1 })
+    $cAfter = @($layoutThree | Where-Object { $_.sessionId -eq 'session-c' -and (Get-EventPropertyValue -Event $_ -Name 'slotId') -eq 0 })
+    $stableReplacement = $bBefore.Count -eq 1 -and $bAfter.Count -eq 1 -and $cAfter.Count -eq 1 -and
+        (Get-EventPropertyValue -Event $bBefore[0] -Name 'slotBindingGeneration') -eq (Get-EventPropertyValue -Event $bAfter[0] -Name 'slotBindingGeneration') -and
+        (Get-EventPropertyValue -Event $bBefore[0] -Name 'geometryX') -eq (Get-EventPropertyValue -Event $bAfter[0] -Name 'geometryX') -and
+        (Get-EventPropertyValue -Event $bBefore[0] -Name 'geometryWidth') -eq (Get-EventPropertyValue -Event $bAfter[0] -Name 'geometryWidth') -and
+        (Get-EventPropertyValue -Event $cAfter[0] -Name 'slotBindingGeneration') -eq 2
+    $checks.Add([pscustomobject]@{
+        id = 'stable-layout-exact-victim-slot-reuse'
+        required = $true
+        result = if ($stableReplacement) { 'PASS' } else { 'FAIL' }
+        detail = if ($stableReplacement) { 'C reused slot 0 while B retained slot 1 geometry/binding' } else { 'replacement geometry or binding was not reconstructable' }
+    })
+    $audioGroups = @($canonicalEvents | Where-Object { $_.type -eq 'AudioParticipationChanged' } | Group-Object { Get-EventPropertyValue -Event $_ -Name 'audioFocusSessionId' })
+    $singleFocus = $audioGroups.Count -ge 1
+    foreach ($group in $audioGroups) {
+        $audible = @($group.Group | Where-Object { (Get-EventPropertyValue -Event $_ -Name 'audible') -eq $true })
+        if ($audible.Count -gt 1 -or ($audible.Count -eq 1 -and $audible[0].sessionId -ne $group.Name)) {
+            $singleFocus = $false
+        }
+    }
+    $checks.Add([pscustomobject]@{
+        id = 'single-focus-audio-only'
+        required = $true
+        result = if ($singleFocus) { 'PASS' } else { 'FAIL' }
+        detail = if ($singleFocus) { 'every focus revision has at most one matching audible session' } else { 'audio participation violates SingleFocus' }
+    })
+    $wouldBlock = @($canonicalEvents | Where-Object { $_.type -eq 'BranchWouldBlock' } | Select-Object -First 1)
+    $healthyAfter = @(if ($wouldBlock.Count -eq 1) {
+        $wouldBlockOrder = Get-EventPropertyValue -Event $wouldBlock[0] -Name 'eventOrder'
+        $canonicalEvents | Where-Object {
+            $_.type -eq 'BranchService' -and $_.sessionId -eq 'session-a' -and
+                $null -ne $wouldBlockOrder -and
+                (Get-EventPropertyValue -Event $_ -Name 'eventOrder') -gt $wouldBlockOrder
+        }
+    })
+    $pipelineEpochs = @($canonicalEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'videoPipelineEpoch' } | Where-Object { $null -ne $_ } | ForEach-Object { [long]$_ } | Sort-Object -Unique)
+    $wholeEos = @($canonicalEvents | Where-Object { (Get-EventPropertyValue -Event $_ -Name 'wholePipelineEosEmitted') -eq $true })
+    $checks.Add([pscustomobject]@{
+        id = 'branch-isolation-bounded-fair-service'
+        required = $true
+        result = if ($wouldBlock.Count -eq 1 -and $healthyAfter.Count -ge 1 -and $pipelineEpochs.Count -eq 1 -and $wholeEos.Count -eq 0) { 'PASS' } else { 'FAIL' }
+        detail = "wouldBlock=$($wouldBlock.Count) healthyServiceAfter=$($healthyAfter.Count) videoPipelineEpochs=$($pipelineEpochs.Count) wholePipelineEos=$($wholeEos.Count)"
+    })
+    $pathEvents = @($canonicalEvents | Where-Object {
+        (Get-EventPropertyValue -Event $_ -Name 'compositorFactory') -eq 'd3d11compositor' -and
+            (Get-EventPropertyValue -Event $_ -Name 'videoMemoryDomain') -eq 'D3D11Memory'
+    })
+    $checks.Add([pscustomobject]@{
+        id = 'w2-d3d11-path-identity'
+        required = $true
+        result = if ($pathEvents.Count -eq $canonicalEvents.Count -and $null -ne $adapterLuid -and $null -ne $dxgiBudgetBytes) { 'PASS' } else { 'FAIL' }
+        detail = "qualifiedPathEvents=$($pathEvents.Count) totalEvents=$($canonicalEvents.Count)"
+    })
 }
 $sourceToPresentResult = if ($latencySamples.Count -eq 0) {
     'BLOCKED_ENVIRONMENT'
@@ -448,13 +641,17 @@ $manifest = [ordered]@{
     displayResolution = $null
     displayRefreshHz = $null
     powerMode = $null
-    executionProfile = if ($Scenario -eq 'W1') { 'UnifiedPresentation' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'UnifiedPresentationCapacity1Concurrent' } else { 'Legacy-HID-split' }
-    configuredPresentationCapacity = 1
+    executionProfile = if ($Scenario -eq 'W1') { 'UnifiedPresentation' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'UnifiedPresentationCapacity1Concurrent' } elseif ($Scenario -eq 'W2') { 'UnifiedPresentationCapacity2' } else { 'Legacy-HID-split' }
+    configuredPresentationCapacity = if ($Scenario -eq 'W2') { 2 } else { 1 }
     configuredAudioPolicy = 'SingleFocus'
-    inputSessionCount = if ($Scenario -eq 'Capacity1Concurrent') { [int]$metrics.capacityOne.maximumInputSessions } elseif ($parsedEvents.Count -gt 0) { 1 } else { 0 }
-    presentedSessionCount = if ($Scenario -eq 'Capacity1Concurrent') { [int]$metrics.capacityOne.maximumPresentedSessions } elseif ($parsedEvents.Count -gt 0) { 1 } else { 0 }
+    inputSessionCount = if ($Scenario -eq 'Capacity1Concurrent') { [int]$metrics.capacityOne.maximumInputSessions } elseif ($Scenario -eq 'W2') { [int]$metrics.w2.maximumInputSessions } elseif ($parsedEvents.Count -gt 0) { 1 } else { 0 }
+    presentedSessionCount = if ($Scenario -eq 'Capacity1Concurrent') { [int]$metrics.capacityOne.maximumPresentedSessions } elseif ($Scenario -eq 'W2') { [int]$metrics.w2.maximumPresentedSessions } elseif ($parsedEvents.Count -gt 0) { 1 } else { 0 }
     codecResolutionFps = @()
     outputMode = 'single-window'
+    videoCompositor = if ($Scenario -eq 'W2') { 'd3d11compositor' } else { $null }
+    videoMemoryDomain = if ($Scenario -eq 'W2') { 'D3D11Memory' } else { $null }
+    maximumActiveVideoBranches = if ($Scenario -eq 'W2') { [int]$metrics.w2.maximumActiveVideoBranches } else { $null }
+    maximumActiveAudioBranches = if ($Scenario -eq 'W2') { [int]$metrics.w2.maximumActiveAudioBranches } else { $null }
     warmupDurationSeconds = $WarmupDurationSeconds
     measurementDurationSeconds = $MeasurementDurationSeconds
     fixtureOrPhysicalDeviceIdentity = if ($synthetic) { $SyntheticFixture } else { 'runtime-capture' }
@@ -464,7 +661,7 @@ $manifest = [ordered]@{
 $gate = [ordered]@{
     schema = 'nearcast.presentation.gate/v1'
     version = 1
-    gateName = if ($Scenario -eq 'W1') { 'NC-MSP-03-W1-EvidenceSurface' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'NC-MSP-04-Capacity1Concurrent-EvidenceSurface' } else { 'NC-MSP-00-W0-CaptureCapability' }
+    gateName = if ($Scenario -eq 'W1') { 'NC-MSP-03-W1-EvidenceSurface' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'NC-MSP-04-Capacity1Concurrent-EvidenceSurface' } elseif ($Scenario -eq 'W2') { 'NC-MSP-05-W2-EvidenceSurface' } else { 'NC-MSP-00-W0-CaptureCapability' }
     result = $gateCalculation.result
     promotional = $false
     blockingChecks = @($gateCalculation.blockingChecks)

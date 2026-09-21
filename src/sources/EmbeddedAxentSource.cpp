@@ -82,6 +82,18 @@ ConfiguredPresentationExecutionProfile()
         value == nullptr ? std::string_view{} : std::string_view(value));
 }
 
+std::optional<std::uint32_t> ConfiguredUnifiedPresentationCapacity()
+{
+    const char* value = std::getenv("NEARCAST_HID_PRESENTATION_CAPACITY");
+    if (value == nullptr || *value == '\0' || std::string_view(value) == "1") {
+        return 1;
+    }
+    if (std::string_view(value) == "2") {
+        return 2;
+    }
+    return std::nullopt;
+}
+
 std::wstring Widen(std::string_view value)
 {
     if (value.empty()) {
@@ -4763,6 +4775,13 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
         unifiedOptions.enableVideo = options.enableVideo;
         unifiedOptions.enableAudio = options.enableAudio;
         unifiedOptions.presentationLeadMs = options.gstreamerPlayoutDelayMs;
+        const auto configuredCapacity = ConfiguredUnifiedPresentationCapacity();
+        if (!configuredCapacity) {
+            LogUtf8("Embedded Axent rejected unknown NEARCAST_HID_PRESENTATION_CAPACITY",
+                Log::LogLevel::Error);
+            return false;
+        }
+        unifiedOptions.presentationCapacity = *configuredCapacity;
         unifiedOptions.videoBufferCapacity = 4;
         unifiedOptions.videoByteCapacity = 8U * 1024U * 1024U;
         unifiedOptions.audioBufferCapacity = 16;
@@ -4773,7 +4792,8 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
         unifiedPresentation_ = std::move(unified);
         rendererWaitingForVideoStream_ = false;
         LogUtf8("Embedded Axent presentation profile=UnifiedPresentation "
-                "receiverCollection=enabled capacity=1");
+                "receiverCollection=enabled capacity=" +
+                std::to_string(unifiedOptions.presentationCapacity));
         return true;
     }
 

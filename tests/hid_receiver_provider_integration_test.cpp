@@ -74,15 +74,90 @@ bool waitUntil(const std::function<bool()>& predicate,
     return predicate();
 }
 
-std::shared_ptr<HidConcurrentPresentationRuntime> startRuntime(bool enableAudio = false)
+std::shared_ptr<HidConcurrentPresentationRuntime> startRuntime(
+    bool enableAudio = false, std::uint32_t presentationCapacity = 1)
 {
     auto runtime = std::make_shared<HidConcurrentPresentationRuntime>();
     HidUnifiedPresentationOptions options;
     options.outputMode = PresentationOutputMode::SyntheticTest;
     options.enableVideo = true;
     options.enableAudio = enableAudio;
+    options.presentationCapacity = presentationCapacity;
     assert(runtime->Start(options));
     return runtime;
+}
+
+void publishReadyVideo(axent::AxentHost& host,
+                       const std::string& sessionId,
+                       std::uint32_t streamId,
+                       std::uint64_t timestampUs);
+std::string sessionFor(const HidReceiverProvider& provider,
+                       const std::string& inventoryKey);
+
+void testCapacityTwoProviderProjectionsAndFifoVictimRetention()
+{
+    axent::AxentHost host;
+    assert(host.start());
+    host.upsert_device(device("device-a", "endpoint/a"));
+    host.upsert_device(device("device-b", "endpoint/b"));
+    host.upsert_device(device("device-c", "endpoint/c"));
+
+    auto runtime = startRuntime(false, 2);
+    HidReceiverProvider provider(host, runtime);
+    assert(provider.Reconcile({request("endpoint/a", "device-a"),
+                               request("endpoint/b", "device-b"),
+                               request("endpoint/c", "device-c")}));
+    assert(waitUntil([&] {
+        return provider.Snapshot().activeProjectionCount == 3 &&
+            runtime->Snapshot().sessionCount == 3;
+    }));
+    const auto sessionA = sessionFor(provider, "endpoint/a");
+    const auto sessionB = sessionFor(provider, "endpoint/b");
+    const auto sessionC = sessionFor(provider, "endpoint/c");
+    assert(!sessionA.empty() && !sessionB.empty() && !sessionC.empty());
+
+    publishReadyVideo(host, sessionA, 0x5101, 1000);
+    assert(waitUntil([&] {
+        const auto snapshot = runtime->Snapshot();
+        return snapshot.presentedSessions.size() == 1 &&
+            snapshot.presentedSessions[0].id == sessionA;
+    }));
+    publishReadyVideo(host, sessionB, 0x5201, 2000);
+    assert(waitUntil([&] {
+        const auto snapshot = runtime->Snapshot();
+        return snapshot.presentedSessions.size() == 2 &&
+            snapshot.presentedSessions[0].id == sessionA &&
+            snapshot.presentedSessions[1].id == sessionB;
+    }));
+    const auto before = runtime->Snapshot();
+
+    publishReadyVideo(host, sessionC, 0x5301, 3000);
+    assert(waitUntil([&] {
+        const auto snapshot = runtime->Snapshot();
+        return snapshot.presentedSessions.size() == 2 &&
+            snapshot.presentedSessions[0].id == sessionC &&
+            snapshot.presentedSessions[1].id == sessionB;
+    }));
+    const auto after = runtime->Snapshot();
+    assert(after.slots[0].slotId == before.slots[0].slotId &&
+        after.slots[0].occupant->id == sessionC &&
+        after.slots[1] == before.slots[1] &&
+        after.slotGeometry[1] == before.slotGeometry[1] &&
+        after.videoPipeline.pipelineId == before.videoPipeline.pipelineId &&
+        after.videoPipeline.pipelineEpoch == before.videoPipeline.pipelineEpoch);
+
+    provider.DrainRetentionRequests();
+    assert(waitUntil([&] {
+        const auto snapshot = provider.Snapshot();
+        return snapshot.activeProjectionCount == 2 &&
+            sessionFor(provider, "endpoint/a").empty() &&
+            sessionFor(provider, "endpoint/b") == sessionB &&
+            sessionFor(provider, "endpoint/c") == sessionC;
+    }));
+
+    provider.Stop();
+    runtime->Stop();
+    host.stop();
 }
 
 void publishReadyVideo(axent::AxentHost& host,
@@ -414,6 +489,7 @@ int wmain(int argc, wchar_t** argv)
             (L"nearcast-hid-provider-" + std::to_wstring(GetCurrentProcessId()) + L".bin")).wstring());
     }
     assert(nearcast::media::gstreamer::ConfigureGStreamerRuntime(config));
+    testCapacityTwoProviderProjectionsAndFifoVictimRetention();
     testTwoAxentProjectionsAndExactVictimRetention();
     testDelayedRetentionCannotReleaseReplacementProjection();
     testProductAdmissionGatePrecedesRuntimeSubmission();

@@ -235,6 +235,44 @@ void testPresentedSessionCanReprimeTrackWithoutRebindingSlot()
             "a presented session track replacement must re-prime without replacing its own slot");
 }
 
+void testCapacityTwoPreservesStableSlotsAndReusesFifoVictimSlot()
+{
+    HidCapacityOneSessionCoordinator coordinator(2, 2, 128);
+    const auto sessionA = openPriming(coordinator, "session-a");
+    const auto sessionB = openPriming(coordinator, "session-b");
+    const auto sessionC = openPriming(coordinator, "session-c");
+
+    makeReady(coordinator, sessionA, 1, 1'000);
+    require(coordinator.DrainMediaReady().empty(),
+            "the first capacity-two admission must not retain a victim");
+    makeReady(coordinator, sessionB, 1, 2'000);
+    require(coordinator.DrainMediaReady().empty(),
+            "the second capacity-two admission must fill the free slot");
+
+    const auto occupantsBefore = coordinator.PresentedSessions();
+    const auto slotsBefore = coordinator.Slots();
+    require(occupantsBefore.size() == 2 && occupantsBefore[0] == sessionA &&
+                occupantsBefore[1] == sessionB && slotsBefore.size() == 2 &&
+                slotsBefore[0].occupant == sessionA &&
+                slotsBefore[1].occupant == sessionB,
+            "capacity two must publish both committed occupants in stable slot order");
+    const auto aSlotId = slotsBefore[0].slotId;
+    const auto bSlotBefore = slotsBefore[1];
+
+    makeReady(coordinator, sessionC, 1, 3'000);
+    const auto retention = coordinator.DrainMediaReady();
+    const auto occupantsAfter = coordinator.PresentedSessions();
+    const auto slotsAfter = coordinator.Slots();
+    require(retention.size() == 1 && retention.front().session == sessionA &&
+                occupantsAfter.size() == 2 && occupantsAfter[0] == sessionC &&
+                occupantsAfter[1] == sessionB,
+            "the third ready session must evict the FIFO presentation victim only");
+    require(slotsAfter[0].slotId == aSlotId &&
+                slotsAfter[0].occupant == sessionC &&
+                slotsAfter[1] == bSlotBefore,
+            "replacement must reuse the exact victim slot without rebinding its peer");
+}
+
 } // namespace
 
 int main()
@@ -245,6 +283,7 @@ int main()
     testScopedFencesAndPerSessionBackpressure();
     testReceiverLocalCloseDoesNotInvalidatePeer();
     testPresentedSessionCanReprimeTrackWithoutRebindingSlot();
+    testCapacityTwoPreservesStableSlotsAndReusesFifoVictimSlot();
     std::cout << "Concurrent HID capacity-one tests passed\n";
     return 0;
 }

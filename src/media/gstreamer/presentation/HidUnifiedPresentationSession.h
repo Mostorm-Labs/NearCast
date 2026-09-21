@@ -108,6 +108,9 @@ struct HidUnifiedPresentationOptions
     bool enableVideo = true;
     bool enableAudio = true;
     std::uint32_t presentationLeadMs = 300;
+    std::uint32_t presentationCapacity = 1;
+    std::uint32_t presentationSurfaceWidth = 1280;
+    std::uint32_t presentationSurfaceHeight = 720;
     std::size_t videoBufferCapacity = 4;
     std::size_t videoByteCapacity = 8U * 1024U * 1024U;
     std::size_t audioBufferCapacity = 16;
@@ -157,7 +160,13 @@ struct HidConcurrentPresentationSnapshot
 {
     bool started = false;
     std::size_t sessionCount = 0;
+    std::uint32_t presentationCapacity = 1;
     std::optional<nearcast::presentation::SessionKey> presentedSession;
+    std::vector<nearcast::presentation::SessionKey> presentedSessions;
+    std::vector<nearcast::presentation::PresentationSlot> slots;
+    std::vector<nearcast::presentation::SlotGeometry> slotGeometry;
+    std::optional<nearcast::presentation::SessionKey> audioFocus;
+    std::vector<nearcast::presentation::SessionKey> audibleSessions;
     ProductPipelineSnapshot videoPipeline;
     ProductPipelineSnapshot audioPipeline;
     std::uint64_t submittedVideo = 0;
@@ -175,7 +184,7 @@ struct HidConcurrentSessionRuntimeSnapshot
     std::optional<BranchSnapshot> audioBranch;
 };
 
-// Capacity-one multi-session owner for the non-default Unified profile. All
+// Configured capacity-one/two multi-session owner for the non-default Unified profile. All
 // logical HID sessions have independent timing/track/branch state while this
 // runtime owns exactly one product video pipeline and one product audio
 // pipeline. Axent receiver resources remain below this boundary.
@@ -221,6 +230,7 @@ class HidConcurrentPresentationRuntime
         std::uint64_t arrivalNs = 0,
         std::uint64_t queueAgeMs = 0);
     void PollPresentation();
+    bool SetAudioFocus(const nearcast::presentation::SessionKey& session);
     std::vector<nearcast::presentation::RetentionRequest> TakeRetentionRequests();
     HidConcurrentPresentationSnapshot Snapshot() const;
     std::optional<HidConcurrentSessionRuntimeSnapshot> SessionSnapshot(

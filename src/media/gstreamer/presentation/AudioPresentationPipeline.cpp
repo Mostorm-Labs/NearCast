@@ -40,6 +40,11 @@ std::future<bool> AudioPresentationPipeline::Activate(const PresentationBranchHa
 {
     return impl_->pipeline.Activate(h);
 }
+std::future<bool> AudioPresentationPipeline::ApplyParticipation(
+    const std::vector<AudioBranchParticipation>& participation)
+{
+    return impl_->pipeline.ApplyAudioParticipation(participation);
+}
 std::future<bool> AudioPresentationPipeline::Detach(const PresentationBranchHandle& h)
 {
     return impl_->pipeline.Detach(h);

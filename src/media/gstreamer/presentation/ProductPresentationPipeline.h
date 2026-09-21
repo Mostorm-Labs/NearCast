@@ -25,6 +25,11 @@ class ProductPresentationPipeline
                          std::uint64_t slotBindingGeneration);
     std::future<bool> Prime(const PresentationBranchHandle& handle);
     std::future<bool> Activate(const PresentationBranchHandle& handle);
+    std::future<VideoLayoutCommandResult> ApplyVideoLayout(
+        const std::vector<VideoBranchLayout>& layout,
+        const std::vector<PresentationBranchHandle>& withdrawing = {});
+    std::future<bool> ApplyAudioParticipation(
+        const std::vector<AudioBranchParticipation>& participation);
     std::future<bool> Detach(const PresentationBranchHandle& handle);
     IngressSubmitResult Submit(const PresentationBranchHandle& handle, IngressSample sample);
     std::optional<BranchSnapshot> Branch(const PresentationBranchHandle& handle) const;

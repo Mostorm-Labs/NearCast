@@ -41,6 +41,12 @@ std::future<bool> VideoPresentationPipeline::Activate(const PresentationBranchHa
 {
     return impl_->pipeline.Activate(h);
 }
+std::future<VideoLayoutCommandResult> VideoPresentationPipeline::ApplyLayout(
+    const std::vector<VideoBranchLayout>& layout,
+    const std::vector<PresentationBranchHandle>& withdrawing)
+{
+    return impl_->pipeline.ApplyVideoLayout(layout, withdrawing);
+}
 std::future<bool> VideoPresentationPipeline::Detach(const PresentationBranchHandle& h)
 {
     return impl_->pipeline.Detach(h);

@@ -371,6 +371,43 @@ void verifyExecutionFoundation()
             "a full Session B branch must not block concurrent Session A video or "
             "audio progress");
 
+    const auto blockedVideoB = video.Branch(*videoB.handle);
+    const auto blockedAudioB = audio.Branch(*audioB.handle);
+    require(blockedVideoB && blockedAudioB &&
+                blockedVideoB->wouldBlockCount > 0 &&
+                blockedAudioB->wouldBlockCount > 0,
+            "per-branch snapshots must expose bounded backpressure observations");
+    const std::vector<VideoBranchLayout> twoBranchLayout{
+        {*videoA.handle, 7, nearcast::presentation::SlotGeometry{0, 0, 0, 640, 720}},
+        {*videoB.handle, 8, nearcast::presentation::SlotGeometry{1, 640, 0, 640, 720}},
+    };
+    const auto graphControlStart = std::chrono::steady_clock::now();
+    const auto appliedLayout = video.ApplyLayout(twoBranchLayout).get();
+    require(appliedLayout.applied && appliedLayout.handles.size() == 2 &&
+                audio.ApplyParticipation({
+                    AudioBranchParticipation{*audioA.handle, true},
+                    AudioBranchParticipation{*audioB.handle, false}}).get() &&
+                std::chrono::steady_clock::now() - graphControlStart <
+                    std::chrono::seconds(1),
+            "deep media ingress must not starve serialized layout/audio graph control");
+    videoA.handle = appliedLayout.handles[0];
+    videoB.handle = appliedLayout.handles[1];
+    require(waitUntil([&]() {
+                return video.Submit(
+                    *videoB.handle,
+                    videoSample(targetAt(clock.Snapshot(), 950'000'000ULL, 33'333'333ULL)))
+                    .status == IngressSubmitStatus::Submitted;
+            }),
+            "a newly active branch must receive bounded service after its full queue is skipped");
+    require(waitUntil([&]() {
+                const auto branchA = video.Branch(*videoA.handle);
+                const auto branchB = video.Branch(*videoB.handle);
+                return branchA && branchB && branchA->visible && branchB->visible &&
+                    branchB->serviceCount > blockedVideoB->serviceCount;
+            }) && audio.Branch(*audioA.handle)->audible &&
+                !audio.Branch(*audioB.handle)->audible,
+            "round-robin service must advance the newly active B branch while SingleFocus keeps B muted");
+
     auto staleVideoHandle = *videoA.handle;
     --staleVideoHandle.pipelineEpoch;
     require(video.Submit(staleVideoHandle, videoSample(commonTarget)).status ==
@@ -666,6 +703,125 @@ void verifyExecutionFoundation()
                 concurrent.Snapshot().presentedSession == concurrentB,
             "provider retention must close only the displaced receiver session");
     concurrent.Stop();
+
+    HidConcurrentPresentationRuntime twoView;
+    auto twoViewOptions = concurrentOptions;
+    twoViewOptions.presentationCapacity = 2;
+    twoViewOptions.presentationSurfaceWidth = 1280;
+    twoViewOptions.presentationSurfaceHeight = 720;
+    require(twoView.Start(twoViewOptions),
+            "the explicit non-default W2 control must start capacity two");
+    HidConcurrentPresentationRuntime invalidCapacity;
+    auto invalidCapacityOptions = concurrentOptions;
+    invalidCapacityOptions.presentationCapacity = 3;
+    require(!invalidCapacity.Start(invalidCapacityOptions),
+            "the implementation control must fail closed above capacity two");
+
+    const auto openTwoView = [&](const char* id) {
+        return twoView.OpenReceiverSession(
+            nearcast::presentation::ReceiverBinding{
+                "hid", "axent", id, 1, std::string("endpoint-") + id},
+            receiverA);
+    };
+    const auto twoA = openTwoView("two-a");
+    const auto twoB = openTwoView("two-b");
+    const auto twoC = openTwoView("two-c");
+    require(twoA && twoB && twoC,
+            "capacity two must retain independent A/B/C receiver projections");
+
+    const auto openTwoViewTracks = [&](const SessionKey& session) {
+        auto videoDescriptor = hidVideo;
+        videoDescriptor.key.sessionId = session.id;
+        auto audioDescriptor = hidAudio;
+        audioDescriptor.key.sessionId = session.id;
+        require(twoView.OpenStream(session, receiverA, videoDescriptor) &&
+                    twoView.OpenStream(session, receiverA, audioDescriptor),
+                "each W2 receiver must prepare branches in the shared pair");
+        return std::make_pair(videoDescriptor, audioDescriptor);
+    };
+    const auto tracksA = openTwoViewTracks(*twoA);
+    const auto tracksB = openTwoViewTracks(*twoB);
+    const auto tracksC = openTwoViewTracks(*twoC);
+    const auto initialW2 = twoView.Snapshot();
+
+    const auto submitTwoView = [&](const SessionKey& session,
+                                   const nearcast::media::EncodedMediaDescriptor& videoDescriptor,
+                                   const nearcast::media::EncodedMediaDescriptor& audioDescriptor,
+                                   std::uint8_t fill) {
+        auto frame = safeVideo;
+        frame.key = videoDescriptor.key;
+        frame.data.assign(64U * 64U * 4U, fill);
+        auto audioFrame = firstAudio;
+        audioFrame.key = audioDescriptor.key;
+        audioFrame.data.assign(480U * 2U * sizeof(float), 0);
+        require(twoView.Submit(session, receiverA,
+                               nearcast::media::EncodedMediaKind::Video,
+                               frame) == HidUnifiedRouteStatus::Routed &&
+                    twoView.Submit(session, receiverA,
+                                   nearcast::media::EncodedMediaKind::Audio,
+                                   audioFrame) == HidUnifiedRouteStatus::Routed,
+                "W2 media must route independently into its session branches");
+    };
+    submitTwoView(*twoA, tracksA.first, tracksA.second, 0x20);
+    submitTwoView(*twoB, tracksB.first, tracksB.second, 0x60);
+    require(waitUntil([&]() {
+                const auto snapshot = twoView.Snapshot();
+                return snapshot.presentedSessions.size() == 2 &&
+                    snapshot.audibleSessions.size() == 1;
+            }),
+            "A and B must be simultaneously visible with exactly one audible session");
+    const auto ab = twoView.Snapshot();
+    require(ab.presentationCapacity == 2 && ab.slots.size() == 2 &&
+                ab.slotGeometry.size() == 2 &&
+                ab.videoPipeline.pipelineId == initialW2.videoPipeline.pipelineId &&
+                ab.audioPipeline.pipelineId == initialW2.audioPipeline.pipelineId &&
+                ab.videoPipeline.branchCount == 3 &&
+                ab.videoPipeline.activeBranchCount == 2 &&
+                ab.audioPipeline.branchCount == 3 &&
+                ab.audioPipeline.activeBranchCount == 2 &&
+                ab.slotGeometry[0].width == 640.0 &&
+                ab.slotGeometry[1].width == 640.0,
+            "W2 must expose two stable half-surface slots on one shared pipeline pair");
+    const auto slotsBeforeFocus = ab.slots;
+    const auto geometryBeforeFocus = ab.slotGeometry;
+    require(twoView.SetAudioFocus(*twoB) && waitUntil([&]() {
+                const auto snapshot = twoView.Snapshot();
+                return snapshot.audibleSessions.size() == 1 &&
+                    snapshot.audibleSessions.front() == *twoB;
+            }),
+            "SingleFocus must make only the explicitly focused ready session audible");
+    require(twoView.Snapshot().slots == slotsBeforeFocus &&
+                twoView.Snapshot().slotGeometry == geometryBeforeFocus,
+            "an audio focus change must not mutate video slots or geometry");
+
+    const auto aBeforeReplacement = twoView.SessionSnapshot(*twoA);
+    const auto bBeforeReplacement = twoView.SessionSnapshot(*twoB);
+    submitTwoView(*twoC, tracksC.first, tracksC.second, 0xA0);
+    require(waitUntil([&]() {
+                const auto snapshot = twoView.Snapshot();
+                return snapshot.presentedSessions.size() == 2 &&
+                    snapshot.presentedSessions[0] == *twoC &&
+                    snapshot.presentedSessions[1] == *twoB;
+            }),
+            "C must replace the FIFO victim A while B remains presented");
+    const auto bc = twoView.Snapshot();
+    const auto bAfterReplacement = twoView.SessionSnapshot(*twoB);
+    const auto retentionW2 = twoView.TakeRetentionRequests();
+    require(retentionW2.size() == 1 && retentionW2.front().session == *twoA &&
+                bc.slots[0].slotId == slotsBeforeFocus[0].slotId &&
+                bc.slots[0].occupant == twoC && bc.slots[1] == slotsBeforeFocus[1] &&
+                bc.slotGeometry[1] == geometryBeforeFocus[1] &&
+                bBeforeReplacement && bAfterReplacement &&
+                bBeforeReplacement->videoBranch && bAfterReplacement->videoBranch &&
+                bBeforeReplacement->videoBranch->serviceCount <=
+                    bAfterReplacement->videoBranch->serviceCount &&
+                bc.videoPipeline.pipelineEpoch == initialW2.videoPipeline.pipelineEpoch &&
+                !bc.videoPipeline.wholePipelineEosEmitted,
+            "full replacement must reuse only A's slot and leave B plus the shared pipeline current");
+    require(aBeforeReplacement && aBeforeReplacement->videoBranch &&
+                !twoView.SessionSnapshot(*twoA)->videoBranch.has_value(),
+            "ordinary victim detach must be branch-local and stale A execution state must disappear");
+    twoView.Stop();
 }
 
 } // namespace

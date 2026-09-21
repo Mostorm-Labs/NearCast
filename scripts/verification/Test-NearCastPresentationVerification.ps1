@@ -280,12 +280,34 @@ try {
         ($replacementKinds.IndexOf('SlotBindingCommit') -lt $replacementKinds.IndexOf('VictimBranchesRemoved')) -and
         ($replacementKinds.IndexOf('VictimBranchesRemoved') -lt $replacementKinds.IndexOf('VictimRetentionAction'))) 'replacement ordering must prove MediaReady-only admission and post-commit teardown/retention'
 
+    $w2OutputRoot = Join-Path $testRoot 'w2'
     & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
         -Scenario W2 `
         -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
-        -OutputRoot (Join-Path $testRoot 'unsupported') `
-        -SyntheticFixture KnownPass 2>$null
-    Assert-True ($LASTEXITCODE -ne 0) 'reserved future scenarios must fail explicitly until implemented'
+        -OutputRoot $w2OutputRoot `
+        -SyntheticFixture KnownPass
+    Assert-Equal $LASTEXITCODE 0 'W2 must materialize blocking non-promotional implementation evidence'
+    $w2Run = @(Get-ChildItem -Path $w2OutputRoot -Directory)[0]
+    $w2Manifest = Get-Content -Raw (Join-Path $w2Run.FullName 'manifest.json') | ConvertFrom-Json
+    $w2Metrics = Get-Content -Raw (Join-Path $w2Run.FullName 'metrics.json') | ConvertFrom-Json
+    $w2Gate = Get-Content -Raw (Join-Path $w2Run.FullName 'gate.json') | ConvertFrom-Json
+    $w2Events = @(Get-Content (Join-Path $w2Run.FullName 'events.jsonl') |
+        Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+    Assert-Equal $w2Manifest.executionProfile 'UnifiedPresentationCapacity2' 'W2 must identify the explicit non-default capacity-two profile'
+    Assert-Equal $w2Manifest.configuredPresentationCapacity 2 'W2 capacity must be explicit'
+    Assert-Equal $w2Manifest.presentedSessionCount 2 'W2 must observe two simultaneously presented sessions'
+    Assert-Equal $w2Manifest.videoCompositor 'd3d11compositor' 'W2 must expose the frozen shared compositor path'
+    Assert-Equal $w2Manifest.videoMemoryDomain 'D3D11Memory' 'W2 must not silently label system memory as the qualified path'
+    Assert-Equal $w2Manifest.maximumActiveVideoBranches 2 'W2 must observe two active video branches'
+    Assert-Equal $w2Manifest.maximumActiveAudioBranches 2 'W2 must observe two ready/active audio branches under SingleFocus'
+    Assert-Equal $w2Metrics.w2.videoPipelineCount 1 'W2 must retain one shared video pipeline identity'
+    Assert-Equal $w2Metrics.w2.audioPipelineCount 1 'W2 must retain one shared audio pipeline identity'
+    Assert-Equal $w2Gate.gateName 'NC-MSP-05-W2-EvidenceSurface' 'W2 must remain an implementation evidence surface'
+    Assert-Equal $w2Gate.result 'PASS' 'the deterministic W2 fixture must satisfy the frozen implementation checks'
+    Assert-True (-not [bool]$w2Gate.promotional) 'synthetic W2 evidence must not claim Q2/Q3 or product promotion'
+    foreach ($requiredKind in @('SlotGeometryApplied', 'AudioParticipationChanged', 'BranchWouldBlock', 'BranchService', 'VictimBranchesRemoved')) {
+        Assert-True (@($w2Events.type) -contains $requiredKind) "W2 evidence must include $requiredKind"
+    }
 } finally {
     if (Test-Path $testRoot) {
         Remove-Item -LiteralPath $testRoot -Recurse -Force

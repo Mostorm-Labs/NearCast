@@ -156,7 +156,9 @@ public:
     std::optional<ConcurrentSessionSnapshot> Snapshot(
         const SessionKey& session) const;
     std::optional<SessionKey> PresentedSession() const;
+    std::vector<SessionKey> PresentedSessions() const;
     PresentationSlot Slot() const;
+    std::vector<PresentationSlot> Slots() const;
     const std::vector<PresentationControlEvent>& Events() const noexcept;
 
 private:

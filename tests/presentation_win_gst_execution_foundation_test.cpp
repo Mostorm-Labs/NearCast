@@ -755,11 +755,11 @@ void verifyExecutionFoundation()
         audioFrame.key = audioDescriptor.key;
         audioFrame.data.assign(480U * 2U * sizeof(float), 0);
         require(twoView.Submit(session, receiverA,
-                               nearcast::media::EncodedMediaKind::Video,
-                               frame) == HidUnifiedRouteStatus::Routed &&
+                               nearcast::media::EncodedMediaKind::Audio,
+                               audioFrame) == HidUnifiedRouteStatus::Routed &&
                     twoView.Submit(session, receiverA,
-                                   nearcast::media::EncodedMediaKind::Audio,
-                                   audioFrame) == HidUnifiedRouteStatus::Routed,
+                                   nearcast::media::EncodedMediaKind::Video,
+                                   frame) == HidUnifiedRouteStatus::Routed,
                 "W2 media must route independently into its session branches");
     };
     submitTwoView(*twoA, tracksA.first, tracksA.second, 0x20);
@@ -784,18 +784,20 @@ void verifyExecutionFoundation()
             "W2 must expose two stable half-surface slots on one shared pipeline pair");
     const auto slotsBeforeFocus = ab.slots;
     const auto geometryBeforeFocus = ab.slotGeometry;
-    require(twoView.SetAudioFocus(*twoB) && waitUntil([&]() {
+    require(twoView.SetAudioFocus(*twoA) && waitUntil([&]() {
                 const auto snapshot = twoView.Snapshot();
                 return snapshot.audibleSessions.size() == 1 &&
-                    snapshot.audibleSessions.front() == *twoB;
+                    snapshot.audibleSessions.front() == *twoA;
             }),
-            "SingleFocus must make only the explicitly focused ready session audible");
+            "SingleFocus must make the FIFO victim A the explicitly focused audible session");
     require(twoView.Snapshot().slots == slotsBeforeFocus &&
                 twoView.Snapshot().slotGeometry == geometryBeforeFocus,
             "an audio focus change must not mutate video slots or geometry");
 
     const auto aBeforeReplacement = twoView.SessionSnapshot(*twoA);
     const auto bBeforeReplacement = twoView.SessionSnapshot(*twoB);
+    const auto audioEventsBeforeReplacement =
+        twoView.PipelineEvents(MediaKind::Audio).size();
     submitTwoView(*twoC, tracksC.first, tracksC.second, 0xA0);
     require(waitUntil([&]() {
                 const auto snapshot = twoView.Snapshot();
@@ -821,6 +823,106 @@ void verifyExecutionFoundation()
     require(aBeforeReplacement && aBeforeReplacement->videoBranch &&
                 !twoView.SessionSnapshot(*twoA)->videoBranch.has_value(),
             "ordinary victim detach must be branch-local and stale A execution state must disappear");
+
+    const auto replacementAudioEvents = twoView.PipelineEvents(MediaKind::Audio);
+    std::vector<SessionKey> audibleDuringReplacement{*twoA};
+    std::uint64_t victimMuteSequence = 0;
+    std::uint64_t candidateAudibleSequence = 0;
+    for (std::size_t index = audioEventsBeforeReplacement;
+         index < replacementAudioEvents.size(); ++index) {
+        const auto& event = replacementAudioEvents[index];
+        if (event.kind != ExecutionEventKind::AudioParticipation ||
+            !event.audible.has_value()) {
+            continue;
+        }
+        const auto session = event.sessionId == twoA->id
+            ? *twoA
+            : (event.sessionId == twoB->id ? *twoB : *twoC);
+        audibleDuringReplacement.erase(
+            std::remove(audibleDuringReplacement.begin(), audibleDuringReplacement.end(),
+                        session),
+            audibleDuringReplacement.end());
+        if (*event.audible) {
+            audibleDuringReplacement.push_back(session);
+        }
+        require(audibleDuringReplacement.size() <= 1,
+                "SingleFocus replacement must never expose two audible branches");
+        if (session == *twoA && !*event.audible) {
+            victimMuteSequence = event.mutationSequence;
+        }
+        if (session == *twoC && *event.audible) {
+            candidateAudibleSequence = event.mutationSequence;
+        }
+    }
+    require(victimMuteSequence != 0 && candidateAudibleSequence != 0 &&
+                victimMuteSequence < candidateAudibleSequence &&
+                bc.audibleSessions.size() == 1 && bc.audibleSessions.front() == *twoC,
+            "focused victim must be muted before its replacement becomes audible");
+
+    const auto bBeforeReset = twoView.SessionSnapshot(*twoB);
+    const auto cBeforeReset = twoView.SessionSnapshot(*twoC);
+    const auto slotsBeforeReset = twoView.Snapshot().slots;
+    const auto videoEpochBeforeReset = twoView.Snapshot().videoPipeline.pipelineEpoch;
+    const auto audioEpochBeforeReset = twoView.Snapshot().audioPipeline.pipelineEpoch;
+    auto resetAudioB = firstAudio;
+    resetAudioB.key = tracksB.second.key;
+    resetAudioB.seqId = 2;
+    resetAudioB.sourceTimestampUs += 21'333;
+    resetAudioB.cursor = resetAudioB.sourceTimestampUs;
+    resetAudioB.flags = nearcast::media::EncodedMediaChunkFlag::Discontinuity;
+    resetAudioB.data.assign(480U * 2U * sizeof(float), 0);
+    require(twoView.Submit(*twoB, receiverA,
+                           nearcast::media::EncodedMediaKind::Audio,
+                           resetAudioB) == HidUnifiedRouteStatus::Routed &&
+                waitUntil([&]() {
+                    const auto current = twoView.SessionSnapshot(*twoB);
+                    return current && current->audioBranch && current->audioBranchHandle &&
+                        current->audioBranch->state == BranchLifecycleState::Active &&
+                        bBeforeReset && bBeforeReset->audioBranchHandle &&
+                        current->audioBranchHandle->opaqueId !=
+                            bBeforeReset->audioBranchHandle->opaqueId;
+                }),
+            "ResetBranch must rebuild only B audio and return it to Active");
+    const auto bAfterReset = twoView.SessionSnapshot(*twoB);
+    const auto cAfterReset = twoView.SessionSnapshot(*twoC);
+    const auto afterReset = twoView.Snapshot();
+    require(bBeforeReset && bAfterReset && cBeforeReset && cAfterReset &&
+                bBeforeReset->model.session == bAfterReset->model.session &&
+                bBeforeReset->model.audioTrackGeneration ==
+                    bAfterReset->model.audioTrackGeneration &&
+                cBeforeReset->videoBranchHandle == cAfterReset->videoBranchHandle &&
+                cBeforeReset->audioBranchHandle == cAfterReset->audioBranchHandle &&
+                afterReset.slots == slotsBeforeReset &&
+                afterReset.videoPipeline.pipelineEpoch == videoEpochBeforeReset &&
+                afterReset.audioPipeline.pipelineEpoch == audioEpochBeforeReset &&
+                !afterReset.videoPipeline.wholePipelineEosEmitted &&
+                !afterReset.audioPipeline.wholePipelineEosEmitted,
+            "branch recovery must preserve both slots, C identity, and shared pipeline epochs");
+
+    const auto videoEventsBeforeEos = twoView.PipelineEvents(MediaKind::Video).size();
+    const auto bBeforeEos = twoView.SessionSnapshot(*twoB);
+    require(twoView.CloseStream(*twoC, receiverA,
+                                nearcast::media::EncodedMediaKind::Video,
+                                tracksC.first.key),
+            "C video EOS must close the exact current branch");
+    const auto cAfterEos = twoView.SessionSnapshot(*twoC);
+    const auto bAfterEos = twoView.SessionSnapshot(*twoB);
+    const auto afterEos = twoView.Snapshot();
+    const auto videoEventsAfterEos = twoView.PipelineEvents(MediaKind::Video);
+    require(std::any_of(
+                videoEventsAfterEos.begin() +
+                    static_cast<std::ptrdiff_t>(videoEventsBeforeEos),
+                videoEventsAfterEos.end(), [&](const ExecutionEvent& event) {
+                    return event.kind == ExecutionEventKind::BranchEndOfStream &&
+                        event.sessionId == twoC->id;
+                }) &&
+                cAfterEos && !cAfterEos->videoBranch.has_value() &&
+                bBeforeEos && bAfterEos &&
+                bBeforeEos->videoBranchHandle == bAfterEos->videoBranchHandle &&
+                afterEos.slots == afterReset.slots &&
+                afterEos.videoPipeline.pipelineEpoch == videoEpochBeforeReset &&
+                !afterEos.videoPipeline.wholePipelineEosEmitted,
+            "branch EOS must be observed and detached without changing B or the shared pipeline");
     twoView.Stop();
 }
 

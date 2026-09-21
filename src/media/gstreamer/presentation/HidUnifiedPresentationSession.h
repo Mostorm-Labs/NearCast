@@ -180,6 +180,8 @@ struct HidConcurrentSessionRuntimeSnapshot
     nearcast::presentation::ReceiverFence receiverFence;
     HidUnifiedSessionSnapshot model;
     nearcast::presentation::ConcurrentSessionSnapshot semantic;
+    std::optional<PresentationBranchHandle> videoBranchHandle;
+    std::optional<PresentationBranchHandle> audioBranchHandle;
     std::optional<BranchSnapshot> videoBranch;
     std::optional<BranchSnapshot> audioBranch;
 };
@@ -236,6 +238,8 @@ class HidConcurrentPresentationRuntime
     std::optional<HidConcurrentSessionRuntimeSnapshot> SessionSnapshot(
         const nearcast::presentation::SessionKey& session) const;
     std::vector<nearcast::presentation::PresentationControlEvent> ControlEvents() const;
+    std::vector<ExecutionEvent> PipelineEvents(
+        nearcast::presentation::MediaKind kind) const;
 
   private:
     struct RuntimeImpl;

@@ -117,7 +117,9 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         wake.notify_one();
     }
 
-    void ApplyAudioPolicyLocked(const std::vector<SessionKey>& presented)
+    void ApplyAudioPolicyLocked(
+        const std::vector<SessionKey>& presented,
+        const std::vector<nearcast::presentation::RetentionRequest>& displaced = {})
     {
         if (!audio) {
             return;
@@ -151,6 +153,18 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             nearcast::presentation::AudioPolicy::SingleFocus, audioStates, audioFocus,
             nearcast::presentation::AudioPlatformCapability{1});
         std::vector<AudioBranchParticipation> participation;
+        for (const auto& request : displaced) {
+            const auto* victim = Find(request.session);
+            if (!victim || !victim->audioHandle) {
+                continue;
+            }
+            const auto branch = audio->Branch(*victim->audioHandle);
+            if (branch && (branch->state == BranchLifecycleState::Ready ||
+                           branch->state == BranchLifecycleState::Active)) {
+                participation.push_back(
+                    AudioBranchParticipation{*victim->audioHandle, false});
+            }
+        }
         for (const auto& state : audioStates) {
             if (!state.ready) {
                 continue;
@@ -265,7 +279,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             }
         }
 
-        ApplyAudioPolicyLocked(presented);
+        ApplyAudioPolicyLocked(presented, displaced);
         for (const auto& request : displaced) {
             if (auto* victim = Find(request.session)) {
                 Detach(*victim, EncodedMediaKind::Video, false);
@@ -352,7 +366,8 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             : state.videoDescriptor;
     }
 
-    bool Detach(SessionState& state, EncodedMediaKind kind, bool wait = true)
+    bool Detach(SessionState& state, EncodedMediaKind kind, bool wait = true,
+                bool signalEndOfStream = false)
     {
         auto& handle = Handle(state, kind);
         auto& descriptor = Descriptor(state, kind);
@@ -360,8 +375,14 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             return true;
         }
         auto pending = kind == EncodedMediaKind::Audio
-            ? (audio ? audio->Detach(*handle) : std::future<bool>{})
-            : (video ? video->Detach(*handle) : std::future<bool>{});
+            ? (audio ? (signalEndOfStream
+                    ? audio->EndOfStreamAndDetach(*handle)
+                    : audio->Detach(*handle))
+                     : std::future<bool>{})
+            : (video ? (signalEndOfStream
+                    ? video->EndOfStreamAndDetach(*handle)
+                    : video->Detach(*handle))
+                     : std::future<bool>{});
         const bool detached = pending.valid() && (!wait || pending.get());
         if (!detached) {
             return false;
@@ -371,6 +392,64 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         }
         handle.reset();
         descriptor.reset();
+        return true;
+    }
+
+    bool RebuildBranchLocked(SessionState& state, EncodedMediaKind kind)
+    {
+        auto& handle = Handle(state, kind);
+        auto& descriptor = Descriptor(state, kind);
+        if (!handle || !descriptor) {
+            return false;
+        }
+        const auto descriptorCopy = *descriptor;
+        const auto slotBindingGeneration = handle->slotBindingGeneration;
+        auto detached = kind == EncodedMediaKind::Audio
+            ? (audio ? audio->Detach(*handle) : std::future<bool>{})
+            : (video ? video->Detach(*handle) : std::future<bool>{});
+        if (!detached.valid() || !detached.get()) {
+            return false;
+        }
+        handle.reset();
+
+        BranchCommandResult prepared;
+        if (kind == EncodedMediaKind::Audio) {
+            if (!audio) {
+                return false;
+            }
+            prepared = options.outputMode == PresentationOutputMode::SyntheticTest
+                ? audio->PrepareSyntheticBranch(
+                    state.session, descriptorCopy.key.generation,
+                    slotBindingGeneration).get()
+                : audio->PrepareEncodedBranch(
+                    state.session, descriptorCopy, slotBindingGeneration).get();
+        } else {
+            if (!video) {
+                return false;
+            }
+            prepared = options.outputMode == PresentationOutputMode::SyntheticTest
+                ? video->PrepareSyntheticBranch(
+                    state.session, descriptorCopy.key.generation,
+                    slotBindingGeneration).get()
+                : video->PrepareEncodedBranch(
+                    state.session, descriptorCopy, slotBindingGeneration).get();
+        }
+        if (!prepared.accepted || !prepared.handle) {
+            return false;
+        }
+        const bool primed = kind == EncodedMediaKind::Audio
+            ? audio->Prime(*prepared.handle).get()
+            : video->Prime(*prepared.handle).get();
+        if (!primed) {
+            if (kind == EncodedMediaKind::Audio) {
+                audio->Detach(*prepared.handle).get();
+            } else {
+                video->Detach(*prepared.handle).get();
+            }
+            return false;
+        }
+        handle = *prepared.handle;
+        descriptor = descriptorCopy;
         return true;
     }
 
@@ -672,7 +751,7 @@ bool HidConcurrentPresentationRuntime::CloseStream(
     if (!descriptor || !sameStreamKey(descriptor->key, key)) {
         return false;
     }
-    return runtime_->Detach(*state, kind);
+    return runtime_->Detach(*state, kind, true, true);
 }
 
 bool HidConcurrentPresentationRuntime::CloseStream(
@@ -726,6 +805,16 @@ HidUnifiedRouteStatus HidConcurrentPresentationRuntime::Submit(
             ++runtime_->rejected;
         return routed.status;
     }
+    if (routed.recovery == HidUnifiedRecoveryDirective::ResetBranch &&
+        !runtime_->RebuildBranchLocked(*state, kind)) {
+        ++runtime_->rejected;
+        return HidUnifiedRouteStatus::Rejected;
+    }
+    auto& currentHandle = runtime_->Handle(*state, kind);
+    if (!currentHandle) {
+        ++runtime_->rejected;
+        return HidUnifiedRouteStatus::TrackNotOpen;
+    }
     IngressSample sample;
     sample.target = *routed.target;
     sample.payload = chunk.data;
@@ -740,12 +829,12 @@ HidUnifiedRouteStatus HidConcurrentPresentationRuntime::Submit(
         sample.recovery = BranchRecoveryAction::FlushSegment;
         break;
     case HidUnifiedRecoveryDirective::ResetBranch:
-        sample.recovery = BranchRecoveryAction::ResetBranch;
+        sample.recovery = BranchRecoveryAction::None;
         break;
     }
     const auto submitted = kind == EncodedMediaKind::Video
-        ? runtime_->video->Submit(*handle, std::move(sample))
-        : runtime_->audio->Submit(*handle, std::move(sample));
+        ? runtime_->video->Submit(*currentHandle, std::move(sample))
+        : runtime_->audio->Submit(*currentHandle, std::move(sample));
     if (submitted.status != IngressSubmitStatus::Submitted) {
         ++runtime_->rejected;
         return submitted.status == IngressSubmitStatus::Stale
@@ -754,8 +843,8 @@ HidUnifiedRouteStatus HidConcurrentPresentationRuntime::Submit(
     }
     if (kind == EncodedMediaKind::Video || !runtime_->options.enableVideo) {
         const auto ingress = runtime_->coordinator.SubmitIngress(
-            session, receiverFence, handle->trackGeneration,
-            handle->pipelineEpoch, chunk.data.size());
+            session, receiverFence, currentHandle->trackGeneration,
+            currentHandle->pipelineEpoch, chunk.data.size());
         if (ingress != nearcast::presentation::SessionIngressStatus::Submitted) {
             ++runtime_->rejected;
             return ingress == nearcast::presentation::SessionIngressStatus::Stale
@@ -867,6 +956,8 @@ HidConcurrentPresentationRuntime::SessionSnapshot(const SessionKey& session) con
         return std::nullopt;
     }
     result.semantic = *semantic;
+    result.videoBranchHandle = state->videoHandle;
+    result.audioBranchHandle = state->audioHandle;
     if (state->videoHandle && runtime_->video)
         result.videoBranch = runtime_->video->Branch(*state->videoHandle);
     if (state->audioHandle && runtime_->audio)
@@ -879,6 +970,18 @@ HidConcurrentPresentationRuntime::ControlEvents() const
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     return runtime_->coordinator.Events();
+}
+
+std::vector<ExecutionEvent> HidConcurrentPresentationRuntime::PipelineEvents(
+    nearcast::presentation::MediaKind kind) const
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if (kind == nearcast::presentation::MediaKind::Video) {
+        return runtime_->video ? runtime_->video->Events()
+                               : std::vector<ExecutionEvent>{};
+    }
+    return runtime_->audio ? runtime_->audio->Events()
+                           : std::vector<ExecutionEvent>{};
 }
 
 } // namespace nearcast::media::gstreamer::presentation

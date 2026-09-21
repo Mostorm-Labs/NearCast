@@ -28,6 +28,7 @@ class AudioPresentationPipeline
     std::future<bool> Activate(const PresentationBranchHandle& handle);
     std::future<bool> ApplyParticipation(
         const std::vector<AudioBranchParticipation>& participation);
+    std::future<bool> EndOfStreamAndDetach(const PresentationBranchHandle& handle);
     std::future<bool> Detach(const PresentationBranchHandle& handle);
     IngressSubmitResult Submit(const PresentationBranchHandle& handle, IngressSample sample);
     std::optional<BranchSnapshot> Branch(const PresentationBranchHandle& handle) const;

@@ -45,6 +45,11 @@ std::future<bool> AudioPresentationPipeline::ApplyParticipation(
 {
     return impl_->pipeline.ApplyAudioParticipation(participation);
 }
+std::future<bool> AudioPresentationPipeline::EndOfStreamAndDetach(
+    const PresentationBranchHandle& h)
+{
+    return impl_->pipeline.EndOfStreamAndDetach(h);
+}
 std::future<bool> AudioPresentationPipeline::Detach(const PresentationBranchHandle& h)
 {
     return impl_->pipeline.Detach(h);

@@ -151,9 +151,12 @@ struct ProductPresentationPipeline::Impl
     }
 
     void RecordLocked(const BranchData* branch, BranchLifecycleState state, bool structural,
-                      FailureScope failure = FailureScope::None)
+                      FailureScope failure = FailureScope::None,
+                      ExecutionEventKind eventKind = ExecutionEventKind::Lifecycle,
+                      std::optional<bool> audible = std::nullopt)
     {
         ExecutionEvent event;
+        event.kind = eventKind;
         event.mediaKind = kind;
         event.branchState = state;
         event.structuralMutation = structural;
@@ -165,6 +168,7 @@ struct ProductPresentationPipeline::Impl
             event.branchGeneration = branch->handle.branchGeneration;
             event.sessionId = branch->handle.session.id;
         }
+        event.audible = audible;
         events.push_back(std::move(event));
     }
 
@@ -1007,8 +1011,9 @@ std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
                 return false;
             }
         }
-        for (const auto& item : participation) {
+        const auto apply = [this](const AudioBranchParticipation& item) {
             auto& branch = *impl_->branches.at(item.handle.opaqueId);
+            const bool changed = branch.audible != item.audible;
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
             g_object_set(branch.mixerPad, "volume", item.audible ? 1.0 : 0.0, nullptr);
             if (branch.state == BranchLifecycleState::Ready) {
@@ -1023,12 +1028,59 @@ std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
             }
 #endif
             branch.audible = item.audible;
+            if (changed) {
+                impl_->RecordLocked(&branch, branch.state, true, FailureScope::None,
+                                    ExecutionEventKind::AudioParticipation,
+                                    item.audible);
+            }
             if (branch.state == BranchLifecycleState::Ready) {
                 branch.state = BranchLifecycleState::Active;
                 impl_->RecordLocked(&branch, branch.state, true);
             }
+        };
+        // SingleFocus replacement is break-before-make: every outgoing/non-focused
+        // branch is muted on the graph owner before any incoming branch is made
+        // audible. This ordering also makes the invariant reconstructable from
+        // execution events.
+        for (const auto& item : participation) {
+            if (!item.audible) {
+                apply(item);
+            }
+        }
+        for (const auto& item : participation) {
+            if (item.audible) {
+                apply(item);
+            }
         }
         impl_->feederWake.notify_all();
+        return true;
+    });
+}
+
+std::future<bool> ProductPresentationPipeline::EndOfStreamAndDetach(
+    const PresentationBranchHandle& handle)
+{
+    return impl_->graph.Invoke([this, handle]() {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->HandleCurrentLocked(handle)) {
+            return false;
+        }
+        auto branch = impl_->branches.at(handle.opaqueId);
+        branch->state = BranchLifecycleState::Quiescing;
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        if (branch->appsrc == nullptr ||
+            gst_app_src_end_of_stream(GST_APP_SRC(branch->appsrc)) != GST_FLOW_OK) {
+            return false;
+        }
+#endif
+        impl_->RecordLocked(branch.get(), branch->state, true, FailureScope::None,
+                            ExecutionEventKind::BranchEndOfStream);
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        impl_->DestroyBranchLocked(*branch);
+#endif
+        branch->state = BranchLifecycleState::Detached;
+        impl_->RecordLocked(branch.get(), branch->state, true);
+        impl_->branches.erase(handle.opaqueId);
         return true;
     });
 }

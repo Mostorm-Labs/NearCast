@@ -245,8 +245,16 @@ struct PipelineRebuildResult
     FailureScope failureScope = FailureScope::None;
 };
 
+enum class ExecutionEventKind
+{
+    Lifecycle,
+    AudioParticipation,
+    BranchEndOfStream,
+};
+
 struct ExecutionEvent
 {
+    ExecutionEventKind kind = ExecutionEventKind::Lifecycle;
     nearcast::presentation::MediaKind mediaKind = nearcast::presentation::MediaKind::Video;
     BranchLifecycleState branchState = BranchLifecycleState::Detached;
     bool structuralMutation = false;
@@ -256,6 +264,7 @@ struct ExecutionEvent
     std::uint64_t pipelineEpoch = 0;
     std::uint64_t branchGeneration = 0;
     std::string sessionId;
+    std::optional<bool> audible;
 };
 
 } // namespace nearcast::media::gstreamer::presentation

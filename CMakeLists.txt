@@ -1153,6 +1153,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         src/sources/HidReceiverProvider.cpp
         src/CastSourceCoordinator.cpp
         src/media/MediaCore.cpp
+        src/media/gstreamer/GStreamerRuntime.cpp
         src/media/gstreamer/GStreamerAudioCaps.cpp
         src/media/gstreamer/GStreamerSplitBackend.cpp
         src/media/render/win32/MediaRenderHost.cpp
@@ -1202,6 +1203,13 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         propsys
         shell32
     )
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(EmbeddedAxentSourceTest PRIVATE
+            PkgConfig::GSTREAMER_HID)
+    elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+        target_link_libraries(EmbeddedAxentSourceTest PRIVATE
+            PkgConfig::GSTREAMER_RENDERER)
+    endif()
     if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
         target_link_libraries(EmbeddedAxentSourceTest PRIVATE delayimp)
         target_link_options(EmbeddedAxentSourceTest PRIVATE
@@ -1213,8 +1221,13 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         )
     endif()
 
-    add_test(NAME EmbeddedAxentSourceTest COMMAND EmbeddedAxentSourceTest)
-    set_tests_properties(EmbeddedAxentSourceTest PROPERTIES TIMEOUT 30)
+    add_test(NAME EmbeddedAxentSourceTest
+        COMMAND EmbeddedAxentSourceTest
+            "${_nearcast_presentation_foundation_runtime_root}")
+    set_tests_properties(EmbeddedAxentSourceTest PROPERTIES
+        TIMEOUT 45
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}"
+    )
 endif()
 
 add_executable(AirPlayOverlayStatusTest

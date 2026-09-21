@@ -137,6 +137,8 @@ public:
     bool AdvanceReceiverFence(const SessionKey& session,
                               const ReceiverFence& expected,
                               const ReceiverFence& next);
+    bool QuiescePresentation(const SessionKey& session,
+                             const ReceiverFence& receiverFence);
     SessionIngressStatus SubmitIngress(const SessionKey& session,
                                        const ReceiverFence& receiverFence,
                                        std::uint64_t trackGeneration,

@@ -74,13 +74,13 @@ bool waitUntil(const std::function<bool()>& predicate,
     return predicate();
 }
 
-std::shared_ptr<HidConcurrentPresentationRuntime> startRuntime()
+std::shared_ptr<HidConcurrentPresentationRuntime> startRuntime(bool enableAudio = false)
 {
     auto runtime = std::make_shared<HidConcurrentPresentationRuntime>();
     HidUnifiedPresentationOptions options;
     options.outputMode = PresentationOutputMode::SyntheticTest;
     options.enableVideo = true;
-    options.enableAudio = false;
+    options.enableAudio = enableAudio;
     assert(runtime->Start(options));
     return runtime;
 }
@@ -114,6 +114,29 @@ void publishReadyVideo(axent::AxentHost& host,
         axent::MediaFrameFlag::EndOfFrame;
     frame.generation = 1;
     frame.payload = {0x00, 0x00, 0x00, 0x01, 0x65, 0x01};
+    assert(host.publish_media_frame(sessionId, std::move(frame)));
+}
+
+void publishVideoFrame(axent::AxentHost& host,
+                       const std::string& sessionId,
+                       std::uint32_t streamId,
+                       std::uint64_t sequenceId,
+                       std::uint64_t timestampUs,
+                       bool keyFrame)
+{
+    axent::MediaFrame frame;
+    frame.session_id = sessionId;
+    frame.stream_id = streamId;
+    frame.kind = axent::MediaKind::Video;
+    frame.codec = axent::MediaCodec::H264;
+    frame.sequence_id = sequenceId;
+    frame.cursor = timestampUs;
+    frame.timestamp_us = timestampUs;
+    frame.flags = axent::MediaFrameFlag::EndOfFrame;
+    if (keyFrame) frame.flags = frame.flags | axent::MediaFrameFlag::KeyFrame;
+    frame.generation = 1;
+    frame.payload = {0x00, 0x00, 0x00, 0x01,
+                     static_cast<std::uint8_t>(keyFrame ? 0x65 : 0x41), 0x01};
     assert(host.publish_media_frame(sessionId, std::move(frame)));
 }
 
@@ -257,6 +280,98 @@ void testProductAdmissionGatePrecedesRuntimeSubmission()
     host.stop();
 }
 
+void testProductQuiesceClosesEveryProjectionWithoutDisconnectingReceivers()
+{
+    axent::AxentHost host;
+    assert(host.start());
+    host.upsert_device(device("device-a", "endpoint/a"));
+    host.upsert_device(device("device-b", "endpoint/b"));
+
+    auto runtime = startRuntime(true);
+    HidReceiverProvider provider(host, runtime);
+    assert(provider.Reconcile({request("endpoint/a", "device-a"),
+                               request("endpoint/b", "device-b")}));
+    const auto snapshot = provider.Snapshot();
+    assert(snapshot.activeProjectionCount == 2);
+    const auto sessionA = sessionFor(provider, "endpoint/a");
+    const auto sessionB = sessionFor(provider, "endpoint/b");
+    assert(!sessionA.empty() && !sessionB.empty());
+    const auto projectionA = std::find_if(
+        snapshot.projections.begin(), snapshot.projections.end(),
+        [](const auto& value) { return value.inventoryKey == "endpoint/a"; });
+    assert(projectionA != snapshot.projections.end());
+    const auto presentationSessionA = projectionA->presentationSession;
+
+    publishReadyVideo(host, sessionA, 0x5101, 5100);
+    assert(waitUntil([&] {
+        const auto presented = runtime->Snapshot().presentedSession;
+        return presented && presented->id == sessionA;
+    }));
+
+    axent::MediaStreamDescriptor audioDescriptorA;
+    audioDescriptorA.key = {sessionA, 0x5102, 1};
+    audioDescriptorA.kind = axent::MediaKind::Audio;
+    audioDescriptorA.codec = axent::MediaCodec::Aac;
+    audioDescriptorA.source = "wireless_cast_audio";
+    audioDescriptorA.transport_format = "adts";
+    audioDescriptorA.stream_profile = "media.audio";
+    audioDescriptorA.cursor_unit = "timestampUs";
+    audioDescriptorA.sample_rate = 48'000;
+    audioDescriptorA.channels = 1;
+    assert(host.publish_media_stream_event(
+        sessionA, {axent::MediaStreamEventKind::Opened, audioDescriptorA}));
+    assert(waitUntil([&] {
+        const auto state = runtime->SessionSnapshot(presentationSessionA);
+        return state && state->audioBranch.has_value();
+    }));
+
+    axent::MediaStreamDescriptor descriptorB;
+    descriptorB.key = {sessionB, 0x5201, 1};
+    descriptorB.kind = axent::MediaKind::Video;
+    descriptorB.codec = axent::MediaCodec::H264;
+    descriptorB.source = "wireless_cast_video";
+    descriptorB.transport_format = "annexb";
+    descriptorB.alignment = "au";
+    descriptorB.stream_profile = "media.video";
+    descriptorB.cursor_unit = "timestampUs";
+    assert(host.publish_media_stream_event(
+        sessionB, {axent::MediaStreamEventKind::Opened, descriptorB}));
+
+    assert(provider.QuiescePresentation());
+    const auto quiesced = runtime->Snapshot();
+    assert(quiesced.sessionCount == 2);
+    assert(!quiesced.presentedSession.has_value());
+    for (const auto& projection : provider.Snapshot().projections) {
+        const auto state = runtime->SessionSnapshot(projection.presentationSession);
+        assert(state.has_value());
+        assert(!state->videoBranch.has_value());
+        assert(!state->audioBranch.has_value());
+    }
+    const auto stillOwnedA = host.acquire_session(
+        {"probe-quiesced-a", "device-a", true});
+    const auto stillOwnedB = host.acquire_session(
+        {"probe-quiesced-b", "device-b", true});
+    assert(!stillOwnedA.acquired && stillOwnedA.status == axent::ControlStatus::Busy);
+    assert(!stillOwnedB.acquired && stillOwnedB.status == axent::ControlStatus::Busy);
+
+    publishVideoFrame(host, sessionA, 0x5101, 2, 5200, false);
+    assert(waitUntil([&] {
+        const auto state = runtime->SessionSnapshot(presentationSessionA);
+        return state && state->videoBranch.has_value();
+    }));
+    assert(!runtime->Snapshot().presentedSession.has_value());
+
+    publishVideoFrame(host, sessionA, 0x5101, 3, 5300, true);
+    assert(waitUntil([&] {
+        const auto presented = runtime->Snapshot().presentedSession;
+        return presented && presented->id == sessionA;
+    }));
+
+    provider.Stop();
+    runtime->Stop();
+    host.stop();
+}
+
 void testLifecycleIngressBudgetIsBounded()
 {
     axent::AxentHost host;
@@ -302,6 +417,7 @@ int wmain(int argc, wchar_t** argv)
     testTwoAxentProjectionsAndExactVictimRetention();
     testDelayedRetentionCannotReleaseReplacementProjection();
     testProductAdmissionGatePrecedesRuntimeSubmission();
+    testProductQuiesceClosesEveryProjectionWithoutDisconnectingReceivers();
     testLifecycleIngressBudgetIsBounded();
     return 0;
 }

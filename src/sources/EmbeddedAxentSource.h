@@ -60,6 +60,8 @@ public:
     void RecordDeviceEventForTest(std::string kind, std::string reason);
 #ifdef NEARCAST_MEDIA_CORE_TESTING
     bool RequestRendererBackendFatalForTest();
+    void SetUnifiedReceiverProviderForTest(
+        std::shared_ptr<HidReceiverProvider> provider);
     // Expose only the descriptor-mapping contract to unit tests.  The
     // production conversion remains private and this seam does not add an
     // AXTP/wire field or change the public product ABI in normal builds.

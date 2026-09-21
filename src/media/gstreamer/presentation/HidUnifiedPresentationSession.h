@@ -195,6 +195,9 @@ class HidConcurrentPresentationRuntime
     bool CloseReceiverSession(
         const nearcast::presentation::SessionKey& session,
         const nearcast::presentation::ReceiverFence& receiverFence);
+    bool QuiesceReceiverSession(
+        const nearcast::presentation::SessionKey& session,
+        const nearcast::presentation::ReceiverFence& receiverFence);
     bool OpenStream(const nearcast::presentation::SessionKey& session,
                     const nearcast::presentation::ReceiverFence& receiverFence,
                     const nearcast::media::EncodedMediaDescriptor& descriptor);

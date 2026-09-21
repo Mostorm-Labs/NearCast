@@ -60,6 +60,7 @@ public:
     bool Reconcile(
         const std::vector<HidReceiverProjectionRequest>& requests,
         std::optional<axent::SessionLease> adoptedLease = std::nullopt);
+    bool QuiescePresentation();
     void DrainRetentionRequests();
     void Stop();
     HidReceiverProviderSnapshot Snapshot() const;

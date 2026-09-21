@@ -122,6 +122,33 @@ bool HidCapacityOneSessionCoordinator::AdvanceReceiverFence(
     return true;
 }
 
+bool HidCapacityOneSessionCoordinator::QuiescePresentation(
+    const SessionKey& session,
+    const ReceiverFence& receiverFence)
+{
+    auto* state = Find(session);
+    if (!state || state->receiverFence != receiverFence ||
+        state->receiverState == ReceiverSessionState::Closed) {
+        return false;
+    }
+    pendingReady_.erase(
+        std::remove_if(pendingReady_.begin(), pendingReady_.end(),
+            [&session](const PendingReady& ready) {
+                return ready.session == session;
+            }),
+        pendingReady_.end());
+    if (slots_.LookupBySession(session)) {
+        slots_.ReleaseSlot(session);
+    }
+    state->receiverState = ReceiverSessionState::Open;
+    state->eligibility = PresentationEligibility::NotPresented;
+    state->trackGeneration = 0;
+    state->pipelineEpoch = 0;
+    state->ingress.clear();
+    state->queuedBytes = 0;
+    return true;
+}
+
 SessionIngressStatus HidCapacityOneSessionCoordinator::SubmitIngress(
     const SessionKey& session,
     const ReceiverFence& receiverFence,

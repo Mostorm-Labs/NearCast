@@ -429,6 +429,32 @@ bool HidConcurrentPresentationRuntime::CloseReceiverSession(
     return videoDetached && audioDetached && closed;
 }
 
+bool HidConcurrentPresentationRuntime::QuiesceReceiverSession(
+    const SessionKey& session,
+    const ReceiverFence& receiverFence)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    auto* state = runtime_->Find(session);
+    if (!state || !RuntimeImpl::Current(*state, receiverFence)) {
+        return false;
+    }
+    const bool videoDetached = runtime_->Detach(*state, EncodedMediaKind::Video);
+    const bool audioDetached = runtime_->Detach(*state, EncodedMediaKind::Audio);
+    if (!videoDetached || !audioDetached) {
+        return false;
+    }
+    state->model.End(session.generation);
+    if (!state->model.Begin(
+            session,
+            PresentationExecutionProfile::UnifiedPresentation,
+            runtime_->options.presentationLeadMs)) {
+        return false;
+    }
+    state->lastVideoTargetNs = 0;
+    state->lastAudioTargetNs = 0;
+    return runtime_->coordinator.QuiescePresentation(session, receiverFence);
+}
+
 bool HidConcurrentPresentationRuntime::OpenStream(
     const SessionKey& session,
     const ReceiverFence& receiverFence,

@@ -1,5 +1,6 @@
 #include "sources/EmbeddedAxentSource.h"
 #include "TestJsonHelpers.h"
+#include "media/gstreamer/GStreamerRuntime.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1094,6 +1095,183 @@ bool TestHotplugNewestSelectionAndDeferredCastHandoff()
     return true;
 }
 
+#if defined(NEARCAST_ENABLE_GSTREAMER_RUNTIME) && NEARCAST_ENABLE_GSTREAMER_RUNTIME
+bool TestUnifiedProviderQuiescesOnAirPlayTakeover()
+{
+    using namespace std::chrono_literals;
+    using nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime;
+    using nearcast::media::gstreamer::presentation::HidUnifiedPresentationOptions;
+    using nearcast::media::gstreamer::presentation::PresentationOutputMode;
+    using nearcast::sources::HidReceiverProjectionRequest;
+    using nearcast::sources::HidReceiverProvider;
+
+    axent::AxentHost providerHost;
+    if (!providerHost.start()) {
+        std::cerr << "unified product quiesce setup failed: provider host\n";
+        return false;
+    }
+    const auto addDevice = [&](std::string id, std::string endpoint) {
+        axent::DeviceSnapshot value;
+        value.id = std::move(id);
+        value.adapter = "mock";
+        value.identity.model = "NA20";
+        value.connection.online = true;
+        value.connection.transport = "hid";
+        value.endpoint_id = std::move(endpoint);
+        providerHost.upsert_device(std::move(value));
+    };
+    addDevice("provider-quiesce-a", "endpoint/quiesce-a");
+    addDevice("provider-quiesce-b", "endpoint/quiesce-b");
+
+    auto runtime = std::make_shared<HidConcurrentPresentationRuntime>();
+    HidUnifiedPresentationOptions runtimeOptions;
+    runtimeOptions.outputMode = PresentationOutputMode::SyntheticTest;
+    runtimeOptions.enableVideo = true;
+    runtimeOptions.enableAudio = false;
+    if (!runtime->Start(runtimeOptions)) {
+        std::cerr << "unified product quiesce setup failed: runtime\n";
+        providerHost.stop();
+        return false;
+    }
+    auto provider = std::make_shared<HidReceiverProvider>(providerHost, runtime);
+    const auto projectionRequest = [](std::string inventoryKey,
+                                      std::string deviceId) {
+        HidReceiverProjectionRequest value;
+        value.inventoryKey = std::move(inventoryKey);
+        value.acquire.client_id = "nearcast-product-quiesce-test";
+        value.acquire.device_id = std::move(deviceId);
+        value.acquire.media = true;
+        return value;
+    };
+    if (!provider->Reconcile({
+            projectionRequest("endpoint/quiesce-a", "provider-quiesce-a"),
+            projectionRequest("endpoint/quiesce-b", "provider-quiesce-b")})) {
+        std::cerr << "unified product quiesce setup failed: reconcile\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+    const auto providerSnapshot = provider->Snapshot();
+    if (providerSnapshot.activeProjectionCount != 2) {
+        std::cerr << "unified product quiesce setup failed: projection count\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+    const auto projectionA = std::find_if(
+        providerSnapshot.projections.begin(), providerSnapshot.projections.end(),
+        [](const auto& value) {
+            return value.inventoryKey == "endpoint/quiesce-a";
+        });
+    if (projectionA == providerSnapshot.projections.end()) {
+        std::cerr << "unified product quiesce setup failed: projection A\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+
+    axent::MediaStreamDescriptor descriptor;
+    descriptor.key = {projectionA->axentSessionId, 0x7101, 1};
+    descriptor.kind = axent::MediaKind::Video;
+    descriptor.codec = axent::MediaCodec::H264;
+    descriptor.source = "wireless_cast_video";
+    descriptor.transport_format = "annexb";
+    descriptor.alignment = "au";
+    descriptor.stream_profile = "media.video";
+    descriptor.cursor_unit = "timestampUs";
+    if (!providerHost.publish_media_stream_event(
+            projectionA->axentSessionId,
+            {axent::MediaStreamEventKind::Opened, descriptor})) {
+        std::cerr << "unified product quiesce setup failed: stream open\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+    auto frame = makeAxentFrame(
+        descriptor.key.stream_id, 1, 7100, true, descriptor.key.generation,
+        projectionA->axentSessionId);
+    if (!providerHost.publish_media_frame(
+            projectionA->axentSessionId, std::move(frame))) {
+        std::cerr << "unified product quiesce setup failed: frame publish\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+    const auto presentationDeadline = std::chrono::steady_clock::now() + 2s;
+    while (std::chrono::steady_clock::now() < presentationDeadline &&
+           !runtime->Snapshot().presentedSession.has_value()) {
+        std::this_thread::sleep_for(5ms);
+    }
+    if (!runtime->Snapshot().presentedSession.has_value()) {
+        std::cerr << "unified product quiesce setup failed: initial presentation\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+
+    axent::AxentHostOptions sourceHostOptions;
+    sourceHostOptions.enable_mock_adapter = true;
+    sourceHostOptions.enable_axtp_adapter = false;
+    nearcast::sources::EmbeddedAxentSource source(sourceHostOptions);
+    source.DisableMediaCoreForTest();
+    HidAppOptions sourceOptions;
+    sourceOptions.provider = HidProviderMode::AxentEmbedded;
+    if (FAILED(source.Initialize(sourceOptions))) {
+        std::cerr << "unified product quiesce setup failed: source initialize\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+    source.SetUnifiedReceiverProviderForTest(provider);
+
+    CastSourceCoordinator coordinator;
+    coordinator.SetPrivacyMode(CastPrivacyMode::Product);
+    source.SetSourceCoordinator(&coordinator);
+    coordinator.RegisterSource(CastSource::Hid,
+        [&](std::wstring_view reason) {
+            return source.ForceStopForPrivacy(reason);
+        });
+    coordinator.RegisterSource(CastSource::AirPlay,
+        [](std::wstring_view) { return S_OK; });
+    const bool activatedHid = coordinator.RequestActivate(
+        CastSource::Hid, L"unified provider product test");
+    const bool activatedAirPlay = activatedHid && coordinator.RequestActivate(
+        CastSource::AirPlay, L"unified provider product takeover");
+    const auto quiesced = runtime->Snapshot();
+    const auto stillOwnedA = providerHost.acquire_session(
+        {"probe-product-quiesce-a", "provider-quiesce-a", true});
+    const auto stillOwnedB = providerHost.acquire_session(
+        {"probe-product-quiesce-b", "provider-quiesce-b", true});
+    const bool passed = activatedAirPlay && !quiesced.presentedSession.has_value() &&
+        quiesced.sessionCount == 2 &&
+        provider->Snapshot().activeProjectionCount == 2 &&
+        !stillOwnedA.acquired && stillOwnedA.status == axent::ControlStatus::Busy &&
+        !stillOwnedB.acquired && stillOwnedB.status == axent::ControlStatus::Busy;
+    if (!passed) {
+        std::cerr << "unified product quiesce diagnostic hid=" << activatedHid
+                  << " airplay=" << activatedAirPlay
+                  << " presented=" << quiesced.presentedSession.has_value()
+                  << " sessions=" << quiesced.sessionCount
+                  << " projections=" << provider->Snapshot().activeProjectionCount
+                  << " probeA=" << static_cast<int>(stillOwnedA.status)
+                  << " probeB=" << static_cast<int>(stillOwnedB.status) << '\n';
+    }
+
+    source.Shutdown();
+    provider->Stop();
+    runtime->Stop();
+    providerHost.stop();
+    return passed;
+}
+#endif
+
 bool TestHotplugRearrivalSupersedesStalePendingSelection()
 {
     using namespace std::chrono_literals;
@@ -1184,9 +1362,27 @@ bool TestHotplugRearrivalSupersedesStalePendingSelection()
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
     using namespace std::chrono_literals;
+
+#if defined(NEARCAST_ENABLE_GSTREAMER_RUNTIME) && NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    nearcast::media::gstreamer::RuntimeConfig runtimeConfig;
+    if (argc >= 2 && argv[1] != nullptr) {
+        const std::filesystem::path root(argv[1]);
+        runtimeConfig.runtimeBinDirectory = (root / "bin").string();
+        runtimeConfig.pluginPath = (root / "lib" / "gstreamer-1.0").string();
+        runtimeConfig.pluginSystemPath = runtimeConfig.pluginPath;
+        runtimeConfig.pluginScanner =
+            (root / "libexec" / "gstreamer-1.0" / "gst-plugin-scanner.exe").string();
+        runtimeConfig.registryPath = (std::filesystem::temp_directory_path() /
+            ("nearcast-embedded-source-" + std::to_string(GetCurrentProcessId()) +
+             ".bin")).string();
+    }
+    if (!nearcast::media::gstreamer::ConfigureGStreamerRuntime(runtimeConfig)) {
+        return fail("embedded source test should configure the packaged GStreamer runtime");
+    }
+#endif
 
     if (!TestHotplugRearrivalSupersedesStalePendingSelection()) {
         return fail("reinserted selected hotplug device must supersede stale deferred selection");
@@ -1195,6 +1391,12 @@ int main()
     if (!TestHotplugNewestSelectionAndDeferredCastHandoff()) {
         return fail("hotplug newest selection must defer active-cast handoff and fall back after offline");
     }
+
+#if defined(NEARCAST_ENABLE_GSTREAMER_RUNTIME) && NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    if (!TestUnifiedProviderQuiescesOnAirPlayTakeover()) {
+        return fail("AirPlay takeover must quiesce every Unified HID projection without disconnecting receivers");
+    }
+#endif
 
     HidAppOptions options;
     options.provider = HidProviderMode::AxentEmbedded;

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <future>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -46,6 +47,12 @@ EncodedMediaKind mediaKind(axent::MediaKind kind)
 EncodedStreamKey streamKey(const axent::StreamKey& key)
 {
     return {key.session_id, key.stream_id, key.generation};
+}
+
+bool sameStreamKey(const EncodedStreamKey& lhs, const EncodedStreamKey& rhs)
+{
+    return lhs.sessionId == rhs.sessionId && lhs.streamId == rhs.streamId &&
+        lhs.generation == rhs.generation;
 }
 
 EncodedMediaDescriptor descriptorFor(
@@ -104,12 +111,13 @@ struct HidReceiverProvider::Impl {
     };
 
     struct Projection : std::enable_shared_from_this<Projection> {
-        enum class ItemKind { StreamEvent, Frame };
+        enum class ItemKind { StreamEvent, Frame, QuiescePresentation };
         struct Item {
             ItemKind kind = ItemKind::StreamEvent;
             axent::MediaStreamEvent event;
             axent::MediaFrame frame;
             std::size_t bytes = 0;
+            std::shared_ptr<std::promise<bool>> completion;
         };
 
         axent::AxentHost& host;
@@ -129,6 +137,10 @@ struct HidReceiverProvider::Impl {
         std::size_t pendingFrames = 0;
         std::size_t pendingBytes = 0;
         std::uint64_t droppedLifecycleEvents = 0;
+        bool videoPresentationQuiesced = false;
+        bool audioPresentationQuiesced = false;
+        std::optional<EncodedMediaDescriptor> videoDescriptor;
+        std::optional<EncodedMediaDescriptor> audioDescriptor;
         bool stopping = false;
         std::thread worker;
 
@@ -199,7 +211,8 @@ struct HidReceiverProvider::Impl {
                 --pendingEvents;
                 ++droppedLifecycleEvents;
             }
-            pending.push_back(Item{ItemKind::StreamEvent, std::move(event), {}, 0});
+            pending.push_back(Item{
+                ItemKind::StreamEvent, std::move(event), {}, 0, {}});
             ++pendingEvents;
             wake.notify_one();
         }
@@ -221,7 +234,8 @@ struct HidReceiverProvider::Impl {
                 pendingBytes -= frameItem->bytes;
                 pending.erase(frameItem);
             }
-            pending.push_back(Item{ItemKind::Frame, {}, std::move(frame), bytes});
+            pending.push_back(Item{
+                ItemKind::Frame, {}, std::move(frame), bytes, {}});
             ++pendingFrames;
             pendingBytes += bytes;
             wake.notify_one();
@@ -240,18 +254,35 @@ struct HidReceiverProvider::Impl {
                     if (item.kind == ItemKind::Frame) {
                         --pendingFrames;
                         pendingBytes -= item.bytes;
-                    } else {
+                    } else if (item.kind == ItemKind::StreamEvent) {
                         --pendingEvents;
                     }
                 }
+                if (item.kind == ItemKind::QuiescePresentation) {
+                    videoPresentationQuiesced = true;
+                    audioPresentationQuiesced = true;
+                    const bool quiesced = runtime->QuiesceReceiverSession(session, fence);
+                    if (item.completion) item.completion->set_value(quiesced);
+                    continue;
+                }
                 if (item.kind == ItemKind::StreamEvent) {
                     const auto kind = mediaKind(item.event.descriptor.kind);
+                    auto& descriptor = kind == EncodedMediaKind::Audio
+                        ? audioDescriptor : videoDescriptor;
+                    auto& quiesced = kind == EncodedMediaKind::Audio
+                        ? audioPresentationQuiesced : videoPresentationQuiesced;
                     if (item.event.kind == axent::MediaStreamEventKind::Opened) {
-                        runtime->OpenStream(
-                            session, fence, descriptorFor(item.event.descriptor, options));
+                        descriptor = descriptorFor(item.event.descriptor, options);
+                        if (!quiesced) {
+                            runtime->OpenStream(session, fence, *descriptor);
+                        }
                     } else {
                         runtime->CloseStream(
                             session, fence, kind, streamKey(item.event.descriptor.key));
+                        if (descriptor && sameStreamKey(
+                                descriptor->key, streamKey(item.event.descriptor.key))) {
+                            descriptor.reset();
+                        }
                     }
                     continue;
                 }
@@ -261,6 +292,19 @@ struct HidReceiverProvider::Impl {
                 if (options.authorizePayload && !options.authorizePayload(*payload)) {
                     continue;
                 }
+                auto& descriptor = payload->kind == EncodedMediaKind::Audio
+                    ? audioDescriptor : videoDescriptor;
+                auto& quiesced = payload->kind == EncodedMediaKind::Audio
+                    ? audioPresentationQuiesced : videoPresentationQuiesced;
+                if (!descriptor || !sameStreamKey(descriptor->key, payload->stream.key)) {
+                    continue;
+                }
+                if (quiesced) {
+                    if (!runtime->OpenStream(session, fence, *descriptor)) {
+                        continue;
+                    }
+                    quiesced = false;
+                }
                 runtime->Submit(
                     session, fence, payload->kind, payload->stream,
                     static_cast<std::uint64_t>(
@@ -268,6 +312,29 @@ struct HidReceiverProvider::Impl {
                             std::chrono::steady_clock::now().time_since_epoch()).count()),
                     0);
             }
+        }
+
+        bool QuiescePresentation()
+        {
+            auto completion = std::make_shared<std::promise<bool>>();
+            auto result = completion->get_future();
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (stopping) return false;
+                for (auto item = pending.begin(); item != pending.end();) {
+                    if (item->kind != ItemKind::Frame) {
+                        ++item;
+                        continue;
+                    }
+                    --pendingFrames;
+                    pendingBytes -= item->bytes;
+                    item = pending.erase(item);
+                }
+                pending.push_back(Item{
+                    ItemKind::QuiescePresentation, {}, {}, 0, completion});
+            }
+            wake.notify_one();
+            return result.get();
         }
 
         void Stop(std::string reason)
@@ -436,6 +503,25 @@ void HidReceiverProvider::DrainRetentionRequests()
         auto projection = impl_->RemoveExact(request.session);
         if (projection) projection->Stop("presentation-retention-disconnect");
     }
+}
+
+bool HidReceiverProvider::QuiescePresentation()
+{
+    std::lock_guard<std::mutex> operationLock(impl_->operationMutex);
+    std::vector<std::shared_ptr<Impl::Projection>> projections;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->stopped || !impl_->runtime) return false;
+        projections.reserve(impl_->projections.size());
+        for (const auto& entry : impl_->projections) {
+            projections.push_back(entry.second);
+        }
+    }
+    bool complete = true;
+    for (const auto& projection : projections) {
+        complete = projection->QuiescePresentation() && complete;
+    }
+    return complete;
 }
 
 void HidReceiverProvider::Stop()

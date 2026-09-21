@@ -1339,6 +1339,13 @@ EmbeddedAxentSource::MakeEncodedMediaDescriptorForTest(
     return MakeEncodedMediaDescriptor(payload, options_, &lifecycleDescriptor);
 }
 
+void EmbeddedAxentSource::SetUnifiedReceiverProviderForTest(
+    std::shared_ptr<HidReceiverProvider> provider)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    unifiedReceiverProvider_ = std::move(provider);
+}
+
 bool EmbeddedAxentSource::RequestRendererBackendFatalForTest()
 {
     std::shared_ptr<MediaCore> mediaCore;
@@ -1430,6 +1437,7 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
     MediaCore* mediaCore = nullptr;
     std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
         unifiedPresentation;
+    std::shared_ptr<HidReceiverProvider> unifiedReceiverProvider;
     CastSourceCoordinator* coordinator = nullptr;
     StatusChangedCallback callback;
     axent::ControlOperationPtr keyFrameOperation;
@@ -1442,6 +1450,7 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
         std::lock_guard<std::mutex> lock(mutex_);
         mediaCore = mediaCore_.get();
         unifiedPresentation = unifiedPresentation_;
+        unifiedReceiverProvider = unifiedReceiverProvider_;
         videoStreamId = openedVideoStreamId_;
         audioStreamId = openedAudioStreamId_;
         if (deliveredVideoStreamKey_.has_value()) {
@@ -1520,7 +1529,11 @@ void EmbeddedAxentSource::CloseProductCastingSessionDispatchLocked(
         mediaCore->closeWindow();
         mediaCore->setStatusText("Casting window closed. HID AXTP session remains open.");
     }
-    if (unifiedPresentation) {
+    if (unifiedReceiverProvider) {
+        if (!unifiedReceiverProvider->QuiescePresentation()) {
+            LogUtf8("Embedded Axent failed to quiesce every Unified HID projection");
+        }
+    } else if (unifiedPresentation) {
         if (videoStreamKey.has_value()) {
             unifiedPresentation->CloseStream(
                 nearcast::media::EncodedMediaKind::Video, *videoStreamKey);
@@ -5621,6 +5634,15 @@ bool EmbeddedAxentSource::AuthorizeMediaPayload(const AxentMediaPayload& payload
         }
 
         if (productMode && productStopLatch_) {
+            if (unifiedReceiverProvider_ && coordinator != nullptr &&
+                coordinator->ActiveSource() == CastSource::Hid) {
+                // During CastSourceCoordinator's stop callback the old HID
+                // owner remains published until this method returns.  The
+                // provider quiesce barrier may already have completed, so a
+                // concurrently queued replacement frame must not reopen a
+                // Unified branch in that handoff window.
+                return false;
+            }
             if (videoResumeStreamKey_.has_value()) {
                 const bool descriptorResume = isVideo &&
                     videoResumeStreamKey_.has_value() &&

@@ -704,14 +704,27 @@ void verifyExecutionFoundation()
     auto concurrentAudioA = firstAudio;
     concurrentAudioA.key = audioDescriptorA.key;
     concurrentAudioA.data.assign(480U * 2U * sizeof(float), 0);
-    require(concurrent.Submit(*concurrentA, receiverA,
-                              nearcast::media::EncodedMediaKind::Audio,
-                              concurrentAudioA) == HidUnifiedRouteStatus::Routed &&
-                waitUntil([&]() {
-                    const auto session = concurrent.SessionSnapshot(*concurrentA);
-                    return session && session->audioBranch &&
-                        session->audioBranch->state == BranchLifecycleState::Active;
-                }),
+    const auto audioAStatus = concurrent.Submit(
+        *concurrentA, receiverA, nearcast::media::EncodedMediaKind::Audio,
+        concurrentAudioA);
+    const auto audioAActive = waitUntil([&]() {
+        const auto session = concurrent.SessionSnapshot(*concurrentA);
+        return session && session->audioBranch &&
+            session->audioBranch->state == BranchLifecycleState::Active;
+    });
+    if (audioAStatus != HidUnifiedRouteStatus::Routed || !audioAActive) {
+        const auto session = concurrent.SessionSnapshot(*concurrentA);
+        const auto snapshot = concurrent.Snapshot();
+        std::cerr << "audio A status=" << static_cast<int>(audioAStatus)
+                  << " branch=" << (session && session->audioBranch
+                        ? static_cast<int>(session->audioBranch->state) : -1)
+                  << " service=" << (session && session->audioBranch
+                        ? session->audioBranch->serviceCount : 0)
+                  << " target=" << (session ? session->model.audioTrackGeneration : 0)
+                  << " audioFailure=" << static_cast<int>(snapshot.audioPipeline.lastFailureScope)
+                  << " recoveryEvents=" << concurrent.RecoveryEvents().size() << '\n';
+    }
+    require(audioAStatus == HidUnifiedRouteStatus::Routed && audioAActive,
             "presented A audio must activate asynchronously without changing the slot owner");
 
     require(concurrent.Submit(*concurrentB, receiverB,
@@ -725,14 +738,26 @@ void verifyExecutionFoundation()
     auto concurrentAudioB = firstAudio;
     concurrentAudioB.key = audioDescriptorB.key;
     concurrentAudioB.data.assign(480U * 2U * sizeof(float), 0);
-    require(concurrent.Submit(*concurrentB, receiverB,
-                              nearcast::media::EncodedMediaKind::Audio,
-                              concurrentAudioB) == HidUnifiedRouteStatus::Routed &&
-                waitUntil([&]() {
-                    const auto session = concurrent.SessionSnapshot(*concurrentB);
-                    return session && session->audioBranch &&
-                        session->audioBranch->state == BranchLifecycleState::Active;
-                }),
+    const auto audioBStatus = concurrent.Submit(
+        *concurrentB, receiverB, nearcast::media::EncodedMediaKind::Audio,
+        concurrentAudioB);
+    const auto audioBActive = waitUntil([&]() {
+        const auto session = concurrent.SessionSnapshot(*concurrentB);
+        return session && session->audioBranch &&
+            session->audioBranch->state == BranchLifecycleState::Active;
+    });
+    if (audioBStatus != HidUnifiedRouteStatus::Routed || !audioBActive) {
+        const auto session = concurrent.SessionSnapshot(*concurrentB);
+        const auto snapshot = concurrent.Snapshot();
+        std::cerr << "audio B status=" << static_cast<int>(audioBStatus)
+                  << " branch=" << (session && session->audioBranch
+                        ? static_cast<int>(session->audioBranch->state) : -1)
+                  << " service=" << (session && session->audioBranch
+                        ? session->audioBranch->serviceCount : 0)
+                  << " audioFailure=" << static_cast<int>(snapshot.audioPipeline.lastFailureScope)
+                  << " recoveryEvents=" << concurrent.RecoveryEvents().size() << '\n';
+    }
+    require(audioBStatus == HidUnifiedRouteStatus::Routed && audioBActive,
             "late B audio readiness must activate only B's branch after video cutover");
     const auto sharedAfter = concurrent.Snapshot();
     const auto concurrentRetention = concurrent.TakeRetentionRequests();
@@ -874,6 +899,12 @@ void verifyExecutionFoundation()
                     snapshot.presentedSessions[1] == *twoB;
             }),
             "C must replace the FIFO victim A while B remains presented");
+    require(waitUntil([&]() {
+                const auto snapshot = twoView.Snapshot();
+                return snapshot.audibleSessions.size() == 1 &&
+                    snapshot.audibleSessions.front() == *twoC;
+            }),
+            "a delayed C audio branch must inherit the displaced focus after readiness");
     const auto bc = twoView.Snapshot();
     const auto bAfterReplacement = twoView.SessionSnapshot(*twoB);
     const auto retentionW2 = twoView.TakeRetentionRequests();
@@ -1037,16 +1068,32 @@ void verifyExecutionFoundation()
                            safeAfterVideoRecovery) == HidUnifiedRouteStatus::Routed,
             "a safe B keyframe must resume B on the rebuilt shared graph");
     safeAfterVideoRecovery.key = tracksC.first.key;
-    require(twoView.Submit(*twoC, receiverA,
-                           nearcast::media::EncodedMediaKind::Video,
-                           safeAfterVideoRecovery) == HidUnifiedRouteStatus::Routed &&
-                waitUntil([&]() {
+    const auto safeCStatus = twoView.Submit(*twoC, receiverA,
+        nearcast::media::EncodedMediaKind::Video, safeAfterVideoRecovery);
+    const auto recoveredBranchesActive = waitUntil([&]() {
                     const auto b = twoView.SessionSnapshot(*twoB);
                     const auto c = twoView.SessionSnapshot(*twoC);
                     return b && c && b->videoBranch && c->videoBranch &&
                         b->videoBranch->state == BranchLifecycleState::Active &&
                         c->videoBranch->state == BranchLifecycleState::Active;
-                }),
+                });
+    if (safeCStatus != HidUnifiedRouteStatus::Routed || !recoveredBranchesActive) {
+        const auto b = twoView.SessionSnapshot(*twoB);
+        const auto c = twoView.SessionSnapshot(*twoC);
+        std::cerr << "recovered video C status=" << static_cast<int>(safeCStatus)
+                  << " B=" << (b && b->videoBranch
+                        ? static_cast<int>(b->videoBranch->state) : -1)
+                  << " C=" << (c && c->videoBranch
+                        ? static_cast<int>(c->videoBranch->state) : -1)
+                  << " Bservice=" << (b && b->videoBranch
+                        ? b->videoBranch->serviceCount : 0)
+                  << " Cservice=" << (c && c->videoBranch
+                        ? c->videoBranch->serviceCount : 0)
+                  << " videoFailure="
+                  << static_cast<int>(twoView.Snapshot().videoPipeline.lastFailureScope)
+                  << " recoveryEvents=" << twoView.RecoveryEvents().size() << '\n';
+    }
+    require(safeCStatus == HidUnifiedRouteStatus::Routed && recoveredBranchesActive,
             "both committed video slots must reattach after their own safe keyframes");
 
     const auto beforeSharedAudio = twoView.Snapshot();

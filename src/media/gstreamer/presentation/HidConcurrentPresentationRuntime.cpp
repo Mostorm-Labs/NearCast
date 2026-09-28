@@ -412,6 +412,22 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         if (!audio) {
             return;
         }
+        for (const auto& request : displaced) {
+            if (audioFocus != request.session) continue;
+            const auto slots = coordinator.Slots();
+            const auto replacement = std::find_if(
+                slots.begin(), slots.end(), [&request](const auto& slot) {
+                    return slot.bindingGeneration == request.afterBindingGeneration &&
+                        slot.occupant.has_value();
+                });
+            audioFocus = replacement != slots.end()
+                ? replacement->occupant : std::optional<SessionKey>{};
+            break;
+        }
+        if (audioFocus && std::find(presented.begin(), presented.end(), *audioFocus) ==
+                              presented.end()) {
+            audioFocus.reset();
+        }
         std::vector<nearcast::presentation::AudioSessionState> audioStates;
         for (const auto& session : presented) {
             const auto* state = Find(session);
@@ -429,16 +445,18 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             audioStates.begin(), audioStates.end(), [this](const auto& state) {
                 return state.session == *audioFocus && state.ready;
             });
+        auto effectiveFocus = audioFocus;
         if (!focusUsable) {
             const auto firstReady = std::find_if(
                 audioStates.begin(), audioStates.end(),
                 [](const auto& state) { return state.ready; });
-            audioFocus = firstReady == audioStates.end()
+            effectiveFocus = firstReady == audioStates.end()
                 ? std::optional<SessionKey>{}
                 : std::optional<SessionKey>{firstReady->session};
+            if (!audioFocus) audioFocus = effectiveFocus;
         }
         const auto effective = nearcast::presentation::AudioMixPolicy::Evaluate(
-            nearcast::presentation::AudioPolicy::SingleFocus, audioStates, audioFocus,
+            nearcast::presentation::AudioPolicy::SingleFocus, audioStates, effectiveFocus,
             nearcast::presentation::AudioPlatformCapability{1});
         std::vector<AudioBranchParticipation> participation;
         for (const auto& request : displaced) {
@@ -594,7 +612,11 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
                     return false;
                 }
                 const auto branch = pipeline->Branch(*handle);
-                return branch && branch->state == BranchLifecycleState::Priming;
+                // A graph callback can publish Ready after the layout/audio-policy
+                // pass above. Keep polling until that Ready branch is activated;
+                // otherwise the control lane can sleep with a usable branch idle.
+                return branch && (branch->state == BranchLifecycleState::Priming ||
+                                  branch->state == BranchLifecycleState::Ready);
             };
             if (branchIsSettling(video, entry.second->videoHandle,
                                   entry.second->lastVideoTargetNs) ||

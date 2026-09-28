@@ -200,6 +200,8 @@ struct BranchSnapshot
     bool visible = false;
     bool audible = false;
     std::optional<nearcast::presentation::SlotGeometry> geometry;
+    std::uint64_t lastServiceSequence = 0;
+    std::uint64_t maximumEligibleServiceGap = 0;
 };
 
 struct VideoBranchLayout

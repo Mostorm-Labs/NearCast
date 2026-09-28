@@ -109,6 +109,9 @@ struct ProductPresentationPipeline::Impl
         std::uint64_t lastPipelinePtsNs = 0;
         std::uint64_t serviceCount = 0;
         std::uint64_t wouldBlockCount = 0;
+        std::uint64_t lastServiceSequence = 0;
+        std::uint64_t eligibleOtherServicesSinceLast = 0;
+        std::uint64_t maximumEligibleServiceGap = 0;
         bool visible = false;
         bool audible = false;
         std::optional<nearcast::presentation::SlotGeometry> geometry;
@@ -952,6 +955,24 @@ struct ProductPresentationPipeline::Impl
                     snapshot.lastFailureScope = SessionFailure();
                     continue;
                 }
+                ++successfulServiceSequence;
+                branch->lastServiceSequence = successfulServiceSequence;
+                branch->maximumEligibleServiceGap = std::max(
+                    branch->maximumEligibleServiceGap,
+                    branch->eligibleOtherServicesSinceLast);
+                branch->eligibleOtherServicesSinceLast = 0;
+                for (auto& entry : branches) {
+                    auto& other = *entry.second;
+                    if (entry.first == branch->handle.opaqueId)
+                        continue;
+                    if (!other.ingress.empty() &&
+                        (other.state == BranchLifecycleState::Priming ||
+                         other.state == BranchLifecycleState::Active)) {
+                        ++other.eligibleOtherServicesSinceLast;
+                    } else {
+                        other.eligibleOtherServicesSinceLast = 0;
+                    }
+                }
             }
         }
 #endif
@@ -974,6 +995,7 @@ struct ProductPresentationPipeline::Impl
     std::size_t byteCapacity = 1;
     std::uint64_t nextBranchId = 0;
     std::uint64_t lastServicedBranchId = 0;
+    std::uint64_t successfulServiceSequence = 0;
     std::uint64_t mutationSequence = 0;
     std::atomic<std::uint64_t> outputProgress{0};
     ProductPipelineSnapshot snapshot;
@@ -1427,7 +1449,10 @@ ProductPresentationPipeline::Branch(const PresentationBranchHandle& handle) cons
     const auto& branch = *impl_->branches.at(handle.opaqueId);
     return BranchSnapshot{branch.state, branch.lastPipelinePtsNs, branch.ingress.size(),
                           branch.queuedBytes, branch.serviceCount, branch.wouldBlockCount,
-                          branch.visible, branch.audible, branch.geometry};
+                          branch.visible, branch.audible, branch.geometry,
+                          branch.lastServiceSequence,
+                          std::max(branch.maximumEligibleServiceGap,
+                                   branch.eligibleOtherServicesSinceLast)};
 }
 
 ProductPipelineSnapshot ProductPresentationPipeline::Snapshot() const

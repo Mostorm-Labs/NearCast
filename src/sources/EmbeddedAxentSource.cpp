@@ -22,6 +22,7 @@
 #include "axent/adapters/axtp_adapter.hpp"
 #include "axent/control/control_contract.hpp"
 #include "verification/PresentationEvidenceRecorder.h"
+#include "media/gstreamer/presentation/PresentationWinGstCapabilities.h"
 #if defined(NEARCAST_ENABLE_HID_GSTREAMER)
 #include "media/gstreamer/GStreamerRuntime.h"
 #endif
@@ -85,13 +86,8 @@ ConfiguredPresentationExecutionProfile()
 std::optional<std::uint32_t> ConfiguredUnifiedPresentationCapacity()
 {
     const char* value = std::getenv("NEARCAST_HID_PRESENTATION_CAPACITY");
-    if (value == nullptr || *value == '\0' || std::string_view(value) == "1") {
-        return 1;
-    }
-    if (std::string_view(value) == "2") {
-        return 2;
-    }
-    return std::nullopt;
+    return nearcast::media::gstreamer::presentation::ParseUnifiedPresentationCapacity(
+        value == nullptr ? std::string_view{} : std::string_view(value));
 }
 
 std::wstring Widen(std::string_view value)

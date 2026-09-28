@@ -341,6 +341,55 @@ try {
     $recoveryFailRun = @(Get-ChildItem -Path $recoveryFailRoot -Directory)[0]
     $recoveryFailGate = Get-Content -Raw (Join-Path $recoveryFailRun.FullName 'gate.json') | ConvertFrom-Json
     Assert-Equal $recoveryFailGate.result 'FAIL' 'a malformed Recovery trace must fail the implementation oracle'
+
+    foreach ($scenario in @('W4', 'Churn')) {
+        foreach ($fixture in @('KnownPass', 'KnownFail')) {
+            $outputRoot = Join-Path $testRoot "$scenario-$fixture"
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+                -Scenario $scenario -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+                -OutputRoot $outputRoot -SyntheticFixture $fixture
+            Assert-Equal $LASTEXITCODE $(if ($fixture -eq 'KnownPass') { 0 } else { 2 }) `
+                "$scenario $fixture must produce the expected non-promotional result"
+            $run = @(Get-ChildItem -Path $outputRoot -Directory)[0]
+            $manifest = Get-Content -Raw (Join-Path $run.FullName 'manifest.json') | ConvertFrom-Json
+            $gate = Get-Content -Raw (Join-Path $run.FullName 'gate.json') | ConvertFrom-Json
+            Assert-True (-not [bool]$manifest.promotional -and -not [bool]$gate.promotional) `
+                "$scenario must remain non-promotional"
+            if ($scenario -eq 'W4' -and $fixture -eq 'KnownPass') {
+                Assert-Equal $manifest.configuredPresentationCapacity 4 'W4 configured capacity must be four'
+                Assert-Equal $manifest.validatedVideoPresentationCapacity 1 'W4 evidence must not publish validated capacity four'
+                Assert-Equal $manifest.inputSessionCount 5 'W4 must observe fifth candidate input'
+                Assert-Equal $manifest.presentedSessionCount 4 'W4 must observe four presented sessions'
+            }
+            if ($fixture -eq 'KnownFail') {
+                $failedIds = @($gate.failedChecks | ForEach-Object { $_.id })
+                $expectedFailures = if ($scenario -eq 'W4') {
+                    @('w4-four-presented-one-shared-pair', 'w4-configured-versus-published-capacity',
+                      'w4-2x2-stable-victim-slot',
+                      'w4-bounded-fair-service-isolation')
+                } else {
+                    @('churn-at-least-100-transactions', 'churn-process-footprint-growth',
+                      'churn-gpu-footprint-growth', 'churn-dxgi-budget-ratio',
+                      'churn-bottleneck-headroom-percent')
+                }
+                foreach ($id in $expectedFailures) {
+                    Assert-True ($failedIds -contains $id) "$scenario KnownFail must detect $id"
+                }
+            }
+        }
+    }
+    Assert-Equal $recoveryManifest.inputSessionCount 2 'Recovery input count must match events'
+    Assert-Equal $recoveryManifest.presentedSessionCount 2 'Recovery presented count must match events'
+    foreach ($scenario in @('W4', 'Churn')) {
+        $emptyRoot = Join-Path $testRoot "$scenario-no-input"
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+            -Scenario $scenario -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+            -OutputRoot $emptyRoot -NoLaunch
+        Assert-Equal $LASTEXITCODE 2 "$scenario without telemetry must not pass"
+        $emptyRun = @(Get-ChildItem -Path $emptyRoot -Directory)[0]
+        $emptyGate = Get-Content -Raw (Join-Path $emptyRun.FullName 'gate.json') | ConvertFrom-Json
+        Assert-Equal $emptyGate.result 'BLOCKED_ENVIRONMENT' "$scenario missing telemetry must block"
+    }
 } finally {
     if (Test-Path $testRoot) {
         Remove-Item -LiteralPath $testRoot -Recurse -Force

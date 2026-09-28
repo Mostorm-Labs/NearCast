@@ -11,6 +11,20 @@
 
 namespace nearcast::media::gstreamer::presentation {
 
+std::optional<std::uint32_t> ParseUnifiedPresentationCapacity(std::string_view value)
+{
+    if (value.empty() || value == "1") {
+        return 1;
+    }
+    if (value == "2") {
+        return 2;
+    }
+    if (value == "4") {
+        return 4;
+    }
+    return std::nullopt;
+}
+
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
 namespace {
 

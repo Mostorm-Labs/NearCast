@@ -448,6 +448,13 @@ void testEvidenceBoundedCapability()
                 !within.clamped,
             "configured capacity below validated capacity must remain unchanged");
     const auto equal = PresentationCapability::Compute(4, 4);
+    const auto w4EvaluationAgainstShippedValidation =
+        PresentationCapability::Compute(4, 1);
+    require(w4EvaluationAgainstShippedValidation.configuredCapacity == 4 &&
+                w4EvaluationAgainstShippedValidation.validatedCapacity == 1 &&
+                w4EvaluationAgainstShippedValidation.effectiveCapacity == 1 &&
+                w4EvaluationAgainstShippedValidation.clampedByValidation,
+            "W4 evaluation must remain diagnosable without publishing capacity four");
     require(equal.validationAvailable && equal.effectiveCapacity == 4 &&
                 !equal.clamped,
             "configured capacity equal to validated capacity must remain unchanged");

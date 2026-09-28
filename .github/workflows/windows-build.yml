@@ -156,11 +156,13 @@ jobs:
             -ExePath .\build\Release\nearcast.exe `
             -OutputRoot .\artifacts\presentation-verification\W4 `
             -SyntheticFixture KnownPass
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\verification\Invoke-NearCastPresentationVerification.ps1 `
             -Scenario Churn `
             -ExePath .\build\Release\nearcast.exe `
             -OutputRoot .\artifacts\presentation-verification\Churn `
             -SyntheticFixture KnownPass
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test
         run: |

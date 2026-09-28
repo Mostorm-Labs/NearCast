@@ -984,9 +984,10 @@ void verifyExecutionFoundation()
     resetAudioB.cursor = resetAudioB.sourceTimestampUs;
     resetAudioB.flags = nearcast::media::EncodedMediaChunkFlag::Discontinuity;
     resetAudioB.data.assign(480U * 2U * sizeof(float), 0);
-    require(twoView.Submit(*twoB, receiverA,
-                           nearcast::media::EncodedMediaKind::Audio,
-                           resetAudioB) == HidUnifiedRouteStatus::Routed &&
+    const auto resetSubmit = twoView.Submit(*twoB, receiverA,
+                                           nearcast::media::EncodedMediaKind::Audio,
+                                           resetAudioB);
+    const bool resetReady = resetSubmit == HidUnifiedRouteStatus::Routed &&
                 waitUntil([&]() {
                     const auto current = twoView.SessionSnapshot(*twoB);
                     return current && current->audioBranch && current->audioBranchHandle &&
@@ -994,8 +995,18 @@ void verifyExecutionFoundation()
                         bBeforeReset && bBeforeReset->audioBranchHandle &&
                         current->audioBranchHandle->opaqueId !=
                             bBeforeReset->audioBranchHandle->opaqueId;
-                }),
-            "ResetBranch must rebuild only B audio and return it to Active");
+                });
+    if (!resetReady) {
+        const auto current = twoView.SessionSnapshot(*twoB);
+        std::cerr << "ResetBranch diagnostic submit=" << static_cast<int>(resetSubmit)
+                  << " branch=" << (current && current->audioBranch ?
+                        static_cast<int>(current->audioBranch->state) : -1)
+                  << " oldHandle=" << (bBeforeReset && bBeforeReset->audioBranchHandle ?
+                        bBeforeReset->audioBranchHandle->opaqueId : 0)
+                  << " newHandle=" << (current && current->audioBranchHandle ?
+                        current->audioBranchHandle->opaqueId : 0) << '\n';
+    }
+    require(resetReady, "ResetBranch must rebuild only B audio and return it to Active");
     const auto bAfterReset = twoView.SessionSnapshot(*twoB);
     const auto cAfterReset = twoView.SessionSnapshot(*twoC);
     const auto afterReset = twoView.Snapshot();
@@ -1468,6 +1479,64 @@ void verifyW4FeederFairness()
                     a->maximumEligibleServiceGap <= 3,
                 "continuously eligible W4 branches must wait at most three other services");
     }
+    const auto blockedVideo = video.RebuildBranch(videoBranches[0]).get();
+    const auto blockedAudio = audio.RebuildBranch(audioBranches[0]).get();
+    require(blockedVideo.accepted && blockedVideo.handle && blockedAudio.accepted &&
+                blockedAudio.handle,
+            "W4 backpressure fixture must leave one branch priming while three stay active");
+    videoBranches[0] = *blockedVideo.handle;
+    audioBranches[0] = *blockedAudio.handle;
+    bool videoWouldBlock = false;
+    bool audioWouldBlock = false;
+    for (int index = 0; index < 2048 && !(videoWouldBlock && audioWouldBlock); ++index) {
+        const auto target = targetAt(clock.Snapshot(),
+            600'000'000ULL + static_cast<std::uint64_t>(index) * 35'000'000ULL,
+            10'000'000ULL);
+        if (!videoWouldBlock) {
+            videoWouldBlock = video.Submit(videoBranches[0], videoSample(target)).status ==
+                IngressSubmitStatus::WouldBlock;
+        }
+        if (!audioWouldBlock) {
+            audioWouldBlock = audio.Submit(audioBranches[0], audioSample(target)).status ==
+                IngressSubmitStatus::WouldBlock;
+        }
+    }
+    if (!videoWouldBlock || !audioWouldBlock) {
+        const auto v = video.Branch(videoBranches[0]);
+        const auto a = audio.Branch(audioBranches[0]);
+        std::cerr << "W4 backpressure videoWouldBlock=" << videoWouldBlock
+                  << " audioWouldBlock=" << audioWouldBlock << " video="
+                  << (v ? v->serviceCount : 0) << "/" << (v ? v->queuedBuffers : 0)
+                  << " audio=" << (a ? a->serviceCount : 0) << "/"
+                  << (a ? a->queuedBuffers : 0) << '\n';
+    }
+    require(videoWouldBlock && audioWouldBlock &&
+                video.Branch(videoBranches[0])->wouldBlockCount > 0 &&
+                audio.Branch(audioBranches[0])->wouldBlockCount > 0,
+            "one W4 branch must expose bounded WouldBlock in both media domains");
+    std::vector<std::uint64_t> healthyVideoBefore;
+    std::vector<std::uint64_t> healthyAudioBefore;
+    for (int index = 1; index < 4; ++index) {
+        healthyVideoBefore.push_back(video.Branch(videoBranches[index])->serviceCount);
+        healthyAudioBefore.push_back(audio.Branch(audioBranches[index])->serviceCount);
+        const auto target = targetAt(clock.Snapshot(),
+            750'000'000ULL + static_cast<std::uint64_t>(index) * 35'000'000ULL,
+            10'000'000ULL);
+        require(video.Submit(videoBranches[index], videoSample(target)).status ==
+                    IngressSubmitStatus::Submitted &&
+                audio.Submit(audioBranches[index], audioSample(target)).status ==
+                    IngressSubmitStatus::Submitted,
+                "three healthy W4 branches must accept ingress beside a full branch");
+    }
+    require(waitUntil([&]() {
+                for (int index = 1; index < 4; ++index) {
+                    const auto v = video.Branch(videoBranches[index]);
+                    const auto a = audio.Branch(audioBranches[index]);
+                    if (!v || !a || v->serviceCount <= healthyVideoBefore[index - 1] ||
+                        a->serviceCount <= healthyAudioBefore[index - 1]) return false;
+                }
+                return true;
+            }), "a WouldBlocked W4 branch must not starve the other three in either feeder");
     audio.Stop();
     video.Stop();
     clock.Stop();

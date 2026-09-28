@@ -242,6 +242,14 @@ struct PipelineRebuildResult
     bool rebuilt = false;
     std::uint64_t oldPipelineEpoch = 0;
     std::uint64_t newPipelineEpoch = 0;
+    std::uint64_t oldBaseTimeNs = 0;
+    std::uint64_t newBaseTimeNs = 0;
+    struct Reattachment
+    {
+        PresentationBranchHandle oldHandle;
+        PresentationBranchHandle newHandle;
+    };
+    std::vector<Reattachment> reattachments;
     FailureScope failureScope = FailureScope::None;
 };
 
@@ -250,6 +258,7 @@ enum class ExecutionEventKind
     Lifecycle,
     AudioParticipation,
     BranchEndOfStream,
+    Recovery,
 };
 
 struct ExecutionEvent

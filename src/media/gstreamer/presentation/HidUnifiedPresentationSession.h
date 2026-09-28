@@ -7,6 +7,7 @@
 #include "presentation/PresentationTypes.h"
 #include "presentation/SessionTimeMapper.h"
 #include "media/gstreamer/presentation/PresentationWinGstTypes.h"
+#include "media/gstreamer/presentation/PresentationRecoverySupervisor.h"
 
 #include <cstdint>
 #include <cstddef>
@@ -65,6 +66,7 @@ struct HidUnifiedSessionSnapshot
     std::uint64_t videoTrackGeneration = 0;
     std::uint64_t audioTrackGeneration = 0;
     bool awaitingSafeVideoKeyFrame = false;
+    std::uint64_t clockRenewalGeneration = 0;
 };
 
 // Protocol-neutral product projection for one HID logical session. Axent
@@ -93,6 +95,11 @@ class HidUnifiedSessionModel
         const nearcast::presentation::PresentationClockSnapshot& clock,
         std::uint64_t arrivalNs,
         std::uint64_t queueAgeMs = 0);
+
+    void BeginBranchRecovery(nearcast::media::EncodedMediaKind kind);
+    bool RenewPresentationClock(
+        const nearcast::presentation::PresentationClockSnapshot& oldClock,
+        const nearcast::presentation::PresentationClockSnapshot& newClock);
 
     HidUnifiedSessionSnapshot Snapshot() const;
 
@@ -172,6 +179,17 @@ struct HidConcurrentPresentationSnapshot
     std::uint64_t submittedVideo = 0;
     std::uint64_t submittedAudio = 0;
     std::uint64_t rejected = 0;
+    std::uint64_t lifecycleGeneration = 0;
+    bool recoveryInProgress = false;
+};
+
+struct RuntimeFailureNotification
+{
+    FailureObservation observation;
+    std::optional<PresentationBranchHandle> branch;
+    std::uint64_t lifecycleGeneration = 0;
+    std::uint64_t presentationClockEpoch = 0;
+    std::uint64_t pipelineEpoch = 0;
 };
 
 struct HidConcurrentSessionRuntimeSnapshot
@@ -240,6 +258,9 @@ class HidConcurrentPresentationRuntime
     std::vector<nearcast::presentation::PresentationControlEvent> ControlEvents() const;
     std::vector<ExecutionEvent> PipelineEvents(
         nearcast::presentation::MediaKind kind) const;
+    bool EnqueueFailure(RuntimeFailureNotification notification);
+    bool WaitForRecoveryIdle(std::uint32_t timeoutMs = 5'000);
+    std::vector<RecoveryEvent> RecoveryEvents() const;
 
   private:
     struct RuntimeImpl;

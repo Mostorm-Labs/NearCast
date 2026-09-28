@@ -10,6 +10,7 @@
 namespace nearcast::verification {
 
 struct PresentationEvidenceSnapshot {
+    std::string type = "legacy-runtime-snapshot";
     std::int64_t monotonicObservationUs = 0;
     std::uint64_t sourceEpoch = 0;
     std::string sessionId;

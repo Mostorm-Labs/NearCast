@@ -93,7 +93,7 @@ function Get-EventPropertyValue {
     return $property.Value
 }
 
-if ($Scenario -notin @('W0', 'W1', 'Capacity1Concurrent', 'W2')) {
+if ($Scenario -notin @('W0', 'W1', 'Capacity1Concurrent', 'W2', 'Recovery')) {
     Write-Host "scenario-not-implemented: $Scenario"
     exit 3
 }
@@ -131,7 +131,64 @@ $synthetic = -not [string]::IsNullOrWhiteSpace($SyntheticFixture)
 $events = [System.Collections.Generic.List[object]]::new()
 
 if ($synthetic) {
-    if ($Scenario -eq 'W2') {
+    if ($Scenario -eq 'Recovery') {
+        $recoverySpecs = @(
+            @{ type='RecoveryAuthorized'; scope='SessionVideo'; owner='session-a/video'; attempt=1; clock=1; video=1; audio=1; branch=1; reattach=0; stale=$false },
+            @{ type='RecoveryStarted'; scope='SessionVideo'; owner='session-a/video'; attempt=1; clock=1; video=1; audio=1; branch=1; reattach=0; stale=$false },
+            @{ type='BranchQuarantined'; scope='SessionVideo'; owner='session-a/video'; attempt=1; clock=1; video=1; audio=1; branch=1; reattach=0; stale=$false },
+            @{ type='BranchReattached'; scope='SessionVideo'; owner='session-a/video'; attempt=1; clock=1; video=1; audio=1; branch=2; reattach=1; stale=$false },
+            @{ type='RecoveryCompleted'; scope='SessionVideo'; owner='session-a/video'; attempt=1; clock=1; video=1; audio=1; branch=2; reattach=1; stale=$false },
+            @{ type='RecoveryAuthorized'; scope='SharedVideo'; owner='shared-video'; attempt=1; clock=1; video=1; audio=1; branch=0; reattach=0; stale=$false },
+            @{ type='SharedPipelineRebound'; scope='SharedVideo'; owner='shared-video'; attempt=1; clock=1; video=2; audio=1; branch=0; reattach=2; stale=$false },
+            @{ type='RecoveryCompleted'; scope='SharedVideo'; owner='shared-video'; attempt=1; clock=1; video=2; audio=1; branch=0; reattach=2; stale=$false },
+            @{ type='RecoveryAuthorized'; scope='SharedAudio'; owner='shared-audio'; attempt=1; clock=1; video=2; audio=1; branch=0; reattach=0; stale=$false },
+            @{ type='AudioFocusRestored'; scope='SharedAudio'; owner='shared-audio'; attempt=1; clock=1; video=2; audio=2; branch=0; reattach=2; stale=$false },
+            @{ type='RecoveryCompleted'; scope='SharedAudio'; owner='shared-audio'; attempt=1; clock=1; video=2; audio=2; branch=0; reattach=2; stale=$false },
+            @{ type='StaleEventDropped'; scope='SessionVideo'; owner='session-a/video'; attempt=1; clock=1; video=1; audio=1; branch=1; reattach=0; stale=$true },
+            @{ type='RecoveryAuthorized'; scope='PresentationClock'; owner='presentation-clock'; attempt=1; clock=1; video=2; audio=2; branch=0; reattach=0; stale=$false },
+            @{ type='ClockEpochAdvanced'; scope='PresentationClock'; owner='presentation-clock'; attempt=1; clock=2; video=3; audio=3; branch=0; reattach=4; stale=$false },
+            @{ type='RecoveryCompleted'; scope='PresentationClock'; owner='presentation-clock'; attempt=1; clock=2; video=3; audio=3; branch=0; reattach=4; stale=$false }
+        )
+        if ($SyntheticFixture -eq 'KnownFail') {
+            $recoverySpecs = @($recoverySpecs | Where-Object { $_.type -ne 'ClockEpochAdvanced' })
+        }
+        for ($index = 0; $index -lt $recoverySpecs.Count; $index++) {
+            $spec = $recoverySpecs[$index]
+            $events.Add([ordered]@{
+                schema = 'nearcast.presentation.event/v1'
+                version = 1
+                type = [string]$spec.type
+                runId = $runId
+                synthetic = $true
+                promotional = $false
+                monotonicObservationUs = [long](1000000 + ($index * 1000))
+                eventOrder = [long]($index + 1)
+                sourceEpoch = 1
+                sessionId = 'session-a'
+                generation = 1
+                recoveryScope = [string]$spec.scope
+                recoveryOwner = [string]$spec.owner
+                recoveryAttempt = [int]$spec.attempt
+                lifecycleGeneration = 1
+                presentationClockEpoch = [long]$spec.clock
+                videoPipelineEpoch = [long]$spec.video
+                audioPipelineEpoch = [long]$spec.audio
+                branchGeneration = [long]$spec.branch
+                slotBindingGeneration = 1
+                branchReattachCount = [int]$spec.reattach
+                baseTimeRebound = $spec.type -in @('SharedPipelineRebound', 'ClockEpochAdvanced')
+                staleEventDropped = [bool]$spec.stale
+                inputSessionCount = 2
+                presentedSessionCount = 2
+                sourceToPresentUs = 20000
+                inRecoveryWindow = $true
+                gstreamerVersion = 'GStreamer synthetic-recovery-fixture'
+                pipelineGpuAdapter = 'Synthetic D3D11 Media GPU'
+                pipelineGpuAdapterLuid = 4242
+                gpuMemoryBudgetBytes = 4294967296
+            })
+        }
+    } elseif ($Scenario -eq 'W2') {
         $w2Specs = @(
             @{ type = 'ReceiverSessionOpened'; session = 'session-a'; inputs = 3; presented = 0 },
             @{ type = 'ReceiverSessionOpened'; session = 'session-b'; inputs = 3; presented = 0 },
@@ -464,6 +521,17 @@ if ($Scenario -eq 'Capacity1Concurrent') {
         wouldBlockObservationCount = @($canonicalEvents | Where-Object { $_.type -eq 'BranchWouldBlock' }).Count
         serviceObservationCount = @($canonicalEvents | Where-Object { $_.type -eq 'BranchService' }).Count
     }
+} elseif ($Scenario -eq 'Recovery') {
+    $metrics['recovery'] = [ordered]@{
+        authorizedCount = @($canonicalEvents | Where-Object { $_.type -eq 'RecoveryAuthorized' }).Count
+        completedCount = @($canonicalEvents | Where-Object { $_.type -eq 'RecoveryCompleted' }).Count
+        staleEventDropCount = @($canonicalEvents | Where-Object { $_.type -eq 'StaleEventDropped' }).Count
+        maximumAttempt = ($canonicalEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'recoveryAttempt' } | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum
+        maximumBranchGeneration = ($canonicalEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'branchGeneration' } | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum
+        maximumVideoPipelineEpoch = ($canonicalEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'videoPipelineEpoch' } | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum
+        maximumAudioPipelineEpoch = ($canonicalEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'audioPipelineEpoch' } | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum
+        maximumPresentationClockEpoch = ($canonicalEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'presentationClockEpoch' } | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum
+    }
 }
 
 $checks = [System.Collections.Generic.List[object]]::new()
@@ -597,6 +665,44 @@ if ($Scenario -eq 'Capacity1Concurrent') {
         result = if ($pathEvents.Count -eq $canonicalEvents.Count -and $null -ne $adapterLuid -and $null -ne $dxgiBudgetBytes) { 'PASS' } else { 'FAIL' }
         detail = "qualifiedPathEvents=$($pathEvents.Count) totalEvents=$($canonicalEvents.Count)"
     })
+} elseif ($Scenario -eq 'Recovery') {
+    $eventTypes = @($canonicalEvents | ForEach-Object { [string]$_.type })
+    $requiredTypes = @('RecoveryAuthorized', 'RecoveryStarted', 'BranchQuarantined',
+        'BranchReattached', 'SharedPipelineRebound', 'AudioFocusRestored',
+        'ClockEpochAdvanced', 'StaleEventDropped', 'RecoveryCompleted')
+    $missingTypes = @($requiredTypes | Where-Object { $eventTypes -notcontains $_ })
+    $checks.Add([pscustomobject]@{
+        id = 'recovery-structured-evidence-surface'
+        required = $true
+        result = if ($missingTypes.Count -eq 0) { 'PASS' } else { 'FAIL' }
+        detail = if ($missingTypes.Count -eq 0) { 'scoped recovery lifecycle is reconstructable' } else { 'missing=' + ($missingTypes -join ',') }
+    })
+    $branchEvents = @($canonicalEvents | Where-Object { (Get-EventPropertyValue -Event $_ -Name 'recoveryScope') -eq 'SessionVideo' })
+    $branchEpochs = @($branchEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'videoPipelineEpoch' } | Sort-Object -Unique)
+    $branchGenerations = @($branchEvents | ForEach-Object { Get-EventPropertyValue -Event $_ -Name 'branchGeneration' } | Sort-Object -Unique)
+    $checks.Add([pscustomobject]@{
+        id = 'branch-recovery-isolation'
+        required = $true
+        result = if ($branchEpochs.Count -eq 1 -and $branchGenerations.Count -eq 2) { 'PASS' } else { 'FAIL' }
+        detail = "videoPipelineEpochs=$($branchEpochs.Count) branchGenerations=$($branchGenerations.Count)"
+    })
+    $sharedVideo = @($canonicalEvents | Where-Object { $_.type -eq 'SharedPipelineRebound' -and $_.recoveryScope -eq 'SharedVideo' })
+    $sharedAudio = @($canonicalEvents | Where-Object { $_.type -eq 'AudioFocusRestored' -and $_.recoveryScope -eq 'SharedAudio' })
+    $clock = @($canonicalEvents | Where-Object { $_.type -eq 'ClockEpochAdvanced' })
+    $checks.Add([pscustomobject]@{
+        id = 'independent-shared-domain-and-clock-epochs'
+        required = $true
+        result = if ($sharedVideo.Count -eq 1 -and $sharedVideo[0].videoPipelineEpoch -eq 2 -and $sharedVideo[0].audioPipelineEpoch -eq 1 -and
+            $sharedAudio.Count -eq 1 -and $sharedAudio[0].videoPipelineEpoch -eq 2 -and $sharedAudio[0].audioPipelineEpoch -eq 2 -and
+            $clock.Count -eq 1 -and $clock[0].presentationClockEpoch -eq 2) { 'PASS' } else { 'FAIL' }
+        detail = 'video/audio shared recovery is independent and only explicit clock replacement advances the common epoch'
+    })
+    $checks.Add([pscustomobject]@{
+        id = 'bounded-fenced-recovery'
+        required = $true
+        result = if ([int]$metrics.recovery.maximumAttempt -le 3 -and [int]$metrics.recovery.staleEventDropCount -ge 1) { 'PASS' } else { 'FAIL' }
+        detail = "maximumAttempt=$($metrics.recovery.maximumAttempt) staleDrops=$($metrics.recovery.staleEventDropCount)"
+    })
 }
 $sourceToPresentResult = if ($latencySamples.Count -eq 0) {
     'BLOCKED_ENVIRONMENT'
@@ -641,7 +747,7 @@ $manifest = [ordered]@{
     displayResolution = $null
     displayRefreshHz = $null
     powerMode = $null
-    executionProfile = if ($Scenario -eq 'W1') { 'UnifiedPresentation' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'UnifiedPresentationCapacity1Concurrent' } elseif ($Scenario -eq 'W2') { 'UnifiedPresentationCapacity2' } else { 'Legacy-HID-split' }
+    executionProfile = if ($Scenario -eq 'W1') { 'UnifiedPresentation' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'UnifiedPresentationCapacity1Concurrent' } elseif ($Scenario -eq 'W2') { 'UnifiedPresentationCapacity2' } elseif ($Scenario -eq 'Recovery') { 'UnifiedPresentationRecovery' } else { 'Legacy-HID-split' }
     configuredPresentationCapacity = if ($Scenario -eq 'W2') { 2 } else { 1 }
     configuredAudioPolicy = 'SingleFocus'
     inputSessionCount = if ($Scenario -eq 'Capacity1Concurrent') { [int]$metrics.capacityOne.maximumInputSessions } elseif ($Scenario -eq 'W2') { [int]$metrics.w2.maximumInputSessions } elseif ($parsedEvents.Count -gt 0) { 1 } else { 0 }
@@ -661,7 +767,7 @@ $manifest = [ordered]@{
 $gate = [ordered]@{
     schema = 'nearcast.presentation.gate/v1'
     version = 1
-    gateName = if ($Scenario -eq 'W1') { 'NC-MSP-03-W1-EvidenceSurface' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'NC-MSP-04-Capacity1Concurrent-EvidenceSurface' } elseif ($Scenario -eq 'W2') { 'NC-MSP-05-W2-EvidenceSurface' } else { 'NC-MSP-00-W0-CaptureCapability' }
+    gateName = if ($Scenario -eq 'W1') { 'NC-MSP-03-W1-EvidenceSurface' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'NC-MSP-04-Capacity1Concurrent-EvidenceSurface' } elseif ($Scenario -eq 'W2') { 'NC-MSP-05-W2-EvidenceSurface' } elseif ($Scenario -eq 'Recovery') { 'NC-MSP-06-Recovery-EvidenceSurface' } else { 'NC-MSP-00-W0-CaptureCapability' }
     result = $gateCalculation.result
     promotional = $false
     blockingChecks = @($gateCalculation.blockingChecks)

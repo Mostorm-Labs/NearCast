@@ -54,6 +54,11 @@ std::future<bool> AudioPresentationPipeline::Detach(const PresentationBranchHand
 {
     return impl_->pipeline.Detach(h);
 }
+std::future<BranchCommandResult>
+AudioPresentationPipeline::RebuildBranch(const PresentationBranchHandle& h)
+{
+    return impl_->pipeline.RebuildBranch(h);
+}
 IngressSubmitResult AudioPresentationPipeline::Submit(const PresentationBranchHandle& h,
                                                       IngressSample s)
 {
@@ -75,6 +80,15 @@ std::vector<ExecutionEvent> AudioPresentationPipeline::Events() const
 std::future<PipelineRebuildResult> AudioPresentationPipeline::Rebuild()
 {
     return impl_->pipeline.Rebuild();
+}
+std::future<PipelineRebuildResult>
+AudioPresentationPipeline::RebindClock(PresentationClockDomainWinGst& clock)
+{
+    return impl_->pipeline.RebindClock(clock);
+}
+void AudioPresentationPipeline::SetFailureCallback(PresentationFailureCallback callback)
+{
+    impl_->pipeline.SetFailureCallback(std::move(callback));
 }
 
 } // namespace nearcast::media::gstreamer::presentation

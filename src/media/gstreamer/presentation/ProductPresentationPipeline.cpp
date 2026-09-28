@@ -179,6 +179,233 @@ struct ProductPresentationPipeline::Impl
                handle.pipelineEpoch == snapshot.pipelineEpoch;
     }
 
+    void PollBus()
+    {
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        while (!busStop.load(std::memory_order_acquire)) {
+            GstBus* bus = nullptr;
+            std::uint64_t clockEpoch = 0;
+            std::uint64_t pipelineEpoch = 0;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (pipeline != nullptr) {
+                    bus = gst_element_get_bus(pipeline);
+                    clockEpoch = snapshot.presentationClockEpoch;
+                    pipelineEpoch = snapshot.pipelineEpoch;
+                }
+            }
+            if (bus == nullptr) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            GstMessage* message = gst_bus_timed_pop_filtered(
+                bus, 20 * GST_MSECOND,
+                static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS |
+                                            GST_MESSAGE_LATENCY | GST_MESSAGE_CLOCK_LOST));
+            gst_object_unref(bus);
+            if (message == nullptr) continue;
+
+            FailureObservation observation;
+            std::optional<PresentationBranchHandle> branchHandle;
+            FailureCallback callback;
+            bool recalculateLatency = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (!busStop.load(std::memory_order_acquire) &&
+                    clockEpoch == snapshot.presentationClockEpoch &&
+                    pipelineEpoch == snapshot.pipelineEpoch) {
+                    GstObject* source = GST_MESSAGE_SRC(message);
+                    for (const auto& entry : branches) {
+                        const auto& branch = *entry.second;
+                        if (branch.bin != nullptr && source != nullptr &&
+                            (source == GST_OBJECT(branch.bin) ||
+                             gst_object_has_as_ancestor(source, GST_OBJECT(branch.bin)))) {
+                            branchHandle = branch.handle;
+                            break;
+                        }
+                    }
+                    const auto messageKind = GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR
+                        ? PresentationBusMessageKind::Error
+                        : GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS
+                            ? PresentationBusMessageKind::EndOfStream
+                            : GST_MESSAGE_TYPE(message) == GST_MESSAGE_LATENCY
+                                ? PresentationBusMessageKind::Latency
+                                : PresentationBusMessageKind::ClockLost;
+                    const std::string name = source != nullptr
+                        ? GST_OBJECT_NAME(source)
+                        : "unknown-source";
+                    const auto disposition = branchHandle &&
+                            messageKind == PresentationBusMessageKind::Error
+                        ? ClassifyPresentationFailure(
+                              {FailureSource::BranchDecoder, kind, false,
+                               "gst-branch-error:" + name})
+                        : branchHandle &&
+                                  messageKind == PresentationBusMessageKind::EndOfStream
+                            ? ClassifyPresentationFailure(
+                                  {FailureSource::BranchEndOfStream, kind, false,
+                                   "gst-branch-eos:" + name})
+                            : ClassifyGStreamerBusMessage(name, kind, messageKind);
+                    recalculateLatency = disposition.action ==
+                        FailureAction::RecalculateLatency;
+                    if (disposition.action == FailureAction::Recover ||
+                        disposition.action == FailureAction::DetachBranch) {
+                        observation.source = branchHandle
+                            ? (messageKind == PresentationBusMessageKind::EndOfStream
+                                  ? FailureSource::BranchEndOfStream
+                                  : FailureSource::BranchDecoder)
+                            : disposition.scope == FailureScope::SharedAudio
+                                ? FailureSource::AudioOutput
+                                : FailureSource::VideoOutput;
+                        observation.mediaKind = kind;
+                        observation.reason = disposition.reason;
+                        callback = failureCallback;
+                    }
+                }
+            }
+            if (recalculateLatency) {
+                graph.Invoke([this, clockEpoch, pipelineEpoch]() {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (pipeline != nullptr &&
+                        snapshot.presentationClockEpoch == clockEpoch &&
+                        snapshot.pipelineEpoch == pipelineEpoch) {
+                        gst_bin_recalculate_latency(GST_BIN(pipeline));
+                    }
+                });
+            }
+            if (callback) callback(std::move(observation), branchHandle,
+                                   clockEpoch, pipelineEpoch);
+            gst_message_unref(message);
+        }
+#endif
+    }
+
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    PipelineRebuildResult RebuildLocked(GstClock* replacementClock = nullptr,
+                                        std::string replacementClockIdentity = {},
+                                        std::uint64_t replacementClockEpoch = 0)
+    {
+        PipelineRebuildResult result;
+        result.oldPipelineEpoch = snapshot.pipelineEpoch;
+        result.oldBaseTimeNs = snapshot.baseTimeNs;
+        if (!started) {
+            result.failureScope = SharedFailure();
+            if (replacementClock != nullptr) gst_object_unref(replacementClock);
+            return result;
+        }
+
+        std::vector<std::shared_ptr<BranchData>> oldBranches;
+        oldBranches.reserve(branches.size());
+        for (auto& entry : branches) {
+            auto& branch = *entry.second;
+            branch.state = BranchLifecycleState::Recovering;
+            RecordLocked(&branch, branch.state, true, SharedFailure(),
+                         ExecutionEventKind::Recovery);
+            DestroyBranchLocked(branch);
+            oldBranches.push_back(entry.second);
+        }
+        branches.clear();
+        DestroyPipelineLocked();
+        if (replacementClock != nullptr) {
+            if (clock != nullptr) gst_object_unref(clock);
+            clock = replacementClock;
+            snapshot.clockIdentity = std::move(replacementClockIdentity);
+            snapshot.presentationClockEpoch = replacementClockEpoch;
+        }
+        ++snapshot.pipelineEpoch;
+        if (!BuildPipelineLocked()) {
+            for (const auto& old : oldBranches) {
+                old->state = BranchLifecycleState::Failed;
+                branches.emplace(old->handle.opaqueId, old);
+                RecordLocked(old.get(), old->state, true, SharedFailure(),
+                             ExecutionEventKind::Recovery);
+            }
+            snapshot.availability = FoundationAvailability::CapabilityUnavailable;
+            snapshot.lastFailureScope = SharedFailure();
+            result.failureScope = SharedFailure();
+            return result;
+        }
+
+        for (const auto& old : oldBranches) {
+            auto branch = std::make_shared<BranchData>();
+            branch->handle = old->handle;
+            branch->handle.pipelineEpoch = snapshot.pipelineEpoch;
+            ++branch->handle.branchGeneration;
+            branch->handle.opaqueId = ++nextBranchId;
+            branch->encodedDescriptor = old->encodedDescriptor;
+            branch->state = kind == nearcast::presentation::MediaKind::Video
+                ? BranchLifecycleState::Priming
+                : (old->audible ? BranchLifecycleState::Active
+                                : BranchLifecycleState::Ready);
+            branch->visible = false;
+            branch->audible = kind == nearcast::presentation::MediaKind::Audio &&
+                old->audible;
+            branch->geometry = old->geometry;
+            branch->lastPipelinePtsNs = old->lastPipelinePtsNs;
+            if (!BuildBranchLocked(*branch)) {
+                DestroyBranchLocked(*branch);
+                branch->state = BranchLifecycleState::Failed;
+                RecordLocked(branch.get(), branch->state, true, SharedFailure(),
+                             ExecutionEventKind::Recovery);
+                for (auto& entry : branches) {
+                    DestroyBranchLocked(*entry.second);
+                    entry.second->state = BranchLifecycleState::Failed;
+                    RecordLocked(entry.second.get(), entry.second->state, true,
+                                 SharedFailure(), ExecutionEventKind::Recovery);
+                }
+                branches.clear();
+                DestroyPipelineLocked();
+                for (const auto& oldBranch : oldBranches) {
+                    oldBranch->state = BranchLifecycleState::Failed;
+                    branches.emplace(oldBranch->handle.opaqueId, oldBranch);
+                    RecordLocked(oldBranch.get(), oldBranch->state, true,
+                                 SharedFailure(), ExecutionEventKind::Recovery);
+                }
+                snapshot.availability = FoundationAvailability::CapabilityUnavailable;
+                snapshot.lastFailureScope = SharedFailure();
+                result.failureScope = SharedFailure();
+                return result;
+            }
+            if (kind == nearcast::presentation::MediaKind::Video) {
+                if (branch->geometry) {
+                    g_object_set(branch->mixerPad,
+                                 "xpos", static_cast<gint>(std::lround(branch->geometry->x)),
+                                 "ypos", static_cast<gint>(std::lround(branch->geometry->y)),
+                                 "width", static_cast<gint>(std::lround(branch->geometry->width)),
+                                 "height", static_cast<gint>(std::lround(branch->geometry->height)),
+                                 "alpha", branch->visible ? 1.0 : 0.0, nullptr);
+                }
+            } else {
+                g_object_set(branch->mixerPad, "volume", branch->audible ? 1.0 : 0.0,
+                             nullptr);
+            }
+            if (branch->state == BranchLifecycleState::Ready ||
+                branch->state == BranchLifecycleState::Active) {
+                GstPad* binSrc = gst_element_get_static_pad(branch->bin, "src");
+                if (binSrc != nullptr && branch->boundaryProbeId != 0) {
+                    gst_pad_remove_probe(binSrc, branch->boundaryProbeId);
+                    branch->boundaryProbeId = 0;
+                }
+                if (binSrc != nullptr) gst_object_unref(binSrc);
+            }
+            const auto oldHandle = old->handle;
+            const auto newHandle = branch->handle;
+            branches.emplace(newHandle.opaqueId, branch);
+            result.reattachments.push_back({oldHandle, newHandle});
+            RecordLocked(branch.get(), branch->state, true, FailureScope::None,
+                         ExecutionEventKind::Recovery);
+        }
+        snapshot.availability = FoundationAvailability::Available;
+        snapshot.lastFailureScope = FailureScope::None;
+        result.rebuilt = true;
+        result.newPipelineEpoch = snapshot.pipelineEpoch;
+        result.newBaseTimeNs = snapshot.baseTimeNs;
+        RecordLocked(nullptr, BranchLifecycleState::Detached, true, FailureScope::None,
+                     ExecutionEventKind::Recovery);
+        feederWake.notify_all();
+        return result;
+    }
+#endif
+
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
     static GstPadProbeReturn OutputProbe(GstPad*, GstPadProbeInfo* info, gpointer data)
     {
@@ -580,6 +807,8 @@ struct ProductPresentationPipeline::Impl
             return false;
         feederStop = false;
         feeder = std::thread([this]() { Feed(); });
+        busStop.store(false, std::memory_order_release);
+        busThread = std::thread([this]() { PollBus(); });
         return true;
 #else
         (void)retainedClock;
@@ -597,6 +826,8 @@ struct ProductPresentationPipeline::Impl
 
     void Stop()
     {
+        busStop.store(true, std::memory_order_release);
+        if (busThread.joinable()) busThread.join();
         {
             std::lock_guard<std::mutex> lock(mutex);
             feederStop = true;
@@ -731,6 +962,9 @@ struct ProductPresentationPipeline::Impl
     std::condition_variable feederWake;
     SerializedGraphControl graph;
     std::thread feeder;
+    std::thread busThread;
+    std::atomic<bool> busStop{false};
+    FailureCallback failureCallback;
     bool feederStop = false;
     bool started = false;
     PresentationOutputMode outputMode = PresentationOutputMode::Product;
@@ -1104,6 +1338,55 @@ std::future<bool> ProductPresentationPipeline::Detach(const PresentationBranchHa
     });
 }
 
+std::future<BranchCommandResult>
+ProductPresentationPipeline::RebuildBranch(const PresentationBranchHandle& handle)
+{
+    return impl_->graph.Invoke([this, handle]() {
+        BranchCommandResult result;
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->HandleCurrentLocked(handle)) {
+            result.failureScope = impl_->SessionFailure();
+            result.detail = "stale-branch-recovery-fence";
+            return result;
+        }
+        auto old = impl_->branches.at(handle.opaqueId);
+        old->state = BranchLifecycleState::Recovering;
+        impl_->RecordLocked(old.get(), old->state, true, impl_->SessionFailure(),
+                            ExecutionEventKind::Recovery);
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        impl_->DestroyBranchLocked(*old);
+#endif
+        impl_->branches.erase(handle.opaqueId);
+
+        auto branch = std::make_shared<Impl::BranchData>();
+        branch->handle = handle;
+        ++branch->handle.branchGeneration;
+        branch->handle.opaqueId = ++impl_->nextBranchId;
+        branch->encodedDescriptor = old->encodedDescriptor;
+        branch->state = BranchLifecycleState::Priming;
+        branch->geometry = old->geometry;
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        if (!impl_->BuildBranchLocked(*branch)) {
+            impl_->DestroyBranchLocked(*branch);
+            old->state = BranchLifecycleState::Failed;
+            impl_->branches.emplace(old->handle.opaqueId, old);
+            impl_->RecordLocked(old.get(), old->state, true,
+                                impl_->SessionFailure(), ExecutionEventKind::Recovery);
+            result.failureScope = impl_->SessionFailure();
+            result.detail = "branch-rebuild-failed";
+            return result;
+        }
+#endif
+        impl_->branches.emplace(branch->handle.opaqueId, branch);
+        impl_->RecordLocked(branch.get(), branch->state, true, FailureScope::None,
+                            ExecutionEventKind::Recovery);
+        impl_->feederWake.notify_all();
+        result.accepted = true;
+        result.handle = branch->handle;
+        return result;
+    });
+}
+
 IngressSubmitResult ProductPresentationPipeline::Submit(const PresentationBranchHandle& handle,
                                                         IngressSample sample)
 {
@@ -1169,27 +1452,45 @@ std::vector<ExecutionEvent> ProductPresentationPipeline::Events() const
 std::future<PipelineRebuildResult> ProductPresentationPipeline::Rebuild()
 {
     return impl_->graph.Invoke([this]() {
-        PipelineRebuildResult result;
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        result.oldPipelineEpoch = impl_->snapshot.pipelineEpoch;
-        if (!impl_->started || !impl_->branches.empty()) {
-            result.failureScope = impl_->SharedFailure();
-            return result;
-        }
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
-        impl_->DestroyPipelineLocked();
-        ++impl_->snapshot.pipelineEpoch;
-        if (!impl_->BuildPipelineLocked()) {
-            impl_->snapshot.lastFailureScope = impl_->SharedFailure();
-            result.failureScope = impl_->SharedFailure();
-            return result;
-        }
-#endif
-        result.rebuilt = true;
-        result.newPipelineEpoch = impl_->snapshot.pipelineEpoch;
-        impl_->RecordLocked(nullptr, BranchLifecycleState::Detached, true);
+        return impl_->RebuildLocked();
+#else
+        PipelineRebuildResult result;
+        result.failureScope = impl_->SharedFailure();
         return result;
+#endif
     });
+}
+
+std::future<PipelineRebuildResult>
+ProductPresentationPipeline::RebindClock(PresentationClockDomainWinGst& clock)
+{
+    const auto snapshot = clock.Snapshot();
+    void* retainedClock = snapshot.availability == FoundationAvailability::Available
+        ? clock.RetainNativeClock()
+        : nullptr;
+    return impl_->graph.Invoke([this, retainedClock,
+                                identity = snapshot.clockIdentity,
+                                epoch = snapshot.presentationClockEpoch]() mutable {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        return impl_->RebuildLocked(GST_CLOCK(retainedClock), std::move(identity), epoch);
+#else
+        (void)retainedClock;
+        (void)identity;
+        (void)epoch;
+        PipelineRebuildResult result;
+        result.failureScope = impl_->SharedFailure();
+        return result;
+#endif
+    });
+}
+
+void ProductPresentationPipeline::SetFailureCallback(FailureCallback callback)
+{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->failureCallback = std::move(callback);
 }
 
 } // namespace nearcast::media::gstreamer::presentation

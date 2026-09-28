@@ -134,6 +134,11 @@ public:
                      const ReceiverFence& receiverFence,
                      std::uint64_t trackGeneration,
                      std::uint64_t pipelineEpoch);
+    bool RebindPipelineEpoch(const SessionKey& session,
+                             const ReceiverFence& receiverFence,
+                             std::uint64_t trackGeneration,
+                             std::uint64_t oldPipelineEpoch,
+                             std::uint64_t newPipelineEpoch);
     bool AdvanceReceiverFence(const SessionKey& session,
                               const ReceiverFence& expected,
                               const ReceiverFence& next);

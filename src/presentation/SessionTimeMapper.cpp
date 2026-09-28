@@ -120,6 +120,45 @@ MapResult SessionTimeMapper::Reanchor(const RecoveredMediaTime& anchor,
     return result;
 }
 
+bool SessionTimeMapper::RenewPresentationClock(
+    const PresentationClockSnapshot& oldClock,
+    const PresentationClockSnapshot& newClock)
+{
+    if (!open_ || oldClock.presentationClockEpoch == 0 ||
+        newClock.presentationClockEpoch == 0 ||
+        oldClock.presentationClockEpoch == newClock.presentationClockEpoch) {
+        return false;
+    }
+    for (const auto& mapping : tracks_) {
+        if (mapping.presentationClockEpoch != oldClock.presentationClockEpoch ||
+            mapping.mapperSegmentId == std::numeric_limits<std::uint64_t>::max() ||
+            mapping.mappingRevision == std::numeric_limits<std::uint64_t>::max()) {
+            return false;
+        }
+        if (newClock.nowClockTimeNs >= oldClock.nowClockTimeNs) {
+            const auto delta = newClock.nowClockTimeNs - oldClock.nowClockTimeNs;
+            if (mapping.targetAnchorClockTimeNs >
+                std::numeric_limits<std::uint64_t>::max() - delta) return false;
+        } else if (mapping.targetAnchorClockTimeNs <
+                   oldClock.nowClockTimeNs - newClock.nowClockTimeNs) {
+            return false;
+        }
+    }
+    for (auto& mapping : tracks_) {
+        if (newClock.nowClockTimeNs >= oldClock.nowClockTimeNs) {
+            const auto delta = newClock.nowClockTimeNs - oldClock.nowClockTimeNs;
+            mapping.targetAnchorClockTimeNs += delta;
+        } else {
+            const auto delta = oldClock.nowClockTimeNs - newClock.nowClockTimeNs;
+            mapping.targetAnchorClockTimeNs -= delta;
+        }
+        mapping.presentationClockEpoch = newClock.presentationClockEpoch;
+        ++mapping.mapperSegmentId;
+        ++mapping.mappingRevision;
+    }
+    return true;
+}
+
 void SessionTimeMapper::Close(std::uint64_t expectedSessionGeneration)
 {
     if (open_ && expectedSessionGeneration == session_.generation) {

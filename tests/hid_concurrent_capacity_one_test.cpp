@@ -235,6 +235,34 @@ void testPresentedSessionCanReprimeTrackWithoutRebindingSlot()
             "a presented session track replacement must re-prime without replacing its own slot");
 }
 
+void testSharedPipelineEpochRebindPreservesSlotsAndFencesOldIngress()
+{
+    HidCapacityOneSessionCoordinator coordinator(2, 2, 128);
+    const auto sessionA = openPriming(coordinator, "session-a");
+    const auto sessionB = openPriming(coordinator, "session-b");
+    makeReady(coordinator, sessionA, 1, 1'000);
+    coordinator.DrainMediaReady();
+    makeReady(coordinator, sessionB, 1, 2'000);
+    coordinator.DrainMediaReady();
+    const auto slotsBefore = coordinator.Slots();
+
+    require(!coordinator.RebindPipelineEpoch(sessionA, receiver(2), 1, 1, 2) &&
+                !coordinator.RebindPipelineEpoch(sessionA, receiver(1), 2, 1, 2),
+            "a stale receiver or track must not rebind the pipeline epoch");
+    require(coordinator.RebindPipelineEpoch(sessionA, receiver(1), 1, 1, 2) &&
+                coordinator.RebindPipelineEpoch(sessionB, receiver(1), 1, 1, 2) &&
+                coordinator.Slots() == slotsBefore &&
+                coordinator.PresentedSessions().size() == 2,
+            "shared pipeline recovery must preserve both committed slots");
+    require(coordinator.SubmitIngress(sessionA, receiver(1), 1, 1, 16) ==
+                SessionIngressStatus::Stale &&
+                coordinator.SubmitIngress(sessionA, receiver(1), 1, 2, 16) ==
+                    SessionIngressStatus::Submitted &&
+                coordinator.SubmitIngress(sessionB, receiver(1), 1, 2, 16) ==
+                    SessionIngressStatus::Submitted,
+            "old pipeline ingress must be fenced while both reattached sessions resume");
+}
+
 void testCapacityTwoPreservesStableSlotsAndReusesFifoVictimSlot()
 {
     HidCapacityOneSessionCoordinator coordinator(2, 2, 128);
@@ -283,6 +311,7 @@ int main()
     testScopedFencesAndPerSessionBackpressure();
     testReceiverLocalCloseDoesNotInvalidatePeer();
     testPresentedSessionCanReprimeTrackWithoutRebindingSlot();
+    testSharedPipelineEpochRebindPreservesSlotsAndFencesOldIngress();
     testCapacityTwoPreservesStableSlotsAndReusesFifoVictimSlot();
     std::cout << "Concurrent HID capacity-one tests passed\n";
     return 0;

@@ -25,6 +25,9 @@ public:
                        const PresentationClockSnapshot& clock,
                        std::uint64_t targetAnchorClockTimeNs);
 
+    bool RenewPresentationClock(const PresentationClockSnapshot& oldClock,
+                                const PresentationClockSnapshot& newClock);
+
     void Close(std::uint64_t expectedSessionGeneration);
 
 private:

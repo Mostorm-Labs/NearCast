@@ -92,9 +92,27 @@ int main()
     second.values = {{"videoInputFrames", 42}};
     ok &= Expect(enabled.Record(second), "enabled recorder must append an independent second snapshot");
 
+    PresentationEvidenceSnapshot recovery;
+    recovery.type = "RecoveryCompleted";
+    recovery.monotonicObservationUs = 323456;
+    recovery.sourceEpoch = 9;
+    recovery.sessionId = "session-2";
+    recovery.values = {
+        {"recoveryScope", "SharedVideo"},
+        {"recoveryAttempt", 1},
+        {"presentationClockEpoch", 4},
+        {"videoPipelineEpoch", 8},
+        {"audioPipelineEpoch", 3},
+        {"branchReattachCount", 2},
+        {"baseTimeRebound", true},
+        {"promotional", false},
+    };
+    ok &= Expect(enabled.Record(recovery),
+                 "the recorder must serialize structured Recovery diagnostics");
+
     const auto lines = ReadJsonLines(enabledPath);
-    ok &= Expect(lines.size() == 2, "each snapshot must occupy one independently parseable JSON line");
-    if (lines.size() == 2) {
+    ok &= Expect(lines.size() == 3, "each snapshot must occupy one independently parseable JSON line");
+    if (lines.size() == 3) {
         ok &= Expect(lines[0].at("schema") == "nearcast.presentation.event/v1",
                      "event schema identity must survive serialization");
         ok &= Expect(lines[0].at("version") == 1, "event version must survive serialization");
@@ -109,6 +127,12 @@ int main()
                      "copied diagnostic fields must survive serialization");
         ok &= Expect(lines[1].at("sourceEpoch") == 8,
                      "the second snapshot must not reuse the first snapshot identity");
+        ok &= Expect(lines[2].at("type") == "RecoveryCompleted" &&
+                         lines[2].at("recoveryScope") == "SharedVideo" &&
+                         lines[2].at("videoPipelineEpoch") == 8 &&
+                         lines[2].at("audioPipelineEpoch") == 3 &&
+                         !lines[2].at("promotional").get<bool>(),
+                     "Recovery evidence must preserve independent epochs and non-promotional identity");
     }
 
     const auto failurePath = root / "missing-parent" / "events.jsonl";

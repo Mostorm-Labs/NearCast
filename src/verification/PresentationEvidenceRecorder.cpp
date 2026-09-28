@@ -59,7 +59,7 @@ bool PresentationEvidenceRecorder::Record(const PresentationEvidenceSnapshot& sn
         nlohmann::ordered_json event = {
             {"schema", "nearcast.presentation.event/v1"},
             {"version", 1},
-            {"type", "legacy-runtime-snapshot"},
+            {"type", snapshot.type.empty() ? "legacy-runtime-snapshot" : snapshot.type},
             {"monotonicObservationUs", snapshot.monotonicObservationUs},
             {"sourceEpoch", snapshot.sourceEpoch},
             {"sessionId", snapshot.sessionId},

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "media/gstreamer/presentation/AudioPresentationPipeline.h"
+#include "media/gstreamer/presentation/PresentationRecoverySupervisor.h"
 
+#include <functional>
 #include <memory>
 
 namespace nearcast::media::gstreamer::presentation {
@@ -9,6 +11,7 @@ namespace nearcast::media::gstreamer::presentation {
 class ProductPresentationPipeline
 {
   public:
+    using FailureCallback = PresentationFailureCallback;
     explicit ProductPresentationPipeline(nearcast::presentation::MediaKind kind);
     ~ProductPresentationPipeline();
 
@@ -32,11 +35,14 @@ class ProductPresentationPipeline
         const std::vector<AudioBranchParticipation>& participation);
     std::future<bool> EndOfStreamAndDetach(const PresentationBranchHandle& handle);
     std::future<bool> Detach(const PresentationBranchHandle& handle);
+    std::future<BranchCommandResult> RebuildBranch(const PresentationBranchHandle& handle);
     IngressSubmitResult Submit(const PresentationBranchHandle& handle, IngressSample sample);
     std::optional<BranchSnapshot> Branch(const PresentationBranchHandle& handle) const;
     ProductPipelineSnapshot Snapshot() const;
     std::vector<ExecutionEvent> Events() const;
     std::future<PipelineRebuildResult> Rebuild();
+    std::future<PipelineRebuildResult> RebindClock(PresentationClockDomainWinGst& clock);
+    void SetFailureCallback(FailureCallback callback);
 
   private:
     struct Impl;

@@ -408,6 +408,74 @@ void verifyExecutionFoundation()
                 !audio.Branch(*audioB.handle)->audible,
             "round-robin service must advance the newly active B branch while SingleFocus keeps B muted");
 
+    const auto videoEpochBeforeBranchRecovery = video.Snapshot().pipelineEpoch;
+    const auto audioHandleBeforeBranchRecovery = *audioB.handle;
+    const auto oldVideoB = *videoB.handle;
+    const auto rebuiltVideoB = video.RebuildBranch(oldVideoB).get();
+    require(rebuiltVideoB.accepted && rebuiltVideoB.handle &&
+                rebuiltVideoB.handle->branchGeneration == oldVideoB.branchGeneration + 1 &&
+                rebuiltVideoB.handle->pipelineEpoch == videoEpochBeforeBranchRecovery &&
+                !video.Branch(oldVideoB).has_value() &&
+                audio.Branch(audioHandleBeforeBranchRecovery).has_value(),
+            "branch recovery must advance only the affected branch generation");
+    videoB.handle = rebuiltVideoB.handle;
+    require(video.Submit(*videoB.handle,
+                         videoSample(targetAt(clock.Snapshot(), 975'000'000ULL,
+                                              33'333'333ULL))).status ==
+                    IngressSubmitStatus::Submitted &&
+                waitUntil([&]() {
+                    const auto branch = video.Branch(*videoB.handle);
+                    return branch && branch->state == BranchLifecycleState::Ready;
+                }),
+            "a rebuilt video branch must reacquire a safe media boundary before readiness");
+    const auto relayout = video.ApplyLayout({
+        {*videoA.handle, 7, nearcast::presentation::SlotGeometry{0, 0, 0, 640, 720}},
+        {*videoB.handle, 8, nearcast::presentation::SlotGeometry{1, 640, 0, 640, 720}},
+    }).get();
+    require(relayout.applied && relayout.handles.size() == 2,
+            "recovered branch must reactivate in its committed slot");
+    videoA.handle = relayout.handles[0];
+    videoB.handle = relayout.handles[1];
+
+    const auto audioBeforeVideoRecovery = audio.Snapshot();
+    const auto sharedVideoRecovery = video.Rebuild().get();
+    require(sharedVideoRecovery.rebuilt &&
+                sharedVideoRecovery.newPipelineEpoch ==
+                    sharedVideoRecovery.oldPipelineEpoch + 1 &&
+                sharedVideoRecovery.newBaseTimeNs != 0 &&
+                sharedVideoRecovery.reattachments.size() == 2 &&
+                audio.Snapshot().pipelineEpoch == audioBeforeVideoRecovery.pipelineEpoch,
+            "shared-video recovery must rebind only the video graph and both current branches");
+    for (const auto& reattachment : sharedVideoRecovery.reattachments) {
+        if (reattachment.oldHandle == *videoA.handle) videoA.handle = reattachment.newHandle;
+        if (reattachment.oldHandle == *videoB.handle) videoB.handle = reattachment.newHandle;
+    }
+    require(video.Branch(*videoA.handle)->geometry ==
+                std::optional<nearcast::presentation::SlotGeometry>{
+                    nearcast::presentation::SlotGeometry{0, 0, 0, 640, 720}} &&
+                video.Branch(*videoB.handle)->geometry ==
+                    std::optional<nearcast::presentation::SlotGeometry>{
+                        nearcast::presentation::SlotGeometry{1, 640, 0, 640, 720}},
+            "shared-video recovery must preserve committed slot geometry");
+
+    const auto videoBeforeAudioRecovery = video.Snapshot();
+    const auto oldAudioA = *audioA.handle;
+    const auto oldAudioB = *audioB.handle;
+    const auto sharedAudioRecovery = audio.Rebuild().get();
+    require(sharedAudioRecovery.rebuilt &&
+                sharedAudioRecovery.newPipelineEpoch ==
+                    sharedAudioRecovery.oldPipelineEpoch + 1 &&
+                sharedAudioRecovery.reattachments.size() == 2 &&
+                video.Snapshot().pipelineEpoch == videoBeforeAudioRecovery.pipelineEpoch,
+            "shared-audio recovery must rebind only the audio graph");
+    for (const auto& reattachment : sharedAudioRecovery.reattachments) {
+        if (reattachment.oldHandle == oldAudioA) audioA.handle = reattachment.newHandle;
+        if (reattachment.oldHandle == oldAudioB) audioB.handle = reattachment.newHandle;
+    }
+    require(audio.Branch(*audioA.handle)->audible &&
+                !audio.Branch(*audioB.handle)->audible,
+            "shared-audio recovery must restore SingleFocus participation");
+
     auto staleVideoHandle = *videoA.handle;
     --staleVideoHandle.pipelineEpoch;
     require(video.Submit(staleVideoHandle, videoSample(commonTarget)).status ==
@@ -899,6 +967,149 @@ void verifyExecutionFoundation()
                 !afterReset.audioPipeline.wholePipelineEosEmitted,
             "branch recovery must preserve both slots, C identity, and shared pipeline epochs");
 
+    const auto bBeforeSupervisedRecovery = twoView.SessionSnapshot(*twoB);
+    const auto cBeforeSupervisedRecovery = twoView.SessionSnapshot(*twoC);
+    const auto enqueueCurrentFailure = [&twoView](RuntimeFailureNotification notification) {
+        const auto current = twoView.Snapshot();
+        notification.lifecycleGeneration = current.lifecycleGeneration;
+        notification.presentationClockEpoch =
+            current.videoPipeline.presentationClockEpoch;
+        const auto disposition = ClassifyPresentationFailure(notification.observation);
+        notification.pipelineEpoch = notification.branch
+            ? notification.branch->pipelineEpoch
+            : disposition.scope == FailureScope::SharedAudio
+                ? current.audioPipeline.pipelineEpoch
+                : current.videoPipeline.pipelineEpoch;
+        return twoView.EnqueueFailure(std::move(notification));
+    };
+    require(bBeforeSupervisedRecovery && bBeforeSupervisedRecovery->videoBranchHandle &&
+                cBeforeSupervisedRecovery && cBeforeSupervisedRecovery->videoBranchHandle,
+            "supervised branch recovery fixture requires two current video branches");
+    RuntimeFailureNotification branchFailure;
+    branchFailure.observation = {FailureSource::BranchParser, MediaKind::Video, false,
+                                 "fixture-parser-error"};
+    branchFailure.branch = bBeforeSupervisedRecovery->videoBranchHandle;
+    require(enqueueCurrentFailure(branchFailure) && twoView.WaitForRecoveryIdle(),
+            "a product branch failure callback must enqueue and complete asynchronously");
+    const auto bAfterSupervisedRecovery = twoView.SessionSnapshot(*twoB);
+    const auto cAfterSupervisedRecovery = twoView.SessionSnapshot(*twoC);
+    require(bAfterSupervisedRecovery && bAfterSupervisedRecovery->videoBranchHandle &&
+                bAfterSupervisedRecovery->videoBranchHandle->branchGeneration ==
+                    bBeforeSupervisedRecovery->videoBranchHandle->branchGeneration + 1 &&
+                cAfterSupervisedRecovery &&
+                cAfterSupervisedRecovery->videoBranchHandle ==
+                    cBeforeSupervisedRecovery->videoBranchHandle &&
+                twoView.Snapshot().videoPipeline.pipelineEpoch == videoEpochBeforeReset &&
+                twoView.Snapshot().audioPipeline.pipelineEpoch == audioEpochBeforeReset,
+            "supervised parser recovery must advance only B video branch generation");
+
+    const auto beforeSharedVideo = twoView.Snapshot();
+    RuntimeFailureNotification sharedVideoFailure;
+    sharedVideoFailure.observation = {FailureSource::VideoCompositor, MediaKind::Video,
+                                      false, "fixture-compositor-error"};
+    require(enqueueCurrentFailure(sharedVideoFailure) && twoView.WaitForRecoveryIdle(),
+            "shared-video recovery must complete on the recovery control lane");
+    const auto afterSharedVideo = twoView.Snapshot();
+    require(afterSharedVideo.videoPipeline.pipelineEpoch ==
+                beforeSharedVideo.videoPipeline.pipelineEpoch + 1 &&
+                afterSharedVideo.audioPipeline.pipelineEpoch ==
+                    beforeSharedVideo.audioPipeline.pipelineEpoch &&
+                afterSharedVideo.slots == beforeSharedVideo.slots &&
+                afterSharedVideo.slotGeometry == beforeSharedVideo.slotGeometry,
+            "shared-video recovery must preserve slots and leave audio current");
+    auto unsafeAfterVideoRecovery = safeVideo;
+    unsafeAfterVideoRecovery.key = tracksB.first.key;
+    unsafeAfterVideoRecovery.flags = nearcast::media::EncodedMediaChunkFlag::None;
+    unsafeAfterVideoRecovery.seqId += 100;
+    unsafeAfterVideoRecovery.sourceTimestampUs += 15'000'000;
+    require(twoView.Submit(*twoB, receiverA,
+                           nearcast::media::EncodedMediaKind::Video,
+                           unsafeAfterVideoRecovery) ==
+                HidUnifiedRouteStatus::AwaitingSafeKeyFrame,
+            "shared-video recovery must quarantine delta frames until a new safe keyframe");
+    auto safeAfterVideoRecovery = unsafeAfterVideoRecovery;
+    safeAfterVideoRecovery.flags = nearcast::media::EncodedMediaChunkFlag::KeyFrame |
+        nearcast::media::EncodedMediaChunkFlag::Config;
+    safeAfterVideoRecovery.key = tracksB.first.key;
+    ++safeAfterVideoRecovery.seqId;
+    require(twoView.Submit(*twoB, receiverA,
+                           nearcast::media::EncodedMediaKind::Video,
+                           safeAfterVideoRecovery) == HidUnifiedRouteStatus::Routed,
+            "a safe B keyframe must resume B on the rebuilt shared graph");
+    safeAfterVideoRecovery.key = tracksC.first.key;
+    require(twoView.Submit(*twoC, receiverA,
+                           nearcast::media::EncodedMediaKind::Video,
+                           safeAfterVideoRecovery) == HidUnifiedRouteStatus::Routed &&
+                waitUntil([&]() {
+                    const auto b = twoView.SessionSnapshot(*twoB);
+                    const auto c = twoView.SessionSnapshot(*twoC);
+                    return b && c && b->videoBranch && c->videoBranch &&
+                        b->videoBranch->state == BranchLifecycleState::Active &&
+                        c->videoBranch->state == BranchLifecycleState::Active;
+                }),
+            "both committed video slots must reattach after their own safe keyframes");
+
+    const auto beforeSharedAudio = twoView.Snapshot();
+    RuntimeFailureNotification sharedAudioFailure;
+    sharedAudioFailure.observation = {FailureSource::DefaultAudioEndpoint, MediaKind::Audio,
+                                      false, "fixture-endpoint-change"};
+    sharedAudioFailure.observation.endpointInvalid = true;
+    require(enqueueCurrentFailure(sharedAudioFailure) && twoView.WaitForRecoveryIdle(),
+            "default-endpoint recovery must complete on the recovery control lane");
+    const auto afterSharedAudio = twoView.Snapshot();
+    require(afterSharedAudio.audioPipeline.pipelineEpoch ==
+                beforeSharedAudio.audioPipeline.pipelineEpoch + 1 &&
+                afterSharedAudio.videoPipeline.pipelineEpoch ==
+                    beforeSharedAudio.videoPipeline.pipelineEpoch &&
+                afterSharedAudio.audibleSessions == beforeSharedAudio.audibleSessions,
+            "shared-audio recovery must restore SingleFocus without touching video");
+
+    const auto beforeClockObservation = twoView.Snapshot();
+    RuntimeFailureNotification ordinaryClockLost;
+    ordinaryClockLost.observation = {FailureSource::ClockLost, MediaKind::Video, false,
+                                     "fixture-ordinary-clock-lost"};
+    require(enqueueCurrentFailure(ordinaryClockLost) &&
+                twoView.Snapshot().videoPipeline.presentationClockEpoch ==
+                    beforeClockObservation.videoPipeline.presentationClockEpoch,
+            "ordinary CLOCK_LOST must not authorize global recovery");
+    RuntimeFailureNotification commonClockLost;
+    commonClockLost.observation = {FailureSource::ClockLost, MediaKind::Video, true,
+                                   "fixture-common-clock-invalid"};
+    require(enqueueCurrentFailure(commonClockLost) && twoView.WaitForRecoveryIdle(),
+            "confirmed common clock invalidity must execute explicit replacement");
+    const auto afterClockReplacement = twoView.Snapshot();
+    require(afterClockReplacement.videoPipeline.presentationClockEpoch !=
+                beforeClockObservation.videoPipeline.presentationClockEpoch &&
+                afterClockReplacement.videoPipeline.presentationClockEpoch ==
+                    afterClockReplacement.audioPipeline.presentationClockEpoch &&
+                afterClockReplacement.videoPipeline.pipelineEpoch ==
+                    beforeClockObservation.videoPipeline.pipelineEpoch + 1 &&
+                afterClockReplacement.audioPipeline.pipelineEpoch ==
+                    beforeClockObservation.audioPipeline.pipelineEpoch + 1 &&
+                twoView.SessionSnapshot(*twoB)->model.clockRenewalGeneration == 1 &&
+                twoView.SessionSnapshot(*twoC)->model.clockRenewalGeneration == 1,
+            "clock replacement must renew both domains and every current mapper");
+
+    const auto recoveryEvents = twoView.RecoveryEvents();
+    require(std::any_of(recoveryEvents.begin(), recoveryEvents.end(),
+                        [](const RecoveryEvent& event) {
+                            return event.scope == FailureScope::SessionVideo &&
+                                event.phase == RecoveryPhase::Completed;
+                        }) &&
+                std::any_of(recoveryEvents.begin(), recoveryEvents.end(),
+                            [](const RecoveryEvent& event) {
+                                return event.scope == FailureScope::SharedVideo &&
+                                    event.phase == RecoveryPhase::Completed &&
+                                    event.baseTimeRebound &&
+                                    event.branchReattachCount == 2;
+                            }) &&
+                std::any_of(recoveryEvents.begin(), recoveryEvents.end(),
+                            [](const RecoveryEvent& event) {
+                                return event.scope == FailureScope::PresentationClock &&
+                                    event.phase == RecoveryPhase::Completed;
+                            }),
+            "structured Recovery evidence must reconstruct scoped and clock recovery");
+
     const auto videoEventsBeforeEos = twoView.PipelineEvents(MediaKind::Video).size();
     const auto bBeforeEos = twoView.SessionSnapshot(*twoB);
     require(twoView.CloseStream(*twoC, receiverA,
@@ -920,9 +1131,27 @@ void verifyExecutionFoundation()
                 bBeforeEos && bAfterEos &&
                 bBeforeEos->videoBranchHandle == bAfterEos->videoBranchHandle &&
                 afterEos.slots == afterReset.slots &&
-                afterEos.videoPipeline.pipelineEpoch == videoEpochBeforeReset &&
+                afterEos.videoPipeline.pipelineEpoch ==
+                    afterClockReplacement.videoPipeline.pipelineEpoch &&
                 !afterEos.videoPipeline.wholePipelineEosEmitted,
             "branch EOS must be observed and detached without changing B or the shared pipeline");
+    twoView.Stop();
+    const auto stoppedGeneration = afterClockReplacement.lifecycleGeneration;
+    require(twoView.Start(twoViewOptions),
+            "a stopped recovery owner must allow a fresh lifecycle");
+    RuntimeFailureNotification lateBus;
+    lateBus.observation = {FailureSource::VideoCompositor, MediaKind::Video,
+                           false, "old-lifecycle-bus-error"};
+    lateBus.lifecycleGeneration = stoppedGeneration;
+    lateBus.presentationClockEpoch =
+        afterClockReplacement.videoPipeline.presentationClockEpoch;
+    lateBus.pipelineEpoch = afterClockReplacement.videoPipeline.pipelineEpoch;
+    const auto freshLifecycle = twoView.Snapshot();
+    require(!twoView.EnqueueFailure(lateBus) &&
+                twoView.Snapshot().videoPipeline.pipelineEpoch ==
+                    freshLifecycle.videoPipeline.pipelineEpoch &&
+                twoView.Snapshot().sessionCount == 0,
+            "late bus callbacks from a stopped lifecycle must not resurrect state");
     twoView.Stop();
 }
 

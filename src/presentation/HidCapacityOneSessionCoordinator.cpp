@@ -106,6 +106,33 @@ bool HidCapacityOneSessionCoordinator::MarkPriming(
     return true;
 }
 
+bool HidCapacityOneSessionCoordinator::RebindPipelineEpoch(
+    const SessionKey& session,
+    const ReceiverFence& receiverFence,
+    std::uint64_t trackGeneration,
+    std::uint64_t oldPipelineEpoch,
+    std::uint64_t newPipelineEpoch)
+{
+    auto* state = Find(session);
+    if (!state || trackGeneration == 0 || oldPipelineEpoch == 0 ||
+        newPipelineEpoch <= oldPipelineEpoch ||
+        !Current(*state, receiverFence, trackGeneration, oldPipelineEpoch) ||
+        state->receiverState == ReceiverSessionState::Closed) {
+        return false;
+    }
+    pendingReady_.erase(
+        std::remove_if(pendingReady_.begin(), pendingReady_.end(),
+            [&session](const PendingReady& ready) { return ready.session == session; }),
+        pendingReady_.end());
+    if (state->eligibility == PresentationEligibility::MediaReady) {
+        state->eligibility = PresentationEligibility::Priming;
+    }
+    state->pipelineEpoch = newPipelineEpoch;
+    state->ingress.clear();
+    state->queuedBytes = 0;
+    return true;
+}
+
 bool HidCapacityOneSessionCoordinator::AdvanceReceiverFence(
     const SessionKey& session,
     const ReceiverFence& expected,

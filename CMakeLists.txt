@@ -875,6 +875,7 @@ add_library(nearcast_presentation_win_gst_foundation STATIC
     src/media/gstreamer/presentation/HidConcurrentPresentationRuntime.cpp
     src/media/gstreamer/presentation/HidUnifiedPresentationSession.cpp
     src/media/gstreamer/presentation/PresentationClockDomainWinGst.cpp
+    src/media/gstreamer/presentation/PresentationRecoverySupervisor.cpp
     src/media/gstreamer/presentation/PresentationWinGstCapabilities.cpp
     src/media/gstreamer/presentation/ProductPresentationPipeline.cpp
     src/media/gstreamer/presentation/VideoPresentationPipeline.cpp
@@ -942,6 +943,16 @@ target_link_libraries(HidUnifiedPresentationSessionTest PRIVATE
     nearcast_presentation_semantics
 )
 add_test(NAME HidUnifiedPresentationSessionTest COMMAND HidUnifiedPresentationSessionTest)
+
+add_executable(PresentationRecoverySupervisorTest
+    tests/presentation_recovery_supervisor_test.cpp
+)
+target_compile_features(PresentationRecoverySupervisorTest PRIVATE cxx_std_17)
+target_link_libraries(PresentationRecoverySupervisorTest PRIVATE
+    nearcast_presentation_win_gst_foundation
+    nearcast_presentation_semantics
+)
+add_test(NAME PresentationRecoverySupervisorTest COMMAND PresentationRecoverySupervisorTest)
 
 add_executable(PresentationWinGstExecutionFoundationTest
     tests/presentation_win_gst_execution_foundation_test.cpp

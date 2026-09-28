@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -59,6 +60,17 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     bool presentationWorkPending = false;
     bool pollUntilSettled = false;
     bool started = false;
+    bool clockRecoveryFrozen = false;
+    std::mutex recoveryMutex;
+    std::condition_variable recoveryWake;
+    std::condition_variable recoveryIdle;
+    std::thread recoveryThread;
+    std::deque<RuntimeFailureNotification> recoveryQueue;
+    bool stopRecoveryThread = false;
+    bool recoveryInProgress = false;
+    std::uint64_t activeRecoveryLifecycle = 0;
+    std::uint64_t lifecycleGeneration = 0;
+    PresentationRecoverySupervisor recoverySupervisor;
     HidUnifiedPresentationOptions options;
     std::unique_ptr<PresentationClockDomainWinGst> clock;
     std::unique_ptr<VideoPresentationPipeline> video;
@@ -115,6 +127,282 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             presentationWorkPending = true;
         }
         wake.notify_one();
+    }
+
+    static std::string RecoveryOwnerKey(
+        FailureScope scope, const std::optional<PresentationBranchHandle>& branch)
+    {
+        if (branch) {
+            return branch->session.id +
+                (branch->mediaKind == nearcast::presentation::MediaKind::Video
+                     ? "/video"
+                     : "/audio");
+        }
+        switch (scope) {
+        case FailureScope::SharedVideo: return "shared-video";
+        case FailureScope::SharedAudio: return "shared-audio";
+        case FailureScope::PresentationClock: return "presentation-clock";
+        default: return "unowned";
+        }
+    }
+
+    RecoveryFence FenceFor(const RuntimeFailureNotification& notification) const
+    {
+        RecoveryFence fence;
+        fence.lifecycleGeneration = notification.lifecycleGeneration;
+        fence.presentationClockEpoch = notification.presentationClockEpoch;
+        fence.pipelineEpoch = notification.pipelineEpoch;
+        if (notification.branch) {
+            fence.branchGeneration = notification.branch->branchGeneration;
+            fence.sessionGeneration = notification.branch->session.generation;
+            fence.trackGeneration = notification.branch->trackGeneration;
+            fence.slotBindingGeneration = notification.branch->slotBindingGeneration;
+        }
+        return fence;
+    }
+
+    bool ApplyReattachmentsLocked(
+        EncodedMediaKind kind, const PipelineRebuildResult& rebuilt)
+    {
+        for (const auto& reattachment : rebuilt.reattachments) {
+            auto* state = Find(reattachment.oldHandle.session);
+            if (!state) return false;
+            auto& handle = Handle(*state, kind);
+            if (!handle || *handle != reattachment.oldHandle) return false;
+            if (kind == EncodedMediaKind::Video || !options.enableVideo) {
+                const auto admission = coordinator.Snapshot(state->session);
+                if (!admission || admission->receiverFence != state->receiverFence ||
+                    admission->trackGeneration != reattachment.oldHandle.trackGeneration ||
+                    admission->pipelineEpoch != reattachment.oldHandle.pipelineEpoch ||
+                    reattachment.newHandle.pipelineEpoch <=
+                        reattachment.oldHandle.pipelineEpoch) {
+                    return false;
+                }
+            }
+        }
+        for (const auto& reattachment : rebuilt.reattachments) {
+            auto* state = Find(reattachment.oldHandle.session);
+            if ((kind == EncodedMediaKind::Video || !options.enableVideo) &&
+                !coordinator.RebindPipelineEpoch(
+                    state->session, state->receiverFence,
+                    reattachment.oldHandle.trackGeneration,
+                    reattachment.oldHandle.pipelineEpoch,
+                    reattachment.newHandle.pipelineEpoch)) {
+                return false;
+            }
+            auto& handle = Handle(*state, kind);
+            handle = reattachment.newHandle;
+        }
+        return true;
+    }
+
+    void RunRecoveryControl()
+    {
+        for (;;) {
+            RuntimeFailureNotification notification;
+            {
+                std::unique_lock<std::mutex> lock(recoveryMutex);
+                recoveryWake.wait(lock, [this] {
+                    return stopRecoveryThread || !recoveryQueue.empty();
+                });
+                if (stopRecoveryThread && recoveryQueue.empty()) return;
+                notification = std::move(recoveryQueue.front());
+                recoveryQueue.pop_front();
+                recoveryInProgress = true;
+            }
+
+            const auto disposition = ClassifyPresentationFailure(notification.observation);
+            const auto fence = FenceFor(notification);
+            const auto ownerKey = RecoveryOwnerKey(disposition.scope, notification.branch);
+            const auto authorization = recoverySupervisor.Authorize(
+                disposition.scope, ownerKey, fence, disposition.reason);
+            bool recovered = false;
+            std::uint64_t oldEpoch = notification.pipelineEpoch;
+            std::uint64_t newEpoch = oldEpoch;
+            bool baseTimeRebound = false;
+            std::size_t reattachCount = 0;
+            if (authorization.authorized) {
+                recoverySupervisor.Started(authorization.token);
+                if (disposition.action == FailureAction::DetachBranch &&
+                    notification.branch) {
+                    const auto kind = notification.branch->mediaKind ==
+                            nearcast::presentation::MediaKind::Audio
+                        ? EncodedMediaKind::Audio
+                        : EncodedMediaKind::Video;
+                    std::future<bool> pending;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        auto* state = Find(notification.branch->session);
+                        if (started && lifecycleGeneration == fence.lifecycleGeneration &&
+                            state && Handle(*state, kind) &&
+                            *Handle(*state, kind) == *notification.branch) {
+                            pending = kind == EncodedMediaKind::Video
+                                ? video->EndOfStreamAndDetach(*notification.branch)
+                                : audio->EndOfStreamAndDetach(*notification.branch);
+                        }
+                    }
+                    recovered = pending.valid() && pending.get();
+                    if (recovered) {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        auto* state = Find(notification.branch->session);
+                        if (!started || lifecycleGeneration != fence.lifecycleGeneration ||
+                            !state || !Handle(*state, kind) ||
+                            *Handle(*state, kind) != *notification.branch) {
+                            recovered = false;
+                        } else {
+                            auto& descriptor = Descriptor(*state, kind);
+                            if (descriptor) state->model.CloseTrack(kind, descriptor->key);
+                            Handle(*state, kind).reset();
+                            descriptor.reset();
+                        }
+                    }
+                } else if ((disposition.scope == FailureScope::SessionVideo ||
+                            disposition.scope == FailureScope::SessionAudio) &&
+                           notification.branch) {
+                    const auto kind = disposition.scope == FailureScope::SessionAudio
+                        ? EncodedMediaKind::Audio
+                        : EncodedMediaKind::Video;
+                    std::future<BranchCommandResult> pending;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        auto* state = Find(notification.branch->session);
+                        if (started && lifecycleGeneration == fence.lifecycleGeneration &&
+                            state && Handle(*state, kind) &&
+                            *Handle(*state, kind) == *notification.branch) {
+                            state->model.BeginBranchRecovery(kind);
+                            pending = kind == EncodedMediaKind::Video
+                                ? video->RebuildBranch(*notification.branch)
+                                : audio->RebuildBranch(*notification.branch);
+                        }
+                    }
+                    const auto rebuilt = pending.valid()
+                        ? pending.get()
+                        : BranchCommandResult{};
+                    if (rebuilt.accepted && rebuilt.handle) {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        auto* state = Find(notification.branch->session);
+                        if (started && lifecycleGeneration == fence.lifecycleGeneration &&
+                            state && Handle(*state, kind) &&
+                            *Handle(*state, kind) == *notification.branch) {
+                            Handle(*state, kind) = *rebuilt.handle;
+                            recovered = true;
+                            RequestPresentationPoll();
+                        }
+                    }
+                } else if (disposition.scope == FailureScope::SharedVideo ||
+                           disposition.scope == FailureScope::SharedAudio) {
+                    const auto kind = disposition.scope == FailureScope::SharedAudio
+                        ? EncodedMediaKind::Audio
+                        : EncodedMediaKind::Video;
+                    std::future<PipelineRebuildResult> pending;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        const auto current = kind == EncodedMediaKind::Video
+                            ? (video ? video->Snapshot() : ProductPipelineSnapshot{})
+                            : (audio ? audio->Snapshot() : ProductPipelineSnapshot{});
+                        if (started && lifecycleGeneration == fence.lifecycleGeneration &&
+                            current.pipelineEpoch == fence.pipelineEpoch) {
+                            pending = kind == EncodedMediaKind::Video
+                                ? video->Rebuild()
+                                : audio->Rebuild();
+                        }
+                    }
+                    const auto rebuilt = pending.valid()
+                        ? pending.get()
+                        : PipelineRebuildResult{};
+                    if (rebuilt.rebuilt) {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        if (started && lifecycleGeneration == fence.lifecycleGeneration &&
+                            ApplyReattachmentsLocked(kind, rebuilt)) {
+                            if (kind == EncodedMediaKind::Video) {
+                                for (const auto& reattachment : rebuilt.reattachments) {
+                                    if (auto* state = Find(reattachment.newHandle.session)) {
+                                        state->model.BeginBranchRecovery(kind);
+                                    }
+                                }
+                            }
+                            recovered = true;
+                            oldEpoch = rebuilt.oldPipelineEpoch;
+                            newEpoch = rebuilt.newPipelineEpoch;
+                            baseTimeRebound = rebuilt.newBaseTimeNs != rebuilt.oldBaseTimeNs;
+                            reattachCount = rebuilt.reattachments.size();
+                            RequestPresentationPoll();
+                        }
+                    }
+                } else if (disposition.scope == FailureScope::PresentationClock) {
+                    PresentationClockSnapshot oldClock;
+                    PresentationClockDomainWinGst* oldClockOwner = nullptr;
+                    VideoPresentationPipeline* videoOwner = nullptr;
+                    AudioPresentationPipeline* audioOwner = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        if (started && lifecycleGeneration == fence.lifecycleGeneration && clock) {
+                            const auto snapshot = clock->Snapshot();
+                            if (snapshot.presentationClockEpoch ==
+                                fence.presentationClockEpoch) {
+                                clockRecoveryFrozen = true;
+                                oldClock = {snapshot.presentationClockEpoch,
+                                            snapshot.nowClockTimeNs};
+                                oldClockOwner = clock.get();
+                                videoOwner = video.get();
+                                audioOwner = audio.get();
+                            }
+                        }
+                    }
+                    auto replacement = std::make_unique<PresentationClockDomainWinGst>();
+                    const bool replacementStarted = oldClockOwner && replacement->Start();
+                    const auto replacementSnapshot = replacementStarted
+                        ? replacement->Snapshot()
+                        : ClockDomainSnapshot{};
+                    auto videoRebuilt = videoOwner && replacementStarted
+                        ? videoOwner->RebindClock(*replacement).get()
+                        : PipelineRebuildResult{};
+                    auto audioRebuilt = audioOwner && replacementStarted
+                        ? audioOwner->RebindClock(*replacement).get()
+                        : PipelineRebuildResult{};
+                    if ((!videoOwner || videoRebuilt.rebuilt) &&
+                        (!audioOwner || audioRebuilt.rebuilt) && replacementStarted) {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        const PresentationClockSnapshot newClock{
+                            replacementSnapshot.presentationClockEpoch,
+                            replacementSnapshot.nowClockTimeNs};
+                        bool mappingsRenewed = started &&
+                            lifecycleGeneration == fence.lifecycleGeneration;
+                        if (mappingsRenewed && videoOwner) {
+                            mappingsRenewed = ApplyReattachmentsLocked(
+                                EncodedMediaKind::Video, videoRebuilt);
+                        }
+                        if (mappingsRenewed && audioOwner) {
+                            mappingsRenewed = ApplyReattachmentsLocked(
+                                EncodedMediaKind::Audio, audioRebuilt);
+                        }
+                        for (auto& entry : sessions) {
+                            mappingsRenewed = mappingsRenewed &&
+                                entry.second->model.RenewPresentationClock(oldClock, newClock);
+                        }
+                        if (mappingsRenewed) {
+                            clock = std::move(replacement);
+                            clockRecoveryFrozen = false;
+                            recovered = true;
+                            oldEpoch = oldClock.presentationClockEpoch;
+                            newEpoch = newClock.presentationClockEpoch;
+                            baseTimeRebound = true;
+                            reattachCount = videoRebuilt.reattachments.size() +
+                                audioRebuilt.reattachments.size();
+                            RequestPresentationPoll();
+                        }
+                    }
+                }
+                recoverySupervisor.Complete(
+                    authorization.token, recovered, fence, oldEpoch, newEpoch,
+                    baseTimeRebound, reattachCount);
+            }
+            {
+                std::lock_guard<std::mutex> lock(recoveryMutex);
+                recoveryInProgress = false;
+                if (recoveryQueue.empty()) recoveryIdle.notify_all();
+            }
+        }
     }
 
     void ApplyAudioPolicyLocked(
@@ -185,7 +473,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
 
     bool ProcessPresentationLocked()
     {
-        if (!started) {
+        if (!started || clockRecoveryFrozen) {
             return false;
         }
         for (auto& entry : sessions) {
@@ -402,54 +690,16 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         if (!handle || !descriptor) {
             return false;
         }
-        const auto descriptorCopy = *descriptor;
-        const auto slotBindingGeneration = handle->slotBindingGeneration;
-        auto detached = kind == EncodedMediaKind::Audio
-            ? (audio ? audio->Detach(*handle) : std::future<bool>{})
-            : (video ? video->Detach(*handle) : std::future<bool>{});
-        if (!detached.valid() || !detached.get()) {
-            return false;
-        }
-        handle.reset();
-
-        BranchCommandResult prepared;
-        if (kind == EncodedMediaKind::Audio) {
-            if (!audio) {
-                return false;
-            }
-            prepared = options.outputMode == PresentationOutputMode::SyntheticTest
-                ? audio->PrepareSyntheticBranch(
-                    state.session, descriptorCopy.key.generation,
-                    slotBindingGeneration).get()
-                : audio->PrepareEncodedBranch(
-                    state.session, descriptorCopy, slotBindingGeneration).get();
-        } else {
-            if (!video) {
-                return false;
-            }
-            prepared = options.outputMode == PresentationOutputMode::SyntheticTest
-                ? video->PrepareSyntheticBranch(
-                    state.session, descriptorCopy.key.generation,
-                    slotBindingGeneration).get()
-                : video->PrepareEncodedBranch(
-                    state.session, descriptorCopy, slotBindingGeneration).get();
-        }
-        if (!prepared.accepted || !prepared.handle) {
-            return false;
-        }
-        const bool primed = kind == EncodedMediaKind::Audio
-            ? audio->Prime(*prepared.handle).get()
-            : video->Prime(*prepared.handle).get();
-        if (!primed) {
-            if (kind == EncodedMediaKind::Audio) {
-                audio->Detach(*prepared.handle).get();
-            } else {
-                video->Detach(*prepared.handle).get();
-            }
-            return false;
-        }
-        handle = *prepared.handle;
-        descriptor = descriptorCopy;
+        auto pending = kind == EncodedMediaKind::Audio
+            ? (audio ? audio->RebuildBranch(*handle)
+                     : std::future<BranchCommandResult>{})
+            : (video ? video->RebuildBranch(*handle)
+                     : std::future<BranchCommandResult>{});
+        if (!pending.valid()) return false;
+        const auto rebuilt = pending.get();
+        if (!rebuilt.accepted || !rebuilt.handle) return false;
+        handle = *rebuilt.handle;
+        state.model.BeginBranchRecovery(kind);
         return true;
     }
 
@@ -473,6 +723,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         video.reset();
         clock.reset();
         started = false;
+        clockRecoveryFrozen = false;
     }
 };
 
@@ -535,7 +786,26 @@ bool HidConcurrentPresentationRuntime::Start(
     runtime_->submittedVideo = 0;
     runtime_->submittedAudio = 0;
     runtime_->rejected = 0;
+    ++runtime_->lifecycleGeneration;
+    runtime_->recoverySupervisor.InvalidateLifecycle(runtime_->lifecycleGeneration);
+    const auto recoveryLifecycle = runtime_->lifecycleGeneration;
+    const auto failureCallback = [this, recoveryLifecycle](
+        FailureObservation observation,
+        std::optional<PresentationBranchHandle> branch,
+        std::uint64_t clockEpoch,
+        std::uint64_t pipelineEpoch) {
+        RuntimeFailureNotification notification;
+        notification.observation = std::move(observation);
+        notification.branch = std::move(branch);
+        notification.lifecycleGeneration = recoveryLifecycle;
+        notification.presentationClockEpoch = clockEpoch;
+        notification.pipelineEpoch = pipelineEpoch;
+        EnqueueFailure(std::move(notification));
+    };
+    if (runtime_->video) runtime_->video->SetFailureCallback(failureCallback);
+    if (runtime_->audio) runtime_->audio->SetFailureCallback(failureCallback);
     runtime_->started = true;
+    runtime_->clockRecoveryFrozen = false;
     {
         std::lock_guard<std::mutex> wakeLock(runtime_->wakeMutex);
         runtime_->stopPresentationThread = false;
@@ -545,11 +815,35 @@ bool HidConcurrentPresentationRuntime::Start(
     runtime_->presentationThread = std::thread([impl = runtime_.get()] {
         impl->RunPresentationControl();
     });
+    {
+        std::lock_guard<std::mutex> recoveryLock(runtime_->recoveryMutex);
+        runtime_->stopRecoveryThread = false;
+        runtime_->recoveryQueue.clear();
+        runtime_->recoveryInProgress = false;
+        runtime_->activeRecoveryLifecycle = recoveryLifecycle;
+    }
+    runtime_->recoveryThread = std::thread([impl = runtime_.get()] {
+        impl->RunRecoveryControl();
+    });
     return true;
 }
 
 void HidConcurrentPresentationRuntime::Stop()
 {
+    {
+        std::lock_guard<std::mutex> lock(runtime_->mutex);
+        ++runtime_->lifecycleGeneration;
+        runtime_->started = false;
+        runtime_->recoverySupervisor.InvalidateLifecycle(runtime_->lifecycleGeneration);
+        if (runtime_->video) runtime_->video->SetFailureCallback({});
+        if (runtime_->audio) runtime_->audio->SetFailureCallback({});
+    }
+    {
+        std::lock_guard<std::mutex> lock(runtime_->recoveryMutex);
+        runtime_->activeRecoveryLifecycle = 0;
+        runtime_->stopRecoveryThread = true;
+        runtime_->recoveryQueue.clear();
+    }
     {
         std::lock_guard<std::mutex> lock(runtime_->wakeMutex);
         runtime_->stopPresentationThread = true;
@@ -558,6 +852,15 @@ void HidConcurrentPresentationRuntime::Stop()
     runtime_->wake.notify_one();
     if (runtime_->presentationThread.joinable()) {
         runtime_->presentationThread.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(runtime_->recoveryMutex);
+        runtime_->stopRecoveryThread = true;
+        runtime_->recoveryQueue.clear();
+    }
+    runtime_->recoveryWake.notify_all();
+    if (runtime_->recoveryThread.joinable()) {
+        runtime_->recoveryThread.join();
     }
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     runtime_->StopLocked();
@@ -568,7 +871,7 @@ std::optional<SessionKey> HidConcurrentPresentationRuntime::OpenReceiverSession(
     const ReceiverFence& receiverFence)
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
-    if (!runtime_->started) {
+    if (!runtime_->started || runtime_->clockRecoveryFrozen) {
         return std::nullopt;
     }
     const auto session = runtime_->coordinator.OpenSession(binding);
@@ -656,7 +959,8 @@ bool HidConcurrentPresentationRuntime::OpenStream(
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     auto* state = runtime_->Find(session);
-    if (!state || !RuntimeImpl::Current(*state, receiverFence) ||
+    if (runtime_->clockRecoveryFrozen || !state ||
+        !RuntimeImpl::Current(*state, receiverFence) ||
         descriptor.key.sessionId != session.id) {
         return false;
     }
@@ -782,7 +1086,8 @@ HidUnifiedRouteStatus HidConcurrentPresentationRuntime::Submit(
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     auto* state = runtime_->Find(session);
-    if (!state || !RuntimeImpl::Current(*state, receiverFence) || !runtime_->clock) {
+    if (runtime_->clockRecoveryFrozen || !state ||
+        !RuntimeImpl::Current(*state, receiverFence) || !runtime_->clock) {
         return HidUnifiedRouteStatus::StaleSession;
     }
     auto& handle = runtime_->Handle(*state, kind);
@@ -841,6 +1146,15 @@ HidUnifiedRouteStatus HidConcurrentPresentationRuntime::Submit(
             ? HidUnifiedRouteStatus::StaleTrack
             : HidUnifiedRouteStatus::Rejected;
     }
+    RecoveryFence healthyFence;
+    healthyFence.lifecycleGeneration = runtime_->lifecycleGeneration;
+    healthyFence.presentationClockEpoch = clockSnapshot.presentationClockEpoch;
+    healthyFence.pipelineEpoch = currentHandle->pipelineEpoch;
+    healthyFence.branchGeneration = currentHandle->branchGeneration;
+    healthyFence.sessionGeneration = currentHandle->session.generation;
+    healthyFence.trackGeneration = currentHandle->trackGeneration;
+    healthyFence.slotBindingGeneration = currentHandle->slotBindingGeneration;
+    const auto mediaName = kind == EncodedMediaKind::Video ? "/video" : "/audio";
     if (kind == EncodedMediaKind::Video || !runtime_->options.enableVideo) {
         const auto ingress = runtime_->coordinator.SubmitIngress(
             session, receiverFence, currentHandle->trackGeneration,
@@ -852,6 +1166,17 @@ HidUnifiedRouteStatus HidConcurrentPresentationRuntime::Submit(
                 : HidUnifiedRouteStatus::Rejected;
         }
     }
+    runtime_->recoverySupervisor.MarkHealthy(
+        kind == EncodedMediaKind::Video ? FailureScope::SessionVideo
+                                       : FailureScope::SessionAudio,
+        session.id + mediaName, healthyFence);
+    runtime_->recoverySupervisor.MarkHealthy(
+        kind == EncodedMediaKind::Video ? FailureScope::SharedVideo
+                                       : FailureScope::SharedAudio,
+        kind == EncodedMediaKind::Video ? "shared-video" : "shared-audio",
+        healthyFence);
+    runtime_->recoverySupervisor.MarkHealthy(
+        FailureScope::PresentationClock, "presentation-clock", healthyFence);
     if (kind == EncodedMediaKind::Video) {
         state->lastVideoTargetNs = routed.target->targetClockTimeNs;
         ++runtime_->submittedVideo;
@@ -894,7 +1219,8 @@ bool HidConcurrentPresentationRuntime::SetAudioFocus(const SessionKey& session)
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     const auto presented = runtime_->coordinator.PresentedSessions();
     const auto* state = runtime_->Find(session);
-    if (!runtime_->started || !state || !state->audioHandle ||
+    if (!runtime_->started || runtime_->clockRecoveryFrozen ||
+        !state || !state->audioHandle ||
         std::find(presented.begin(), presented.end(), session) == presented.end()) {
         return false;
     }
@@ -936,6 +1262,12 @@ HidConcurrentPresentationSnapshot HidConcurrentPresentationRuntime::Snapshot() c
     result.submittedVideo = runtime_->submittedVideo;
     result.submittedAudio = runtime_->submittedAudio;
     result.rejected = runtime_->rejected;
+    result.lifecycleGeneration = runtime_->lifecycleGeneration;
+    {
+        std::lock_guard<std::mutex> recoveryLock(runtime_->recoveryMutex);
+        result.recoveryInProgress = runtime_->recoveryInProgress ||
+            !runtime_->recoveryQueue.empty();
+    }
     return result;
 }
 
@@ -982,6 +1314,43 @@ std::vector<ExecutionEvent> HidConcurrentPresentationRuntime::PipelineEvents(
     }
     return runtime_->audio ? runtime_->audio->Events()
                            : std::vector<ExecutionEvent>{};
+}
+
+bool HidConcurrentPresentationRuntime::EnqueueFailure(
+    RuntimeFailureNotification notification)
+{
+    const auto disposition = ClassifyPresentationFailure(notification.observation);
+    if (disposition.action == FailureAction::Ignore ||
+        disposition.action == FailureAction::RecalculateLatency) {
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(runtime_->recoveryMutex);
+        if (runtime_->stopRecoveryThread ||
+            notification.lifecycleGeneration == 0 ||
+            notification.lifecycleGeneration != runtime_->activeRecoveryLifecycle ||
+            notification.presentationClockEpoch == 0 ||
+            (disposition.scope != FailureScope::PresentationClock &&
+             notification.pipelineEpoch == 0)) return false;
+        runtime_->recoveryQueue.push_back(std::move(notification));
+    }
+    runtime_->recoveryWake.notify_one();
+    return true;
+}
+
+bool HidConcurrentPresentationRuntime::WaitForRecoveryIdle(std::uint32_t timeoutMs)
+{
+    std::unique_lock<std::mutex> lock(runtime_->recoveryMutex);
+    return runtime_->recoveryIdle.wait_for(
+        lock, std::chrono::milliseconds(timeoutMs), [this] {
+            return runtime_->recoveryQueue.empty() &&
+                !runtime_->recoveryInProgress;
+        });
+}
+
+std::vector<RecoveryEvent> HidConcurrentPresentationRuntime::RecoveryEvents() const
+{
+    return runtime_->recoverySupervisor.Events();
 }
 
 } // namespace nearcast::media::gstreamer::presentation

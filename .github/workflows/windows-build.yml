@@ -146,6 +146,11 @@ jobs:
             -ExePath .\build\Release\nearcast.exe `
             -OutputRoot .\artifacts\presentation-verification\W2 `
             -SyntheticFixture KnownPass
+          .\scripts\verification\Invoke-NearCastPresentationVerification.ps1 `
+            -Scenario Recovery `
+            -ExePath .\build\Release\nearcast.exe `
+            -OutputRoot .\artifacts\presentation-verification\Recovery `
+            -SyntheticFixture KnownPass
 
       - name: Test
         run: |

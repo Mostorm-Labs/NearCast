@@ -131,6 +131,7 @@ struct HidUnifiedSessionModel::Impl
     std::unique_ptr<nearcast::presentation::SessionTimeMapper> mapper;
     TrackState video;
     TrackState audio;
+    std::uint64_t clockRenewalGeneration = 0;
 
     TrackState& track(EncodedMediaKind kind)
     {
@@ -175,6 +176,31 @@ bool HidUnifiedSessionModel::Begin(const SessionKey& session,
     impl_->sessionClock->reset(presentationLeadMs, session.generation);
     impl_->mapper = std::make_unique<nearcast::presentation::SessionTimeMapper>(session);
     impl_->resetTracks();
+    impl_->clockRenewalGeneration = 0;
+    return true;
+}
+
+void HidUnifiedSessionModel::BeginBranchRecovery(EncodedMediaKind kind)
+{
+    auto& state = impl_->track(kind);
+    if (!impl_->open || !state.open) {
+        return;
+    }
+    if (kind == EncodedMediaKind::Video) {
+        state.awaitingSafeKeyFrame = true;
+    }
+}
+
+bool HidUnifiedSessionModel::RenewPresentationClock(
+    const PresentationClockSnapshot& oldClock,
+    const PresentationClockSnapshot& newClock)
+{
+    if (!impl_->open || !impl_->mapper ||
+        !impl_->mapper->RenewPresentationClock(oldClock, newClock)) {
+        return false;
+    }
+    ++impl_->clockRenewalGeneration;
+    if (impl_->video.open) impl_->video.awaitingSafeKeyFrame = true;
     return true;
 }
 
@@ -387,6 +413,7 @@ HidUnifiedSessionSnapshot HidUnifiedSessionModel::Snapshot() const
         ? impl_->audio.descriptor.key.generation
         : 0;
     result.awaitingSafeVideoKeyFrame = impl_->video.awaitingSafeKeyFrame;
+    result.clockRenewalGeneration = impl_->clockRenewalGeneration;
     return result;
 }
 

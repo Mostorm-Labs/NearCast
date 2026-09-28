@@ -308,6 +308,39 @@ try {
     foreach ($requiredKind in @('SlotGeometryApplied', 'AudioParticipationChanged', 'BranchWouldBlock', 'BranchService', 'VictimBranchesRemoved')) {
         Assert-True (@($w2Events.type) -contains $requiredKind) "W2 evidence must include $requiredKind"
     }
+
+    $recoveryOutputRoot = Join-Path $testRoot 'recovery'
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+        -Scenario Recovery `
+        -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+        -OutputRoot $recoveryOutputRoot `
+        -SyntheticFixture KnownPass
+    Assert-Equal $LASTEXITCODE 0 'Recovery must materialize blocking non-promotional implementation evidence'
+    $recoveryRun = @(Get-ChildItem -Path $recoveryOutputRoot -Directory)[0]
+    $recoveryManifest = Get-Content -Raw (Join-Path $recoveryRun.FullName 'manifest.json') | ConvertFrom-Json
+    $recoveryMetrics = Get-Content -Raw (Join-Path $recoveryRun.FullName 'metrics.json') | ConvertFrom-Json
+    $recoveryGate = Get-Content -Raw (Join-Path $recoveryRun.FullName 'gate.json') | ConvertFrom-Json
+    $recoveryEvents = @(Get-Content (Join-Path $recoveryRun.FullName 'events.jsonl') |
+        Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+    Assert-Equal $recoveryManifest.executionProfile 'UnifiedPresentationRecovery' 'Recovery must identify the non-default resilience profile'
+    Assert-Equal $recoveryGate.gateName 'NC-MSP-06-Recovery-EvidenceSurface' 'Recovery must remain an implementation evidence surface'
+    Assert-Equal $recoveryGate.result 'PASS' 'the deterministic Recovery fixture must satisfy scoped recovery checks'
+    Assert-True (-not [bool]$recoveryGate.promotional) 'synthetic Recovery evidence must not claim Q1, Q2, or Q3'
+    Assert-Equal $recoveryMetrics.recovery.maximumAttempt 1 'fixture recovery attempts must stay within the bounded budget'
+    Assert-True ($recoveryMetrics.recovery.staleEventDropCount -ge 1) 'Recovery evidence must contain a stale callback drop'
+    foreach ($requiredKind in @('RecoveryAuthorized', 'BranchQuarantined', 'BranchReattached', 'SharedPipelineRebound', 'AudioFocusRestored', 'ClockEpochAdvanced', 'StaleEventDropped', 'RecoveryCompleted')) {
+        Assert-True (@($recoveryEvents.type) -contains $requiredKind) "Recovery evidence must include $requiredKind"
+    }
+    $recoveryFailRoot = Join-Path $testRoot 'recovery-known-fail'
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+        -Scenario Recovery `
+        -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+        -OutputRoot $recoveryFailRoot `
+        -SyntheticFixture KnownFail
+    Assert-Equal $LASTEXITCODE 2 'Recovery must reject a missing common-clock epoch transition'
+    $recoveryFailRun = @(Get-ChildItem -Path $recoveryFailRoot -Directory)[0]
+    $recoveryFailGate = Get-Content -Raw (Join-Path $recoveryFailRun.FullName 'gate.json') | ConvertFrom-Json
+    Assert-Equal $recoveryFailGate.result 'FAIL' 'a malformed Recovery trace must fail the implementation oracle'
 } finally {
     if (Test-Path $testRoot) {
         Remove-Item -LiteralPath $testRoot -Recurse -Force

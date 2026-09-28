@@ -135,6 +135,18 @@ void testSessionAndPipelineTimeMapping()
     PresentationClockSnapshot replacementClock{4, 60'000};
     require(mapper.Map(newAnchor, replacementClock).status == MapStatus::Stale,
             "presentation clock replacement must invalidate an old mapper anchor");
+    require(mapper.RenewPresentationClock(clock, replacementClock),
+            "explicit common clock replacement must renew current mapper state");
+    auto continuousAfterReplacement = newAnchor;
+    continuousAfterReplacement.discontinuity = false;
+    const auto renewed = mapper.Map(continuousAfterReplacement, replacementClock);
+    require(renewed.status == MapStatus::Mapped && renewed.target &&
+                renewed.target->presentationClockEpoch == 4 &&
+                renewed.target->mapperSegmentId == 3 &&
+                renewed.target->mappingRevision == 3 &&
+                renewed.target->targetClockTimeNs == 30'000 &&
+                mapper.Map(continuousAfterReplacement, clock).status == MapStatus::Stale,
+            "clock renewal must advance mapper identity and reject old-clock media");
 }
 
 void testScopedFenceAcceptance()

@@ -786,18 +786,45 @@ void verifyExecutionFoundation()
     auto replacementFrameB = concurrentFrameB;
     replacementFrameB.key = replacementB.key;
     ++replacementFrameB.seqId;
-    require(concurrent.OpenStream(*concurrentB, receiverB, replacementB) &&
-                concurrent.Submit(*concurrentB, receiverB,
-                                  nearcast::media::EncodedMediaKind::Video,
-                                  replacementFrameB) == HidUnifiedRouteStatus::Routed &&
-                waitUntil([&]() {
-                    const auto session = concurrent.SessionSnapshot(*concurrentB);
-                    return session && session->videoBranch &&
-                        session->videoBranch->state == BranchLifecycleState::Active;
-                }) &&
-                concurrent.Snapshot().presentedSession == concurrentB &&
-                concurrent.Snapshot().videoPipeline.pipelineEpoch ==
-                    sharedAfter.videoPipeline.pipelineEpoch,
+    bool replacementOpened = false;
+    auto replacementStatus = HidUnifiedRouteStatus::TrackNotOpen;
+    bool replacementActive = false;
+    const bool replacementCurrent =
+        (replacementOpened = concurrent.OpenStream(*concurrentB, receiverB, replacementB)) &&
+        (replacementStatus = concurrent.Submit(
+            *concurrentB, receiverB, nearcast::media::EncodedMediaKind::Video,
+            replacementFrameB)) == HidUnifiedRouteStatus::Routed &&
+        (replacementActive = waitUntil([&]() {
+            const auto session = concurrent.SessionSnapshot(*concurrentB);
+            return session && session->videoBranch &&
+                session->videoBranch->state == BranchLifecycleState::Active;
+        })) &&
+        concurrent.Snapshot().presentedSession == concurrentB &&
+        concurrent.Snapshot().videoPipeline.pipelineEpoch ==
+            sharedAfter.videoPipeline.pipelineEpoch;
+    if (!replacementCurrent) {
+        const auto session = concurrent.SessionSnapshot(*concurrentB);
+        const auto replacementSnapshot = concurrent.Snapshot();
+        std::cerr << "replacement B opened=" << replacementOpened
+                  << " status=" << static_cast<int>(replacementStatus)
+                  << " active=" << replacementActive
+                  << " branch=" << (session && session->videoBranch
+                        ? static_cast<int>(session->videoBranch->state) : -1)
+                  << " service=" << (session && session->videoBranch
+                        ? session->videoBranch->serviceCount : 0)
+                  << " queued=" << (session && session->videoBranch
+                        ? session->videoBranch->queuedBuffers : 0)
+                  << " lastPts=" << (session && session->videoBranch
+                        ? session->videoBranch->lastPipelinePtsNs : 0)
+                  << " successfulService=" << (session && session->videoBranch
+                        ? session->videoBranch->lastServiceSequence : 0)
+                  << " eligibility=" << (session
+                        ? static_cast<int>(session->semantic.eligibility) : -1)
+                  << " presented=" << (replacementSnapshot.presentedSession == concurrentB)
+                  << " videoEpoch=" << replacementSnapshot.videoPipeline.pipelineEpoch
+                  << " previousEpoch=" << sharedAfter.videoPipeline.pipelineEpoch << '\n';
+    }
+    require(replacementCurrent,
             "a presented receiver may replace its track generation without rebinding the slot or rebuilding the pipeline");
     require(concurrent.CloseReceiverSession(*concurrentA, receiverA) &&
                 concurrent.Snapshot().sessionCount == 1 &&
@@ -1001,6 +1028,14 @@ void verifyExecutionFoundation()
         std::cerr << "ResetBranch diagnostic submit=" << static_cast<int>(resetSubmit)
                   << " branch=" << (current && current->audioBranch ?
                         static_cast<int>(current->audioBranch->state) : -1)
+                  << " service=" << (current && current->audioBranch ?
+                        current->audioBranch->serviceCount : 0)
+                  << " queued=" << (current && current->audioBranch ?
+                        current->audioBranch->queuedBuffers : 0)
+                  << " lastPts=" << (current && current->audioBranch ?
+                        current->audioBranch->lastPipelinePtsNs : 0)
+                  << " successfulService=" << (current && current->audioBranch ?
+                        current->audioBranch->lastServiceSequence : 0)
                   << " oldHandle=" << (bBeforeReset && bBeforeReset->audioBranchHandle ?
                         bBeforeReset->audioBranchHandle->opaqueId : 0)
                   << " newHandle=" << (current && current->audioBranchHandle ?
@@ -1275,7 +1310,7 @@ void verifyExecutionFoundation()
                     state.audibleSessions.size() == 1;
             }), "W4 must present four sessions with only one audible");
     const auto w4Before = fourView.Snapshot();
-    require(w4Before.presentationCapacity == 4 && w4Before.slots.size() == 4 &&
+    const bool w4GridReady = w4Before.presentationCapacity == 4 && w4Before.slots.size() == 4 &&
                 w4Before.slotGeometry.size() == 4 &&
                 w4Before.videoPipeline.pipelineId == w4Initial.videoPipeline.pipelineId &&
                 w4Before.audioPipeline.pipelineId == w4Initial.audioPipeline.pipelineId &&
@@ -1284,7 +1319,20 @@ void verifyExecutionFoundation()
                 std::all_of(w4Before.slotGeometry.begin(), w4Before.slotGeometry.end(),
                             [](const auto& geometry) {
                                 return geometry.width == 640.0 && geometry.height == 360.0;
-                            }),
+                            });
+    if (!w4GridReady) {
+        std::cerr << "W4 grid capacity=" << w4Before.presentationCapacity
+                  << " slots=" << w4Before.slots.size()
+                  << " geometry=" << w4Before.slotGeometry.size()
+                  << " videoBranches=" << w4Before.videoPipeline.activeBranchCount
+                  << " audioBranches=" << w4Before.audioPipeline.activeBranchCount
+                  << " videoPipelineStable="
+                  << (w4Before.videoPipeline.pipelineId == w4Initial.videoPipeline.pipelineId)
+                  << " audioPipelineStable="
+                  << (w4Before.audioPipeline.pipelineId == w4Initial.audioPipeline.pipelineId)
+                  << '\n';
+    }
+    require(w4GridReady,
             "W4 must use a stable 2x2 grid on one shared pipeline pair");
     for (int index = 0; index < 4; ++index) {
         const auto& session = w4Sessions[index];
@@ -1322,11 +1370,35 @@ void verifyExecutionFoundation()
         require(w4After.slots[index] == w4Before.slots[index],
                 "three unrelated W4 slot bindings must remain identical");
     }
-    require(waitUntil([&]() {
+    const bool w4FocusInherited = waitUntil([&]() {
                 const auto state = fourView.Snapshot();
                 return state.audibleSessions.size() == 1 &&
                     state.audibleSessions.front() == w4Sessions[4];
-            }), "replacement must inherit victim focus without dual audibility");
+            });
+    if (!w4FocusInherited) {
+        const auto state = fourView.Snapshot();
+        const auto incoming = fourView.SessionSnapshot(w4Sessions[4]);
+        std::cerr << "W4 focus diagnostic selected="
+                  << (state.audioFocus == w4Sessions[4])
+                  << " audibleCount=" << state.audibleSessions.size()
+                  << " incomingAudible="
+                  << (state.audibleSessions.size() == 1 &&
+                      state.audibleSessions.front() == w4Sessions[4])
+                  << " incomingAudioState="
+                  << (incoming && incoming->audioBranch
+                        ? static_cast<int>(incoming->audioBranch->state) : -1)
+                  << " incomingAudioService="
+                  << (incoming && incoming->audioBranch
+                        ? incoming->audioBranch->serviceCount : 0)
+                  << " incomingAudioQueued="
+                  << (incoming && incoming->audioBranch
+                        ? incoming->audioBranch->queuedBuffers : 0)
+                  << " incomingAudioLastPts="
+                  << (incoming && incoming->audioBranch
+                        ? incoming->audioBranch->lastPipelinePtsNs : 0)
+                  << '\n';
+    }
+    require(w4FocusInherited, "replacement must inherit victim focus without dual audibility");
     const auto w4Retention = fourView.TakeRetentionRequests();
     require(w4Retention.size() == 1 && w4Retention.front().session == w4Sessions[0],
             "W4 retention must name only displaced receiver session");

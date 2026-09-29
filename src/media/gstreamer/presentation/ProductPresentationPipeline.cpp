@@ -661,6 +661,24 @@ struct ProductPresentationPipeline::Impl
         g_object_set(branch.appsrc, "caps", caps, "format", GST_FORMAT_TIME, "is-live", TRUE,
                      "block", FALSE, "do-timestamp", FALSE, nullptr);
         gst_caps_unref(caps);
+        // NearCast supplies already-allocated ingress buffers. Do not forward
+        // appsrc's allocation query through the per-session queue: GstQueue
+        // serializes that query onto its source task, which can wait on the
+        // shared mixer while branch teardown is waiting for the same task.
+        // Decoder output allocation still negotiates with the D3D11 mixer.
+        GstPad* appsrcSrc = gst_element_get_static_pad(branch.appsrc, "src");
+        if (appsrcSrc == nullptr) return false;
+        const auto inputAllocationProbeId = gst_pad_add_probe(
+            appsrcSrc,
+            static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM |
+                                         GST_PAD_PROBE_TYPE_PUSH),
+            [](GstPad*, GstPadProbeInfo* info, gpointer) {
+                return GST_QUERY_TYPE(GST_PAD_PROBE_INFO_QUERY(info)) == GST_QUERY_ALLOCATION
+                    ? GST_PAD_PROBE_DROP
+                    : GST_PAD_PROBE_OK;
+            }, nullptr, nullptr);
+        gst_object_unref(appsrcSrc);
+        if (inputAllocationProbeId == 0) return false;
         g_object_set(branch.queue, "max-size-buffers", static_cast<guint>(bufferCapacity),
                      "max-size-bytes",
                      static_cast<guint>(std::min<std::size_t>(byteCapacity, G_MAXUINT)),

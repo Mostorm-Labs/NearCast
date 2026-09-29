@@ -323,6 +323,12 @@ try {
     $recoveryEvents = @(Get-Content (Join-Path $recoveryRun.FullName 'events.jsonl') |
         Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
     Assert-Equal $recoveryManifest.executionProfile 'UnifiedPresentationRecovery' 'Recovery must identify the non-default resilience profile'
+    Assert-Equal $recoveryManifest.configuredPresentationCapacity 2 'Recovery configured capacity must cover the two presented sessions'
+    Assert-Equal $recoveryManifest.inputSessionCount 2 'Recovery input count must match recorder-shaped events'
+    Assert-Equal $recoveryManifest.presentedSessionCount 2 'Recovery presented count must match recorder-shaped events'
+    Assert-True ($recoveryManifest.inputSessionCount -ge $recoveryManifest.presentedSessionCount -and
+        $recoveryManifest.configuredPresentationCapacity -ge $recoveryManifest.presentedSessionCount) `
+        'Recovery manifest capacity and session counts must be internally consistent'
     Assert-Equal $recoveryGate.gateName 'NC-MSP-06-Recovery-EvidenceSurface' 'Recovery must remain an implementation evidence surface'
     Assert-Equal $recoveryGate.result 'PASS' 'the deterministic Recovery fixture must satisfy scoped recovery checks'
     Assert-True (-not [bool]$recoveryGate.promotional) 'synthetic Recovery evidence must not claim Q1, Q2, or Q3'
@@ -378,8 +384,6 @@ try {
             }
         }
     }
-    Assert-Equal $recoveryManifest.inputSessionCount 2 'Recovery input count must match events'
-    Assert-Equal $recoveryManifest.presentedSessionCount 2 'Recovery presented count must match events'
     foreach ($scenario in @('W4', 'Churn')) {
         $emptyRoot = Join-Path $testRoot "$scenario-no-input"
         & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `

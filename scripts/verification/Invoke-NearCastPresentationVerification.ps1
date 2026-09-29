@@ -1089,7 +1089,7 @@ $observedInputs = @($canonicalEvents | ForEach-Object {
 $observedPresented = @($canonicalEvents | ForEach-Object {
     Get-EventPropertyValue $_ 'presentedSessionCount'
 } | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
-$configuredCapacity = if ($observedCapacity.Count) { ($observedCapacity | Measure-Object -Maximum).Maximum } elseif ($Scenario -eq 'W2') { 2 } elseif ($Scenario -in @('W4', 'Churn')) { 4 } else { 1 }
+$configuredCapacity = if ($observedCapacity.Count) { ($observedCapacity | Measure-Object -Maximum).Maximum } elseif ($Scenario -eq 'W2') { 2 } elseif ($Scenario -in @('W4', 'Churn')) { 4 } elseif ($Scenario -eq 'Recovery' -and $observedPresented.Count) { ($observedPresented | Measure-Object -Maximum).Maximum } else { 1 }
 $validatedCapacity = if ($observedValidatedCapacity.Count) { ($observedValidatedCapacity | Measure-Object -Maximum).Maximum } else { $null }
 if ($Scenario -in @('W4', 'Churn') -and $null -eq $validatedCapacity) {
     $unavailableReasons['validatedVideoPresentationCapacity'] = 'not-reported-by-runtime-events'

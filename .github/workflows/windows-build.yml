@@ -163,6 +163,19 @@ jobs:
             -OutputRoot .\artifacts\presentation-verification\Churn `
             -SyntheticFixture KnownPass
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\scripts\verification\Invoke-NearCastPresentationVerification.ps1 `
+            -Scenario W9 `
+            -ExePath .\build\Release\nearcast.exe `
+            -OutputRoot .\artifacts\presentation-verification\W9 `
+            -SyntheticFixture KnownPass
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\scripts\verification\Invoke-NearCastPresentationVerification.ps1 `
+            -Scenario Churn `
+            -TargetCapacity 9 `
+            -ExePath .\build\Release\nearcast.exe `
+            -OutputRoot .\artifacts\presentation-verification\Churn9 `
+            -SyntheticFixture KnownPass
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test
         run: |

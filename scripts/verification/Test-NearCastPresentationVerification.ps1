@@ -367,6 +367,11 @@ try {
                 Assert-Equal $manifest.inputSessionCount 5 'W4 must observe fifth candidate input'
                 Assert-Equal $manifest.presentedSessionCount 4 'W4 must observe four presented sessions'
             }
+            if ($scenario -eq 'Churn' -and $fixture -eq 'KnownPass') {
+                Assert-Equal $manifest.configuredPresentationCapacity 4 'default Churn must remain capacity four'
+                Assert-Equal $manifest.inputSessionCount 5 'default Churn must retain five inputs'
+                Assert-Equal $manifest.presentedSessionCount 4 'default Churn must retain four presented sessions'
+            }
             if ($fixture -eq 'KnownFail') {
                 $failedIds = @($gate.failedChecks | ForEach-Object { $_.id })
                 $expectedFailures = if ($scenario -eq 'W4') {
@@ -393,6 +398,54 @@ try {
         $emptyRun = @(Get-ChildItem -Path $emptyRoot -Directory)[0]
         $emptyGate = Get-Content -Raw (Join-Path $emptyRun.FullName 'gate.json') | ConvertFrom-Json
         Assert-Equal $emptyGate.result 'BLOCKED_ENVIRONMENT' "$scenario missing telemetry must block"
+    }
+    foreach ($case in @('W9', 'Churn9')) {
+        $scenario = if ($case -eq 'W9') { 'W9' } else { 'Churn' }
+        $targetArgs = if ($case -eq 'Churn9') { @('-TargetCapacity', '9') } else { @() }
+        foreach ($fixture in @('KnownPass', 'KnownFail')) {
+            $outputRoot = Join-Path $testRoot "$case-$fixture"
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+                -Scenario $scenario -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+                -OutputRoot $outputRoot -SyntheticFixture $fixture @targetArgs
+            Assert-Equal $LASTEXITCODE $(if ($fixture -eq 'KnownPass') { 0 } else { 2 }) `
+                "$case $fixture must produce the expected non-promotional result"
+            $run = @(Get-ChildItem -Path $outputRoot -Directory)[0]
+            $manifest = Get-Content -Raw (Join-Path $run.FullName 'manifest.json') | ConvertFrom-Json
+            $gate = Get-Content -Raw (Join-Path $run.FullName 'gate.json') | ConvertFrom-Json
+            Assert-True (-not [bool]$manifest.promotional -and -not [bool]$gate.promotional) `
+                "$case must remain non-promotional"
+            if ($fixture -eq 'KnownPass') {
+                Assert-Equal $manifest.configuredPresentationCapacity 9 "$case configured capacity must be nine"
+                Assert-Equal $manifest.inputSessionCount 10 "$case must observe tenth candidate input"
+                Assert-Equal $manifest.presentedSessionCount 9 "$case must observe nine presented sessions"
+                Assert-Equal $manifest.validatedVideoPresentationCapacity 1 `
+                    "$case must not publish validated capacity nine"
+            } else {
+                $failedIds = @($gate.failedChecks | ForEach-Object { $_.id })
+                $expectedFailures = if ($case -eq 'W9') {
+                    @('w9-nine-presented-one-shared-pair',
+                      'w9-configured-versus-published-capacity',
+                      'w9-3x3-stable-victim-slot',
+                      'w9-bounded-fair-service-isolation')
+                } else {
+                    @('churn-at-least-100-transactions', 'churn-process-footprint-growth',
+                      'churn-gpu-footprint-growth', 'churn-dxgi-budget-ratio',
+                      'churn-bottleneck-headroom-percent',
+                      'churn9-published-capacity-boundary')
+                }
+                foreach ($id in $expectedFailures) {
+                    Assert-True ($failedIds -contains $id) "$case KnownFail must detect $id"
+                }
+            }
+        }
+        $emptyRoot = Join-Path $testRoot "$case-no-input"
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+            -Scenario $scenario -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+            -OutputRoot $emptyRoot -NoLaunch @targetArgs
+        Assert-Equal $LASTEXITCODE 2 "$case without telemetry must not pass"
+        $emptyRun = @(Get-ChildItem -Path $emptyRoot -Directory)[0]
+        $emptyGate = Get-Content -Raw (Join-Path $emptyRun.FullName 'gate.json') | ConvertFrom-Json
+        Assert-Equal $emptyGate.result 'BLOCKED_ENVIRONMENT' "$case missing telemetry must block"
     }
 } finally {
     if (Test-Path $testRoot) {

@@ -571,7 +571,12 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
                         withdrawing.push_back(*victim->videoHandle);
                     }
                 }
-                if (bindings.size() == presented.size()) {
+                // A shared rebuild can leave one already-presented session
+                // Priming while its source is quiet. Reactivate the ready
+                // peers without waiting for that session's next keyframe.
+                // A new cutover still commits its full layout atomically.
+                if (!bindings.empty() &&
+                    (bindings.size() == presented.size() || displaced.empty())) {
                     const auto applied = video->ApplyLayout(bindings, withdrawing).get();
                     if (applied.applied && applied.handles.size() == bindings.size()) {
                         for (std::size_t index = 0; index < bindings.size(); ++index) {
@@ -765,7 +770,7 @@ bool HidConcurrentPresentationRuntime::Start(
     Stop();
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     if ((!options.enableVideo && !options.enableAudio) ||
-        options.presentationCapacity < 1 || options.presentationCapacity > 4 ||
+        options.presentationCapacity < 1 || options.presentationCapacity > 9 ||
         options.presentationSurfaceWidth == 0 || options.presentationSurfaceHeight == 0) {
         return false;
     }

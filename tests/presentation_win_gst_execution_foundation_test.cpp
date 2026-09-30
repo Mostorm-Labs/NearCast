@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -183,10 +184,11 @@ void verifyCapabilities(const UnifiedPresentationCapabilities& capabilities)
                 ParseUnifiedPresentationCapacity("1") == 1 &&
                 ParseUnifiedPresentationCapacity("2") == 2 &&
                 ParseUnifiedPresentationCapacity("4") == 4 &&
+                ParseUnifiedPresentationCapacity("9") == 9 &&
                 !ParseUnifiedPresentationCapacity("3").has_value() &&
                 !ParseUnifiedPresentationCapacity("5").has_value() &&
                 !ParseUnifiedPresentationCapacity("16").has_value(),
-            "only explicit 1, 2 and W4 engineering capacities may be configured");
+            "only explicit 1, 2, W4 and W9 engineering capacities may be configured");
 
     const VideoInputDomain matching{true, capabilities.d3d11Domain.adapterLuid};
     require(EvaluateVideoInputDomain(capabilities, matching) ==
@@ -841,16 +843,15 @@ void verifyExecutionFoundation()
             "the explicit non-default W2 control must start capacity two");
     HidConcurrentPresentationRuntime invalidCapacity;
     auto invalidCapacityOptions = concurrentOptions;
-    invalidCapacityOptions.presentationCapacity = 5;
+    invalidCapacityOptions.presentationCapacity = 10;
     require(!invalidCapacity.Start(invalidCapacityOptions),
-            "the implementation control must fail closed above capacity four");
+            "the implementation control must fail closed above capacity nine");
     HidConcurrentPresentationRuntime fourViewCapacity;
     auto fourViewOptions = concurrentOptions;
     fourViewOptions.presentationCapacity = 4;
     require(fourViewCapacity.Start(fourViewOptions),
             "the explicit non-default W4 control must start capacity four");
     fourViewCapacity.Stop();
-
     const auto openTwoView = [&](const char* id) {
         return twoView.OpenReceiverSession(
             nearcast::presentation::ReceiverBinding{
@@ -1457,12 +1458,331 @@ void verifyExecutionFoundation()
                 w4AudioRebound.audibleSessions.size() <= 1,
             "W4 shared-audio rebuild must preserve video and SingleFocus");
     fourView.Stop();
+
+    HidConcurrentPresentationRuntime nineView;
+    auto w9Options = concurrentOptions;
+    w9Options.presentationCapacity = 9;
+    w9Options.presentationSurfaceWidth = 1440;
+    w9Options.presentationSurfaceHeight = 810;
+    require(nineView.Start(w9Options), "explicit W9 runtime must start one shared pair");
+    std::vector<SessionKey> w9Sessions;
+    std::vector<nearcast::media::EncodedMediaDescriptor> w9Video;
+    std::vector<nearcast::media::EncodedMediaDescriptor> w9Audio;
+    for (int index = 0; index < 10; ++index) {
+        const auto name = std::string("w9-") + std::to_string(index);
+        const auto session = nineView.OpenReceiverSession(
+            nearcast::presentation::ReceiverBinding{"hid", "axent", name, 1,
+                                                    "endpoint-" + name}, receiverA);
+        require(session.has_value(), "W9 must retain ten independent receiver projections");
+        w9Sessions.push_back(*session);
+        auto videoDescriptor = hidVideo;
+        videoDescriptor.key.sessionId = session->id;
+        auto audioDescriptor = hidAudio;
+        audioDescriptor.key.sessionId = session->id;
+        require(nineView.OpenStream(*session, receiverA, videoDescriptor) &&
+                    nineView.OpenStream(*session, receiverA, audioDescriptor),
+                "each W9 receiver must prepare video and audio in the shared pair");
+        w9Video.push_back(videoDescriptor);
+        w9Audio.push_back(audioDescriptor);
+    }
+    const auto w9Initial = nineView.Snapshot();
+    const auto submitW9 = [&](int index) {
+        auto frame = safeVideo;
+        frame.key = w9Video[index].key;
+        frame.data.assign(64U * 64U * 4U, static_cast<std::uint8_t>(index + 1));
+        auto sound = firstAudio;
+        sound.key = w9Audio[index].key;
+        sound.data.assign(480U * 2U * sizeof(float), 0);
+        require(nineView.Submit(w9Sessions[index], receiverA,
+                                nearcast::media::EncodedMediaKind::Audio, sound) ==
+                        HidUnifiedRouteStatus::Routed &&
+                    nineView.Submit(w9Sessions[index], receiverA,
+                                    nearcast::media::EncodedMediaKind::Video, frame) ==
+                        HidUnifiedRouteStatus::Routed,
+                "W9 media must enter independent branches");
+    };
+    for (int index = 0; index < 9; ++index) submitW9(index);
+    require(waitUntil([&]() {
+                const auto state = nineView.Snapshot();
+                return state.presentedSessions.size() == 9 &&
+                    state.audibleSessions.size() == 1 &&
+                    state.videoPipeline.activeBranchCount == 9 &&
+                    state.audioPipeline.activeBranchCount == 9;
+            }), "W9 must present nine independent branches with one audible");
+    const auto w9Before = nineView.Snapshot();
+    require(w9Before.presentationCapacity == 9 && w9Before.slots.size() == 9 &&
+                w9Before.slotGeometry.size() == 9 &&
+                w9Before.videoPipeline.pipelineId == w9Initial.videoPipeline.pipelineId &&
+                w9Before.audioPipeline.pipelineId == w9Initial.audioPipeline.pipelineId,
+            "W9 must retain one shared pipeline pair and nine stable slots");
+    for (int index = 0; index < 9; ++index) {
+        const auto& geometry = w9Before.slotGeometry[index];
+        const auto state = nineView.SessionSnapshot(w9Sessions[index]);
+        require(geometry.width == 480.0 && geometry.height == 270.0 &&
+                    geometry.x == static_cast<double>((index % 3) * 480) &&
+                    geometry.y == static_cast<double>((index / 3) * 270) &&
+                    state && state->videoBranch && state->audioBranch &&
+                    state->videoBranch->lastServiceSequence > 0 &&
+                    state->audioBranch->lastServiceSequence > 0 &&
+                    state->videoBranch->maximumEligibleServiceGap <= 8 &&
+                    state->audioBranch->maximumEligibleServiceGap <= 8,
+                "nine W9 slots must have deterministic 3x3 geometry and bounded service");
+    }
+    require(nineView.SetAudioFocus(w9Sessions[8]) && waitUntil([&]() {
+                const auto state = nineView.Snapshot();
+                return state.audibleSessions.size() == 1 &&
+                    state.audibleSessions.front() == w9Sessions[8];
+            }) && nineView.Snapshot().slots == w9Before.slots &&
+                nineView.Snapshot().slotGeometry == w9Before.slotGeometry,
+            "nine ready audio branches must permit SingleFocus without video mutation");
+    require(nineView.SetAudioFocus(w9Sessions[0]) && waitUntil([&]() {
+                const auto state = nineView.Snapshot();
+                return state.audibleSessions.size() == 1 &&
+                    state.audibleSessions.front() == w9Sessions[0];
+            }), "W9 victim must be focused before replacement");
+    std::atomic<bool> keepW9MediaRunning{true};
+    std::atomic<std::uint64_t> w9MediaProgress{0};
+    std::thread w9MediaLoad([&]() {
+        std::uint32_t sequence = 3;
+        while (keepW9MediaRunning.load(std::memory_order_acquire)) {
+            for (int index = 1; index < 9; ++index) {
+                auto frame = safeVideo;
+                frame.key = w9Video[index].key;
+                frame.seqId = sequence;
+                frame.sourceTimestampUs += static_cast<std::uint64_t>(sequence) * 33'333;
+                frame.cursor = frame.sourceTimestampUs;
+                frame.data.assign(64U * 64U * 4U, static_cast<std::uint8_t>(index + 1));
+                auto sound = firstAudio;
+                sound.key = w9Audio[index].key;
+                sound.seqId = sequence;
+                sound.sourceTimestampUs = frame.sourceTimestampUs;
+                sound.cursor = sound.sourceTimestampUs;
+                sound.data.assign(480U * 2U * sizeof(float), 0);
+                if (nineView.Submit(w9Sessions[index], receiverA,
+                                    nearcast::media::EncodedMediaKind::Video, frame) ==
+                    HidUnifiedRouteStatus::Routed) {
+                    w9MediaProgress.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (nineView.Submit(w9Sessions[index], receiverA,
+                                    nearcast::media::EncodedMediaKind::Audio, sound) ==
+                    HidUnifiedRouteStatus::Routed) {
+                    w9MediaProgress.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            ++sequence;
+            std::this_thread::sleep_for(std::chrono::milliseconds(33));
+        }
+    });
+    require(waitUntil([&]() { return w9MediaProgress.load() >= 16; }),
+            "eight unrelated W9 branches must continue accepting media before cutover");
+    const auto w9UnrelatedServiceBefore =
+        nineView.SessionSnapshot(w9Sessions[2])->videoBranch->serviceCount;
+    const auto w9AudioEventsBeforeReplacement =
+        nineView.PipelineEvents(MediaKind::Audio).size();
+    submitW9(9);
+    require(waitUntil([&]() {
+                const auto state = nineView.Snapshot();
+                return state.presentedSessions.size() == 9 &&
+                    state.presentedSessions.front() == w9Sessions[9];
+            }), "tenth W9 MediaReady candidate must replace the FIFO victim");
+    const auto w9After = nineView.Snapshot();
+    require(w9After.slots[0].occupant == w9Sessions[9] &&
+                w9After.slots[0].slotId == w9Before.slots[0].slotId &&
+                w9After.slots[0].bindingGeneration ==
+                    w9Before.slots[0].bindingGeneration + 1 &&
+                w9After.slotGeometry == w9Before.slotGeometry &&
+                w9After.videoPipeline.pipelineEpoch == w9Before.videoPipeline.pipelineEpoch &&
+                w9After.audioPipeline.pipelineEpoch == w9Before.audioPipeline.pipelineEpoch,
+            "tenth W9 session must reuse the exact victim slot without pipeline rebuild");
+    for (int index = 1; index < 9; ++index) {
+        require(w9After.slots[index] == w9Before.slots[index],
+                "eight unrelated W9 slot bindings must remain identical");
+    }
+    require(waitUntil([&]() {
+                const auto state = nineView.Snapshot();
+                return state.audibleSessions.size() == 1 &&
+                    state.audibleSessions.front() == w9Sessions[9];
+            }), "W9 replacement must inherit victim focus without dual audibility");
+    const auto w9ReplacementAudioEvents = nineView.PipelineEvents(MediaKind::Audio);
+    std::vector<SessionKey> w9AudibleDuringReplacement{w9Sessions[0]};
+    std::uint64_t w9VictimMuteSequence = 0;
+    std::uint64_t w9CandidateAudibleSequence = 0;
+    for (std::size_t index = w9AudioEventsBeforeReplacement;
+         index < w9ReplacementAudioEvents.size(); ++index) {
+        const auto& event = w9ReplacementAudioEvents[index];
+        if (event.kind != ExecutionEventKind::AudioParticipation || !event.audible) {
+            continue;
+        }
+        const auto session = std::find_if(w9Sessions.begin(), w9Sessions.end(),
+                                          [&event](const SessionKey& candidate) {
+                                              return candidate.id == event.sessionId;
+                                          });
+        require(session != w9Sessions.end(), "W9 focus event must name a current receiver");
+        w9AudibleDuringReplacement.erase(
+            std::remove(w9AudibleDuringReplacement.begin(), w9AudibleDuringReplacement.end(),
+                        *session), w9AudibleDuringReplacement.end());
+        if (*event.audible) w9AudibleDuringReplacement.push_back(*session);
+        require(w9AudibleDuringReplacement.size() <= 1,
+                "W9 focus handoff must never expose two audible branches");
+        if (*session == w9Sessions[0] && !*event.audible) {
+            w9VictimMuteSequence = event.mutationSequence;
+        }
+        if (*session == w9Sessions[9] && *event.audible) {
+            w9CandidateAudibleSequence = event.mutationSequence;
+        }
+    }
+    require(w9VictimMuteSequence != 0 && w9CandidateAudibleSequence != 0 &&
+                w9VictimMuteSequence < w9CandidateAudibleSequence,
+            "W9 focused victim must mute before the tenth receiver becomes audible");
+    const auto w9Retention = nineView.TakeRetentionRequests();
+    require(w9Retention.size() == 1 && w9Retention.front().session == w9Sessions[0],
+            "W9 retention must name only the displaced receiver session");
+    require(waitUntil([&]() {
+                const auto unrelated = nineView.SessionSnapshot(w9Sessions[2]);
+                return unrelated && unrelated->videoBranch &&
+                    unrelated->videoBranch->serviceCount > w9UnrelatedServiceBefore;
+            }), "W9 cutover must not starve unrelated media service");
+    const auto w9BranchBefore = nineView.SessionSnapshot(w9Sessions[1]);
+    const auto w9UnrelatedBefore = nineView.SessionSnapshot(w9Sessions[2]);
+    require(w9BranchBefore && w9BranchBefore->videoBranchHandle &&
+                w9UnrelatedBefore && w9UnrelatedBefore->videoBranchHandle,
+            "W9 branch recovery fixture must expose current branch fences");
+    const auto enqueueW9Failure = [&nineView](RuntimeFailureNotification notification) {
+        const auto current = nineView.Snapshot();
+        notification.lifecycleGeneration = current.lifecycleGeneration;
+        notification.presentationClockEpoch = current.videoPipeline.presentationClockEpoch;
+        notification.pipelineEpoch = notification.branch
+            ? notification.branch->pipelineEpoch
+            : ClassifyPresentationFailure(notification.observation).scope ==
+                    FailureScope::SharedAudio
+                ? current.audioPipeline.pipelineEpoch : current.videoPipeline.pipelineEpoch;
+        return nineView.EnqueueFailure(std::move(notification));
+    };
+    RuntimeFailureNotification w9BranchFailure;
+    w9BranchFailure.observation = {FailureSource::BranchParser, MediaKind::Video, false,
+                                   "w9-branch-parser-under-load"};
+    w9BranchFailure.branch = w9BranchBefore->videoBranchHandle;
+    require(enqueueW9Failure(w9BranchFailure) && nineView.WaitForRecoveryIdle() &&
+                nineView.SessionSnapshot(w9Sessions[1])->videoBranchHandle->branchGeneration ==
+                    w9BranchBefore->videoBranchHandle->branchGeneration + 1 &&
+                nineView.SessionSnapshot(w9Sessions[2])->videoBranchHandle ==
+                    w9UnrelatedBefore->videoBranchHandle,
+            "W9 branch recovery under load must preserve eight unrelated generations");
+    const auto w9RecoveryBefore = nineView.Snapshot();
+    RuntimeFailureNotification w9SharedVideo;
+    w9SharedVideo.observation = {FailureSource::VideoCompositor, MediaKind::Video, false,
+                                 "w9-shared-video-under-load"};
+    require(enqueueW9Failure(w9SharedVideo) && nineView.WaitForRecoveryIdle(),
+            "W9 shared-video recovery must complete under continuous media load");
+    const auto w9VideoRebound = nineView.Snapshot();
+    const auto w9VideoRecoveryEvents = nineView.RecoveryEvents();
+    require(w9VideoRebound.videoPipeline.pipelineEpoch ==
+                w9RecoveryBefore.videoPipeline.pipelineEpoch + 1 &&
+                w9VideoRebound.audioPipeline.pipelineEpoch ==
+                    w9RecoveryBefore.audioPipeline.pipelineEpoch &&
+                w9VideoRebound.videoPipeline.presentationClockEpoch ==
+                    w9RecoveryBefore.videoPipeline.presentationClockEpoch &&
+                w9VideoRebound.slots == w9RecoveryBefore.slots &&
+                w9VideoRebound.videoPipeline.branchCount == 9 &&
+                std::any_of(w9VideoRecoveryEvents.begin(), w9VideoRecoveryEvents.end(),
+                            [](const RecoveryEvent& event) {
+                                return event.scope == FailureScope::SharedVideo &&
+                                    event.phase == RecoveryPhase::Completed &&
+                                    event.branchReattachCount == 9;
+                            }),
+            "W9 shared-video recovery must reattach nine branches without clock change");
+    RuntimeFailureNotification w9SharedAudio;
+    w9SharedAudio.observation = {FailureSource::AudioMixer, MediaKind::Audio, false,
+                                 "w9-shared-audio-under-load"};
+    require(enqueueW9Failure(w9SharedAudio) && nineView.WaitForRecoveryIdle(),
+            "W9 shared-audio recovery must complete under continuous media load");
+    const auto w9AudioRebound = nineView.Snapshot();
+    const auto w9AudioRecoveryEvents = nineView.RecoveryEvents();
+    require(w9AudioRebound.audioPipeline.pipelineEpoch ==
+                w9VideoRebound.audioPipeline.pipelineEpoch + 1 &&
+                w9AudioRebound.videoPipeline.pipelineEpoch ==
+                    w9VideoRebound.videoPipeline.pipelineEpoch &&
+                w9AudioRebound.audioPipeline.branchCount == 9 &&
+                w9AudioRebound.audibleSessions.size() <= 1 &&
+                std::any_of(w9AudioRecoveryEvents.begin(), w9AudioRecoveryEvents.end(),
+                            [](const RecoveryEvent& event) {
+                                return event.scope == FailureScope::SharedAudio &&
+                                    event.phase == RecoveryPhase::Completed &&
+                                    event.branchReattachCount == 9;
+                            }),
+            "W9 shared-audio recovery must preserve video and SingleFocus");
+    const auto w9RebuiltServiceBaseline =
+        nineView.SessionSnapshot(w9Sessions[2])->videoBranch->serviceCount;
+    const bool w9UnrelatedAdvanced = waitUntil([&]() {
+                const auto unrelated = nineView.SessionSnapshot(w9Sessions[2]);
+                return unrelated && unrelated->videoBranch &&
+                    unrelated->videoBranch->serviceCount > w9RebuiltServiceBaseline;
+            });
+    if (!w9UnrelatedAdvanced) {
+        const auto unrelated = nineView.SessionSnapshot(w9Sessions[2]);
+        std::cerr << "W9 load diagnostic routed=" << w9MediaProgress.load()
+                  << " beforeService=" << w9UnrelatedServiceBefore
+                  << " rebuiltBaseline=" << w9RebuiltServiceBaseline
+                  << " afterService=" << (unrelated && unrelated->videoBranch
+                        ? unrelated->videoBranch->serviceCount : 0)
+                  << " branchState=" << (unrelated && unrelated->videoBranch
+                        ? static_cast<int>(unrelated->videoBranch->state) : -1)
+                  << " queue=" << (unrelated && unrelated->videoBranch
+                        ? unrelated->videoBranch->queuedBuffers : 0)
+                  << " beforeEpoch=" << w9Before.videoPipeline.pipelineEpoch
+                  << " afterEpoch=" << nineView.Snapshot().videoPipeline.pipelineEpoch << '\n';
+        for (int index = 1; index < 10; ++index) {
+            const auto current = nineView.SessionSnapshot(w9Sessions[index]);
+            std::cerr << "W9 branch " << index << " state="
+                      << (current && current->videoBranch
+                              ? static_cast<int>(current->videoBranch->state) : -1)
+                      << " queue=" << (current && current->videoBranch
+                              ? current->videoBranch->queuedBuffers : 0)
+                      << " service=" << (current && current->videoBranch
+                              ? current->videoBranch->serviceCount : 0) << '\n';
+        }
+    }
+    require(w9UnrelatedAdvanced,
+            "W9 control and recovery must not starve unrelated media service");
+    keepW9MediaRunning.store(false, std::memory_order_release);
+    w9MediaLoad.join();
+    const auto w9ClockBefore = nineView.Snapshot();
+    RuntimeFailureNotification w9CommonClockLost;
+    w9CommonClockLost.observation = {FailureSource::ClockLost, MediaKind::Video, true,
+                                     "w9-common-clock-invalid"};
+    require(enqueueW9Failure(w9CommonClockLost) && nineView.WaitForRecoveryIdle(),
+            "W9 common-clock replacement must complete with nine current branches");
+    const auto w9ClockAfter = nineView.Snapshot();
+    bool w9MappersRenewed = true;
+    for (int index = 1; index < 10; ++index) {
+        const auto current = nineView.SessionSnapshot(w9Sessions[index]);
+        w9MappersRenewed = w9MappersRenewed && current &&
+            current->model.clockRenewalGeneration == 1;
+    }
+    const auto w9RecoveryEvents = nineView.RecoveryEvents();
+    require(w9ClockAfter.videoPipeline.presentationClockEpoch !=
+                w9ClockBefore.videoPipeline.presentationClockEpoch &&
+                w9ClockAfter.videoPipeline.presentationClockEpoch ==
+                    w9ClockAfter.audioPipeline.presentationClockEpoch &&
+                w9ClockAfter.videoPipeline.pipelineEpoch ==
+                    w9ClockBefore.videoPipeline.pipelineEpoch + 1 &&
+                w9ClockAfter.audioPipeline.pipelineEpoch ==
+                    w9ClockBefore.audioPipeline.pipelineEpoch + 1 &&
+                w9ClockAfter.slots == w9ClockBefore.slots && w9MappersRenewed &&
+                std::any_of(w9RecoveryEvents.begin(), w9RecoveryEvents.end(),
+                            [](const RecoveryEvent& event) {
+                                return event.scope == FailureScope::PresentationClock &&
+                                    event.phase == RecoveryPhase::Completed &&
+                                    event.branchReattachCount == 18;
+                            }),
+            "W9 common clock must renew nine current mappers and both shared domains");
+    nineView.Stop();
 }
 
-void verifyW4FeederFairness()
+void verifyFeederFairness(int capacity)
 {
     PresentationClockDomainWinGst clock;
-    require(clock.Start(), "W4 feeder fixture must start one common clock");
+    require(clock.Start(), "capacity feeder fixture must start one common clock");
     VideoPresentationPipeline video;
     VideoPipelineConfig videoConfig;
     videoConfig.outputMode = PresentationOutputMode::SyntheticTest;
@@ -1476,44 +1796,45 @@ void verifyW4FeederFairness()
     audioConfig.ingressBufferCapacity = 32;
     audioConfig.ingressByteCapacity = 2U * 1024U * 1024U;
     require(video.Start(clock, videoConfig) && audio.Start(clock, audioConfig),
-            "W4 feeder fixture must share one pipeline per media domain");
+            "capacity feeder fixture must share one pipeline per media domain");
     std::vector<PresentationBranchHandle> videoBranches;
     std::vector<PresentationBranchHandle> audioBranches;
-    for (int index = 0; index < 4; ++index) {
-        const SessionKey session{"fair-w4-" + std::to_string(index), 1};
+    for (int index = 0; index < capacity; ++index) {
+        const SessionKey session{"fair-" + std::to_string(capacity) + "-" +
+                                     std::to_string(index), 1};
         auto videoBranch = video.PrepareSyntheticBranch(session, 1, index + 1).get();
         auto audioBranch = audio.PrepareSyntheticBranch(session, 1, index + 1).get();
         require(videoBranch.accepted && videoBranch.handle && audioBranch.accepted &&
                     audioBranch.handle && video.Prime(*videoBranch.handle).get() &&
                     audio.Prime(*audioBranch.handle).get(),
-                "W4 feeder must prepare four eligible branches in both media domains");
+                "capacity feeder must prepare eligible branches in both media domains");
         videoBranches.push_back(*videoBranch.handle);
         audioBranches.push_back(*audioBranch.handle);
     }
-    for (int index = 0; index < 4; ++index) {
+    for (int index = 0; index < capacity; ++index) {
         const auto target = targetAt(clock.Snapshot(), 250'000'000ULL, 10'000'000ULL);
         require(video.Submit(videoBranches[index], videoSample(target)).status ==
                     IngressSubmitStatus::Submitted &&
                 audio.Submit(audioBranches[index], audioSample(target)).status ==
                     IngressSubmitStatus::Submitted,
-                "W4 feeder branches must receive a boundary sample before activation");
+                "capacity feeder branches must receive a boundary sample before activation");
     }
     require(waitUntil([&]() {
-                for (int index = 0; index < 4; ++index) {
+                for (int index = 0; index < capacity; ++index) {
                     const auto v = video.Branch(videoBranches[index]);
                     const auto a = audio.Branch(audioBranches[index]);
                     if (!v || !a || v->state != BranchLifecycleState::Ready ||
                         a->state != BranchLifecycleState::Ready) return false;
                 }
                 return true;
-            }), "W4 feeder branches must become Ready before activation");
-    for (int index = 0; index < 4; ++index) {
+            }), "capacity feeder branches must become Ready before activation");
+    for (int index = 0; index < capacity; ++index) {
         require(video.Activate(videoBranches[index]).get() &&
                     audio.Activate(audioBranches[index]).get(),
-                "W4 feeder branches must enter Active before sustained service");
+                "capacity feeder branches must enter Active before sustained service");
     }
     for (int round = 0; round < 8; ++round) {
-        for (int index = 0; index < 4; ++index) {
+        for (int index = 0; index < capacity; ++index) {
             const auto target = targetAt(clock.Snapshot(),
                 250'000'000ULL + static_cast<std::uint64_t>(round) * 35'000'000ULL,
                 10'000'000ULL);
@@ -1521,11 +1842,11 @@ void verifyW4FeederFairness()
                         IngressSubmitStatus::Submitted &&
                     audio.Submit(audioBranches[index], audioSample(target)).status ==
                         IngressSubmitStatus::Submitted,
-                    "four W4 branches must accept queued media in each feeder domain");
+                    "all capacity branches must accept queued media in each feeder domain");
         }
     }
     const bool allServiced = waitUntil([&]() {
-                for (int index = 0; index < 4; ++index) {
+                for (int index = 0; index < capacity; ++index) {
                     const auto v = video.Branch(videoBranches[index]);
                     const auto a = audio.Branch(audioBranches[index]);
                     if (!v || !a || v->serviceCount < 9 || a->serviceCount < 9) return false;
@@ -1533,29 +1854,29 @@ void verifyW4FeederFairness()
                 return true;
             });
     if (!allServiced) {
-        for (int index = 0; index < 4; ++index) {
+        for (int index = 0; index < capacity; ++index) {
             const auto v = video.Branch(videoBranches[index]);
             const auto a = audio.Branch(audioBranches[index]);
-            std::cerr << "W4 feeder " << index << " video="
+            std::cerr << "capacity " << capacity << " feeder " << index << " video="
                       << (v ? v->serviceCount : 0) << "/" << (v ? v->queuedBuffers : 0)
                       << " audio=" << (a ? a->serviceCount : 0) << "/"
                       << (a ? a->queuedBuffers : 0) << '\n';
         }
     }
-    require(allServiced, "W4 video and audio feeder domains must service every queued branch");
-    for (int index = 0; index < 4; ++index) {
+    require(allServiced, "video and audio feeder domains must service every queued branch");
+    for (int index = 0; index < capacity; ++index) {
         const auto v = video.Branch(videoBranches[index]);
         const auto a = audio.Branch(audioBranches[index]);
         require(v->lastServiceSequence > 0 && a->lastServiceSequence > 0 &&
-                    v->maximumEligibleServiceGap <= 3 &&
-                    a->maximumEligibleServiceGap <= 3,
-                "continuously eligible W4 branches must wait at most three other services");
+                    v->maximumEligibleServiceGap <= static_cast<std::uint64_t>(capacity - 1) &&
+                    a->maximumEligibleServiceGap <= static_cast<std::uint64_t>(capacity - 1),
+                "continuously eligible branches must wait at most capacity-minus-one services");
     }
     const auto blockedVideo = video.RebuildBranch(videoBranches[0]).get();
     const auto blockedAudio = audio.RebuildBranch(audioBranches[0]).get();
     require(blockedVideo.accepted && blockedVideo.handle && blockedAudio.accepted &&
                 blockedAudio.handle,
-            "W4 backpressure fixture must leave one branch priming while three stay active");
+            "backpressure fixture must leave one branch priming while others stay active");
     videoBranches[0] = *blockedVideo.handle;
     audioBranches[0] = *blockedAudio.handle;
     bool videoWouldBlock = false;
@@ -1576,7 +1897,7 @@ void verifyW4FeederFairness()
     if (!videoWouldBlock || !audioWouldBlock) {
         const auto v = video.Branch(videoBranches[0]);
         const auto a = audio.Branch(audioBranches[0]);
-        std::cerr << "W4 backpressure videoWouldBlock=" << videoWouldBlock
+        std::cerr << "capacity " << capacity << " backpressure videoWouldBlock=" << videoWouldBlock
                   << " audioWouldBlock=" << audioWouldBlock << " video="
                   << (v ? v->serviceCount : 0) << "/" << (v ? v->queuedBuffers : 0)
                   << " audio=" << (a ? a->serviceCount : 0) << "/"
@@ -1585,10 +1906,10 @@ void verifyW4FeederFairness()
     require(videoWouldBlock && audioWouldBlock &&
                 video.Branch(videoBranches[0])->wouldBlockCount > 0 &&
                 audio.Branch(audioBranches[0])->wouldBlockCount > 0,
-            "one W4 branch must expose bounded WouldBlock in both media domains");
+            "one branch must expose bounded WouldBlock in both media domains");
     std::vector<std::uint64_t> healthyVideoBefore;
     std::vector<std::uint64_t> healthyAudioBefore;
-    for (int index = 1; index < 4; ++index) {
+    for (int index = 1; index < capacity; ++index) {
         healthyVideoBefore.push_back(video.Branch(videoBranches[index])->serviceCount);
         healthyAudioBefore.push_back(audio.Branch(audioBranches[index])->serviceCount);
         const auto target = targetAt(clock.Snapshot(),
@@ -1598,17 +1919,17 @@ void verifyW4FeederFairness()
                     IngressSubmitStatus::Submitted &&
                 audio.Submit(audioBranches[index], audioSample(target)).status ==
                     IngressSubmitStatus::Submitted,
-                "three healthy W4 branches must accept ingress beside a full branch");
+                "healthy branches must accept ingress beside a full branch");
     }
     require(waitUntil([&]() {
-                for (int index = 1; index < 4; ++index) {
+                for (int index = 1; index < capacity; ++index) {
                     const auto v = video.Branch(videoBranches[index]);
                     const auto a = audio.Branch(audioBranches[index]);
                     if (!v || !a || v->serviceCount <= healthyVideoBefore[index - 1] ||
                         a->serviceCount <= healthyAudioBefore[index - 1]) return false;
                 }
                 return true;
-            }), "a WouldBlocked W4 branch must not starve the other three in either feeder");
+            }), "a WouldBlocked branch must not starve any healthy branch in either feeder");
     audio.Stop();
     video.Stop();
     clock.Stop();
@@ -1650,8 +1971,18 @@ int wmain(int argc, wchar_t** argv)
         return 1;
     }
 
+    HidConcurrentPresentationRuntime nineViewCapacity;
+    HidUnifiedPresentationOptions nineViewOptions;
+    nineViewOptions.outputMode = PresentationOutputMode::SyntheticTest;
+    nineViewOptions.enableAudio = true;
+    nineViewOptions.presentationCapacity = 9;
+    require(nineViewCapacity.Start(nineViewOptions),
+            "the explicit non-default W9 control must start capacity nine");
+    nineViewCapacity.Stop();
+
     verifyExecutionFoundation();
-    verifyW4FeederFairness();
+    verifyFeederFairness(4);
+    verifyFeederFairness(9);
     std::cout << "Unified Windows execution foundation tests passed\n";
     return 0;
 }

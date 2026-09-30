@@ -447,6 +447,59 @@ try {
         $emptyGate = Get-Content -Raw (Join-Path $emptyRun.FullName 'gate.json') | ConvertFrom-Json
         Assert-Equal $emptyGate.result 'BLOCKED_ENVIRONMENT' "$case missing telemetry must block"
     }
+    foreach ($case in @('W16', 'Churn16')) {
+        $scenario = if ($case -eq 'W16') { 'W16' } else { 'Churn' }
+        $targetArgs = if ($case -eq 'Churn16') { @('-TargetCapacity', '16') } else { @() }
+        foreach ($fixture in @('KnownPass', 'KnownFail')) {
+            $outputRoot = Join-Path $testRoot "$case-$fixture"
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+                -Scenario $scenario -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+                -OutputRoot $outputRoot -SyntheticFixture $fixture @targetArgs
+            Assert-Equal $LASTEXITCODE $(if ($fixture -eq 'KnownPass') { 0 } else { 2 }) `
+                "$case $fixture must produce the expected non-promotional result"
+            $run = @(Get-ChildItem -Path $outputRoot -Directory)[0]
+            $manifest = Get-Content -Raw (Join-Path $run.FullName 'manifest.json') | ConvertFrom-Json
+            $gate = Get-Content -Raw (Join-Path $run.FullName 'gate.json') | ConvertFrom-Json
+            Assert-True (-not [bool]$manifest.promotional -and -not [bool]$gate.promotional) `
+                "$case must remain non-promotional"
+            if ($fixture -eq 'KnownPass') {
+                Assert-Equal $manifest.configuredPresentationCapacity 16 "$case capacity must be sixteen"
+                Assert-Equal $manifest.inputSessionCount 17 "$case must observe a seventeenth input"
+                Assert-Equal $manifest.presentedSessionCount 16 "$case must observe sixteen presented"
+                Assert-Equal $manifest.validatedVideoPresentationCapacity 1 `
+                    "$case must not publish validated capacity sixteen"
+                if ($case -eq 'W16') {
+                    $metrics = Get-Content -Raw (Join-Path $run.FullName 'metrics.json') | ConvertFrom-Json
+                    Assert-True ($metrics.w16.maximumEligibleServiceGap -le 15) `
+                        'W16 feeder bound must be at most fifteen other services'
+                }
+            } else {
+                $failedIds = @($gate.failedChecks | ForEach-Object { $_.id })
+                $expectedFailures = if ($case -eq 'W16') {
+                    @('w16-sixteen-presented-one-shared-pair',
+                      'w16-configured-versus-published-capacity',
+                      'w16-4x4-stable-victim-slot',
+                      'w16-bounded-fair-service-isolation')
+                } else {
+                    @('churn-at-least-100-transactions', 'churn-process-footprint-growth',
+                      'churn-gpu-footprint-growth', 'churn-dxgi-budget-ratio',
+                      'churn-bottleneck-headroom-percent',
+                      'churn16-published-capacity-boundary')
+                }
+                foreach ($id in $expectedFailures) {
+                    Assert-True ($failedIds -contains $id) "$case KnownFail must detect $id"
+                }
+            }
+        }
+        $emptyRoot = Join-Path $testRoot "$case-no-input"
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $harnessPath `
+            -Scenario $scenario -ExePath (Join-Path $testRoot 'unused-nearcast.exe') `
+            -OutputRoot $emptyRoot -NoLaunch @targetArgs
+        Assert-Equal $LASTEXITCODE 2 "$case without telemetry must not pass"
+        $emptyRun = @(Get-ChildItem -Path $emptyRoot -Directory)[0]
+        $emptyGate = Get-Content -Raw (Join-Path $emptyRun.FullName 'gate.json') | ConvertFrom-Json
+        Assert-Equal $emptyGate.result 'BLOCKED_ENVIRONMENT' "$case missing telemetry must block"
+    }
 } finally {
     if (Test-Path $testRoot) {
         Remove-Item -LiteralPath $testRoot -Recurse -Force

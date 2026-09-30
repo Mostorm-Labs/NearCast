@@ -21,7 +21,7 @@ param(
     [ValidateSet('KnownPass', 'KnownFail')]
     [string]$SyntheticFixture,
 
-    [ValidateSet(4, 9)]
+    [ValidateSet(4, 9, 16)]
     [int]$TargetCapacity = 4,
 
     [string]$InputEventsPath,
@@ -96,7 +96,7 @@ function Get-EventPropertyValue {
     return $property.Value
 }
 
-if ($Scenario -notin @('W0', 'W1', 'Capacity1Concurrent', 'W2', 'W4', 'W9', 'Recovery', 'Churn')) {
+if ($Scenario -notin @('W0', 'W1', 'Capacity1Concurrent', 'W2', 'W4', 'W9', 'W16', 'Recovery', 'Churn')) {
     Write-Host "scenario-not-implemented: $Scenario"
     exit 3
 }
@@ -106,11 +106,11 @@ if ($PSBoundParameters.ContainsKey('TargetCapacity') -and $Scenario -ne 'Churn')
     exit 3
 }
 
-$viewCapacity = if ($Scenario -eq 'W9') { 9 } else { 4 }
-$gridColumns = if ($viewCapacity -eq 9) { 3 } else { 2 }
-$gridCellWidth = if ($viewCapacity -eq 9) { 480 } else { 640 }
-$gridCellHeight = if ($viewCapacity -eq 9) { 270 } else { 360 }
-$viewPrefix = if ($viewCapacity -eq 9) { 'w9' } else { 'w4' }
+$viewCapacity = if ($Scenario -eq 'W16') { 16 } elseif ($Scenario -eq 'W9') { 9 } else { 4 }
+$gridColumns = if ($viewCapacity -eq 16) { 4 } elseif ($viewCapacity -eq 9) { 3 } else { 2 }
+$gridCellWidth = if ($viewCapacity -eq 4) { 640 } else { 480 }
+$gridCellHeight = if ($viewCapacity -eq 4) { 360 } else { 270 }
+$viewPrefix = "w$viewCapacity"
 
 if ($SyntheticFixture -and ($NoLaunch -or $InputEventsPath)) {
     Write-Error 'synthetic-fixture-cannot-be-combined-with-runtime-input'
@@ -202,7 +202,7 @@ if ($synthetic) {
                 gpuMemoryBudgetBytes = 4294967296
             })
         }
-    } elseif ($Scenario -in @('W4', 'W9')) {
+    } elseif ($Scenario -in @('W4', 'W9', 'W16')) {
         $w4Order = 0
         function Add-W4FixtureEvent {
             param([string]$Type, [string]$Session, [hashtable]$Values = @{})
@@ -303,7 +303,7 @@ if ($synthetic) {
             audioPipelineEpoch = 2; branchReattachCount = $viewCapacity
             presentationClockEpoch = 1
         }
-        if ($Scenario -eq 'W9') {
+        if ($Scenario -in @('W9', 'W16')) {
             Add-W4FixtureEvent 'BranchService' 'session-2' @{
                 mediaKind = 'Video'; serviceSequence = (4 * $viewCapacity + 2)
                 lastServiceSequence = (4 * $viewCapacity + 2)
@@ -334,7 +334,7 @@ if ($synthetic) {
                 configuredPresentationCapacity = $TargetCapacity
                 inputSessionCount = $TargetCapacity + 1
                 validatedVideoPresentationCapacity = if ($SyntheticFixture -eq 'KnownFail' -and
-                    $TargetCapacity -eq 9) { 9 } else { 1 }
+                    $TargetCapacity -in @(9, 16)) { $TargetCapacity } else { 1 }
                 presentedSessionCount = $TargetCapacity; sourceToPresentUs = 20000
                 processFootprintBytes = [long]($baseline * (1 + $growth * $index / ($transactionCount + 1)))
                 gpuFootprintBytes = [long]($baseline * (1 + $growth * $index / ($transactionCount + 1)))
@@ -531,13 +531,13 @@ if ($synthetic) {
         $previousPresentationCapacity = [Environment]::GetEnvironmentVariable('NEARCAST_HID_PRESENTATION_CAPACITY', 'Process')
         try {
             [Environment]::SetEnvironmentVariable('NEARCAST_PRESENTATION_EVIDENCE_EVENTS', $eventsPath, 'Process')
-            if ($Scenario -in @('W1', 'W2', 'W4', 'W9', 'Churn')) {
+            if ($Scenario -in @('W1', 'W2', 'W4', 'W9', 'W16', 'Churn')) {
                 [Environment]::SetEnvironmentVariable('NEARCAST_HID_PRESENTATION_PROFILE', 'unified', 'Process')
             }
             if ($Scenario -eq 'W2') {
                 [Environment]::SetEnvironmentVariable('NEARCAST_HID_PRESENTATION_CAPACITY', '2', 'Process')
             }
-            if ($Scenario -in @('W4', 'W9', 'Churn')) {
+            if ($Scenario -in @('W4', 'W9', 'W16', 'Churn')) {
                 $runtimeCapacity = if ($Scenario -eq 'Churn') { $TargetCapacity } else { $viewCapacity }
                 [Environment]::SetEnvironmentVariable('NEARCAST_HID_PRESENTATION_CAPACITY', [string]$runtimeCapacity, 'Process')
             }
@@ -684,7 +684,7 @@ if ($Scenario -eq 'Capacity1Concurrent') {
         wouldBlockObservationCount = @($canonicalEvents | Where-Object { $_.type -eq 'BranchWouldBlock' }).Count
         serviceObservationCount = @($canonicalEvents | Where-Object { $_.type -eq 'BranchService' }).Count
     }
-} elseif ($Scenario -in @('W4', 'W9')) {
+} elseif ($Scenario -in @('W4', 'W9', 'W16')) {
     $inputCounts = @($canonicalEvents | ForEach-Object { Get-EventPropertyValue $_ 'inputSessionCount' } | Where-Object { $null -ne $_ })
     $presentedCounts = @($canonicalEvents | ForEach-Object { Get-EventPropertyValue $_ 'presentedSessionCount' } | Where-Object { $null -ne $_ })
     $videoBranches = @($canonicalEvents | ForEach-Object { Get-EventPropertyValue $_ 'activeVideoBranchCount' } | Where-Object { $null -ne $_ })
@@ -746,10 +746,10 @@ if ($Scenario -eq 'Capacity1Concurrent') {
         bottleneckHeadroomPercent = $headroom
     }
 }
-if ($Scenario -in @('W4', 'W9')) {
+if ($Scenario -in @('W4', 'W9', 'W16')) {
     $view = $metrics[$viewPrefix]
     $checks.Add([pscustomobject]@{
-        id = if ($Scenario -eq 'W9') { 'w9-nine-presented-one-shared-pair' } else { 'w4-four-presented-one-shared-pair' }
+        id = if ($Scenario -eq 'W16') { 'w16-sixteen-presented-one-shared-pair' } elseif ($Scenario -eq 'W9') { 'w9-nine-presented-one-shared-pair' } else { 'w4-four-presented-one-shared-pair' }
         required = $true
         result = if ($canonicalEvents.Count -eq 0) { 'BLOCKED_ENVIRONMENT' } elseif (
             $view.configuredPresentationCapacity -eq $viewCapacity -and
@@ -802,7 +802,7 @@ if ($Scenario -in @('W4', 'W9')) {
         }
     }
     $checks.Add([pscustomobject]@{
-        id = if ($Scenario -eq 'W9') { 'w9-3x3-stable-victim-slot' } else { 'w4-2x2-stable-victim-slot' }
+        id = if ($Scenario -eq 'W16') { 'w16-4x4-stable-victim-slot' } elseif ($Scenario -eq 'W9') { 'w9-3x3-stable-victim-slot' } else { 'w4-2x2-stable-victim-slot' }
         required = $true
         result = if ($initialLayout.Count -eq 0) { 'BLOCKED_ENVIRONMENT' } elseif ($layoutValid) { 'PASS' } else { 'FAIL' }
         detail = "$viewCapacity stable grid cells and only FIFO victim slot generation changes"
@@ -875,7 +875,7 @@ if ($Scenario -in @('W4', 'W9')) {
         $sharedVideoRecovery[0].audioPipelineEpoch -eq 1 -and
         $sharedAudioRecovery[0].videoPipelineEpoch -eq 2
     $checks.Add([pscustomobject]@{
-        id = if ($Scenario -eq 'W9') { 'w9-scoped-recovery-nine-reattachments' } else { 'w4-scoped-recovery-four-reattachments' }
+        id = if ($Scenario -eq 'W16') { 'w16-scoped-recovery-sixteen-reattachments' } elseif ($Scenario -eq 'W9') { 'w9-scoped-recovery-nine-reattachments' } else { 'w4-scoped-recovery-four-reattachments' }
         required = $true
         result = if ($branchRecovery.Count -eq 0 -and $sharedVideoRecovery.Count -eq 0) {
             'BLOCKED_ENVIRONMENT'
@@ -893,7 +893,7 @@ if ($Scenario -in @('W4', 'W9')) {
         } elseif ($pathEvents.Count -eq $canonicalEvents.Count) { 'PASS' } else { 'FAIL' }
         detail = "qualifiedPathEvents=$($pathEvents.Count) totalEvents=$($canonicalEvents.Count)"
     })
-    if ($Scenario -eq 'W9') {
+    if ($Scenario -in @('W9', 'W16')) {
         $controlService = @()
         if ($sharedAudioRecovery.Count -gt 0) {
             $controlService = @($services | Where-Object {
@@ -903,7 +903,7 @@ if ($Scenario -in @('W4', 'W9')) {
             })
         }
         $checks.Add([pscustomobject]@{
-            id = 'w9-control-under-load-progress'; required = $true
+            id = "$viewPrefix-control-under-load-progress"; required = $true
             result = if ($services.Count -eq 0 -or $sharedAudioRecovery.Count -eq 0) {
                 'BLOCKED_ENVIRONMENT'
             } elseif ($controlService.Count -gt 0) { 'PASS' } else { 'FAIL' }
@@ -921,9 +921,9 @@ if ($Scenario -in @('W4', 'W9')) {
     $churnPresented = @($canonicalEvents | ForEach-Object {
         Get-EventPropertyValue $_ 'presentedSessionCount'
     } | Where-Object { $null -ne $_ })
-    if ($TargetCapacity -eq 9) {
+    if ($TargetCapacity -in @(9, 16)) {
         $checks.Add([pscustomobject]@{
-            id = 'churn9-capacity-identity'; required = $true
+            id = "churn$TargetCapacity-capacity-identity"; required = $true
             result = if ($canonicalEvents.Count -eq 0) { 'BLOCKED_ENVIRONMENT' } elseif (
                 $churnCapacities.Count -eq $canonicalEvents.Count -and
                 @($churnCapacities | Where-Object { [int]$_ -ne $TargetCapacity }).Count -eq 0 -and
@@ -939,16 +939,16 @@ if ($Scenario -in @('W4', 'W9')) {
             Get-EventPropertyValue $_ 'validatedVideoPresentationCapacity'
         } | Where-Object { $null -ne $_ })
         $checks.Add([pscustomobject]@{
-            id = 'churn9-published-capacity-boundary'; required = $true
+            id = "churn$TargetCapacity-published-capacity-boundary"; required = $true
             result = if ($churnValidated.Count -eq 0) { 'BLOCKED_ENVIRONMENT' } elseif (
                 $churnValidated.Count -eq $canonicalEvents.Count -and
                 @($churnValidated | Where-Object { [int]$_ -ne 1 }).Count -eq 0) {
                 'PASS'
             } else { 'FAIL' }
-            detail = 'configured capacity nine must not publish validated capacity nine'
+            detail = "configured capacity $TargetCapacity must not publish validated capacity $TargetCapacity"
         })
         $checks.Add([pscustomobject]@{
-            id = 'churn9-runtime-resource-identity'; required = $true
+            id = "churn$TargetCapacity-runtime-resource-identity"; required = $true
             result = if ([string]::IsNullOrWhiteSpace([string]$runtimeFingerprint.gstreamerVersion) -or
                 [string]::IsNullOrWhiteSpace([string]$runtimeFingerprint.pipelineGpuAdapter) -or
                 $null -eq $adapterLuid -or $null -eq $dxgiBudgetBytes) {
@@ -1186,9 +1186,9 @@ $observedInputs = @($canonicalEvents | ForEach-Object {
 $observedPresented = @($canonicalEvents | ForEach-Object {
     Get-EventPropertyValue $_ 'presentedSessionCount'
 } | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
-$configuredCapacity = if ($observedCapacity.Count) { ($observedCapacity | Measure-Object -Maximum).Maximum } elseif ($Scenario -eq 'W2') { 2 } elseif ($Scenario -eq 'Churn') { $TargetCapacity } elseif ($Scenario -in @('W4', 'W9')) { $viewCapacity } elseif ($Scenario -eq 'Recovery' -and $observedPresented.Count) { ($observedPresented | Measure-Object -Maximum).Maximum } else { 1 }
+$configuredCapacity = if ($observedCapacity.Count) { ($observedCapacity | Measure-Object -Maximum).Maximum } elseif ($Scenario -eq 'W2') { 2 } elseif ($Scenario -eq 'Churn') { $TargetCapacity } elseif ($Scenario -in @('W4', 'W9', 'W16')) { $viewCapacity } elseif ($Scenario -eq 'Recovery' -and $observedPresented.Count) { ($observedPresented | Measure-Object -Maximum).Maximum } else { 1 }
 $validatedCapacity = if ($observedValidatedCapacity.Count) { ($observedValidatedCapacity | Measure-Object -Maximum).Maximum } else { $null }
-if ($Scenario -in @('W4', 'W9', 'Churn') -and $null -eq $validatedCapacity) {
+if ($Scenario -in @('W4', 'W9', 'W16', 'Churn') -and $null -eq $validatedCapacity) {
     $unavailableReasons['validatedVideoPresentationCapacity'] = 'not-reported-by-runtime-events'
 }
 $maximumInput = if ($observedInputs.Count) { ($observedInputs | Measure-Object -Maximum).Maximum } elseif ($parsedEvents.Count) { 1 } else { 0 }
@@ -1217,7 +1217,7 @@ $manifest = [ordered]@{
     displayResolution = $null
     displayRefreshHz = $null
     powerMode = $null
-    executionProfile = if ($Scenario -eq 'W1') { 'UnifiedPresentation' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'UnifiedPresentationCapacity1Concurrent' } elseif ($Scenario -eq 'W2') { 'UnifiedPresentationCapacity2' } elseif ($Scenario -eq 'W4') { 'UnifiedPresentationCapacity4' } elseif ($Scenario -eq 'W9') { 'UnifiedPresentationCapacity9' } elseif ($Scenario -eq 'Churn' -and $TargetCapacity -eq 9) { 'UnifiedPresentationCapacity9Churn' } elseif ($Scenario -eq 'Churn') { 'UnifiedPresentationCapacity4Churn' } elseif ($Scenario -eq 'Recovery') { 'UnifiedPresentationRecovery' } else { 'Legacy-HID-split' }
+    executionProfile = if ($Scenario -eq 'W1') { 'UnifiedPresentation' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'UnifiedPresentationCapacity1Concurrent' } elseif ($Scenario -eq 'W2') { 'UnifiedPresentationCapacity2' } elseif ($Scenario -eq 'W4') { 'UnifiedPresentationCapacity4' } elseif ($Scenario -eq 'W9') { 'UnifiedPresentationCapacity9' } elseif ($Scenario -eq 'W16') { 'UnifiedPresentationCapacity16' } elseif ($Scenario -eq 'Churn' -and $TargetCapacity -in @(9, 16)) { "UnifiedPresentationCapacity${TargetCapacity}Churn" } elseif ($Scenario -eq 'Churn') { 'UnifiedPresentationCapacity4Churn' } elseif ($Scenario -eq 'Recovery') { 'UnifiedPresentationRecovery' } else { 'Legacy-HID-split' }
     configuredPresentationCapacity = $configuredCapacity
     validatedVideoPresentationCapacity = $validatedCapacity
     configuredAudioPolicy = 'SingleFocus'
@@ -1225,10 +1225,10 @@ $manifest = [ordered]@{
     presentedSessionCount = $maximumPresented
     codecResolutionFps = @()
     outputMode = 'single-window'
-    videoCompositor = if ($Scenario -in @('W2', 'W4', 'W9')) { 'd3d11compositor' } else { $null }
-    videoMemoryDomain = if ($Scenario -in @('W2', 'W4', 'W9')) { 'D3D11Memory' } else { $null }
-    maximumActiveVideoBranches = if ($Scenario -eq 'W2') { [int]$metrics.w2.maximumActiveVideoBranches } elseif ($Scenario -in @('W4', 'W9')) { [int]$metrics[$viewPrefix].maximumActiveVideoBranches } else { $null }
-    maximumActiveAudioBranches = if ($Scenario -eq 'W2') { [int]$metrics.w2.maximumActiveAudioBranches } elseif ($Scenario -in @('W4', 'W9')) { [int]$metrics[$viewPrefix].maximumActiveAudioBranches } else { $null }
+    videoCompositor = if ($Scenario -in @('W2', 'W4', 'W9', 'W16')) { 'd3d11compositor' } else { $null }
+    videoMemoryDomain = if ($Scenario -in @('W2', 'W4', 'W9', 'W16')) { 'D3D11Memory' } else { $null }
+    maximumActiveVideoBranches = if ($Scenario -eq 'W2') { [int]$metrics.w2.maximumActiveVideoBranches } elseif ($Scenario -in @('W4', 'W9', 'W16')) { [int]$metrics[$viewPrefix].maximumActiveVideoBranches } else { $null }
+    maximumActiveAudioBranches = if ($Scenario -eq 'W2') { [int]$metrics.w2.maximumActiveAudioBranches } elseif ($Scenario -in @('W4', 'W9', 'W16')) { [int]$metrics[$viewPrefix].maximumActiveAudioBranches } else { $null }
     warmupDurationSeconds = $WarmupDurationSeconds
     measurementDurationSeconds = $MeasurementDurationSeconds
     fixtureOrPhysicalDeviceIdentity = if ($synthetic) { $SyntheticFixture } else { 'runtime-capture' }
@@ -1238,7 +1238,7 @@ $manifest = [ordered]@{
 $gate = [ordered]@{
     schema = 'nearcast.presentation.gate/v1'
     version = 1
-    gateName = if ($Scenario -eq 'W1') { 'NC-MSP-03-W1-EvidenceSurface' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'NC-MSP-04-Capacity1Concurrent-EvidenceSurface' } elseif ($Scenario -eq 'W2') { 'NC-MSP-05-W2-EvidenceSurface' } elseif ($Scenario -eq 'W4') { 'NC-MSP-07-W4-EvidenceSurface' } elseif ($Scenario -eq 'W9') { 'NC-MSP-08-W9-EvidenceSurface' } elseif ($Scenario -eq 'Churn' -and $TargetCapacity -eq 9) { 'NC-MSP-08-Churn9-EvidenceSurface' } elseif ($Scenario -eq 'Churn') { 'NC-MSP-07-Churn-EvidenceSurface' } elseif ($Scenario -eq 'Recovery') { 'NC-MSP-06-Recovery-EvidenceSurface' } else { 'NC-MSP-00-W0-CaptureCapability' }
+    gateName = if ($Scenario -eq 'W1') { 'NC-MSP-03-W1-EvidenceSurface' } elseif ($Scenario -eq 'Capacity1Concurrent') { 'NC-MSP-04-Capacity1Concurrent-EvidenceSurface' } elseif ($Scenario -eq 'W2') { 'NC-MSP-05-W2-EvidenceSurface' } elseif ($Scenario -eq 'W4') { 'NC-MSP-07-W4-EvidenceSurface' } elseif ($Scenario -eq 'W9') { 'NC-MSP-08-W9-EvidenceSurface' } elseif ($Scenario -eq 'W16') { 'NC-MSP-09-W16-EvidenceSurface' } elseif ($Scenario -eq 'Churn' -and $TargetCapacity -eq 16) { 'NC-MSP-09-Churn16-EvidenceSurface' } elseif ($Scenario -eq 'Churn' -and $TargetCapacity -eq 9) { 'NC-MSP-08-Churn9-EvidenceSurface' } elseif ($Scenario -eq 'Churn') { 'NC-MSP-07-Churn-EvidenceSurface' } elseif ($Scenario -eq 'Recovery') { 'NC-MSP-06-Recovery-EvidenceSurface' } else { 'NC-MSP-00-W0-CaptureCapability' }
     result = $gateCalculation.result
     promotional = $false
     blockingChecks = @($gateCalculation.blockingChecks)

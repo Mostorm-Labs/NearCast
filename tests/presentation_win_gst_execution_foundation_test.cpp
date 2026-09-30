@@ -185,10 +185,11 @@ void verifyCapabilities(const UnifiedPresentationCapabilities& capabilities)
                 ParseUnifiedPresentationCapacity("2") == 2 &&
                 ParseUnifiedPresentationCapacity("4") == 4 &&
                 ParseUnifiedPresentationCapacity("9") == 9 &&
+                ParseUnifiedPresentationCapacity("16") == 16 &&
                 !ParseUnifiedPresentationCapacity("3").has_value() &&
                 !ParseUnifiedPresentationCapacity("5").has_value() &&
-                !ParseUnifiedPresentationCapacity("16").has_value(),
-            "only explicit 1, 2, W4 and W9 engineering capacities may be configured");
+                !ParseUnifiedPresentationCapacity("17").has_value(),
+            "only explicit 1, 2, W4, W9 and W16 engineering capacities may be configured");
 
     const VideoInputDomain matching{true, capabilities.d3d11Domain.adapterLuid};
     require(EvaluateVideoInputDomain(capabilities, matching) ==
@@ -843,7 +844,7 @@ void verifyExecutionFoundation()
             "the explicit non-default W2 control must start capacity two");
     HidConcurrentPresentationRuntime invalidCapacity;
     auto invalidCapacityOptions = concurrentOptions;
-    invalidCapacityOptions.presentationCapacity = 10;
+    invalidCapacityOptions.presentationCapacity = 17;
     require(!invalidCapacity.Start(invalidCapacityOptions),
             "the implementation control must fail closed above capacity nine");
     HidConcurrentPresentationRuntime fourViewCapacity;
@@ -1777,6 +1778,271 @@ void verifyExecutionFoundation()
                             }),
             "W9 common clock must renew nine current mappers and both shared domains");
     nineView.Stop();
+
+    HidConcurrentPresentationRuntime sixteenView;
+    auto w16Options = concurrentOptions;
+    w16Options.presentationCapacity = 16;
+    w16Options.presentationSurfaceWidth = 1920;
+    w16Options.presentationSurfaceHeight = 1080;
+    require(sixteenView.Start(w16Options), "explicit W16 runtime must start one shared pair");
+    std::vector<SessionKey> w16Sessions;
+    std::vector<nearcast::media::EncodedMediaDescriptor> w16Video;
+    std::vector<nearcast::media::EncodedMediaDescriptor> w16Audio;
+    for (int index = 0; index < 17; ++index) {
+        const auto name = std::string("w16-") + std::to_string(index);
+        const auto session = sixteenView.OpenReceiverSession(
+            nearcast::presentation::ReceiverBinding{"hid", "axent", name, 1,
+                                                    "endpoint-" + name}, receiverA);
+        require(session.has_value(), "W16 must retain seventeen receiver projections");
+        w16Sessions.push_back(*session);
+        auto videoDescriptor = hidVideo;
+        videoDescriptor.key.sessionId = session->id;
+        auto audioDescriptor = hidAudio;
+        audioDescriptor.key.sessionId = session->id;
+        require(sixteenView.OpenStream(*session, receiverA, videoDescriptor) &&
+                    sixteenView.OpenStream(*session, receiverA, audioDescriptor),
+                "W16 receiver must prepare independent streams in the shared pair");
+        w16Video.push_back(videoDescriptor);
+        w16Audio.push_back(audioDescriptor);
+    }
+    const auto w16Initial = sixteenView.Snapshot();
+    const auto submitW16 = [&](int index) {
+        auto frame = safeVideo;
+        frame.key = w16Video[index].key;
+        frame.data.assign(64U * 64U * 4U, static_cast<std::uint8_t>(index + 1));
+        auto sound = firstAudio;
+        sound.key = w16Audio[index].key;
+        sound.data.assign(480U * 2U * sizeof(float), 0);
+        require(sixteenView.Submit(w16Sessions[index], receiverA,
+                                  nearcast::media::EncodedMediaKind::Audio, sound) ==
+                        HidUnifiedRouteStatus::Routed &&
+                    sixteenView.Submit(w16Sessions[index], receiverA,
+                                      nearcast::media::EncodedMediaKind::Video, frame) ==
+                        HidUnifiedRouteStatus::Routed,
+                "W16 media must enter independent branches");
+    };
+    for (int index = 0; index < 16; ++index) submitW16(index);
+    require(waitUntil([&]() {
+                const auto state = sixteenView.Snapshot();
+                return state.presentedSessions.size() == 16 &&
+                    state.videoPipeline.activeBranchCount == 16 &&
+                    state.audioPipeline.activeBranchCount == 16 &&
+                    state.audibleSessions.size() == 1;
+            }), "W16 must present sixteen branches with only one audible");
+    const auto w16Before = sixteenView.Snapshot();
+    require(w16Before.slots.size() == 16 && w16Before.slotGeometry.size() == 16 &&
+                w16Before.videoPipeline.pipelineId == w16Initial.videoPipeline.pipelineId &&
+                w16Before.audioPipeline.pipelineId == w16Initial.audioPipeline.pipelineId,
+            "W16 must use one shared pipeline pair and sixteen stable slots");
+    for (int index = 0; index < 16; ++index) {
+        const auto& geometry = w16Before.slotGeometry[index];
+        const auto state = sixteenView.SessionSnapshot(w16Sessions[index]);
+        require(geometry.width == 480.0 && geometry.height == 270.0 &&
+                    geometry.x == static_cast<double>((index % 4) * 480) &&
+                    geometry.y == static_cast<double>((index / 4) * 270) &&
+                    state && state->videoBranch && state->audioBranch &&
+                    state->videoBranch->lastServiceSequence > 0 &&
+                    state->audioBranch->lastServiceSequence > 0 &&
+                    state->videoBranch->maximumEligibleServiceGap <= 15 &&
+                    state->audioBranch->maximumEligibleServiceGap <= 15,
+                "W16 4x4 geometry and both feeder domains must remain bounded");
+    }
+    require(sixteenView.SetAudioFocus(w16Sessions[15]) && waitUntil([&]() {
+                const auto state = sixteenView.Snapshot();
+                return state.audibleSessions.size() == 1 &&
+                    state.audibleSessions.front() == w16Sessions[15];
+            }) && sixteenView.Snapshot().slots == w16Before.slots &&
+                sixteenView.Snapshot().slotGeometry == w16Before.slotGeometry,
+            "W16 focus change must not mutate video slots");
+    require(sixteenView.SetAudioFocus(w16Sessions[0]) && waitUntil([&]() {
+                const auto state = sixteenView.Snapshot();
+                return state.audibleSessions.size() == 1 &&
+                    state.audibleSessions.front() == w16Sessions[0];
+            }), "W16 victim must be focused before replacement");
+    std::atomic<bool> keepW16MediaRunning{true};
+    std::atomic<std::uint64_t> w16MediaProgress{0};
+    std::thread w16MediaLoad([&]() {
+        std::uint32_t sequence = 3;
+        while (keepW16MediaRunning.load(std::memory_order_acquire)) {
+            for (int index = 1; index < 16; ++index) {
+                auto frame = safeVideo;
+                frame.key = w16Video[index].key;
+                frame.seqId = sequence;
+                frame.sourceTimestampUs += static_cast<std::uint64_t>(sequence) * 33'333;
+                frame.cursor = frame.sourceTimestampUs;
+                frame.data.assign(64U * 64U * 4U, static_cast<std::uint8_t>(index + 1));
+                auto sound = firstAudio;
+                sound.key = w16Audio[index].key;
+                sound.seqId = sequence;
+                sound.sourceTimestampUs = frame.sourceTimestampUs;
+                sound.cursor = sound.sourceTimestampUs;
+                sound.data.assign(480U * 2U * sizeof(float), 0);
+                if (sixteenView.Submit(w16Sessions[index], receiverA,
+                                       nearcast::media::EncodedMediaKind::Video, frame) ==
+                    HidUnifiedRouteStatus::Routed) {
+                    w16MediaProgress.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (sixteenView.Submit(w16Sessions[index], receiverA,
+                                       nearcast::media::EncodedMediaKind::Audio, sound) ==
+                    HidUnifiedRouteStatus::Routed) {
+                    w16MediaProgress.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            ++sequence;
+            std::this_thread::sleep_for(std::chrono::milliseconds(33));
+        }
+    });
+    require(waitUntil([&]() { return w16MediaProgress.load() >= 30; }),
+            "fifteen unrelated W16 branches must accept media before cutover");
+    const auto w16ServiceBefore =
+        sixteenView.SessionSnapshot(w16Sessions[2])->videoBranch->serviceCount;
+    const auto w16AudioEventIndex = sixteenView.PipelineEvents(MediaKind::Audio).size();
+    submitW16(16);
+    require(waitUntil([&]() {
+                const auto state = sixteenView.Snapshot();
+                return state.presentedSessions.size() == 16 &&
+                    state.presentedSessions.front() == w16Sessions[16] &&
+                    state.audibleSessions.size() == 1 &&
+                    state.audibleSessions.front() == w16Sessions[16];
+            }), "seventeenth W16 MediaReady candidate must replace focused FIFO victim");
+    const auto w16After = sixteenView.Snapshot();
+    require(w16After.slots[0].occupant == w16Sessions[16] &&
+                w16After.slots[0].slotId == w16Before.slots[0].slotId &&
+                w16After.slots[0].bindingGeneration ==
+                    w16Before.slots[0].bindingGeneration + 1 &&
+                w16After.slotGeometry == w16Before.slotGeometry &&
+                w16After.videoPipeline.pipelineEpoch == w16Before.videoPipeline.pipelineEpoch &&
+                w16After.audioPipeline.pipelineEpoch == w16Before.audioPipeline.pipelineEpoch,
+            "W16 candidate must reuse exact victim slot without rebuilding shared pair");
+    for (int index = 1; index < 16; ++index) {
+        require(w16After.slots[index] == w16Before.slots[index],
+                "fifteen unrelated W16 slot bindings must remain unchanged");
+    }
+    const auto w16AudioEvents = sixteenView.PipelineEvents(MediaKind::Audio);
+    std::vector<std::string> w16AudibleDuringReplacement{w16Sessions[0].id};
+    std::uint64_t victimMute = 0;
+    std::uint64_t candidateAudible = 0;
+    for (std::size_t index = w16AudioEventIndex; index < w16AudioEvents.size(); ++index) {
+        const auto& event = w16AudioEvents[index];
+        if (event.kind != ExecutionEventKind::AudioParticipation || !event.audible) continue;
+        w16AudibleDuringReplacement.erase(
+            std::remove(w16AudibleDuringReplacement.begin(),
+                        w16AudibleDuringReplacement.end(), event.sessionId),
+            w16AudibleDuringReplacement.end());
+        if (*event.audible) w16AudibleDuringReplacement.push_back(event.sessionId);
+        require(w16AudibleDuringReplacement.size() <= 1,
+                "W16 focus handoff must never expose two audible branches");
+        if (event.sessionId == w16Sessions[0].id && !*event.audible)
+            victimMute = event.mutationSequence;
+        if (event.sessionId == w16Sessions[16].id && *event.audible)
+            candidateAudible = event.mutationSequence;
+    }
+    require(victimMute != 0 && candidateAudible != 0 && victimMute < candidateAudible,
+            "W16 focused victim must mute before candidate becomes audible");
+    const auto w16Retention = sixteenView.TakeRetentionRequests();
+    require(w16Retention.size() == 1 && w16Retention.front().session == w16Sessions[0],
+            "W16 retention must name only displaced receiver");
+    require(waitUntil([&]() {
+                const auto state = sixteenView.SessionSnapshot(w16Sessions[2]);
+                return state && state->videoBranch &&
+                    state->videoBranch->serviceCount > w16ServiceBefore;
+            }), "W16 cutover must not starve unrelated media service");
+    const auto enqueueW16Failure = [&sixteenView](RuntimeFailureNotification notification) {
+        const auto current = sixteenView.Snapshot();
+        notification.lifecycleGeneration = current.lifecycleGeneration;
+        notification.presentationClockEpoch = current.videoPipeline.presentationClockEpoch;
+        notification.pipelineEpoch = notification.branch
+            ? notification.branch->pipelineEpoch
+            : ClassifyPresentationFailure(notification.observation).scope ==
+                    FailureScope::SharedAudio
+                ? current.audioPipeline.pipelineEpoch : current.videoPipeline.pipelineEpoch;
+        return sixteenView.EnqueueFailure(std::move(notification));
+    };
+    const auto branchBefore = sixteenView.SessionSnapshot(w16Sessions[1]);
+    const auto unrelatedBefore = sixteenView.SessionSnapshot(w16Sessions[2]);
+    require(branchBefore && branchBefore->videoBranchHandle && unrelatedBefore &&
+                unrelatedBefore->videoBranchHandle,
+            "W16 branch recovery needs current generation fences");
+    RuntimeFailureNotification w16BranchFailure;
+    w16BranchFailure.observation = {FailureSource::BranchParser, MediaKind::Video, false,
+                                    "w16-branch-parser-under-load"};
+    w16BranchFailure.branch = branchBefore->videoBranchHandle;
+    require(enqueueW16Failure(w16BranchFailure) && sixteenView.WaitForRecoveryIdle() &&
+                sixteenView.SessionSnapshot(w16Sessions[1])->videoBranchHandle->branchGeneration ==
+                    branchBefore->videoBranchHandle->branchGeneration + 1 &&
+                sixteenView.SessionSnapshot(w16Sessions[2])->videoBranchHandle ==
+                    unrelatedBefore->videoBranchHandle,
+            "W16 branch recovery must preserve fifteen unrelated generations");
+    const auto recoveryBefore = sixteenView.Snapshot();
+    RuntimeFailureNotification w16SharedVideo;
+    w16SharedVideo.observation = {FailureSource::VideoCompositor, MediaKind::Video, false,
+                                  "w16-shared-video-under-load"};
+    require(enqueueW16Failure(w16SharedVideo) && sixteenView.WaitForRecoveryIdle(),
+            "W16 shared video must recover under media load");
+    const auto videoRebound = sixteenView.Snapshot();
+    const auto w16VideoRecoveryEvents = sixteenView.RecoveryEvents();
+    require(videoRebound.videoPipeline.pipelineEpoch == recoveryBefore.videoPipeline.pipelineEpoch + 1 &&
+                videoRebound.audioPipeline.pipelineEpoch == recoveryBefore.audioPipeline.pipelineEpoch &&
+                videoRebound.videoPipeline.presentationClockEpoch ==
+                    recoveryBefore.videoPipeline.presentationClockEpoch &&
+                videoRebound.slots == recoveryBefore.slots &&
+                videoRebound.videoPipeline.branchCount == 16 &&
+                std::any_of(w16VideoRecoveryEvents.begin(), w16VideoRecoveryEvents.end(), [](const RecoveryEvent& event) {
+                    return event.scope == FailureScope::SharedVideo &&
+                        event.phase == RecoveryPhase::Completed &&
+                        event.branchReattachCount == 16;
+                }), "W16 video recovery must reattach sixteen branches only");
+    RuntimeFailureNotification w16SharedAudio;
+    w16SharedAudio.observation = {FailureSource::AudioMixer, MediaKind::Audio, false,
+                                  "w16-shared-audio-under-load"};
+    require(enqueueW16Failure(w16SharedAudio) && sixteenView.WaitForRecoveryIdle(),
+            "W16 shared audio must recover under media load");
+    const auto audioRebound = sixteenView.Snapshot();
+    const auto w16AudioRecoveryEvents = sixteenView.RecoveryEvents();
+    require(audioRebound.audioPipeline.pipelineEpoch == videoRebound.audioPipeline.pipelineEpoch + 1 &&
+                audioRebound.videoPipeline.pipelineEpoch == videoRebound.videoPipeline.pipelineEpoch &&
+                audioRebound.audioPipeline.branchCount == 16 &&
+                audioRebound.audibleSessions.size() <= 1 &&
+                std::any_of(w16AudioRecoveryEvents.begin(), w16AudioRecoveryEvents.end(), [](const RecoveryEvent& event) {
+                    return event.scope == FailureScope::SharedAudio &&
+                        event.phase == RecoveryPhase::Completed &&
+                        event.branchReattachCount == 16;
+                }), "W16 audio recovery must preserve video and SingleFocus");
+    const auto serviceAfterRecovery =
+        sixteenView.SessionSnapshot(w16Sessions[2])->videoBranch->serviceCount;
+    require(waitUntil([&]() {
+                const auto state = sixteenView.SessionSnapshot(w16Sessions[2]);
+                return state && state->videoBranch &&
+                    state->videoBranch->serviceCount > serviceAfterRecovery;
+            }), "W16 control and recovery must not starve unrelated media");
+    keepW16MediaRunning.store(false, std::memory_order_release);
+    w16MediaLoad.join();
+    const auto clockBefore = sixteenView.Snapshot();
+    RuntimeFailureNotification w16ClockLost;
+    w16ClockLost.observation = {FailureSource::ClockLost, MediaKind::Video, true,
+                                "w16-common-clock-invalid"};
+    require(enqueueW16Failure(w16ClockLost) && sixteenView.WaitForRecoveryIdle(),
+            "W16 common clock replacement must complete");
+    const auto clockAfter = sixteenView.Snapshot();
+    bool renewed = true;
+    for (int index = 1; index < 17; ++index) {
+        const auto state = sixteenView.SessionSnapshot(w16Sessions[index]);
+        renewed = renewed && state && state->model.clockRenewalGeneration == 1;
+    }
+    const auto clockEvents = sixteenView.RecoveryEvents();
+    require(clockAfter.videoPipeline.presentationClockEpoch !=
+                clockBefore.videoPipeline.presentationClockEpoch &&
+                clockAfter.videoPipeline.presentationClockEpoch ==
+                    clockAfter.audioPipeline.presentationClockEpoch &&
+                clockAfter.videoPipeline.pipelineEpoch == clockBefore.videoPipeline.pipelineEpoch + 1 &&
+                clockAfter.audioPipeline.pipelineEpoch == clockBefore.audioPipeline.pipelineEpoch + 1 &&
+                clockAfter.slots == clockBefore.slots && renewed &&
+                std::any_of(clockEvents.begin(), clockEvents.end(), [](const RecoveryEvent& event) {
+                    return event.scope == FailureScope::PresentationClock &&
+                        event.phase == RecoveryPhase::Completed &&
+                        event.branchReattachCount == 32;
+                }), "W16 common clock must renew sixteen mappers and both shared domains");
+    sixteenView.Stop();
 }
 
 void verifyFeederFairness(int capacity)
@@ -1980,9 +2246,17 @@ int wmain(int argc, wchar_t** argv)
             "the explicit non-default W9 control must start capacity nine");
     nineViewCapacity.Stop();
 
+    HidConcurrentPresentationRuntime sixteenViewCapacity;
+    auto sixteenViewOptions = nineViewOptions;
+    sixteenViewOptions.presentationCapacity = 16;
+    require(sixteenViewCapacity.Start(sixteenViewOptions),
+            "the explicit non-default W16 characterization must start capacity sixteen");
+    sixteenViewCapacity.Stop();
+
     verifyExecutionFoundation();
     verifyFeederFairness(4);
     verifyFeederFairness(9);
+    verifyFeederFairness(16);
     std::cout << "Unified Windows execution foundation tests passed\n";
     return 0;
 }

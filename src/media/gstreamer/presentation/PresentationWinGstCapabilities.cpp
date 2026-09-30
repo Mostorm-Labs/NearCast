@@ -25,6 +25,9 @@ std::optional<std::uint32_t> ParseUnifiedPresentationCapacity(std::string_view v
     if (value == "9") {
         return 9;
     }
+    if (value == "16") {
+        return 16;
+    }
     return std::nullopt;
 }
 

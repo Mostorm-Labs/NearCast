@@ -770,7 +770,7 @@ bool HidConcurrentPresentationRuntime::Start(
     Stop();
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     if ((!options.enableVideo && !options.enableAudio) ||
-        options.presentationCapacity < 1 || options.presentationCapacity > 9 ||
+        options.presentationCapacity < 1 || options.presentationCapacity > 16 ||
         options.presentationSurfaceWidth == 0 || options.presentationSurfaceHeight == 0) {
         return false;
     }

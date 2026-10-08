@@ -1096,6 +1096,33 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     )
 endif()
 
+add_executable(AirPlayReceiverHostSessionTest
+    tests/airplay_receiver_host_session_test.cpp
+    src/airplay/AirPlayReceiverHost.cpp
+    src/airplay/AirPlayStartupSupervisor.cpp
+    src/CastSourceCoordinator.cpp
+    src/Log.cpp
+)
+target_compile_features(AirPlayReceiverHostSessionTest PRIVATE cxx_std_17)
+target_include_directories(AirPlayReceiverHostSessionTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(AirPlayReceiverHostSessionTest PRIVATE
+    NEARCAST_ENABLE_AIRPLAY_UXPLAY=1
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(AirPlayReceiverHostSessionTest PRIVATE
+    axent::control_contract
+    shell32
+)
+add_test(NAME AirPlayReceiverHostSessionTest COMMAND AirPlayReceiverHostSessionTest)
+set_tests_properties(AirPlayReceiverHostSessionTest PROPERTIES TIMEOUT 20)
+
 add_executable(WindowsRuntimePrerequisitesTest
     tests/windows_runtime_prerequisites_test.cpp
     src/runtime/WindowsRuntimePrerequisites.cpp

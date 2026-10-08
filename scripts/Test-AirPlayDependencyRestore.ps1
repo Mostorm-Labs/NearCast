@@ -1,9 +1,12 @@
 [CmdletBinding()]
 param(
-    [string]$BonjourInstallerPath = (Join-Path $PSScriptRoot '../third_party/prebuilt/airplay/bonjour/Bonjour64.msi')
+    [string]$BonjourInstallerPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($BonjourInstallerPath)) {
+    $BonjourInstallerPath = Join-Path $PSScriptRoot '../third_party/prebuilt/airplay/bonjour/Bonjour64.msi'
+}
 $installer = (Resolve-Path -LiteralPath $BonjourInstallerPath).ProviderPath
 $restoreScript = Join-Path $PSScriptRoot 'Restore-AirPlayDependencies.ps1'
 $parseErrors = $null

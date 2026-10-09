@@ -49,6 +49,7 @@ function Test-AirPlayDepsReady {
     $bonjour64 = Join-Path $Root "bonjour\Bonjour64.msi"
     $bonjourReady = $false
     if (Test-Path -LiteralPath $bonjour64 -PathType Leaf) {
+        $windowsInstaller = $database = $view = $record = $null
         try {
             $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
             $database = $windowsInstaller.OpenDatabase($bonjour64, 0)
@@ -62,6 +63,14 @@ function Test-AirPlayDepsReady {
             }
         } catch {
             $bonjourReady = $false
+        } finally {
+            # Closing the query does not close the MSI database. Release its
+            # COM handles before an incomplete dependency tree is replaced.
+            foreach ($comObject in @($record, $view, $database, $windowsInstaller)) {
+                if ($null -ne $comObject -and [System.Runtime.InteropServices.Marshal]::IsComObject($comObject)) {
+                    [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($comObject) | Out-Null
+                }
+            }
         }
     }
 

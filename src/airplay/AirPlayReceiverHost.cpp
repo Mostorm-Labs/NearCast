@@ -1082,8 +1082,20 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
         return;
     }
     if (eventName == L"cast.sessionStopped") {
+        const std::string reason = nearcast::airplay::JsonValueOr(
+            payload, "reason", std::string());
+        bool cleanupDisconnectedRenderer = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            // A full-session TEARDOWN (an empty plist on iOS/macOS 27) can
+            // close the transport without invoking UxPlay's video_reset.
+            // Its connection_closed event still revokes the cast session,
+            // so complete the native renderer teardown on this supervisor.
+            // Typed TEARDOWN and local/privacy stops already own that work.
+            // A handoff password prompt can replace the presentation state
+            // without ending the mirror; its session ID remains until stop.
+            cleanupDisconnectedRenderer = reason == "connection_closed" &&
+                (sessionState_ == L"casting" || !sessionId_.empty());
             receiverPhase_ = RuntimeRunningLocked() ? L"ready" : L"stopped";
             sessionState_ = L"ended";
             sessionId_.clear();
@@ -1100,6 +1112,14 @@ void AirPlayReceiverHost::ProcessUxPlayEvent(const PendingUxPlayEvent& event)
         }
         QueueControlEvent(eventName, std::move(data));
         NotifyStatusChanged();
+        if (cleanupDisconnectedRenderer) {
+            const HRESULT hr = StopCurrentSessionOnRunThread(
+                L"sender-connection-closed", false);
+            if (FAILED(hr)) {
+                Log::Write(L"AirPlay disconnected renderer cleanup failed: 0x%08X.",
+                    static_cast<unsigned int>(hr));
+            }
+        }
         return;
     }
     if (eventName == L"cast.sessionTeardownComplete") {

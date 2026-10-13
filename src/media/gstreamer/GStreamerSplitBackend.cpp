@@ -3162,6 +3162,7 @@ private:
         if (pipeline != nullptr) { gst_object_unref(pipeline); pipeline = nullptr; }
         appsrc = encodedQueue = parser = decoder = converter = resampler = nullptr;
         outputCaps = volume = audioSink = nullptr;
+        sinkStallWatchdog.resetForPipeline();
         std::lock_guard<std::mutex> lock(statsMutex);
         pipelineState = "NULL";
     }
@@ -3661,8 +3662,6 @@ private:
         lastBackpressureTickNs.store(0, std::memory_order_release);
         recentBackpressure.store(false, std::memory_order_release);
         phaseDebtSamples = 0;
-        lastStatusSinkRendered = sinkRendered.load(std::memory_order_relaxed);
-        lastSinkProgressTick = {};
         discontinuityPending = true;
         audioRateTick = {};
         lastAudioRateInput = input.load(std::memory_order_relaxed);
@@ -4187,7 +4186,7 @@ private:
             pcmCapsText = decodedCaps;
         }
         updateClockStats();
-        updateAudioRecoveryState(now);
+        updateAudioRecoveryState(now, current == GST_STATE_PLAYING);
         std::lock_guard<std::mutex> lock(statsMutex);
         pipelineState = stateName(current);
         if (pending != GST_STATE_VOID_PENDING) {
@@ -4263,22 +4262,11 @@ private:
         return rate == 0 ? 0 : (samples * 1'000'000ULL) / rate;
     }
 
-    void updateAudioRecoveryState(std::chrono::steady_clock::time_point now)
+    void updateAudioRecoveryState(
+        std::chrono::steady_clock::time_point now, bool pipelinePlaying)
     {
         const auto rendered = sinkRendered.load(std::memory_order_relaxed);
         const auto sinkValid = sinkStatsValid.load(std::memory_order_relaxed);
-        const bool sinkAdvanced = sinkValid && rendered > lastStatusSinkRendered;
-        lastStatusSinkRendered = rendered;
-        if (sinkAdvanced || lastSinkProgressTick.time_since_epoch().count() == 0) {
-            lastSinkProgressTick = now;
-        }
-        const auto stallMs = lastSinkProgressTick.time_since_epoch().count() != 0 &&
-                now > lastSinkProgressTick
-            ? static_cast<std::uint64_t>(
-                  std::chrono::duration_cast<std::chrono::milliseconds>(
-                      now - lastSinkProgressTick).count())
-            : 0ULL;
-        sinkStallMs.store(stallMs, std::memory_order_relaxed);
 
         const auto sourceUs = lastSourceUs.load(std::memory_order_relaxed);
         const auto anchorUs = firstSourceUs.load(std::memory_order_relaxed);
@@ -4298,8 +4286,6 @@ private:
         const auto feederMs = feederQueueMs.load(std::memory_order_relaxed);
         const auto queueMs = std::max({appsrcMs, encodedMs, feederMs});
         playoutQueueMs.store(queueMs, std::memory_order_relaxed);
-        updateDisciplineRecoveryFence(
-            steadyTickNs(), sinkAdvanced, sinkValid, queueMs);
 
         // updateState() runs on the branch control thread, immediately before
         // it selects a control or feeder submission.  A single fresh AU has a
@@ -4332,6 +4318,32 @@ private:
                 recoveryNow, lastBackpressure);
         recentBackpressure.store(
             recentBackpressureActive, std::memory_order_release);
+        const auto sinkObservation = sinkStallWatchdog.observe(
+            recoveryNow, rendered, sinkValid,
+            pipelinePlaying && appliedKey.has_value(),
+            requestedMuted.load(std::memory_order_relaxed),
+            recentBackpressureActive, queueMs);
+        const bool sinkAdvanced = sinkObservation.sinkAdvanced;
+        const auto stallMs = sinkObservation.stallMs;
+        sinkStallMs.store(stallMs, std::memory_order_relaxed);
+        updateDisciplineRecoveryFence(
+            recoveryNow, sinkAdvanced, sinkValid, queueMs);
+        if (sinkObservation.recover && appliedKey.has_value()) {
+            const auto streamId = appliedKey->streamId;
+            const auto serialBefore = recoveryRequestSerial.load(
+                std::memory_order_acquire);
+            recover(streamId, "audio-sink-stalled");
+            if (recoveryRequestSerial.load(std::memory_order_acquire) !=
+                serialBefore) {
+                sinkStallWatchdog.markRecoveryQueued();
+                owner->log(
+                    "HID GStreamer audio sink stall recovery streamId=" +
+                    std::to_string(streamId) +
+                    " playoutQueueMs=" + std::to_string(queueMs) +
+                    " sinkStallMs=" + std::to_string(stallMs));
+                return;
+            }
+        }
         const auto firstTarget = firstAbsoluteTargetNsAtomic.load(
             std::memory_order_acquire);
         const bool warmed = timelineValid && firstTarget != 0 &&
@@ -4531,9 +4543,8 @@ private:
     std::atomic<double> audioDecodeRate{0.0};
     std::atomic<double> audioSinkRate{0.0};
     std::atomic<bool> audioRatesValid{false};
-    std::uint64_t lastStatusSinkRendered = 0;
+    AudioSinkStallWatchdog sinkStallWatchdog;
     std::uint32_t phaseDebtSamples = 0;
-    std::chrono::steady_clock::time_point lastSinkProgressTick{};
 
     mutable std::mutex statsMutex;
     std::string pipelineState = "NULL";

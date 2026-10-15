@@ -1556,6 +1556,14 @@ add_test(NAME MediaCoreRecoveryTest COMMAND MediaCoreRecoveryTest)
 set_tests_properties(MediaCoreRecoveryTest PROPERTIES TIMEOUT 15)
 
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_executable(UxPlayCallbackScopeTest tests/uxplay_callback_scope_test.cpp)
+    target_compile_features(UxPlayCallbackScopeTest PRIVATE cxx_std_17)
+    target_link_libraries(UxPlayCallbackScopeTest PRIVATE nearcast_uxplay_airplay)
+    add_test(NAME UxPlayCallbackScopeTest COMMAND UxPlayCallbackScopeTest)
+    set_tests_properties(UxPlayCallbackScopeTest PROPERTIES TIMEOUT 30
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+
     add_executable(UxPlayControlSessionStateTest
         tests/uxplay_control_session_state_test.cpp
     )

@@ -1,0 +1,22 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C1",
+  "name": "Opt-in RAOP callback ownership seam",
+  "stage": "P31",
+  "status": "READY_FOR_P32_LOCAL_ENGINEERING",
+  "execution_authority_mode": "repo_materialized",
+  "repository": {"provider": "github", "full_name": "Mostorm-Labs/NearCast"},
+  "execution_ref": "codex/hid-audio-sink-stall-recovery",
+  "package_path": ".aegis/packages/NC-APU-00-C1/package.json",
+  "task_anchor": {"revision": "7f03a97fc3089f7d38070bfead7e63784644a2b6", "relation": "ancestor"},
+  "resume_cursor": null,
+  "local_refs": {
+    "authority_lock_ref": {"path": "authority.lock.json", "sha256": "b3b031bc6b31e13eac4ce6137a02b7a3fe689a96308021d73ce8459f53b911ac"},
+    "verification_lock_ref": {"path": "verification.lock.json", "sha256": "d981aee033aca13acf2396587d3a168a1f65d9edd4f99c76a5006570638eb045"},
+    "execution_contract_ref": {"path": "execution-contract.json", "sha256": "ff11707a0ef1800a97cb60362fe318e61c63d37207baf15129b3a092658a59c7"},
+    "implementation_context_ref": {"path": "implementation-context.md", "sha256": "05430cb2232de56c892607b487647b03f11ec321ea145e471a57c52a4a5dce57"},
+    "evidence_contract_ref": {"path": "evidence-contract.json", "sha256": "2dbfc3fc854c2073895c27741b91214691e6c95b9f17e070cdb2cb2876e72fb2"}
+  },
+  "continue_until_terminal_state": true,
+  "return_surface": "LOCAL_ENGINEERING_RESULT_NOT_GATE_REVIEW"
+}

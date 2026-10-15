@@ -1556,6 +1556,18 @@ add_test(NAME MediaCoreRecoveryTest COMMAND MediaCoreRecoveryTest)
 set_tests_properties(MediaCoreRecoveryTest PROPERTIES TIMEOUT 15)
 
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_executable(UxPlayHttpdTeardownTest tests/uxplay_httpd_teardown_test.cpp)
+    target_compile_features(UxPlayHttpdTeardownTest PRIVATE cxx_std_17)
+    target_link_libraries(UxPlayHttpdTeardownTest PRIVATE nearcast_uxplay_airplay)
+    add_executable(UxPlayHttpdStartFailureTest tests/uxplay_httpd_start_failure_test.c)
+    target_link_libraries(UxPlayHttpdStartFailureTest PRIVATE nearcast_uxplay_airplay)
+    foreach(_httpd_test IN ITEMS UxPlayHttpdTeardownTest UxPlayHttpdStartFailureTest)
+        add_test(NAME ${_httpd_test} COMMAND ${_httpd_test})
+        set_tests_properties(${_httpd_test} PROPERTIES TIMEOUT 30
+            ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    endforeach()
+
     add_executable(UxPlayWorkerTeardownTest tests/uxplay_worker_teardown_test.cpp)
     target_compile_features(UxPlayWorkerTeardownTest PRIVATE cxx_std_17)
     target_link_libraries(UxPlayWorkerTeardownTest PRIVATE nearcast_uxplay_airplay)

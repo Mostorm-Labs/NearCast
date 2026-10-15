@@ -2,8 +2,8 @@
 
 Date: 2026-10-15. Slice: NC-APU-00-C1 within the
 [AirPlay Unified plan](AIRPLAY_UNIFIED_PRESENTATION_IMPLEMENTATION_PLAN.md).
-Status: **Media-worker correction preserved; service-worker teardown audit is
-still blocking product enablement.** The factory remains disabled. C1 transport callback ownership alone
+Status: **Media/service-worker lifetime corrections are locally implemented;
+product enablement still awaits the remaining AP-U00 work.** The factory remains disabled. C1 transport callback ownership alone
 does not complete AP-U00 or qualify the embedded multi-sender service.
 Package: [.aegis/packages/NC-APU-00-C1](../../.aegis/packages/NC-APU-00-C1/package.json).
 UxPlay source result: `e8fe7609681974751890f16195091736535f8e10`.
@@ -136,6 +136,52 @@ the factory disabled. A corrected service-lifecycle package must inspect all
 remaining service workers/start failures before further production mutation,
 then reproduce and fix the HTTP case. No claim of complete lifetime closure is
 made by the passing C1R tests.
+
+### C1H service-worker correction
+
+User authorization to repair the HTTP finding is bound by
+[NC-APU-00-C1H](../../.aegis/packages/NC-APU-00-C1H/package.json), anchored at
+parent `87aff6a0ae6f56a652fb676499603daa57a45383` / UxPlay
+`ddd7477fc880747f14022beffda0ab97889254c0`. It is a corrected P31 scope,
+not an extension of the historical C1R execution package.
+
+`httpd_stop` now joins every outstanding HTTP worker even if it already cleared
+running. Service/logger destruction therefore follows the last worker callback.
+Listener descriptors start invalid; listen failure closes and invalidates both
+owned descriptors. A failed thread creation restores stopped/joined state,
+releases the listeners and returns a negative startup result instead of success.
+Normal IPv6 fallback, connection handling, authentication/nohold policy, wire
+behavior and media timing are unchanged. Lifecycle calls remain serialized by an
+external owner; stop/destroy from a callback is not supported.
+
+`UxPlayHttpdTeardownTest` runs the real HTTP worker. The existing worker-deferred
+callback/socket lookup API injects an accepted-socket fault in the isolated test
+service, forcing actual select-error self-exit. Its final logger callback is held
+while another thread destroys the service. Old code **returned too soon**; the
+candidate waits for callback release and thread exit. Ordinary stop, balanced
+connection cleanup, real RTSP responses, repeated stop and restart are covered.
+The test owns logger/userdata until the native worker has actually exited.
+
+`UxPlayHttpdStartFailureTest` compiles the real `httpd.c` in a test-only translation
+unit, substituting only its thread-creation/listen boundaries. It does not add a
+production hook or copy the state machine. Old code **reported success/running
+and retained ports after creation failure**. The candidate must return failure,
+retain no worker/listener, allow exclusive port rebind and successfully retry.
+Both IPv4 and IPv6 listen failures are also exercised; IPv6 unavailability, if
+present, is explicitly reported. Expected injected errors stay in test logs.
+
+The native worker inventory is HTTP, audio RTP, mirror and NTP; all four stop paths
+now distinguish running from outstanding join ownership. The existing platform
+thread seam was not modified. Actual Windows worker tests are not proof of POSIX
+runtime behavior, arbitrary concurrent lifecycle calls, or authenticated media.
+The current CLI ignores existing startup error returns; C1H repairs the lower-level
+API, not CLI startup reporting. The future embedded service must check these
+returns rather than infer successful startup from the selected port.
+
+Fresh local/independent recursive logs, exact source identities and limitations
+are under `artifacts/airplay-httpd-teardown-20261015/result.json`. No live app was
+restarted and no callback factory was enabled in the product. These lifetime
+regressions do not complete same-name multi-AirPlay, Unified media, or a Gate.
 
 ## Remaining AP-U00 work
 

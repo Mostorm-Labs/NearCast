@@ -2,8 +2,9 @@
 
 Date: 2026-10-15. Slice: NC-APU-00-C1 within the
 [AirPlay Unified plan](AIRPLAY_UNIFIED_PRESENTATION_IMPLEMENTATION_PLAN.md).
-Status: **BLOCKED by a worker-teardown safety finding; do not enable the factory
-in the product.** The local callback work is preserved, not qualified complete.
+Status: **Media-worker correction preserved; service-worker teardown audit is
+still blocking product enablement.** The factory remains disabled. C1 transport callback ownership alone
+does not complete AP-U00 or qualify the embedded multi-sender service.
 Package: [.aegis/packages/NC-APU-00-C1](../../.aegis/packages/NC-APU-00-C1/package.json).
 UxPlay source result: `e8fe7609681974751890f16195091736535f8e10`.
 
@@ -28,9 +29,9 @@ pairing/crypto transport resources prepared
   -> connection-init notification and HTTP publication
   -> connection handlers / RTP / mirror / NTP use this table
   -> connection-destroy notification (existing ordering retained)
-  -> existing protocol child stop/destroy APIs called (see safety blocker below)
+  -> protocol child stop/join (including self-exited workers)
   -> final connection flush returns
-  -> factory release (unsafe if an old worker still has a final callback)
+  -> factory release
 ```
 
 Factory failure owns its rollback; a successful factory result with an invalid
@@ -61,34 +62,80 @@ lifecycle trace, full Windows regression and independent recursive checkout).
 This local engineering result is not independent Gate evidence or capability
 promotion. The production runtime does not enable the new factory yet.
 
-## Blocking worker-teardown finding
+## Worker-teardown finding and C1R correction
 
 The source audit found a gap in the existing child-stop APIs, not a reproduced
-crash in the live product. In `lib/raop_rtp_mirror.c`, the worker sets `running`
+crash in the live product. In the old `lib/raop_rtp_mirror.c`, the worker sets `running`
 false before invoking its final `conn_reset` / unsupported-codec callbacks.
 `raop_rtp_mirror_stop` returns early when `running` is false even if `joined` is
 still false, and `destroy` then frees the worker. Consequently, returning from
 the old destroy API does not establish callback quiescence. Releasing newly
 owned userdata immediately afterwards could race that final callback.
 
-Audio RTP and NTP stop paths also couple the running/joined checks and require
-review before making the broader ownership guarantee. Unsupported-codec handling
-currently calls mirror stop from its own worker; merely removing `!running` from
-the early-return guard could introduce self-join. That is not a safe one-line fix.
+Audio RTP and NTP had the same running/joined coupling. Unsupported-codec
+handling also called mirror stop from its own worker; merely removing
+`!running` could introduce self-join.
 
-The loopback test starts no media workers and therefore cannot detect this race.
+The C1 callback-scope loopback test starts no media workers and cannot detect this race.
 Passing it, or full CTest, must not be reported as satisfying child-thread lifetime
 safety. The frozen C1 package omitted the needed worker files and active-worker
 oracle. This is a `TASK_PACKAGE_DEFECT` / `NEW_HIGH_IMPACT_FAILURE_MODE`, requiring
 P31 scope/oracle correction before further production mutation, not a silent
 extension of C1 or a claim that AP-U00 is done.
 
-Required continuation: include `raop_rtp_mirror.c`, `raop_rtp.c`, `raop_ntp.c` and
-the platform thread seam as needed; add a real-worker/barrier regression that
-holds the final callback while another thread requests destruction. Prove that
-destruction/release waits until the callback returns, including self-exit and
-unsupported-codec cases, without self-join. Preserve the current callback scope
-work and keep the factory out of the product until that proof succeeds.
+The user authorized continuing this repair. The corrected frozen package is
+[NC-APU-00-C1R](../../.aegis/packages/NC-APU-00-C1R/package.json), anchored at
+parent `80904f8d77eb6107d4176a60976350d1e9f6d97c` / UxPlay
+`e8fe7609681974751890f16195091736535f8e10`. The old package is preserved.
+
+Correction: external stop joins any outstanding worker regardless of `running`;
+the unsupported-codec worker closes/invalidates its listener and emits reset
+without calling owner-side stop. Socket cleanup and audio buffer flush remain
+after join. A failed thread creation restores stopped/joined state and releases
+the allocated sockets, avoiding a join on an invalid handle. No thread-wrapper,
+protocol clock/media/retry, authentication or admission behavior was changed.
+
+`UxPlayWorkerTeardownTest` uses real sockets and workers. An abortive TCP close
+holds the final `conn_reset` callback on a barrier while another thread destroys
+the mirror. The old implementation **failed** by returning during that callback.
+The candidate must wait until release. A real empty codec header similarly holds
+`video_reset`, proving unsupported-codec exit reaches the callback without
+self-join and external destruction waits. Ordinary audio/NTP terminal logger
+barriers, repeated stop/restart, port rebind and socket-start failure cleanup are
+also covered. Expected reset/codec/bind error messages are injected test outcomes.
+
+Lifecycle calls remain serialized by the connection owner. Arbitrary concurrent
+start/stop/destroy calls and synchronous destruction from a callback are not
+newly supported. Thread-creation failure rollback is source-audited, not OS
+resource-exhaustion fault-injected. Only the Windows build is run here; no claim
+of POSIX runtime verification. The native worker test does not authenticate or
+decode sender media, and does not itself exercise factory release; combined with
+the existing connection flush/release oracle and audited child wiring it closes
+this local lifetime finding, not all remaining service feasibility work.
+
+Fresh local and independent recursive verification evidence is recorded under
+`artifacts/airplay-worker-teardown-20261015`. No live product was restarted, no
+remote was pushed, and no Gate/release/readiness verdict follows from these tests.
+
+### Further service-worker finding (outside C1R)
+
+The subsequent caller/lifecycle audit found the same running/joined coupling in
+`lib/httpd.c`: the HTTP worker clears running at lines 626-629 before its final
+logger callback, while `httpd_stop` at lines 703-719 skips join when running is
+false. `raop_destroy` calls `httpd_destroy` and then `logger_destroy`, so the
+service/logger can be freed while that last worker callback still owns them.
+Unlike the mirror case this was source-audited, not yet barrier-reproduced.
+Connection cleanup is earlier in that HTTP thread; it is not evidence that the
+media-worker fix failed or that media callbacks continue after the new join.
+
+`httpd.c` and a real HTTP self-exit/terminal-callback oracle were omitted from
+the frozen C1R scope. Classify this as another `TASK_PACKAGE_DEFECT` /
+`NEW_HIGH_IMPACT_FAILURE_MODE` at P31, not a P33 retry or a reason to widen the
+active patch silently. Preserve the now-tested media-worker correction and keep
+the factory disabled. A corrected service-lifecycle package must inspect all
+remaining service workers/start failures before further production mutation,
+then reproduce and fix the HTTP case. No claim of complete lifetime closure is
+made by the passing C1R tests.
 
 ## Remaining AP-U00 work
 

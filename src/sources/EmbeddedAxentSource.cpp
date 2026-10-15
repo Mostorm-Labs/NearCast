@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -4569,6 +4570,95 @@ bool EmbeddedAxentSource::StartMediaPathLocked(
         providerOptions.authorizePayload = [this](const AxentMediaPayload& payload) {
             return AuthorizeMediaPayload(payload);
         };
+        if (options.mediaDiagnostics) {
+            struct TimingLogState {
+                std::mutex mutex;
+                std::map<std::string, std::uint64_t> last;
+                std::size_t count = 0;
+            };
+            auto timingLog = std::make_shared<TimingLogState>();
+            providerOptions.observeFrameTiming = [timingLog](const HidReceiverFrameTiming& t) {
+                const bool audio = t.kind == nearcast::media::EncodedMediaKind::Audio;
+                {
+                    std::lock_guard<std::mutex> lock(timingLog->mutex);
+                    // Bound log I/O; never write while holding a runtime/provider lock.
+                    if (timingLog->count >= 10'000) return;
+                    auto& last = timingLog->last[t.sessionId + (audio ? "/audio" : "/video")];
+                    if (last != 0 && t.dispatchNs - last < 250'000'000 &&
+                        t.submission.recovery == nearcast::media::gstreamer::presentation::
+                            HidUnifiedRecoveryDirective::None) return;
+                    last = t.dispatchNs;
+                    ++timingLog->count;
+                }
+                nlohmann::json event = {
+                    {"kind", audio ? "audio" : "video"}, {"session", t.sessionId},
+                    {"trackGeneration", t.trackGeneration}, {"sequence", t.sequence},
+                    {"sourceTimestampUs", t.sourceTimestampUs}, {"arrivalNs", t.arrivalNs},
+                    {"dispatchNs", t.dispatchNs}, {"queueAgeMs", t.queueAgeMs},
+                    {"submitDurationNs", t.submitDurationNs},
+                    {"runtimeLockWaitNs", t.submission.runtimeLockWaitNs},
+                    {"clockNowNs", t.submission.clockNowNs},
+                    {"pipelineBaseTimeNs", t.submission.pipelineBaseTimeNs},
+                    {"descriptorSampleRate", t.descriptorSampleRate},
+                    {"adtsSampleRate", t.adtsSampleRate},
+                    {"status", static_cast<int>(t.status)},
+                    {"ingressDetail", t.submission.ingressDetail},
+                    {"recovery", static_cast<int>(t.submission.recovery)}};
+                if (t.submission.target) {
+                    const auto& target = *t.submission.target;
+                    event["targetClockTimeNs"] = target.targetClockTimeNs;
+                    event["durationNs"] = target.durationNs;
+                    event["mapperSegmentId"] = target.mapperSegmentId;
+                    event["mappingRevision"] = target.mappingRevision;
+                    event["discontinuity"] = target.discontinuity;
+                }
+                const auto stage = [](const nearcast::media::gstreamer::presentation::MediaStageProgress& s) {
+                    return nlohmann::json{{"buffers", s.buffers}, {"gapBuffers", s.gapBuffers},
+                        {"lastPtsNs", s.lastPtsNs == ~std::uint64_t{0} ? nlohmann::json(nullptr) : nlohmann::json(s.lastPtsNs)},
+                        {"lastHostNs", s.lastHostNs}};
+                };
+                if (!audio && t.submission.branch) {
+                    const auto& branch = *t.submission.branch;
+                    event["videoDisplayAspectRatio"] = branch.videoDisplayAspectRatio > 0.0
+                        ? nlohmann::json(branch.videoDisplayAspectRatio) : nlohmann::json(nullptr);
+                    event["decodedVideoDisplayAspectRatio"] = branch.decodedVideoDisplayAspectRatio > 0.0
+                        ? nlohmann::json(branch.decodedVideoDisplayAspectRatio) : nlohmann::json(nullptr);
+                    if (branch.geometry) {
+                        const auto& geometry = *branch.geometry;
+                        event["videoLayout"] = {{"slot", geometry.slotId}, {"x", geometry.x},
+                            {"y", geometry.y}, {"width", geometry.width}, {"height", geometry.height}};
+                    }
+                }
+                if (audio && t.submission.branch && t.submission.pipeline) {
+                    const auto& branch = *t.submission.branch;
+                    const auto& pipeline = *t.submission.pipeline;
+                    const auto& output = pipeline.audioOutput;
+                    event["audioStages"] = {
+                        {"enabled", pipeline.diagnosticsEnabled},
+                        {"pipelineEpoch", pipeline.pipelineEpoch},
+                        {"branchState", static_cast<int>(branch.state)},
+                        {"audiblePolicy", branch.audible},
+                        {"feederServices", branch.serviceCount},
+                        {"queuedBuffers", branch.queuedBuffers},
+                        {"wouldBlock", branch.wouldBlockCount},
+                        {"decoded", stage(branch.decoded)}, {"branchPcm", stage(branch.branchPcm)},
+                        {"mixed", stage(pipeline.mixed)}, {"sinkInput", stage(pipeline.sinkInput)},
+                        {"output", {
+                            {"statsValid", output.statsValid}, {"sampledHostNs", output.sampledHostNs},
+                            {"rendered", output.rendered}, {"dropped", output.dropped},
+                            {"deviceClockValid", output.deviceClockValid},
+                            {"deviceInternalNs", output.deviceInternalNs},
+                            {"deviceAdjustedNs", output.deviceAdjustedNs},
+                            {"calibrationInternalNs", output.calibrationInternalNs},
+                            {"calibrationExternalNs", output.calibrationExternalNs},
+                            {"calibrationNumerator", output.calibrationNumerator},
+                            {"calibrationDenominator", output.calibrationDenominator},
+                            {"ringBufferValid", output.ringBufferValid},
+                            {"samplesDone", output.samplesDone}, {"delaySamples", output.delaySamples}}}};
+                }
+                LogUtf8("Unified HID timing " + event.dump());
+            };
+        }
         auto provider = std::make_shared<HidReceiverProvider>(
             host_, unifiedPresentation_, providerOptions);
         const auto requests = CaptureUnifiedReceiverRequests(deviceInventory_, kClientId);
@@ -4770,6 +4860,7 @@ bool EmbeddedAxentSource::StartMediaCoreLocked(
             PresentationOutputMode::Product;
         unifiedOptions.enableVideo = options.enableVideo;
         unifiedOptions.enableAudio = options.enableAudio;
+        unifiedOptions.mediaDiagnostics = options.mediaDiagnostics;
         unifiedOptions.presentationLeadMs = options.gstreamerPlayoutDelayMs;
         const auto configuredCapacity = ConfiguredUnifiedPresentationCapacity();
         if (!configuredCapacity) {

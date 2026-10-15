@@ -21,6 +21,24 @@ struct HidReceiverProjectionRequest {
     std::uint64_t receiverGeneration = 1;
 };
 
+// Monotonic host times, not media/Gst clock times. No payload is retained.
+struct HidReceiverFrameTiming {
+    nearcast::media::EncodedMediaKind kind = nearcast::media::EncodedMediaKind::Video;
+    std::string sessionId;
+    std::uint64_t trackGeneration = 0;
+    std::uint32_t sequence = 0;
+    std::uint64_t sourceTimestampUs = 0;
+    std::uint64_t arrivalNs = 0;
+    std::uint64_t dispatchNs = 0;
+    std::uint64_t queueAgeMs = 0;
+    std::uint64_t submitDurationNs = 0;
+    std::uint32_t descriptorSampleRate = 0;
+    std::uint32_t adtsSampleRate = 0; // zero means unavailable/not ADTS
+    nearcast::media::gstreamer::presentation::HidUnifiedSubmissionTiming submission;
+    nearcast::media::gstreamer::presentation::HidUnifiedRouteStatus status =
+        nearcast::media::gstreamer::presentation::HidUnifiedRouteStatus::Rejected;
+};
+
 struct HidReceiverProviderOptions {
     std::uint32_t defaultAudioSampleRate = 48'000;
     std::uint32_t defaultAudioChannels = 1;
@@ -28,6 +46,8 @@ struct HidReceiverProviderOptions {
     std::size_t maxPendingFrames = 16;
     std::size_t maxPendingBytes = 8U * 1024U * 1024U;
     std::function<bool(const AxentMediaPayload&)> authorizePayload;
+    // Optional read-only diagnostics, called outside provider/runtime locks.
+    std::function<void(const HidReceiverFrameTiming&)> observeFrameTiming;
 };
 
 struct HidReceiverProjectionSnapshot {

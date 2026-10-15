@@ -459,26 +459,18 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             nearcast::presentation::AudioPolicy::SingleFocus, audioStates, effectiveFocus,
             nearcast::presentation::AudioPlatformCapability{1});
         std::vector<AudioBranchParticipation> participation;
-        for (const auto& request : displaced) {
-            const auto* victim = Find(request.session);
-            if (!victim || !victim->audioHandle) {
-                continue;
-            }
-            const auto branch = audio->Branch(*victim->audioHandle);
-            if (branch && (branch->state == BranchLifecycleState::Ready ||
-                           branch->state == BranchLifecycleState::Active)) {
-                participation.push_back(
-                    AudioBranchParticipation{*victim->audioHandle, false});
-            }
-        }
-        for (const auto& state : audioStates) {
-            if (!state.ready) {
-                continue;
-            }
-            const auto* runtimeState = Find(state.session);
+        // A video EOS can withdraw presentation while its independent audio
+        // track remains open. Include every ready audio branch so omitted /
+        // withdrawn sessions are explicitly muted before a new focus sounds.
+        for (const auto& entry : sessions) {
+            const auto* runtimeState = entry.second.get();
+            if (!runtimeState->audioHandle) continue;
+            const auto branch = audio->Branch(*runtimeState->audioHandle);
+            if (!branch || (branch->state != BranchLifecycleState::Ready &&
+                            branch->state != BranchLifecycleState::Active)) continue;
             const bool audible = std::find(
                 effective.audibleSessions.begin(), effective.audibleSessions.end(),
-                state.session) != effective.audibleSessions.end();
+                runtimeState->session) != effective.audibleSessions.end();
             participation.push_back(
                 AudioBranchParticipation{*runtimeState->audioHandle, audible});
         }
@@ -788,6 +780,8 @@ bool HidConcurrentPresentationRuntime::Start(
         runtime_->video = std::make_unique<VideoPresentationPipeline>();
         VideoPipelineConfig config;
         config.outputMode = options.outputMode;
+        config.presentationWidth = options.presentationSurfaceWidth;
+        config.presentationHeight = options.presentationSurfaceHeight;
         config.ingressBufferCapacity = options.videoBufferCapacity;
         config.ingressByteCapacity = options.videoByteCapacity;
         if (!runtime_->video->Start(*runtime_->clock, config)) {
@@ -798,6 +792,7 @@ bool HidConcurrentPresentationRuntime::Start(
     if (options.enableAudio) {
         runtime_->audio = std::make_unique<AudioPresentationPipeline>();
         AudioPipelineConfig config;
+        config.diagnosticsEnabled = options.mediaDiagnostics;
         config.outputMode = options.outputMode;
         config.ingressBufferCapacity = options.audioBufferCapacity;
         config.ingressByteCapacity = options.audioByteCapacity;
@@ -1082,7 +1077,18 @@ bool HidConcurrentPresentationRuntime::CloseStream(
     if (!descriptor || !sameStreamKey(descriptor->key, key)) {
         return false;
     }
-    return runtime_->Detach(*state, kind, true, true);
+    if (!runtime_->Detach(*state, kind, true, true)) return false;
+    // Track replacement/recovery also uses Detach, but must keep its slot.
+    // Only an explicit close of the presentation-driving track withdraws it.
+    if (kind == EncodedMediaKind::Video || !runtime_->options.enableVideo) {
+        if (!runtime_->coordinator.QuiescePresentation(session, receiverFence)) return false;
+        if (kind == EncodedMediaKind::Video) {
+            state->lastVideoTargetNs = 0;
+        }
+        else state->lastAudioTargetNs = 0;
+    }
+    runtime_->RequestPresentationPoll();
+    return true;
 }
 
 bool HidConcurrentPresentationRuntime::CloseStream(
@@ -1109,9 +1115,18 @@ HidUnifiedRouteStatus HidConcurrentPresentationRuntime::Submit(
     EncodedMediaKind kind,
     const EncodedMediaChunk& chunk,
     std::uint64_t arrivalNs,
-    std::uint64_t queueAgeMs)
+    std::uint64_t queueAgeMs,
+    HidUnifiedSubmissionTiming* timing)
 {
+    const auto lockStart = timing ? std::chrono::steady_clock::now()
+                                  : std::chrono::steady_clock::time_point{};
     std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if (timing) {
+        *timing = {};
+        timing->runtimeLockWaitNs = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - lockStart).count());
+    }
     auto* state = runtime_->Find(session);
     if (runtime_->clockRecoveryFrozen || !state ||
         !RuntimeImpl::Current(*state, receiverFence) || !runtime_->clock) {
@@ -1132,6 +1147,16 @@ HidUnifiedRouteStatus HidConcurrentPresentationRuntime::Submit(
         clockSnapshot.nowClockTimeNs,
     };
     auto routed = state->model.Route(kind, chunk, clock, arrivalNs, queueAgeMs);
+    if (timing) {
+        timing->clockNowNs = clock.nowClockTimeNs;
+        timing->pipeline = kind == EncodedMediaKind::Video
+            ? runtime_->video->Snapshot() : runtime_->audio->Snapshot();
+        timing->pipelineBaseTimeNs = timing->pipeline->baseTimeNs;
+        timing->branch = kind == EncodedMediaKind::Video
+            ? runtime_->video->Branch(*handle) : runtime_->audio->Branch(*handle);
+        timing->target = routed.target;
+        timing->recovery = routed.recovery;
+    }
     if (routed.status != HidUnifiedRouteStatus::Routed || !routed.target) {
         if (routed.status != HidUnifiedRouteStatus::AwaitingSafeKeyFrame)
             ++runtime_->rejected;
@@ -1168,6 +1193,7 @@ HidUnifiedRouteStatus HidConcurrentPresentationRuntime::Submit(
         ? runtime_->video->Submit(*currentHandle, std::move(sample))
         : runtime_->audio->Submit(*currentHandle, std::move(sample));
     if (submitted.status != IngressSubmitStatus::Submitted) {
+        if (timing) timing->ingressDetail = submitted.detail;
         ++runtime_->rejected;
         return submitted.status == IngressSubmitStatus::Stale
             ? HidUnifiedRouteStatus::StaleTrack
@@ -1187,10 +1213,20 @@ HidUnifiedRouteStatus HidConcurrentPresentationRuntime::Submit(
             session, receiverFence, currentHandle->trackGeneration,
             currentHandle->pipelineEpoch, chunk.data.size());
         if (ingress != nearcast::presentation::SessionIngressStatus::Submitted) {
+            if (timing) timing->ingressDetail = "semantic-ingress-" +
+                std::to_string(static_cast<int>(ingress));
             ++runtime_->rejected;
             return ingress == nearcast::presentation::SessionIngressStatus::Stale
                 ? HidUnifiedRouteStatus::StaleTrack
                 : HidUnifiedRouteStatus::Rejected;
+        }
+        // Priming tokens are retained until MediaReady admission. Once
+        // presented, the bounded product pipeline owns accepted samples;
+        // acknowledge their tokens so bookkeeping cannot fill permanently.
+        const auto semantic = runtime_->coordinator.Snapshot(session);
+        if (semantic && semantic->eligibility ==
+                nearcast::presentation::PresentationEligibility::Presented) {
+            runtime_->coordinator.DrainIngress(session, 1);
         }
     }
     runtime_->recoverySupervisor.MarkHealthy(

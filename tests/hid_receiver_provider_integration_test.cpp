@@ -3,6 +3,7 @@
 #endif
 
 #include "sources/HidReceiverProvider.h"
+#include "sources/AxentMediaBridge.h"
 #include "media/gstreamer/GStreamerRuntime.h"
 
 #include <windows.h>
@@ -13,6 +14,9 @@
 #include <functional>
 #include <filesystem>
 #include <memory>
+#include <mutex>
+#include <condition_variable>
+#include <iostream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -188,7 +192,10 @@ void publishReadyVideo(axent::AxentHost& host,
     frame.flags = axent::MediaFrameFlag::KeyFrame |
         axent::MediaFrameFlag::EndOfFrame;
     frame.generation = 1;
-    frame.payload = {0x00, 0x00, 0x00, 0x01, 0x65, 0x01};
+    // This suite uses PrepareSyntheticBranch (raw 64x64 BGRA), not an encoded
+    // decoder. Keep the Axent metadata seam but feed a complete raw buffer so
+    // sustained ingress cannot create unrelated malformed-buffer bus errors.
+    frame.payload.assign(64U * 64U * 4U, 0x80);
     assert(host.publish_media_frame(sessionId, std::move(frame)));
 }
 
@@ -210,8 +217,7 @@ void publishVideoFrame(axent::AxentHost& host,
     frame.flags = axent::MediaFrameFlag::EndOfFrame;
     if (keyFrame) frame.flags = frame.flags | axent::MediaFrameFlag::KeyFrame;
     frame.generation = 1;
-    frame.payload = {0x00, 0x00, 0x00, 0x01,
-                     static_cast<std::uint8_t>(keyFrame ? 0x65 : 0x41), 0x01};
+    frame.payload.assign(64U * 64U * 4U, 0x80);
     assert(host.publish_media_frame(sessionId, std::move(frame)));
 }
 
@@ -473,6 +479,183 @@ void testLifecycleIngressBudgetIsBounded()
     host.stop();
 }
 
+void testArrivalAndQueueAgeSurviveProviderDispatchDelay()
+{
+    // A dispatch stall must not relabel already-arrived frames as fresh input.
+    axent::AxentHost host;
+    assert(host.start());
+    host.upsert_device(device("timing-device", "timing-endpoint"));
+    auto runtime = startRuntime();
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool entered = false;
+    bool release = false;
+    std::vector<nearcast::sources::HidReceiverFrameTiming> timings;
+    HidReceiverProviderOptions options;
+    options.authorizePayload = [&](const auto&) {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (!entered) {
+            entered = true;
+            wake.notify_all();
+            wake.wait(lock, [&] { return release; });
+        }
+        return true;
+    };
+    options.observeFrameTiming = [&](const auto& timing) {
+        // This read must be safe: the observer must not hold provider/runtime locks.
+        assert(runtime->Snapshot().started);
+        std::lock_guard<std::mutex> lock(mutex);
+        timings.push_back(timing);
+    };
+    HidReceiverProvider provider(host, runtime, options);
+    assert(provider.Reconcile({request("timing-endpoint", "timing-device")}));
+    const auto session = sessionFor(provider, "timing-endpoint");
+    publishReadyVideo(host, session, 0x7001, 1'000'000);
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        assert(wake.wait_for(lock, 2s, [&] { return entered; }));
+    }
+    publishVideoFrame(host, session, 0x7001, 2, 1'033'333, false);
+    std::this_thread::sleep_for(150ms);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release = true;
+    }
+    wake.notify_all();
+    assert(waitUntil([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return timings.size() == 2;
+    }));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& timing : timings) {
+            assert(timing.arrivalNs > 0 && timing.dispatchNs >= timing.arrivalNs);
+            assert(timing.queueAgeMs >= 140);
+            assert(timing.queueAgeMs == (timing.dispatchNs - timing.arrivalNs) / 1'000'000);
+            assert(timing.sessionId == session && timing.trackGeneration == 1);
+            assert(timing.submission.target.has_value());
+            assert(timing.submission.clockNowNs > timing.submission.pipelineBaseTimeNs);
+        }
+        assert(timings[0].submission.target->targetClockTimeNs ==
+            timings[0].submission.clockNowNs + 300'000'000);
+        assert(timings[1].sourceTimestampUs == 1'033'333 && timings[1].sequence == 2);
+        assert(timings[1].arrivalNs < timings[0].dispatchNs);
+    }
+    assert(waitUntil([&] {
+        const auto state = runtime->Snapshot();
+        return state.presentedSession && state.presentedSession->id == session;
+    }));
+    const auto projection = provider.Snapshot().projections.front().presentationSession;
+    for (std::uint32_t sequence = 3; sequence <= 12; ++sequence) {
+        // Ensure the real pipeline consumed its preceding sample. An empty
+        // product queue must not be rejected by stale semantic byte accounting.
+        assert(waitUntil([&] {
+            const auto state = runtime->SessionSnapshot(projection);
+            return state && state->videoBranch && state->videoBranch->queuedBuffers == 0;
+        }));
+        publishVideoFrame(host, session, 0x7001, sequence,
+            1'000'000 + (sequence - 1) * 33'333, false);
+        assert(waitUntil([&] {
+            std::lock_guard<std::mutex> lock(mutex);
+            return timings.size() == sequence;
+        }));
+        std::lock_guard<std::mutex> lock(mutex);
+        if (timings.back().status != nearcast::media::gstreamer::presentation::
+                HidUnifiedRouteStatus::Routed) {
+            std::cerr << "sequence=" << sequence << " status=" << static_cast<int>(timings.back().status) << " rejected=" <<
+                timings.back().submission.ingressDetail << '\n';
+        }
+        assert(timings.back().status == nearcast::media::gstreamer::presentation::
+            HidUnifiedRouteStatus::Routed);
+    }
+    assert(runtime->Snapshot().submittedVideo == 12 && runtime->Snapshot().rejected == 0);
+    provider.Stop();
+    runtime->Stop();
+    host.stop();
+}
+
+void testProviderBacklogReachesAudioRecoveryPolicy()
+{
+    axent::AxentHost host;
+    assert(host.start());
+    host.upsert_device(device("audio-timing", "audio-endpoint"));
+    auto runtime = startRuntime(true);
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool blocked = false;
+    bool release = false;
+    std::vector<nearcast::sources::HidReceiverFrameTiming> timings;
+    HidReceiverProviderOptions options;
+    options.authorizePayload = [&](const auto& payload) {
+        if (payload.stream.seqId == 2) {
+            std::unique_lock<std::mutex> lock(mutex);
+            blocked = true;
+            wake.notify_all();
+            wake.wait(lock, [&] { return release; });
+        }
+        return true;
+    };
+    options.observeFrameTiming = [&](const auto& t) {
+        std::lock_guard<std::mutex> lock(mutex);
+        timings.push_back(t);
+    };
+    HidReceiverProvider provider(host, runtime, options);
+    assert(provider.Reconcile({request("audio-endpoint", "audio-timing")}));
+    const auto session = sessionFor(provider, "audio-endpoint");
+    axent::MediaStreamDescriptor descriptor;
+    descriptor.key = {session, 0x7102, 1};
+    descriptor.kind = axent::MediaKind::Audio;
+    descriptor.codec = axent::MediaCodec::Aac;
+    descriptor.transport_format = "adts";
+    descriptor.cursor_unit = "timestampUs";
+    descriptor.sample_rate = 48000;
+    descriptor.channels = 2;
+    assert(host.publish_media_stream_event(session, {axent::MediaStreamEventKind::Opened, descriptor}));
+    auto publish = [&](std::uint32_t sequence, std::uint64_t cursor) {
+        axent::MediaFrame frame;
+        frame.session_id = session;
+        frame.stream_id = 0x7102;
+        frame.generation = 1;
+        frame.kind = axent::MediaKind::Audio;
+        frame.codec = axent::MediaCodec::Aac;
+        frame.sequence_id = sequence;
+        frame.cursor = frame.timestamp_us = cursor;
+        frame.payload = {0xff, 0xf1, 0x4c, 0x80, 0x01, 0x3f, 0xfc, 0x00, 0x00};
+        assert(host.publish_media_frame(session, std::move(frame)));
+    };
+    publish(1, 1'000'000);
+    assert(waitUntil([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return timings.size() == 1;
+    }));
+    publish(2, 1'021'333);
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        assert(wake.wait_for(lock, 2s, [&] { return blocked; }));
+    }
+    std::this_thread::sleep_for(600ms);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release = true;
+    }
+    wake.notify_all();
+    assert(waitUntil([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return timings.size() == 2;
+    }));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        // The 600 ms host backlog, not a new source silence segment, must flush.
+        assert(timings[1].submission.recovery == nearcast::media::gstreamer::presentation::
+            HidUnifiedRecoveryDirective::FlushSegment);
+        assert(timings[1].descriptorSampleRate == 48000 && timings[1].adtsSampleRate == 48000);
+        assert(timings[1].status == nearcast::media::gstreamer::presentation::HidUnifiedRouteStatus::Routed);
+    }
+    provider.Stop();
+    runtime->Stop();
+    host.stop();
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -489,6 +672,8 @@ int wmain(int argc, wchar_t** argv)
             (L"nearcast-hid-provider-" + std::to_wstring(GetCurrentProcessId()) + L".bin")).wstring());
     }
     assert(nearcast::media::gstreamer::ConfigureGStreamerRuntime(config));
+    testArrivalAndQueueAgeSurviveProviderDispatchDelay();
+    testProviderBacklogReachesAudioRecoveryPolicy();
     testCapacityTwoProviderProjectionsAndFifoVictimRetention();
     testTwoAxentProjectionsAndExactVictimRetention();
     testDelayedRetentionCannotReleaseReplacementProjection();

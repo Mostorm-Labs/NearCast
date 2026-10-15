@@ -19,6 +19,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <mutex>
+
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+#include <gst/gst.h>
+#include <gst/video/video.h>
+#endif
 
 namespace {
 
@@ -29,6 +35,124 @@ using nearcast::presentation::PresentationClockTarget;
 using nearcast::presentation::SessionKey;
 
 constexpr auto kWaitLimit = std::chrono::seconds(5);
+
+struct LayoutFrame {
+    int width = 0, height = 0;
+    int left = 0, top = 0, right = -1, bottom = -1;
+    int nonBlackBackground = 0;
+};
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+// Test-side observation of the real compositor output; no production test hooks.
+std::mutex layoutCaptureMutex;
+bool layoutCaptureEnabled = false;
+LayoutFrame layoutFrame;
+GstBuffer* layoutBuffer = nullptr;
+GstCaps* layoutCaps = nullptr;
+GstElement* layoutMixer = nullptr;
+bool layoutSetupEnabled = false;
+bool layoutSourceCaptureEnabled = false;
+std::vector<GstElement*> layoutSources;
+struct LayoutTracer { GstTracer parent; };
+struct LayoutTracerClass { GstTracerClass parent; };
+G_DEFINE_TYPE(LayoutTracer, layout_tracer, GST_TYPE_TRACER)
+
+void captureLayoutFrame(GstTracer*, guint64, GstPad* pad, GstBuffer* buffer)
+{
+    std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+    if (!layoutCaptureEnabled) return;
+    GstElement* parent = gst_pad_get_parent_element(pad);
+    if (!parent) return;
+    GstElementFactory* factory = gst_element_get_factory(parent);
+    const bool compositor = factory &&
+        std::string(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory))) == "d3d11compositor";
+    gst_object_unref(parent);
+    if (!compositor) return;
+    if (layoutBuffer) gst_buffer_unref(layoutBuffer);
+    if (layoutCaps) gst_caps_unref(layoutCaps);
+    layoutBuffer = gst_buffer_ref(buffer);
+    layoutCaps = gst_pad_get_current_caps(pad);
+}
+
+LayoutFrame readLayoutFrame()
+{
+    GstBuffer* buffer = nullptr;
+    GstCaps* caps = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        if (layoutBuffer) buffer = gst_buffer_ref(layoutBuffer);
+        if (layoutCaps) caps = gst_caps_ref(layoutCaps);
+    }
+    LayoutFrame observed;
+    if (!buffer || !caps) {
+        if (buffer) gst_buffer_unref(buffer);
+        if (caps) gst_caps_unref(caps);
+        return observed;
+    }
+    GstVideoInfo info;
+    gst_video_info_init(&info);
+    const bool valid = caps && gst_video_info_from_caps(&info, caps);
+    if (caps) gst_caps_unref(caps);
+    const auto format = GST_VIDEO_INFO_FORMAT(&info);
+    const bool wide = format == GST_VIDEO_FORMAT_RGBA64_LE || format == GST_VIDEO_FORMAT_BGRA64_LE;
+    const bool bgra = format == GST_VIDEO_FORMAT_BGRA || format == GST_VIDEO_FORMAT_BGRA64_LE;
+    if (!valid || (!wide && format != GST_VIDEO_FORMAT_BGRA && format != GST_VIDEO_FORMAT_RGBA)) {
+        gst_buffer_unref(buffer);
+        return observed;
+    }
+    GstVideoFrame frame;
+    if (!gst_video_frame_map(&frame, &info, buffer, GST_MAP_READ)) {
+        gst_buffer_unref(buffer);
+        return observed;
+    }
+    observed.width = GST_VIDEO_INFO_WIDTH(&info);
+    observed.height = GST_VIDEO_INFO_HEIGHT(&info);
+    observed.left = observed.width;
+    observed.top = observed.height;
+    const auto* pixels = static_cast<const guint8*>(GST_VIDEO_FRAME_PLANE_DATA(&frame, 0));
+    const int stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
+    for (int y = 0; y < observed.height; ++y) {
+        for (int x = 0; x < observed.width; ++x) {
+            const auto* pixel = pixels + y * stride + x * (wide ? 8 : 4);
+            const auto component = [&](int index) {
+                return wide ? static_cast<int>(pixel[index * 2] | (pixel[index * 2 + 1] << 8))
+                            : static_cast<int>(pixel[index]) * 257;
+            };
+            if (component(bgra ? 2 : 0) > 61440 && component(1) < 4096 &&
+                component(bgra ? 0 : 2) < 4096) {
+                observed.left = std::min(observed.left, x);
+                observed.top = std::min(observed.top, y);
+                observed.right = std::max(observed.right, x);
+                observed.bottom = std::max(observed.bottom, y);
+            } else if (component(1) > 4096 || component(bgra ? 0 : 2) > 4096) {
+                ++observed.nonBlackBackground;
+            }
+        }
+    }
+    gst_video_frame_unmap(&frame);
+    gst_buffer_unref(buffer);
+    return observed;
+}
+void layout_tracer_class_init(LayoutTracerClass*) {}
+void captureLayoutMixer(GstTracer*, guint64, GstElement* element)
+{
+    std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+    if (!layoutSetupEnabled && !layoutSourceCaptureEnabled) return;
+    GstElementFactory* factory = gst_element_get_factory(element);
+    const std::string name = factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : "";
+    if (layoutSourceCaptureEnabled && name == "appsrc") {
+        layoutSources.push_back(GST_ELEMENT(gst_object_ref(element)));
+    }
+    if (layoutSetupEnabled && name == "d3d11compositor") {
+        if (layoutMixer) gst_object_unref(layoutMixer);
+        layoutMixer = GST_ELEMENT(gst_object_ref(element));
+    }
+}
+void layout_tracer_init(LayoutTracer* tracer)
+{
+    gst_tracing_register_hook(GST_TRACER(tracer), "pad-push-pre", G_CALLBACK(captureLayoutFrame));
+    gst_tracing_register_hook(GST_TRACER(tracer), "element-new", G_CALLBACK(captureLayoutMixer));
+}
+#endif
 
 void require(bool condition, const char* message)
 {
@@ -203,6 +327,331 @@ void verifyCapabilities(const UnifiedPresentationCapabilities& capabilities)
                 VideoInputDomainDecision::ExplicitSystemMemoryFallbackRequired,
             "system-memory input must be labeled as an explicit fallback, never "
             "silently accepted as the normal path");
+}
+
+void verifyCanvasCase(int sourceWidth, int sourceHeight, int canvasWidth, int canvasHeight,
+                      nearcast::presentation::SlotGeometry geometry, LayoutFrame expected)
+{
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    PresentationClockDomainWinGst clock;
+    require(clock.Start(), "layout regression clock must start");
+    VideoPresentationPipeline video;
+    VideoPipelineConfig config;
+    config.outputMode = PresentationOutputMode::SyntheticTest;
+    config.syntheticWidth = sourceWidth;
+    config.syntheticHeight = sourceHeight;
+    config.presentationWidth = canvasWidth;
+    config.presentationHeight = canvasHeight;
+    // Raw fixture bytes are decoded BGRA, unlike bounded encoded HID access units.
+    config.ingressByteCapacity = std::max(config.ingressByteCapacity,
+        static_cast<std::size_t>(sourceWidth) * sourceHeight * 4 * 4);
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        layoutSetupEnabled = true;
+    }
+    require(video.Start(clock, config), "layout regression pipeline must start");
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        layoutSetupEnabled = false;
+        require(layoutMixer != nullptr, "geometry fixture must observe its real compositor");
+        // Isolate geometry from raw-fixture first-buffer dropping/inactive-pad EOS.
+        // The production ignore-inactive-pads policy and its existing tests are unchanged.
+        g_object_set(layoutMixer, "ignore-inactive-pads", FALSE, nullptr);
+    }
+    auto branch = video.PrepareSyntheticBranch(SessionKey{"layout-source", 1}, 1, 1).get();
+    require(branch.accepted && branch.handle && video.Prime(*branch.handle).get(),
+            "layout source must prime before committing its geometry");
+    auto sample = videoSample(targetAt(clock.Snapshot(), 100'000'000ULL, 33'333'333ULL));
+    sample.payload.resize(static_cast<std::size_t>(sourceWidth) * sourceHeight * 4);
+    for (std::size_t index = 0; index < sample.payload.size(); index += 4) {
+        sample.payload[index] = 0;
+        sample.payload[index + 1] = 0;
+        sample.payload[index + 2] = 255;
+        sample.payload[index + 3] = 255;
+    }
+    for (int index = 0; index < 3; ++index) {
+        sample.target = targetAt(clock.Snapshot(), 100'000'000ULL + index * 33'333'333ULL, 33'333'333ULL);
+        require(waitUntil([&]() {
+            const auto status = video.Submit(*branch.handle, sample).status;
+            require(status == IngressSubmitStatus::Submitted || status == IngressSubmitStatus::WouldBlock,
+                    "layout ingress must remain current while waiting for bounded capacity");
+            return status == IngressSubmitStatus::Submitted;
+        }), "priming must eventually accept each complete fixture frame");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    require(waitUntil([&]() { return video.Branch(*branch.handle)->state == BranchLifecycleState::Ready; }),
+            "the real first decoded frame must negotiate before layout commit");
+    require(video.Activate(*branch.handle).get(), "source must activate before the late layout update");
+    sample.target = targetAt(clock.Snapshot(), 260'000'000ULL, 33'333'333ULL);
+    require(waitUntil([&]() {
+        return video.Submit(*branch.handle, sample).status == IngressSubmitStatus::Submitted;
+    }),
+            "source-sized output must negotiate before the regression relayout");
+    const auto layout = video.ApplyLayout({{*branch.handle, 1, geometry}}).get();
+    require(layout.applied, "single source must commit the full canvas rectangle");
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        layoutFrame = {};
+        layoutCaptureEnabled = true;
+    }
+    for (int index = 0; index < 4; ++index) {
+        sample.target = targetAt(clock.Snapshot(), 50'000'000ULL + index * 33'333'333ULL, 33'333'333ULL);
+        const auto submitted = video.Submit(layout.handles.front(), sample).status;
+        require(submitted == IngressSubmitStatus::Submitted || submitted == IngressSubmitStatus::WouldBlock,
+                "committed layout must accept subsequent frames");
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    require(waitUntil([]() {
+        layoutFrame = readLayoutFrame();
+        return layoutFrame.width > 0;
+    }), "geometry regression must observe a real output buffer");
+    std::cout << "negotiated canvas=" << layoutFrame.width << 'x' << layoutFrame.height << std::endl;
+    require(layoutFrame.width == canvasWidth && layoutFrame.height == canvasHeight,
+            "compositor output must match the layout canvas, not the primed source size");
+    const bool captured = waitUntil([]() {
+        layoutFrame = readLayoutFrame();
+        return layoutFrame.right >= 0;
+    });
+    require(captured, "layout regression must observe actual compositor pixels");
+    LayoutFrame observed;
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        observed = layoutFrame;
+        layoutCaptureEnabled = false;
+        if (layoutBuffer) gst_buffer_unref(layoutBuffer);
+        if (layoutCaps) gst_caps_unref(layoutCaps);
+        layoutBuffer = nullptr;
+        layoutCaps = nullptr;
+    }
+    std::cout << "layout source=" << sourceWidth << 'x' << sourceHeight
+              << " output=" << observed.width << 'x' << observed.height
+              << " content=" << observed.left << ',' << observed.top << '-'
+              << observed.right << ',' << observed.bottom << '\n';
+    require(observed.width == canvasWidth && observed.height == canvasHeight,
+            "compositor output must match the layout canvas, not the primed source size");
+    require(std::abs(observed.left - expected.left) <= 2 &&
+            std::abs(observed.top - expected.top) <= 2 &&
+            std::abs(observed.right - expected.right) <= 2 &&
+            std::abs(observed.bottom - expected.bottom) <= 2,
+            "content must fit its slot centered without stretching or cropping");
+    require(observed.nonBlackBackground == 0,
+            "unused canvas and letterboxing must be black, not checkerboard");
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        gst_object_unref(layoutMixer);
+        layoutMixer = nullptr;
+    }
+    video.Stop();
+    clock.Stop();
+#endif
+}
+
+void verifySingleViewCanvas()
+{
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    auto* tracer = GST_TRACER(g_object_new(layout_tracer_get_type(), nullptr));
+    gst_object_ref_sink(tracer);
+    gst_object_unref(tracer); // Hooks retain the tracer until gst_deinit.
+    // Hand-derived pixel expectations; never calculated by the layout under test.
+    verifyCanvasCase(64, 64, 1280, 720, {0, 0, 0, 1280, 720}, {1280, 720, 280, 0, 999, 719});
+    verifyCanvasCase(160, 90, 320, 180, {0, 0, 0, 320, 180}, {320, 180, 0, 0, 319, 179});
+    verifyCanvasCase(160, 120, 320, 180, {0, 0, 0, 320, 180}, {320, 180, 40, 0, 279, 179});
+    verifyCanvasCase(90, 160, 320, 180, {0, 0, 0, 320, 180}, {320, 180, 109, 0, 210, 179});
+    verifyCanvasCase(210, 90, 320, 180, {0, 0, 0, 320, 180}, {320, 180, 0, 21, 319, 158});
+    verifyCanvasCase(160, 90, 180, 320, {0, 0, 0, 180, 320}, {180, 320, 0, 109, 179, 210});
+    verifyCanvasCase(1920, 1080, 1280, 720, {0, 0, 0, 1280, 720}, {1280, 720, 0, 0, 1279, 719});
+    verifyCanvasCase(160, 90, 320, 180, {0, 0, 0, 160, 180}, {320, 180, 0, 45, 159, 134});
+    verifyCanvasCase(90, 160, 320, 180, {1, 160, 0, 160, 180}, {320, 180, 189, 0, 290, 179});
+#endif
+}
+
+void verifyFixedTwoViewLayout()
+{
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        layoutSetupEnabled = layoutSourceCaptureEnabled = true;
+        layoutCaptureEnabled = true;
+    }
+    HidConcurrentPresentationRuntime runtime;
+    HidUnifiedPresentationOptions options;
+    options.outputMode = PresentationOutputMode::SyntheticTest;
+    options.enableAudio = false;
+    options.presentationCapacity = 2;
+    options.presentationSurfaceWidth = 1000;
+    options.presentationSurfaceHeight = 600;
+    require(runtime.Start(options), "mixed-aspect shared pipeline must start");
+    const nearcast::presentation::ReceiverFence fence{1, 1, 1};
+    const auto a = runtime.OpenReceiverSession({"hid", "axent", "aspect-a", 1, "aspect-a"}, fence);
+    const auto b = runtime.OpenReceiverSession({"hid", "axent", "aspect-b", 1, "aspect-b"}, fence);
+    require(a && b, "mixed-aspect fixture must have independent sessions");
+    nearcast::media::EncodedMediaDescriptor da, db;
+    da.key = {a->id, 1, 1};
+    da.kind = nearcast::media::EncodedMediaKind::Video;
+    da.codec = "h264";
+    db = da;
+    db.key.sessionId = b->id;
+    require(runtime.OpenStream(*a, fence, da) && runtime.OpenStream(*b, fence, db),
+            "mixed-aspect sessions must prepare independent branches");
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        layoutSetupEnabled = layoutSourceCaptureEnabled = false;
+        require(layoutSources.size() == 2, "fixture must observe real production ingress sources");
+        // A clocked output prevents a synthetic sink racing ahead during idle.
+        auto* parent = GST_ELEMENT(gst_object_get_parent(GST_OBJECT(layoutMixer)));
+        auto* iterator = gst_bin_iterate_sinks(GST_BIN(parent));
+        GValue value = G_VALUE_INIT;
+        if (gst_iterator_next(iterator, &value) == GST_ITERATOR_OK) {
+            g_object_set(g_value_get_object(&value), "sync", TRUE, nullptr);
+            g_value_unset(&value);
+        }
+        gst_iterator_free(iterator);
+        gst_object_unref(parent);
+    }
+    auto setAspect = [&](std::size_t index, int numerator, int denominator) {
+        // Keep the 64x64 raw payload fixed, use valid non-square-pixel CAPS to
+        // exercise the real negotiated display ratio, not descriptor guesses.
+        const auto text = std::string("video/x-raw,format=BGRA,width=64,height=64,framerate=30/1,pixel-aspect-ratio=") +
+            std::to_string(numerator) + "/" + std::to_string(denominator);
+        auto* caps = gst_caps_from_string(text.c_str());
+        g_object_set(layoutSources[index], "caps", caps, nullptr);
+        gst_caps_unref(caps);
+    };
+    setAspect(0, 16, 9);
+    setAspect(1, 9, 16);
+    std::uint32_t sequence = 0;
+    bool feedA = true, feedB = true;
+    const auto feed = [&] {
+        ++sequence;
+        for (const auto& source : {std::make_pair(*a, da), std::make_pair(*b, db)}) {
+            if ((source.first == *a && !feedA) || (source.first == *b && !feedB)) continue;
+            nearcast::media::EncodedMediaChunk frame;
+            frame.key = source.second.key;
+            frame.seqId = sequence;
+            frame.sourceTimestampUs = frame.cursor = std::uint64_t(sequence) * 33'333;
+            frame.sourceTimestampValid = true;
+            frame.flags = nearcast::media::EncodedMediaChunkFlag::KeyFrame |
+                          nearcast::media::EncodedMediaChunkFlag::Config;
+            frame.data.resize(64 * 64 * 4);
+            for (std::size_t i = 0; i < frame.data.size(); i += 4) {
+                frame.data[i] = 0;
+                frame.data[i + 1] = source.first == *b ? 255 : 0;
+                frame.data[i + 2] = source.first == *a ? 255 : 0;
+                frame.data[i + 3] = 255;
+            }
+            require(runtime.Submit(source.first, fence, nearcast::media::EncodedMediaKind::Video,
+                                   frame) == HidUnifiedRouteStatus::Routed,
+                    "both aspect sources must continue routing");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(34));
+    };
+    require(waitUntil([&] { feed(); return runtime.Snapshot().presentedSessions.size() == 2; }),
+            "both mixed-aspect video branches must become presented");
+    require(waitUntil([&] {
+        feed();
+        const auto sourceA = runtime.SessionSnapshot(*a);
+        const auto sourceB = runtime.SessionSnapshot(*b);
+        return sourceA && sourceB && sourceA->videoBranch && sourceB->videoBranch &&
+            std::abs(sourceA->videoBranch->decodedVideoDisplayAspectRatio - 16.0 / 9) < 0.001 &&
+            std::abs(sourceB->videoBranch->decodedVideoDisplayAspectRatio - 9.0 / 16) < 0.001;
+    }), "source-side aspect diagnostics must expose both orientations before any converter/padding");
+    const std::vector<nearcast::presentation::SlotGeometry> equalHalves{
+        {0, 0, 0, 500, 600}, {1, 500, 0, 500, 600}};
+    const auto feedStableCategory = [&] {
+        const auto start = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1200)) feed();
+    };
+    feedStableCategory(); // Exceeds the retired orientation debounce, not just its initial fallback.
+    require(runtime.Snapshot().slotGeometry == equalHalves,
+            "stable landscape plus portrait must retain fixed equal halves");
+    require(waitUntil([&] {
+        feed();
+        const auto pixels = readLayoutFrame();
+        return pixels.width == 1000 && pixels.height == 600 &&
+            std::abs(pixels.left) <= 2 && std::abs(pixels.right - 499) <= 2 &&
+            std::abs(pixels.top - 159) <= 2 && std::abs(pixels.bottom - 440) <= 2;
+    }), "actual landscape pixels must remain centered/uncropped inside their fixed half");
+    const auto identity = runtime.Snapshot();
+    setAspect(1, 3, 4);
+    require(waitUntil([&] {
+        feed();
+        const auto branch = runtime.SessionSnapshot(*b);
+        return branch && branch->videoBranch &&
+            std::abs(branch->videoBranch->videoDisplayAspectRatio - 0.75) < 0.001;
+    }), "changed portrait CAPS must be observed on the real decoded branch");
+    require(runtime.Snapshot().slotGeometry == identity.slotGeometry,
+            "changing portrait photo proportions must not resize the landscape peer");
+    feedStableCategory();
+    require(runtime.Snapshot().slotGeometry == equalHalves,
+            "stable portrait photo changes must not repartition either half");
+    setAspect(1, 4, 3);
+    const auto rotationStart = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - rotationStart < std::chrono::milliseconds(300)) feed();
+    require(runtime.Snapshot().slotGeometry == identity.slotGeometry,
+            "a landscape CAPS change must not immediately resize the peer");
+    feedStableCategory();
+    require(runtime.Snapshot().slotGeometry == equalHalves,
+            "two landscape streams must retain fixed equal halves");
+    setAspect(0, 9, 16);
+    require(waitUntil([&] {
+        feed();
+        const auto branch = runtime.SessionSnapshot(*a);
+        return branch && branch->videoBranch &&
+            std::abs(branch->videoBranch->videoDisplayAspectRatio - 9.0 / 16) < 0.001;
+    }), "the reversed landscape/portrait combination must be genuinely negotiated");
+    feedStableCategory();
+    require(runtime.Snapshot().slotGeometry == equalHalves,
+            "portrait left plus landscape right must also retain fixed equal halves");
+    // This PAR-only mutation proves region stability, not dynamic scaler correctness.
+    // Independent square-pixel portrait fixtures above verify contained pixel bounds.
+    require(runtime.Snapshot().videoPipeline.pipelineEpoch == identity.videoPipeline.pipelineEpoch &&
+                runtime.Snapshot().videoPipeline.baseTimeNs == identity.videoPipeline.baseTimeNs &&
+                runtime.Snapshot().slots == identity.slots,
+            "aspect-only relayout must preserve slots, shared graph and timeline");
+    require(runtime.CloseStream(*a, fence, nearcast::media::EncodedMediaKind::Video, da.key),
+            "A must close without closing its receiver");
+    feedA = false;
+    require(waitUntil([&] {
+        feed();
+        const auto s = runtime.Snapshot();
+        return s.presentedSessions == std::vector<SessionKey>{*b} &&
+            s.slotGeometry == std::vector<nearcast::presentation::SlotGeometry>{{1, 0, 0, 1000, 600}};
+    }), "two-to-one must expand B to the whole canvas, regardless of its slot index");
+    require(runtime.CloseStream(*b, fence, nearcast::media::EncodedMediaKind::Video, db.key),
+            "B must close without closing its receiver");
+    feedB = false;
+    require(waitUntil([&] {
+        const auto s = runtime.Snapshot();
+        return s.presentedSessions.empty() && s.slotGeometry.empty() &&
+            std::none_of(s.slots.begin(), s.slots.end(), [](const auto& slot) { return slot.occupant.has_value(); });
+    }), "two-to-zero must release both presentation slots");
+    ++db.key.generation;
+    require(runtime.OpenStream(*b, fence, db), "B may reopen on its retained receiver");
+    feedB = true;
+    require(waitUntil([&] {
+        feed();
+        const auto s = runtime.Snapshot();
+        return s.presentedSessions == std::vector<SessionKey>{*b} && s.slots[0].occupant == b &&
+            !s.slots[1].occupant &&
+            s.slotGeometry == std::vector<nearcast::presentation::SlotGeometry>{{0, 0, 0, 1000, 600}};
+    }), "B must reuse the first free slot after zero-to-one, never its historical right slot");
+    require(runtime.Snapshot().videoPipeline.pipelineEpoch == identity.videoPipeline.pipelineEpoch &&
+                runtime.Snapshot().videoPipeline.baseTimeNs == identity.videoPipeline.baseTimeNs,
+            "off/on relayout must not rebuild the shared pipeline or clock");
+    runtime.Stop();
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        layoutCaptureEnabled = false;
+        for (auto* source : layoutSources) gst_object_unref(source);
+        layoutSources.clear();
+        gst_object_unref(layoutMixer);
+        layoutMixer = nullptr;
+        if (layoutBuffer) gst_buffer_unref(layoutBuffer);
+        if (layoutCaps) gst_caps_unref(layoutCaps);
+        layoutBuffer = nullptr;
+        layoutCaps = nullptr;
+    }
+#endif
 }
 
 void verifyExecutionFoundation()
@@ -883,30 +1332,52 @@ void verifyExecutionFoundation()
     const auto submitTwoView = [&](const SessionKey& session,
                                    const nearcast::media::EncodedMediaDescriptor& videoDescriptor,
                                    const nearcast::media::EncodedMediaDescriptor& audioDescriptor,
-                                   std::uint8_t fill) {
+                                   std::uint8_t fill, bool includeAudio = true) {
         auto frame = safeVideo;
         frame.key = videoDescriptor.key;
         frame.data.assign(64U * 64U * 4U, fill);
         auto audioFrame = firstAudio;
         audioFrame.key = audioDescriptor.key;
         audioFrame.data.assign(480U * 2U * sizeof(float), 0);
-        require(twoView.Submit(session, receiverA,
+        require((!includeAudio || twoView.Submit(session, receiverA,
                                nearcast::media::EncodedMediaKind::Audio,
-                               audioFrame) == HidUnifiedRouteStatus::Routed &&
+                               audioFrame) == HidUnifiedRouteStatus::Routed) &&
                     twoView.Submit(session, receiverA,
                                    nearcast::media::EncodedMediaKind::Video,
                                    frame) == HidUnifiedRouteStatus::Routed,
                 "W2 media must route independently into its session branches");
     };
     submitTwoView(*twoA, tracksA.first, tracksA.second, 0x20);
-    submitTwoView(*twoB, tracksB.first, tracksB.second, 0x60);
+    // Video and audio readiness are independent: deliberately let B's video
+    // arrive first instead of relying on the scheduler to expose this order.
+    submitTwoView(*twoB, tracksB.first, tracksB.second, 0x60, false);
     require(waitUntil([&]() {
                 const auto snapshot = twoView.Snapshot();
                 return snapshot.presentedSessions.size() == 2 &&
                     snapshot.audibleSessions.size() == 1;
             }),
             "A and B must be simultaneously visible with exactly one audible session");
+    require(twoView.Snapshot().audioPipeline.activeBranchCount == 1,
+            "B video readiness must not fabricate readiness for its delayed audio");
+    auto delayedBAudio = firstAudio;
+    delayedBAudio.key = tracksB.second.key;
+    delayedBAudio.data.assign(480U * 2U * sizeof(float), 0);
+    require(twoView.Submit(*twoB, receiverA,
+                           nearcast::media::EncodedMediaKind::Audio,
+                           delayedBAudio) == HidUnifiedRouteStatus::Routed &&
+                waitUntil([&]() {
+                    const auto snapshot = twoView.Snapshot();
+                    return snapshot.videoPipeline.activeBranchCount == 2 &&
+                        snapshot.audioPipeline.activeBranchCount == 2;
+                }),
+            "both W2 audio branches must settle independently before topology assertions");
     const auto ab = twoView.Snapshot();
+    std::cout << "W2 snapshot capacity=" << ab.presentationCapacity
+              << " slots=" << ab.slots.size() << " geometry=" << ab.slotGeometry.size()
+              << " videoBranches=" << ab.videoPipeline.branchCount
+              << " videoActive=" << ab.videoPipeline.activeBranchCount
+              << " audioBranches=" << ab.audioPipeline.branchCount
+              << " audioActive=" << ab.audioPipeline.activeBranchCount << std::endl;
     require(ab.presentationCapacity == 2 && ab.slots.size() == 2 &&
                 ab.slotGeometry.size() == 2 &&
                 ab.videoPipeline.pipelineId == initialW2.videoPipeline.pipelineId &&
@@ -1219,12 +1690,39 @@ void verifyExecutionFoundation()
                             }),
             "structured Recovery evidence must reconstruct scoped and clock recovery");
 
+    // This recovery fixture intentionally leaves quiet video branches Priming.
+    // Live two-to-one geometry is exercised separately with flowing sources.
     const auto videoEventsBeforeEos = twoView.PipelineEvents(MediaKind::Video).size();
     const auto bBeforeEos = twoView.SessionSnapshot(*twoB);
     require(twoView.CloseStream(*twoC, receiverA,
                                 nearcast::media::EncodedMediaKind::Video,
                                 tracksC.first.key),
             "C video EOS must close the exact current branch");
+    const bool eosRelayout = waitUntil([&]() {
+                const auto current = twoView.Snapshot();
+                const auto closed = twoView.SessionSnapshot(*twoC);
+                return current.presentedSessions == std::vector<SessionKey>{*twoB} &&
+                    current.audibleSessions == std::vector<SessionKey>{*twoB} &&
+                    closed && closed->audioBranch && !closed->audioBranch->audible;
+            });
+    if (!eosRelayout) {
+        const auto current = twoView.Snapshot();
+        const auto b = twoView.SessionSnapshot(*twoB);
+        const auto c = twoView.SessionSnapshot(*twoC);
+        std::cerr << "EOS relayout presented=" << current.presentedSessions.size()
+                  << " geometry=" << current.slotGeometry.size()
+                  << " audible=" << current.audibleSessions.size()
+                  << " BAudioState=" << (b && b->audioBranch ? static_cast<int>(b->audioBranch->state) : -1)
+                  << " BAudioAudible=" << (b && b->audioBranch && b->audioBranch->audible)
+                  << " CAudioState=" << (c && c->audioBranch ? static_cast<int>(c->audioBranch->state) : -1)
+                  << " CAudioAudible=" << (c && c->audioBranch && c->audioBranch->audible) << '\n';
+        for (const auto& geometry : current.slotGeometry) {
+            std::cerr << "slot=" << geometry.slotId << " xy=" << geometry.x << ',' << geometry.y
+                      << " wh=" << geometry.width << ',' << geometry.height << '\n';
+        }
+    }
+    require(eosRelayout,
+            "video EOS must withdraw presentation and mute its surviving audio even after clock recovery");
     const auto cAfterEos = twoView.SessionSnapshot(*twoC);
     const auto bAfterEos = twoView.SessionSnapshot(*twoB);
     const auto afterEos = twoView.Snapshot();
@@ -1239,11 +1737,26 @@ void verifyExecutionFoundation()
                 cAfterEos && !cAfterEos->videoBranch.has_value() &&
                 bBeforeEos && bAfterEos &&
                 bBeforeEos->videoBranchHandle == bAfterEos->videoBranchHandle &&
-                afterEos.slots == afterReset.slots &&
+                !afterEos.slots[0].occupant &&
+                afterEos.slots[1] == afterReset.slots[1] &&
                 afterEos.videoPipeline.pipelineEpoch ==
                     afterClockReplacement.videoPipeline.pipelineEpoch &&
                 !afterEos.videoPipeline.wholePipelineEosEmitted,
             "branch EOS must be observed and detached without changing B or the shared pipeline");
+    require(twoView.CloseStream(*twoB, receiverA,
+                                nearcast::media::EncodedMediaKind::Video,
+                                tracksB.first.key) && waitUntil([&]() {
+                const auto current = twoView.Snapshot();
+                const auto b = twoView.SessionSnapshot(*twoB);
+                const auto c = twoView.SessionSnapshot(*twoC);
+                return current.presentedSessions.empty() && current.slotGeometry.empty() &&
+                    current.audibleSessions.empty() &&
+                    std::none_of(current.slots.begin(), current.slots.end(),
+                                 [](const auto& slot) { return slot.occupant.has_value(); }) &&
+                    b && b->audioBranch && !b->audioBranch->audible &&
+                    c && c->audioBranch && !c->audioBranch->audible;
+            }),
+            "two-to-zero must release all slots and silence still-open audio branches");
     twoView.Stop();
     const auto stoppedGeneration = afterClockReplacement.lifecycleGeneration;
     require(twoView.Start(twoViewOptions),
@@ -2237,6 +2750,15 @@ int wmain(int argc, wchar_t** argv)
         return 1;
     }
 
+    if (argc > 2 && std::wstring(argv[2]) == L"--fixed-layout-only") {
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        auto* tracer = GST_TRACER(g_object_new(layout_tracer_get_type(), nullptr));
+        gst_object_ref_sink(tracer);
+        gst_object_unref(tracer);
+#endif
+        verifyFixedTwoViewLayout();
+        return 0;
+    }
     HidConcurrentPresentationRuntime nineViewCapacity;
     HidUnifiedPresentationOptions nineViewOptions;
     nineViewOptions.outputMode = PresentationOutputMode::SyntheticTest;
@@ -2253,7 +2775,9 @@ int wmain(int argc, wchar_t** argv)
             "the explicit non-default W16 characterization must start capacity sixteen");
     sixteenViewCapacity.Stop();
 
+    verifySingleViewCanvas();
     verifyExecutionFoundation();
+    verifyFixedTwoViewLayout();
     verifyFeederFairness(4);
     verifyFeederFairness(9);
     verifyFeederFairness(16);

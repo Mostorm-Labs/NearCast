@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cmath>
 #include <deque>
@@ -99,6 +100,19 @@ class SerializedGraphControl
 
 struct ProductPresentationPipeline::Impl
 {
+    static std::uint64_t HostNowNs()
+    {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+    struct StageProgress {
+        std::atomic<std::uint64_t> buffers{0}, gaps{0}, pts{~std::uint64_t{0}}, host{0};
+        MediaStageProgress Read() const {
+            return {buffers.load(std::memory_order_relaxed), gaps.load(std::memory_order_relaxed),
+                pts.load(std::memory_order_relaxed), host.load(std::memory_order_relaxed)};
+        }
+        void Reset() { buffers = 0; gaps = 0; pts = ~std::uint64_t{0}; host = 0; }
+    };
     struct BranchData
     {
         PresentationBranchHandle handle;
@@ -116,6 +130,9 @@ struct ProductPresentationPipeline::Impl
         bool audible = false;
         std::optional<nearcast::presentation::SlotGeometry> geometry;
         std::atomic<bool> readyMutationPending{false};
+        std::atomic<double> videoDisplayAspectRatio{0.0};
+        std::atomic<double> decodedVideoDisplayAspectRatio{0.0};
+        StageProgress decodedProgress, pcmProgress;
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
         Impl* owner = nullptr;
         GstElement* bin = nullptr;
@@ -186,6 +203,7 @@ struct ProductPresentationPipeline::Impl
     {
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
         while (!busStop.load(std::memory_order_acquire)) {
+            SampleAudioOutput();
             GstBus* bus = nullptr;
             std::uint64_t clockEpoch = 0;
             std::uint64_t pipelineEpoch = 0;
@@ -410,11 +428,105 @@ struct ProductPresentationPipeline::Impl
 #endif
 
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    // Background read-only queries. Never hold product/runtime locks while
+    // asking the audio device clock/ringbuffer for progress.
+    void SampleAudioOutput()
+    {
+        GstElement* retainedSink = nullptr;
+        std::uint64_t epoch = 0;
+        const auto now = HostNowNs();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!snapshot.diagnosticsEnabled || sink == nullptr || now - lastAudioSampleHostNs < 100'000'000)
+                return;
+            lastAudioSampleHostNs = now;
+            retainedSink = GST_ELEMENT(gst_object_ref(sink));
+            epoch = snapshot.pipelineEpoch;
+        }
+        AudioOutputDiagnostics sample;
+        sample.sampledHostNs = now;
+        GstStructure* stats = gst_base_sink_get_stats(GST_BASE_SINK(retainedSink));
+        if (stats != nullptr) {
+            sample.statsValid = gst_structure_get_uint64(stats, "rendered", &sample.rendered) &&
+                gst_structure_get_uint64(stats, "dropped", &sample.dropped);
+            gst_structure_free(stats);
+        }
+        GstClock* deviceClock = nullptr;
+        GstAudioRingBuffer* ring = nullptr;
+        if (GST_IS_AUDIO_BASE_SINK(retainedSink)) {
+            auto* audioSink = GST_AUDIO_BASE_SINK(retainedSink);
+            GST_OBJECT_LOCK(audioSink);
+            if (audioSink->provided_clock) deviceClock = GST_CLOCK(gst_object_ref(audioSink->provided_clock));
+            if (audioSink->ringbuffer) ring = GST_AUDIO_RING_BUFFER(gst_object_ref(audioSink->ringbuffer));
+            GST_OBJECT_UNLOCK(audioSink);
+        }
+        if (deviceClock) {
+            sample.deviceInternalNs = gst_clock_get_internal_time(deviceClock);
+            sample.deviceAdjustedNs = gst_clock_get_time(deviceClock);
+            sample.deviceClockValid = GST_CLOCK_TIME_IS_VALID(sample.deviceInternalNs) &&
+                GST_CLOCK_TIME_IS_VALID(sample.deviceAdjustedNs);
+            gst_clock_get_calibration(deviceClock, &sample.calibrationInternalNs,
+                &sample.calibrationExternalNs, &sample.calibrationNumerator, &sample.calibrationDenominator);
+            gst_object_unref(deviceClock);
+        }
+        if (ring) {
+            sample.ringBufferValid = true;
+            sample.samplesDone = gst_audio_ring_buffer_samples_done(ring);
+            sample.delaySamples = gst_audio_ring_buffer_delay(ring);
+            gst_object_unref(ring);
+        }
+        gst_object_unref(retainedSink);
+        std::lock_guard<std::mutex> lock(mutex);
+        if (epoch == snapshot.pipelineEpoch && !busStop.load()) snapshot.audioOutput = sample;
+    }
+
+    static GstPadProbeReturn ProgressProbe(GstPad*, GstPadProbeInfo* info, gpointer data)
+    {
+        if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+            auto* progress = static_cast<StageProgress*>(data);
+            GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+            progress->pts.store(GST_BUFFER_PTS(buffer), std::memory_order_relaxed);
+            progress->host.store(HostNowNs(), std::memory_order_relaxed);
+            if (GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_GAP)) progress->gaps.fetch_add(1, std::memory_order_relaxed);
+            progress->buffers.fetch_add(1, std::memory_order_relaxed);
+        }
+        return GST_PAD_PROBE_OK;
+    }
+
+    static GstPadProbeReturn VideoFormatProbe(GstPad*, GstPadProbeInfo* info, gpointer data)
+    {
+        GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
+        if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
+        GstCaps* caps = nullptr;
+        gst_event_parse_caps(event, &caps);
+        double ratio = 0.0;
+        const auto* format = caps && gst_caps_is_fixed(caps) && gst_caps_get_size(caps) == 1
+            ? gst_caps_get_structure(caps, 0) : nullptr;
+        int width = 0, height = 0, parNumerator = 1, parDenominator = 1;
+        // Read raw CAPS with existing core APIs. Do not make audio-only
+        // consumers eagerly depend on gstvideo before runtime bootstrap.
+        if (format && gst_structure_has_name(format, "video/x-raw") &&
+            gst_structure_get_int(format, "width", &width) &&
+            gst_structure_get_int(format, "height", &height) &&
+            (!gst_structure_has_field(format, "pixel-aspect-ratio") ||
+             gst_structure_get_fraction(format, "pixel-aspect-ratio", &parNumerator, &parDenominator)) &&
+            width > 0 && height > 0 && parNumerator > 0 && parDenominator > 0) {
+            ratio = (static_cast<double>(width) * parNumerator) /
+                (static_cast<double>(height) * parDenominator);
+        }
+        // Streaming callbacks publish only negotiated format; the product
+        // control lane owns debounce and graph mutations. Keep this probe
+        // after readiness so later source orientation changes remain visible.
+        static_cast<std::atomic<double>*>(data)->store(ratio, std::memory_order_relaxed);
+        return GST_PAD_PROBE_OK;
+    }
+
     static GstPadProbeReturn OutputProbe(GstPad*, GstPadProbeInfo* info, gpointer data)
     {
         if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) != 0) {
             auto* self = static_cast<Impl*>(data);
             self->outputProgress.fetch_add(1, std::memory_order_relaxed);
+            if (self->snapshot.diagnosticsEnabled) ProgressProbe(nullptr, info, &self->sinkProgress);
         }
         return GST_PAD_PROBE_OK;
     }
@@ -459,9 +571,14 @@ struct ProductPresentationPipeline::Impl
         pipeline = gst_pipeline_new(kind == nearcast::presentation::MediaKind::Video
                                         ? "nearcast-video-presentation"
                                         : "nearcast-audio-presentation");
-        mixer = gst_element_factory_make(
-            kind == nearcast::presentation::MediaKind::Video ? "d3d11compositor" : "audiomixer",
-            nullptr);
+        // Each shared graph outlives any one input. With inactive pads
+        // ignored, a non-forced-live aggregator can EOS before a new input's
+        // caps/allocation query completes (or while no input is producing).
+        // Its stopped task then cannot consume the decoder's queued query.
+        // force-live is construct-only; setting it after creation is too late.
+        mixer = kind == nearcast::presentation::MediaKind::Audio
+            ? gst_element_factory_make_full("audiomixer", "force-live", TRUE, nullptr)
+            : gst_element_factory_make_full("d3d11compositor", "force-live", TRUE, nullptr);
         const char* sinkFactory =
             outputMode == PresentationOutputMode::SyntheticTest
                 ? "fakesink"
@@ -482,7 +599,7 @@ struct ProductPresentationPipeline::Impl
         }
         if (kind == nearcast::presentation::MediaKind::Video &&
             g_object_class_find_property(G_OBJECT_GET_CLASS(mixer), "adapter") != nullptr) {
-            g_object_set(mixer, "adapter", 0, nullptr);
+            g_object_set(mixer, "adapter", 0, "background", 1, nullptr); // black
         }
         if (outputMode == PresentationOutputMode::SyntheticTest) {
             g_object_set(sink, "sync", FALSE, "async", FALSE, nullptr);
@@ -493,7 +610,7 @@ struct ProductPresentationPipeline::Impl
         if (outputMode == PresentationOutputMode::Product &&
             kind == nearcast::presentation::MediaKind::Video &&
             g_object_class_find_property(G_OBJECT_GET_CLASS(sink), "adapter") != nullptr) {
-            g_object_set(sink, "adapter", 0, nullptr);
+            g_object_set(sink, "adapter", 0, "force-aspect-ratio", TRUE, nullptr);
         }
         gst_bin_add(GST_BIN(pipeline), mixer);
         if (kind == nearcast::presentation::MediaKind::Audio) {
@@ -511,12 +628,27 @@ struct ProductPresentationPipeline::Impl
             gst_bin_add_many(GST_BIN(pipeline), audioConvert, audioResample, audioCapsFilter, sink,
                              nullptr);
         } else {
-            gst_bin_add(GST_BIN(pipeline), sink);
+            videoCapsFilter = gst_element_factory_make("capsfilter", nullptr);
+            if (videoCapsFilter == nullptr) {
+                DestroyPipelineLocked();
+                return false;
+            }
+            // Freeze the same pixel coordinate system used by GridLayoutEngine
+            // before the first source negotiates (and across graph rebuilds).
+            // Preserve the selected D3D11 memory path; never insert a download.
+            const auto dimensions = ",width=" + std::to_string(canvasWidth) +
+                ",height=" + std::to_string(canvasHeight) + ",pixel-aspect-ratio=1/1";
+            GstCaps* canvasCaps = gst_caps_from_string(
+                ("video/x-raw(memory:D3D11Memory)" + dimensions +
+                 ";video/x-raw" + dimensions).c_str());
+            g_object_set(videoCapsFilter, "caps", canvasCaps, nullptr);
+            gst_caps_unref(canvasCaps);
+            gst_bin_add_many(GST_BIN(pipeline), videoCapsFilter, sink, nullptr);
         }
         const bool linked = kind == nearcast::presentation::MediaKind::Audio
                                 ? gst_element_link_many(mixer, audioConvert, audioResample,
                                                         audioCapsFilter, sink, nullptr)
-                                : gst_element_link(mixer, sink);
+                                : gst_element_link_many(mixer, videoCapsFilter, sink, nullptr);
         if (!linked) {
             DestroyPipelineLocked();
             return false;
@@ -525,6 +657,14 @@ struct ProductPresentationPipeline::Impl
         gst_element_set_start_time(pipeline, GST_CLOCK_TIME_NONE);
         snapshot.baseTimeNs = gst_clock_get_time(clock);
         gst_element_set_base_time(pipeline, snapshot.baseTimeNs);
+        if (snapshot.diagnosticsEnabled) {
+            mixedProgress.Reset();
+            sinkProgress.Reset();
+            snapshot.audioOutput = {};
+            GstPad* mixSrc = gst_element_get_static_pad(mixer, "src");
+            gst_pad_add_probe(mixSrc, GST_PAD_PROBE_TYPE_BUFFER, &Impl::ProgressProbe, &mixedProgress, nullptr);
+            gst_object_unref(mixSrc);
+        }
         GstPad* sinkPad = gst_element_get_static_pad(sink, "sink");
         if (sinkPad != nullptr) {
             outputProbeId = gst_pad_add_probe(sinkPad, GST_PAD_PROBE_TYPE_BUFFER,
@@ -540,7 +680,7 @@ struct ProductPresentationPipeline::Impl
         if (pipeline != nullptr) {
             gst_element_set_state(pipeline, GST_STATE_NULL);
             for (GstElement* element :
-                 {mixer, sink, audioConvert, audioResample, audioCapsFilter}) {
+                 {mixer, sink, audioConvert, audioResample, audioCapsFilter, videoCapsFilter}) {
                 if (element != nullptr && GST_OBJECT_PARENT(element) == nullptr) {
                     gst_object_unref(element);
                 }
@@ -557,6 +697,8 @@ struct ProductPresentationPipeline::Impl
                 gst_object_unref(audioResample);
             if (audioCapsFilter != nullptr)
                 gst_object_unref(audioCapsFilter);
+            if (videoCapsFilter != nullptr)
+                gst_object_unref(videoCapsFilter);
         }
         pipeline = nullptr;
         mixer = nullptr;
@@ -564,6 +706,7 @@ struct ProductPresentationPipeline::Impl
         audioConvert = nullptr;
         audioResample = nullptr;
         audioCapsFilter = nullptr;
+        videoCapsFilter = nullptr;
         outputProbeId = 0;
     }
 
@@ -706,6 +849,25 @@ struct ProductPresentationPipeline::Impl
             return false;
         }
         GstElement* terminal = encoded ? branch.capsFilter : branch.queue;
+        if (kind == nearcast::presentation::MediaKind::Video) {
+            GstPad* decodedSrc = gst_element_get_static_pad(encoded ? branch.decoder : branch.queue, "src");
+            if (decodedSrc == nullptr) return false;
+            const auto sourceFormatProbe = gst_pad_add_probe(
+                decodedSrc, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &Impl::VideoFormatProbe,
+                &branch.decodedVideoDisplayAspectRatio, nullptr);
+            gst_object_unref(decodedSrc);
+            if (sourceFormatProbe == 0) return false;
+        }
+        if (snapshot.diagnosticsEnabled) {
+            if (branch.decoder) {
+                GstPad* decoded = gst_element_get_static_pad(branch.decoder, "src");
+                gst_pad_add_probe(decoded, GST_PAD_PROBE_TYPE_BUFFER, &Impl::ProgressProbe, &branch.decodedProgress, nullptr);
+                gst_object_unref(decoded);
+            }
+            GstPad* pcm = gst_element_get_static_pad(terminal, "src");
+            gst_pad_add_probe(pcm, GST_PAD_PROBE_TYPE_BUFFER, &Impl::ProgressProbe, &branch.pcmProgress, nullptr);
+            gst_object_unref(pcm);
+        }
         GstPad* terminalSrc = gst_element_get_static_pad(terminal, "src");
         GstPad* ghostSrc = terminalSrc == nullptr ? nullptr : gst_ghost_pad_new("src", terminalSrc);
         if (terminalSrc != nullptr)
@@ -727,12 +889,39 @@ struct ProductPresentationPipeline::Impl
                 gst_object_unref(binSrc);
             return false;
         }
+        if (kind == nearcast::presentation::MediaKind::Video) {
+            if (gst_pad_add_probe(binSrc, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                                  &Impl::VideoFormatProbe, &branch.videoDisplayAspectRatio, nullptr) == 0) {
+                gst_object_unref(binSrc);
+                return false;
+            }
+        } else if (kind == nearcast::presentation::MediaKind::Audio) {
+            // Flush the session's appsrc/queue/decoder, not the shared mixer.
+            // Even FLUSH_STOP(reset_time=false) resets an aggregator when this
+            // is its only input. Keep the recovery segment flowing afterwards
+            // so the renewed PCM is positioned on the existing output timeline.
+            // The probe owns no branch state and lives until this pad is freed.
+            const auto flushFence = gst_pad_add_probe(
+                binSrc,
+                static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
+                                             GST_PAD_PROBE_TYPE_EVENT_FLUSH),
+                [](GstPad*, GstPadProbeInfo* info, gpointer) {
+                    const auto event = GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info));
+                    return event == GST_EVENT_FLUSH_START || event == GST_EVENT_FLUSH_STOP
+                        ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
+                }, nullptr, nullptr);
+            if (flushFence == 0) {
+                gst_object_unref(binSrc);
+                return false;
+            }
+        }
         branch.boundaryProbeId = gst_pad_add_probe(binSrc, GST_PAD_PROBE_TYPE_BUFFER,
                                                    &Impl::BranchBoundaryProbe, &branch, nullptr);
         gst_object_unref(binSrc);
         if (kind == nearcast::presentation::MediaKind::Video &&
             g_object_class_find_property(G_OBJECT_GET_CLASS(branch.mixerPad), "alpha") != nullptr) {
             g_object_set(branch.mixerPad, "alpha", 0.0, nullptr);
+            gst_util_set_object_arg(G_OBJECT(branch.mixerPad), "sizing-policy", "keep-aspect-ratio");
         } else if (kind == nearcast::presentation::MediaKind::Audio &&
                    g_object_class_find_property(G_OBJECT_GET_CLASS(branch.mixerPad), "volume") !=
                        nullptr) {
@@ -791,13 +980,21 @@ struct ProductPresentationPipeline::Impl
     bool Start(void* retainedClock, const std::string& clockIdentity,
                std::uint64_t presentationClockEpoch, PresentationOutputMode mode,
                std::uint32_t widthValue, std::uint32_t heightValue, std::size_t buffers,
-               std::size_t bytes)
+               std::size_t bytes, std::uint32_t canvasWidthValue, std::uint32_t canvasHeightValue,
+               bool audioDiagnostics)
     {
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
         if (retainedClock == nullptr)
             return false;
+        if (kind == nearcast::presentation::MediaKind::Video &&
+            (canvasWidthValue == 0 || canvasHeightValue == 0 ||
+             canvasWidthValue > 16384 || canvasHeightValue > 16384)) {
+            gst_object_unref(retainedClock);
+            return false;
+        }
         auto future = graph.Invoke([this, retainedClock, clockIdentity, presentationClockEpoch,
-                                    mode, widthValue, heightValue, buffers, bytes]() {
+                                    mode, widthValue, heightValue, buffers, bytes,
+                                    canvasWidthValue, canvasHeightValue, audioDiagnostics]() {
             std::lock_guard<std::mutex> lock(mutex);
             if (started) {
                 gst_object_unref(retainedClock);
@@ -807,8 +1004,11 @@ struct ProductPresentationPipeline::Impl
             snapshot.clockIdentity = clockIdentity;
             snapshot.presentationClockEpoch = presentationClockEpoch;
             outputMode = mode;
+            snapshot.diagnosticsEnabled = audioDiagnostics && kind == nearcast::presentation::MediaKind::Audio;
             width = widthValue;
             height = heightValue;
+            canvasWidth = canvasWidthValue;
+            canvasHeight = canvasHeightValue;
             bufferCapacity = std::max<std::size_t>(1, buffers);
             byteCapacity = std::max<std::size_t>(1, bytes);
             snapshot.pipelineEpoch = 1;
@@ -840,6 +1040,9 @@ struct ProductPresentationPipeline::Impl
         (void)heightValue;
         (void)buffers;
         (void)bytes;
+        (void)canvasWidthValue;
+        (void)canvasHeightValue;
+        (void)audioDiagnostics;
         snapshot.availability = FoundationAvailability::BuildDisabled;
         return false;
 #endif
@@ -946,7 +1149,9 @@ struct ProductPresentationPipeline::Impl
                 }
                 if (sample.recovery == BranchRecoveryAction::FlushSegment) {
                     gst_element_send_event(branch->appsrc, gst_event_new_flush_start());
-                    gst_element_send_event(branch->appsrc, gst_event_new_flush_stop(TRUE));
+                    // A branch recovery must not reset the shared pipeline's
+                    // running-time origin or the other sessions' output clock.
+                    gst_element_send_event(branch->appsrc, gst_event_new_flush_stop(FALSE));
                 }
                 if (sample.recovery == BranchRecoveryAction::NewSegment ||
                     sample.recovery == BranchRecoveryAction::FlushSegment) {
@@ -954,6 +1159,11 @@ struct ProductPresentationPipeline::Impl
                     gst_segment_init(&segment, GST_FORMAT_TIME);
                     segment.start = mapped.timestamp->ptsNs;
                     segment.time = mapped.timestamp->ptsNs;
+                    // PTS is already in pipeline running-time coordinates.
+                    // Keep that position when starting a replacement segment;
+                    // base=0 would map PTS back to zero and the live mixer would
+                    // discard it as older than its current output position.
+                    segment.base = mapped.timestamp->ptsNs;
                     gst_element_send_event(branch->appsrc, gst_event_new_segment(&segment));
                 }
                 GstBuffer* buffer =
@@ -1009,7 +1219,11 @@ struct ProductPresentationPipeline::Impl
     PresentationOutputMode outputMode = PresentationOutputMode::Product;
     std::uint32_t width = 64;
     std::uint32_t height = 64;
+    std::uint32_t canvasWidth = 1280;
+    std::uint32_t canvasHeight = 720;
     std::size_t bufferCapacity = 1;
+    StageProgress mixedProgress, sinkProgress;
+    std::uint64_t lastAudioSampleHostNs = 0;
     std::size_t byteCapacity = 1;
     std::uint64_t nextBranchId = 0;
     std::uint64_t lastServicedBranchId = 0;
@@ -1027,6 +1241,7 @@ struct ProductPresentationPipeline::Impl
     GstElement* audioConvert = nullptr;
     GstElement* audioResample = nullptr;
     GstElement* audioCapsFilter = nullptr;
+    GstElement* videoCapsFilter = nullptr;
     gulong outputProbeId = 0;
 #endif
 };
@@ -1040,14 +1255,15 @@ ProductPresentationPipeline::~ProductPresentationPipeline() = default;
 bool ProductPresentationPipeline::Start(PresentationClockDomainWinGst& clock,
                                         PresentationOutputMode mode, std::uint32_t width,
                                         std::uint32_t height, std::size_t bufferCapacity,
-                                        std::size_t byteCapacity)
+                                        std::size_t byteCapacity, std::uint32_t canvasWidth,
+                                        std::uint32_t canvasHeight, bool audioDiagnostics)
 {
     const auto snapshot = clock.Snapshot();
     if (snapshot.availability != FoundationAvailability::Available)
         return false;
     return impl_->Start(clock.RetainNativeClock(), snapshot.clockIdentity,
                         snapshot.presentationClockEpoch, mode, width, height, bufferCapacity,
-                        byteCapacity);
+                        byteCapacity, canvasWidth, canvasHeight, audioDiagnostics);
 }
 
 void ProductPresentationPipeline::Stop() { impl_->Stop(); }
@@ -1470,7 +1686,10 @@ ProductPresentationPipeline::Branch(const PresentationBranchHandle& handle) cons
                           branch.visible, branch.audible, branch.geometry,
                           branch.lastServiceSequence,
                           std::max(branch.maximumEligibleServiceGap,
-                                   branch.eligibleOtherServicesSinceLast)};
+                                   branch.eligibleOtherServicesSinceLast),
+                          impl_->snapshot.diagnosticsEnabled, branch.decodedProgress.Read(), branch.pcmProgress.Read(),
+                          branch.videoDisplayAspectRatio.load(std::memory_order_relaxed),
+                          branch.decodedVideoDisplayAspectRatio.load(std::memory_order_relaxed)};
 }
 
 ProductPipelineSnapshot ProductPresentationPipeline::Snapshot() const
@@ -1478,6 +1697,8 @@ ProductPipelineSnapshot ProductPresentationPipeline::Snapshot() const
     std::lock_guard<std::mutex> lock(impl_->mutex);
     auto result = impl_->snapshot;
     result.outputProgress = impl_->outputProgress.load(std::memory_order_relaxed);
+    result.mixed = impl_->mixedProgress.Read();
+    result.sinkInput = impl_->sinkProgress.Read();
     result.branchCount = impl_->branches.size();
     result.activeBranchCount = static_cast<std::size_t>(std::count_if(
         impl_->branches.begin(), impl_->branches.end(), [](const auto& entry) {

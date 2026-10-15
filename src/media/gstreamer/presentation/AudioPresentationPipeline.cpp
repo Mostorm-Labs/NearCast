@@ -15,7 +15,7 @@ bool AudioPresentationPipeline::Start(PresentationClockDomainWinGst& clock,
                                       const AudioPipelineConfig& config)
 {
     return impl_->pipeline.Start(clock, config.outputMode, 0, 0, config.ingressBufferCapacity,
-                                 config.ingressByteCapacity);
+                                 config.ingressByteCapacity, 0, 0, config.diagnosticsEnabled);
 }
 void AudioPresentationPipeline::Stop() { impl_->pipeline.Stop(); }
 std::future<BranchCommandResult>

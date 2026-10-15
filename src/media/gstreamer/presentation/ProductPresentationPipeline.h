@@ -17,7 +17,8 @@ class ProductPresentationPipeline
 
     bool Start(PresentationClockDomainWinGst& clock, PresentationOutputMode outputMode,
                std::uint32_t width, std::uint32_t height, std::size_t bufferCapacity,
-               std::size_t byteCapacity);
+               std::size_t byteCapacity, std::uint32_t canvasWidth = 0,
+               std::uint32_t canvasHeight = 0, bool audioDiagnostics = false);
     void Stop();
     std::future<BranchCommandResult>
     PrepareSyntheticBranch(const nearcast::presentation::SessionKey& session,

@@ -117,6 +117,8 @@ struct HidUnifiedSessionModel::TrackState
     bool open = false;
     bool mapperOpen = false;
     bool awaitingSafeKeyFrame = false;
+    bool timelinePreviouslyOpened = false;
+    bool pendingDiscontinuity = false;
     nearcast::media::gstreamer::HidGstAudioClockDiscipline audioClock;
 };
 
@@ -240,7 +242,10 @@ bool HidUnifiedSessionModel::OpenTrack(const EncodedMediaDescriptor& descriptor)
         return state.descriptor.key.streamId == descriptor.key.streamId &&
             state.descriptor.key.generation == descriptor.key.generation;
     }
+    const bool previousTimeline = state.timelinePreviouslyOpened;
     state = {};
+    state.timelinePreviouslyOpened = previousTimeline;
+    state.pendingDiscontinuity = previousTimeline;
     state.descriptor = descriptor;
     state.track.session = impl_->session;
     state.track.id =
@@ -264,7 +269,9 @@ bool HidUnifiedSessionModel::CloseTrack(EncodedMediaKind kind,
         state.descriptor.key.generation != key.generation) {
         return false;
     }
+    const bool previousTimeline = state.timelinePreviouslyOpened;
     state = {};
+    state.timelinePreviouslyOpened = previousTimeline;
     return true;
 }
 
@@ -304,8 +311,10 @@ HidUnifiedRouteResult HidUnifiedSessionModel::Route(
         return result;
     }
 
-    const bool discontinuity = nearcast::media::hasFlag(
-        chunk.flags, EncodedMediaChunkFlag::Discontinuity);
+    if (nearcast::media::hasFlag(chunk.flags, EncodedMediaChunkFlag::Discontinuity)) {
+        state.pendingDiscontinuity = true;
+    }
+    const bool discontinuity = state.pendingDiscontinuity;
     if (kind == EncodedMediaKind::Video) {
         if (discontinuity) {
             state.awaitingSafeKeyFrame = true;
@@ -318,11 +327,22 @@ HidUnifiedRouteResult HidUnifiedSessionModel::Route(
         state.awaitingSafeKeyFrame = false;
     }
 
-    const auto absoluteTarget = impl_->sessionClock->absoluteTargetNs(
-        chunk.sourceTimestampUs, clock.nowClockTimeNs, impl_->session.generation);
+    // A new/restarted track owns a fresh source origin. Reanchor only that
+    // track; the common pipeline clock/base and other track's mapper stay put.
+    // Keep this pending across unsafe delta frames until the first usable AU.
+    const auto absoluteTarget = discontinuity
+        ? impl_->sessionClock->currentTargetNs(clock.nowClockTimeNs)
+        : impl_->sessionClock->absoluteTargetNs(
+              chunk.sourceTimestampUs, clock.nowClockTimeNs, impl_->session.generation);
     if (absoluteTarget == nearcast::media::gstreamer::HidGstSessionClock::kNoTime) {
         result.status = HidUnifiedRouteStatus::StaleSession;
         return result;
+    }
+    if (discontinuity) {
+        // Publish the new source-origin seed for tracks that have not opened
+        // a mapper yet. Already-open track mappers keep their independent phase.
+        impl_->sessionClock->setAnchor(
+            chunk.sourceTimestampUs, absoluteTarget, impl_->session.generation);
     }
     if (!state.mapperOpen) {
         state.mapperOpen = impl_->mapper->OpenTrack(
@@ -395,6 +415,8 @@ HidUnifiedRouteResult HidUnifiedSessionModel::Route(
 
     result.status = HidUnifiedRouteStatus::Routed;
     result.target = std::move(mapped.target);
+    state.timelinePreviouslyOpened = true;
+    state.pendingDiscontinuity = false;
     return result;
 }
 
@@ -549,6 +571,8 @@ bool HidUnifiedPresentationSession::Start(
         runtime_->video = std::make_unique<VideoPresentationPipeline>();
         VideoPipelineConfig config;
         config.outputMode = options.outputMode;
+        config.presentationWidth = options.presentationSurfaceWidth;
+        config.presentationHeight = options.presentationSurfaceHeight;
         config.ingressBufferCapacity = options.videoBufferCapacity;
         config.ingressByteCapacity = options.videoByteCapacity;
         if (!runtime_->video->Start(*runtime_->clock, config)) {
@@ -559,6 +583,7 @@ bool HidUnifiedPresentationSession::Start(
     if (options.enableAudio) {
         runtime_->audio = std::make_unique<AudioPresentationPipeline>();
         AudioPipelineConfig config;
+        config.diagnosticsEnabled = options.mediaDiagnostics;
         config.outputMode = options.outputMode;
         config.ingressBufferCapacity = options.audioBufferCapacity;
         config.ingressByteCapacity = options.audioByteCapacity;

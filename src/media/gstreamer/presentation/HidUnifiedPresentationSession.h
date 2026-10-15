@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -53,6 +54,18 @@ struct HidUnifiedRouteResult
     HidUnifiedRouteStatus status = HidUnifiedRouteStatus::Rejected;
     HidUnifiedRecoveryDirective recovery = HidUnifiedRecoveryDirective::None;
     std::optional<nearcast::presentation::PresentationClockTarget> target;
+};
+
+struct HidUnifiedSubmissionTiming
+{
+    std::uint64_t runtimeLockWaitNs = 0;
+    std::uint64_t clockNowNs = 0;
+    std::uint64_t pipelineBaseTimeNs = 0;
+    std::optional<nearcast::presentation::PresentationClockTarget> target;
+    HidUnifiedRecoveryDirective recovery = HidUnifiedRecoveryDirective::None;
+    std::string ingressDetail;
+    std::optional<BranchSnapshot> branch;
+    std::optional<ProductPipelineSnapshot> pipeline;
 };
 
 struct HidUnifiedSessionSnapshot
@@ -114,6 +127,7 @@ struct HidUnifiedPresentationOptions
     PresentationOutputMode outputMode = PresentationOutputMode::Product;
     bool enableVideo = true;
     bool enableAudio = true;
+    bool mediaDiagnostics = false;
     std::uint32_t presentationLeadMs = 300;
     std::uint32_t presentationCapacity = 1;
     std::uint32_t presentationSurfaceWidth = 1280;
@@ -243,7 +257,8 @@ class HidConcurrentPresentationRuntime
         nearcast::media::EncodedMediaKind kind,
         const nearcast::media::EncodedMediaChunk& chunk,
         std::uint64_t arrivalNs = 0,
-        std::uint64_t queueAgeMs = 0);
+        std::uint64_t queueAgeMs = 0,
+        HidUnifiedSubmissionTiming* timing = nullptr);
     HidUnifiedRouteStatus Submit(
         nearcast::media::EncodedMediaKind kind,
         const nearcast::media::EncodedMediaChunk& chunk,

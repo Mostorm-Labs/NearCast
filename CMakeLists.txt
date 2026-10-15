@@ -915,6 +915,13 @@ else()
     )
 endif()
 target_link_libraries(nearcast PRIVATE nearcast_presentation_win_gst_foundation)
+if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+    # Foundation's read-only sink/ringbuffer diagnostics must remain loadable
+    # before the process-level runtime bootstrap installs the GST DLL path.
+    target_link_libraries(nearcast_presentation_win_gst_foundation INTERFACE delayimp)
+    target_link_options(nearcast_presentation_win_gst_foundation INTERFACE
+        /DELAYLOAD:gstbase-1.0-0.dll /DELAYLOAD:gstaudio-1.0-0.dll)
+endif()
 
 add_executable(PresentationSemanticKernelTest
     tests/presentation_semantic_kernel_test.cpp
@@ -987,6 +994,7 @@ if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
     target_link_libraries(PresentationWinGstExecutionFoundationTest PRIVATE delayimp)
     target_link_options(PresentationWinGstExecutionFoundationTest PRIVATE
         /DELAYLOAD:gstapp-1.0-0.dll
+        /DELAYLOAD:gstvideo-1.0-0.dll
         /DELAYLOAD:gstreamer-1.0-0.dll
         /DELAYLOAD:gobject-2.0-0.dll
         /DELAYLOAD:glib-2.0-0.dll
@@ -1001,6 +1009,65 @@ else()
         COMMAND PresentationWinGstExecutionFoundationTest)
 endif()
 set_tests_properties(PresentationWinGstExecutionFoundationTest PROPERTIES TIMEOUT 45)
+
+add_executable(PresentationAudioSegmentRecoveryTest
+    tests/presentation_audio_segment_recovery_test.cpp
+    src/media/gstreamer/GStreamerRuntime.cpp
+)
+target_compile_features(PresentationAudioSegmentRecoveryTest PRIVATE cxx_std_17)
+target_include_directories(PresentationAudioSegmentRecoveryTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(PresentationAudioSegmentRecoveryTest PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(PresentationAudioSegmentRecoveryTest PRIVATE
+    nearcast_presentation_win_gst_foundation nearcast_presentation_semantics)
+if(NEARCAST_HID_GSTREAMER_ENABLED)
+    target_link_libraries(PresentationAudioSegmentRecoveryTest PRIVATE PkgConfig::GSTREAMER_HID)
+elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    target_link_libraries(PresentationAudioSegmentRecoveryTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+endif()
+if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+    target_link_libraries(PresentationAudioSegmentRecoveryTest PRIVATE delayimp)
+    target_link_options(PresentationAudioSegmentRecoveryTest PRIVATE
+        /DELAYLOAD:gstapp-1.0-0.dll /DELAYLOAD:gstreamer-1.0-0.dll
+        /DELAYLOAD:gobject-2.0-0.dll /DELAYLOAD:glib-2.0-0.dll)
+endif()
+if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_test(NAME PresentationAudioSegmentRecoveryTest COMMAND PresentationAudioSegmentRecoveryTest
+        "${_nearcast_presentation_foundation_runtime_root}")
+else()
+    add_test(NAME PresentationAudioSegmentRecoveryTest COMMAND PresentationAudioSegmentRecoveryTest)
+endif()
+# Includes a fresh plugin registry scan plus single/two-session timed PCM runs.
+set_tests_properties(PresentationAudioSegmentRecoveryTest PROPERTIES TIMEOUT 30)
+
+add_executable(PresentationVideoReconnectTest
+    tests/presentation_video_reconnect_test.cpp
+    src/media/gstreamer/GStreamerRuntime.cpp
+)
+target_compile_features(PresentationVideoReconnectTest PRIVATE cxx_std_17)
+target_include_directories(PresentationVideoReconnectTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(PresentationVideoReconnectTest PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(PresentationVideoReconnectTest PRIVATE
+    nearcast_presentation_win_gst_foundation nearcast_presentation_semantics)
+if(NEARCAST_HID_GSTREAMER_ENABLED)
+    target_link_libraries(PresentationVideoReconnectTest PRIVATE PkgConfig::GSTREAMER_HID)
+elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    target_link_libraries(PresentationVideoReconnectTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+endif()
+if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+    target_link_libraries(PresentationVideoReconnectTest PRIVATE delayimp)
+    target_link_options(PresentationVideoReconnectTest PRIVATE
+        /DELAYLOAD:gstapp-1.0-0.dll /DELAYLOAD:gstvideo-1.0-0.dll
+        /DELAYLOAD:gstreamer-1.0-0.dll /DELAYLOAD:gobject-2.0-0.dll /DELAYLOAD:glib-2.0-0.dll)
+endif()
+if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_test(NAME PresentationVideoReconnectTest COMMAND PresentationVideoReconnectTest
+        "${_nearcast_presentation_foundation_runtime_root}")
+else()
+    add_test(NAME PresentationVideoReconnectTest COMMAND PresentationVideoReconnectTest)
+endif()
+set_tests_properties(PresentationVideoReconnectTest PROPERTIES TIMEOUT 30)
 
 add_executable(PresentationEvidenceRecorderTest
     tests/presentation_evidence_recorder_test.cpp

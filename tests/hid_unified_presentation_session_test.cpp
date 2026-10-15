@@ -133,7 +133,68 @@ int main()
                 resumedAudio.target->discontinuity,
             "a seq+1 source-silence resume must rephase only the audio branch without a decoder reset");
 
-    require(model.CloseTrack(EncodedMediaKind::Video, video.key),
+    const auto restartedVideo = videoDescriptor(8);
+    require(model.OpenTrack(restartedVideo), "a newer video track must replace its predecessor");
+    const PresentationClockSnapshot replacementClock{11, 6'000'000'000ULL};
+    const auto restartedDelta = model.Route(EncodedMediaKind::Video,
+        chunk(restartedVideo, 1, 0, EncodedMediaChunkFlag::Discontinuity),
+        replacementClock, 6'000'000'000ULL);
+    require(restartedDelta.status == HidUnifiedRouteStatus::AwaitingSafeKeyFrame,
+        "a restarted video track must still wait for a decodable keyframe");
+    const PresentationClockSnapshot keyClock{11, 6'100'000'000ULL};
+    const auto restartedKey = model.Route(EncodedMediaKind::Video,
+        chunk(restartedVideo, 2, 33'333, EncodedMediaChunkFlag::KeyFrame),
+        keyClock, 6'100'000'000ULL);
+    require(restartedKey.status == HidUnifiedRouteStatus::Routed &&
+        restartedKey.target && restartedKey.target->targetClockTimeNs == 6'400'000'000ULL &&
+        restartedKey.target->discontinuity,
+        "source-clock restart must not reuse the previous track's source origin, even when the discontinuity arrived on a dropped delta frame");
+    const auto continuingAudio = model.Route(EncodedMediaKind::Audio,
+        chunk(audio, 3, 1'654'666, EncodedMediaChunkFlag::None),
+        keyClock, 5'654'666'000ULL);
+    require(continuingAudio.status == HidUnifiedRouteStatus::Routed &&
+        continuingAudio.target->targetClockTimeNs >= 5'921'000'000ULL &&
+        continuingAudio.target->targetClockTimeNs <= 5'922'000'000ULL,
+        "video-track restart must leave the existing audio phase untouched");
+    require(model.CloseTrack(EncodedMediaKind::Video, restartedVideo.key),
+        "the replacement video generation must close");
+    const auto reopenedVideo = videoDescriptor(9);
+    require(model.OpenTrack(reopenedVideo), "video can reopen after a track close");
+    const auto reopenedKey = model.Route(EncodedMediaKind::Video,
+        chunk(reopenedVideo, 1, 0, EncodedMediaChunkFlag::KeyFrame),
+        {11, 7'000'000'000ULL}, 7'000'000'000ULL);
+    require(reopenedKey.status == HidUnifiedRouteStatus::Routed && reopenedKey.target &&
+        reopenedKey.target->targetClockTimeNs == 7'300'000'000ULL,
+        "close/reopen with a new source origin must establish a live track anchor");
+    require(model.CloseTrack(EncodedMediaKind::Audio, audio.key), "old audio track closes");
+    const auto restartedAudio = audioDescriptor(10);
+    require(model.OpenTrack(restartedAudio), "audio replacement opens independently");
+    const auto newAudio = model.Route(EncodedMediaKind::Audio,
+        chunk(restartedAudio, 1, 0, EncodedMediaChunkFlag::None),
+        {11, 7'010'000'000ULL}, 7'010'000'000ULL);
+    require(newAudio.target && newAudio.target->targetClockTimeNs == 7'310'000'000ULL,
+        "a restarted audio track must not inherit its predecessor's sample timeline");
+
+    HidUnifiedSessionModel lateAudioModel;
+    require(lateAudioModel.Begin({"hid-session", 3}, PresentationExecutionProfile::UnifiedPresentation, 300) &&
+        lateAudioModel.OpenTrack(video), "video-only session opens");
+    require(lateAudioModel.Route(EncodedMediaKind::Video,
+        chunk(video, 1, 47'000'000'000ULL, EncodedMediaChunkFlag::KeyFrame),
+        {11, 8'000'000'000ULL}, 8'000'000'000ULL).target.has_value(), "old video clock established");
+    require(lateAudioModel.OpenTrack(restartedVideo), "video source restarts before audio exists");
+    const auto lateVideo = lateAudioModel.Route(EncodedMediaKind::Video,
+        chunk(restartedVideo, 1, 0, EncodedMediaChunkFlag::KeyFrame),
+        {11, 9'000'000'000ULL}, 9'000'000'000ULL);
+    require(lateVideo.target && lateVideo.target->targetClockTimeNs == 9'300'000'000ULL,
+        "restarted video has a live anchor");
+    require(lateAudioModel.OpenTrack(audio), "first audio joins restarted source clock");
+    const auto lateAudio = lateAudioModel.Route(EncodedMediaKind::Audio,
+        chunk(audio, 1, 10'000, EncodedMediaChunkFlag::None),
+        {11, 9'010'000'000ULL}, 9'010'000'000ULL);
+    require(lateAudio.target && lateAudio.target->targetClockTimeNs == 9'310'000'000ULL,
+        "a first audio track joining after video restart must inherit the new source origin");
+
+    require(model.CloseTrack(EncodedMediaKind::Video, reopenedVideo.key),
             "the active video generation must close exactly once");
     const auto staleAfterClose = model.Route(
         EncodedMediaKind::Video,

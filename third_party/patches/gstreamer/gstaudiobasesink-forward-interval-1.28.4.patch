@@ -1,0 +1,30 @@
+diff --git a/subprojects/gst-plugins-base/gst-libs/gst/audio/gstaudiobasesink.c b/subprojects/gst-plugins-base/gst-libs/gst/audio/gstaudiobasesink.c
+index 5019542..93d9882 100644
+--- a/subprojects/gst-plugins-base/gst-libs/gst/audio/gstaudiobasesink.c
++++ b/subprojects/gst-plugins-base/gst-libs/gst/audio/gstaudiobasesink.c
+@@ -2130,6 +2130,25 @@ gst_audio_base_sink_render (GstBaseSink * bsink, GstBuffer * buf)
+   }
+
+   align = gst_audio_base_sink_get_alignment (sink, sample_offset);
++
++  /* Resample slaving aligns only the start, not the stop. A positive
++   * correction at least as large as the forward buffer interval would
++   * produce zero or negative out_samples. The ringbuffer interprets a
++   * negative count as reverse playback, not as a discontinuity. Resync
++   * this buffer to its calibrated timestamp instead of reversing it.
++   * Keep ordinary resample corrections and genuine reverse segments.
++   */
++  if (G_UNLIKELY (slaved &&
++          sink->priv->slave_method == GST_AUDIO_BASE_SINK_SLAVE_RESAMPLE &&
++          bsink->segment.rate >= 0.0 && align > 0 &&
++          (guint64) align >= render_stop - render_start)) {
++    GST_WARNING_OBJECT (sink,
++        "Resyncing forward audio: alignment %" G_GINT64_FORMAT
++        " would consume the buffer interval %" G_GUINT64_FORMAT,
++        align, render_stop - render_start);
++    align = 0;
++    sink->priv->discont_time = GST_CLOCK_TIME_NONE;
++  }
+   sink->priv->last_align = align;
+
+   /* apply alignment */

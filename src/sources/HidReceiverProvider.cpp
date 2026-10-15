@@ -24,6 +24,21 @@ using nearcast::presentation::ReceiverFence;
 using nearcast::presentation::RetentionAction;
 using nearcast::presentation::SessionKey;
 
+std::uint64_t monotonicNs()
+{
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+std::uint32_t adtsSampleRate(const nearcast::media::EncodedMediaBytes& bytes)
+{
+    // Diagnostic only: never override the descriptor or decoder configuration.
+    if (bytes.size() < 7 || bytes[0] != 0xff || (bytes[1] & 0xf6) != 0xf0) return 0;
+    constexpr std::uint32_t rates[] = {96000, 88200, 64000, 48000, 44100, 32000,
+        24000, 22050, 16000, 12000, 11025, 8000, 7350, 0, 0, 0};
+    return rates[(bytes[2] >> 2) & 0x0f];
+}
+
 const char* codecName(axent::MediaCodec codec)
 {
     switch (codec) {
@@ -118,6 +133,7 @@ struct HidReceiverProvider::Impl {
             axent::MediaFrame frame;
             std::size_t bytes = 0;
             std::shared_ptr<std::promise<bool>> completion;
+            std::uint64_t arrivalNs = 0;
         };
 
         axent::AxentHost& host;
@@ -219,6 +235,7 @@ struct HidReceiverProvider::Impl {
 
         void Enqueue(axent::MediaFrame frame)
         {
+            const auto arrivalNs = monotonicNs();
             const auto bytes = frame.payload.size();
             std::lock_guard<std::mutex> lock(mutex);
             if (stopping || bytes > options.maxPendingBytes) return;
@@ -235,7 +252,7 @@ struct HidReceiverProvider::Impl {
                 pending.erase(frameItem);
             }
             pending.push_back(Item{
-                ItemKind::Frame, {}, std::move(frame), bytes, {}});
+                ItemKind::Frame, {}, std::move(frame), bytes, {}, arrivalNs});
             ++pendingFrames;
             pendingBytes += bytes;
             wake.notify_one();
@@ -305,12 +322,34 @@ struct HidReceiverProvider::Impl {
                     }
                     quiesced = false;
                 }
-                runtime->Submit(
+                const auto dispatchNs = monotonicNs();
+                const auto queueAgeMs = (dispatchNs - item.arrivalNs) / 1'000'000;
+                HidReceiverFrameTiming timing;
+                const auto status = runtime->Submit(
                     session, fence, payload->kind, payload->stream,
-                    static_cast<std::uint64_t>(
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now().time_since_epoch()).count()),
-                    0);
+                    item.arrivalNs, queueAgeMs,
+                    options.observeFrameTiming ? &timing.submission : nullptr);
+                if (options.observeFrameTiming) {
+                    timing.kind = payload->kind;
+                    timing.sessionId = session.id;
+                    timing.trackGeneration = payload->stream.key.generation;
+                    timing.sequence = payload->stream.seqId;
+                    timing.sourceTimestampUs = payload->stream.sourceTimestampUs;
+                    timing.arrivalNs = item.arrivalNs;
+                    timing.dispatchNs = dispatchNs;
+                    timing.queueAgeMs = queueAgeMs;
+                    timing.submitDurationNs = monotonicNs() - dispatchNs;
+                    timing.status = status;
+                    if (payload->kind == EncodedMediaKind::Audio) {
+                        timing.descriptorSampleRate = descriptor->sampleRate;
+                        timing.adtsSampleRate = adtsSampleRate(payload->stream.data);
+                    }
+                    try {
+                        options.observeFrameTiming(timing);
+                    } catch (...) {
+                        // A diagnostic sink cannot terminate media delivery.
+                    }
+                }
             }
         }
 

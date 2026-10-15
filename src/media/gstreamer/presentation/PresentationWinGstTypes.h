@@ -134,6 +134,9 @@ struct VideoPipelineConfig
     std::uint32_t syntheticHeight = 64;
     std::size_t ingressBufferCapacity = 4;
     std::size_t ingressByteCapacity = 8U * 1024U * 1024U;
+    // The output canvas is independent of source/decoder dimensions.
+    std::uint32_t presentationWidth = 1280;
+    std::uint32_t presentationHeight = 720;
 };
 
 struct AudioPipelineConfig
@@ -141,6 +144,7 @@ struct AudioPipelineConfig
     PresentationOutputMode outputMode = PresentationOutputMode::Product;
     std::size_t ingressBufferCapacity = 16;
     std::size_t ingressByteCapacity = 2U * 1024U * 1024U;
+    bool diagnosticsEnabled = false;
 };
 
 struct PresentationBranchHandle
@@ -189,6 +193,32 @@ struct BranchCommandResult
     std::string detail;
 };
 
+struct MediaStageProgress
+{
+    std::uint64_t buffers = 0;
+    std::uint64_t gapBuffers = 0;
+    std::uint64_t lastPtsNs = ~std::uint64_t{0};
+    std::uint64_t lastHostNs = 0;
+};
+
+struct AudioOutputDiagnostics
+{
+    bool statsValid = false;
+    std::uint64_t sampledHostNs = 0;
+    std::uint64_t rendered = 0;
+    std::uint64_t dropped = 0;
+    bool deviceClockValid = false;
+    std::uint64_t deviceInternalNs = 0;
+    std::uint64_t deviceAdjustedNs = 0;
+    std::uint64_t calibrationInternalNs = 0;
+    std::uint64_t calibrationExternalNs = 0;
+    std::uint64_t calibrationNumerator = 0;
+    std::uint64_t calibrationDenominator = 0;
+    std::uint64_t samplesDone = 0;
+    bool ringBufferValid = false;
+    std::uint64_t delaySamples = 0;
+};
+
 struct BranchSnapshot
 {
     BranchLifecycleState state = BranchLifecycleState::Detached;
@@ -202,6 +232,13 @@ struct BranchSnapshot
     std::optional<nearcast::presentation::SlotGeometry> geometry;
     std::uint64_t lastServiceSequence = 0;
     std::uint64_t maximumEligibleServiceGap = 0;
+    bool diagnosticsEnabled = false;
+    MediaStageProgress decoded;
+    MediaStageProgress branchPcm;
+    // Negotiated compositor-input display ratio (including PAR); zero is unavailable.
+    double videoDisplayAspectRatio = 0.0;
+    // Decoder/first raw-source output, before a converter can resize/pad it.
+    double decodedVideoDisplayAspectRatio = 0.0;
 };
 
 struct VideoBranchLayout
@@ -237,6 +274,10 @@ struct ProductPipelineSnapshot
     bool wholePipelineEosEmitted = false;
     FailureScope lastFailureScope = FailureScope::None;
     std::uint64_t graphThreadToken = 0;
+    bool diagnosticsEnabled = false;
+    MediaStageProgress mixed;
+    MediaStageProgress sinkInput;
+    AudioOutputDiagnostics audioOutput;
 };
 
 struct PipelineRebuildResult

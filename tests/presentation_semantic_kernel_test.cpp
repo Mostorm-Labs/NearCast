@@ -294,6 +294,23 @@ void testCenteredGridLayout()
             "layout must fail closed above the software hard limit");
 }
 
+void testFixedTwoViewLayout()
+{
+    const SurfaceExtent canvas{1000, 600};
+    const auto equal = GridLayoutEngine::Layout({8, 3}, canvas);
+    require(equal && *equal == std::vector<SlotGeometry>{{8, 0, 0, 500, 600}, {3, 500, 0, 500, 600}},
+            "two presented slots must split the full canvas into equal halves");
+    const auto reversed = GridLayoutEngine::Layout({3, 8}, canvas);
+    require(reversed && *reversed == std::vector<SlotGeometry>{{3, 0, 0, 500, 600}, {8, 500, 0, 500, 600}},
+            "fixed equal halves must preserve caller slot order, not historical slot IDs");
+    const auto one = GridLayoutEngine::Layout({3}, canvas);
+    require(one && *one == std::vector<SlotGeometry>{{3, 0, 0, 1000, 600}},
+            "a single view must use the full canvas regardless of slot identity");
+    const auto portraitCanvas = GridLayoutEngine::Layout({8, 3}, {600, 1000});
+    require(portraitCanvas && *portraitCanvas == std::vector<SlotGeometry>{{8, 0, 0, 300, 1000}, {3, 300, 0, 300, 1000}},
+            "portrait canvases must also use fixed equal-width regions");
+}
+
 void seedVictim(PresentationSlotManager& slots, const SessionKey& victim)
 {
     const auto reservation = slots.ReserveFree(victim);
@@ -483,6 +500,7 @@ int main()
     testScopedFenceAcceptance();
     testAdmissionSlotsAndCommittedFifo();
     testCenteredGridLayout();
+    testFixedTwoViewLayout();
     testCutoverTransactionSafety();
     testSingleFocusAudioPolicy();
     testEvidenceBoundedCapability();

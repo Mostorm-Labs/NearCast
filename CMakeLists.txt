@@ -1556,6 +1556,27 @@ add_test(NAME MediaCoreRecoveryTest COMMAND MediaCoreRecoveryTest)
 set_tests_properties(MediaCoreRecoveryTest PROPERTIES TIMEOUT 15)
 
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_executable(AirPlayProtocolProbe tools/airplay_protocol_probe.cpp)
+    target_link_libraries(AirPlayProtocolProbe PRIVATE nearcast_airplay_protocol_service)
+    add_test(NAME AirPlayProtocolProbeHelp COMMAND AirPlayProtocolProbe --help)
+    add_test(NAME AirPlayProtocolProbeRejectImplicitLaunch COMMAND AirPlayProtocolProbe)
+    add_test(NAME AirPlayProtocolProbeRejectBadCapacity COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --capacity 2)
+    add_test(NAME AirPlayProtocolProbeRejectUnboundedDuration COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --seconds 601)
+    set_tests_properties(AirPlayProtocolProbeRejectImplicitLaunch AirPlayProtocolProbeRejectBadCapacity
+        AirPlayProtocolProbeRejectUnboundedDuration PROPERTIES WILL_FAIL TRUE)
+    set_tests_properties(AirPlayProtocolProbeHelp AirPlayProtocolProbeRejectImplicitLaunch
+        AirPlayProtocolProbeRejectBadCapacity AirPlayProtocolProbeRejectUnboundedDuration PROPERTIES TIMEOUT 10
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+
+    add_executable(AirPlayProtocolServiceTest tests/airplay_protocol_service_test.cpp)
+    target_compile_features(AirPlayProtocolServiceTest PRIVATE cxx_std_17)
+    target_link_libraries(AirPlayProtocolServiceTest PRIVATE nearcast_airplay_protocol_service)
+    add_test(NAME AirPlayProtocolServiceTest COMMAND AirPlayProtocolServiceTest)
+    set_tests_properties(AirPlayProtocolServiceTest PROPERTIES TIMEOUT 60
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+
     add_executable(UxPlayHttpdTeardownTest tests/uxplay_httpd_teardown_test.cpp)
     target_compile_features(UxPlayHttpdTeardownTest PRIVATE cxx_std_17)
     target_link_libraries(UxPlayHttpdTeardownTest PRIVATE nearcast_uxplay_airplay)

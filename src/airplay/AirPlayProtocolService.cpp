@@ -1,0 +1,222 @@
+#include "airplay/AirPlayProtocolService.h"
+extern "C" {
+#include "raop.h"
+}
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <mutex>
+#include <set>
+
+namespace nearcast::airplay {
+struct AirPlayProtocolService::Impl {
+    explicit Impl(ProtocolObserver& sink) : observer(sink) {}
+    struct Context {
+        Impl& owner;
+        mutable std::mutex mutex;
+        bool active{};
+        uint64_t generation{};
+        ProtocolSnapshot snapshot;
+        explicit Context(Impl& o) : owner(o) {}
+    };
+    ProtocolObserver& observer;
+    raop_t* core{};
+    dnssd_t* discovery{};
+    unsigned short listenPort{};
+    std::atomic<uint64_t> nextId{1}; // Not reset on service restart: stale queued handles cannot alias.
+    std::atomic<bool> registrationFailed{false};
+    mutable std::mutex contextsMutex;
+    std::set<Context*> contexts;
+    static Context& context(void* cls) { return *static_cast<Context*>(cls); }
+    static std::string claim(const char* text) {
+        if (!text) return {};
+        size_t n = 0; while (text[n] && n < 1024) ++n;
+        return std::string(text, n);
+    }
+    static int begin(void* cls, const raop_session_info_t* info) noexcept {
+        auto& c = context(cls);
+        try {
+            if (!info || !info->peer_verified) return -1;
+            ProtocolSnapshot fresh;
+            fresh.session.id = c.owner.nextId.fetch_add(1);
+            fresh.session.generation = ++c.generation;
+            std::copy_n(info->peer_public_key, 32, fresh.session.verifiedPeerKey.begin());
+            fresh.session.claimedDeviceId = claim(info->device_id);
+            fresh.session.claimedModel = claim(info->model);
+            fresh.session.claimedName = claim(info->name);
+            fresh.session.passwordAuthenticated = info->password_authenticated;
+            if (!c.owner.observer.admit(fresh.session)) return -1;
+            // Move publishes without allocation after external reservation.
+            std::lock_guard<std::mutex> lock(c.mutex);
+            c.snapshot = std::move(fresh); c.active = true; return 0;
+        } catch (...) { return -1; }
+    }
+    static void end(void* cls) noexcept {
+        auto& c = context(cls);
+        // Native end follows all worker joins. No callback can still use this snapshot.
+        { std::lock_guard<std::mutex> lock(c.mutex); c.active = false; }
+        c.owner.observer.closed(c.snapshot.session);
+    }
+    static void audio(void* cls, raop_ntp_t*, audio_decode_struct* data) noexcept {
+        auto& c = context(cls); if (!data || data->data_len < 0) return;
+        ProtocolMediaUnit unit;
+        ProtocolAudioFormat format;
+        {
+            std::lock_guard<std::mutex> lock(c.mutex); if (!c.active) return;
+            auto& s = c.snapshot; ++s.audioUnits; s.audioBytes += data->data_len;
+            s.lastAudioLocalNs = data->ntp_time_local; s.lastAudioRemoteNs = data->ntp_time_remote;
+            s.audioTimeValid = data->ntp_time_local != 0 && data->ntp_diagnostics.update_count != 0;
+            unit = {data->data, static_cast<size_t>(data->data_len), data->ntp_time_local,
+                    data->ntp_time_remote, s.audioTimeValid, data->rtp_time, data->seqnum};
+            format = s.audio;
+        }
+        c.owner.observer.onAudio(c.snapshot.session, format, unit);
+    }
+    static void video(void* cls, raop_ntp_t* ntp, video_decode_struct* data) noexcept {
+        auto& c = context(cls); if (!data || data->data_len < 0) return;
+        raop_ntp_diagnostics_t timing{}; raop_ntp_get_diagnostics(ntp, &timing);
+        ProtocolMediaUnit unit;
+        ProtocolVideoFormat format;
+        {
+            std::lock_guard<std::mutex> lock(c.mutex); if (!c.active) return;
+            auto& s = c.snapshot; ++s.videoUnits; s.videoBytes += data->data_len;
+            s.lastVideoLocalNs = data->ntp_time_local; s.lastVideoRemoteNs = data->ntp_time_remote;
+            s.videoTimeValid = data->ntp_time_local != 0 && timing.update_count != 0;
+            unit = {data->data, static_cast<size_t>(data->data_len), data->ntp_time_local,
+                    data->ntp_time_remote, s.videoTimeValid, 0, 0};
+            format = s.video;
+        }
+        c.owner.observer.onVideo(c.snapshot.session, format, unit);
+    }
+    static void audioFormat(void* cls, unsigned char* ct, unsigned short* spf, bool* screen, bool* media, uint64_t* format) noexcept {
+        auto& c = context(cls); ProtocolAudioFormat value{*ct, *spf, *format, 44100, *screen, *media};
+        { std::lock_guard<std::mutex> lock(c.mutex); if (!c.active) return; c.snapshot.audio = value; }
+        c.owner.observer.audioFormat(c.snapshot.session, value);
+    }
+    static int codec(void* cls, video_codec_t codec) noexcept {
+        auto& c = context(cls);
+        if (codec != VIDEO_CODEC_H264 && codec != VIDEO_CODEC_H265) return -1;
+        ProtocolVideoFormat value;
+        { std::lock_guard<std::mutex> lock(c.mutex); if (!c.active) return -1;
+          c.snapshot.video.codec = codec == VIDEO_CODEC_H264 ? ProtocolVideoFormat::Codec::H264 : ProtocolVideoFormat::Codec::H265;
+          value = c.snapshot.video; }
+        c.owner.observer.videoFormat(c.snapshot.session, value); return 0;
+    }
+    static void size(void* cls, float* sw, float* sh, float* w, float* h) noexcept {
+        auto& c = context(cls); ProtocolVideoFormat value;
+        { std::lock_guard<std::mutex> lock(c.mutex); if (!c.active) return;
+          auto& v = c.snapshot.video;
+          v.sourceWidth = std::isfinite(*sw) ? *sw : 0; v.sourceHeight = std::isfinite(*sh) ? *sh : 0;
+          v.displayWidth = std::isfinite(*w) ? *w : 0; v.displayHeight = std::isfinite(*h) ? *h : 0;
+          v.sizeValid = std::isfinite(*sw) && std::isfinite(*sh) && std::isfinite(*w) && std::isfinite(*h) &&
+                        *sw > 0 && *sh > 0 && *w > 0 && *h > 0; value = v; }
+        c.owner.observer.videoFormat(c.snapshot.session, value);
+    }
+    static void discontinuity(void* cls, const char* kind, int reason) noexcept {
+        auto& c = context(cls);
+        { std::lock_guard<std::mutex> lock(c.mutex); if (!c.active) return;
+          if (reason) ++c.snapshot.resets; else ++c.snapshot.flushes; }
+        c.owner.observer.discontinuity(c.snapshot.session, kind, reason);
+    }
+    static void audioFlush(void* c) noexcept { discontinuity(c, "audio-flush", 0); }
+    static void videoFlush(void* c) noexcept { discontinuity(c, "video-flush", 0); }
+    static void reset(void* c, int reason) noexcept { discontinuity(c, "protocol-reset", reason); }
+    static void videoReset(void* c) noexcept { discontinuity(c, "video-reset", 0); }
+    static void pause(void* c) noexcept { discontinuity(c, "video-pause", 0); }
+    static void resume(void* c) noexcept { discontinuity(c, "video-resume", 0); }
+    static void feedback(void*) noexcept {}
+    static void volume(void*, float) noexcept {} // No output owner in this service.
+    static int create(void* cls, raop_callbacks_t* output) noexcept {
+        auto& owner = *static_cast<Impl*>(cls);
+        try {
+            auto c = std::make_unique<Context>(owner);
+            { std::lock_guard<std::mutex> lock(owner.contextsMutex); owner.contexts.insert(c.get()); }
+            output->cls = c.release(); output->audio_process = audio; output->video_process = video;
+            output->session_begin = begin; output->session_end = end; output->audio_get_format = audioFormat;
+            output->video_set_codec = codec; output->video_report_size = size; output->conn_feedback = feedback;
+            output->audio_flush = audioFlush; output->video_flush = videoFlush; output->conn_reset = reset;
+            output->video_reset = videoReset; output->video_pause = pause; output->video_resume = resume;
+            output->audio_set_volume = volume;
+            return 0;
+        } catch (...) { return -1; }
+    }
+    static void release(void* cls, const raop_callbacks_t* table) noexcept {
+        auto& owner = *static_cast<Impl*>(cls); auto* c = static_cast<Context*>(table->cls);
+        { std::lock_guard<std::mutex> lock(owner.contextsMutex); owner.contexts.erase(c); }
+        delete c;
+    }
+    static void log(void* cls, int level, const char* text) noexcept {
+        static_cast<Impl*>(cls)->observer.diagnostic(level, text);
+    }
+    static void registration(void* cls, const char*, int error, const char* name, unsigned short) noexcept {
+        auto& owner = *static_cast<Impl*>(cls);
+        if (error) owner.registrationFailed.store(true);
+        owner.observer.diagnostic(error ? 3 : 6, error ? "DNS-SD registration failed" : name);
+    }
+};
+AirPlayProtocolService::AirPlayProtocolService(ProtocolObserver& o) : impl_(std::make_unique<Impl>(o)) {}
+AirPlayProtocolService::~AirPlayProtocolService() { stop(); }
+unsigned AirPlayProtocolService::transportBudget(unsigned n) noexcept {
+    return n == 1 || n == 4 || n == 9 || n == 16 ? 3 * n + 4 : 0;
+}
+bool AirPlayProtocolService::start(const Config& config, std::string& error) {
+    if (impl_->core) { error = "service is already started"; return false; }
+    const auto budget = transportBudget(config.capacityPreset);
+    if (!budget || config.name.empty() || config.name.size() > 63) { error = "invalid capacity preset/name"; return false; }
+    if (config.advertise && config.keyFile.empty()) { error = "advertised service requires a private-key file path"; return false; }
+    unsigned mac[6]{}; char trailing{};
+    if (std::sscanf(config.receiverDeviceId.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x%c",
+                    &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5], &trailing) != 6) {
+        error = "receiver identity must be six hex octets"; return false;
+    }
+    raop_callbacks_t base{}; base.audio_process = Impl::audio; base.video_process = Impl::video;
+    impl_->registrationFailed.store(false);
+    impl_->core = raop_init(&base);
+    if (!impl_->core) { error = "RAOP initialization failed"; return false; }
+    raop_set_log_level(impl_->core, 3); raop_set_log_callback(impl_->core, Impl::log, impl_.get());
+    raop_callback_factory_t factory{impl_.get(), Impl::create, Impl::release};
+    if (raop_set_callback_factory(impl_->core, &factory) || raop_enable_session_service(impl_->core, budget) ||
+        raop_init2(impl_->core, 0, config.receiverDeviceId.c_str(), config.keyFile.c_str())) {
+        error = "RAOP session configuration failed"; stop(); return false;
+    }
+    impl_->listenPort = config.port;
+    if (raop_start_httpd(impl_->core, &impl_->listenPort) <= 0) { error = "RAOP listener failed"; stop(); return false; }
+    if (config.advertise) {
+        char bytes[6]; for (int i = 0; i < 6; ++i) bytes[i] = static_cast<char>(mac[i]);
+        int code{};
+        impl_->discovery = dnssd_init(config.name.c_str(), static_cast<int>(config.name.size()), bytes, 6, &code, 0);
+        if (!impl_->discovery || code) { error = "DNS-SD initialization failed: " + std::to_string(code); stop(); return false; }
+        dnssd_set_registration_callback(impl_->discovery, Impl::registration, impl_.get());
+        // Mirror/audio + completed legacy pair-verify; no HLS, buffered audio or PTP claims.
+        dnssd_set_airplay_features(impl_->discovery, 0, 0); dnssd_set_airplay_features(impl_->discovery, 4, 0);
+        dnssd_set_airplay_features(impl_->discovery, 27, 1); dnssd_set_airplay_features(impl_->discovery, 42, 0);
+        raop_set_dnssd(impl_->core, impl_->discovery);
+        if (dnssd_register_raop(impl_->discovery, impl_->listenPort) || dnssd_register_airplay(impl_->discovery, impl_->listenPort)) {
+            error = "DNS-SD registration request failed"; stop(); return false;
+        }
+    }
+    error.clear(); return true;
+}
+void AirPlayProtocolService::stop() noexcept {
+    // /info borrows DNS-SD metadata. Join HTTP before unregister frees that
+    // metadata; keep the receiver public-key string alive until unregister.
+    if (impl_->core) raop_stop_httpd(impl_->core);
+    if (impl_->discovery) { dnssd_unregister_airplay(impl_->discovery); dnssd_unregister_raop(impl_->discovery); }
+    if (impl_->core) { raop_destroy(impl_->core); impl_->core = nullptr; }
+    if (impl_->discovery) { dnssd_destroy(impl_->discovery); impl_->discovery = nullptr; }
+    impl_->listenPort = 0;
+}
+unsigned short AirPlayProtocolService::port() const noexcept { return impl_->listenPort; }
+bool AirPlayProtocolService::running() const noexcept {
+    return impl_->core && !impl_->registrationFailed.load() && raop_is_running(impl_->core);
+}
+std::vector<ProtocolSnapshot> AirPlayProtocolService::snapshots() const {
+    std::vector<ProtocolSnapshot> result;
+    std::lock_guard<std::mutex> listLock(impl_->contextsMutex);
+    for (auto* c : impl_->contexts) {
+        std::lock_guard<std::mutex> lock(c->mutex); if (c->active) result.push_back(c->snapshot);
+    }
+    return result;
+}
+}

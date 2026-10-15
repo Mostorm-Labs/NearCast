@@ -1,0 +1,135 @@
+# AirPlay same-name protocol verifier (AP-U00 C2)
+
+This is an **opt-in, metadata-only engineering service**, not Unified AirPlay
+presentation and not a product default. Existing NearCast Host/CLI integration
+does not instantiate it. Current live HID/Unified receiver is left unchanged.
+
+## Implemented flow and ownership
+
+```text
+one receiver identity / one name (RAOP + AirPlay DNS-SD registrations)
+  -> bounded HTTP transport candidates (3*N+4, N=1/4/9/16)
+  -> per-transport pairing/FairPlay/PIN/Digest state
+  -> completed pair-verify -> verified peer public key
+  -> validated initial SETUP -> external session_begin reservation
+  -> opaque service session ID + generation
+  -> this connection's NTP / audio RTP / mirror TCP workers
+  -> borrowed, session-aware encoded media + recovered timestamps / format
+  -> external observer (probe counts only; no renderer or audio sink)
+```
+
+Transport candidates are not authenticated senders or media slots. Declared
+`deviceID`, model and name are **untrusted claims**, even after pair verification.
+Pair-verify proves possession of a signing key, not a trusted-user ACL; product
+authorization must still be enforced by the future admission owner. Distinct
+verified peers with identical claims do not alias. Admission receives a proposed
+opaque ID/generation for reservation; only acceptance publishes a logical media
+session. Refused proposal IDs are discarded and never carry media. Generations
+advance on new initial SETUP attempts after complete teardown. IDs do not reset
+on service stop/start. Socket/IP is never exposed as session ID.
+
+The protocol library's new mode is explicitly enabled before `raop_init2` and
+requires the per-transport factory and begin/end callbacks. Without enablement,
+Legacy retains its single-client/nohold policy and renderer ownership. The
+concurrent mode does not let HLS/HTTP `/stop` affect another sender: those
+non-CSeq requests receive 501. An unadvertised test service returns 503 for
+`/info` instead of dereferencing missing discovery metadata.
+
+Initial SETUP validates pair verification, key lengths, FairPlay prerequisites
+and timing configuration before reserving a session. An active session rejects
+repeated crypto SETUP or reauthentication with 409 rather than overwriting its
+children. Refusal reserves no media workers. Full teardown/disconnect joins
+that connection's children, flushes and closes exactly once before callback
+scope release. Partial track teardown and FLUSH do not close another session.
+Stop joins HTTP before DNS-SD unregister frees metadata borrowed by `/info`.
+Lifecycle calls require one serialized external owner and cannot run inside a
+callback. Worker callbacks must be bounded/nonblocking/noexcept.
+
+The observer owns logical admission. `capacityPreset` derives a **transport
+budget only**, not a second independent product limit. The headless probe's
+observer accepts at most N and **rejects new when full**. This is deliberately
+not the product's shared HID/AirPlay FIFO policy. Integration with that shared
+admission owner remains AP-U01/AP-U03 work, and must use the same product preset.
+
+## Media contract and limits
+
+- Audio: original negotiated compression type `ct`, samples/frame, 64-bit
+  `audioFormat`, screen/media flags; UxPlay currently uses 44.1 kHz. Do not
+  label every packet ADTS. Codec-specific decoder config still needs the
+  future adapter's verified support matrix.
+- Video: decrypted Annex-B units (may include SPS/PPS), H264/H265 codec
+  notifications and reported source/display dimensions. The probe advertises
+  H264, not H265. Width/height are not detected active/crop rectangles. PAR,
+  crop, explicit keyframe and duration remain unavailable at this seam.
+- Source remote NTP and protocol-recovered local NTP are preserved in ns;
+  validity requires actual NTP observations. No product clock mapping,
+  timestamp rebase, HID PLL, decoding or sample-rate conversion occurs here.
+- Buffers are borrowed until callback return. Consumers must copy/transfer
+  within their bounded ingress and reject closed IDs/generations. Snapshot
+  counters are diagnostic observations, not an atomic cross-module transaction.
+- Probe event queue is bounded at 64 entries, diagnostic text at 255 bytes;
+  overflow is explicit. Worker callbacks do no console/file writes. Samples
+  carry decimal-string 64-bit identities/times/formats to avoid JS rounding.
+- This is trusted-LAN diagnostics, **not hostile-network qualification**.
+  Existing parser/resource-hardening limits, partial native `void` startup
+  APIs, optional PIN/SRP interoperability and full DNS-SD failure-path ownership
+  are not all qualified by these tests. In particular the existing DNS-SD
+  library frees name/address on final successful unregister, but retains that
+  allocation if registration never succeeds; this one-shot probe exits on
+  startup failure (OS reclaims it). A reusable product discovery owner needs
+  its own failure-path cleanup regression before final integration.
+
+## Automated verification
+
+`AirPlayProtocolServiceTest` uses real sockets and real Ed25519/X25519
+pair-verify, not mocked authentication. It interleaves fixed-password challenges,
+malformed/replayed Digest and random-PIN retry rotation, and preserves Legacy
+second-client rejection. It sends a synthetic FairPlay envelope plus encrypted
+UDP audio and TCP mirror packets using distinct keys, checks exact decrypted
+audio bytes, video Annex-B identity, separate recovered clock values, negotiated
+format/size, A teardown/B progress and new session generations. It exercises
+real N+1 logical admission for N=1/4/9/16, disconnect/retry, occupied listener
+rollback, partial core destruction and service restart.
+
+The synthetic elementary payloads test protocol decryption/routing, **not codec
+decode quality or Apple-device interoperability**. Automated tests do not
+register Bonjour. Four probe argument/help tests never start discovery and
+reject implicit/unbounded launches. Native-worker and existing product tests
+remain required. Evidence: `artifacts/airplay-session-service-20261016`.
+
+## Manual iPhone + iPad test (pending, not auto-launched)
+
+Build `AirPlayProtocolProbe` in Release with AirPlay enabled. Ensure its
+libplist/OpenSSL and DNS-SD DLL directories are on PATH, using the configured
+prebuilt dependencies. Use a **new test name and a private-key file under a
+new evidence directory**; never reuse the live receiver's name, key or port.
+The key file is receiver-private state and must not be published as evidence.
+Empty key paths are accepted only for deterministic, non-advertised tests.
+
+Example, after explicit operator coordination:
+
+```powershell
+& .\build\Release\AirPlayProtocolProbe.exe --run `
+  --name 'NearCast AirPlay Protocol Test' --key-file '<new-private-path>\receiver.pem' `
+  --capacity 4 --seconds 600 > '<evidence>\trace.jsonl' 2> '<evidence>\stderr.txt'
+```
+
+1. Connect iPhone A and iPad B to that **same name**, not two names. There is no
+   playback window or receiver sound in this probe; use session-specific media
+   counters, valid recovered time and format records as technical evidence.
+2. Both independently play distinct moving/audio content. Check two verified
+   session IDs, both audio/video counters/times advancing and actual formats.
+3. Pause A about 10 s and resume; B must continue without a close/reset. Record
+   operator time. A's pause may legitimately stop its source packets.
+4. Disconnect A while B continues; A closes once, B identity/format/time/counters
+   continue. Reconnect A; its old generation must not return.
+5. Disconnect both, let bounded probe finish, preserve JSONL/stderr, source/binary
+   hashes and operator observations. Do not claim audible quality from counters.
+   The probe stops only its own service; it never restarts NearCast.
+
+DNS-SD announcement, actual Apple handshake/codec compatibility, independently
+recovered clocks and stream isolation all require this hardware run. Failure
+must be reported as observed, not bypassed by advertising multiple receiver
+names or by disabling verification. A count of two does not qualify 4/9/16
+physical media streams. AP-U00 remains hardware-pending; shared presentation,
+audio policy/decoder support and mixed HID+AirPlay testing remain later slices.

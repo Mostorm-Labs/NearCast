@@ -183,18 +183,36 @@ are under `artifacts/airplay-httpd-teardown-20261015/result.json`. No live app w
 restarted and no callback factory was enabled in the product. These lifetime
 regressions do not complete same-name multi-AirPlay, Unified media, or a Gate.
 
-## Remaining AP-U00 work
+## C2: explicit authenticated protocol service (local engineering)
+
+The next slice adds opt-in concurrent RAOP admission, per-connection Digest/PIN
+state and completed pair-verify identity at initial SETUP. The headless
+`AirPlayProtocolService` mints logical session IDs/generations and forwards
+borrowed encoded media with negotiated format and recovered ns timestamps,
+without the CLI/global renderer. A bounded metadata-only probe can advertise
+one receiver name. It is not enabled in the NearCast product Host/runtime.
+
+Real loopback crypto/SETUP/RTP/mirror regressions exercise independent media,
+A teardown/B progress, fresh generations, N=1/4/9/16 admission and rollback.
+Synthetic payloads do not prove Apple interop or codec decode. Product shared
+HID/AirPlay FIFO, private discovery-owner cleanup and Unified presentation are
+not claimed by the isolated probe. See
+[the service contract and hardware procedure](AIRPLAY_PROTOCOL_SERVICE.md).
+Fresh local/recursive evidence belongs to
+`artifacts/airplay-session-service-20261016/result.json`.
+
+## Remaining AP-U00 work (after C2)
 
 | Boundary | Current finding | Next required proof |
 | --- | --- | --- |
-| Logical sender identity | A TCP connection is not a sender or presentation session | Bind authenticated protocol identity/session generation; group control/media connections without relying on an IP or socket |
-| Concurrent admission | `-nohold` still replaces the old RAOP client; without it the core rejects a second RAOP client | Explicit service mode with bounded candidates and product-coordinated admission; preserve Legacy behavior |
-| Authentication | Pairing session and FairPlay object are per connection, but nonce/random password/failure count and PIN state still include service-global state | Independent challenges and authentication outcomes with shared product PIN policy; test one sender failing while the other continues |
-| Protocol clock | RTP/NTP objects are separate; `uxplay.cpp` still owns global offset/session clock state | Per-logical-session recovered media time with declared units and discontinuities, before the shared mapper |
-| Media format | Audio may be LPCM/ALAC/AAC-LC/AAC-ELD; video exposes source/display sizes | Capture negotiated config/codec data and actual dimensions; freeze the normalized adapter contract |
-| Embedded service | The existing wrapper still invokes the CLI main and native renderers | Explicit service lifecycle and owned media callbacks, mutually exclusive with Legacy output |
-| Acceptance | Only transport callback ownership is implemented here | Same-name two physical AirPlay senders with independent authenticated media and stop/flush recovery, then Unified output |
+| Logical sender identity | C2 exposes verified key plus opaque admitted ID/generation; claims stay untrusted | Validate physical Apple control/media connection patterns and adapter grouping without socket/IP identity |
+| Concurrent admission | C2 service bypasses Legacy single-client replacement/refusal, separates transport budget and external admission | Connect the shared product capacity/FIFO/privacy owner; probe reject-new is not that policy |
+| Authentication | Per-service state remains only in Legacy; C2 challenges, temporary PIN and failures are connection-scoped | Apple legacy pairing interoperability, full configured PIN/SRP/ACL matrix and product PIN policy |
+| Protocol clock | C2 forwards recovered per-session NTP ns without CLI/global rebasing | Actual two-device clock/pause/flush evidence, then shared mapper integration |
+| Media format | C2 preserves ct/spf/audioFormat and reported video size/codec | Capture real codec config/decoder matrix, actual dimensions/PAR/crop availability |
+| Embedded service | C2 headless lifecycle/media service is separate from product wrapper | Shared Host/provider enablement, DNS-SD failure-path cleanup qualification, mutually exclusive output owner |
+| Acceptance | Real synthetic authenticated loopback media is covered locally | One-name iPhone+iPad independent media and stop/flush recovery, then Unified output |
 
-Do not count C1 as completion of AP-U00, same-name multi-AirPlay, or AirPlay Shared
-presentation. The next implementation slice should address sender/admission and
-authentication isolation before enabling the new service in the product.
+Do not count C1/C2 as completion of AP-U00, physical same-name multi-AirPlay, or
+AirPlay Shared presentation. The next evidence step is coordinated two-device
+protocol capture; no test service was auto-launched in the live environment.

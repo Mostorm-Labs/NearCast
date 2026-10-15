@@ -126,6 +126,14 @@ add_library(nearcast_uxplay_renderers STATIC
     ${NEARCAST_UXPLAY_ROOT}/renderers/native_window.cpp
     ${NEARCAST_UXPLAY_ROOT}/renderers/shared_texture_bridge.cpp
 )
+
+# Explicit protocol service used by the isolated verifier. Product Host/runtime
+# still select the legacy integration until the Unified adapter slice lands.
+add_library(nearcast_airplay_protocol_service STATIC
+    ${CMAKE_CURRENT_LIST_DIR}/../src/airplay/AirPlayProtocolService.cpp)
+target_compile_features(nearcast_airplay_protocol_service PUBLIC cxx_std_17)
+target_include_directories(nearcast_airplay_protocol_service PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../src)
+target_link_libraries(nearcast_airplay_protocol_service PUBLIC nearcast_uxplay_airplay)
 target_link_libraries(nearcast_uxplay_renderers PUBLIC
     nearcast_uxplay_config
     nearcast_uxplay_airplay

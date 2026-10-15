@@ -1,0 +1,7 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C2", "profile":"LOCAL_ENGINEERING_ONLY",
+  "evidence_directory":"artifacts/airplay-session-service-20261016",
+  "required":["Real RTSP/auth RED and GREEN logs","Native media payload/time and session lifecycle regressions","Probe build/argument checks and service integration tests","Full local build/CTest/boundary/diff logs","Independent recursive exact candidate identities/build/CTest","result.json with SHA256 and limitations"],
+  "durable_boundary":"Local submodule and parent commits only",
+  "not_proven":["Physical iPhone/iPad interoperability","Unified AirPlay rendering/audio","Combined HID/AirPlay FIFO capacity","4/9/16 physical stream qualification","P34/Gate or release readiness"]
+}

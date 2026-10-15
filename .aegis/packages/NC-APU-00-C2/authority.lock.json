@@ -1,0 +1,7 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C2", "state":"CURRENT",
+  "repository":{"provider":"github","full_name":"Mostorm-Labs/NearCast"},
+  "sources":[{"path":"docs/implementation/AIRPLAY_UNIFIED_PRESENTATION_IMPLEMENTATION_PLAN.md","revision":"7f03a97fc3089f7d38070bfead7e63784644a2b6","sha256":"de5b7d02b07549ccac71e076c5d75938e08621e1a8841933b64f0ab01f45362f","trusted_sections":["5.1","5.2","6 AP-U00","7"]}],
+  "authorization":"User requested the next same-name dual-AirPlay protocol-verification step; no live receiver change or hardware result is authorized by implication.",
+  "frozen_statements":["Opt-in session service, one receiver identity; Legacy stays unconfigured.","Only a completed pair-verify authenticates a peer public key; claimed deviceID/name and transport scope are not authenticated identities.","Independent challenge/PIN/key/time/media state; bounded transports distinct from admitted logical sessions.","Product admission remains an external synchronous reservation callback. Probe rejects full capacity explicitly; it does not implement or claim product FIFO/shared HID admission.","Preserve protocol recovery timestamps and negotiated format; borrowed media lifetime ends at callback return. No global renderer or output sink.","No live restart, product enablement, remote push, release or Gate claim."]
+}

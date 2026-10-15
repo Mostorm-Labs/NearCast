@@ -1,0 +1,10 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C2",
+  "implementation":{"required_changes":["Opt-in concurrent authenticated RAOP media-session seam and per-connection authentication state","Session-aware embedded service without CLI/global renderer and a bounded metadata-only probe","Real protocol isolation/auth/media regressions plus Legacy preservation","Document protocol contract, limits and hardware steps"],"allowed_files":["third_party/uxplay/lib/raop.c","third_party/uxplay/lib/raop.h","third_party/uxplay/lib/raop_handlers.h","third_party/uxplay/lib/pairing.c","third_party/uxplay/lib/pairing.h","third_party/uxplay/lib/httpd.c","third_party/uxplay/lib/httpd.h","src/airplay/AirPlayProtocolService.h","src/airplay/AirPlayProtocolService.cpp","tools/airplay_protocol_probe.cpp","tests/airplay_protocol_service_test.cpp","tests/airplay_protocol_test_client.h","CMakeLists.txt","cmake/NearcastUxPlay.cmake","docs/implementation/AIRPLAY_PROTOCOL_SERVICE.md","docs/implementation/AIRPLAY_CALLBACK_SCOPE_PREFLIGHT.md",".aegis/packages/NC-APU-00-C2/*"],"forbidden_changes":["Product runtime/Host/provider enablement or default promotion","Shared mapper/mixer/renderer/media thresholds","AXTP/HID/Axent/cpp-runtime semantics","Live receiver restart or discovery probe auto-launch","Remote push or release"]},
+  "implementation_design_preflight_required":true,
+  "oracle_precondition":{"red_required":true,"expected_failure":"Second verified RAOP connection is rejected; shared Digest nonce invalidates A after B challenge","observation_seam":"Actual sockets/crypto/SETUP and media callbacks, not source grep or mock-only isolation"},
+  "tests":{"required":["S1","S2","S3","S4"]},
+  "terminal_success":{"all_of":["S1-S4 local engineering evidence","native child commit plus exact parent pin","hardware and Unified boundaries explicit"]},
+  "terminal_blockers":{"explicit_classes":["AUTHORITY_CONFLICT","MISSING_REQUIRED_INPUT","ENVIRONMENT_BLOCKER","FROZEN_VERIFICATION_FAILURE","NEW_HIGH_IMPACT_FAILURE_MODE"]},
+  "return_policy":{"continue_until_terminal_state":true,"no_gate_or_review_readiness_claim":true}
+}

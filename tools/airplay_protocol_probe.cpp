@@ -3,6 +3,8 @@
 #include <array>
 #include <chrono>
 #include <csignal>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <set>
@@ -36,6 +38,21 @@ struct Observer final : ProtocolObserver {
     std::array<Event, 64> events{};
     size_t eventCount{};
     uint64_t eventDrops{};
+    std::array<ProtocolPasswordChallenge, 52> passwords{};
+    uint64_t passwordVersion{};
+    void passwordRequired(const ProtocolPasswordChallenge& p) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto& slot : passwords) if (!slot.challengeId || slot.candidateId == p.candidateId) {
+            slot = p; ++passwordVersion; enqueue("password-required", nullptr, 0, nullptr); return;
+        }
+        ++eventDrops; // Never put secrets in diagnostic events, including overflow.
+    }
+    void passwordDismissed(uint64_t candidate, uint64_t challenge) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto& slot : passwords) if (slot.candidateId == candidate && slot.challengeId == challenge) {
+            slot = {}; ++passwordVersion; return;
+        }
+    }
     void enqueue(const char* kind, const ProtocolSession* s, int code, const char* text) noexcept {
         // Called with mutex held; bounded copy only. Never write a file/console on a protocol worker.
         if (eventCount == events.size()) { ++eventDrops; return; }
@@ -72,6 +89,38 @@ struct Observer final : ProtocolObserver {
         if (dropped) std::cout << "{\"event\":\"event-overflow\",\"totalDropped\":" << dropped << "}\n";
     }
 };
+class PrivatePasswordDisplay {
+    std::filesystem::path path;
+    uint64_t version = UINT64_MAX;
+    void clear() {
+        std::ofstream out(path, std::ios::trunc); out.exceptions(std::ios::badbit | std::ios::failbit);
+        out << "NearCast AirPlay protocol test - no password pending.\n";
+        out.flush();
+    }
+public:
+    explicit PrivatePasswordDisplay(const std::string& file) : path(file) {
+        if (path.empty()) return;
+        if (std::filesystem::exists(path)) throw std::runtime_error("password display must be a new private file");
+        clear(); // Fail before advertising if password display is unavailable.
+    }
+    ~PrivatePasswordDisplay() { if (!path.empty()) { try { clear(); } catch (...) {} } }
+    void update(Observer& observer) {
+        if (path.empty()) return;
+        std::array<ProtocolPasswordChallenge, 52> copy{}; uint64_t current;
+        { std::lock_guard<std::mutex> lock(observer.mutex);
+          current = observer.passwordVersion; if (current == version) return; copy = observer.passwords; }
+        std::ofstream out(path, std::ios::trunc); out.exceptions(std::ios::badbit | std::ios::failbit);
+        out << "PRIVATE - NearCast AirPlay random passwords (not diagnostic evidence)\n"
+               "Connect one sender at a time to associate its prompt with a candidate.\n";
+        bool any = false;
+        for (const auto& p : copy) if (p.challengeId) {
+            any = true; out << "Candidate " << p.candidateId << " / challenge " << p.challengeId << " : " << p.code.data() << '\n';
+        }
+        if (!any) out << "No password pending.\n";
+        out.flush(); // Propagate display write errors so the service fails closed.
+        version = current;
+    }
+};
 void sample(AirPlayProtocolService& service, Observer& observer, uint64_t elapsedMs) {
     auto rows = service.snapshots();
     observer.drain();
@@ -83,6 +132,9 @@ void sample(AirPlayProtocolService& service, Observer& observer, uint64_t elapse
         if (comma) std::cout << ','; comma = true;
         std::cout << "{\"id\":\"" << r.session.id << "\",\"generation\":\"" << r.session.generation
                   << "\",\"verifiedPeerKey\":" << quote(peerKey(r.session)) << ",\"claimedName\":" << quote(r.session.claimedName)
+                  << ",\"passwordAuthenticated\":" << (r.session.passwordAuthenticated ? "true" : "false")
+                  << ",\"authenticationCandidateId\":\"" << r.session.authenticationCandidateId
+                  << "\",\"passwordChallengeId\":\"" << r.session.passwordChallengeId << '"'
                   << ",\"claimedDeviceId\":" << quote(r.session.claimedDeviceId) << ",\"audioUnits\":\"" << r.audioUnits
                   << "\",\"videoUnits\":\"" << r.videoUnits << "\",\"audioBytes\":\"" << r.audioBytes
                   << "\",\"videoBytes\":\"" << r.videoBytes << "\",\"ct\":" << unsigned(r.audio.compressionType)
@@ -108,20 +160,30 @@ unsigned parseUnsigned(const std::string& value) {
 int main(int argc, char** argv) {
     try {
         AirPlayProtocolService::Config config; unsigned seconds = 600; bool run = false, nameSpecified = false;
+        std::string passwordFile;
         for (int i = 1; i < argc; ++i) {
             std::string option = argv[i];
             if (option == "--help") {
                 std::cout << "AirPlayProtocolProbe --run --name <unique receiver name> --key-file <private PEM path> "
-                             "[--capacity 1|4|9|16] [--seconds 1..600] [--port 0..65535] [--device-id XX:XX:XX:XX:XX:XX]\n"
+                             "[--capacity 1|4|9|16] [--seconds 1..600] [--port 0..65535] [--device-id XX:XX:XX:XX:XX:XX] "
+                             "[--airplay-password --password-file <new private local display path>]\n"
                              "One name, headless mirroring metadata only; no audio/video playback or recording. "
-                             "Probe rejects new logical sessions when full; not product FIFO. Never use the live receiver's name/key.\n";
+                             "Probe rejects new logical sessions when full; not product FIFO. Never use the live receiver's name/key.\n"
+                             "Bare --airplay-password requires a new random four-digit password for every casting connection; "
+                             "codes go only to --password-file, outside published evidence, in an operator-only directory. "
+                             "This probe does not accept a fixed password argument.\n";
                 return 0;
             }
             if (option == "--run") { run = true; continue; }
+            if (option == "--airplay-password") {
+                if (config.randomPassword) throw std::runtime_error("duplicate --airplay-password");
+                config.randomPassword = true; continue;
+            }
             if (i + 1 >= argc) throw std::runtime_error("missing argument value");
             const std::string value = argv[++i];
             if (option == "--name") { config.name = value; nameSpecified = true; }
             else if (option == "--key-file") config.keyFile = value;
+            else if (option == "--password-file") passwordFile = value;
             else if (option == "--capacity") config.capacityPreset = parseUnsigned(value);
             else if (option == "--seconds") seconds = parseUnsigned(value);
             else if (option == "--port") config.port = static_cast<unsigned short>(parseUnsigned(value));
@@ -131,7 +193,12 @@ int main(int argc, char** argv) {
         if (!run || !nameSpecified || config.name.empty() || config.keyFile.empty() || !seconds || seconds > 600 ||
             !AirPlayProtocolService::transportBudget(config.capacityPreset))
             throw std::runtime_error("explicit --run/--name/--key-file and valid capacity/duration required; see --help");
+        if (config.randomPassword != !passwordFile.empty())
+            throw std::runtime_error("--airplay-password requires --password-file, and vice versa");
+        if (!passwordFile.empty() && std::filesystem::absolute(passwordFile).lexically_normal() ==
+            std::filesystem::absolute(config.keyFile).lexically_normal()) throw std::runtime_error("password display must not overwrite receiver key");
         config.advertise = true;
+        PrivatePasswordDisplay display(passwordFile);
         Observer observer(config.capacityPreset); AirPlayProtocolService service(observer); std::string error;
         if (!service.start(config, error)) throw std::runtime_error(error);
         std::signal(SIGINT, signalStop); std::signal(SIGTERM, signalStop);
@@ -140,15 +207,18 @@ int main(int argc, char** argv) {
         std::cout << "{\"event\":\"started\",\"unixMs\":" << wallMs << ",\"name\":" << quote(config.name)
                   << ",\"port\":" << service.port() << ",\"capacity\":" << config.capacityPreset
                   << ",\"transportBudget\":" << AirPlayProtocolService::transportBudget(config.capacityPreset)
-                  << ",\"maxSeconds\":" << seconds << ",\"outputOwner\":\"metadata-only\"}\n";
+                  << ",\"maxSeconds\":" << seconds << ",\"randomPasswordPerCastingSession\":" << (config.randomPassword ? "true" : "false")
+                  << ",\"outputOwner\":\"metadata-only\"}\n";
         while (!interrupted) {
             if (!service.running()) throw std::runtime_error("protocol listener exited or discovery registration failed");
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
             sample(service, observer, static_cast<uint64_t>(elapsed));
+            display.update(observer);
             if (elapsed >= seconds * 1000) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
         service.stop();
+        display.update(observer);
         observer.drain();
         std::cout << "{\"event\":\"finished\",\"reason\":\"" << (interrupted ? "interrupted" : "time-limit")
                   << "\",\"admitted\":" << observer.admitted.load() << ",\"closed\":" << observer.ended.load()

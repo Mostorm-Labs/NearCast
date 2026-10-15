@@ -17,14 +17,18 @@ struct AirPlayProtocolService::Impl {
         mutable std::mutex mutex;
         bool active{};
         uint64_t generation{};
+        uint64_t candidateId{}, challengeId{}, authorizedChallengeId{};
+        std::array<char, 5> pendingCode{};
         ProtocolSnapshot snapshot;
-        explicit Context(Impl& o) : owner(o) {}
+        explicit Context(Impl& o) : owner(o), candidateId(o.nextCandidateId.fetch_add(1)) {}
     };
     ProtocolObserver& observer;
     raop_t* core{};
     dnssd_t* discovery{};
     unsigned short listenPort{};
     std::atomic<uint64_t> nextId{1}; // Not reset on service restart: stale queued handles cannot alias.
+    std::atomic<uint64_t> nextCandidateId{1}, nextChallengeId{1};
+    bool randomPassword{}; // Immutable while the native service owns any callbacks.
     std::atomic<bool> registrationFailed{false};
     mutable std::mutex contextsMutex;
     std::set<Context*> contexts;
@@ -33,6 +37,24 @@ struct AirPlayProtocolService::Impl {
         if (!text) return {};
         size_t n = 0; while (text[n] && n < 1024) ++n;
         return std::string(text, n);
+    }
+    static const char* password(void* cls, int* length) noexcept {
+        *length = context(cls).owner.randomPassword ? -1 : 0; return nullptr;
+    }
+    static void dismissPassword(Context& c) noexcept {
+        if (!c.challengeId) return;
+        c.owner.observer.passwordDismissed(c.candidateId, c.challengeId);
+        c.pendingCode.fill(0); c.challengeId = 0;
+    }
+    static void displayPassword(void* cls, char* code) noexcept {
+        auto& c = context(cls);
+        if (!code) return;
+        std::array<char, 5> value{};
+        for (size_t i = 0; i < 4; ++i) { if (code[i] < '0' || code[i] > '9') return; value[i] = code[i]; }
+        if (code[4] || (c.challengeId && c.pendingCode == value)) return; // Retry, not a new challenge.
+        dismissPassword(c);
+        c.pendingCode = value; c.challengeId = c.owner.nextChallengeId.fetch_add(1);
+        c.owner.observer.passwordRequired({c.candidateId, c.challengeId, value});
     }
     static int begin(void* cls, const raop_session_info_t* info) noexcept {
         auto& c = context(cls);
@@ -46,6 +68,11 @@ struct AirPlayProtocolService::Impl {
             fresh.session.claimedModel = claim(info->model);
             fresh.session.claimedName = claim(info->name);
             fresh.session.passwordAuthenticated = info->password_authenticated;
+            if (c.challengeId && info->password_authenticated) c.authorizedChallengeId = c.challengeId;
+            if (c.owner.randomPassword && (!info->password_authenticated || !c.authorizedChallengeId)) return -1;
+            fresh.session.authenticationCandidateId = c.candidateId;
+            fresh.session.passwordChallengeId = c.authorizedChallengeId;
+            dismissPassword(c); // Authentication succeeded, even if admission later refuses capacity.
             if (!c.owner.observer.admit(fresh.session)) return -1;
             // Move publishes without allocation after external reservation.
             std::lock_guard<std::mutex> lock(c.mutex);
@@ -54,6 +81,8 @@ struct AirPlayProtocolService::Impl {
     }
     static void end(void* cls) noexcept {
         auto& c = context(cls);
+        dismissPassword(c);
+        c.authorizedChallengeId = 0;
         // Native end follows all worker joins. No callback can still use this snapshot.
         { std::lock_guard<std::mutex> lock(c.mutex); c.active = false; }
         c.owner.observer.closed(c.snapshot.session);
@@ -138,11 +167,13 @@ struct AirPlayProtocolService::Impl {
             output->audio_flush = audioFlush; output->video_flush = videoFlush; output->conn_reset = reset;
             output->video_reset = videoReset; output->video_pause = pause; output->video_resume = resume;
             output->audio_set_volume = volume;
+            output->passwd = password; output->display_pin = displayPassword;
             return 0;
         } catch (...) { return -1; }
     }
     static void release(void* cls, const raop_callbacks_t* table) noexcept {
         auto& owner = *static_cast<Impl*>(cls); auto* c = static_cast<Context*>(table->cls);
+        dismissPassword(*c);
         { std::lock_guard<std::mutex> lock(owner.contextsMutex); owner.contexts.erase(c); }
         delete c;
     }
@@ -171,6 +202,7 @@ bool AirPlayProtocolService::start(const Config& config, std::string& error) {
         error = "receiver identity must be six hex octets"; return false;
     }
     raop_callbacks_t base{}; base.audio_process = Impl::audio; base.video_process = Impl::video;
+    impl_->randomPassword = config.randomPassword;
     impl_->registrationFailed.store(false);
     impl_->core = raop_init(&base);
     if (!impl_->core) { error = "RAOP initialization failed"; return false; }
@@ -185,7 +217,7 @@ bool AirPlayProtocolService::start(const Config& config, std::string& error) {
     if (config.advertise) {
         char bytes[6]; for (int i = 0; i < 6; ++i) bytes[i] = static_cast<char>(mac[i]);
         int code{};
-        impl_->discovery = dnssd_init(config.name.c_str(), static_cast<int>(config.name.size()), bytes, 6, &code, 0);
+        impl_->discovery = dnssd_init(config.name.c_str(), static_cast<int>(config.name.size()), bytes, 6, &code, config.randomPassword ? 2 : 0);
         if (!impl_->discovery || code) { error = "DNS-SD initialization failed: " + std::to_string(code); stop(); return false; }
         dnssd_set_registration_callback(impl_->discovery, Impl::registration, impl_.get());
         // Mirror/audio + completed legacy pair-verify; no HLS, buffered audio or PTP claims.

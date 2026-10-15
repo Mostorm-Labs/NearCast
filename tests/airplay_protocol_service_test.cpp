@@ -5,6 +5,7 @@
 #include <mutex>
 #include <map>
 #include <set>
+#include <filesystem>
 
 using namespace airplay_test;
 namespace {
@@ -247,6 +248,24 @@ void partialConstruction() {
     require(raop_enable_session_service(core, 7) != 0, "factory is mandatory before session mode");
     raop_destroy(core); // init2 can fail; its caller must still own a destroyable core.
 }
+void persistedReceiverIdentityMustStartAndReload() {
+    const auto directory = std::filesystem::temp_directory_path() / ("nearcast-airplay-key-test-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    require(std::filesystem::create_directory(directory), "fresh private test identity directory");
+    Observation observer; AirPlayProtocolService service(observer); AirPlayProtocolService::Config config;
+    config.keyFile = (directory / "receiver.pem").string(); std::string error;
+    require(service.start(config, error), "service starts with a real newly persisted receiver key");
+    Client a(service.port()); const auto first = a.request("POST", "/pair-setup", std::string(32, '\0'));
+    require(first.status == 200 && first.body.size() == 32 && std::filesystem::file_size(config.keyFile) > 0,
+            "real file-backed receiver identity is usable, not only in-memory fixtures");
+    a.socket.close(); service.stop();
+    require(service.start(config, error), "service reloads its persisted receiver key");
+    Client b(service.port()); const auto second = b.request("POST", "/pair-setup", std::string(32, '\0'));
+    require(second.status == 200 && second.body == first.body, "restart preserves the persisted receiver public identity");
+    b.socket.close(); service.stop();
+    require(std::filesystem::remove(config.keyFile) && std::filesystem::remove(directory), "remove only this fixture's generated private key/directory");
+    std::cout << "file-backed receiver identity starts and reloads with stable public key\n";
+}
 void legacyAdmission() {
     Harness h; Server s(h, false); Client a(s.port), b(s.port);
     require(a.request("OPTIONS", "*").status == 200, "Legacy first sender");
@@ -269,11 +288,99 @@ void randomPinIsolation() {
             "A outstanding PIN/nonce survives B retry rotation");
     std::cout << "random PIN retry/rotation and outstanding nonce isolation passed\n";
 }
+void randomPasswordMustNotSurviveFullTeardown() {
+    Harness h; h.randomPin = true; Server server(h, true); TimingPeer timing(5000);
+    Client a(server.port); a.timingPort = timing.port; a.verify(); a.fairplay();
+    auto first = a.setup("A"); require(first.status == 401, "initial random password required");
+    std::string code;
+    { std::lock_guard<std::mutex> lock(h.mutex); code = h.pins.at(1); }
+    const auto oldAuthorization = Client::digest(Client::nonce(first), code.c_str());
+    require(a.setup("A", oldAuthorization).status == 200, "initial random password authenticates media");
+    require(a.request("FLUSH", "/stream").status == 200, "flush preserves current casting session");
+    require(a.setup("duplicate").status == 409, "flush does not reopen or reauthenticate live media");
+    require(a.request("TEARDOWN", "/stream", binary(plist_new_dict())).status == 200, "end casting but keep control TCP");
+    auto second = a.setup("A-again");
+    require(second.status == 401, "full teardown must require a fresh random password on reused control TCP");
+    require(Client::nonce(second) != Client::nonce(first), "restarted casting has a fresh Digest challenge");
+    auto replay = a.setup("A-again", oldAuthorization);
+    require(replay.status == 401, "old casting authorization must not admit the new casting session");
+    { std::lock_guard<std::mutex> lock(h.mutex); code = h.pins.at(1); }
+    require(a.setup("A-again", Client::digest(Client::nonce(replay), code.c_str())).status == 200,
+            "fresh random password can authenticate restarted casting");
+    std::cout << "full teardown requires fresh random password, including same TCP reuse\n";
+}
+struct PasswordObservation : Observation {
+    std::vector<ProtocolPasswordChallenge> challenges;
+    std::map<uint64_t, ProtocolPasswordChallenge> pending;
+    void passwordRequired(const ProtocolPasswordChallenge& challenge) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex); challenges.push_back(challenge); pending[challenge.candidateId] = challenge;
+    }
+    void passwordDismissed(uint64_t candidate, uint64_t challenge) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = pending.find(candidate);
+        if (it != pending.end() && it->second.challengeId == challenge) pending.erase(it);
+    }
+    ProtocolPasswordChallenge last() {
+        std::lock_guard<std::mutex> lock(mutex); require(!challenges.empty(), "password delivered to private observer"); return challenges.back();
+    }
+    size_t pendingCount() { std::lock_guard<std::mutex> lock(mutex); return pending.size(); }
+};
+void serviceRandomPasswordIsScopedAndRenewed() {
+    PasswordObservation o; AirPlayProtocolService service(o); AirPlayProtocolService::Config cfg;
+    cfg.randomPassword = true; cfg.capacityPreset = 4; std::string error;
+    require(service.start(cfg, error), "random-password service starts");
+    TimingPeer timing(6000); Client a(service.port()), b(service.port());
+    a.timingPort = b.timingPort = timing.port; a.verify(); b.verify(); a.fairplay(); b.fairplay();
+    auto ca = a.setup("A"); require(ca.status == 401, "service requires random password before A admission");
+    const auto pa = o.last();
+    require(pa.candidateId && pa.challengeId && pa.code[4] == 0 &&
+            std::all_of(pa.code.begin(), pa.code.begin()+4, [](char c){return c >= '0' && c <= '9';}), "four random digits, no fallback/empty code");
+    auto cb = b.setup("B"); require(cb.status == 401, "B also requires independent password");
+    auto pb = o.last();
+    require(pa.candidateId != pb.candidateId && pa.challengeId != pb.challengeId && o.pendingCount() == 2,
+            "independent pending candidate challenges, not logical media sessions");
+    require(service.snapshots().empty(), "password candidates consume no logical media slots");
+    const auto wrongCode = std::string(pb.code.data()) == "0000" ? "0001" : "0000";
+    cb = b.setup("B", Client::digest(Client::nonce(cb), wrongCode));
+    require(cb.status == 401, "valid Digest with a wrong four-digit code cannot authenticate");
+    for (int i = 0; i < 7; ++i) { cb = b.setup("B", "Digest malformed"); require(cb.status == 401, "B wrong password cannot admit"); }
+    pb = o.last();
+    require(a.setup("A", Client::digest(Client::nonce(ca), pa.code.data())).status == 200, "B retries do not invalidate A code/nonce");
+    require(b.setup("B", Client::digest(Client::nonce(cb), pb.code.data())).status == 200, "B rotated code admits B only");
+    auto rows = service.snapshots(); require(rows.size() == 2 && o.pendingCount() == 0, "accepted passwords dismissed from display");
+    for (const auto& row : rows) {
+        const bool isA = row.session.verifiedPeerKey == a.publicKey;
+        require(row.session.passwordAuthenticated && row.session.authenticationCandidateId == (isA ? pa.candidateId : pb.candidateId) &&
+                row.session.passwordChallengeId == (isA ? pa.challengeId : pb.challengeId), "admission binds successful private challenge to verified session");
+    }
+    require(a.request("FLUSH", "/stream").status == 200 && o.pendingCount() == 0, "pause/flush does not rotate passwords");
+    require(a.request("TEARDOWN", "/stream", binary(plist_new_dict())).status == 200, "A complete casting teardown");
+    auto again = a.setup("A-again"); require(again.status == 401, "new casting on old control TCP requires new password");
+    auto pa2 = o.last();
+    require(pa2.candidateId == pa.candidateId && pa2.challengeId != pa.challengeId, "same candidate, distinct casting authentication challenge");
+    require(service.snapshots().size() == 1 && service.snapshots()[0].session.verifiedPeerKey == b.publicKey, "B stays authenticated during A reconnect");
+    auto old = a.setup("A-again", Client::digest(Client::nonce(ca), pa.code.data()));
+    require(old.status == 401, "old Digest cannot authorize new casting");
+    require(a.setup("A-again", Client::digest(Client::nonce(old), pa2.code.data())).status == 200, "new code works on same TCP");
+    Client c(service.port()); c.timingPort = timing.port; c.verify(); c.fairplay();
+    require(c.setup("C").status == 401, "fresh TCP requires its own random code");
+    require(o.last().candidateId != pa.candidateId && o.last().candidateId != pb.candidateId, "fresh transport gets a nonaliasing candidate handle");
+    c.socket.close(); waitFor([&]{return o.pendingCount() == 0;}, "disconnect dismisses unauthenticated password");
+    Client d(service.port()); d.timingPort = timing.port; d.verify(); d.fairplay();
+    auto cd = d.setup("D"); require(cd.status == 401, "capacity candidate authenticates before admission");
+    auto pd = o.last();
+    require(d.setup("D", Client::digest(Client::nonce(cd), pd.code.data())).status == 453, "correct password does not bypass capacity");
+    require(o.pendingCount() == 0, "successful authentication is dismissed even if capacity refuses");
+    require(b.request("TEARDOWN", "/stream", binary(plist_new_dict())).status == 200, "B frees a logical slot");
+    require(d.setup("D-retry").status == 200, "authenticated but never admitted candidate can retry after capacity frees");
+    service.stop(); require(o.pendingCount() == 0, "stop clears password display state");
+    std::cout << "service random passwords: challenge isolation, retry, same/new TCP reconnect and private dismissal passed\n";
+}
 }
 int main() {
     WSADATA sockets{};
     if (WSAStartup(MAKEWORD(2, 2), &sockets)) return 1;
     struct NetworkOwner { ~NetworkOwner() { WSACleanup(); } } networkOwner;
-    try { partialConstruction(); authenticationIsolation(); randomPinIsolation(); legacyAdmission(); mediaIsolationAndService(); capacityAndRollback(); return 0; }
+    try { partialConstruction(); persistedReceiverIdentityMustStartAndReload(); authenticationIsolation(); randomPinIsolation(); randomPasswordMustNotSurviveFullTeardown(); serviceRandomPasswordIsScopedAndRenewed(); legacyAdmission(); mediaIsolationAndService(); capacityAndRollback(); return 0; }
     catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }

@@ -1,0 +1,10 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C2P",
+  "trusted_basis":{"parent":"24b0ef8f018b22b276077147cf034999db8b255b","uxplay":"e8617450197b57ed6038ed5084ba5942aadd0460"},
+  "obligations":[
+    {"id":"P1","requirement":"Random password authentication is isolated and renewed on a new casting session.","oracle":"Real pair-verify/FairPlay/SETUP with two clients, interleaved retries, full teardown on the same TCP, replay of old Digest and fresh authentication.","acceptance":"Unauthenticated initial/restarted SETUP returns 401; correct new password admits, old authorization does not; B is unaffected. Legacy behavior is unchanged.","evidence_required":["behavioral RED","native and service regression logs"]},
+    {"id":"P2","requirement":"Service and probe expose an explicit protected test mode without leaking codes into metadata.","oracle":"Service password callbacks and authenticated snapshots; executable CLI rejection tests; source review of secret display vs metadata queues.","acceptance":"Candidate/challenge IDs link to admitted sessions, duplicate reannouncements do not create new challenges, missing display path fails before advertising, codes only go to private local display.","evidence_required":["service/CLI tests","documented operator contract"]},
+    {"id":"P3","requirement":"Keep existing product and dependency boundaries intact.","oracle":"Windows build/full CTest, boundary check, root/child diff check and exact independent recursive checkout validation.","acceptance":"Successful identified commands; disclose any intermittent existing regression rather than hide it; no live receiver restart.","evidence_required":["build/test/boundary logs","recursive identity and hashes","live process identity"]}
+  ],
+  "hardware_pending":["iPhone/iPad password prompts and same-name simultaneous streams","per-device disconnect/reconnect prompts and B stream continuity"]
+}

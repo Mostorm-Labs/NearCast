@@ -1562,16 +1562,28 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME AirPlayProtocolProbeRejectImplicitLaunch COMMAND AirPlayProtocolProbe)
     add_test(NAME AirPlayProtocolProbeRejectBadCapacity COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --capacity 2)
     add_test(NAME AirPlayProtocolProbeRejectUnboundedDuration COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --seconds 601)
+    add_test(NAME AirPlayProtocolProbeRejectPasswordWithoutDisplay COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --airplay-password)
+    add_test(NAME AirPlayProtocolProbeRejectDisplayWithoutPassword COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --password-file unused)
+    add_test(NAME AirPlayProtocolProbeRejectPasswordKeyCollision COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --airplay-password --password-file unused)
     set_tests_properties(AirPlayProtocolProbeRejectImplicitLaunch AirPlayProtocolProbeRejectBadCapacity
-        AirPlayProtocolProbeRejectUnboundedDuration PROPERTIES WILL_FAIL TRUE)
+        AirPlayProtocolProbeRejectUnboundedDuration AirPlayProtocolProbeRejectPasswordWithoutDisplay
+        AirPlayProtocolProbeRejectDisplayWithoutPassword AirPlayProtocolProbeRejectPasswordKeyCollision PROPERTIES WILL_FAIL TRUE)
     set_tests_properties(AirPlayProtocolProbeHelp AirPlayProtocolProbeRejectImplicitLaunch
-        AirPlayProtocolProbeRejectBadCapacity AirPlayProtocolProbeRejectUnboundedDuration PROPERTIES TIMEOUT 10
+        AirPlayProtocolProbeRejectBadCapacity AirPlayProtocolProbeRejectUnboundedDuration
+        AirPlayProtocolProbeRejectPasswordWithoutDisplay AirPlayProtocolProbeRejectDisplayWithoutPassword
+        AirPlayProtocolProbeRejectPasswordKeyCollision PROPERTIES TIMEOUT 10
         ENVIRONMENT_MODIFICATION
         "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
 
     add_executable(AirPlayProtocolServiceTest tests/airplay_protocol_service_test.cpp)
     target_compile_features(AirPlayProtocolServiceTest PRIVATE cxx_std_17)
     target_link_libraries(AirPlayProtocolServiceTest PRIVATE nearcast_airplay_protocol_service)
+    if(MSVC AND TARGET OpenSSL::applink)
+        # OpenSSL's DLL accesses UxPlay FILE* for persisted PEM identities.
+        # Applink belongs once in each executable, never transitively in the service library.
+        target_link_libraries(AirPlayProtocolProbe PRIVATE OpenSSL::applink)
+        target_link_libraries(AirPlayProtocolServiceTest PRIVATE OpenSSL::applink)
+    endif()
     add_test(NAME AirPlayProtocolServiceTest COMMAND AirPlayProtocolServiceTest)
     set_tests_properties(AirPlayProtocolServiceTest PROPERTIES TIMEOUT 60
         ENVIRONMENT_MODIFICATION

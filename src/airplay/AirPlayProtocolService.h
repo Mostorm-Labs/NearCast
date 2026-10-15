@@ -7,12 +7,17 @@
 #include <vector>
 
 namespace nearcast::airplay {
+struct ProtocolPasswordChallenge {
+    uint64_t candidateId{}, challengeId{}; // Pre-admission handles, NOT a verified session identity.
+    std::array<char, 5> code{}; // Four decimal digits + NUL; secret, local display only.
+};
 struct ProtocolSession {
     uint64_t id{};             // Service-minted, never a socket/IP/claimed device ID.
     uint64_t generation{};
     std::array<unsigned char, 32> verifiedPeerKey{};
     std::string claimedDeviceId, claimedModel, claimedName;
     bool passwordAuthenticated{};
+    uint64_t authenticationCandidateId{}, passwordChallengeId{};
 };
 struct ProtocolAudioFormat {
     uint8_t compressionType{}; // Native negotiated ct; NOT unconditionally AAC ADTS.
@@ -49,6 +54,9 @@ public:
     // External admission owner; synchronous reservation, no graph/control waits.
     // Return false to refuse without starting media. Closed also rolls back startup.
     virtual bool admit(const ProtocolSession&) noexcept = 0;
+    // Bounded secret delivery; never send the code to ordinary diagnostics/telemetry.
+    virtual void passwordRequired(const ProtocolPasswordChallenge&) noexcept {}
+    virtual void passwordDismissed(uint64_t candidateId, uint64_t challengeId) noexcept {}
     virtual void closed(const ProtocolSession&) noexcept {}
     virtual void audioFormat(const ProtocolSession&, const ProtocolAudioFormat&) noexcept {}
     virtual void videoFormat(const ProtocolSession&, const ProtocolVideoFormat&) noexcept {}
@@ -71,6 +79,7 @@ public:
         unsigned capacityPreset = 1; // 1/4/9/16 -> transport budget only; observer owns logical admission.
         unsigned short port{};
         bool advertise{}; // Explicit opt-in; automated loopback tests do not advertise.
+        bool randomPassword{}; // Fresh four-digit Digest authentication for each casting session.
     };
     explicit AirPlayProtocolService(ProtocolObserver&);
     ~AirPlayProtocolService();

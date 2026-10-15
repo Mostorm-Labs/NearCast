@@ -51,7 +51,55 @@ observer accepts at most N and **rejects new when full**. This is deliberately
 not the product's shared HID/AirPlay FIFO policy. Integration with that shared
 admission owner remains AP-U01/AP-U03 work, and must use the same product preset.
 
-## Media contract and limits
+## Optional per-casting random password (C2P)
+
+The existing product CLI's bare `--airplay-password` means a random four-digit
+password (supplying four digits there means fixed). The **headless probe** now
+accepts the bare random form only, with an explicit `--password-file` display
+path. This does not wire the product Host to this service or promote a default.
+
+`Config::randomPassword` installs connection-scoped Digest/password callbacks
+and advertises password-required (`pw=true`, mode 2), not Apple PIN/SRP mode.
+A new candidate receives a cryptographically random four-digit code before
+initial SETUP can admit media. A's challenge and failed attempts do not mutate
+B. Repeated prompts for the same pending code retain their challenge handle;
+five failed attempts retain the native retry/rotation policy. Each complete
+casting teardown invalidates random-password authorization, including on a
+reused control TCP. FLUSH/pause and partial track teardown do not do so. An
+authenticated candidate refused only for capacity can retry before its first
+admission. Fixed-password and Legacy behavior remain unchanged. Independent
+random draws may have the same digits by chance; fresh authorization/nonces
+are mandatory, not globally unique four-digit codes.
+
+The observer receives a **secret** `ProtocolPasswordChallenge` with opaque
+candidate/challenge handles. These are not trusted peer identities or logical
+media slots. Successful admission binds their handles to the verified peer;
+acceptance/refusal after successful auth, disconnect and stop dismiss pending
+codes. Consumers must not forward codes to telemetry or ordinary diagnostics.
+Callbacks only make bounded copies. The probe's main thread writes the current
+pending passwords to the separate private display file, removes accepted/ended
+ones and clears it on exit. JSONL includes authentication status/handles only.
+Use an operator-only directory outside published artifacts for **both** this
+file and receiver PEM; never publish/commit their contents or secret hashes.
+The file must be new and writable before the service can advertise.
+Windows probe/test executables link OpenSSL Applink privately for native
+FILE-backed PEM access. A regression creates a real private receiver key,
+restarts the service and requires the same public key after reload; memory-only
+identities cannot cover this startup path.
+
+For a coordinated, bounded hardware run add:
+
+```text
+--airplay-password --password-file <private-directory>/passwords.txt
+```
+
+Connect A first, read its displayed candidate's code, authenticate, then add B
+to the same receiver name. Both senders must coexist. End A's screen mirroring
+and reconnect: require a fresh password prompt while B's counters continue.
+Password prompts/caching are Apple-device behavior still requiring hardware
+evidence. There is still no receiver playback window/audio in this probe.
+
+## Media contract and limits (unchanged)
 
 - Audio: original negotiated compression type `ct`, samples/frame, 64-bit
   `audioFormat`, screen/media flags; UxPlay currently uses 44.1 kHz. Do not
@@ -93,7 +141,7 @@ rollback, partial core destruction and service restart.
 
 The synthetic elementary payloads test protocol decryption/routing, **not codec
 decode quality or Apple-device interoperability**. Automated tests do not
-register Bonjour. Four probe argument/help tests never start discovery and
+register Bonjour. Seven probe argument/help tests never start discovery and
 reject implicit/unbounded launches. Native-worker and existing product tests
 remain required. Evidence: `artifacts/airplay-session-service-20261016`.
 

@@ -1,0 +1,10 @@
+{
+  "schema_version": "0.1", "task_id": "NC-APU-00-C1R",
+  "trusted_basis": {"parent": "80904f8d77eb6107d4176a60976350d1e9f6d97c", "uxplay": "e8fe7609681974751890f16195091736535f8e10"},
+  "obligations": [
+    {"id": "W1", "requirement": "Mirror destruction waits for the final callback after spontaneous exit", "oracle": "Real loopback mirror worker: force TCP reset, hold conn_reset on a barrier, request destruction on another thread", "acceptance": "Destroy cannot return during the held callback; after release it returns with callback finished", "evidence_required": ["old implementation RED", "candidate GREEN", "repeated run log"]},
+    {"id": "W2", "requirement": "Unsupported codec termination does not self-join or release before video_reset finishes", "oracle": "Send actual empty non-stopping codec header to the real mirror listener; hold video_reset, destroy externally", "acceptance": "video_reset reached; destroy waits; listener is closed; completion is bounded", "evidence_required": ["native worker test log"]},
+    {"id": "W3", "requirement": "Audio RTP/NTP ordinary lifecycle remains joinable and repeatable", "oracle": "Start actual socket workers, stop/repeat-stop/restart/destroy; terminal logger barrier and socket bind failure cases", "acceptance": "No premature stop return, hangs, leaked worker/listener resources or double cleanup in tested cycles", "evidence_required": ["worker test log", "source audit of spontaneous exit and create failure"]},
+    {"id": "W4", "requirement": "No regression or boundary breach", "oracle": "Full Windows Release build/CTest, boundary script, parent/child diff checks, independent recursive candidate checkout and full tests", "acceptance": "All commands succeed against identified candidate; live app unchanged", "evidence_required": ["local logs", "recursive candidate identities and logs", "live process identity"]}
+  ]
+}

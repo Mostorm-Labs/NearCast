@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.1", "task_id": "NC-APU-00-C1R",
+  "implementation": {
+    "required_changes": ["Join based on outstanding worker ownership rather than running flag", "Eliminate mirror worker self-stop/join while preserving reset and listener closure", "Roll back sockets and join state if worker creation fails", "Add real-worker barrier regression and update safety audit"],
+    "allowed_files": ["third_party/uxplay/lib/raop_rtp_mirror.c", "third_party/uxplay/lib/raop_rtp.c", "third_party/uxplay/lib/raop_ntp.c", "tests/uxplay_worker_teardown_test.cpp", "CMakeLists.txt", "docs/implementation/AIRPLAY_CALLBACK_SCOPE_PREFLIGHT.md", ".aegis/packages/NC-APU-00-C1R/*"],
+    "forbidden_changes": ["Enable callback factory in product", "Authentication/admission/wire/media retry or timing changes", "Axent/cpp-runtime changes", "Live app restart", "Remote push/release"]
+  },
+  "preserved_work": ["C1 callback scope seam and loopback regression at parent 80904f8 / child e8fe760"],
+  "implementation_design_preflight_required": true,
+  "oracle_precondition": {"red_required": true, "expected_failure": "destroy returns while a real final mirror callback is held", "observation_seam": "native worker callback barrier and external destroy completion"},
+  "tests": {"required": ["W1", "W2", "W3", "W4"]},
+  "hosted_verification": {"required": [], "optional": ["CI after separately authorized push"]},
+  "evidence": {"blocking": ["W1-W4 logs and candidate identities"], "corroborative": ["source audit and hashes"]},
+  "terminal_success": {"all_of": ["W1-W4 local engineering obligations satisfied", "child commit and parent pin preserved", "factory remains disabled", "local evidence limitations recorded"]},
+  "terminal_blockers": {"explicit_classes": ["AUTHORITY_CONFLICT", "ENVIRONMENT_BLOCKER", "MISSING_REQUIRED_INPUT", "FROZEN_VERIFICATION_FAILURE", "NEW_HIGH_IMPACT_FAILURE_MODE"]},
+  "return_policy": {"continue_until_terminal_state": true, "no_gate_or_review_readiness_claim": true}
+}

@@ -38,7 +38,7 @@ struct PrivateDirectory {
     ~PrivateDirectory() {
         // Only these exact owned files; no recursive deletion or broad glob.
         std::error_code ignored;
-        for (const auto* name : {"receiver.pem", "passwords.txt", "trace.jsonl", "stderr.txt", "registrations.tsv"})
+        for (const auto* name : {"receiver.pem", "passwords.txt", "trace.jsonl", "stderr.txt", "registrations.tsv", "registry.bin"})
             std::filesystem::remove(path / name, ignored);
         std::filesystem::remove(path, ignored);
     }
@@ -55,7 +55,7 @@ struct Environment {
 std::wstring quoted(const std::filesystem::path& p) { return L"\"" + p.wstring() + L"\""; }
 struct Child {
     HANDLE process{};
-    Child(const std::filesystem::path& exe, const std::filesystem::path& dir) {
+    Child(const std::filesystem::path& exe, const std::filesystem::path& dir, bool unified = false) {
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
         auto out = CreateFileW((dir / "trace.jsonl").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         auto err = CreateFileW((dir / "stderr.txt").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -65,6 +65,7 @@ struct Child {
         startup.hStdOutput = out; startup.hStdError = err; startup.hStdInput = input;
         auto command = quoted(exe) + L" --run --name \"probe-flow-fixture\" --capacity 4 --seconds 16 --airplay-password --key-file " +
             quoted(dir / "receiver.pem") + L" --password-file " + quoted(dir / "passwords.txt");
+        if (unified) command += L" --synthetic-output";
         PROCESS_INFORMATION info{};
         const bool created = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info) != 0;
         CloseHandle(out); CloseHandle(err); CloseHandle(input);
@@ -128,19 +129,52 @@ std::vector<std::string> controls(const std::filesystem::path& trace, const char
     }
     return result;
 }
-void verify(const std::filesystem::path& exe, const std::filesystem::path& dll) {
+void verify(const std::filesystem::path& exe, const std::filesystem::path& dll, bool unified) {
     PrivateDirectory temp;
     Environment library("NEARCAST_DNSSD_DLL", dll.string());
     Environment capture("NEARCAST_TEST_DNSSD_RECORD_FILE", (temp.path / "registrations.tsv").string());
+    // Cold registry creation belongs to media bootstrap, not the existing 4s protocol oracle.
+    std::unique_ptr<Environment> registry, registryAlias;
+    if (unified) {
+        registry = std::make_unique<Environment>("GST_REGISTRY_1_0", (temp.path / "registry.bin").string());
+        registryAlias = std::make_unique<Environment>("GST_REGISTRY", (temp.path / "registry.bin").string());
+    }
     const auto trace = temp.path / "trace.jsonl", codes = temp.path / "passwords.txt";
     {
-        Child child(exe, temp.path); unsigned short port{};
+        Child child(exe, temp.path, unified); unsigned short port{};
+        try {
+        if (unified) {
+            const auto start = std::chrono::steady_clock::now();
+            const auto deadline = start + std::chrono::seconds(20);
+            bool bootstrapped = false;
+            do {
+                require(child.alive(), "integrated child must survive cold GStreamer bootstrap");
+                bootstrapped = read(trace).find("\"stage\":\"protocol-start\"") != std::string::npos;
+                if (bootstrapped) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            } while (std::chrono::steady_clock::now() < deadline);
+            require(bootstrapped, "cold GStreamer bootstrap must finish within its separate 20s budget");
+            std::cout << "cold Unified bootstrap ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start).count() << '\n';
+        }
         waitFor([&] {
             require(child.alive(), "probe must start with test-only registration and real TXT codec");
             const auto text = read(trace); const auto at = text.find("\"port\":");
             if (at != std::string::npos) port = static_cast<unsigned short>(std::stoul(text.substr(at + 7)));
             return port != 0;
-        }, "actual probe emits its real listener port");
+        }, "actual probe emits its real listener port"); }
+        catch (...) {
+            // No client request/authentication has started: retain only public startup diagnostics.
+            std::cerr << "entry startup trace: " << read(trace) << "\nentry startup stderr: "
+                      << read(temp.path / "stderr.txt") << '\n';
+            throw;
+        }
+        if (unified) {
+            require(read(trace).find("\"outputOwner\":\"UnifiedPresentation\"") != std::string::npos,
+                    "actual integrated entry owns Unified output, not metadata-only probe");
+            waitFor([&] { return read(trace).find("\"event\":\"unified-sample\"") != std::string::npos; },
+                    "integrated entry starts its actual shared runtime");
+        }
         const auto records = registrations(temp.path / "registrations.tsv");
         require(records.size() == 2 && records.at("_airplay._tcp").port == port && records.at("_raop._tcp").port == port,
                 "one receiver name has consistent RAOP/AirPlay registration endpoints");
@@ -238,7 +272,7 @@ void verify(const std::filesystem::path& exe, const std::filesystem::path& dll) 
     // The existing display is deliberately forbidden: fail before any LAN registration.
     const auto bytesBefore = std::filesystem::file_size(temp.path / "registrations.tsv");
     {
-        Child rejected(exe, temp.path);
+        Child rejected(exe, temp.path, unified);
         require(rejected.exitCode(4000) != 0, "existing/non-new password display fails closed at startup");
         require(std::filesystem::file_size(temp.path / "registrations.tsv") == bytesBefore, "display startup failure publishes no service");
     }
@@ -247,7 +281,8 @@ void verify(const std::filesystem::path& exe, const std::filesystem::path& dll) 
 }
 int wmain(int argc, wchar_t** argv) {
     WSADATA wsa{};
-    if (argc != 3 || WSAStartup(MAKEWORD(2, 2), &wsa)) return 2;
-    try { verify(argv[1], argv[2]); WSACleanup(); return 0; }
+    if ((argc != 3 && argc != 4) || (argc == 4 && std::wstring(argv[3]) != L"--unified") ||
+        WSAStartup(MAKEWORD(2, 2), &wsa)) return 2;
+    try { verify(argv[1], argv[2], argc == 4); WSACleanup(); return 0; }
     catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; WSACleanup(); return 1; }
 }

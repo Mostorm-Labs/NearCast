@@ -255,16 +255,19 @@ int main(int argc, char** argv) {
         bootstrap.pluginPath=(gstRoot/"lib/gstreamer-1.0").u8string();
         bootstrap.pluginSystemPath=bootstrap.pluginPath;
         bootstrap.pluginScanner=(gstRoot/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();
+        std::cout << "{\"event\":\"startup-stage\",\"stage\":\"runtime-bootstrap\"}\n" << std::flush;
         if (!ConfigureGStreamerRuntime(bootstrap)) throw std::runtime_error("Unified GStreamer bootstrap failed");
         auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();
         HidUnifiedPresentationOptions output;
         output.outputMode=syntheticOutput?PresentationOutputMode::SyntheticTest:PresentationOutputMode::Product;
         output.presentationCapacity=config.capacityPreset;
         output.mediaDiagnostics=true;
+        std::cout << "{\"event\":\"startup-stage\",\"stage\":\"shared-output-start\"}\n" << std::flush;
         if(!runtime->Start(output)) throw std::runtime_error("Unified product pipelines unavailable");
         Observer observer(16); // Product MediaReady policy owns displayed capacity, not this recorder.
         AirPlayReceiverProvider provider(runtime,&observer);
         AirPlayProtocolService service(provider); std::string error;
+        std::cout << "{\"event\":\"startup-stage\",\"stage\":\"protocol-start\"}\n" << std::flush;
 #else
         Observer observer(config.capacityPreset); AirPlayProtocolService service(observer); std::string error;
 #endif
@@ -283,6 +286,7 @@ int main(int argc, char** argv) {
 #else
                   << ",\"outputOwner\":\"metadata-only\"}\n";
 #endif
+        std::cout << std::flush;
         while (!interrupted) {
             if (!service.running()) throw std::runtime_error("protocol listener exited or discovery registration failed");
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();

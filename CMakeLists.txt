@@ -1588,12 +1588,16 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_executable(AirPlayProtocolProbeFlowTest tests/airplay_protocol_probe_flow_test.cpp)
     target_compile_features(AirPlayProtocolProbeFlowTest PRIVATE cxx_std_17)
     target_link_libraries(AirPlayProtocolProbeFlowTest PRIVATE nearcast_uxplay_airplay advapi32)
-    add_dependencies(AirPlayProtocolProbeFlowTest AirPlayProtocolProbe AirPlayDiscoveryTestDnsSd)
+    add_dependencies(AirPlayProtocolProbeFlowTest AirPlayProtocolProbe AirPlayUnifiedReceiver AirPlayDiscoveryTestDnsSd)
     add_test(NAME AirPlayProtocolProbeFlowTest COMMAND AirPlayProtocolProbeFlowTest
         $<TARGET_FILE:AirPlayProtocolProbe> $<TARGET_FILE:AirPlayDiscoveryTestDnsSd>)
     set_tests_properties(AirPlayProtocolProbeFlowTest PROPERTIES TIMEOUT 45
         ENVIRONMENT_MODIFICATION
         "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    add_test(NAME AirPlayUnifiedReceiverFlowTest COMMAND AirPlayProtocolProbeFlowTest
+        $<TARGET_FILE:AirPlayUnifiedReceiver> $<TARGET_FILE:AirPlayDiscoveryTestDnsSd> --unified)
+    set_tests_properties(AirPlayUnifiedReceiverFlowTest PROPERTIES TIMEOUT 45
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME AirPlayProtocolProbeHelp COMMAND AirPlayProtocolProbe --help)
     add_test(NAME AirPlayProtocolProbeRejectImplicitLaunch COMMAND AirPlayProtocolProbe)
     add_test(NAME AirPlayProtocolProbeRejectBadCapacity COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --capacity 2)
@@ -1618,6 +1622,7 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         # OpenSSL's DLL accesses UxPlay FILE* for persisted PEM identities.
         # Applink belongs once in each executable, never transitively in the service library.
         target_link_libraries(AirPlayProtocolProbe PRIVATE OpenSSL::applink)
+        target_link_libraries(AirPlayUnifiedReceiver PRIVATE OpenSSL::applink)
         target_link_libraries(AirPlayProtocolServiceTest PRIVATE OpenSSL::applink)
     endif()
     add_test(NAME AirPlayProtocolServiceTest COMMAND AirPlayProtocolServiceTest)

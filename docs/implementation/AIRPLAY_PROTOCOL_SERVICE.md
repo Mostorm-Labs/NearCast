@@ -57,7 +57,7 @@ observer accepts at most N and **rejects new when full**. This is deliberately
 not the product's shared HID/AirPlay FIFO policy. Integration with that shared
 admission owner remains AP-U01/AP-U03 work, and must use the same product preset.
 
-## Optional per-casting random password (C2P, corrected by C2P2)
+## Optional per-casting random password (C2P, corrected by C2P2/C2P3)
 
 The existing product CLI's bare `--airplay-password` means a random four-digit
 password (supplying four digits there means fixed). The **headless probe** now
@@ -65,7 +65,14 @@ accepts the bare random form only, with an explicit `--password-file` display
 path. This does not wire the product Host to this service or promote a default.
 
 `Config::randomPassword` installs verified-peer password-attempt callbacks
-and advertises password-required (`pw=true`, mode 2), not Apple PIN/SRP mode.
+and matches UxPlay's bare `-pw` discovery profile (mode 3, `pw=false`, RAOP
+`sf=0x4`, feature 27 clear), not its fixed-password profile (mode 2).
+`pw=false` here does **not** disable authentication: initial verified-peer
+SETUP still returns native Digest 401 and generates the per-casting code.
+The previous `pw=true` declaration described a fixed password even though
+none exists at startup; actual Apple UI ordering still requires hardware
+verification. The no-password profile remains unchanged. `/info` and
+both DNS-SD registrations use the same discovery metadata.
 A new attempt receives a cryptographically random four-digit code before
 initial SETUP can admit media. Pending secret ownership is **not a TCP scope**:
 iOS can keep its password dialog open after the control TCP has closed.
@@ -129,6 +136,17 @@ to the same receiver name. Both senders must coexist. End A's screen mirroring
 and reconnect: require a fresh password prompt while B's counters continue.
 Password prompts/caching are Apple-device behavior still requiring hardware
 evidence. There is still no receiver playback window/audio in this probe.
+
+`AirPlayProtocolProbeFlowTest` launches the actual advertised probe with its
+real private display file and a real loopback crypto/Digest peer. A test-only
+DNS-SD library intercepts external publication, but the real Bonjour codec
+produces the captured TXT bytes. It checks both advertised TXT records and
+`/info`, absent startup passwords, generation, file delivery, reconnect
+retention, rejected wrong/replayed credentials, successful displayed-code
+authentication, consumption, subsequent casting and fail-closed display
+startup. This automated test does not publish to the LAN or substitute for
+iPhone/iPad discovery and UI validation. Private fixtures are operator-only
+and no codes or PEM contents enter test output/evidence.
 
 ## Media contract and limits (unchanged)
 

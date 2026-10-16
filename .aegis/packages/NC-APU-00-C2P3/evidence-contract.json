@@ -1,0 +1,13 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C2P3",
+  "profile": "local-engineering",
+  "staging": "artifacts/airplay-password-discovery-repair-20261016",
+  "blocking": [
+    "R1 actual RED/GREEN",
+    "R2 process-level file/security regression",
+    "R3 full and recursive exact-source verification"
+  ],
+  "secrets": "Never publish/commit or hash private display/PEM files. Synthetic and operator codes never enter ordinary diagnostic evidence. Report an operator test code directly to this chat only when explicitly requested and still valid.",
+  "return": "Local result/revision/evidence refs, not Gate/review readiness. Preserve known unmodified presentation and EmbeddedAxentSourceTest intermittent warnings, not closed by this task. No remote publication."
+}

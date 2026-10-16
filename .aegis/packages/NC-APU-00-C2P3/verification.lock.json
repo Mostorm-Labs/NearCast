@@ -1,0 +1,41 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C2P3",
+  "trusted_basis": {
+    "parent": "c56d89dd296152b174ae3744ae79f8321ae2b431",
+    "uxplay": "bf62df0506b794449b365bc90027851a55833416"
+  },
+  "obligations": [
+    {
+      "id": "R1",
+      "requirement": "Do not announce a preconfigured fixed-password/pairing profile for random-per-casting authentication.",
+      "oracle": "Actual probe's DNSServiceRegister payloads captured at external publication boundary with real Bonjour TXT codec; real GET /info.",
+      "acceptance": "Random-mode RAOP/AirPlay TXT pw=false, RAOP sf=0x4, feature 27 clear, consistent /info. The reference's random-password 401 still enforces access.",
+      "evidence_required": [
+        "behavioral RED against baseline",
+        "GREEN"
+      ]
+    },
+    {
+      "id": "R2",
+      "requirement": "The complete synthetic ingress generates a usable private display without losing enforcement or pending lifetime.",
+      "oracle": "Actual probe child, real crypto/socket clients and private file reads.",
+      "acceptance": "No pre-generated code at startup; unauthenticated SETUP 401 generates display; TCP reconnect retains pending code; wrong/replayed inputs rejected; actual displayed code authenticates; consumed/ended codes clear. File-open failure refuses startup.",
+      "evidence_required": [
+        "end-to-end process regression",
+        "CLI/security regressions"
+      ]
+    },
+    {
+      "id": "R3",
+      "requirement": "Verify exact Windows candidate and qualify hardware separately.",
+      "oracle": "Full build/CTest, affected repeats, boundary, diff, independent recursive validation and one bounded coordinated probe launch.",
+      "acceptance": "Identified commands succeed, failures remain reported, exact source locally committed, test receiver available with private display and no default promotion. Actual Apple UI remains pending until observed.",
+      "evidence_required": [
+        "command logs",
+        "source/evidence hashes",
+        "bounded launch identity"
+      ]
+    }
+  ]
+}

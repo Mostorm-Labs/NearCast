@@ -1558,6 +1558,21 @@ set_tests_properties(MediaCoreRecoveryTest PROPERTIES TIMEOUT 15)
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_executable(AirPlayProtocolProbe tools/airplay_protocol_probe.cpp)
     target_link_libraries(AirPlayProtocolProbe PRIVATE nearcast_airplay_protocol_service)
+    # Intercept only external publication; real Bonjour encodes the TXT bytes.
+    add_library(AirPlayDiscoveryTestDnsSd SHARED
+        tests/airplay_discovery_test_dnssd.cpp tests/airplay_discovery_test_dnssd.def)
+    target_compile_features(AirPlayDiscoveryTestDnsSd PRIVATE cxx_std_17)
+    target_include_directories(AirPlayDiscoveryTestDnsSd PRIVATE ${NEARCAST_DNSSD_INCLUDE_DIR})
+    target_link_libraries(AirPlayDiscoveryTestDnsSd PRIVATE ws2_32)
+    add_executable(AirPlayProtocolProbeFlowTest tests/airplay_protocol_probe_flow_test.cpp)
+    target_compile_features(AirPlayProtocolProbeFlowTest PRIVATE cxx_std_17)
+    target_link_libraries(AirPlayProtocolProbeFlowTest PRIVATE nearcast_uxplay_airplay advapi32)
+    add_dependencies(AirPlayProtocolProbeFlowTest AirPlayProtocolProbe AirPlayDiscoveryTestDnsSd)
+    add_test(NAME AirPlayProtocolProbeFlowTest COMMAND AirPlayProtocolProbeFlowTest
+        $<TARGET_FILE:AirPlayProtocolProbe> $<TARGET_FILE:AirPlayDiscoveryTestDnsSd>)
+    set_tests_properties(AirPlayProtocolProbeFlowTest PROPERTIES TIMEOUT 45
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME AirPlayProtocolProbeHelp COMMAND AirPlayProtocolProbe --help)
     add_test(NAME AirPlayProtocolProbeRejectImplicitLaunch COMMAND AirPlayProtocolProbe)
     add_test(NAME AirPlayProtocolProbeRejectBadCapacity COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --capacity 2)

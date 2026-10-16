@@ -1,0 +1,78 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C2P3",
+  "implementation": {
+    "required_changes": [
+      "Correct random password discovery mode and feature parity",
+      "Actual probe integration regression through private display and authentication",
+      "Operator documentation and exact candidate verification"
+    ],
+    "allowed_files": [
+      "src/airplay/AirPlayProtocolService.cpp",
+      "src/airplay/AirPlayProtocolService.h",
+      "CMakeLists.txt",
+      "tests/airplay_discovery_test_dnssd.cpp",
+      "tests/airplay_discovery_test_dnssd.def",
+      "tests/airplay_protocol_probe_flow_test.cpp",
+      "tests/airplay_protocol_test_client.h",
+      "docs/implementation/AIRPLAY_PROTOCOL_SERVICE.md",
+      ".aegis/packages/NC-APU-00-C2P3/*",
+      "artifacts/airplay-password-discovery-repair-20261016/*"
+    ],
+    "forbidden_changes": [
+      "Weaken pair-verify/Digest or introduce shared credentials",
+      "Alter pending expiry/ownership or NTP/media parameters",
+      "Native UxPlay/SDK replacement",
+      "Enable HTTP global controls/HLS or promote product default",
+      "Unrelated process restart, remote push or release"
+    ],
+    "preserved_work": [
+      "All C2P2/C2P2H code and historical failed evidence"
+    ]
+  },
+  "implementation_design_preflight_required": true,
+  "oracle_precondition": {
+    "red_required": true,
+    "expected_failure": "Baseline advertised probe emits pw=true/fixed-password profile instead of random challenge discovery.",
+    "observation_seam": "Consumer-visible registration bytes, not source grep or a mock policy builder"
+  },
+  "tests": {
+    "required": [
+      "R1",
+      "R2",
+      "R3"
+    ]
+  },
+  "hosted_verification": {
+    "required": [],
+    "optional": []
+  },
+  "evidence": {
+    "blocking": [
+      "R1-R3 local engineering evidence"
+    ],
+    "corroborative": [
+      "Actual iPhone/iPad UI and dual physical media"
+    ]
+  },
+  "terminal_success": {
+    "all_of": [
+      "R1-R3 local engineering checks complete",
+      "exact source revision and local evidence materialized",
+      "bounded receiver launched with clear hardware limitations"
+    ]
+  },
+  "terminal_blockers": {
+    "explicit_classes": [
+      "AUTHORITY_CONFLICT",
+      "MISSING_REQUIRED_INPUT",
+      "ENVIRONMENT_BLOCKER",
+      "FROZEN_VERIFICATION_FAILURE",
+      "NEW_HIGH_IMPACT_FAILURE_MODE"
+    ]
+  },
+  "return_policy": {
+    "continue_until_terminal_state": true,
+    "no_gate_or_review_readiness_claim": true
+  }
+}

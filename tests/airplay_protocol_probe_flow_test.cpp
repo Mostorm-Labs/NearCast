@@ -1,0 +1,188 @@
+#include "airplay_protocol_test_client.h"
+#include <sddl.h>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <regex>
+#include <sstream>
+
+using namespace airplay_test;
+namespace {
+std::string read(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+struct PrivateDirectory {
+    std::filesystem::path path;
+    PrivateDirectory() {
+        path = std::filesystem::temp_directory_path() /
+            ("nearcast-probe-flow-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
+        HANDLE token{}; DWORD length{};
+        require(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token), "operator token");
+        GetTokenInformation(token, TokenUser, nullptr, 0, &length);
+        std::vector<unsigned char> user(length);
+        const bool gotUser = GetTokenInformation(token, TokenUser, user.data(), length, &length) != 0;
+        CloseHandle(token); require(gotUser, "operator SID");
+        LPWSTR sid{};
+        require(ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, &sid), "operator SID string");
+        const std::wstring sddl = L"D:P(A;OICI;FA;;;" + std::wstring(sid) + L")";
+        LocalFree(sid);
+        PSECURITY_DESCRIPTOR descriptor{};
+        require(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr), "private DACL");
+        SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
+        const bool made = CreateDirectoryW(path.c_str(), &security) != 0;
+        LocalFree(descriptor); require(made, "new operator-only fixture directory");
+    }
+    ~PrivateDirectory() {
+        // Only these exact owned files; no recursive deletion or broad glob.
+        std::error_code ignored;
+        for (const auto* name : {"receiver.pem", "passwords.txt", "trace.jsonl", "stderr.txt", "registrations.tsv"})
+            std::filesystem::remove(path / name, ignored);
+        std::filesystem::remove(path, ignored);
+    }
+};
+struct Environment {
+    std::string key, previous;
+    Environment(const char* name, const std::string& value) : key(name) {
+        const auto size = GetEnvironmentVariableA(name, nullptr, 0);
+        if (size) { std::vector<char> buffer(size); GetEnvironmentVariableA(name, buffer.data(), size); previous = buffer.data(); }
+        require(SetEnvironmentVariableA(name, value.c_str()), "set child test environment");
+    }
+    ~Environment() { SetEnvironmentVariableA(key.c_str(), previous.empty() ? nullptr : previous.c_str()); }
+};
+std::wstring quoted(const std::filesystem::path& p) { return L"\"" + p.wstring() + L"\""; }
+struct Child {
+    HANDLE process{};
+    Child(const std::filesystem::path& exe, const std::filesystem::path& dir) {
+        SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+        auto out = CreateFileW((dir / "trace.jsonl").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        auto err = CreateFileW((dir / "stderr.txt").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        auto input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        require(out != INVALID_HANDLE_VALUE && err != INVALID_HANDLE_VALUE && input != INVALID_HANDLE_VALUE, "child stdio");
+        STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdOutput = out; startup.hStdError = err; startup.hStdInput = input;
+        auto command = quoted(exe) + L" --run --name \"probe-flow-fixture\" --capacity 4 --seconds 16 --airplay-password --key-file " +
+            quoted(dir / "receiver.pem") + L" --password-file " + quoted(dir / "passwords.txt");
+        PROCESS_INFORMATION info{};
+        const bool created = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info) != 0;
+        CloseHandle(out); CloseHandle(err); CloseHandle(input);
+        require(created, "launch actual probe executable"); process = info.hProcess; CloseHandle(info.hThread);
+    }
+    ~Child() {
+        if (process) {
+            // This exact child handle only, including on an expected RED failure.
+            if (WaitForSingleObject(process, 0) == WAIT_TIMEOUT) { TerminateProcess(process, 99); WaitForSingleObject(process, 4000); }
+            CloseHandle(process);
+        }
+    }
+    bool alive() const { return WaitForSingleObject(process, 0) == WAIT_TIMEOUT; }
+    DWORD exitCode(unsigned ms = 20000) const {
+        require(WaitForSingleObject(process, ms) == WAIT_OBJECT_0, "bounded probe must exit");
+        DWORD code{}; require(GetExitCodeProcess(process, &code), "probe exit status"); return code;
+    }
+};
+struct Registration { std::string name; unsigned port{}; std::map<std::string, std::string> txt; };
+std::map<std::string, Registration> registrations(const std::filesystem::path& path) {
+    std::map<std::string, Registration> result;
+    std::istringstream rows(read(path)); std::string row;
+    while (std::getline(rows, row)) {
+        std::istringstream fields(row); std::string type, name, port, hex;
+        if (!std::getline(fields, type, '\t') || !std::getline(fields, name, '\t') ||
+            !std::getline(fields, port, '\t') || !std::getline(fields, hex)) continue;
+        std::string bytes;
+        require(hex.size() % 2 == 0, "complete registration TXT capture");
+        for (size_t i = 0; i < hex.size(); i += 2) bytes += static_cast<char>(std::stoul(hex.substr(i, 2), nullptr, 16));
+        Registration entry{name, static_cast<unsigned>(std::stoul(port)), {}};
+        for (size_t i = 0; i < bytes.size();) {
+            const auto length = static_cast<unsigned char>(bytes[i++]);
+            require(i + length <= bytes.size(), "valid real Bonjour TXT wire lengths");
+            const auto field = bytes.substr(i, length); i += length;
+            const auto equal = field.find('=');
+            require(equal != std::string::npos, "TXT value entry");
+            entry.txt.emplace(field.substr(0, equal), field.substr(equal + 1));
+        }
+        result.emplace(type, std::move(entry));
+    }
+    return result;
+}
+struct Displayed { std::string attempt, challenge, code; };
+Displayed display(const std::filesystem::path& path) {
+    const auto text = read(path); std::smatch match;
+    if (!std::regex_search(text, match, std::regex(R"(Authentication attempt (\d+) / challenge (\d+) : (\d{4}))"))) return {};
+    return {match[1], match[2], match[3]};
+}
+void verify(const std::filesystem::path& exe, const std::filesystem::path& dll) {
+    PrivateDirectory temp;
+    Environment library("NEARCAST_DNSSD_DLL", dll.string());
+    Environment capture("NEARCAST_TEST_DNSSD_RECORD_FILE", (temp.path / "registrations.tsv").string());
+    const auto trace = temp.path / "trace.jsonl", codes = temp.path / "passwords.txt";
+    {
+        Child child(exe, temp.path); unsigned short port{};
+        waitFor([&] {
+            require(child.alive(), "probe must start with test-only registration and real TXT codec");
+            const auto text = read(trace); const auto at = text.find("\"port\":");
+            if (at != std::string::npos) port = static_cast<unsigned short>(std::stoul(text.substr(at + 7)));
+            return port != 0;
+        }, "actual probe emits its real listener port");
+        const auto records = registrations(temp.path / "registrations.tsv");
+        require(records.size() == 2 && records.at("_airplay._tcp").port == port && records.at("_raop._tcp").port == port,
+                "one receiver name has consistent RAOP/AirPlay registration endpoints");
+        const auto& airplay = records.at("_airplay._tcp").txt;
+        const auto& raop = records.at("_raop._tcp").txt;
+        require(airplay.at("pw") == "false" && raop.at("pw") == "false" && raop.at("sf") == "0x4",
+                "random-per-casting discovery must not preannounce a fixed-password prompt");
+        require((std::stoull(airplay.at("features"), nullptr, 16) & (1ULL << 27)) == 0,
+                "random-password discovery must match bare UxPlay -pw pairing profile");
+        require(read(codes).find("No password pending.") != std::string::npos, "startup does not invent a shared pre-generated code");
+        TimingPeer timing(17000);
+        Client a(port); a.timingPort = timing.port;
+        auto info = a.request("GET", "/info"); require(info.status == 200, "advertised probe serves actual discovery metadata");
+        plist_t node{}; plist_from_bin(info.body.data(), static_cast<uint32_t>(info.body.size()), &node);
+        uint64_t features{}; plist_get_uint_val(plist_dict_get_item(node, "features"), &features); plist_free(node);
+        require((features & (1ULL << 27)) == 0, "GET /info agrees with advertised pairing profile");
+        require(a.setup("unverified").status == 470 && display(codes).code.empty(), "discovery flag never bypasses verified-peer authentication");
+        a.verify(false, "probe-flow-sender-A"); a.fairplay();
+        const auto challenge = a.setup("same-name"); require(challenge.status == 401, "real native SETUP still demands Digest password");
+        waitFor([&] { return !display(codes).code.empty(); }, "actual main loop writes the generated private password");
+        const auto first = display(codes);
+        a.socket.close();
+        Client again(port); again.timingPort = timing.port; again.verify(false, "probe-flow-sender-A"); again.fairplay();
+        auto fresh = again.setup("same-name"); require(fresh.status == 401, "reconnected transport needs fresh nonce");
+        auto pending = display(codes);
+        require(pending.attempt == first.attempt && pending.challenge == first.challenge && pending.code == first.code,
+                "private file preserves pending code across verified-peer control reconnect");
+        auto replay = again.setup("same-name", Client::digest(Client::nonce(challenge), first.code.c_str()));
+        require(replay.status == 401, "old transport Authorization cannot authenticate");
+        auto wrong = again.setup("same-name", "Digest malformed"); require(wrong.status == 401, "wrong input remains unauthorized");
+        require(again.setup("same-name", Client::digest(Client::nonce(wrong), pending.code.c_str())).status == 200,
+                "the actual displayed code, not a fixture-injected code, authenticates");
+        waitFor([&] { return display(codes).code.empty(); }, "consumed code is removed from actual display file");
+        require(again.request("TEARDOWN", "/stream", binary(plist_new_dict())).status == 200, "end casting without restarting probe");
+        auto next = again.setup("next-casting"); require(next.status == 401, "next casting still requires a fresh challenge");
+        waitFor([&] { return !display(codes).code.empty(); }, "new casting displays new authentication attempt");
+        pending = display(codes);
+        require(pending.attempt != first.attempt && pending.challenge != first.challenge, "fresh handles even if random digits happen to repeat");
+        require(again.setup("next-casting", Client::digest(Client::nonce(next), pending.code.c_str())).status == 200,
+                "new displayed code authenticates another casting");
+        waitFor([&] { return display(codes).code.empty(); }, "new consumed password clears");
+        require(child.exitCode() == 0, "actual probe finishes within its bounded duration");
+        require(read(trace).find("\"event\":\"finished\"") != std::string::npos && display(codes).code.empty(), "graceful exit clears private display");
+    }
+    // The existing display is deliberately forbidden: fail before any LAN registration.
+    const auto bytesBefore = std::filesystem::file_size(temp.path / "registrations.tsv");
+    {
+        Child rejected(exe, temp.path);
+        require(rejected.exitCode(4000) != 0, "existing/non-new password display fails closed at startup");
+        require(std::filesystem::file_size(temp.path / "registrations.tsv") == bytesBefore, "display startup failure publishes no service");
+    }
+    std::cout << "real probe discovery / crypto / private-display lifecycle passed; no LAN publication or secret logging\n";
+}
+}
+int wmain(int argc, wchar_t** argv) {
+    WSADATA wsa{};
+    if (argc != 3 || WSAStartup(MAKEWORD(2, 2), &wsa)) return 2;
+    try { verify(argv[1], argv[2]); WSACleanup(); return 0; }
+    catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; WSACleanup(); return 1; }
+}

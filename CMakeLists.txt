@@ -871,6 +871,7 @@ target_include_directories(nearcast_presentation_semantics PUBLIC
 )
 
 add_library(nearcast_presentation_win_gst_foundation STATIC
+    src/media/gstreamer/GStreamerAudioCaps.cpp
     src/media/gstreamer/presentation/AudioPresentationPipeline.cpp
     src/media/gstreamer/presentation/HidConcurrentPresentationRuntime.cpp
     src/media/gstreamer/presentation/HidUnifiedPresentationSession.cpp
@@ -1558,6 +1559,26 @@ set_tests_properties(MediaCoreRecoveryTest PROPERTIES TIMEOUT 15)
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_executable(AirPlayProtocolProbe tools/airplay_protocol_probe.cpp)
     target_link_libraries(AirPlayProtocolProbe PRIVATE nearcast_airplay_protocol_service)
+    add_library(nearcast_airplay_unified STATIC src/airplay/AirPlayReceiverProvider.cpp)
+    target_link_libraries(nearcast_airplay_unified PUBLIC nearcast_airplay_protocol_service nearcast_presentation_win_gst_foundation)
+    add_executable(AirPlayUnifiedReceiver tools/airplay_protocol_probe.cpp src/media/gstreamer/GStreamerRuntime.cpp)
+    target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_AIRPLAY_UNIFIED_RECEIVER=1
+        NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+    target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_airplay_unified)
+    add_executable(AirPlayUnifiedReceiverTest tests/airplay_unified_receiver_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)
+    target_link_libraries(AirPlayUnifiedReceiverTest PRIVATE nearcast_airplay_unified)
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(AirPlayUnifiedReceiver PRIVATE PkgConfig::GSTREAMER_HID)
+        target_link_libraries(AirPlayUnifiedReceiverTest PRIVATE PkgConfig::GSTREAMER_HID)
+    else()
+        target_link_libraries(AirPlayUnifiedReceiver PRIVATE PkgConfig::GSTREAMER_RENDERER)
+        target_link_libraries(AirPlayUnifiedReceiverTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+    endif()
+    target_compile_definitions(AirPlayUnifiedReceiverTest PRIVATE
+        NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+    add_test(NAME AirPlayUnifiedReceiverTest COMMAND AirPlayUnifiedReceiverTest)
+    set_tests_properties(AirPlayUnifiedReceiverTest PROPERTIES
+        TIMEOUT 45 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}")
     # Intercept only external publication; real Bonjour encodes the TXT bytes.
     add_library(AirPlayDiscoveryTestDnsSd SHARED
         tests/airplay_discovery_test_dnssd.cpp tests/airplay_discovery_test_dnssd.def)

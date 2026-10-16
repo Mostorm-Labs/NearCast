@@ -1003,14 +1003,16 @@ bool HidConcurrentPresentationRuntime::OpenStream(
     const auto nextBinding = runtime_->coordinator.Slot().bindingGeneration + 1;
     if (descriptor.kind == EncodedMediaKind::Video) {
         if (!runtime_->video) return false;
-        prepared = runtime_->options.outputMode == PresentationOutputMode::SyntheticTest
+        prepared = runtime_->options.outputMode == PresentationOutputMode::SyntheticTest &&
+            descriptor.timingBasis == nearcast::media::MediaTimingBasis::HidSourceCursor
             ? runtime_->video->PrepareSyntheticBranch(
                   session, descriptor.key.generation, nextBinding).get()
             : runtime_->video->PrepareEncodedBranch(
                   session, descriptor, nextBinding).get();
     } else {
         if (!runtime_->audio) return false;
-        prepared = runtime_->options.outputMode == PresentationOutputMode::SyntheticTest
+        prepared = runtime_->options.outputMode == PresentationOutputMode::SyntheticTest &&
+            descriptor.timingBasis == nearcast::media::MediaTimingBasis::HidSourceCursor
             ? runtime_->audio->PrepareSyntheticBranch(
                   session, descriptor.key.generation, nextBinding).get()
             : runtime_->audio->PrepareEncodedBranch(

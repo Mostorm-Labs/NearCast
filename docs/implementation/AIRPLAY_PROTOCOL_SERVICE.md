@@ -159,6 +159,27 @@ and no codes or PEM contents enter test output/evidence.
 
 ## Sanitized control-path diagnosis (C2D1)
 
+### Explicit Unified integration entry (NC-APU-01-02A)
+
+`AirPlayUnifiedReceiver` reuses the safe bounded CLI/private password display
+but selects real Unified video/audio output. An injected `AirPlayReceiverProvider`
+copies borrowed media into bounded per-session queues; one worker performs
+graph operations without holding callback locks. Restored local-NTP nanoseconds
+map once into the shared clock, without HID cursor PLL. The same runtime owns
+single/50-50 layout and SingleFocus; there is no UxPlay renderer or second mixer.
+The explicit `--synthetic-output` option is for headless automated tests only;
+unlike HID's synthetic fixture path, it still uses real encoded branches.
+
+Supported negotiated audio is 44.1-kHz stereo PCM S16LE, ALAC/352, ADTS AAC-LC/1024,
+and raw AAC-ELD/480 with UxPlay's existing codec configuration. Unknown formats
+are rejected/counted, not treated as ADTS. Codec availability and real Apple
+audio/quality still need hardware confirmation. Source dimensions are retained;
+do not infer crop rectangles. No recording, SDK replacement, default promotion,
+or claim that normal NearCast Host/ControlPlane wiring, full-capacity sender
+eviction, HID+AirPlay privacy controls or high-capacity hardware is complete.
+The user explicitly deferred the separate dual-protocol physical probe to
+Unified integration; automated protocol/auth regressions remain required.
+
 `Config::controlDiagnostics` defaults to false. The explicit headless probe
 enables it and emits `protocol-control` JSONL events through its existing
 bounded queue/main-thread drain. Native log level remains ERR; do not enable

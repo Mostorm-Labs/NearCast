@@ -19,6 +19,8 @@ struct AudioInputCapsSpec {
     std::string streamFormat;
     std::uint32_t sampleRate = 0;
     std::uint32_t channels = 0;
+    std::string pcmFormat;
+    EncodedMediaBytes codecData;
 
     explicit operator bool() const noexcept
     {

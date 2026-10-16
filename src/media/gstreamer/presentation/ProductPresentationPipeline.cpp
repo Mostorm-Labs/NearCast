@@ -1,4 +1,5 @@
 #include "media/gstreamer/presentation/ProductPresentationPipeline.h"
+#include "media/gstreamer/GStreamerAudioCaps.h"
 
 #include "presentation/PipelineTimeAdapter.h"
 
@@ -771,16 +772,39 @@ struct ProductPresentationPipeline::Impl
             g_object_set(branch.capsFilter, "caps", outputCaps, nullptr);
             gst_caps_unref(outputCaps);
         } else {
-            auto transport = nearcast::media::CanonicalVideoContractToken(
-                branch.encodedDescriptor->transportFormat);
-            if (transport.empty()) transport = "adts";
-            caps = gst_caps_new_simple("audio/mpeg",
-                                       "mpegversion", G_TYPE_INT, 4,
-                                       "stream-format", G_TYPE_STRING, transport.c_str(), nullptr);
-            branch.parser = gst_element_factory_make("aacparse", nullptr);
-            for (const char* candidate : {"fdkaacdec", "faad", "avdec_aac"}) {
-                branch.decoder = gst_element_factory_make(candidate, nullptr);
-                if (branch.decoder != nullptr) break;
+            const auto spec = nearcast::media::gstreamer::ResolveAudioInputCaps(*branch.encodedDescriptor);
+            if (!spec) return false;
+            caps = gst_caps_new_empty_simple(spec.mediaType.c_str());
+            const bool pcm = spec.mediaType == "audio/x-raw";
+            const bool alac = spec.mediaType == "audio/x-alac";
+            // Preserve legacy ADTS/LOAS parser negotiation. New restored
+            // protocol/raw formats carry an explicit negotiated format.
+            if (pcm || alac || spec.streamFormat == "raw" ||
+                branch.encodedDescriptor->timingBasis == nearcast::media::MediaTimingBasis::RecoveredLocalNtp)
+                gst_caps_set_simple(caps, "rate", G_TYPE_INT, static_cast<int>(spec.sampleRate),
+                    "channels", G_TYPE_INT, static_cast<int>(spec.channels), nullptr);
+            if (pcm) gst_caps_set_simple(caps, "format", G_TYPE_STRING, spec.pcmFormat.c_str(),
+                "layout", G_TYPE_STRING, "interleaved", nullptr);
+            else gst_caps_set_simple(caps, "mpegversion", G_TYPE_INT, 4,
+                "stream-format", G_TYPE_STRING, spec.streamFormat.c_str(), nullptr);
+            if (!spec.codecData.empty()) {
+                GstBuffer* config = gst_buffer_new_allocate(nullptr, spec.codecData.size(), nullptr);
+                if (!config) { gst_caps_unref(caps); return false; }
+                gst_buffer_fill(config, 0, spec.codecData.data(), spec.codecData.size());
+                // Function import, not GST_TYPE_BUFFER's data import: the
+                // product intentionally delay-loads the GStreamer runtime.
+                gst_caps_set_simple(caps, "codec_data", gst_buffer_get_type(), config, nullptr);
+                gst_buffer_unref(config);
+            }
+            const bool framed = pcm || alac || spec.streamFormat == "raw";
+            branch.parser = gst_element_factory_make(framed ? "identity" : "aacparse", nullptr);
+            if (pcm || alac || spec.streamFormat == "raw") {
+                branch.decoder = gst_element_factory_make(pcm ? "identity" : (alac ? "avdec_alac" : "avdec_aac"), nullptr);
+            } else {
+                for (const char* candidate : {"fdkaacdec", "faad", "avdec_aac"}) {
+                    branch.decoder = gst_element_factory_make(candidate, nullptr);
+                    if (branch.decoder != nullptr) break;
+                }
             }
             branch.converter = gst_element_factory_make("audioconvert", nullptr);
             branch.resampler = gst_element_factory_make("audioresample", nullptr);
@@ -1330,8 +1354,7 @@ std::future<BranchCommandResult> ProductPresentationPipeline::PrepareEncodedBran
             result.detail = "unsupported-video-contract";
             return result;
         }
-        if (descriptorIsAudio &&
-            nearcast::media::CanonicalVideoContractToken(descriptor.codec) != "aac") {
+        if (descriptorIsAudio && !nearcast::media::gstreamer::ResolveAudioInputCaps(descriptor)) {
             result.failureScope = impl_->SessionFailure();
             result.detail = "unsupported-audio-contract";
             return result;

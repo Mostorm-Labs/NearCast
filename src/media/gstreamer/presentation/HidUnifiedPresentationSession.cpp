@@ -1,6 +1,7 @@
 #include "media/gstreamer/presentation/HidUnifiedPresentationSession.h"
 
 #include "media/gstreamer/HidGstSplitPolicy.h"
+#include "media/gstreamer/GStreamerAudioCaps.h"
 #include "media/gstreamer/presentation/AudioPresentationPipeline.h"
 #include "media/gstreamer/presentation/PresentationClockDomainWinGst.h"
 #include "media/gstreamer/presentation/PresentationWinGstCapabilities.h"
@@ -134,6 +135,8 @@ struct HidUnifiedSessionModel::Impl
     TrackState video;
     TrackState audio;
     std::uint64_t clockRenewalGeneration = 0;
+    std::optional<std::uint64_t> recoveredSourceAnchor;
+    std::uint64_t recoveredTargetAnchor = 0;
 
     TrackState& track(EncodedMediaKind kind)
     {
@@ -179,6 +182,7 @@ bool HidUnifiedSessionModel::Begin(const SessionKey& session,
     impl_->mapper = std::make_unique<nearcast::presentation::SessionTimeMapper>(session);
     impl_->resetTracks();
     impl_->clockRenewalGeneration = 0;
+    impl_->recoveredSourceAnchor.reset();
     return true;
 }
 
@@ -202,6 +206,7 @@ bool HidUnifiedSessionModel::RenewPresentationClock(
         return false;
     }
     ++impl_->clockRenewalGeneration;
+    impl_->recoveredSourceAnchor.reset();
     if (impl_->video.open) impl_->video.awaitingSafeKeyFrame = true;
     return true;
 }
@@ -233,7 +238,7 @@ bool HidUnifiedSessionModel::OpenTrack(const EncodedMediaDescriptor& descriptor)
         if (!nearcast::media::ResolveVideoStreamContract(descriptor).has_value()) {
             return false;
         }
-    } else if (nearcast::media::CanonicalVideoContractToken(descriptor.codec) != "aac") {
+    } else if (!nearcast::media::gstreamer::ResolveAudioInputCaps(descriptor)) {
         return false;
     }
 
@@ -303,6 +308,64 @@ HidUnifiedRouteResult HidUnifiedSessionModel::Route(
     if (state.descriptor.key.streamId != chunk.key.streamId ||
         state.descriptor.key.generation != chunk.key.generation) {
         result.status = HidUnifiedRouteStatus::StaleTrack;
+        return result;
+    }
+    if (state.descriptor.timingBasis == nearcast::media::MediaTimingBasis::RecoveredLocalNtp) {
+        if (!chunk.recoveredTimestampValid || !clock.presentationClockEpoch || !clock.nowClockTimeNs)
+            return result;
+        state.pendingDiscontinuity = state.pendingDiscontinuity ||
+            nearcast::media::hasFlag(chunk.flags, EncodedMediaChunkFlag::Discontinuity);
+        if (kind == EncodedMediaKind::Video) {
+            if (state.pendingDiscontinuity) state.awaitingSafeKeyFrame = true;
+            if (state.awaitingSafeKeyFrame && !nearcast::media::hasFlag(chunk.flags, EncodedMediaChunkFlag::KeyFrame)) {
+                result.status = HidUnifiedRouteStatus::AwaitingSafeKeyFrame; return result;
+            }
+            state.awaitingSafeKeyFrame = false;
+        }
+        const auto lead = std::uint64_t{impl_->presentationLeadMs} * 1'000'000;
+        const auto maximum = std::numeric_limits<std::uint64_t>::max();
+        if (clock.nowClockTimeNs > maximum - lead) return result;
+        const auto live = clock.nowClockTimeNs + lead;
+        if (!impl_->recoveredSourceAnchor) {
+            impl_->recoveredSourceAnchor = chunk.recoveredTimestampNs;
+            impl_->recoveredTargetAnchor = live;
+        }
+        std::uint64_t initial = live;
+        if (chunk.recoveredTimestampNs >= *impl_->recoveredSourceAnchor) {
+            const auto delta = chunk.recoveredTimestampNs - *impl_->recoveredSourceAnchor;
+            if (delta <= maximum - impl_->recoveredTargetAnchor) initial = impl_->recoveredTargetAnchor + delta;
+        } else {
+            const auto delta = *impl_->recoveredSourceAnchor - chunk.recoveredTimestampNs;
+            if (delta < impl_->recoveredTargetAnchor) initial = impl_->recoveredTargetAnchor - delta;
+        }
+        const auto domain = "recovered:" + impl_->session.id;
+        if (!state.mapperOpen) {
+            state.mapperOpen = impl_->mapper->OpenTrack(state.track, domain, state.descriptor.key.generation,
+                chunk.recoveredTimestampNs, initial, clock);
+            if (!state.mapperOpen) return result;
+        }
+        RecoveredMediaTime media{impl_->session, state.track, domain, state.descriptor.key.generation,
+            chunk.recoveredTimestampNs, 0, state.pendingDiscontinuity};
+        if (kind == EncodedMediaKind::Video) media.durationNs = videoDurationNs(state.descriptor);
+        else {
+            auto samples = std::uint64_t{state.descriptor.samplesPerFrame};
+            if (state.descriptor.codec == "pcm") samples = chunk.data.size() /
+                (2U * std::max(1U, state.descriptor.channels));
+            if (!samples) samples = audioSamples(state.descriptor, chunk);
+            media.durationNs = samples * std::uint64_t{1'000'000'000} / std::max(1U, state.descriptor.sampleRate);
+        }
+        auto mapped = impl_->mapper->Map(media, clock);
+        const bool expired = mapped.target && mapped.target->targetClockTimeNs < clock.nowClockTimeNs;
+        const bool outsideLiveWindow = mapped.target && mapped.target->targetClockTimeNs > live &&
+            mapped.target->targetClockTimeNs - live > lead;
+        if (state.pendingDiscontinuity || expired || outsideLiveWindow || mapped.status == MapStatus::NeedsNewSegment) {
+            media.discontinuity = true;
+            mapped = impl_->mapper->Reanchor(media, clock, live);
+            result.recovery = HidUnifiedRecoveryDirective::NewSegment;
+        }
+        if (mapped.status != MapStatus::Mapped || !mapped.target) return result;
+        result.status = HidUnifiedRouteStatus::Routed; result.target = mapped.target;
+        state.pendingDiscontinuity = false; state.timelinePreviouslyOpened = true;
         return result;
     }
     if (!chunk.sourceTimestampValid || clock.presentationClockEpoch == 0 ||

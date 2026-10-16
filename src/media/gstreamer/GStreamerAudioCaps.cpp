@@ -43,21 +43,28 @@ AudioInputCapsSpec ResolveAudioInputCaps(const EncodedMediaDescriptor& descripto
     }
 
     const auto codec = asciiLower(descriptor.codec);
-    if (codec != "aac") {
+    const auto transport = asciiLower(descriptor.transportFormat);
+    const bool pcm = codec == "pcm" && transport == "s16le";
+    const bool alac = codec == "alac" && transport == "raw";
+    if (codec != "aac" && !pcm && !alac) {
         return reject("unsupported-audio-codec:" + printableValue(descriptor.codec));
     }
 
-    const auto transport = asciiLower(descriptor.transportFormat);
     std::string streamFormat;
-    if (transport.empty() || transport == "adts") {
+    if (pcm) {
+        if (!descriptor.sampleRate || !descriptor.channels) return reject("pcm-requires-explicit-format");
+    } else if (alac) {
+        if (descriptor.codecData.size() < 24 || descriptor.codecData.size() > 256)
+            return reject("alac-raw-requires-codec-data");
+        streamFormat = "raw";
+    } else if (transport.empty() || transport == "adts") {
         streamFormat = "adts";
     } else if (transport == "loas") {
         streamFormat = "loas";
     } else if (transport == "raw") {
-        // A raw MPEG-4 AAC stream requires AudioSpecificConfig/codec_data.
-        // EncodedMediaDescriptor intentionally has no such field today, so
-        // accepting it would make decoder negotiation depend on guesswork.
-        return reject("aac-raw-requires-codec-data");
+        if (descriptor.codecData.size() < 2 || descriptor.codecData.size() > 64)
+            return reject("aac-raw-requires-codec-data");
+        streamFormat = "raw";
     } else {
         return reject(
             "unsupported-aac-transport:" + printableValue(descriptor.transportFormat));
@@ -78,11 +85,13 @@ AudioInputCapsSpec ResolveAudioInputCaps(const EncodedMediaDescriptor& descripto
 
     AudioInputCapsSpec result;
     result.supported = true;
-    result.mediaType = "audio/mpeg";
-    result.mpegVersion = 4;
+    result.mediaType = pcm ? "audio/x-raw" : (alac ? "audio/x-alac" : "audio/mpeg");
+    result.mpegVersion = pcm ? 0 : 4;
     result.streamFormat = std::move(streamFormat);
     result.sampleRate = sampleRate;
     result.channels = channels;
+    result.pcmFormat = pcm ? "S16LE" : "";
+    result.codecData = descriptor.codecData;
     return result;
 }
 

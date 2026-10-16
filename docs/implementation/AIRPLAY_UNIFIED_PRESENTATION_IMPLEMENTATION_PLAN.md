@@ -1,6 +1,15 @@
 # AirPlay 多会话接入 Unified：落地实施方案
 
 状态：讨论决策归档与专项 P30 实施规划；不是已完成的 AirPlay 实现或 P31 执行包。
+
+2026-10-16 顺序修订（用户明确授权）：不再把独立的同名双设备物理协议
+探针作为接入 Unified 的前置条件。直接推进 AP-U01/AP-U02 的纵向接入，
+双设备并发、音频及退出隔离在 Unified 集成阶段验证；这不表示这些用例已经通过。
+首个接入入口为 `AirPlayUnifiedReceiver`：复用真实共享呈现图的显式验证程序，
+不是仅收元数据的 `AirPlayProtocolProbe`。NearCast 正式 Host/ControlPlane 的
+Shared 分支、混合协议隐私/逐路停止和满载物理连接回收仍需后续接线，不能把
+该验证入口称作正式产品入口已经接完。原阶段表保留作为范围分解，不再以其中
+AP-U00 独立实机门槛阻止本次接入。
 日期：2026-10-15。
 实施仓库：`Mostorm-Labs/NearCast`，含固定版本的 `third_party/uxplay` 子模块。
 代码收口基线：`114ba9d44dfb1239b171309a8879e6ea816915cf`，验证与限制见

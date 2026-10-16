@@ -1,4 +1,8 @@
 #include "airplay/AirPlayProtocolService.h"
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+#include "airplay/AirPlayReceiverProvider.h"
+#include "media/gstreamer/GStreamerRuntime.h"
+#endif
 #include <atomic>
 #include <array>
 #include <chrono>
@@ -190,9 +194,19 @@ int main(int argc, char** argv) {
     try {
         AirPlayProtocolService::Config config; unsigned seconds = 600; bool run = false, nameSpecified = false;
         std::string passwordFile;
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+        bool syntheticOutput = false;
+#endif
         for (int i = 1; i < argc; ++i) {
             std::string option = argv[i];
             if (option == "--help") {
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+                std::cout << "AirPlayUnifiedReceiver: explicit Unified video/audio validation entry. "
+                    "One injected product runtime, no native UxPlay renderer. Same --run/--name/--key-file/"
+                    "--capacity/--seconds/--airplay-password/--password-file options as protocol probe; "
+                    "--synthetic-output is an explicit automated-test fakesink mode. No product-default promotion.\n";
+                return 0;
+#endif
                 std::cout << "AirPlayProtocolProbe --run --name <unique receiver name> --key-file <private PEM path> "
                              "[--capacity 1|4|9|16] [--seconds 1..600] [--port 0..65535] [--device-id XX:XX:XX:XX:XX:XX] "
                              "[--airplay-password --password-file <new private local display path>]\n"
@@ -204,6 +218,9 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if (option == "--run") { run = true; continue; }
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+            if (option == "--synthetic-output") { syntheticOutput = true; continue; }
+#endif
             if (option == "--airplay-password") {
                 if (config.randomPassword) throw std::runtime_error("duplicate --airplay-password");
                 config.randomPassword = true; continue;
@@ -229,7 +246,28 @@ int main(int argc, char** argv) {
         config.advertise = true;
         config.controlDiagnostics = true; // This explicit headless diagnostic tool only; normal service defaults off.
         PrivatePasswordDisplay display(passwordFile);
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+        using namespace nearcast::media::gstreamer;
+        using namespace nearcast::media::gstreamer::presentation;
+        const std::filesystem::path gstRoot(NEARCAST_UNIFIED_GST_ROOT);
+        RuntimeConfig bootstrap;
+        bootstrap.runtimeBinDirectory=(gstRoot/"bin").u8string();
+        bootstrap.pluginPath=(gstRoot/"lib/gstreamer-1.0").u8string();
+        bootstrap.pluginSystemPath=bootstrap.pluginPath;
+        bootstrap.pluginScanner=(gstRoot/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();
+        if (!ConfigureGStreamerRuntime(bootstrap)) throw std::runtime_error("Unified GStreamer bootstrap failed");
+        auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();
+        HidUnifiedPresentationOptions output;
+        output.outputMode=syntheticOutput?PresentationOutputMode::SyntheticTest:PresentationOutputMode::Product;
+        output.presentationCapacity=config.capacityPreset;
+        output.mediaDiagnostics=true;
+        if(!runtime->Start(output)) throw std::runtime_error("Unified product pipelines unavailable");
+        Observer observer(16); // Product MediaReady policy owns displayed capacity, not this recorder.
+        AirPlayReceiverProvider provider(runtime,&observer);
+        AirPlayProtocolService service(provider); std::string error;
+#else
         Observer observer(config.capacityPreset); AirPlayProtocolService service(observer); std::string error;
+#endif
         if (!service.start(config, error)) throw std::runtime_error(error);
         std::signal(SIGINT, signalStop); std::signal(SIGTERM, signalStop);
         const auto start = std::chrono::steady_clock::now();
@@ -240,17 +278,33 @@ int main(int argc, char** argv) {
                   << ",\"maxSeconds\":" << seconds << ",\"randomPasswordPerCastingSession\":" << (config.randomPassword ? "true" : "false")
                   << ",\"passwordAttemptTimeoutSeconds\":" << (config.randomPassword ? config.passwordAttemptTimeoutSeconds : 0)
                   << ",\"controlDiagnostics\":true"
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+                  << ",\"outputOwner\":\"UnifiedPresentation\",\"syntheticOutput\":" << (syntheticOutput?"true":"false") << "}\n";
+#else
                   << ",\"outputOwner\":\"metadata-only\"}\n";
+#endif
         while (!interrupted) {
             if (!service.running()) throw std::runtime_error("protocol listener exited or discovery registration failed");
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
             service.poll();
             sample(service, observer, static_cast<uint64_t>(elapsed));
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+            const auto view=runtime->Snapshot(); const auto input=provider.Snapshot();
+            std::cout << "{\"event\":\"unified-sample\",\"elapsedMs\":" << elapsed
+                << ",\"sessions\":" << view.sessionCount << ",\"presented\":" << view.presentedSessions.size()
+                << ",\"submittedVideo\":" << view.submittedVideo << ",\"submittedAudio\":" << view.submittedAudio
+                << ",\"providerDropped\":" << input.dropped << ",\"providerRejected\":" << input.rejected
+                << ",\"mixed\":" << view.audioPipeline.mixed.buffers << ",\"mixedGap\":" << view.audioPipeline.mixed.gapBuffers
+                << ",\"sinkInput\":" << view.audioPipeline.sinkInput.buffers << "}\n" << std::flush;
+#endif
             display.update(observer);
             if (elapsed >= seconds * 1000) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
         service.stop();
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+        provider.Stop(); runtime->Stop();
+#endif
         display.update(observer);
         observer.drain();
         std::cout << "{\"event\":\"finished\",\"reason\":\"" << (interrupted ? "interrupted" : "time-limit")

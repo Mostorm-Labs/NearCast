@@ -95,7 +95,10 @@ struct Client {
         Response r; char buf[4096]; std::string all;
         size_t split;
         while ((split = all.find("\r\n\r\n")) == std::string::npos) {
-            int n = recv(socket.fd, buf, sizeof(buf), 0); require(n > 0, "read response headers"); all.append(buf, n);
+            int n = recv(socket.fd, buf, sizeof(buf), 0);
+            if (n <= 0) throw std::runtime_error("read response headers: " + method + " " + url + " CSeq=" +
+                std::to_string(cseq) + " recv=" + std::to_string(n) + " WSA=" + std::to_string(WSAGetLastError()));
+            all.append(buf, n);
         }
         r.headers = all.substr(0, split + 2); r.status = std::stoi(all.substr(9, 3));
         size_t len = 0;
@@ -106,10 +109,10 @@ struct Client {
         }
         require(r.body.size() == len, "no unexpected pipelined response"); return r;
     }
-    void verify(bool corruptSignature = false) {
+    void verify(bool corruptSignature = false, const char* stableSenderIdentity = nullptr) {
         int generated{};
         static std::atomic<unsigned> senderSerial{0};
-        const auto identity = "synthetic-sender-" + std::to_string(++senderSerial);
+        const auto identity = stableSenderIdentity ? std::string(stableSenderIdentity) : "synthetic-sender-" + std::to_string(++senderSerial);
         auto* ed = ed25519_key_generate(identity.c_str(), "", &generated);
         auto* x = x25519_key_generate();
         require(ed && x, "generate independent sender keys");

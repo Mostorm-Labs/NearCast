@@ -1604,6 +1604,12 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_executable(UxPlayWorkerTeardownTest tests/uxplay_worker_teardown_test.cpp)
     target_compile_features(UxPlayWorkerTeardownTest PRIVATE cxx_std_17)
     target_link_libraries(UxPlayWorkerTeardownTest PRIVATE nearcast_uxplay_airplay)
+    add_executable(UxPlayNtpStopTest tests/uxplay_ntp_stop_test.c)
+    target_link_libraries(UxPlayNtpStopTest PRIVATE nearcast_uxplay_airplay)
+    add_test(NAME UxPlayNtpStopTest COMMAND UxPlayNtpStopTest)
+    set_tests_properties(UxPlayNtpStopTest PROPERTIES TIMEOUT 30
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME UxPlayWorkerTeardownTest COMMAND UxPlayWorkerTeardownTest)
     set_tests_properties(UxPlayWorkerTeardownTest PROPERTIES TIMEOUT 30
         ENVIRONMENT_MODIFICATION

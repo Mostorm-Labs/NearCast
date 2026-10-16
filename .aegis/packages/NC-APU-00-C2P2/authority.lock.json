@@ -1,0 +1,6 @@
+{
+  "schema_version":"0.1","task_id":"NC-APU-00-C2P2","state":"CURRENT",
+  "repository":{"provider":"github","full_name":"Mostorm-Labs/NearCast"},
+  "sources":[{"provider":"user-conversation","id":"2026-10-16-password-dialog-tcp-lifetime","revision":"request-at-6027834db19f4962e3690b2d336c4d65ef0503c6","path":"implementation-context.md","sha256":"1d6fdac772a219cd798c047725be9151fbcc8090e2e946277f1b91be2d42a444","trusted_sections":["User authorization","Frozen behavior"]}],
+  "frozen_statements":["User explicitly requests the password-lifecycle repair after confirming the phone stayed in the password dialog while the receiver discarded its password.","Keep a pending random password for one verified sender's authentication attempt across control TCP reconnects; never key by IP or claimed device name/ID.","Keep per-TCP Digest nonces independent, reject cross-connection/old authorization replay, isolate different verified senders and keep completed-session fresh random passwords.","Pending attempts expire after 120 seconds by default, are bounded by the configured native candidate budget and never extend by reconnect alone. Completion, expiry and stop clear display/secret state.","Preserve Legacy, media routing and product defaults; only the opt-in protocol service/probe changes. No SDK replacement, remote push, product receiver restart or Gate claim."]
+}

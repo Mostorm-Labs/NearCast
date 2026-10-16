@@ -1,0 +1,10 @@
+{
+  "schema_version":"0.1","task_id":"NC-APU-00-C2P2",
+  "trusted_basis":{"parent":"6027834db19f4962e3690b2d336c4d65ef0503c6","uxplay":"789ec2d2ff2349e08e2340c131f913c3a823dccb"},
+  "obligations":[
+    {"id":"L1","requirement":"Pending password outlives a control TCP while the user enters it.","oracle":"Real Ed25519/X25519/FairPlay/SETUP clients reusing the same verified signing identity but new ephemeral keys/TCP.","acceptance":"Closing A control TCP keeps A's private challenge; reconnect uses the same pending password with a new nonce; old Digest is rejected; B's password/admission is independent.","evidence_required":["RED against baseline","focused regression"]},
+    {"id":"L2","requirement":"Retained authentication is bounded and cannot become a reusable credential bypass.","oracle":"Real wrong-code, nonce replay, consumed-code, different-key/same-claim, timeout, pending-pool exhaustion and complete session teardown cases.","acceptance":"Wrong/replayed/expired/consumed authorization cannot admit media; a new casting attempt gets fresh handles; retry rotation stays per peer; stop/timeout clears pending secrets; default and Legacy regressions retained.","evidence_required":["behavioral protocol tests","scope review"]},
+    {"id":"L3","requirement":"Validate exact Windows candidate and keep hardware claims separate.","oracle":"Full Release build/CTest, boundary, diff and independent recursive exact candidate checkout; existing private PEM regression and probe CLI checks.","acceptance":"Successful identified commands, exact native commit/parent pin, no unreported failing tests; optional coordinated bounded probe starts with a private display and no production receiver changes.","evidence_required":["command logs","candidate identities/hashes","independent recursive source cleanliness"]}
+  ],
+  "hardware_pending":["iPhone/iPad dialog survives TCP reconnect with a visible valid code","Actual protected dual-sender media and reconnect isolation"]
+}

@@ -45,25 +45,35 @@ Stop joins HTTP before DNS-SD unregister frees metadata borrowed by `/info`.
 Lifecycle calls require one serialized external owner and cannot run inside a
 callback. Worker callbacks must be bounded/nonblocking/noexcept.
 
+NTP stop also rechecks the running predicate while holding the wait mutex,
+before its timed wait. A stop signal arriving during UDP receive cannot be
+lost and followed by an extra three-second sleep. Normal three-second polling,
+socket receive timeout and synchronization calculations are unchanged. The
+worker is still joined before its socket/state is released.
+
 The observer owns logical admission. `capacityPreset` derives a **transport
 budget only**, not a second independent product limit. The headless probe's
 observer accepts at most N and **rejects new when full**. This is deliberately
 not the product's shared HID/AirPlay FIFO policy. Integration with that shared
 admission owner remains AP-U01/AP-U03 work, and must use the same product preset.
 
-## Optional per-casting random password (C2P)
+## Optional per-casting random password (C2P, corrected by C2P2)
 
 The existing product CLI's bare `--airplay-password` means a random four-digit
 password (supplying four digits there means fixed). The **headless probe** now
 accepts the bare random form only, with an explicit `--password-file` display
 path. This does not wire the product Host to this service or promote a default.
 
-`Config::randomPassword` installs connection-scoped Digest/password callbacks
+`Config::randomPassword` installs verified-peer password-attempt callbacks
 and advertises password-required (`pw=true`, mode 2), not Apple PIN/SRP mode.
-A new candidate receives a cryptographically random four-digit code before
-initial SETUP can admit media. A's challenge and failed attempts do not mutate
-B. Repeated prompts for the same pending code retain their challenge handle;
-five failed attempts retain the native retry/rotation policy. Each complete
+A new attempt receives a cryptographically random four-digit code before
+initial SETUP can admit media. Pending secret ownership is **not a TCP scope**:
+iOS can keep its password dialog open after the control TCP has closed.
+The same completed pair-verify signing key reattaches to the pending attempt
+on a new TCP; claims/IP cannot attach it. Each TCP still gets its own Digest
+nonce and old Authorization replay is rejected. A's challenge and failed
+attempts do not mutate B. Five failed Authorization attempts rotate only that
+peer's code/challenge; reconnect alone does not rotate it. Each complete
 casting teardown invalidates random-password authorization, including on a
 reused control TCP. FLUSH/pause and partial track teardown do not do so. An
 authenticated candidate refused only for capacity can retry before its first
@@ -72,12 +82,16 @@ random draws may have the same digits by chance; fresh authorization/nonces
 are mandatory, not globally unique four-digit codes.
 
 The observer receives a **secret** `ProtocolPasswordChallenge` with opaque
-candidate/challenge handles. These are not trusted peer identities or logical
-media slots. Successful admission binds their handles to the verified peer;
-acceptance/refusal after successful auth, disconnect and stop dismiss pending
-codes. Consumers must not forward codes to telemetry or ordinary diagnostics.
-Callbacks only make bounded copies. The probe's main thread writes the current
-pending passwords to the separate private display file, removes accepted/ended
+authentication-attempt/challenge handles (the field remains `candidateId` for
+compatibility). They are not transport IDs, trusted-user ACLs or logical media
+slots. Successful authentication consumes the attempt even before media
+admission; a refused authenticated TCP can retry admission without bypassing
+capacity. Authentication, expiry and stop dismiss codes; TCP close alone does
+not. A new casting after full teardown gets new attempt/challenge handles even
+on the same TCP. Consumers must not forward codes to telemetry or diagnostics.
+Password callbacks are bounded, serialized and must not re-enter service APIs.
+The probe's main thread writes current passwords to the private display file,
+removes consumed/expired
 ones and clears it on exit. JSONL includes authentication status/handles only.
 Use an operator-only directory outside published artifacts for **both** this
 file and receiver PEM; never publish/commit their contents or secret hashes.
@@ -86,6 +100,23 @@ Windows probe/test executables link OpenSSL Applink privately for native
 FILE-backed PEM access. A regression creates a real private receiver key,
 restarts the service and requires the same public key after reload; memory-only
 identities cannot cover this startup path.
+
+The service retains at most `3*N+4` pending verified-peer attempts (max 52),
+separate from media admission and active sockets. Overflow returns 503 without
+evicting another waiting user's password. The fixed monotonic deadline is
+120 seconds by default (`passwordAttemptTimeoutSeconds`, range 1..600); TCP
+reconnect and failed input do not extend it. The external owner must call
+`poll()` for timely timeout display updates (the probe does this every 250ms).
+Request/result paths also enforce expiry independently of polling. Native
+Digest uses a request-local copy, then result revalidation rejects expired,
+rotated or consumed state; a provider cannot promote a failed native Digest.
+The provider also returns a nonzero challenge-generation handle. A changed
+handle invalidates that TCP's old nonce even if the four random digits repeat;
+a deterministic same-digits/different-generation regression covers this edge.
+Cancellation of a phone dialog is not a protocol signal we currently receive:
+an unconsumed password can remain until its deadline, including after UI cancel.
+Do not pretend a TCP close proves cancellation, or retain only an invalid code
+in the display as a workaround. Legacy/shared password state stays unchanged.
 
 For a coordinated, bounded hardware run add:
 
@@ -138,6 +169,19 @@ audio bytes, video Annex-B identity, separate recovered clock values, negotiated
 format/size, A teardown/B progress and new session generations. It exercises
 real N+1 logical admission for N=1/4/9/16, disconnect/retry, occupied listener
 rollback, partial core destruction and service restart.
+Password regressions use the same signing identity with fresh ephemeral keys
+and TCPs: pending display survives close, same peer reattaches, old nonce/Digest
+is refused, fixed deadline is not extended, consumed/expired attempts cannot
+be replayed, a bounded pool refuses overflow and a provider cannot bypass
+native Digest verification. Different signing keys with identical claims stay
+isolated. No test claims Apple UI interoperability from synthetic peers.
+
+`UxPlayNtpStopTest` compiles the actual NTP implementation with test-only OS
+boundary barriers: it holds a completed receive, waits for the real stop
+signal, then releases the worker and requires join within one second. There
+are no production hooks or timing sleeps selecting the race. It also checks
+UDP port release, repeated stop and restart; the original protocol response
+deadlines and worker lifecycle regressions are not relaxed.
 
 The synthetic elementary payloads test protocol decryption/routing, **not codec
 decode quality or Apple-device interoperability**. Automated tests do not

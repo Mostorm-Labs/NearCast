@@ -1,0 +1,7 @@
+{
+  "schema_version":"0.1","task_id":"NC-APU-00-C2P2H","profile":"local-engineering",
+  "staging":"artifacts/airplay-password-attempt-repair-20261016",
+  "blocking":["H1 actual RED/GREEN","H2 unchanged-deadline regression repeats","H3 combined local and independent recursive verification"],
+  "secrets":"Do not commit or hash receiver PEM or random-password display files into evidence.",
+  "return":"Local exact revision, evidence refs and limitations, not official review/Gate readiness; no remote publication required. Preserve all failed runs and distinguish unmodified baseline observations from deterministic reproduced failure."
+}

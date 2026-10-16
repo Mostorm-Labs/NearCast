@@ -1,0 +1,11 @@
+{
+  "schema_version":"0.1","task_id":"NC-APU-00-C2P2",
+  "implementation":{"required_changes":["Optional verified-peer password request/result callbacks with independent native Digest nonce verification","Bounded expiring per-verified-peer pending attempt owner in embedded service; copied per-request code with acceptance revalidation","Retain private display across TCP release and expire it via explicit owner poll; add non-secret auth lifecycle handles to probe events","Real cross-TCP/security/lifecycle regressions and operator documentation"],"allowed_files":["third_party/uxplay/lib/raop.h","third_party/uxplay/lib/raop.c","third_party/uxplay/lib/raop_handlers.h","src/airplay/AirPlayProtocolService.h","src/airplay/AirPlayProtocolService.cpp","tools/airplay_protocol_probe.cpp","tests/airplay_protocol_test_client.h","tests/airplay_protocol_service_test.cpp","docs/implementation/AIRPLAY_PROTOCOL_SERVICE.md",".aegis/packages/NC-APU-00-C2P2/*","artifacts/airplay-password-attempt-repair-20261016/*"],"forbidden_changes":["Global/shared passwords for unrelated peers","Weaken pair-verify or replay checks","Legacy policy changes","Product Host/provider/default enablement","Media clock/mixer/rendering thresholds","AXTP/HID/Axent behavior","SDK replacement, remote push/release or unrelated process restart"]},
+  "implementation_design_preflight_required":true,
+  "oracle_precondition":{"red_required":true,"expected_failure":"Closing the authenticated-to-pair-verify candidate TCP dismisses A's still-pending private password before the UI can present it.","observation_seam":"Real SETUP and private observer lifecycle, not source grep"},
+  "tests":{"required":["L1","L2","L3"]},"hosted_verification":{"required":[],"optional":[]},
+  "evidence":{"blocking":["L1-L3 local and independent exact source evidence"],"corroborative":["coordinated hardware observation"]},
+  "terminal_success":{"all_of":["L1-L3 engineering evidence complete","exact native commit/parent pin","hardware limitations explicit and test build available"]},
+  "terminal_blockers":{"explicit_classes":["AUTHORITY_CONFLICT","MISSING_REQUIRED_INPUT","ENVIRONMENT_BLOCKER","FROZEN_VERIFICATION_FAILURE","NEW_HIGH_IMPACT_FAILURE_MODE"]},
+  "return_policy":{"continue_until_terminal_state":true,"no_gate_or_review_readiness_claim":true}
+}

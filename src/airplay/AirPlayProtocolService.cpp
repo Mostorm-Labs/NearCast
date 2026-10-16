@@ -6,21 +6,37 @@ extern "C" {
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <chrono>
+#include <map>
 #include <mutex>
 #include <set>
+#include <openssl/rand.h>
 
 namespace nearcast::airplay {
 struct AirPlayProtocolService::Impl {
     explicit Impl(ProtocolObserver& sink) : observer(sink) {}
+    using PeerKey = std::array<unsigned char, 32>;
+    using Clock = std::chrono::steady_clock;
+    struct PasswordAttempt {
+        PeerKey peer{};
+        uint64_t id{}, challengeId{};
+        std::array<char, 5> code{};
+        Clock::time_point expires;
+        unsigned failures{};
+        bool pending = true;
+    };
     struct Context {
         Impl& owner;
         mutable std::mutex mutex;
         bool active{};
         uint64_t generation{};
-        uint64_t candidateId{}, challengeId{}, authorizedChallengeId{};
-        std::array<char, 5> pendingCode{};
+        std::shared_ptr<PasswordAttempt> attempt;
+        uint64_t requestChallengeId{}, authorizedCandidateId{}, authorizedChallengeId{};
+        PeerKey authorizedPeer{};
+        std::array<char, 5> requestCode{}; // HTTP-thread copy; expiry cannot race native Digest reads.
         ProtocolSnapshot snapshot;
-        explicit Context(Impl& o) : owner(o), candidateId(o.nextCandidateId.fetch_add(1)) {}
+        explicit Context(Impl& o) : owner(o) {}
+        ~Context() { requestCode.fill(0); }
     };
     ProtocolObserver& observer;
     raop_t* core{};
@@ -29,6 +45,9 @@ struct AirPlayProtocolService::Impl {
     std::atomic<uint64_t> nextId{1}; // Not reset on service restart: stale queued handles cannot alias.
     std::atomic<uint64_t> nextCandidateId{1}, nextChallengeId{1};
     bool randomPassword{}; // Immutable while the native service owns any callbacks.
+    unsigned passwordTimeoutSeconds = 120, pendingPasswordLimit{};
+    std::mutex passwordsMutex;
+    std::map<PeerKey, std::shared_ptr<PasswordAttempt>> pendingPasswords;
     std::atomic<bool> registrationFailed{false};
     mutable std::mutex contextsMutex;
     std::set<Context*> contexts;
@@ -41,20 +60,75 @@ struct AirPlayProtocolService::Impl {
     static const char* password(void* cls, int* length) noexcept {
         *length = context(cls).owner.randomPassword ? -1 : 0; return nullptr;
     }
-    static void dismissPassword(Context& c) noexcept {
-        if (!c.challengeId) return;
-        c.owner.observer.passwordDismissed(c.candidateId, c.challengeId);
-        c.pendingCode.fill(0); c.challengeId = 0;
+    void retirePasswordLocked(PasswordAttempt& a) noexcept {
+        if (!a.pending) return;
+        a.pending = false; a.code.fill(0);
+        if (a.challengeId) observer.passwordDismissed(a.id, a.challengeId);
     }
-    static void displayPassword(void* cls, char* code) noexcept {
-        auto& c = context(cls);
-        if (!code) return;
-        std::array<char, 5> value{};
-        for (size_t i = 0; i < 4; ++i) { if (code[i] < '0' || code[i] > '9') return; value[i] = code[i]; }
-        if (code[4] || (c.challengeId && c.pendingCode == value)) return; // Retry, not a new challenge.
-        dismissPassword(c);
-        c.pendingCode = value; c.challengeId = c.owner.nextChallengeId.fetch_add(1);
-        c.owner.observer.passwordRequired({c.candidateId, c.challengeId, value});
+    void expirePasswordsLocked(Clock::time_point now) noexcept {
+        for (auto it = pendingPasswords.begin(); it != pendingPasswords.end();) {
+            if (it->second->expires <= now) { retirePasswordLocked(*it->second); it = pendingPasswords.erase(it); }
+            else ++it;
+        }
+    }
+    bool generatePasswordLocked(PasswordAttempt& a) noexcept {
+        unsigned short draw{}; bool generated = false;
+        for (unsigned i = 0; i < 128; ++i) {
+            if (RAND_bytes(reinterpret_cast<unsigned char*>(&draw), sizeof(draw)) != 1) return false;
+            if (draw < 60000) { generated = true; break; } // Unbiased four decimal digits.
+        }
+        if (!generated) return false;
+        if (a.challengeId) observer.passwordDismissed(a.id, a.challengeId);
+        std::snprintf(a.code.data(), a.code.size(), "%04u", static_cast<unsigned>(draw % 10000));
+        a.challengeId = nextChallengeId.fetch_add(1); a.failures = 0;
+        observer.passwordRequired({a.id, a.challengeId, a.code}); return true;
+    }
+    static const char* requestPassword(void* cls, const raop_session_info_t* info, uint64_t* challengeId) noexcept {
+        *challengeId = 0;
+        auto& c = context(cls); c.requestCode.fill(0); c.requestChallengeId = 0;
+        if (!info || !info->peer_verified) return nullptr;
+        try {
+            auto& owner = c.owner; std::lock_guard<std::mutex> lock(owner.passwordsMutex);
+            const auto now = Clock::now(); owner.expirePasswordsLocked(now);
+            PeerKey key{}; std::copy_n(info->peer_public_key, key.size(), key.begin());
+            auto it = owner.pendingPasswords.find(key);
+            if (it == owner.pendingPasswords.end()) {
+                if (owner.pendingPasswords.size() >= owner.pendingPasswordLimit) return nullptr;
+                auto a = std::make_shared<PasswordAttempt>(); a->peer = key;
+                a->id = owner.nextCandidateId.fetch_add(1);
+                a->expires = now + std::chrono::seconds(owner.passwordTimeoutSeconds);
+                it = owner.pendingPasswords.emplace(key, a).first;
+                if (!owner.generatePasswordLocked(*a)) { owner.pendingPasswords.erase(it); return nullptr; }
+            }
+            c.attempt = it->second; c.requestChallengeId = c.attempt->challengeId;
+            c.requestCode = c.attempt->code;
+            *challengeId = c.requestChallengeId;
+            return c.requestCode.data();
+        } catch (...) { return nullptr; }
+    }
+    static bool passwordResult(void* cls, bool digestAuthenticated) noexcept {
+        auto& c = context(cls); auto& owner = c.owner;
+        std::lock_guard<std::mutex> lock(owner.passwordsMutex);
+        owner.expirePasswordsLocked(Clock::now());
+        auto a = c.attempt;
+        if (!a || !a->pending || a->challengeId != c.requestChallengeId) return false;
+        auto it = owner.pendingPasswords.find(a->peer);
+        if (it == owner.pendingPasswords.end() || it->second != a) return false;
+        c.requestCode.fill(0);
+        if (!digestAuthenticated) {
+            if (++a->failures >= 5 && !owner.generatePasswordLocked(*a)) {
+                owner.retirePasswordLocked(*a); owner.pendingPasswords.erase(it);
+            }
+            return false;
+        }
+        c.authorizedCandidateId = a->id; c.authorizedChallengeId = a->challengeId; c.authorizedPeer = a->peer;
+        owner.retirePasswordLocked(*a); owner.pendingPasswords.erase(it);
+        return true;
+    }
+    void clearPasswords() noexcept {
+        std::lock_guard<std::mutex> lock(passwordsMutex);
+        for (auto& entry : pendingPasswords) retirePasswordLocked(*entry.second);
+        pendingPasswords.clear();
     }
     static int begin(void* cls, const raop_session_info_t* info) noexcept {
         auto& c = context(cls);
@@ -68,11 +142,10 @@ struct AirPlayProtocolService::Impl {
             fresh.session.claimedModel = claim(info->model);
             fresh.session.claimedName = claim(info->name);
             fresh.session.passwordAuthenticated = info->password_authenticated;
-            if (c.challengeId && info->password_authenticated) c.authorizedChallengeId = c.challengeId;
-            if (c.owner.randomPassword && (!info->password_authenticated || !c.authorizedChallengeId)) return -1;
-            fresh.session.authenticationCandidateId = c.candidateId;
+            if (c.owner.randomPassword && (!info->password_authenticated || !c.authorizedChallengeId ||
+                c.authorizedPeer != fresh.session.verifiedPeerKey)) return -1;
+            fresh.session.authenticationCandidateId = c.authorizedCandidateId;
             fresh.session.passwordChallengeId = c.authorizedChallengeId;
-            dismissPassword(c); // Authentication succeeded, even if admission later refuses capacity.
             if (!c.owner.observer.admit(fresh.session)) return -1;
             // Move publishes without allocation after external reservation.
             std::lock_guard<std::mutex> lock(c.mutex);
@@ -81,8 +154,8 @@ struct AirPlayProtocolService::Impl {
     }
     static void end(void* cls) noexcept {
         auto& c = context(cls);
-        dismissPassword(c);
-        c.authorizedChallengeId = 0;
+        c.authorizedCandidateId = c.authorizedChallengeId = c.requestChallengeId = 0;
+        c.authorizedPeer.fill(0); c.requestCode.fill(0); c.attempt.reset();
         // Native end follows all worker joins. No callback can still use this snapshot.
         { std::lock_guard<std::mutex> lock(c.mutex); c.active = false; }
         c.owner.observer.closed(c.snapshot.session);
@@ -167,13 +240,16 @@ struct AirPlayProtocolService::Impl {
             output->audio_flush = audioFlush; output->video_flush = videoFlush; output->conn_reset = reset;
             output->video_reset = videoReset; output->video_pause = pause; output->video_resume = resume;
             output->audio_set_volume = volume;
-            output->passwd = password; output->display_pin = displayPassword;
+            output->passwd = password;
+            if (owner.randomPassword) { output->session_password = requestPassword; output->session_password_result = passwordResult; }
             return 0;
         } catch (...) { return -1; }
     }
     static void release(void* cls, const raop_callbacks_t* table) noexcept {
         auto& owner = *static_cast<Impl*>(cls); auto* c = static_cast<Context*>(table->cls);
-        dismissPassword(*c);
+        // Releasing a TCP is not cancellation of the user's password dialog.
+        // Pending attempts remain owned by the verified-peer registry until
+        // authentication/timeout/stop, not by this callback scope.
         { std::lock_guard<std::mutex> lock(owner.contextsMutex); owner.contexts.erase(c); }
         delete c;
     }
@@ -194,7 +270,8 @@ unsigned AirPlayProtocolService::transportBudget(unsigned n) noexcept {
 bool AirPlayProtocolService::start(const Config& config, std::string& error) {
     if (impl_->core) { error = "service is already started"; return false; }
     const auto budget = transportBudget(config.capacityPreset);
-    if (!budget || config.name.empty() || config.name.size() > 63) { error = "invalid capacity preset/name"; return false; }
+    if (!budget || config.name.empty() || config.name.size() > 63 || !config.passwordAttemptTimeoutSeconds ||
+        config.passwordAttemptTimeoutSeconds > 600) { error = "invalid capacity preset/name/password timeout"; return false; }
     if (config.advertise && config.keyFile.empty()) { error = "advertised service requires a private-key file path"; return false; }
     unsigned mac[6]{}; char trailing{};
     if (std::sscanf(config.receiverDeviceId.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x%c",
@@ -203,6 +280,7 @@ bool AirPlayProtocolService::start(const Config& config, std::string& error) {
     }
     raop_callbacks_t base{}; base.audio_process = Impl::audio; base.video_process = Impl::video;
     impl_->randomPassword = config.randomPassword;
+    impl_->passwordTimeoutSeconds = config.passwordAttemptTimeoutSeconds; impl_->pendingPasswordLimit = budget;
     impl_->registrationFailed.store(false);
     impl_->core = raop_init(&base);
     if (!impl_->core) { error = "RAOP initialization failed"; return false; }
@@ -234,6 +312,7 @@ void AirPlayProtocolService::stop() noexcept {
     // /info borrows DNS-SD metadata. Join HTTP before unregister frees that
     // metadata; keep the receiver public-key string alive until unregister.
     if (impl_->core) raop_stop_httpd(impl_->core);
+    impl_->clearPasswords();
     if (impl_->discovery) { dnssd_unregister_airplay(impl_->discovery); dnssd_unregister_raop(impl_->discovery); }
     if (impl_->core) { raop_destroy(impl_->core); impl_->core = nullptr; }
     if (impl_->discovery) { dnssd_destroy(impl_->discovery); impl_->discovery = nullptr; }
@@ -242,6 +321,10 @@ void AirPlayProtocolService::stop() noexcept {
 unsigned short AirPlayProtocolService::port() const noexcept { return impl_->listenPort; }
 bool AirPlayProtocolService::running() const noexcept {
     return impl_->core && !impl_->registrationFailed.load() && raop_is_running(impl_->core);
+}
+void AirPlayProtocolService::poll() noexcept {
+    std::lock_guard<std::mutex> lock(impl_->passwordsMutex);
+    impl_->expirePasswordsLocked(Impl::Clock::now());
 }
 std::vector<ProtocolSnapshot> AirPlayProtocolService::snapshots() const {
     std::vector<ProtocolSnapshot> result;

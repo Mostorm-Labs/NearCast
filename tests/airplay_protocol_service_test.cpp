@@ -17,6 +17,8 @@ struct Harness {
     std::set<int> admitted;
     std::vector<std::array<unsigned char, 32>> peerKeys;
     bool randomPin{};
+    bool promoteFailedDigest{};
+    uint64_t passwordChallengeId = 1;
     std::map<int, std::string> pins;
     std::map<int, int> pinAnnouncements;
 };
@@ -30,6 +32,13 @@ void pin(void* cls, char* value) {
     auto& c = *static_cast<Context*>(cls); std::lock_guard<std::mutex> lock(c.owner->mutex);
     c.owner->pins[c.transport] = value; ++c.owner->pinAnnouncements[c.transport];
 }
+#if RAOP_SESSION_SERVICE_API_VERSION >= 2
+const char* scopedTestPassword(void* cls, const raop_session_info_t*, uint64_t* challengeId) {
+    auto& c = *static_cast<Context*>(cls); std::lock_guard<std::mutex> lock(c.owner->mutex);
+    *challengeId = c.owner->passwordChallengeId; return "1234";
+}
+bool unsafePasswordResult(void*, bool) { return true; } // Deliberately untrusted provider oracle.
+#endif
 #ifdef RAOP_SESSION_SERVICE_API_VERSION
 int begin(void* cls, const raop_session_info_t* info) {
     auto& c = *static_cast<Context*>(cls); std::lock_guard<std::mutex> lock(c.owner->mutex);
@@ -46,6 +55,9 @@ int create(void* cls, raop_callbacks_t* out) {
     auto* h = static_cast<Harness*>(cls); out->cls = new Context{h, ++h->next};
     out->audio_process = audio; out->video_process = video; out->conn_feedback = feedback; out->passwd = password;
     out->display_pin = pin;
+#if RAOP_SESSION_SERVICE_API_VERSION >= 2
+    if (h->promoteFailedDigest) { out->session_password = scopedTestPassword; out->session_password_result = unsafePasswordResult; }
+#endif
 #ifdef RAOP_SESSION_SERVICE_API_VERSION
     out->session_begin = begin; out->session_end = end;
 #endif
@@ -325,6 +337,96 @@ struct PasswordObservation : Observation {
     }
     size_t pendingCount() { std::lock_guard<std::mutex> lock(mutex); return pending.size(); }
 };
+void pendingPasswordMustSurviveControlReconnect() {
+    PasswordObservation o; AirPlayProtocolService service(o); AirPlayProtocolService::Config cfg;
+    cfg.randomPassword = true; cfg.capacityPreset = 4; std::string error;
+    require(service.start(cfg, error), "cross-TCP password service");
+    TimingPeer timing(7000); Client a(service.port()), b(service.port());
+    a.timingPort = b.timingPort = timing.port;
+    a.verify(false, "pending-password-A"); b.verify(false, "pending-password-B"); a.fairplay(); b.fairplay();
+    auto ca = a.setup("identical-claim"); require(ca.status == 401, "A waits for user password"); const auto pa = o.last();
+    auto cb = b.setup("identical-claim"); require(cb.status == 401, "B independently waits for user password"); const auto pb = o.last();
+    a.socket.close();
+    require(b.request("OPTIONS", "*").status == 200, "process earlier A closure before B control response");
+    require(o.pendingCount() == 2, "A pending password must survive closed control TCP while user enters it");
+    Client again(service.port()); again.timingPort = timing.port; again.verify(false, "pending-password-A"); again.fairplay();
+    require(again.publicKey == a.publicKey && again.secret != a.secret, "same verified sender, independent new TCP ephemeral secret");
+    auto fresh = again.setup("identical-claim"); require(fresh.status == 401, "reconnected TCP still needs its own Digest challenge");
+    require(Client::nonce(fresh) != Client::nonce(ca) && o.pendingCount() == 2, "same pending password, independent nonce, no duplicate candidate");
+    auto replay = again.setup("identical-claim", Client::digest(Client::nonce(ca), pa.code.data()));
+    require(replay.status == 401, "old TCP Digest cannot authenticate new TCP");
+    require(again.setup("identical-claim", Client::digest(Client::nonce(replay), pa.code.data())).status == 200,
+            "original user-visible password authenticates same verified sender after TCP reconnect");
+    require(b.setup("identical-claim", Client::digest(Client::nonce(cb), pb.code.data())).status == 200,
+            "A reconnect does not alter B pending password or nonce");
+    auto rows = service.snapshots(); require(rows.size() == 2 && o.pendingCount() == 0, "both isolated attempts consumed on authentication");
+    for (const auto& row : rows) {
+        const auto& expected = row.session.verifiedPeerKey == a.publicKey ? pa : pb;
+        require(row.session.passwordAuthenticated && row.session.authenticationCandidateId == expected.candidateId &&
+                row.session.passwordChallengeId == expected.challengeId, "session binds original authentication-attempt handles across TCP");
+    }
+    service.stop(); require(o.pendingCount() == 0, "stop clears pending state");
+    std::cout << "pending password survives verified-peer TCP reconnect; nonces and other peers remain isolated\n";
+}
+void expiredAndConsumedPasswordsCannotAuthorizeReconnect() {
+    PasswordObservation o; AirPlayProtocolService service(o); AirPlayProtocolService::Config cfg;
+    cfg.randomPassword = true; cfg.capacityPreset = 4; std::string error;
+    cfg.passwordAttemptTimeoutSeconds = 0; require(!service.start(cfg, error), "zero password deadline rejected");
+    cfg.passwordAttemptTimeoutSeconds = 601; require(!service.start(cfg, error), "unbounded password deadline rejected");
+    cfg.passwordAttemptTimeoutSeconds = 2; require(service.start(cfg, error), "expiring password attempts");
+    TimingPeer timing(8000); Client unverified(service.port());
+    require(unverified.setup("unverified").status == 470 && o.pendingCount() == 0, "unverified claims allocate no pending password");
+    Client a(service.port()); a.timingPort = timing.port; a.verify(false, "password-expiry-peer"); a.fairplay();
+    auto ca = a.setup("same-claim"); require(ca.status == 401, "initial expiring attempt"); const auto pa = o.last();
+    a.socket.close(); std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    Client b(service.port()); b.timingPort = timing.port; b.verify(false, "password-expiry-peer"); b.fairplay();
+    auto cb = b.setup("same-claim"); require(cb.status == 401 && o.pendingCount() == 1, "reconnect attaches original pending attempt");
+    require(o.last().challengeId == pa.challengeId, "reconnect does not generate/extend a pending challenge");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100)); service.poll();
+    require(o.pendingCount() == 0, "original deadline expires even after a later control reconnect");
+    auto expired = b.setup("same-claim", Client::digest(Client::nonce(cb), pa.code.data()));
+    require(expired.status == 401, "expired original authorization cannot authenticate");
+    const auto pb = o.last(); require(pb.candidateId != pa.candidateId && pb.challengeId != pa.challengeId, "expired attempt receives fresh handles");
+    require(b.setup("same-claim", Client::digest(Client::nonce(expired), pb.code.data())).status == 200, "fresh attempt authenticates after expiry");
+    Client c(service.port()); c.timingPort = timing.port; c.verify(false, "password-expiry-peer"); c.fairplay();
+    auto cc = c.setup("same-claim"); require(cc.status == 401, "consumed attempt is not reusable on a new TCP");
+    const auto pc = o.last(); require(pc.candidateId != pb.candidateId && pc.challengeId != pb.challengeId, "same verified peer gets a new attempt after consumption");
+    require(c.setup("same-claim", Client::digest(Client::nonce(expired), pb.code.data())).status == 401, "consumed old Digest cannot authorize new attempt");
+    service.stop(); require(o.pendingCount() == 0, "stop clears pending passwords after authenticated and unauthenticated transports drain");
+    std::cout << "pending deadline is fixed across TCPs; expired and consumed authorization cannot admit\n";
+}
+void pendingPasswordsAreBoundedIndependentlyOfOpenTcpCount() {
+    PasswordObservation o; AirPlayProtocolService service(o); AirPlayProtocolService::Config cfg;
+    cfg.randomPassword = true; cfg.capacityPreset = 1; std::string error;
+    require(service.start(cfg, error), "bounded password pool service");
+    for (unsigned i = 0; i < 7; ++i) { // Hand-derived product preset 1 -> 7 candidate transports/attempts.
+        Client c(service.port()); c.verify();
+        require(c.setup("identical-claim").status == 401, "verified distinct peer reserves one pending attempt");
+    }
+    require(o.pendingCount() == 7 && service.snapshots().empty(), "closed TCPs retain only a bounded pending pool, no media slots");
+    Client excess(service.port()); excess.verify();
+    require(excess.setup("identical-claim").status == 503 && o.pendingCount() == 7, "new peer denied without evicting another waiting password");
+    service.stop(); require(o.pendingCount() == 0, "stop retires a full pending pool");
+    require(service.start(cfg, error), "pool starts empty after stop");
+    Client next(service.port()); next.verify(); require(next.setup("next").status == 401 && o.pendingCount() == 1, "fresh pending admission after stop");
+    service.stop();
+    std::cout << "pending password bounds survive sequential TCP churn and reset on stop\n";
+}
+void passwordProviderCannotPromoteFailedDigest() {
+#if RAOP_SESSION_SERVICE_API_VERSION >= 2
+    Harness h; h.promoteFailedDigest = true; Server server(h, true); TimingPeer timing(9000);
+    Client c(server.port); c.timingPort = timing.port; c.verify(); c.fairplay();
+    auto challenge = c.setup("candidate"); require(challenge.status == 401, "provider still requires a native Digest challenge");
+    auto bad = c.setup("candidate", Client::digest(Client::nonce(challenge), "0000"));
+    require(bad.status == 401 && h.admitted.empty(), "provider returning true cannot promote failed native Digest");
+    { std::lock_guard<std::mutex> lock(h.mutex); ++h.passwordChallengeId; }
+    // Force identical digits across distinct challenges, not a probabilistic RNG test.
+    auto replaced = c.setup("candidate", Client::digest(Client::nonce(bad), "1234"));
+    require(replaced.status == 401 && h.admitted.empty(), "new password challenge invalidates old nonce even when random digits repeat");
+    require(c.setup("candidate", Client::digest(Client::nonce(replaced), "1234")).status == 200, "current challenge nonce plus native Digest and provider approval admits");
+    std::cout << "optional password provider cannot bypass native Digest verification\n";
+#endif
+}
 void serviceRandomPasswordIsScopedAndRenewed() {
     PasswordObservation o; AirPlayProtocolService service(o); AirPlayProtocolService::Config cfg;
     cfg.randomPassword = true; cfg.capacityPreset = 4; std::string error;
@@ -357,7 +459,7 @@ void serviceRandomPasswordIsScopedAndRenewed() {
     require(a.request("TEARDOWN", "/stream", binary(plist_new_dict())).status == 200, "A complete casting teardown");
     auto again = a.setup("A-again"); require(again.status == 401, "new casting on old control TCP requires new password");
     auto pa2 = o.last();
-    require(pa2.candidateId == pa.candidateId && pa2.challengeId != pa.challengeId, "same candidate, distinct casting authentication challenge");
+    require(pa2.candidateId != pa.candidateId && pa2.challengeId != pa.challengeId, "new casting has fresh attempt handles even on same TCP");
     require(service.snapshots().size() == 1 && service.snapshots()[0].session.verifiedPeerKey == b.publicKey, "B stays authenticated during A reconnect");
     auto old = a.setup("A-again", Client::digest(Client::nonce(ca), pa.code.data()));
     require(old.status == 401, "old Digest cannot authorize new casting");
@@ -365,12 +467,12 @@ void serviceRandomPasswordIsScopedAndRenewed() {
     Client c(service.port()); c.timingPort = timing.port; c.verify(); c.fairplay();
     require(c.setup("C").status == 401, "fresh TCP requires its own random code");
     require(o.last().candidateId != pa.candidateId && o.last().candidateId != pb.candidateId, "fresh transport gets a nonaliasing candidate handle");
-    c.socket.close(); waitFor([&]{return o.pendingCount() == 0;}, "disconnect dismisses unauthenticated password");
+    c.socket.close(); require(b.request("OPTIONS", "*").status == 200 && o.pendingCount() == 1, "disconnect alone does not cancel C's waiting password");
     Client d(service.port()); d.timingPort = timing.port; d.verify(); d.fairplay();
     auto cd = d.setup("D"); require(cd.status == 401, "capacity candidate authenticates before admission");
     auto pd = o.last();
     require(d.setup("D", Client::digest(Client::nonce(cd), pd.code.data())).status == 453, "correct password does not bypass capacity");
-    require(o.pendingCount() == 0, "successful authentication is dismissed even if capacity refuses");
+    require(o.pendingCount() == 1, "successful D authentication clears D even if capacity refuses; C remains independent");
     require(b.request("TEARDOWN", "/stream", binary(plist_new_dict())).status == 200, "B frees a logical slot");
     require(d.setup("D-retry").status == 200, "authenticated but never admitted candidate can retry after capacity frees");
     service.stop(); require(o.pendingCount() == 0, "stop clears password display state");
@@ -381,6 +483,6 @@ int main() {
     WSADATA sockets{};
     if (WSAStartup(MAKEWORD(2, 2), &sockets)) return 1;
     struct NetworkOwner { ~NetworkOwner() { WSACleanup(); } } networkOwner;
-    try { partialConstruction(); persistedReceiverIdentityMustStartAndReload(); authenticationIsolation(); randomPinIsolation(); randomPasswordMustNotSurviveFullTeardown(); serviceRandomPasswordIsScopedAndRenewed(); legacyAdmission(); mediaIsolationAndService(); capacityAndRollback(); return 0; }
+    try { partialConstruction(); persistedReceiverIdentityMustStartAndReload(); pendingPasswordMustSurviveControlReconnect(); expiredAndConsumedPasswordsCannotAuthorizeReconnect(); pendingPasswordsAreBoundedIndependentlyOfOpenTcpCount(); passwordProviderCannotPromoteFailedDigest(); authenticationIsolation(); randomPinIsolation(); randomPasswordMustNotSurviveFullTeardown(); serviceRandomPasswordIsScopedAndRenewed(); legacyAdmission(); mediaIsolationAndService(); capacityAndRollback(); return 0; }
     catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }

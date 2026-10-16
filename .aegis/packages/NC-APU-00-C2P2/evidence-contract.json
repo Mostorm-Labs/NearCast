@@ -1,0 +1,7 @@
+{
+  "schema_version":"0.1","task_id":"NC-APU-00-C2P2","profile":"local-engineering",
+  "staging":"artifacts/airplay-password-attempt-repair-20261016",
+  "blocking":["L1 actual RED and GREEN","L2 protocol/lifecycle regressions","L3 local and independent exact recursive candidate validation"],
+  "secrets":"Never commit/publish passwords or receiver PEM, or hash those private files into evidence. Observer secret values stay test/operator-local. Public auth handles and verified public keys are metadata.",
+  "return":"Local engineering result and exact revision/evidence refs only, not Gate or review readiness. Physical Apple interoperability remains pending. No remote materialization requested. Preserve prior unrelated EmbeddedAxentSourceTest intermittent warning without claiming it closed."
+}

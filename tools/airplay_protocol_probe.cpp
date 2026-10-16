@@ -34,7 +34,7 @@ struct Observer final : ProtocolObserver {
     std::mutex mutex;
     std::set<uint64_t> live;
     std::atomic<uint64_t> admitted{0}, refused{0}, ended{0}, resets{0};
-    struct Event { const char* kind{}; uint64_t id{}, generation{}, unixMs{}; int code{}; std::array<char, 256> text{}; };
+    struct Event { const char* kind{}; uint64_t id{}, generation{}, unixMs{}, authCandidate{}, authChallenge{}; int code{}; std::array<char, 256> text{}; };
     std::array<Event, 64> events{};
     size_t eventCount{};
     uint64_t eventDrops{};
@@ -43,24 +43,29 @@ struct Observer final : ProtocolObserver {
     void passwordRequired(const ProtocolPasswordChallenge& p) noexcept override {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto& slot : passwords) if (!slot.challengeId || slot.candidateId == p.candidateId) {
-            slot = p; ++passwordVersion; enqueue("password-required", nullptr, 0, nullptr); return;
+            slot = p; ++passwordVersion;
+            if (auto* event = enqueue("password-required", nullptr, 0, nullptr)) { event->authCandidate = p.candidateId; event->authChallenge = p.challengeId; }
+            return;
         }
         ++eventDrops; // Never put secrets in diagnostic events, including overflow.
     }
     void passwordDismissed(uint64_t candidate, uint64_t challenge) noexcept override {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto& slot : passwords) if (slot.candidateId == candidate && slot.challengeId == challenge) {
-            slot = {}; ++passwordVersion; return;
+            slot = {}; ++passwordVersion;
+            if (auto* event = enqueue("password-dismissed", nullptr, 0, nullptr)) { event->authCandidate = candidate; event->authChallenge = challenge; }
+            return;
         }
     }
-    void enqueue(const char* kind, const ProtocolSession* s, int code, const char* text) noexcept {
+    Event* enqueue(const char* kind, const ProtocolSession* s, int code, const char* text) noexcept {
         // Called with mutex held; bounded copy only. Never write a file/console on a protocol worker.
-        if (eventCount == events.size()) { ++eventDrops; return; }
+        if (eventCount == events.size()) { ++eventDrops; return nullptr; }
         auto& e = events[eventCount++]; e = {}; e.kind = kind; e.code = code;
         e.unixMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
         if (s) { e.id = s->id; e.generation = s->generation; }
         if (text) for (size_t i = 0; i + 1 < e.text.size() && text[i]; ++i) e.text[i] = text[i];
+        return &e;
     }
     bool admit(const ProtocolSession& s) noexcept override {
         std::lock_guard<std::mutex> lock(mutex);
@@ -84,7 +89,9 @@ struct Observer final : ProtocolObserver {
         for (size_t i = 0; i < count; ++i) {
             const auto& e = copy[i];
             std::cout << "{\"event\":" << quote(e.kind) << ",\"id\":\"" << e.id << "\",\"generation\":\"" << e.generation
-                      << "\",\"unixMs\":" << e.unixMs << ",\"code\":" << e.code << ",\"detail\":" << quote(e.text.data()) << "}\n";
+                      << "\",\"unixMs\":" << e.unixMs << ",\"code\":" << e.code
+                      << ",\"authenticationCandidateId\":\"" << e.authCandidate << "\",\"passwordChallengeId\":\"" << e.authChallenge
+                      << "\",\"detail\":" << quote(e.text.data()) << "}\n";
         }
         if (dropped) std::cout << "{\"event\":\"event-overflow\",\"totalDropped\":" << dropped << "}\n";
     }
@@ -114,7 +121,7 @@ public:
                "Connect one sender at a time to associate its prompt with a candidate.\n";
         bool any = false;
         for (const auto& p : copy) if (p.challengeId) {
-            any = true; out << "Candidate " << p.candidateId << " / challenge " << p.challengeId << " : " << p.code.data() << '\n';
+            any = true; out << "Authentication attempt " << p.candidateId << " / challenge " << p.challengeId << " : " << p.code.data() << '\n';
         }
         if (!any) out << "No password pending.\n";
         out.flush(); // Propagate display write errors so the service fails closed.
@@ -208,10 +215,12 @@ int main(int argc, char** argv) {
                   << ",\"port\":" << service.port() << ",\"capacity\":" << config.capacityPreset
                   << ",\"transportBudget\":" << AirPlayProtocolService::transportBudget(config.capacityPreset)
                   << ",\"maxSeconds\":" << seconds << ",\"randomPasswordPerCastingSession\":" << (config.randomPassword ? "true" : "false")
+                  << ",\"passwordAttemptTimeoutSeconds\":" << (config.randomPassword ? config.passwordAttemptTimeoutSeconds : 0)
                   << ",\"outputOwner\":\"metadata-only\"}\n";
         while (!interrupted) {
             if (!service.running()) throw std::runtime_error("protocol listener exited or discovery registration failed");
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            service.poll();
             sample(service, observer, static_cast<uint64_t>(elapsed));
             display.update(observer);
             if (elapsed >= seconds * 1000) break;

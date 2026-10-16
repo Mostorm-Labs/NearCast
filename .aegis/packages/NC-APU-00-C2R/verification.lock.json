@@ -1,0 +1,9 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C2R",
+  "trusted_basis":{"parent":"f703f535d258b38b43f731adce0cca4209da0d14","uxplay":"d1b8f09166e801ab63f419b129a4a273d1ec89bf"},
+  "obligations":[
+    {"id":"R1","requirement":"Discovery-guided verified-peer handshake reaches random code generation.","oracle":"Actual probe process, real TXT codec and /info, real pair-verify/FairPlay/Digest sockets; test-only LAN publication boundary.","acceptance":"Peer follows advertised pairing capability and receives 401 with a private displayed code, then authenticates; baseline fails 470 before code generation.","evidence_required":["RED before production edit","GREEN","three process-flow repetitions"]},
+    {"id":"R2","requirement":"No authentication bypass or secret/session cross-contamination.","oracle":"Existing real protocol service and probe tests.","acceptance":"Unverified SETUP remains 470; wrong/replayed credentials denied; independent pending codes/nonces/expiry/capacity/lifecycle/privacy/default-off unchanged.","evidence_required":["full protocol regression","three service-test repetitions"]},
+    {"id":"R3","requirement":"Exact candidate verified and bounded physical validation offered.","oracle":"Windows full build/CTest; boundary/diff; clean independent recursive checkout; local result identity and one launch.","acceptance":"All checks succeed with failure/warning history retained; no native source drift; fresh private display/PEM and 600-second no-restart run.","evidence_required":["command logs and public hashes","exact local commit","independent recursive identity","bounded launch identity"]}
+  ]
+}

@@ -320,15 +320,16 @@ bool AirPlayProtocolService::start(const Config& config, std::string& error) {
     if (config.advertise) {
         char bytes[6]; for (int i = 0; i < 6; ++i) bytes[i] = static_cast<char>(mac[i]);
         int code{};
-        // Match UxPlay's bare -pw profile: random challenge (3), not a fixed
-        // password (2). Its pw=false TXT allows SETUP to request the random
-        // code; verified-peer and native Digest checks remain mandatory.
+        // Random challenge (3), not a fixed password (2). Its pw=false TXT
+        // allows SETUP to request the per-casting code. Unlike single-client
+        // UxPlay -pw, this service must also advertise pairing below: verified
+        // peer identity is mandatory for per-sender isolation and reconnects.
         impl_->discovery = dnssd_init(config.name.c_str(), static_cast<int>(config.name.size()), bytes, 6, &code, config.randomPassword ? 3 : 0);
         if (!impl_->discovery || code) { error = "DNS-SD initialization failed: " + std::to_string(code); stop(); return false; }
         dnssd_set_registration_callback(impl_->discovery, Impl::registration, impl_.get());
         // Mirror/audio + completed legacy pair-verify; no HLS, buffered audio or PTP claims.
         dnssd_set_airplay_features(impl_->discovery, 0, 0); dnssd_set_airplay_features(impl_->discovery, 4, 0);
-        dnssd_set_airplay_features(impl_->discovery, 27, config.randomPassword ? 0 : 1); dnssd_set_airplay_features(impl_->discovery, 42, 0);
+        dnssd_set_airplay_features(impl_->discovery, 27, 1); dnssd_set_airplay_features(impl_->discovery, 42, 0);
         raop_set_dnssd(impl_->core, impl_->discovery);
         if (dnssd_register_raop(impl_->discovery, impl_->listenPort) || dnssd_register_airplay(impl_->discovery, impl_->listenPort)) {
             error = "DNS-SD registration request failed"; stop(); return false;

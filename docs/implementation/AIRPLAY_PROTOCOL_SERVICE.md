@@ -65,14 +65,23 @@ accepts the bare random form only, with an explicit `--password-file` display
 path. This does not wire the product Host to this service or promote a default.
 
 `Config::randomPassword` installs verified-peer password-attempt callbacks
-and matches UxPlay's bare `-pw` discovery profile (mode 3, `pw=false`, RAOP
-`sf=0x4`, feature 27 clear), not its fixed-password profile (mode 2).
+and uses UxPlay's random-password declaration (mode 3, `pw=false`, RAOP
+`sf=0x4`), not its fixed-password declaration (mode 2). The session service
+advertises legacy pairing (feature 27) in both modes: unlike single-client
+UxPlay's bare `-pw`, verified signing-key identity is mandatory here for
+per-sender state and pending-password reattachment after TCP reconnect.
 `pw=false` here does **not** disable authentication: initial verified-peer
 SETUP still returns native Digest 401 and generates the per-casting code.
 The previous `pw=true` declaration described a fixed password even though
 none exists at startup; actual Apple UI ordering still requires hardware
 verification. The no-password profile remains unchanged. `/info` and
 both DNS-SD registrations use the same discovery metadata.
+The C2D1 physical trace found two successful `fp-setup` responses followed by
+unverified `SETUP` 470, before code generation. C2R corrects the prior random
+mode's feature-27-clear declaration; it does not remove the verified-peer gate
+or relax Digest/FairPlay checks. A real-process peer now follows advertised
+pairing capability before SETUP; local success is not proof of Apple UI
+compatibility, which still needs the bounded physical test.
 A new attempt receives a cryptographically random four-digit code before
 initial SETUP can admit media. Pending secret ownership is **not a TCP scope**:
 iOS can keep its password dialog open after the control TCP has closed.

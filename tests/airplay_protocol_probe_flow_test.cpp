@@ -148,8 +148,9 @@ void verify(const std::filesystem::path& exe, const std::filesystem::path& dll) 
         const auto& raop = records.at("_raop._tcp").txt;
         require(airplay.at("pw") == "false" && raop.at("pw") == "false" && raop.at("sf") == "0x4",
                 "random-per-casting discovery must not preannounce a fixed-password prompt");
-        require((std::stoull(airplay.at("features"), nullptr, 16) & (1ULL << 27)) == 0,
-                "random-password discovery must match bare UxPlay -pw pairing profile");
+        const auto advertisedFeatures = std::stoull(airplay.at("features"), nullptr, 16);
+        require(advertisedFeatures == std::stoull(raop.at("ft"), nullptr, 16),
+                "both registration types describe the same handshake capability");
         require(read(codes).find("No password pending.") != std::string::npos, "startup does not invent a shared pre-generated code");
         TimingPeer timing(17000);
         Client a(port); a.timingPort = timing.port;
@@ -176,13 +177,19 @@ void verify(const std::filesystem::path& exe, const std::filesystem::path& dll) 
         waitFor([&] { return !controls(trace, "response", "POST", "other", 200).empty(); }, "unknown path is classified, not copied");
         plist_t node{}; plist_from_bin(info.body.data(), static_cast<uint32_t>(info.body.size()), &node);
         uint64_t features{}; plist_get_uint_val(plist_dict_get_item(node, "features"), &features); plist_free(node);
-        require((features & (1ULL << 27)) == 0, "GET /info agrees with advertised pairing profile");
+        require(features == advertisedFeatures, "GET /info agrees with advertised pairing profile");
         require(a.setup("unverified").status == 470 && display(codes).code.empty(), "discovery flag never bypasses verified-peer authentication");
         waitFor([&] { return !controls(trace, "response", "SETUP", "stream", 470).empty(); }, "unverified SETUP is visible before password generation");
         require(field(controls(trace, "response", "SETUP", "stream", 470)[0], "peerVerified") == "false",
                 "470 has no completed verified-peer identity");
-        a.verify(false, "probe-flow-sender-A"); a.fairplay();
-        const auto challenge = a.setup("same-name"); require(challenge.status == 401, "real native SETUP still demands Digest password");
+        // Follow the advertised capability, rather than unconditionally fixing
+        // the handshake in the fixture. A sender skipping unsupported pairing
+        // reproduces the observed fp-setup -> SETUP 470 before code generation.
+        if (advertisedFeatures & (1ULL << 27)) a.verify(false, "probe-flow-sender-A");
+        a.fairplay();
+        const auto challenge = a.setup("same-name");
+        require(challenge.status == 401,
+                "discovery-guided handshake must reach private random-code challenge (401), not pre-password rejection (470)");
         waitFor([&] { return !display(codes).code.empty(); }, "actual main loop writes the generated private password");
         const auto first = display(codes);
         const auto challenges = controls(trace, "response", "SETUP", "stream", 401);

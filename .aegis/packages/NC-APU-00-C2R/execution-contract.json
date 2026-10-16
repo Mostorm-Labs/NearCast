@@ -1,0 +1,15 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C2R",
+  "implementation":{
+    "required_changes":["Pairing capability consistent with mandatory verified-peer gate","Discovery-guided real-process RED/GREEN regression","Corrected diagnostic documentation"],
+    "allowed_files":["src/airplay/AirPlayProtocolService.cpp","tests/airplay_protocol_probe_flow_test.cpp","docs/implementation/AIRPLAY_PROTOCOL_SERVICE.md",".aegis/packages/NC-APU-00-C2R/*","artifacts/airplay-pairing-advertisement-repair-20261016/*"],
+    "forbidden_changes":["Remove or weaken verified-peer/Digest/FairPlay/admission checks","Change code ownership/expiry/nonces or random/fixed password declaration","Native/SDK/media/Axent/product-default changes","Raw DEBUG or secret capture/hashing","Remote push/release/unrelated process mutation"]
+  },
+  "oracle_precondition":{"red_required":true,"expected_failure":"Discovery-following client receives SETUP 470, not 401, because random mode omits pairing capability.","observation_seam":"Real socket response from actual probe"},
+  "tests":{"required":["R1","R2","R3"]},
+  "hosted_verification":{"required":[],"optional":[]},
+  "evidence":{"blocking":["R1-R3 local engineering evidence"],"corroborative":["Actual Apple request ordering and authentication"]},
+  "terminal_success":{"all_of":["R1-R3 checks complete","Exact candidate locally committed and public evidence hashed","One fresh 600-second manual probe launched and identified; physical acceptance remains pending"]},
+  "terminal_blockers":{"explicit_classes":["AUTHORITY_CONFLICT","MISSING_REQUIRED_INPUT","ENVIRONMENT_BLOCKER","FROZEN_VERIFICATION_FAILURE","NEW_HIGH_IMPACT_FAILURE_MODE"]},
+  "return_policy":{"continue_until_terminal_state":true,"no_gate_or_handset_success_claim":true}
+}

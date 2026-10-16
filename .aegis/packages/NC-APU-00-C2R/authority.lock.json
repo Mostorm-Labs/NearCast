@@ -1,0 +1,6 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C2R", "state":"CURRENT",
+  "repository":{"provider":"github","full_name":"Mostorm-Labs/NearCast"},
+  "sources":[{"provider":"user-conversation","id":"2026-10-16-next-handshake-compatibility-repair","revision":"after-f703f535d258b38b43f731adce0cca4209da0d14","statement":"进行下一轮的修复吧; preserve authentication and session isolation, not simply remove verification."}],
+  "frozen_statements":["Repair only the contradiction between random-mode discovery and mandatory completed pair-verify.","Keep random challenge mode 3, per-casting Digest and verified-peer identity mandatory; no claim/IP-based fallback.","Preserve all password expiry, nonce/replay, concurrent admission and reconnect isolation.","One bounded manual protocol probe with a fresh distinct identity; no product-default or media changes."]
+}

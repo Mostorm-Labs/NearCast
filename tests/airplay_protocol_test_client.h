@@ -88,8 +88,9 @@ struct Client {
     explicit Client(unsigned short port) { socket.tcp(port); }
     ~Client() { if (videoAes) aes_ctr_destroy(videoAes); }
     Response request(const std::string& method, const std::string& url, const std::string& body = {},
-                     const std::string& headers = {}, const std::string& protocol = "RTSP/1.0") {
-        socket.write(method + " " + url + " " + protocol + "\r\nCSeq: " + std::to_string(++cseq) +
+                     const std::string& headers = {}, const std::string& protocol = "RTSP/1.0", bool includeCseq = true) {
+        ++cseq;
+        socket.write(method + " " + url + " " + protocol + (includeCseq ? "\r\nCSeq: " + std::to_string(cseq) : "") +
                      "\r\nUser-Agent: AirPlayProtocolTest/1\r\nContent-Length: " + std::to_string(body.size()) +
                      "\r\n" + headers + "\r\n" + body);
         Response r; char buf[4096]; std::string all;

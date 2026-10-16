@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <csignal>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -15,6 +16,14 @@ using namespace nearcast::airplay;
 namespace {
 std::atomic<bool> interrupted{false};
 void signalStop(int) { interrupted.store(true); }
+template<class T, size_t N> const char* label(T value, const char* const (&labels)[N]) {
+    const auto index = static_cast<size_t>(value);
+    return index < N ? labels[index] : "other";
+}
+constexpr const char* stages[] = {"none", "opened", "request", "response", "closed"};
+constexpr const char* methods[] = {"none", "GET", "POST", "OPTIONS", "SETUP", "RECORD", "TEARDOWN", "FLUSH", "GET_PARAMETER", "SET_PARAMETER", "PUT", "other"};
+constexpr const char* paths[] = {"none", "info", "pair-setup", "pair-verify", "fp-setup", "pair-pin-start", "pair-setup-pin", "feedback", "stream", "server-info", "fp-setup2", "other"};
+constexpr const char* protocols[] = {"none", "RTSP/1.0", "HTTP/1.1", "other"};
 std::string quote(const std::string& text) {
     std::ostringstream out; out << '"';
     for (unsigned char c : text) {
@@ -24,17 +33,13 @@ std::string quote(const std::string& text) {
     }
     return out.str() + '"';
 }
-std::string peerKey(const ProtocolSession& s) {
-    const char h[] = "0123456789abcdef"; std::string result;
-    for (auto b : s.verifiedPeerKey) { result += h[b >> 4]; result += h[b & 15]; } return result;
-}
 struct Observer final : ProtocolObserver {
     explicit Observer(unsigned capacity) : capacity(capacity) {}
     unsigned capacity;
     std::mutex mutex;
     std::set<uint64_t> live;
     std::atomic<uint64_t> admitted{0}, refused{0}, ended{0}, resets{0};
-    struct Event { const char* kind{}; uint64_t id{}, generation{}, unixMs{}, authCandidate{}, authChallenge{}; int code{}; std::array<char, 256> text{}; };
+    struct Event { const char* kind{}; uint64_t id{}, generation{}, unixMs{}, authCandidate{}, authChallenge{}; int code{}; std::array<char, 256> text{}; ProtocolControlDiagnostic control; };
     std::array<Event, 64> events{};
     size_t eventCount{};
     uint64_t eventDrops{};
@@ -83,11 +88,28 @@ struct Observer final : ProtocolObserver {
         std::lock_guard<std::mutex> lock(mutex);
         enqueue("diagnostic", nullptr, level, text);
     }
+    void controlDiagnostic(const ProtocolControlDiagnostic& input) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (auto* event = enqueue("protocol-control", nullptr, 0, nullptr)) event->control = input;
+    }
     void drain() {
         std::array<Event, 64> copy; size_t count; uint64_t dropped;
         { std::lock_guard<std::mutex> lock(mutex); copy = events; count = eventCount; eventCount = 0; dropped = eventDrops; }
         for (size_t i = 0; i < count; ++i) {
             const auto& e = copy[i];
+            if (!std::strcmp(e.kind, "protocol-control")) {
+                const auto& c = e.control;
+                std::cout << "{\"event\":\"protocol-control\",\"unixMs\":" << e.unixMs
+                          << ",\"connectionId\":\"" << c.connectionId << "\",\"requestNumber\":\"" << c.requestNumber
+                          << "\",\"stage\":\"" << label(c.stage, stages) << "\",\"method\":\"" << label(c.method, methods)
+                          << "\",\"pathClass\":\"" << label(c.path, paths) << "\",\"protocol\":\"" << label(c.protocol, protocols)
+                          << "\",\"status\":" << c.status << ",\"cseqPresent\":" << (c.cseqPresent ? "true" : "false")
+                          << ",\"authorizationPresent\":" << (c.authorizationPresent ? "true" : "false")
+                          << ",\"peerVerified\":" << (c.peerVerified ? "true" : "false")
+                          << ",\"passwordAuthenticated\":" << (c.passwordAuthenticated ? "true" : "false")
+                          << ",\"mediaActive\":" << (c.mediaActive ? "true" : "false") << "}\n";
+                continue;
+            }
             std::cout << "{\"event\":" << quote(e.kind) << ",\"id\":\"" << e.id << "\",\"generation\":\"" << e.generation
                       << "\",\"unixMs\":" << e.unixMs << ",\"code\":" << e.code
                       << ",\"authenticationCandidateId\":\"" << e.authCandidate << "\",\"passwordChallengeId\":\"" << e.authChallenge
@@ -138,7 +160,7 @@ void sample(AirPlayProtocolService& service, Observer& observer, uint64_t elapse
     for (const auto& r : rows) {
         if (comma) std::cout << ','; comma = true;
         std::cout << "{\"id\":\"" << r.session.id << "\",\"generation\":\"" << r.session.generation
-                  << "\",\"verifiedPeerKey\":" << quote(peerKey(r.session)) << ",\"claimedName\":" << quote(r.session.claimedName)
+                  << "\",\"claimedName\":" << quote(r.session.claimedName)
                   << ",\"passwordAuthenticated\":" << (r.session.passwordAuthenticated ? "true" : "false")
                   << ",\"authenticationCandidateId\":\"" << r.session.authenticationCandidateId
                   << "\",\"passwordChallengeId\":\"" << r.session.passwordChallengeId << '"'
@@ -205,6 +227,7 @@ int main(int argc, char** argv) {
         if (!passwordFile.empty() && std::filesystem::absolute(passwordFile).lexically_normal() ==
             std::filesystem::absolute(config.keyFile).lexically_normal()) throw std::runtime_error("password display must not overwrite receiver key");
         config.advertise = true;
+        config.controlDiagnostics = true; // This explicit headless diagnostic tool only; normal service defaults off.
         PrivatePasswordDisplay display(passwordFile);
         Observer observer(config.capacityPreset); AirPlayProtocolService service(observer); std::string error;
         if (!service.start(config, error)) throw std::runtime_error(error);
@@ -216,6 +239,7 @@ int main(int argc, char** argv) {
                   << ",\"transportBudget\":" << AirPlayProtocolService::transportBudget(config.capacityPreset)
                   << ",\"maxSeconds\":" << seconds << ",\"randomPasswordPerCastingSession\":" << (config.randomPassword ? "true" : "false")
                   << ",\"passwordAttemptTimeoutSeconds\":" << (config.randomPassword ? config.passwordAttemptTimeoutSeconds : 0)
+                  << ",\"controlDiagnostics\":true"
                   << ",\"outputOwner\":\"metadata-only\"}\n";
         while (!interrupted) {
             if (!service.running()) throw std::runtime_error("protocol listener exited or discovery registration failed");

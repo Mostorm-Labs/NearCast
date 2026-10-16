@@ -1,0 +1,18 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C2D1",
+  "implementation": {
+    "required_changes": ["Optional typed native control metadata seam", "NearCast connection identity and opt-in bounded probe serialization", "Privacy/lifecycle/wire-preservation regressions and diagnostic documentation"],
+    "allowed_files": ["third_party/uxplay/lib/raop.h", "third_party/uxplay/lib/raop.c", "third_party/uxplay", "src/airplay/AirPlayProtocolService.h", "src/airplay/AirPlayProtocolService.cpp", "tools/airplay_protocol_probe.cpp", "tests/airplay_protocol_probe_flow_test.cpp", "tests/airplay_protocol_service_test.cpp", "tests/airplay_protocol_test_client.h", "docs/implementation/AIRPLAY_PROTOCOL_SERVICE.md", ".aegis/packages/NC-APU-00-C2D1/*", "artifacts/airplay-handshake-diagnostics-20261016/*"],
+    "forbidden_changes": ["Change authentication, pairing/discovery flags, password ownership/expiry or wire responses", "Enable HTTP controls/HLS or weaken admission/verified identity", "Enable raw DEBUG/header/body/media capture", "Media/timing/SDK/Axent/product-default changes", "Remote push/release or unrelated process changes"],
+    "preserved_work": ["All prior repair and diagnostic evidence; known unrelated test intermittency remains unclosed"]
+  },
+  "implementation_design_preflight_required": true,
+  "oracle_precondition": {"red_required": true, "expected_failure": "Actual probe returns GET /info 200 but produces no protocol-control request/response diagnostic.", "observation_seam": "Actual probe JSONL after real network ingress"},
+  "tests": {"required": ["R1", "R2", "R3"]},
+  "hosted_verification": {"required": [], "optional": []},
+  "evidence": {"blocking": ["R1-R3 local engineering evidence"], "corroborative": ["Actual iPhone request order and authentication outcome"]},
+  "terminal_success": {"all_of": ["R1-R3 local checks complete", "Exact parent/native revisions locally committed and evidence saved", "One bounded 600-second headless diagnostic receiver launched and identified for user connection"]},
+  "terminal_blockers": {"explicit_classes": ["AUTHORITY_CONFLICT", "MISSING_REQUIRED_INPUT", "ENVIRONMENT_BLOCKER", "FROZEN_VERIFICATION_FAILURE", "NEW_HIGH_IMPACT_FAILURE_MODE"]},
+  "return_policy": {"continue_until_terminal_state": true, "no_gate_or_repair_completion_claim": true}
+}

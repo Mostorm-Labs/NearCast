@@ -148,6 +148,39 @@ startup. This automated test does not publish to the LAN or substitute for
 iPhone/iPad discovery and UI validation. Private fixtures are operator-only
 and no codes or PEM contents enter test output/evidence.
 
+## Sanitized control-path diagnosis (C2D1)
+
+`Config::controlDiagnostics` defaults to false. The explicit headless probe
+enables it and emits `protocol-control` JSONL events through its existing
+bounded queue/main-thread drain. Native log level remains ERR; do not enable
+raw DEBUG to obtain handshake evidence. This is observation only: existing
+pair-verify, Digest, 501/470/401 responses and admission are unchanged.
+
+Each accepted control transport has a process-local `connectionId`, separate
+from media-session IDs and verified identity. `requestNumber` is a monotonic
+counter for that transport, not the sender's CSeq. Events are `opened`, parsed
+`request`, constructed `response`, and `closed`. A response event does not
+prove bytes reached the phone. The native callback passes enums, numbers and
+booleans only: method/path/protocol classes, status, CSeq/Authorization presence,
+peer verification, password authentication and media-active state. Unknown
+input is `other`; raw paths, header values, bodies, addresses, credentials and
+key material never cross this diagnostic seam. Raw peer public-key hex is also
+omitted from the probe's ordinary samples; verified identity remains in the
+service API for actual session ownership.
+
+Interpret absence narrowly: no password event is not proof of no TCP arrival.
+`opened` without a parsed request cannot distinguish waiting clients from
+incomplete/malformed input. Parse failures before `conn_request` are not
+instrumented. The queue reports `event-overflow` if it loses events; gaps must
+not be interpreted as absent traffic. There is no media capture, packet trace,
+auth bypass, HTTP/HLS enablement or product-default promotion.
+
+The process regression checks actual 200/501/470/401 responses, correlated
+connection/request IDs across reconnect, auth-state transitions and adversarial
+path/header/body/Authorization canaries. The normal service regression requires
+zero diagnostic callbacks without opt-in. These tests do not establish which
+requests a real iPhone sends; the bounded physical run supplies that evidence.
+
 ## Media contract and limits (unchanged)
 
 - Audio: original negotiated compression type `ct`, samples/frame, 64-bit

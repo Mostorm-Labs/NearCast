@@ -27,6 +27,7 @@ struct AirPlayProtocolService::Impl {
     };
     struct Context {
         Impl& owner;
+        uint64_t connectionId;
         mutable std::mutex mutex;
         bool active{};
         uint64_t generation{};
@@ -35,7 +36,7 @@ struct AirPlayProtocolService::Impl {
         PeerKey authorizedPeer{};
         std::array<char, 5> requestCode{}; // HTTP-thread copy; expiry cannot race native Digest reads.
         ProtocolSnapshot snapshot;
-        explicit Context(Impl& o) : owner(o) {}
+        explicit Context(Impl& o) : owner(o), connectionId(o.nextConnectionId.fetch_add(1)) {}
         ~Context() { requestCode.fill(0); }
     };
     ProtocolObserver& observer;
@@ -43,8 +44,10 @@ struct AirPlayProtocolService::Impl {
     dnssd_t* discovery{};
     unsigned short listenPort{};
     std::atomic<uint64_t> nextId{1}; // Not reset on service restart: stale queued handles cannot alias.
+    std::atomic<uint64_t> nextConnectionId{1}; // Control transport identity is independent of media/session IDs.
     std::atomic<uint64_t> nextCandidateId{1}, nextChallengeId{1};
     bool randomPassword{}; // Immutable while the native service owns any callbacks.
+    bool controlDiagnostics{};
     unsigned passwordTimeoutSeconds = 120, pendingPasswordLimit{};
     std::mutex passwordsMutex;
     std::map<PeerKey, std::shared_ptr<PasswordAttempt>> pendingPasswords;
@@ -229,6 +232,26 @@ struct AirPlayProtocolService::Impl {
     static void resume(void* c) noexcept { discontinuity(c, "video-resume", 0); }
     static void feedback(void*) noexcept {}
     static void volume(void*, float) noexcept {} // No output owner in this service.
+    static void control(void* cls, const raop_control_diagnostic_t* input) noexcept {
+        if (!input) return;
+        // The versioned native seam contains enum values, never input strings.
+        static_assert(RAOP_CONTROL_DIAGNOSTICS_API_VERSION == 1);
+        static_assert(static_cast<int>(ProtocolControlDiagnostic::Stage::Closed) == RAOP_CONTROL_CLOSED);
+        static_assert(static_cast<int>(ProtocolControlDiagnostic::Method::Other) == RAOP_METHOD_OTHER);
+        static_assert(static_cast<int>(ProtocolControlDiagnostic::Path::Other) == RAOP_PATH_OTHER);
+        static_assert(static_cast<int>(ProtocolControlDiagnostic::Protocol::Other) == RAOP_PROTOCOL_OTHER);
+        auto& c = context(cls);
+        ProtocolControlDiagnostic event;
+        event.connectionId = c.connectionId; event.requestNumber = input->request_number;
+        event.stage = static_cast<ProtocolControlDiagnostic::Stage>(input->stage);
+        event.method = static_cast<ProtocolControlDiagnostic::Method>(input->method);
+        event.path = static_cast<ProtocolControlDiagnostic::Path>(input->path);
+        event.protocol = static_cast<ProtocolControlDiagnostic::Protocol>(input->protocol);
+        event.status = input->status; event.cseqPresent = input->cseq_present;
+        event.authorizationPresent = input->authorization_present; event.peerVerified = input->peer_verified;
+        event.passwordAuthenticated = input->password_authenticated; event.mediaActive = input->media_active;
+        c.owner.observer.controlDiagnostic(event);
+    }
     static int create(void* cls, raop_callbacks_t* output) noexcept {
         auto& owner = *static_cast<Impl*>(cls);
         try {
@@ -241,6 +264,7 @@ struct AirPlayProtocolService::Impl {
             output->video_reset = videoReset; output->video_pause = pause; output->video_resume = resume;
             output->audio_set_volume = volume;
             output->passwd = password;
+            if (owner.controlDiagnostics) output->control_diagnostic = control;
             if (owner.randomPassword) { output->session_password = requestPassword; output->session_password_result = passwordResult; }
             return 0;
         } catch (...) { return -1; }
@@ -280,6 +304,7 @@ bool AirPlayProtocolService::start(const Config& config, std::string& error) {
     }
     raop_callbacks_t base{}; base.audio_process = Impl::audio; base.video_process = Impl::video;
     impl_->randomPassword = config.randomPassword;
+    impl_->controlDiagnostics = config.controlDiagnostics;
     impl_->passwordTimeoutSeconds = config.passwordAttemptTimeoutSeconds; impl_->pendingPasswordLimit = budget;
     impl_->registrationFailed.store(false);
     impl_->core = raop_init(&base);

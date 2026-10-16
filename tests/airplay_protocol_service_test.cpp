@@ -110,6 +110,8 @@ struct Observation : ProtocolObserver {
     std::vector<Frame> frames;
     unsigned limit = 2;
     bool lateCallback{};
+    std::atomic<unsigned> controlEvents{0};
+    void controlDiagnostic(const ProtocolControlDiagnostic&) noexcept override { ++controlEvents; }
     bool admit(const ProtocolSession& session) noexcept override {
         std::lock_guard<std::mutex> lock(mutex);
         if (live.size() >= limit) return false;
@@ -207,6 +209,7 @@ void mediaIsolationAndService() {
     }
     require(service.snapshots().empty() && service.port() == 0, "stop releases all contexts and listener");
     require(service.start(config, error), "service restarts after joined stop"); service.stop();
+    require(o.controlEvents == 0, "normal service control diagnostics remain disabled without explicit opt-in");
     std::cout << "real pair-verify/FairPlay/UDP audio/TCP mirror: payload, format, time, teardown and generation isolation passed\n";
 }
 void capacityAndRollback() {

@@ -48,6 +48,17 @@ struct ProtocolSnapshot {
     uint64_t lastAudioLocalNs{}, lastAudioRemoteNs{}, lastVideoLocalNs{}, lastVideoRemoteNs{};
     bool audioTimeValid{}, videoTimeValid{};
 };
+// Fixed metadata only. No client strings/addresses, Authorization, keys or payload.
+// IDs describe control transports, NOT authenticated identities or media slots.
+struct ProtocolControlDiagnostic {
+    enum class Stage { Opened = 1, Request, Response, Closed } stage{};
+    enum class Method { None, Get, Post, Options, Setup, Record, Teardown, Flush, GetParameter, SetParameter, Put, Other } method{};
+    enum class Path { None, Info, PairSetup, PairVerify, FpSetup, PairPinStart, PairSetupPin, Feedback, Stream, ServerInfo, FpSetup2, Other } path{};
+    enum class Protocol { None, Rtsp10, Http11, Other } protocol{};
+    uint64_t connectionId{}, requestNumber{};
+    int status{}; // Constructed response status, NOT a confirmed socket write.
+    bool cseqPresent{}, authorizationPresent{}, peerVerified{}, passwordAuthenticated{}, mediaActive{};
+};
 class ProtocolObserver {
 public:
     virtual ~ProtocolObserver() = default;
@@ -65,6 +76,7 @@ public:
     virtual void onVideo(const ProtocolSession&, const ProtocolVideoFormat&, const ProtocolMediaUnit&) noexcept {}
     virtual void discontinuity(const ProtocolSession&, const char* kind, int reason) noexcept {}
     virtual void diagnostic(int level, const char* text) noexcept {}
+    virtual void controlDiagnostic(const ProtocolControlDiagnostic&) noexcept {} // Bounded, copy-only; no re-entry.
 };
 // Explicit embedded protocol service; no uxplay main, renderer, mixer, shared
 // mapper, audio output, product admission policy or background lifecycle owner.
@@ -81,6 +93,7 @@ public:
         unsigned short port{};
         bool advertise{}; // Explicit opt-in; automated loopback tests do not advertise.
         bool randomPassword{}; // Fresh four-digit Digest authentication for each casting session.
+        bool controlDiagnostics{}; // Explicit opt-in. Does not enable raw native DEBUG logging.
         unsigned passwordAttemptTimeoutSeconds = 120; // 1..600, fixed deadline, not extended by TCP reconnect.
     };
     explicit AirPlayProtocolService(ProtocolObserver&);

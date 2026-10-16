@@ -113,6 +113,21 @@ Displayed display(const std::filesystem::path& path) {
     if (!std::regex_search(text, match, std::regex(R"(Authentication attempt (\d+) / challenge (\d+) : (\d{4}))"))) return {};
     return {match[1], match[2], match[3]};
 }
+std::string field(const std::string& line, const char* key) {
+    std::smatch match;
+    if (!std::regex_search(line, match, std::regex(std::string("\"") + key + R"field("\s*:\s*(?:"([^"]*)"|([a-z0-9]+)))field"))) return {};
+    return match[1].matched ? match[1].str() : match[2].str();
+}
+std::vector<std::string> controls(const std::filesystem::path& trace, const char* stage,
+                                  const char* method, const char* path, unsigned status) {
+    std::vector<std::string> result; std::istringstream lines(read(trace)); std::string line;
+    while (std::getline(lines, line)) {
+        if (field(line, "event") == "protocol-control" && field(line, "stage") == stage &&
+            field(line, "method") == method && field(line, "pathClass") == path &&
+            field(line, "status") == std::to_string(status)) result.push_back(line);
+    }
+    return result;
+}
 void verify(const std::filesystem::path& exe, const std::filesystem::path& dll) {
     PrivateDirectory temp;
     Environment library("NEARCAST_DNSSD_DLL", dll.string());
@@ -139,14 +154,40 @@ void verify(const std::filesystem::path& exe, const std::filesystem::path& dll) 
         TimingPeer timing(17000);
         Client a(port); a.timingPort = timing.port;
         auto info = a.request("GET", "/info"); require(info.status == 200, "advertised probe serves actual discovery metadata");
+        waitFor([&] { return !controls(trace, "response", "GET", "info", 200).empty(); },
+                "actual probe must expose sanitized ingress/response metadata before authentication");
+        const auto infoEvent = controls(trace, "response", "GET", "info", 200).front();
+        const auto firstConnection = field(infoEvent, "connectionId");
+        require(!firstConnection.empty() && firstConnection != "0" && field(infoEvent, "requestNumber") == "1",
+                "opaque control connection and local request numbers, not media identity");
+        const auto ingress = controls(trace, "request", "GET", "info", 0);
+        require(ingress.size() == 1 && field(ingress[0], "connectionId") == firstConnection &&
+                field(ingress[0], "requestNumber") == "1", "request and response correlate before any authentication");
+        require(a.request("GET", "/info", {}, {}, "RTSP/1.0", false).status == 501, "diagnostics preserve missing-CSeq rejection");
+        require(a.request("GET", "/info", {}, {}, "HTTP/1.1").status == 501, "diagnostics preserve HTTP rejection");
+        waitFor([&] { return controls(trace, "response", "GET", "info", 501).size() == 2; }, "both early rejection paths are observable");
+        const auto rejections = controls(trace, "response", "GET", "info", 501);
+        require(field(rejections[0], "cseqPresent") == "false" && field(rejections[0], "protocol") == "RTSP/1.0" &&
+                field(rejections[1], "cseqPresent") == "true" && field(rejections[1], "protocol") == "HTTP/1.1",
+                "protocol/CSeq are classified before rejection, never raw header values");
+        require(a.request("POST", "/PRIVATE-PATH-CANARY?secret=not-for-logs", "PRIVATE-BODY-CANARY",
+                "Authorization: PRIVATE-AUTH-CANARY\r\nX-Private: PRIVATE-HEADER-CANARY\r\n").status == 200,
+                "unknown request response remains unchanged by observation");
+        waitFor([&] { return !controls(trace, "response", "POST", "other", 200).empty(); }, "unknown path is classified, not copied");
         plist_t node{}; plist_from_bin(info.body.data(), static_cast<uint32_t>(info.body.size()), &node);
         uint64_t features{}; plist_get_uint_val(plist_dict_get_item(node, "features"), &features); plist_free(node);
         require((features & (1ULL << 27)) == 0, "GET /info agrees with advertised pairing profile");
         require(a.setup("unverified").status == 470 && display(codes).code.empty(), "discovery flag never bypasses verified-peer authentication");
+        waitFor([&] { return !controls(trace, "response", "SETUP", "stream", 470).empty(); }, "unverified SETUP is visible before password generation");
+        require(field(controls(trace, "response", "SETUP", "stream", 470)[0], "peerVerified") == "false",
+                "470 has no completed verified-peer identity");
         a.verify(false, "probe-flow-sender-A"); a.fairplay();
         const auto challenge = a.setup("same-name"); require(challenge.status == 401, "real native SETUP still demands Digest password");
         waitFor([&] { return !display(codes).code.empty(); }, "actual main loop writes the generated private password");
         const auto first = display(codes);
+        const auto challenges = controls(trace, "response", "SETUP", "stream", 401);
+        require(!challenges.empty() && field(challenges[0], "peerVerified") == "true" &&
+                field(challenges[0], "passwordAuthenticated") == "false", "401 follows pair verification but precedes password success");
         a.socket.close();
         Client again(port); again.timingPort = timing.port; again.verify(false, "probe-flow-sender-A"); again.fairplay();
         auto fresh = again.setup("same-name"); require(fresh.status == 401, "reconnected transport needs fresh nonce");
@@ -169,6 +210,23 @@ void verify(const std::filesystem::path& exe, const std::filesystem::path& dll) 
         waitFor([&] { return display(codes).code.empty(); }, "new consumed password clears");
         require(child.exitCode() == 0, "actual probe finishes within its bounded duration");
         require(read(trace).find("\"event\":\"finished\"") != std::string::npos && display(codes).code.empty(), "graceful exit clears private display");
+        const auto opened = controls(trace, "opened", "none", "none", 0);
+        const auto closed = controls(trace, "closed", "none", "none", 0);
+        require(opened.size() == 2 && closed.size() == 2 && field(opened[0], "connectionId") == firstConnection &&
+                field(opened[1], "connectionId") != firstConnection, "control reconnect gets a new opaque connection ID");
+        for (const auto& open : opened) require(std::count_if(closed.begin(), closed.end(), [&](const auto& row) {
+            return field(row, "connectionId") == field(open, "connectionId");
+        }) == 1, "each accepted transport has exactly one close diagnostic");
+        const auto authenticated = controls(trace, "response", "SETUP", "stream", 200);
+        require(!authenticated.empty() && field(authenticated[0], "authorizationPresent") == "true" &&
+                field(authenticated[0], "passwordAuthenticated") == "true", "successful Digest transition is visible without its Authorization value");
+        const auto output = read(trace) + read(temp.path / "stderr.txt");
+        for (const auto* forbidden : {"PRIVATE-PATH-CANARY", "PRIVATE-BODY-CANARY", "PRIVATE-AUTH-CANARY", "PRIVATE-HEADER-CANARY",
+                                     "Authorization:", "verifiedPeerKey", "BEGIN PRIVATE KEY", "event-overflow"})
+            require(output.find(forbidden) == std::string::npos, "probe output must contain only sanitized metadata, with no unnoticed event loss");
+        std::string peerHex; constexpr char hex[] = "0123456789abcdef";
+        for (auto b : a.publicKey) { peerHex += hex[b >> 4]; peerHex += hex[b & 15]; }
+        require(output.find(peerHex) == std::string::npos, "even raw public peer-key hex stays out of probe diagnostics");
     }
     // The existing display is deliberately forbidden: fail before any LAN registration.
     const auto bytesBefore = std::filesystem::file_size(temp.path / "registrations.tsv");

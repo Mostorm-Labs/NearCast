@@ -79,6 +79,11 @@ IXWebSocket 使用其已有 OpenSSL TLS 实现，CMake 补全 Windows Crypt32 �
 原版本 `SSL_accept` 在非阻塞连接上无限忙等，静默 TCP 客户端可阻塞监听和退出；
 已保留补丁前失败与补丁后通过的实际回归证据。上游内容变化会导致配置失败，须重新
 审查补丁。子模块工作树和 pin 未修改，没有放宽公共云端 TLS 校验。
+同一构建补丁还对 `IXSocketServer.cpp` 的 LF 归一化指纹
+`ad5f4bb07a960cf05eaaeb765c8e762294a91838e0f3ec19a81034aa5c94cfe3`
+做严格检查。Windows 监听采用 `SO_EXCLUSIVEADDRUSE`，避免 `SO_REUSEADDR` 与
+已存在的服务共享端点；其他平台保留原绑定选项。占用测试刻意让既有独立监听器允许
+地址复用，仍要求新服务另选端口并保留原监听器。该补丁同样只生成构建目录副本。
 
 ## 验证入口
 

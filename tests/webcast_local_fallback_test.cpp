@@ -28,8 +28,9 @@ struct Client {
 };
 static void service(const std::filesystem::path& data){
     WSADATA wsa{};check(WSAStartup(MAKEWORD(2,2),&wsa)==0,"fixture WSA");
-    SOCKET occupied=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);check(occupied!=INVALID_SOCKET,"occupied fixture socket");BOOL exclusive=TRUE;
-    setsockopt(occupied,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof exclusive);
+    SOCKET occupied=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);check(occupied!=INVALID_SOCKET,"occupied fixture socket");BOOL reuse=TRUE;
+    // Even a listener that permits address reuse must never share our endpoint.
+    setsockopt(occupied,SOL_SOCKET,SO_REUSEADDR,reinterpret_cast<const char*>(&reuse),sizeof reuse);
     sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);check(bind(occupied,reinterpret_cast<sockaddr*>(&a),sizeof a)==0&&listen(occupied,1)==0,"fixture owns occupied port");int n=sizeof a;getsockname(occupied,reinterpret_cast<sockaddr*>(&a),&n);
     LocalWebCastOptions options;options.dataDirectory=data;options.bindAddress="127.0.0.1";options.port=ntohs(a.sin_port);
     LocalWebCastBackend backend;check(backend.Start(options),"TLS backend starts despite occupied preferred port");

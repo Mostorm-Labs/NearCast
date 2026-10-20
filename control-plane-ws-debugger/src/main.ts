@@ -1,5 +1,6 @@
 import "./styles.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { UnifiedDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
 import {
   Activity,
   AppWindow,
@@ -109,8 +110,67 @@ const iconNodes = {
 const DEFAULT_URL = "ws://127.0.0.1:7020/";
 const DEFAULT_EVENT_MASKS = "cast.*";
 const MAX_LOGS = 600;
+const unified = new UnifiedDebugState();
 
 export const requestTemplates: RequestTemplate[] = [
+  {
+    method: "cast.getControlCapabilities", title: "Control capabilities", group: "Unified P0/P1",
+    description: "Read supported control versions, operations, settings and limits.", icon: "shield", params: {}
+  },
+  {
+    method: "cast.getStatus", title: "Combined P0/P1 snapshot", group: "Unified P0/P1",
+    description: "One host boundary with control and settings barriers.", icon: "activity",
+    params: { controlVersion: 1, include: ["unifiedControl", "presentationSettings"] }
+  },
+  {
+    method: "cast.stopPresentation", title: "Stop selected target", group: "Unified P0/P1",
+    description: "Prepare an exact session/slot/binding/lifecycle target.", icon: "stop",
+    params: { controlVersion: 1, reason: "debugger" }, caution: "Prepared only; send explicitly."
+  },
+  {
+    method: "cast.setSessionAudioEnabled", title: "Enable selected audio", group: "Unified P0/P1",
+    description: "Prepare explicit enable for the selected presentation target.", icon: "audio",
+    params: { controlVersion: 1, enabled: true }, caution: "Prepared only; follows receiver audio policy."
+  },
+  {
+    method: "cast.setSessionAudioEnabled", title: "Disable selected audio", group: "Unified P0/P1",
+    description: "Prepare explicit disable without stopping video.", icon: "audio",
+    params: { controlVersion: 1, enabled: false }, caution: "Prepared only; send explicitly."
+  },
+  {
+    method: "cast.getControlOperation", title: "Query last operation", group: "Unified P0/P1",
+    description: "Query the original runtime/client/command identity; never replay it.", icon: "eye", params: { controlVersion: 1 }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set layout", group: "Unified settings",
+    description: "One layout field; live apply, no persistence by default.", icon: "appWindow",
+    params: { controlVersion: 1, persist: false, patch: { layoutMode: "auto-fit-content" } }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set audio control", group: "Unified settings",
+    description: "One audio-control field; live apply.", icon: "audio",
+    params: { controlVersion: 1, persist: false, patch: { audioControlMode: "manual" } }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set audio mix", group: "Unified settings",
+    description: "One audio-mix field; live apply.", icon: "audio",
+    params: { controlVersion: 1, persist: false, patch: { audioMixMode: "mix" } }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set capacity", group: "Unified settings",
+    description: "Configure next-start capacity. Does not restart the receiver.", icon: "list",
+    params: { controlVersion: 1, persist: false, patch: { capacity: 2 } }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set enabled protocols", group: "Unified settings",
+    description: "Configure next-start AirPlay/WebCast/HID selection.", icon: "wifi",
+    params: { controlVersion: 1, persist: false, patch: { enabledProtocols: ["airplay", "webcast"] } }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set startup profile", group: "Unified settings",
+    description: "Configure the next-start profile. No automatic restart or exit.", icon: "appWindow",
+    params: { controlVersion: 1, persist: false, patch: { profileHint: "unified" } }
+  },
   {
     method: "cast.getStatus",
     title: "Status snapshot",
@@ -389,6 +449,24 @@ app.innerHTML = `
               ${iconMarkup("send")}
             </button>
           </div>
+          <div class="command-scroll">
+          <section class="unified-controls" aria-label="Unified control">
+            <div class="unified-toolbar">
+              <strong>P0 / P1</strong>
+              <button class="icon-button" id="refreshUnifiedButton" title="Refresh capabilities and atomic state" disabled>${iconMarkup("refresh")}</button>
+              <button class="icon-button" id="queryOperationButton" title="Query original command outcome" disabled>${iconMarkup("eye")}</button>
+            </div>
+            <p id="unifiedStatus">Connect to read Unified capabilities.</p>
+            <label class="field"><span>Exact presentation target</span><select id="targetSelect" disabled><option value="">No fresh target</option></select></label>
+            <label class="field"><span>Setting field</span><select id="settingFieldSelect">
+              <option>layoutMode</option><option>audioControlMode</option><option>audioMixMode</option>
+              <option>capacity</option><option>enabledProtocols</option><option>profileHint</option>
+            </select></label>
+            <label class="field"><span>Setting value (JSON)</span><input id="settingValueInput" spellcheck="false" value='"auto-fit-content"' /></label>
+            <label class="persist-field"><input id="persistSettingInput" type="checkbox" /> Persist this field</label>
+            <button class="secondary-action" id="prepareSettingButton" disabled>Prepare setting request</button>
+            <small>Mutations require Send. Capacity / protocols / profile apply after an explicit restart.</small>
+          </section>
           <div class="request-editor">
             <label class="field">
               <span>Method</span>
@@ -400,6 +478,7 @@ app.innerHTML = `
             </label>
           </div>
           <div class="template-groups" id="templateGroups"></div>
+          </div>
         </aside>
 
         <section class="panel telemetry-panel">
@@ -451,6 +530,7 @@ app.innerHTML = `
               ${iconMarkup("copy")}
             </button>
           </div>
+          <details class="unified-state"><summary>Atomic state, settings &amp; operation</summary><pre id="unifiedStateView">No snapshot.</pre></details>
           <div class="selected-view" id="selectedView">
             <div class="empty-state">
               ${iconMarkup("eye")}
@@ -497,6 +577,15 @@ const copySelectedButton = requireElement<HTMLButtonElement>("copySelectedButton
 const selectedView = requireElement<HTMLDivElement>("selectedView");
 const rawInput = requireElement<HTMLTextAreaElement>("rawInput");
 const sendRawButton = requireElement<HTMLButtonElement>("sendRawButton");
+const targetSelect = requireElement<HTMLSelectElement>("targetSelect");
+const settingFieldSelect = requireElement<HTMLSelectElement>("settingFieldSelect");
+const settingValueInput = requireElement<HTMLInputElement>("settingValueInput");
+const persistSettingInput = requireElement<HTMLInputElement>("persistSettingInput");
+const prepareSettingButton = requireElement<HTMLButtonElement>("prepareSettingButton");
+const refreshUnifiedButton = requireElement<HTMLButtonElement>("refreshUnifiedButton");
+const queryOperationButton = requireElement<HTMLButtonElement>("queryOperationButton");
+const unifiedStatus = requireElement<HTMLElement>("unifiedStatus");
+const unifiedStateView = requireElement<HTMLElement>("unifiedStateView");
 
 let socket: WebSocket | null = null;
 let status: ConnectionStatus = "disconnected";
@@ -506,6 +595,10 @@ let logId = 0;
 let selectedLogId: number | null = null;
 let activeFilter: LogFilter = "all";
 let logs: LogEntry[] = [];
+const pendingRequests = new Map<number, { method: string; params: JsonObject; timeout: ReturnType<typeof setTimeout> }>();
+let snapshotRequestId: number | undefined;
+let syncAttempts = 0;
+let unifiedMessage = "Connect to read Unified capabilities.";
 let counts = {
   requests: 0,
   events: 0,
@@ -575,6 +668,23 @@ function wireEvents(): void {
   clearLogsButton.addEventListener("click", clearLogs);
   copyLogsButton.addEventListener("click", copyVisibleLogs);
   copySelectedButton.addEventListener("click", copySelectedPayload);
+  refreshUnifiedButton.addEventListener("click", () => { syncAttempts = 0; requestCapabilities(); });
+  queryOperationButton.addEventListener("click", () => {
+    try { sendRequest("cast.getControlOperation", unified.prepare("cast.getControlOperation", {})); }
+    catch (error) { addErrorLog("Cannot query operation", error); }
+  });
+  settingFieldSelect.addEventListener("change", () => {
+    const field = settingFieldSelect.value;
+    const configured = objectField(objectField(unified.snapshot, "presentationSettings"), "configured");
+    settingValueInput.value = prettyJson(configured?.[field] ?? settingsDefaults[field]);
+  });
+  prepareSettingButton.addEventListener("click", () => {
+    try {
+      const params = unified.prepare("cast.setPresentationSettings", { persist: persistSettingInput.checked,
+        patch: { [settingFieldSelect.value]: parseJson(settingValueInput.value) } });
+      methodInput.value = "cast.setPresentationSettings"; paramsInput.value = prettyJson(params); refreshRequestPreview();
+    } catch (error) { addErrorLog("Cannot prepare setting", error); }
+  });
 
   document.querySelectorAll<HTMLButtonElement>("[data-filter]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -612,6 +722,7 @@ function connect(): void {
   }
 
   sid = "";
+  resetUnifiedConnection();
   setStatus("connecting", endpoint);
   updateControls();
 
@@ -624,7 +735,9 @@ function connect(): void {
     return;
   }
 
+  const activeSocket = socket;
   socket.addEventListener("open", () => {
+    if (socket !== activeSocket) return;
     setStatus("connected", "Waiting for server hello");
     addLog({
       direction: "system",
@@ -637,10 +750,12 @@ function connect(): void {
   });
 
   socket.addEventListener("message", (event) => {
+    if (socket !== activeSocket) return;
     handleIncoming(event.data);
   });
 
   socket.addEventListener("error", (event) => {
+    if (socket !== activeSocket) return;
     setStatus("error", "Socket error");
     addLog({
       direction: "system",
@@ -653,6 +768,7 @@ function connect(): void {
   });
 
   socket.addEventListener("close", (event) => {
+    if (socket !== activeSocket) return;
     const reason = event.reason ? `${event.code}: ${event.reason}` : `code ${event.code}`;
     addLog({
       direction: "system",
@@ -663,6 +779,7 @@ function connect(): void {
     });
     socket = null;
     sid = "";
+    resetUnifiedConnection();
     setStatus("disconnected", reason);
     updateControls();
     renderMetrics();
@@ -696,6 +813,7 @@ function handleIncoming(data: unknown): void {
   }
 
   const envelope = parsed.value as Partial<AxtpEnvelope>;
+  if (!isJsonObject(parsed.value)) { addErrorLog("Invalid AXTP envelope", new Error("Expected an object")); return; }
   const op = envelope.op;
 
   if (op === 0) {
@@ -724,6 +842,7 @@ function handleIncoming(data: unknown): void {
     updateControls();
     renderMetrics();
     refreshRequestPreview();
+    requestCapabilities();
     return;
   }
 
@@ -738,6 +857,13 @@ function handleIncoming(data: unknown): void {
       payload: envelope
     });
     renderMetrics();
+    try {
+      const eventData = objectField(envelope.d, "data");
+      if (eventData && unified.observeEvent(eventName, eventData)) {
+        if (unified.capabilities) requestUnifiedSnapshot(); else requestCapabilities();
+      }
+      renderUnified();
+    } catch (error) { unified.stale = true; addErrorLog("Invalid Unified event", error); renderUnified(); }
     return;
   }
 
@@ -756,6 +882,7 @@ function handleIncoming(data: unknown): void {
       ok
     });
     renderMetrics();
+    handleControlResponse(envelope.d);
     return;
   }
 
@@ -814,8 +941,8 @@ function sendEditedRequest(): void {
   sendRequest(method, params);
 }
 
-function sendRequest(method: string, params: JsonObject): void {
-  if (!sid) {
+function sendRequest(method: string, params: JsonObject): number | undefined {
+  if (!isIdentified()) {
     addLog({
       direction: "system",
       kind: "error",
@@ -828,6 +955,16 @@ function sendRequest(method: string, params: JsonObject): void {
   }
 
   const id = ++requestId;
+  if (pendingRequests.size >= 128) { addErrorLog("Request queue full", new Error("Wait for pending requests or reconnect")); return; }
+  try { unified.recordSent(method, params); }
+  catch (error) { addErrorLog("Invalid command identity; use Raw JSON for invalid-input probes", error); return; }
+  const timeout = setTimeout(() => {
+    pendingRequests.delete(id);
+    if (snapshotRequestId === id) snapshotRequestId = undefined;
+    addErrorLog("Request timed out", new Error(`${method}: outcome unknown; query the original command identity, do not replay automatically`));
+    unifiedMessage = "Request timed out. Outcome is unknown; no write was replayed."; renderUnified();
+  }, 20000);
+  pendingRequests.set(id, { method, params: structuredClone(params), timeout });
   const frame: AxtpEnvelope = {
     sid,
     op: 7,
@@ -845,6 +982,83 @@ function sendRequest(method: string, params: JsonObject): void {
     title: method,
     subtitle: `id ${id}`
   });
+  renderUnified();
+  return id;
+}
+
+function resetUnifiedConnection(): void {
+  for (const request of pendingRequests.values()) clearTimeout(request.timeout);
+  pendingRequests.clear(); snapshotRequestId = undefined; syncAttempts = 0;
+  unified.beginConnection(); unifiedMessage = "Connect to read Unified capabilities."; renderUnified();
+}
+
+function requestCapabilities(): void {
+  if (!isIdentified() || [...pendingRequests.values()].some((item) => item.method === "cast.getControlCapabilities")) return;
+  if (snapshotRequestId !== undefined) {
+    const obsolete = pendingRequests.get(snapshotRequestId);
+    if (obsolete) clearTimeout(obsolete.timeout);
+    pendingRequests.delete(snapshotRequestId); snapshotRequestId = undefined;
+  }
+  unified.stale = true; unifiedMessage = "Reading receiver capabilities…";
+  sendRequest("cast.getControlCapabilities", {});
+}
+
+function requestUnifiedSnapshot(): void {
+  if (!unified.capabilities || !isIdentified() || snapshotRequestId !== undefined) return;
+  if (++syncAttempts > 3) { unifiedMessage = "Snapshot raced newer events. Use Refresh to retry."; renderUnified(); return; }
+  unifiedMessage = "Reading an atomic P0/P1 snapshot…";
+  snapshotRequestId = sendRequest("cast.getStatus", structuredClone(unifiedStatusParams));
+}
+
+function handleControlResponse(data: JsonObject | undefined): void {
+  if (typeof data?.id !== "number") return;
+  const request = pendingRequests.get(data.id);
+  if (!request) return;
+  pendingRequests.delete(data.id); clearTimeout(request.timeout);
+  if (snapshotRequestId === data.id) snapshotRequestId = undefined;
+  const result = objectField(data, "result"), responseStatus = objectField(data, "status");
+  if (responseStatus?.ok !== true || !result) {
+    if (request.method === "cast.getControlCapabilities") {
+      unified.beginConnection(); unifiedMessage = "Unified capability probe rejected. Legacy templates and Raw JSON remain available.";
+    } else if (request.method === "cast.getControlOperation") {
+      unifiedMessage = "Operation query failed / outcome unknown. No automatic replay.";
+    }
+    renderUnified(); return;
+  }
+  try {
+    if (request.method === "cast.getControlCapabilities") {
+      unified.acceptCapabilities(result); requestUnifiedSnapshot();
+    } else if (request.method === "cast.getStatus" && request.params.controlVersion === 1 &&
+      Array.isArray(request.params.include) && request.params.include.includes("unifiedControl") && request.params.include.includes("presentationSettings")) {
+      if (unified.acceptSnapshot(result)) { syncAttempts = 0; unifiedMessage = "Atomic state is current. Prepare writes, then send explicitly."; }
+      else requestUnifiedSnapshot();
+    } else if (["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.getControlOperation"].includes(request.method)) {
+      unified.acceptOperation(result);
+      // P1 progress is queried, not inferred from P0 operation events.
+      unified.stale = true; requestUnifiedSnapshot();
+    }
+  } catch (error) {
+    unified.stale = true; unifiedMessage = "Unified response could not be synchronized. Refresh before preparing writes.";
+    addErrorLog("Invalid Unified response", error);
+  }
+  renderUnified();
+}
+
+function renderUnified(): void {
+  const selected = targetSelect.value;
+  const targets = unified.targets();
+  targetSelect.innerHTML = `<option value="">Select an occupied target</option>` + targets.map((choice) =>
+    `<option value="${escapeHtml(choice.key)}">${escapeHtml(choice.label)}</option>`).join("");
+  // A retired slot must never silently select its replacement occupant.
+  if (targets.some((choice) => choice.key === selected)) targetSelect.value = selected;
+  targetSelect.disabled = !isIdentified() || unified.stale || targets.length === 0;
+  prepareSettingButton.disabled = !isIdentified() || unified.stale || !unified.snapshot;
+  refreshUnifiedButton.disabled = !isIdentified();
+  queryOperationButton.disabled = !isIdentified() || !unified.lastCommand;
+  unifiedStatus.textContent = unifiedMessage;
+  unifiedStateView.textContent = prettyJson({ fresh: !unified.stale, capabilities: unified.capabilities ?? null,
+    snapshot: unified.snapshot ?? null, lastCommand: unified.lastCommand ?? null,
+    lastOperation: unified.lastOperation ?? null });
 }
 
 function sendRawFrame(): void {
@@ -910,10 +1124,10 @@ function renderTemplates(): void {
       if (!template) {
         return;
       }
-      setEditor(template);
-      if (isIdentified() && shouldAutoSendTemplate(template)) {
-        sendRequest(template.method, template.params);
-      }
+      try {
+        setEditor(template);
+        if (isIdentified() && shouldAutoSendTemplate(template)) sendEditedRequest();
+      } catch (error) { addErrorLog("Cannot prepare request", error); }
     });
   });
 }
@@ -933,14 +1147,15 @@ function templateButtonMarkup(template: RequestTemplate, index: number): string 
 }
 
 function setEditor(template: RequestTemplate): void {
+  const params = unified.prepare(template.method, template.params, targetSelect.value);
   methodInput.value = template.method;
-  paramsInput.value = prettyJson(template.params);
+  paramsInput.value = prettyJson(params);
   refreshRequestPreview();
 }
 
 function shouldAutoSendTemplate(template: RequestTemplate): boolean {
   const methodName = template.method.split(".").at(-1) ?? template.method;
-  return !methodName.startsWith("set");
+  return methodName.startsWith("get");
 }
 
 function refreshRequestPreview(): void {
@@ -1089,6 +1304,7 @@ function updateControls(): void {
   seedInput.disabled = open || connecting;
   sendRawButton.disabled = !open;
   sendEditedButton.disabled = !identified;
+  renderUnified();
 }
 
 function isIdentified(): boolean {

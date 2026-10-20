@@ -69,6 +69,29 @@ Json TargetFor(const Json& snapshot,const char* protocol) {
         for(const auto& slot:snapshot.at("presentation").at("slots"))if(slot.value("occupied",false) && slot.at("target").at("session")==session.at("session"))return slot.at("target");
     throw std::runtime_error("expected protocol not presented");
 }
+void CheckStartupSelections(const std::filesystem::path& data) {
+    const std::array<Json,6> selections={Json::array(),Json::array({"hid"}),Json::array({"airplay"}),
+        Json::array({"webcast"}),Json::array({"airplay","webcast"}),Json::array({"hid","airplay","webcast"})};
+    unsigned index=0;
+    for(auto selected:selections) {
+        auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+        options.controls=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/("selection-"+std::to_string(index++)+".json");
+        options.startupOverrides={{"enabledProtocols",selected}};options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";
+        options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
+        auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
+        std::string error;require(host.Start(std::move(options),error),"isolated protocol-selection host starts");
+        Rpc rpc(host);const auto snapshot=rpc.Snapshot();std::sort(selected.begin(),selected.end());
+        require(snapshot["presentationSettings"]["activeStartup"]["enabledProtocols"]==selected,"selected startup protocols are captured exactly");
+        auto enabled=[&](const char* protocol){return std::find(selected.begin(),selected.end(),protocol)!=selected.end();};
+        require((host.Hid()!=nullptr)==enabled("hid") && (host.WebCast()!=nullptr)==enabled("webcast") &&
+            host.AirPlayService()->running()==enabled("airplay"),"disabled protocols do not start their receivers");
+        for(const auto& receiver:snapshot["receivers"]) {
+            const auto protocol=receiver["protocol"].get<std::string>();const bool active=enabled(protocol.c_str());
+            require(active?(receiver["state"]!="disabled" && receiver["state"]!="failed"):receiver["state"]=="disabled","receiver state agrees with actual startup ownership");
+        }
+        host.Stop();std::cout<<"Isolated startup selection passed: "<<selected.dump()<<'\n';
+    }
+}
 void Run() {
     const auto data=std::filesystem::temp_directory_path()/("nearcast-control-host-"+control::NewControlUuid());
     std::filesystem::create_directories(data);const auto registry=(data/"registry.bin").wstring();
@@ -149,7 +172,8 @@ void Run() {
     app.presentationProfile="unified";app.presentationStartupOverrides=R"({"enabledProtocols":[]})";
     const auto appOptions=casting::MakeUnifiedAppOptions(app);
     require(casting::SelectUnifiedProfile(app) && appOptions.airplay.keyFile.empty(),"explicit Unified profile wins; disabled AirPlay does not touch product identity");
-    host.Stop();std::cout<<"Isolated shared host + AXTP WebSocket + Axent HID fixture + real native WebRTC + field store passed; physical AV remains unverified. Evidence data: "<<data.u8string()<<'\n';
+    host.Stop();CheckStartupSelections(data);
+    std::cout<<"Isolated shared host + AXTP WebSocket + Axent HID fixture + real native WebRTC + field store passed; physical AV remains unverified. Evidence data: "<<data.u8string()<<'\n';
 }
 }
 int main(){try{Run();return 0;}catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

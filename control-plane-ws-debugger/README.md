@@ -15,18 +15,46 @@ Protocol references:
 - Shows `op=8` responses and `op=6` feature-specific events in a filterable log.
 - Provides built-in templates for the current `cast.*` ControlPlane methods.
 - Provides a raw JSON sender for protocol experiments.
+- Detects Unified P0/P1 capabilities and loads a combined atomic snapshot.
+- Prepares exact per-presentation stop/audio requests and single-field settings patches.
+- Queries asynchronous results by their original runtime/client/command identity.
 
 This is an AXTP WebSocket JSON profile client, not a JSON-RPC 2.0 client.
 
 ## Run NearCast
 
-Local ControlPlane:
+For the shared multi-source host, explicitly select Unified and the receivers to start:
+
+```powershell
+.\nearcast.exe --presentation-profile unified --presentation-protocols airplay,webcast --airplay-password
+.\nearcast.exe --presentation-profile unified --presentation-protocols hid
+.\nearcast.exe --presentation-profile unified --presentation-protocols hid,airplay,webcast --airplay-password
+.\nearcast.exe --presentation-profile unified --presentation-protocols none
+```
+
+Omitted protocols do not start. `none` keeps the UI/control host available with all
+casting receivers disabled. Startup overrides are temporary until an explicit
+field save; the default profile remains legacy. Control uses loopback in Unified.
+Do not combine Unified with legacy `--source`, capture/backend or HID diagnostics options.
+
+The script-tools launcher also supports:
+
+```bat
+Run-NearCast.bat -r -path C:\path\to\build -protocols "airplay,webcast" --airplay-password
+Run-NearCast.bat -r -path C:\path\to\build -protocols hid
+Run-NearCast.bat -r -path C:\path\to\build -protocols none
+```
+
+`-protocols` selects Unified and omits incompatible legacy defaults. `-unified`
+uses the configured three-protocol default. `-d` remains legacy HID diagnostics.
+
+Legacy local ControlPlane:
 
 ```powershell
 .\build\Release\nearcast.exe --log --source all
 ```
 
-LAN debug, only on trusted networks:
+Legacy LAN debug, only on trusted networks:
 
 ```powershell
 .\build\Release\nearcast.exe --control-lan
@@ -70,6 +98,18 @@ npm run tauri:build
 
 ## Current Templates
 
+Unified additions:
+
+- `cast.getControlCapabilities`
+- `cast.getStatus` with `controlVersion: 1` and `include: ["unifiedControl", "presentationSettings"]`
+- `cast.stopPresentation`
+- `cast.setSessionAudioEnabled` (explicit enable / disable)
+- `cast.getControlOperation`
+- `cast.setPresentationSettings`: layoutMode, audioControlMode, audioMixMode,
+  capacity, enabledProtocols, profileHint, each with exactly one patch field
+
+Legacy templates remain available:
+
 - `cast.getStatus`
 - `cast.getSession`
 - `cast.stopSession`
@@ -98,7 +138,46 @@ streams together; expect a short media interruption and observe
 separate reset template sends `{ "resetFields": ["frameRate"] }`; use reset
 before setting the same value again when a forced test cycle is required.
 
-## Notes
+## Unified workflow
+
+1. Connect to the chosen test receiver. The debugger reads capabilities and one
+   combined P0/P1 snapshot. It shows the receiver's actual protocol version; the
+   local P0/P1 input is an unpublished development snapshot, not a released v0.18.0.
+2. Select an occupied **Exact presentation target**, then select stop/enable/disable.
+   The editor receives the complete session/slot/binding/lifecycle fence and a fresh
+   command UUID. A removed target never silently selects a replacement occupant.
+3. Every mutation is prepared only. Press **Send edited request** explicitly.
+   Sending the unchanged editor again retains its command ID for a deliberate
+   dedup probe; preparing a new request creates a new command ID. Merely selecting
+   a stop/restart template does not send a mutation.
+4. For settings, choose one field and a JSON value, explicitly choose **Persist
+   this field**, then prepare/send. Templates default to `persist: false`; the
+   setting form checkbox controls form-prepared requests. The expected settings
+   revision is copied as a decimal string, without Number conversion.
+5. Use the eye button to query the last operation. P1 operation progress is RPC-only.
+   Inspect `settingsResult` as well as top-level state: `applied` is an operation
+   terminal state, while `applicationStatus: pendingRestart` remains a next-start
+   configuration. The debugger never restarts or exits the receiver.
+6. Expand **Atomic state, settings & operation** to compare configured, applied,
+   activeStartup, persistedValues, pendingRestart, unsaved/unapplied fields,
+   storage/storeRevision, lockedFields and applicationIssues.
+
+Feature events are logged, invalidate the cached state, and trigger a bounded
+re-read of the combined snapshot. The debugger does not paint partial event groups
+as committed state. Both control and settings sequence barriers must cover events
+observed while the request was in flight. After reconnect it probes capabilities
+and reloads state; it never replays writes. Unknown/expired/cross-runtime outcomes
+remain unknown, with the original query identity retained in memory.
+
+An old receiver may reject the capability probe; legacy templates and Raw JSON
+still work. Raw JSON intentionally permits protocol-negative probes. Actual audio
+output still follows receiver policy; an enabled intent or growing counters do
+not establish normal sound or video.
+
+Validation: `npm test`, `npm run build`, `npm run tauri:build -- --no-bundle -- --locked`.
+The local integration uses an isolated all-disabled receiver, not a user's active casting process.
+
+## Environment notes
 
 - The ControlPlane currently has no authentication; keep LAN mode on trusted networks.
 - This machine must have Rust and Cargo installed and available on `PATH` before

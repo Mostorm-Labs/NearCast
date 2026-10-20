@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+
+const source = readFileSync(new URL("../src/unified-control.ts", import.meta.url), "utf8");
+const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
+const { UnifiedDebugState, decimal, unifiedStatusParams } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+let uuid = 0;
+const id = () => `00000000-0000-4000-8000-${String(++uuid).padStart(12, "0")}`;
+const epoch = id(), nextEpoch = id();
+const caps = { runtimeInstanceId: epoch, supportedControlVersions: [1],
+  methods: ["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings"],
+  audioPolicy: { supportsPerSessionEnable: true }, presentationSettings: { fields: ["layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"], supportsPersistence: true } };
+const target = { session: { id: "source-a", generation: "18446744073709551614" }, slotId: 0,
+  bindingGeneration: "9007199254740993", lifecycleGeneration: "12" };
+const snapshot = { controlSync: { controlVersion: 1, runtimeInstanceId: epoch, revision: "9007199254740993", eventSequence: "10" },
+  receivers: [{ receiverId: "airplay", protocol: "airplay", state: "ready" }],
+  sessions: [{ receiverId: "airplay", protocol: "airplay", session: target.session }],
+  presentation: { lifecycleGeneration: "12", slots: [{ occupied: true, slotId: 0, bindingGeneration: target.bindingGeneration, target }] },
+  audioPolicy: {}, window: {}, presentationSettings: { settingsRevision: "9007199254740993", settingsEventSequence: "20", lockedFields: [],
+    configured: { capacity: 2 }, appliedControlRevision: "9007199254740993" } };
+assert.deepEqual(unifiedStatusParams, { controlVersion: 1, include: ["unifiedControl","presentationSettings"] });
+assert.equal(decimal("18446744073709551615"), 18446744073709551615n);
+for (const bad of [1, "01", "-1", "18446744073709551616"]) assert.throws(() => decimal(bad));
+const state = new UnifiedDebugState(id);
+assert.throws(() => state.prepare("cast.stopPresentation", {}), /Refresh/);
+state.acceptCapabilities(caps); assert.equal(state.acceptSnapshot(snapshot), true);
+const choice = state.targets()[0];
+assert.match(choice.label, /airplay/);
+const stop = state.prepare("cast.stopPresentation", { reason: "debugger" }, choice.key);
+assert.deepEqual(stop.target, target); assert.equal(stop.target.bindingGeneration, "9007199254740993");
+const again = state.prepare("cast.stopPresentation", {}, choice.key);
+assert.notEqual(stop.commandId, again.commandId); assert.equal(stop.clientInstanceId, again.clientInstanceId);
+for (const [field, value] of Object.entries({ layoutMode:"auto-fit-content",audioControlMode:"manual",audioMixMode:"mix",capacity:4,enabledProtocols:["airplay","webcast"],profileHint:"unified" })) {
+  const params = state.prepare("cast.setPresentationSettings", { patch:{[field]:value},persist:false });
+  assert.equal(params.expectedSettingsRevision, "9007199254740993"); assert.equal(params.persist, false);
+}
+assert.throws(() => state.prepare("cast.setPresentationSettings", { patch:{capacity:4} }), /explicit persist/);
+assert.throws(() => state.prepare("cast.setPresentationSettings", { patch:{capacity:4,layoutMode:"auto-fit-content"},persist:false }), /One setting/);
+const locked = structuredClone(snapshot);locked.presentationSettings.lockedFields=["capacity"];state.acceptSnapshot(locked);
+assert.throws(() => state.prepare("cast.setPresentationSettings", { patch:{capacity:4},persist:true }), /locked/);
+state.acceptSnapshot(snapshot);
+state.recordSent("cast.stopPresentation", stop);
+const query = state.prepare("cast.getControlOperation", {});
+assert.equal(query.commandId, stop.commandId); assert.equal(query.runtimeInstanceId, epoch);
+state.acceptOperation({ ...query, state:"applied" });state.acceptOperation({ ...query, state:"queued" });
+assert.equal(state.lastOperation.state, "applied", "late queued messages cannot undo immutable terminal results");
+const event = { context: { controlVersion:1,runtimeInstanceId:epoch,eventSequence:"12",revision:"9007199254740994",partIndex:0,partCount:2,batchId:"12" }, sessions:[] };
+assert.equal(state.observeEvent("cast.sessionsChanged",event), true);
+assert.equal(state.stale, true); assert.deepEqual(state.targets(), [], "partial feature groups are not installed");
+assert.equal(state.acceptSnapshot(snapshot), false, "P0 barrier rejects in-flight stale snapshots");
+const newer = structuredClone(snapshot);newer.controlSync.eventSequence="13";newer.controlSync.revision="9007199254740994";
+assert.equal(state.acceptSnapshot(newer), true);
+assert.equal(state.observeEvent("cast.sessionsChanged", event), false, "old events below the snapshot barrier are ignored");
+state.observeEvent("cast.presentationSettingsChanged", { settingsContext:{controlVersion:1,runtimeInstanceId:epoch,settingsEventSequence:"21",settingsRevision:"9007199254740994"} });
+assert.equal(state.acceptSnapshot(newer), false, "independent P1 barrier is also required");
+newer.presentationSettings.settingsEventSequence="21";assert.equal(state.acceptSnapshot(newer), true);
+state.beginConnection(); assert.equal(state.stale,true); assert.equal(state.capabilities,undefined);
+assert.deepEqual(state.prepare("cast.getControlOperation", {}), query, "reconnect queries original identity, never a replacement command");
+state.acceptCapabilities({...caps,runtimeInstanceId:nextEpoch});
+assert.throws(() => state.acceptSnapshot(snapshot), /another runtime/);
+assert.throws(() => state.prepare("cast.stopPresentation", {},choice.key), /Refresh/);
+const replacement = structuredClone(newer);replacement.controlSync.runtimeInstanceId=nextEpoch;
+replacement.presentation.slots[0].target.session={id:"source-b",generation:"1"};replacement.presentation.slots[0].target.bindingGeneration="9007199254740994";
+replacement.presentation.slots[0].bindingGeneration="9007199254740994";
+replacement.sessions[0].session=replacement.presentation.slots[0].target.session;
+state.acceptSnapshot(replacement);
+assert.throws(() => state.prepare("cast.stopPresentation", {},choice.key), /current occupied/);
+assert.deepEqual(state.prepare("cast.getControlOperation", {}), query, "runtime restart does not rewrite unknown query identity");
+const invalid = structuredClone(replacement); invalid.presentation.slots[0].target.bindingGeneration="3";
+assert.throws(() => state.acceptSnapshot(invalid), /fence/);
+console.log("Unified debugger: exact fences, uint64, six fields, lock/persist, dual snapshot barriers, reconnect/epoch and immutable results passed.");

@@ -220,6 +220,23 @@ LAN 调试需要显式开启：
 
 当前 ControlPlane 未实现鉴权，只应在可信网络里打开 LAN 监听。协议和消息示例见 [docs/CONTROL_PLANE_PROTOCOL.md](docs/CONTROL_PLANE_PROTOCOL.md)。
 
+多路 Unified 主机在启动时可独立选择协议，未列出的接收器不会启动：
+
+```powershell
+.\nearcast.exe --presentation-profile unified --presentation-protocols airplay,webcast --airplay-password
+.\nearcast.exe --presentation-profile unified --presentation-protocols hid
+.\nearcast.exe --presentation-profile unified --presentation-protocols hid,airplay,webcast --airplay-password
+.\nearcast.exe --presentation-profile unified --presentation-protocols none
+```
+
+`none` 只保留呈现/控制主机；启动参数不会隐式保存配置。Unified 控制面当前只绑定 loopback，
+不要混用旧 `--source` / capture / HID 诊断参数。脚本工具可用
+`Run-NearCast.bat -r -path <构建目录> -protocols "airplay,webcast" --airplay-password`，
+会选择 Unified 并省略不兼容的旧默认参数。省略 profile 时仍按已保存 profile、再按 legacy 默认选择。
+
+[WebSocketDebugger](control-plane-ws-debugger/README.md) 已支持 P0/P1 能力/联合快照、精确逐路控制、
+异步操作查询和六字段设置。连接后先取快照；写操作准备后需显式发送，重连不会重放。
+
 ## 发布包
 
 Windows 发布包由 [scripts/Package-NearCast-Windows.ps1](scripts/Package-NearCast-Windows.ps1) 生成。默认主包保持轻量，包含：

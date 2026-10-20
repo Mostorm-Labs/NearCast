@@ -491,8 +491,22 @@ The default local endpoint is:
 ws://127.0.0.1:7020/
 ```
 
-Start NearCast with the normal local ControlPlane listener, then open the
-debugger and connect to that URL. For LAN debugging, start NearCast with
+For Unified P0/P1, select receivers at startup:
+
+```bat
+Run-NearCast.bat -r -protocols "airplay,webcast" --airplay-password
+Run-NearCast.bat -r -protocols hid
+Run-NearCast.bat -r -protocols none
+```
+
+Use -path to choose a local build. Omitted receivers do not start. The debugger
+reads capabilities and an atomic combined snapshot; select an occupied exact
+target to prepare per-route stop/audio, or prepare one of six settings fields
+with explicit persistence. Press Send for mutations and Query for their original
+asynchronous result. Capacity/protocol/profile settings are next-start changes;
+the debugger never restarts the receiver or replays writes on reconnect.
+
+Unified control is loopback-only. For legacy LAN debugging, start NearCast with
 `--control-bind lan` or `--control-bind 0.0.0.0 --control-port 7020`, and
 connect to the LAN URL printed by NearCast logs.
 

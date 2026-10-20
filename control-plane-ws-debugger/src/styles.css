@@ -34,6 +34,50 @@ textarea {
   font: inherit;
 }
 
+select {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 6px;
+  border: 1px solid #cfdae4;
+  border-radius: 6px;
+  background: white;
+  color: #17202a;
+  font: inherit;
+  font-size: 12px;
+}
+
+.command-scroll {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+
+.command-scroll .template-groups { overflow: visible; }
+
+.unified-controls {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #dce4ec;
+  background: #f3f8fb;
+}
+
+.unified-controls p, .unified-controls small {
+  margin: 0;
+  color: #617083;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.unified-toolbar { display: flex; align-items: center; gap: 8px; }
+.unified-toolbar strong { margin-right: auto; }
+.persist-field { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.persist-field input { width: 16px; height: 16px; }
+.unified-state { flex: 0 0 auto; padding: 10px 14px; border-bottom: 1px solid #dce4ec; font-size: 12px; }
+.unified-state summary { cursor: pointer; }
+.unified-state pre { max-height: 230px; overflow: auto; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 button {
   border: 0;
 }

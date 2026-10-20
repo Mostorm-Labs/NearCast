@@ -1,0 +1,2524 @@
+{
+  "state": "Current",
+  "source": "human explicit local implementation authorization, 2026-10-20, this chat",
+  "scope": [
+    "NearCast",
+    "required Axent adaptation",
+    "required cpp-runtime adaptation"
+  ],
+  "protocol": {
+    "source": "C:\\Users\\NearHub\\.codex\\local-dev\\nearcast-cast-control-20261020\\spec-snapshot",
+    "commit": "e1c4bfcdb0daa12c208a4ecef2126376ce48fe1e",
+    "fingerprint": "683a051759b7b82b2c0c80323dd719c99cee0ed02a6d42ee447d54a24751686a",
+    "files": [
+      {
+        "path": ".github/CODEOWNERS",
+        "sha256": "ce34c4ccda31803f5dd0f61ee6aa6818c47f88a6e7e9554ee94ed450426ceee9",
+        "size": 688
+      },
+      {
+        "path": ".github/workflows/notify-runtimes.yml",
+        "sha256": "31787fe2c4adb43377011dc6c2db06f6d5b83ed549db5c48a01a33ce02e70806",
+        "size": 1672
+      },
+      {
+        "path": ".github/workflows/spec-release-dispatch.yml",
+        "sha256": "b0bae2bd4bb5b27c9056613cb19e5d6057a5beddb320c2d2705e6217dc369564",
+        "size": 3219
+      },
+      {
+        "path": ".github/workflows/validate-conformance.yml",
+        "sha256": "c2263b96ea4d7abc7a08a87ad2ed29ca1df5ebd8ffaf13e30505872b3afee399",
+        "size": 1952
+      },
+      {
+        "path": ".gitignore",
+        "sha256": "798af453cd1f591e3b6829ca8e2479fb1fae5cfa191ee5b55ed86c1cbd4d6fe8",
+        "size": 240
+      },
+      {
+        "path": "CONTRIBUTING.md",
+        "sha256": "6b1abc939a39814c4b517888562317f0f63caa3d617253bf04a8ddd2154fa8b1",
+        "size": 1778
+      },
+      {
+        "path": "LICENSE",
+        "sha256": "6f156c92a50c75af078abf281b57226f01dbd65b490eaeeff7d938eae662f4e3",
+        "size": 535
+      },
+      {
+        "path": "README.md",
+        "sha256": "ccd75de5697c219173cd67e18ed8b4fc057908a0575821842d1688bf0ca26344",
+        "size": 2408
+      },
+      {
+        "path": "SECURITY.md",
+        "sha256": "8a96c7d09cb37cfe1661725523fdf2d8ccf381ea17f132c93a930fa1bdd0d0d5",
+        "size": 1305
+      },
+      {
+        "path": "conformance/CONFORMANCE_LEVELS.md",
+        "sha256": "a5a1dbcf586c9c35924ddfb8f65c90bb3eea4b7f00e0d9113a82d31471682e70",
+        "size": 7193
+      },
+      {
+        "path": "conformance/README.md",
+        "sha256": "2bea6fe6e90d7b8810e5e5dba71c91135d0a19e6ebc465450f994662ff736ed7",
+        "size": 14555
+      },
+      {
+        "path": "conformance/cases/capability/get_all.yaml",
+        "sha256": "c671912480d4a84d20150b8f8c7fe5455253ff9902292a6b524c04e673f2ac26",
+        "size": 662
+      },
+      {
+        "path": "conformance/cases/capability/known_optional_feature_not_supported.yaml",
+        "sha256": "747965c26dee41e5c406f4f6e74a96ce89f0eb84a2b77a787ca0ebea91867d0b",
+        "size": 1515
+      },
+      {
+        "path": "conformance/cases/capability/method_binding.yaml",
+        "sha256": "a05a3ed90199e41879e4d6dd5ef8065a5c874c157806ffaee8f23e0fe3ff21ea",
+        "size": 671
+      },
+      {
+        "path": "conformance/cases/capability/profile_mismatch_not_supported.yaml",
+        "sha256": "406bb5a1d147c290b10435be93bd1039dcfa4a92fafeea52c263087a1b364b59",
+        "size": 1488
+      },
+      {
+        "path": "conformance/cases/capability/registered_method_not_supported.yaml",
+        "sha256": "0abed5706585369d567b156c93b834187f5ffb6b48395d580586ada58ec775cb",
+        "size": 1414
+      },
+      {
+        "path": "conformance/cases/capability/session_survives_not_supported.yaml",
+        "sha256": "3189175d3d620be3fad1fcb887e6c76596417366f32463f72ffcf4b967314ecb",
+        "size": 1129
+      },
+      {
+        "path": "conformance/cases/capability/unknown_optional_field_ignored.yaml",
+        "sha256": "425125097372fd673af1415e8c8ae8c739df95bbf46b6133bd4a8094cbd1419b",
+        "size": 1089
+      },
+      {
+        "path": "conformance/cases/capability/unsupported_method.yaml",
+        "sha256": "b4be713acdeaa35b529437365a1d5d7ac62950525fb3e59e8fe6c4e67cd853b3",
+        "size": 1219
+      },
+      {
+        "path": "conformance/cases/capability/video_stream_params_not_supported.yaml",
+        "sha256": "1514474f483c2f4642f65e5f15b4fcb01b9390d0a23bc669b1c38b2b5f3b4cbd",
+        "size": 1678
+      },
+      {
+        "path": "conformance/cases/castcontrol/c01_capability.yaml",
+        "sha256": "8f37aaf94d39e968dc5300f17637035ce76537ddb56f4cd16168ad51e84f007e",
+        "size": 5247
+      },
+      {
+        "path": "conformance/cases/castcontrol/c02_snapshot.yaml",
+        "sha256": "f90b353619844aa23ec7820a3f53574b08c156132d9f181eb9952dc466a2b9ff",
+        "size": 12974
+      },
+      {
+        "path": "conformance/cases/castcontrol/c03_reconnect.yaml",
+        "sha256": "ad1bd49e10e6877089d288256e0280c1b8763dd16f5866b4213a697302c6ccda",
+        "size": 12456
+      },
+      {
+        "path": "conformance/cases/castcontrol/c04_feature_batch.yaml",
+        "sha256": "de538a79cd6ac646c87f7826b7ed4af90a0f3546aff3e6faee454230e021ee24",
+        "size": 30369
+      },
+      {
+        "path": "conformance/cases/castcontrol/c05_fencing.yaml",
+        "sha256": "aa64c5899cb8bc9f7db4f27a6343ee15927f97ab43bf66021201e60cc1c265c3",
+        "size": 17675
+      },
+      {
+        "path": "conformance/cases/castcontrol/c06_dedup_result.yaml",
+        "sha256": "2f8c81c5a1d63a0fac6f09483d63831004e6224d74811fc57a369a0276a4cafb",
+        "size": 12945
+      },
+      {
+        "path": "conformance/cases/castcontrol/c07_audio.yaml",
+        "sha256": "b03b3b4d6afcaa7a3298037b7dcce5b2a9c8dc686f904c3ddf321f4cbb31aaa1",
+        "size": 8040
+      },
+      {
+        "path": "conformance/cases/castcontrol/c08_stop.yaml",
+        "sha256": "68932ba7c4b2c226fbbc4bab6f1b77dfa56eb3b91013ce57c3dadd870fb3eca4",
+        "size": 9779
+      },
+      {
+        "path": "conformance/cases/castcontrol/c09_encoding.yaml",
+        "sha256": "67ba1be4f89323d8e2b8f52e47ce4f01e13fea78290cac387ef134bee2113ef6",
+        "size": 14152
+      },
+      {
+        "path": "conformance/cases/castcontrol/c10_legacy.yaml",
+        "sha256": "29400412d1e65698152aec333d72696d283f213832b95f14ee2aa9e1903b33fd",
+        "size": 4223
+      },
+      {
+        "path": "conformance/cases/castcontrol/c11_privacy.yaml",
+        "sha256": "2e0f267ee67c67c5b3c470c5039ab9dceda4ac1957e4271a7e619d2e345ba863",
+        "size": 10857
+      },
+      {
+        "path": "conformance/cases/castcontrol/c12_settings.yaml",
+        "sha256": "314e6758db3dbd33f2cdb740086ae032bec159c8c519b113172d01df69232678",
+        "size": 162726
+      },
+      {
+        "path": "conformance/cases/error/server_busy.yaml",
+        "sha256": "0bbee5ea71f73ec224704caaf8cf8267579bd1535c5189409fe98c7e7372e0f4",
+        "size": 615
+      },
+      {
+        "path": "conformance/cases/error/standard_error_shape.yaml",
+        "sha256": "5520c79603080394d1d9e5934838b9f10663054ecadda84174d970c13c24971b",
+        "size": 529
+      },
+      {
+        "path": "conformance/cases/error/unauthorized.yaml",
+        "sha256": "c1a1a2bc3cf705e168adce5bbd62eebc99c7e177cdf1b97e1fb965ef2836bffc",
+        "size": 697
+      },
+      {
+        "path": "conformance/cases/event/emit_event.yaml",
+        "sha256": "bca9719e32f39a0b5c1246983bbdc8a744d3e9decc6c949403eed806ed0eb3fb",
+        "size": 890
+      },
+      {
+        "path": "conformance/cases/event/endpoint_fanout_addressing.yaml",
+        "sha256": "4694fd10bed8620226d0f6b7f622d56214f7fece5f3d6fbed2d82af47e57ab00",
+        "size": 1660
+      },
+      {
+        "path": "conformance/cases/event/subscribe_event.yaml",
+        "sha256": "f12c7da4eea8b37be210fdb49b132897588735f99c55d01e37e58d180e582794",
+        "size": 507
+      },
+      {
+        "path": "conformance/cases/event/unknown_event_ignored.yaml",
+        "sha256": "f57044cd7c1366ca5f29603bb5fb0fb4061478ffa0dafc856cd4c0ba15a376b7",
+        "size": 1655
+      },
+      {
+        "path": "conformance/cases/event/unsubscribe_event.yaml",
+        "sha256": "8ef2d0f4bf56da872d101967f8f28ced6a331036ad7506d07dd8041987a427f7",
+        "size": 2071
+      },
+      {
+        "path": "conformance/cases/event/unsupported_capability_not_emitted.yaml",
+        "sha256": "0bc3bd8d73bbef2579050311815d9d2680bd2d1130e021cebd5c9b3457044419",
+        "size": 1873
+      },
+      {
+        "path": "conformance/cases/handshake/close.yaml",
+        "sha256": "55ee93abe12581af49fe60e41db634bd8324e5b185a4460b550e66da0e351c9d",
+        "size": 493
+      },
+      {
+        "path": "conformance/cases/handshake/heartbeat.yaml",
+        "sha256": "27dc628500d8835926b540d052720eef10b66cc2188ef3e9f10a2624eb90086b",
+        "size": 490
+      },
+      {
+        "path": "conformance/cases/handshake/open_accept.yaml",
+        "sha256": "387af3424a8734c49e67cadbab731c70c968b4d94bf4441d8977453ef9db93a0",
+        "size": 526
+      },
+      {
+        "path": "conformance/cases/handshake/open_reject.yaml",
+        "sha256": "f90f8ffb37740164f6ea41fefca1f1ab1f75134ad333a78c272b50906f20796f",
+        "size": 622
+      },
+      {
+        "path": "conformance/cases/rpc/endpoint_metadata_compatibility.yaml",
+        "sha256": "27615841339add52ad16070a6a70725e261dabc26b0344994bdcb9343e5453f9",
+        "size": 1794
+      },
+      {
+        "path": "conformance/cases/rpc/endpoint_relay_addressing.yaml",
+        "sha256": "299ec6e52fdd518a8bc61f95efffe1c1242438f86f3e6db8a99b3f8bcce0a0b8",
+        "size": 1411
+      },
+      {
+        "path": "conformance/cases/rpc/invalid_params.yaml",
+        "sha256": "7a2be839f97b10a1bcb3a35f9876309800fe8e3049f534290419d7eabf6a1127",
+        "size": 1467
+      },
+      {
+        "path": "conformance/cases/rpc/method_not_found.yaml",
+        "sha256": "0d01e79ee46de27e6fb444bf7c1cd73e593a3ed34923030f474376024f517532",
+        "size": 635
+      },
+      {
+        "path": "conformance/cases/rpc/request_id_match.yaml",
+        "sha256": "bc7948983f50802af03cee3016f42a346f9cdbb8c17c623bda295eaaa4f3cadb",
+        "size": 583
+      },
+      {
+        "path": "conformance/cases/rpc/request_response_json.yaml",
+        "sha256": "d64aeca5295040ea3be41b01228e01df476deb6d2cfa5cf3351201d96d6347aa",
+        "size": 715
+      },
+      {
+        "path": "conformance/cases/session/axtp_version_advisory.yaml",
+        "sha256": "d4b0926244fa49a382c9bb7ca5b8411958355712137f53ce9d95eb9adc328e35",
+        "size": 7635
+      },
+      {
+        "path": "conformance/cases/session/hello_identify_identified.yaml",
+        "sha256": "7b65248a468403053a574258fd43e6bb8c0dc3ffe07da0958316618fc7608c7a",
+        "size": 858
+      },
+      {
+        "path": "conformance/cases/session/request_before_identified.yaml",
+        "sha256": "35a993d926d34778bf548baa71edec041a3f792c54972bb68d6caba41e4b34b0",
+        "size": 732
+      },
+      {
+        "path": "conformance/cases/sport/capability_config_method_discovery.yaml",
+        "sha256": "2b4c2c38f1da53773ff3f1f07270e822dbe3203312b3c165777e8241fe1e235b",
+        "size": 1386
+      },
+      {
+        "path": "conformance/cases/sport/config_multi_device_roundtrip.yaml",
+        "sha256": "ff5dae756d8dc81243f8174131468e529ef6afd97cfe022b9a7275bd060e9cca",
+        "size": 3231
+      },
+      {
+        "path": "conformance/cases/sport/config_status_only.yaml",
+        "sha256": "625c9c291bba19eaea82b3bd54dd53c59da67aaaa24c59eed9a3df1d8393ec1b",
+        "size": 1637
+      },
+      {
+        "path": "conformance/cases/sport/config_validation_atomicity.yaml",
+        "sha256": "ad2361b4f28812b7dcb36dad846d7c32d5326b3fcfda95dc05224a7608040077",
+        "size": 2585
+      },
+      {
+        "path": "conformance/cases/stream/stream_close.yaml",
+        "sha256": "ef56adbd11c3dd7d4987f90b15682cdb954fef4d17f825004c55b00c5ee19590",
+        "size": 557
+      },
+      {
+        "path": "conformance/cases/stream/stream_data.yaml",
+        "sha256": "e452e5189723063a544540ea11c68f8aeaa136730b996962f7e38976904dbaf2",
+        "size": 845
+      },
+      {
+        "path": "conformance/cases/stream/stream_open.yaml",
+        "sha256": "a129c3af13c4f5300f38c827edd42eba20e301fcaa8fe6dddc5654d4b3ed7715",
+        "size": 727
+      },
+      {
+        "path": "conformance/cases/stream/video_stream_params_active_reconfigure.yaml",
+        "sha256": "b35b29b5ffc8d5555a0a1f6f2667a47efeae5fc3e8cf1fd3df8a3fc587cd4d2f",
+        "size": 7634
+      },
+      {
+        "path": "conformance/cases/stream/video_stream_params_idle_open.yaml",
+        "sha256": "feaafce22f97d32693dc17baddbc9e8282fbda12ee93c5da0bdb62005f00e2ab",
+        "size": 4930
+      },
+      {
+        "path": "conformance/cases/stream/video_stream_params_precedence.yaml",
+        "sha256": "dc6ff7724a2e35255fa4622c20563b9907e20793a2e8adb46fae2389f0382b3f",
+        "size": 2965
+      },
+      {
+        "path": "conformance/cases/stream/video_stream_params_rollback.yaml",
+        "sha256": "fcdd9f70a0d55a8181db16d2d2f06b0db2dbc3f970ac8f93fa45e9c4699e3bac",
+        "size": 25097
+      },
+      {
+        "path": "conformance/cases/stream/video_stream_params_validation.yaml",
+        "sha256": "2160a1969733c86a6e503ec97edc2fadb920a46c181f7f18cc9666aca6971ede",
+        "size": 3444
+      },
+      {
+        "path": "conformance/fixtures/cast-control/legacy-baseline.json",
+        "sha256": "d3bda3934cd6346eb85839afe539af32182648da9a054f7211234c191f35ca8b",
+        "size": 43329
+      },
+      {
+        "path": "conformance/fixtures/cast-control/p0-baseline.json",
+        "sha256": "1fc7ce883cc50a9ff26e17132aafc782c0815b3b2a72d100e015a7cbd9e494de",
+        "size": 58916
+      },
+      {
+        "path": "conformance/fixtures/device_profiles/audio_device.yaml",
+        "sha256": "d4e209a0d8e3d5981a0573b46cf77dedeff0fe4ba774441e3a00fb37631f78a3",
+        "size": 929
+      },
+      {
+        "path": "conformance/fixtures/device_profiles/cast_control_receiver.yaml",
+        "sha256": "fcb41e30e2c3e6d6b2c52d51e54cb22a2a9177d5c35dd6a13d3c882c64fd25de",
+        "size": 4702
+      },
+      {
+        "path": "conformance/fixtures/device_profiles/cast_settings_receiver.yaml",
+        "sha256": "e843995c720164e705f655abac99fbeee440d868cda5d04a344e8a3195f63f5a",
+        "size": 6776
+      },
+      {
+        "path": "conformance/fixtures/device_profiles/display_device.yaml",
+        "sha256": "5bcf3b29dbc69d19205ed79e97a9424f40c9d6e48dd6a073ba010f82f5e89088",
+        "size": 168
+      },
+      {
+        "path": "conformance/fixtures/device_profiles/eventless_audio_device.yaml",
+        "sha256": "dad4ec5dc8f2b2daa716bfa8596b7c103ac7e4b9fb22182fccfa955193fb44ad",
+        "size": 528
+      },
+      {
+        "path": "conformance/fixtures/device_profiles/minimal_device.yaml",
+        "sha256": "4641826fb866ae4412e4a94ae995563ab88737bd86ea7c2ebd8d65fdf019597c",
+        "size": 346
+      },
+      {
+        "path": "conformance/fixtures/device_profiles/ota_device.yaml",
+        "sha256": "a7aa264dcad4a34d5bd03e7659061cf9a5332f1f3b806195a1ef5df3c62744a3",
+        "size": 162
+      },
+      {
+        "path": "conformance/fixtures/device_profiles/vm33pro_multi_device.yaml",
+        "sha256": "cf60f8e6ba747cb5e1bed80a33823c8db594b4d17a6b63e030291b7de0825abe",
+        "size": 1164
+      },
+      {
+        "path": "conformance/manifest.yaml",
+        "sha256": "55c3ff311c89c84d1ce157db307e930031a717ef7c7d1b2534c85b2109675dfc",
+        "size": 3948
+      },
+      {
+        "path": "conformance/profiles/cast-control.yaml",
+        "sha256": "9d1d930fc7d5ffc3ed7a8389e29c6d33eb59cfb0d2e33fec1444835fd0422a30",
+        "size": 348
+      },
+      {
+        "path": "conformance/profiles/cast-settings.yaml",
+        "sha256": "9ee64997ff9dc53f149e689fa32e3ab4c2cf3644b1e9da349b1e5aea16d5f538",
+        "size": 418
+      },
+      {
+        "path": "conformance/profiles/core.yaml",
+        "sha256": "24e119916683a9120d5288d0c625491e3815e43bf5d187d987362358ce7eca26",
+        "size": 135
+      },
+      {
+        "path": "conformance/profiles/endpoint-relay.yaml",
+        "sha256": "2ce2eb43da267628e878c75a0b190db5c1d20d0094d9231461cfc3f9cfa1e5af",
+        "size": 192
+      },
+      {
+        "path": "conformance/profiles/framed-binary.yaml",
+        "sha256": "e037bf9c600b21cdec1c81a6bdfdc742b76985392a2a09b885ec28214f681478",
+        "size": 189
+      },
+      {
+        "path": "conformance/profiles/sport.yaml",
+        "sha256": "a12a73d9c68e758aa2d4a5f7ad0c635119eed32336b43d06cb0302c6e8d06620",
+        "size": 232
+      },
+      {
+        "path": "conformance/profiles/stream.yaml",
+        "sha256": "ddc14575498bc92a095eccd654f87d7ee123933893f8acfbc5c8c6cf4b74212f",
+        "size": 156
+      },
+      {
+        "path": "conformance/profiles/websocket-jsonrpc.yaml",
+        "sha256": "a2e443474ffdc02966affeeeb1a4f991529f32d7b5eabc2b7f99be2a7bb670b5",
+        "size": 168
+      },
+      {
+        "path": "conformance/reference/cast-control.mjs",
+        "sha256": "447cee8dd1f1278bef53262b1bafc21e730d8e7d51c0f9c87b0ea7a4f482cae1",
+        "size": 26610
+      },
+      {
+        "path": "conformance/reference/cast-settings.mjs",
+        "sha256": "bde2dbf0daabd5ea30a9da87c29628564b5cf306d8d1f15f60940eecce9d3551",
+        "size": 33611
+      },
+      {
+        "path": "conformance/schemas/conformance-case.schema.json",
+        "sha256": "8be7306a5b8c5f241aea8778b6ae799cebba3d67be3850ab947dd428500edd2d",
+        "size": 12807
+      },
+      {
+        "path": "conformance/schemas/conformance-result.schema.json",
+        "sha256": "5ff0621a77f5e6ba83573d45664f8b6985155f0ed1236466ebb1b616b05d7393",
+        "size": 1492
+      },
+      {
+        "path": "conformance/validator-fixtures/execution_metadata.yaml",
+        "sha256": "24bb27fcbc9b80d0dc04d4da73571305ef1e3c7b212dbb1a74584d6c1909b1f6",
+        "size": 2768
+      },
+      {
+        "path": "conformance/validator-fixtures/semantic_contracts.yaml",
+        "sha256": "d50b455e647892dc11f7978d6a06f5bd5516047d646125fdab5ad0e52e7e9d5c",
+        "size": 17948
+      },
+      {
+        "path": "contract/generated/.gitkeep",
+        "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6",
+        "size": 2
+      },
+      {
+        "path": "contract/generated/capability_registry.generated.md",
+        "sha256": "e66cbd3ab5807fb4942fc10bd8f83ee297ffe8df538e29fccb4532fff9370281",
+        "size": 2712
+      },
+      {
+        "path": "contract/generated/error_code.generated.md",
+        "sha256": "e7ffecc3d331fc42d7f342a3ebefdee481cd5aea76c62a02bca8d2a1b242c7bd",
+        "size": 9699
+      },
+      {
+        "path": "contract/generated/event_registry.generated.md",
+        "sha256": "cf2a15c18473f026ed6a89f0fc2dd26bb05ff8baa02c7cae38355926a4bf4032",
+        "size": 4082
+      },
+      {
+        "path": "contract/generated/legacy_mapping.generated.md",
+        "sha256": "e3507727333d1a223956e1e66c84d081c0608105d875fab2103c2ddf4e757e40",
+        "size": 115
+      },
+      {
+        "path": "contract/generated/method_registry.generated.md",
+        "sha256": "b28c37d2a5a511fe3a9c6a2f46381bf1f5d10397760838cd5419b9036eb802e8",
+        "size": 10420
+      },
+      {
+        "path": "contract/generated/protocol.json",
+        "sha256": "b33ef8dcf5f14b3f8b7dfc3fae424f7374b3ed533add21033caf08e569d7bbb7",
+        "size": 558249
+      },
+      {
+        "path": "contract/generated/protocol.md",
+        "sha256": "3c9bc8d126cafb6c202595051a5f1f84555f87823631c9b801d0a049f5547933",
+        "size": 334482
+      },
+      {
+        "path": "contract/mcp/capability_registry.generated.json",
+        "sha256": "4f7575362bca0cabc21d06396e6ff27f96679aa5a1e5e976bfe210306ed72511",
+        "size": 11340
+      },
+      {
+        "path": "contract/mcp/error_code.generated.json",
+        "sha256": "23edef10afba8e3e6d6f4ec2a62b2ac9dbae13b1106d915bfbd4625c96b2c7d2",
+        "size": 39351
+      },
+      {
+        "path": "contract/mcp/event_registry.generated.json",
+        "sha256": "25502765d478666b54a393c3c5ec7d333f26d6899228a5f376ef3895daed7187",
+        "size": 26670
+      },
+      {
+        "path": "contract/mcp/legacy_mapping.generated.json",
+        "sha256": "f1cbf9a93341809b701154fccb082b666de3123b06f1584908377609251f8c5e",
+        "size": 27
+      },
+      {
+        "path": "contract/mcp/method_registry.generated.json",
+        "sha256": "d28fb3877ef0c9cd0d8a18e184e91f993130c46094948e871f556dd30e96e81f",
+        "size": 74170
+      },
+      {
+        "path": "contract/mcp/schema.generated.json",
+        "sha256": "8413ec0290749f07f0a75e615c7123e0e19ca5b5343532da302e99d698707df3",
+        "size": 436835
+      },
+      {
+        "path": "contract/protocol/axtp.protocol.yaml",
+        "sha256": "7d0c8c6bb83173c5c0758bf830935d37217bb12507bf18d27eac609a015ad787",
+        "size": 426229
+      },
+      {
+        "path": "contract/registry/capability/capability_registry.yaml",
+        "sha256": "4ba9e038f27a7658ee314b747819ead8d0a5f617c9700c8a44aac263c9bf643c",
+        "size": 717
+      },
+      {
+        "path": "contract/registry/capability/mvp_profile.yaml",
+        "sha256": "b51a4fb63c6b691e4b5e558f0daa5a0bd3993894a01520002719ae954b4fcac3",
+        "size": 282
+      },
+      {
+        "path": "contract/registry/core/control_opcode.yaml",
+        "sha256": "166a996ea98e155cadf5b3f4384cf5adc612ff960a7498257078692dae38f915",
+        "size": 2064
+      },
+      {
+        "path": "contract/registry/core/domain_registry.yaml",
+        "sha256": "09889159c982d462e182e28b3fb33c4ff7356ec91b13bfdd6f473f334aef4e7f",
+        "size": 2974
+      },
+      {
+        "path": "contract/registry/core/payload_type.yaml",
+        "sha256": "0d3b65b2127ee688b2fb1b2914ad0174b404a1f57f2ec5fee1fd3c8d513de79e",
+        "size": 379
+      },
+      {
+        "path": "contract/registry/core/protocol_meta.yaml",
+        "sha256": "078a490fa255ce366acba783679e5c8f3b5e2acf22d32c7b531e542fcf80288e",
+        "size": 8477
+      },
+      {
+        "path": "contract/registry/core/rpc_body_encoding.yaml",
+        "sha256": "e405ed9299e5dd69d6a26ddc83ad8bb205f47431cbbbfc4f9d6db53258eed409",
+        "size": 370
+      },
+      {
+        "path": "contract/registry/core/rpc_encoding.yaml",
+        "sha256": "08173575083c7bda4dd342ddf87295b1394084178df2ef7b06b3f670d5632a0e",
+        "size": 547
+      },
+      {
+        "path": "contract/registry/core/rpc_op.yaml",
+        "sha256": "28f1a03f7250aa8a9b2ef2bb6e6a550ff5155f9e93fd9c909742427ca81429aa",
+        "size": 1722
+      },
+      {
+        "path": "contract/registry/domains/audio/domain.yaml",
+        "sha256": "1e0bf16a3d894bb74a418880f2f50b47d4e284186aa6ab0de97d852a0eb21855",
+        "size": 50399
+      },
+      {
+        "path": "contract/registry/domains/cast/domain.yaml",
+        "sha256": "db9b7d5a227c2e7733b03b3dab33a157000090a3a7ea54c350b740e03ae46fde",
+        "size": 131888
+      },
+      {
+        "path": "contract/registry/domains/device/domain.yaml",
+        "sha256": "c732f8cf584429fd4cd6419dd3904a882a886fc9043a20072032af240eefd57b",
+        "size": 23455
+      },
+      {
+        "path": "contract/registry/domains/firmware/domain.yaml",
+        "sha256": "f816d557f51efab9445600519acbbb6f417137aa54955bc20d206de42a7c905f",
+        "size": 11957
+      },
+      {
+        "path": "contract/registry/domains/network/domain.yaml",
+        "sha256": "fc097548ddcf3de1950ac2ca0808864e3ebddab5a8e6534a4336fcd08a5563a8",
+        "size": 45884
+      },
+      {
+        "path": "contract/registry/domains/signage/domain.yaml",
+        "sha256": "82539d3047156843f7f77919cd7b673e69ee39e8a4a550cfdd56f6c1ced1fa27",
+        "size": 22337
+      },
+      {
+        "path": "contract/registry/domains/software/domain.yaml",
+        "sha256": "d29fb54742da527f149243c0d84bfb31feccb3d85393b2da101ba6e3b6ac69e5",
+        "size": 20989
+      },
+      {
+        "path": "contract/registry/domains/sport/domain.yaml",
+        "sha256": "cec4b0c0d82d3245b8d16688eb23414861a3ab0c0453d35e3f6f8074b08cd16d",
+        "size": 22813
+      },
+      {
+        "path": "contract/registry/domains/stream/domain.yaml",
+        "sha256": "f08d084d7c29fe91ed0850c0aae4f3d5c892534d16710c1437091aa5bbf7b4d1",
+        "size": 21039
+      },
+      {
+        "path": "contract/registry/domains/video/domain.yaml",
+        "sha256": "bd7099f1c0d9f1459d24cdc087b3ffaeb9699deae570272dadbc31889fefa45b",
+        "size": 25167
+      },
+      {
+        "path": "contract/registry/error/error_code.yaml",
+        "sha256": "4f66f98fa94815cd7e94bd8926d67ce26bf255ac38fa45922bfa13cb01149c54",
+        "size": 25124
+      },
+      {
+        "path": "contract/registry/schema/common_fields.yaml",
+        "sha256": "519cf2fe96f9b24406bdc37a26dfe787ec07221e33232d037a8b53f5495f1feb",
+        "size": 173
+      },
+      {
+        "path": "contract/registry/schema/control_schema.yaml",
+        "sha256": "f7158e140c5631dd0e3b3dcf7f785c4505ce2f93f47cab9099a3a90a7351c823",
+        "size": 2623
+      },
+      {
+        "path": "contract/registry/schema/event_schema.yaml",
+        "sha256": "0707176ae4a7a6dfe05384c01bbb4f1ad724117263425a9663172f63d1ded232",
+        "size": 13
+      },
+      {
+        "path": "contract/registry/schema/session_schema.yaml",
+        "sha256": "0707176ae4a7a6dfe05384c01bbb4f1ad724117263425a9663172f63d1ded232",
+        "size": 13
+      },
+      {
+        "path": "contract/registry/version.yaml",
+        "sha256": "3a5a85c888bc87acf46d683d56f0b39d874579e4c1d72c3e1321b3ac6e226546",
+        "size": 125
+      },
+      {
+        "path": "contract/test-vectors/cast_control_encoding.json",
+        "sha256": "3f371d2874103d96de7516c605f1c9598ba5943ed23f57cf5864e733717a4bce",
+        "size": 2509
+      },
+      {
+        "path": "contract/test-vectors/cast_settings_encoding.json",
+        "sha256": "d9f201fc4b7b0c843543d0a9bdd0803b515f3fe8a9da1c8c6e3a85e2b270ff00",
+        "size": 4768
+      },
+      {
+        "path": "contract/test-vectors/compact_crc8_error.hex",
+        "sha256": "db0e98b2347e9bcf45d2c78307a75d50bb467e268b2a86e22b46c7f53cf39211",
+        "size": 37
+      },
+      {
+        "path": "contract/test-vectors/compact_message_id_overflow.hex",
+        "sha256": "07096fc3995b436597a3372c91db6cc452053cd7f76271792e8515177336d764",
+        "size": 39
+      },
+      {
+        "path": "contract/test-vectors/control_open.hex",
+        "sha256": "d83e4a616176ae88d4758e6877741b2ff7b2d8c98fccaec705901178a9308ba7",
+        "size": 35
+      },
+      {
+        "path": "contract/test-vectors/event_audio_algorithm_config_changed.hex",
+        "sha256": "9313fe85fbde48846f2ce91e54ca6df2690295fb4629645c175c307442cafe2f",
+        "size": 53
+      },
+      {
+        "path": "contract/test-vectors/manifest.json",
+        "sha256": "cf08b6bf040ff5e842027cb856cf7b7e451f6f3af7a4119dd6009a2fa0ca68ec",
+        "size": 1902
+      },
+      {
+        "path": "contract/test-vectors/rpc_audio_get_algorithm_config.hex",
+        "sha256": "a3ddad51932b00eb3b25ba79899f7a669b108a1e0dfc7e6ac2bc244b99ef1f67",
+        "size": 47
+      },
+      {
+        "path": "contract/test-vectors/rpc_audio_set_algorithm_config.hex",
+        "sha256": "69ab5426016f15d81a9995bdf7fa28ff23175fd773a681f268b28acc06df9bff",
+        "size": 53
+      },
+      {
+        "path": "contract/test-vectors/stream_object_chunk.hex",
+        "sha256": "f420132fd311ceffac3dbee7b0c6810494b1dcf32270dbe0cd6be94d41f05a01",
+        "size": 65
+      },
+      {
+        "path": "docs/README.md",
+        "sha256": "a7e936fef97c7194dc01d5620fd7b6fd1e1daf19847e4614d6e9e2f31ea1f7c0",
+        "size": 2828
+      },
+      {
+        "path": "docs/archive/audits/README.md",
+        "sha256": "8563a076a325bbf085dc3f0167ea2dd3c52beac57d7e5b83e78c57e160f1926d",
+        "size": 1325
+      },
+      {
+        "path": "docs/archive/audits/audio-rewrite-plan.md",
+        "sha256": "7a583fe4e902ed60b7a129a0d05c6b7a88001d908eab1cda170e97b595d03931",
+        "size": 19202
+      },
+      {
+        "path": "docs/archive/audits/business-module-audit.md",
+        "sha256": "c7136cc17be6cd7a6a3ee343d5d68b5f600a13d7d2894e4869ad630d3cd8da92",
+        "size": 19999
+      },
+      {
+        "path": "docs/archive/audits/module-review-checklist.md",
+        "sha256": "563cd62499cc696e44c3d9c37a714b90696c417bdf827cf0c14ff6730ce93459",
+        "size": 7253
+      },
+      {
+        "path": "docs/archive/audits/registry-codec-tooling-audit.md",
+        "sha256": "ee9aa2801e9e45427d3b6ab2fe3efc0d020e4864833bd85186ad612c7734e401",
+        "size": 7712
+      },
+      {
+        "path": "docs/archive/audits/specs-audit.md",
+        "sha256": "7d0c3e173ab5a77ceb5f395a1925dcbb95b4b3f3328d73db8823eaba8134e7b9",
+        "size": 28592
+      },
+      {
+        "path": "docs/archive/specs/README.md",
+        "sha256": "e20474444ee5c3040b3aa23efda5c5f45fa585791243c555cb4be2dade2862f2",
+        "size": 459
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/0-principles/01-Glossary.md",
+        "sha256": "6aa71232b8038a4c42e6ae4b89085ae8bc30681b5f5dcc860a9073fcd6a54525",
+        "size": 17612
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/0-principles/02-Contract-Boundaries.md",
+        "sha256": "0e778966a89795a916253c81d63723de425cc0f11c89379161252863060742ba",
+        "size": 7978
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/0-principles/03-Domain-Feature-Classification.md",
+        "sha256": "5c881dc3ea73af9f7bdecc11fd2d8b30770571c67383f0b6278a053f999e40da",
+        "size": 18814
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/1-core/01-Overview.md",
+        "sha256": "e472b1cf6b958e8bbdd688f3d32fcb46f1b0a41de4fc8e81b0a187fcc6abe138",
+        "size": 5148
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/1-core/02-Protocol-Framework.md",
+        "sha256": "15f080846affb329dfcf851b750da57ac774d5b883872d234929c100b5d6ed80",
+        "size": 7288
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/1-core/03-Frame-and-Payload.md",
+        "sha256": "a07b9f1f8068062bcb00fcf62d30b8171454771cf8a8b630f7e2a9b7665d4c0a",
+        "size": 8880
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/1-core/04-Transport-Profiles.md",
+        "sha256": "f0b23af7190e57f73b22628bc0a520b619f1e5a42b3f03088442d5ba5bc768ca",
+        "size": 9805
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/1-core/05-Control-Session.md",
+        "sha256": "80f2e816ea4891595fa184b199866c191b1b47299a3d0624ed4c8aa65332bc3d",
+        "size": 19899
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/1-core/06-RPC-Session.md",
+        "sha256": "1a9d8d61e1eae71244b82ec6d76e0dc8310400ba871e236b9b2aed316b385383",
+        "size": 21872
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/1-core/07-Stream-Data-Plane.md",
+        "sha256": "5fbb943a8159d25a5e14edd8e5688c408d18df8144caf4e03049521450e0f5c2",
+        "size": 11381
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/1-core/08-Low-Bandwidth-Degradation.md",
+        "sha256": "82e43bc6e79c9347ce185ed9a28396a3534da82ad7946de68e856b0e68505ccb",
+        "size": 8473
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/2-registry/01-Naming-and-Taxonomy.md",
+        "sha256": "792f527b54616a86112832d21270aeb83fba14231fc34f79159190faf81adba9",
+        "size": 6309
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/2-registry/02-Methods-Registry.md",
+        "sha256": "ee44c973adc8207e5daca80c7e10e7de9f08c839a1c5015aa6551a4ae0b2b667",
+        "size": 5839
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/2-registry/03-Events-Registry.md",
+        "sha256": "c277ea4d5385c830d1877da888ac8cd35e53a8a0a22b61a8eb7a9b7d4367f472",
+        "size": 5176
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/2-registry/04-Errors-Registry.md",
+        "sha256": "32486f969057dd0fae71d59e119b413f6bdb510bc61fcc8a5aa4e8ef2d1eb212",
+        "size": 4849
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/2-registry/05-Profiles-Registry.md",
+        "sha256": "30d6127e131134d3411ad31d3b984c6f2a269a6e0e2b93db80cb42a688ed6239",
+        "size": 4845
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/2-registry/appendix/capability-candidates.md",
+        "sha256": "b80c61ffb35457dc3f02a68bf77ec2c0f26528a353f0541c37e44978b08634d2",
+        "size": 25158
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/2-registry/appendix/error-candidates.md",
+        "sha256": "1ad31e4593d5112605738320cea50bcf82cd03e1ad83ab5183f2ad2cb65ed3e3",
+        "size": 22548
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/2-registry/appendix/event-candidates.md",
+        "sha256": "d22b35da4f64d82343ebd3485ad96403108cbfb45f7c38e1487ab72b9a7ba4c7",
+        "size": 19984
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/2-registry/appendix/method-candidates.md",
+        "sha256": "3c677dc589c9e3c5bed3e9d329c2b0815ff5277debd55f731539a26f818d9ace",
+        "size": 27943
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/2-registry/appendix/profile-candidates.md",
+        "sha256": "f26731cb8f3e891c07ec0216aa04ba691502ea9c5fbc76e99fe1f056a94a4eda",
+        "size": 18569
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/3-codec/01-Type-System.md",
+        "sha256": "26b55171bb2d47709dfb3a93d44bc94e56072d3ff43c6d04880fdb50243f310c",
+        "size": 5251
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/3-codec/02-Capability-Types.md",
+        "sha256": "811fedd2d451ec4909ceb774fe1a9ee84bb1f54c1992cf22026f56cd9e9d1f0e",
+        "size": 5791
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/3-codec/03-TLV-Encoding.md",
+        "sha256": "eac353f2c66cb6beaffa85205572d6a4e9a7ad30b936cdbbda51fe114fd4b94a",
+        "size": 4323
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/3-codec/04-Schema-Numbering.md",
+        "sha256": "948d2bb3e6e692ffa1a8010dc0c472a46e303e7f3e4fc4228a4ba555be578f30",
+        "size": 4278
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/4-tooling/01-YAML-Mapping.md",
+        "sha256": "192542326a3a66e17c78f308f11b48edf4b2c04c1d75151412e13bf5f261c4be",
+        "size": 6279
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/4-tooling/02-Generator-V1.md",
+        "sha256": "90c9080ebbc160202a8edfbc2c6b18ee80d4cf4111d4bc934c1b7ec6a822c704",
+        "size": 5156
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/4-tooling/03-Versioning.md",
+        "sha256": "9fe563da438de3544f852c0d05768d9247d382960c89fc007002f80b1f20414d",
+        "size": 5116
+      },
+      {
+        "path": "docs/archive/specs/legacy-structured-specs/README.md",
+        "sha256": "395ef367bfdb1fa45f0a6e008aff841f1e54cc127ef22e7c8c6175bd2b262c37",
+        "size": 9958
+      },
+      {
+        "path": "docs/guides/core-protocol-flow.md",
+        "sha256": "dcc7e8fbd22466c4767fba1aaf074966454e5b35a904b208eeb7a576128fc522",
+        "size": 5195
+      },
+      {
+        "path": "docs/guides/legacy-migration.md",
+        "sha256": "a97c2153878041eb1c3c5870e61f383fb50d44b74d7c649d601b9f90f093a536",
+        "size": 2786
+      },
+      {
+        "path": "docs/guides/product.md",
+        "sha256": "124074f2c315bc2978c1ea25383748e4c10e89cc4301fa13ff71f75a0ecfc446",
+        "size": 2997
+      },
+      {
+        "path": "docs/guides/protocol-maintainer.md",
+        "sha256": "90008be57350bbbdcdd85c3324ddc433101bba9ba837955cc1c5acc584bef3c1",
+        "size": 5991
+      },
+      {
+        "path": "docs/guides/runtime.md",
+        "sha256": "1e838b1a7ec13ac5f6abd3d4feec949c1b856d1817e5549c6ec4987247b9430d",
+        "size": 6510
+      },
+      {
+        "path": "docs/guides/testing.md",
+        "sha256": "a4144bb9ae0ad462e54dd6c55407a25a93d4132592ab7fdec69092f5720a1e3a",
+        "size": 5429
+      },
+      {
+        "path": "docs/product/domain-status.md",
+        "sha256": "8b66724bb30540561a87b6c590bea7471c790d4373848e2a5452319122baaacc",
+        "size": 9284
+      },
+      {
+        "path": "docs/product/protocol-draft-health.md",
+        "sha256": "b648384ee7423457e9b746e07091ee449336520634a02fc07c118d161e789851",
+        "size": 4075
+      },
+      {
+        "path": "docs/product/roadmap.md",
+        "sha256": "bfc9626ba206930cdb7c86f9670360f267389627e764a65147f915175fabc6e7",
+        "size": 3043
+      },
+      {
+        "path": "docs/superpowers/plans/2026-07-14-advisory-version-capability-compatibility.md",
+        "sha256": "9da46a704063b8da5c8daef4dcdbd2bec1da2a1ee300cadd899b1d79eed0fe5c",
+        "size": 20047
+      },
+      {
+        "path": "docs/superpowers/plans/2026-07-16-cast-av-reconfigure-docs.md",
+        "sha256": "f8ecfda9cd3421ad9164637475d7cd46de4a27425b7928515761cf2a37374060",
+        "size": 12451
+      },
+      {
+        "path": "docs/superpowers/specs/2026-07-14-advisory-version-capability-compatibility-design.md",
+        "sha256": "47beea6858d16246c84e961988a2196b64e90029d425ae0873229a16dae673c7",
+        "size": 7792
+      },
+      {
+        "path": "docs/superpowers/specs/2026-07-16-cast-av-reconfigure-design.md",
+        "sha256": "29d9fa8e130cd0531673adaa5ef0f9762c41b61ba43b9ce3b93023cddd87ef16",
+        "size": 4493
+      },
+      {
+        "path": "release/AXTP_RUNTIME_SPEC_LOCK.md",
+        "sha256": "b68cc236873b53df1bd8d84f1ee0784f5ea110f71dfbf5e60bca1d8988b6b614",
+        "size": 4897
+      },
+      {
+        "path": "release/AXTP_RUNTIME_SPEC_LOCK.zh-CN.md",
+        "sha256": "082ce48e53f4e0d070f2533357991e2b7d5c0730283d6417fb6d109268511bc4",
+        "size": 4725
+      },
+      {
+        "path": "release/AXTP_RUNTIME_UPDATE_FLOW.md",
+        "sha256": "1259a35d4e6e05edb6b4d470448c880b88bad97a470550c2033ea88440a4e8ef",
+        "size": 5499
+      },
+      {
+        "path": "release/AXTP_SPEC_RELEASE_CHECKLIST.md",
+        "sha256": "a1d648794661d9c16772e32f09af842cc31899d5792577a757ee0a24fdb179a1",
+        "size": 2530
+      },
+      {
+        "path": "release/AXTP_SPEC_RELEASE_CHECKLIST.zh-CN.md",
+        "sha256": "1321d8a81bf2b910307da0e296716d8f04aa29d07a3f9e82eaed9c3be3a67b17",
+        "size": 2470
+      },
+      {
+        "path": "release/AXTP_SPEC_VERSIONING.md",
+        "sha256": "42f55c9268a05f45a511037f6876a00885ebbfc60295618d5e9c627b74b7d8e4",
+        "size": 4461
+      },
+      {
+        "path": "release/AXTP_SPEC_VERSIONING.zh-CN.md",
+        "sha256": "e71698f77c3901d6dc8ccd2264c34835ad012b0c28e0395a4f65b1ae4f39cd9c",
+        "size": 4049
+      },
+      {
+        "path": "release/CAST_CONTROL_P0_RELEASE.md",
+        "sha256": "041f15fdabf284408807115f8aecffc475bf48fb51e90cbc3906b9afbcb72134",
+        "size": 13015
+      },
+      {
+        "path": "release/CHANGELOG.md",
+        "sha256": "196bdd66be356f01bc01597a1c988f91c8de93e109ccfe8334721ba9123a7748",
+        "size": 73984
+      },
+      {
+        "path": "release/README.md",
+        "sha256": "ca42314e131fc55197c08bfcc6ee528d2d95bfdcdc6654e35ab9136187a6ebbf",
+        "size": 2465
+      },
+      {
+        "path": "specs/00-glossary.md",
+        "sha256": "8414176fa1d84f93aec6e770a4c5c0182fa379fa0f27755546107762a6efac84",
+        "size": 6417
+      },
+      {
+        "path": "specs/10-contract.md",
+        "sha256": "cfc26d55bac9cd2aa8eb70e1705340036e2fcbc0e0a39cdb382d9208c63931e5",
+        "size": 3573
+      },
+      {
+        "path": "specs/20-core.md",
+        "sha256": "2a2afacf537b0cde2270443cda89eb090bf647651be8001fd27d41f8b73ce63e",
+        "size": 23915
+      },
+      {
+        "path": "specs/30-registry.md",
+        "sha256": "8ddb61745c88d44c8d65415a8f2c5e4ee479247e32f625253751a5831156a377",
+        "size": 9760
+      },
+      {
+        "path": "specs/40-codec.md",
+        "sha256": "5a3fe0a34d27edd13802807b8ad8f6896e0aa4ea89ac3599883fd8a6e262c44b",
+        "size": 9532
+      },
+      {
+        "path": "specs/45-cast-control.md",
+        "sha256": "e8dd1319851f5a1e3d28a67809052f7a0568e2faa874d30e8d52ed66e42e6509",
+        "size": 15135
+      },
+      {
+        "path": "specs/46-cast-settings.md",
+        "sha256": "7b4a4d5f9c7c6c3d7655f9ddff309c43abfe929b1728c3d8979465ba0ce1a424",
+        "size": 16403
+      },
+      {
+        "path": "specs/50-tooling.md",
+        "sha256": "ebdbd3dbb49516cdbcdb3fa6c8ad82eec1522caa3db550973734bb7f69834d3d",
+        "size": 5750
+      },
+      {
+        "path": "specs/README.md",
+        "sha256": "4480a127f63a949a1072c9497e0f8ad60970a23acd823f872a17c5ce0fdbc0ee",
+        "size": 2634
+      },
+      {
+        "path": "tooling/generators/README.md",
+        "sha256": "7c2b7f310fd54013bb4f030bc619b2b71d913564054fe98c30a45ab678b0aed6",
+        "size": 610
+      },
+      {
+        "path": "tooling/generators/generator.yaml",
+        "sha256": "f5ce30ed4426967d20fd6b58888f50bfb1775277e1ddf43367d254ad544c0dfb",
+        "size": 632
+      },
+      {
+        "path": "tooling/generators/package.json",
+        "sha256": "331440854464de8547d6ca5d7c7319aaa51cfaed23c8b148fe0a44130b368938",
+        "size": 1163
+      },
+      {
+        "path": "tooling/generators/pnpm-lock.yaml",
+        "sha256": "1c9dd6805a2690f1dc935876821ef696a2a6793d2d07d2163be5df136a5c2ad6",
+        "size": 31156
+      },
+      {
+        "path": "tooling/generators/pnpm-workspace.yaml",
+        "sha256": "28404ea10ef114d2b3ff91d120fc5d8113b417860d74d54b223d8858e1668a0f",
+        "size": 31
+      },
+      {
+        "path": "tooling/generators/src/__snapshots__/axtp_ids_generated.h",
+        "sha256": "f5e9d81593e545cafb6114fb8e97571a39c898b4331e05f8baafe583c9090366",
+        "size": 782
+      },
+      {
+        "path": "tooling/generators/src/__snapshots__/axtp_ids_generated.ts",
+        "sha256": "011e7f1a1783ee0fb51d02ba3b60aa2b57ceadb7106ad40f41065236553cb8e0",
+        "size": 548
+      },
+      {
+        "path": "tooling/generators/src/__snapshots__/manifest.json",
+        "sha256": "51d5054b0486b5aa71a39233bc06967aea663deba7d30171e2877ba98411201b",
+        "size": 1741
+      },
+      {
+        "path": "tooling/generators/src/__snapshots__/method_registry.generated.json",
+        "sha256": "e770db6fc653b96d6ab2a363bf950dec8fa9d92b016ed4aef1ce54f3a168ceb3",
+        "size": 601
+      },
+      {
+        "path": "tooling/generators/src/__snapshots__/method_registry.generated.md",
+        "sha256": "db06fb10ef94f1cd48bef263a3cd9a1a099fb132d7e0e3e3e46b9cacb923ab18",
+        "size": 253
+      },
+      {
+        "path": "tooling/generators/src/__snapshots__/protocol.generated.json",
+        "sha256": "b33ef8dcf5f14b3f8b7dfc3fae424f7374b3ed533add21033caf08e569d7bbb7",
+        "size": 558249
+      },
+      {
+        "path": "tooling/generators/src/__snapshots__/protocol.generated.md",
+        "sha256": "3c9bc8d126cafb6c202595051a5f1f84555f87823631c9b801d0a049f5547933",
+        "size": 334482
+      },
+      {
+        "path": "tooling/generators/src/castControl.test.ts",
+        "sha256": "413c826e0c03d4810b20d3460c444b8f34137d5bcf683af2ad1149a93e10e9eb",
+        "size": 6867
+      },
+      {
+        "path": "tooling/generators/src/castSettings.test.ts",
+        "sha256": "027b2b738c67ae1fbff3bffcd260945a6ee0f4d6640cc89451602ed3bc809494",
+        "size": 6790
+      },
+      {
+        "path": "tooling/generators/src/cli.ts",
+        "sha256": "7a01811c1a015a3805e9d3331b31aab3bf2b743ba3ec4f27ae9b5ffa4bd353ac",
+        "size": 10553
+      },
+      {
+        "path": "tooling/generators/src/domainRegistry.ts",
+        "sha256": "4d8061a05937dd20f5463318f5c898a4a114a80037246a8402655c3a6596df7d",
+        "size": 3559
+      },
+      {
+        "path": "tooling/generators/src/emitters/castControlVectors.ts",
+        "sha256": "c0121e48077fe22af295070f8cacdd637a9e0aa3aab256b6aa68deaf5868e471",
+        "size": 3004
+      },
+      {
+        "path": "tooling/generators/src/emitters/cpp.ts",
+        "sha256": "ca38e10875194e4a8a49e5fca1424f062355bbf9b3c04dc73168d49e12e1a397",
+        "size": 12532
+      },
+      {
+        "path": "tooling/generators/src/emitters/dart.ts",
+        "sha256": "da6f3131e7c2603cd71f52c84677b2d33496a0fb4135bb11ea838f7d210a1c83",
+        "size": 6522
+      },
+      {
+        "path": "tooling/generators/src/emitters/index.ts",
+        "sha256": "2a5cdcfc24a6bcdde5b19fb9aee930b3d39f6c65ca443cb40a900d455d182051",
+        "size": 1899
+      },
+      {
+        "path": "tooling/generators/src/emitters/json.ts",
+        "sha256": "f471a458ecb085f0dc9cc2cd7fd41f7de318a2b955e32c51597137acc829f9f8",
+        "size": 1346
+      },
+      {
+        "path": "tooling/generators/src/emitters/markdown.ts",
+        "sha256": "a3d56872e7c1cc7be18d6855343e7896493817c21b757d3259bef8055be6d933",
+        "size": 2879
+      },
+      {
+        "path": "tooling/generators/src/emitters/protocolJson.ts",
+        "sha256": "e8c2fee7b635a631d93463e6f04c6c34a2e0efe32da34f56d4b171fb9c5ba1e7",
+        "size": 1084
+      },
+      {
+        "path": "tooling/generators/src/emitters/protocolMarkdown.ts",
+        "sha256": "79f9836f8ea4877394193ec7e7acbfa6163e052d879f79576f5bb836c5d90dd2",
+        "size": 23866
+      },
+      {
+        "path": "tooling/generators/src/emitters/testVectors.ts",
+        "sha256": "6d5046cc91585a531c501a7def1b46f22e82972b84d322a823735f399803da86",
+        "size": 3566
+      },
+      {
+        "path": "tooling/generators/src/emitters/ts.ts",
+        "sha256": "11087f16c68838a03a93e683a274a81e58b10870b749ea37b43517986aa92d38",
+        "size": 5956
+      },
+      {
+        "path": "tooling/generators/src/errors.ts",
+        "sha256": "2ddcbee1be5082cb85ed5e9aa51fb864ee642618640dec1f43dcbff236b29099",
+        "size": 1175
+      },
+      {
+        "path": "tooling/generators/src/loader.ts",
+        "sha256": "077127b7135ed5a6ca8b5f97279d43dc7fdff5b2293111889ffb32faaa573d62",
+        "size": 10955
+      },
+      {
+        "path": "tooling/generators/src/models.ts",
+        "sha256": "40100f891862bc935cedbdf21cd9c42d26398df4f7b40672f599ba747c98e0d4",
+        "size": 2747
+      },
+      {
+        "path": "tooling/generators/src/protocolBuilder.ts",
+        "sha256": "3375ee2cf73f87305b8a83366fd1f1322087b7d1b1507bf330d4c44e0c64d8b7",
+        "size": 7369
+      },
+      {
+        "path": "tooling/generators/src/protocolDocsValidator.ts",
+        "sha256": "4f4f422050d9315018516285fdfd97067b7c94fffbd4027d3264c5dceeb11a16",
+        "size": 6156
+      },
+      {
+        "path": "tooling/generators/src/protocolLoader.ts",
+        "sha256": "3a898d9ecd721d9fe3bbde2a2c7c297b6a8db1ad40c41e3d9b6027eb847bfb1b",
+        "size": 14654
+      },
+      {
+        "path": "tooling/generators/src/protocolModel.ts",
+        "sha256": "fd13960e9775a0d2a0953bef9fdf63962e71bc21371c9374d5854fbb1fe0ba42",
+        "size": 5584
+      },
+      {
+        "path": "tooling/generators/src/protocolValidator.test.ts",
+        "sha256": "e27ad1f044f2ad756cbd237d296983c978c78a45292314b1d7dff27731a776ea",
+        "size": 24187
+      },
+      {
+        "path": "tooling/generators/src/protocolValidator.ts",
+        "sha256": "420b45c1f6dd6c6c11c1d5a4aed54dcb96f742f65a570d308cb440c57cd95707",
+        "size": 22773
+      },
+      {
+        "path": "tooling/generators/src/releaseScripts.test.ts",
+        "sha256": "381274ec923dbe7d6e7539460b9597937f7637c62d331feef8e47644ba91d5df",
+        "size": 933
+      },
+      {
+        "path": "tooling/generators/src/sourceLoader.ts",
+        "sha256": "9db954b67b3be4a56746770d99c412e8278d580693625d99f3b5209fc089eb2a",
+        "size": 8128
+      },
+      {
+        "path": "tooling/generators/src/sourceModel.ts",
+        "sha256": "c74436f8e8bdae922843c877a6a4d1646ee5abfe4a4c6d09c6bfc3a4a180f5aa",
+        "size": 223
+      },
+      {
+        "path": "tooling/generators/src/statusScript.test.ts",
+        "sha256": "c9120bb53cab1e275440f626cb3756aefa18a3d0fe9145602e78c9075760c58a",
+        "size": 1775
+      },
+      {
+        "path": "tooling/generators/src/util.ts",
+        "sha256": "e5accc2a8539b0a25c8e104a53d29aac47c905d287fdc1c0c4071b7fbec7722e",
+        "size": 1830
+      },
+      {
+        "path": "tooling/generators/src/validator.test.ts",
+        "sha256": "5626ced741a6ce600d7f177f73dedf01411ca3f09573335ccf7e00bb076602c5",
+        "size": 13442
+      },
+      {
+        "path": "tooling/generators/src/validator.ts",
+        "sha256": "21b20a3f3cf9bfc09bf1512204fd2648902419d39c6e0014617534d8895ef111",
+        "size": 15724
+      },
+      {
+        "path": "tooling/generators/tsconfig.json",
+        "sha256": "cad46d1b3b68f147a22c8a75aa355fdc497c20588e7527d476e8aabc3d1c8209",
+        "size": 411
+      },
+      {
+        "path": "tooling/generators/tsconfig.test.json",
+        "sha256": "0f7f129f85013981a909ae8d4c4c0beeba4dd489e0d31f0111886984aa425ab6",
+        "size": 174
+      },
+      {
+        "path": "tooling/generators/vitest.config.ts",
+        "sha256": "7a70cd2b11bf70761be8213e62480170ce4122f03deccf56fa53f997a0db34e3",
+        "size": 162
+      },
+      {
+        "path": "tooling/legacy_classification/classify_legacy_protocols.py",
+        "sha256": "2e31fdafc3920c1eea4f7e8e5c965f40677dac721335917d2f75092a61e4e355",
+        "size": 75814
+      },
+      {
+        "path": "tooling/migration/generate_legacy_migration_outputs.py",
+        "sha256": "feb3af553ba961d63a5f5831fd8487ae28a5729ab279a2d22d3d3ee748952abf",
+        "size": 53623
+      },
+      {
+        "path": "tooling/release/artifact-contract.json",
+        "sha256": "dae787a1f5a87b27589d11cc9d96fbf3e42105802ee30d51efcc77d01a486109",
+        "size": 1295
+      },
+      {
+        "path": "tooling/release/manifest.template.yaml",
+        "sha256": "a40216807e2a65e69c122f64a669b771ed1e215ae22445fa78cae3c67d5eb6a0",
+        "size": 967
+      },
+      {
+        "path": "tooling/release/runtime-repositories.json",
+        "sha256": "edfeea160dc28176ed2f371c85dfba4d076ce690d034950a983c75f17ad2c8b6",
+        "size": 263
+      },
+      {
+        "path": "tooling/scripts/build-spec-artifact.sh",
+        "sha256": "eb1690f9a1b4298dfe0cee55bac58659cc5b93fa60aed1e2615035a38fd9116b",
+        "size": 4792
+      },
+      {
+        "path": "tooling/scripts/check-draft-noise.mjs",
+        "sha256": "8aed84765f3f63de7afcdd57096ed74ae89bea3e09fc9ddce92bbe620edb4bab",
+        "size": 25052
+      },
+      {
+        "path": "tooling/scripts/check-frontstage-language.mjs",
+        "sha256": "2b37f0aae551bd323e247ceab805b41a27e70d1c7f0bab7ecd51ff37c3b0bec8",
+        "size": 3621
+      },
+      {
+        "path": "tooling/scripts/check-generated-drift.sh",
+        "sha256": "1514fdacb25a39400049f3af29e1d1cc35f06bee269652049303ea52e7257ccc",
+        "size": 1652
+      },
+      {
+        "path": "tooling/scripts/check-links.mjs",
+        "sha256": "c853afa28e1c5911cf7f2e8e45bfc30c26e29c34365ffa8e23d5c389e5f19362",
+        "size": 2738
+      },
+      {
+        "path": "tooling/scripts/check-protocol-status.mjs",
+        "sha256": "3e0b59dd22bee2fed08ef197a94a8075eb7f3b38d56f6d7340f8180bb1f36cd4",
+        "size": 5413
+      },
+      {
+        "path": "tooling/scripts/check-release-artifact.sh",
+        "sha256": "781d52b46226170b29a4e85ebf172a8f9b722ae04cd598ac0e41c8400a2287a8",
+        "size": 5261
+      },
+      {
+        "path": "tooling/scripts/check-text-paths.mjs",
+        "sha256": "bad17e37cc5187901da1149775c58c63e778847e71a4c0292c44d4e915a05746",
+        "size": 4986
+      },
+      {
+        "path": "tooling/scripts/clean-local-artifacts.sh",
+        "sha256": "ca2b2f1d21dcc0de601196389ea57aee3e15fae561a0206779dc2557cee6235f",
+        "size": 807
+      },
+      {
+        "path": "tooling/scripts/dispatch-runtime-updates.mjs",
+        "sha256": "955fdad9dcf07d723285022816f15b41a67754230850b788d7da9c11bbc5b18d",
+        "size": 4876
+      },
+      {
+        "path": "tooling/scripts/print-spec-version.sh",
+        "sha256": "f6f34065ac90608c4d3e208def6b1391987fc34768a111d984dd43e96222cfe3",
+        "size": 587
+      },
+      {
+        "path": "tooling/scripts/report-protocol-draft-health.mjs",
+        "sha256": "a36cd5d33f72c99f5785aea537c895933554c7826255e3fac8ead5096d91fc39",
+        "size": 13973
+      },
+      {
+        "path": "tooling/scripts/validate-conformance.mjs",
+        "sha256": "650734f7249b1f98177e0ea6a48f4dd08a52d736f88ae19ed5d8774dcf11d072",
+        "size": 27566
+      },
+      {
+        "path": "tooling/scripts/validate-conformance.sh",
+        "sha256": "6d1c8376e8dd80125460416de2afe4c7652bf122dfa2960fb34f8e8a8d930157",
+        "size": 349
+      },
+      {
+        "path": "tooling/skills/00-business-intake/SKILL.md",
+        "sha256": "8dedbabd74fcd9eb9ccd627c9a4e06db4170b4624eb7d376483a69eea7537bce",
+        "size": 6246
+      },
+      {
+        "path": "tooling/skills/00-business-intake/agents/openai.yaml",
+        "sha256": "ab39bad8c885f55ef3ca52620432d3738053fee89256844133160681c93d0610",
+        "size": 251
+      },
+      {
+        "path": "tooling/skills/10-plan-protocol-flow/SKILL.md",
+        "sha256": "31b6d510a734391dbd21be7e2b6f4ede24077a70b28ca1c433e09fae8c6d93c1",
+        "size": 9316
+      },
+      {
+        "path": "tooling/skills/10-plan-protocol-flow/agents/openai.yaml",
+        "sha256": "013f1457fe1bccbb35e058d6446c33047449b4fa68cb959fdbd6f3a40815c3a4",
+        "size": 316
+      },
+      {
+        "path": "tooling/skills/10-plan-protocol-flow/references/flow-plan-template.md",
+        "sha256": "6a328965e6b414373d407c133f2cfddda57f0ac287a6349b4f61c75917f0a6c7",
+        "size": 6264
+      },
+      {
+        "path": "tooling/skills/20-draft-business-protocol/SKILL.md",
+        "sha256": "038380a4674782719bd391a4efb233d1ca38fa44e53a67cde5e449bdc507fade",
+        "size": 15131
+      },
+      {
+        "path": "tooling/skills/20-draft-business-protocol/agents/openai.yaml",
+        "sha256": "5a7b3c2c0526efc70ddba353191126ef98d73b2c780062b70fa3ff042f4d25ec",
+        "size": 274
+      },
+      {
+        "path": "tooling/skills/20-draft-business-protocol/references/protocol-draft-template.md",
+        "sha256": "6864b21e73b58d11cf6c2d3cd17b3dafa665da1ca5eaf025e7edadf51f9db804",
+        "size": 13447
+      },
+      {
+        "path": "tooling/skills/30-adopt-protocol-draft/SKILL.md",
+        "sha256": "baa776bf1dbb8109e675bda6ce705a1e1adb7de5aa0880f5ba70c815b778f04c",
+        "size": 8542
+      },
+      {
+        "path": "tooling/skills/30-adopt-protocol-draft/agents/openai.yaml",
+        "sha256": "121a9f95cec55a73f489726561a101686bd4be3a0ed13d027d18f1f032f9e0f9",
+        "size": 242
+      },
+      {
+        "path": "tooling/skills/40-amend-adopted-protocol/SKILL.md",
+        "sha256": "448f084ef64f335bfecec350d8c9debd0be915f3e78b782801235be8380c659b",
+        "size": 8848
+      },
+      {
+        "path": "tooling/skills/40-amend-adopted-protocol/agents/openai.yaml",
+        "sha256": "b4e4b42c2687bb5e698b87de970d2a8f55ce6500bb016193f8b7abee019fae36",
+        "size": 244
+      },
+      {
+        "path": "tooling/skills/50-generate-axtp-protocol/SKILL.md",
+        "sha256": "bfaf83f270471256c26494fd5ccb97d03589f542341cb73b80c2dcd6126f4cf8",
+        "size": 4129
+      },
+      {
+        "path": "tooling/skills/50-generate-axtp-protocol/agents/openai.yaml",
+        "sha256": "e6dc1575d24b26b6baa19edd8fe0e096342705d3235456cfc8fc5bc67599c23b",
+        "size": 232
+      },
+      {
+        "path": "tooling/skills/60-release-axtp-spec/SKILL.md",
+        "sha256": "8b0a068532fe78eb695bf43613a2762379e3551936533f5fcd3c79a158d85e87",
+        "size": 5544
+      },
+      {
+        "path": "tooling/skills/60-release-axtp-spec/agents/openai.yaml",
+        "sha256": "ba6b1b5885fecfb03c10a59339294ef0d57e59a68ef487992fa919dae3f62e17",
+        "size": 152
+      },
+      {
+        "path": "tooling/skills/60-release-axtp-spec/scripts/validate_release.sh",
+        "sha256": "6f20992ab86cd30d4c9f30f20d8ccc56247221f09583ff8c07ddb04ff852fc2e",
+        "size": 2820
+      },
+      {
+        "path": "tooling/skills/99-axtp-protocol-workflow/SKILL.md",
+        "sha256": "7d900ae3eafbe4311bb054b1f16190149e8a88c06995436fbf1eca6a6373a14b",
+        "size": 6632
+      },
+      {
+        "path": "tooling/skills/99-axtp-protocol-workflow/agents/openai.yaml",
+        "sha256": "1c1e164e894749bb3f9e2df20eb7714a32b5be087fec9e85cbbdbbd17af12fc2",
+        "size": 233
+      },
+      {
+        "path": "tooling/skills/README.md",
+        "sha256": "72990ed31683466abe76a69f14346d8be59c77c38304146958eab29ae3b98156",
+        "size": 3481
+      },
+      {
+        "path": "workspace/README.md",
+        "sha256": "b20d4d53986e75fa3bbe91b6189d4cfc0c2023003917fbca2e90fd8b2d455dfe",
+        "size": 1139
+      },
+      {
+        "path": "workspace/business/README.md",
+        "sha256": "45ead01844418814ed69d1ffbb580a60752b2f14dbdf65d4e5cf6679fe0f6e54",
+        "size": 3873
+      },
+      {
+        "path": "workspace/business/camera-image-settings.md",
+        "sha256": "89fa5a60fceff0cb597d1c91bc47789213d4f1678d77a362ad1aefe9c198b3a6",
+        "size": 5104
+      },
+      {
+        "path": "workspace/business/camera-lens-control.md",
+        "sha256": "8b39834e9d8828391f9ce7c4a385bd73fa906140e75d18ea5d8f5a0dda9f9248",
+        "size": 5432
+      },
+      {
+        "path": "workspace/business/cast-receiver-uxplay.md",
+        "sha256": "781552c8ba921c00778516fe8ff982491ca694319c7543decc76d15e1e7dc799",
+        "size": 5282
+      },
+      {
+        "path": "workspace/business/cast-rxtx-pairing.md",
+        "sha256": "f645ba72236001da68e99240a3185d7422f34c933f4995836877d67736eadb0b",
+        "size": 1892
+      },
+      {
+        "path": "workspace/business/cast-unified-control-r1.md",
+        "sha256": "9e17778214f6cad17ed6c592e8642fdb56736758af06c7576c1333d22b232f97",
+        "size": 5828
+      },
+      {
+        "path": "workspace/business/device-firmware-update.md",
+        "sha256": "68cec8413926554e4068258e0d6a1c3096fc1decb12c8d88bebcb265856364b7",
+        "size": 1934
+      },
+      {
+        "path": "workspace/business/device-streaming.md",
+        "sha256": "c49f66a14e72347969e9efa45a7e2a2838154950b6095bf4d6a1e8669527a94e",
+        "size": 3683
+      },
+      {
+        "path": "workspace/business/device-system-info.md",
+        "sha256": "4a3be167bc96eb4eb2561117478b384319196b9547b44e3d7169684e4ea94fad",
+        "size": 3003
+      },
+      {
+        "path": "workspace/business/video-framing-modes.md",
+        "sha256": "8255c4f20e5aeca21cc2eff6f4b5785dd842607ab535192d5ab90cfa1d615cfc",
+        "size": 5740
+      },
+      {
+        "path": "workspace/business/vm33pro-basketball-event-detection.md",
+        "sha256": "1d0c6a7baa3769192cc39468028b6ed4e28839628d14e15ce60da58941e85fde",
+        "size": 14256
+      },
+      {
+        "path": "workspace/flows/README.md",
+        "sha256": "022138f09a112610b05f094d5cc5ad0e873ea02ed0d310a04c6432a2f236cc67",
+        "size": 4116
+      },
+      {
+        "path": "workspace/flows/audio-algorithm-level-control.md",
+        "sha256": "dd6976c3aafc526fc403f4aa028161c42e7b14a9c49a254bc89d401b56bb6bb8",
+        "size": 20767
+      },
+      {
+        "path": "workspace/flows/camera-image-settings.md",
+        "sha256": "0cdd035b201d1f96f17198ce1f28a610e3cb9318132e8178759aec4357f875a5",
+        "size": 15568
+      },
+      {
+        "path": "workspace/flows/camera-lens-control.md",
+        "sha256": "020ed75ad6bb3cf3d17b4ea7116a1768a517cf125a64a56cbbd9491b3044aec7",
+        "size": 15509
+      },
+      {
+        "path": "workspace/flows/cast-presentation-settings.md",
+        "sha256": "3fb2bbba3174d7c5ce754d2c7ae9d48207c20c67efd61e3d1eeb727d07ef8179",
+        "size": 3413
+      },
+      {
+        "path": "workspace/flows/cast-receiver-uxplay.md",
+        "sha256": "437a6b5f7995c5b1770a012f4cdb64312a749c7f5cf872bd6cf3edc8c9e8bfb2",
+        "size": 18137
+      },
+      {
+        "path": "workspace/flows/cast-rxtx-pairing.md",
+        "sha256": "77c3d035f7feb7ae771d7eaa61934ba53044764f082aa8ccc695d7276abfa074",
+        "size": 34964
+      },
+      {
+        "path": "workspace/flows/cast-unified-control.md",
+        "sha256": "4bbfd037f3191836b5555b55edfcc7bbd6a91dd4122a7cba2da9742a817e513d",
+        "size": 5055
+      },
+      {
+        "path": "workspace/flows/device-firmware-update.md",
+        "sha256": "925d1a4f18bb3d20177e615d11e7eb8c9911b1d69d0879dd4c5cf6bd94c66235",
+        "size": 35301
+      },
+      {
+        "path": "workspace/flows/device-streaming-audio-video.md",
+        "sha256": "2f210b64e2b714a7a42363a72622db38cbd0331ef519e00bf78f10549b16d52b",
+        "size": 81091
+      },
+      {
+        "path": "workspace/flows/device-system-info.md",
+        "sha256": "c83550b0340116d3a531bbed225ba3371515f5596fc2734b28ad67fed272282d",
+        "size": 42258
+      },
+      {
+        "path": "workspace/flows/signage-device-management.md",
+        "sha256": "626b07474b0e9ccd419fa71e24d259c3796c157b77cef42bc5ad824158fe4986",
+        "size": 30467
+      },
+      {
+        "path": "workspace/flows/video-framing-modes.md",
+        "sha256": "142f515880bfa22c59f6093e0c2912c899a3155200bf63b194634313a558dc8c",
+        "size": 15832
+      },
+      {
+        "path": "workspace/flows/vm33pro-basketball-event-detection.md",
+        "sha256": "8c9f60ab13af57af8e6f1ddd63a2667c107e76403bc898585841f06f6f9682dc",
+        "size": 36354
+      },
+      {
+        "path": "workspace/legacy-migration/MIGRATION_DASHBOARD.md",
+        "sha256": "287673f0127eef5700934ce8cf97248deb302029599742bd008374721fc09ab6",
+        "size": 6063
+      },
+      {
+        "path": "workspace/legacy-migration/README.md",
+        "sha256": "8aecb8f9c790913281911acb8912e59d423a461820bfd21c98c8861c1219ea9b",
+        "size": 1085
+      },
+      {
+        "path": "workspace/legacy-migration/classification/README.md",
+        "sha256": "6ddbb3301a43ed56e8e821f0dd99158c1151c097a2c9368fedcfa580aebfdb00",
+        "size": 35956
+      },
+      {
+        "path": "workspace/legacy-migration/classification/audio.md",
+        "sha256": "6f221d5cd074b3ecb5a0d1eeba042612055137f7c2c4da643f985ed27418550d",
+        "size": 29423
+      },
+      {
+        "path": "workspace/legacy-migration/classification/auth.md",
+        "sha256": "1fe09313d21fc2ef50d9ddba17e6599dd470776b9499b46d584a4e38b7bca3a5",
+        "size": 2600
+      },
+      {
+        "path": "workspace/legacy-migration/classification/by-source/axdp_hid.md",
+        "sha256": "e69467b44381a248605e123bf1f84d770ab62920b4b5c5907790cf874a7c326f",
+        "size": 71517
+      },
+      {
+        "path": "workspace/legacy-migration/classification/by-source/rooms_ws_json.md",
+        "sha256": "ecda902445a97deca15e025ee40cdf79d12a6da14e45e52c3c5eef543d6a4e96",
+        "size": 29961
+      },
+      {
+        "path": "workspace/legacy-migration/classification/by-source/signage_sdk.md",
+        "sha256": "3762e44d6366aa1e450889610d36793ba64183e14af12561826d8e78c782ce1f",
+        "size": 10678
+      },
+      {
+        "path": "workspace/legacy-migration/classification/by-source/vm33_http_json.md",
+        "sha256": "f2062a462517532e2b589c63be589bc2c1909a068498139b2cafc340455e83e7",
+        "size": 48503
+      },
+      {
+        "path": "workspace/legacy-migration/classification/camera.md",
+        "sha256": "a05364f8251f37a8c23caa906a416683d85cbcf75f193a746e77c49bcefaf4e7",
+        "size": 10687
+      },
+      {
+        "path": "workspace/legacy-migration/classification/device.md",
+        "sha256": "e5828b248dfcc429b19930abe71842dfbc6e80fc0e68689a7e33ccc7c626c364",
+        "size": 11240
+      },
+      {
+        "path": "workspace/legacy-migration/classification/diagnostic.md",
+        "sha256": "628b28da96a52855c237c06a9309b2bf9fb8200808027ed124717678d7cba0ec",
+        "size": 11756
+      },
+      {
+        "path": "workspace/legacy-migration/classification/file.md",
+        "sha256": "4b75f5b9b6e689409e9f855d91f5dc39d4b1e3ab259a2b7c2b1267670dcc5f42",
+        "size": 4620
+      },
+      {
+        "path": "workspace/legacy-migration/classification/firmware.md",
+        "sha256": "1f007d7b31f87fd15aba5cb4e1e41a6f6f1a3e8e34a8b3feede5936caafe48f6",
+        "size": 7216
+      },
+      {
+        "path": "workspace/legacy-migration/classification/input.md",
+        "sha256": "b42cd1377e00883b5f1f6ab3c58fa2ea91549c30b12775533955f28542b221e4",
+        "size": 4940
+      },
+      {
+        "path": "workspace/legacy-migration/classification/legacy-protocol-classification.csv",
+        "sha256": "e4f1d8ff2ff7a5c68fb7bfad62b3a658824765a67a28f3741422e3a9d2a36ab9",
+        "size": 238935
+      },
+      {
+        "path": "workspace/legacy-migration/classification/log.md",
+        "sha256": "c8916901ffe9ed315c19f1d782e98ca1f0be3946d288192b5d7bdac36d6986b7",
+        "size": 1438
+      },
+      {
+        "path": "workspace/legacy-migration/classification/network.md",
+        "sha256": "45da3f1ae3c3c42654bbcaddc8665515cbdac404f162dca44570563b04035cd8",
+        "size": 16237
+      },
+      {
+        "path": "workspace/legacy-migration/classification/output.md",
+        "sha256": "5351a742723b3b8c7e40bd6805b70756c35b1a999c03496404951e644b834fba",
+        "size": 7747
+      },
+      {
+        "path": "workspace/legacy-migration/classification/privacy.md",
+        "sha256": "b1ed2c8f073f0e18eeb586e0ff3638a6f66b7c48eb8ec1903756cde4928ae6f2",
+        "size": 1124
+      },
+      {
+        "path": "workspace/legacy-migration/classification/room.md",
+        "sha256": "3d9e70d21eac1ebd8f43e3ebee268aba4fb0f7130364ca96378bfa046a167aee",
+        "size": 6348
+      },
+      {
+        "path": "workspace/legacy-migration/classification/sensor.md",
+        "sha256": "29886f4692039e64cf4494d636898113fb31185803897814ab1c5eeca0990ffd",
+        "size": 1172
+      },
+      {
+        "path": "workspace/legacy-migration/classification/signage.md",
+        "sha256": "3d416d5a1ea9807e28cb7ad8eea65201c64c61808b2b4766000fe0eeccfd377a",
+        "size": 2838
+      },
+      {
+        "path": "workspace/legacy-migration/classification/storage.md",
+        "sha256": "fb40cde14ee1870fcad45ec9c9d2faa8ea4ae07e2a0da1390906658b2491983e",
+        "size": 4669
+      },
+      {
+        "path": "workspace/legacy-migration/classification/system.md",
+        "sha256": "c4f5a119489ac4e2e0166c67f41278c4d8f23960c9b8388d84bd9097e652f0c1",
+        "size": 9905
+      },
+      {
+        "path": "workspace/legacy-migration/classification/vendor.md",
+        "sha256": "47134fa854b17136a78f261cd63dab437201fdbc5aee87b9e6fb830e6b291928",
+        "size": 9097
+      },
+      {
+        "path": "workspace/legacy-migration/classification/video.md",
+        "sha256": "18e7a8c11f9b4efb86136b6bf32434044081e84ab362eea78bf8559ea9e1a6cb",
+        "size": 24549
+      },
+      {
+        "path": "workspace/legacy-migration/evidence/AXDP源码协议扫描清单.md",
+        "sha256": "58a857815ff7936c5536c5ace1c344f41a22eb49ef1ccd8f3f122d30f1ca68ca",
+        "size": 47553
+      },
+      {
+        "path": "workspace/legacy-migration/evidence/AXDP设备能力协议集.xlsx",
+        "sha256": "e734e07a09f86aa04df7ffcca2e0453a6754a50757e09fb44a27b0eebe18b9e8",
+        "size": 56933
+      },
+      {
+        "path": "workspace/legacy-migration/evidence/NearHub-Launcher数字标牌设备管理通用管理命令.md",
+        "sha256": "027750880315908e6772f6f02de47f18b3acf0f8703de4b42462233d5e34a156",
+        "size": 30251
+      },
+      {
+        "path": "workspace/legacy-migration/evidence/NearHub-Launcher设备管理命令.md",
+        "sha256": "021b8ec595903960798780be6f83d613f4fc24dd8fd9950797a2efb65314a448",
+        "size": 10347
+      },
+      {
+        "path": "workspace/legacy-migration/evidence/Rooms协议文档.md",
+        "sha256": "bcad7adeeccaa4077373502ea3a9044157104753522cf3b13d472745f7077146",
+        "size": 118007
+      },
+      {
+        "path": "workspace/legacy-migration/evidence/Rooms协议文档.pdf",
+        "sha256": "932b87c869467a77a4f1f18a6ffd07cd05688ca1b137e6f347fa012b4d9fd451",
+        "size": 1563816
+      },
+      {
+        "path": "workspace/legacy-migration/evidence/VM33协议文档.md",
+        "sha256": "45ad1f3305db0497c6fd4d85678ae91abee6a65a6e7e0034e77b415990eeac46",
+        "size": 139513
+      },
+      {
+        "path": "workspace/legacy-migration/evidence/VM33协议文档.pdf",
+        "sha256": "6af7d0074755633ff56e4e441cb77fcaaa889244cc1a41762f23c51be615aaae",
+        "size": 2357949
+      },
+      {
+        "path": "workspace/legacy-migration/evidence/WEBSOCKET_PROTOCOL.md",
+        "sha256": "fd63902dde927a8c7269341574cf24fed09bb58da435588f58c6a4e11acf29b4",
+        "size": 7834
+      },
+      {
+        "path": "workspace/legacy-migration/generated/README.md",
+        "sha256": "8adefddc811b3ca925696698fc5a7bbe2108c0233d810b525383c622c2feda5e",
+        "size": 912
+      },
+      {
+        "path": "workspace/legacy-migration/generated/compatibility-layer.generated.md",
+        "sha256": "17b4bd4830420801d04ddbe1ede3ad31f7abf4a52bf42723adc9d524a6831e1a",
+        "size": 3019
+      },
+      {
+        "path": "workspace/legacy-migration/generated/cpp-legacy-adapter-plan.generated.md",
+        "sha256": "44338f2aa593bb7671c2d98bcf7708c2a9b07ccc183f55236d4714606d1f42c4",
+        "size": 3545
+      },
+      {
+        "path": "workspace/legacy-migration/generated/legacy-to-axtp-map.generated.yaml",
+        "sha256": "ca45e8e4a5d9593c04355514abfc2a67b0b89c0c1628eef158d5d7e446492e51",
+        "size": 192954
+      },
+      {
+        "path": "workspace/legacy-migration/generated/migration-plan.generated.md",
+        "sha256": "d79ef9e5338e620a3c383d4b6c1ab7aff518a04185ed16d53e3288f7e45ab551",
+        "size": 49336
+      },
+      {
+        "path": "workspace/legacy-migration/generated/registry-patches.generated.yaml",
+        "sha256": "e66ae638f45cb952ee08fceecb2af8d9fcdb9acaab33fe923eb94a6267cae30c",
+        "size": 762741
+      },
+      {
+        "path": "workspace/legacy-migration/generated/test-vectors.generated.json",
+        "sha256": "f18724a8a272e90fa57ca2ac978b5b6ca0d10fefd3a2fdf7a269702c6293dafb",
+        "size": 2993
+      },
+      {
+        "path": "workspace/legacy-migration/planning/AXTP-Legacy-Compatibility-Reference.md",
+        "sha256": "c35a1619e5c1b0a6e7d8e628cdbfb4c59f599e914036386d8e9db32ab9ed8dcb",
+        "size": 3047
+      },
+      {
+        "path": "workspace/legacy-migration/planning/AXTP-Legacy-Registry-Migration-Map.md",
+        "sha256": "fcf15c107723c1cedef3b89e7dda290bd4069774e4d27e026a04fd751d27b396",
+        "size": 5223
+      },
+      {
+        "path": "workspace/legacy-migration/plans/AXTP_Legacy_Migration_Matrix.xlsx",
+        "sha256": "3c94e0651ecc7a8fe3cbde9b871c57eb851fb91a81fbb935f10cf7786bc3eff8",
+        "size": 101537
+      },
+      {
+        "path": "workspace/legacy-migration/plans/README.md",
+        "sha256": "aa435dd43544c377917cf28bf6936927d189a3f6d4ccf52d2c2bdfd02640dd92",
+        "size": 1884
+      },
+      {
+        "path": "workspace/legacy-migration/plans/rooms-protocol-migration-plan.md",
+        "sha256": "a871c99c5c464d9e7facdd54fdfda72f9d119538e0ae8ef144bad2c75c436343",
+        "size": 15307
+      },
+      {
+        "path": "workspace/legacy-migration/plans/signage-protocol-migration-plan.md",
+        "sha256": "8fde408ce6a6062a7a20552d3845b5fe3a2a5a5b315a2782b7d66121ed34c4c6",
+        "size": 20410
+      },
+      {
+        "path": "workspace/legacy-migration/plans/vm33-protocol-migration-plan.md",
+        "sha256": "c00e4f9033cc97f6da877d59d10010c86e685058d97c1b16f54e88de31a53313",
+        "size": 11605
+      },
+      {
+        "path": "workspace/protocol/README.md",
+        "sha256": "67f49452c07f981ecd7f33e34c640510c8f4f7751675e25479908a5d74bb9a9c",
+        "size": 13127
+      },
+      {
+        "path": "workspace/protocol/audio/audio.algorithm.md",
+        "sha256": "6ed127b3d0726b15775560eda091535da5f35f8e43400cd1851a4f1d10f16e2e",
+        "size": 38699
+      },
+      {
+        "path": "workspace/protocol/audio/audio.dante.md",
+        "sha256": "979b1e285856b2059353f3fc283a474405a0922f0a87307e921f8512ef6a4940",
+        "size": 16066
+      },
+      {
+        "path": "workspace/protocol/audio/audio.eq.md",
+        "sha256": "6359cdd6695c73394ae0cbec7b74b2063ec53a500eb036f5a25934bf9a8d8286",
+        "size": 16966
+      },
+      {
+        "path": "workspace/protocol/audio/audio.input.md",
+        "sha256": "53c1f32de52892f61a2720c5a33389aa7009fcb59104b291458324d7d5c21a23",
+        "size": 15847
+      },
+      {
+        "path": "workspace/protocol/audio/audio.mixer.md",
+        "sha256": "195628cdbfa070d154e081ec5da96f409c9bb31dfb3c994e5b3253112bed03c2",
+        "size": 16678
+      },
+      {
+        "path": "workspace/protocol/audio/audio.output.md",
+        "sha256": "b4d0f83a816d229dcbf58f618a71ec215037063c1c7a6ff18ff34c9f766a51ae",
+        "size": 15941
+      },
+      {
+        "path": "workspace/protocol/audio/audio.playback.md",
+        "sha256": "213a318e1cba2d8a2e9c898f426df1723df8b409eaae948971042d74d40bb410",
+        "size": 16448
+      },
+      {
+        "path": "workspace/protocol/audio/audio.recording.md",
+        "sha256": "eb2a8050985b0a9a7bd1fad751521fb7ebb26727cf48a04ad377abc26a75935b",
+        "size": 32046
+      },
+      {
+        "path": "workspace/protocol/audio/audio.routing.md",
+        "sha256": "c7f8e5ec9c8f2f3c803a81f6b058b3d79a351f35d074d1bce8b7908f1fdd7847",
+        "size": 16651
+      },
+      {
+        "path": "workspace/protocol/audio/audio.stream.md",
+        "sha256": "2a3c462b6acee4264d7dac4950a8ad736a0b2a6554bb8537998ae606bff6df45",
+        "size": 47005
+      },
+      {
+        "path": "workspace/protocol/audio/audio.uac.md",
+        "sha256": "a774fb87c24009705d991876cd166c7534bc94b6d3b143221220a6f63e66da2b",
+        "size": 15870
+      },
+      {
+        "path": "workspace/protocol/audio/audio.volume.md",
+        "sha256": "5385c110579f47e39ff56a276decac26c6d4ec65fee726d443caa6276abc2e11",
+        "size": 16436
+      },
+      {
+        "path": "workspace/protocol/auth/auth.permission.md",
+        "sha256": "d928357046332479a80f99984354fb12216bfa4813efa5319f6c3cf53d8e9190",
+        "size": 16807
+      },
+      {
+        "path": "workspace/protocol/auth/auth.session.md",
+        "sha256": "2b4729ae567a5f8d5c6cab60973d7ec260f15e17af9e500e0a3ef189a60a9b02",
+        "size": 16313
+      },
+      {
+        "path": "workspace/protocol/auth/auth.token.md",
+        "sha256": "1a03ac7b58ac2d0b51b00785462de7299ced22208bbbac16b7b25dfcb2f84a66",
+        "size": 16081
+      },
+      {
+        "path": "workspace/protocol/camera/camera.calibration.md",
+        "sha256": "c8fb14e9103b87726069e400069afca5201c117f7dbe5e08b49f5f4097d8dda4",
+        "size": 16657
+      },
+      {
+        "path": "workspace/protocol/camera/camera.exposure.md",
+        "sha256": "cfc8590aa816b15e07493f80f3ded78dc81828c505314292c37a386fe0f0f0de",
+        "size": 17347
+      },
+      {
+        "path": "workspace/protocol/camera/camera.focus.md",
+        "sha256": "d50ec0facbb9c7056bf48070fa5bbefc0211a51584812a69f8ef373d64b917c7",
+        "size": 56323
+      },
+      {
+        "path": "workspace/protocol/camera/camera.image.md",
+        "sha256": "0df04e614e2f6d292afddc7dcf00acd27031f528993307f34fb2581cedf04266",
+        "size": 17005
+      },
+      {
+        "path": "workspace/protocol/camera/camera.ptz.md",
+        "sha256": "95481e16e8eceb8d4d8f6f6f4e1171f27652ef00d6f1e643fdf07133c666fded",
+        "size": 26297
+      },
+      {
+        "path": "workspace/protocol/camera/camera.whiteBalance.md",
+        "sha256": "40399a344e90d27499dec730feedea205db280b2005b066c6b8ba9350dac3865",
+        "size": 17121
+      },
+      {
+        "path": "workspace/protocol/camera/camera.zoom.md",
+        "sha256": "8af1dfa3acfe28e5e23e4b04cbb7cd3ddfab096b80a0a603bad6069717d73bcd",
+        "size": 21462
+      },
+      {
+        "path": "workspace/protocol/capability/capability.registry.md",
+        "sha256": "9a7bad13eb3404ab7f58d5bfc4ee287650677dade35f75e3e50bc1d606c129b0",
+        "size": 15725
+      },
+      {
+        "path": "workspace/protocol/cast/cast.audio.md",
+        "sha256": "44e242563982c3dd148c2ac9b2f25f9d43ae9e6ee636c0203cff8790b64d89dc",
+        "size": 13372
+      },
+      {
+        "path": "workspace/protocol/cast/cast.audioPolicy.md",
+        "sha256": "13183385b5462ee58d69e5ae5f9c9cf2414613c9427a4ba526a86818ad7d6f9c",
+        "size": 2879
+      },
+      {
+        "path": "workspace/protocol/cast/cast.backend.md",
+        "sha256": "71603a7296244265c7e0c331524192ed3b463f45515eedaac2f3f41e213c2d2b",
+        "size": 10562
+      },
+      {
+        "path": "workspace/protocol/cast/cast.controlOperations.md",
+        "sha256": "bdf326c3511e151e3dc79c05d7de6b229f3939de77420477a58b33ea5d7cd10b",
+        "size": 2820
+      },
+      {
+        "path": "workspace/protocol/cast/cast.flowControl.md",
+        "sha256": "d5ede154ff70435601abf6a259483604b761ed2887ea624e81ca5fd01e609b5a",
+        "size": 26443
+      },
+      {
+        "path": "workspace/protocol/cast/cast.pinCode.md",
+        "sha256": "755267febb72575f1d431b4796f050231d70b12508a1ef83a14d4445eff79ab3",
+        "size": 13562
+      },
+      {
+        "path": "workspace/protocol/cast/cast.presentation.md",
+        "sha256": "3dce8a668b86f4515e44ed22a8a13e32421ae9a79729ec4578d88cf1e4a36123",
+        "size": 5501
+      },
+      {
+        "path": "workspace/protocol/cast/cast.presentationSettings.md",
+        "sha256": "0a572dc5b20afa8c3548c26a518a922bdb33821a7ad02bbbf382fe3a76cff3b7",
+        "size": 3509
+      },
+      {
+        "path": "workspace/protocol/cast/cast.session.md",
+        "sha256": "b2fe668360ec504dfa6e9985319423c58f1b03e28d01ca2306a5bf9a7e6d81bb",
+        "size": 24551
+      },
+      {
+        "path": "workspace/protocol/cast/cast.status.md",
+        "sha256": "8f86db0a9e2b2d427c7a1f135981633239f29ee17c4bbe4edd48e2a9e25b23e7",
+        "size": 16586
+      },
+      {
+        "path": "workspace/protocol/cast/cast.window.md",
+        "sha256": "d642627d60ba46fc50b0965ab65f700fab2e57ab4052da373c1ad98cfa5f3ded",
+        "size": 9453
+      },
+      {
+        "path": "workspace/protocol/device/device.button.md",
+        "sha256": "b4deca1312b018bd66d3e78989c2298220ea8f572fed61651c91495f04ff6dad",
+        "size": 16697
+      },
+      {
+        "path": "workspace/protocol/device/device.childDevice.md",
+        "sha256": "d7e850ca5ddff64db19911d20785ed4dfa7f4aa8e8c42a649af307b231cf46b2",
+        "size": 18666
+      },
+      {
+        "path": "workspace/protocol/device/device.enrollment.md",
+        "sha256": "a3813ee8755581071f7b27b6e74ea3497041e96d29f98da6d7f71bb6ba516bf4",
+        "size": 84775
+      },
+      {
+        "path": "workspace/protocol/device/device.indicator.md",
+        "sha256": "4563279b2ab1bf6e4271ee95ee6c36d9037f644d92ce1d6558e6002287f48abd",
+        "size": 16547
+      },
+      {
+        "path": "workspace/protocol/device/device.info.md",
+        "sha256": "69a676ad8c7adab56dbeb0a2fb1c711f29d186f2bb789ebbbfe6ff2b5ee07b50",
+        "size": 19555
+      },
+      {
+        "path": "workspace/protocol/device/device.inventory.md",
+        "sha256": "ff2aa3d5f08dc7e55a8bb5221e78f024f1d81a82e642f2649849f9d6c47e790f",
+        "size": 16502
+      },
+      {
+        "path": "workspace/protocol/diagnostic/diagnostic.audioTest.md",
+        "sha256": "a726be2580639dfa33a5a816371e14f047ee7c156b69c96b9aaf503c5c0ae7b4",
+        "size": 16959
+      },
+      {
+        "path": "workspace/protocol/diagnostic/diagnostic.calibration.md",
+        "sha256": "90bd90f5b66e5810a8ec8ef6a2f5accdf88dfb151c96f9bdea96828c40fc2dea",
+        "size": 17091
+      },
+      {
+        "path": "workspace/protocol/diagnostic/diagnostic.inputTest.md",
+        "sha256": "a807376305998d69011fba44eb11312a8e6a700ea85518dee408aa07bbe37af1",
+        "size": 16901
+      },
+      {
+        "path": "workspace/protocol/diagnostic/diagnostic.kvmTest.md",
+        "sha256": "060e0d00256b550d4e139dc1ff7668a5467fc157329356597504b69707129984",
+        "size": 16715
+      },
+      {
+        "path": "workspace/protocol/diagnostic/diagnostic.manufacturing.md",
+        "sha256": "431a263342a070f34fadf2c2ec9305cfc663b63e6da89254674bc7485cd67706",
+        "size": 17352
+      },
+      {
+        "path": "workspace/protocol/diagnostic/diagnostic.networkTest.md",
+        "sha256": "882c0b3e3f1824f0caac37b418daf581529c0f1a801bc2633305f091d4183015",
+        "size": 17060
+      },
+      {
+        "path": "workspace/protocol/diagnostic/diagnostic.report.md",
+        "sha256": "eac7d27af53dc0094c36486ca86c8b8d921e93feafcd86b1829fd0be400a9d4e",
+        "size": 13456
+      },
+      {
+        "path": "workspace/protocol/diagnostic/diagnostic.selfTest.md",
+        "sha256": "39a4be8256f26bac7b84d1d711c3cc828c540d33767301f54e7d521d35915a6c",
+        "size": 16730
+      },
+      {
+        "path": "workspace/protocol/diagnostic/diagnostic.storageTest.md",
+        "sha256": "87eeb8b40a4e98f7a72da5ecd8fd4b24a98ed57750cc36a5cd02fb6408b196ed",
+        "size": 17137
+      },
+      {
+        "path": "workspace/protocol/diagnostic/diagnostic.videoTest.md",
+        "sha256": "b1856c79f515cf85e34dec0c084e73e95901a4a76ff16cf9da0905cc765e9fb3",
+        "size": 16881
+      },
+      {
+        "path": "workspace/protocol/display/display.backlight.md",
+        "sha256": "66f8f186cd18085979f262549378bc45a35a7f90bc3ccbe59f2cde230754d452",
+        "size": 16312
+      },
+      {
+        "path": "workspace/protocol/display/display.brightness.md",
+        "sha256": "58d3a22e5cd869efae35f90479315df88cc8b2cbc3952a4b234f4b121f798577",
+        "size": 16439
+      },
+      {
+        "path": "workspace/protocol/display/display.color.md",
+        "sha256": "dce55157f2bfd1c06834344153fb8375d372630a60fefcc4999df0284ec66c79",
+        "size": 16192
+      },
+      {
+        "path": "workspace/protocol/display/display.input.md",
+        "sha256": "5df0069e04c022f9d0ce5eab6984a085227eea8590c6edb9b5caa1320be8fc06",
+        "size": 15938
+      },
+      {
+        "path": "workspace/protocol/display/display.output.md",
+        "sha256": "33284f52dd05873a8df6ebd3b142e7bf30475c302df2103f7901e37c88b02120",
+        "size": 16218
+      },
+      {
+        "path": "workspace/protocol/display/display.power.md",
+        "sha256": "44e456ac594b120127684c28aa907b8bca7677099f4afe23f4196446f9fafbaa",
+        "size": 16025
+      },
+      {
+        "path": "workspace/protocol/draft-conventions.md",
+        "sha256": "e2c631a3ffb7702430c846bfb9d17324b0bac411829d66ebbf1b2a84ffdf6be4",
+        "size": 9407
+      },
+      {
+        "path": "workspace/protocol/file/file.storage.md",
+        "sha256": "547f8279c29ab4977b3f1f6ce671d3f45684a880b2ad5209d7c75f293e8ddf51",
+        "size": 12528
+      },
+      {
+        "path": "workspace/protocol/file/file.transfer.md",
+        "sha256": "6ab2530f51fb265dcc7d4406ca8f5ad3918a0d1be21d17ea9d567f679e7a1c20",
+        "size": 20651
+      },
+      {
+        "path": "workspace/protocol/firmware/firmware.info.md",
+        "sha256": "a5ed0f8385f3f4be1a65f0477c948f99ed3eae9d539477348d42a6e845979f3a",
+        "size": 7111
+      },
+      {
+        "path": "workspace/protocol/firmware/firmware.update.md",
+        "sha256": "a82108fa80933c31b733cc46617a967d97270ac1b46f8f6d76c458bcefc7cb1e",
+        "size": 29651
+      },
+      {
+        "path": "workspace/protocol/firmware/firmware.updatePolicy.md",
+        "sha256": "4da59a7aadf2874848095657107f5df798a38720c071525fbb8c1fd57ccf85bd",
+        "size": 10798
+      },
+      {
+        "path": "workspace/protocol/input/input.gpio.md",
+        "sha256": "38a93d0b92e09e6cacbea825b5ddd519a85ed25ee6bb44d7c781af550ecee99b",
+        "size": 16220
+      },
+      {
+        "path": "workspace/protocol/input/input.hid.md",
+        "sha256": "e5b046f340ce8164a5e68c97391edcb0e27dfd0cfe364e7ded1c3c1417fe66e5",
+        "size": 15641
+      },
+      {
+        "path": "workspace/protocol/input/input.key.md",
+        "sha256": "d1ca5e72c3e35cea8af22a602b73919136fcd2553d8385f27237c89044b15bfd",
+        "size": 15989
+      },
+      {
+        "path": "workspace/protocol/input/input.kvm.md",
+        "sha256": "77dbaa6e2b99226bfb393ade7415788a8f913f565faf4c421e19520b8b85d709",
+        "size": 15709
+      },
+      {
+        "path": "workspace/protocol/input/input.source.md",
+        "sha256": "2ae2d979e85a140019cd7939b2a2225f431dbb3190e4a4867fb33a8032bf7c39",
+        "size": 15956
+      },
+      {
+        "path": "workspace/protocol/log/log.export.md",
+        "sha256": "48f4e0ce8653286cce8732f924bbc01f502729c67837d0568eb62d09c211d933",
+        "size": 14802
+      },
+      {
+        "path": "workspace/protocol/log/log.files.md",
+        "sha256": "3feb2ae7460988fe9767a306b6bf4b935de7787227fc869625bf33a590bb6ae5",
+        "size": 12448
+      },
+      {
+        "path": "workspace/protocol/log/log.stream.md",
+        "sha256": "b296b021987e3669687862d34143163a85344278555652ad8e506e3c8d7f59c4",
+        "size": 12845
+      },
+      {
+        "path": "workspace/protocol/network/network.ap.md",
+        "sha256": "d4a367a683a22b10cf8f26f7b5dec8dc82bad51bd588a8026a0466567634534c",
+        "size": 36609
+      },
+      {
+        "path": "workspace/protocol/network/network.bluetooth.md",
+        "sha256": "e57f86d09a5d4e520e88b8f19414078d2d015d77911ad017c2c1afafcca31fc0",
+        "size": 13634
+      },
+      {
+        "path": "workspace/protocol/network/network.interface.md",
+        "sha256": "2dc2d8e3cf29243db2e27929f1d7ef5a80f4fe86fc36e31bdb32023c074ae43f",
+        "size": 22096
+      },
+      {
+        "path": "workspace/protocol/network/network.ip.md",
+        "sha256": "2ae24876526c58c4a6cdb0b7830a53625fdba8c377280abf9077318771c68e9e",
+        "size": 23631
+      },
+      {
+        "path": "workspace/protocol/network/network.serviceEndpoint.md",
+        "sha256": "0d4eccf48de9f5eb4f2e41e647bce02376a20d99efc2ac433f28f067d49532eb",
+        "size": 13924
+      },
+      {
+        "path": "workspace/protocol/network/network.wifi.md",
+        "sha256": "dd3305dbe747a113309d20053573538c8283ad12ee5c957c25ecedca6aff42b5",
+        "size": 41364
+      },
+      {
+        "path": "workspace/protocol/output/output.layout.md",
+        "sha256": "6aa00b347f310edd29b0aded8e15a481244bbc1dca751007277421ad37fdd19e",
+        "size": 14386
+      },
+      {
+        "path": "workspace/protocol/privacy/privacy.cover.md",
+        "sha256": "49bd0ef0ce133762e73d2e25f21036d5ce455b4c7647b4ed6a1548371fe846cd",
+        "size": 15984
+      },
+      {
+        "path": "workspace/protocol/privacy/privacy.mode.md",
+        "sha256": "c94eee2c2f247c8bf38f0880a51544b53f40efb6da4b2b2b137f5d3095a19ff4",
+        "size": 15967
+      },
+      {
+        "path": "workspace/protocol/privacy/privacy.state.md",
+        "sha256": "dc4e73e4af6e139e6272d87a037732210257ee3005d0de6cede9e19c040b4dd6",
+        "size": 9870
+      },
+      {
+        "path": "workspace/protocol/room/room.info.md",
+        "sha256": "a1d375ede7d35dc6576354606a80552d31045691fc9cc0c97b50b15e2d1ab89a",
+        "size": 15701
+      },
+      {
+        "path": "workspace/protocol/room/room.layout.md",
+        "sha256": "45fe3009233454055b954b1e07b8250b0150a1734b1898a08980464f0dcd84e9",
+        "size": 15922
+      },
+      {
+        "path": "workspace/protocol/room/room.participant.md",
+        "sha256": "1214688a6cf9b70663eb6f0a0f4209f33af462e1c01b16fd856b28447c278d4b",
+        "size": 16428
+      },
+      {
+        "path": "workspace/protocol/room/room.schedule.md",
+        "sha256": "b6bedc2da1cf581f44afe81e88543a51806c2f607a668e98b3fc2aae0a928ce6",
+        "size": 16181
+      },
+      {
+        "path": "workspace/protocol/room/room.source.md",
+        "sha256": "4dde5c44dd15de98b96ba43365e3ba63b19cd806dbdb0d557209f26b40f003e3",
+        "size": 15980
+      },
+      {
+        "path": "workspace/protocol/signage/signage.playback.md",
+        "sha256": "be2c4c4c8fcceee41515364969f648258339bb4e37014d8671983eadcc3d2ed5",
+        "size": 16115
+      },
+      {
+        "path": "workspace/protocol/signage/signage.playlist.md",
+        "sha256": "aee6dcf7e1dd0515048ead9bece9753bfb8c4a476eb451144aa80f66a1db5004",
+        "size": 108436
+      },
+      {
+        "path": "workspace/protocol/software/software.config.md",
+        "sha256": "459cab19fa93e0ad27a6450899553c26a3ee2a60b58b46bae985ba663a84fee6",
+        "size": 60864
+      },
+      {
+        "path": "workspace/protocol/software/software.updatePolicy.md",
+        "sha256": "f0d8dd54a75d596148aeced0d88c3aa8be4ecb50413261adab4562fccd5cc194",
+        "size": 74334
+      },
+      {
+        "path": "workspace/protocol/sport/sport.basketball.md",
+        "sha256": "bea718dcae8d428c1021357883192e124e8ad6813c08c06dd87d60b2f0aa915c",
+        "size": 21167
+      },
+      {
+        "path": "workspace/protocol/sport/sport.eventDetection.md",
+        "sha256": "c0552cbd05b309a6c5fc19f6271bc44f15a053f275e05562c651c73e0cdb7080",
+        "size": 43584
+      },
+      {
+        "path": "workspace/protocol/storage/storage.disk.md",
+        "sha256": "a4a9aeed34c127ca4414552a2a01f90a6915274462de007e77ead3cf727477fb",
+        "size": 15826
+      },
+      {
+        "path": "workspace/protocol/storage/storage.index.md",
+        "sha256": "7e89407ba3cc19dfa833dc2a446a6077851ba7d01e1364f96fdb8f3bf7fb7607",
+        "size": 15987
+      },
+      {
+        "path": "workspace/protocol/storage/storage.media.md",
+        "sha256": "a475194e57de20ac672edb0e56c4daebfc43299a2ee7bef372702be6f8477bc9",
+        "size": 16053
+      },
+      {
+        "path": "workspace/protocol/storage/storage.recording.md",
+        "sha256": "baa8444a40e87835126aed84a6b58bd97323725edaa9a4ee800f084a5fe4bb44",
+        "size": 16209
+      },
+      {
+        "path": "workspace/protocol/storage/storage.sdCard.md",
+        "sha256": "00902432af11ccbc13d0d2a1d19f31425bac689578c93f6af24b6705ac98c552",
+        "size": 16112
+      },
+      {
+        "path": "workspace/protocol/storage/storage.volume.md",
+        "sha256": "4fb82f18d1f8364782a4c5407d89cfab1c625283568db54e1079e79654691af8",
+        "size": 16074
+      },
+      {
+        "path": "workspace/protocol/stream/stream.flowControl.md",
+        "sha256": "76aa33547ecd529662d81193478f30158df894d603332db52ed55a5eae5f6980",
+        "size": 13476
+      },
+      {
+        "path": "workspace/protocol/stream/stream.profile.md",
+        "sha256": "aa8cb9e23100055d1a44aff276ca2e2d09ae4d6b3c21456e4153a85cc7162d9d",
+        "size": 9058
+      },
+      {
+        "path": "workspace/protocol/system/system.initialization.md",
+        "sha256": "9880a01133565862bd602b47a0ba4ed27287784f700926cc6e18bb0392acbb7d",
+        "size": 16940
+      },
+      {
+        "path": "workspace/protocol/system/system.license.md",
+        "sha256": "a3ca09bd4fa15d1252491b54dcc3a8a942001006a8ab23f5545e157595a5bcab",
+        "size": 16169
+      },
+      {
+        "path": "workspace/protocol/system/system.lifecycle.md",
+        "sha256": "cad9a442240c66d81869d908e2f0d8cccb60b44b0b995958de92befb8c75d40d",
+        "size": 32828
+      },
+      {
+        "path": "workspace/protocol/system/system.reset.md",
+        "sha256": "e64690bcab62b74f2a48f4b11df41b5b92f57de8e14091732bedfcecd20189ff",
+        "size": 19389
+      },
+      {
+        "path": "workspace/protocol/system/system.state.md",
+        "sha256": "3cf485bcdd16bec42f2887bf9f960b8e9e4ff6073d6997006dea2631449ec593",
+        "size": 10126
+      },
+      {
+        "path": "workspace/protocol/system/system.time.md",
+        "sha256": "6878ccc11cf9d16846752550fbc3684d6c8852ff808dc54d95e5569498baecb0",
+        "size": 16038
+      },
+      {
+        "path": "workspace/protocol/video/video.encoder.md",
+        "sha256": "fbc1990aa1ba03044bb4291c9505309a086f12a309f3b88b74b56205101e9b18",
+        "size": 16275
+      },
+      {
+        "path": "workspace/protocol/video/video.framing.md",
+        "sha256": "15b1218fecc0b91e82c78e50cfd2e17de9e8b152fe55a4ef00a39ba59ef27d35",
+        "size": 29506
+      },
+      {
+        "path": "workspace/protocol/video/video.layout.md",
+        "sha256": "10510dbbce3173477423b0406c8582902af8f7ed03c3e50c43f5ea97ece5f606",
+        "size": 16427
+      },
+      {
+        "path": "workspace/protocol/video/video.ndi.md",
+        "sha256": "087a3581a810187704dd63c181b2329fb00b0d802065906dc06cc49258da83cd",
+        "size": 17755
+      },
+      {
+        "path": "workspace/protocol/video/video.osd.md",
+        "sha256": "82e46500486482c892a921f56dbdb68a7a17bde0496652ac5acbe8e9cab320f1",
+        "size": 15868
+      },
+      {
+        "path": "workspace/protocol/video/video.outputTransform.md",
+        "sha256": "a3bdc70878dc23da2f46c7c3b53d157412b43a4c651cb39e720fa773119879d5",
+        "size": 16881
+      },
+      {
+        "path": "workspace/protocol/video/video.overlay.md",
+        "sha256": "d24462933f67f913143f4a4413f4bfbb25ebdce2d3ee94571b5d8f2e9f69e3d4",
+        "size": 16564
+      },
+      {
+        "path": "workspace/protocol/video/video.pip.md",
+        "sha256": "d91d348dd031af42a6f83e5d58aa90ec5d54893d6012d7dbf171d8f43c1600e9",
+        "size": 16003
+      },
+      {
+        "path": "workspace/protocol/video/video.recording.md",
+        "sha256": "9a8f084cd649c81ffa32df074b0adf18b3ad73558be99623d2d4b622eaec9bb8",
+        "size": 16646
+      },
+      {
+        "path": "workspace/protocol/video/video.rtsp.md",
+        "sha256": "6163dc3f92f6f207bcf790151728debcf83d79715aca8374ff15507b8f719bbd",
+        "size": 17680
+      },
+      {
+        "path": "workspace/protocol/video/video.scene.md",
+        "sha256": "f35b828b422ff8135177c6b59f2fe9893057ba1d5ee746fa5f68c924ab1ff469",
+        "size": 15970
+      },
+      {
+        "path": "workspace/protocol/video/video.stream.md",
+        "sha256": "ace7b04ed4939f9feef730a50c6dc1ced62cc42cb2cf344fd74067dabbd98218",
+        "size": 53039
+      },
+      {
+        "path": "workspace/registry-planning/README.md",
+        "sha256": "88fe6582e3f4a978a6ffd65fe72bea92238b2585ed171c0bddb8a935548fa924",
+        "size": 793
+      },
+      {
+        "path": "workspace/registry-planning/candidates/capability-candidates.md",
+        "sha256": "2c258483a1cdd8e0824cce50db7935af8e01dfa2f3e6742e14a9c7666e595694",
+        "size": 24687
+      },
+      {
+        "path": "workspace/registry-planning/candidates/error-candidates.md",
+        "sha256": "1ad31e4593d5112605738320cea50bcf82cd03e1ad83ab5183f2ad2cb65ed3e3",
+        "size": 22548
+      },
+      {
+        "path": "workspace/registry-planning/candidates/event-candidates.md",
+        "sha256": "b4f1d124da19b4fba8e032344ec2b4b05c6a11c39ea5efb3f14d28a2958f3315",
+        "size": 19927
+      },
+      {
+        "path": "workspace/registry-planning/candidates/method-candidates.md",
+        "sha256": "15a6ae597503b285189793f442e66d8e5229fb5c5a4d4e2b99c63e56e8c63f0d",
+        "size": 27853
+      },
+      {
+        "path": "workspace/registry-planning/candidates/profile-candidates.md",
+        "sha256": "ce4f3c4a1cb8d6c376b2dfc58c9469e8643d12dbcdb53786bc200bb7bc0fd656",
+        "size": 18493
+      },
+      {
+        "path": "workspace/registry-planning/domain-feature-classification.md",
+        "sha256": "4781e972b3cfe1b2c40fdc8498e69c81f391ab6a0fe6334bf2561134a58c738c",
+        "size": 18816
+      },
+      {
+        "path": "workspace/runtime/core-protocol-flow.md",
+        "sha256": "ca1f1e5a5ccbf92c04cd0bb0e38c33893b9b017203f249eb43323a21e047723d",
+        "size": 33543
+      }
+    ]
+  },
+  "productInputs": [
+    {
+      "path": "docs/contracts/AXTP_UNIFIED_CONTROL_EXTENSION_REQUEST.md",
+      "sha256": "3bf2fb9ee47dfb9a60c7d795f43d396f75170eba0921d85be51330e42871f09e"
+    },
+    {
+      "path": "docs/implementation/UNIFIED_PRESENTATION_SETTINGS_PLAN.md",
+      "sha256": "5ed377594d1aa9c30f33f842332fa84b03009787c9054502e260faba5743e03f"
+    },
+    {
+      "path": "docs/architecture/UNIFIED_CONTROL_CAPABILITY_MATRIX.md",
+      "sha256": "a49ffd4a61b435eed930efc0456ee8b636222c0bfb49ca25e76cdd22167a07ce"
+    },
+    {
+      "path": "docs/implementation/UNIFIED_APP_CONTROL_PLANE_PLAN.md",
+      "sha256": "1bee62ac80949369c78e069871e347a56ba5d91feaf894e196f97f9649ddf888"
+    }
+  ],
+  "supersedes": "historical proposal-only wording; published wire contract remains upstream authority",
+  "forbidden": [
+    "push",
+    "tags",
+    "release",
+    "AXTP source mutation",
+    "running receiver operations",
+    "observation restart",
+    "secret/identity copying"
+  ]
+}

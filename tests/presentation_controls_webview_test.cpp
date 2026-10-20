@@ -169,23 +169,35 @@ void embeddedHost(bool windowClose){
     input.pairing={{"WebCast","AB12",""}};
     ControlsFrame waiting;waiting.pairing=input.pairing;host.Update(waiting);
     const HWND parent=GetParent(reinterpret_cast<HWND>(window));
+    // Native hit regions use physical client coordinates. Match the product's
+    // DPI context and derive probes from the canonical projection, rather than
+    // assuming a 1280x720 client and 96-DPI toolbar margins.
+    RECT client{};check(GetClientRect(parent,&client),"real controls client extent");
+    const auto dpi=GetDpiForWindow(parent);
+    PresentationControls projection;projection.Update(input,client.right,client.bottom,dpi,0);
+    const auto rows=projection.Rows(0);check(rows.size()==2,"two projected native controls");
+    const auto center=[](const ControlRect& r){return POINT{static_cast<LONG>(r.x+r.width/2),static_cast<LONG>(r.y+r.height/2)};};
+    const auto aHit=center(rows[0].toolbar),bHit=center(rows[1].toolbar);
+    const auto aTouch=center(rows[0].area),bTouch=center(rows[1].area);
+    const auto bannerHit=center(PairingBannerRect(input.pairing.size(),client.right,client.bottom,dpi));
     const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
     check(overlay!=nullptr,"one shared native controls surface exists");
     const HWND chrome=GetWindow(overlay,GW_CHILD);
     check(chrome&&(GetWindowLongPtrW(chrome,GWL_STYLE)&WS_VISIBLE),"production host must explicitly make its WebView controller visible");
     const auto hasPoint=[&](int x,int y){HRGN r=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,r);const bool inside=PtInRegion(r,x,y);DeleteObject(r);return inside;};
-    wait([&]{return hasPoint(640,30);},"persistent code banner is included in the real native WebView clip region");
+    wait([&]{return hasPoint(bannerHit.x,bannerHit.y);},"persistent code banner is included in the real native WebView clip region");
     host.Update(input);
-    check(!hasPoint(1230,360),"hidden controls are not native hit targets");
-    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(900,360));
-    wait([&]{return hasPoint(1230,360);},"native video single click reveals B toolbar");
-    check(!hasPoint(590,360)&&host.TakeCommands().empty(),"first native reveal never activates a control or another view");
-    wait([&]{return !hasPoint(1230,360);},"idle fade finishes and restores video hit testing");
-    check(hasPoint(640,30),"idle toolbar fade cannot hide the top-center current code");
-    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(300,360));
-    wait([&]{return hasPoint(590,360);},"reveal A before individual withdrawal");
+    SendMessageW(parent,WM_TIMER,1,0); // Apply the queued frame before the synthetic click.
+    check(!hasPoint(bHit.x,bHit.y),"hidden controls are not native hit targets");
+    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(bTouch.x,bTouch.y));
+    wait([&]{return hasPoint(bHit.x,bHit.y);},"native video single click reveals B toolbar");
+    check(!hasPoint(aHit.x,aHit.y)&&host.TakeCommands().empty(),"first native reveal never activates a control or another view");
+    wait([&]{return !hasPoint(bHit.x,bHit.y);},"idle fade finishes and restores video hit testing");
+    check(hasPoint(bannerHit.x,bannerHit.y),"idle toolbar fade cannot hide the top-center current code");
+    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(aTouch.x,aTouch.y));
+    wait([&]{return hasPoint(aHit.x,aHit.y);},"reveal A before individual withdrawal");
     ControlsFrame remaining{1280,720,{{b,{0,0,0,1280,720},false,false}}};remaining.pairing=input.pairing;host.Update(remaining);
-    wait([&]{return !hasPoint(590,360);},"withdrawn view loses native hit region while peer survives");
+    wait([&]{return !hasPoint(aHit.x,aHit.y);},"withdrawn view loses native hit region while peer survives");
     RuntimeConfig bootstrap;std::filesystem::path root(NEARCAST_UNIFIED_GST_ROOT);
     bootstrap.runtimeBinDirectory=(root/"bin").u8string();bootstrap.pluginPath=(root/"lib/gstreamer-1.0").u8string();bootstrap.pluginSystemPath=bootstrap.pluginPath;
     bootstrap.pluginScanner=(root/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();
@@ -201,8 +213,8 @@ void embeddedHost(bool windowClose){
     check((GetWindowLongPtrW(parent,GWL_STYLE)&WS_CAPTION)==0,"host supports fullscreen without recreating media window");
     SendMessageW(reinterpret_cast<HWND>(window),WM_KEYDOWN,VK_ESCAPE,0);
     check((GetWindowLongPtrW(parent,GWL_STYLE)&WS_CAPTION)!=0,"host restores framed window");
-    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(900,360));
-    wait([&]{return hasPoint(1230,360);},"reveal live peer before shutdown");
+    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(bTouch.x,bTouch.y));
+    wait([&]{return hasPoint(bHit.x,bHit.y);},"reveal live peer before shutdown");
     if(windowClose){
         SendMessageW(parent,WM_CLOSE,0,0);
         check(host.CloseRequested(),"native close requests coordinated media teardown");
@@ -210,13 +222,13 @@ void embeddedHost(bool windowClose){
         host.BeginShutdown();
         check(!host.CloseRequested(),"planned shutdown does not invent an operator close");
     }
-    check(!hasPoint(1230,360),"shutdown must remove native controls before blocking media teardown");
-    check(!hasPoint(640,30),"shutdown clears the code banner native region before teardown");
+    check(!hasPoint(bHit.x,bHit.y),"shutdown must remove native controls before blocking media teardown");
+    check(!hasPoint(bannerHit.x,bannerHit.y),"shutdown clears the code banner native region before teardown");
     host.BeginShutdown();host.BeginShutdown();host.Acknowledge("late-stale-request",true);
     host.Update(input);
-    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(900,360));
-    check(!hasPoint(1230,360)&&host.TakeCommands().empty(),"late update and reveal cannot resurrect shutdown controls");
-    check(!hasPoint(640,30),"late private-code update cannot resurrect sealed banner");
+    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(bTouch.x,bTouch.y));
+    check(!hasPoint(bHit.x,bHit.y)&&host.TakeCommands().empty(),"late update and reveal cannot resurrect shutdown controls");
+    check(!hasPoint(bannerHit.x,bannerHit.y),"late private-code update cannot resurrect sealed banner");
     check(!(GetWindowLongPtrW(chrome,GWL_STYLE)&WS_VISIBLE),"shutdown hides the real WebView controller before owner teardown");
     check(IsWindow(reinterpret_cast<HWND>(window)),"shutdown seal preserves borrowed HWND until native graph stops");
     video.Stop();clock.Stop();check(IsWindow(reinterpret_cast<HWND>(window)),"host outlives stopped native graph");host.Stop();

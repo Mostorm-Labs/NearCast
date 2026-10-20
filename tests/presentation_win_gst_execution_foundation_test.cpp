@@ -6,6 +6,8 @@
 #include "media/gstreamer/presentation/VideoPresentationPipeline.h"
 
 #include <windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <atomic>
@@ -51,6 +53,60 @@ GstBuffer* layoutBuffer = nullptr;
 GstCaps* layoutCaps = nullptr;
 GstElement* layoutMixer = nullptr;
 bool layoutSetupEnabled = false;
+bool nativeWindowCaptureEnabled = false;
+GstElement* nativeWindowSink = nullptr;
+std::vector<GstElement*> nativeWindowSources;
+LayoutFrame nativeWindowFrame;
+std::uint64_t nativePresentedFrames = 0;
+std::mutex nativeWindowMutex;
+
+void capturePresentedFrame(GstElement*, GstObject*, gpointer renderTarget, gpointer)
+{
+    using Microsoft::WRL::ComPtr;
+    auto* view = static_cast<ID3D11RenderTargetView*>(renderTarget);
+    ComPtr<ID3D11Resource> resource;
+    view->GetResource(&resource);
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(resource.As(&texture))) return;
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM &&
+        desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM) return;
+    ComPtr<ID3D11Device> device;
+    texture->GetDevice(&device);
+    ComPtr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(&context);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = desc.MiscFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return;
+    context->CopyResource(staging.Get(), texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return;
+    LayoutFrame observed;
+    observed.width = static_cast<int>(desc.Width);
+    observed.height = static_cast<int>(desc.Height);
+    observed.left = observed.width;
+    observed.top = observed.height;
+    const int red = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 2 : 0;
+    for (int y = 0; y < observed.height; ++y) {
+        const auto* row = static_cast<const unsigned char*>(mapped.pData) + y * mapped.RowPitch;
+        for (int x = 0; x < observed.width; ++x) {
+            const auto* pixel = row + x * 4;
+            if (pixel[red] > 230 && pixel[1] < 25 && pixel[2 - red] < 25) {
+                observed.left = std::min(observed.left, x);
+                observed.right = std::max(observed.right, x);
+                observed.top = std::min(observed.top, y);
+                observed.bottom = std::max(observed.bottom, y);
+            }
+        }
+    }
+    context->Unmap(staging.Get(), 0);
+    std::lock_guard<std::mutex> lock(nativeWindowMutex);
+    nativeWindowFrame = observed;
+    ++nativePresentedFrames;
+}
 bool layoutSourceCaptureEnabled = false;
 std::vector<GstElement*> layoutSources;
 std::mutex audioCaptureMutex;
@@ -162,6 +218,16 @@ LayoutFrame readLayoutFrame()
 void layout_tracer_class_init(LayoutTracerClass*) {}
 void captureLayoutMixer(GstTracer*, guint64, GstElement* element)
 {
+    if (nativeWindowCaptureEnabled) {
+        auto* factory = gst_element_get_factory(element);
+        if (factory && std::string(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory))) == "appsrc")
+            nativeWindowSources.push_back(GST_ELEMENT(gst_object_ref(element)));
+        if (factory && std::string(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory))) == "d3d11videosink") {
+            nativeWindowSink = GST_ELEMENT(gst_object_ref(element));
+            g_object_set(element, "emit-present", TRUE, "display-format", DXGI_FORMAT_B8G8R8A8_UNORM, nullptr);
+            g_signal_connect(element, "present", G_CALLBACK(capturePresentedFrame), nullptr);
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(audioCaptureMutex);
         auto* factory=gst_element_get_factory(element);
@@ -263,6 +329,165 @@ IngressSample videoSample(const PresentationClockTarget& target)
     sample.target = target;
     sample.payload.resize(64U * 64U * 4U, 0x40);
     return sample;
+}
+
+void verifyNativeWindowAdmission()
+{
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    // No desktop capture: inspect only this fixture's synthetic red swapchain.
+    std::promise<HWND> ready;
+    auto nativeWindow = ready.get_future();
+    std::thread ui([&]() {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        WNDCLASSW wc{};
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"NearCastViewportRegression";
+        wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM w, LPARAM l) -> LRESULT {
+            if (msg == WM_SIZE) {
+                if (auto child = GetWindow(hwnd, GW_CHILD))
+                    MoveWindow(child, 0, 0, LOWORD(l), HIWORD(l), TRUE);
+            } else if (msg == WM_APP) {
+                SetWindowPos(hwnd, nullptr, 0, 0, static_cast<int>(w), static_cast<int>(l),
+                             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                return 0;
+            } else if (msg == WM_CLOSE) {
+                DestroyWindow(hwnd);
+                PostQuitMessage(0);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, w, l);
+        };
+        RegisterClassW(&wc);
+        auto parent = CreateWindowW(wc.lpszClassName, L"Synthetic viewport regression",
+            WS_POPUP, 0, 0, 640, 360, nullptr, nullptr, wc.hInstance, nullptr);
+        auto child = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+            0, 0, 640, 360, parent, nullptr, wc.hInstance, nullptr);
+        ready.set_value(child);
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+    HWND child = nativeWindow.get();
+    require(child != nullptr, "native viewport fixture must own a real child HWND");
+    HWND parent = GetParent(child);
+    std::cout << "native host DPI=" << GetDpiForWindow(child) << std::endl;
+    // Start the graph at its original small size, then maximize before admission.
+    nativeWindowCaptureEnabled = true;
+    auto* tracer = GST_TRACER(g_object_new(layout_tracer_get_type(), nullptr));
+    gst_object_ref_sink(tracer);
+    gst_object_unref(tracer);
+    PresentationClockDomainWinGst clock;
+    require(clock.Start(), "native viewport clock must start");
+    VideoPresentationPipeline video;
+    VideoPipelineConfig config;
+    config.windowHandle = reinterpret_cast<std::uintptr_t>(child);
+    config.syntheticWidth = 64;
+    config.syntheticHeight = 36;
+    require(video.Start(clock, config), "native D3D11 output must start");
+    SendMessageW(parent, WM_APP, 1920, 1080);
+    std::vector<PresentationBranchHandle> handles;
+    auto feed = [&]() {
+        for (const auto& handle : handles) {
+            auto sample = videoSample(targetAt(clock.Snapshot(), 100'000'000ULL, 33'333'333ULL));
+            sample.payload.resize(64 * 36 * 4);
+            for (std::size_t i = 0; i < sample.payload.size(); i += 4) {
+                sample.payload[i] = sample.payload[i + 1] = 0;
+                sample.payload[i + 2] = sample.payload[i + 3] = 255;
+            }
+            video.Submit(handle, std::move(sample));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    };
+    auto admit = [&](const char* id, int frameRate) {
+        const auto sourceCount = nativeWindowSources.size();
+        auto prepared = video.PrepareSyntheticBranch({id, 1}, 1, 1).get();
+        require(prepared.accepted && prepared.handle && video.Prime(*prepared.handle).get(),
+                "new source must prime on the resized host");
+        require(nativeWindowSources.size() == sourceCount + 1,
+                "native fixture must observe each actual ingress source");
+        // Different input rates force real downstream caps renegotiation on
+        // admission/withdrawal, the same streaming-thread resize as real casts.
+        GstCaps* caps = nullptr;
+        g_object_get(nativeWindowSources.back(), "caps", &caps, nullptr);
+        require(caps != nullptr, "synthetic source must have raw video caps");
+        caps = gst_caps_make_writable(caps);
+        gst_caps_set_simple(caps, "framerate", g_type_from_name("GstFraction"), frameRate, 1, nullptr);
+        g_object_set(nativeWindowSources.back(), "caps", caps, nullptr);
+        gst_caps_unref(caps);
+        handles.push_back(*prepared.handle);
+        require(waitUntil([&]() {
+            feed();
+            return video.Branch(handles.back())->state == BranchLifecycleState::Ready;
+        }), "new source must reach its decoded boundary");
+    };
+    auto checkLayout = [&](const char* phase, int width, int height) {
+        std::vector<VideoBranchLayout> layout;
+        for (std::size_t i = 0; i < handles.size(); ++i)
+            layout.push_back({handles[i], 1, {static_cast<nearcast::presentation::SlotId>(i),
+                i * 1280.0 / handles.size(), 0, 1280.0 / handles.size(), 720}});
+        auto committed = video.ApplyLayout(layout).get();
+        require(committed.applied, "admission layout must commit");
+        handles = committed.handles;
+        std::uint64_t before = 0;
+        {
+            std::lock_guard<std::mutex> lock(nativeWindowMutex);
+            nativeWindowFrame = {};
+            before = nativePresentedFrames;
+        }
+        const double scale = std::min(width / 1280.0, height / 720.0);
+        const double left = (width - 1280 * scale) / 2;
+        const double top = (height - 720 * scale) / 2 +
+                           (handles.size() == 1 ? 0 : 180 * scale);
+        LayoutFrame frame;
+        auto stableSince = std::chrono::steady_clock::time_point{};
+        const bool correct = waitUntil([&]() {
+            feed();
+            std::lock_guard<std::mutex> lock(nativeWindowMutex);
+            frame = nativeWindowFrame;
+            const bool matches = frame.width == width && frame.height == height &&
+                   std::abs(frame.left - left) <= 2 &&
+                   std::abs(frame.right - (width - left - 1)) <= 2 &&
+                   std::abs(frame.top - top) <= 2 &&
+                   std::abs(frame.bottom - (height - top - 1)) <= 2;
+            if (!matches) stableSince = {};
+            else if (stableSince == std::chrono::steady_clock::time_point{})
+                stableSince = std::chrono::steady_clock::now();
+            return matches && nativePresentedFrames >= before + 3 &&
+                              std::chrono::steady_clock::now() - stableSince >=
+                              std::chrono::milliseconds(200);
+        });
+        std::cout << phase << " host=" << width << 'x' << height << " swapchain="
+                  << frame.width << 'x' << frame.height << " red=" << frame.left << ','
+                  << frame.top << '-' << frame.right << ',' << frame.bottom << std::endl;
+        require(correct, "new/rejoined sources must fill the current native viewport without a manual resize");
+    };
+    admit("first", 30);
+    checkLayout("maximized-first-admission", 1920, 1080);
+    admit("second", 60);
+    checkLayout("maximized-second-admission", 1920, 1080);
+    require(video.Detach(handles.back()).get(), "second source must withdraw");
+    handles.pop_back();
+    checkLayout("maximized-withdrawal", 1920, 1080);
+    admit("rejoined", 24);
+    checkLayout("maximized-readmission", 1920, 1080);
+    SendMessageW(parent, WM_APP, 960, 540);
+    checkLayout("restored", 960, 540);
+    SendMessageW(parent, WM_APP, 900, 1200);
+    checkLayout("portrait-letterbox", 900, 1200);
+    SendMessageW(parent, WM_APP, 2560, 1440);
+    checkLayout("fullscreen", 2560, 1440);
+    video.Stop();
+    nativeWindowCaptureEnabled = false;
+    clock.Stop();
+    if (nativeWindowSink) gst_object_unref(nativeWindowSink);
+    nativeWindowSink = nullptr;
+    for (auto* source : nativeWindowSources) gst_object_unref(source);
+    nativeWindowSources.clear();
+    SendMessageW(parent, WM_CLOSE, 0, 0);
+    ui.join();
+#endif
 }
 
 IngressSample audioSample(const PresentationClockTarget& target)
@@ -3030,6 +3255,10 @@ int wmain(int argc, wchar_t** argv)
         verifyMixedAudioGain();
         verifyRuntimeAudioPolicies();
         std::cout << "Real audio policy/gain/runtime tests passed\n";
+        return 0;
+    }
+    if (argc > 2 && std::wstring(argv[2]) == L"--native-window-only") {
+        verifyNativeWindowAdmission();
         return 0;
     }
     if (argc > 2 && std::wstring(argv[2]) == L"--fixed-layout-only") {

@@ -1,0 +1,13 @@
+{
+  "boundary": "local-only, explicitly authorized",
+  "directory": "C:/Users/NearHub/.codex/local-dev/nearcast-cast-control-20261020/evidence",
+  "required": [
+    "input manifest",
+    "command transcripts with exits",
+    "requirement-to-test mapping",
+    "result commits",
+    "local recursive reproduction instructions"
+  ],
+  "physicalAcceptance": "record pending, never infer from process/count/build",
+  "releaseLock": "record separately; unpublished dev binding is not release PASS"
+}

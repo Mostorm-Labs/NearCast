@@ -1017,6 +1017,7 @@ add_test(NAME PresentationRecoverySupervisorTest COMMAND PresentationRecoverySup
 add_executable(PresentationWinGstExecutionFoundationTest
     tests/presentation_win_gst_execution_foundation_test.cpp
     src/media/gstreamer/GStreamerRuntime.cpp
+    resources/presentation-dpi.manifest
 )
 target_compile_features(PresentationWinGstExecutionFoundationTest PRIVATE cxx_std_17)
 target_include_directories(PresentationWinGstExecutionFoundationTest PRIVATE
@@ -1066,6 +1067,9 @@ if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME PresentationAudioPolicyWinGstTest COMMAND PresentationWinGstExecutionFoundationTest
         "${_nearcast_presentation_foundation_runtime_root}" --audio-policy-only)
     set_tests_properties(PresentationAudioPolicyWinGstTest PROPERTIES TIMEOUT 30)
+    add_test(NAME PresentationNativeViewportTest COMMAND PresentationWinGstExecutionFoundationTest
+        "${_nearcast_presentation_foundation_runtime_root}" --native-window-only)
+    set_tests_properties(PresentationNativeViewportTest PROPERTIES TIMEOUT 45)
 endif()
 
 add_executable(PresentationAudioSegmentRecoveryTest
@@ -1640,6 +1644,10 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_executable(AirPlayUnifiedReceiver tools/airplay_protocol_probe.cpp src/media/gstreamer/GStreamerRuntime.cpp)
     target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_AIRPLAY_UNIFIED_RECEIVER=1
         NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+    # All GStreamer/DXGI workers must share the host's physical-pixel coordinates.
+    # UI-thread awareness alone lets caps renegotiation recreate a half-size
+    # swapchain at 200% DPI until a UI-thread WM_SIZE corrects it.
+    target_sources(AirPlayUnifiedReceiver PRIVATE resources/presentation-dpi.manifest)
     target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_airplay_unified)
     if(TARGET nearcast_webcast_native)
         target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_WITH_WEBCAST=1)
@@ -1657,7 +1665,8 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
               "${NEARCAST_WEBVIEW2_INCLUDE_DIR}/../../../runtimes/win-x64/native" NO_DEFAULT_PATH NO_CACHE REQUIRED)
     add_custom_command(TARGET AirPlayUnifiedReceiver POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nearcast_controls_webview_loader}" "$<TARGET_FILE_DIR:AirPlayUnifiedReceiver>/WebView2Loader.dll")
-    add_executable(PresentationControlsWebViewTest tests/presentation_controls_webview_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)
+    add_executable(PresentationControlsWebViewTest tests/presentation_controls_webview_test.cpp
+        src/media/gstreamer/GStreamerRuntime.cpp resources/presentation-dpi.manifest)
     target_link_libraries(PresentationControlsWebViewTest PRIVATE nearcast_presentation_controls_win nearcast_presentation_win_gst_foundation)
     target_include_directories(PresentationControlsWebViewTest PRIVATE ${NEARCAST_WEBVIEW2_INCLUDE_DIR})
     target_compile_options(PresentationControlsWebViewTest PRIVATE /utf-8)

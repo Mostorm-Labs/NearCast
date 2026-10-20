@@ -2,6 +2,18 @@
 
 最后更新：2026-07-16
 
+2026-10-20 多路迁移提案：[能力清单](architecture/UNIFIED_CONTROL_CAPABILITY_MATRIX.md)、
+[Unified 控制契约 v1](contracts/UNIFIED_CONTROL_PLANE_V1.md)、
+[正式 App 接入方案](implementation/UNIFIED_APP_CONTROL_PLANE_PLAN.md)。
+这些新增接口尚未注册或实现；本文继续记录既有 Legacy 兼容合同，
+不以多路提案改写已发布方法、事件或数值 ID。
+
+登记修订以 [AXTP 扩展请求 r1](contracts/AXTP_UNIFIED_CONTROL_EXTENSION_REQUEST.md) 为准。
+第二批配置字段、生效/保存语义及后续验收见
+[P1 配置接口计划](implementation/UNIFIED_PRESENTATION_SETTINGS_PLAN.md)，同为未实施提案。
+当前 cpp-runtime 实际锁定 spec/v0.15.0；下文 0.13.0 为本文件历史版本背景，
+不能用它替代实际 spec lock，也不能直接采用 r0 未登记的方法/聚合事件形状。
+
 本文档记录 NearCast 顶层 ControlPlane 默认在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.13.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
 
 已退役的 HID 7010 AXTP media bridge 不再属于产品接口。本文也不描述 UxPlay 内部 `--airplay-ws-port`。

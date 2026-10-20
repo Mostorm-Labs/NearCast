@@ -96,6 +96,7 @@ const invalidPort=backendValue(8);invalidPort.state.local.servicePort=70000;asse
 const future=backendValue("9007199254740994");future.futureOptional={enabled:true};assert.equal(backend.acceptSnapshot(future),true);
 const tinyBackend=new WebCastBackendDebugState(1);tinyBackend.acceptCapabilities(backendCaps);
 tinyBackend.observeEvent("cast.webcastBackendChanged",backendValue(1));assert.throws(()=>tinyBackend.observeEvent("cast.webcastBackendChanged",backendValue(2)),/overflow/);
+tinyBackend.observeEvent("cast.webcastBackendChanged",backendValue(1));assert.throws(()=>tinyBackend.observeEvent("cast.webcastBackendChanged",backendValue(1)),/overflow/);
 assert.equal(tinyBackend.stale,true);assert.equal(tinyBackend.acceptSnapshot(backendValue(1)),false,"overflow requires snapshot at or beyond discarded event barrier");assert.equal(tinyBackend.acceptSnapshot(backendValue(2)),true);
 backend.acceptCapabilities({...backendCaps,runtimeInstanceId:nextEpoch});assert.equal(backend.snapshot,undefined);
 assert.throws(()=>backend.acceptSnapshot(future),/epoch/);backend.beginConnection();assert.equal(backend.supported,false);

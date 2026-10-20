@@ -237,7 +237,8 @@ export class WebCastBackendDebugState {
   private queue(value: JsonObject): void {
     const size = new TextEncoder().encode(JSON.stringify(value)).length;
     if (this.buffered.length >= this.maxEvents || this.bytes + size > this.maxBytes) {
-      this.snapshotFloor = this.check(value).sequence;
+      const discarded = this.check(value).sequence;
+      if (discarded > this.snapshotFloor) this.snapshotFloor = discarded;
       this.buffered = []; this.bytes = 0; throw new Error("Backend event buffer overflow; resnapshot required");
     }
     this.buffered.push(clone(value)); this.bytes += size;

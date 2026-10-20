@@ -45,8 +45,8 @@ Json Canonical(const std::string& method,const Json& params) {
     } else {
         command["target"]=Known(params.at("target"),{"slotId","bindingGeneration","lifecycleGeneration"});
         command["target"]["session"]=Known(params.at("target").at("session"),{"id","generation"});
-        if(params.contains("enabled"))command["enabled"]=params["enabled"];
-        if(params.contains("reason"))command["reason"]=params["reason"];
+        if(method=="cast.setSessionAudioEnabled")command["enabled"]=params.at("enabled");
+        if(method=="cast.stopPresentation" && params.contains("reason"))command["reason"]=params["reason"];
     }
     return command;
 }

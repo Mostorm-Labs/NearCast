@@ -25,7 +25,8 @@ AXTP 主目录只读：`C:/Users/NearHub/Documents/ChatGPT/AXTP`。
 - 原有 NearCast 修改的保留 checkpoint：`d2ba4a5`。
 - cpp-runtime 生成器/机制 checkpoint：`47269689a4aaaab80345f83b991c3e5b4437b2c5`；
   生成来源 checkpoint：`feb297d4e237468a05460c0c1486d361aa79d5ce`。
-- Axent 本地适配及子模块 pin：`e38118138c9f54605be8f10cd92561133d702089`。
+- Axent 本地适配 checkpoint：`e38118138c9f54605be8f10cd92561133d702089`；
+  最终子模块 pin `abf98b48814fce20baa1fda89576fbf88e486b8e` 另含原生端点测试异常诊断。
 - NearCast 功能 checkpoint 由本目录的最终本机证据清单记录。
 
 开发绑定使用 `AXTP_SPEC.local.json`、`AXTP_SPEC_PATH` 及
@@ -170,6 +171,8 @@ WebView 目录，禁用所有发送端协议，只关闭它自己新建且出生
 最终清单另记录执行命令、退出结果、commit、构建产物和干净递归检出的指纹。
 首轮/失败日志不覆盖：NearCast 首轮 74/75 的工程启动 marker 失配及修正复跑；
 Axent 旧测试的基线复现、fixture 隔离及复跑；历史长稳两项间歇失败均保留。
+独立干净构建曾出现一次 `axtp_control_endpoint_test` 异常退出 `0xc0000409`；
+后续诊断与复跑结果单列在最终本地报告，未取得根因前不宣称该间歇问题已关闭。
 单次新测试通过不抹去历史，也不宣布真实设备问题全部关闭。
 
 先设置冻结输入环境，然后在 VS x64 dev shell 使用独立构建目录：

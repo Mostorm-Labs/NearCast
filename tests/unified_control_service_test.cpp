@@ -121,12 +121,16 @@ void P0() {
     Require(f.service->Call("cast.setSessionAudioEnabled",command).status.ok(),"P0 queued");
     auto duplicate=command;duplicate["unknownOptional"]=true;
     Require(f.service->Call("cast.setSessionAudioEnabled",duplicate).status.ok(),"unknown optional does not change intent");
+    duplicate["reason"]="unknown-for-this-method";
+    Require(f.service->Call("cast.setSessionAudioEnabled",duplicate).status.ok(),"field defined on another method is still unknown optional here");
     duplicate["enabled"]=true;
     Require(f.service->Call("cast.setSessionAudioEnabled",duplicate).status==Status::invalid_argument(),"C06 conflicting key");
     Require(f.Wait(command).at("state")=="applied" && f.mutations==1,"C07 explicit idempotent enable");
     Require(f.Snapshot()["sessions"]==initial["sessions"],"audio intent does not stop sessions");
     auto stale=f.Params();stale["target"]=Target("a",0);
     Require(f.service->Call("cast.stopPresentation",stale).status.ok(),"C05 queued old fence");
+    auto unknownStop=stale;unknownStop["enabled"]=true;
+    Require(f.service->Call("cast.stopPresentation",unknownStop).status.ok(),"stop dedup ignores audio-only optional field");
     f.state["presentation"]["slots"][0]["bindingGeneration"]="2";
     f.state["presentation"]["slots"][0]["target"]["bindingGeneration"]="2";
     const auto rejected=f.Wait(stale);

@@ -210,6 +210,10 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
             if(!control::IsPresentationSettingValue(item.key(),item.value()))throw std::invalid_argument("invalid startup setting");
             s.startup[item.key()]=item.value();
         }
+        // App selected this implementation before constructing us; engineering
+        // callers also explicitly choose Unified. The durable no-file default
+        // remains legacy and must not be mislabeled persisted as Unified.
+        s.startup["profileHint"]="unified";
         std::sort(s.startup["enabledProtocols"].begin(),s.startup["enabledProtocols"].end());
         media::gstreamer::RuntimeConfig bootstrap;
         const std::filesystem::path root=s.options.gstreamerRoot.empty()?std::filesystem::path(NEARCAST_UNIFIED_GST_ROOT):std::filesystem::path(s.options.gstreamerRoot);

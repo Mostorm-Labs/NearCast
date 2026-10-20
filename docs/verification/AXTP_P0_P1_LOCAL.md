@@ -108,6 +108,8 @@ FileStore 使用本地字段白名单/schema、64 KiB 上限、单写者锁文�
 原默认为 legacy。显式 `--presentation-profile unified` 或已显式保存的 profileHint
 选择共享组合。优先级为 build defaults → 有效字段级存储 → 显式启动参数；启动参数
 不会永久锁住字段。选择实现本身的 active profile 记录为 unified。
+无文件时 persistedValues.profileHint 是实际 build default legacy；显式选择 Unified
+不会冒充已经保存，未显式保存该 profile 时会显示相应 unsavedFields。
 
 示例（仅说明，不由本任务向当前接收实例执行）：
 

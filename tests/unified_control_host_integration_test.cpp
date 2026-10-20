@@ -1,5 +1,7 @@
 #include "airplay_protocol_test_client.h"
 #include "casting/UnifiedCastHost.h"
+#include "casting/UnifiedAppConfiguration.h"
+#include "App.h"
 #include "control/UnifiedControlMirror.h"
 #include "webcast_native_fixture.h"
 #include <ixwebsocket/IXWebSocket.h>
@@ -140,6 +142,11 @@ void Run() {
     require(host.Start(std::move(restart),error),"all-disabled still has independent product control host");Rpc next(host);const auto restored=next.Snapshot();
     require(host.Control()->RuntimeInstanceId()!=epoch && restored["presentationSettings"]["configured"]["layoutMode"]=="auto-fit-content","saved field reload and new runtime epoch");
     require(restored["receivers"].size()==3 && restored["sessions"].empty(),"truthful disabled receiver projection");
+    AppOptions app;app.presentationSettingsPath=(data/"settings.json").wstring();
+    require(!casting::SelectUnifiedProfile(app),"saved layout alone cannot change the legacy default profile");
+    app.presentationProfile="unified";app.presentationStartupOverrides=R"({"enabledProtocols":[]})";
+    const auto appOptions=casting::MakeUnifiedAppOptions(app);
+    require(casting::SelectUnifiedProfile(app) && appOptions.airplay.keyFile.empty(),"explicit Unified profile wins; disabled AirPlay does not touch product identity");
     host.Stop();std::cout<<"Isolated shared host + AXTP WebSocket + Axent HID fixture + real native WebRTC + field store passed; physical AV remains unverified. Evidence data: "<<data.u8string()<<'\n';
 }
 }

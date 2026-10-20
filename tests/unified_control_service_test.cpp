@@ -254,6 +254,9 @@ void LimitsAndRaces() {
 }
 void SettingsContracts() {
     Fixture f([](auto& o){o.lockedFields={"profileHint"};});
+    const auto defaults=f.Snapshot()["presentationSettings"];
+    Require(defaults["configured"]["profileHint"]=="unified" && defaults["activeStartup"]["profileHint"]=="unified" && defaults["persistedValues"]["profileHint"]=="legacy" &&
+        std::find(defaults["unsavedFields"].begin(),defaults["unsavedFields"].end(),"profileHint")!=defaults["unsavedFields"].end(),"PS05 no-file startup profile remains legacy; explicit Unified selection is unsaved");
     const std::vector<Json> invalid={Json::object(),Json{{"capacity",4},{"layoutMode","fixed-ratio"}},Json{{"unknown",1}},Json{{"capacity",nullptr}},Json{{"enabledProtocols",Json::array({"hid","hid"})}}};
     for(const auto& patch:invalid) {
         auto p=f.Settings("capacity",4);p["patch"]=patch;
@@ -284,6 +287,10 @@ void SettingsContracts() {
     p=minimum.Settings("enabledProtocols",Json::array());Require(!minimum.service->Call("cast.setPresentationSettings",p).status.ok(),"PS12 explicit minimum enforced");
     Fixture noStore([](auto& o){o.store.reset();o.settingsCapability["supportsPersistence"]=false;});
     p=noStore.Settings("capacity",4,true);Require(noStore.service->Call("cast.setPresentationSettings",p).status==Status::not_supported(),"PS01 persistence capability enforced");
+    Fixture profile;auto explicitProfile=profile.Settings("profileHint","unified",true);
+    Require(profile.service->Call("cast.setPresentationSettings",explicitProfile).status.ok(),"explicit profile save queued");
+    Require(profile.Wait(explicitProfile)["outcomeReason"]=="SETTINGS_SAVED","same active restart-only value does not falsely report pending restart");
+    Require(profile.store->Read().overrides.at("profileHint")=="unified" && profile.Snapshot()["presentationSettings"]["persisted"]==true,"PS07 explicit same active profile is persisted for next App selection");
     std::cout<<"PS01/02/04/05/08/12 settings contracts passed\n";
 }
 void Synchronization() {

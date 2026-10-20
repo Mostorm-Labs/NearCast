@@ -74,8 +74,9 @@ std::string NewControlUuid() {
 UnifiedControlOptions DefaultUnifiedControlOptions() {
     UnifiedControlOptions options;
     options.defaults={{"layoutMode","fixed-ratio"},{"audioControlMode","automatic"},{"audioMixMode","exclusive"},
-        {"capacity",2},{"enabledProtocols",Json::array({"airplay","hid","webcast"})},{"profileHint","unified"}};
+        {"capacity",2},{"enabledProtocols",Json::array({"airplay","hid","webcast"})},{"profileHint","legacy"}};
     options.startup=options.defaults;
+    options.startup["profileHint"]="unified"; // This service runs in an explicitly selected Unified composition.
     options.settingsCapability={{"fields",Json::array({"layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"})},
         {"liveFields",Json::array({"layoutMode","audioControlMode","audioMixMode"})},
         {"restartOnlyFields",Json::array({"capacity","enabledProtocols","profileHint"})},{"supportsPersistence",true},
@@ -386,8 +387,10 @@ struct UnifiedControlService::Impl {
             details["configurationStatus"]=configured.at(field)==value?"unchanged":"committed";
             configured[field]=value;live=Has(options.settingsCapability.at("liveFields"),field);
             if(!live) {
-                details["applicationStatus"]=configured.at(field)==activeStartup.at(field)?"unchanged":"pendingRestart";
-                PublishSettings(before);Terminal(record,"applied",Status::success(),"SETTINGS_PENDING_RESTART");return;
+                const bool pendingRestart=configured.at(field)!=activeStartup.at(field);
+                details["applicationStatus"]=pendingRestart?"pendingRestart":"unchanged";
+                PublishSettings(before);Terminal(record,"applied",Status::success(),pendingRestart?"SETTINGS_PENDING_RESTART":
+                    command.at("persist").get<bool>()?"SETTINGS_SAVED":"SETTINGS_ACCEPTED");return;
             }
             if(applied.contains(field) && applied.at(field)==value) {
                 details["applicationStatus"]="unchanged";PublishSettings(before);
@@ -409,13 +412,14 @@ struct UnifiedControlService::Impl {
         const bool adopted=result.accepted && applied.contains(field) && applied.at(field)==value;
         details["applicationStatus"]=adopted?"applied":"failed";
         issues.erase(std::remove_if(issues.begin(),issues.end(),[&](const auto& issue){return issue.at("field")==field;}),issues.end());
-        if(!adopted)issues.push_back({{"field",field},{"kind","liveApplyFailed"},{"reason","SETTINGS_LIVE_APPLY_FAILED"}});
+        const auto failure=result.status.ok()?Status::unavailable():result.status;
+        if(!adopted)issues.push_back({{"field",field},{"kind","liveApplyFailed"},{"reason","SETTINGS_LIVE_APPLY_FAILED"},{"statusCode",failure.code}});
         if(result.committed) {
             record.operation["appliedRevision"]=std::to_string(revision);appliedControlRevision=revision;
             details["appliedControlRevision"]=std::to_string(revision);
         }
         PublishSettings(before);
-        Terminal(record,adopted?"applied":"failed",adopted?Status::success():Status::unavailable(),adopted?"SETTINGS_ACCEPTED":"SETTINGS_LIVE_APPLY_FAILED");
+        Terminal(record,adopted?"applied":"failed",adopted?Status::success():failure,adopted?"SETTINGS_ACCEPTED":"SETTINGS_LIVE_APPLY_FAILED");
     }
     void Poll() {
         Json observed;try{if(owner.capture)observed=owner.capture();}catch(...){}

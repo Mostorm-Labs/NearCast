@@ -121,7 +121,7 @@ void Run() {
     std::filesystem::create_directories(data);const auto registry=(data/"registry.bin").wstring();
     require(SetEnvironmentVariableW(L"GST_REGISTRY_1_0",registry.c_str()) && SetEnvironmentVariableW(L"GST_REGISTRY",registry.c_str()),"isolated GStreamer registry");
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
-    options.controls=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"settings.json";
+    options.controls=true;options.visible=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"settings.json";
     options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"capacity",4},{"layoutMode","fixed-ratio"},{"audioControlMode","automatic"}};
     options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
@@ -146,8 +146,18 @@ void Run() {
         while(!wire->sent.empty()){const auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
     };
     auto wait=[&](auto predicate,const char* why){const auto until=std::chrono::steady_clock::now()+12s;while(std::chrono::steady_clock::now()<until){pump();if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);};
-    wait([&]{return sender.Open();},"shared host real data-first WebRTC opens");sender.AddMedia();sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
+    wait([&]{return sender.Open()&&!host.WebCast()->WaitingForSharePeers().empty();},"shared host real data-first WebRTC opens");
+    const HWND uiParent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
+    const HWND overlay=FindWindowExW(uiParent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    RECT uiClient{};GetClientRect(uiParent,&uiClient);
+    const auto guide=ui::WebCastWaitingRect(false,2,uiClient.right,uiClient.bottom,GetDpiForWindow(uiParent));
+    const POINT guidePoint{static_cast<LONG>(guide.x+24),static_cast<LONG>(guide.y+guide.height/2)};
+    auto guideClipped=[&]{HRGN r=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,r);const bool inside=PtInRegion(r,guidePoint.x,guidePoint.y);DeleteObject(r);return inside;};
+    wait(guideClipped,"real data-first connection reaches product composition and native waiting artwork");
+    require(host.Runtime()->Snapshot().sessionCount==0,"waiting UI does not invent a product media session");
+    sender.AddMedia();sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
     wait([&]{return host.WebCast()->Snapshot().audioBuffers>10 && host.Runtime()->Snapshot().presentedSessions.size()==1;},"actual WebCast media reaches shared output");
+    wait([&]{return !guideClipped();},"first real video removes the guide through the shared product UI");
     axent::DeviceSnapshot device;device.id="fixture-hid";device.adapter="fixture";device.endpoint_id="endpoint/fixture-hid";device.connection.online=true;device.connection.transport="hid";
     host.Hid()->ControlHost()->upsert_device(device);host.Poll();const auto projection=host.Hid()->Snapshot().provider.projections.front();
     axent::MediaStreamDescriptor descriptor;descriptor.key={projection.axentSessionId,0x5101,1};descriptor.kind=axent::MediaKind::Video;descriptor.codec=axent::MediaCodec::H264;descriptor.source="wireless_cast_video";descriptor.transport_format="annexb";descriptor.alignment="au";descriptor.cursor_unit="timestampUs";

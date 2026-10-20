@@ -37,6 +37,9 @@ public:
     bool OwnsPresentation(const nearcast::presentation::SessionKey&)const;
     void Stop();
     WebCastHostSnapshot Snapshot()const;
+    // Connected data-first peers that have not delivered their first video.
+    // UI guidance only: this does not admit a media session or rotate a code.
+    std::vector<PeerKey> WaitingForSharePeers()const;
     std::string PrivatePairCode()const;
 private:
     struct Impl;std::unique_ptr<Impl> impl_;

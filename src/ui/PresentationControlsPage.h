@@ -22,11 +22,41 @@ button.waiting{border-style:dashed}.stop:hover{background:#9c3039}svg{width:24px
 #window-toolbar button:hover,#window-toolbar button:focus-visible{background:rgba(255,255,255,.22)}
 #window-toolbar .window-close:hover{background:#b32635}
 #window-toolbar svg{width:20px;height:20px;stroke-width:1.5}
+#waiting-share{position:absolute;display:grid;place-content:center;overflow:hidden;container-type:size;padding:20px;border-radius:16px;background:#0c1016;color:#fff;pointer-events:none}
+#waiting-share[hidden]{display:none}
+#waiting-share .waiting-copy{position:relative;z-index:1;max-width:1080px;text-align:center;font-family:'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif}
+#waiting-share .waiting-label{font-size:clamp(16px,3.5cqw,36px);font-weight:500;color:#bdc7d8}
+#waiting-share h1{font-size:clamp(20px,5.5cqw,56px);line-height:1.3;margin:clamp(10px,5cqh,40px) 0;font-weight:700;text-wrap:balance}
+#waiting-share p{font-size:clamp(14px,3cqw,34px);line-height:1.4;margin:0;color:#bdc7d8}
+#waiting-share svg{position:absolute;fill:none;stroke:none;pointer-events:none}
+#waiting-share .waiting-rings{width:40%;height:65%;top:0;left:0}
+#waiting-share .waiting-mark{width:12%;height:22%;right:4%;bottom:7%}
+#waiting-share.compact{padding:18px;border:1px solid #ffffff26;background:rgba(12,16,22,.95)}
+#waiting-share.compact .waiting-copy{max-width:340px}
+#waiting-share.compact .waiting-label{font-size:14px}
+#waiting-share.compact h1{font-size:22px;margin:12px 0}
+#waiting-share.compact p{font-size:15px}
 </style></head><body><header id="window-toolbar" aria-label="窗口控制" aria-hidden="true" inert>
 <button type="button" id="window-minimize" aria-label="最小化" title="最小化"><svg viewBox="0 0 24 24"><path d="M5 16h14"/></svg></button>
 <button type="button" id="window-maximize" aria-label="最大化" title="最大化"><svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z"/></svg></button>
 <button type="button" id="window-close" class="window-close" aria-label="关闭窗口，继续后台接收" title="关闭窗口，继续后台接收"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
-</header><section id="pairing" aria-label="投屏码" hidden></section><script>
+</header><section id="waiting-share" role="status" aria-live="polite" hidden>
+<!-- Launcher WaitingShare.vue artwork, exact source and hashes in resources/webcast/README.md. -->
+<svg class="waiting-rings" viewBox="0 0 516 532" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<circle cx="93.5" cy="109.5" r="422.5" fill="#429BFC" fill-opacity="0.1"/>
+<circle cx="93.501" cy="109.501" r="297.587" fill="#429BFC" fill-opacity="0.15"/>
+<circle cx="93.4996" cy="109.5" r="150.63" fill="url(#paint0_radial_4733_825)" fill-opacity="0.4"/>
+<defs><radialGradient id="paint0_radial_4733_825" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(93.4996 109.5) rotate(90) scale(150.63)">
+<stop stop-color="#429BFC"/><stop offset="1" stop-color="#275C96"/>
+</radialGradient></defs></svg>
+<svg class="waiting-mark" viewBox="0 0 392 392" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M362 246.956C361.994 296.01 303.595 321.607 267.471 288.394L134.747 166.367L129.365 327.475C128.458 354.616 105.712 375.877 78.5542 374.972C51.3965 374.066 30.1226 351.333 31.0279 324.192L39.4498 71.5468C41.0103 24.9114 94.9374 0.884283 130.554 29.0784L133.943 31.9771L263.592 151.175V102.315C263.592 75.1574 285.622 53.1415 312.796 53.1415C339.971 53.1415 362 75.1574 362 102.315V246.956Z" fill="url(#paint0_linear_4745_874)"/>
+<defs><linearGradient id="paint0_linear_4745_874" x1="196.5" y1="17" x2="196.5" y2="375" gradientUnits="userSpaceOnUse">
+<stop stop-color="#429BFC"/><stop offset="1" stop-color="#A0CEFF"/>
+</linearGradient></defs></svg>
+<div class="waiting-copy"><div class="waiting-label">等待投屏</div>
+<h1>请在你的设备上选择要分享的内容</h1><p>在设备窗口中选择并共享到此屏幕</p></div>
+</section><section id="pairing" aria-label="投屏码" hidden></section><script>
 (()=>{
   'use strict';
   const views=new Map();let request=0;
@@ -56,6 +86,17 @@ button.waiting{border-style:dashed}.stop:hover{background:#9c3039}svg{width:24px
     if(maximizedIcon!==restore){maximizedIcon=restore;maximize.innerHTML=restore?'<svg viewBox="0 0 24 24"><path d="M8 5V3h13v13h-2M3 8h13v13H3z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z"/></svg>';}
   }
   const pairing=document.getElementById('pairing');let lastPairing='';
+  const waiting=document.getElementById('waiting-share');let lastWaiting='';
+  function updateWaiting(value){
+    const signature=JSON.stringify(value||null);if(signature===lastWaiting)return;lastWaiting=signature;
+    const r=value?.bounds,count=value?.count;
+    waiting.hidden=!(Number.isInteger(count)&&count>0&&count<=17&&r&&
+      ['x','y','width','height'].every(k=>Number.isFinite(r[k]))&&r.width>0&&r.height>0);
+    if(waiting.hidden)return;
+    Object.assign(waiting.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});
+    waiting.classList.toggle('compact',!!value.compact);
+    waiting.querySelector('.waiting-label').textContent=count>1?'等待投屏 · '+count+' 台设备':'等待投屏';
+  }
   function updatePairing(value){
     const signature=JSON.stringify(value||null);if(signature===lastPairing)return;lastPairing=signature;
     pairing.replaceChildren();pairing.hidden=true;
@@ -105,6 +146,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#9c3039}svg{width:24px
     if(m.type!=='frame'||!Array.isArray(m.rows))return;
     updateWindow(m.window);
     updatePairing(m.pairing);
+    updateWaiting(m.waitingShare);
     const live=new Set();
     for(const row of m.rows){
       const k=key(row.target);live.add(k);let v=views.get(k);if(!v){v=create(row);views.set(k,v);}v.row=row;

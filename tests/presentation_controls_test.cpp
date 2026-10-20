@@ -14,6 +14,13 @@ int main() {
         check(highDpi.x==560&&highDpi.y==136&&highDpi.width==1440&&highDpi.height==136,"code banner preserves physical DPI scaling");
         check(WindowToolbarRect(2560,1440,192).height==112,"transparent title controls retain touch size at high DPI");
         check(WindowToolbarRect(0,1440,192).height==0,"minimized geometry remains empty");
+        const auto guide=WebCastWaitingRect(false,2,1280,720,96);
+        check(guide.x==16&&guide.y==148&&guide.width==1248&&guide.height==556,"idle WebCast guide reserves the persistent code and title controls");
+        const auto compact=WebCastWaitingRect(true,2,1280,720,96);
+        check(compact.x==844&&compact.y==464&&compact.width==420&&compact.height==240,"existing media retains its layout with a compact corner guide");
+        const auto guideDpi=WebCastWaitingRect(false,2,2560,1440,192);
+        check(guideDpi.x==2*guide.x&&guideDpi.y==2*guide.y&&guideDpi.height==2*guide.height,"waiting artwork uses actual DPI-scaled bounds");
+        check(WebCastWaitingRect(false,1,0,720,96).width==0&&WebCastWaitingRect(false,1,320,100,96).height==0,"invalid or tiny extents do not create an out-of-window guide");
         check(ParsePresentationWindowAction(R"({"type":"window","action":"close"})")==PresentationWindowAction::Hide,"window close is hide, not a route stop or exit");
         check(!ParsePresentationWindowAction(R"({"type":"window","action":"exit"})")&&!ParsePresentationWindowAction(R"({"type":"window","action":1})"),"window bridge accepts only known bounded actions");
         check(PairingBannerRect(2,320,720,96).height==128,"narrow window stacks codes without dropping a source");

@@ -18,6 +18,17 @@ ControlRect WindowToolbarRect(double width,double height,unsigned dpi){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
     return {0,0,width,std::min(height,56*std::max(1U,dpi)/96.0)};
 }
+ControlRect WebCastWaitingRect(bool hasMedia,std::size_t pairingCount,double width,double height,unsigned dpi){
+    if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
+    const double d=std::max(1U,dpi)/96.0,margin=16*d;
+    const auto banner=PairingBannerRect(pairingCount,width,height,dpi);
+    const double top=std::max(68*d,banner.y+banner.height+12*d);
+    const double available=height-top-margin;
+    if(width<=2*margin||available<=24*d)return {};
+    const double w=hasMedia?std::min(420*d,width-2*margin):width-2*margin;
+    const double h=hasMedia?std::min(240*d,available):available;
+    return {hasMedia?width-margin-w:margin,hasMedia?height-margin-h:top,w,h};
+}
 std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& text){
     if(text.size()>4096)return {};
     const auto j=nlohmann::json::parse(text,nullptr,false);

@@ -521,7 +521,11 @@ int main(int argc, char** argv) {
                     if(frame.pairing.empty())frame.pairing.push_back({"AirPlay","",u8"\u8fde\u63a5\u65f6\u663e\u793a\u672c\u6b21\u65b0\u5bc6\u7801"});
                 }else frame.pairing.push_back({"AirPlay","",u8"\u65e0\u5bc6\u7801"});
 #if defined(NEARCAST_WITH_WEBCAST)
-                if(webcast){const auto code=webcast->PrivatePairCode();frame.pairing.push_back({"WebCast",code,code.empty()?u8"\u8fde\u63a5\u4e2d\uff0c\u6682\u65e0\u6709\u6548\u6295\u5c4f\u7801":""});}
+                if(webcast){
+                    const auto code=webcast->PrivatePairCode();frame.pairing.push_back({"WebCast",code,code.empty()?u8"\u8fde\u63a5\u4e2d\uff0c\u6682\u65e0\u6709\u6548\u6295\u5c4f\u7801":""});
+                    for(const auto& peer:webcast->WaitingForSharePeers())
+                        frame.waitingShares.push_back(nlohmann::json::array({peer.id,std::to_string(peer.generation)}).dump());
+                }
 #endif
                 controls->Update(std::move(frame));
             }

@@ -72,6 +72,7 @@ static void hostLifecycle(){
     check(host.PrivatePairCode()=="4321","pair code available through private owner API only");
     wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();
     check(host.Snapshot().nativePeers==1&&runtime->Snapshot().sessionCount==0,"data-only join must not occupy a visible slot");
+    check(host.WaitingForSharePeers().empty(),"room membership alone cannot show a connected waiting guide");
     check(wire->refreshes==0,"data-only admission is not a successful-casting refresh trigger");
     Sender sender;
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
@@ -85,9 +86,12 @@ static void hostLifecycle(){
         runtime->PollPresentation();
     };
     auto wait=[&](auto predicate,const char* why){auto until=std::chrono::steady_clock::now()+12s;while(std::chrono::steady_clock::now()<until){pump();if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);};
-    wait([&]{return sender.Open();},"actual serial owner completes data-first peer");
+    wait([&]{return sender.Open()&&host.WaitingForSharePeers().size()==1;},"actual serial owner completes data-first peer and projects waiting UI");
+    const auto waitingPeer=host.WaitingForSharePeers().front();
+    check(waitingPeer.id=="s"&&waitingPeer.generation>0&&runtime->Snapshot().sessionCount==0,"waiting guide keeps exact peer generation without fake media admission");
     sender.AddMedia();sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
     wait([&]{return !runtime->Snapshot().presentedSessions.empty()&&host.Snapshot().audioBuffers>10;},"actual cloud owner routes DC renegotiation into shared media");
+    check(host.WaitingForSharePeers().empty(),"first actual video removes pre-share guidance");
     wait([&]{return wire->refreshes==1;},"new source reaching actual presentation requests a fresh authoritative code");
     const auto codeRefreshVideo=host.Snapshot().videoBuffers;
     wait([&]{return host.Snapshot().videoBuffers>codeRefreshVideo+5;},"continue media after fresh-code request");
@@ -105,7 +109,7 @@ static void hostLifecycle(){
     wire->message(R"({"type":"member_left","roomId":"r","userId":"s"})");host.Poll();
     check(host.Snapshot().nativePeers==0,"authoritative leave seals exact helper");
     auto stale=wire->message;host.Stop();stale(R"({"type":"joined","roomId":"r","userId":"late"})");host.Poll();
-    check(host.PrivatePairCode().empty()&&host.Snapshot().nativePeers==0,"shutdown rejects late callback and clears private code");runtime->Stop();
+    check(host.PrivatePairCode().empty()&&host.Snapshot().nativePeers==0&&host.WaitingForSharePeers().empty(),"shutdown rejects late callback and clears private code and waiting peers");runtime->Stop();
 }
 int main(){try{
     const std::string root=NEARCAST_UNIFIED_GST_ROOT;nearcast::media::gstreamer::RuntimeConfig config;

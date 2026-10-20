@@ -87,7 +87,20 @@ void pageBehavior(){
         {"bounds",{{"x",280},{"y",68},{"width",720},{"height",68}}},
         {"entries",nlohmann::json::array({{{"label","WebCast"},{"code","AB12"},{"status",""}},{{"label","AirPlay #1"},{"code","1234"},{"status",""}}})}
     };
+    check(script(L"document.querySelector('#waiting-share').hidden")==true,"idle room starts without pre-share guidance");
+    auto guideFrame=frame;guideFrame["rows"]=nlohmann::json::array();
+    guideFrame["waitingShare"]={{"count",1},{"compact",false},{"bounds",{{"x",16},{"y",148},{"width",1248},{"height",556}}}};
+    view->PostWebMessageAsJson(wide(guideFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==false;},"connected data-only peer shows the real waiting page");
+    check(script(L"document.querySelectorAll('#waiting-share svg').length")==2,"waiting page embeds both Launcher vector illustrations");
+    check(script(L"document.querySelector('#waiting-share h1').textContent")==u8"请在你的设备上选择要分享的内容","Launcher selection instruction is preserved");
+    check(script(L"document.querySelectorAll('.toolbar').length")==0,"guide alone exposes no fabricated route controls");
+    guideFrame["waitingShare"]["count"]=2;guideFrame["waitingShare"]["compact"]=true;guideFrame["rows"]=frame["rows"];
+    view->PostWebMessageAsJson(wide(guideFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#waiting-share').classList.contains('compact')")==true;},"pending second source uses compact guidance beside existing media");
+    check(script(L"document.querySelector('#waiting-share .waiting-label').textContent")==u8"等待投屏 · 2 台设备","multiple pending peers share one bounded guide");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==true;},"media/leave update clears waiting artwork");
     wait([&]{return script(L"document.querySelector('#window-toolbar').classList.contains('visible')")==true;},"real transparent title controls are revealed by host state");
     check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(0, 0, 0, 0)","top bar has no opaque background");
     script(L"(()=>{const b=document.querySelector('#window-minimize');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
@@ -135,16 +148,18 @@ void pageBehavior(){
     frame["rows"].push_back(previewRow);view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==4;},"two toolbars coexist in one real WebView");
     auto previewFrame=frame;
+    previewFrame["waitingShare"]={{"count",1},{"compact",true},{"bounds",{{"x",844},{"y",464},{"width",420},{"height",240}}}};
     for(auto& entry:previewFrame["pairing"]["entries"]){entry["code"]="";entry["status"]=u8"界面预览";}
     view->PostWebMessageAsJson(wide(previewFrame.dump()).c_str());
     wait([&]{return script(L"document.querySelectorAll('#pairing .code-value').length")==0;},"preview contains no pairing codes");
-    script(L"document.body.style.background='linear-gradient(90deg,#1d2c3d 49.8%,#14212f 50%)';(()=>{for(const [text,x] of [['Synthetic A',25],['Synthetic B',75]]){const n=document.createElement('div');n.textContent=text;Object.assign(n.style,{position:'absolute',left:x+'%',top:'50%',transform:'translate(-50%,-50%)',color:'#b9c9da',fontSize:'28px',pointerEvents:'none'});document.body.append(n)}const n=document.createElement('div');n.textContent='Synthetic UI preview - no live media or pairing codes';Object.assign(n.style,{position:'absolute',bottom:'16px',left:'50%',transform:'translateX(-50%)',color:'#9aacbf',fontSize:'14px'});document.body.append(n)})()");
+    script(L"document.body.style.background='linear-gradient(90deg,#1d2c3d 49.8%,#14212f 50%)';(()=>{for(const [text,x] of [['Synthetic A',25],['Synthetic B',75]]){const n=document.createElement('div');n.className='synthetic-source';n.textContent=text;Object.assign(n.style,{position:'absolute',left:x+'%',top:'50%',transform:'translate(-50%,-50%)',color:'#b9c9da',fontSize:'28px',pointerEvents:'none'});document.body.append(n)}const n=document.createElement('div');n.textContent='Synthetic UI preview - no live media or pairing codes';Object.assign(n.style,{position:'absolute',bottom:'16px',left:'50%',transform:'translateX(-50%)',color:'#9aacbf',fontSize:'14px'});document.body.append(n)})()");
     // Capture actual production HTML styling; the native video is intentionally
     // absent in this DOM fixture. The PNG is visual evidence, not hardware proof.
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);UpdateWindow(hwnd);
     BOOL webVisible=FALSE;controller->get_IsVisible(&webVisible);
     std::cout<<"preview parentVisible="<<IsWindowVisible(hwnd)<<" controllerVisible="<<webVisible<<std::endl;
     controller->put_IsVisible(TRUE);
+    auto capture=[&](const char* path){
     ComPtr<IStream> image;check(SUCCEEDED(CreateStreamOnHGlobal(nullptr,TRUE,&image)),"preview stream");
     bool captured=false;HRESULT captureResult=E_FAIL;
     const auto requestCapture=view->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,image.Get(),Callback<ICoreWebView2CapturePreviewCompletedHandler>(
@@ -153,7 +168,15 @@ void pageBehavior(){
     check(SUCCEEDED(requestCapture),"CapturePreview request accepted");
     wait([&]{return captured;},"real WebView preview");check(SUCCEEDED(captureResult),"preview capture succeeds");
     HGLOBAL data=nullptr;GetHGlobalFromStream(image.Get(),&data);STATSTG stat{};image->Stat(&stat,STATFLAG_NONAME);
-    auto* pixels=GlobalLock(data);std::ofstream preview("presentation-controls-preview.png",std::ios::binary);preview.write(static_cast<const char*>(pixels),static_cast<std::streamsize>(stat.cbSize.QuadPart));preview.close();GlobalUnlock(data);
+    auto* pixels=GlobalLock(data);std::ofstream preview(path,std::ios::binary);preview.write(static_cast<const char*>(pixels),static_cast<std::streamsize>(stat.cbSize.QuadPart));preview.close();GlobalUnlock(data);
+    };
+    capture("presentation-controls-preview.png");
+    auto waitingPreview=previewFrame;waitingPreview["rows"]=nlohmann::json::array();
+    waitingPreview["waitingShare"]={{"count",1},{"compact",false},{"bounds",{{"x",16},{"y",148},{"width",1248},{"height",556}}}};
+    view->PostWebMessageAsJson(wide(waitingPreview.dump()).c_str());
+    wait([&]{return script(L"!document.querySelector('#waiting-share').hidden&&!document.querySelector('#waiting-share').classList.contains('compact')")==true;},"full waiting preview ready without live codes");
+    script(L"document.querySelectorAll('.synthetic-source').forEach(n=>n.hidden=true)");
+    capture("webcast-waiting-preview.png");
     frame["rows"].erase(1);
     row["target"]["bindingGeneration"]="13";row["visible"]=false;frame["rows"][0]=row;
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
@@ -193,6 +216,14 @@ void backgroundHost(){
     check(!host.WindowState().visible&&!(GetWindowLongPtrW(parent,GWL_STYLE)&WS_CAPTION),"startup is hidden and borderless");
     ControlsFrame frame;frame.pairing={{"WebCast","DEMO",""}};host.Update(frame);
     SendMessageW(parent,WM_TIMER,1,0);check(!host.WindowState().visible,"an idle persistent code does not open the startup window");
+    frame.waitingShares={"webcast-peer-generation-1"};host.Update(frame);
+    wait([&]{return host.WindowState().visible;},"connected WebCast awaiting selection opens the background receiver before media");
+    SendMessageW(parent,WM_CLOSE,0,0);host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    check(!host.WindowState().visible,"same waiting peer cannot undo manual hide");
+    frame.waitingShares.push_back("webcast-peer-generation-2");host.Update(frame);
+    wait([&]{return host.WindowState().visible;},"a second pending peer is new activity");
+    frame.waitingShares.clear();host.Update(frame);
+    wait([&]{return !host.WindowState().visible;},"last pre-share disconnect returns to background without media");
     frame.incomingRequests={"pending-auth-1"};host.Update(frame);
     wait([&]{return host.WindowState().visible;},"an incoming password request is visible before media admission");
     nearcast::presentation::PresentationControlTarget a{{"A",1},0,1,1},b{{"B",1},1,1,1};
@@ -245,6 +276,11 @@ void embeddedHost(bool windowClose){
     const HWND chrome=GetWindow(overlay,GW_CHILD);
     check(chrome&&(GetWindowLongPtrW(chrome,GWL_STYLE)&WS_VISIBLE),"production host must explicitly make its WebView controller visible");
     const auto hasPoint=[&](int x,int y){HRGN r=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,r);const bool inside=PtInRegion(r,x,y);DeleteObject(r);return inside;};
+    waiting.waitingShares={"native-peer-1"};host.Update(waiting);
+    const auto guideHit=center(WebCastWaitingRect(false,waiting.pairing.size(),client.right,client.bottom,dpi));
+    wait([&]{return hasPoint(guideHit.x,guideHit.y);},"waiting artwork participates in the actual native WebView clip region");
+    waiting.waitingShares.clear();host.Update(waiting);
+    wait([&]{return !hasPoint(guideHit.x,guideHit.y);},"disconnect removes artwork from native clipping");
     wait([&]{return hasPoint(bannerHit.x,bannerHit.y);},"persistent code banner is included in the real native WebView clip region");
     host.Update(input);
     SendMessageW(parent,WM_TIMER,1,0); // Apply the queued frame before the synthetic click.

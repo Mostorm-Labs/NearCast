@@ -131,6 +131,7 @@ struct PresentationControlsHost::Impl {
         std::set<std::string> next;
         for(const auto& entry:latest.regions)next.insert(nlohmann::json::array({entry.target.session.id,std::to_string(entry.target.session.generation)}).dump());
         for(const auto& request:latest.incomingRequests)next.insert("auth:"+request);
+        for(const auto& peer:latest.waitingShares)next.insert("webcast-wait:"+peer);
         const bool incoming=std::any_of(next.begin(),next.end(),[&](const auto& key){return !activity.count(key);});
         const bool becameIdle=!activity.empty() && next.empty();activity=std::move(next);
         if(show && incoming){
@@ -175,6 +176,15 @@ struct PresentationControlsHost::Impl {
         }
         const auto banner=PairingBannerRect(entries.size(),client.right,client.bottom,dpi);
         message["pairing"]={{"entries",std::move(entries)},{"bounds",{{"x",banner.x/d},{"y",banner.y/d},{"width",banner.width/d},{"height",banner.height/d}}}};
+        const bool compact=!latest.regions.empty();
+        const auto waiting=WebCastWaitingRect(compact,latest.pairing.size(),client.right,client.bottom,dpi);
+        message["waitingShare"]={{"count",std::min<std::size_t>(17,latest.waitingShares.size())},{"compact",compact},
+            {"bounds",{{"x",waiting.x/d},{"y",waiting.y/d},{"width",waiting.width/d},{"height",waiting.height/d}}}};
+        if(!latest.waitingShares.empty()&&waiting.width>0&&waiting.height>0){
+            HRGN rect=CreateRectRgn(static_cast<int>(std::floor(waiting.x)),static_cast<int>(std::floor(waiting.y)),
+                static_cast<int>(std::ceil(waiting.x+waiting.width)),static_cast<int>(std::ceil(waiting.y+waiting.height)));
+            CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
+        }
         if(banner.width>0&&banner.height>0){
             HRGN rect=CreateRoundRectRgn(static_cast<int>(std::floor(banner.x)),static_cast<int>(std::floor(banner.y)),
                 static_cast<int>(std::ceil(banner.x+banner.width)),static_cast<int>(std::ceil(banner.y+banner.height)),static_cast<int>(24*d),static_cast<int>(24*d));

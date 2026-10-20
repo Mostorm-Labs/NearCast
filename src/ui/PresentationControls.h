@@ -21,9 +21,13 @@ struct ControlsFrame {
     // Stable request identities only, never passwords. Pending authentication
     // must be visible before media admission can complete.
     std::vector<std::string> incomingRequests;
+    // Exact WebCast peer/generation identities, never credentials. These are
+    // waiting UI activity, not media slots or admitted/presented sessions.
+    std::vector<std::string> waitingShares;
 };
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
+ControlRect WebCastWaitingRect(bool hasMedia,std::size_t pairingCount,double width,double height,unsigned dpi);
 enum class PresentationWindowAction { Minimize, ToggleMaximize, Hide, Drag };
 std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& message);
 struct ControlsRow {

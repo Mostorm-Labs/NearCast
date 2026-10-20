@@ -149,4 +149,12 @@ void WebCastUnifiedHost::Stop(){
 WebCastHostSnapshot WebCastUnifiedHost::Snapshot()const{auto& s=*impl_;auto out=s.counters;out.signaling=s.signaling.Snapshot();out.provider=s.provider.Snapshot();out.nativePeers=s.peers.size();out.reaping=s.reaping;
     for(const auto& peer:s.peers){auto p=peer.second->Snapshot();out.nativeDropped+=p.dropped;out.nativeRejected+=p.rejected;}return out;}
 std::string WebCastUnifiedHost::PrivatePairCode()const{return impl_->signaling.PrivatePairCode();}
+std::vector<PeerKey> WebCastUnifiedHost::WaitingForSharePeers()const {
+    std::vector<PeerKey> waiting;
+    for(const auto& peer:impl_->peers){
+        const auto state=peer.second->Snapshot();
+        if(state.channelOpen && !state.videoBuffers)waiting.push_back({peer.first.first,peer.first.second});
+    }
+    return waiting;
+}
 }

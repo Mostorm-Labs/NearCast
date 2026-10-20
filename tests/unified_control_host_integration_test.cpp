@@ -71,6 +71,8 @@ Json TargetFor(const Json& snapshot,const char* protocol) {
 }
 void Run() {
     const auto data=std::filesystem::temp_directory_path()/("nearcast-control-host-"+control::NewControlUuid());
+    std::filesystem::create_directories(data);const auto registry=(data/"registry.bin").wstring();
+    require(SetEnvironmentVariableW(L"GST_REGISTRY_1_0",registry.c_str()) && SetEnvironmentVariableW(L"GST_REGISTRY",registry.c_str()),"isolated GStreamer registry");
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
     options.controls=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"settings.json";
     options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"capacity",4}};

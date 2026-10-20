@@ -380,7 +380,9 @@ struct UnifiedControlService::Impl {
                     persistError="SETTINGS_PERSIST_FAILED";details["persistenceStatus"]="failed";PublishSettings(before);
                     Terminal(record,"failed",saved->status==SettingsSaveStatus::Busy?Status::busy():Status::internal_error(),persistError);return;
                 }
-                stored=saved->observation;persistError.clear();
+                const bool sameSaved=saved->status==SettingsSaveStatus::Unchanged && stored.state=="saved" &&
+                    stored.identity==saved->observation.identity;
+                stored=saved->observation;if(sameSaved)stored.state="saved";persistError.clear();
                 details["persistenceStatus"]=saved->status==SettingsSaveStatus::Stored?"stored":"unchanged";
             }
             auto& details=record.operation["settingsResult"];
@@ -393,6 +395,9 @@ struct UnifiedControlService::Impl {
                     command.at("persist").get<bool>()?"SETTINGS_SAVED":"SETTINGS_ACCEPTED");return;
             }
             if(applied.contains(field) && applied.at(field)==value) {
+                issues.erase(std::remove_if(issues.begin(),issues.end(),[&](const auto& issue){
+                    return issue.at("field")==field && issue.at("kind")=="liveApplyFailed";
+                }),issues.end());
                 details["applicationStatus"]="unchanged";PublishSettings(before);
                 Terminal(record,"applied",Status::success(),command.at("persist").get<bool>()?"SETTINGS_SAVED":"SETTINGS_ACCEPTED");return;
             }

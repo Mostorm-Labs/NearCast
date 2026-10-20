@@ -56,6 +56,7 @@ struct Fixture {
     std::shared_ptr<MemoryStore> store=std::make_shared<MemoryStore>();
     std::unique_ptr<UnifiedControlService> service;
     unsigned mutations=0,liveCalls=0;bool liveFail=false;
+    std::function<std::optional<UnifiedOwnerResult>(const Json&)> mutationOverride;
     std::mutex liveMutex;std::condition_variable liveChanged;bool blockLive=false,liveEntered=false;
     std::chrono::steady_clock::time_point now=std::chrono::steady_clock::now();
     explicit Fixture(std::function<void(UnifiedControlOptions&)> configure={}) {
@@ -66,6 +67,7 @@ struct Fixture {
         owner.publish=[this](auto batch){for(auto& event:batch)events.push_back(std::move(event));return true;};
         owner.mutatePresentation=[this](const Json& target,bool stop,bool enabled) {
             ++mutations;
+            if(mutationOverride)if(auto result=mutationOverride(target))return *result;
             auto& slots=state["presentation"]["slots"];
             auto slot=std::find_if(slots.begin(),slots.end(),[&](const auto& value){return value.value("target",Json())==target;});
             if(slot==slots.end())return UnifiedOwnerResult{false,false,Status::invalid_state(),"STALE_TARGET","notApplicable"};
@@ -200,6 +202,13 @@ void Files() {
     SetFileAttributesW(readonlyPath.c_str(),FILE_ATTRIBUTE_NORMAL);
     {std::ofstream file(root/"newer.json");file<<"{\"settingsSchemaVersion\":1.0,\"storeRevision\":\"0\",\"overrides\":{}}";}
     Require(OpenPresentationSettingsStore(root/"newer.json")->Read().state=="invalid","strict file schema version type");
+    auto durable=OpenPresentationSettingsStore(root/"no-op.json");Fixture actualFile([&](auto& options){options.store=durable;options.initialStore=durable->Read();});
+    auto p=actualFile.Settings("capacity",4,true);actualFile.service->Call("cast.setPresentationSettings",p);actualFile.Wait(p);
+    const auto beforeNoop=actualFile.Snapshot()["presentationSettings"];
+    p=actualFile.Settings("capacity",4,true);actualFile.service->Call("cast.setPresentationSettings",p);const auto unchanged=actualFile.Wait(p);
+    const auto afterNoop=actualFile.Snapshot()["presentationSettings"];
+    Require(unchanged["settingsResult"]["persistenceStatus"]=="unchanged" && afterNoop["storageState"]=="saved" && beforeNoop["settingsRevision"]==afterNoop["settingsRevision"] &&
+        beforeNoop["storeRevision"]==afterNoop["storeRevision"],"PS07 real unchanged store observation does not fabricate a settings revision");
     std::cout<<"Isolated settings evidence: "<<root.string()<<'\n';
 }
 void EncodingAndPrivacy() {
@@ -335,6 +344,20 @@ void ConcurrentCommitBoundary() {
     Require(f.Wait(p).at("state")=="applied" && f.Snapshot()["presentationSettings"]["unappliedFields"].empty(),"PS11 later applied policy commit is coherent");
     std::cout<<"PS10 concurrent host commit boundary passed\n";
 }
+void FailureObservations() {
+    Fixture owner;auto stop=owner.Params();stop["target"]=Target("a",0);
+    owner.mutationOverride=[](const Json&)->std::optional<UnifiedOwnerResult>{return UnifiedOwnerResult{};};
+    Require(owner.service->Call("cast.stopPresentation",stop).status.ok(),"C08 unavailable owner command admitted");
+    auto failed=owner.Wait(stop);Require(failed["state"]=="rejected" && !failed.contains("appliedRevision") && owner.Snapshot()["sessions"].size()==2,"C08 no mutation on unavailable owner");
+    owner.mutationOverride=[&](const Json&)->std::optional<UnifiedOwnerResult>{owner.state["audioPolicy"]["enabledSessions"]=Json::array();owner.state["audioPolicy"]["effectiveAudioSessions"]=Json::array();return UnifiedOwnerResult{false,true,Status::internal_error(),"PARTIAL_EXECUTION","failed"};};
+    stop=owner.Params();stop["target"]=Target("a",0);Require(owner.service->Call("cast.stopPresentation",stop).status.ok(),"C08 partial execution admitted");failed=owner.Wait(stop);
+    Require(failed["state"]=="failed" && failed.contains("appliedRevision") && failed["ownerCleanup"]=="failed" && owner.Snapshot()["sessions"].size()==2,"C08 truthful partial commit, no fictitious rollback or other-session stop");
+    owner.service->Poll();Require(owner.service->Call("cast.getControlOperation",Fixture::KnownQuery(stop)).body==failed,"partial terminal immutable after later observations");
+    Fixture live;live.liveFail=true;auto p=live.Settings("layoutMode","auto-fit-content");live.service->Call("cast.setPresentationSettings",p);Require(live.Wait(p)["state"]=="failed","live apply failure fixture");
+    const auto calls=live.liveCalls;p=live.Settings("layoutMode","fixed-ratio");live.service->Call("cast.setPresentationSettings",p);Require(live.Wait(p)["state"]=="applied","return desired to confirmed policy");
+    const auto state=live.Snapshot()["presentationSettings"];
+    Require(live.liveCalls==calls && state["applicationIssues"].empty() && state["unappliedFields"].empty(),"PS03 returning to confirmed policy clears resolved failure without an inverse setter");
 }
-int main(){try{P0();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();std::cout<<"Unified control service and real store tests passed\n";return 0;}
+}
+int main(){try{P0();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();std::cout<<"Unified control service and real store tests passed\n";return 0;}
 catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

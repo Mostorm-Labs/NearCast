@@ -10,6 +10,7 @@ namespace nearcast::presentation {
 
 enum class AudioPolicy {
     SingleFocus,
+    MixPresented,
 };
 
 struct AudioSessionState {

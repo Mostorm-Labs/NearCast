@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <future>
 #include <iostream>
@@ -52,6 +53,32 @@ GstElement* layoutMixer = nullptr;
 bool layoutSetupEnabled = false;
 bool layoutSourceCaptureEnabled = false;
 std::vector<GstElement*> layoutSources;
+std::mutex audioCaptureMutex;
+bool audioCaptureEnabled=false;
+GstElement* capturedAudioMixer=nullptr;
+double capturedAudioPeak=0;
+void captureMixedAudio(GstTracer*,guint64,GstPad* pad,GstBuffer* buffer) {
+    std::lock_guard<std::mutex> lock(audioCaptureMutex);
+    if(!audioCaptureEnabled)return;
+    GstElement* parent=gst_pad_get_parent_element(pad);
+    const bool match=parent&&parent==capturedAudioMixer;
+    if(parent)gst_object_unref(parent);
+    if(!match)return;
+    GstCaps* caps=gst_pad_get_current_caps(pad);
+    const auto* structure=caps?gst_caps_get_structure(caps,0):nullptr;
+    const auto* format=structure?gst_structure_get_string(structure,"format"):nullptr;
+    if(format&&std::string(format)=="F32LE") {
+        GstMapInfo mapped{};
+        if(gst_buffer_map(buffer,&mapped,GST_MAP_READ)) {
+            for(std::size_t i=0;i+sizeof(float)<=mapped.size;i+=sizeof(float)) {
+                float value;std::memcpy(&value,mapped.data+i,sizeof(value));
+                capturedAudioPeak=std::max(capturedAudioPeak,static_cast<double>(std::abs(value)));
+            }
+            gst_buffer_unmap(buffer,&mapped);
+        }
+    }
+    if(caps)gst_caps_unref(caps);
+}
 struct LayoutTracer { GstTracer parent; };
 struct LayoutTracerClass { GstTracerClass parent; };
 G_DEFINE_TYPE(LayoutTracer, layout_tracer, GST_TYPE_TRACER)
@@ -135,6 +162,14 @@ LayoutFrame readLayoutFrame()
 void layout_tracer_class_init(LayoutTracerClass*) {}
 void captureLayoutMixer(GstTracer*, guint64, GstElement* element)
 {
+    {
+        std::lock_guard<std::mutex> lock(audioCaptureMutex);
+        auto* factory=gst_element_get_factory(element);
+        if(audioCaptureEnabled&&factory&&std::string(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)))=="audiomixer") {
+            if(capturedAudioMixer)gst_object_unref(capturedAudioMixer);
+            capturedAudioMixer=GST_ELEMENT(gst_object_ref(element));
+        }
+    }
     std::lock_guard<std::mutex> lock(layoutCaptureMutex);
     if (!layoutSetupEnabled && !layoutSourceCaptureEnabled) return;
     GstElementFactory* factory = gst_element_get_factory(element);
@@ -150,7 +185,22 @@ void captureLayoutMixer(GstTracer*, guint64, GstElement* element)
 void layout_tracer_init(LayoutTracer* tracer)
 {
     gst_tracing_register_hook(GST_TRACER(tracer), "pad-push-pre", G_CALLBACK(captureLayoutFrame));
+    gst_tracing_register_hook(GST_TRACER(tracer), "pad-push-pre", G_CALLBACK(captureMixedAudio));
     gst_tracing_register_hook(GST_TRACER(tracer), "element-new", G_CALLBACK(captureLayoutMixer));
+}
+
+void clearLayoutCapture()
+{
+    std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+    layoutCaptureEnabled = false;
+    for (auto* source : layoutSources) gst_object_unref(source);
+    layoutSources.clear();
+    if (layoutMixer) gst_object_unref(layoutMixer);
+    layoutMixer = nullptr;
+    if (layoutBuffer) gst_buffer_unref(layoutBuffer);
+    if (layoutCaps) gst_caps_unref(layoutCaps);
+    layoutBuffer = nullptr;
+    layoutCaps = nullptr;
 }
 #endif
 
@@ -221,6 +271,125 @@ IngressSample audioSample(const PresentationClockTarget& target)
     sample.target = target;
     sample.payload.resize(480U * 2U * sizeof(float), 0);
     return sample;
+}
+
+void verifyMixedAudioGain() {
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    {std::lock_guard<std::mutex> lock(audioCaptureMutex);audioCaptureEnabled=true;capturedAudioPeak=0;}
+    PresentationClockDomainWinGst clock;require(clock.Start(),"mix gain clock starts");
+    AudioPresentationPipeline pipeline;AudioPipelineConfig config;config.outputMode=PresentationOutputMode::SyntheticTest;
+    require(pipeline.Start(clock,config),"real synthetic-output audio mixer starts");
+    auto a=pipeline.PrepareSyntheticBranch({"mix-a",1},1,1).get();
+    auto b=pipeline.PrepareSyntheticBranch({"mix-b",1},1,2).get();
+    require(a.handle&&b.handle&&pipeline.Prime(*a.handle).get()&&pipeline.Prime(*b.handle).get(),"two PCM branches prime");
+    const auto target=targetAt(clock.Snapshot(),300'000'000ULL,10'000'000ULL);
+    pipeline.Submit(*a.handle,audioSample(target));pipeline.Submit(*b.handle,audioSample(target));
+    require(waitUntil([&]{return pipeline.Branch(*a.handle)->state==BranchLifecycleState::Ready&&pipeline.Branch(*b.handle)->state==BranchLifecycleState::Ready;}),"both mixer branches become ready");
+    require(pipeline.ApplyParticipation({{*a.handle,true},{*b.handle,true}}).get(),"enable both inputs");
+    const auto gains=[&] {
+        std::vector<double> result;
+        std::lock_guard<std::mutex> lock(audioCaptureMutex);
+        if(!capturedAudioMixer)return result;
+        auto* iterator=gst_element_iterate_sink_pads(capturedAudioMixer);GValue item=G_VALUE_INIT;
+        while(gst_iterator_next(iterator,&item)==GST_ITERATOR_OK) {
+            double value=0;g_object_get(g_value_get_object(&item),"volume",&value,nullptr);result.push_back(value);g_value_reset(&item);
+        }
+        g_value_unset(&item);gst_iterator_free(iterator);std::sort(result.begin(),result.end());return result;
+    };
+    require(gains()==std::vector<double>({0.5,0.5}),"mix gain must be 1/N on real mixer pads, not two full-scale inputs");
+    require(!pipeline.ApplyParticipation({{*a.handle,false},{*a.handle,true}}).get()&&gains()==std::vector<double>({0.5,0.5}),"duplicate command is rejected before any gain mutation");
+    auto stale=*b.handle;++stale.branchGeneration;
+    require(!pipeline.ApplyParticipation({{*a.handle,false},{stale,false}}).get()&&gains()==std::vector<double>({0.5,0.5}),"stale command batch cannot partially mute a valid peer");
+    require(pipeline.ApplyParticipation({{*b.handle,false}}).get()&&gains()==std::vector<double>({0.0,1.0}),"partial participation retains and renormalizes untouched active input");
+    require(pipeline.ApplyParticipation({{*b.handle,true}}).get()&&gains()==std::vector<double>({0.5,0.5}),"reenabling peer safely restores headroom");
+    const auto sampleClock=clock.Snapshot();
+    for(unsigned i=0;i<20;++i) {
+        auto sample=audioSample(targetAt(sampleClock,400'000'000ULL+i*10'000'000ULL,10'000'000ULL));
+        const float value=0.8F;
+        for(std::size_t j=0;j<sample.payload.size();j+=sizeof(value))std::memcpy(sample.payload.data()+j,&value,sizeof(value));
+        pipeline.Submit(*a.handle,sample);pipeline.Submit(*b.handle,std::move(sample));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    require(waitUntil([&]{std::lock_guard<std::mutex> lock(audioCaptureMutex);return capturedAudioPeak>0.79;}),"mixed output contains real nonzero PCM");
+    {std::lock_guard<std::mutex> lock(audioCaptureMutex);require(capturedAudioPeak<0.81,"coherent normalized mix must not double amplitude");}
+    const auto rebuilt=pipeline.Rebuild().get();
+    require(rebuilt.rebuilt&&gains()==std::vector<double>({0.5,0.5}),"shared rebuild preserves bounded gains");
+    pipeline.Stop();clock.Stop();
+    {std::lock_guard<std::mutex> lock(audioCaptureMutex);audioCaptureEnabled=false;if(capturedAudioMixer)gst_object_unref(capturedAudioMixer);capturedAudioMixer=nullptr;}
+#endif
+}
+
+void verifyRuntimeAudioPolicies() {
+    using namespace nearcast::presentation;
+    HidConcurrentPresentationRuntime runtime;HidUnifiedPresentationOptions options;
+    options.outputMode=PresentationOutputMode::SyntheticTest;options.enableVideo=false;options.presentationCapacity=4;
+    require(runtime.Start(options),"policy runtime starts without another audio output owner");
+    const ReceiverFence fence{1,1,1};
+    auto a=runtime.OpenReceiverSession({"hid","axent","policy-a",1,"endpoint-a"},fence);
+    auto b=runtime.OpenReceiverSession({"airplay","uxplay","policy-b",1,"endpoint-b"},fence);
+    require(a&&b,"independent protocol-neutral policy sessions open");
+    std::uint32_t sequence=0;
+    const auto feed=[&](const SessionKey& key) {
+        nearcast::media::EncodedMediaChunk pcm;pcm.key={key.id,2,1};pcm.seqId=++sequence;
+        pcm.recoveredTimestampValid=true;pcm.recoveredTimestampNs=1'000'000'000'000'000'000ULL+std::uint64_t(sequence)*10'000'000;
+        pcm.data.resize(480*2*2);
+        require(runtime.Submit(key,fence,nearcast::media::EncodedMediaKind::Audio,pcm)==HidUnifiedRouteStatus::Routed,"real PCM routes through session policy runtime");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    };
+    const auto open=[&](const SessionKey& key) {
+        nearcast::media::EncodedMediaDescriptor pcm;pcm.key={key.id,2,1};pcm.kind=nearcast::media::EncodedMediaKind::Audio;
+        pcm.codec="pcm";pcm.transportFormat="s16le";pcm.sampleRate=48000;pcm.channels=2;
+        pcm.timingBasis=nearcast::media::MediaTimingBasis::RecoveredLocalNtp;
+        require(runtime.OpenStream(key,fence,pcm),"policy PCM stream opens");
+    };
+    open(*a);
+    require(waitUntil([&]{feed(*a);return runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*a};}),"first automatic source sounds");
+    open(*b);
+    require(waitUntil([&]{feed(*a);feed(*b);return runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*b};}),"second actual presentation takes automatic exclusive sound");
+    const auto identity=runtime.Snapshot();
+    const auto uiTarget=[&](const SessionKey& session){
+        const auto snap=runtime.Snapshot();
+        const auto slot=std::find_if(snap.slots.begin(),snap.slots.end(),[&](const auto& s){return s.occupant==session;});
+        require(slot!=snap.slots.end(),"UI target requires a currently presented slot");
+        return PresentationControlTarget{session,slot->slotId,slot->bindingGeneration,snap.lifecycleGeneration};
+    };
+    const auto originalA=uiTarget(*a);
+    require(runtime.SetAudioControlMode(AudioControlMode::Manual)&&runtime.Snapshot().audibleSessions.empty(),"manual mode atomically disables existing sound");
+    require(runtime.SetAudioEnabled(*a,true)&&runtime.SetAudioEnabled(*b,true)&&runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*b},"manual exclusive enable replaces peer");
+    require(runtime.SetAudioMixMode(AudioMixMode::Mix)&&runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*b},"live mix change does not resurrect A");
+    require(runtime.SetAudioEnabled(*a,true)&&runtime.Snapshot().audibleSessions.size()==2,"manual mixed selection reaches actual graph");
+    require(runtime.SessionSnapshot(*a)->audioBranch->audioGain==0.5&&runtime.SessionSnapshot(*b)->audioBranch->audioGain==0.5,"runtime applies normalized two-input gains");
+    runtime.PollPresentation();
+    require(runtime.SetAudioControlMode(AudioControlMode::Manual)&&runtime.Snapshot().audibleSessions.size()==2,"same manual mode preserves chosen audio");
+    require(!runtime.SetAudioEnabled({a->id,a->generation+1},true),"stale UI generation cannot affect a current branch");
+    auto invalid=originalA;++invalid.bindingGeneration;
+    require(!runtime.ApplyPresentationControl(invalid,PresentationControlAction::StopCasting),"stale slot binding cannot disconnect current peer");
+    invalid=originalA;++invalid.lifecycleGeneration;
+    require(!runtime.ApplyPresentationControl(invalid,PresentationControlAction::SetAudioEnabled,false),"stale runtime epoch cannot mute current output");
+    require(runtime.ApplyPresentationControl(originalA,PresentationControlAction::SetAudioEnabled,false)&&runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*b},"fenced UI mute changes exactly A");
+    require(runtime.ApplyPresentationControl(originalA,PresentationControlAction::SetAudioEnabled,true),"fenced UI enable restores A through mix policy");
+    require(runtime.QuiesceReceiverSession(*a,fence)&&runtime.Snapshot().enabledAudioSessions==std::vector<SessionKey>{*b},"explicit withdrawal synchronously clears its audio intent");
+    open(*a);
+    require(waitUntil([&]{feed(*a);feed(*b);return runtime.Snapshot().presentedSessions.size()==2;}),"same session may present again without reconnecting peer");
+    require(runtime.Snapshot().enabledAudioSessions==std::vector<SessionKey>{*b},"manual re-presentation with same session identity starts disabled");
+    require(!runtime.ApplyPresentationControl(originalA,PresentationControlAction::SetAudioEnabled,true),"old visual binding cannot control same-session re-presentation");
+    require(runtime.SetAudioEnabled(*a,true),"explicitly enable re-presented source");
+    const auto policyIdentity=runtime.Snapshot();
+    require(runtime.SetAudioEnabled(*a,false)&&runtime.SetAudioEnabled(*b,false),"manual can mute every presented source");
+    for(int i=0;i<4;++i){feed(*a);feed(*b);runtime.PollPresentation();}
+    require(runtime.Snapshot().audibleSessions.empty(),"live PCM and polls do not undo explicit mutes");
+    require(runtime.SetAudioControlMode(AudioControlMode::Automatic)&&runtime.Snapshot().audibleSessions.size()==2,"automatic mix selects both current presentations");
+    const auto after=runtime.Snapshot();
+    require(after.slots==policyIdentity.slots&&after.audioPipeline.pipelineId==identity.audioPipeline.pipelineId&&
+        after.audioPipeline.pipelineEpoch==identity.audioPipeline.pipelineEpoch&&after.audioPipeline.baseTimeNs==identity.audioPipeline.baseTimeNs&&
+        after.audioPipeline.presentationClockEpoch==identity.audioPipeline.presentationClockEpoch,"policy changes preserve graph, clock and slot identity");
+    require(runtime.ApplyPresentationControl(uiTarget(*b),PresentationControlAction::StopCasting),"UI Stop retires exactly B");runtime.PollPresentation();
+    const auto stopped=runtime.TakeRetentionRequests();
+    require(stopped.size()==1&&stopped.front().session==*b&&stopped.front().action==RetentionAction::Disconnect,"UI Stop queues one exact protocol disconnect");
+    require(runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*a}&&runtime.SessionSnapshot(*a)->audioBranch->audioGain==1.0,"remaining mixed source regains unity gain");
+    require(!runtime.SetAudioEnabled(*b,true),"closed session cannot be reenabled");
+    require(runtime.Snapshot().audioPipeline.pipelineEpoch==identity.audioPipeline.pipelineEpoch,"per-view Stop preserves shared pipeline");
+    runtime.Stop();require(!runtime.SetAudioControlMode(AudioControlMode::Manual)&&!runtime.SetAudioEnabled(*a,true),"stopped runtime rejects controls");
 }
 
 bool hasLifecycleEvent(const std::vector<ExecutionEvent>& events, MediaKind kind,
@@ -465,7 +634,7 @@ void verifySingleViewCanvas()
 #endif
 }
 
-void verifyFixedTwoViewLayout()
+void verifyFixedTwoViewLayout(bool adaptive = false)
 {
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
     {
@@ -476,7 +645,9 @@ void verifyFixedTwoViewLayout()
     HidConcurrentPresentationRuntime runtime;
     HidUnifiedPresentationOptions options;
     options.outputMode = PresentationOutputMode::SyntheticTest;
-    options.enableAudio = false;
+    options.layoutMode = adaptive ? nearcast::presentation::LayoutMode::AutoFitContent
+                                 : nearcast::presentation::LayoutMode::FixedRatio;
+    options.enableAudio = adaptive;
     options.presentationCapacity = 2;
     options.presentationSurfaceWidth = 1000;
     options.presentationSurfaceHeight = 600;
@@ -519,10 +690,26 @@ void verifyFixedTwoViewLayout()
     };
     setAspect(0, 16, 9);
     setAspect(1, 9, 16);
+    nearcast::media::EncodedMediaDescriptor sound;
+    if (adaptive) {
+        // Real PCM branch, not an encoded mock or an audio-only counter on video.
+        sound.key={a->id,2,1}; sound.kind=nearcast::media::EncodedMediaKind::Audio;
+        sound.codec="pcm";sound.transportFormat="s16le";sound.sampleRate=48000;sound.channels=2;
+        sound.timingBasis=nearcast::media::MediaTimingBasis::RecoveredLocalNtp;
+        require(runtime.OpenStream(*a,fence,sound),"adaptive fixture must prepare real PCM audio");
+    }
     std::uint32_t sequence = 0;
     bool feedA = true, feedB = true;
     const auto feed = [&] {
         ++sequence;
+        if (adaptive && feedA) {
+            nearcast::media::EncodedMediaChunk pcm;pcm.key=sound.key;pcm.seqId=sequence;
+            pcm.recoveredTimestampValid=true;
+            pcm.recoveredTimestampNs=1'000'000'000'000'000'000ULL+std::uint64_t(sequence)*33'333'333;
+            pcm.data.resize(1600*2*2); // 1600 stereo S16 samples = 1/30 second at 48kHz.
+            require(runtime.Submit(*a,fence,nearcast::media::EncodedMediaKind::Audio,pcm)==HidUnifiedRouteStatus::Routed,
+                    "real PCM must continue routing during video layout animation");
+        }
         for (const auto& source : {std::make_pair(*a, da), std::make_pair(*b, db)}) {
             if ((source.first == *a && !feedA) || (source.first == *b && !feedB)) continue;
             nearcast::media::EncodedMediaChunk frame;
@@ -561,6 +748,86 @@ void verifyFixedTwoViewLayout()
         const auto start = std::chrono::steady_clock::now();
         while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1200)) feed();
     };
+    if (adaptive) {
+        require(waitUntil([&] {
+            feed();runtime.SetAudioFocus(*a);const auto s=runtime.Snapshot();
+            return s.slotGeometry.size()==2 && std::abs(s.slotGeometry[0].width-662.5)<0.01 &&
+                s.audibleSessions==std::vector<SessionKey>{*a};
+        }),"Auto Fit Content must use decoded PAR and preserve active audio instead of fixed equal halves");
+        require(waitUntil([&] {
+            feed();const auto pixels=readLayoutFrame();
+            return pixels.width==1000 && pixels.height==600 && std::abs(pixels.left)<=2 &&
+                std::abs(pixels.right-662)<=2 && std::abs(pixels.top-114)<=3 &&
+                std::abs(pixels.bottom-485)<=3;
+        }),"adaptive geometry must reach actual compositor pixels, contain and center landscape content");
+        const auto beforeMode=runtime.Snapshot();
+        require(runtime.SetAudioControlMode(nearcast::presentation::AudioControlMode::Manual)&&runtime.Snapshot().audibleSessions.empty()&&
+            runtime.SetAudioMixMode(nearcast::presentation::AudioMixMode::Mix)&&runtime.SetAudioEnabled(*a,true),"live audio controls apply alongside adaptive video");
+        require(runtime.Snapshot().videoPipeline.pipelineEpoch==beforeMode.videoPipeline.pipelineEpoch&&
+            runtime.Snapshot().videoPipeline.baseTimeNs==beforeMode.videoPipeline.baseTimeNs&&runtime.Snapshot().slots==beforeMode.slots,"audio-only policy mutation must not disturb video geometry/clock/slots");
+        require(runtime.SetLayoutMode(nearcast::presentation::LayoutMode::FixedRatio) && waitUntil([&] {
+            feed();const auto s=runtime.Snapshot();
+            return s.layoutMode==nearcast::presentation::LayoutMode::FixedRatio && s.slotGeometry==equalHalves;
+        }),"live mode selection must restore Fixed Ratio without restarting the receiver");
+        require(!runtime.SetLayoutMode(static_cast<nearcast::presentation::LayoutMode>(99)),
+                "unknown live layout category must be rejected without changing current mode");
+        require(runtime.SetLayoutMode(nearcast::presentation::LayoutMode::AutoFitContent) && waitUntil([&] {
+            feed();const auto s=runtime.Snapshot();
+            return s.layoutMode==nearcast::presentation::LayoutMode::AutoFitContent &&
+                !s.layoutSettling && s.slotGeometry.size()==2 && std::abs(s.slotGeometry[0].width-662.5)<0.01;
+        }),"live selector must resume content fitting and settle its animation");
+        require(runtime.Snapshot().audioFocus==beforeMode.audioFocus &&
+                runtime.Snapshot().slots==beforeMode.slots &&
+                runtime.Snapshot().videoPipeline.pipelineEpoch==beforeMode.videoPipeline.pipelineEpoch,
+                "mode selection may not reset graph ownership, slots or audio focus");
+        const auto identity=runtime.Snapshot();
+        const auto beforeA=runtime.SessionSnapshot(*a);const auto beforeB=runtime.SessionSnapshot(*b);
+        setAspect(1,3,4);
+        bool intermediate=false;
+        require(waitUntil([&] {
+            feed();const auto s=runtime.Snapshot();
+            if(s.slotGeometry.size()!=2) return false;
+            const auto w=s.slotGeometry[0].width;
+            intermediate=intermediate || (w>551 && w<661);
+            return std::abs(w-550)<0.01;
+        }),"stable wider portrait must converge to its actual full-height width");
+        require(intermediate,"real control lane must publish intermediate animation frames, not one jump");
+        require(waitUntil([&] {
+            feed();const auto pixels=readLayoutFrame();
+            return std::abs(pixels.left)<=2 && std::abs(pixels.right-549)<=2 &&
+                std::abs(pixels.top-145)<=3 && std::abs(pixels.bottom-454)<=3;
+        }),"animated resizing must update real pixels without cropping or stretching the unchanged peer");
+        const auto after=runtime.Snapshot();
+        const auto afterA=runtime.SessionSnapshot(*a);const auto afterB=runtime.SessionSnapshot(*b);
+        require(after.slots==identity.slots && after.audioFocus==identity.audioFocus &&
+                after.audibleSessions==identity.audibleSessions &&
+                after.videoPipeline.pipelineEpoch==identity.videoPipeline.pipelineEpoch &&
+                after.videoPipeline.baseTimeNs==identity.videoPipeline.baseTimeNs &&
+                after.audioPipeline.pipelineEpoch==identity.audioPipeline.pipelineEpoch &&
+                after.audioPipeline.baseTimeNs==identity.audioPipeline.baseTimeNs &&
+                afterA->videoBranchHandle==beforeA->videoBranchHandle &&
+                afterB->videoBranchHandle==beforeB->videoBranchHandle &&
+                afterA->audioBranchHandle==beforeA->audioBranchHandle,
+                "layout animation must preserve slots, branch handles, both graph timelines and audio focus");
+        require(runtime.CloseStream(*a,fence,nearcast::media::EncodedMediaKind::Video,da.key),
+                "adaptive fixture A may leave without disconnecting B");feedA=false;
+        bool expandedIntermediate=false;
+        require(waitUntil([&] {
+            feed();const auto s=runtime.Snapshot();
+            if(s.slotGeometry.size()!=1) return false;
+            expandedIntermediate=expandedIntermediate || (s.slotGeometry[0].x>1 && s.slotGeometry[0].x<549);
+            return s.slotGeometry==std::vector<nearcast::presentation::SlotGeometry>{{1,0,0,1000,600}};
+        }),"remaining portrait must expand to full canvas on its existing slot");
+        require(expandedIntermediate,"two-to-one expansion must also be smooth");
+        require(runtime.Snapshot().videoPipeline.pipelineEpoch==identity.videoPipeline.pipelineEpoch,
+                "survivor expansion may not rebuild shared video");
+        runtime.Stop();
+        require(!runtime.SetLayoutMode(nearcast::presentation::LayoutMode::FixedRatio),
+                "a stopped runtime may not accept stale layout control");
+        clearLayoutCapture();
+        std::cout<<"Auto Fit Content real geometry, pixels, live selection, survivor animation and audio isolation passed\n";
+        return;
+    }
     feedStableCategory(); // Exceeds the retired orientation debounce, not just its initial fallback.
     require(runtime.Snapshot().slotGeometry == equalHalves,
             "stable landscape plus portrait must retain fixed equal halves");
@@ -1348,15 +1615,20 @@ void verifyExecutionFoundation()
                 "W2 media must route independently into its session branches");
     };
     submitTwoView(*twoA, tracksA.first, tracksA.second, 0x20);
+    require(waitUntil([&]() {
+                const auto state=twoView.Snapshot();
+                return state.presentedSessions==std::vector<SessionKey>{*twoA} &&
+                    state.audibleSessions==std::vector<SessionKey>{*twoA};
+            }),"commit A before admitting video-only B so latest-admission expectations are deterministic");
     // Video and audio readiness are independent: deliberately let B's video
     // arrive first instead of relying on the scheduler to expose this order.
     submitTwoView(*twoB, tracksB.first, tracksB.second, 0x60, false);
     require(waitUntil([&]() {
                 const auto snapshot = twoView.Snapshot();
                 return snapshot.presentedSessions.size() == 2 &&
-                    snapshot.audibleSessions.size() == 1;
+                    snapshot.audioFocus == twoB && snapshot.audibleSessions.empty();
             }),
-            "A and B must be simultaneously visible with exactly one audible session");
+            "latest B video presentation takes selection but must remain silent until its own audio is ready");
     require(twoView.Snapshot().audioPipeline.activeBranchCount == 1,
             "B video readiness must not fabricate readiness for its delayed audio");
     auto delayedBAudio = firstAudio;
@@ -2750,6 +3022,16 @@ int wmain(int argc, wchar_t** argv)
         return 1;
     }
 
+    if (argc > 2 && std::wstring(argv[2]) == L"--audio-policy-only") {
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        auto* tracer=GST_TRACER(g_object_new(layout_tracer_get_type(),nullptr));
+        gst_object_ref_sink(tracer);gst_object_unref(tracer);
+#endif
+        verifyMixedAudioGain();
+        verifyRuntimeAudioPolicies();
+        std::cout << "Real audio policy/gain/runtime tests passed\n";
+        return 0;
+    }
     if (argc > 2 && std::wstring(argv[2]) == L"--fixed-layout-only") {
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
         auto* tracer = GST_TRACER(g_object_new(layout_tracer_get_type(), nullptr));
@@ -2757,6 +3039,14 @@ int wmain(int argc, wchar_t** argv)
         gst_object_unref(tracer);
 #endif
         verifyFixedTwoViewLayout();
+        return 0;
+    }
+    if (argc > 2 && std::wstring(argv[2]) == L"--auto-layout-only") {
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        auto* tracer=GST_TRACER(g_object_new(layout_tracer_get_type(),nullptr));
+        gst_object_ref_sink(tracer);gst_object_unref(tracer);
+#endif
+        verifyFixedTwoViewLayout(true);
         return 0;
     }
     HidConcurrentPresentationRuntime nineViewCapacity;
@@ -2778,6 +3068,7 @@ int wmain(int argc, wchar_t** argv)
     verifySingleViewCanvas();
     verifyExecutionFoundation();
     verifyFixedTwoViewLayout();
+    verifyFixedTwoViewLayout(true);
     verifyFeederFairness(4);
     verifyFeederFairness(9);
     verifyFeederFairness(16);

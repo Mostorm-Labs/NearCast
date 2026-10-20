@@ -1,0 +1,10 @@
+{
+  "task_id":"NC-LYT-02",
+  "profile":"local-engineering",
+  "directory":"artifacts/two-screen-layout-20261019",
+  "blocking":["RED/GREEN and full working/recursive validation logs","Exact immutable local Git snapshot with clean recursive checkout","Actual launch and visible renderer evidence"],
+  "corroborative":["User join/leave visual feedback"],
+  "remote_materialization_required":false,
+  "secrets":"Never read/copy/hash receiver key contents. No passwords in this round.",
+  "return_surface":"LOCAL_ENGINEERING_NOT_GATE"
+}

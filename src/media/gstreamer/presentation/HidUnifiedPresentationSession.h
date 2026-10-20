@@ -5,6 +5,9 @@
 #include "media/gstreamer/HidGstSessionClock.h"
 #include "presentation/HidCapacityOneSessionCoordinator.h"
 #include "presentation/PresentationTypes.h"
+#include "presentation/PresentationLayoutEngine.h"
+#include "presentation/AudioPolicyEngine.h"
+#include "presentation/PresentationControl.h"
 #include "presentation/SessionTimeMapper.h"
 #include "media/gstreamer/presentation/PresentationWinGstTypes.h"
 #include "media/gstreamer/presentation/PresentationRecoverySupervisor.h"
@@ -125,6 +128,9 @@ class HidUnifiedSessionModel
 struct HidUnifiedPresentationOptions
 {
     PresentationOutputMode outputMode = PresentationOutputMode::Product;
+    nearcast::presentation::LayoutMode layoutMode = nearcast::presentation::LayoutMode::FixedRatio;
+    nearcast::presentation::AudioControlMode audioControlMode = nearcast::presentation::AudioControlMode::Automatic;
+    nearcast::presentation::AudioMixMode audioMixMode = nearcast::presentation::AudioMixMode::Exclusive;
     bool enableVideo = true;
     bool enableAudio = true;
     bool mediaDiagnostics = false;
@@ -136,6 +142,8 @@ struct HidUnifiedPresentationOptions
     std::size_t videoByteCapacity = 8U * 1024U * 1024U;
     std::size_t audioBufferCapacity = 16;
     std::size_t audioByteCapacity = 2U * 1024U * 1024U;
+    // Borrowed NearCast-owned video child HWND. Owner outlives all graph workers.
+    std::uintptr_t videoWindowHandle = 0;
 };
 
 struct HidUnifiedPresentationSnapshot
@@ -186,6 +194,11 @@ struct HidConcurrentPresentationSnapshot
     std::vector<nearcast::presentation::SessionKey> presentedSessions;
     std::vector<nearcast::presentation::PresentationSlot> slots;
     std::vector<nearcast::presentation::SlotGeometry> slotGeometry;
+    nearcast::presentation::LayoutMode layoutMode = nearcast::presentation::LayoutMode::FixedRatio;
+    bool layoutSettling = false;
+    nearcast::presentation::AudioControlMode audioControlMode = nearcast::presentation::AudioControlMode::Automatic;
+    nearcast::presentation::AudioMixMode audioMixMode = nearcast::presentation::AudioMixMode::Exclusive;
+    std::vector<nearcast::presentation::SessionKey> enabledAudioSessions;
     std::optional<nearcast::presentation::SessionKey> audioFocus;
     std::vector<nearcast::presentation::SessionKey> audibleSessions;
     ProductPipelineSnapshot videoPipeline;
@@ -265,7 +278,13 @@ class HidConcurrentPresentationRuntime
         std::uint64_t arrivalNs = 0,
         std::uint64_t queueAgeMs = 0);
     void PollPresentation();
+    bool SetLayoutMode(nearcast::presentation::LayoutMode mode);
     bool SetAudioFocus(const nearcast::presentation::SessionKey& session);
+    bool SetAudioControlMode(nearcast::presentation::AudioControlMode mode);
+    bool SetAudioMixMode(nearcast::presentation::AudioMixMode mode);
+    bool SetAudioEnabled(const nearcast::presentation::SessionKey& session, bool enabled);
+    bool ApplyPresentationControl(const nearcast::presentation::PresentationControlTarget& target,
+        nearcast::presentation::PresentationControlAction action, bool enabled = false);
     std::vector<nearcast::presentation::RetentionRequest> TakeRetentionRequests();
     HidConcurrentPresentationSnapshot Snapshot() const;
     std::optional<HidConcurrentSessionRuntimeSnapshot> SessionSnapshot(

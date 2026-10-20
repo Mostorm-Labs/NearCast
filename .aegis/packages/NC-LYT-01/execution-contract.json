@@ -1,0 +1,74 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-LYT-01",
+  "implementation": {
+    "required_changes": [
+      "Extensible layout strategy interface and FixedRatio/AutoFitContent builtins",
+      "Deterministic debounce/transition controller and content-based region calculation",
+      "Shared Unified runtime integration, configuration/selector and diagnostics",
+      "AirPlay integrated-entry layout-mode CLI and regression tests",
+      "Product layout documentation"
+    ],
+    "allowed_files": [
+      "src/presentation/PresentationLayoutEngine.*",
+      "src/media/gstreamer/presentation/HidUnifiedPresentationSession.h",
+      "src/media/gstreamer/presentation/HidConcurrentPresentationRuntime.cpp",
+      "tools/airplay_protocol_probe.cpp",
+      "tests/presentation_layout_engine_test.cpp",
+      "tests/presentation_win_gst_execution_foundation_test.cpp",
+      "tests/airplay_protocol_probe_flow_test.cpp",
+      "CMakeLists.txt",
+      "docs/architecture/PRESENTATION_LAYOUT_MODES.md",
+      ".aegis/packages/NC-LYT-01/*",
+      "artifacts/auto-fit-content-layout-20261016/*"
+    ],
+    "forbidden_changes": [
+      "Protocol/authentication/wire changes, Axent or cpp-runtime edits",
+      "Audio clock/mixing/focus or playback thresholds",
+      "SDK replacement, dependency upgrades, default promotion",
+      "Remote pushes/releases/unrelated process control",
+      "Black-bar recognition or content crop, generic plugin loading, 3+ adaptive algorithms",
+      "Automatic hardware restart/test"
+    ]
+  },
+  "tests": {
+    "required": [
+      "R1",
+      "R2",
+      "R3"
+    ]
+  },
+  "hosted_verification": {
+    "required": [],
+    "optional": []
+  },
+  "evidence": {
+    "blocking": [
+      "R1-R3 local engineering evidence and exact Git source snapshot"
+    ],
+    "corroborative": [
+      "Later user visual acceptance on AirPlay devices"
+    ]
+  },
+  "terminal_success": {
+    "all_of": [
+      "R1-R3 complete; source and evidence retained",
+      "No production/default/audio changes outside authorized layout scope",
+      "Exact source snapshot independently clean-recursively verified; no remote materialization required for local engineering result"
+    ]
+  },
+  "terminal_blockers": {
+    "explicit_classes": [
+      "AUTHORITY_CONFLICT",
+      "MISSING_REQUIRED_INPUT",
+      "ENVIRONMENT_BLOCKER",
+      "FROZEN_VERIFICATION_FAILURE",
+      "NEW_HIGH_IMPACT_FAILURE_MODE"
+    ]
+  },
+  "return_policy": {
+    "continue_until_terminal_state": true,
+    "no_gate_or_final_product_claim": true,
+    "no_commit_or_push_required": true
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-LYT-01",
+  "obligations": [
+    {
+      "id": "R1",
+      "requirement": "Deterministic strategy, validation, debounce and smooth topology/ratio transitions",
+      "oracle": "PresentationLayoutEngineTest with literal geometry and explicit monotonic times",
+      "acceptance": "RED against old fixed-only behavior; GREEN for known/unknown ratios, reversed sides, clamping, invalid inputs, retargeting, removal, reset and legacy grid",
+      "evidence_required": "RED and GREEN transcripts"
+    },
+    {
+      "id": "R2",
+      "requirement": "Real runtime uses decoded PAR/caps and preserves video/audio graph, slots, timeline and focus",
+      "oracle": "PresentationWinGstExecutionFoundationTest real pipelines, output pixel bounds and runtime snapshots; AirPlayUnifiedReceiverFlowTest CLI",
+      "acceptance": "Auto mode animates to source-dependent geometry and returns full canvas without epoch/base/branch/focus reset; Fixed mode regression unchanged",
+      "evidence_required": "Affected Windows test and CLI transcripts"
+    },
+    {
+      "id": "R3",
+      "requirement": "No unrelated regressions or forbidden dependency/layer changes",
+      "oracle": "Full Release build/ctest, AxentHidBoundaryTest, git diff --check, independent clean recursive checkout build and tests",
+      "acceptance": "All executed oracles succeed; failures retained and investigated, no physical/hearing acceptance inferred",
+      "evidence_required": "Build/test logs plus exact source snapshot tree/recursive submodule identities"
+    }
+  ]
+}

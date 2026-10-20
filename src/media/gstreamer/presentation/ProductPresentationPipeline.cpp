@@ -20,6 +20,7 @@
 #include <gst/app/gstappsrc.h>
 #include <gst/audio/gstaudiobasesink.h>
 #include <gst/gst.h>
+#include <gst/video/videooverlay.h>
 #endif
 
 namespace nearcast::media::gstreamer::presentation {
@@ -129,6 +130,7 @@ struct ProductPresentationPipeline::Impl
         std::uint64_t maximumEligibleServiceGap = 0;
         bool visible = false;
         bool audible = false;
+        double audioGain = 0.0;
         std::optional<nearcast::presentation::SlotGeometry> geometry;
         std::atomic<bool> readyMutationPending{false};
         std::atomic<double> videoDisplayAspectRatio{0.0};
@@ -361,6 +363,7 @@ struct ProductPresentationPipeline::Impl
             branch->visible = false;
             branch->audible = kind == nearcast::presentation::MediaKind::Audio &&
                 old->audible;
+            branch->audioGain = branch->audible ? old->audioGain : 0.0;
             branch->geometry = old->geometry;
             branch->lastPipelinePtsNs = old->lastPipelinePtsNs;
             if (!BuildBranchLocked(*branch)) {
@@ -397,7 +400,7 @@ struct ProductPresentationPipeline::Impl
                                  "alpha", branch->visible ? 1.0 : 0.0, nullptr);
                 }
             } else {
-                g_object_set(branch->mixerPad, "volume", branch->audible ? 1.0 : 0.0,
+                g_object_set(branch->mixerPad, "volume", branch->audioGain,
                              nullptr);
             }
             if (branch->state == BranchLifecycleState::Ready ||
@@ -593,6 +596,13 @@ struct ProductPresentationPipeline::Impl
         if (pipeline == nullptr || mixer == nullptr || sink == nullptr) {
             DestroyPipelineLocked();
             return false;
+        }
+        if (kind == nearcast::presentation::MediaKind::Video &&
+            outputMode == PresentationOutputMode::Product && snapshot.videoWindowHandle) {
+            if (!GST_IS_VIDEO_OVERLAY(sink)) { DestroyPipelineLocked(); return false; }
+            // Reapplied on shared rebuild. Native host remains alive until Stop joins.
+            gst_video_overlay_set_window_handle(GST_VIDEO_OVERLAY(sink),snapshot.videoWindowHandle);
+            gst_video_overlay_handle_events(GST_VIDEO_OVERLAY(sink),FALSE);
         }
         if (g_object_class_find_property(G_OBJECT_GET_CLASS(mixer), "ignore-inactive-pads") !=
             nullptr) {
@@ -1005,7 +1015,7 @@ struct ProductPresentationPipeline::Impl
                std::uint64_t presentationClockEpoch, PresentationOutputMode mode,
                std::uint32_t widthValue, std::uint32_t heightValue, std::size_t buffers,
                std::size_t bytes, std::uint32_t canvasWidthValue, std::uint32_t canvasHeightValue,
-               bool audioDiagnostics)
+               bool audioDiagnostics, std::uintptr_t videoWindowHandle)
     {
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
         if (retainedClock == nullptr)
@@ -1018,7 +1028,7 @@ struct ProductPresentationPipeline::Impl
         }
         auto future = graph.Invoke([this, retainedClock, clockIdentity, presentationClockEpoch,
                                     mode, widthValue, heightValue, buffers, bytes,
-                                    canvasWidthValue, canvasHeightValue, audioDiagnostics]() {
+                                    canvasWidthValue, canvasHeightValue, audioDiagnostics, videoWindowHandle]() {
             std::lock_guard<std::mutex> lock(mutex);
             if (started) {
                 gst_object_unref(retainedClock);
@@ -1033,6 +1043,7 @@ struct ProductPresentationPipeline::Impl
             height = heightValue;
             canvasWidth = canvasWidthValue;
             canvasHeight = canvasHeightValue;
+            snapshot.videoWindowHandle = kind == nearcast::presentation::MediaKind::Video ? videoWindowHandle : 0;
             bufferCapacity = std::max<std::size_t>(1, buffers);
             byteCapacity = std::max<std::size_t>(1, bytes);
             snapshot.pipelineEpoch = 1;
@@ -1067,6 +1078,7 @@ struct ProductPresentationPipeline::Impl
         (void)canvasWidthValue;
         (void)canvasHeightValue;
         (void)audioDiagnostics;
+        (void)videoWindowHandle;
         snapshot.availability = FoundationAvailability::BuildDisabled;
         return false;
 #endif
@@ -1280,14 +1292,15 @@ bool ProductPresentationPipeline::Start(PresentationClockDomainWinGst& clock,
                                         PresentationOutputMode mode, std::uint32_t width,
                                         std::uint32_t height, std::size_t bufferCapacity,
                                         std::size_t byteCapacity, std::uint32_t canvasWidth,
-                                        std::uint32_t canvasHeight, bool audioDiagnostics)
+                                        std::uint32_t canvasHeight, bool audioDiagnostics,
+                                        std::uintptr_t videoWindowHandle)
 {
     const auto snapshot = clock.Snapshot();
     if (snapshot.availability != FoundationAvailability::Available)
         return false;
     return impl_->Start(clock.RetainNativeClock(), snapshot.clockIdentity,
                         snapshot.presentationClockEpoch, mode, width, height, bufferCapacity,
-                        byteCapacity, canvasWidth, canvasHeight, audioDiagnostics);
+                        byteCapacity, canvasWidth, canvasHeight, audioDiagnostics, videoWindowHandle);
 }
 
 void ProductPresentationPipeline::Stop() { impl_->Stop(); }
@@ -1428,6 +1441,7 @@ std::future<bool> ProductPresentationPipeline::Activate(const PresentationBranch
             gst_object_unref(binSrc);
 #endif
         branch.state = BranchLifecycleState::Active;
+        if (impl_->kind == nearcast::presentation::MediaKind::Audio) branch.audioGain = 1.0;
         impl_->RecordLocked(&branch, branch.state, true);
         impl_->feederWake.notify_all();
         return true;
@@ -1514,7 +1528,10 @@ std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
         if (impl_->kind != nearcast::presentation::MediaKind::Audio) {
             return false;
         }
+        std::vector<std::uint64_t> seen;
         for (const auto& item : participation) {
+            if (std::find(seen.begin(),seen.end(),item.handle.opaqueId)!=seen.end()) return false;
+            seen.push_back(item.handle.opaqueId);
             if (!impl_->HandleCurrentLocked(item.handle)) {
                 return false;
             }
@@ -1524,11 +1541,22 @@ std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
                 return false;
             }
         }
-        const auto apply = [this](const AudioBranchParticipation& item) {
+        // Resolve the complete post-command set, including omitted active pads.
+        // Validation above finishes before any graph-side mutation.
+        std::vector<AudioBranchParticipation> complete;
+        for (const auto& entry : impl_->branches) {
+            const auto& branch=*entry.second;
+            if (branch.state!=BranchLifecycleState::Ready && branch.state!=BranchLifecycleState::Active) continue;
+            const auto requested=std::find_if(participation.begin(),participation.end(),[&](const auto& item){return item.handle.opaqueId==entry.first;});
+            complete.push_back({branch.handle,requested==participation.end()?branch.audible:requested->audible});
+        }
+        const auto count=std::count_if(complete.begin(),complete.end(),[](const auto& item){return item.audible;});
+        const double gain=count?1.0/static_cast<double>(count):0.0;
+        const auto apply = [this,gain](const AudioBranchParticipation& item) {
             auto& branch = *impl_->branches.at(item.handle.opaqueId);
             const bool changed = branch.audible != item.audible;
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
-            g_object_set(branch.mixerPad, "volume", item.audible ? 1.0 : 0.0, nullptr);
+            g_object_set(branch.mixerPad, "volume", item.audible ? gain : 0.0, nullptr);
             if (branch.state == BranchLifecycleState::Ready) {
                 GstPad* binSrc = gst_element_get_static_pad(branch.bin, "src");
                 if (binSrc != nullptr && branch.boundaryProbeId != 0) {
@@ -1541,6 +1569,7 @@ std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
             }
 #endif
             branch.audible = item.audible;
+            branch.audioGain = item.audible ? gain : 0.0;
             if (changed) {
                 impl_->RecordLocked(&branch, branch.state, true, FailureScope::None,
                                     ExecutionEventKind::AudioParticipation,
@@ -1551,20 +1580,15 @@ std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
                 impl_->RecordLocked(&branch, branch.state, true);
             }
         };
-        // SingleFocus replacement is break-before-make: every outgoing/non-focused
-        // branch is muted on the graph owner before any incoming branch is made
-        // audible. This ordering also makes the invariant reconstructable from
-        // execution events.
-        for (const auto& item : participation) {
-            if (!item.audible) {
+        // Mute/reduce before make/increase: exclusive never overlaps, and mix
+        // membership changes never briefly sum two unity-gain inputs.
+        std::vector<AudioBranchParticipation> increases;
+        for (const auto& item : complete) {
+            if ((item.audible ? gain : 0.0) <= impl_->branches.at(item.handle.opaqueId)->audioGain) {
                 apply(item);
-            }
+            } else increases.push_back(item);
         }
-        for (const auto& item : participation) {
-            if (item.audible) {
-                apply(item);
-            }
-        }
+        for (const auto& item : increases) apply(item);
         impl_->feederWake.notify_all();
         return true;
     });
@@ -1712,7 +1736,8 @@ ProductPresentationPipeline::Branch(const PresentationBranchHandle& handle) cons
                                    branch.eligibleOtherServicesSinceLast),
                           impl_->snapshot.diagnosticsEnabled, branch.decodedProgress.Read(), branch.pcmProgress.Read(),
                           branch.videoDisplayAspectRatio.load(std::memory_order_relaxed),
-                          branch.decodedVideoDisplayAspectRatio.load(std::memory_order_relaxed)};
+                          branch.decodedVideoDisplayAspectRatio.load(std::memory_order_relaxed),
+                          branch.audioGain};
 }
 
 ProductPipelineSnapshot ProductPresentationPipeline::Snapshot() const

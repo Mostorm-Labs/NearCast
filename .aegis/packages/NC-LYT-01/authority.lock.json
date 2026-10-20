@@ -1,0 +1,22 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-LYT-01",
+  "state": "Current",
+  "source": {
+    "provider": "user_instruction",
+    "id": "chat-20261016-auto-fit-content",
+    "revision": "2026-10-16-approved-layout-engine",
+    "trusted": true
+  },
+  "statements": [
+    "Retain Fixed Ratio layout category; add extensible Auto Fit Content category.",
+    "Use actual decoded display aspect ratio, including PAR, never infer phone content by black-bar scanning.",
+    "Two-source mixed orientation: portrait near canvas height; landscape uses remaining width; constrain each region to 20..80 percent.",
+    "Known same-orientation sources use aspect-weighted shares; equal ratios produce equal halves. Unknown ratio falls back to equal halves. Three-plus sources retain existing grid.",
+    "Stable target for 300ms before aspect relayout; smoothstep transition over 300ms, retarget from current position; ignore sub-half-pixel target jitter.",
+    "Single remaining source expands smoothly to full canvas; preserve slot identity/order; disappear immediately on withdrawal.",
+    "Fixed output canvas and aspect-contained content; do not rebuild graph, reset clocks or modify audio focus/policy.",
+    "Existing default remains Fixed Ratio. Explicit runtime configuration and AirPlay validation CLI select Auto Fit Content.",
+    "User-authorized implementation, not automatic new hardware run. Keep test password disabled in later launches."
+  ]
+}

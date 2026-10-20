@@ -27,9 +27,16 @@ public:
     void diagnostic(int, const char*) noexcept override;
     void controlDiagnostic(const ProtocolControlDiagnostic&) noexcept override;
     bool WaitForIdle(unsigned timeoutMs = 5000);
+    // Owner-side receiver withdrawal: fence/drop ingress immediately and queue
+    // graph cleanup. Returns the exact protocol handle for scoped disconnect.
+    std::optional<ProtocolSession> RetirePresentation(const nearcast::presentation::SessionKey&);
     void Stop();
     AirPlayProviderSnapshot Snapshot() const;
 private:
     struct Impl; std::unique_ptr<Impl> impl_;
 };
+// The shared host owns draining/routing retention across protocols. This helper
+// handles only an individual AirPlay Disconnect intent, never pause/standby.
+bool ApplyAirPlayPresentationRetention(const nearcast::presentation::RetentionRequest&,
+    AirPlayReceiverProvider&, AirPlayProtocolService&);
 }

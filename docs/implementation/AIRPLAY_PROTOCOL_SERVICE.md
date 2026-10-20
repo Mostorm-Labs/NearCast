@@ -8,7 +8,7 @@ does not instantiate it. Current live HID/Unified receiver is left unchanged.
 
 ```text
 one receiver identity / one name (RAOP + AirPlay DNS-SD registrations)
-  -> bounded HTTP transport candidates (3*N+4, N=1/4/9/16)
+  -> bounded HTTP transport candidates (3*N+4, each integer N=1..16)
   -> per-transport pairing/FairPlay/PIN/Digest state
   -> completed pair-verify -> verified peer public key
   -> validated initial SETUP -> external session_begin reservation
@@ -56,6 +56,42 @@ budget only**, not a second independent product limit. The headless probe's
 observer accepts at most N and **rejects new when full**. This is deliberately
 not the product's shared HID/AirPlay FIFO policy. Integration with that shared
 admission owner remains AP-U01/AP-U03 work, and must use the same product preset.
+
+2026-10-19 capacity amendment: the reusable core accepts any integer 1..16,
+independently of product choices 1/2/4/9/16. The legacy `capacityPreset` field
+name is retained for source compatibility; it no longer restricts core inputs
+to a product-choice list. Zero and values above the current hard limit fail
+before allocation or arithmetic. Generic numeric support is not hardware
+qualification. Historical preset test records below retain their original scope.
+
+## Receiver-driven withdrawal (2026-10-19)
+
+Unified FIFO emits `RetentionAction::Disconnect` only after presentation cutover.
+The explicit AirPlay Unified entry now drains that owner queue and dispatches each
+AirPlay intent through `ApplyAirPlayPresentationRetention`. The provider resolves
+the exact runtime session generation to an opaque protocol id/generation, fences
+and drops queued ingress immediately, then asks `requestDisconnect` to shutdown
+only that control transport. Native HTTP owner performs the usual media-child
+joins, final flush, exactly-once session end and callback release. No global
+`raop_control_stop` or disconnect-all fallback is used. Receiver-side explicit
+Stop can use the same per-session route; normal product Host/ControlPlane wiring
+remains outside the independent validation entry.
+
+The transport registry is protected while selecting/shutting down a current
+connection, but never while destroying callbacks or joining workers. An explicit
+close intent ensures retirement does not depend on socket readiness. Initial
+eight-byte request classification is incremental: a partial prefix cannot block
+other peers or lifecycle work. Matching the exact current id/generation also
+latches this transport against reuse; stale ids cannot close a later session.
+Lifecycle owners serialize disconnect against start/stop. Success is a shutdown
+request, not proof of delivery or of the physical Apple UI state; `closed` and
+snapshots confirm local completion, physical sender behavior needs verification.
+
+Pause, static video, format/orientation changes, FLUSH and KeepStandby are not
+receiver Disconnect intents and must not trigger this route. A future mixed host
+must own/drain retention once and route by protocol; providers must not each
+consume the global queue independently. No authentication, clock mapping, audio
+policy or capacity/default change is part of this fix.
 
 ## Optional per-casting random password (C2P, corrected by C2P2/C2P3)
 
@@ -306,3 +342,23 @@ must be reported as observed, not bypassed by advertising multiple receiver
 names or by disabling verification. A count of two does not qualify 4/9/16
 physical media streams. AP-U00 remains hardware-pending; shared presentation,
 audio policy/decoder support and mixed HID+AirPlay testing remain later slices.
+
+### 2026-10-19 opt-in mixed validation entry
+
+The prior AP-U00 scope text above is historical. The current explicit
+`AirPlayUnifiedReceiver --with-hid` entry can start real Axent ingress beside
+the service and inject both providers into the same product runtime. It uses
+public Axent contracts and the existing NA20/H265 compatibility configuration,
+48kHz mono HID audio and existing session-health settings. It does not create a
+second media graph or start the Legacy UxPlay renderer.
+
+The common owner drains retention once; exact session/generation routing calls
+the appropriate provider. HID host stop releases only its leases, never the
+shared runtime. Displaced physical online generations are fenced until an
+offline/online transition, without changing the old HID-only provider's retry
+policy. Candidates do not count as additional displayed slots.
+
+This remains an explicit bounded validation entry, not a completed normal
+App/ControlPlane migration. Password/teardown optimization is deliberately
+deferred by the user. Physical mixed decoding, audio quality and hotplug must
+be confirmed independently from synthetic or counter-based test observations.

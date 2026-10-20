@@ -1,0 +1,15 @@
+{
+  "task_id":"NC-LYT-02",
+  "implementation":{
+    "required_changes":["Generalize protocol service capacity to each integer 1..16; retain same 3*N+4 bounded transport budget.","Direct --capacity 2 maps to protocol and shared runtime; report actual presentationCapacity.","Keep existing product parser 1/2/4/9/16; update current docs without rewriting historical evidence.","Regression tests and bounded visible launch."],
+    "allowed_files":["src/airplay/AirPlayProtocolService.cpp","src/airplay/AirPlayProtocolService.h","tools/airplay_protocol_probe.cpp","tests/airplay_protocol_service_test.cpp","tests/airplay_protocol_probe_flow_test.cpp","tests/airplay_unified_receiver_test.cpp","CMakeLists.txt","docs/architecture/PRESENTATION_LAYOUT_MODES.md","docs/implementation/AIRPLAY_PROTOCOL_SERVICE.md","docs/implementation/AIRPLAY_UNIFIED_PRESENTATION_IMPLEMENTATION_PLAN.md",".aegis/packages/NC-LYT-02/*","artifacts/two-screen-layout-20261019/*"],
+    "preserve_base":"bc7e827637592b321ddf1d7a0eb084e82f7c00d7",
+    "forbidden_changes":["Wire/SDK/dependency/authentication changes","Hard limit expansion above 16 or default promotion","Engine/FIFO/audio/clock/playback policy changes","Remote push or user branch commit","Automatic subsequent hardware rounds"]
+  },
+  "tests":{"required":["V1","V2","V3"]},
+  "hosted_verification":{"required":[],"optional":[]},
+  "evidence":{"blocking":["Exact local snapshot and V1-V3 logs"],"corroborative":["User physical visual acceptance after launch"]},
+  "terminal_success":{"all_of":["V1-V3 complete with evidence; code uncommitted and existing work preserved"]},
+  "terminal_blockers":{"explicit_classes":["AUTHORITY_CONFLICT","ENVIRONMENT_BLOCKER","FROZEN_VERIFICATION_FAILURE","NEW_HIGH_IMPACT_FAILURE_MODE"]},
+  "return_policy":{"continue_until_terminal_state":true,"return_surface":"LOCAL_ENGINEERING_NOT_GATE","no_commit_or_push_required":true}
+}

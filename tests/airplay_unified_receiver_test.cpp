@@ -1,6 +1,7 @@
 #include "media/gstreamer/presentation/HidUnifiedPresentationSession.h"
 #include "airplay/AirPlayReceiverProvider.h"
 #include "media/gstreamer/GStreamerRuntime.h"
+#include "airplay_protocol_test_client.h"
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>
 #include <chrono>
@@ -85,7 +86,7 @@ void providerToSharedOutput() {
     const auto av=h264Fixture(64,96),bv=h264Fixture(128,72);
     auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();
     HidUnifiedPresentationOptions options; options.outputMode=PresentationOutputMode::SyntheticTest;
-    options.presentationCapacity=4; options.mediaDiagnostics=true;
+    options.presentationCapacity=2; options.mediaDiagnostics=true;
     require(runtime->Start(options),"one shared video/audio graph");
     AirPlayReceiverProvider provider(runtime,nullptr,16,1024*1024);
     ProtocolSession a,b; a.id=1; b.id=2; a.generation=b.generation=1;
@@ -117,7 +118,8 @@ void providerToSharedOutput() {
     require(provider.WaitForIdle(),"provider control drains without native thread waiting");
     runtime->PollPresentation();
     auto state=runtime->Snapshot();
-    require(state.sessionCount==2 && state.presentedSessions.size()==2,"both decoded branches reach shared layout");
+    require(state.presentationCapacity==2 && state.slots.size()==2 &&
+            state.sessionCount==2 && state.presentedSessions.size()==2,"both decoded branches reach capacity-two shared layout");
     require(state.slotGeometry.size()==2 && state.submittedVideo>50 && state.submittedAudio>50,
             "two streams use real product submission, not callback-only counters");
     const auto aa=runtime->SessionSnapshot(state.presentedSessions[0]);
@@ -152,6 +154,68 @@ void providerToSharedOutput() {
     provider.closed(b);provider.Stop();require(runtime->Snapshot().sessionCount==0,"provider releases only owned sessions");
     runtime->Stop();
 }
+void receiverFifoDisconnect() {
+    using namespace nearcast::airplay;
+    WSADATA sockets{};require(WSAStartup(MAKEWORD(2,2),&sockets)==0,"Winsock fixture owner");
+    struct NetworkOwner{~NetworkOwner(){WSACleanup();}} network;
+    const auto frames=h264Fixture(96,64);
+    auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();
+    HidUnifiedPresentationOptions options;options.outputMode=PresentationOutputMode::SyntheticTest;
+    options.presentationCapacity=2;options.layoutMode=nearcast::presentation::LayoutMode::AutoFitContent;
+    require(runtime->Start(options),"FIFO disconnect shared runtime");
+    AirPlayReceiverProvider provider(runtime);AirPlayProtocolService service(provider);
+    AirPlayProtocolService::Config config;config.capacityPreset=2;std::string error;
+    require(service.start(config,error),"FIFO disconnect protocol service");
+    airplay_test::TimingPeer timing(21000);
+    airplay_test::Client a(service.port()),b(service.port()),c(service.port());
+    for(auto* peer:{&a,&b,&c}){peer->timingPort=timing.port;peer->verify();peer->fairplay();require(peer->setup("same-claim").status==200,"independent crypto admission before media readiness");}
+    const auto snapshots=service.snapshots();
+    auto find=[&](const auto& key){auto i=std::find_if(snapshots.begin(),snapshots.end(),[&](const auto& s){return s.session.verifiedPeerKey==key;});require(i!=snapshots.end(),"verified protocol mapping");return i->session;};
+    const auto sa=find(a.publicKey),sb=find(b.publicKey),sc=find(c.publicKey);
+    ProtocolVideoFormat format;format.codec=ProtocolVideoFormat::Codec::H264;format.sizeValid=true;format.sourceWidth=96;format.sourceHeight=64;
+    auto feed=[&](const ProtocolSession& session,unsigned first){
+        for(unsigned i=0;i<18;++i){ProtocolMediaUnit unit;unit.data=frames[i%frames.size()].data();unit.size=frames[i%frames.size()].size();unit.recoveredTimeValid=true;unit.recoveredLocalNtpNs=1'792'133'600'000'000'123ULL+(first+i)*33'333'333ULL;provider.onVideo(session,format,unit);std::this_thread::sleep_for(std::chrono::milliseconds(33));}
+        require(provider.WaitForIdle(),"drain real encoded video");runtime->PollPresentation();
+    };
+    feed(sa,0);airplay_test::waitFor([&]{return runtime->Snapshot().presentedSessions.size()==1;},"A becomes ready first");
+    feed(sb,0);airplay_test::waitFor([&]{return runtime->Snapshot().presentedSessions.size()==2;},"B joins A");
+    const auto epoch=runtime->Snapshot().videoPipeline.pipelineEpoch;
+    feed(sc,0);
+    std::vector<nearcast::presentation::RetentionRequest> retention;
+    airplay_test::waitFor([&]{retention=runtime->TakeRetentionRequests();return !retention.empty();},"C produces receiver-side FIFO Disconnect intent");
+    require(retention.size()==1,"one displaced victim only");
+    bool applied=false;
+#ifdef NEARCAST_AIRPLAY_SESSION_DISCONNECT_API_VERSION
+    auto standby=retention.front();standby.action=nearcast::presentation::RetentionAction::KeepStandby;
+    require(!ApplyAirPlayPresentationRetention(standby,provider,service) && service.snapshots().size()==3,
+            "standby is not a receiver disconnect");
+    applied=ApplyAirPlayPresentationRetention(retention.front(),provider,service);
+#endif
+    require(applied,"receiver owner must route FIFO withdrawal through provider to protocol disconnect");
+    airplay_test::waitFor([&]{const auto s=service.snapshots();return s.size()==2 && std::none_of(s.begin(),s.end(),[&](const auto& p){return p.session.id==sa.id;});},"displaced A protocol closes without a sender Stop click");
+    require(provider.WaitForIdle(),"retired provider queue drains");
+    char byte{};require(recv(a.socket.fd,&byte,1,0)==0,"A receives actual control EOF");
+    require(b.request("OPTIONS","*").status==200 && c.request("OPTIONS","*").status==200,"B and C controls survive");
+    const auto before=runtime->Snapshot().submittedVideo;
+    feed(sb,18);require(runtime->Snapshot().submittedVideo>before && runtime->Snapshot().videoPipeline.pipelineEpoch==epoch,"B decoded output continues without graph rebuild");
+    const auto rejected=provider.Snapshot().rejected;feed(sa,18);
+    require(provider.Snapshot().rejected>rejected && provider.Snapshot().sessions==2 && runtime->Snapshot().sessionCount==2,"late A ingress cannot recreate a retired presentation");
+#ifdef NEARCAST_AIRPLAY_SESSION_DISCONNECT_API_VERSION
+    const auto slots=runtime->Snapshot().slots;
+    require(slots[0].occupant.has_value(),"replacement C occupies A's released slot");
+    const nearcast::presentation::PresentationControlTarget uiStop{*slots[0].occupant,slots[0].slotId,
+        slots[0].bindingGeneration,runtime->Snapshot().lifecycleGeneration};
+    require(runtime->ApplyPresentationControl(uiStop,nearcast::presentation::PresentationControlAction::StopCasting),"fenced UI Stop accepted for C");
+    const auto requests=runtime->TakeRetentionRequests();
+    require(requests.size()==1&&ApplyAirPlayPresentationRetention(requests.front(),provider,service),"explicit UI Stop uses the actual scoped protocol route");
+    require(!runtime->ApplyPresentationControl(uiStop,nearcast::presentation::PresentationControlAction::StopCasting),"repeated UI Stop cannot disconnect survivor");
+    airplay_test::waitFor([&]{const auto s=service.snapshots();return s.size()==1 && s.front().session.id==sb.id;},"explicit Stop closes C, not B");
+    require(provider.WaitForIdle(),"explicit Stop graph cleanup");
+    feed(sb,36);require(runtime->Snapshot().presentedSessions.size()==1 && runtime->Snapshot().videoPipeline.pipelineEpoch==epoch,"B survives explicit receiver Stop without rebuilding output");
+#endif
+    service.stop();provider.Stop();runtime->Stop();
+    std::cout<<"actual FIFO retention -> provider fence -> scoped protocol EOF preserves shared survivor\n";
 }
-int main() { try { recoveredTimeline(); providerToSharedOutput(); std::cout<<"AirPlay Unified timeline and encoded shared output passed\n"; return 0; }
+}
+int main() { try { recoveredTimeline(); providerToSharedOutput(); receiverFifoDisconnect(); std::cout<<"AirPlay Unified timeline and encoded shared output passed\n"; return 0; }
 catch(const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1; } }

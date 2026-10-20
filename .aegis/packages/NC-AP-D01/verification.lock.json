@@ -1,0 +1,26 @@
+{
+  "task_id": "NC-AP-D01",
+  "obligations": [
+    {
+      "id": "D1",
+      "requirement": "Exact service id/generation disconnect closes actual socket and media children without affecting B.",
+      "oracle": "AirPlayProtocolServiceTest real verified crypto/RTSP/mirror/audio peers",
+      "acceptance": "A EOF/closed once, B media and control advance; wrong/stale/zero handles rejected; partial-prefix read cannot stall disconnect; reuse/reconnect safe.",
+      "evidence_required": "RED/GREEN and full logs"
+    },
+    {
+      "id": "D2",
+      "requirement": "Retire provider ingress immediately and route runtime Disconnect retention to service owner.",
+      "oracle": "AirPlayUnifiedReceiverTest real pipeline plus entry-flow regression",
+      "acceptance": "Exact runtime->protocol mapping, queued/late victim frames discarded; survivor pipeline intact; existing sender-close path retained.",
+      "evidence_required": "RED/GREEN and source routing evidence"
+    },
+    {
+      "id": "D3",
+      "requirement": "No regressions or boundary violations.",
+      "oracle": "Full Windows Release build/ctest; boundary/diff; independent clean recursive snapshot with changed native submodule",
+      "acceptance": "All commands succeed; source and native identities exact; current hardware application not hot changed/restarted.",
+      "evidence_required": "Working/recursive logs, snapshots/hashes"
+    }
+  ]
+}

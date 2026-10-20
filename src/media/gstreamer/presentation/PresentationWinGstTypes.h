@@ -137,6 +137,7 @@ struct VideoPipelineConfig
     // The output canvas is independent of source/decoder dimensions.
     std::uint32_t presentationWidth = 1280;
     std::uint32_t presentationHeight = 720;
+    std::uintptr_t windowHandle = 0;
 };
 
 struct AudioPipelineConfig
@@ -239,6 +240,7 @@ struct BranchSnapshot
     double videoDisplayAspectRatio = 0.0;
     // Decoder/first raw-source output, before a converter can resize/pad it.
     double decodedVideoDisplayAspectRatio = 0.0;
+    double audioGain = 0.0;
 };
 
 struct VideoBranchLayout
@@ -278,6 +280,7 @@ struct ProductPipelineSnapshot
     MediaStageProgress mixed;
     MediaStageProgress sinkInput;
     AudioOutputDiagnostics audioOutput;
+    std::uintptr_t videoWindowHandle = 0;
 };
 
 struct PipelineRebuildResult

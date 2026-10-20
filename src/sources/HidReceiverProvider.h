@@ -48,6 +48,10 @@ struct HidReceiverProviderOptions {
     std::function<bool(const AxentMediaPayload&)> authorizePayload;
     // Optional read-only diagnostics, called outside provider/runtime locks.
     std::function<void(const HidReceiverFrameTiming&)> observeFrameTiming;
+    // Mixed product owners keep bounded lifecycle observation after withdrawal.
+    // Only a fresh video SourceRecovery cycle may re-admit the presentation.
+    // Standalone providers retain release-on-retire semantics by default.
+    bool observeSourceRestartAfterRetire = false;
 };
 
 struct HidReceiverProjectionSnapshot {
@@ -57,12 +61,17 @@ struct HidReceiverProjectionSnapshot {
     nearcast::presentation::SessionKey presentationSession;
     nearcast::presentation::ReceiverFence receiverFence;
     std::uint64_t droppedLifecycleEvents = 0;
+    bool awaitingSourceRestart = false;
+    std::uint64_t parkedFramesDropped = 0;
+    std::uint64_t sourceRestarts = 0;
+    std::uint64_t lifecycleEventsProcessed = 0;
 };
 
 struct HidReceiverProviderSnapshot {
     std::size_t activeProjectionCount = 0;
     std::uint64_t droppedLifecycleEvents = 0;
     std::vector<HidReceiverProjectionSnapshot> projections;
+    std::vector<HidReceiverProjectionSnapshot> parkedProjections;
 };
 
 class HidReceiverProvider {
@@ -81,6 +90,8 @@ public:
         const std::vector<HidReceiverProjectionRequest>& requests,
         std::optional<axent::SessionLease> adoptedLease = std::nullopt);
     bool QuiescePresentation();
+    // Mixed owners drain the common queue once, then route individual intents.
+    bool ApplyRetentionRequest(const nearcast::presentation::RetentionRequest& request);
     void DrainRetentionRequests();
     void Stop();
     HidReceiverProviderSnapshot Snapshot() const;

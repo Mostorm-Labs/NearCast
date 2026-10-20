@@ -19,7 +19,7 @@ enum class EncodedMediaKind {
     Audio,
 };
 
-enum class MediaTimingBasis { HidSourceCursor, RecoveredLocalNtp };
+enum class MediaTimingBasis { HidSourceCursor, RecoveredLocalNtp, RecoveredSessionTime };
 
 enum class EncodedVideoCodec {
     Unknown,
@@ -75,6 +75,10 @@ struct EncodedMediaChunk {
     // Protocol-restored clock, never a HID cursor or a pre-mapped Gst PTS.
     std::uint64_t recoveredTimestampNs = 0;
     bool recoveredTimestampValid = false;
+    // Duration already spent in the protocol helper and its handoff queue.
+    // Only RecoveredSessionTime consumes this; it is not a cross-clock stamp.
+    std::uint64_t recoveredPlayoutAgeNs = 0;
+    bool recoveredPlayoutAgeValid = false;
 };
 
 struct EncodedMediaDescriptor {

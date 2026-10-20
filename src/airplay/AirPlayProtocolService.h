@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#define NEARCAST_AIRPLAY_SESSION_DISCONNECT_API_VERSION 1
 
 namespace nearcast::airplay {
 struct ProtocolPasswordChallenge {
@@ -89,7 +90,9 @@ public:
         std::string name = "NearCast Protocol Probe";
         std::string receiverDeviceId = "02:4E:43:41:50:01";
         std::string keyFile; // Empty = deterministic in-memory TEST identity; forbidden when advertising.
-        unsigned capacityPreset = 1; // 1/4/9/16 -> transport budget only; observer owns logical admission.
+        // Legacy field name retained for callers. Core accepts every integer 1..16;
+        // product choices (1/2/4/9/16) are not protocol validation rules.
+        unsigned capacityPreset = 1; // Derives transport budget only; observer owns logical admission.
         unsigned short port{};
         bool advertise{}; // Explicit opt-in; automated loopback tests do not advertise.
         bool randomPassword{}; // Fresh four-digit Digest authentication for each casting session.
@@ -105,6 +108,10 @@ public:
     unsigned short port() const noexcept;
     bool running() const noexcept;
     void poll() noexcept; // Owner tick for prompt timeout display; requests/results also enforce expiry.
+    // Owner-side exact media handle only; serialize against start/stop. Shuts
+    // down that control transport, never waits/joins or stops another sender.
+    // Success means shutdown requested; closed/snapshots prove completion.
+    bool requestDisconnect(uint64_t sessionId, uint64_t generation) noexcept;
     std::vector<ProtocolSnapshot> snapshots() const;
     static unsigned transportBudget(unsigned capacityPreset) noexcept;
 private:

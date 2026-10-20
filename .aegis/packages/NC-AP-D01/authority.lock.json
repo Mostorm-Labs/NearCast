@@ -1,0 +1,15 @@
+{
+  "task_id": "NC-AP-D01",
+  "state": "Current",
+  "source": {
+    "provider": "human-chat",
+    "id": "20261019-receiver-airplay-down-disconnect",
+    "revision": "2026-10-19",
+    "trusted": true
+  },
+  "statements": [
+    "Receiver-side explicit withdrawal or FIFO displacement must close the exact AirPlay casting connection and its media children.",
+    "Pause, static video, orientation change are not disconnect requests.",
+    "Preserve other sessions, authentication, timing and existing audio/FIFO policy. Do not automatically restart current hardware test."
+  ]
+}

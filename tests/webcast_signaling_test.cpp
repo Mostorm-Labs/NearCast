@@ -1,0 +1,116 @@
+#include "webcast/WebCastSignaling.h"
+#include <iostream>
+#include <stdexcept>
+using namespace nearcast::webcast;
+static void check(bool ok, const char* text) { if (!ok) throw std::runtime_error(text); }
+static const Effect& one(const Effects& effects, EffectKind kind) {
+    const Effect* found = nullptr;
+    for (const auto& effect : effects) if (effect.kind == kind) {
+        check(!found, "effect must be unique"); found = &effect;
+    }
+    if(!found) throw std::runtime_error("expected effect missing, kind="+std::to_string(static_cast<int>(kind)));
+    return *found;
+}
+static Json created(std::string room = "room", std::string host = "host") {
+    return {{"type","created"},{"roomId",room},{"userId",host},{"hostUserId",host},{"pairCode","2234"},{"maxMembers",32}};
+}
+static Json joined(std::string peer) { return {{"type","joined"},{"roomId","room"},{"hostUserId","host"},{"userId",peer},{"userName","Sender"}}; }
+static Json description(std::string type) { return {{"type",type},{"sdp","v=0\r\n"}}; }
+static void ready(WebCastSignaling& session) {
+    session.SocketOpened(0);
+    session.Receive(session.Snapshot().socketEpoch, created().dump());
+}
+static PeerKey join(WebCastSignaling& session, std::string id) {
+    auto effects = session.Receive(session.Snapshot().socketEpoch, joined(id).dump());
+    return one(effects, EffectKind::PeerOpened).peer;
+}
+int main() { try {
+    // A sender's joined.userId must never replace the receiver's own identity.
+    WebCastSignaling session("Native receiver");
+    auto start = session.SocketOpened(100);
+    check(one(start,EffectKind::SocketSend).payload == Json({{"type","create_room"},{"name","Native receiver"},{"maxMembers",32}}),
+        "open must create room with an ingress budget independent of visible capacity");
+    auto epoch = session.Snapshot().socketEpoch;
+    session.Receive(epoch, R"({"type":"reconnection_token","token":"private-test-token"})");
+    check(session.Receive(epoch, created("bad","wrong").dump()).size() == 2, "well-formed initial created is accepted");
+    // Use a fresh model for the reference room fixtures.
+    WebCastSignaling s; ready(s); epoch = s.Snapshot().socketEpoch;
+    check(s.Snapshot().state == SignalingState::Ready && s.PrivatePairCode() == "2234", "created publishes private pair code");
+    check(one(s.RefreshCode(),EffectKind::SocketSend).payload==Json({{"type","refresh_code"},{"roomId","room"},{"userId","host"},{"hostUserId","host"}}),"presentation-ready refresh keeps authoritative receiver context");
+    check(s.PrivatePairCode()=="2234","requesting refresh cannot invent a code before authoritative reply");
+    auto a = join(s,"a"); auto b = join(s,"b");
+    check(s.Receive(epoch,joined("a").dump()).empty(), "duplicate joined is idempotent");
+    auto answer = one(s.SendSignal(a,"answer",description("answer")),EffectKind::SocketSend).payload;
+    check(answer["targetId"] == "a" && answer["userId"] == "host" && answer["hostUserId"] == "host", "reply uses receiver identity after sender joined");
+    check(s.Receive(epoch, R"({"type":"code_updated","roomId":"room","pairCode":"7788"})").size() == 1 && s.PrivatePairCode() == "7788", "code rotates after join");
+    check(s.Receive(epoch, R"({"type":"code_updated","roomId":"other","pairCode":"9999"})").empty() && s.PrivatePairCode() == "7788", "foreign room code cannot overwrite current code");
+    Json offer={{"type","offer"},{"roomId","room"},{"hostUserId","host"},{"targetId","host"},{"userId","a"},{"offer",description("offer")}};
+    check(one(s.Receive(epoch,offer.dump()),EffectKind::RemoteSignal).peer == a, "initial data-only offer routes to exact peer");
+    offer["userId"]="stranger"; check(s.Receive(epoch,offer.dump()).empty(), "unjoined peer has no signaling authority");
+    offer["userId"]="a"; offer["roomId"]="other"; check(s.Receive(epoch,offer.dump()).empty(), "foreign room signal rejected");
+    s.ChannelState(a,true);
+    Json dc={{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",description("offer")}}}};
+    check(one(s.ReceiveData(a,dc.dump()),EffectKind::RemoteSignal).payload["type"]=="offer", "media renegotiation over DataChannel is retained");
+    auto dataAnswer=one(s.SendSignal(a,"answer",description("answer")),EffectKind::DataSend);
+    check(dataAnswer.payload["action"]=="webrtc-signal", "ready channel preferred");
+    check(one(s.DataSendFailed(dataAnswer),EffectKind::SocketSend).payload["targetId"]=="a", "failed data send falls back with room context");
+    s.ChannelState(a,true); // A later channel-open callback permits P2P leave again.
+    auto close=s.Retire(a);
+    check(one(close,EffectKind::SocketSend).payload["type"]=="kick_member" && one(close,EffectKind::DataSend).payload["action"]=="leave", "retirement changes cloud membership as well as P2P state");
+    check(one(close,EffectKind::PeerClosed).peer==a && s.Snapshot().peers==1, "retirement isolates the other peer");
+    check(s.ReceiveData(a,dc.dump()).empty() && s.Retire(a).empty(), "retired handle cannot issue duplicate or stale commands");
+    check(s.Receive(epoch,joined("a").dump()).empty(), "pending kick fences a premature same-ID rejoin");
+    s.Receive(epoch,R"({"type":"member_left","userId":"a"})");
+    auto a2=join(s,"a"); check(a2.generation!=a.generation, "rejoin receives fresh generation");
+    check(s.SendSignal(a,"answer",description("answer")).empty(), "old callback cannot signal new generation");
+    s.Receive(epoch,R"({"type":"reconnection_token","token":"sensitive-token"})");
+    check(s.SocketClosed(epoch,true).empty() && s.Snapshot().peers==2, "WSS loss alone preserves P2P peers");
+    check(s.PrivatePairCode().empty() && s.SendSignal(b,"answer",description("answer")).empty(), "unconfirmed session gates code and WSS signaling");
+    check(s.RefreshCode().empty(),"offline cannot publish a refresh into an unconfirmed room");
+    auto restore=s.SocketOpened(1000); auto nextEpoch=s.Snapshot().socketEpoch;
+    check(restore.empty() && nextEpoch>epoch, "token reconnect waits for confirmation, not duplicate room creation");
+    check(s.RefreshCode().empty(),"awaiting restoration cannot refresh before identity confirmation");
+    check(s.Receive(epoch,R"({"type":"member_left","userId":"b"})").empty() && s.Snapshot().peers==2, "old socket callback cannot remove current peer");
+    check(s.Tick(3999).empty(), "restore timeout is bounded and monotonic");
+    auto restored=s.Receive(nextEpoch,R"({"type":"restored","roomId":"room","userId":"host","hostUserId":"host","needsRenegotiation":true})");
+    check(one(restored,EffectKind::Restored).payload["needsRenegotiation"]==true && s.Snapshot().peers==2, "same receiver/room restored preserves exact peers");
+    check(one(restored,EffectKind::SocketSend).payload["type"]=="refresh_code", "restoration refreshes code not sent in restored");
+    s.SocketClosed(nextEpoch,true); s.SocketOpened(5000);
+    auto expired=s.Tick(8000);
+    check(one(expired,EffectKind::SocketSend).payload["type"]=="create_room" && s.Snapshot().peers==0, "lost session retires all old peers before fresh room");
+    auto current=s.Snapshot().socketEpoch;
+    check(s.Receive(current,R"({"type":"restored","roomId":"room","userId":"host","hostUserId":"host"})").empty(), "late restore cannot resurrect expired session");
+    s.Receive(current,created().dump()); auto c=join(s,"c");
+    s.ChannelState(c,true); s.SocketClosed(current,true);
+    check(one(s.SendSignal(c,"answer",description("answer")),EffectKind::DataSend).peer==c, "existing P2P channel remains independent of WSS loss");
+    check(one(s.Retire(c),EffectKind::PeerClosed).peer==c, "local stop while offline immediately fences peer");
+    s.SocketOpened(9000);
+    auto recovered=s.Receive(s.Snapshot().socketEpoch,R"({"type":"restored","roomId":"room","userId":"host","hostUserId":"host"})");
+    bool kick=false; for(auto& e:recovered) if(e.kind==EffectKind::SocketSend && e.payload["type"]=="kick_member") kick=true;
+    check(kick,"deferred kick reaches authoritative room after restoration");
+    auto ping=s.Receive(s.Snapshot().socketEpoch,R"({"type":"ping","ts":9007199254740993})");
+    check(one(ping,EffectKind::SocketSend).payload["ts"].get<std::uint64_t>()==9007199254740993ULL,"heartbeat integer preserves 64-bit value");
+    for(const auto& text:{"null","[]","{bad","{\"type\":42}","{\"type\":\"joined\",\"userId\":{}}"}) check(s.Receive(s.Snapshot().socketEpoch,text).empty(),"malformed JSON fails closed without exceptions");
+    check(s.Receive(s.Snapshot().socketEpoch,std::string(1024*1024+1,' ')).empty(),"oversized signaling rejected");
+    auto stopped=s.Stop(); check(s.Snapshot().state==SignalingState::Stopped && !s.Snapshot().tokenAvailable,"stop clears private session and seals callbacks");
+    check(s.Stop().empty()&&s.SocketOpened(10000).empty()&&s.Receive(s.Snapshot().socketEpoch,created().dump()).empty(),"stop is terminal and idempotent");
+    check(s.RefreshCode().empty(),"shutdown cannot resurrect code publication");
+    WebCastSignaling budget("bounded",1); ready(budget); join(budget,"one");
+    auto overflow=budget.Receive(budget.Snapshot().socketEpoch,joined("two").dump());
+    check(budget.Snapshot().peers==1 && one(overflow,EffectKind::SocketSend).payload["type"]=="kick_member", "ingress overload rejects newcomer rather than evict healthy peer");
+    WebCastSignaling leave;ready(leave);auto leaving=join(leave,"leaving");leave.ChannelState(leaving,true);
+    auto remoteLeave=leave.ReceiveData(leaving,R"({"action":"leave","data":{"reason":"user_stopped"}})");
+    check(one(remoteLeave,EffectKind::PeerClosed).peer==leaving && one(remoteLeave,EffectKind::SocketSend).payload["type"]=="kick_member", "remote P2P leave requests authoritative cleanup, not a fictitious server acknowledgement");
+    check(leave.Receive(leave.Snapshot().socketEpoch,joined("leaving").dump()).empty(),"remote leave cannot re-admit the same member until server confirms removal");
+    auto errorEpoch=leave.Snapshot().socketEpoch;
+    check(leave.Receive(errorEpoch,R"({"type":"error","roomId":"other","reason":"room_closed"})").empty()&&leave.Snapshot().state==SignalingState::Ready,"foreign-room error cannot destroy current session");
+    auto missingCapacity=created();missingCapacity.erase("maxMembers");WebCastSignaling capacity;capacity.SocketOpened(0);
+    auto pending=capacity.Receive(capacity.Snapshot().socketEpoch,missingCapacity.dump());
+    check(one(pending,EffectKind::SocketSend).payload["type"]=="update_max_members"&&!capacity.Snapshot().codeAvailable,"unconfirmed ingress budget does not admit senders");
+    check(capacity.Receive(capacity.Snapshot().socketEpoch,joined("no").dump()).empty(),"no peer before capacity acknowledgement");
+    capacity.Receive(capacity.Snapshot().socketEpoch,R"({"type":"max_members_updated","roomId":"room","maxMembers":32})");
+    check(capacity.Snapshot().state==SignalingState::Ready,"applied ingress budget opens admission");
+    std::string deep(33,'[');deep+="0";deep+=std::string(33,']');check(capacity.Receive(capacity.Snapshot().socketEpoch,deep).empty(),"deep JSON rejected before parsing");
+    for(auto limit:{0U,33U}) {bool denied=false;try {WebCastSignaling invalid("receiver",limit);}catch(const std::invalid_argument&) {denied=true;}check(denied,"zero and unbounded ingress rejected");}
+    std::cout<<"WebCast signaling identity, restoration, DataChannel and retirement tests passed\n";
+} catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;} }

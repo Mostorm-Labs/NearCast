@@ -1,13 +1,24 @@
 #include "airplay/AirPlayProtocolService.h"
+#include "ProbeRunPolicy.h"
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
 #include "airplay/AirPlayReceiverProvider.h"
 #include "media/gstreamer/GStreamerRuntime.h"
+#include "ui/PresentationControlsHost.h"
+#if defined(NEARCAST_WITH_WEBCAST)
+#include "webcast/WebCastUnifiedHost.h"
+#endif
+#if defined(NEARCAST_AIRPLAY_WITH_HID)
+#include "sources/UnifiedHidReceiverHost.h"
+#include "airplay/MixedPresentationRetention.h"
+#endif
 #endif
 #include <atomic>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -154,6 +165,22 @@ public:
         version = current;
     }
 };
+#if defined(NEARCAST_WITH_WEBCAST)
+class PrivateWebCastDisplay {
+    std::filesystem::path path_;std::string current_;
+    void write(const std::string& code){std::ofstream out(path_,std::ios::trunc);out.exceptions(std::ios::badbit|std::ios::failbit);
+        out<<"PRIVATE - NearCast WebCast current pairing code (not diagnostic evidence)\n";
+        if(code.empty())out<<"No current code.\n";else out<<"WebCast code: "<<code<<'\n';out.flush();}
+public:
+    explicit PrivateWebCastDisplay(const std::string& path):path_(path){if(path_.empty())return;if(std::filesystem::exists(path_))throw std::runtime_error("WebCast code display must be a new private file");write("");}
+    ~PrivateWebCastDisplay(){if(!path_.empty()){try{write("");}catch(...){}}}
+    void Update(const std::string& code){if(!path_.empty()&&code!=current_){write(code);current_=code;}}
+};
+bool sameLocalPath(const std::string& a,const std::string& b){if(a.empty()||b.empty())return false;
+    auto normalize=[](const std::string& p){auto text=std::filesystem::absolute(p).lexically_normal().wstring();std::transform(text.begin(),text.end(),text.begin(),[](wchar_t c){return std::towlower(c);});return text;};
+    return normalize(a)==normalize(b);
+}
+#endif
 void sample(AirPlayProtocolService& service, Observer& observer, uint64_t elapsedMs) {
     auto rows = service.snapshots();
     observer.drain();
@@ -192,10 +219,19 @@ unsigned parseUnsigned(const std::string& value) {
 }
 int main(int argc, char** argv) {
     try {
-        AirPlayProtocolService::Config config; unsigned seconds = 600; bool run = false, nameSpecified = false;
+        AirPlayProtocolService::Config config; unsigned seconds = 600; bool run = false, nameSpecified = false,untilClosed=false,secondsSpecified=false;
         std::string passwordFile;
+#if defined(NEARCAST_WITH_WEBCAST)
+        bool withWebCast=false,webcastUrlSpecified=false;std::string webcastUrl="wss://cast.nearhub.us/",webcastCodeFile;
+#endif
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
-        bool syntheticOutput = false;
+        bool syntheticOutput = false, withHid = false;
+        std::string controlsMode;
+        auto layoutMode = nearcast::presentation::LayoutMode::FixedRatio;
+        auto audioControlMode = nearcast::presentation::AudioControlMode::Automatic;
+        auto audioMixMode = nearcast::presentation::AudioMixMode::Exclusive;
+        bool audioControlSpecified=false,audioMixSpecified=false;
+        bool layoutSpecified = false;
 #endif
         for (int i = 1; i < argc; ++i) {
             std::string option = argv[i];
@@ -204,11 +240,20 @@ int main(int argc, char** argv) {
                 std::cout << "AirPlayUnifiedReceiver: explicit Unified video/audio validation entry. "
                     "One injected product runtime, no native UxPlay renderer. Same --run/--name/--key-file/"
                     "--capacity/--seconds/--airplay-password/--password-file options as protocol probe; "
-                    "--synthetic-output is an explicit automated-test fakesink mode. No product-default promotion.\n";
+                    "--synthetic-output is an explicit automated-test fakesink mode. "
+                    "--layout-mode fixed-ratio|auto-fit-content selects video layout (default fixed-ratio). "
+                    "--audio-control-mode automatic|manual and --audio-mix-mode exclusive|mix select independent audio policies (default automatic/exclusive). "
+                    "--capacity accepts any integer 1..16; product choices are 1/2/4/9/16. "
+                    "--controls webview|none selects right-side per-view mute/stop UI; product output defaults webview, synthetic output none. "
+                    "--with-hid opts into real Axent/NT10 ingress sharing the same runtime (synthetic-output disables physical adapters). "
+                    "--with-webcast --webcast-code-file <new private file> opts into native WebRTC via --webcast-url wss://cast.nearhub.us/ (default). "
+                    "WebCast-enabled tests allow --seconds 1..1800; other entries remain bounded to 600. "
+                    "--until-closed explicitly removes the Unified test timer for overnight use; incompatible with --seconds. "
+                    "Close the presentation window to stop. No automatic restart or product-default promotion.\n";
                 return 0;
 #endif
                 std::cout << "AirPlayProtocolProbe --run --name <unique receiver name> --key-file <private PEM path> "
-                             "[--capacity 1|4|9|16] [--seconds 1..600] [--port 0..65535] [--device-id XX:XX:XX:XX:XX:XX] "
+                             "[--capacity 1..16] [--seconds 1..600] [--port 0..65535] [--device-id XX:XX:XX:XX:XX:XX] "
                              "[--airplay-password --password-file <new private local display path>]\n"
                              "One name, headless mirroring metadata only; no audio/video playback or recording. "
                              "Probe rejects new logical sessions when full; not product FIFO. Never use the live receiver's name/key.\n"
@@ -218,8 +263,49 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if (option == "--run") { run = true; continue; }
+#if defined(NEARCAST_WITH_WEBCAST)
+            if(option=="--with-webcast"){if(withWebCast)throw std::runtime_error("duplicate --with-webcast");withWebCast=true;continue;}
+            if(option=="--webcast-url"||option=="--webcast-code-file"){
+                if(i+1>=argc)throw std::runtime_error("missing WebCast setting");
+                if(option=="--webcast-url"){if(webcastUrlSpecified)throw std::runtime_error("duplicate WebCast URL");webcastUrlSpecified=true;webcastUrl=argv[++i];}
+                else{if(!webcastCodeFile.empty())throw std::runtime_error("duplicate WebCast code display");webcastCodeFile=argv[++i];}continue;
+            }
+#endif
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+            if(option=="--until-closed"){if(untilClosed)throw std::runtime_error("duplicate --until-closed");untilClosed=true;continue;}
             if (option == "--synthetic-output") { syntheticOutput = true; continue; }
+            if (option == "--controls") {
+                if(!controlsMode.empty()||i+1>=argc)throw std::runtime_error("one explicit controls value required");
+                controlsMode=argv[++i];
+                if(controlsMode!="webview"&&controlsMode!="none")throw std::runtime_error("unsupported controls mode");
+                continue;
+            }
+            if (option == "--with-hid") {
+#if defined(NEARCAST_AIRPLAY_WITH_HID)
+                if(withHid) throw std::runtime_error("duplicate --with-hid");
+                withHid = true; continue;
+#else
+                throw std::runtime_error("mixed HID host unavailable in this build");
+#endif
+            }
+            if (option == "--layout-mode") {
+                if (layoutSpecified || i+1>=argc) throw std::runtime_error("one explicit layout-mode value required");
+                const auto parsed=nearcast::presentation::ParseLayoutMode(argv[++i]);
+                if (!parsed) throw std::runtime_error("unsupported layout mode");
+                layoutMode=*parsed;layoutSpecified=true;continue;
+            }
+            if (option == "--audio-control-mode") {
+                if(audioControlSpecified||i+1>=argc)throw std::runtime_error("one explicit audio-control-mode value required");
+                const auto parsed=nearcast::presentation::ParseAudioControlMode(argv[++i]);
+                if(!parsed)throw std::runtime_error("unsupported audio control mode");
+                audioControlMode=*parsed;audioControlSpecified=true;continue;
+            }
+            if (option == "--audio-mix-mode") {
+                if(audioMixSpecified||i+1>=argc)throw std::runtime_error("one explicit audio-mix-mode value required");
+                const auto parsed=nearcast::presentation::ParseAudioMixMode(argv[++i]);
+                if(!parsed)throw std::runtime_error("unsupported audio mix mode");
+                audioMixMode=*parsed;audioMixSpecified=true;continue;
+            }
 #endif
             if (option == "--airplay-password") {
                 if (config.randomPassword) throw std::runtime_error("duplicate --airplay-password");
@@ -231,14 +317,23 @@ int main(int argc, char** argv) {
             else if (option == "--key-file") config.keyFile = value;
             else if (option == "--password-file") passwordFile = value;
             else if (option == "--capacity") config.capacityPreset = parseUnsigned(value);
-            else if (option == "--seconds") seconds = parseUnsigned(value);
+            else if (option == "--seconds") {seconds = parseUnsigned(value);secondsSpecified=true;}
             else if (option == "--port") config.port = static_cast<unsigned short>(parseUnsigned(value));
             else if (option == "--device-id") config.receiverDeviceId = value;
             else throw std::runtime_error("unknown option: " + option);
         }
-        if (!run || !nameSpecified || config.name.empty() || config.keyFile.empty() || !seconds || seconds > 600 ||
+        unsigned maxSeconds=600;
+#if defined(NEARCAST_WITH_WEBCAST)
+        if(withWebCast)maxSeconds=1800;
+        if(withWebCast!=!webcastCodeFile.empty()||(!withWebCast&&webcastUrlSpecified))throw std::runtime_error("WebCast requires opt-in and a private code display");
+        if(withWebCast){nearcast::webcast::ParseWebCastEndpoint(webcastUrl);
+            if(sameLocalPath(webcastCodeFile,config.keyFile)||sameLocalPath(webcastCodeFile,passwordFile))throw std::runtime_error("WebCast display must not overwrite other private files");}
+#endif
+        const bool validDuration=untilClosed?!secondsSpecified:(seconds>0&&seconds<=maxSeconds);
+        if (!run || !nameSpecified || config.name.empty() || config.keyFile.empty() || !validDuration ||
             !AirPlayProtocolService::transportBudget(config.capacityPreset))
             throw std::runtime_error("explicit --run/--name/--key-file and valid capacity/duration required; see --help");
+        if(untilClosed)seconds=0; // Report no deadline, not the bounded default.
         if (config.randomPassword != !passwordFile.empty())
             throw std::runtime_error("--airplay-password requires --password-file, and vice versa");
         if (!passwordFile.empty() && std::filesystem::absolute(passwordFile).lexically_normal() ==
@@ -246,6 +341,9 @@ int main(int argc, char** argv) {
         config.advertise = true;
         config.controlDiagnostics = true; // This explicit headless diagnostic tool only; normal service defaults off.
         PrivatePasswordDisplay display(passwordFile);
+#if defined(NEARCAST_WITH_WEBCAST)
+        PrivateWebCastDisplay webcastDisplay(webcastCodeFile);
+#endif
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
         using namespace nearcast::media::gstreamer;
         using namespace nearcast::media::gstreamer::presentation;
@@ -257,16 +355,50 @@ int main(int argc, char** argv) {
         bootstrap.pluginScanner=(gstRoot/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();
         std::cout << "{\"event\":\"startup-stage\",\"stage\":\"runtime-bootstrap\"}\n" << std::flush;
         if (!ConfigureGStreamerRuntime(bootstrap)) throw std::runtime_error("Unified GStreamer bootstrap failed");
+        if(controlsMode.empty())controlsMode=syntheticOutput?"none":"webview";
+        // UI owns the borrowed HWND and must outlive the graph, including errors.
+        std::unique_ptr<nearcast::ui::PresentationControlsHost> controls;
+        if(controlsMode=="webview"){
+            controls=std::make_unique<nearcast::ui::PresentationControlsHost>();
+            if(!controls->Start())throw std::runtime_error(controls->Error());
+        }
         auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();
         HidUnifiedPresentationOptions output;
         output.outputMode=syntheticOutput?PresentationOutputMode::SyntheticTest:PresentationOutputMode::Product;
         output.presentationCapacity=config.capacityPreset;
+        output.layoutMode=layoutMode;
+        output.audioControlMode=audioControlMode;
+        output.audioMixMode=audioMixMode;
         output.mediaDiagnostics=true;
+        if(controls)output.videoWindowHandle=controls->VideoWindowHandle();
         std::cout << "{\"event\":\"startup-stage\",\"stage\":\"shared-output-start\"}\n" << std::flush;
         if(!runtime->Start(output)) throw std::runtime_error("Unified product pipelines unavailable");
         Observer observer(16); // Product MediaReady policy owns displayed capacity, not this recorder.
+#if defined(NEARCAST_AIRPLAY_WITH_HID)
+        std::unique_ptr<nearcast::sources::UnifiedHidReceiverHost> hid;
+        if(withHid) {
+            std::cout << "{\"event\":\"startup-stage\",\"stage\":\"hid-start\"}\n" << std::flush;
+            hid=std::make_unique<nearcast::sources::UnifiedHidReceiverHost>(runtime,
+                nearcast::sources::DefaultUnifiedHidReceiverOptions(syntheticOutput));
+            if(!hid->Start()) throw std::runtime_error("Unified Axent HID host unavailable");
+        }
+#endif
         AirPlayReceiverProvider provider(runtime,&observer);
         AirPlayProtocolService service(provider); std::string error;
+#if defined(NEARCAST_WITH_WEBCAST)
+        std::unique_ptr<nearcast::webcast::WebCastUnifiedHost> webcast;
+        if(withWebCast){
+            webcast=std::make_unique<nearcast::webcast::WebCastUnifiedHost>(runtime);
+            nearcast::webcast::WebCastHostOptions settings;settings.endpoint=webcastUrl;settings.name=config.name;settings.capacity=config.capacityPreset;
+            if(!webcast->Start(settings))throw std::runtime_error("WebCast owner startup failed");
+        }
+#endif
+        // Declared after all blocking owners so exception unwinding seals UI
+        // before their destructors. The borrowed HWND still outlives the graph.
+        struct ControlsShutdown {
+            nearcast::ui::PresentationControlsHost* host;
+            ~ControlsShutdown(){if(host)host->BeginShutdown();}
+        } controlsShutdown{controls.get()};
         std::cout << "{\"event\":\"startup-stage\",\"stage\":\"protocol-start\"}\n" << std::flush;
 #else
         Observer observer(config.capacityPreset); AirPlayProtocolService service(observer); std::string error;
@@ -278,36 +410,201 @@ int main(int argc, char** argv) {
         std::cout << "{\"event\":\"started\",\"unixMs\":" << wallMs << ",\"name\":" << quote(config.name)
                   << ",\"port\":" << service.port() << ",\"capacity\":" << config.capacityPreset
                   << ",\"transportBudget\":" << AirPlayProtocolService::transportBudget(config.capacityPreset)
-                  << ",\"maxSeconds\":" << seconds << ",\"randomPasswordPerCastingSession\":" << (config.randomPassword ? "true" : "false")
+                  << ",\"maxSeconds\":" << seconds << ",\"untilClosed\":" << (untilClosed?"true":"false") << ",\"randomPasswordPerCastingSession\":" << (config.randomPassword ? "true" : "false")
                   << ",\"passwordAttemptTimeoutSeconds\":" << (config.randomPassword ? config.passwordAttemptTimeoutSeconds : 0)
                   << ",\"controlDiagnostics\":true"
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
-                  << ",\"outputOwner\":\"UnifiedPresentation\",\"syntheticOutput\":" << (syntheticOutput?"true":"false") << "}\n";
+                  << ",\"outputOwner\":\"UnifiedPresentation\",\"syntheticOutput\":" << (syntheticOutput?"true":"false")
+                  << ",\"hidEnabled\":" << (withHid?"true":"false")
+#if defined(NEARCAST_WITH_WEBCAST)
+                  << ",\"webcastEnabled\":" << (withWebCast?"true":"false")
+#endif
+                  << ",\"controls\":" << quote(controlsMode)
+                  << ",\"presentationCapacity\":" << runtime->Snapshot().presentationCapacity
+                  << ",\"layoutMode\":" << quote(nearcast::presentation::LayoutModeName(layoutMode))
+                  << ",\"audioControlMode\":" << quote(nearcast::presentation::AudioControlModeName(audioControlMode))
+                  << ",\"audioMixMode\":" << quote(nearcast::presentation::AudioMixModeName(audioMixMode)) << "}\n";
 #else
                   << ",\"outputOwner\":\"metadata-only\"}\n";
 #endif
         std::cout << std::flush;
+        uint64_t nextSampleMs=0;
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+        std::vector<nearcast::presentation::SessionKey> uiStops;
+#endif
         while (!interrupted) {
+#if defined(NEARCAST_WITH_WEBCAST)
+            if(webcast){webcast->Poll();webcastDisplay.Update(webcast->PrivatePairCode());}
+#endif
             if (!service.running()) throw std::runtime_error("protocol listener exited or discovery registration failed");
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
             service.poll();
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+            if(controls){
+                if(!controls->Error().empty())throw std::runtime_error(controls->Error());
+                if(controls->CloseRequested()){interrupted=true;break;}
+                for(const auto& command:controls->TakeCommands()){
+                    const bool accepted=runtime->ApplyPresentationControl(command.target,command.action,command.enabled);
+                    std::cout << "{\"event\":\"presentation-control\",\"unixMs\":"
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()
+                        << ",\"session\":" << quote(command.target.session.id)
+                        << ",\"generation\":\"" << command.target.session.generation
+                        << "\",\"slotId\":" << command.target.slotId
+                        << ",\"bindingGeneration\":\"" << command.target.bindingGeneration
+                        << "\",\"action\":" << quote(command.action==nearcast::presentation::PresentationControlAction::StopCasting?"stop":"set-audio-enabled")
+                        << ",\"enabled\":" << (command.enabled?"true":"false")
+                        << ",\"accepted\":" << (accepted?"true":"false") << "}\n" << std::flush;
+                    if(accepted&&command.action==nearcast::presentation::PresentationControlAction::StopCasting)uiStops.push_back(command.target.session);
+                    controls->Acknowledge(command.requestId,accepted);
+                }
+                const auto state=runtime->Snapshot();
+                nearcast::ui::ControlsFrame frame;
+                frame.canvasWidth=output.presentationSurfaceWidth;frame.canvasHeight=output.presentationSurfaceHeight;
+                for(const auto& slot:state.slots)if(slot.occupant){
+                    const auto geometry=std::find_if(state.slotGeometry.begin(),state.slotGeometry.end(),[&](const auto& g){return g.slotId==slot.slotId;});
+                    if(geometry==state.slotGeometry.end())continue;
+                    const auto enabled=std::find(state.enabledAudioSessions.begin(),state.enabledAudioSessions.end(),*slot.occupant)!=state.enabledAudioSessions.end();
+                    const auto effective=std::find(state.audibleSessions.begin(),state.audibleSessions.end(),*slot.occupant)!=state.audibleSessions.end();
+                    frame.regions.push_back({{*slot.occupant,slot.slotId,slot.bindingGeneration,state.lifecycleGeneration},*geometry,enabled,effective});
+                }
+                if(config.randomPassword){
+                    // The protocol owns challenge consumption/expiry. Only
+                    // currently pending attempts are projected, never logged.
+                    {std::lock_guard<std::mutex> lock(observer.mutex);
+                        for(const auto& pending:observer.passwords)if(pending.challengeId)
+                            frame.pairing.push_back({"AirPlay #"+std::to_string(pending.candidateId),pending.code.data(),""});}
+                    if(frame.pairing.empty())frame.pairing.push_back({"AirPlay","",u8"\u8fde\u63a5\u65f6\u663e\u793a\u672c\u6b21\u65b0\u5bc6\u7801"});
+                }else frame.pairing.push_back({"AirPlay","",u8"\u65e0\u5bc6\u7801"});
+#if defined(NEARCAST_WITH_WEBCAST)
+                if(webcast){const auto code=webcast->PrivatePairCode();frame.pairing.push_back({"WebCast",code,code.empty()?u8"\u8fde\u63a5\u4e2d\uff0c\u6682\u65e0\u6709\u6548\u6295\u5c4f\u7801":""});}
+#endif
+                controls->Update(std::move(frame));
+            }
+#endif
+            if(elapsed<nextSampleMs){std::this_thread::sleep_for(std::chrono::milliseconds(16));continue;}
+            nextSampleMs=static_cast<uint64_t>(elapsed)+250;
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+#if defined(NEARCAST_AIRPLAY_WITH_HID)
+            if(hid) {
+                hid->Poll();
+                const auto h=hid->Snapshot();
+                std::cout << "{\"event\":\"hid-sample\",\"elapsedMs\":" << elapsed
+                    << ",\"axentRunning\":" << (h.axentRunning?"true":"false")
+                    << ",\"hidTransport\":" << quote(syntheticOutput?"none":"axtp")
+                    << ",\"activeProjections\":" << h.provider.activeProjectionCount << ",\"devices\":[";
+                bool comma=false;
+                for(const auto& d:h.inventory) {
+                    if(comma) std::cout<<',';comma=true;
+                    const auto t=hid->ControlHost()->transport_diagnostics(d.snapshot.id);
+                    std::cout<<"{\"key\":"<<quote(d.key)<<",\"online\":"<<(d.online?"true":"false")
+                        <<",\"eligible\":"<<(d.eligible?"true":"false")<<",\"ambiguous\":"<<(d.ambiguous?"true":"false")
+                        <<",\"transportOpen\":"<<(t.open?"true":"false")
+                        <<",\"readReports\":\""<<t.read_reports<<"\",\"readErrors\":\""<<t.read_errors
+                        <<"\",\"writeErrors\":\""<<t.write_errors<<"\"}";
+                }
+                std::cout<<"],\"projections\":[";comma=false;
+                for(const auto& p:h.provider.projections) {
+                    if(comma)std::cout<<',';comma=true;
+                    const auto s=runtime->SessionSnapshot(p.presentationSession);
+                    std::cout<<"{\"inventoryKey\":"<<quote(p.inventoryKey)<<",\"session\":"<<quote(p.presentationSession.id)
+                        <<",\"generation\":\""<<p.presentationSession.generation<<"\",\"videoBranchValid\":"
+                        <<(s&&s->videoBranch?"true":"false")<<",\"audioBranchValid\":"<<(s&&s->audioBranch?"true":"false")
+                        <<",\"videoServices\":\""
+                        <<(s&&s->videoBranch?s->videoBranch->serviceCount:0)<<"\",\"audioServices\":\""
+                        <<(s&&s->audioBranch?s->audioBranch->serviceCount:0)<<"\",\"decodedDisplayRatio\":"
+                        <<(s&&s->videoBranch?s->videoBranch->decodedVideoDisplayAspectRatio:0)<<'}';
+                }
+                std::cout<<"],\"parkedProjections\":[";comma=false;
+                for(const auto& p:h.provider.parkedProjections){
+                    if(comma)std::cout<<',';comma=true;
+                    std::cout<<"{\"inventoryKey\":"<<quote(p.inventoryKey)<<",\"axentSession\":"<<quote(p.axentSessionId)
+                        <<",\"awaitingSourceRestart\":true,\"parkedFramesDropped\":\""<<p.parkedFramesDropped
+                        <<"\",\"sourceRestarts\":\""<<p.sourceRestarts<<"\",\"lifecycleEventsProcessed\":\""<<p.lifecycleEventsProcessed<<"\"}";
+                }
+                std::cout<<"]}\n";
+            }
+#endif
+            // Drain once, then route to the exact protocol owner. HID keeps a
+            // parked lifecycle observer; AirPlay requests a protocol disconnect.
+            for(const auto& request:runtime->TakeRetentionRequests()) {
+                const auto uiStop=std::find(uiStops.begin(),uiStops.end(),request.session);
+                const bool fromUi=uiStop!=uiStops.end();if(fromUi)uiStops.erase(uiStop);
+                bool hidTarget=false;
+#if defined(NEARCAST_AIRPLAY_WITH_HID)
+                if(hid){const auto state=hid->Snapshot().provider;
+                    hidTarget=std::any_of(state.projections.begin(),state.projections.end(),[&](const auto& p){return p.presentationSession==request.session;});}
+#endif
+                bool requested=false;
+#if defined(NEARCAST_WITH_WEBCAST)
+                if(webcast)requested=webcast->ApplyRetention(request);
+#endif
+                if(!requested)requested=
+#if defined(NEARCAST_AIRPLAY_WITH_HID)
+                    hid ? ApplyMixedPresentationRetention(request,*hid,provider,service) :
+#endif
+                    ApplyAirPlayPresentationRetention(request,provider,service);
+                std::cout << "{\"event\":\"receiver-disconnect\",\"session\":" << quote(request.session.id)
+                    << ",\"generation\":\"" << request.session.generation << "\",\"requested\":"
+                    << (requested?"true":"false") << ",\"elapsedMs\":" << elapsed
+                    << ",\"cause\":" << quote(fromUi?"ui-stop":"capacity-replacement")
+                    << ",\"ownerAction\":" << quote(!requested?"not-applied":(hidTarget?"park-source-observer":"protocol-disconnect")) << "}\n";
+            }
+#endif
             sample(service, observer, static_cast<uint64_t>(elapsed));
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
             const auto view=runtime->Snapshot(); const auto input=provider.Snapshot();
+#if defined(NEARCAST_WITH_WEBCAST)
+            if(webcast){const auto w=webcast->Snapshot();
+                std::cout<<"{\"event\":\"webcast-sample\",\"elapsedMs\":"<<elapsed
+                    <<",\"state\":"<<static_cast<unsigned>(w.signaling.state)<<",\"codeAvailable\":"<<(w.signaling.codeAvailable?"true":"false")
+                    <<",\"peers\":"<<w.nativePeers<<",\"sessions\":"<<w.provider.sessions<<",\"reaping\":"<<w.reaping
+                    <<",\"videoBuffers\":"<<w.videoBuffers<<",\"audioBuffers\":"<<w.audioBuffers
+                    <<",\"submitted\":"<<w.provider.submitted<<",\"dropped\":"<<w.provider.dropped<<",\"rejected\":"<<w.provider.rejected
+                    <<",\"nativeDropped\":"<<w.nativeDropped<<",\"nativeRejected\":"<<w.nativeRejected
+                    <<",\"faults\":"<<w.faults<<",\"reconnects\":"<<w.reconnects<<",\"networkError\":"<<w.lastNetworkError<<"}\n";
+            }
+#endif
             std::cout << "{\"event\":\"unified-sample\",\"elapsedMs\":" << elapsed
                 << ",\"sessions\":" << view.sessionCount << ",\"presented\":" << view.presentedSessions.size()
+                << ",\"presentationCapacity\":" << view.presentationCapacity
                 << ",\"submittedVideo\":" << view.submittedVideo << ",\"submittedAudio\":" << view.submittedAudio
                 << ",\"providerDropped\":" << input.dropped << ",\"providerRejected\":" << input.rejected
+                << ",\"videoPipelineId\":" << quote(view.videoPipeline.pipelineId)
+                << ",\"audioPipelineId\":" << quote(view.audioPipeline.pipelineId)
+                << ",\"audibleCount\":" << view.audibleSessions.size()
+                << ",\"audioControlMode\":" << quote(nearcast::presentation::AudioControlModeName(view.audioControlMode))
+                << ",\"audioMixMode\":" << quote(nearcast::presentation::AudioMixModeName(view.audioMixMode))
+                << ",\"enabledAudioCount\":" << view.enabledAudioSessions.size()
                 << ",\"mixed\":" << view.audioPipeline.mixed.buffers << ",\"mixedGap\":" << view.audioPipeline.mixed.gapBuffers
-                << ",\"sinkInput\":" << view.audioPipeline.sinkInput.buffers << "}\n" << std::flush;
+                << ",\"sinkInput\":" << view.audioPipeline.sinkInput.buffers
+                << ",\"layoutMode\":" << quote(nearcast::presentation::LayoutModeName(view.layoutMode))
+                << ",\"layoutSettling\":" << (view.layoutSettling?"true":"false") << "}\n" << std::flush;
 #endif
             display.update(observer);
-            if (elapsed >= seconds * 1000) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
-        }
-        service.stop();
+            if (nearcast::tools::ProbeRunLimitReached(static_cast<std::uint64_t>(elapsed),seconds,untilClosed)) break;
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
-        provider.Stop(); runtime->Stop();
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+#else
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+#endif
+        }
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+        if(controls)controls->BeginShutdown();
+        std::cout << "{\"event\":\"presentation-stopping\",\"unixMs\":"
+            << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()
+            << ",\"reason\":\"" << (interrupted?"interrupted":"time-limit")
+            << "\",\"controlsSealed\":" << (controls?"true":"false") << "}\n" << std::flush;
+#endif
+        service.stop();
+#if defined(NEARCAST_WITH_WEBCAST)
+        if(webcast){webcast->Stop();webcastDisplay.Update("");}
+#endif
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+        provider.Stop();
+#if defined(NEARCAST_AIRPLAY_WITH_HID)
+        if(hid) hid->Stop();
+#endif
+        runtime->Stop();
 #endif
         display.update(observer);
         observer.drain();

@@ -1,0 +1,8 @@
+{
+  "task_id": "NC-LYT-02",
+  "obligations": [
+    {"id":"V1","requirement":"Core accepts arbitrary 1..16, product choices remain 1/2/4/9/16, and capacity two reaches actual Unified runtime.","oracle":"AirPlayProtocolServiceTest actual N+1 admission/retry, AirPlayUnifiedReceiverFlowTest real child/snapshot and AirPlayUnifiedReceiverTest real decode; existing product parser assertions","acceptance":"All 1..16 budgets; real N+1 rejection/retry includes 2,3,5; 0/17/max unsigned fail before allocation; child capacity two and actual runtime presentationCapacity two; product parser rejects 3/5.","evidence_required":"RED/GREEN logs"},
+    {"id":"V2","requirement":"Preserve existing layout, FIFO, audio, authentication and boundary behavior.","oracle":"Full Release ctest and boundary check in working and clean recursive snapshot checkout","acceptance":"Commands succeed and exact source identity retained.","evidence_required":"Build/test/diff/boundary logs and recursive identity"},
+    {"id":"V3","requirement":"Launch the user-requested bounded test.","oracle":"Exact process identity, actual started/unified-sample, loaded audio DLL and real visible renderer","acceptance":"Auto Fit Content, protocol capacity two and presentationCapacity two, password off, visible renderer; no automatic restart.","evidence_required":"Fresh startup/ready evidence"}
+  ]
+}

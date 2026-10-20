@@ -176,9 +176,14 @@ struct AirPlayReceiverProvider::Impl {
         }
         if(!r.session) {
             r.fence={r.input.generation,1,1};
-            r.session=runtime->OpenReceiverSession({"airplay","airplay-service","airplay:"+std::to_string(r.input.id),
+            const auto openedSession=runtime->OpenReceiverSession({"airplay","airplay-service","airplay:"+std::to_string(r.input.id),
                 r.input.generation,""},r.fence);
-            if(!r.session) { std::lock_guard<std::mutex> lock(mutex); ++rejected; return; }
+            bool closing;
+            { std::lock_guard<std::mutex> lock(mutex);closing=r.closed;
+              if(!closing) r.session=openedSession;
+              if(!openedSession) ++rejected; }
+            if(closing) { if(openedSession) runtime->CloseReceiverSession(*openedSession,r.fence);return; }
+            if(!openedSession) return;
         }
         f.descriptor.key.sessionId=r.session->id; f.chunk.key=f.descriptor.key;
         auto& opened=f.descriptor.kind==EncodedMediaKind::Video?r.openedVideo:r.openedAudio;
@@ -260,6 +265,25 @@ void AirPlayReceiverProvider::diagnostic(int l,const char* t) noexcept { if(impl
 void AirPlayReceiverProvider::controlDiagnostic(const ProtocolControlDiagnostic& d) noexcept { if(impl_->observer) impl_->observer->controlDiagnostic(d); }
 bool AirPlayReceiverProvider::WaitForIdle(unsigned ms) { std::unique_lock<std::mutex> lock(impl_->mutex);
     return impl_->idle.wait_for(lock,std::chrono::milliseconds(ms),[this]{return !impl_->busy && !impl_->pending();}); }
+std::optional<ProtocolSession> AirPlayReceiverProvider::RetirePresentation(const nearcast::presentation::SessionKey& session) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    for(auto& entry:impl_->records) {
+        auto& r=*entry.second;
+        if(r.closed || !r.session || *r.session!=session) continue;
+        const auto target=r.input;
+        r.closed=true;
+        for(const auto& frame:r.frames) impl_->bytes-=frame.chunk.data.size();
+        r.frames.clear();impl_->wake.notify_one();
+        return target;
+    }
+    return {};
+}
+bool ApplyAirPlayPresentationRetention(const nearcast::presentation::RetentionRequest& request,
+    AirPlayReceiverProvider& provider,AirPlayProtocolService& service) {
+    if(request.action!=nearcast::presentation::RetentionAction::Disconnect) return false;
+    const auto target=provider.RetirePresentation(request.session);
+    return target && service.requestDisconnect(target->id,target->generation);
+}
 void AirPlayReceiverProvider::Stop() {
     { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->stop=true;
       for(auto& r:impl_->records) { r.second->closed=true; r.second->frames.clear(); } impl_->bytes=0; }

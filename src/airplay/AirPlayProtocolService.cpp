@@ -30,6 +30,7 @@ struct AirPlayProtocolService::Impl {
         uint64_t connectionId;
         mutable std::mutex mutex;
         bool active{};
+        bool disconnecting{}; // Latched until this transport's scope is released.
         uint64_t generation{};
         std::shared_ptr<PasswordAttempt> attempt;
         uint64_t requestChallengeId{}, authorizedCandidateId{}, authorizedChallengeId{};
@@ -136,6 +137,7 @@ struct AirPlayProtocolService::Impl {
     static int begin(void* cls, const raop_session_info_t* info) noexcept {
         auto& c = context(cls);
         try {
+            { std::lock_guard<std::mutex> lock(c.mutex); if (c.disconnecting) return -1; }
             if (!info || !info->peer_verified) return -1;
             ProtocolSnapshot fresh;
             fresh.session.id = c.owner.nextId.fetch_add(1);
@@ -162,6 +164,14 @@ struct AirPlayProtocolService::Impl {
         // Native end follows all worker joins. No callback can still use this snapshot.
         { std::lock_guard<std::mutex> lock(c.mutex); c.active = false; }
         c.owner.observer.closed(c.snapshot.session);
+    }
+    struct DisconnectTarget { uint64_t id, generation; };
+    static bool matchDisconnect(void* cls, void* opaque) noexcept {
+        auto& c=context(cls);const auto& target=*static_cast<DisconnectTarget*>(opaque);
+        std::lock_guard<std::mutex> lock(c.mutex);
+        if(!c.active || c.snapshot.session.id!=target.id || c.snapshot.session.generation!=target.generation) return false;
+        c.disconnecting=true;
+        return true;
     }
     static void audio(void* cls, raop_ntp_t*, audio_decode_struct* data) noexcept {
         auto& c = context(cls); if (!data || data->data_len < 0) return;
@@ -289,13 +299,15 @@ struct AirPlayProtocolService::Impl {
 AirPlayProtocolService::AirPlayProtocolService(ProtocolObserver& o) : impl_(std::make_unique<Impl>(o)) {}
 AirPlayProtocolService::~AirPlayProtocolService() { stop(); }
 unsigned AirPlayProtocolService::transportBudget(unsigned n) noexcept {
-    return n == 1 || n == 4 || n == 9 || n == 16 ? 3 * n + 4 : 0;
+    // Core resource capacity is independent of product UI preset choices.
+    // Check the range before arithmetic, including for caller-supplied unsigned values.
+    return n >= 1 && n <= 16 ? 3 * n + 4 : 0;
 }
 bool AirPlayProtocolService::start(const Config& config, std::string& error) {
     if (impl_->core) { error = "service is already started"; return false; }
     const auto budget = transportBudget(config.capacityPreset);
     if (!budget || config.name.empty() || config.name.size() > 63 || !config.passwordAttemptTimeoutSeconds ||
-        config.passwordAttemptTimeoutSeconds > 600) { error = "invalid capacity preset/name/password timeout"; return false; }
+        config.passwordAttemptTimeoutSeconds > 600) { error = "invalid capacity/name/password timeout"; return false; }
     if (config.advertise && config.keyFile.empty()) { error = "advertised service requires a private-key file path"; return false; }
     unsigned mac[6]{}; char trailing{};
     if (std::sscanf(config.receiverDeviceId.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x%c",
@@ -354,6 +366,12 @@ bool AirPlayProtocolService::running() const noexcept {
 void AirPlayProtocolService::poll() noexcept {
     std::lock_guard<std::mutex> lock(impl_->passwordsMutex);
     impl_->expirePasswordsLocked(Impl::Clock::now());
+}
+bool AirPlayProtocolService::requestDisconnect(uint64_t id,uint64_t generation) noexcept {
+    if(!id || !generation || !impl_->core) return false;
+    static_assert(RAOP_SCOPED_DISCONNECT_API_VERSION==1);
+    Impl::DisconnectTarget target{id,generation};
+    return raop_request_session_disconnect(impl_->core,Impl::matchDisconnect,&target)==1;
 }
 std::vector<ProtocolSnapshot> AirPlayProtocolService::snapshots() const {
     std::vector<ProtocolSnapshot> result;

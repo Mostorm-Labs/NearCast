@@ -1,0 +1,42 @@
+#pragma once
+#include "presentation/PresentationControl.h"
+#include "presentation/GridLayoutEngine.h"
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace nearcast::ui {
+struct ControlRect { double x=0,y=0,width=0,height=0; };
+struct ControlsRegion {
+    nearcast::presentation::PresentationControlTarget target;
+    nearcast::presentation::SlotGeometry geometry;
+    bool enabled=false, effective=false;
+};
+// Private display payload. Never include these fields in ordinary diagnostics.
+struct PairingCodeEntry { std::string label,code,status; };
+struct ControlsFrame { double canvasWidth=1280,canvasHeight=720; std::vector<ControlsRegion> regions; std::vector<PairingCodeEntry> pairing; };
+ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
+struct ControlsRow {
+    ControlsRegion region;
+    ControlRect area,toolbar;
+    bool visible=false;
+    std::uint64_t until=0;
+    bool held=false;
+};
+struct PresentationControlCommand {
+    nearcast::presentation::PresentationControlTarget target;
+    nearcast::presentation::PresentationControlAction action{};
+    bool enabled=false;
+    std::string requestId;
+};
+std::optional<PresentationControlCommand> ParsePresentationControl(const std::string& message);
+class PresentationControls {
+public:
+    void Update(const ControlsFrame&,double width,double height,unsigned dpi,std::uint64_t now);
+    bool RevealAt(double x,double y,std::uint64_t now);
+    bool Hold(const nearcast::presentation::PresentationControlTarget&,bool held,std::uint64_t now);
+    std::vector<ControlsRow> Rows(std::uint64_t now) const;
+private:
+    std::vector<ControlsRow> rows_;
+};
+}

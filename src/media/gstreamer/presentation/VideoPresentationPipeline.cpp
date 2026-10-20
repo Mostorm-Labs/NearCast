@@ -17,7 +17,7 @@ bool VideoPresentationPipeline::Start(PresentationClockDomainWinGst& clock,
     return impl_->pipeline.Start(clock, config.outputMode, config.syntheticWidth,
                                  config.syntheticHeight, config.ingressBufferCapacity,
                                  config.ingressByteCapacity, config.presentationWidth,
-                                 config.presentationHeight);
+                                 config.presentationHeight, false, config.windowHandle);
 }
 void VideoPresentationPipeline::Stop() { impl_->pipeline.Stop(); }
 std::future<BranchCommandResult>

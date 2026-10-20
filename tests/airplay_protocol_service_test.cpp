@@ -103,6 +103,13 @@ void authenticationIsolation() {
     std::cout << "independent authenticated CSeq transports and Digest challenges passed\n";
 }
 using namespace nearcast::airplay;
+bool requestDisconnect(AirPlayProtocolService& service, uint64_t id, uint64_t generation) {
+#ifdef NEARCAST_AIRPLAY_SESSION_DISCONNECT_API_VERSION
+    return service.requestDisconnect(id,generation);
+#else
+    (void)service;(void)id;(void)generation;return false; // RED against the previous API.
+#endif
+}
 struct Observation : ProtocolObserver {
     struct Frame { uint64_t id, generation, remoteNs, localNs; bool valid, video; std::vector<unsigned char> bytes; };
     std::mutex mutex;
@@ -214,10 +221,18 @@ void mediaIsolationAndService() {
 }
 void capacityAndRollback() {
     Observation observer; AirPlayProtocolService service(observer); std::string error;
-    for (unsigned n : {1u, 4u, 9u, 16u}) require(AirPlayProtocolService::transportBudget(n) == 3*n+4, "bounded preset transport budget");
-    require(AirPlayProtocolService::transportBudget(2) == 0, "non-product preset not silently accepted");
-    AirPlayProtocolService::Config config; config.capacityPreset = 2;
-    require(!service.start(config, error), "invalid preset fails before allocating service"); config.capacityPreset = 1;
+    const unsigned budgets[] = {7,10,13,16,19,22,25,28,31,34,37,40,43,46,49,52};
+    for (unsigned n=1;n<=16;++n)
+        require(AirPlayProtocolService::transportBudget(n) == budgets[n-1],
+                "core capacity accepts every integer 1..16, independently of product presets");
+    AirPlayProtocolService::Config config;
+    for (const unsigned invalid : {0u,17u,65535u,~0u}) {
+        require(AirPlayProtocolService::transportBudget(invalid) == 0, "out-of-range capacity never overflows transport budget");
+        config.capacityPreset=invalid;
+        require(!service.start(config,error) && service.port()==0 && service.snapshots().empty(),
+                "invalid core capacity fails before allocating service");
+    }
+    config.capacityPreset = 1;
     observer.limit = 1; require(service.start(config, error), "capacity-one probe service");
     TimingPeer timing(3000); Client a(service.port()), b(service.port()); a.timingPort = b.timingPort = timing.port;
     a.verify(); b.verify(); a.fairplay(); b.fairplay();
@@ -226,7 +241,7 @@ void capacityAndRollback() {
     a.socket.close(); waitFor([&]{return service.snapshots().empty();}, "disconnect reclaims only A reservation");
     require(b.setup("B").status == 200, "refused candidate can retry after slot released");
     service.stop();
-    for (unsigned n : {4u, 9u, 16u}) {
+    for (unsigned n : {2u, 3u, 4u, 5u, 9u, 16u}) {
         config.capacityPreset = n; observer.limit = n;
         require(service.start(config, error), "preset service start");
         TimingPeer peer(4000); std::vector<std::unique_ptr<Client>> clients;
@@ -255,7 +270,58 @@ void capacityAndRollback() {
     config.port = ntohs(address.sin_port);
     require(!service.start(config, error) && service.port() == 0 && service.snapshots().empty(), "failed listener startup rolls back service");
     occupied.close(); require(service.start(config, error), "startup can retry after failed listener"); service.stop();
-    std::cout << "capacity presets and logical reservation rollback passed (probe reject-new, not product FIFO)\n";
+    std::cout << "generic core capacities and logical reservation rollback passed (probe reject-new, not product FIFO)\n";
+}
+void receiverDisconnectIsScoped() {
+    Observation o; AirPlayProtocolService service(o); AirPlayProtocolService::Config config;
+    config.capacityPreset=2; std::string error; require(service.start(config,error),"receiver disconnect service");
+    TimingPeer timing(19000); Client a(service.port()),b(service.port());
+    a.timingPort=b.timingPort=timing.port;a.verify();b.verify();a.fairplay();b.fairplay();
+    require(a.setup("identical-claim").status==200 && b.setup("identical-claim").status==200,"both peers admitted");
+    auto sessions=service.snapshots();
+    auto find=[&](const auto& peer){auto i=std::find_if(sessions.begin(),sessions.end(),[&](const auto& s){return s.session.verifiedPeerKey==peer;});require(i!=sessions.end(),"find exact verified session");return i->session;};
+    const auto sa=find(a.publicKey),sb=find(b.publicKey);
+    a.tracks(8);b.tracks(2);a.videoConfig(640,480,19000);b.videoConfig(640,480,19000);
+    a.video(0x41,19000);b.video(0x42,19000);a.audio(0x31,1,44100,19000);b.audio(0x32,1,44100,19000);
+    waitFor([&]{return o.count(sa.id,true) && o.count(sb.id,true) && o.count(sa.id,false) && o.count(sb.id,false);},"real media before receiver disconnect");
+    require(!requestDisconnect(service,0,0) && !requestDisconnect(service,sa.id,sa.generation+1),"wrong/zero generation never disconnects a live peer");
+    require(a.request("OPTIONS","*").status==200 && b.request("OPTIONS","*").status==200,"invalid disconnect leaves both controls usable");
+    a.socket.write("OPT");
+    require(b.request("OPTIONS","*").status==200,"fragmented A request leaves B responsive");
+    a.socket.write("IONS * RTSP/1.0\r\nCSeq: 999\r\nContent-Length: 0\r\n\r\n");
+    std::string fragmentedReply;char fragment[512];
+    while(fragmentedReply.find("\r\n\r\n")==std::string::npos){const int n=recv(a.socket.fd,fragment,sizeof(fragment),0);require(n>0,"fragmented request response arrives");fragmentedReply.append(fragment,n);}
+    require(fragmentedReply.find("RTSP/1.0 200 ")==0,"prefix fragments preserve normal protocol parsing");
+    // A quiet/partial request must not prevent an operator from closing this connection.
+    a.socket.write("O");std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    require(b.request("OPTIONS","*").status==200,"a partial A prefix must not monopolize B or the lifecycle owner");
+    require(requestDisconnect(service,sa.id,sa.generation),"receiver must request exact session transport disconnect");
+    try {waitFor([&]{const auto s=service.snapshots();return s.size()==1 && s.front().session.id==sb.id;},"only A closes after receiver request");}
+    catch(...) {char probe{};std::cerr<<"disconnect timeout running="<<service.running()<<" target="<<sa.id<<" survivors=";
+        for(const auto& s:service.snapshots())std::cerr<<s.session.id<<',';
+        std::cerr<<" controlPeek="<<recv(a.socket.fd,&probe,1,MSG_PEEK)<<'\n';
+        a.videoSocket.close();std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::cerr<<"after mirror peer closes active="<<service.snapshots().size()<<'\n';
+        a.socket.close();std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::cerr<<"after control peer closes active="<<service.snapshots().size()<<'\n';throw;}
+    char byte{};const int controlRead=recv(a.socket.fd,&byte,1,0);
+    require(controlRead==0 || (controlRead==SOCKET_ERROR && WSAGetLastError()!=WSAETIMEDOUT),"A control socket observes remote close, not timeout");
+    const int videoRead=recv(a.videoSocket.fd,&byte,1,0);
+    require(videoRead==0 || (videoRead==SOCKET_ERROR && WSAGetLastError()!=WSAETIMEDOUT),"A mirror child socket also closes");
+    const auto beforeAudio=o.count(sb.id,false),beforeVideo=o.count(sb.id,true);
+    b.video(0x42,19000);b.audio(0x32,2,88200,19000);
+    waitFor([&]{return o.count(sb.id,true)>beforeVideo && o.count(sb.id,false)>beforeAudio;},"B media continues after A receiver disconnect");
+    require(b.request("OPTIONS","*").status==200,"B control remains usable");
+    Client fresh(service.port());fresh.timingPort=timing.port;fresh.verify();fresh.fairplay();
+    require(fresh.setup("identical-claim").status==200,"new connection can cast again");
+    require(!requestDisconnect(service,sa.id,sa.generation) && fresh.request("OPTIONS","*").status==200,"stale target cannot close a new session");
+    const auto current=service.snapshots();
+    auto next=std::find_if(current.begin(),current.end(),[&](const auto& s){return s.session.id!=sb.id;});
+    require(next!=current.end() && requestDisconnect(service,sb.id,sb.generation) && requestDisconnect(service,next->session.id,next->session.generation),"two pending disconnects cannot overwrite one another");
+    waitFor([&]{return service.snapshots().empty();},"both requested sessions close");
+    service.stop();require(!requestDisconnect(service,sb.id,sb.generation),"stopped service refuses stale requests");
+    {std::lock_guard<std::mutex> lock(o.mutex);require(o.ended.size()==3 && !o.lateCallback && o.live.empty(),"each exact session closes once after its callbacks drain");}
+    std::cout<<"receiver scoped disconnect closes transport/media, survives partial reads and preserves peers\n";
 }
 void partialConstruction() {
     raop_callbacks_t callbacks{}; callbacks.audio_process = audio; callbacks.video_process = video;
@@ -486,6 +552,6 @@ int main() {
     WSADATA sockets{};
     if (WSAStartup(MAKEWORD(2, 2), &sockets)) return 1;
     struct NetworkOwner { ~NetworkOwner() { WSACleanup(); } } networkOwner;
-    try { partialConstruction(); persistedReceiverIdentityMustStartAndReload(); pendingPasswordMustSurviveControlReconnect(); expiredAndConsumedPasswordsCannotAuthorizeReconnect(); pendingPasswordsAreBoundedIndependentlyOfOpenTcpCount(); passwordProviderCannotPromoteFailedDigest(); authenticationIsolation(); randomPinIsolation(); randomPasswordMustNotSurviveFullTeardown(); serviceRandomPasswordIsScopedAndRenewed(); legacyAdmission(); mediaIsolationAndService(); capacityAndRollback(); return 0; }
+    try { partialConstruction(); persistedReceiverIdentityMustStartAndReload(); pendingPasswordMustSurviveControlReconnect(); expiredAndConsumedPasswordsCannotAuthorizeReconnect(); pendingPasswordsAreBoundedIndependentlyOfOpenTcpCount(); passwordProviderCannotPromoteFailedDigest(); authenticationIsolation(); randomPinIsolation(); randomPasswordMustNotSurviveFullTeardown(); serviceRandomPasswordIsScopedAndRenewed(); legacyAdmission(); mediaIsolationAndService(); receiverDisconnectIsScoped(); capacityAndRollback(); return 0; }
     catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }

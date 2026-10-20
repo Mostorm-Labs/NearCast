@@ -310,9 +310,11 @@ HidUnifiedRouteResult HidUnifiedSessionModel::Route(
         result.status = HidUnifiedRouteStatus::StaleTrack;
         return result;
     }
-    if (state.descriptor.timingBasis == nearcast::media::MediaTimingBasis::RecoveredLocalNtp) {
+    const bool recoveredSession = state.descriptor.timingBasis == nearcast::media::MediaTimingBasis::RecoveredSessionTime;
+    if (recoveredSession || state.descriptor.timingBasis == nearcast::media::MediaTimingBasis::RecoveredLocalNtp) {
         if (!chunk.recoveredTimestampValid || !clock.presentationClockEpoch || !clock.nowClockTimeNs)
             return result;
+        if (recoveredSession && !chunk.recoveredPlayoutAgeValid) return result;
         state.pendingDiscontinuity = state.pendingDiscontinuity ||
             nearcast::media::hasFlag(chunk.flags, EncodedMediaChunkFlag::Discontinuity);
         if (kind == EncodedMediaKind::Video) {
@@ -325,7 +327,12 @@ HidUnifiedRouteResult HidUnifiedSessionModel::Route(
         const auto lead = std::uint64_t{impl_->presentationLeadMs} * 1'000'000;
         const auto maximum = std::numeric_limits<std::uint64_t>::max();
         if (clock.nowClockTimeNs > maximum - lead) return result;
-        const auto live = clock.nowClockTimeNs + lead;
+        // The WebRTC helper has already spent part of this playout budget in
+        // jitter/RTCP recovery. Only durations cross clock domains here; its
+        // running-time stamp is never treated as the product clock or NTP.
+        const auto remainingLead = recoveredSession
+            ? lead - std::min(lead, chunk.recoveredPlayoutAgeNs) : lead;
+        const auto live = clock.nowClockTimeNs + remainingLead;
         if (!impl_->recoveredSourceAnchor) {
             impl_->recoveredSourceAnchor = chunk.recoveredTimestampNs;
             impl_->recoveredTargetAnchor = live;

@@ -55,7 +55,7 @@ struct Environment {
 std::wstring quoted(const std::filesystem::path& p) { return L"\"" + p.wstring() + L"\""; }
 struct Child {
     HANDLE process{};
-    Child(const std::filesystem::path& exe, const std::filesystem::path& dir, bool unified = false) {
+    Child(const std::filesystem::path& exe, const std::filesystem::path& dir, bool unified = false, bool mixed = false, const std::wstring& audioArgs = L"",bool untilClosed=false) {
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
         auto out = CreateFileW((dir / "trace.jsonl").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         auto err = CreateFileW((dir / "stderr.txt").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -63,9 +63,11 @@ struct Child {
         require(out != INVALID_HANDLE_VALUE && err != INVALID_HANDLE_VALUE && input != INVALID_HANDLE_VALUE, "child stdio");
         STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdOutput = out; startup.hStdError = err; startup.hStdInput = input;
-        auto command = quoted(exe) + L" --run --name \"probe-flow-fixture\" --capacity 4 --seconds 16 --airplay-password --key-file " +
-            quoted(dir / "receiver.pem") + L" --password-file " + quoted(dir / "passwords.txt");
-        if (unified) command += L" --synthetic-output";
+        auto command = quoted(exe) + L" --run --name \"probe-flow-fixture\" --capacity " + (mixed ? L"4" : (unified ? L"2" : L"4")) + (untilClosed?L" --until-closed":L" --seconds 16") + L" --key-file " + quoted(dir / "receiver.pem");
+        if (!mixed) command += L" --airplay-password --password-file " + quoted(dir / "passwords.txt");
+        if (unified) command += untilClosed?L" --synthetic-output --layout-mode auto-fit-content --controls webview":L" --synthetic-output --layout-mode auto-fit-content --controls none";
+        if (mixed) command += L" --with-hid";
+        if (mixed) command += audioArgs.empty()?L" --audio-control-mode manual --audio-mix-mode mix":audioArgs;
         PROCESS_INFORMATION info{};
         const bool created = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info) != 0;
         CloseHandle(out); CloseHandle(err); CloseHandle(input);
@@ -172,8 +174,13 @@ void verify(const std::filesystem::path& exe, const std::filesystem::path& dll, 
         if (unified) {
             require(read(trace).find("\"outputOwner\":\"UnifiedPresentation\"") != std::string::npos,
                     "actual integrated entry owns Unified output, not metadata-only probe");
+            require(read(trace).find("\"layoutMode\":\"auto-fit-content\"") != std::string::npos,
+                    "actual integrated entry must apply the explicit layout category");
             waitFor([&] { return read(trace).find("\"event\":\"unified-sample\"") != std::string::npos; },
                     "integrated entry starts its actual shared runtime");
+            require(read(trace).find("\"capacity\":2,\"transportBudget\":10") != std::string::npos &&
+                    read(trace).find("\"presentationCapacity\":2") != std::string::npos,
+                    "direct capacity two must configure both protocol budget and actual shared runtime");
         }
         const auto records = registrations(temp.path / "registrations.tsv");
         require(records.size() == 2 && records.at("_airplay._tcp").port == port && records.at("_raop._tcp").port == port,
@@ -278,11 +285,93 @@ void verify(const std::filesystem::path& exe, const std::filesystem::path& dll, 
     }
     std::cout << "real probe discovery / crypto / private-display lifecycle passed; no LAN publication or secret logging\n";
 }
+void verifyUntilClosed(const std::filesystem::path& exe,const std::filesystem::path& dll){
+    PrivateDirectory temp;Environment library("NEARCAST_DNSSD_DLL",dll.string());
+    Environment capture("NEARCAST_TEST_DNSSD_RECORD_FILE",(temp.path/"registrations.tsv").string());
+    Child child(exe,temp.path,true,false,L"",true);const auto trace=temp.path/"trace.jsonl";
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(25);bool started=false;
+    while(std::chrono::steady_clock::now()<deadline){
+        require(child.alive(),"explicit until-closed receiver must start instead of rejecting the mode");
+        const auto output=read(trace);started=output.find("\"untilClosed\":true")!=std::string::npos&&output.find("\"maxSeconds\":0")!=std::string::npos;
+        if(started)break;std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    require(started,"actual until-closed startup publishes no timer deadline");
+    struct WindowSearch {DWORD process;HWND window=nullptr;} search{GetProcessId(child.process)};
+    EnumWindows(+[](HWND hwnd,LPARAM value)->BOOL{auto& found=*reinterpret_cast<WindowSearch*>(value);DWORD process{};GetWindowThreadProcessId(hwnd,&process);
+        wchar_t cls[128]{};GetClassNameW(hwnd,cls,128);if(process==found.process&&wcscmp(cls,L"NearCastUnifiedPresentationHost")==0){found.window=hwnd;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&search));
+    require(search.window!=nullptr&&child.alive(),"unbounded entry owns its normal closeable presentation window");
+    // This is the exact fixture-owned window, not a user's application.
+    SendMessageW(search.window,WM_CLOSE,0,0);
+    require(child.exitCode()==0,"manual window close still performs normal unbounded-mode shutdown");
+    const auto output=read(trace);
+    require(output.find("\"reason\":\"interrupted\"")!=std::string::npos&&output.find("\"controlsSealed\":true")!=std::string::npos,"operator close seals UI and reports operator interruption, not time-limit");
+    require(output.find("\"event\":\"finished\"")!=std::string::npos,"unbounded entry finishes owned cleanup normally");
+}
+void verifyMixed(const std::filesystem::path& exe, const std::filesystem::path& dll) {
+    PrivateDirectory temp;
+    Environment library("NEARCAST_DNSSD_DLL", dll.string());
+    Environment capture("NEARCAST_TEST_DNSSD_RECORD_FILE", (temp.path / "registrations.tsv").string());
+    // Match the existing Unified flow fixture: never share or mutate the
+    // operator/default plugin registry across separate executable tests.
+    Environment registry("GST_REGISTRY_1_0", (temp.path / "registry.bin").string());
+    Environment registryAlias("GST_REGISTRY", (temp.path / "registry.bin").string());
+    Child child(exe, temp.path, true, true);
+    const auto trace = temp.path / "trace.jsonl";
+    unsigned short port{};
+    try {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        do {
+            require(child.alive(), "mixed child must start real HID owner instead of rejecting --with-hid");
+            std::istringstream lines(read(trace)); std::string line;
+            while (std::getline(lines, line)) {
+                if (field(line,"event") == "started") {
+                    require(field(line,"hidEnabled") == "true" && field(line,"capacity") == "4" &&
+                        field(line,"presentationCapacity") == "4" && field(line,"layoutMode") == "auto-fit-content" &&
+                        field(line,"randomPasswordPerCastingSession") == "false", "actual mixed entry applies shared capacity four and no-password configuration");
+                    require(field(line,"audioControlMode")=="manual"&&field(line,"audioMixMode")=="mix","actual mixed entry independently applies both audio policies");
+                    port = static_cast<unsigned short>(std::stoul(field(line,"port")));
+                }
+            }
+            if (port) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        } while (std::chrono::steady_clock::now() < deadline);
+        require(port != 0,"mixed receiver must advertise after both owners start");
+    } catch (...) {
+        std::cerr << "mixed startup trace: " << read(trace) << "\nmixed startup stderr: " << read(temp.path / "stderr.txt") << '\n';
+        throw;
+    }
+    waitFor([&]{return read(trace).find("\"axentRunning\":true") != std::string::npos &&
+        read(trace).find("\"hidTransport\":\"none\"") != std::string::npos &&
+        read(trace).find("\"parkedProjections\":[]") != std::string::npos;},
+        "synthetic flow exposes separate parked lifecycle state without opening physical receivers");
+    TimingPeer timing(24000); Client peer(port); peer.timingPort=timing.port;
+    require(peer.setup("mixed-peer").status==470,"mixed no-password launch preserves verified-peer requirement");
+    peer.verify(); peer.fairplay(); require(peer.setup("mixed-peer").status==200,"mixed entry accepts verified AirPlay without password");
+    require(!std::filesystem::exists(temp.path / "passwords.txt"),"no-password mixed startup never creates a secret display");
+    require(child.exitCode()==0,"mixed entry owns bounded teardown of both protocol providers");
+    require(read(trace).find("\"reason\":\"time-limit\"") != std::string::npos,"mixed entry finishes at its declared boundary");
+    const auto output=read(trace);
+    const auto stopping=output.find("\"event\":\"presentation-stopping\"");
+    const auto lastTransportClose=output.rfind("\"stage\":\"closed\"");
+    require(stopping!=std::string::npos&&lastTransportClose!=std::string::npos&&stopping<lastTransportClose&&
+        lastTransportClose<output.find("\"event\":\"finished\""),
+        "actual entry marks presentation stopping before blocking protocol close and final completion");
+    require(output.find("\"controlsSealed\":false",stopping)!=std::string::npos,
+        "synthetic controls-none run must not falsely claim a WebView seal");
+    for(const auto* bad:{L" --audio-control-mode invalid",L" --audio-mix-mode invalid",L" --audio-control-mode manual --audio-control-mode automatic",L" --controls invalid",L" --controls webview",
+        L" --with-webcast",L" --webcast-code-file nowhere",L" --webcast-url wss://cast.nearhub.us/",
+        L" --with-webcast --webcast-code-file nowhere --webcast-url ws://cast.nearhub.us/",L" --with-webcast --with-webcast",L" --seconds 601",L" --until-closed"}) {
+        PrivateDirectory invalid;
+        Child rejected(exe,invalid.path,true,true,bad);
+        require(rejected.exitCode(4000)!=0&&!std::filesystem::exists(invalid.path/"receiver.pem"),"invalid/duplicate UI or audio settings fail before any key generation or discovery");
+    }
+    std::cout << "mixed actual executable startup/capacity/auth/lifecycle passed\n";
+}
 }
 int wmain(int argc, wchar_t** argv) {
     WSADATA wsa{};
-    if ((argc != 3 && argc != 4) || (argc == 4 && std::wstring(argv[3]) != L"--unified") ||
+    if ((argc != 3 && argc != 4) || (argc == 4 && std::wstring(argv[3]) != L"--unified" && std::wstring(argv[3]) != L"--mixed" && std::wstring(argv[3]) != L"--until-closed") ||
         WSAStartup(MAKEWORD(2, 2), &wsa)) return 2;
-    try { verify(argv[1], argv[2], argc == 4); WSACleanup(); return 0; }
+    try { if(argc==4 && std::wstring(argv[3])==L"--until-closed")verifyUntilClosed(argv[1],argv[2]);else if(argc==4 && std::wstring(argv[3])==L"--mixed") verifyMixed(argv[1],argv[2]); else verify(argv[1], argv[2], argc == 4); WSACleanup(); return 0; }
     catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; WSACleanup(); return 1; }
 }

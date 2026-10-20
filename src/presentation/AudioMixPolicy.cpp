@@ -11,6 +11,15 @@ EffectiveAudioSet AudioMixPolicy::Evaluate(
     AudioPlatformCapability platformCapability)
 {
     EffectiveAudioSet result;
+    if (policy == AudioPolicy::MixPresented) {
+        for (const auto& state : sessions) {
+            if (result.audibleSessions.size() >= platformCapability.maximumAudibleSessions) break;
+            if (state.presented && state.ready && state.selected &&
+                std::find(result.audibleSessions.begin(),result.audibleSessions.end(),state.session)==result.audibleSessions.end())
+                result.audibleSessions.push_back(state.session);
+        }
+        return result;
+    }
     if (policy != AudioPolicy::SingleFocus || !focus ||
         platformCapability.maximumAudibleSessions == 0) {
         return result;

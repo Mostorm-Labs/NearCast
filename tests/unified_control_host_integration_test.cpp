@@ -99,6 +99,23 @@ void CheckStartupSelections(const std::filesystem::path& data) {
         host.Stop();std::cout<<"Isolated startup selection passed: "<<selected.dump()<<'\n';
     }
 }
+void CheckWindowControl(const std::filesystem::path& data){
+    casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+    options.syntheticOutput=true;options.visible=false;options.controlPort=0;options.settingsPath=data/"window-settings.json";
+    options.startupOverrides={{"enabledProtocols",Json::array()}};
+    std::string error;require(host.Start(std::move(options),error),"isolated UI/control host starts hidden");Rpc rpc(host);
+    const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
+    const auto epoch=host.Control()->RuntimeInstanceId();const auto before=rpc.Success("cast.getWindowState",Json::object());
+    require(before["hasWindow"]==true && before["visible"]==false && before["mode"]=="normal" && before["fullscreen"]==false,"borderless startup reports truthful existing hidden window");
+    auto raised=rpc.Success("cast.setWindowState",{{"alwaysOnTop",true}});
+    require(raised["visible"]==true && raised["alwaysOnTop"]==false,"real AXTP restores hidden window with a raise-once action");
+    SendMessageW(parent,WM_CLOSE,0,0);require(!host.Controls()->CloseRequested()&&!IsWindowVisible(parent),"close retains the same listening control host");
+    raised=rpc.Success("cast.setWindowState",{{"alwaysOnTop",true}});require(raised["visible"]==true,"control can override manual hide");
+    SendMessageW(parent,WM_SYSCOMMAND,SC_MINIMIZE,0);raised=rpc.Success("cast.setWindowState",{{"alwaysOnTop",true}});
+    require(raised["visible"]==true&&!IsIconic(parent)&&host.Control()->RuntimeInstanceId()==epoch,"control can override minimization without restarting media/runtime");
+    require(rpc.Call("cast.setWindowState",{{"alwaysOnTop",true},{"fullscreen",true}})["status"]["code"]==3,"unsupported window mutations are not silently acknowledged");
+    require(rpc.Snapshot()["sessions"].empty(),"raise never invents a media session");host.Stop();
+}
 void Run() {
     const auto data=std::filesystem::temp_directory_path()/("nearcast-control-host-"+control::NewControlUuid());
     std::filesystem::create_directories(data);const auto registry=(data/"registry.bin").wstring();
@@ -179,7 +196,7 @@ void Run() {
     app.presentationProfile="unified";app.presentationStartupOverrides=R"({"enabledProtocols":[]})";
     const auto appOptions=casting::MakeUnifiedAppOptions(app);
     require(casting::SelectUnifiedProfile(app) && appOptions.airplay.keyFile.empty(),"explicit Unified profile wins; disabled AirPlay does not touch product identity");
-    host.Stop();CheckStartupSelections(data);
+    host.Stop();CheckStartupSelections(data);CheckWindowControl(data);
     std::cout<<"Isolated shared host + AXTP WebSocket + Axent HID fixture + real native WebRTC + field store passed; physical AV remains unverified. Evidence data: "<<data.u8string()<<'\n';
 }
 }

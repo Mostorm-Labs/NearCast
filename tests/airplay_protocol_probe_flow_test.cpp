@@ -301,8 +301,8 @@ void verifyUntilClosed(const std::filesystem::path& exe,const std::filesystem::p
         wchar_t cls[128]{};GetClassNameW(hwnd,cls,128);if(process==found.process&&wcscmp(cls,L"NearCastUnifiedPresentationHost")==0){found.window=hwnd;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&search));
     require(search.window!=nullptr&&child.alive(),"unbounded entry owns its normal closeable presentation window");
     // This is the exact fixture-owned window, not a user's application.
-    SendMessageW(search.window,WM_CLOSE,0,0);
-    require(child.exitCode()==0,"manual window close still performs normal unbounded-mode shutdown");
+    SendMessageW(search.window,WM_COMMAND,0xC002,0); // PresentationExitCommand: explicit exit, not hide.
+    require(child.exitCode()==0,"explicit exit performs normal unbounded-mode shutdown");
     const auto output=read(trace);
     require(output.find("\"reason\":\"interrupted\"")!=std::string::npos&&output.find("\"controlsSealed\":true")!=std::string::npos,"operator close seals UI and reports operator interruption, not time-limit");
     require(output.find("\"event\":\"finished\"")!=std::string::npos,"unbounded entry finishes owned cleanup normally");

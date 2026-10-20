@@ -14,8 +14,18 @@ struct ControlsRegion {
 };
 // Private display payload. Never include these fields in ordinary diagnostics.
 struct PairingCodeEntry { std::string label,code,status; };
-struct ControlsFrame { double canvasWidth=1280,canvasHeight=720; std::vector<ControlsRegion> regions; std::vector<PairingCodeEntry> pairing; };
+struct ControlsFrame {
+    double canvasWidth=1280,canvasHeight=720;
+    std::vector<ControlsRegion> regions;
+    std::vector<PairingCodeEntry> pairing;
+    // Stable request identities only, never passwords. Pending authentication
+    // must be visible before media admission can complete.
+    std::vector<std::string> incomingRequests;
+};
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
+ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
+enum class PresentationWindowAction { Minimize, ToggleMaximize, Hide, Drag };
+std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& message);
 struct ControlsRow {
     ControlsRegion region;
     ControlRect area,toolbar;

@@ -9,9 +9,13 @@ void check(bool value, const char* message) { if (!value) throw std::runtime_err
 int main() {
     try {
         const auto banner=PairingBannerRect(2,1280,720,96);
-        check(banner.x==280&&banner.y==12&&banner.width==720&&banner.height==68,"code banner occupies top-center viewport independently of the video canvas");
+        check(banner.x==280&&banner.y==68&&banner.width==720&&banner.height==68,"code banner reserves the window toolbar without following its fade");
         const auto highDpi=PairingBannerRect(2,2560,1440,192);
-        check(highDpi.x==560&&highDpi.y==24&&highDpi.width==1440&&highDpi.height==136,"code banner preserves physical DPI scaling");
+        check(highDpi.x==560&&highDpi.y==136&&highDpi.width==1440&&highDpi.height==136,"code banner preserves physical DPI scaling");
+        check(WindowToolbarRect(2560,1440,192).height==112,"transparent title controls retain touch size at high DPI");
+        check(WindowToolbarRect(0,1440,192).height==0,"minimized geometry remains empty");
+        check(ParsePresentationWindowAction(R"({"type":"window","action":"close"})")==PresentationWindowAction::Hide,"window close is hide, not a route stop or exit");
+        check(!ParsePresentationWindowAction(R"({"type":"window","action":"exit"})")&&!ParsePresentationWindowAction(R"({"type":"window","action":1})"),"window bridge accepts only known bounded actions");
         check(PairingBannerRect(2,320,720,96).height==128,"narrow window stacks codes without dropping a source");
         check(PairingBannerRect(0,1280,720,96).width==0,"no private display entries means no overlay hit island");
         PresentationControls model;

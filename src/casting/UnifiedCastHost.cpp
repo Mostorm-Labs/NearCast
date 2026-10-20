@@ -79,12 +79,10 @@ struct UnifiedCastHost::Impl {
         return result;
     }
     Json Window()const {
-        const auto child=ui?reinterpret_cast<HWND>(ui->VideoWindowHandle()):nullptr;
-        const auto window=child?GetAncestor(child,GA_ROOT):nullptr;
-        const bool exists=window && IsWindow(window);
-        const bool fullscreen=exists && (GetWindowLongPtrW(window,GWL_STYLE)&WS_OVERLAPPEDWINDOW)==0;
-        return {{"hasWindow",exists},{"visible",exists && IsWindowVisible(window)},
-            {"mode",fullscreen?"fullscreen":"normal"},{"fullscreen",fullscreen},{"alwaysOnTop",exists && (GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0}};
+        const auto state=ui?ui->WindowState():ui::PresentationWindowState{};
+        return {{"hasWindow",state.exists},{"visible",state.visible},
+            {"mode",state.fullscreen?"fullscreen":"normal"},
+            {"fullscreen",state.fullscreen},{"alwaysOnTop",false}};
     }
     bool CanRetire(const presentation::SessionKey& key)const {
         if(air && air->OwnsPresentation(key))return true;
@@ -112,7 +110,19 @@ struct UnifiedCastHost::Impl {
         // keeps its handlers; Unified explicitly refuses ambiguous requests.
         bindings.stopSession=unsupported;bindings.setAudio=unsupported;bindings.setMuted=unsupported;
         bindings.setAirPlayName=unsupported;bindings.setPinCodeConfig=unsupported;bindings.setPinCode=unsupported;
-        bindings.setWindowState=unsupported;bindings.restartBackend=unsupported;bindings.setRenderFps=unsupported;
+        bindings.setWindowState=[this](const Json& params){
+            if(!axent::control::validate_payload("cast.setWindowState",axent::control::PayloadRole::Request,params) ||
+                !params.contains("alwaysOnTop") || !params["alwaysOnTop"].is_boolean())
+                return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            if(params.contains("mode") || params.contains("fullscreen") || params.contains("bounds"))
+                return axent::control::ControlResult{Status::not_supported(),Json::object()};
+            if(!ui || (params["alwaysOnTop"].get<bool>() && !ui->RaiseWindow()))
+                return axent::control::ControlResult{Status::unavailable(),Json::object()};
+            const auto state=Window();
+            if(params["alwaysOnTop"].get<bool>())endpoint.QueueEvent(control::kCastWindowChanged,{{"changedFields",Json::array({"raise"})},{"state",state}});
+            return axent::control::ControlResult{Status::success(),state};
+        };
+        bindings.restartBackend=unsupported;bindings.setRenderFps=unsupported;
         bindings.setVideoStreamParams=unsupported;bindings.setFlowPolicy=unsupported;bindings.setAudioDelay=unsupported;
         bindings.getBackendStatus=unsupported;bindings.getFlowControlState=unsupported;bindings.getDevices=unsupported;bindings.selectDevice=unsupported;
         bindings.installationSourceEndpoint=[this]{return options.installationEndpoint;};
@@ -184,8 +194,10 @@ struct UnifiedCastHost::Impl {
         }
         if(Enabled("airplay")) {
             if(options.airplay.randomPassword) {
-                {std::lock_guard<std::mutex> lock(observer.mutex);for(const auto& value:observer.challenges)if(value.challengeId)
-                    frame.pairing.push_back({"AirPlay #"+std::to_string(value.candidateId),value.code.data(),""});}
+                {std::lock_guard<std::mutex> lock(observer.mutex);for(const auto& value:observer.challenges)if(value.challengeId){
+                    frame.pairing.push_back({"AirPlay #"+std::to_string(value.candidateId),value.code.data(),""});
+                    frame.incomingRequests.push_back(std::to_string(value.candidateId)+":"+std::to_string(value.challengeId));
+                }}
                 if(frame.pairing.empty())frame.pairing.push_back({"AirPlay","",u8"连接时显示本次新密码"});
             } else frame.pairing.push_back({"AirPlay","",u8"无密码"});
         }

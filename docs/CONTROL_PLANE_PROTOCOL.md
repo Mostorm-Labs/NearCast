@@ -468,6 +468,13 @@ NearCast 当前在 HID runtime 中支持该方法，调用后会立即更新当�
 
 NearCast 当前支持 HID 渲染窗口和 AirPlay/UxPlay native 渲染窗口的远程拉起：传入 `alwaysOnTop: true` 时，接收端会执行一次 raise-once 动作。全屏投屏窗口会先按所在显示器的 monitor bounds 校正窗口区域，再短暂置顶并恢复为非 topmost；这不是持续保持窗口置顶，因此响应中的 `alwaysOnTop` 仍为 `false`。`alwaysOnTop: false` 当前只作为 no-op 兼容输入处理。
 
+Unified 共享窗口也支持同一调用。窗口启动时隐藏；`alwaysOnTop:true` 可以主动显示
+隐藏窗口、还原最小化并前置一次，覆盖手动隐藏/最小化状态，也可在没有媒体时显示
+投屏码。保留当前最大化/全屏状态，不重启媒体或改变逐路音频/投屏状态。响应来自实际
+窗口事实；`mode` 仍只使用协议允许的 `normal/fullscreen`，无原生标题栏不等于全屏。
+Unified 暂不支持同一请求中的 `mode/fullscreen/bounds` 修改，返回 not_supported，
+不会忽略这些已知字段后宣称成功。该接入没有增加 wire 方法或 capability。
+
 ```json
 {
   "alwaysOnTop": true

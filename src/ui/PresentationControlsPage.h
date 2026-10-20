@@ -16,13 +16,45 @@ button.waiting{border-style:dashed}.stop:hover{background:#9c3039}svg{width:24px
 .code-label{font-size:12px;line-height:18px;color:#bdc7d8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .code-value{font:600 28px/34px Consolas,monospace;letter-spacing:4px;white-space:nowrap}
 .code-status{font-size:14px;line-height:34px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-</style></head><body><section id="pairing" aria-label="投屏码" hidden></section><script>
+#window-toolbar{position:absolute;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:6px 8px;background:transparent;z-index:3;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .18s,visibility .18s;touch-action:none;user-select:none}
+#window-toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
+#window-toolbar button{border:0;border-radius:8px;background:rgba(20,22,27,.36);width:48px;flex-basis:48px}
+#window-toolbar button:hover,#window-toolbar button:focus-visible{background:rgba(255,255,255,.22)}
+#window-toolbar .window-close:hover{background:#b32635}
+#window-toolbar svg{width:20px;height:20px;stroke-width:1.5}
+</style></head><body><header id="window-toolbar" aria-label="窗口控制" aria-hidden="true" inert>
+<button type="button" id="window-minimize" aria-label="最小化" title="最小化"><svg viewBox="0 0 24 24"><path d="M5 16h14"/></svg></button>
+<button type="button" id="window-maximize" aria-label="最大化" title="最大化"><svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z"/></svg></button>
+<button type="button" id="window-close" class="window-close" aria-label="关闭窗口，继续后台接收" title="关闭窗口，继续后台接收"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+</header><section id="pairing" aria-label="投屏码" hidden></section><script>
 (()=>{
   'use strict';
   const views=new Map();let request=0;
   const key=t=>JSON.stringify([t.sessionId,t.sessionGeneration,t.slotId,t.bindingGeneration,t.lifecycleGeneration]);
   const live=v=>v.node.isConnected&&views.get(key(v.row.target))===v;
   const send=m=>chrome.webview.postMessage(m);
+  const windowBar=document.getElementById('window-toolbar'),maximize=document.getElementById('window-maximize');
+  let maximizedIcon=null;
+  const windowAction=action=>{if(windowBar.classList.contains('visible')&&!windowBar.inert)send({type:'window',action});};
+  const windowHold=held=>{if(!held||windowBar.classList.contains('visible'))send({type:'window-hold',held});};
+  document.getElementById('window-minimize').addEventListener('click',()=>windowAction('minimize'));
+  maximize.addEventListener('click',()=>windowAction('toggle-maximize'));
+  document.getElementById('window-close').addEventListener('click',()=>windowAction('close'));
+  windowBar.addEventListener('pointerenter',()=>windowHold(true));
+  windowBar.addEventListener('pointerleave',()=>windowHold(windowBar.contains(document.activeElement)));
+  windowBar.addEventListener('pointerdown',e=>{windowHold(true);if(!e.target.closest('button')&&(e.pointerType!=='mouse'||e.button===0))windowAction('drag');});
+  windowBar.addEventListener('pointerup',e=>{if(e.pointerType!=='mouse')windowHold(false);});
+  windowBar.addEventListener('pointercancel',()=>windowHold(false));
+  windowBar.addEventListener('focusin',()=>windowHold(true));
+  windowBar.addEventListener('focusout',()=>queueMicrotask(()=>windowHold(windowBar.contains(document.activeElement))));
+  windowBar.addEventListener('dblclick',e=>{if(!e.target.closest('button'))windowAction('toggle-maximize');});
+  function updateWindow(value){
+    const visible=!!value?.visible,r=value?.bounds;
+    windowBar.classList.toggle('visible',visible);windowBar.inert=!visible;windowBar.setAttribute('aria-hidden',String(!visible));
+    if(r&&['x','y','width','height'].every(k=>Number.isFinite(r[k])))Object.assign(windowBar.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});
+    const restore=!!(value?.maximized||value?.fullscreen);maximize.title=restore?'还原':'最大化';maximize.setAttribute('aria-label',maximize.title);
+    if(maximizedIcon!==restore){maximizedIcon=restore;maximize.innerHTML=restore?'<svg viewBox="0 0 24 24"><path d="M8 5V3h13v13h-2M3 8h13v13H3z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z"/></svg>';}
+  }
   const pairing=document.getElementById('pairing');let lastPairing='';
   function updatePairing(value){
     const signature=JSON.stringify(value||null);if(signature===lastPairing)return;lastPairing=signature;
@@ -42,6 +74,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#9c3039}svg{width:24px
   const speaker='<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3"/><path class="wave" d="M16 8c3 2 3 6 0 8m3-11c5 4 5 10 0 14"/><path class="cross" d="m16 9 6 6m0-6-6 6"/></svg>';
   const close='<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>';
   document.addEventListener('pointerdown',e=>{if(!e.target.closest('button'))send({type:'reveal',x:e.clientX,y:e.clientY});});
+  document.addEventListener('pointermove',e=>{if(e.pointerType==='mouse')send({type:'reveal',x:e.clientX,y:e.clientY});});
   function action(v,kind){
     if(!live(v)||v.pending||!v.row.visible)return;
     v.pending=String(++request);v.audio.disabled=v.stop.disabled=true;
@@ -70,6 +103,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#9c3039}svg{width:24px
       return;
     }
     if(m.type!=='frame'||!Array.isArray(m.rows))return;
+    updateWindow(m.window);
     updatePairing(m.pairing);
     const live=new Set();
     for(const row of m.rows){

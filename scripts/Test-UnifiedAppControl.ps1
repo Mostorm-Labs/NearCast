@@ -12,14 +12,16 @@ public static class NearCastOwnedWindowClose {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
-  public static bool Close(int ownedPid) {bool posted=false;EnumWindows((h,p)=>{uint id;GetWindowThreadProcessId(h,out id);if(id==(uint)ownedPid){var s=new StringBuilder(256);GetClassName(h,s,256);if(s.ToString()=="NearCastUnifiedPresentationHost")posted=PostMessage(h,0x10,IntPtr.Zero,IntPtr.Zero);}return true;},IntPtr.Zero);return posted;}
+  // WM_CLOSE hides the new background receiver. The native Exit command
+  // (PresentationExitCommand) is the explicit, coordinated shutdown path.
+  public static bool Close(int ownedPid) {bool posted=false;EnumWindows((h,p)=>{uint id;GetWindowThreadProcessId(h,out id);if(id==(uint)ownedPid){var s=new StringBuilder(256);GetClassName(h,s,256);if(s.ToString()=="NearCastUnifiedPresentationHost")posted=PostMessage(h,0x111,new IntPtr(0xC002),IntPtr.Zero);}return true;},IntPtr.Zero);return posted;}
 }
 "@
 $directory=Join-Path $EvidenceDirectory ('formal-app-'+[guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $directory | Out-Null
 $listener=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0);$listener.Start();$port=$listener.LocalEndpoint.Port;$listener.Stop()
 $start=[System.Diagnostics.ProcessStartInfo]::new($Executable)
-$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.WindowStyle=[System.Diagnostics.ProcessWindowStyle]::Hidden
+$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.WindowStyle=[System.Diagnostics.ProcessWindowStyle]::Normal
 $start.WorkingDirectory=$directory
 $prefix=if($LegacyPresentationAliases){'--presentation-'}else{'--'}
 foreach($argument in @(($prefix+'profile'),'unified',($prefix+'protocols'),'none',($prefix+'settings-file'),(Join-Path $directory 'settings.json'),'--control-port',[string]$port)){$start.ArgumentList.Add($argument)}
@@ -64,6 +66,11 @@ try {
   foreach($field in $expected.Keys){if($initial.presentationSettings.configured[$field] -ne $expected[$field] -or $initial.presentationSettings.applied[$field] -ne $expected[$field]){throw "Unified startup setting mismatch: $field"}}
   if($initial.presentationSettings.activeStartup.enabledProtocols.Count -ne 0 -or $initial.sessions.Count -ne 0){throw 'Isolated startup unexpectedly enabled a receiver'}
   $report.initialSnapshot=$initial
+  if($initial.window.visible){throw 'Unified startup unexpectedly showed the window'}
+  $raised=Call 'cast.setWindowState' @{alwaysOnTop=$true}
+  if(!$raised.visible -or $raised.alwaysOnTop){throw 'Formal App must show hidden UI with one-time front placement'}
+  $report.windowRaise=$raised
+  if((Call 'cast.getControlCapabilities' @{}).runtimeInstanceId -ne $caps.runtimeInstanceId){throw 'Window raise restarted the runtime'}
   $audio=@($process.Modules|Where-Object ModuleName -eq 'gstaudio-1.0-0.dll');if($audio.Count -ne 1){throw 'Audio module identity unavailable'}
   $report.audioLibrary=$audio[0].FileName;$report.audioSha256=(Get-FileHash -LiteralPath $audio[0].FileName -Algorithm SHA256).Hash
   if($report.audioSha256 -ne '2DF776577BF00774845B25F0EA7A53773498BAB15E5DE3FAE5F0124238AA6E6B'){throw 'Formal App loaded original audio library'}

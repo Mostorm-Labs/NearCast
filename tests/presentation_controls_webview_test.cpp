@@ -30,7 +30,7 @@ std::string utf8(const std::wstring& s){const int n=WideCharToMultiByte(CP_UTF8,
 std::wstring wide(const std::string& s){const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);std::wstring b(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n);return b;}
 void pageBehavior(){
     check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"test COM STA");
-    HWND hwnd=CreateWindowExW(0,L"STATIC",L"NearCast controls test",WS_OVERLAPPEDWINDOW,0,0,1280,720,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    HWND hwnd=CreateWindowExW(0,L"STATIC",L"NearCast controls test",WS_POPUP,0,0,1280,720,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     check(hwnd!=nullptr,"test page parent");
     ComPtr<ICoreWebView2Environment> env;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> view;
     const auto profile=std::filesystem::temp_directory_path()/(L"nearcast-ui-test-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
@@ -42,12 +42,17 @@ void pageBehavior(){
     auto create=reinterpret_cast<Create>(GetProcAddress(loader,"CreateCoreWebView2EnvironmentWithOptions"));
     bool initialized=false,ready=false;HRESULT status=E_FAIL;
     std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds;
+    std::vector<PresentationWindowAction> windowCommands;
     check(SUCCEEDED(create(nullptr,profile.c_str(),nullptr,Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [&](HRESULT hr,ICoreWebView2Environment* e)->HRESULT{
             status=hr;if(FAILED(hr)){initialized=true;return S_OK;}env=e;
             status=e->CreateCoreWebView2Controller(hwnd,Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                 [&](HRESULT hr,ICoreWebView2Controller* c)->HRESULT{
                     status=hr;if(SUCCEEDED(hr)){controller=c;c->get_CoreWebView2(&view);RECT bounds{0,0,1280,720};c->put_Bounds(bounds);
+                        // This DOM fixture uses canonical CSS pixels. Native
+                        // host tests below independently exercise actual DPI.
+                        ComPtr<ICoreWebView2Controller3> raster;check(SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&raster))),"fixture raster controller");
+                        raster->put_ShouldDetectMonitorScaleChanges(FALSE);raster->put_RasterizationScale(1.0);
                         EventRegistrationToken token{};
                         view->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                             [&](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* args)->HRESULT{
@@ -55,6 +60,7 @@ void pageBehavior(){
                                 const auto j=nlohmann::json::parse(bytes,nullptr,false);
                                 if(j.is_object()&&j.value("type","")=="ready")ready=true;
                                 else if(auto command=ParsePresentationControl(bytes))commands.push_back(*command);
+                                else if(auto action=ParsePresentationWindowAction(bytes))windowCommands.push_back(*action);
                                 else if(j.is_object()&&j.value("type","")=="hold")holds.push_back(j);
                                 return S_OK;
                             }).Get(),&token);
@@ -74,11 +80,26 @@ void pageBehavior(){
     nlohmann::json row={{"target",target},{"enabled",false},{"effective",false},{"visible",true},
         {"toolbar",{{"x",572},{"y",308},{"width",56},{"height",104}}}};
     nlohmann::json frame={{"type","frame"},{"rows",nlohmann::json::array({row})}};
+    frame["window"]={{"visible",true},{"maximized",false},{"fullscreen",false},
+        {"bounds",{{"x",0},{"y",0},{"width",1280},{"height",56}}}};
     // Dummy secrets only. The banner must live independently of fading toolbars.
     frame["pairing"]={
-        {"bounds",{{"x",280},{"y",12},{"width",720},{"height",72}}},
+        {"bounds",{{"x",280},{"y",68},{"width",720},{"height",68}}},
         {"entries",nlohmann::json::array({{{"label","WebCast"},{"code","AB12"},{"status",""}},{{"label","AirPlay #1"},{"code","1234"},{"status",""}}})}
     };
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#window-toolbar').classList.contains('visible')")==true;},"real transparent title controls are revealed by host state");
+    check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(0, 0, 0, 0)","top bar has no opaque background");
+    script(L"(()=>{const b=document.querySelector('#window-minimize');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
+    check(windowCommands.empty()&&commands.empty(),"touch press/release cannot duplicate window or route actions");
+    script(L"document.querySelector('#window-minimize').click();document.querySelector('#window-maximize').click();document.querySelector('#window-close').click()");
+    wait([&]{return windowCommands.size()==3;},"three window buttons use the real WebView bridge");
+    check(windowCommands[0]==PresentationWindowAction::Minimize&&windowCommands[1]==PresentationWindowAction::ToggleMaximize&&windowCommands[2]==PresentationWindowAction::Hide&&commands.empty(),"window actions cannot become media stop commands");
+    auto faded=frame;faded["window"]["visible"]=false;faded["window"]["maximized"]=true;
+    view->PostWebMessageAsJson(wide(faded.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#window-toolbar').inert")==true;},"hidden title controls leave keyboard and pointer interaction");
+    script(L"document.querySelector('#window-close').click()");check(windowCommands.size()==3,"late hidden title click is inert");
+    check(script(L"document.querySelector('#window-maximize').getAttribute('aria-label')")=="还原","maximize label follows confirmed native state");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelectorAll('#pairing .code-value').length")==2;},"persistent pairing banner exists before any pointer reveal");
     check(script(L"document.querySelector('#pairing').style.left")=="280px","pairing banner is centered in supplied viewport bounds");
@@ -94,25 +115,30 @@ void pageBehavior(){
     wait([&]{return script(L"document.querySelector('#pairing .code-value').textContent")=="<img src=x onerror=alert(1)>";},"untrusted text is never HTML");
     check(script(L"document.querySelectorAll('#pairing img').length")==0,"pairing display cannot inject an element");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('button').length")==2;},"first two real DOM controls");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==2;},"first two real DOM controls");
     check(script(L"(()=>{const n=document.querySelector('nav');return [n.style.left,n.style.top,getComputedStyle(n).flexDirection]})()")
         ==nlohmann::json::array({"572px","308px","column"}),"production page right-center vertical placement");
-    script(L"(()=>{const b=document.querySelector('button');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
+    script(L"(()=>{const b=document.querySelector('.toolbar button');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
     check(commands.empty(),"touch reveal/press alone never sends audio or stop");
-    script(L"document.querySelector('button').click()");
+    script(L"document.querySelector('.toolbar button').click()");
     wait([&]{return commands.size()==1;},"click produces one fenced desired-state command");
     check(commands[0].enabled&&commands[0].target.session.generation==9007199254740993ULL,"exact 64-bit target and explicit enable survive browser bridge");
-    check(script(L"document.querySelector('button').getAttribute('aria-pressed')")=="false","UI does not optimistically claim backend audio state");
-    script(L"document.querySelector('button').click()");check(commands.size()==1,"pending action disables repeat click");
+    check(script(L"document.querySelector('.toolbar button').getAttribute('aria-pressed')")=="false","UI does not optimistically claim backend audio state");
+    script(L"document.querySelector('.toolbar button').click()");check(commands.size()==1,"pending action disables repeat click");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());
     row["enabled"]=true;row["effective"]=true;frame["rows"][0]=row;view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('button').getAttribute('aria-pressed')")=="true";},"backend state updates icon");
-    script(L"document.querySelectorAll('button')[1].click()");wait([&]{return commands.size()==2;},"stop click bridge");
+    wait([&]{return script(L"document.querySelector('.toolbar button').getAttribute('aria-pressed')")=="true";},"backend state updates icon");
+    script(L"document.querySelectorAll('.toolbar button')[1].click()");wait([&]{return commands.size()==2;},"stop click bridge");
     check(commands[1].action==nearcast::presentation::PresentationControlAction::StopCasting,"stop is a per-session action, not global close");
     auto previewRow=row;previewRow["target"]["sessionId"]="B";previewRow["target"]["slotId"]=1;
     previewRow["toolbar"]["x"]=1212;previewRow["enabled"]=false;previewRow["effective"]=false;
     frame["rows"].push_back(previewRow);view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('button').length")==4;},"two toolbars coexist in one real WebView");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==4;},"two toolbars coexist in one real WebView");
+    auto previewFrame=frame;
+    for(auto& entry:previewFrame["pairing"]["entries"]){entry["code"]="";entry["status"]=u8"界面预览";}
+    view->PostWebMessageAsJson(wide(previewFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelectorAll('#pairing .code-value').length")==0;},"preview contains no pairing codes");
+    script(L"document.body.style.background='linear-gradient(90deg,#1d2c3d 49.8%,#14212f 50%)';(()=>{for(const [text,x] of [['Synthetic A',25],['Synthetic B',75]]){const n=document.createElement('div');n.textContent=text;Object.assign(n.style,{position:'absolute',left:x+'%',top:'50%',transform:'translate(-50%,-50%)',color:'#b9c9da',fontSize:'28px',pointerEvents:'none'});document.body.append(n)}const n=document.createElement('div');n.textContent='Synthetic UI preview - no live media or pairing codes';Object.assign(n.style,{position:'absolute',bottom:'16px',left:'50%',transform:'translateX(-50%)',color:'#9aacbf',fontSize:'14px'});document.body.append(n)})()");
     // Capture actual production HTML styling; the native video is intentionally
     // absent in this DOM fixture. The PNG is visual evidence, not hardware proof.
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);UpdateWindow(hwnd);
@@ -131,10 +157,10 @@ void pageBehavior(){
     frame["rows"].erase(1);
     row["target"]["bindingGeneration"]="13";row["visible"]=false;frame["rows"][0]=row;
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('button:disabled').length")==0;},"new binding does not inherit pending command");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button:disabled').length")==0;},"new binding does not inherit pending command");
     check(script(L"document.querySelector('nav').classList.contains('visible')")==false,"replacement is hidden until its own reveal");
     frame["rows"]=nlohmann::json::array();view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('button').length")==0;},"withdrawal removes old controls");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==0;},"withdrawal removes old controls");
     check(script(L"document.querySelector('#pairing .code-value').textContent")=="AB12","source withdrawal cannot hide the next-source code");
     auto offline=frame;offline["pairing"]["entries"]=nlohmann::json::array();view->PostWebMessageAsJson(wide(offline.dump()).c_str());
     wait([&]{return script(L"document.querySelectorAll('#pairing .code-value').length")==0;},"offline frame immediately clears stale code text");
@@ -142,23 +168,57 @@ void pageBehavior(){
     // a binding. A late ack must not make it actionable or affect its peer.
     row["visible"]=true;frame["rows"]=nlohmann::json::array({row,previewRow});
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('button').length")==4;},"restore two live bindings");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==4;},"restore two live bindings");
     script(L"window.withdrawnControl=document.querySelector('nav');window.withdrawnButton=withdrawnControl.querySelector('.stop')");
     frame["rows"]=nlohmann::json::array({previewRow});
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('button').length")==2;},"withdraw A while B survives");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==2;},"withdraw A while B survives");
     const auto commandCount=commands.size(),holdCount=holds.size();
     script(L"withdrawnButton.click();withdrawnControl.dispatchEvent(new FocusEvent('focusin',{bubbles:true}))");
     script(L"true");
     check(commands.size()==commandCount&&holds.size()==holdCount,"detached withdrawn controls cannot send actions or holds");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[1].requestId},{"accepted",true}}.dump()).c_str());
     script(L"true");
-    check(script(L"document.querySelectorAll('button').length")==2,"late acknowledgement cannot resurrect withdrawn controls");
-    script(L"document.querySelector('button').click()");
+    check(script(L"document.querySelectorAll('.toolbar button').length")==2,"late acknowledgement cannot resurrect withdrawn controls");
+    script(L"document.querySelector('.toolbar button').click()");
     wait([&]{return commands.size()==commandCount+1;},"surviving view remains interactive after peer withdrawal");
     check(commands.back().target.session.id=="B","surviving action keeps its exact peer binding");
     controller->Close();view.Reset();controller.Reset();env.Reset();DestroyWindow(hwnd);FreeLibrary(loader);CoUninitialize();
     std::cout<<"Real production WebView DOM touch/click, acknowledgement and binding lifecycle passed\n";
+}
+void backgroundHost(){
+    PresentationControlsHost host;check(host.Start(),host.Error().c_str());
+    const HWND video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
+    std::cout<<"startup visible="<<host.WindowState().visible<<" style=0x"<<std::hex<<GetWindowLongPtrW(parent,GWL_STYLE)<<std::dec<<std::endl;
+    check(!host.WindowState().visible&&!(GetWindowLongPtrW(parent,GWL_STYLE)&WS_CAPTION),"startup is hidden and borderless");
+    ControlsFrame frame;frame.pairing={{"WebCast","DEMO",""}};host.Update(frame);
+    SendMessageW(parent,WM_TIMER,1,0);check(!host.WindowState().visible,"an idle persistent code does not open the startup window");
+    frame.incomingRequests={"pending-auth-1"};host.Update(frame);
+    wait([&]{return host.WindowState().visible;},"an incoming password request is visible before media admission");
+    nearcast::presentation::PresentationControlTarget a{{"A",1},0,1,1},b{{"B",1},1,1,1};
+    frame.incomingRequests.clear();frame.regions={{a,{0,0,0,1280,720},false,false}};host.Update(frame);
+    SendMessageW(parent,WM_TIMER,1,0);SendMessageW(parent,WM_CLOSE,0,0);
+    check(!host.WindowState().visible&&!host.CloseRequested()&&IsWindow(video),"close hides without sealing media or receiving");
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(!host.WindowState().visible,"same cast cannot reopen a manually hidden window");
+    frame.regions.push_back({b,{1,640,0,640,720},false,false});host.Update(frame);
+    SendMessageW(parent,WM_CLOSE,0,0);host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    check(!host.WindowState().visible,"close consumes a concurrently queued admission instead of reopening on its delayed update");
+    frame.regions.back().target.session.generation++;host.Update(frame);
+    wait([&]{return host.WindowState().visible;},"a newly joined cast can reopen the hidden window");
+    SendMessageW(parent,WM_SYSCOMMAND,SC_MINIMIZE,0);check(host.WindowState().minimized,"native minimize preserves the receiving window");
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(host.WindowState().minimized,"ordinary updates preserve operator minimization");
+    check(host.RaiseWindow()&&host.WindowState().visible&&!host.WindowState().minimized,"explicit raise restores a minimized window");
+    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);check(host.WindowState().maximized,"borderless window can maximize");
+    check(host.RaiseWindow()&&host.WindowState().maximized,"raise preserves an already maximized window");
+    SendMessageW(video,WM_KEYDOWN,VK_F11,0);check(host.WindowState().fullscreen,"fullscreen is explicit, not inferred from missing caption");
+    SendMessageW(video,WM_KEYDOWN,VK_ESCAPE,0);check(!host.WindowState().fullscreen&&host.WindowState().maximized,"fullscreen restores prior maximized state");
+    frame.regions.pop_back();host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(host.WindowState().visible,"one withdrawal preserves the other view");
+    frame.regions.clear();host.Update(frame);wait([&]{return !host.WindowState().visible;},"last withdrawal automatically returns to background");
+    check(host.RaiseWindow()&&host.WindowState().visible,"control can show an idle window to read the cast code");
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(host.WindowState().visible,"idle updates do not cancel an explicit raise");
+    SendMessageW(parent,WM_COMMAND,PresentationExitCommand,0);check(host.CloseRequested()&&IsWindow(video),"explicit exit seals UI before borrowed HWND teardown");
+    host.Stop();check(!IsWindow(video),"background host reclaims its own native windows");
+    std::cout<<"Background startup, admission wake, close/minimize, idle hide, raise and fullscreen lifecycle passed\n";
 }
 void embeddedHost(bool windowClose){
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
@@ -189,10 +249,22 @@ void embeddedHost(bool windowClose){
     host.Update(input);
     SendMessageW(parent,WM_TIMER,1,0); // Apply the queued frame before the synthetic click.
     check(!hasPoint(bHit.x,bHit.y),"hidden controls are not native hit targets");
+    const POINT topHit{client.right-static_cast<LONG>(28*dpi/96),static_cast<LONG>(28*dpi/96)};
+    check(!hasPoint(topHit.x,topHit.y),"faded window toolbar is not a native hit target");
     SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(bTouch.x,bTouch.y));
     wait([&]{return hasPoint(bHit.x,bHit.y);},"native video single click reveals B toolbar");
+    check(hasPoint(topHit.x,topHit.y),"same native reveal enables transparent window controls");
     check(!hasPoint(aHit.x,aHit.y)&&host.TakeCommands().empty(),"first native reveal never activates a control or another view");
     wait([&]{return !hasPoint(bHit.x,bHit.y);},"idle fade finishes and restores video hit testing");
+    wait([&]{return !hasPoint(topHit.x,topHit.y);},"window toolbar independently releases native hit testing after its own fade");
+    if(!hasPoint(bannerHit.x,bannerHit.y)){
+        RECT current{};GetClientRect(parent,&current);const auto currentDpi=GetDpiForWindow(parent);
+        const auto currentBanner=PairingBannerRect(input.pairing.size(),current.right,current.bottom,currentDpi);
+        const auto point=center(currentBanner);HRGN r=CreateRectRgn(0,0,0,0);RECT box{};GetWindowRgn(overlay,r);GetRgnBox(r,&box);DeleteObject(r);
+        std::cout<<"banner diagnostic captured="<<client.right<<'x'<<client.bottom<<" dpi="<<dpi<<" point="<<bannerHit.x<<','<<bannerHit.y
+            <<" current="<<current.right<<'x'<<current.bottom<<" dpi="<<currentDpi<<" newPoint="<<point.x<<','<<point.y<<" newHit="<<hasPoint(point.x,point.y)
+            <<" region="<<box.left<<','<<box.top<<','<<box.right<<','<<box.bottom<<std::endl;
+    }
     check(hasPoint(bannerHit.x,bannerHit.y),"idle toolbar fade cannot hide the top-center current code");
     SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(aTouch.x,aTouch.y));
     wait([&]{return hasPoint(aHit.x,aHit.y);},"reveal A before individual withdrawal");
@@ -212,12 +284,14 @@ void embeddedHost(bool windowClose){
     SendMessageW(reinterpret_cast<HWND>(window),WM_KEYDOWN,VK_F11,0);
     check((GetWindowLongPtrW(parent,GWL_STYLE)&WS_CAPTION)==0,"host supports fullscreen without recreating media window");
     SendMessageW(reinterpret_cast<HWND>(window),WM_KEYDOWN,VK_ESCAPE,0);
-    check((GetWindowLongPtrW(parent,GWL_STYLE)&WS_CAPTION)!=0,"host restores framed window");
+    check((GetWindowLongPtrW(parent,GWL_STYLE)&WS_CAPTION)==0&&!host.WindowState().fullscreen,"host restores borderless normal mode");
     SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(bTouch.x,bTouch.y));
     wait([&]{return hasPoint(bHit.x,bHit.y);},"reveal live peer before shutdown");
     if(windowClose){
         SendMessageW(parent,WM_CLOSE,0,0);
-        check(host.CloseRequested(),"native close requests coordinated media teardown");
+        check(!host.CloseRequested(),"window close leaves receiving and media ownership alive");
+        SendMessageW(parent,WM_COMMAND,PresentationExitCommand,0);
+        check(host.CloseRequested(),"explicit native exit requests coordinated media teardown");
     }else{
         host.BeginShutdown();
         check(!host.CloseRequested(),"planned shutdown does not invent an operator close");
@@ -238,6 +312,6 @@ void embeddedHost(bool windowClose){
 int main(int argc,char** argv){try{
     const std::string mode=argc>1?argv[1]:"";
     if(mode!="--host-only")pageBehavior();
-    if(mode!="--page-only"){embeddedHost(true);embeddedHost(false);}
+    if(mode!="--page-only"){backgroundHost();embeddedHost(true);embeddedHost(false);}
     return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

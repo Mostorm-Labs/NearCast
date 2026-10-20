@@ -9,10 +9,25 @@ ControlRect PairingBannerRect(std::size_t count,double width,double height,unsig
     if(!count||!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
     count=std::min<std::size_t>(count,53);
     const double d=std::max(1U,dpi)/96.0,w=std::min(720*d,width-24*d);
-    if(w<=24*d||height<=24*d)return {};
+    if(w<=24*d||height<=80*d)return {};
     const auto columns=std::min(count,static_cast<std::size_t>(std::max(1.0,std::floor((w-24*d+8*d)/(210*d+8*d)))));
     const auto rows=(count+columns-1)/columns;
-    return {(width-w)/2,12*d,w,std::min(16*d+rows*52*d+(rows-1)*8*d,height-24*d)};
+    return {(width-w)/2,68*d,w,std::min(16*d+rows*52*d+(rows-1)*8*d,height-80*d)};
+}
+ControlRect WindowToolbarRect(double width,double height,unsigned dpi){
+    if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
+    return {0,0,width,std::min(height,56*std::max(1U,dpi)/96.0)};
+}
+std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& text){
+    if(text.size()>4096)return {};
+    const auto j=nlohmann::json::parse(text,nullptr,false);
+    if(!j.is_object()||j.value("type",nlohmann::json{})!="window")return {};
+    const auto action=j.value("action",nlohmann::json{});
+    if(action=="minimize")return PresentationWindowAction::Minimize;
+    if(action=="toggle-maximize")return PresentationWindowAction::ToggleMaximize;
+    if(action=="close")return PresentationWindowAction::Hide;
+    if(action=="drag")return PresentationWindowAction::Drag;
+    return {};
 }
 namespace {
 bool inside(const ControlRect& r,double x,double y) { return x>=r.x&&y>=r.y&&x<r.x+r.width&&y<r.y+r.height; }

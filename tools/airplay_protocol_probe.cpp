@@ -252,7 +252,7 @@ int main(int argc, char** argv) {
                     "--with-webcast --webcast-code-file <new private file> opts into native WebRTC via --webcast-url wss://cast.nearhub.us/ (default). "
                     "WebCast-enabled tests allow --seconds 1..1800; other entries remain bounded to 600. "
                     "--until-closed explicitly removes the Unified test timer for overnight use; incompatible with --seconds. "
-                    "Close the presentation window to stop. No automatic restart or product-default promotion.\n";
+                    "Closing the presentation hides it; explicit receiver lifetime stop ends the run. No automatic restart or product-default promotion.\n";
                 return 0;
 #endif
                 std::cout << "AirPlayProtocolProbe --run --name <unique receiver name> --key-file <private PEM path> "
@@ -514,8 +514,10 @@ int main(int argc, char** argv) {
                     // The protocol owns challenge consumption/expiry. Only
                     // currently pending attempts are projected, never logged.
                     {std::lock_guard<std::mutex> lock(observer.mutex);
-                        for(const auto& pending:observer.passwords)if(pending.challengeId)
-                            frame.pairing.push_back({"AirPlay #"+std::to_string(pending.candidateId),pending.code.data(),""});}
+                        for(const auto& pending:observer.passwords)if(pending.challengeId){
+                            frame.pairing.push_back({"AirPlay #"+std::to_string(pending.candidateId),pending.code.data(),""});
+                            frame.incomingRequests.push_back(std::to_string(pending.candidateId)+":"+std::to_string(pending.challengeId));
+                        }}
                     if(frame.pairing.empty())frame.pairing.push_back({"AirPlay","",u8"\u8fde\u63a5\u65f6\u663e\u793a\u672c\u6b21\u65b0\u5bc6\u7801"});
                 }else frame.pairing.push_back({"AirPlay","",u8"\u65e0\u5bc6\u7801"});
 #if defined(NEARCAST_WITH_WEBCAST)

@@ -169,6 +169,12 @@ function Test-AirPlayLaunch {
     }
 
     for ($i = 0; $i -lt $Arguments.Count; ++$i) {
+        # Unified uses the same native GStreamer dependency closure even when
+        # AirPlay itself is disabled. This only prepares loader paths; receiver
+        # activation remains owned by --presentation-protocols in the product.
+        if ($Arguments[$i] -ieq "--presentation-profile" -and $i + 1 -lt $Arguments.Count -and $Arguments[$i + 1] -ieq "unified") {
+            return $true
+        }
         if ($Arguments[$i] -ieq "--source" -and $i + 1 -lt $Arguments.Count -and $Arguments[$i + 1] -ieq "airplay") {
             return $true
         }

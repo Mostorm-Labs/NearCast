@@ -47,6 +47,9 @@ Run-NearCast.bat -r -path C:\path\to\build -protocols none
 
 `-protocols` selects Unified and omits incompatible legacy defaults. `-unified`
 uses the configured three-protocol default. `-d` remains legacy HID diagnostics.
+Without these options the BAT explicitly selects legacy, matching its capture
+defaults; direct EXE startup can still use a saved profile. Unified also enables
+the launcher's native dependency-path setup for HID-only/WebCast-only/none.
 
 Legacy local ControlPlane:
 

@@ -27,6 +27,9 @@ omits incompatible legacy capture defaults, preserves explicit extra arguments,
 and rejects Unified with `-d` legacy diagnostics. Both quoted and unquoted comma
 lists work despite cmd's batch argument splitting. No startup override is saved
 implicitly and no receiver restart is automatic.
+The BAT's default explicitly selects legacy to match its capture defaults. Unified
+selects the shared native dependency-path setup even for HID/WebCast-only/none;
+this prepares loader paths and does not activate disabled AirPlay service.
 
 Validation on Windows x64:
 

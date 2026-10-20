@@ -242,6 +242,7 @@ if "%NC_ENABLE_LOG%"=="1" call :append_default_flag "--log"
 call :append_default_value "--control-bind" "%NC_CONTROL_BIND%"
 call :append_default_value "--control-port" "%NC_CONTROL_PORT%"
 if /I "%NC_PRESENTATION_PROFILE%"=="unified" goto :build_unified_args
+call :append_default_value "--presentation-profile" "legacy"
 call :append_default_value "--source" "%NC_SOURCE%"
 if not "%NC_UVC_MATCH%"=="" call :append_default_value "--uvc-match" "%NC_UVC_MATCH%"
 if not "%NC_UAC_MATCH%"=="" call :append_default_value "--uac-match" "%NC_UAC_MATCH%"

@@ -1,6 +1,17 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference='Stop'
+$parseTokens=$null;$parseErrors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Run-nearcast-Diagnostics.ps1'),[ref]$parseTokens,[ref]$parseErrors)
+if($parseErrors.Count){throw 'Diagnostics launcher has parse errors'}
+$function=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-AirPlayLaunch'},$true)
+if(!$function){throw 'Native dependency mode detector is missing'}
+. ([scriptblock]::Create($function.Extent.Text))
+foreach($protocols in @('hid','airplay','webcast','airplay,webcast','hid,airplay,webcast','none')) {
+    if(!(Test-AirPlayLaunch -ExplicitAirPlay $false -Arguments @('--presentation-profile','unified','--presentation-protocols',$protocols))){throw "Unified dependency paths omitted for $protocols"}
+}
+if(!(Test-AirPlayLaunch -ExplicitAirPlay $false -Arguments @('--source','airplay')) -or
+    (Test-AirPlayLaunch -ExplicitAirPlay $false -Arguments @('--presentation-profile','legacy','--source','hid'))){throw 'Legacy dependency mode changed'}
 $testRoot=Join-Path ([System.IO.Path]::GetTempPath()) ('NearCast-launch-profile-test-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 try {
@@ -32,7 +43,8 @@ Copy-Item -LiteralPath $AppArgsFile -Destination (Join-Path $PSScriptRoot 'captu
         & cmd.exe /d /c ('Run-NearCast.bat -r -path "'+$testRoot+'" --source hid') *> $null
         if($LASTEXITCODE -ne 0){throw 'Legacy launcher regression'}
         $tokens=Get-Content -LiteralPath (Join-Path $testRoot 'captured-args.txt')
-        if($tokens -notcontains '--hid-vid' -or $tokens[-2] -ne '--source' -or $tokens[-1] -ne 'hid'){throw 'Legacy defaults or last-argument override changed'}
+        $profile=[Array]::IndexOf($tokens,'--presentation-profile')
+        if($tokens -notcontains '--hid-vid' -or $tokens[-2] -ne '--source' -or $tokens[-1] -ne 'hid' -or $profile -lt 0 -or $tokens[$profile+1] -ne 'legacy'){throw 'Legacy defaults or last-argument override changed'}
         & cmd.exe /d /c ('Run-NearCast.bat -d -path "'+$testRoot+'" -protocols none') *> $null
         if($LASTEXITCODE -eq 0){throw 'Incompatible Unified deep diagnostics must reject before launch'}
         & cmd.exe /d /c 'Run-NearCast.bat -protocols' *> $null

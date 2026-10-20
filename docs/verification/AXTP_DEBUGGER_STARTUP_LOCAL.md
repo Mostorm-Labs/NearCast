@@ -30,13 +30,17 @@ implicitly and no receiver restart is automatic.
 The BAT's default explicitly selects legacy to match its capture defaults. Unified
 selects the shared native dependency-path setup even for HID/WebCast-only/none;
 this prepares loader paths and does not activate disabled AirPlay service.
+Optional launcher overrides are empty by default: selecting protocols preserves
+saved capacity/layout/audio, and -unified alone preserves saved protocol choices.
 
 The fresh nearcast-only build initially failed Unified UI startup because its
 target omitted WebView2Loader.dll. The full build had masked this by copying the
 loader from other probe/UI-test targets. A diagnostic copy of that one public DLL
 made the same formal App smoke pass. The nearcast target now copies its own
-loader after linking; final verification removes only the diagnostic copy in the
-owned build directory before rebuilding that target and rerunning the App smoke.
+loader after linking. Automatic review rejected cleanup of the diagnostic copy,
+so it was retained. Final verification instead starts with a new, absent runtime
+output directory, builds only the nearcast target, verifies that it supplies the
+loader itself, and reruns the App smoke before building the affected test targets.
 
 Validation on Windows x64:
 

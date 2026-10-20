@@ -33,6 +33,9 @@ Copy-Item -LiteralPath $AppArgsFile -Destination (Join-Path $PSScriptRoot 'captu
             if($tokens -contains '--source' -or $tokens -contains '--hid-vid' -or $tokens -contains '--video-backend' -or $tokens -contains '--airplay-debug'){
                 throw 'Unified launcher leaked incompatible legacy defaults'
             }
+            foreach($field in @('--presentation-capacity','--presentation-layout','--presentation-audio-control','--presentation-audio-mix')) {
+                if($tokens -contains $field){throw 'Protocol selection must not override other persisted settings'}
+            }
             if($tokens[-1] -ne '--airplay-password'){throw 'Explicit extra arguments were not kept last'}
             Write-Output "Unified launch selection passed: $protocols"
         }
@@ -40,6 +43,10 @@ Copy-Item -LiteralPath $AppArgsFile -Destination (Join-Path $PSScriptRoot 'captu
         if($LASTEXITCODE -ne 0){throw 'Direct presentation argument forwarding failed'}
         $tokens=Get-Content -LiteralPath (Join-Path $testRoot 'captured-args.txt')
         if($tokens -contains '--source'){throw 'Direct Unified flags retained legacy defaults'}
+        & cmd.exe /d /c ('Run-NearCast.bat -r -path "'+$testRoot+'" -unified') *> $null
+        if($LASTEXITCODE -ne 0){throw 'Unified profile-only launch failed'}
+        $tokens=Get-Content -LiteralPath (Join-Path $testRoot 'captured-args.txt')
+        if($tokens -contains '--presentation-protocols' -or $tokens -contains '--presentation-layout'){throw 'Profile-only launch must honor stored protocol/layout values'}
         & cmd.exe /d /c ('Run-NearCast.bat -r -path "'+$testRoot+'" --source hid') *> $null
         if($LASTEXITCODE -ne 0){throw 'Legacy launcher regression'}
         $tokens=Get-Content -LiteralPath (Join-Path $testRoot 'captured-args.txt')

@@ -15,11 +15,12 @@ rem General/source defaults.
 set "NC_SOURCE=all"
 rem Unified startup selection; -protocols also selects this profile.
 set "NC_PRESENTATION_PROFILE=legacy"
-set "NC_PRESENTATION_PROTOCOLS=hid,airplay,webcast"
-set "NC_PRESENTATION_CAPACITY=2"
-set "NC_PRESENTATION_LAYOUT=auto-fit-content"
-set "NC_PRESENTATION_AUDIO_CONTROL=automatic"
-set "NC_PRESENTATION_AUDIO_MIX=exclusive"
+rem Leave optional overrides empty to honor persisted settings/build defaults.
+set "NC_PRESENTATION_PROTOCOLS="
+set "NC_PRESENTATION_CAPACITY="
+set "NC_PRESENTATION_LAYOUT="
+set "NC_PRESENTATION_AUDIO_CONTROL="
+set "NC_PRESENTATION_AUDIO_MIX="
 set "NC_UVC_MATCH="
 set "NC_UAC_MATCH="
 set "NC_VIDEO_BACKEND=source-reader"
@@ -290,11 +291,11 @@ exit /b 0
 
 :build_unified_args
 call :append_default_value "--presentation-profile" "unified"
-call :append_default_value "--presentation-protocols" "%NC_PRESENTATION_PROTOCOLS%"
-call :append_default_value "--presentation-capacity" "%NC_PRESENTATION_CAPACITY%"
-call :append_default_value "--presentation-layout" "%NC_PRESENTATION_LAYOUT%"
-call :append_default_value "--presentation-audio-control" "%NC_PRESENTATION_AUDIO_CONTROL%"
-call :append_default_value "--presentation-audio-mix" "%NC_PRESENTATION_AUDIO_MIX%"
+if not "%NC_PRESENTATION_PROTOCOLS%"=="" call :append_default_value "--presentation-protocols" "%NC_PRESENTATION_PROTOCOLS%"
+if not "%NC_PRESENTATION_CAPACITY%"=="" call :append_default_value "--presentation-capacity" "%NC_PRESENTATION_CAPACITY%"
+if not "%NC_PRESENTATION_LAYOUT%"=="" call :append_default_value "--presentation-layout" "%NC_PRESENTATION_LAYOUT%"
+if not "%NC_PRESENTATION_AUDIO_CONTROL%"=="" call :append_default_value "--presentation-audio-control" "%NC_PRESENTATION_AUDIO_CONTROL%"
+if not "%NC_PRESENTATION_AUDIO_MIX%"=="" call :append_default_value "--presentation-audio-mix" "%NC_PRESENTATION_AUDIO_MIX%"
 if not "%NC_AIRPLAY_NAME%"=="" call :append_default_value "--airplay-name" "%NC_AIRPLAY_NAME%"
 rem Legacy capture, --source and native debug defaults are deliberately omitted.
 rem Explicit extra args are still appended last; --airplay-password requests a

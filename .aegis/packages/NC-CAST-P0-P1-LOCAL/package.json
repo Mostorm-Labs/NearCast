@@ -14,23 +14,23 @@
   "resume_cursor": null,
   "authority_lock_ref": {
     "path": "authority.lock.json",
-    "sha256": "5bf6fcfb39eb15c2934b7864fe2b7e55fe9e08657ad454738e1f242ef7bdf7d8"
+    "sha256": "2290437f4f3c91114e0b0104b8a271a3c3cc6da65282fe0aa84ab62c7922a336"
   },
   "verification_lock_ref": {
     "path": "verification.lock.json",
-    "sha256": "94f8ed7417bcea602b4755c5b7a2aeb83183f504926346f2cca1f8bc27fc3ba6"
+    "sha256": "fb20830aa538207d7d50b9402f8a4642ad5f29341e5af9f8cabda9bd37c151b6"
   },
   "execution_contract_ref": {
     "path": "execution-contract.json",
-    "sha256": "ac85680886942b5214663dc42b9b78b1ee3285961073deeb82408127fc73645b"
+    "sha256": "67f353ca19d8ce3a2a242e841b8e32d29e7b9e7324518c82e796dfc218200b29"
   },
   "implementation_context_ref": {
     "path": "implementation-context.md",
-    "sha256": "67ac0c8c3aa5f58fd0710574a33c48fe7bb73666bf757d00e20848a73de77da9"
+    "sha256": "35bb800e67013f586eb35a2403f0572b18d89df11b2e93a9527e41553565730b"
   },
   "evidence_contract_ref": {
     "path": "evidence-contract.json",
-    "sha256": "683d4351de83e9ff5f97691171328e2eee8d1a6c175740734a30e986287400e8"
+    "sha256": "3f17e27687f948b87e32c5413209b57f04fdf8cfcd0414468af3742d0d08d11c"
   },
   "continue_until_terminal_state": true,
   "return_surface": "CONTROL_REVIEW"

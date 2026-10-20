@@ -136,6 +136,9 @@ void WebCastUnifiedHost::Poll(){
 bool WebCastUnifiedHost::ApplyRetention(const nearcast::presentation::RetentionRequest& r){
     if(r.action!=nearcast::presentation::RetentionAction::Disconnect)return false;auto& s=*impl_;auto peer=s.provider.RetirePresentation(r.session);if(!peer)return false;s.apply(s.signaling.Retire(*peer));return true;
 }
+bool WebCastUnifiedHost::OwnsPresentation(const nearcast::presentation::SessionKey& session)const {
+    return impl_->provider.OwnsPresentation(session);
+}
 void WebCastUnifiedHost::Stop(){
     auto& s=*impl_;if(s.stopped)return;s.stopped=true;
     {std::lock_guard<std::mutex> lock(s.ingress->mutex);s.ingress->sealed=true;s.ingress->events.clear();s.ingress->bytes=0;}

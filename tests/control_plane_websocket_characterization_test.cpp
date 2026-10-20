@@ -213,7 +213,7 @@ void RequireHello(WebSocketProbe& client)
         {
             {"sid", ""},
             {"op", 0},
-            {"d", {{"axtpVersion", "0.15.0"}}},
+            {"d", {{"axtpVersion", std::string(axent::control::protocol_spec_version())}}},
         },
         "Hello");
 }

@@ -34,6 +34,7 @@ public:
     bool Start(const WebCastHostOptions&);
     void Poll();
     bool ApplyRetention(const nearcast::presentation::RetentionRequest&);
+    bool OwnsPresentation(const nearcast::presentation::SessionKey&)const;
     void Stop();
     WebCastHostSnapshot Snapshot()const;
     std::string PrivatePairCode()const;

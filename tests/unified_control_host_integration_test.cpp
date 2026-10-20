@@ -1,0 +1,146 @@
+#include "airplay_protocol_test_client.h"
+#include "casting/UnifiedCastHost.h"
+#include "control/UnifiedControlMirror.h"
+#include "webcast_native_fixture.h"
+#include <ixwebsocket/IXWebSocket.h>
+#include <bcrypt.h>
+#include <gst/app/gstappsink.h>
+#include <fstream>
+
+using namespace nearcast;
+using Json=nlohmann::json;
+using airplay_test::require;
+using namespace std::chrono_literals;
+namespace {
+struct Rpc {
+    casting::UnifiedCastHost& host;ix::WebSocket socket;std::mutex mutex;std::deque<Json> messages;
+    std::string sid;unsigned next=0;
+    explicit Rpc(casting::UnifiedCastHost& h):host(h) {
+        socket.setUrl("ws://127.0.0.1:"+std::to_string(host.ControlPort())+"/");socket.disableAutomaticReconnection();
+        socket.setOnMessageCallback([this](const ix::WebSocketMessagePtr& m){if(m->type==ix::WebSocketMessageType::Message){std::lock_guard<std::mutex> lock(mutex);messages.push_back(Json::parse(m->str));}});
+        Identify();
+    }
+    void Identify() {
+        socket.start();const auto hello=Take(0);require(hello["d"]["axtpVersion"]==std::string(axent::control::protocol_spec_version()),"exact development handshake provenance");
+        socket.sendText(Json{{"sid",""},{"op",2},{"d",{{"randomSeed",12345},{"eventMasks","cast.*"}}}}.dump());sid=Take(3).at("sid");
+    }
+    void Reconnect(){socket.stop();{std::lock_guard<std::mutex> lock(mutex);messages.clear();}Identify();}
+    ~Rpc(){socket.stop();}
+    Json Take(unsigned op,unsigned id=0) {
+        const auto until=std::chrono::steady_clock::now()+8s;
+        while(std::chrono::steady_clock::now()<until) {
+            host.Poll();
+            {std::lock_guard<std::mutex> lock(mutex);for(auto i=messages.begin();i!=messages.end();++i)
+                if(i->at("op")==op && (!id || i->at("d").value("id",0U)==id)) {auto result=*i;messages.erase(i);return result;}}
+            std::this_thread::sleep_for(5ms);
+        }
+        throw std::runtime_error("isolated AXTP response timeout");
+    }
+    Json Call(const char* method,const Json& params) {
+        const auto id=++next;socket.sendText(Json{{"sid",sid},{"op",7},{"d",{{"id",id},{"method",method},{"params",params}}}}.dump());return Take(8,id).at("d");
+    }
+    Json Success(const char* method,const Json& params) {
+        const auto response=Call(method,params);require(response.at("status").at("ok"),"actual AXTP method success");return response.at("result");
+    }
+    Json Snapshot(){return Success("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"unifiedControl","presentationSettings"})}});}
+    Json Params(){return {{"controlVersion",1},{"runtimeInstanceId",host.Control()->RuntimeInstanceId()},{"clientInstanceId",client},{"commandId",control::NewControlUuid()}};}
+    Json Done(const Json& params) {
+        auto query=params;for(auto it=query.begin();it!=query.end();)if(it.key()!="controlVersion" && it.key()!="runtimeInstanceId" && it.key()!="clientInstanceId" && it.key()!="commandId")it=query.erase(it);else ++it;
+        for(unsigned i=0;i<100;++i){auto result=Success("cast.getControlOperation",query);if(result.at("state")!="queued")return result;std::this_thread::sleep_for(5ms);}
+        throw std::runtime_error("isolated operation timeout");
+    }
+    std::string client=control::NewControlUuid();
+};
+std::string AudioLibraryFingerprint() {
+    const auto module=GetModuleHandleW(L"gstaudio-1.0-0.dll");require(module!=nullptr,"patched audio module actually loaded");
+    std::wstring path(32768,L'\0');const auto length=GetModuleFileNameW(module,path.data(),static_cast<DWORD>(path.size()));require(length>0,"audio module path");path.resize(length);
+    std::ifstream file(std::filesystem::path(path),std::ios::binary);std::vector<unsigned char> data((std::istreambuf_iterator<char>(file)),{});
+    BCRYPT_ALG_HANDLE algorithm=nullptr;BCRYPT_HASH_HANDLE hash=nullptr;std::array<unsigned char,32> digest{};
+    require(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0,"audio hash provider");
+    require(BCryptCreateHash(algorithm,&hash,nullptr,0,nullptr,0,0)>=0 && BCryptHashData(hash,data.data(),static_cast<ULONG>(data.size()),0)>=0 && BCryptFinishHash(hash,digest.data(),32,0)>=0,"audio hash");
+    BCryptDestroyHash(hash);BCryptCloseAlgorithmProvider(algorithm,0);std::string text;constexpr char digits[]="0123456789ABCDEF";
+    for(const auto b:digest){text.push_back(digits[b>>4]);text.push_back(digits[b&15]);}
+    std::cout<<"Loaded public audio library: "<<std::filesystem::path(path).u8string()<<" SHA256="<<text<<'\n';return text;
+}
+Json TargetFor(const Json& snapshot,const char* protocol) {
+    for(const auto& session:snapshot.at("sessions"))if(session.at("protocol")==protocol)
+        for(const auto& slot:snapshot.at("presentation").at("slots"))if(slot.value("occupied",false) && slot.at("target").at("session")==session.at("session"))return slot.at("target");
+    throw std::runtime_error("expected protocol not presented");
+}
+void Run() {
+    const auto data=std::filesystem::temp_directory_path()/("nearcast-control-host-"+control::NewControlUuid());
+    auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+    options.controls=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"settings.json";
+    options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"capacity",4}};
+    options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";
+    options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
+    auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
+    std::string error;require(host.Start(std::move(options),error),"isolated shared product host starts");
+    const auto fingerprint=AudioLibraryFingerprint();const auto expected=std::getenv("NEARCAST_TEST_PATCHED_AUDIO_SHA256");
+    require(expected && fingerprint==expected,"test refuses original audio dependency");
+    Rpc rpc(host);auto caps=rpc.Success("cast.getControlCapabilities",Json::object());
+    require(rpc.Call("cast.getControlCapabilities",Json::array())["status"]["code"]==10,"non-object parameters retain type through Axent and are rejected");
+    require(caps.at("presentationSettings").at("fields").size()==6,"actual product advertises all P1 fields");
+    const auto info=rpc.Success("device.getInfo",Json::object());require(info["identity"]["deviceId"]=="endpoint/isolated-control-host","device info independent of HID leases");
+    wire->opened();host.Poll();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");
+    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();wire->sent.clear();
+    webcast_fixture::Sender sender;
+    auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
+    incoming("offer",sender.Offer());
+    auto pump=[&]{
+        std::deque<Json> ice;std::deque<std::string> dataMessages;{std::lock_guard<std::mutex> lock(sender.mutex);ice.swap(sender.candidates);dataMessages.swap(sender.data);}
+        for(const auto& item:ice)incoming("ice-candidate",item);
+        for(const auto& text:dataMessages){const auto j=Json::parse(text);if(j["action"]=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);}
+        require(host.Poll(),"host remains active");
+        while(!wire->sent.empty()){const auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
+    };
+    auto wait=[&](auto predicate,const char* why){const auto until=std::chrono::steady_clock::now()+12s;while(std::chrono::steady_clock::now()<until){pump();if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);};
+    wait([&]{return sender.Open();},"shared host real data-first WebRTC opens");sender.AddMedia();sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
+    wait([&]{return host.WebCast()->Snapshot().audioBuffers>10 && host.Runtime()->Snapshot().presentedSessions.size()==1;},"actual WebCast media reaches shared output");
+    axent::DeviceSnapshot device;device.id="fixture-hid";device.adapter="fixture";device.endpoint_id="endpoint/fixture-hid";device.connection.online=true;device.connection.transport="hid";
+    host.Hid()->ControlHost()->upsert_device(device);host.Poll();const auto projection=host.Hid()->Snapshot().provider.projections.front();
+    axent::MediaStreamDescriptor descriptor;descriptor.key={projection.axentSessionId,0x5101,1};descriptor.kind=axent::MediaKind::Video;descriptor.codec=axent::MediaCodec::H264;descriptor.source="wireless_cast_video";descriptor.transport_format="annexb";descriptor.alignment="au";descriptor.cursor_unit="timestampUs";
+    require(host.Hid()->ControlHost()->publish_media_stream_event(projection.axentSessionId,{axent::MediaStreamEventKind::Opened,descriptor}),"real Axent media lifecycle");
+    for(unsigned i=1;i<=4;++i){axent::MediaFrame frame;frame.session_id=projection.axentSessionId;frame.stream_id=0x5101;frame.generation=1;frame.kind=axent::MediaKind::Video;frame.codec=axent::MediaCodec::H264;frame.sequence_id=i;frame.timestamp_us=frame.cursor=i*33333ULL;frame.flags=axent::MediaFrameFlag::KeyFrame|axent::MediaFrameFlag::EndOfFrame;frame.payload.assign(64*64*4,0x80);require(host.Hid()->ControlHost()->publish_media_frame(projection.axentSessionId,std::move(frame)),"HID fixture payload through Axent");pump();}
+    wait([&]{return host.Runtime()->Snapshot().presentedSessions.size()==2;},"HID plus WebCast actual runtime slots");
+    // Real loopback RTSP/crypto admission, independently encoded fixture
+    // ingress into the same provider (not an Apple-device interop claim).
+    airplay_test::TimingPeer timing(25000);airplay_test::Client apple(host.AirPlayService()->port());apple.timingPort=timing.port;
+    apple.verify();apple.fairplay();require(apple.setup("isolated-fixture").status==200,"real native AirPlay service admitted loopback peer");
+    const auto air=host.AirPlayService()->snapshots().front().session;
+    GError* fixtureError=nullptr;auto* encoder=gst_parse_launch("videotestsrc num-buffers=12 ! video/x-raw,width=96,height=64,framerate=30/1 ! x264enc tune=zerolatency key-int-max=1 ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=out sync=false",&fixtureError);
+    require(encoder && !fixtureError,"independent encoded AirPlay fixture");auto* sink=gst_bin_get_by_name(GST_BIN(encoder),"out");gst_element_set_state(encoder,GST_STATE_PLAYING);
+    airplay::ProtocolVideoFormat format;format.codec=airplay::ProtocolVideoFormat::Codec::H264;format.sizeValid=true;format.sourceWidth=96;format.sourceHeight=64;unsigned frameNumber=0;
+    while(auto* sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink),2*GST_SECOND)) {
+        GstMapInfo map{};require(gst_buffer_map(gst_sample_get_buffer(sample),&map,GST_MAP_READ),"fixture map");airplay::ProtocolMediaUnit unit;
+        unit.data=map.data;unit.size=map.size;unit.recoveredTimeValid=true;unit.recoveredLocalNtpNs=1792133600000000123ULL+(frameNumber++)*33333333ULL;
+        host.AirPlayProvider()->onVideo(air,format,unit);gst_buffer_unmap(gst_sample_get_buffer(sample),&map);gst_sample_unref(sample);pump();
+    }
+    gst_element_set_state(encoder,GST_STATE_NULL);gst_object_unref(sink);gst_object_unref(encoder);
+    wait([&]{return host.Runtime()->Snapshot().presentedSessions.size()==3;},"three protocols share actual product runtime");
+    auto airStop=rpc.Params();airStop["target"]=TargetFor(rpc.Snapshot(),"airplay");rpc.Success("cast.stopPresentation",airStop);
+    require(rpc.Done(airStop)["state"]=="applied","AirPlay exact control reaches real protocol disconnect");
+    wait([&]{return host.AirPlayService()->snapshots().empty();},"AirPlay protocol closed evidence");
+    require(host.Hid()->Snapshot().provider.activeProjectionCount==1 && host.WebCast()->Snapshot().nativePeers==1,"AirPlay stop preserves HID and WebCast");
+    const auto before=rpc.Snapshot();const auto hidTarget=TargetFor(before,"hid"),webTarget=TargetFor(before,"webcast");
+    require(rpc.Call("cast.stopSession",Json::object())["status"]["code"]==3,"ambiguous old global mutation explicitly unsupported");
+    auto setting=rpc.Params();setting["patch"]={{"layoutMode","auto-fit-content"}};setting["persist"]=true;setting["expectedSettingsRevision"]=before["presentationSettings"]["settingsRevision"];
+    rpc.Success("cast.setPresentationSettings",setting);const auto savedOperation=rpc.Done(setting);
+    require(savedOperation["state"]=="applied" && host.Runtime()->Snapshot().layoutMode==presentation::LayoutMode::AutoFitContent,"P1 actual store and actual live layout owner");
+    const auto videoEpoch=host.Runtime()->Snapshot().videoPipeline.pipelineEpoch;rpc.Reconnect();
+    require(rpc.Done(setting)==savedOperation && rpc.Snapshot()["controlSync"]["runtimeInstanceId"]==caps["runtimeInstanceId"] &&
+        host.Runtime()->Snapshot().videoPipeline.pipelineEpoch==videoEpoch,"actual control reconnect recovers original operation and state without replay or media restart");
+    auto audio=rpc.Params();audio["target"]=webTarget;audio["enabled"]=false;rpc.Success("cast.setSessionAudioEnabled",audio);require(rpc.Done(audio)["state"]=="applied","P0 actual audio owner intent");
+    auto stop=rpc.Params();stop["target"]=hidTarget;rpc.Success("cast.stopPresentation",stop);require(rpc.Done(stop)["state"]=="applied","exact HID retirement through common owner");
+    require(host.Hid()->Snapshot().provider.activeProjectionCount==0 && host.WebCast()->Snapshot().nativePeers==1,"stopping HID preserves WebCast");
+    const auto video=host.WebCast()->Snapshot().videoBuffers;wait([&]{return host.WebCast()->Snapshot().videoBuffers>video+4;},"WebCast progresses after independent HID stop");
+    stop=rpc.Params();stop["target"]=webTarget;rpc.Success("cast.stopPresentation",stop);require(rpc.Done(stop)["state"]=="applied" && host.WebCast()->Snapshot().nativePeers==0,"exact WebCast native peer retirement");
+    const auto epoch=host.Control()->RuntimeInstanceId();host.Stop();require(!host.Runtime(),"joined native/media teardown");
+    casting::UnifiedCastHostOptions restart;restart.syntheticOutput=true;restart.controls=false;restart.controlPort=0;restart.settingsPath=data/"settings.json";restart.startupOverrides={{"enabledProtocols",Json::array()}};
+    require(host.Start(std::move(restart),error),"all-disabled still has independent product control host");Rpc next(host);const auto restored=next.Snapshot();
+    require(host.Control()->RuntimeInstanceId()!=epoch && restored["presentationSettings"]["configured"]["layoutMode"]=="auto-fit-content","saved field reload and new runtime epoch");
+    require(restored["receivers"].size()==3 && restored["sessions"].empty(),"truthful disabled receiver projection");
+    host.Stop();std::cout<<"Isolated shared host + AXTP WebSocket + Axent HID fixture + real native WebRTC + field store passed; physical AV remains unverified. Evidence data: "<<data.u8string()<<'\n';
+}
+}
+int main(){try{Run();return 0;}catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "axent/control/axtp_control_endpoint.hpp"
+#include "control/UnifiedControlService.h"
 #include "axent/host/axent_host.hpp"
 
 namespace nearcast::control {
@@ -124,6 +125,7 @@ ControlPlaneMethodBinding BindService(
     return {
         route,
         [service = std::move(service), sourceEndpoint = std::move(sourceEndpoint)](const axent::control::ControlRequest& request) {
+            if(!request.params.is_object())return ControlPlaneResult{ControlStatus::invalid_argument(),nlohmann::json::object()};
             if (!request.destination_endpoint_id.empty()) {
                 const std::string expected = sourceEndpoint ? sourceEndpoint() : std::string{};
                 if (expected.empty() || request.destination_endpoint_id != expected) {
@@ -329,6 +331,11 @@ std::vector<ControlPlaneMethodBinding> BuildControlPlaneMethodBindings(ControlPl
     const auto bind = [sourceEndpoint](ControlRouteDefinition route, JsonHandler service) {
         return BindService(route, std::move(service), sourceEndpoint);
     };
+    if(services.unifiedControl) {
+        for(const auto& route:kUnifiedControlMethodRoutes) {
+            bindings.push_back(bind(route,[handler=services.unifiedControl,name=std::string(route.name)](const nlohmann::json& params){return handler(name,params);}));
+        }
+    }
     bindings.push_back(bind(kCastGetSessionRoute, std::move(services.getSession)));
     bindings.push_back(bind(kCastStopSessionRoute, std::move(services.stopSession)));
     bindings.push_back(bind(kCastGetAirPlayNameRoute, std::move(services.getAirPlayName)));
@@ -391,11 +398,20 @@ std::vector<ControlPlaneEndpointBinding> BuildControlPlaneEndpointBindings(
     const auto resolveEndpoint = services.resolveEndpoint;
     const auto selectedEndpoint = services.selectedEndpoint;
     const auto hostProvider = services.axentHost;
-    const auto makeHandler = [sourceEndpoint, resolveEndpoint, selectedEndpoint, hostProvider](
+    const auto localInfo=services.getLocalDeviceInfo;
+    const auto makeHandler = [sourceEndpoint, resolveEndpoint, selectedEndpoint, hostProvider,localInfo](
                                  std::string method) {
-        return [sourceEndpoint, resolveEndpoint, selectedEndpoint, hostProvider,
+        return [sourceEndpoint, resolveEndpoint, selectedEndpoint, hostProvider,localInfo,
                 method = std::move(method)](const axent::control::ControlRequest& request)
             -> axent::ControlOperationPtr {
+            if(method=="device.getInfo" && localInfo && (request.destination_endpoint_id.empty() ||
+                (sourceEndpoint && request.destination_endpoint_id==sourceEndpoint()))) {
+                const auto result=localInfo(request.params);
+                const auto code=result.status.ok()?axent::ControlStatus::Ok:
+                    result.status==ControlStatus::unavailable()?axent::ControlStatus::Unavailable:
+                    result.status==ControlStatus::not_supported()?axent::ControlStatus::NotSupported:axent::ControlStatus::InvalidArgument;
+                return axent::make_completed_control_operation({code,result.body});
+            }
             auto* host = hostProvider ? hostProvider() : nullptr;
             if (host == nullptr) {
                 return axent::make_completed_control_operation(
@@ -447,6 +463,8 @@ struct ControlPlane::Impl {
         if (requestedAddress.empty()) {
             requestedAddress = "127.0.0.1";
         }
+        if(nextServices.unifiedControl && requestedAddress!="127.0.0.1" && requestedAddress!="::1" && requestedAddress!="localhost")
+            return E_INVALIDARG;
 
         bindAddress = std::move(requestedAddress);
         services = std::move(nextServices);
@@ -784,6 +802,18 @@ void ControlPlane::NotifyStatusChanged()
 void ControlPlane::QueueEvent(std::uint32_t eventId, nlohmann::json data)
 {
     impl_->QueueEvent(eventId, std::move(data));
+}
+
+bool ControlPlane::PublishUnifiedEvents(std::vector<UnifiedControlEvent> events)
+{
+    auto endpoint=impl_->EndpointSnapshot();
+    if(!endpoint || !endpoint->running())return false;
+    std::vector<axent::ControlEvent> batch;
+    for(auto& event:events) {
+        if(!axent::control::validate_payload(event.name,axent::control::PayloadRole::Event,event.data))return false;
+        batch.push_back({{std::nullopt,std::move(event.name),false},std::move(event.data)});
+    }
+    return endpoint->publish_events(std::move(batch)).ok();
 }
 
 std::uint16_t ControlPlane::LocalPort() const

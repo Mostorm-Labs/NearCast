@@ -284,6 +284,11 @@ bool ApplyAirPlayPresentationRetention(const nearcast::presentation::RetentionRe
     const auto target=provider.RetirePresentation(request.session);
     return target && service.requestDisconnect(target->id,target->generation);
 }
+bool AirPlayReceiverProvider::OwnsPresentation(const nearcast::presentation::SessionKey& session) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    for(const auto& entry:impl_->records)if(!entry.second->closed && entry.second->session && *entry.second->session==session)return true;
+    return false;
+}
 void AirPlayReceiverProvider::Stop() {
     { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->stop=true;
       for(auto& r:impl_->records) { r.second->closed=true; r.second->frames.clear(); } impl_->bytes=0; }

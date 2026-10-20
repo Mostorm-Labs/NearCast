@@ -21,6 +21,7 @@ class MainWindow;
 class IVideoPlayer;
 class IAudioPlayer;
 namespace nearcast::control { class ControlPlane; }
+namespace nearcast::casting { class UnifiedCastHost; }
 namespace nearcast::sources { class INearCastSource; }
 
 enum class AppSourceMode {
@@ -139,6 +140,11 @@ struct HidAppOptions {
 };
 
 struct AppOptions {
+    // Empty selects the saved profile, or legacy if no saved profile exists.
+    std::string presentationProfile;
+    std::wstring presentationSettingsPath;
+    std::string presentationStartupOverrides = "{}";
+    bool legacyCaptureOptionsExplicit = false;
     AppSourceMode sourceMode = AppSourceMode::All;
     std::wstring uvcMatch;
     std::wstring uacMatch;
@@ -175,4 +181,7 @@ private:
     std::unique_ptr<MainWindow> mainWindow_;
     AppSourceMode sourceMode_ = AppSourceMode::All;
     bool initialized_ = false;
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+    std::unique_ptr<nearcast::casting::UnifiedCastHost> unifiedHost_;
+#endif
 };

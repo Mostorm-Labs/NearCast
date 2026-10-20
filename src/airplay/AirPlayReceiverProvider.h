@@ -30,6 +30,7 @@ public:
     // Owner-side receiver withdrawal: fence/drop ingress immediately and queue
     // graph cleanup. Returns the exact protocol handle for scoped disconnect.
     std::optional<ProtocolSession> RetirePresentation(const nearcast::presentation::SessionKey&);
+    bool OwnsPresentation(const nearcast::presentation::SessionKey&) const;
     void Stop();
     AirPlayProviderSnapshot Snapshot() const;
 private:

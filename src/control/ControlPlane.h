@@ -19,6 +19,7 @@
 namespace axent { class AxentHost; }
 
 namespace nearcast::control {
+struct UnifiedControlEvent;
 
 struct ControlRouteDefinition {
     std::optional<std::uint32_t> protocolId;
@@ -52,6 +53,11 @@ inline constexpr ControlRouteDefinition kCastSelectDeviceRoute{0x7F25, "cast.sel
 
 inline constexpr ControlRouteDefinition kDeviceGetInfoRoute{std::nullopt, "device.getInfo"};
 inline constexpr ControlRouteDefinition kVideoRequestKeyFrameRoute{std::nullopt, "video.requestKeyFrame"};
+
+// IDs are resolved through the Axent generated-contract adapter.
+inline constexpr std::array<ControlRouteDefinition,5> kUnifiedControlMethodRoutes={{{std::nullopt,"cast.getControlCapabilities"},
+    {std::nullopt,"cast.stopPresentation"},{std::nullopt,"cast.setSessionAudioEnabled"},
+    {std::nullopt,"cast.getControlOperation"},{std::nullopt,"cast.setPresentationSettings"}}};
 
 inline constexpr std::array<ControlRouteDefinition, 23> kControlPlaneMethodRoutes = {
     kCastGetSessionRoute,
@@ -176,6 +182,8 @@ struct ControlPlaneServices {
     std::function<ControlPlaneResult(const nlohmann::json& params)> getStatus;
     std::function<ControlPlaneResult(const nlohmann::json& params)> getDevices;
     std::function<ControlPlaneResult(const nlohmann::json& params)> selectDevice;
+    std::function<ControlPlaneResult(const std::string& method,const nlohmann::json& params)> unifiedControl;
+    std::function<ControlPlaneResult(const nlohmann::json& params)> getLocalDeviceInfo;
 };
 
 struct ControlPlaneMethodBinding {
@@ -205,6 +213,7 @@ public:
     void Stop();
     void NotifyStatusChanged();
     void QueueEvent(std::uint32_t eventId, nlohmann::json data);
+    bool PublishUnifiedEvents(std::vector<UnifiedControlEvent> events);
     std::uint16_t LocalPort() const;
 
 private:

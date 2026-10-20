@@ -1,0 +1,333 @@
+#include "control/UnifiedControlService.h"
+#include "control/UnifiedControlMirror.h"
+#include <windows.h>
+#include <atomic>
+#include <condition_variable>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+
+using namespace nearcast::control;
+using Json=nlohmann::json;
+using Status=axent::control::ControlStatus;
+namespace {
+void Require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+Json Ref(const char* id){return {{"id",id},{"generation","1"}};}
+Json Target(const char* id,unsigned slot){return {{"session",Ref(id)},{"slotId",slot},{"bindingGeneration","1"},{"lifecycleGeneration","1"}};}
+Json Projection() {
+    Json p={{"receiver",{{"role","receiver"},{"protocols",Json::array({"airplay","webcast"})},{"state","ready"},{"receiverPhase","rendering"}}},
+        {"receivers",Json::array()},{"sessions",Json::array()},
+        {"presentation",{{"started",true},{"lifecycleGeneration","1"},{"configuredCapacity",2},{"validationAvailable",false},
+            {"effectiveCapacity",0},{"appliedCapacity",2},{"layoutMode","fixed-ratio"},{"layoutSettling",false},{"slots",Json::array()}}},
+        {"audioPolicy",{{"controlMode","automatic"},{"mixMode","exclusive"},{"enabledSessions",Json::array({Ref("a")})},{"effectiveAudioSessions",Json::array({Ref("a")})}}},
+        {"window",{{"hasWindow",true},{"visible",true},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
+    for(unsigned i=0;i<2;++i) {
+        const auto* id=i==0?"a":"b";const auto* protocol=i==0?"airplay":"webcast";
+        p["receivers"].push_back({{"receiverId",protocol},{"protocol",protocol},{"state","ready"},{"observedAt","2026-10-20T00:00:00Z"}});
+        p["sessions"].push_back({{"session",Ref(id)},{"receiverId",protocol},{"protocol",protocol},{"receiverState","mediaActive"},
+            {"presentationEligibility","presented"},{"videoTrackOpen",true},{"audioTrackOpen",true},{"audioReadiness","ready"}});
+        p["presentation"]["slots"].push_back({{"slotId",i},{"bindingGeneration","1"},{"occupied",true},{"target",Target(id,i)}});
+    }
+    return p;
+}
+struct MemoryStore:IPresentationSettingsStore {
+    std::mutex mutex;std::condition_variable changed;bool block=false,entered=false;
+    bool fail=false,external=false;unsigned writes=0;
+    SettingsStoreObservation observation;
+    MemoryStore(){observation.identity="absent";observation.writable=true;}
+    SettingsStoreObservation Read()override{std::lock_guard<std::mutex> lock(mutex);return observation;}
+    SettingsSaveResult Save(const std::string& field,const Json& value,const std::string& identity)override {
+        std::unique_lock<std::mutex> lock(mutex);entered=true;changed.notify_all();
+        changed.wait(lock,[&]{return !block;});
+        if(external){observation.identity="external";observation.overrides["capacity"]=4;observation.state="loaded";observation.revision=8;}
+        if(observation.identity!=identity)return {SettingsSaveStatus::ExternalChanged,observation};
+        if(fail)return {SettingsSaveStatus::Failed,observation};
+        if(observation.overrides.contains(field) && observation.overrides[field]==value)return {SettingsSaveStatus::Unchanged,observation};
+        observation.overrides[field]=value;observation.revision=observation.revision.value_or(0)+1;
+        observation.identity=std::to_string(*observation.revision);observation.state="saved";++writes;
+        return {SettingsSaveStatus::Stored,observation};
+    }
+    void Release(){std::lock_guard<std::mutex> lock(mutex);block=false;changed.notify_all();}
+};
+struct Fixture {
+    Json state=Projection();std::vector<UnifiedControlEvent> events;
+    std::shared_ptr<MemoryStore> store=std::make_shared<MemoryStore>();
+    std::unique_ptr<UnifiedControlService> service;
+    unsigned mutations=0,liveCalls=0;bool liveFail=false;
+    std::mutex liveMutex;std::condition_variable liveChanged;bool blockLive=false,liveEntered=false;
+    std::chrono::steady_clock::time_point now=std::chrono::steady_clock::now();
+    explicit Fixture(std::function<void(UnifiedControlOptions&)> configure={}) {
+        auto options=DefaultUnifiedControlOptions();options.store=store;options.initialStore=store->Read();
+        options.monotonicNow=[this]{return now;};if(configure)configure(options);
+        UnifiedControlOwner owner;
+        owner.capture=[this]{return state;};
+        owner.publish=[this](auto batch){for(auto& event:batch)events.push_back(std::move(event));return true;};
+        owner.mutatePresentation=[this](const Json& target,bool stop,bool enabled) {
+            ++mutations;
+            auto& slots=state["presentation"]["slots"];
+            auto slot=std::find_if(slots.begin(),slots.end(),[&](const auto& value){return value.value("target",Json())==target;});
+            if(slot==slots.end())return UnifiedOwnerResult{false,false,Status::invalid_state(),"STALE_TARGET","notApplicable"};
+            if(stop) {
+                const auto ref=target.at("session");
+                (*slot)["occupied"]=false;slot->erase("target");
+                auto& sessions=state["sessions"];
+                sessions.erase(std::remove_if(sessions.begin(),sessions.end(),[&](const auto& s){return s.at("session")==ref;}),sessions.end());
+                for(auto* key:{"enabledSessions","effectiveAudioSessions"}) {
+                    auto& set=state["audioPolicy"][key];set.erase(std::remove(set.begin(),set.end(),ref),set.end());
+                }
+            } else {
+                state["audioPolicy"]["enabledSessions"]=enabled?Json::array({target.at("session")}):Json::array();
+                state["audioPolicy"]["effectiveAudioSessions"]=state["audioPolicy"]["enabledSessions"];
+            }
+            return UnifiedOwnerResult{true,true,Status::success(),stop?"PRESENTATION_WITHDRAWN":"INTENT_APPLIED",stop?"pending":"notApplicable"};
+        };
+        owner.applySetting=[this](const std::string& field,const Json& value) {
+            {std::unique_lock<std::mutex> lock(liveMutex);liveEntered=true;liveChanged.notify_all();liveChanged.wait(lock,[&]{return !blockLive;});}
+            ++liveCalls;if(liveFail)return UnifiedOwnerResult{};
+            if(field=="layoutMode")state["presentation"]["layoutMode"]=value;
+            if(field=="audioControlMode")state["audioPolicy"]["controlMode"]=value;
+            if(field=="audioMixMode")state["audioPolicy"]["mixMode"]=value;
+            return UnifiedOwnerResult{true,true,Status::success(),"INTENT_APPLIED","notApplicable"};
+        };
+        service=std::make_unique<UnifiedControlService>(std::move(options),std::move(owner));service->Poll();
+    }
+    ~Fixture(){store->Release();service->Shutdown();}
+    Json Snapshot() {auto r=service->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"unifiedControl","presentationSettings"})}});Require(r.status.ok(),"combined snapshot");return r.body;}
+    Json Params(){return {{"controlVersion",1},{"runtimeInstanceId",service->RuntimeInstanceId()},
+        {"clientInstanceId","22222222-2222-4222-8222-222222222222"},{"commandId",NewControlUuid()}};}
+    Json Settings(const std::string& field,Json value,bool persist=false) {
+        auto p=Params();p["expectedSettingsRevision"]=Snapshot()["presentationSettings"]["settingsRevision"];
+        p["patch"]={{field,std::move(value)}};p["persist"]=persist;return p;
+    }
+    Json Wait(const Json& params) {
+        for(unsigned i=0;i<1000;++i) {
+            service->Poll();auto result=service->Call("cast.getControlOperation",KnownQuery(params));
+            Require(result.status.ok(),"operation remains queryable");
+            if(result.body.at("state")!="queued")return result.body;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        throw std::runtime_error("operation completion timed out");
+    }
+    static Json KnownQuery(const Json& p) {return {{"controlVersion",p["controlVersion"]},{"runtimeInstanceId",p["runtimeInstanceId"]},{"clientInstanceId",p["clientInstanceId"]},{"commandId",p["commandId"]}};}
+};
+void P0() {
+    Fixture f;auto caps=f.service->Call("cast.getControlCapabilities",Json::object());Require(caps.status.ok(),"C01 capabilities");
+    Require(axent::control::validate_payload("cast.getControlCapabilities",axent::control::PayloadRole::Response,caps.body),"generated capabilities shape");
+    const auto initial=f.Snapshot();auto command=f.Params();command["target"]=Target("a",0);command["enabled"]=false;
+    Require(f.service->Call("cast.setSessionAudioEnabled",command).status.ok(),"P0 queued");
+    auto duplicate=command;duplicate["unknownOptional"]=true;
+    Require(f.service->Call("cast.setSessionAudioEnabled",duplicate).status.ok(),"unknown optional does not change intent");
+    duplicate["enabled"]=true;
+    Require(f.service->Call("cast.setSessionAudioEnabled",duplicate).status==Status::invalid_argument(),"C06 conflicting key");
+    Require(f.Wait(command).at("state")=="applied" && f.mutations==1,"C07 explicit idempotent enable");
+    Require(f.Snapshot()["sessions"]==initial["sessions"],"audio intent does not stop sessions");
+    auto stale=f.Params();stale["target"]=Target("a",0);
+    Require(f.service->Call("cast.stopPresentation",stale).status.ok(),"C05 queued old fence");
+    f.state["presentation"]["slots"][0]["bindingGeneration"]="2";
+    f.state["presentation"]["slots"][0]["target"]["bindingGeneration"]="2";
+    const auto rejected=f.Wait(stale);
+    Require(rejected.at("state")=="rejected" && !rejected.contains("appliedRevision"),"C05 stale owner refuses");
+    Require(f.Snapshot()["sessions"].size()==2,"C08 new binding intact");
+    auto stop=f.Params();stop["target"]=Target("b",1);
+    Require(f.service->Call("cast.stopPresentation",stop).status.ok(),"stop second session");
+    Require(f.Wait(stop).at("state")=="applied","stop acknowledged");
+    Require(f.Snapshot()["sessions"].size()==1 && f.Snapshot()["sessions"][0]["session"]["id"]=="a","C08 other owner isolated");
+    auto epoch=f.Params();epoch["runtimeInstanceId"]=NewControlUuid();
+    Require(f.service->Call("cast.getControlOperation",epoch).status==Status::invalid_state(),"C03 old epoch rejected");
+    Require(f.service->Call("cast.getStatus",{{"include",Json::array({"sessions"})}}).status==Status::not_supported(),"versionless new selector rejected");
+    auto broken=f.state;f.state["presentation"]["slots"][0]["target"]["session"]["id"]="missing";f.service->Poll();
+    Require(f.service->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"unifiedControl"})}}).status==Status::unavailable(),"C02 incomplete capture refused");
+    f.state=broken;f.service->Poll();
+    for(const auto& event:f.events)Require(axent::control::validate_payload(event.name,axent::control::PayloadRole::Event,event.data),"C04 event shape");
+}
+void Settings() {
+    Fixture f;auto p=f.Settings("capacity",4,true);Require(f.service->Call("cast.setPresentationSettings",p).status.ok(),"PS04 queued");
+    auto done=f.Wait(p);Require(done.at("state")=="applied" && done["settingsResult"]["applicationStatus"]=="pendingRestart","restart-only result");
+    auto state=f.Snapshot()["presentationSettings"];
+    Require(state["configured"]["capacity"]==4 && state["applied"]["capacity"]==2 && state["activeStartup"]["capacity"]==2,"PS05 three capacity facts");
+    Require(f.store->writes==1 && f.liveCalls==0,"restart-only no runtime mutation");
+    Require(f.service->Call("cast.setPresentationSettings",p).body==done && f.store->writes==1,"PS02 dedup before revision");
+    auto stale=f.Settings("capacity",9);stale["expectedSettingsRevision"]="0";
+    Require(f.service->Call("cast.setPresentationSettings",stale).status.ok(),"queue then revision check");
+    Require(f.Wait(stale).at("state")=="rejected","owner checks revision");
+    auto temporary=f.Settings("audioControlMode","manual");Require(f.service->Call("cast.setPresentationSettings",temporary).status.ok(),"live mode queued");
+    Require(f.Wait(temporary).at("state")=="applied","live mode applied");
+    const auto calls=f.liveCalls;
+    auto same=f.Settings("audioControlMode","manual");Require(f.service->Call("cast.setPresentationSettings",same).status.ok(),"same mode queued");
+    Require(f.Wait(same).at("state")=="applied" && f.liveCalls==calls,"PS03 same mode no reset");
+    auto save=f.Settings("capacity",9,true);Require(f.service->Call("cast.setPresentationSettings",save).status.ok(),"field-only save queued");f.Wait(save);
+    Require(!f.store->Read().overrides.contains("audioControlMode"),"PS07 save does not include other temporary values");
+    f.liveFail=true;auto partial=f.Settings("audioMixMode","mix",true);Require(f.service->Call("cast.setPresentationSettings",partial).status.ok(),"partial operation queued");
+    done=f.Wait(partial);Require(done.at("state")=="failed" && done["settingsResult"]["persistenceStatus"]=="stored","PS07 truthful partial save");
+    state=f.Snapshot()["presentationSettings"];Require(state["configured"]["audioMixMode"]=="mix" && state["applied"]["audioMixMode"]=="exclusive","partial adopted value truthful");
+    f.liveFail=false;auto retry=f.Settings("audioMixMode","mix");Require(f.service->Call("cast.setPresentationSettings",retry).status.ok(),"explicit retry queued");
+    Require(f.Wait(retry).at("state")=="applied","same desired but unapplied is retried");
+    f.store->fail=true;const auto before=f.Snapshot()["presentationSettings"];
+    auto failure=f.Settings("layoutMode","auto-fit-content",true);Require(f.service->Call("cast.setPresentationSettings",failure).status.ok(),"save failure queued");
+    done=f.Wait(failure);state=f.Snapshot()["presentationSettings"];
+    Require(done.at("state")=="failed" && state["configured"]==before["configured"] && state["applied"]==before["applied"],"PS06 save failure preserves policy");
+    auto only=f.service->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"presentationSettings"})}});
+    Require(only.status.ok() && only.body.contains("controlSync") && !only.body.contains("sessions"),"PS10 settings-only barrier");
+    for(const auto& event:f.events) {
+        if(event.name=="cast.controlOperationChanged")Require(event.data["operation"]["kind"]!="setPresentationSettings","P1 progress outside P0 stream");
+        Require(axent::control::validate_payload(event.name,axent::control::PayloadRole::Event,event.data),"PS11 generated event structure");
+    }
+}
+void Files() {
+    const auto root=std::filesystem::temp_directory_path()/std::filesystem::path("nearcast-control-"+NewControlUuid());
+    const auto path=root/"settings.json";auto store=OpenPresentationSettingsStore(path);
+    auto initial=store->Read();Require(initial.state=="absent" && initial.writable,"real isolated empty store");
+    auto result=store->Save("capacity",4,initial.identity);Require(result.status==SettingsSaveStatus::Stored,"real atomic replacement");
+    const auto saved=store->Read();auto other=OpenPresentationSettingsStore(path);
+    Require(other->Save("capacity",2,saved.identity).status==SettingsSaveStatus::Busy,"PS09 cross-instance writer lease");
+    Require(store->Save("capacity",4,saved.identity).status==SettingsSaveStatus::Unchanged,"same durable override no rewrite");
+    {std::ofstream file(path);file<<"{\"settingsSchemaVersion\":9,\"storeRevision\":\"2\",\"overrides\":{}}";}
+    result=store->Save("capacity",2,saved.identity);
+    Require(result.status==SettingsSaveStatus::ExternalChanged && result.observation.state=="invalid","PS08 external newer schema preserved");
+    Require(store->Save("capacity",2,result.observation.identity).status==SettingsSaveStatus::Failed,"invalid store not silently overwritten");
+    const auto failurePath=root/"failure.json";auto failureStore=OpenPresentationSettingsStore(failurePath);
+    auto initialFailure=failureStore->Read();Require(failureStore->Save("capacity",4,initialFailure.identity).status==SettingsSaveStatus::Stored,"failure fixture baseline");
+    const auto protectedState=failureStore->Read();
+    {std::ofstream occupied(root/"failure.json.pending");occupied<<"interrupted private store transaction";}
+    Require(failureStore->Save("capacity",9,protectedState.identity).status==SettingsSaveStatus::Failed && failureStore->Read().overrides.at("capacity")==4,"PS06 occupied replacement preserves previous file");
+    const auto readonlyPath=root/"readonly.json";auto readonly=OpenPresentationSettingsStore(readonlyPath);auto readState=readonly->Read();
+    Require(readonly->Save("capacity",4,readState.identity).status==SettingsSaveStatus::Stored,"permission fixture baseline");readState=readonly->Read();
+    Require(SetFileAttributesW(readonlyPath.c_str(),FILE_ATTRIBUTE_READONLY)!=FALSE,"isolated readonly attribute");
+    const auto failedReplace=readonly->Save("capacity",9,readState.identity);
+    Require(failedReplace.status==SettingsSaveStatus::Failed && readonly->Read().overrides.at("capacity")==4,"PS06 Windows replacement permission failure keeps durable value");
+    SetFileAttributesW(readonlyPath.c_str(),FILE_ATTRIBUTE_NORMAL);
+    {std::ofstream file(root/"newer.json");file<<"{\"settingsSchemaVersion\":1.0,\"storeRevision\":\"0\",\"overrides\":{}}";}
+    Require(OpenPresentationSettingsStore(root/"newer.json")->Read().state=="invalid","strict file schema version type");
+    std::cout<<"Isolated settings evidence: "<<root.string()<<'\n';
+}
+void EncodingAndPrivacy() {
+    Fixture f;auto command=f.Params();command["target"]=Target("a",0);command["target"]["bindingGeneration"]="9007199254740993";
+    command["target"]["session"]["generation"]="18446744073709551615";
+    command["reason"]="private-fixture-marker";command["futureOptional"]="private-fixture-marker";
+    const auto accepted=f.service->Call("cast.stopPresentation",command);Require(accepted.status.ok(),"C09 exact decimal strings admitted without double coercion");
+    const auto done=f.Wait(command);Require(done["target"]["bindingGeneration"]=="9007199254740993" && done["target"]["session"]["generation"]=="18446744073709551615","C09 fences retained losslessly");
+    Require(done.dump().find("private-fixture-marker")==std::string::npos && f.Snapshot().dump().find("private-fixture-marker")==std::string::npos,"C11 free text is not echoed into status or operation");
+    for(const auto& bad:std::vector<Json>{Json("01"),Json("18446744073709551616"),Json(9007199254740993ULL)}) {
+        auto invalid=f.Params();invalid["target"]=Target("a",0);invalid["target"]["bindingGeneration"]=bad;
+        Require(f.service->Call("cast.stopPresentation",invalid).status==Status::invalid_argument(),"C09 noncanonical fence rejected");
+    }
+    auto unsupported=f.Params();unsupported["controlVersion"]=2;unsupported["target"]=Target("a",0);
+    Require(f.service->Call("cast.stopPresentation",unsupported).status==Status::not_supported(),"C01 unknown version refused");
+    std::cout<<"C09/C11 decimal and privacy behavior passed\n";
+}
+void LimitsAndRaces() {
+    Fixture f([](auto& o){o.limits.maxPendingOperations=2;o.limits.maxPendingPerClient=1;o.limits.maxRetainedResults=2;o.limits.replayWindowMs=100;});
+    auto a=f.Params();a["target"]=Target("a",0);
+    auto b=f.Params();b["target"]=Target("b",1);
+    Require(f.service->Call("cast.stopPresentation",a).status.ok(),"C06 first admission");
+    Require(f.service->Call("cast.stopPresentation",b).status==Status::busy(),"C06 per-client bound");
+    b["clientInstanceId"]=NewControlUuid();Require(f.service->Call("cast.stopPresentation",b).status.ok(),"second client admission");
+    auto c=f.Params();c["target"]=Target("a",0);c["clientInstanceId"]=NewControlUuid();
+    Require(f.service->Call("cast.stopPresentation",c).status==Status::busy(),"C06 global bound");
+    f.now+=std::chrono::seconds(1);
+    Require(f.service->Call("cast.getControlOperation",Fixture::KnownQuery(a)).status.ok(),"pending result never expires");
+    const auto terminal=f.Wait(a);f.Wait(b);
+    Require(f.service->Call("cast.stopPresentation",a).body==terminal,"terminal result immutable, dedup precedes stale target");
+    f.now+=std::chrono::seconds(1);
+    Require(f.service->Call("cast.getControlOperation",Fixture::KnownQuery(a)).status==Status::not_found(),"C06 expired result is unknown, no replay");
+
+    Fixture concurrent;concurrent.store->block=true;
+    auto save=concurrent.Settings("capacity",4,true);Require(concurrent.service->Call("cast.setPresentationSettings",save).status.ok(),"PS09 writer queued");
+    concurrent.service->Poll();
+    {std::unique_lock<std::mutex> lock(concurrent.store->mutex);Require(concurrent.store->changed.wait_for(lock,std::chrono::seconds(2),[&]{return concurrent.store->entered;}),"store worker entered");}
+    auto stop=concurrent.Params();stop["target"]=Target("b",1);
+    Require(concurrent.service->Call("cast.stopPresentation",stop).status.ok(),"P0 admission while disk blocked");
+    Require(concurrent.Wait(stop).at("state")=="applied","P0 continues while settings worker blocked");
+    Require(concurrent.Snapshot()["presentationSettings"]["configured"]["capacity"]==2,"save-first, no early configured commit");
+    concurrent.store->Release();Require(concurrent.Wait(save).at("state")=="applied","writer completes once");
+
+    Fixture late;late.store->block=true;save=late.Settings("audioControlMode","manual",true);
+    Require(late.service->Call("cast.setPresentationSettings",save).status.ok(),"late save admission");late.service->Poll();
+    std::atomic<bool> shutdownReturned=false;
+    std::thread shutdown([&]{late.service->Shutdown();shutdownReturned=true;});
+    for(unsigned i=0;i<1000 && late.service->Call("cast.getControlCapabilities",Json::object()).status.ok();++i)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    Require(!shutdownReturned,"exit joins outstanding store worker");late.store->Release();shutdown.join();late.service->Poll();
+    Require(late.liveCalls==0 && late.service->Call("cast.getControlOperation",Fixture::KnownQuery(save)).status==Status::unavailable(),"PS09 late callback cannot apply after shutdown");
+    std::cout<<"C06 bounded queues/results, PS09 worker/exit fencing passed\n";
+}
+void SettingsContracts() {
+    Fixture f([](auto& o){o.lockedFields={"profileHint"};});
+    const std::vector<Json> invalid={Json::object(),Json{{"capacity",4},{"layoutMode","fixed-ratio"}},Json{{"unknown",1}},Json{{"capacity",nullptr}},Json{{"enabledProtocols",Json::array({"hid","hid"})}}};
+    for(const auto& patch:invalid) {
+        auto p=f.Settings("capacity",4);p["patch"]=patch;
+        Require(!f.service->Call("cast.setPresentationSettings",p).status.ok(),"PS01 malformed single-field patch refused");
+    }
+    auto locked=f.Settings("profileHint","legacy");Require(f.service->Call("cast.setPresentationSettings",locked).status==Status::invalid_state(),"PS12 locked field");
+    auto protocols=f.Settings("enabledProtocols",Json::array({"webcast","airplay"}));
+    Require(f.service->Call("cast.setPresentationSettings",protocols).status.ok(),"PS04 protocol config queued");const auto done=f.Wait(protocols);
+    auto reordered=protocols;reordered["patch"]["enabledProtocols"]=Json::array({"airplay","webcast"});
+    Require(f.service->Call("cast.setPresentationSettings",reordered).body==done,"PS02 protocol set order canonicalized");
+    auto state=f.Snapshot()["presentationSettings"];
+    Require(state["configured"]["enabledProtocols"]==Json::array({"airplay","webcast"}) && state["applied"]["enabledProtocols"].size()==3 && f.liveCalls==0,"PS04 protocols restart-only");
+    auto cancel=f.Settings("enabledProtocols",Json::array({"hid","webcast","airplay"}));
+    Require(f.service->Call("cast.setPresentationSettings",cancel).status.ok(),"PS05 cancel restart intent queued");f.Wait(cancel);
+    state=f.Snapshot()["presentationSettings"];Require(state["pendingRestart"].empty(),"PS05 restoring active startup cancels restart without touching sessions");
+    const auto settingsBefore=state["settingsRevision"];
+    f.state["sessions"][0]["receiverState"]="stopping";f.service->Poll();
+    Require(f.Snapshot()["presentationSettings"]["settingsRevision"]==settingsBefore,"media/session observations do not churn settings version");
+    auto p=f.Settings("capacity",9,true);f.store->external=true;
+    Require(f.service->Call("cast.setPresentationSettings",p).status.ok(),"external change transaction admitted");
+    const auto conflict=f.Wait(p);state=f.Snapshot()["presentationSettings"];
+    Require(conflict.at("state")=="rejected" && conflict["outcomeReason"]=="SETTINGS_STORE_CHANGED" && state["configured"]["capacity"]==2 && state["persistedValues"]["capacity"]==4,"PS08 external file observation, no adoption");
+    Fixture limited([](auto& o){o.startup["capacity"]=9;});
+    limited.state["presentation"]["appliedCapacity"]=4;limited.state["presentation"]["configuredCapacity"]=9;limited.service->Poll();
+    state=limited.Snapshot()["presentationSettings"];
+    Require(state["pendingRestart"].empty() && !state["applicationIssues"].empty(),"PS05 effective capacity limitation is not pending restart");
+    Fixture minimum([](auto& o){o.settingsCapability["minEnabledProtocols"]=1;});
+    p=minimum.Settings("enabledProtocols",Json::array());Require(!minimum.service->Call("cast.setPresentationSettings",p).status.ok(),"PS12 explicit minimum enforced");
+    Fixture noStore([](auto& o){o.store.reset();o.settingsCapability["supportsPersistence"]=false;});
+    p=noStore.Settings("capacity",4,true);Require(noStore.service->Call("cast.setPresentationSettings",p).status==Status::not_supported(),"PS01 persistence capability enforced");
+    std::cout<<"PS01/02/04/05/08/12 settings contracts passed\n";
+}
+void Synchronization() {
+    Fixture f;UnifiedControlMirror mirror;auto snapshot=f.Snapshot();Require(mirror.InstallSnapshot(snapshot) && mirror.PoliciesAligned(),"C03 install combined snapshot");
+    f.events.clear();auto stop=f.Params();stop["target"]=Target("a",0);
+    Require(f.service->Call("cast.stopPresentation",stop).status.ok(),"C04 command admitted");f.Wait(stop);
+    const auto old=mirror.Model();bool multi=false;
+    for(const auto& e:f.events) {
+        const auto& context=e.data.at("context");
+        const auto before=mirror.Model();Require(mirror.Receive(e),"C04 receive actual product group");
+        if(context.at("partCount").get<unsigned>()>1 && context.at("partIndex")==0) {
+            multi=true;Require(mirror.Model()==before,"C04 no partial group displayed");
+        }
+    }
+    Require(multi && mirror.Model()["sessions"]==f.Snapshot()["sessions"],"C04 full replacement equals atomic capture");
+    mirror.BeginSync();for(const auto& event:f.events)Require(mirror.Receive(event),"C03 buffer while snapshot in flight");
+    Require(mirror.InstallSnapshot(f.Snapshot()) && mirror.Model()["sessions"]==f.Snapshot()["sessions"],"C03 discard events covered by snapshot barrier");
+    auto missing=f.events;auto part=std::find_if(missing.begin(),missing.end(),[](const auto& e){return e.data.at("context").at("partIndex")==1;});
+    Require(part!=missing.end(),"group has second part");Require(mirror.InstallSnapshot(snapshot),"reset model to before group");
+    Require(!mirror.Receive(*part) && mirror.NeedsSnapshot(),"C03 missing group part forces resync");
+    Require(mirror.InstallSnapshot(f.Snapshot()),"resync after gap");
+    f.events.clear();auto settings=f.Settings("audioControlMode","manual");f.service->Call("cast.setPresentationSettings",settings);f.Wait(settings);
+    const UnifiedControlEvent* p1=nullptr;
+    for(const auto& event:f.events)if(event.name=="cast.presentationSettingsChanged"){Require(mirror.Receive(event),"PS11 independent settings sequence");p1=&event;}
+    Require(p1 && !mirror.PoliciesAligned(),"PS10 independent settings arrival waits for appliedControlRevision");
+    for(const auto& e:f.events)if(e.name!="cast.presentationSettingsChanged")Require(mirror.Receive(e),"PS11 catch up P0");
+    Require(mirror.PoliciesAligned(),"PS10 separate streams aligned by policy revision");
+    auto epoch=*p1;epoch.data["settingsContext"]["runtimeInstanceId"]=NewControlUuid();
+    Require(!mirror.Receive(epoch) && mirror.NeedsSnapshot(),"C03 changed runtime is unknown outcome, no write replay");
+    UnifiedControlMirror tiny(1,4194304);Require(tiny.Receive(f.events.front()) && !tiny.Receive(f.events.front()) && tiny.NeedsSnapshot(),"C03 bounded reconnect buffer");
+    std::cout<<"C03/C04/PS10/PS11 real service event barrier tests passed\n";
+}
+void ConcurrentCommitBoundary() {
+    Fixture f;f.blockLive=true;const auto before=f.Snapshot()["presentationSettings"];
+    const auto p=f.Settings("layoutMode","auto-fit-content");Require(f.service->Call("cast.setPresentationSettings",p).status.ok(),"concurrent live setting admission");
+    std::thread owner([&]{f.service->Poll();});
+    bool entered=false;{std::unique_lock<std::mutex> lock(f.liveMutex);entered=f.liveChanged.wait_for(lock,std::chrono::seconds(2),[&]{return f.liveEntered;});}
+    const auto middle=f.Snapshot()["presentationSettings"];
+    {std::lock_guard<std::mutex> lock(f.liveMutex);f.blockLive=false;f.liveChanged.notify_all();}owner.join();
+    Require(entered && middle["configured"]["layoutMode"]=="auto-fit-content" && middle["applied"]["layoutMode"]=="fixed-ratio" &&
+        middle["settingsRevision"]!=before["settingsRevision"] && middle["unappliedFields"]==Json::array({"layoutMode"}),"PS10 configured commit advances barrier before unlocked owner execution");
+    Require(f.Wait(p).at("state")=="applied" && f.Snapshot()["presentationSettings"]["unappliedFields"].empty(),"PS11 later applied policy commit is coherent");
+    std::cout<<"PS10 concurrent host commit boundary passed\n";
+}
+}
+int main(){try{P0();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();std::cout<<"Unified control service and real store tests passed\n";return 0;}
+catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

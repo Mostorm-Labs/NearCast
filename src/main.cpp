@@ -14,6 +14,7 @@
 #include <limits>
 #include <random>
 #include <string>
+#include <nlohmann/json.hpp>
 
 namespace {
 
@@ -407,6 +408,13 @@ General:
   --identity-seal-golden-image --identity-confirm
                                          Remove identity and mark this image unprovisioned, then exit.
   --source all|hid|airplay|uvc           Select receiver source. Default: all (HID + AirPlay; UVC is explicit).
+  --presentation-profile legacy|unified  Explicit product composition; otherwise saved profile, then legacy.
+  --presentation-settings-file <path>    Isolated or per-user settings store (explicit saves only).
+  --presentation-capacity 1|2|4|9|16      Unified startup capacity.
+  --presentation-layout fixed-ratio|auto-fit-content
+  --presentation-audio-control automatic|manual
+  --presentation-audio-mix exclusive|mix
+  --presentation-protocols <list|none>    Comma-separated hid,airplay,webcast; requires Unified profile.
   --debug                                Show HID debug UI and raise diagnostic log level.
   --no-overlay                           Disable on-screen overlay controls.
 
@@ -849,7 +857,40 @@ ParsedCommandLine ParseCommandLine()
 
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
-        if (arg == L"--hid-debug") {
+        if(arg.rfind(L"--hid-",0)==0 || arg.rfind(L"--video-",0)==0 || arg==L"--debug" || arg==L"--no-overlay" ||
+            arg==L"--uvc-match" || arg==L"--uac-match" || arg==L"--preview-sink" || arg==L"--airplay-no-audio" ||
+            arg==L"--airplay-video-sink" || arg==L"--airplay-ws-port" || arg==L"--airplay-debug" || arg==L"--airplay-trace-packets")
+            options.legacyCaptureOptionsExplicit=true;
+        if(arg.rfind(L"--presentation-",0)==0) {
+            if(i+1>=argc){parsed.valid=false;break;}
+            const std::wstring value=argv[++i];
+            const std::string text(value.begin(),value.end());
+            auto startup=nlohmann::json::parse(options.presentationStartupOverrides);
+            if(arg==L"--presentation-profile") {
+                if(text!="legacy" && text!="unified"){parsed.valid=false;break;}
+                options.presentationProfile=text;
+            } else if(arg==L"--presentation-settings-file") options.presentationSettingsPath=value;
+            else if(arg==L"--presentation-capacity") {
+                UINT32 capacity=0;if(!ParsePositiveUInt32Decimal(value,&capacity) ||
+                    (capacity!=1 && capacity!=2 && capacity!=4 && capacity!=9 && capacity!=16)){parsed.valid=false;break;}
+                startup["capacity"]=capacity;
+            } else if(arg==L"--presentation-protocols") {
+                auto protocols=nlohmann::json::array();std::size_t start=0;
+                if(text!="none")for(;;) {
+                    const auto end=text.find(',',start);const auto item=text.substr(start,end==std::string::npos?end:end-start);
+                    if((item!="hid" && item!="airplay" && item!="webcast") || std::find(protocols.begin(),protocols.end(),item)!=protocols.end()){parsed.valid=false;break;}
+                    protocols.push_back(item);if(end==std::string::npos)break;start=end+1;
+                }
+                startup["enabledProtocols"]=std::move(protocols);
+            } else {
+                const auto key=arg==L"--presentation-layout"?"layoutMode":arg==L"--presentation-audio-control"?"audioControlMode":arg==L"--presentation-audio-mix"?"audioMixMode":"";
+                const bool valid=std::string(key)=="layoutMode"?(text=="fixed-ratio" || text=="auto-fit-content"):
+                    std::string(key)=="audioControlMode"?(text=="automatic" || text=="manual"):
+                    std::string(key)=="audioMixMode"?(text=="exclusive" || text=="mix"):false;
+                if(!valid){parsed.valid=false;break;}startup[key]=text;
+            }
+            options.presentationStartupOverrides=startup.dump();
+        } else if (arg == L"--hid-debug") {
             options.sourceMode = AppSourceMode::Hid;
             options.hid.vid = kDebugHidVid;
             options.hid.pid = kDebugHidPid;

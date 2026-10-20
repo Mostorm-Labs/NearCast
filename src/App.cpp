@@ -7,6 +7,9 @@
 #include "audio/IAudioPlayer.h"
 #include "audio/WasapiPcmRelay.h"
 #include "control/ControlPlane.h"
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+#include "casting/UnifiedAppConfiguration.h"
+#endif
 #include "media/gstreamer/GStreamerRuntime.h"
 #include "runtime/BonjourInstallRetry.h"
 #include "runtime/WindowsRuntimePrerequisites.h"
@@ -1711,6 +1714,23 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
     if (!identityReady) {
         Log::Write(L"NearCast installation identity is unprovisioned; using legacy endpoint behavior.");
     }
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+    try {
+        if(nearcast::casting::SelectUnifiedProfile(options)) {
+            auto unified=nearcast::casting::MakeUnifiedAppOptions(options);
+            unified.visible=showCommand!=SW_HIDE;
+            unifiedHost_=std::make_unique<nearcast::casting::UnifiedCastHost>();
+            std::string error;
+            if(!unifiedHost_->Start(std::move(unified),error)) {
+                Log::Write(L"Unified App startup failed: %hs",error.c_str());unifiedHost_.reset();return E_FAIL;
+            }
+            initialized_=true;return S_OK;
+        }
+        if(options.presentationStartupOverrides!="{}")return E_INVALIDARG;
+    } catch(const std::exception& error) {Log::Write(L"Invalid Unified App configuration: %hs",error.what());return E_INVALIDARG;}
+#else
+    if(options.presentationProfile=="unified")return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+#endif
     const HRESULT prerequisitesHr = InitializeProductPrerequisites(options);
     if (FAILED(prerequisitesHr)) {
         return prerequisitesHr;
@@ -2516,6 +2536,19 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 
 int App::Run()
 {
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+    if(unifiedHost_) {
+        while(unifiedHost_->Poll()) {
+            MSG message{};
+            while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)) {
+                if(message.message==WM_QUIT)return static_cast<int>(message.wParam);
+                TranslateMessage(&message);DispatchMessageW(&message);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        return 0;
+    }
+#endif
     if (sourceMode_ == AppSourceMode::All && hidSource_ && airPlayHost_) {
         Log::Checkpoint(L"Entering source=all supervisor loop with HID and AirPlay receivers");
         std::atomic_bool hostExited{false};
@@ -2659,6 +2692,9 @@ int App::Run()
 
 void App::Shutdown()
 {
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+    if(unifiedHost_){unifiedHost_->Stop();unifiedHost_.reset();initialized_=false;return;}
+#endif
     Log::Checkpoint(L"App::Shutdown stopping media");
     if (controlPlane_) {
         Log::Write(L"Stopping Cast ControlPlane.");

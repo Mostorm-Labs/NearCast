@@ -1,5 +1,8 @@
 #include "airplay/AirPlayProtocolService.h"
 #include "ProbeRunPolicy.h"
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+#include "casting/UnifiedCastHost.h"
+#endif
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
 #include "airplay/AirPlayReceiverProvider.h"
 #include "media/gstreamer/GStreamerRuntime.h"
@@ -347,6 +350,35 @@ int main(int argc, char** argv) {
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
         using namespace nearcast::media::gstreamer;
         using namespace nearcast::media::gstreamer::presentation;
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+        if(controlsMode.empty())controlsMode=syntheticOutput?"none":"webview";
+        Observer observer(16);
+        nearcast::casting::UnifiedCastHost host;
+        nearcast::casting::UnifiedCastHostOptions hostOptions;
+        hostOptions.controlPort=0;hostOptions.controls=controlsMode=="webview";
+        hostOptions.syntheticOutput=syntheticOutput;hostOptions.mediaDiagnostics=true;
+        hostOptions.airplay=config;hostOptions.diagnostics=&observer;
+        auto protocols=nlohmann::json::array({"airplay"});
+        if(withHid)protocols.push_back("hid");
+#if defined(NEARCAST_WITH_WEBCAST)
+        if(withWebCast)protocols.push_back("webcast");
+        hostOptions.webcast.endpoint=webcastUrl;hostOptions.webcast.name=config.name;
+#endif
+        hostOptions.startupOverrides={{"enabledProtocols",protocols},{"capacity",config.capacityPreset},
+            {"layoutMode",nearcast::presentation::LayoutModeName(layoutMode)},
+            {"audioControlMode",nearcast::presentation::AudioControlModeName(audioControlMode)},
+            {"audioMixMode",nearcast::presentation::AudioMixModeName(audioMixMode)}};
+        std::string error;
+        std::cout << "{\"event\":\"startup-stage\",\"stage\":\"shared-host-start\"}\n" << std::flush;
+        if(!host.Start(std::move(hostOptions),error))throw std::runtime_error(error);
+        // Preserve the engineering entry's cold-bootstrap observation marker.
+        std::cout << "{\"event\":\"startup-stage\",\"stage\":\"protocol-start\"}\n" << std::flush;
+        auto runtime=host.Runtime();auto* controls=host.Controls();auto* hid=host.Hid();
+        auto& provider=*host.AirPlayProvider();auto& service=*host.AirPlayService();
+#if defined(NEARCAST_WITH_WEBCAST)
+        auto* webcast=host.WebCast();
+#endif
+#else
         const std::filesystem::path gstRoot(NEARCAST_UNIFIED_GST_ROOT);
         RuntimeConfig bootstrap;
         bootstrap.runtimeBinDirectory=(gstRoot/"bin").u8string();
@@ -400,10 +432,13 @@ int main(int argc, char** argv) {
             ~ControlsShutdown(){if(host)host->BeginShutdown();}
         } controlsShutdown{controls.get()};
         std::cout << "{\"event\":\"startup-stage\",\"stage\":\"protocol-start\"}\n" << std::flush;
+#endif // shared host / standalone legacy composition
 #else
         Observer observer(config.capacityPreset); AirPlayProtocolService service(observer); std::string error;
 #endif
+#if !defined(NEARCAST_WITH_UNIFIED_HOST)
         if (!service.start(config, error)) throw std::runtime_error(error);
+#endif
         std::signal(SIGINT, signalStop); std::signal(SIGTERM, signalStop);
         const auto start = std::chrono::steady_clock::now();
         const auto wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -434,12 +469,20 @@ int main(int argc, char** argv) {
 #endif
         while (!interrupted) {
 #if defined(NEARCAST_WITH_WEBCAST)
-            if(webcast){webcast->Poll();webcastDisplay.Update(webcast->PrivatePairCode());}
+            if(webcast){
+#if !defined(NEARCAST_WITH_UNIFIED_HOST)
+                webcast->Poll();
+#endif
+                webcastDisplay.Update(webcast->PrivatePairCode());}
 #endif
             if (!service.running()) throw std::runtime_error("protocol listener exited or discovery registration failed");
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+            if(!host.Poll()){interrupted=true;break;}
+#else
             service.poll();
-#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
+#endif
+#if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER) && !defined(NEARCAST_WITH_UNIFIED_HOST)
             if(controls){
                 if(!controls->Error().empty())throw std::runtime_error(controls->Error());
                 if(controls->CloseRequested()){interrupted=true;break;}
@@ -486,7 +529,9 @@ int main(int argc, char** argv) {
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
 #if defined(NEARCAST_AIRPLAY_WITH_HID)
             if(hid) {
+#if !defined(NEARCAST_WITH_UNIFIED_HOST)
                 hid->Poll();
+#endif
                 const auto h=hid->Snapshot();
                 std::cout << "{\"event\":\"hid-sample\",\"elapsedMs\":" << elapsed
                     << ",\"axentRunning\":" << (h.axentRunning?"true":"false")
@@ -524,6 +569,7 @@ int main(int argc, char** argv) {
                 std::cout<<"]}\n";
             }
 #endif
+#if !defined(NEARCAST_WITH_UNIFIED_HOST)
             // Drain once, then route to the exact protocol owner. HID keeps a
             // parked lifecycle observer; AirPlay requests a protocol disconnect.
             for(const auto& request:runtime->TakeRetentionRequests()) {
@@ -550,6 +596,7 @@ int main(int argc, char** argv) {
                     << ",\"ownerAction\":" << quote(!requested?"not-applied":(hidTarget?"park-source-observer":"protocol-disconnect")) << "}\n";
             }
 #endif
+#endif // standalone retention drain
             sample(service, observer, static_cast<uint64_t>(elapsed));
 #if defined(NEARCAST_AIRPLAY_UNIFIED_RECEIVER)
             const auto view=runtime->Snapshot(); const auto input=provider.Snapshot();
@@ -595,6 +642,12 @@ int main(int argc, char** argv) {
             << ",\"reason\":\"" << (interrupted?"interrupted":"time-limit")
             << "\",\"controlsSealed\":" << (controls?"true":"false") << "}\n" << std::flush;
 #endif
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+        host.Stop();
+#if defined(NEARCAST_WITH_WEBCAST)
+        webcastDisplay.Update("");
+#endif
+#else
         service.stop();
 #if defined(NEARCAST_WITH_WEBCAST)
         if(webcast){webcast->Stop();webcastDisplay.Update("");}
@@ -606,6 +659,7 @@ int main(int argc, char** argv) {
 #endif
         runtime->Stop();
 #endif
+#endif // host / standalone shutdown
         display.update(observer);
         observer.drain();
         std::cout << "{\"event\":\"finished\",\"reason\":\"" << (interrupted ? "interrupted" : "time-limit")

@@ -62,7 +62,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     std::uint32_t presentationPollMs = 2;
     bool started = false;
     bool clockRecoveryFrozen = false;
-    std::mutex recoveryMutex;
+    mutable std::mutex recoveryMutex;
     std::condition_variable recoveryWake;
     std::condition_variable recoveryIdle;
     std::thread recoveryThread;
@@ -94,6 +94,61 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     RuntimeImpl()
         : coordinator(1, 4, 8U * 1024U * 1024U)
     {
+    }
+
+    HidConcurrentPresentationSnapshot SnapshotLocked() const
+    {
+    HidConcurrentPresentationSnapshot result;
+    result.started = started;
+    result.sessionCount = sessions.size();
+    result.presentationCapacity = options.presentationCapacity;
+    result.presentedSession = coordinator.PresentedSession();
+    result.presentedSessions = coordinator.PresentedSessions();
+    result.slots = coordinator.Slots();
+    result.slotGeometry = slotGeometry;
+    result.layoutMode = options.layoutMode;
+    result.layoutSettling = layoutEngine.Settling() || layoutGeometryPending;
+    result.audioFocus = audioFocus;
+    result.audioControlMode = audioPolicy.ControlMode();
+    result.audioMixMode = audioPolicy.MixMode();
+    result.enabledAudioSessions = audioPolicy.EnabledSessions();
+    result.audibleSessions = audibleSessions;
+    if (video) result.videoPipeline = video->Snapshot();
+    if (audio) result.audioPipeline = audio->Snapshot();
+    result.submittedVideo = submittedVideo;
+    result.submittedAudio = submittedAudio;
+    result.rejected = rejected;
+    result.lifecycleGeneration = lifecycleGeneration;
+    {
+        std::lock_guard<std::mutex> recoveryLock(recoveryMutex);
+        result.recoveryInProgress = recoveryInProgress ||
+            !recoveryQueue.empty();
+    }
+    return result;
+    }
+
+    std::optional<HidConcurrentSessionRuntimeSnapshot> SessionSnapshotLocked(const SessionKey& session) const
+    {
+    const auto* state = Find(session);
+    if (!state) {
+        return std::nullopt;
+    }
+    HidConcurrentSessionRuntimeSnapshot result;
+    result.session = state->session;
+    result.receiverFence = state->receiverFence;
+    result.model = state->model.Snapshot();
+    const auto semantic = coordinator.Snapshot(session);
+    if (!semantic) {
+        return std::nullopt;
+    }
+    result.semantic = *semantic;
+    result.videoBranchHandle = state->videoHandle;
+    result.audioBranchHandle = state->audioHandle;
+    if (state->videoHandle && video)
+        result.videoBranch = video->Branch(*state->videoHandle);
+    if (state->audioHandle && audio)
+        result.audioBranch = audio->Branch(*state->audioHandle);
+    return result;
     }
 
     SessionState* Find(const SessionKey& session)
@@ -1386,90 +1441,73 @@ bool HidConcurrentPresentationRuntime::ApplyPresentationControl(
     const nearcast::presentation::PresentationControlTarget& target,
     nearcast::presentation::PresentationControlAction action, bool enabled)
 {
+    return ApplyPresentationControlDetailed(target, action, enabled).status == PresentationMutationStatus::Applied;
+}
+
+PresentationMutationResult HidConcurrentPresentationRuntime::ApplyPresentationControlDetailed(
+    const nearcast::presentation::PresentationControlTarget& target,
+    nearcast::presentation::PresentationControlAction action, bool enabled)
+{
     std::lock_guard<std::mutex> lock(runtime_->mutex);
-    if (!runtime_->started || runtime_->clockRecoveryFrozen ||
-        target.lifecycleGeneration != runtime_->lifecycleGeneration) return false;
+    if (!runtime_->started || runtime_->clockRecoveryFrozen)
+        return {PresentationMutationStatus::Unavailable, false};
+    if (target.lifecycleGeneration != runtime_->lifecycleGeneration)
+        return {PresentationMutationStatus::StaleTarget, false};
     const auto slots=runtime_->coordinator.Slots();
     const auto slot=std::find_if(slots.begin(),slots.end(),[&](const auto& s){
         return s.slotId==target.slotId&&s.bindingGeneration==target.bindingGeneration&&s.occupant==target.session;
     });
     auto* state=runtime_->Find(target.session);
-    if(slot==slots.end()||!state) return false;
-    if(action==nearcast::presentation::PresentationControlAction::SetAudioEnabled) {
-        if(!runtime_->audio||!runtime_->audioPolicy.SetSessionEnabled(target.session,enabled)) return false;
-        runtime_->ApplyAudioPolicyLocked(runtime_->coordinator.PresentedSessions());
-        return true;
+    if (!state) return {PresentationMutationStatus::StaleTarget, false};
+    if (slot==slots.end()) {
+        const auto current=std::find_if(slots.begin(),slots.end(),[&](const auto& value){return value.slotId==target.slotId;});
+        return {current!=slots.end() && current->occupant?PresentationMutationStatus::StaleTarget:PresentationMutationStatus::NotPresented, false};
     }
-    if(action!=nearcast::presentation::PresentationControlAction::StopCasting) return false;
+    if(action==nearcast::presentation::PresentationControlAction::SetAudioEnabled) {
+        if(!runtime_->audio||!runtime_->audioPolicy.SetSessionEnabled(target.session,enabled)) return {PresentationMutationStatus::Failed, false};
+        runtime_->ApplyAudioPolicyLocked(runtime_->coordinator.PresentedSessions());
+        return {PresentationMutationStatus::Applied, true};
+    }
+    if(action!=nearcast::presentation::PresentationControlAction::StopCasting) return {PresentationMutationStatus::Failed, false};
     // Retire ingress under the same lock as binding validation. A queued UI
     // disconnect can no longer race a same-session re-presentation in this slot.
+    const bool hadVideo = state->videoHandle.has_value();
+    const bool hadAudio = state->audioHandle.has_value();
     const bool videoDetached=runtime_->Detach(*state,EncodedMediaKind::Video);
     const bool audioDetached=runtime_->Detach(*state,EncodedMediaKind::Audio);
-    if(!videoDetached||!audioDetached) return false;
+    if(!videoDetached||!audioDetached) return {PresentationMutationStatus::Failed,
+        (hadVideo && !state->videoHandle) || (hadAudio && !state->audioHandle)};
     state->model.End(target.session.generation);
-    if(!runtime_->coordinator.CloseSession(target.session,state->receiverFence)) return false;
+    if(!runtime_->coordinator.CloseSession(target.session,state->receiverFence)) return {PresentationMutationStatus::Failed, true};
     runtime_->sessions.erase(std::make_pair(target.session.id,target.session.generation));
     runtime_->retention.push_back({target.session,nearcast::presentation::RetentionAction::Disconnect,target.bindingGeneration});
     runtime_->ApplyAudioPolicyLocked(runtime_->coordinator.PresentedSessions());
     runtime_->RequestPresentationPoll();
-    return true;
+    return {PresentationMutationStatus::Applied, true};
 }
 
 HidConcurrentPresentationSnapshot HidConcurrentPresentationRuntime::Snapshot() const
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
-    HidConcurrentPresentationSnapshot result;
-    result.started = runtime_->started;
-    result.sessionCount = runtime_->sessions.size();
-    result.presentationCapacity = runtime_->options.presentationCapacity;
-    result.presentedSession = runtime_->coordinator.PresentedSession();
-    result.presentedSessions = runtime_->coordinator.PresentedSessions();
-    result.slots = runtime_->coordinator.Slots();
-    result.slotGeometry = runtime_->slotGeometry;
-    result.layoutMode = runtime_->options.layoutMode;
-    result.layoutSettling = runtime_->layoutEngine.Settling() || runtime_->layoutGeometryPending;
-    result.audioFocus = runtime_->audioFocus;
-    result.audioControlMode = runtime_->audioPolicy.ControlMode();
-    result.audioMixMode = runtime_->audioPolicy.MixMode();
-    result.enabledAudioSessions = runtime_->audioPolicy.EnabledSessions();
-    result.audibleSessions = runtime_->audibleSessions;
-    if (runtime_->video) result.videoPipeline = runtime_->video->Snapshot();
-    if (runtime_->audio) result.audioPipeline = runtime_->audio->Snapshot();
-    result.submittedVideo = runtime_->submittedVideo;
-    result.submittedAudio = runtime_->submittedAudio;
-    result.rejected = runtime_->rejected;
-    result.lifecycleGeneration = runtime_->lifecycleGeneration;
-    {
-        std::lock_guard<std::mutex> recoveryLock(runtime_->recoveryMutex);
-        result.recoveryInProgress = runtime_->recoveryInProgress ||
-            !runtime_->recoveryQueue.empty();
-    }
-    return result;
+    return runtime_->SnapshotLocked();
 }
 
 std::optional<HidConcurrentSessionRuntimeSnapshot>
 HidConcurrentPresentationRuntime::SessionSnapshot(const SessionKey& session) const
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
-    const auto* state = runtime_->Find(session);
-    if (!state) {
-        return std::nullopt;
+    return runtime_->SessionSnapshotLocked(session);
+}
+
+HidConcurrentControlSnapshot HidConcurrentPresentationRuntime::CaptureControlSnapshot() const
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    HidConcurrentControlSnapshot result;
+    result.presentation = runtime_->SnapshotLocked();
+    for (const auto& entry : runtime_->sessions) {
+        auto session = runtime_->SessionSnapshotLocked(entry.second->session);
+        if (session) result.sessions.push_back(std::move(*session));
     }
-    HidConcurrentSessionRuntimeSnapshot result;
-    result.session = state->session;
-    result.receiverFence = state->receiverFence;
-    result.model = state->model.Snapshot();
-    const auto semantic = runtime_->coordinator.Snapshot(session);
-    if (!semantic) {
-        return std::nullopt;
-    }
-    result.semantic = *semantic;
-    result.videoBranchHandle = state->videoHandle;
-    result.audioBranchHandle = state->audioHandle;
-    if (state->videoHandle && runtime_->video)
-        result.videoBranch = runtime_->video->Branch(*state->videoHandle);
-    if (state->audioHandle && runtime_->audio)
-        result.audioBranch = runtime_->audio->Branch(*state->audioHandle);
     return result;
 }
 

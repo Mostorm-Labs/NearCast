@@ -231,6 +231,17 @@ struct HidConcurrentSessionRuntimeSnapshot
     std::optional<BranchSnapshot> audioBranch;
 };
 
+struct HidConcurrentControlSnapshot {
+    HidConcurrentPresentationSnapshot presentation;
+    std::vector<HidConcurrentSessionRuntimeSnapshot> sessions;
+};
+
+enum class PresentationMutationStatus { Applied, StaleTarget, NotPresented, Unavailable, Failed };
+struct PresentationMutationResult {
+    PresentationMutationStatus status = PresentationMutationStatus::Unavailable;
+    bool committed = false;
+};
+
 // Configured capacity-one/two multi-session owner for the non-default Unified profile. All
 // logical HID sessions have independent timing/track/branch state while this
 // runtime owns exactly one product video pipeline and one product audio
@@ -285,8 +296,12 @@ class HidConcurrentPresentationRuntime
     bool SetAudioEnabled(const nearcast::presentation::SessionKey& session, bool enabled);
     bool ApplyPresentationControl(const nearcast::presentation::PresentationControlTarget& target,
         nearcast::presentation::PresentationControlAction action, bool enabled = false);
+    PresentationMutationResult ApplyPresentationControlDetailed(
+        const nearcast::presentation::PresentationControlTarget& target,
+        nearcast::presentation::PresentationControlAction action, bool enabled = false);
     std::vector<nearcast::presentation::RetentionRequest> TakeRetentionRequests();
     HidConcurrentPresentationSnapshot Snapshot() const;
+    HidConcurrentControlSnapshot CaptureControlSnapshot() const;
     std::optional<HidConcurrentSessionRuntimeSnapshot> SessionSnapshot(
         const nearcast::presentation::SessionKey& session) const;
     std::vector<nearcast::presentation::PresentationControlEvent> ControlEvents() const;

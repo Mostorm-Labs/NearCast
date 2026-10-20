@@ -663,14 +663,25 @@ set(NEARCAST_AIRPLAY_UXPLAY_EFFECTIVE
     "${NEARCAST_AIRPLAY_UXPLAY_ENABLED}" CACHE INTERNAL
     "Whether the configured NearCast binary contains AirPlay/UxPlay." FORCE)
 
+add_library(nearcast_unified_control STATIC
+    src/control/UnifiedControlMirror.cpp
+    src/control/UnifiedControlService.cpp
+    src/control/PresentationSettingsStore.cpp)
+target_include_directories(nearcast_unified_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(nearcast_unified_control PUBLIC cxx_std_17)
+target_compile_definitions(nearcast_unified_control PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(nearcast_unified_control PUBLIC axent::control_contract PRIVATE ole32 bcrypt)
+add_executable(UnifiedControlServiceTest tests/unified_control_service_test.cpp)
+target_link_libraries(UnifiedControlServiceTest PRIVATE nearcast_unified_control)
+add_test(NAME UnifiedControlServiceTest COMMAND UnifiedControlServiceTest)
+set_tests_properties(UnifiedControlServiceTest PROPERTIES TIMEOUT 30)
+
 add_executable(nearcast WIN32
     src/main.cpp
     src/EarlyDiagnostics.cpp
-    src/Log.cpp
     src/identity/InstallationIdentity.cpp
     src/App.cpp
     src/CastSourceCoordinator.cpp
-    src/control/ControlPlane.cpp
     src/airplay/AirPlayOverlayStatus.cpp
     src/airplay/AirPlayReceiverHost.cpp
     src/airplay/AirPlayStartupSupervisor.cpp
@@ -694,6 +705,15 @@ add_executable(nearcast WIN32
     src/WindowIconTheme.h
     ${CMAKE_CURRENT_BINARY_DIR}/generated/nearcast.rc
 )
+
+add_library(nearcast_control_plane STATIC src/control/ControlPlane.cpp src/Log.cpp)
+target_compile_features(nearcast_control_plane PUBLIC cxx_std_17)
+target_include_directories(nearcast_control_plane PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(nearcast_control_plane PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    NEARCAST_VERSION=L"${NEARCAST_VERSION}" NEARCAST_GIT_SHA=L"${NEARCAST_GIT_SHA}" NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}")
+target_link_libraries(nearcast_control_plane PUBLIC axent::axtp_control_endpoint PRIVATE user32 iphlpapi)
+target_link_libraries(nearcast PRIVATE nearcast_control_plane)
+target_sources(nearcast PRIVATE resources/presentation-dpi.manifest)
 
 target_compile_features(nearcast PRIVATE cxx_std_17)
 
@@ -1692,6 +1712,31 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         target_link_libraries(nearcast_mixed_unified PUBLIC nearcast_airplay_unified axent::libaxent ole32 shell32)
         target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_AIRPLAY_WITH_HID=1)
         target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_mixed_unified)
+        if(TARGET nearcast_webcast_native)
+            add_library(nearcast_unified_host STATIC
+                src/casting/UnifiedCastHost.cpp src/casting/UnifiedAppConfiguration.cpp src/control/UnifiedRuntimeControl.cpp)
+            target_include_directories(nearcast_unified_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+            target_compile_definitions(nearcast_unified_host PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+                NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+            target_compile_options(nearcast_unified_host PRIVATE /utf-8)
+            target_compile_definitions(nearcast_unified_host PUBLIC NEARCAST_WITH_UNIFIED_HOST=1)
+            target_link_libraries(nearcast_unified_host PUBLIC nearcast_mixed_unified nearcast_webcast_native
+                nearcast_presentation_controls_win nearcast_unified_control nearcast_control_plane shell32 advapi32)
+            target_link_libraries(nearcast PRIVATE nearcast_unified_host)
+            target_compile_definitions(nearcast PRIVATE NEARCAST_WITH_UNIFIED_HOST=1)
+            target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_unified_host)
+            target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_WITH_UNIFIED_HOST=1)
+            add_executable(UnifiedControlHostIntegrationTest tests/unified_control_host_integration_test.cpp
+                src/media/gstreamer/GStreamerRuntime.cpp resources/presentation-dpi.manifest)
+            target_link_libraries(UnifiedControlHostIntegrationTest PRIVATE nearcast_unified_host ixwebsocket bcrypt)
+            if(TARGET OpenSSL::applink)
+                target_link_libraries(UnifiedControlHostIntegrationTest PRIVATE OpenSSL::applink)
+            endif()
+            target_compile_definitions(UnifiedControlHostIntegrationTest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+            add_test(NAME UnifiedControlHostIntegrationTest COMMAND UnifiedControlHostIntegrationTest)
+            set_tests_properties(UnifiedControlHostIntegrationTest PROPERTIES TIMEOUT 90
+                ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+        endif()
         add_executable(MixedUnifiedReceiverIntegrationTest tests/mixed_unified_receiver_integration_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)
         target_link_libraries(MixedUnifiedReceiverIntegrationTest PRIVATE nearcast_mixed_unified)
         if(NEARCAST_HID_GSTREAMER_ENABLED)

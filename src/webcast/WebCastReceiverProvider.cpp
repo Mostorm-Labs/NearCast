@@ -107,6 +107,11 @@ void WebCastReceiverProvider::CloseTrack(const PeerKey& peer,EncodedMediaKind ki
 }
 void WebCastReceiverProvider::Close(const PeerKey& peer){auto& s=*impl_;std::lock_guard<std::mutex> lock(s.mutex);auto i=s.records.find({peer.id,peer.generation});if(i!=s.records.end())s.close(*i->second);}
 std::optional<PeerKey> WebCastReceiverProvider::RetirePresentation(const nearcast::presentation::SessionKey& session){auto& s=*impl_;std::lock_guard<std::mutex> lock(s.mutex);for(auto& entry:s.records){auto& r=*entry.second;if(!r.closed&&r.session&&*r.session==session){s.close(r);return r.peer;}}return {};}
+bool WebCastReceiverProvider::OwnsPresentation(const nearcast::presentation::SessionKey& session)const {
+    auto& s=*impl_;std::lock_guard<std::mutex> lock(s.mutex);
+    for(const auto& entry:s.records)if(!entry.second->closed && entry.second->session && *entry.second->session==session)return true;
+    return false;
+}
 bool WebCastReceiverProvider::WaitForIdle(unsigned ms){auto& s=*impl_;std::unique_lock<std::mutex> lock(s.mutex);return s.idle.wait_for(lock,std::chrono::milliseconds(ms),[&]{return !s.busy&&!s.pending();});}
 void WebCastReceiverProvider::Stop(){auto& s=*impl_;{std::lock_guard<std::mutex> lock(s.mutex);s.stopped=true;for(auto& r:s.records)s.close(*r.second);}s.wake.notify_all();if(s.worker.joinable())s.worker.join();}
 WebCastProviderSnapshot WebCastReceiverProvider::Snapshot()const{auto& s=*impl_;std::lock_guard<std::mutex> lock(s.mutex);return {s.records.size(),s.bytes,s.submitted,s.dropped,s.rejected};}

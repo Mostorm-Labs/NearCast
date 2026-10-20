@@ -31,6 +31,13 @@ The BAT's default explicitly selects legacy to match its capture defaults. Unifi
 selects the shared native dependency-path setup even for HID/WebCast-only/none;
 this prepares loader paths and does not activate disabled AirPlay service.
 
+The fresh nearcast-only build initially failed Unified UI startup because its
+target omitted WebView2Loader.dll. The full build had masked this by copying the
+loader from other probe/UI-test targets. A diagnostic copy of that one public DLL
+made the same formal App smoke pass. The nearcast target now copies its own
+loader after linking; final verification removes only the diagnostic copy in the
+owned build directory before rebuilding that target and rerunning the App smoke.
+
 Validation on Windows x64:
 
 - `npm test`: existing template/UI checks and new exact-fence, uint64, six-field,

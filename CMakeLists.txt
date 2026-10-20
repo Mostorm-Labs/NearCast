@@ -1724,6 +1724,10 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
                 nearcast_presentation_controls_win nearcast_unified_control nearcast_control_plane shell32 advapi32)
             target_link_libraries(nearcast PRIVATE nearcast_unified_host)
             target_compile_definitions(nearcast PRIVATE NEARCAST_WITH_UNIFIED_HOST=1)
+            # The formal App must be runnable when built on its own. A full
+            # build used to mask this dependency via the probe/UI test targets.
+            add_custom_command(TARGET nearcast POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nearcast_controls_webview_loader}" "$<TARGET_FILE_DIR:nearcast>/WebView2Loader.dll")
             target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_unified_host)
             target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_WITH_UNIFIED_HOST=1)
             add_executable(UnifiedControlHostIntegrationTest tests/unified_control_host_integration_test.cpp

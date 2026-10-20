@@ -82,6 +82,13 @@ void CheckStartupSelections(const std::filesystem::path& data) {
         std::string error;require(host.Start(std::move(options),error),"isolated protocol-selection host starts");
         Rpc rpc(host);const auto snapshot=rpc.Snapshot();std::sort(selected.begin(),selected.end());
         require(snapshot["presentationSettings"]["activeStartup"]["enabledProtocols"]==selected,"selected startup protocols are captured exactly");
+        const auto& configured=snapshot["presentationSettings"]["configured"];
+        require(configured["capacity"]==1 && configured["layoutMode"]=="auto-fit-content" &&
+            configured["audioControlMode"]=="manual" && configured["audioMixMode"]=="exclusive","fresh Unified defaults");
+        const auto actual=host.Runtime()->Snapshot();
+        require(actual.presentationCapacity==1 && actual.layoutMode==presentation::LayoutMode::AutoFitContent &&
+            actual.audioControlMode==presentation::AudioControlMode::Manual && actual.audioMixMode==presentation::AudioMixMode::Exclusive,
+            "fresh defaults reach the actual media owner");
         auto enabled=[&](const char* protocol){return std::find(selected.begin(),selected.end(),protocol)!=selected.end();};
         require((host.Hid()!=nullptr)==enabled("hid") && (host.WebCast()!=nullptr)==enabled("webcast") &&
             host.AirPlayService()->running()==enabled("airplay"),"disabled protocols do not start their receivers");
@@ -98,7 +105,7 @@ void Run() {
     require(SetEnvironmentVariableW(L"GST_REGISTRY_1_0",registry.c_str()) && SetEnvironmentVariableW(L"GST_REGISTRY",registry.c_str()),"isolated GStreamer registry");
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
     options.controls=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"settings.json";
-    options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"capacity",4}};
+    options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"capacity",4},{"layoutMode","fixed-ratio"},{"audioControlMode","automatic"}};
     options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;

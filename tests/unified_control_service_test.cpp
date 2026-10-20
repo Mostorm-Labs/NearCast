@@ -61,6 +61,10 @@ struct Fixture {
     std::chrono::steady_clock::time_point now=std::chrono::steady_clock::now();
     explicit Fixture(std::function<void(UnifiedControlOptions&)> configure={}) {
         auto options=DefaultUnifiedControlOptions();options.store=store;options.initialStore=store->Read();
+        // These race/failure fixtures intentionally model an existing two-slot
+        // automatic/fixed-ratio installation, independently of fresh defaults.
+        options.startup["capacity"]=2;options.startup["layoutMode"]="fixed-ratio";options.startup["audioControlMode"]="automatic";
+        options.defaults["capacity"]=2;options.defaults["layoutMode"]="fixed-ratio";options.defaults["audioControlMode"]="automatic";
         options.monotonicNow=[this]{return now;};if(configure)configure(options);
         UnifiedControlOwner owner;
         owner.capture=[this]{return state;};

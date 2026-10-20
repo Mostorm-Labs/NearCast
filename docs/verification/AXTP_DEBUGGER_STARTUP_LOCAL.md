@@ -1,5 +1,14 @@
 # Unified AXTP debugger and startup selection
 
+Follow-up startup policy: the BAT now defaults explicitly to Unified; `-legacy`
+selects the old host. Canonical EXE flags drop `presentation-` (`--profile`,
+`--settings-file`, `--capacity`, `--layout`, `--audio-control`, `--audio-mix`,
+`--protocols`), while all seven old names remain compatibility aliases. Fresh
+Unified defaults are capacity 1, auto-fit-content, manual/exclusive; saved fields
+and explicit overrides retain precedence. Direct EXE profile fallback remains
+saved profile, then legacy. The historical validation below describes the
+earlier checkpoint; current checks are in `UNIFIED_STARTUP_DEFAULTS_LOCAL.md`.
+
 This follow-up consumes the same verified P0/P1 development snapshot as
 `AXTP_P0_P1_LOCAL.md`. It adds no wire contract or media retry/audio policy.
 The initial NearCast 840736d / Axent abf98b4 / runtime feb297d checkpoints were

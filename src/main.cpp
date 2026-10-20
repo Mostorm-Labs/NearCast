@@ -408,13 +408,15 @@ General:
   --identity-seal-golden-image --identity-confirm
                                          Remove identity and mark this image unprovisioned, then exit.
   --source all|hid|airplay|uvc           Select receiver source. Default: all (HID + AirPlay; UVC is explicit).
-  --presentation-profile legacy|unified  Explicit product composition; otherwise saved profile, then legacy.
-  --presentation-settings-file <path>    Isolated or per-user settings store (explicit saves only).
-  --presentation-capacity 1|2|4|9|16      Unified startup capacity.
-  --presentation-layout fixed-ratio|auto-fit-content
-  --presentation-audio-control automatic|manual
-  --presentation-audio-mix exclusive|mix
-  --presentation-protocols <list|none>    Comma-separated hid,airplay,webcast; requires Unified profile.
+  --profile legacy|unified               Explicit product composition; otherwise saved profile, then legacy.
+  --settings-file <path>                 Isolated or per-user settings store (explicit saves only).
+  --capacity 1|2|4|9|16                   Unified startup capacity. Default: 1.
+  --layout fixed-ratio|auto-fit-content   Unified layout. Default: auto-fit-content.
+  --audio-control automatic|manual       Unified audio control. Default: manual.
+  --audio-mix exclusive|mix              Unified audio mix. Default: exclusive.
+  --protocols <list|none>                Comma-separated hid,airplay,webcast; default: all three.
+                                         Requires Unified profile. Saved settings override defaults.
+                                         Old --presentation-* names remain compatibility aliases.
   --debug                                Show HID debug UI and raise diagnostic log level.
   --no-overlay                           Disable on-screen overlay controls.
 
@@ -856,25 +858,28 @@ ParsedCommandLine ParseCommandLine()
     }
 
     for (int i = 1; i < argc; ++i) {
-        const std::wstring arg = argv[i];
+        std::wstring arg = argv[i];
+        const bool legacyPresentationAlias = arg.rfind(L"--presentation-", 0) == 0;
+        if (legacyPresentationAlias) arg = L"--" + arg.substr(15);
         if(arg.rfind(L"--hid-",0)==0 || arg.rfind(L"--video-",0)==0 || arg==L"--debug" || arg==L"--no-overlay" ||
             arg==L"--uvc-match" || arg==L"--uac-match" || arg==L"--preview-sink" || arg==L"--airplay-no-audio" ||
             arg==L"--airplay-video-sink" || arg==L"--airplay-ws-port" || arg==L"--airplay-debug" || arg==L"--airplay-trace-packets")
             options.legacyCaptureOptionsExplicit=true;
-        if(arg.rfind(L"--presentation-",0)==0) {
+        if(legacyPresentationAlias || arg==L"--profile" || arg==L"--settings-file" || arg==L"--capacity" ||
+            arg==L"--protocols" || arg==L"--layout" || arg==L"--audio-control" || arg==L"--audio-mix") {
             if(i+1>=argc){parsed.valid=false;break;}
             const std::wstring value=argv[++i];
             const std::string text(value.begin(),value.end());
             auto startup=nlohmann::json::parse(options.presentationStartupOverrides);
-            if(arg==L"--presentation-profile") {
+            if(arg==L"--profile") {
                 if(text!="legacy" && text!="unified"){parsed.valid=false;break;}
                 options.presentationProfile=text;
-            } else if(arg==L"--presentation-settings-file") options.presentationSettingsPath=value;
-            else if(arg==L"--presentation-capacity") {
+            } else if(arg==L"--settings-file") options.presentationSettingsPath=value;
+            else if(arg==L"--capacity") {
                 UINT32 capacity=0;if(!ParsePositiveUInt32Decimal(value,&capacity) ||
                     (capacity!=1 && capacity!=2 && capacity!=4 && capacity!=9 && capacity!=16)){parsed.valid=false;break;}
                 startup["capacity"]=capacity;
-            } else if(arg==L"--presentation-protocols") {
+            } else if(arg==L"--protocols") {
                 auto protocols=nlohmann::json::array();std::size_t start=0;
                 if(text!="none")for(;;) {
                     const auto end=text.find(',',start);const auto item=text.substr(start,end==std::string::npos?end:end-start);
@@ -883,7 +888,7 @@ ParsedCommandLine ParseCommandLine()
                 }
                 startup["enabledProtocols"]=std::move(protocols);
             } else {
-                const auto key=arg==L"--presentation-layout"?"layoutMode":arg==L"--presentation-audio-control"?"audioControlMode":arg==L"--presentation-audio-mix"?"audioMixMode":"";
+                const auto key=arg==L"--layout"?"layoutMode":arg==L"--audio-control"?"audioControlMode":arg==L"--audio-mix"?"audioMixMode":"";
                 const bool valid=std::string(key)=="layoutMode"?(text=="fixed-ratio" || text=="auto-fit-content"):
                     std::string(key)=="audioControlMode"?(text=="automatic" || text=="manual"):
                     std::string(key)=="audioMixMode"?(text=="exclusive" || text=="mix"):false;

@@ -14,7 +14,7 @@ set "DEFAULT_INSTALL_DIR=C:\Program Files\NearCast"
 rem General/source defaults.
 set "NC_SOURCE=all"
 rem Unified startup selection; -protocols also selects this profile.
-set "NC_PRESENTATION_PROFILE=legacy"
+set "NC_PRESENTATION_PROFILE=unified"
 rem Leave optional overrides empty to honor persisted settings/build defaults.
 set "NC_PRESENTATION_PROTOCOLS="
 set "NC_PRESENTATION_CAPACITY="
@@ -99,18 +99,16 @@ if /I "%~1"=="-unified" (
     shift
     goto :parse_args
 )
-if /I "%~1"=="-protocols" goto :parse_protocols
-if /I "%~1"=="--presentation-protocols" goto :parse_protocols
-if /I "%~1"=="--presentation-profile" (
-    if "%~2"=="" (
-        echo Missing value for --presentation-profile.
-        exit /b 1
-    )
-    set "NC_PRESENTATION_PROFILE=%~2"
-    shift
+if /I "%~1"=="-legacy" (
+    set "NC_PRESENTATION_PROFILE=legacy"
     shift
     goto :parse_args
 )
+if /I "%~1"=="-protocols" goto :parse_protocols
+if /I "%~1"=="--protocols" goto :parse_protocols
+if /I "%~1"=="--presentation-protocols" goto :parse_protocols
+if /I "%~1"=="--profile" goto :parse_profile
+if /I "%~1"=="--presentation-profile" goto :parse_profile
 if /I "%~1"=="-path" (
     if "%~2"=="" (
         echo Missing value for -path.
@@ -133,6 +131,16 @@ if /I "%~1"=="--path" (
 )
 
 call :append_user_arg "%~1"
+shift
+goto :parse_args
+
+:parse_profile
+if "%~2"=="" (
+    echo Missing profile value. Use legacy or unified.
+    exit /b 1
+)
+set "NC_PRESENTATION_PROFILE=%~2"
+shift
 shift
 goto :parse_args
 
@@ -243,7 +251,7 @@ if "%NC_ENABLE_LOG%"=="1" call :append_default_flag "--log"
 call :append_default_value "--control-bind" "%NC_CONTROL_BIND%"
 call :append_default_value "--control-port" "%NC_CONTROL_PORT%"
 if /I "%NC_PRESENTATION_PROFILE%"=="unified" goto :build_unified_args
-call :append_default_value "--presentation-profile" "legacy"
+call :append_default_value "--profile" "legacy"
 call :append_default_value "--source" "%NC_SOURCE%"
 if not "%NC_UVC_MATCH%"=="" call :append_default_value "--uvc-match" "%NC_UVC_MATCH%"
 if not "%NC_UAC_MATCH%"=="" call :append_default_value "--uac-match" "%NC_UAC_MATCH%"
@@ -290,12 +298,12 @@ if "%NC_AIRPLAY_TRACE_PACKETS%"=="1" call :append_default_flag "--airplay-trace-
 exit /b 0
 
 :build_unified_args
-call :append_default_value "--presentation-profile" "unified"
-if not "%NC_PRESENTATION_PROTOCOLS%"=="" call :append_default_value "--presentation-protocols" "%NC_PRESENTATION_PROTOCOLS%"
-if not "%NC_PRESENTATION_CAPACITY%"=="" call :append_default_value "--presentation-capacity" "%NC_PRESENTATION_CAPACITY%"
-if not "%NC_PRESENTATION_LAYOUT%"=="" call :append_default_value "--presentation-layout" "%NC_PRESENTATION_LAYOUT%"
-if not "%NC_PRESENTATION_AUDIO_CONTROL%"=="" call :append_default_value "--presentation-audio-control" "%NC_PRESENTATION_AUDIO_CONTROL%"
-if not "%NC_PRESENTATION_AUDIO_MIX%"=="" call :append_default_value "--presentation-audio-mix" "%NC_PRESENTATION_AUDIO_MIX%"
+call :append_default_value "--profile" "unified"
+if not "%NC_PRESENTATION_PROTOCOLS%"=="" call :append_default_value "--protocols" "%NC_PRESENTATION_PROTOCOLS%"
+if not "%NC_PRESENTATION_CAPACITY%"=="" call :append_default_value "--capacity" "%NC_PRESENTATION_CAPACITY%"
+if not "%NC_PRESENTATION_LAYOUT%"=="" call :append_default_value "--layout" "%NC_PRESENTATION_LAYOUT%"
+if not "%NC_PRESENTATION_AUDIO_CONTROL%"=="" call :append_default_value "--audio-control" "%NC_PRESENTATION_AUDIO_CONTROL%"
+if not "%NC_PRESENTATION_AUDIO_MIX%"=="" call :append_default_value "--audio-mix" "%NC_PRESENTATION_AUDIO_MIX%"
 if not "%NC_AIRPLAY_NAME%"=="" call :append_default_value "--airplay-name" "%NC_AIRPLAY_NAME%"
 rem Legacy capture, --source and native debug defaults are deliberately omitted.
 rem Explicit extra args are still appended last; --airplay-password requests a
@@ -335,13 +343,15 @@ exit /b 0
 :print_usage
 echo Usage:
 echo   Run-NearCast.bat -r [-path ^<dir^|nearcast.exe^>] [nearcast args...]
-echo   Run-NearCast.bat -d [-path ^<dir^|nearcast.exe^>] [nearcast args...]
-echo   Run-NearCast.bat -r -unified [-protocols hid,airplay,webcast^|none] [-path ^<dir^|exe^>]
+echo   Run-NearCast.bat -legacy -d [-path ^<dir^|nearcast.exe^>] [nearcast args...]
+echo   Run-NearCast.bat -r [-protocols hid,airplay,webcast^|none] [-path ^<dir^|exe^>]
 echo.
 echo Modes:
-echo   -r    Regular field run with explicit NearCast defaults.
-echo   -d    Deep diagnostics: -r plus --debug and --hid-media-diagnostics.
-echo   -unified  Shared multi-source host; skips incompatible legacy capture defaults.
+echo   Default: Unified shared multi-source host; no legacy capture defaults.
+echo   -r    Regular field run.
+echo   -d    Legacy deep diagnostics; requires -legacy.
+echo   -unified  Explicitly select the default Unified profile.
+echo   -legacy   Select the original host and its capture/diagnostic defaults.
 echo   -protocols ^<list^|none^>  Select enabled receivers and Unified profile.
 echo.
 echo Target:
@@ -353,17 +363,15 @@ echo   Extra NearCast args are appended last and can override defaults above.
 echo   Edit the NC_* variables at the top of this file for a persistent profile.
 echo.
 echo Key defaults:
-echo   --source all --control-bind 127.0.0.1 --control-port 7020
-echo   --hid-media-delivery push
-echo   --hid-flow-mode conservative --hid-max-queue-latency-ms 500
-echo   --hid-catch-up-recovery-buffer-ms 20 --hid-fps-cap 0
+echo   --profile unified --control-bind 127.0.0.1 --control-port 7020
+echo   Unsaved Unified defaults: capacity 1, layout auto-fit-content, audio manual/exclusive.
+echo   Saved settings are honored unless explicitly overridden.
 echo   AirPlay name auto-generated as nearcast-XXXX using [0-9a-z] unless NC_AIRPLAY_NAME is set.
-echo   --airplay-video-sink d3d11videosink --airplay-debug
 echo.
 echo Examples:
 echo   Run-NearCast.bat -r
-echo   Run-NearCast.bat -r -path build\Release --source hid
-echo   Run-NearCast.bat -d -path build\Debug --hid-av-sync-mode audio-master
+echo   Run-NearCast.bat -legacy -r -path build\Release --source hid
+echo   Run-NearCast.bat -legacy -d -path build\Debug --hid-av-sync-mode audio-master
 echo   Run-NearCast.bat -r -protocols airplay,webcast --airplay-password
 echo   Run-NearCast.bat -r -protocols hid
 echo   Run-NearCast.bat -r -protocols none

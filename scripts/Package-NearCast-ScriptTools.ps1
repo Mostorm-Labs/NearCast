@@ -166,8 +166,8 @@ be run directly:
   InstallRun-NearCast.bat -latest -- --airplay-name "Room"
 
   Run-NearCast.bat -r
-  Run-NearCast.bat -d
-  Run-NearCast.bat -r -path "C:\Program Files\NearCast" --source hid
+  Run-NearCast.bat -legacy -d
+  Run-NearCast.bat -legacy -r -path "C:\Program Files\NearCast" --source hid
 
   Stop-NearCast.bat
   Stop-NearCast.bat -DryRun
@@ -285,7 +285,7 @@ diagnostics, but it does not wait for `nearcast.exe` to exit.
 ```bat
 InstallRun-NearCast.bat -latest -- --airplay-name "Room"
 InstallRun-NearCast.bat -latest -Elevate --airplay-name "Room"
-InstallRun-NearCast.bat -local .\NearCast-0.1.71-windows-x64.msi -- --source hid
+InstallRun-NearCast.bat -local .\NearCast-0.1.71-windows-x64.msi -- -legacy --source hid
 ```
 
 Use `--` to separate installer options from NearCast options. For convenience,
@@ -308,7 +308,7 @@ C:\Program Files\NearCast\nearcast.exe
 
 ## Commands
 
-Regular field run:
+Regular Unified field run (also the no-argument default):
 
 ```bat
 Run-NearCast.bat -r
@@ -317,31 +317,45 @@ Run-NearCast.bat -r
 Deep HID/media diagnostics:
 
 ```bat
-Run-NearCast.bat -d
+Run-NearCast.bat -legacy -d
 ```
 
 Run a specific installed, release, or debug build:
 
 ```bat
 Run-NearCast.bat -r -path "C:\Program Files\NearCast"
-Run-NearCast.bat -r -path .\build\Release --source hid
-Run-NearCast.bat -d -path .\build\Debug --hid-av-sync-mode audio-master
-Run-NearCast.bat -r -path .\build\Release\nearcast.exe --source airplay
+Run-NearCast.bat -legacy -r -path .\build\Release --source hid
+Run-NearCast.bat -legacy -d -path .\build\Debug --hid-av-sync-mode audio-master
+Run-NearCast.bat -legacy -r -path .\build\Release\nearcast.exe --source airplay
 ```
 
 ## Argument behavior
 
-The bat file consumes only `-r`, `-d`, `-path`, `-h`, `--help`, and `/?`.
-All other arguments are appended to the NearCast command line after the
+The bat file consumes `-r`, `-d`, `-path`, `-legacy`, `-unified`, `-protocols`,
+`--profile`, `--protocols` (including the old `--presentation-*` aliases), and help.
+Other arguments are appended to the NearCast command line after the
 explicit defaults listed near the top of the bat file, so they can override a
 single option without editing the script.
 
-`-d` is `-r` plus `--debug` and `--hid-media-diagnostics`.
+`-d` requires `-legacy` and adds `--debug` and `--hid-media-diagnostics`.
 
 ## Default launch profile
 
-The bat file writes an explicit field profile before appending your extra
-NearCast arguments. Important defaults:
+The bat file explicitly selects Unified before appending extra arguments:
+
+```text
+--profile unified --control-bind 127.0.0.1 --control-port 7020
+```
+
+Fresh Unified defaults are capacity `1`, layout `auto-fit-content`, audio
+`manual/exclusive`, and all three protocols enabled. Manual audio requires an
+explicit per-route enable. Optional overrides stay empty: saved fields take
+precedence over build defaults and startup does not implicitly save. The EXE
+uses `--capacity`, `--layout`, `--audio-control`, `--audio-mix`, `--protocols`,
+`--profile` and `--settings-file`; old `--presentation-*` names remain aliases.
+Direct EXE startup still uses a saved profile, then legacy if none is saved.
+
+`-legacy` selects the original host with these legacy-only defaults:
 
 ```text
 --source all
@@ -369,8 +383,8 @@ To persistently change this profile, edit the `NC_*` variables near the top of
 after `-r` or `-d`, for example:
 
 ```bat
-Run-NearCast.bat -r --hid-media-delivery push-async
-Run-NearCast.bat -r --hid-max-queue-latency-ms 600
+Run-NearCast.bat -legacy -r --hid-media-delivery push-async
+Run-NearCast.bat -legacy -r --hid-max-queue-latency-ms 600
 ```
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "Run-NearCast-USAGE.md") -Value $runUsage
@@ -506,7 +520,7 @@ with explicit persistence. Press Send for mutations and Query for their original
 asynchronous result. Capacity/protocol/profile settings are next-start changes;
 the debugger never restarts the receiver or replays writes on reconnect.
 
-Unified control is loopback-only. For legacy LAN debugging, start NearCast with
+Unified control is loopback-only. For legacy LAN debugging, select `-legacy` and use
 `--control-bind lan` or `--control-bind 0.0.0.0 --control-port 7020`, and
 connect to the LAN URL printed by NearCast logs.
 

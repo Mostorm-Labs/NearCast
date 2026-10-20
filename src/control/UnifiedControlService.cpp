@@ -73,8 +73,8 @@ std::string NewControlUuid() {
 
 UnifiedControlOptions DefaultUnifiedControlOptions() {
     UnifiedControlOptions options;
-    options.defaults={{"layoutMode","fixed-ratio"},{"audioControlMode","automatic"},{"audioMixMode","exclusive"},
-        {"capacity",2},{"enabledProtocols",Json::array({"airplay","hid","webcast"})},{"profileHint","legacy"}};
+    options.defaults={{"layoutMode","auto-fit-content"},{"audioControlMode","manual"},{"audioMixMode","exclusive"},
+        {"capacity",1},{"enabledProtocols",Json::array({"airplay","hid","webcast"})},{"profileHint","legacy"}};
     options.startup=options.defaults;
     options.startup["profileHint"]="unified"; // This service runs in an explicitly selected Unified composition.
     options.settingsCapability={{"fields",Json::array({"layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"})},

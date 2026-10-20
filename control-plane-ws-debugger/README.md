@@ -26,15 +26,15 @@ This is an AXTP WebSocket JSON profile client, not a JSON-RPC 2.0 client.
 For the shared multi-source host, explicitly select Unified and the receivers to start:
 
 ```powershell
-.\nearcast.exe --presentation-profile unified --presentation-protocols airplay,webcast --airplay-password
-.\nearcast.exe --presentation-profile unified --presentation-protocols hid
-.\nearcast.exe --presentation-profile unified --presentation-protocols hid,airplay,webcast --airplay-password
-.\nearcast.exe --presentation-profile unified --presentation-protocols none
+.\nearcast.exe --profile unified --protocols airplay,webcast --airplay-password
+.\nearcast.exe --profile unified --protocols hid
+.\nearcast.exe --profile unified --protocols hid,airplay,webcast --airplay-password
+.\nearcast.exe --profile unified --protocols none
 ```
 
 Omitted protocols do not start. `none` keeps the UI/control host available with all
 casting receivers disabled. Startup overrides are temporary until an explicit
-field save; the default profile remains legacy. Control uses loopback in Unified.
+field save; direct EXE startup still uses saved profile, then legacy. Control uses loopback in Unified.
 Do not combine Unified with legacy `--source`, capture/backend or HID diagnostics options.
 
 The script-tools launcher also supports:
@@ -48,10 +48,16 @@ Run-NearCast.bat -r -path C:\path\to\build -protocols none
 `-protocols` selects Unified and omits incompatible legacy defaults. `-unified`
 selects the profile and honors saved protocol choices/build defaults. Unspecified
 capacity/layout/audio overrides stay empty, so selecting protocols does not undo
-other persisted P1 fields. `-d` remains legacy HID diagnostics.
-Without these options the BAT explicitly selects legacy, matching its capture
-defaults; direct EXE startup can still use a saved profile. Unified also enables
+other persisted P1 fields. The BAT selects Unified even without arguments;
+`-legacy` explicitly selects the old host and `-legacy -d` enables its HID diagnostics.
+Direct EXE startup can still use a saved profile. Unified also enables
 the launcher's native dependency-path setup for HID-only/WebCast-only/none.
+
+Fresh Unified defaults are `--capacity 1 --layout auto-fit-content --audio-control
+manual --audio-mix exclusive`. Protocols default to all three. The settings store
+is selected by `--settings-file`; explicit options win over saved fields, which win
+over these defaults. Old `--presentation-*` option names remain aliases. Manual
+audio requires an explicit per-route enable through the UI or control plane.
 
 Legacy local ControlPlane:
 

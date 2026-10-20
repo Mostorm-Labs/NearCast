@@ -41,17 +41,17 @@ NearCast MSI 或 release 包；源码、重建方法和校验信息见
 
 ```bat
 .\Run-NearCast.bat -r
-.\Run-NearCast.bat -d
+.\Run-NearCast.bat -legacy -d
 ```
 
-`-r` 是常规现场运行模式；`-d` 是深度诊断模式，会在 `-r` 基础上打开 `--debug` 和 `--hid-media-diagnostics`。如果需要追加实验参数，直接跟在模式后面：
+脚本默认选择 Unified，`-r` 是常规现场运行模式。`-legacy` 选择原模式，`-legacy -d` 会额外打开 `--debug` 和 `--hid-media-diagnostics`。旧采集/诊断参数需要显式选择 legacy：
 
 ```bat
-.\Run-NearCast.bat -d --hid-av-sync-mode audio-master
-.\Run-NearCast.bat -r --source hid
-.\Run-NearCast.bat -r --source hid --hid-video-frame-rate 15
-.\Run-NearCast.bat -d --source hid --hid-render-backend gstreamer-d3d11
-.\Run-NearCast.bat -r -path .\build\Release --source hid
+.\Run-NearCast.bat -legacy -d --hid-av-sync-mode audio-master
+.\Run-NearCast.bat -legacy -r --source hid
+.\Run-NearCast.bat -legacy -r --source hid --hid-video-frame-rate 15
+.\Run-NearCast.bat -legacy -d --source hid --hid-render-backend gstreamer-d3d11
+.\Run-NearCast.bat -legacy -r -path .\build\Release --source hid
 ```
 
 不要把 script-tools 解压到 `C:\Program Files\NearCast`，因为安装或卸载时安装目录可能被替换。不传 `-path` 时，bat 会默认启动 `C:\Program Files\NearCast\nearcast.exe`；`-path` 可以指向包含 `nearcast.exe` 和 `Run-nearcast-Diagnostics.ps1` 的 release/debug 目录，也可以直接指向某个 `nearcast.exe`。bat 顶部列出了常用 CLI 默认值，追加在命令行末尾的 NearCast 参数会最后传入，因此可以临时覆盖脚本默认项。
@@ -223,16 +223,32 @@ LAN 调试需要显式开启：
 多路 Unified 主机在启动时可独立选择协议，未列出的接收器不会启动：
 
 ```powershell
-.\nearcast.exe --presentation-profile unified --presentation-protocols airplay,webcast --airplay-password
-.\nearcast.exe --presentation-profile unified --presentation-protocols hid
-.\nearcast.exe --presentation-profile unified --presentation-protocols hid,airplay,webcast --airplay-password
-.\nearcast.exe --presentation-profile unified --presentation-protocols none
+.\nearcast.exe --profile unified --protocols airplay,webcast --airplay-password
+.\nearcast.exe --profile unified --protocols hid
+.\nearcast.exe --profile unified --protocols hid,airplay,webcast --airplay-password
+.\nearcast.exe --profile unified --protocols none
 ```
 
 `none` 只保留呈现/控制主机；启动参数不会隐式保存配置。Unified 控制面当前只绑定 loopback，
 不要混用旧 `--source` / capture / HID 诊断参数。脚本工具可用
 `Run-NearCast.bat -r -path <构建目录> -protocols "airplay,webcast" --airplay-password`，
-会选择 Unified 并省略不兼容的旧默认参数。省略 profile 时仍按已保存 profile、再按 legacy 默认选择。
+会选择 Unified 并省略不兼容的旧默认参数。脚本不带参数时也明确选择 Unified；`-legacy`
+选择原模式。直接运行 EXE 省略 `--profile` 时仍按已保存 profile、再按 legacy 默认选择。
+
+Unified 参数采用短名称，旧 `--presentation-*` 名称保留为兼容别名：
+
+| 参数 | 可选值 | 无已保存配置时的默认值 |
+| --- | --- | --- |
+| `--capacity` | `1,2,4,9,16` | `1` |
+| `--layout` | `fixed-ratio,auto-fit-content` | `auto-fit-content` |
+| `--audio-control` | `automatic,manual` | `manual` |
+| `--audio-mix` | `exclusive,mix` | `exclusive` |
+| `--protocols` | `hid,airplay,webcast` 的逗号组合或 `none` | 三种全部启用 |
+| `--settings-file` | 设置文件路径 | `%LOCALAPPDATA%\NearCast\presentation-settings.json` |
+
+优先级为显式启动参数、已保存字段、内置默认值。启动参数不隐式保存，脚本也不会为了
+提供默认值而覆盖已保存的容量、布局或音频策略。`manual` 表示音频由逐路按钮或控制面
+显式开声。控制端口仍为 `7020`；`--airplay-password` 不带值可启用每次连接随机密码。
 
 [WebSocketDebugger](control-plane-ws-debugger/README.md) 已支持 P0/P1 能力/联合快照、精确逐路控制、
 异步操作查询和六字段设置。连接后先取快照；写操作准备后需显式发送，重连不会重放。

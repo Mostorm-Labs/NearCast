@@ -49,7 +49,7 @@ UnifiedCastHostOptions MakeUnifiedAppOptions(const AppOptions& options) {
     if(options.legacyCaptureOptionsExplicit)throw std::invalid_argument("legacy capture options are unsupported by Unified; use presentation startup options");
     if(options.controlBindAddress!=L"127.0.0.1" && options.controlBindAddress!=L"localhost" && options.controlBindAddress!=L"::1")
         throw std::invalid_argument("Unified control requires a loopback bind");
-    if(options.sourceMode!=AppSourceMode::All)throw std::invalid_argument("Unified profile uses --presentation-protocols, not --source");
+    if(options.sourceMode!=AppSourceMode::All)throw std::invalid_argument("Unified profile uses --protocols, not --source");
     if(options.airplay.authMode==AirPlayAuthMode::Pin || options.airplay.authMode==AirPlayAuthMode::FixedPassword)
         throw std::invalid_argument("Unified profile supports none or per-connection random password authentication");
     UnifiedCastHostOptions result;result.settingsPath=AppPresentationSettingsPath(options);

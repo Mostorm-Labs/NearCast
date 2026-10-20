@@ -40,16 +40,16 @@ msiexec /x $msi /qn /norestart /L*V $log
 
 ```bat
 .\Run-NearCast.bat -r
-.\Run-NearCast.bat -d
+.\Run-NearCast.bat -legacy -d
 ```
 
-`-r` 是常规现场运行模式，等价于打开文件日志、AirPlay 诊断、取消 HID present FPS cap 并固定 AirPlay 名称。`-d` 是深度诊断模式，会在 `-r` 基础上额外打开 `--debug` 和 `--hid-media-diagnostics`，用于定位 HID 媒体时钟、WASAPI buffer、video pipeline、keyframe slow path 等问题。额外的 `nearcast.exe` 参数可以直接追加在模式后面：
+脚本不带参数或使用 `-r` 时默认启动 Unified，并打开文件日志。Unified 无保存配置时使用容量 `1`、布局 `auto-fit-content`、音频 `manual/exclusive`，协议默认全开；已保存设置优先于这些默认值，脚本不隐式保存。可用 `-protocols "airplay,webcast" --airplay-password` 选择协议并启用每次连接随机密码。`-legacy` 选择旧模式，`-legacy -d` 再额外打开 `--debug` 和 `--hid-media-diagnostics`，用于定位旧 HID 媒体时钟、WASAPI buffer、video pipeline 等问题：
 
 ```bat
-.\Run-NearCast.bat -d --hid-av-sync-mode audio-master
-.\Run-NearCast.bat -r --source hid
-.\Run-NearCast.bat -r -path .\build\Release --source hid
-.\Run-NearCast.bat -d -path "C:\Program Files\NearCast" --hid-av-sync-mode audio-master
+.\Run-NearCast.bat -legacy -d --hid-av-sync-mode audio-master
+.\Run-NearCast.bat -legacy -r --source hid
+.\Run-NearCast.bat -legacy -r -path .\build\Release --source hid
+.\Run-NearCast.bat -legacy -d -path "C:\Program Files\NearCast" --hid-av-sync-mode audio-master
 ```
 
 不传 `-path` 时，bat 会默认启动 `C:\Program Files\NearCast\nearcast.exe`。`-path` 可以指向包含 `nearcast.exe` 和 `Run-nearcast-Diagnostics.ps1` 的 release/debug 目录，也可以直接指向某个 `nearcast.exe`。bat 顶部的 `NC_*` 变量列出了常用 CLI 默认值；额外追加的 NearCast 参数会放在默认值后面传入，所以可以临时覆盖脚本默认项。
@@ -400,7 +400,7 @@ NT10 在源 PC 没有播放声音时，可能会主动停止编码和发送音�
 ```
 
 - `--debug` 保持 HID render/debug UI 可见，并提高诊断输出频率。
-- `--hid-media-diagnostics` 打开 HID 媒体深度定位日志，包括音频 timeline、WASAPI full/trim、视频 pipeline、DXGI busy/slow present、keyframe slow path 和 runtime cursor window 细节。默认关闭，推荐通过 `Run-NearCast.bat -d` 使用。
+- `--hid-media-diagnostics` 打开 HID 媒体深度定位日志，包括音频 timeline、WASAPI full/trim、视频 pipeline、DXGI busy/slow present、keyframe slow path 和 runtime cursor window 细节。默认关闭，推荐通过 `Run-NearCast.bat -legacy -d` 使用。
 - HID 7010 runtime provider 及其 `--hid-ws-port` 参数已退役；产品控制统一使用 Axent-backed 7020 ControlPlane。
 - `--hid-no-auto-keyframe-on-drop` 关闭 drop burst 后的 best-effort keyframe recovery request。
 

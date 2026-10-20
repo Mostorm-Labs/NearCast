@@ -1,4 +1,5 @@
-param([Parameter(Mandatory=$true)][string]$Executable,[Parameter(Mandatory=$true)][string]$EvidenceDirectory)
+param([Parameter(Mandatory=$true)][string]$Executable,[Parameter(Mandatory=$true)][string]$EvidenceDirectory,
+  [switch]$LegacyPresentationAliases,[switch]$ExplicitStartupOverrides)
 $ErrorActionPreference='Stop'
 $Executable=[System.IO.Path]::GetFullPath($Executable).Replace([char]'/',[char]'\')
 Add-Type -TypeDefinition @"
@@ -20,12 +21,16 @@ $listener=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback
 $start=[System.Diagnostics.ProcessStartInfo]::new($Executable)
 $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.WindowStyle=[System.Diagnostics.ProcessWindowStyle]::Hidden
 $start.WorkingDirectory=$directory
-foreach($argument in @('--presentation-profile','unified','--presentation-protocols','none','--presentation-settings-file',(Join-Path $directory 'settings.json'),'--control-port',[string]$port)){$start.ArgumentList.Add($argument)}
+$prefix=if($LegacyPresentationAliases){'--presentation-'}else{'--'}
+foreach($argument in @(($prefix+'profile'),'unified',($prefix+'protocols'),'none',($prefix+'settings-file'),(Join-Path $directory 'settings.json'),'--control-port',[string]$port)){$start.ArgumentList.Add($argument)}
+if($ExplicitStartupOverrides){
+  foreach($argument in @(($prefix+'capacity'),'2',($prefix+'layout'),'fixed-ratio',($prefix+'audio-control'),'automatic',($prefix+'audio-mix'),'mix')){$start.ArgumentList.Add($argument)}
+}
 $start.Environment['GST_REGISTRY_1_0']=Join-Path $directory 'registry.bin'
 $start.Environment['GST_REGISTRY']=Join-Path $directory 'registry.bin'
 $start.Environment['WEBVIEW2_USER_DATA_FOLDER']=Join-Path $directory 'webview'
 $process=[System.Diagnostics.Process]::Start($start);$ownedStart=$process.StartTime.ToUniversalTime();$socket=$null
-$report=[ordered]@{exe=$Executable;pid=$process.Id;birthUtc=$ownedStart.ToString('O');port=$port;dataDirectory=$directory;tests=@()}
+$report=[ordered]@{exe=$Executable;pid=$process.Id;birthUtc=$ownedStart.ToString('O');port=$port;dataDirectory=$directory;legacyAliases=[bool]$LegacyPresentationAliases;explicitStartupOverrides=[bool]$ExplicitStartupOverrides;tests=@()}
 function Receive-Json {
   $buffer=[byte[]]::new(2097152);$memory=[System.IO.MemoryStream]::new()
   do{$token=[System.Threading.CancellationTokenSource]::new(8000);try{$chunk=$socket.ReceiveAsync([ArraySegment[byte]]::new($buffer),$token.Token).GetAwaiter().GetResult();$memory.Write($buffer,0,$chunk.Count)}finally{$token.Dispose()}}while(!$chunk.EndOfMessage)
@@ -54,11 +59,19 @@ try {
   $hello=Receive-Json;if($hello.op -ne 0 -or $hello.d.axtpVersion -notlike '*-dev.*'){throw 'Unexpected local source version'}
   Send-Json @{sid='';op=2;d=@{randomSeed=927381;eventMasks='cast.*'}};$identified=Receive-Json;$script:sid=$identified.sid
   $caps=Call 'cast.getControlCapabilities' @{};if($caps.presentationSettings.fields.Count -ne 6){throw 'Incomplete formal App P1 capability'}
+  $initial=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
+  $expected=if($ExplicitStartupOverrides){@{capacity=2;layoutMode='fixed-ratio';audioControlMode='automatic';audioMixMode='mix'}}else{@{capacity=1;layoutMode='auto-fit-content';audioControlMode='manual';audioMixMode='exclusive'}}
+  foreach($field in $expected.Keys){if($initial.presentationSettings.configured[$field] -ne $expected[$field] -or $initial.presentationSettings.applied[$field] -ne $expected[$field]){throw "Unified startup setting mismatch: $field"}}
+  if($initial.presentationSettings.activeStartup.enabledProtocols.Count -ne 0 -or $initial.sessions.Count -ne 0){throw 'Isolated startup unexpectedly enabled a receiver'}
+  $report.initialSnapshot=$initial
   $audio=@($process.Modules|Where-Object ModuleName -eq 'gstaudio-1.0-0.dll');if($audio.Count -ne 1){throw 'Audio module identity unavailable'}
   $report.audioLibrary=$audio[0].FileName;$report.audioSha256=(Get-FileHash -LiteralPath $audio[0].FileName -Algorithm SHA256).Hash
   if($report.audioSha256 -ne '2DF776577BF00774845B25F0EA7A53773498BAB15E5DE3FAE5F0124238AA6E6B'){throw 'Formal App loaded original audio library'}
   $client=[guid]::NewGuid().ToString()
-  foreach($change in @(@{field='layoutMode';value='auto-fit-content';persist=$true},@{field='audioControlMode';value='manual';persist=$true},@{field='audioMixMode';value='mix';persist=$true},@{field='capacity';value=4;persist=$true},@{field='enabledProtocols';value=@();persist=$true},@{field='profileHint';value='legacy';persist=$false})){
+  $layout=if($ExplicitStartupOverrides){'auto-fit-content'}else{'fixed-ratio'}
+  $audio=if($ExplicitStartupOverrides){'manual'}else{'automatic'}
+  $mix=if($ExplicitStartupOverrides){'exclusive'}else{'mix'}
+  foreach($change in @(@{field='layoutMode';value=$layout;persist=$true},@{field='audioControlMode';value=$audio;persist=$true},@{field='audioMixMode';value=$mix;persist=$true},@{field='capacity';value=4;persist=$true},@{field='enabledProtocols';value=@();persist=$true},@{field='profileHint';value='legacy';persist=$false})){
     $snapshot=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
     if($snapshot.sessions.Count -ne 0){throw 'Isolated App unexpectedly has media sessions'}
     $command=[guid]::NewGuid().ToString();$params=@{controlVersion=1;runtimeInstanceId=$caps.runtimeInstanceId;clientInstanceId=$client;commandId=$command;expectedSettingsRevision=$snapshot.presentationSettings.settingsRevision;persist=$change.persist;patch=@{}}

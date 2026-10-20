@@ -27,11 +27,12 @@ struct WebCastReceiverProvider::Impl {
         std::deque<Item> items;
     };
     std::shared_ptr<Runtime> runtime;
+    std::string sourceEndpoint;
     mutable std::mutex mutex;std::condition_variable wake,idle;
     std::map<Key,std::shared_ptr<Record>> records;
     Key previous;std::thread worker;bool stopped=false,busy=false;
     std::size_t bytes=0;std::uint64_t submitted=0,dropped=0,rejected=0;
-    explicit Impl(std::shared_ptr<Runtime> r):runtime(std::move(r)){
+    explicit Impl(std::shared_ptr<Runtime> r,std::string endpoint):runtime(std::move(r)),sourceEndpoint(std::move(endpoint)){
         if(!runtime)throw std::invalid_argument("WebCast requires an injected Unified runtime");
         worker=std::thread([this]{run();});
     }
@@ -51,7 +52,7 @@ struct WebCastReceiverProvider::Impl {
         }
         if(f.descriptor.key.generation<=ended)return;
         if(!r.session){
-            r.fence={r.peer.generation,1,1};auto session=runtime->OpenReceiverSession({"webcast","webcast-cloud",r.peer.id,r.peer.generation,""},r.fence);
+            r.fence={r.peer.generation,1,1};auto session=runtime->OpenReceiverSession({"webcast",sourceEndpoint,r.peer.id,r.peer.generation,""},r.fence);
             bool closed;{std::lock_guard<std::mutex> lock(mutex);closed=r.closed;if(!closed)r.session=session;}
             if(closed){if(session)runtime->CloseReceiverSession(*session,r.fence);return;}
             if(!session){std::lock_guard<std::mutex> lock(mutex);++rejected;return;}
@@ -82,7 +83,7 @@ struct WebCastReceiverProvider::Impl {
         {std::lock_guard<std::mutex> lock(mutex);busy=false;idle.notify_all();}
     }idle.notify_all();}
 };
-WebCastReceiverProvider::WebCastReceiverProvider(std::shared_ptr<Runtime> r):impl_(std::make_unique<Impl>(std::move(r))){}
+WebCastReceiverProvider::WebCastReceiverProvider(std::shared_ptr<Runtime> r,std::string endpoint):impl_(std::make_unique<Impl>(std::move(r),std::move(endpoint))){}
 WebCastReceiverProvider::~WebCastReceiverProvider(){Stop();}
 bool WebCastReceiverProvider::Open(const PeerKey& peer){
     auto& s=*impl_;std::lock_guard<std::mutex> lock(s.mutex);if(s.stopped||peer.id.empty()||!peer.generation||s.records.size()>=17)return false;

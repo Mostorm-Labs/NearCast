@@ -64,7 +64,7 @@ static void hostLifecycle(){
     using namespace nearcast::media::gstreamer::presentation;
     auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();HidUnifiedPresentationOptions out;out.outputMode=PresentationOutputMode::SyntheticTest;
     check(runtime->Start(out),"cloud owner injected runtime");auto wire=std::make_shared<Wire>();
-    WebCastUnifiedHost host(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});WebCastHostOptions options;options.stunServer="";
+    WebCastUnifiedHost host(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});WebCastHostOptions options;options.localFallback=false;options.stunServer="";
     check(host.Start(options)&&wire->starts==1,"cloud owner connects opt-in transport");wire->opened();host.Poll();
     check(!wire->sent.empty()&&wire->sent.front()["type"]=="create_room","cloud owner creates room through signaling contract");wire->sent.clear();
     wire->message(R"({"type":"reconnection_token","token":"private-fixture-token"})");

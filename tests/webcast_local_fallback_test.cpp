@@ -1,0 +1,132 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include "webcast_native_fixture.h"
+#include "webcast/LocalWebCastBackend.h"
+#include <ixwebsocket/IXWebSocket.h>
+#include <ixwebsocket/IXHttpClient.h>
+#include <filesystem>
+#include <fstream>
+using namespace nearcast::webcast;
+using namespace webcast_fixture;
+using namespace std::chrono_literals;
+static void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
+struct Client {
+    ix::WebSocket socket;std::mutex mutex;std::deque<Json> messages;std::atomic<bool> closed{false};
+    Client(const std::string& url,const std::filesystem::path& ca,const std::string& origin=""){
+        ix::SocketTLSOptions tls;tls.caFile=ca.u8string();socket.setTLSOptions(tls);socket.setUrl(url);socket.disableAutomaticReconnection();
+        socket.setExtraHeaders({{"Origin",origin.empty()?"https://"+url.substr(6,url.find('/',6)-6):origin}});
+        socket.setOnMessageCallback([this](const ix::WebSocketMessagePtr& m){
+            if(m->type==ix::WebSocketMessageType::Error||m->type==ix::WebSocketMessageType::Close)closed=true;
+            if(m->type!=ix::WebSocketMessageType::Message)return;auto j=Json::parse(m->str);
+            if(j.value("type","")=="ping"){socket.sendText(Json{{"type","pong"},{"ts",j["ts"]}}.dump());return;}
+            std::lock_guard<std::mutex> lock(mutex);if(messages.size()<256)messages.push_back(std::move(j));
+        });socket.start();
+    }
+    ~Client(){socket.stop();}
+    void Send(Json j){check(socket.sendText(j.dump()).success,"native local sender sends control");}
+    std::optional<Json> Take(const char* type){std::lock_guard<std::mutex> lock(mutex);for(auto i=messages.begin();i!=messages.end();++i)if(i->value("type","")==type){auto j=*i;messages.erase(i);return j;}return {};}
+};
+static void service(const std::filesystem::path& data){
+    WSADATA wsa{};check(WSAStartup(MAKEWORD(2,2),&wsa)==0,"fixture WSA");
+    SOCKET occupied=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);check(occupied!=INVALID_SOCKET,"occupied fixture socket");BOOL exclusive=TRUE;
+    setsockopt(occupied,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof exclusive);
+    sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);check(bind(occupied,reinterpret_cast<sockaddr*>(&a),sizeof a)==0&&listen(occupied,1)==0,"fixture owns occupied port");int n=sizeof a;getsockname(occupied,reinterpret_cast<sockaddr*>(&a),&n);
+    LocalWebCastOptions options;options.dataDirectory=data;options.bindAddress="127.0.0.1";options.port=ntohs(a.sin_port);
+    LocalWebCastBackend backend;check(backend.Start(options),"TLS backend starts despite occupied preferred port");
+    check(backend.Snapshot().port!=options.port&&backend.Snapshot().running,"backend selects its own free port instead of borrowing or killing listener");
+    const auto endpoint="https://localhost:"+std::to_string(backend.Snapshot().port);
+    ix::HttpClient http;ix::SocketTLSOptions tls;tls.caFile=(data/"local-cert.pem").u8string();http.setTLSOptions(tls);
+    auto request=http.createRequest();request->connectTimeout=3;request->transferTimeout=3;
+    auto response=http.get(endpoint+"/health",request);if(response->statusCode!=200)std::cerr<<"fixture HTTPS status="<<response->statusCode<<" error="<<static_cast<int>(response->errorCode)<<" detail="<<response->errorMsg<<'\n';check(response->statusCode==200&&Json::parse(response->body)["service"]=="nearcast-webcast","real HTTPS health works with only locally pinned CA");
+    response=http.get(endpoint+"/",request);check(response->statusCode==200&&response->body.find("getDisplayMedia")!=std::string::npos&&response->body.find("RTCPeerConnection")!=std::string::npos,"offline sender page and data-first media flow are served without internet");
+    check(response->headers.at("Cache-Control")=="no-store","HTTP page uses no-store");
+    response=http.get(endpoint+"/local-key.pem",request);check(response->statusCode==404&&response->body=="Not found","service cannot expose its private identity file");
+    ix::HttpClient untrusted;auto untrustedRequest=untrusted.createRequest();untrustedRequest->connectTimeout=2;untrustedRequest->transferTimeout=2;
+    check(untrusted.get(endpoint+"/health",untrustedRequest)->statusCode==0,"normal TLS client cannot silently trust the self-signed identity");
+    auto transport=backend.NewReceiverTransport();std::atomic<bool> opened{false};std::atomic<unsigned> closed{0};std::mutex messagesMutex;std::vector<Json> messages;
+    check(transport->Start(backend.ReceiverEndpoint(),"fixture","",[&]{opened=true;},[&](const auto& text){std::lock_guard<std::mutex> lock(messagesMutex);messages.push_back(Json::parse(text));},[&](auto code){closed=code;}),"owned receiver transport starts with scoped trust");
+    const auto until=std::chrono::steady_clock::now()+8s;bool connected=false;
+    while(std::chrono::steady_clock::now()<until){backend.Poll();{std::lock_guard<std::mutex> lock(messagesMutex);for(const auto& m:messages)if(m.value("type","")=="connected")connected=true;}if(connected)break;std::this_thread::sleep_for(5ms);}
+    if(!connected){std::lock_guard<std::mutex> lock(messagesMutex);std::cerr<<"fixture WSS opened="<<opened<<" closed="<<closed<<" retained="<<backend.Snapshot().clients<<" types=";for(const auto& m:messages)std::cerr<<m.value("type","")<<',';std::cerr<<'\n';}
+    check(connected,"authenticated local receiver completes verified WSS");transport->Stop();
+    {
+        Client unauthorized(backend.ReceiverEndpoint()+"/?role=receiver&owner=invalid",data/"local-cert.pem");
+        const auto limit=std::chrono::steady_clock::now()+4s;while(!unauthorized.closed&&std::chrono::steady_clock::now()<limit)std::this_thread::sleep_for(5ms);
+        check(unauthorized.closed&&!unauthorized.Take("connected"),"untrusted caller cannot claim receiver ownership even on loopback");
+    }
+    {
+        Client crossOrigin(backend.ReceiverEndpoint()+"/?role=sender",data/"local-cert.pem","https://untrusted.invalid");
+        const auto limit=std::chrono::steady_clock::now()+4s;while(!crossOrigin.closed&&std::chrono::steady_clock::now()<limit)std::this_thread::sleep_for(5ms);
+        check(crossOrigin.closed&&!crossOrigin.Take("connected"),"browser cross-origin upgrade cannot enter local room");
+    }
+    std::ifstream publicFile(data/"local-cert.pem",std::ios::binary);const std::string before((std::istreambuf_iterator<char>(publicFile)),{});publicFile.close();backend.Stop();
+    LocalWebCastBackend restart;check(restart.Start(options),"service can start a new owned lifecycle");
+    std::ifstream publicAgain(data/"local-cert.pem",std::ios::binary);const std::string after((std::istreambuf_iterator<char>(publicAgain)),{});
+    check(before==after,"public certificate stays stable while addresses and validity remain usable");
+    // A TCP client that never begins TLS must not spin the accept loop or keep
+    // the owning receiver from stopping. The closer bounds even a broken build.
+    SOCKET silent=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);a.sin_port=htons(restart.Snapshot().port);
+    check(connect(silent,reinterpret_cast<sockaddr*>(&a),sizeof a)==0,"silent TLS client connects");std::this_thread::sleep_for(100ms);
+    std::thread release([silent]{std::this_thread::sleep_for(6s);closesocket(silent);});
+    const auto stopFrom=std::chrono::steady_clock::now();restart.Stop();const auto stopElapsed=std::chrono::steady_clock::now()-stopFrom;release.join();
+    check(stopElapsed<4500ms,"silent TLS client cannot block owned shutdown beyond handshake deadline");
+    int accepting=0;n=sizeof accepting;check(getsockopt(occupied,SOL_SOCKET,SO_ACCEPTCONN,reinterpret_cast<char*>(&accepting),&n)==0&&accepting,"occupied external fixture listener is untouched");closesocket(occupied);WSACleanup();
+}
+static void fallback(const std::filesystem::path& data){
+    using namespace nearcast::media::gstreamer::presentation;
+    auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();HidUnifiedPresentationOptions output;output.outputMode=PresentationOutputMode::SyntheticTest;output.presentationCapacity=2;
+    check(runtime->Start(output),"shared synthetic media runtime");auto wire=std::make_shared<Wire>();WebCastUnifiedHost host(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});
+    WebCastHostOptions options;options.stunServer="";options.localFallbackDelayMs=0;options.local.bindAddress="127.0.0.1";options.local.port=0;options.local.dataDirectory=data;
+    check(host.Start(options),"cloud-first host starts");wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"TEST","maxMembers":32})");wire->message(R"({"type":"reconnection_token","token":"fixture-cloud-only-token"})");host.Poll();
+    check(host.Snapshot().cloudReady&&!host.Snapshot().localRunning,"healthy cloud does not start a LAN listener");
+    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"cloud-sender"})");host.Poll();Sender cloud;
+    auto cloudSignal=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","cloud-sender"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
+    cloudSignal("offer",cloud.Offer());Client* local=nullptr;Sender* lan=nullptr;Json joined;bool cloudStopped=false;
+    auto localSignal=[&](const std::string& type,const Json& payload){local->Send({{"type",type},{"roomId",joined["roomId"]},{"userId",joined["userId"]},{"hostUserId",joined["hostUserId"]},{type=="offer"?"offer":"candidate",payload}});};
+    auto pump=[&]{
+        if(!cloudStopped){std::deque<Json> ice;std::deque<std::string> text;{std::lock_guard<std::mutex> lock(cloud.mutex);ice.swap(cloud.candidates);text.swap(cloud.data);}for(const auto& c:ice)cloudSignal("ice-candidate",c);for(const auto& t:text){auto j=Json::parse(t);if(j.value("action","")=="webrtc-signal")cloud.Apply(j["data"]["type"],j["data"]["payload"]);}}
+        if(lan){std::deque<Json> ice;std::deque<std::string> text;{std::lock_guard<std::mutex> lock(lan->mutex);ice.swap(lan->candidates);text.swap(lan->data);}for(const auto& c:ice)localSignal("ice-candidate",c);for(const auto& t:text){auto j=Json::parse(t);if(j.value("action","")=="webrtc-signal")lan->Apply(j["data"]["type"],j["data"]["payload"]);}}
+        host.Poll();runtime->PollPresentation();
+        while(!wire->sent.empty()){auto j=wire->sent.front();wire->sent.pop_front();if(!cloudStopped){if(j["type"]=="answer")cloud.Apply("answer",j["answer"]);else if(j["type"]=="ice-candidate")cloud.Apply("ice-candidate",j["candidate"]);}}
+        if(lan){while(auto answer=local->Take("answer"))lan->Apply("answer",(*answer)["answer"]);while(auto candidate=local->Take("ice-candidate"))lan->Apply("ice-candidate",(*candidate)["candidate"]);}
+    };
+    auto wait=[&](auto predicate,const char* why){const auto until=std::chrono::steady_clock::now()+12s;while(std::chrono::steady_clock::now()<until){pump();if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);};
+    wait([&]{return cloud.Open();},"cloud fixture data channel");cloud.AddMedia();cloud.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",cloud.Offer()}}}});
+    wait([&]{return runtime->Snapshot().presentedSessions.size()==1&&host.Snapshot().videoBuffers>5&&host.Snapshot().audioBuffers>5;},"initial cloud video and audio progress");const auto cloudSession=runtime->Snapshot().presentedSessions.front();const auto before=host.Snapshot().videoBuffers;
+    wire->closed(12002);host.Poll();wait([&]{return host.Snapshot().localReady&&host.Snapshot().videoBuffers>before+4;},"cloud failure auto-starts actual HTTPS/WSS backend while old P2P media survives");
+    check(!host.Snapshot().cloudReady&&host.PrivatePairCode()==host.PrivateLocalPairCode()&&!host.PrivateLocalSenderUrls().empty(),"offline UI code and address belong to local authority");
+    Client sender("wss://localhost:"+std::to_string(host.Snapshot().localPort)+"/?role=sender",data/"local-cert.pem");local=&sender;std::optional<Json> received;
+    wait([&]{received=sender.Take("connected");return received.has_value();},"actual local sender WSS");sender.Send({{"type","join"},{"pairCode",host.PrivateLocalPairCode()},{"name","LAN fixture"}});
+    wait([&]{received=sender.Take("joined");return received.has_value();},"local code joins independent local room");joined=*received;Sender localMedia;lan=&localMedia;localSignal("offer",lan->Offer());
+    wait([&]{return lan->Open()&&!host.WaitingForSharePeers().empty();},"LAN data-first connection reaches waiting UI projection");check(runtime->Snapshot().presentedSessions.size()==1,"waiting LAN peer does not displace cloud source");
+    const auto cloudAudio=host.Snapshot().audioBuffers;lan->AddMedia();lan->Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",lan->Offer()}}}});
+    wait([&]{return runtime->Snapshot().presentedSessions.size()==2&&host.Snapshot().audioBuffers>cloudAudio+5;},"LAN H264/Opus media shares existing product output");
+    wire->opened();host.Poll();wire->message(R"({"type":"restored","roomId":"r","userId":"h","hostUserId":"h","needsRenegotiation":false})");wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"BACK"})");host.Poll();
+    check(host.Snapshot().cloudReady&&host.Snapshot().localReady&&runtime->Snapshot().presentedSessions.size()==2,"cloud recovery keeps LAN room and media alive");
+    nearcast::presentation::RetentionRequest retire;retire.session=cloudSession;retire.action=nearcast::presentation::RetentionAction::Disconnect;check(host.ApplyRetention(retire),"exact cloud source retirement");cloudStopped=true;
+    wait([&]{return runtime->Snapshot().presentedSessions.size()==1&&host.Snapshot().nativePeers==1;},"retiring cloud source cannot remove LAN source");
+    const auto lanAudio=host.Snapshot().audioBuffers;wait([&]{return host.Snapshot().audioBuffers>lanAudio+5;},"remaining LAN Opus input continues after cloud retirement");
+    retire.session=runtime->Snapshot().presentedSessions.front();check(host.ApplyRetention(retire),"exact local source retirement routes through local authority");
+    auto stale=wire->message;host.Stop();stale(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"late"})");host.Poll();
+    check(!host.Snapshot().localRunning&&host.PrivateLocalSenderUrls().empty()&&host.WaitingForSharePeers().empty(),"shutdown joins owned backend and fences late input");runtime->Stop();
+}
+static void unavailable(const std::filesystem::path& data){
+    using namespace nearcast::media::gstreamer::presentation;
+    auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();HidUnifiedPresentationOptions output;output.outputMode=PresentationOutputMode::SyntheticTest;
+    check(runtime->Start(output),"unavailable-cloud runtime");
+    SOCKET blocked=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);BOOL exclusive=TRUE;setsockopt(blocked,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof exclusive);
+    sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);check(bind(blocked,reinterpret_cast<sockaddr*>(&a),sizeof a)==0,"fixture owns non-listening primary port");int n=sizeof a;getsockname(blocked,reinterpret_cast<sockaddr*>(&a),&n);
+    WebCastUnifiedHost host(runtime);WebCastHostOptions options;options.endpoint="wss://127.0.0.1:"+std::to_string(ntohs(a.sin_port));options.localFallbackDelayMs=200;options.local.bindAddress="127.0.0.1";options.local.port=0;options.local.dataDirectory=data;
+    check(host.Start(options),"actual WinHTTP primary begins");const auto until=std::chrono::steady_clock::now()+10s;
+    while(std::chrono::steady_clock::now()<until){host.Poll();if(host.Snapshot().localReady&&host.Snapshot().lastNetworkError)break;std::this_thread::sleep_for(5ms);}
+    check(host.Snapshot().localReady&&!host.Snapshot().cloudReady&&host.Snapshot().lastNetworkError,"actual connection refusal triggers verified local fallback");host.Stop();closesocket(blocked);
+    auto wire=std::make_shared<Wire>();WebCastUnifiedHost invalid(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});options.endpoint="wss://cast.nearhub.us/";options.localFallbackDelayMs=0;options.local.dataDirectory="relative-path-is-rejected";
+    check(invalid.Start(options),"primary remains available to retry if local configuration fails");for(unsigned i=0;i<20;++i)invalid.Poll();
+    check(invalid.Snapshot().localError!=0&&!invalid.Snapshot().localRunning&&invalid.Snapshot().localStartAttempts==1,"local startup failure is explicit and bounded, without busy retry or insecure substitution");invalid.Stop();runtime->Stop();
+}
+int main(){try{
+    const auto data=std::filesystem::temp_directory_path()/("nearcast-local-test-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));std::filesystem::create_directories(data);
+    const std::filesystem::path sdk(NEARCAST_UNIFIED_GST_ROOT);nearcast::media::gstreamer::RuntimeConfig config;config.runtimeBinDirectory=(sdk/"bin").u8string();config.pluginPath=(sdk/"lib/gstreamer-1.0").u8string();config.pluginSystemPath=config.pluginPath;config.pluginScanner=(sdk/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();config.registryPath=(data/"registry.bin").u8string();
+    check(nearcast::media::gstreamer::ConfigureGStreamerRuntime(config),"isolated GStreamer bootstrap");service(data/"service");fallback(data/"fallback");unavailable(data/"unavailable");
+    std::cout<<"Local TLS backend, scoped trust, port conflict, cloud/LAN P2P continuity and exact retirement passed; physical browser AV pending\n";return 0;
+}catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

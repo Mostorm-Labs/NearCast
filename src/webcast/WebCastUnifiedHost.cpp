@@ -28,7 +28,11 @@ struct WebCastUnifiedHost::Impl {
         void push(NetworkEvent e){std::lock_guard<std::mutex> lock(mutex);if(sealed)return;
             if(events.size()>=128||e.text.size()>4U*1024U*1024U-bytes){overflow=true;return;}bytes+=e.text.size();events.push_back(std::move(e));}
     };
+    std::shared_ptr<WebCastReceiverProvider::Runtime> runtime;
     WebCastReceiverProvider provider;TransportFactory factory;WebCastHostOptions options;
+    std::unique_ptr<LocalWebCastBackend> localBackend;
+    std::unique_ptr<WebCastUnifiedHost> localReceiver;
+    std::uint64_t unavailableFrom=0,nextLocalAttempt=0;
     WebCastSignaling signaling;std::shared_ptr<Ingress> ingress=std::make_shared<Ingress>();
     std::unique_ptr<WebCastTransport> transport;
     std::map<Key,std::unique_ptr<GstWebRtcReceiver>> peers;
@@ -38,7 +42,7 @@ struct WebCastUnifiedHost::Impl {
     bool started=false,stopped=false,socketOpen=false;
     std::uint64_t serial=0,epoch=0,retryAt=0;unsigned retryDelay=2000,maxPeers=4;
     WebCastHostSnapshot counters;
-    Impl(std::shared_ptr<WebCastReceiverProvider::Runtime> runtime,TransportFactory f):provider(std::move(runtime)),factory(std::move(f)){
+    Impl(std::shared_ptr<WebCastReceiverProvider::Runtime> r,TransportFactory f,std::string endpoint):runtime(r),provider(std::move(r),std::move(endpoint)),factory(std::move(f)){
         if(!factory)factory=[] {return std::make_unique<HttpTransport>();};
         reaper=std::thread([this]{for(;;){std::unique_ptr<GstWebRtcReceiver> peer;
             {std::unique_lock<std::mutex> lock(reapMutex);reapWake.wait(lock,[this]{return reapStop||!retired.empty();});if(retired.empty()&&reapStop)break;peer=std::move(retired.front());retired.pop_front();}
@@ -87,12 +91,13 @@ struct WebCastUnifiedHost::Impl {
         if(!pending.empty())++counters.faults;
     }
 };
-WebCastUnifiedHost::WebCastUnifiedHost(std::shared_ptr<WebCastReceiverProvider::Runtime> r,TransportFactory f):impl_(std::make_unique<Impl>(std::move(r),std::move(f))){}
+WebCastUnifiedHost::WebCastUnifiedHost(std::shared_ptr<WebCastReceiverProvider::Runtime> r,TransportFactory f,std::string endpoint):impl_(std::make_unique<Impl>(std::move(r),std::move(f),std::move(endpoint))){}
 WebCastUnifiedHost::~WebCastUnifiedHost(){Stop();}
 bool WebCastUnifiedHost::Start(const WebCastHostOptions& options){
     auto& s=*impl_;if(s.started||s.stopped||options.capacity<1||options.capacity>16||options.name.empty()||options.name.size()>256)return false;
     try{ParseWebCastEndpoint(options.endpoint);}catch(...){return false;}
-    s.options=options;s.maxPeers=std::min(options.capacity+2,17U);s.signaling=WebCastSignaling(options.name,32);s.started=true;s.connect();return true;
+    if(options.localFallbackDelayMs>60000)return false;
+    s.options=options;s.maxPeers=std::min(options.capacity+2,17U);s.signaling=WebCastSignaling(options.name,32);s.started=true;s.unavailableFrom=nowMs();s.connect();return true;
 }
 void WebCastUnifiedHost::Poll(){
     auto& s=*impl_;if(!s.started||s.stopped)return;
@@ -132,29 +137,60 @@ void WebCastUnifiedHost::Poll(){
         }
     }
     if(!s.socketOpen&&s.retryAt&&nowMs()>=s.retryAt){s.retryAt=0;++s.counters.reconnects;s.connect();}
+    const auto now=nowMs();
+    if(s.signaling.Snapshot().state==SignalingState::Ready)s.unavailableFrom=0;
+    else if(!s.unavailableFrom)s.unavailableFrom=now;
+    if(s.options.localFallback&&!s.localReceiver&&s.unavailableFrom&&now-s.unavailableFrom>=s.options.localFallbackDelayMs&&now>=s.nextLocalAttempt){
+        ++s.counters.localStartAttempts;
+        s.localBackend=std::make_unique<LocalWebCastBackend>();
+        if(s.localBackend->Start(s.options.local)){
+            auto* backend=s.localBackend.get();
+            s.localReceiver=std::make_unique<WebCastUnifiedHost>(s.runtime,[backend]{return backend->NewReceiverTransport();},"webcast-local");
+            auto options=s.options;options.localFallback=false;options.endpoint=backend->ReceiverEndpoint();options.stunServer.clear();
+            if(!s.localReceiver->Start(options)){s.localReceiver.reset();s.localBackend->Stop();}
+        }
+        s.nextLocalAttempt=now+30000;
+    }
+    // Independent rooms/tokens: keep existing cloud and LAN peers alive across
+    // recovery. Never migrate or replay a media session into another backend.
+    if(s.localBackend)s.localBackend->Poll();
+    if(s.localReceiver)s.localReceiver->Poll();
 }
 bool WebCastUnifiedHost::ApplyRetention(const nearcast::presentation::RetentionRequest& r){
-    if(r.action!=nearcast::presentation::RetentionAction::Disconnect)return false;auto& s=*impl_;auto peer=s.provider.RetirePresentation(r.session);if(!peer)return false;s.apply(s.signaling.Retire(*peer));return true;
+    if(r.action!=nearcast::presentation::RetentionAction::Disconnect)return false;auto& s=*impl_;auto peer=s.provider.RetirePresentation(r.session);if(!peer)return s.localReceiver&&s.localReceiver->ApplyRetention(r);s.apply(s.signaling.Retire(*peer));return true;
 }
 bool WebCastUnifiedHost::OwnsPresentation(const nearcast::presentation::SessionKey& session)const {
-    return impl_->provider.OwnsPresentation(session);
+    return impl_->provider.OwnsPresentation(session)||(impl_->localReceiver&&impl_->localReceiver->OwnsPresentation(session));
 }
 void WebCastUnifiedHost::Stop(){
     auto& s=*impl_;if(s.stopped)return;s.stopped=true;
+    if(s.localReceiver){s.localReceiver->Stop();s.localReceiver.reset();}
+    if(s.localBackend){s.localBackend->Stop();s.localBackend.reset();}
     {std::lock_guard<std::mutex> lock(s.ingress->mutex);s.ingress->sealed=true;s.ingress->events.clear();s.ingress->bytes=0;}
     s.apply(s.signaling.Stop());if(s.transport){s.transport->Stop();s.transport.reset();}
     while(!s.peers.empty())s.close({s.peers.begin()->first.first,s.peers.begin()->first.second});
     {std::lock_guard<std::mutex> lock(s.reapMutex);s.reapStop=true;}s.reapWake.notify_all();if(s.reaper.joinable())s.reaper.join();s.provider.Stop();
 }
 WebCastHostSnapshot WebCastUnifiedHost::Snapshot()const{auto& s=*impl_;auto out=s.counters;out.signaling=s.signaling.Snapshot();out.provider=s.provider.Snapshot();out.nativePeers=s.peers.size();out.reaping=s.reaping;
-    for(const auto& peer:s.peers){auto p=peer.second->Snapshot();out.nativeDropped+=p.dropped;out.nativeRejected+=p.rejected;}return out;}
-std::string WebCastUnifiedHost::PrivatePairCode()const{return impl_->signaling.PrivatePairCode();}
+    out.cloudReady=out.signaling.state==SignalingState::Ready;
+    for(const auto& peer:s.peers){auto p=peer.second->Snapshot();out.nativeDropped+=p.dropped;out.nativeRejected+=p.rejected;}
+    if(s.localBackend){const auto local=s.localBackend->Snapshot();out.localRunning=local.running;out.localPort=local.port;out.localError=local.error;}
+    if(s.localReceiver){const auto local=s.localReceiver->Snapshot();out.localReady=local.signaling.state==SignalingState::Ready;
+        if(!out.cloudReady&&out.localReady)out.signaling=local.signaling;
+        out.nativePeers+=local.nativePeers;out.reaping+=local.reaping;out.videoBuffers+=local.videoBuffers;out.audioBuffers+=local.audioBuffers;
+        out.faults+=local.faults;out.reconnects+=local.reconnects;out.nativeDropped+=local.nativeDropped;out.nativeRejected+=local.nativeRejected;
+        out.provider.sessions+=local.provider.sessions;out.provider.queuedBytes+=local.provider.queuedBytes;out.provider.submitted+=local.provider.submitted;out.provider.dropped+=local.provider.dropped;out.provider.rejected+=local.provider.rejected;
+    }return out;}
+std::string WebCastUnifiedHost::PrivatePairCode()const{if(impl_->signaling.Snapshot().state==SignalingState::Ready)return impl_->signaling.PrivatePairCode();return PrivateLocalPairCode();}
+std::string WebCastUnifiedHost::PrivateLocalPairCode()const{return impl_->localReceiver?impl_->localReceiver->PrivatePairCode():std::string{};}
+std::vector<std::string> WebCastUnifiedHost::PrivateLocalSenderUrls()const{return impl_->localBackend?impl_->localBackend->PrivateSenderUrls():std::vector<std::string>{};}
 std::vector<PeerKey> WebCastUnifiedHost::WaitingForSharePeers()const {
     std::vector<PeerKey> waiting;
     for(const auto& peer:impl_->peers){
         const auto state=peer.second->Snapshot();
         if(state.channelOpen && !state.videoBuffers)waiting.push_back({peer.first.first,peer.first.second});
     }
+    if(impl_->localReceiver)for(auto peer:impl_->localReceiver->WaitingForSharePeers()){peer.id="local:"+peer.id;waiting.push_back(std::move(peer));}
     return waiting;
 }
 }

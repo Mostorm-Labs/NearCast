@@ -522,7 +522,10 @@ int main(int argc, char** argv) {
                 }else frame.pairing.push_back({"AirPlay","",u8"\u65e0\u5bc6\u7801"});
 #if defined(NEARCAST_WITH_WEBCAST)
                 if(webcast){
-                    const auto code=webcast->PrivatePairCode();frame.pairing.push_back({"WebCast",code,code.empty()?u8"\u8fde\u63a5\u4e2d\uff0c\u6682\u65e0\u6709\u6548\u6295\u5c4f\u7801":""});
+                    const auto state=webcast->Snapshot();const auto code=webcast->PrivatePairCode();
+                    frame.pairing.push_back({state.localReady&&!state.cloudReady?u8"WebCast · 本地":"WebCast",code,code.empty()?u8"\u8fde\u63a5\u4e2d\uff0c\u6682\u65e0\u6709\u6548\u6295\u5c4f\u7801":""});
+                    if(state.cloudReady&&state.localReady)frame.pairing.push_back({u8"WebCast · 本地",webcast->PrivateLocalPairCode(),""});
+                    for(const auto& url:webcast->PrivateLocalSenderUrls())frame.pairing.push_back({u8"本地投屏地址 · 首次需确认本机证书","",url});
                     for(const auto& peer:webcast->WaitingForSharePeers())
                         frame.waitingShares.push_back(nlohmann::json::array({peer.id,std::to_string(peer.generation)}).dump());
                 }

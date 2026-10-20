@@ -10,7 +10,7 @@ struct WebCastProviderSnapshot {
 class WebCastReceiverProvider {
 public:
     using Runtime=nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime;
-    explicit WebCastReceiverProvider(std::shared_ptr<Runtime>);
+    explicit WebCastReceiverProvider(std::shared_ptr<Runtime>,std::string sourceEndpoint="webcast-cloud");
     ~WebCastReceiverProvider();
     bool Open(const PeerKey&);
     bool Enqueue(const PeerKey&,WebCastMediaFrame);

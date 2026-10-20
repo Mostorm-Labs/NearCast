@@ -202,7 +202,10 @@ struct UnifiedCastHost::Impl {
             } else frame.pairing.push_back({"AirPlay","",u8"无密码"});
         }
         if(web){
-            const auto code=web->PrivatePairCode();frame.pairing.push_back({"WebCast",code,code.empty()?u8"连接中，暂无有效投屏码":""});
+            const auto state=web->Snapshot();const auto code=web->PrivatePairCode();
+            frame.pairing.push_back({state.localReady&&!state.cloudReady?u8"WebCast · 本地":"WebCast",code,code.empty()?u8"连接中，暂无有效投屏码":""});
+            if(state.cloudReady&&state.localReady)frame.pairing.push_back({u8"WebCast · 本地",web->PrivateLocalPairCode(),""});
+            for(const auto& url:web->PrivateLocalSenderUrls())frame.pairing.push_back({u8"本地投屏地址 · 首次需确认本机证书","",url});
             for(const auto& peer:web->WaitingForSharePeers())
                 frame.waitingShares.push_back(Json::array({peer.id,std::to_string(peer.generation)}).dump());
         }

@@ -76,7 +76,7 @@ void CheckStartupSelections(const std::filesystem::path& data) {
     for(auto selected:selections) {
         auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
         options.controls=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/("selection-"+std::to_string(index++)+".json");
-        options.startupOverrides={{"enabledProtocols",selected}};options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";
+        options.startupOverrides={{"enabledProtocols",selected}};options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";options.webcast.localFallback=false;
         options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
         auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
         std::string error;require(host.Start(std::move(options),error),"isolated protocol-selection host starts");
@@ -123,7 +123,7 @@ void Run() {
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
     options.controls=true;options.visible=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"settings.json";
     options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"capacity",4},{"layoutMode","fixed-ratio"},{"audioControlMode","automatic"}};
-    options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";
+    options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";options.webcast.localFallback=false;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
     std::string error;require(host.Start(std::move(options),error),"isolated shared product host starts");

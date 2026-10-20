@@ -65,6 +65,12 @@ try {
   $expected=if($ExplicitStartupOverrides){@{capacity=2;layoutMode='fixed-ratio';audioControlMode='automatic';audioMixMode='mix'}}else{@{capacity=1;layoutMode='auto-fit-content';audioControlMode='manual';audioMixMode='exclusive'}}
   foreach($field in $expected.Keys){if($initial.presentationSettings.configured[$field] -ne $expected[$field] -or $initial.presentationSettings.applied[$field] -ne $expected[$field]){throw "Unified startup setting mismatch: $field"}}
   if($initial.presentationSettings.activeStartup.enabledProtocols.Count -ne 0 -or $initial.sessions.Count -ne 0){throw 'Isolated startup unexpectedly enabled a receiver'}
+  if(!$caps.webcastBackend.supportsSnapshot -or !$caps.webcastBackend.supportsEvents){throw 'Missing WebCast backend discovery'}
+  $backend=Call 'cast.getWebCastBackendState' @{controlVersion=1}
+  $joint=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings','webcastBackend')}
+  if($backend.state.enabled -or $backend.state.state -ne 'disabled' -or $backend.state.selectedBackend -ne 'none'){throw 'Disabled WebCast backend was not reported explicitly'}
+  if($backend.backendContext.runtimeInstanceId -ne $caps.runtimeInstanceId -or ($backend|ConvertTo-Json -Depth 20 -Compress) -ne ($joint.webcastBackend|ConvertTo-Json -Depth 20 -Compress)){throw 'Backend snapshot barriers differ'}
+  $report.webcastBackend=$backend
   $report.initialSnapshot=$initial
   if($initial.window.visible){throw 'Unified startup unexpectedly showed the window'}
   $raised=Call 'cast.setWindowState' @{alwaysOnTop=$true}

@@ -182,6 +182,27 @@ WebCastHostSnapshot WebCastUnifiedHost::Snapshot()const{auto& s=*impl_;auto out=
         out.provider.sessions+=local.provider.sessions;out.provider.queuedBytes+=local.provider.queuedBytes;out.provider.submitted+=local.provider.submitted;out.provider.dropped+=local.provider.dropped;out.provider.rejected+=local.provider.rejected;
     }return out;}
 std::string WebCastUnifiedHost::PrivatePairCode()const{if(impl_->signaling.Snapshot().state==SignalingState::Ready)return impl_->signaling.PrivatePairCode();return PrivateLocalPairCode();}
+WebCastBackendObservation WebCastUnifiedHost::BackendObservation()const {
+    const auto& s=*impl_;WebCastBackendObservation out;if(!s.started)return out;
+    out.enabled=true;out.stopped=s.stopped;out.fallbackEnabled=s.options.localFallback;
+    out.localStartAttempts=s.counters.localStartAttempts;
+    const auto node=[](const Impl& owner){WebCastSignalingObservation n;
+        n.state=owner.signaling.Snapshot().state;n.transportConnected=!owner.stopped&&owner.socketOpen;
+        n.retainedPeers=owner.peers.size();n.lastNetworkError=owner.counters.lastNetworkError;
+        for(const auto& p:owner.peers)if(p.second->Snapshot().channelOpen)++n.connectedPeers;return n;};
+    out.cloud=node(s);
+    out.localService=!out.fallbackEnabled?LocalWebCastServiceState::Disabled:
+        s.stopped?LocalWebCastServiceState::Stopped:LocalWebCastServiceState::Dormant;
+    if(s.localBackend){const auto local=s.localBackend->Snapshot();
+        out.localPort=local.running?local.port:0;out.lastLocalStartError=local.error;
+        out.localService=local.running?LocalWebCastServiceState::Running:local.error?LocalWebCastServiceState::Failed:out.localService;}
+    if(s.localReceiver)out.local=node(*s.localReceiver->impl_);
+    if(!s.stopped){
+        if(out.cloud.state==SignalingState::Ready&&out.cloud.transportConnected)out.selected=WebCastBackendKind::Cloud;
+        else if(out.localService==LocalWebCastServiceState::Running&&out.local.state==SignalingState::Ready&&out.local.transportConnected)out.selected=WebCastBackendKind::Local;
+    }
+    return out;
+}
 std::string WebCastUnifiedHost::PrivateLocalPairCode()const{return impl_->localReceiver?impl_->localReceiver->PrivatePairCode():std::string{};}
 std::vector<std::string> WebCastUnifiedHost::PrivateLocalSenderUrls()const{return impl_->localBackend?impl_->localBackend->PrivateSenderUrls():std::vector<std::string>{};}
 std::vector<PeerKey> WebCastUnifiedHost::WaitingForSharePeers()const {

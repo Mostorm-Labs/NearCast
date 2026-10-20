@@ -179,3 +179,99 @@ export class UnifiedDebugState {
     this.lastOperation = clone(value);
   }
 }
+/** An independent full-state stream. It never consumes P0 batch membership or
+ * P1 settings cursors. The caller fences callbacks by WebSocket generation. */
+export class WebCastBackendDebugState {
+  supported = false;
+  epoch?: string;
+  snapshot?: JsonObject;
+  stale = true;
+  private buffered: JsonObject[] = [];
+  private bytes = 0;
+  private snapshotFloor = 0n;
+  constructor(private readonly maxEvents = 64, private readonly maxBytes = 131072) {}
+  beginConnection(): void {
+    this.supported = false; this.epoch = undefined; this.snapshot = undefined;
+    this.stale = true; this.buffered = []; this.bytes = 0; this.snapshotFloor = 0n;
+  }
+  acceptCapabilities(caps: JsonObject): void {
+    const feature = object(caps.webcastBackend);
+    const supported = feature?.supportsSnapshot === true && feature.supportsEvents === true &&
+      feature.sequenceModel === "independent-full-state" && Array.isArray(caps.methods) &&
+      caps.methods.includes("cast.getWebCastBackendState") && Array.isArray(caps.events) &&
+      caps.events.includes("cast.webcastBackendChanged");
+    const epoch = identity(caps.runtimeInstanceId);
+    if (this.epoch !== epoch || supported !== this.supported) this.beginConnection();
+    this.epoch = epoch; this.supported = supported;
+  }
+  private check(value: JsonObject): { sequence: bigint; revision: bigint } {
+    const c = object(value.backendContext), s = object(value.state);
+    if (!c || c.controlVersion !== 1 || identity(c.runtimeInstanceId) !== this.epoch || !s ||
+        typeof s.enabled !== "boolean" || !["disabled","starting","ready","failed","stopped"].includes(String(s.state)) ||
+        !["none","cloud","local"].includes(String(s.selectedBackend))) throw new Error("Invalid backend snapshot or runtime epoch");
+    const cloud = object(s.cloud), local = object(s.local), lan = object(local?.signaling);
+    if (!cloud || !local || !lan || typeof local.fallbackEnabled !== "boolean" ||
+        !["disabled","dormant","running","failed","stopped"].includes(String(local.serviceState))) throw new Error("Invalid backend nodes");
+    for (const node of [cloud, lan]) {
+      if (!["disabled","offline","creatingRoom","awaitingRestore","ready","failed","stopped"].includes(String(node.state)) ||
+          typeof node.transportConnected !== "boolean") throw new Error("Invalid signaling state");
+      for (const key of ["retainedPeerCount","connectedPeerCount","lastNetworkError"]) {
+        const count = node[key];
+        if (key === "lastNetworkError" && count === undefined) continue;
+        if (typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 0xffffffff) throw new Error("Invalid backend count/error");
+      }
+      if (Number(node.connectedPeerCount) > Number(node.retainedPeerCount) || (node.state === "ready" && !node.transportConnected)) throw new Error("Inconsistent signaling state");
+    }
+    decimal(local.startAttempts);
+    if (local.lastStartError !== undefined && (typeof local.lastStartError !== "number" || !Number.isInteger(local.lastStartError) || local.lastStartError < 0 || local.lastStartError > 0xffffffff)) throw new Error("Invalid local error");
+    const running = local.serviceState === "running";
+    if (running !== (local.servicePort !== undefined) || (running && (local.fallbackEnabled !== true ||
+        typeof local.servicePort !== "number" || !Number.isInteger(local.servicePort) || local.servicePort < 1 || local.servicePort > 65535))) throw new Error("Invalid owned listener");
+    if ((s.state === "ready") !== (s.selectedBackend !== "none") ||
+        (s.selectedBackend === "cloud" && cloud.state !== "ready") ||
+        (s.selectedBackend === "local" && (!running || lan.state !== "ready"))) throw new Error("Invalid backend selection");
+    if ((!s.enabled && (s.state !== "disabled" || cloud.state !== "disabled" || local.serviceState !== "disabled" || lan.state !== "disabled" || cloud.retainedPeerCount !== 0 || lan.retainedPeerCount !== 0)) ||
+        (s.enabled && s.state === "disabled") || (s.state === "stopped" && (cloud.transportConnected || lan.transportConnected || running))) throw new Error("Invalid disabled/stopped state");
+    return { sequence: decimal(c.backendEventSequence), revision: decimal(c.backendRevision) };
+  }
+  private queue(value: JsonObject): void {
+    const size = new TextEncoder().encode(JSON.stringify(value)).length;
+    if (this.buffered.length >= this.maxEvents || this.bytes + size > this.maxBytes) {
+      this.snapshotFloor = this.check(value).sequence;
+      this.buffered = []; this.bytes = 0; throw new Error("Backend event buffer overflow; resnapshot required");
+    }
+    this.buffered.push(clone(value)); this.bytes += size;
+  }
+  observeEvent(name: string, value: JsonObject): boolean {
+    if (!this.supported || name !== "cast.webcastBackendChanged") return false;
+    try {
+      const next = this.check(value);
+      if (!this.snapshot || this.stale) { this.stale = true; this.queue(value); return true; }
+      const current = this.check(this.snapshot);
+      if (next.sequence <= current.sequence) return false;
+      if (next.sequence !== current.sequence + 1n || next.revision <= current.revision) {
+        this.stale = true; this.queue(value); return true;
+      }
+      this.snapshot = clone(value); return false;
+    } catch (error) { this.stale = true; throw error; }
+  }
+  acceptSnapshot(value: JsonObject): boolean {
+    if (!this.supported) return false;
+    try {
+      let cursor = this.check(value);
+      if (cursor.sequence < this.snapshotFloor) { this.stale = true; return false; }
+      if (this.snapshot) {
+        const old = this.check(this.snapshot);
+        if (cursor.sequence < old.sequence || cursor.revision < old.revision) { this.stale = true; return false; }
+      }
+      let result = clone(value);
+      for (const event of this.buffered) {
+        const next = this.check(event);
+        if (next.sequence <= cursor.sequence) continue;
+        if (next.sequence !== cursor.sequence + 1n || next.revision <= cursor.revision) { this.stale = true; return false; }
+        result = event; cursor = next;
+      }
+      this.snapshot = clone(result); this.buffered = []; this.bytes = 0; this.snapshotFloor = 0n; this.stale = false; return true;
+    } catch (error) { this.stale = true; throw error; }
+  }
+}

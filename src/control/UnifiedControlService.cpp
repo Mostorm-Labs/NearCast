@@ -1,4 +1,5 @@
 #include "control/UnifiedControlService.h"
+#include "control/WebCastBackendState.h"
 #include <windows.h>
 #include <objbase.h>
 #include <algorithm>
@@ -97,6 +98,7 @@ struct UnifiedControlService::Impl {
     mutable std::mutex mutex;
     bool sealed=false,valid=false;
     std::uint64_t revision=0,sequence=0,settingsRevision=0,settingsSequence=0;
+    std::uint64_t backendRevision=0,backendSequence=0;
     Json projection=Json::object(),configured,applied=Json::object(),activeStartup=Json::object();
     Json issues=Json::array();
     SettingsStoreObservation stored;
@@ -125,6 +127,12 @@ struct UnifiedControlService::Impl {
     bool IsSettings(const Record& r)const{return r.command.at("method")==kSettings;}
     Json Cursor()const{return {{"controlVersion",1},{"runtimeInstanceId",options.runtimeInstanceId},
         {"revision",std::to_string(revision)},{"eventSequence",std::to_string(sequence)}};}
+    bool HasWebCastBackend()const{return options.webcastBackendCapability.is_object();}
+    Json BackendSnapshot(const Json& state)const {
+        return {{"backendContext",{{"controlVersion",1},{"runtimeInstanceId",options.runtimeInstanceId},
+            {"backendRevision",std::to_string(backendRevision)},{"backendEventSequence",std::to_string(backendSequence)}}},
+            {"state",state}};
+    }
     std::optional<Json> StoredValues()const {
         if(stored.state!="absent" && stored.state!="loaded" && stored.state!="saved")return std::nullopt;
         Json values=options.defaults;for(const auto& item:stored.overrides.items())values[item.key()]=item.value();
@@ -177,6 +185,11 @@ struct UnifiedControlService::Impl {
         try {
             for(const auto& section:kFeatureEvents)if(!p.contains(section.first))return false;
             auto full=p;full["controlSync"]=Cursor();full["sampledAt"]=Timestamp();
+            if(HasWebCastBackend()) {
+                if(!p.contains("webcastBackend"))return false;
+                full["webcastBackend"]=BackendSnapshot(p.at("webcastBackend"));
+                if(!ValidateWebCastBackendSnapshot(full.at("webcastBackend")))return false;
+            } else if(p.contains("webcastBackend"))return false;
             if(!full.contains("receiver"))return false;
             if(!axent::control::validate_payload("cast.getStatus",axent::control::PayloadRole::Response,full))return false;
             std::set<std::string> sessions;
@@ -209,6 +222,8 @@ struct UnifiedControlService::Impl {
     }
     void CommitProjection(Json next,bool forceCommit=false) {
         if(!ValidProjection(next)){valid=false;return;}
+        const bool backendChanged=HasWebCastBackend() && (!projection.contains("webcastBackend") ||
+            projection.at("webcastBackend")!=next.at("webcastBackend"));
         std::vector<UnifiedControlEvent> changed;
         for(const auto& section:kFeatureEvents)if(!valid || projection.at(section.first)!=next.at(section.first)) {
             if(section.first=="window")changed.push_back({section.second,{{"changedFields",Json::array({"state"})},{"state",next.at("window")}}});
@@ -217,6 +232,10 @@ struct UnifiedControlService::Impl {
         if(!changed.empty() || forceCommit)Bump(revision);
         projection=std::move(next);valid=true;
         PublishGroup(std::move(changed));
+        if(backendChanged) {
+            Bump(backendRevision);Bump(backendSequence);
+            Publish({{"cast.webcastBackendChanged",BackendSnapshot(projection.at("webcastBackend"))}});
+        }
     }
     void RefreshApplied() {
         if(!valid)return;
@@ -240,7 +259,7 @@ struct UnifiedControlService::Impl {
         }
     }
     Json Capabilities()const {
-        return {{"supportedControlVersions",Json::array({1})},{"runtimeInstanceId",options.runtimeInstanceId},
+        Json result= {{"supportedControlVersions",Json::array({1})},{"runtimeInstanceId",options.runtimeInstanceId},
             {"methods",Json::array({"cast.getControlCapabilities","cast.stopPresentation","cast.setSessionAudioEnabled",
                 "cast.getControlOperation",kSettings,"cast.getStatus"})},
             {"events",Json::array({"cast.receiversChanged","cast.sessionsChanged","cast.presentationChanged",
@@ -249,6 +268,13 @@ struct UnifiedControlService::Impl {
             {"presentation",options.presentationCapability},{"audioPolicy",options.audioCapability},
             {"operations",{{"supportsQuery",true},{"supportsDedup",true},{"limits",LimitsJson(options.limits)}}},
             {"presentationSettings",options.settingsCapability}};
+        if(HasWebCastBackend()) {
+            result["webcastBackend"]=options.webcastBackendCapability;
+            result["methods"].push_back("cast.getWebCastBackendState");
+            result["events"].push_back("cast.webcastBackendChanged");
+            result["statusSections"].push_back("webcastBackend");
+        }
+        return result;
     }
     Result Snapshot(const Json& params)const {
         if(!valid || sealed)return Error(Status::unavailable(),"SNAPSHOT_UNAVAILABLE");
@@ -256,25 +282,28 @@ struct UnifiedControlService::Impl {
         Json result=Known(projection,{"receiver","window"});result["sampledAt"]=Timestamp();
         const auto include=params.value("include",Json::array());
         if(!include.is_array())return Error(Status::invalid_argument(),"INVALID_INCLUDE");
-        bool p0=false,p1=false,newSection=false;
+        bool p0=false,p1=false,backend=false,newSection=false;
         for(const auto& section:include) {
             if(!section.is_string())return Error(Status::invalid_argument(),"INVALID_INCLUDE");
             if(section=="unifiedControl")p0=true;
             if(section=="presentationSettings")p1=true;
+            if(section=="webcastBackend")backend=true;
             if(section=="controlSync" || section=="receivers" || section=="sessions" || section=="presentation" || section=="audioPolicy")newSection=true;
         }
         const bool versioned=params.contains("controlVersion");
-        if((p0 || p1 || newSection) && !versioned)return Error(Status::not_supported(),"CONTROL_VERSION_REQUIRED");
+        if((p0 || p1 || backend || newSection) && !versioned)return Error(Status::not_supported(),"CONTROL_VERSION_REQUIRED");
         if(versioned) {
             for(const auto& section:include) {
                 const auto name=section.get<std::string>();
-                if(name!="unifiedControl" && name!="presentationSettings" && name!="controlSync" &&
+                if(name=="webcastBackend" && !HasWebCastBackend())return Error(Status::not_supported(),"STATUS_SECTION_UNSUPPORTED");
+                if(name!="webcastBackend" && name!="unifiedControl" && name!="presentationSettings" && name!="controlSync" &&
                     name!="receiver" && name!="sampledAt" && !kFeatureEvents.count(name))
                     return Error(Status::not_supported(),"STATUS_SECTION_UNSUPPORTED");
             }
             result["controlSync"]=Cursor();
             for(const auto& section:kFeatureEvents)if(p0 || Has(include,section.first))result[section.first]=projection.at(section.first);
             if(p1)result["presentationSettings"]=Settings();
+            if(backend)result["webcastBackend"]=BackendSnapshot(projection.at("webcastBackend"));
         }
         if(result.dump().size()>options.limits.maxSnapshotBytes)return Error(Status::unavailable(),"SNAPSHOT_LIMIT");
         return {Status::success(),std::move(result)};
@@ -317,6 +346,13 @@ struct UnifiedControlService::Impl {
             if(method=="cast.getStatus") {
                 if(!axent::control::validate_payload(method,axent::control::PayloadRole::Request,params))return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
                 return Snapshot(params);
+            }
+            if(method=="cast.getWebCastBackendState") {
+                if(!HasWebCastBackend())return Error(Status::not_supported(),"METHOD_UNSUPPORTED");
+                if(!axent::control::validate_payload(method,axent::control::PayloadRole::Request,params))return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+                if(params.at("controlVersion")!=1)return Error(Status::not_supported(),"CONTROL_VERSION_UNSUPPORTED");
+                if(!valid)return Error(Status::unavailable(),"SNAPSHOT_UNAVAILABLE");
+                return {Status::success(),BackendSnapshot(projection.at("webcastBackend"))};
             }
             if(!axent::control::validate_payload(method,axent::control::PayloadRole::Request,params))
                 return Error(Status::invalid_argument(),"INVALID_ARGUMENT");

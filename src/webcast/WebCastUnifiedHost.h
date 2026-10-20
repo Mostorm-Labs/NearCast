@@ -2,6 +2,7 @@
 #include "webcast/WebCastReceiverProvider.h"
 #include "webcast/WinHttpWebSocket.h"
 #include "webcast/LocalWebCastBackend.h"
+#include "webcast/WebCastBackendObservation.h"
 #include <functional>
 namespace nearcast::webcast {
 // Replaceable transport boundary for offline conformance tests, not a browser
@@ -45,6 +46,7 @@ public:
     bool OwnsPresentation(const nearcast::presentation::SessionKey&)const;
     void Stop();
     WebCastHostSnapshot Snapshot()const;
+    WebCastBackendObservation BackendObservation()const;
     // Connected data-first peers that have not delivered their first video.
     // UI guidance only: this does not admit a media session or rotate a code.
     std::vector<PeerKey> WaitingForSharePeers()const;

@@ -666,6 +666,7 @@ set(NEARCAST_AIRPLAY_UXPLAY_EFFECTIVE
 add_library(nearcast_unified_control STATIC
     src/control/UnifiedControlMirror.cpp
     src/control/UnifiedControlService.cpp
+    src/control/WebCastBackendState.cpp
     src/control/PresentationSettingsStore.cpp)
 target_include_directories(nearcast_unified_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(nearcast_unified_control PUBLIC cxx_std_17)

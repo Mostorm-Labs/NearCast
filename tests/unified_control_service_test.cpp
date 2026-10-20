@@ -1,4 +1,5 @@
 #include "control/UnifiedControlService.h"
+#include "control/WebCastBackendState.h"
 #include "control/UnifiedControlMirror.h"
 #include <windows.h>
 #include <atomic>
@@ -340,6 +341,46 @@ void Synchronization() {
     UnifiedControlMirror tiny(1,4194304);Require(tiny.Receive(f.events.front()) && !tiny.Receive(f.events.front()) && tiny.NeedsSnapshot(),"C03 bounded reconnect buffer");
     std::cout<<"C03/C04/PS10/PS11 real service event barrier tests passed\n";
 }
+void WebCastBackendContracts() {
+    using namespace nearcast::webcast;
+    Fixture legacy;
+    Require(!legacy.service->Call("cast.getWebCastBackendState",{{"controlVersion",1}}).status.ok(),"old service does not claim backend support");
+    Fixture f([](auto& options){options.webcastBackendCapability=WebCastBackendCapability();});
+    WebCastBackendObservation facts;facts.enabled=true;facts.fallbackEnabled=true;facts.localService=LocalWebCastServiceState::Dormant;
+    f.state["webcastBackend"]=ProjectWebCastBackend(facts);f.service->Poll();
+    auto query=[&]{auto result=f.service->Call("cast.getWebCastBackendState",{{"controlVersion",1}});Require(result.status.ok(),"backend query");return result.body;};
+    const auto first=query();const auto p0=f.Snapshot();
+    Require(ValidateWebCastBackendSnapshot(first)&&first["state"]["selectedBackend"]=="none","starting full safe state");
+    auto caps=f.service->Call("cast.getControlCapabilities",Json::object()).body;
+    Require(caps.contains("webcastBackend"),"backend explicit discovery");
+    f.events.clear();f.service->Poll();Require(f.events.empty()&&query()==first,"no polling heartbeat events");
+    facts.cloud.state=SignalingState::Ready;facts.cloud.transportConnected=true;facts.selected=WebCastBackendKind::Cloud;
+    f.state["webcastBackend"]=ProjectWebCastBackend(facts);f.service->Poll();
+    Require(f.events.size()==1&&f.events.back().name=="cast.webcastBackendChanged"&&f.events.back().data==query(),"query and independent full-state event share barrier");
+    Require(f.Snapshot()["controlSync"]==p0["controlSync"]&&f.Snapshot()["presentationSettings"]==p0["presentationSettings"],"backend change never consumes P0 or P1 counters");
+    Require(!f.Snapshot().contains("webcastBackend"),"backend section is explicit, not implied by unifiedControl");
+    const auto joint=f.service->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"unifiedControl","presentationSettings","webcastBackend"})}});
+    Require(joint.status.ok()&&joint.body["webcastBackend"]==query(),"joint atomic snapshot backend barrier");
+    Require(!f.service->Call("cast.getStatus",{{"include",Json::array({"webcastBackend"})}}).status.ok(),"backend status requires version");
+    Require(!f.service->Call("cast.getWebCastBackendState",Json::object()).status.ok()&&
+        !f.service->Call("cast.getWebCastBackendState",{{"controlVersion",2}}).status.ok(),"backend request/version validation");
+    facts.cloud.state=SignalingState::Offline;facts.cloud.transportConnected=false;facts.cloud.retainedPeers=1;facts.cloud.connectedPeers=1;
+    facts.cloud.lastNetworkError=12002;facts.localService=LocalWebCastServiceState::Running;facts.localPort=51234;facts.localStartAttempts=1;
+    facts.local.state=SignalingState::Ready;facts.local.transportConnected=true;facts.selected=WebCastBackendKind::Local;
+    f.state["webcastBackend"]=ProjectWebCastBackend(facts);f.service->Poll();
+    Require(query()["state"]["selectedBackend"]=="local"&&query()["state"]["cloud"]["connectedPeerCount"]==1,"cloud signaling loss does not fabricate media disconnection");
+    facts.cloud.state=SignalingState::Ready;facts.cloud.transportConnected=true;facts.selected=WebCastBackendKind::Cloud;
+    facts.local.retainedPeers=1;facts.local.connectedPeers=1;f.state["webcastBackend"]=ProjectWebCastBackend(facts);f.service->Poll();
+    Require(query()["state"]["selectedBackend"]=="cloud"&&query()["state"]["local"]["signaling"]["connectedPeerCount"]==1,"recovery retains independent local ownership");
+    auto invalid=query();invalid["state"]["local"]["servicePort"]=65536;Require(!ValidateWebCastBackendSnapshot(invalid),"port bound");
+    invalid=query();invalid["backendContext"]["backendRevision"]=1;Require(!ValidateWebCastBackendSnapshot(invalid),"counter must remain a decimal string");
+    const auto accepted=query();f.events.clear();f.state["webcastBackend"]["cloud"]["connectedPeerCount"]=2;f.service->Poll();
+    Require(!f.service->Call("cast.getWebCastBackendState",{{"controlVersion",1}}).status.ok()&&f.events.empty(),"invalid owner facts unavailable, no invented backend event");
+    f.state["webcastBackend"]=accepted["state"];f.service->Poll();Require(query()==accepted,"recapture cannot churn backend sequence");
+    facts={};f.state["webcastBackend"]=ProjectWebCastBackend(facts);f.service->Poll();Require(query()["state"]["state"]=="disabled","disabled is explicit");
+    f.service->Shutdown();Require(!f.service->Call("cast.getWebCastBackendState",{{"controlVersion",1}}).status.ok(),"shutdown query fenced");
+    std::cout<<"WebCast backend query/event/compatibility/independent barriers passed\n";
+}
 void ConcurrentCommitBoundary() {
     Fixture f;f.blockLive=true;const auto before=f.Snapshot()["presentationSettings"];
     const auto p=f.Settings("layoutMode","auto-fit-content");Require(f.service->Call("cast.setPresentationSettings",p).status.ok(),"concurrent live setting admission");
@@ -367,5 +408,5 @@ void FailureObservations() {
     Require(live.liveCalls==calls && state["applicationIssues"].empty() && state["unappliedFields"].empty(),"PS03 returning to confirmed policy clears resolved failure without an inverse setter");
 }
 }
-int main(){try{P0();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();std::cout<<"Unified control service and real store tests passed\n";return 0;}
+int main(){try{P0();WebCastBackendContracts();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();std::cout<<"Unified control service and real store tests passed\n";return 0;}
 catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

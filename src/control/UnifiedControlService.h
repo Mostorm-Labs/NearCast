@@ -31,6 +31,7 @@ struct UnifiedControlOwner {
 struct UnifiedControlOptions {
     std::string runtimeInstanceId;
     ControlJson defaults, startup, settingsCapability, presentationCapability, audioCapability;
+    ControlJson webcastBackendCapability; // Optional independent backend observation stream.
     std::vector<std::string> lockedFields;
     UnifiedControlLimits limits;
     std::shared_ptr<IPresentationSettingsStore> store;

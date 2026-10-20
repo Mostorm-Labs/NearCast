@@ -1,6 +1,6 @@
 import "./styles.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { UnifiedDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
+import { UnifiedDebugState, WebCastBackendDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
 import {
   Activity,
   AppWindow,
@@ -111,8 +111,16 @@ const DEFAULT_URL = "ws://127.0.0.1:7020/";
 const DEFAULT_EVENT_MASKS = "cast.*";
 const MAX_LOGS = 600;
 const unified = new UnifiedDebugState();
+const webcastBackend = new WebCastBackendDebugState();
+let backendAttempts = 0;
 
 export const requestTemplates: RequestTemplate[] = [
+  { method: "cast.getWebCastBackendState", title: "WebCast backend", group: "WebCast", icon: "wifi",
+    description: "Atomic cloud/local backend selection, independent listener and peer state. Requires advertised support.", params: { controlVersion: 1 } },
+  { method: "cast.getStatus", title: "Status with WebCast backend", group: "WebCast", icon: "wifi",
+    description: "Combined state with independent backend barrier; no codes, credentials or media quality claim.",
+    params: { controlVersion: 1, include: ["unifiedControl", "presentationSettings", "webcastBackend"] } },
+
   {
     method: "cast.getControlCapabilities", title: "Control capabilities", group: "Unified P0/P1",
     description: "Read supported control versions, operations, settings and limits.", icon: "shield", params: {}
@@ -456,6 +464,7 @@ app.innerHTML = `
               <button class="icon-button" id="refreshUnifiedButton" title="Refresh capabilities and atomic state" disabled>${iconMarkup("refresh")}</button>
               <button class="icon-button" id="queryOperationButton" title="Query original command outcome" disabled>${iconMarkup("eye")}</button>
             </div>
+            <p id="webcastBackendStatus">WebCast backend: awaiting capabilities.</p>
             <p id="unifiedStatus">Connect to read Unified capabilities.</p>
             <label class="field"><span>Exact presentation target</span><select id="targetSelect" disabled><option value="">No fresh target</option></select></label>
             <label class="field"><span>Setting field</span><select id="settingFieldSelect">
@@ -668,7 +677,7 @@ function wireEvents(): void {
   clearLogsButton.addEventListener("click", clearLogs);
   copyLogsButton.addEventListener("click", copyVisibleLogs);
   copySelectedButton.addEventListener("click", copySelectedPayload);
-  refreshUnifiedButton.addEventListener("click", () => { syncAttempts = 0; requestCapabilities(); });
+  refreshUnifiedButton.addEventListener("click", () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); });
   queryOperationButton.addEventListener("click", () => {
     try { sendRequest("cast.getControlOperation", unified.prepare("cast.getControlOperation", {})); }
     catch (error) { addErrorLog("Cannot query operation", error); }
@@ -859,6 +868,10 @@ function handleIncoming(data: unknown): void {
     renderMetrics();
     try {
       const eventData = objectField(envelope.d, "data");
+      if (eventData && eventName === "cast.webcastBackendChanged") {
+        try { if (webcastBackend.observeEvent(eventName, eventData)) requestBackendSnapshot(); }
+        catch (error) { addErrorLog("Invalid WebCast backend event", error); requestCapabilities(); }
+      }
       if (eventData && unified.observeEvent(eventName, eventData)) {
         if (unified.capabilities) requestUnifiedSnapshot(); else requestCapabilities();
       }
@@ -961,6 +974,7 @@ function sendRequest(method: string, params: JsonObject): number | undefined {
   const timeout = setTimeout(() => {
     pendingRequests.delete(id);
     if (snapshotRequestId === id) snapshotRequestId = undefined;
+    if (method === "cast.getWebCastBackendState") webcastBackend.stale = true;
     addErrorLog("Request timed out", new Error(`${method}: outcome unknown; query the original command identity, do not replay automatically`));
     unifiedMessage = "Request timed out. Outcome is unknown; no write was replayed."; renderUnified();
   }, 20000);
@@ -989,6 +1003,7 @@ function sendRequest(method: string, params: JsonObject): number | undefined {
 function resetUnifiedConnection(): void {
   for (const request of pendingRequests.values()) clearTimeout(request.timeout);
   pendingRequests.clear(); snapshotRequestId = undefined; syncAttempts = 0;
+  webcastBackend.beginConnection(); backendAttempts = 0;
   unified.beginConnection(); unifiedMessage = "Connect to read Unified capabilities."; renderUnified();
 }
 
@@ -999,8 +1014,18 @@ function requestCapabilities(): void {
     if (obsolete) clearTimeout(obsolete.timeout);
     pendingRequests.delete(snapshotRequestId); snapshotRequestId = undefined;
   }
+  // Invalidate in-flight backend reads before a resync; late responses are ignored.
+  for (const [id, request] of pendingRequests) if (request.method === "cast.getWebCastBackendState") {
+    clearTimeout(request.timeout); pendingRequests.delete(id);
+  }
   unified.stale = true; unifiedMessage = "Reading receiver capabilities…";
   sendRequest("cast.getControlCapabilities", {});
+}
+
+function requestBackendSnapshot(): void {
+  if (!webcastBackend.supported || !isIdentified() || [...pendingRequests.values()].some((item) => item.method === "cast.getWebCastBackendState")) return;
+  if (++backendAttempts > 3) { webcastBackend.stale = true; return; }
+  sendRequest("cast.getWebCastBackendState", { controlVersion: 1 });
 }
 
 function requestUnifiedSnapshot(): void {
@@ -1019,17 +1044,25 @@ function handleControlResponse(data: JsonObject | undefined): void {
   const result = objectField(data, "result"), responseStatus = objectField(data, "status");
   if (responseStatus?.ok !== true || !result) {
     if (request.method === "cast.getControlCapabilities") {
+      webcastBackend.beginConnection();
       unified.beginConnection(); unifiedMessage = "Unified capability probe rejected. Legacy templates and Raw JSON remain available.";
     } else if (request.method === "cast.getControlOperation") {
       unifiedMessage = "Operation query failed / outcome unknown. No automatic replay.";
     }
+    if (request.method === "cast.getWebCastBackendState") webcastBackend.stale = true;
     renderUnified(); return;
   }
   try {
     if (request.method === "cast.getControlCapabilities") {
-      unified.acceptCapabilities(result); requestUnifiedSnapshot();
+      unified.acceptCapabilities(result); webcastBackend.acceptCapabilities(result);
+      requestUnifiedSnapshot(); requestBackendSnapshot();
+    } else if (request.method === "cast.getWebCastBackendState") {
+      if (webcastBackend.acceptSnapshot(result)) backendAttempts = 0; else requestBackendSnapshot();
     } else if (request.method === "cast.getStatus" && request.params.controlVersion === 1 &&
       Array.isArray(request.params.include) && request.params.include.includes("unifiedControl") && request.params.include.includes("presentationSettings")) {
+      if (objectField(result, "webcastBackend") && webcastBackend.supported) {
+        if (!webcastBackend.acceptSnapshot(objectField(result, "webcastBackend")!)) requestBackendSnapshot();
+      }
       if (unified.acceptSnapshot(result)) { syncAttempts = 0; unifiedMessage = "Atomic state is current. Prepare writes, then send explicitly."; }
       else requestUnifiedSnapshot();
     } else if (["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.getControlOperation"].includes(request.method)) {
@@ -1055,10 +1088,16 @@ function renderUnified(): void {
   prepareSettingButton.disabled = !isIdentified() || unified.stale || !unified.snapshot;
   refreshUnifiedButton.disabled = !isIdentified();
   queryOperationButton.disabled = !isIdentified() || !unified.lastCommand;
+  const backend = objectField(webcastBackend.snapshot, "state");
+  const cloud = objectField(backend, "cloud"), local = objectField(backend, "local");
+  requireElement<HTMLElement>("webcastBackendStatus").textContent = !isIdentified() ? "WebCast backend: disconnected / unknown." :
+    !webcastBackend.supported ? "WebCast backend: not advertised by this receiver." :
+    webcastBackend.stale ? "WebCast backend: stale / resynchronization required. Use Refresh if needed." :
+    `WebCast new joins: ${String(backend?.selectedBackend)} (${String(backend?.state)}). Cloud: ${String(cloud?.state)}; local: ${String(local?.serviceState)}. Connectivity does not prove media quality.`;
   unifiedStatus.textContent = unifiedMessage;
   unifiedStateView.textContent = prettyJson({ fresh: !unified.stale, capabilities: unified.capabilities ?? null,
     snapshot: unified.snapshot ?? null, lastCommand: unified.lastCommand ?? null,
-    lastOperation: unified.lastOperation ?? null });
+    lastOperation: unified.lastOperation ?? null, webcastBackend: { supported: webcastBackend.supported, fresh: !webcastBackend.stale, snapshot: webcastBackend.snapshot ?? null } });
 }
 
 function sendRawFrame(): void {

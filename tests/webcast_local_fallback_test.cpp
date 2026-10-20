@@ -9,7 +9,7 @@
 using namespace nearcast::webcast;
 using namespace webcast_fixture;
 using namespace std::chrono_literals;
-static void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
+static void check(bool ok,const char* why){std::cerr<<(ok?"PASS: ":"FAIL before unwind: ")<<why<<std::endl;if(!ok)throw std::runtime_error(why);}
 struct Client {
     ix::WebSocket socket;std::mutex mutex;std::deque<Json> messages;std::atomic<bool> closed{false};
     Client(const std::string& url,const std::filesystem::path& ca,const std::string& origin=""){
@@ -94,7 +94,9 @@ static void fallback(const std::filesystem::path& data){
     auto wait=[&](auto predicate,const char* why){const auto until=std::chrono::steady_clock::now()+12s;while(std::chrono::steady_clock::now()<until){pump();if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);};
     wait([&]{return cloud.Open();},"cloud fixture data channel");cloud.AddMedia();cloud.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",cloud.Offer()}}}});
     wait([&]{return runtime->Snapshot().presentedSessions.size()==1&&host.Snapshot().videoBuffers>5&&host.Snapshot().audioBuffers>5;},"initial cloud video and audio progress");const auto cloudSession=runtime->Snapshot().presentedSessions.front();const auto before=host.Snapshot().videoBuffers;
+    check(host.BackendObservation().selected==WebCastBackendKind::Cloud&&host.BackendObservation().cloud.connectedPeers==1,"owner backend cloud peer counts");
     wire->closed(12002);host.Poll();wait([&]{return host.Snapshot().localReady&&host.Snapshot().videoBuffers>before+4;},"cloud failure auto-starts actual HTTPS/WSS backend while old P2P media survives");
+    check(host.BackendObservation().selected==WebCastBackendKind::Local&&host.BackendObservation().cloud.connectedPeers==1&&host.BackendObservation().localService==LocalWebCastServiceState::Running,"local new-join authority independent of retained cloud P2P");
     check(!host.Snapshot().cloudReady&&host.PrivatePairCode()==host.PrivateLocalPairCode()&&!host.PrivateLocalSenderUrls().empty(),"offline UI code and address belong to local authority");
     Client sender("wss://localhost:"+std::to_string(host.Snapshot().localPort)+"/?role=sender",data/"local-cert.pem");local=&sender;std::optional<Json> received;
     wait([&]{received=sender.Take("connected");return received.has_value();},"actual local sender WSS");sender.Send({{"type","join"},{"pairCode",host.PrivateLocalPairCode()},{"name","LAN fixture"}});
@@ -104,6 +106,7 @@ static void fallback(const std::filesystem::path& data){
     wait([&]{return runtime->Snapshot().presentedSessions.size()==2&&host.Snapshot().audioBuffers>cloudAudio+5;},"LAN H264/Opus media shares existing product output");
     wire->opened();host.Poll();wire->message(R"({"type":"restored","roomId":"r","userId":"h","hostUserId":"h","needsRenegotiation":false})");wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"BACK"})");host.Poll();
     check(host.Snapshot().cloudReady&&host.Snapshot().localReady&&runtime->Snapshot().presentedSessions.size()==2,"cloud recovery keeps LAN room and media alive");
+    check(host.BackendObservation().selected==WebCastBackendKind::Cloud&&host.BackendObservation().local.connectedPeers==1,"cloud recovery does not migrate local peers in control facts");
     nearcast::presentation::RetentionRequest retire;retire.session=cloudSession;retire.action=nearcast::presentation::RetentionAction::Disconnect;check(host.ApplyRetention(retire),"exact cloud source retirement");cloudStopped=true;
     wait([&]{return runtime->Snapshot().presentedSessions.size()==1&&host.Snapshot().nativePeers==1;},"retiring cloud source cannot remove LAN source");
     const auto lanAudio=host.Snapshot().audioBuffers;wait([&]{return host.Snapshot().audioBuffers>lanAudio+5;},"remaining LAN Opus input continues after cloud retirement");
@@ -123,7 +126,7 @@ static void unavailable(const std::filesystem::path& data){
     check(host.Snapshot().localReady&&!host.Snapshot().cloudReady&&host.Snapshot().lastNetworkError,"actual connection refusal triggers verified local fallback");host.Stop();closesocket(blocked);
     auto wire=std::make_shared<Wire>();WebCastUnifiedHost invalid(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});options.endpoint="wss://cast.nearhub.us/";options.localFallbackDelayMs=0;options.local.dataDirectory="relative-path-is-rejected";
     check(invalid.Start(options),"primary remains available to retry if local configuration fails");for(unsigned i=0;i<20;++i)invalid.Poll();
-    check(invalid.Snapshot().localError!=0&&!invalid.Snapshot().localRunning&&invalid.Snapshot().localStartAttempts==1,"local startup failure is explicit and bounded, without busy retry or insecure substitution");invalid.Stop();runtime->Stop();
+    check(invalid.Snapshot().localError!=0&&!invalid.Snapshot().localRunning&&invalid.Snapshot().localStartAttempts==1,"local startup failure is explicit and bounded, without busy retry or insecure substitution");check(invalid.BackendObservation().localService==LocalWebCastServiceState::Failed&&invalid.BackendObservation().lastLocalStartError!=0,"owner local startup failure exposed safely");invalid.Stop();runtime->Stop();
 }
 int main(){try{
     const auto data=std::filesystem::temp_directory_path()/("nearcast-local-test-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));std::filesystem::create_directories(data);

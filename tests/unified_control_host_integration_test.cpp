@@ -85,6 +85,13 @@ void CheckStartupSelections(const std::filesystem::path& data) {
         const auto& configured=snapshot["presentationSettings"]["configured"];
         require(configured["capacity"]==1 && configured["layoutMode"]=="auto-fit-content" &&
             configured["audioControlMode"]=="manual" && configured["audioMixMode"]=="exclusive","fresh Unified defaults");
+        const auto caps=rpc.Success("cast.getControlCapabilities",Json::object());
+        require(caps.contains("webcastBackend")&&caps["webcastBackend"]["supportsEvents"]==true,"real AXTP discovers backend feature");
+        const auto backend=rpc.Success("cast.getWebCastBackendState",{{"controlVersion",1}});
+        const auto joint=rpc.Success("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"unifiedControl","presentationSettings","webcastBackend"})}});
+        require(joint["webcastBackend"]==backend&&backend["backendContext"]["runtimeInstanceId"]==snapshot["controlSync"]["runtimeInstanceId"],"shared host atomic backend capture/epoch");
+        const bool webEnabled=std::find(selected.begin(),selected.end(),"webcast")!=selected.end();
+        require(backend["state"]["enabled"]==webEnabled&&(webEnabled||backend["state"]["state"]=="disabled"),"disabled protocol is reported explicitly through real AXTP");
         const auto actual=host.Runtime()->Snapshot();
         require(actual.presentationCapacity==1 && actual.layoutMode==presentation::LayoutMode::AutoFitContent &&
             actual.audioControlMode==presentation::AudioControlMode::Manual && actual.audioMixMode==presentation::AudioMixMode::Exclusive,
@@ -127,6 +134,8 @@ void Run() {
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
     std::string error;require(host.Start(std::move(options),error),"isolated shared product host starts");
+    Rpc backendRpc(host);
+    const auto initialBackend=backendRpc.Success("cast.getWebCastBackendState",{{"controlVersion",1}});
     const auto fingerprint=AudioLibraryFingerprint();const auto expected=std::getenv("NEARCAST_TEST_PATCHED_AUDIO_SHA256");
     require(expected && fingerprint==expected,"test refuses original audio dependency");
     Rpc rpc(host);auto caps=rpc.Success("cast.getControlCapabilities",Json::object());
@@ -135,6 +144,14 @@ void Run() {
     const auto info=rpc.Success("device.getInfo",Json::object());require(info["identity"]["deviceId"]=="endpoint/isolated-control-host","device info independent of HID leases");
     wire->opened();host.Poll();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");
     wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();wire->sent.clear();
+    const auto readyBackend=backendRpc.Success("cast.getWebCastBackendState",{{"controlVersion",1}});
+    require(readyBackend["state"]["selectedBackend"]=="cloud"&&readyBackend["backendContext"]!=initialBackend["backendContext"],"production host captures actual signaling room transition");
+    bool observedBackend=false;
+    {std::lock_guard<std::mutex> lock(backendRpc.mutex);for(const auto& event:backendRpc.messages)
+        if(event.at("op")==6&&event.at("d").value("event","")=="cast.webcastBackendChanged"&&event.at("d").at("data")==readyBackend)observedBackend=true;}
+    require(observedBackend,"real subscribed AXTP publishes generated validated backend event");
+    backendRpc.Reconnect();require(backendRpc.Success("cast.getWebCastBackendState",{{"controlVersion",1}})==readyBackend,"reconnect backend snapshot barrier retains current epoch");
+
     webcast_fixture::Sender sender;
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     incoming("offer",sender.Offer());

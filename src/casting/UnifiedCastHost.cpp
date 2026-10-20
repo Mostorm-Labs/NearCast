@@ -1,4 +1,5 @@
 #include "casting/UnifiedCastHost.h"
+#include "control/WebCastBackendState.h"
 #include "media/gstreamer/GStreamerRuntime.h"
 #include <windows.h>
 #include <algorithm>
@@ -271,10 +272,21 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         s.adapter->canRetire=[&s](const auto& key){return s.CanRetire(key);};
         s.adapter->cleanupCommitted=[&s](const auto& key){return s.Drain(key);};
         control::UnifiedControlOwner callbacks;
-        callbacks.capture=[&s]{return s.adapter->Capture();};
+        callbacks.capture=[&s]{
+            auto projection=s.adapter->Capture();
+            webcast::WebCastBackendObservation backend;
+            if(s.web)backend=s.web->BackendObservation();
+            else if(s.Enabled("webcast")) {
+                backend.enabled=true;backend.cloud.state=webcast::SignalingState::Failed;
+                backend.fallbackEnabled=s.options.webcast.localFallback;
+                backend.localService=backend.fallbackEnabled?webcast::LocalWebCastServiceState::Dormant:webcast::LocalWebCastServiceState::Disabled;
+            }
+            projection["webcastBackend"]=control::ProjectWebCastBackend(backend);return projection;
+        };
         callbacks.mutatePresentation=[&s](const auto& target,bool stop,bool enabled){return s.adapter->Mutate(target,stop,enabled);};
         callbacks.applySetting=[&s](const auto& field,const auto& value){return s.adapter->ApplySetting(field,value);};
         callbacks.publish=[&s](auto events){return s.endpoint.PublishUnifiedEvents(std::move(events));};
+        config.webcastBackendCapability=control::WebCastBackendCapability();
         config.startup=s.startup;config.store=s.store;config.initialStore=std::move(observed);
         config.settingsCapability["supportsPersistence"]=static_cast<bool>(s.store);
         s.control=std::make_unique<control::UnifiedControlService>(std::move(config),std::move(callbacks));

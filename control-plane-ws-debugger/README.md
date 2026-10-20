@@ -193,3 +193,18 @@ The local integration uses an isolated all-disabled receiver, not a user's activ
 - The ControlPlane currently has no authentication; keep LAN mode on trusted networks.
 - This machine must have Rust and Cargo installed and available on `PATH` before
   `npm run tauri:dev` or `npm run tauri:build` can run.
+
+### WebCast backend state
+
+The debugger discovers `webcastBackend` using `cast.getControlCapabilities`, then
+queries `cast.getWebCastBackendState` and consumes `cast.webcastBackendChanged`.
+The new-join backend, cloud room, local listener and existing peer counts are
+shown separately. Freshness is explicit; an older receiver is displayed as
+unsupported. Snapshot/event races, sequence gaps, overflow and runtime changes
+require independent resynchronization and never replay mutations. Use Refresh
+if bounded automatic resync attempts were exhausted.
+
+The WebCast request templates also include an explicit combined status section.
+See [the product contract](../docs/WEBCAST_BACKEND_CONTROL.md). This observation
+surface contains no pair codes, URLs, credentials or SDP/ICE and is not a media
+quality diagnosis.

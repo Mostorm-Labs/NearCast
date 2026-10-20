@@ -857,3 +857,6 @@ Invoke-Cast "cast.getFlowControlState" @{ source="hid" }
 - 随后的 `cast.getFlowControlState({"source":"hid"})` 返回 `targetRenderFps=10`。
 - `fps=0` 返回 `status.code=0`，响应 `targetRenderFps=0`，表示取消 present FPS cap。
 - `fps=30` 返回 `status.code=0`，随后快照返回 `targetRenderFps=30`。
+
+WebCast 后端的可选查询与独立状态事件见 [后端状态控制面](WEBCAST_BACKEND_CONTROL.md)。
+此扩展不更改既有 UxPlay backend 接口，也不混入 P0/P1 事件序列。

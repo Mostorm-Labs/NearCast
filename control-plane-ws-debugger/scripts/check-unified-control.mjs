@@ -4,7 +4,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../src/unified-control.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { UnifiedDebugState, decimal, unifiedStatusParams } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { UnifiedDebugState, WebCastBackendDebugState, decimal, unifiedStatusParams } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 let uuid = 0;
 const id = () => `00000000-0000-4000-8000-${String(++uuid).padStart(12, "0")}`;
 const epoch = id(), nextEpoch = id();
@@ -70,3 +70,33 @@ assert.deepEqual(state.prepare("cast.getControlOperation", {}), query, "runtime 
 const invalid = structuredClone(replacement); invalid.presentation.slots[0].target.bindingGeneration="3";
 assert.throws(() => state.acceptSnapshot(invalid), /fence/);
 console.log("Unified debugger: exact fences, uint64, six fields, lock/persist, dual snapshot barriers, reconnect/epoch and immutable results passed.");
+
+const backendCaps = {...caps, webcastBackend:{supportsSnapshot:true,supportsEvents:true,sequenceModel:"independent-full-state"},
+  methods:[...caps.methods,"cast.getWebCastBackendState"], events:["cast.webcastBackendChanged"]};
+const backendValue = (sequence, revision=sequence) => ({ backendContext:{controlVersion:1,runtimeInstanceId:epoch,
+  backendRevision:String(revision),backendEventSequence:String(sequence)},state:{enabled:true,state:"ready",selectedBackend:"cloud",
+  cloud:{state:"ready",transportConnected:true,retainedPeerCount:1,connectedPeerCount:1},local:{fallbackEnabled:true,
+  serviceState:"dormant",startAttempts:"0",signaling:{state:"offline",transportConnected:false,retainedPeerCount:0,connectedPeerCount:0}}}});
+const backend = new WebCastBackendDebugState();backend.acceptCapabilities(caps);
+assert.equal(backend.supported,false,"older receiver does not implicitly support backend query");
+backend.acceptCapabilities(backendCaps);
+assert.equal(backend.observeEvent("cast.webcastBackendChanged",backendValue(2)),true,"buffer event before snapshot");
+assert.equal(backend.acceptSnapshot(backendValue(1)),true);
+assert.equal(backend.snapshot.backendContext.backendEventSequence,"2","query/event race replays only contiguous buffered full states");
+assert.equal(backend.observeEvent("cast.webcastBackendChanged",backendValue(1)),false,"old events discarded");
+assert.equal(backend.observeEvent("cast.sessionsChanged",{}),false,"P0 stream remains independent");
+assert.equal(backend.observeEvent("cast.webcastBackendChanged",backendValue(4)),true,"gap invalidates state");
+assert.equal(backend.stale,true);assert.equal(backend.acceptSnapshot(backendValue(2)),false);
+assert.equal(backend.acceptSnapshot(backendValue(4)),true,"current snapshot recovers gap without command replay");
+assert.equal(backend.acceptSnapshot(backendValue(3)),false,"late response cannot regress state");
+assert.equal(backend.acceptSnapshot(backendValue(4)),true);
+const big=backendValue("9007199254740993");assert.equal(backend.acceptSnapshot(big),true,"uint64 beyond JS safe number stays exact");
+for(const invalid of [1,"01","-1","18446744073709551616"]){const bad=structuredClone(big);bad.backendContext.backendRevision=invalid;assert.throws(()=>backend.acceptSnapshot(bad));}
+const invalidPort=backendValue(8);invalidPort.state.local.servicePort=70000;assert.throws(()=>backend.acceptSnapshot(invalidPort));
+const future=backendValue("9007199254740994");future.futureOptional={enabled:true};assert.equal(backend.acceptSnapshot(future),true);
+const tinyBackend=new WebCastBackendDebugState(1);tinyBackend.acceptCapabilities(backendCaps);
+tinyBackend.observeEvent("cast.webcastBackendChanged",backendValue(1));assert.throws(()=>tinyBackend.observeEvent("cast.webcastBackendChanged",backendValue(2)),/overflow/);
+assert.equal(tinyBackend.stale,true);assert.equal(tinyBackend.acceptSnapshot(backendValue(1)),false,"overflow requires snapshot at or beyond discarded event barrier");assert.equal(tinyBackend.acceptSnapshot(backendValue(2)),true);
+backend.acceptCapabilities({...backendCaps,runtimeInstanceId:nextEpoch});assert.equal(backend.snapshot,undefined);
+assert.throws(()=>backend.acceptSnapshot(future),/epoch/);backend.beginConnection();assert.equal(backend.supported,false);
+console.log("WebCast backend independent mirror, snapshot race, gaps, bounds, epochs and compatibility passed");

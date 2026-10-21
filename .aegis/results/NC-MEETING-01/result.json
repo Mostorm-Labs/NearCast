@@ -14,5 +14,9 @@
   },
   "pending_acceptance": "Physical HID/AirPlay/WebCast picture, actual touch and listening acceptance pending.",
   "next_action": "User-authorized physical acceptance on a separate deployment; do not switch the current receiver automatically.",
-  "official_gate_verdict": null
+  "official_gate_verdict": null,
+  "additional_source_verification": {
+    "path": "C:/Users/NearHub/.codex/local-dev/nearcast-meeting-presentation-20261021/evidence/fresh-source-verification.json",
+    "sha256": "7255fc40f435fee99160330607f8532c822107f3f15e731c98d662cf2c9f878c"
+  }
 }

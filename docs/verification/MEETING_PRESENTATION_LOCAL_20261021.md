@@ -43,6 +43,8 @@ Its manifest lists all 504 files and hashes. Archive `artifacts/axtp-local-dev-7
 
 The clean driver used an independent Git checkout and independent build/output/profile directories. Unpublished dependency objects were fetched from their local repositories, then checked out at exact parent pins. All recursive submodules were clean before and after build/testing. UxPlay remains `57734eb0e91261ee506d370c75c35b300fb20dab`.
 
+During the later documentation fetch, that old verification directory's automatic Git maintenance reported missing historical objects. All objects reachable from the tested inputs were present. The directory and diagnostics were preserved, and a second recursive checkout at `clean-source-r2` was made with `--no-local --no-hardlinks`. All seven repository object databases pass connectivity checks; all 3,919 tracked files match the full-test checkout byte for byte, including nested dependencies. See `fresh-source-verification.json` and `fresh-byte-comparison.log`. Windows long paths are enabled only in the fresh verification repositories; the comparison uses extended Win32 paths. This adds object-storage verification without changing the compiled product inputs or erasing the original diagnostics.
+
 The patched GStreamer 1.28.4 audio DLL in both test outputs remains SHA256 `2DF776577BF00774845B25F0EA7A53773498BAB15E5DE3FAE5F0124238AA6E6B`. Test output reads belong to synthetic graphs, not desktop capture or physical listening.
 
 ## Reproduction

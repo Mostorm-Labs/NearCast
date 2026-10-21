@@ -1,0 +1,18 @@
+{
+  "task_id": "NC-MEETING-01",
+  "profile": "LOCAL_ENGINEERING_NOT_GATE",
+  "result_revision": "de6c49f25186b0a2795cb3698de4b26512209d24",
+  "implementation_status": "locally_verified",
+  "verification_summary": "C:\\Users\\NearHub\\.codex\\local-dev\\nearcast-meeting-presentation-20261021\\evidence\\verification-summary.json",
+  "verification_summary_sha256": "bc3f4400b52a6392bcd0a90215d5de7020fded84dfabe60a86148aff0cfb6cda",
+  "obligations": {
+    "M1": "verified locally; see bound logs and source identity",
+    "M2": "verified locally; see bound logs and source identity",
+    "M3": "verified locally; see bound logs and source identity",
+    "M4": "verified locally; see bound logs and source identity",
+    "M5": "verified locally; see bound logs and source identity"
+  },
+  "pending_acceptance": "Physical HID/AirPlay/WebCast picture, actual touch and listening acceptance pending.",
+  "next_action": "User-authorized physical acceptance on a separate deployment; do not switch the current receiver automatically.",
+  "official_gate_verdict": null
+}

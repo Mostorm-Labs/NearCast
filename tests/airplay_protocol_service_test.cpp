@@ -388,6 +388,8 @@ void randomPasswordMustNotSurviveFullTeardown() {
     { std::lock_guard<std::mutex> lock(h.mutex); code = h.pins.at(1); }
     require(a.setup("A-again", Client::digest(Client::nonce(replay), code.c_str())).status == 200,
             "fresh random password can authenticate restarted casting");
+    require(a.request("TEARDOWN", "/stream").status == 200, "empty-body full teardown cannot free uninitialized plist diagnostic storage");
+    require(a.setup("after-empty-teardown").status == 401, "empty teardown preserves the fresh-password requirement on the next casting session");
     std::cout << "full teardown requires fresh random password, including same TCP reuse\n";
 }
 struct PasswordObservation : Observation {
@@ -406,7 +408,32 @@ struct PasswordObservation : Observation {
     }
     size_t pendingCount() { std::lock_guard<std::mutex> lock(mutex); return pending.size(); }
 };
+void pairingPinHasAnIndependentPrivateLifetime() {
+    PasswordObservation o;AirPlayProtocolService service(o);AirPlayProtocolService::Config cfg;
+    cfg.randomPassword=true;cfg.passwordAttemptTimeoutSeconds=1;std::string error;
+    require(service.start(cfg,error),"pairing PIN lifecycle service starts");
+    Client a(service.port()),b(service.port());
+    require(a.request("POST","/pair-pin-start").status==200,"RTSP pairing start supported");
+    const auto pa=o.last();require(pa.kind==ProtocolPasswordChallenge::Kind::PairingPin&&o.pendingCount()==1,"pre-verification PIN is explicitly typed and privately delivered");
+    require(b.request("POST","/pair-pin-start",{},"Host: localhost\r\n","HTTP/1.1",false).status==200,"HTTP pairing control supported");
+    const auto pb=o.last();require(pa.candidateId!=pb.candidateId&&pa.challengeId!=pb.challengeId&&o.pendingCount()==2,"unverified transports cannot alias another pairing prompt");
+    require(service.snapshots().empty(),"pairing challenge grants neither verified-peer identity nor media admission");
+    require(a.request("POST","/pair-setup-pin","invalid").status==470&&o.pendingCount()==1,"failed PIN pairing retires only its own prompt");
+    require(a.request("POST","/pair-pin-start").status==200,"fresh pairing attempt on same control transport");
+    require(o.last().challengeId!=pa.challengeId,"pairing rotation cannot revive stale display identity");
+    a.socket.close();
+    require(b.request("OPTIONS","*").status==200&&o.pendingCount()==1,"closing an SRP transport retires its PIN, unlike a verified-peer Digest reconnect");
+    const auto expiry=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while(o.pendingCount()&&std::chrono::steady_clock::now()<expiry){service.poll();std::this_thread::sleep_for(std::chrono::milliseconds(10));}
+    require(o.pendingCount()==0,"bounded timeout retires pairing prompt");
+    auto start=plist_new_dict();plist_dict_set_item(start,"method",plist_new_string("pin"));plist_dict_set_item(start,"user",plist_new_string("expired-fixture"));
+    require(b.request("POST","/pair-setup-pin",binary(start),"Content-Type: application/x-apple-binary-plist\r\n").status==470,"expired pairing PIN cannot resume SRP");
+    require(b.request("POST","/play",{},"Host: localhost\r\n","HTTP/1.1",false).status==501,"pairing exception never enables HLS");
+    service.stop();require(o.pendingCount()==0,"pairing shutdown keeps display empty");
+    std::cout<<"Pre-verification PIN: RTSP/HTTP display, isolation, failure, cancellation and expiry passed\n";
+}
 void pendingPasswordMustSurviveControlReconnect() {
+    pairingPinHasAnIndependentPrivateLifetime();
     PasswordObservation o; AirPlayProtocolService service(o); AirPlayProtocolService::Config cfg;
     cfg.randomPassword = true; cfg.capacityPreset = 4; std::string error;
     require(service.start(cfg, error), "cross-TCP password service");

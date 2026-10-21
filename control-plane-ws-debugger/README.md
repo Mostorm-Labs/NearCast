@@ -34,7 +34,7 @@ For the shared multi-source host, explicitly select Unified and the receivers to
 
 Omitted protocols do not start. `none` keeps the UI/control host available with all
 casting receivers disabled. Startup overrides are temporary until an explicit
-field save; direct EXE startup still uses saved profile, then legacy. Control uses loopback in Unified.
+field save; direct EXE startup still uses saved profile, then legacy. Control defaults to loopback in both profiles.
 Do not combine Unified with legacy `--source`, capture/backend or HID diagnostics options.
 
 The script-tools launcher also supports:
@@ -43,6 +43,7 @@ The script-tools launcher also supports:
 Run-NearCast.bat -r -path C:\path\to\build -protocols "airplay,webcast" --airplay-password
 Run-NearCast.bat -r -path C:\path\to\build -protocols hid
 Run-NearCast.bat -r -path C:\path\to\build -protocols none
+Run-NearCast.bat -r -lan -path C:\path\to\build -protocols "hid,airplay,webcast" --airplay-password
 ```
 
 `-protocols` selects Unified and omits incompatible legacy defaults. `-unified`
@@ -65,11 +66,11 @@ Legacy local ControlPlane:
 .\build\Release\nearcast.exe --log --source all
 ```
 
-Legacy LAN debug, only on trusted networks:
+LAN control for Unified (explicit opt-in; legacy supports the same bind options):
 
 ```powershell
-.\build\Release\nearcast.exe --control-lan
-.\build\Release\nearcast.exe --control-bind 0.0.0.0 --control-port 7020
+.\build\Release\nearcast.exe --profile unified --control-lan
+.\build\Release\nearcast.exe --profile unified --control-bind 0.0.0.0 --control-port 7020
 ```
 
 When using LAN mode, connect to the real LAN IP printed by NearCast, such as

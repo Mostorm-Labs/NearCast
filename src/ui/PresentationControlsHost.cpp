@@ -1,6 +1,8 @@
 #include "ui/PresentationControlsHost.h"
 #include "ui/PresentationControlsPage.h"
+#include "ui/AirPlayPasswordToast.h"
 #include <windows.h>
+#include <dwmapi.h>
 #include <windowsx.h>
 #include <objbase.h>
 #include <unknwn.h>
@@ -23,6 +25,7 @@ namespace nearcast::ui {
 namespace {
 constexpr UINT updateMessage=WM_APP+101,stopMessage=WM_APP+102,ackMessage=WM_APP+103,shutdownMessage=WM_APP+104;
 constexpr UINT raiseMessage=WM_APP+106;
+constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
 std::wstring wide(const std::string& s){
     const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);
     std::wstring result(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),result.data(),n);return result;
@@ -42,7 +45,7 @@ struct PresentationControlsHost::Impl {
     std::atomic<bool> closeRequested{false};
     std::atomic<bool> interactionClosed{false};
     std::atomic<HWND> window{nullptr},video{nullptr};
-    HWND overlay=nullptr;
+    HWND overlay=nullptr,dragSurface=nullptr;
     HRGN appliedHitRegion=nullptr;
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
@@ -55,10 +58,19 @@ struct PresentationControlsHost::Impl {
     std::string lastFrame;
     std::atomic<bool> fullscreen{false};
     bool restoredMaximized=false,chromeHeld=false;
-    std::uint64_t chromeUntil=0;
+    std::atomic<bool> chromeShown{false};
+    std::uint64_t chromeUntil=0,authUntil=0;
+    bool captionActive=false;
+    UINT32 captionPointer=0;
+    POINT captionOrigin{};
+    RECT captionBounds{};
+    bool captionPrepared=false;
     std::set<std::string> activity;
+    std::set<std::string> authActivity;
+    AirPlayPasswordToast passwordToast;
     POINT lastPointer{LONG_MIN,LONG_MIN};
     bool initialNavigationPending=true;
+    bool refreshing=false,refreshAgain=false;
     RECT restored{};
     DWORD restoredStyle=0;
 
@@ -71,13 +83,14 @@ struct PresentationControlsHost::Impl {
     }
 
     void Hide(){
-        chromeHeld=false;chromeUntil=0;
+        CancelCaptionDrag();
+        chromeHeld=false;chromeUntil=authUntil=0;
         if(const HWND hwnd=window.load())ShowWindow(hwnd,SW_HIDE);
     }
     void Raise(){
         if(interactionClosed)return;
         const HWND hwnd=window.load();if(!hwnd)return;
-        Refresh();
+        chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();
         ShowWindow(hwnd,IsIconic(hwnd)?SW_RESTORE:SW_SHOW);
         SetWindowPos(hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
         SetWindowPos(hwnd,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE);
@@ -92,10 +105,11 @@ struct PresentationControlsHost::Impl {
         case PresentationWindowAction::ToggleMaximize:
             if(fullscreen){Fullscreen();break;}
             ShowWindow(window,IsZoomed(window)?SW_RESTORE:SW_MAXIMIZE);break;
+        case PresentationWindowAction::ToggleFullscreen:Fullscreen();break;
         case PresentationWindowAction::Hide:Hide();break;
         case PresentationWindowAction::Drag:
-            if(fullscreen)return;
-            ReleaseCapture();PostMessageW(window,WM_NCLBUTTONDOWN,HTCAPTION,GetMessagePos());break;
+            {POINT point{};GetCursorPos(&point);CancelCaptionDrag();RestoreCaptionBounds(point);
+            ReleaseCapture();PostMessageW(window,WM_NCLBUTTONDOWN,HTCAPTION,MAKELPARAM(point.x,point.y));}break;
         }
         Refresh();
     }
@@ -115,34 +129,64 @@ struct PresentationControlsHost::Impl {
         frame={};commands.clear();acknowledgements.clear();updatePending=false;
     }
     void ShutdownUi(){
+        CancelCaptionDrag();chromeShown=false;
         SealInteraction();
+        passwordToast.Hide();authActivity.clear();
         const HWND main=window.load();if(main)KillTimer(main,1);
         model.Update({},0,0,96,GetTickCount64());lastFrame.clear();
         if(overlay)Clip(CreateRectRgn(0,0,0,0));
+        if(dragSurface)ShowWindow(dragSurface,SW_HIDE);
         Post({{"type","frame"},{"rows",nlohmann::json::array()}});
         if(controller)controller->put_IsVisible(FALSE);
         if(main)ShowWindow(main,SW_HIDE);
     }
     void Refresh(){
         if(interactionClosed||!overlay||!window.load())return;
+        // ShowWindow/SetWindowRgn can dispatch native messages synchronously.
+        // A nested refresh must not commit a newer auth frame and then have
+        // its deadline/clip overwritten by the outer, older snapshot.
+        if(refreshing){refreshAgain=true;return;}
+        refreshing=true;
+        struct RefreshScope {
+            Impl& self;
+            ~RefreshScope(){self.refreshing=false;if(self.refreshAgain){self.refreshAgain=false;if(!self.interactionClosed)PostMessageW(self.window,updateMessage,0,0);}}
+        } scope{*this};
+        // A sink can reorder its borrowed native video parent during reset.
+        // Keep both product surfaces above it, without repeated z-order churn.
+        if(dragSurface&&GetWindow(window,GW_CHILD)!=dragSurface)
+            SetWindowPos(dragSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        if(dragSurface&&GetWindow(overlay,GW_HWNDPREV)!=dragSurface)
+            SetWindowPos(overlay,dragSurface,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         RECT client{};GetClientRect(window,&client);const unsigned dpi=GetDpiForWindow(window);
         ControlsFrame latest;
         {std::lock_guard<std::mutex> lock(mutex);latest=frame;updatePending=false;}
         std::set<std::string> next;
         for(const auto& entry:latest.regions)next.insert(nlohmann::json::array({entry.target.session.id,std::to_string(entry.target.session.generation)}).dump());
-        for(const auto& request:latest.incomingRequests)next.insert("auth:"+request);
         for(const auto& peer:latest.waitingShares)next.insert("webcast-wait:"+peer);
+        std::set<std::string> auth(latest.incomingRequests.begin(),latest.incomingRequests.end());
+        const bool newAuth=std::any_of(auth.begin(),auth.end(),[&](const auto& key){return !authActivity.count(key);});
+        authActivity=std::move(auth);
         const bool incoming=std::any_of(next.begin(),next.end(),[&](const auto& key){return !activity.count(key);});
         const bool becameIdle=!activity.empty() && next.empty();activity=std::move(next);
         if(show && incoming){
+            // Baseline the cursor before the HWND appears: a stationary
+            // pointer must not turn admission-induced WM_MOUSEMOVE into input.
+            GetCursorPos(&lastPointer);
             ShowWindow(window,IsIconic(window)?SW_RESTORE:SW_SHOW);
             SetForegroundWindow(window);
         }else if(show && becameIdle)Hide();
+        // One auth surface: replace the visible strip, otherwise use its narrow
+        // top-level counterpart without undoing operator hide/minimize.
+        const bool mainVisible=IsWindowVisible(window)&&!IsIconic(window);
+        const auto passwords=AirPlayPasswordEntries(latest.airplayPasswords);
+        if(passwords.empty())authUntil=0;
+        else if(newAuth)authUntil=GetTickCount64()+authIdleMs;
+        passwordToast.Update(window,show&&!mainVisible,passwords);
         POINT pointer{};
         if(IsWindowVisible(window) && !IsIconic(window) && GetCursorPos(&pointer)){
             const HWND under=WindowFromPoint(pointer);
             if((under==window || IsChild(window,under)) && (pointer.x!=lastPointer.x || pointer.y!=lastPointer.y)){
-                lastPointer=pointer;ScreenToClient(window,&pointer);chromeUntil=GetTickCount64()+3000;
+                lastPointer=pointer;ScreenToClient(window,&pointer);chromeUntil=GetTickCount64()+chromeIdleMs;
                 model.RevealAt(pointer.x,pointer.y,GetTickCount64());
             }
         }
@@ -151,10 +195,13 @@ struct PresentationControlsHost::Impl {
         nlohmann::json message={{"type","frame"},{"rows",nlohmann::json::array()}};
         HRGN region=CreateRectRgn(0,0,0,0);const double d=std::max(1U,dpi)/96.0;
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
-        const auto now=GetTickCount64();const bool chromeVisible=chromeHeld||now<chromeUntil;
+        const auto now=GetTickCount64(),until=std::max(chromeUntil,authUntil);
+        const bool chromeVisible=now<until;chromeShown=chromeVisible;
         message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
-        if(chromeVisible || (chromeUntil && now<chromeUntil+180)){
+        // Remove the WebView backing when its visual strip fades. A separate
+        // almost-transparent native input surface retains caption gestures.
+        if(chromeVisible||(until&&now<until+180)){
             HRGN rect=CreateRectRgn(0,0,client.right,static_cast<int>(std::ceil(top.height)));
             CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
         }
@@ -165,12 +212,12 @@ struct PresentationControlsHost::Impl {
                 {"toolbar",{{"x",r.x/d},{"y",r.y/d},{"width",r.width/d},{"height",r.height/d}}}});
             if(row.visible||(row.until&&GetTickCount64()<row.until+180)){
                 HRGN rect=CreateRoundRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),
-                    static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)),static_cast<int>(r.width),static_cast<int>(r.width));
+                    static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)),static_cast<int>(40*d),static_cast<int>(40*d));
                 CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
             }
         }
         auto entries=nlohmann::json::array();
-        for(const auto& entry:latest.pairing){
+        for(const auto& entry:PairingDisplayEntries(latest)){
             if(entries.size()==53)break;
             entries.push_back({{"label",entry.label.substr(0,96)},{"code",entry.code.substr(0,64)},{"status",entry.status.substr(0,128)}});
         }
@@ -185,13 +232,7 @@ struct PresentationControlsHost::Impl {
                 static_cast<int>(std::ceil(waiting.x+waiting.width)),static_cast<int>(std::ceil(waiting.y+waiting.height)));
             CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
         }
-        if(banner.width>0&&banner.height>0){
-            HRGN rect=CreateRoundRectRgn(static_cast<int>(std::floor(banner.x)),static_cast<int>(std::floor(banner.y)),
-                static_cast<int>(std::ceil(banner.x+banner.width)),static_cast<int>(std::ceil(banner.y+banner.height)),static_cast<int>(24*d),static_cast<int>(24*d));
-            CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
-        }
-        // Clip the transparent HWND to fading controls plus the persistent
-        // private code banner. The banner never depends on pointer activity.
+        // Codes belong to the same fading/held top strip as the window buttons.
         // Reapplying identical HWND regions generates native hit-test/pointer
         // churn. Update only on real geometry/visibility changes.
         Clip(region);
@@ -201,16 +242,72 @@ struct PresentationControlsHost::Impl {
         RECT r{};GetClientRect(window,&r);
         MoveWindow(video,0,0,r.right,r.bottom,TRUE);MoveWindow(overlay,0,0,r.right,r.bottom,TRUE);
         if(controller){controller->put_Bounds(r);controller->NotifyParentWindowPositionChanged();}
-        SetWindowPos(overlay,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);Refresh();
+        SetWindowPos(overlay,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        if(dragSurface){
+            const unsigned dpi=GetDpiForWindow(window);
+            const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
+            SetWindowPos(dragSurface,HWND_TOP,edge,edge,std::max(0L,r.right-static_cast<LONG>(112*dpi/96)-edge),
+                std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
+        }
+        Refresh();
     }
-    void Reveal(HWND source,int x,int y){
+    void Reveal(HWND source,int x,int y,bool motion=false){
         if(interactionClosed)return;
         POINT p{x,y};MapWindowPoints(source,window,&p,1);
-        chromeUntil=GetTickCount64()+3000;
+        if(motion){POINT screen=p;ClientToScreen(window,&screen);
+            if(screen.x==lastPointer.x&&screen.y==lastPointer.y)return;lastPointer=screen;}
+        chromeUntil=GetTickCount64()+chromeIdleMs;
         model.RevealAt(p.x,p.y,GetTickCount64());Refresh();
     }
-    void Fullscreen(){
+    void CancelCaptionDrag(){
+        captionActive=false;captionPointer=0;captionPrepared=false;
+        if(dragSurface&&GetCapture()==dragSurface)ReleaseCapture();
+    }
+    void BeginCaptionDrag(POINT point,UINT32 pointer=0){
+        if(interactionClosed||!IsWindowVisible(window)||IsIconic(window))return;
+        CancelCaptionDrag();captionOrigin=point;GetWindowRect(window,&captionBounds);
+        captionActive=true;captionPointer=pointer;
+        if(!pointer)SetCapture(dragSurface);
+        chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();
+    }
+    void ContinueCaptionDrag(POINT point){
+        if(!captionActive)return;
+        if(interactionClosed||!IsWindowVisible(window)||IsIconic(window)){CancelCaptionDrag();return;}
+        if(point.x==captionOrigin.x&&point.y==captionOrigin.y)return;
+        // A stationary tap must not restore a fullscreen/maximized window.
+        // Restore on the first movement, with no hold or distance threshold.
+        if(!captionPrepared){RestoreCaptionBounds(captionOrigin);GetWindowRect(window,&captionBounds);captionPrepared=true;}
+        MoveCaption(point);Refresh();
+    }
+    void MoveCaption(POINT point){
+        RECT current{};GetWindowRect(window,&current);
+        const int x=captionBounds.left+point.x-captionOrigin.x;
+        const int y=captionBounds.top+point.y-captionOrigin.y;
+        if(current.left!=x||current.top!=y){
+            SetWindowPos(window,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+            chromeUntil=GetTickCount64()+chromeIdleMs;
+        }
+    }
+    void RestoreCaptionBounds(POINT point){
         if(interactionClosed)return;
+        // The custom fullscreen style has no system caption to restore for us.
+        // Restore explicitly, preserving the pointer's title-strip anchor.
+        // Mouse and touch then share the same physical-pixel movement path.
+        if(fullscreen||IsZoomed(window)){
+            RECT before{};GetWindowRect(window,&before);
+            const auto width=std::max(1L,before.right-before.left);
+            const double anchor=std::clamp((point.x-before.left)/static_cast<double>(width),0.0,1.0);
+            const LONG offset=std::clamp(point.y-before.top,0L,static_cast<LONG>(PairingStripHeightDip*GetDpiForWindow(window)/96));
+            if(fullscreen)Fullscreen(false);
+            if(IsZoomed(window))ShowWindow(window,SW_RESTORE);
+            RECT normal{};GetWindowRect(window,&normal);
+            SetWindowPos(window,nullptr,point.x-static_cast<int>((normal.right-normal.left)*anchor),point.y-offset,
+                0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+    }
+    void Fullscreen(bool cancelDrag=true){
+        if(interactionClosed)return;
+        if(cancelDrag)CancelCaptionDrag();
         HWND hwnd=window;fullscreen=!fullscreen;
         if(fullscreen){
             restoredMaximized=IsZoomed(hwnd)!=FALSE;
@@ -241,6 +338,14 @@ struct PresentationControlsHost::Impl {
         }
         if(m==WM_ENDSESSION&&main&&w){self->Exit();return 0;}
         if(m==WM_NCCALCSIZE&&main&&w)return 0;
+        // WM_NCCALCSIZE alone does not turn off DWM/classic frame painting.
+        // The entire window is product-owned client content, including its bar.
+        if(m==WM_NCPAINT&&main)return 0;
+        if(m==WM_NCACTIVATE&&main)return TRUE;
+        if(m==WM_DWMCOMPOSITIONCHANGED&&main){
+            const DWMNCRENDERINGPOLICY policy=DWMNCRP_DISABLED;
+            DwmSetWindowAttribute(hwnd,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));return 0;
+        }
         if(m==WM_GETMINMAXINFO&&main){
             auto* info=reinterpret_cast<MINMAXINFO*>(l);MONITORINFO monitor{sizeof(monitor)};
             if(GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor)){
@@ -250,12 +355,41 @@ struct PresentationControlsHost::Impl {
             }
             const unsigned dpi=GetDpiForWindow(hwnd);info->ptMinTrackSize={static_cast<LONG>(320*dpi/96),static_cast<LONG>(240*dpi/96)};return 0;
         }
+        if(hwnd==self->dragSurface){
+            // This UI-thread child owns input even while the WebView is clipped
+            // away or a GStreamer child owns the video area. Alpha is 1/255:
+            // zero alpha would also remove this window from native hit testing.
+            if(m==WM_LBUTTONDOWN||m==WM_LBUTTONDBLCLK){POINT p{};GetCursorPos(&p);self->BeginCaptionDrag(p);return 0;}
+            if(m==WM_MOUSEMOVE){
+                POINT p{};GetCursorPos(&p);
+                if(self->captionActive&&!self->captionPointer){
+                    if(GetAsyncKeyState(VK_LBUTTON)&0x8000)self->ContinueCaptionDrag(p);else self->CancelCaptionDrag();
+                }else self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),true);
+                return 0;
+            }
+            if(m==WM_LBUTTONUP){if(!self->captionPointer)self->CancelCaptionDrag();return 0;}
+            if(m==WM_CANCELMODE){self->CancelCaptionDrag();return 0;}
+            if(m==WM_CAPTURECHANGED){if(!self->captionPointer)self->CancelCaptionDrag();return 0;}
+            if(m==WM_POINTERDOWN||m==WM_POINTERUPDATE||m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){
+                const UINT32 id=GET_POINTERID_WPARAM(w);POINTER_INFO info{};
+                if(m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){if(self->captionActive&&self->captionPointer==id)self->CancelCaptionDrag();return 0;}
+                if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
+                if(m==WM_POINTERDOWN){
+                    if(info.pointerFlags&POINTER_FLAG_PRIMARY)self->BeginCaptionDrag(info.ptPixelLocation,id);
+                }else if(self->captionActive&&self->captionPointer==id){
+                    if((info.pointerFlags&POINTER_FLAG_INCONTACT)&&!(info.pointerFlags&POINTER_FLAG_CANCELED))self->ContinueCaptionDrag(info.ptPixelLocation);
+                    else self->CancelCaptionDrag();
+                }
+                return 0;
+            }
+        }
         if(m==WM_NCHITTEST&&!self->fullscreen&&!IsZoomed(self->window)){
             POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(self->window,&p);RECT r{};GetClientRect(self->window,&r);
             const int edge=static_cast<int>(6*GetDpiForWindow(self->window)/96);const bool left=p.x<edge,right=p.x>=r.right-edge,top=p.y<edge,bottom=p.y>=r.bottom-edge;
             if(left||right||top||bottom){if(!main)return HTTRANSPARENT;return top?(left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP):bottom?(left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM):left?HTLEFT:HTRIGHT;}
         }
-        if(m==WM_ACTIVATE&&main&&LOWORD(w)==WA_INACTIVE){self->chromeHeld=false;self->chromeUntil=0;self->Refresh();}
+        if(m==WM_ACTIVATE&&main&&LOWORD(w)==WA_INACTIVE){self->CancelCaptionDrag();self->chromeHeld=false;self->chromeUntil=0;self->Refresh();}
+        if(main&&(m==WM_ENTERSIZEMOVE||m==WM_MOVING||m==WM_EXITSIZEMOVE))self->chromeUntil=GetTickCount64()+chromeIdleMs;
         if(m==WM_PARENTNOTIFY&&main&&(LOWORD(w)==WM_LBUTTONDOWN||LOWORD(w)==WM_POINTERDOWN)){
             self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l));return 0;
         }
@@ -269,10 +403,13 @@ struct PresentationControlsHost::Impl {
         if(m==WM_LBUTTONDBLCLK&&hwnd==self->video.load()){self->Fullscreen();return 0;}
         if(m==WM_POINTERDOWN){
             POINTER_INPUT_TYPE type{};if(GetPointerType(GET_POINTERID_WPARAM(w),&type)&&(type==PT_TOUCH||type==PT_PEN)){
-                POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(hwnd,&p);self->Reveal(hwnd,p.x,p.y);return 0;
+                POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(hwnd,&p);
+                self->Reveal(hwnd,p.x,p.y);return 0;
             }
         }
-        if(m==WM_LBUTTONDOWN||m==WM_MOUSEMOVE){self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l));if(m==WM_LBUTTONDOWN)return 0;}
+        if(m==WM_LBUTTONDOWN||m==WM_MOUSEMOVE){
+            self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),m==WM_MOUSEMOVE);if(m==WM_LBUTTONDOWN)return 0;
+        }
         if(m==WM_TIMER||m==updateMessage){self->Refresh();return 0;}
         if(m==ackMessage){
             if(self->interactionClosed)return 0;
@@ -299,11 +436,14 @@ struct PresentationControlsHost::Impl {
         }
         if(j.value("type",nlohmann::json{})=="reveal"&&j.contains("x")&&j.contains("y")&&j["x"].is_number()&&j["y"].is_number()){
             const double dpi=GetDpiForWindow(window)/96.0;
-            chromeUntil=GetTickCount64()+3000;model.RevealAt(j["x"].get<double>()*dpi,j["y"].get<double>()*dpi,GetTickCount64());Refresh();return S_OK;
+            const double x=j["x"].get<double>()*dpi,y=j["y"].get<double>()*dpi;
+            if(std::isfinite(x)&&std::isfinite(y)&&std::abs(x)<INT_MAX&&std::abs(y)<INT_MAX)
+                Reveal(window,static_cast<int>(x),static_cast<int>(y),j.value("motion",nlohmann::json{})==true);
+            return S_OK;
         }
         if(j.value("type",nlohmann::json{})=="window-hold" && j.contains("held") && j["held"].is_boolean()){
             const bool held=j["held"].get<bool>();
-            if(held || chromeHeld){chromeHeld=held;chromeUntil=GetTickCount64()+3000;Refresh();}return S_OK;
+            chromeHeld=held;if(held)chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();return S_OK;
         }
         if(auto action=ParsePresentationWindowAction(bytes)){WindowAction(*action);return S_OK;}
         if(j.value("type",nlohmann::json{})=="hold"&&j.contains("held")&&j["held"].is_boolean()){
@@ -326,14 +466,22 @@ struct PresentationControlsHost::Impl {
         WNDCLASSW wc{};wc.lpfnWndProc=Procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"NearCastUnifiedPresentationHost";
         wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));wc.style=CS_DBLCLKS;
         RegisterClassW(&wc);
+        WNDCLASSW dragClass=wc;dragClass.lpszClassName=L"NearCastPresentationDragSurface";
+        RegisterClassW(&dragClass);
         HWND main=CreateWindowExW(0,wc.lpszClassName,L"NearCast Unified Presentation",(WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
             CW_USEDEFAULT,CW_USEDEFAULT,1296,759,nullptr,nullptr,wc.hInstance,this);window=main;
         video=CreateWindowExW(0,wc.lpszClassName,L"NearCast native video",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
         overlay=CreateWindowExW(0,wc.lpszClassName,L"NearCast presentation controls",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
-        if(!main||!video.load()||!overlay){Fail("Presentation window creation failed");if(main)DestroyWindow(main);CoUninitialize();return;}
+        dragSurface=CreateWindowExW(WS_EX_LAYERED,dragClass.lpszClassName,L"",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,
+            0,0,0,0,main,nullptr,wc.hInstance,this);
+        const bool inputReady=dragSurface&&SetLayeredWindowAttributes(dragSurface,0,1,LWA_ALPHA);
+        if(!main||!video.load()||!overlay||!inputReady){const auto reason="Presentation window creation failed: "+std::to_string(GetLastError());Fail(reason.c_str());if(main)DestroyWindow(main);CoUninitialize();return;}
         // CreateWindow adds WS_CAPTION to a non-popup overlapped window even
         // when omitted from the requested style. Remove that actual style too.
         SetWindowLongPtrW(main,GWL_STYLE,GetWindowLongPtrW(main,GWL_STYLE)&~WS_CAPTION);
+        SetWindowLongPtrW(main,GWL_EXSTYLE,GetWindowLongPtrW(main,GWL_EXSTYLE)&~WS_EX_WINDOWEDGE);
+        const DWMNCRENDERINGPOLICY policy=DWMNCRP_DISABLED;
+        DwmSetWindowAttribute(main,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));
         SetWindowPos(main,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
         SetWindowRgn(overlay,CreateRectRgn(0,0,0,0),TRUE);
         wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::wstring path(exe);path.resize(path.find_last_of(L"\\/")+1);path+=L"WebView2Loader.dll";
@@ -399,9 +547,10 @@ struct PresentationControlsHost::Impl {
         Resize();
         if(!interactionClosed)SetTimer(main,1,50,nullptr);
         MSG m{};while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
+        passwordToast.Stop();
         if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
         if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
-        if(loader)FreeLibrary(loader);loader=nullptr;window=nullptr;video=nullptr;overlay=nullptr;CoUninitialize();
+        if(loader)FreeLibrary(loader);loader=nullptr;window=nullptr;video=nullptr;overlay=nullptr;dragSurface=nullptr;CoUninitialize();
     }
 };
 PresentationControlsHost::PresentationControlsHost():impl_(std::make_unique<Impl>()){}
@@ -421,6 +570,7 @@ void PresentationControlsHost::BeginShutdown(){
 void PresentationControlsHost::Stop(){BeginShutdown();if(impl_->window)PostMessageW(impl_->window,stopMessage,0,0);if(impl_->thread.joinable())impl_->thread.join();}
 std::uintptr_t PresentationControlsHost::VideoWindowHandle()const{return reinterpret_cast<std::uintptr_t>(impl_->video.load());}
 bool PresentationControlsHost::CloseRequested()const{return impl_->closeRequested;}
+bool PresentationControlsHost::ControlsVisible()const{return !impl_->interactionClosed&&impl_->chromeShown;}
 PresentationWindowState PresentationControlsHost::WindowState()const{
     const HWND hwnd=impl_->window.load();const bool exists=hwnd && IsWindow(hwnd);
     return {exists,exists&&IsWindowVisible(hwnd)&&!IsIconic(hwnd),exists&&IsIconic(hwnd),exists&&IsZoomed(hwnd),exists&&impl_->fullscreen.load()};

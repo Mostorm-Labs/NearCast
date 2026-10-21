@@ -5,24 +5,35 @@
 #include <cmath>
 
 namespace nearcast::ui {
+std::vector<PairingCodeEntry> AirPlayPasswordEntries(const std::vector<PairingCodeEntry>& input){
+    std::vector<PairingCodeEntry> result;
+    for(const auto& entry:input){
+        if(result.size()==52)break;
+        if(entry.code.size()==4&&std::all_of(entry.code.begin(),entry.code.end(),[](char c){return c>='0'&&c<='9';}))
+            result.push_back({"AirPlay",entry.code,{}});
+    }
+    return result;
+}
+std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame& frame){
+    auto passwords=AirPlayPasswordEntries(frame.airplayPasswords);
+    return passwords.empty()?frame.pairing:passwords;
+}
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi){
     if(!count||!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
-    count=std::min<std::size_t>(count,53);
-    const double d=std::max(1U,dpi)/96.0,w=std::min(720*d,width-24*d);
-    if(w<=24*d||height<=80*d)return {};
-    const auto columns=std::min(count,static_cast<std::size_t>(std::max(1.0,std::floor((w-24*d+8*d)/(210*d+8*d)))));
-    const auto rows=(count+columns-1)/columns;
-    return {(width-w)/2,68*d,w,std::min(16*d+rows*52*d+(rows-1)*8*d,height-80*d)};
+    const double d=std::max(1U,dpi)/96.0,w=width-232*d;
+    if(w<=0||height<PairingStripHeightDip*d)return {};
+    // Symmetric gutters keep the code centered in the whole client area,
+    // independently of the two window buttons on the right.
+    return {116*d,6*d,w,44*d};
 }
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
-    return {0,0,width,std::min(height,56*std::max(1U,dpi)/96.0)};
+    return {0,0,width,std::min(height,PairingStripHeightDip*std::max(1U,dpi)/96.0)};
 }
-ControlRect WebCastWaitingRect(bool hasMedia,std::size_t pairingCount,double width,double height,unsigned dpi){
+ControlRect WebCastWaitingRect(bool hasMedia,std::size_t,double width,double height,unsigned dpi){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
     const double d=std::max(1U,dpi)/96.0,margin=16*d;
-    const auto banner=PairingBannerRect(pairingCount,width,height,dpi);
-    const double top=std::max(68*d,banner.y+banner.height+12*d);
+    const double top=68*d;
     const double available=height-top-margin;
     if(width<=2*margin||available<=24*d)return {};
     const double w=hasMedia?std::min(420*d,width-2*margin):width-2*margin;
@@ -36,6 +47,7 @@ std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std:
     const auto action=j.value("action",nlohmann::json{});
     if(action=="minimize")return PresentationWindowAction::Minimize;
     if(action=="toggle-maximize")return PresentationWindowAction::ToggleMaximize;
+    if(action=="toggle-fullscreen")return PresentationWindowAction::ToggleFullscreen;
     if(action=="close")return PresentationWindowAction::Hide;
     if(action=="drag")return PresentationWindowAction::Drag;
     return {};
@@ -84,7 +96,7 @@ void PresentationControls::Update(const ControlsFrame& frame,double width,double
         row.toolbar={row.area.x+row.area.width-68*d,row.area.y+(row.area.height-104*d)/2,56*d,104*d};
         const auto old=std::find_if(previous.begin(),previous.end(),[&](const auto& p){return p.region.target==r.target;});
         if(old!=previous.end()){row.until=old->until;row.held=old->held;}
-        row.visible=row.held||now<row.until;rows_.push_back(row);
+        row.visible=now<row.until;rows_.push_back(row);
     }
 }
 bool PresentationControls::RevealAt(double x,double y,std::uint64_t now) {
@@ -92,10 +104,10 @@ bool PresentationControls::RevealAt(double x,double y,std::uint64_t now) {
     return false;
 }
 bool PresentationControls::Hold(const nearcast::presentation::PresentationControlTarget& target,bool held,std::uint64_t now) {
-    for(auto& r:rows_)if(r.region.target==target){r.held=held;r.until=now+3000;return true;}
+    for(auto& r:rows_)if(r.region.target==target){r.held=held;if(held)r.until=now+3000;return true;}
     return false;
 }
 std::vector<ControlsRow> PresentationControls::Rows(std::uint64_t now) const {
-    auto result=rows_;for(auto& r:result)r.visible=r.held||now<r.until;return result;
+    auto result=rows_;for(auto& r:result)r.visible=now<r.until;return result;
 }
 }

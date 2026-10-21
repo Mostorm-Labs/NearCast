@@ -14,6 +14,8 @@ struct ControlsRegion {
 };
 // Private display payload. Never include these fields in ordinary diagnostics.
 struct PairingCodeEntry { std::string label,code,status; };
+inline constexpr int PairingStripHeightDip=56;
+std::vector<PairingCodeEntry> AirPlayPasswordEntries(const std::vector<PairingCodeEntry>&);
 struct ControlsFrame {
     double canvasWidth=1280,canvasHeight=720;
     std::vector<ControlsRegion> regions;
@@ -24,11 +26,15 @@ struct ControlsFrame {
     // Exact WebCast peer/generation identities, never credentials. These are
     // waiting UI activity, not media slots or admitted/presented sessions.
     std::vector<std::string> waitingShares;
+    // Private AirPlay challenges only. A hidden/minimized presentation may show
+    // these in a separate non-activating prompt; never include WebCast codes.
+    std::vector<PairingCodeEntry> airplayPasswords;
 };
+std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&);
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
 ControlRect WebCastWaitingRect(bool hasMedia,std::size_t pairingCount,double width,double height,unsigned dpi);
-enum class PresentationWindowAction { Minimize, ToggleMaximize, Hide, Drag };
+enum class PresentationWindowAction { Minimize, ToggleMaximize, ToggleFullscreen, Hide, Drag };
 std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& message);
 struct ControlsRow {
     ControlsRegion region;

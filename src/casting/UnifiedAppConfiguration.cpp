@@ -5,6 +5,7 @@
 #include <sddl.h>
 #include <aclapi.h>
 #include <array>
+#include <algorithm>
 #include <stdexcept>
 
 namespace nearcast::casting {
@@ -45,19 +46,32 @@ bool SelectUnifiedProfile(const AppOptions& options) {
     const auto observed=control::OpenPresentationSettingsStore(AppPresentationSettingsPath(options))->Read();
     return (observed.state=="loaded" || observed.state=="saved") && observed.overrides.value("profileHint",std::string("legacy"))=="unified";
 }
-UnifiedCastHostOptions MakeUnifiedAppOptions(const AppOptions& options) {
+UnifiedCastHostOptions MakeUnifiedAppOptions(const AppOptions& options,int showCommand) {
     if(options.legacyCaptureOptionsExplicit)throw std::invalid_argument("legacy capture options are unsupported by Unified; use presentation startup options");
-    if(options.controlBindAddress!=L"127.0.0.1" && options.controlBindAddress!=L"localhost" && options.controlBindAddress!=L"::1")
-        throw std::invalid_argument("Unified control requires a loopback bind");
     if(options.sourceMode!=AppSourceMode::All)throw std::invalid_argument("Unified profile uses --protocols, not --source");
     if(options.airplay.authMode==AirPlayAuthMode::Pin || options.airplay.authMode==AirPlayAuthMode::FixedPassword)
         throw std::invalid_argument("Unified profile supports none or per-connection random password authentication");
     UnifiedCastHostOptions result;result.settingsPath=AppPresentationSettingsPath(options);
+    // Host::Start always creates a hidden window. WinMain SW_HIDE controls
+    // initial visibility only; it must not disable later admissions/auth UI.
+    // Engineering callers can still explicitly set HostOptions::visible=false.
+    (void)showCommand;result.visible=true;
+    wchar_t handoff[2]{};
+    if(GetEnvironmentVariableW(L"NEARCAST_STARTUP_WEBCAST_CODE_STDOUT",handoff,2)==1&&handoff[0]==L'1'){
+        const HANDLE output=GetStdHandle(STD_OUTPUT_HANDLE);const auto type=GetFileType(output);
+        if(type==FILE_TYPE_PIPE||type==FILE_TYPE_DISK)result.initialWebCastCode=[output](const std::string& code){
+            // Explicit local operator handoff only. No AirPlay secret and no
+            // log API / durable product telemetry / remote method involved.
+            if(code.size()>64||code.empty()||!std::all_of(code.begin(),code.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');}))return;
+            const auto line="NEARCAST_INITIAL_WEBCAST_CODE="+code+"\n";DWORD written=0;WriteFile(output,line.data(),static_cast<DWORD>(line.size()),&written,nullptr);
+        };
+    }
     result.startupOverrides=control::ControlJson::parse(options.presentationStartupOverrides);
     if(!result.startupOverrides.is_object())throw std::invalid_argument("invalid presentation startup overrides");
     // Selecting the Unified implementation is itself the active profile fact.
     result.startupOverrides["profileHint"]="unified";
     result.installationEndpoint=options.installationIdentity.sourceEndpointId;result.controlPort=static_cast<std::uint16_t>(options.controlPort);
+    result.controlBindAddress=Utf8(options.controlBindAddress);
     result.airplay.name=Utf8(options.airplay.name);if(result.airplay.name.empty())result.airplay.name="NearCast";
     result.airplay.randomPassword=options.airplay.authMode==AirPlayAuthMode::RandomPassword;
     result.airplay.advertise=true;

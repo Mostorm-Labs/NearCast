@@ -162,6 +162,13 @@ struct UnifiedCastHost::Impl {
         return bindings;
     }
     void UpdateUi() {
+        if(web&&options.initialWebCastCode){
+            const auto code=web->PrivatePairCode();
+            if(web->Snapshot().nativePeers){options.initialWebCastCode={};}
+            else if(!code.empty()){
+                auto deliver=std::move(options.initialWebCastCode);options.initialWebCastCode={};deliver(code);
+            }
+        }
         if(!ui)return;
         for(const auto& command:ui->TakeCommands()) {
             if(uiOperations.count(command.requestId))continue;
@@ -196,17 +203,14 @@ struct UnifiedCastHost::Impl {
         if(Enabled("airplay")) {
             if(options.airplay.randomPassword) {
                 {std::lock_guard<std::mutex> lock(observer.mutex);for(const auto& value:observer.challenges)if(value.challengeId){
-                    frame.pairing.push_back({"AirPlay #"+std::to_string(value.candidateId),value.code.data(),""});
+                    frame.airplayPasswords.push_back({"AirPlay",value.code.data(),""});
                     frame.incomingRequests.push_back(std::to_string(value.candidateId)+":"+std::to_string(value.challengeId));
                 }}
-                if(frame.pairing.empty())frame.pairing.push_back({"AirPlay","",u8"连接时显示本次新密码"});
-            } else frame.pairing.push_back({"AirPlay","",u8"无密码"});
+            }
         }
         if(web){
             const auto state=web->Snapshot();const auto code=web->PrivatePairCode();
-            frame.pairing.push_back({state.localReady&&!state.cloudReady?u8"WebCast · 本地":"WebCast",code,code.empty()?u8"连接中，暂无有效投屏码":""});
-            if(state.cloudReady&&state.localReady)frame.pairing.push_back({u8"WebCast · 本地",web->PrivateLocalPairCode(),""});
-            for(const auto& url:web->PrivateLocalSenderUrls())frame.pairing.push_back({u8"本地投屏地址 · 首次需确认本机证书","",url});
+            frame.pairing.push_back({state.localReady&&!state.cloudReady?"WebCast (Local)":"WebCast",code,code.empty()?"Connecting...":""});
             for(const auto& peer:web->WaitingForSharePeers())
                 frame.waitingShares.push_back(Json::array({peer.id,std::to_string(peer.generation)}).dump());
         }
@@ -291,7 +295,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         config.settingsCapability["supportsPersistence"]=static_cast<bool>(s.store);
         s.control=std::make_unique<control::UnifiedControlService>(std::move(config),std::move(callbacks));
         s.uiClient=control::NewControlUuid();s.control->Poll();
-        if(FAILED(s.endpoint.Start(s.options.controlPort,"127.0.0.1",s.Bindings())))throw std::runtime_error("control endpoint startup failed");
+        if(FAILED(s.endpoint.Start(s.options.controlPort,s.options.controlBindAddress,s.Bindings())))throw std::runtime_error("control endpoint startup failed");
         s.started=true;return true;
     } catch(const std::exception& e) {if(error.empty())error=e.what();Stop();return false;}
 }

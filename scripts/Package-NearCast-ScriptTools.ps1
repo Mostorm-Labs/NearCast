@@ -520,9 +520,10 @@ with explicit persistence. Press Send for mutations and Query for their original
 asynchronous result. Capacity/protocol/profile settings are next-start changes;
 the debugger never restarts the receiver or replays writes on reconnect.
 
-Unified control is loopback-only. For legacy LAN debugging, select `-legacy` and use
-`--control-bind lan` or `--control-bind 0.0.0.0 --control-port 7020`, and
-connect to the LAN URL printed by NearCast logs.
+Control defaults to loopback in both profiles. To control Unified from another
+computer, add `-lan` to Run-NearCast.bat, or pass `--control-lan` / explicit
+`--control-bind 0.0.0.0 --control-port 7020` to nearcast.exe. Connect the debugger
+to the receiver's actual LAN IP, never 0.0.0.0 or the other computer's localhost.
 
 Current ControlPlane LAN mode is unauthenticated. Use it only on trusted
 networks.

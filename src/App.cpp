@@ -1717,8 +1717,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 #if defined(NEARCAST_WITH_UNIFIED_HOST)
     try {
         if(nearcast::casting::SelectUnifiedProfile(options)) {
-            auto unified=nearcast::casting::MakeUnifiedAppOptions(options);
-            unified.visible=showCommand!=SW_HIDE;
+            auto unified=nearcast::casting::MakeUnifiedAppOptions(options,showCommand);
             unifiedHost_=std::make_unique<nearcast::casting::UnifiedCastHost>();
             std::string error;
             if(!unifiedHost_->Start(std::move(unified),error)) {

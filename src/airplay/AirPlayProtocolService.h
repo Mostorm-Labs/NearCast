@@ -11,6 +11,7 @@ namespace nearcast::airplay {
 struct ProtocolPasswordChallenge {
     uint64_t candidateId{}, challengeId{}; // Authentication attempt/challenge, may span TCPs; NOT a media session.
     std::array<char, 5> code{}; // Four decimal digits + NUL; secret, local display only.
+    enum class Kind { SessionPassword, PairingPin } kind = Kind::SessionPassword;
 };
 struct ProtocolSession {
     uint64_t id{};             // Service-minted, never a socket/IP/claimed device ID.

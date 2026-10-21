@@ -463,9 +463,6 @@ struct ControlPlane::Impl {
         if (requestedAddress.empty()) {
             requestedAddress = "127.0.0.1";
         }
-        if(nextServices.unifiedControl && requestedAddress!="127.0.0.1" && requestedAddress!="::1" && requestedAddress!="localhost")
-            return E_INVALIDARG;
-
         bindAddress = std::move(requestedAddress);
         services = std::move(nextServices);
         auto nextEndpoint = std::make_shared<axent::AxtpControlEndpoint>();

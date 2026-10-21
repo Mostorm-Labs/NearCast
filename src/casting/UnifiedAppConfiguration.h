@@ -6,5 +6,5 @@ namespace nearcast::casting {
 // lease. No device/media/service lifecycle changes occur during selection.
 std::filesystem::path AppPresentationSettingsPath(const AppOptions&);
 bool SelectUnifiedProfile(const AppOptions&);
-UnifiedCastHostOptions MakeUnifiedAppOptions(const AppOptions&);
+UnifiedCastHostOptions MakeUnifiedAppOptions(const AppOptions&,int showCommand=SW_SHOWNORMAL);
 } // namespace nearcast::casting

@@ -28,11 +28,12 @@ ControlPlane 兼容基线是 `v0.1.65` tag 和已安装 v0.1.65 的运行态行�
 ws://127.0.0.1:7020/
 ```
 
-ControlPlane 默认只监听本机回环地址。远端调试时可以显式启动 LAN 监听：
+ControlPlane 在 Legacy 和 Unified 中均默认只监听本机回环地址。远端控制 Unified 时可以显式启动 LAN 监听：
 
 ```powershell
-.\nearcast.exe --control-lan
-.\nearcast.exe --control-bind 0.0.0.0 --control-port 7020
+.\nearcast.exe --profile unified --control-lan
+.\nearcast.exe --profile unified --control-bind 0.0.0.0 --control-port 7020
+.\Run-NearCast.bat -r -lan -protocols "hid,airplay,webcast" --airplay-password
 ```
 
 远端机器连接时使用接收端真实局域网地址，例如 `ws://192.168.1.20:7020/`。`--control-bind local|localhost|loopback` 会归一化为 `127.0.0.1`，`--control-bind lan|any|all` 会归一化为 `0.0.0.0`。端口占用时 NearCast 记录错误，但 HID/AirPlay 接收能力继续运行。当前未实现鉴权，LAN 调试需要可信网络，并可能需要 Windows 防火墙放行 nearcast 或 TCP 7020。

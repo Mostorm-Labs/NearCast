@@ -16,10 +16,13 @@ class PresentationControlsHost {
 public:
     PresentationControlsHost();
     ~PresentationControlsHost();
-    // Creates hidden windows. Incoming media/authentication may show them when
-    // allowDisplay is true. Explicit control-plane raise remains available.
+    // Creates hidden windows. Media/pre-share activity may show the presentation;
+    // auth alone uses a separate AirPlay-only prompt when allowDisplay is true.
+    // Explicit control-plane raise remains available.
     bool Start(bool allowDisplay=true);
     PresentationWindowState WindowState() const;
+    // Visual strip state is separate from its transparent drag input region.
+    bool ControlsVisible() const;
     bool RaiseWindow();
     // One-way, synchronous interaction seal before blocking owner teardown.
     // Hides controls/output and discards queued actions, but keeps the borrowed

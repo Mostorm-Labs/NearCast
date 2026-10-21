@@ -17,8 +17,8 @@ namespace {
 struct Rpc {
     casting::UnifiedCastHost& host;ix::WebSocket socket;std::mutex mutex;std::deque<Json> messages;
     std::string sid;unsigned next=0;
-    explicit Rpc(casting::UnifiedCastHost& h):host(h) {
-        socket.setUrl("ws://127.0.0.1:"+std::to_string(host.ControlPort())+"/");socket.disableAutomaticReconnection();
+    explicit Rpc(casting::UnifiedCastHost& h,const std::string& address="127.0.0.1"):host(h) {
+        socket.setUrl("ws://"+address+":"+std::to_string(host.ControlPort())+"/");socket.disableAutomaticReconnection();
         socket.setOnMessageCallback([this](const ix::WebSocketMessagePtr& m){if(m->type==ix::WebSocketMessageType::Message){std::lock_guard<std::mutex> lock(mutex);messages.push_back(Json::parse(m->str));}});
         Identify();
     }
@@ -123,11 +123,109 @@ void CheckWindowControl(const std::filesystem::path& data){
     require(rpc.Call("cast.setWindowState",{{"alwaysOnTop",true},{"fullscreen",true}})["status"]["code"]==3,"unsupported window mutations are not silently acknowledged");
     require(rpc.Snapshot()["sessions"].empty(),"raise never invents a media session");host.Stop();
 }
+void CheckPasswordPrompt(const std::filesystem::path& data){
+    struct PasswordObserver final:airplay::ProtocolObserver {
+        std::mutex mutex;airplay::ProtocolPasswordChallenge current{};
+        bool admit(const airplay::ProtocolSession&)noexcept override{return true;}
+        void passwordRequired(const airplay::ProtocolPasswordChallenge& value)noexcept override{std::lock_guard<std::mutex> lock(mutex);current=value;}
+        void passwordDismissed(std::uint64_t candidate,std::uint64_t challenge)noexcept override{std::lock_guard<std::mutex> lock(mutex);if(current.candidateId==candidate&&current.challengeId==challenge)current={};}
+        auto Capture(){std::lock_guard<std::mutex> lock(mutex);return current;}
+    } observer;
+    casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+    options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"auth-settings.json";
+    options.startupOverrides={{"enabledProtocols",Json::array({"airplay"})}};
+    options.airplay.advertise=false;options.airplay.port=0;options.airplay.randomPassword=true;
+    options.airplay.passwordAttemptTimeoutSeconds=5;options.diagnostics=&observer;
+    std::string error;require(host.Start(std::move(options),error),"isolated real AirPlay password/UI host starts");
+    std::cout<<"password fixture: host ready\n";
+    const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
+    const DWORD thread=GetWindowThreadProcessId(parent,nullptr);
+    const auto promptVisible=[&]{
+        HWND candidate=nullptr;
+        while((candidate=FindWindowExW(nullptr,candidate,L"NearCastAirPlayPasswordToast",nullptr)))
+            if(GetWindowThreadProcessId(candidate,nullptr)==thread&&IsWindowVisible(candidate))return true;
+        return false;
+    };
+    const auto wait=[&](auto predicate,const char* why){
+        const auto end=std::chrono::steady_clock::now()+10s;
+        while(std::chrono::steady_clock::now()<end){require(host.Poll(),"password/UI host remains active");if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);
+    };
+    airplay_test::TimingPeer timing(28000);
+    for(const std::string mode:{"hidden","visible","minimized"}){
+        std::cout<<"password fixture: begin "<<mode<<'\n';
+        if(mode=="hidden")SendMessageW(parent,WM_CLOSE,0,0);
+        else {require(host.Controls()->RaiseWindow(),"prepare independently visible auth host");if(mode=="minimized")SendMessageW(parent,WM_SYSCOMMAND,SC_MINIMIZE,0);}
+        airplay_test::Client sender(host.AirPlayService()->port());sender.timingPort=timing.port;
+        const auto identity="popup-fixture-"+mode;sender.verify(false,identity.c_str());sender.fairplay();
+        const auto challenge=sender.setup("popup-fixture");require(challenge.status==401,"real RTSP request raises password challenge");
+        std::cout<<"password fixture: challenge delivered\n";
+        if(mode=="visible"){
+            const HWND overlay=GetWindow(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()),GW_HWNDPREV);
+            wait([&]{const HRGN r=CreateRectRgn(0,0,0,0);const bool hit=GetWindowRgn(overlay,r)!=0&&PtInRegion(r,20,20);DeleteObject(r);return hit&&!promptVisible();},"visible main window automatically reveals its authentication strip without duplicate popup");
+        }else wait(promptVisible,"hidden/minimized main window automatically shows the private AirPlay prompt");
+        std::cout<<"password fixture: auth surface available\n";
+        if(mode=="hidden")require(!host.Controls()->WindowState().visible,"authentication cannot open a hidden presentation");
+        if(mode=="minimized")require(host.Controls()->WindowState().minimized,"authentication cannot undo minimization");
+        const auto password=observer.Capture();require(password.challengeId!=0,"private protocol owner delivered a current challenge");
+        const auto authenticated=sender.setup("popup-fixture",airplay_test::Client::digest(airplay_test::Client::nonce(challenge),password.code.data()));
+        require(authenticated.status==200,"the displayed private challenge remains valid in the real protocol owner");
+        std::cout<<"password fixture: authenticated\n";
+        wait([&]{return !promptVisible();},"successful real authentication withdraws the popup");
+        std::cout<<"password fixture: prompt consumed\n";
+        require(sender.request("TEARDOWN","/stream").status==200,"fixture ends its own authenticated session");
+        std::cout<<"password fixture: RTSP teardown acknowledged\n";
+        wait([&]{return host.AirPlayService()->snapshots().empty();},"fixture teardown drains its exact presentation");
+        std::cout<<"password fixture: presentation retired\n";
+    }
+    airplay_test::Client expired(host.AirPlayService()->port());expired.timingPort=timing.port;
+    expired.verify(false,"popup-expiry-fixture");expired.fairplay();require(expired.setup("popup-expiry-fixture").status==401,"real expiring auth request");
+    wait(promptVisible,"expiry fixture prompt appears");
+    wait([&]{return !promptVisible()&&!observer.Capture().challengeId;},"protocol expiry clears the actual popup without a media admission");
+    std::cout<<"password fixture: expiry retired\n";
+    host.Stop();require(!promptVisible(),"native protocol/UI shutdown removes all owned prompts");
+    std::cout<<"Real RTSP password challenge, hidden/visible/minimized display, Digest consumption and expiry passed (credentials not logged)\n";
+}
+void CheckPairingPinPrompt(const std::filesystem::path& data,bool http,int appShowCommand=-1){
+    casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+    if(appShowCommand>=0){
+        AppOptions app;app.presentationProfile="unified";app.presentationSettingsPath=(data/"pin-settings.json").wstring();
+        app.presentationStartupOverrides=R"({"enabledProtocols":[]})";
+        options=casting::MakeUnifiedAppOptions(app,appShowCommand);
+    }
+    options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"pin-settings.json";
+    options.startupOverrides={{"enabledProtocols",Json::array({"airplay"})}};
+    options.airplay.advertise=false;options.airplay.port=0;options.airplay.randomPassword=true;
+    options.airplay.passwordAttemptTimeoutSeconds=2;
+    std::string error;require(host.Start(std::move(options),error),"isolated pairing PIN host starts");
+    const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
+    const DWORD thread=GetWindowThreadProcessId(parent,nullptr);
+    const auto promptVisible=[&]{HWND candidate=nullptr;while((candidate=FindWindowExW(nullptr,candidate,L"NearCastAirPlayPasswordToast",nullptr)))if(GetWindowThreadProcessId(candidate,nullptr)==thread&&IsWindowVisible(candidate))return true;return false;};
+    airplay_test::Client sender(host.AirPlayService()->port());
+    const auto response=sender.request("POST","/pair-pin-start",{},http?"Host: localhost\r\n":"",http?"HTTP/1.1":"RTSP/1.0",!http);
+    require(response.status==200,"pre-verification pairing PIN request is supported, without enabling HLS");
+    const auto end=std::chrono::steady_clock::now()+5s;
+    while(std::chrono::steady_clock::now()<end&&!promptVisible()){require(host.Poll(),"pairing PIN host remains active");std::this_thread::sleep_for(5ms);}
+    require(promptVisible(),"pair-pin-start must deliver the native private prompt before pair-verify and SETUP");
+    require(!host.Controls()->WindowState().visible&&host.AirPlayService()->snapshots().empty(),"pairing request cannot open media window or reserve a media slot");
+    host.Stop();require(!promptVisible(),"pairing PIN shutdown removes its private prompt");
+}
+void CheckHiddenAppProcess(){
+    wchar_t executable[32768]{};require(GetModuleFileNameW(nullptr,executable,32768)>0,"self executable");
+    std::wstring command=L"\""+std::wstring(executable)+L"\" --hidden-app-child";
+    STARTUPINFOW startup{sizeof(startup)};startup.dwFlags=STARTF_USESHOWWINDOW;startup.wShowWindow=SW_HIDE;
+    PROCESS_INFORMATION process{};
+    require(CreateProcessW(executable,command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process),"real Hidden process startup");
+    CloseHandle(process.hThread);
+    const auto waited=WaitForSingleObject(process.hProcess,60000);DWORD code=1;
+    GetExitCodeProcess(process.hProcess,&code);CloseHandle(process.hProcess);
+    require(waited==WAIT_OBJECT_0&&code==0,"Hidden App policy must allow initial AirPlay PIN display (child process)");
+}
 void Run() {
     const auto data=std::filesystem::temp_directory_path()/("nearcast-control-host-"+control::NewControlUuid());
     std::filesystem::create_directories(data);const auto registry=(data/"registry.bin").wstring();
     require(SetEnvironmentVariableW(L"GST_REGISTRY_1_0",registry.c_str()) && SetEnvironmentVariableW(L"GST_REGISTRY",registry.c_str()),"isolated GStreamer registry");
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+    unsigned codeHandoffs=0;options.initialWebCastCode=[&](const std::string& code){require(code=="4321","private startup handoff contains only fixture WebCast code");++codeHandoffs;};
     options.controls=true;options.visible=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"settings.json";
     options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"capacity",4},{"layoutMode","fixed-ratio"},{"audioControlMode","automatic"}};
     options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";options.webcast.localFallback=false;
@@ -143,6 +241,7 @@ void Run() {
     require(caps.at("presentationSettings").at("fields").size()==6,"actual product advertises all P1 fields");
     const auto info=rpc.Success("device.getInfo",Json::object());require(info["identity"]["deviceId"]=="endpoint/isolated-control-host","device info independent of HID leases");
     wire->opened();host.Poll();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");
+    host.Poll();host.Poll();require(codeHandoffs==1,"opt-in startup WebCast code handoff occurs exactly once before first source");
     wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();wire->sent.clear();
     const auto readyBackend=backendRpc.Success("cast.getWebCastBackendState",{{"controlVersion",1}});
     require(readyBackend["state"]["selectedBackend"]=="cloud"&&readyBackend["backendContext"]!=initialBackend["backendContext"],"production host captures actual signaling room transition");
@@ -223,8 +322,37 @@ void Run() {
     app.presentationProfile="unified";app.presentationStartupOverrides=R"({"enabledProtocols":[]})";
     const auto appOptions=casting::MakeUnifiedAppOptions(app);
     require(casting::SelectUnifiedProfile(app) && appOptions.airplay.keyFile.empty(),"explicit Unified profile wins; disabled AirPlay does not touch product identity");
+    require(appOptions.controlBindAddress=="127.0.0.1","formal App preserves loopback by default");
+    app.controlBindAddress=L"0.0.0.0";
+    auto lanOptions=casting::MakeUnifiedAppOptions(app);
+    require(lanOptions.controlBindAddress=="0.0.0.0","formal App forwards explicit LAN control bind");
+    lanOptions.controlPort=0;lanOptions.controls=false;lanOptions.syntheticOutput=true;
+    casting::UnifiedCastHost lanHost;require(lanHost.Start(std::move(lanOptions),error),"explicit wildcard Unified control starts");
+    {
+        // A different loopback destination proves this is not silently bound
+        // back to 127.0.0.1; final startup separately probes actual NIC addresses.
+        Rpc lan(lanHost,"127.0.0.2");const auto remote=lan.Snapshot();
+        require(remote["sessions"].empty()&&remote["presentationSettings"]["activeStartup"]["enabledProtocols"].empty(),"AXTP identify and joint snapshot work through non-default bind");
+    }
+    lanHost.Stop();
     host.Stop();CheckStartupSelections(data);CheckWindowControl(data);
     std::cout<<"Isolated shared host + AXTP WebSocket + Axent HID fixture + real native WebRTC + field store passed; physical AV remains unverified. Evidence data: "<<data.u8string()<<'\n';
 }
 }
-int main(){try{Run();return 0;}catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{
+    std::cout.setf(std::ios::unitbuf);
+    const std::string mode=argc>1?argv[1]:"";
+    if(mode=="--hidden-app-startup"){CheckHiddenAppProcess();return 0;}
+    if(mode=="--password-prompt-only"||mode=="--pairing-pin-only"||mode=="--pairing-http-only"||mode=="--hidden-app-child"){
+        const auto data=std::filesystem::temp_directory_path()/("nearcast-password-prompt-"+control::NewControlUuid());
+        std::filesystem::create_directories(data);const auto registry=(data/"registry.bin").wstring();
+        require(SetEnvironmentVariableW(L"GST_REGISTRY_1_0",registry.c_str())&&SetEnvironmentVariableW(L"GST_REGISTRY",registry.c_str()),"isolated password fixture registry");
+        if(mode=="--password-prompt-only")CheckPasswordPrompt(data);
+        else if(mode=="--hidden-app-child"){
+            STARTUPINFOW startup{sizeof(startup)};GetStartupInfoW(&startup);
+            require((startup.dwFlags&STARTF_USESHOWWINDOW)&&startup.wShowWindow==SW_HIDE,"fixture really inherited Hidden startup");
+            CheckPairingPinPrompt(data,true,startup.wShowWindow);
+        }else CheckPairingPinPrompt(data,mode=="--pairing-http-only");
+    }else Run();
+    return 0;
+}catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

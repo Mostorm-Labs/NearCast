@@ -13,6 +13,8 @@ struct UnifiedCastHostOptions {
     control::ControlJson startupOverrides=control::ControlJson::object();
     std::string installationEndpoint;
     std::uint16_t controlPort=7020;
+    std::string controlBindAddress="127.0.0.1";
+    // visible permits automatic display on admission/auth; Start is hidden.
     bool controls=true,visible=true,syntheticOutput=false,mediaDiagnostics=false;
     std::string gstreamerRoot;
     airplay::AirPlayProtocolService::Config airplay;
@@ -21,6 +23,8 @@ struct UnifiedCastHostOptions {
     webcast::WebCastUnifiedHost::TransportFactory webcastTransport;
     std::shared_ptr<control::IPresentationSettingsStore> settingsStore;
     std::optional<sources::UnifiedHidReceiverOptions> hid;
+    // Private, opt-in startup handoff; never part of AXTP state or telemetry.
+    std::function<void(const std::string&)> initialWebCastCode;
 };
 
 // Single serialized composition/retention owner used by App and engineering

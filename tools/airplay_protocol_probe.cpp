@@ -515,17 +515,14 @@ int main(int argc, char** argv) {
                     // currently pending attempts are projected, never logged.
                     {std::lock_guard<std::mutex> lock(observer.mutex);
                         for(const auto& pending:observer.passwords)if(pending.challengeId){
-                            frame.pairing.push_back({"AirPlay #"+std::to_string(pending.candidateId),pending.code.data(),""});
+                            frame.airplayPasswords.push_back({u8"AirPlay 投屏密码",pending.code.data(),""});
                             frame.incomingRequests.push_back(std::to_string(pending.candidateId)+":"+std::to_string(pending.challengeId));
                         }}
-                    if(frame.pairing.empty())frame.pairing.push_back({"AirPlay","",u8"\u8fde\u63a5\u65f6\u663e\u793a\u672c\u6b21\u65b0\u5bc6\u7801"});
-                }else frame.pairing.push_back({"AirPlay","",u8"\u65e0\u5bc6\u7801"});
+                }
 #if defined(NEARCAST_WITH_WEBCAST)
                 if(webcast){
                     const auto state=webcast->Snapshot();const auto code=webcast->PrivatePairCode();
                     frame.pairing.push_back({state.localReady&&!state.cloudReady?u8"WebCast · 本地":"WebCast",code,code.empty()?u8"\u8fde\u63a5\u4e2d\uff0c\u6682\u65e0\u6709\u6548\u6295\u5c4f\u7801":""});
-                    if(state.cloudReady&&state.localReady)frame.pairing.push_back({u8"WebCast · 本地",webcast->PrivateLocalPairCode(),""});
-                    for(const auto& url:webcast->PrivateLocalSenderUrls())frame.pairing.push_back({u8"本地投屏地址 · 首次需确认本机证书","",url});
                     for(const auto& peer:webcast->WaitingForSharePeers())
                         frame.waitingShares.push_back(nlohmann::json::array({peer.id,std::to_string(peer.generation)}).dump());
                 }

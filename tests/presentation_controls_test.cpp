@@ -8,14 +8,23 @@ using namespace nearcast::presentation;
 void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 int main() {
     try {
+        ControlsFrame codes;codes.pairing={{"WebCast","AB12",""}};
+        check(PairingDisplayEntries(codes).size()==1&&PairingDisplayEntries(codes)[0].label=="WebCast","default strip contains only WebCast, no idle AirPlay placeholder");
+        codes.airplayPasswords={{"private owner label","1234",""}};
+        auto authCodes=PairingDisplayEntries(codes);
+        // Stable ASCII-only copy intentionally avoids localization dependencies.
+        const std::string expectedLabel="AirPlay";
+        check(authCodes.size()==1&&authCodes[0].label==expectedLabel&&authCodes[0].code=="1234","AirPlay label is exactly the untranslated protocol name");
+        codes.airplayPasswords={{"bad","BAD",""}};
+        check(PairingDisplayEntries(codes)[0].label=="WebCast","invalid/withdrawn challenge cannot hide current WebCast code");
         const auto banner=PairingBannerRect(2,1280,720,96);
-        check(banner.x==280&&banner.y==68&&banner.width==720&&banner.height==68,"code banner reserves the window toolbar without following its fade");
+        check(banner.x==116&&banner.y==6&&banner.width==1048&&banner.height==44,"code strip is centered with symmetric button gutters");
         const auto highDpi=PairingBannerRect(2,2560,1440,192);
-        check(highDpi.x==560&&highDpi.y==136&&highDpi.width==1440&&highDpi.height==136,"code banner preserves physical DPI scaling");
-        check(WindowToolbarRect(2560,1440,192).height==112,"transparent title controls retain touch size at high DPI");
+        check(highDpi.x==232&&highDpi.y==12&&highDpi.width==2096&&highDpi.height==88,"code strip preserves physical DPI scaling");
+        check(WindowToolbarRect(2560,1440,192).height==112&&PairingStripHeightDip==56,"title strip and password popup share one 56 DIP height");
         check(WindowToolbarRect(0,1440,192).height==0,"minimized geometry remains empty");
         const auto guide=WebCastWaitingRect(false,2,1280,720,96);
-        check(guide.x==16&&guide.y==148&&guide.width==1248&&guide.height==556,"idle WebCast guide reserves the persistent code and title controls");
+        check(guide.x==16&&guide.y==68&&guide.width==1248&&guide.height==636,"idle WebCast guide reserves only the shared top row");
         const auto compact=WebCastWaitingRect(true,2,1280,720,96);
         check(compact.x==844&&compact.y==464&&compact.width==420&&compact.height==240,"existing media retains its layout with a compact corner guide");
         const auto guideDpi=WebCastWaitingRect(false,2,2560,1440,192);
@@ -23,7 +32,7 @@ int main() {
         check(WebCastWaitingRect(false,1,0,720,96).width==0&&WebCastWaitingRect(false,1,320,100,96).height==0,"invalid or tiny extents do not create an out-of-window guide");
         check(ParsePresentationWindowAction(R"({"type":"window","action":"close"})")==PresentationWindowAction::Hide,"window close is hide, not a route stop or exit");
         check(!ParsePresentationWindowAction(R"({"type":"window","action":"exit"})")&&!ParsePresentationWindowAction(R"({"type":"window","action":1})"),"window bridge accepts only known bounded actions");
-        check(PairingBannerRect(2,320,720,96).height==128,"narrow window stacks codes without dropping a source");
+        check(PairingBannerRect(2,320,720,96).width==88&&PairingBannerRect(2,320,720,96).height==44,"narrow window scrolls codes without overlapping window buttons");
         check(PairingBannerRect(0,1280,720,96).width==0,"no private display entries means no overlay hit island");
         PresentationControls model;
         PresentationControlTarget a{{"A", 9007199254740993ULL},0,12,7};
@@ -38,8 +47,10 @@ int main() {
         check(model.RevealAt(900,400,10),"a touch or mouse point inside B reveals B");
         check(!model.Rows(10)[0].visible&&model.Rows(10)[1].visible,"reveal is per view and does not mutate audio");
         check(!model.Rows(3011)[1].visible,"idle toolbar expires");
-        model.Hold(b,true,20);check(model.Rows(10000)[1].visible,"pointer/focus in toolbar holds controls");
-        model.Hold(b,false,10000);check(!model.Rows(13001)[1].visible,"leaving toolbar restarts idle expiry");
+        model.Hold(b,true,20);
+        check(!model.Rows(3021)[1].visible,"stationary hover/focus must not pin controls beyond the idle deadline");
+        model.Hold(b,true,10000);check(model.Rows(10001)[1].visible,"fresh focus/pointer activity renews a bounded lease");
+        model.Hold(b,false,10002);check(!model.Rows(13000)[1].visible,"focus loss or pointer exit cannot reopen an expired toolbar");
         model.Update(frame,2560,2000,192,20);rows=model.Rows(20);
         check(rows[0].toolbar.x==1144&&rows[0].toolbar.y==896&&rows[0].toolbar.width==112,"DPI changes preserve CSS hit size and canvas mapping");
         frame.regions[1].target.bindingGeneration++;

@@ -104,6 +104,11 @@ if /I "%~1"=="-legacy" (
     shift
     goto :parse_args
 )
+if /I "%~1"=="-lan" (
+    set "NC_CONTROL_BIND=0.0.0.0"
+    shift
+    goto :parse_args
+)
 if /I "%~1"=="-protocols" goto :parse_protocols
 if /I "%~1"=="--protocols" goto :parse_protocols
 if /I "%~1"=="--presentation-protocols" goto :parse_protocols
@@ -353,6 +358,7 @@ echo   -d    Legacy deep diagnostics; requires -legacy.
 echo   -unified  Explicitly select the default Unified profile.
 echo   -legacy   Select the original host and its capture/diagnostic defaults.
 echo   -protocols ^<list^|none^>  Select enabled receivers and Unified profile.
+echo   -lan  Allow control from other computers; default stays local-only.
 echo.
 echo Target:
 echo   -path ^<dir^|exe^>  Launch nearcast.exe from a package/build directory or exe path.
@@ -375,4 +381,5 @@ echo   Run-NearCast.bat -legacy -d -path build\Debug --hid-av-sync-mode audio-ma
 echo   Run-NearCast.bat -r -protocols airplay,webcast --airplay-password
 echo   Run-NearCast.bat -r -protocols hid
 echo   Run-NearCast.bat -r -protocols none
+echo   Run-NearCast.bat -r -lan -protocols "hid,airplay,webcast" --airplay-password
 exit /b 0

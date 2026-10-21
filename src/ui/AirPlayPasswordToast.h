@@ -1,0 +1,23 @@
+#pragma once
+#include "ui/PresentationControls.h"
+#include <windows.h>
+
+namespace nearcast::ui {
+// UI-thread-only private display. No credentials in HWND titles, control
+// messages, telemetry or persistent settings. Lifetime follows the UI host.
+class AirPlayPasswordToast {
+public:
+    ~AirPlayPasswordToast();
+    void Update(HWND presentation,bool display,const std::vector<PairingCodeEntry>& passwords);
+    void Hide();
+    void Stop();
+private:
+    static LRESULT CALLBACK Procedure(HWND,UINT,WPARAM,LPARAM);
+    void Paint();
+    void Scroll(int rows);
+    HWND window_=nullptr;
+    unsigned dpi_=96;
+    int offset_=0,visibleEntries_=1;
+    std::vector<PairingCodeEntry> passwords_;
+};
+}

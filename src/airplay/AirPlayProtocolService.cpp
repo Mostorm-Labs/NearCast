@@ -33,6 +33,7 @@ struct AirPlayProtocolService::Impl {
         bool disconnecting{}; // Latched until this transport's scope is released.
         uint64_t generation{};
         std::shared_ptr<PasswordAttempt> attempt;
+        std::shared_ptr<PasswordAttempt> pairingPin;
         uint64_t requestChallengeId{}, authorizedCandidateId{}, authorizedChallengeId{};
         PeerKey authorizedPeer{};
         std::array<char, 5> requestCode{}; // HTTP-thread copy; expiry cannot race native Digest reads.
@@ -52,6 +53,7 @@ struct AirPlayProtocolService::Impl {
     unsigned passwordTimeoutSeconds = 120, pendingPasswordLimit{};
     std::mutex passwordsMutex;
     std::map<PeerKey, std::shared_ptr<PasswordAttempt>> pendingPasswords;
+    std::map<uint64_t, std::shared_ptr<PasswordAttempt>> pendingPairingPins;
     std::atomic<bool> registrationFailed{false};
     mutable std::mutex contextsMutex;
     std::set<Context*> contexts;
@@ -74,6 +76,33 @@ struct AirPlayProtocolService::Impl {
             if (it->second->expires <= now) { retirePasswordLocked(*it->second); it = pendingPasswords.erase(it); }
             else ++it;
         }
+        for (auto it = pendingPairingPins.begin(); it != pendingPairingPins.end();) {
+            if (it->second->expires <= now) { retirePasswordLocked(*it->second); it = pendingPairingPins.erase(it); }
+            else ++it;
+        }
+    }
+    static void displayPairingPin(void* cls, char* pin) noexcept {
+        auto& c=context(cls);auto& owner=c.owner;
+        try {
+            std::lock_guard<std::mutex> lock(owner.passwordsMutex);
+            owner.expirePasswordsLocked(Clock::now());
+            if(c.pairingPin){owner.retirePasswordLocked(*c.pairingPin);owner.pendingPairingPins.erase(c.pairingPin->id);c.pairingPin.reset();}
+            if(!pin || owner.pendingPairingPins.size()+owner.pendingPasswords.size()>=owner.pendingPasswordLimit)return;
+            for(unsigned i=0;i<4;++i)if(pin[i]<'0'||pin[i]>'9')return;
+            if(pin[4])return;
+            auto a=std::make_shared<PasswordAttempt>();a->id=owner.nextCandidateId.fetch_add(1);a->challengeId=owner.nextChallengeId.fetch_add(1);
+            std::copy_n(pin,4,a->code.begin());a->expires=Clock::now()+std::chrono::seconds(owner.passwordTimeoutSeconds);
+            owner.pendingPairingPins.emplace(a->id,a);c.pairingPin=a;
+            owner.observer.passwordRequired({a->id,a->challengeId,a->code,ProtocolPasswordChallenge::Kind::PairingPin});
+        }catch(...){}
+    }
+    static bool pairingPinValid(void* cls) noexcept {
+        auto& c=context(cls);auto& owner=c.owner;std::lock_guard<std::mutex> lock(owner.passwordsMutex);
+        owner.expirePasswordsLocked(Clock::now());return c.pairingPin&&c.pairingPin->pending;
+    }
+    static void pairingPinResult(void* cls,bool) noexcept {
+        auto& c=context(cls);auto& owner=c.owner;std::lock_guard<std::mutex> lock(owner.passwordsMutex);
+        if(c.pairingPin){owner.retirePasswordLocked(*c.pairingPin);owner.pendingPairingPins.erase(c.pairingPin->id);c.pairingPin.reset();}
     }
     bool generatePasswordLocked(PasswordAttempt& a) noexcept {
         unsigned short draw{}; bool generated = false;
@@ -97,7 +126,7 @@ struct AirPlayProtocolService::Impl {
             PeerKey key{}; std::copy_n(info->peer_public_key, key.size(), key.begin());
             auto it = owner.pendingPasswords.find(key);
             if (it == owner.pendingPasswords.end()) {
-                if (owner.pendingPasswords.size() >= owner.pendingPasswordLimit) return nullptr;
+                if (owner.pendingPasswords.size()+owner.pendingPairingPins.size() >= owner.pendingPasswordLimit) return nullptr;
                 auto a = std::make_shared<PasswordAttempt>(); a->peer = key;
                 a->id = owner.nextCandidateId.fetch_add(1);
                 a->expires = now + std::chrono::seconds(owner.passwordTimeoutSeconds);
@@ -133,6 +162,8 @@ struct AirPlayProtocolService::Impl {
         std::lock_guard<std::mutex> lock(passwordsMutex);
         for (auto& entry : pendingPasswords) retirePasswordLocked(*entry.second);
         pendingPasswords.clear();
+        for (auto& entry : pendingPairingPins) retirePasswordLocked(*entry.second);
+        pendingPairingPins.clear();
     }
     static int begin(void* cls, const raop_session_info_t* info) noexcept {
         auto& c = context(cls);
@@ -275,12 +306,17 @@ struct AirPlayProtocolService::Impl {
             output->audio_set_volume = volume;
             output->passwd = password;
             if (owner.controlDiagnostics) output->control_diagnostic = control;
-            if (owner.randomPassword) { output->session_password = requestPassword; output->session_password_result = passwordResult; }
+            if (owner.randomPassword) {
+                static_assert(RAOP_SESSION_PAIRING_PIN_API_VERSION==1);
+                output->session_password = requestPassword; output->session_password_result = passwordResult;
+                output->display_pin=displayPairingPin;output->pairing_pin_valid=pairingPinValid;output->pairing_pin_result=pairingPinResult;
+            }
             return 0;
         } catch (...) { return -1; }
     }
     static void release(void* cls, const raop_callbacks_t* table) noexcept {
         auto& owner = *static_cast<Impl*>(cls); auto* c = static_cast<Context*>(table->cls);
+        pairingPinResult(c,false); // A pre-verification PIN belongs to this SRP transport, never to a claimed peer name.
         // Releasing a TCP is not cancellation of the user's password dialog.
         // Pending attempts remain owned by the verified-peer registry until
         // authentication/timeout/stop, not by this callback scope.

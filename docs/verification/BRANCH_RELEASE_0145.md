@@ -164,3 +164,24 @@ changes. The superseded cloud run `39689484738` was canceled before tagging;
 the clean failure and controlled-order reproduction remain evidence.
 The corrected native test passed five consecutive runs in 93.26 seconds
 (`w4-readiness-green.log`); boundary and whitespace checks also passed.
+
+### Hosted caption input investigation
+
+The clean `3dccf8a` full run passed 86/86 in 361.43 seconds. Hosted run
+`39690873712` passed 85/86, including the visibility, HID and FIFO corrections,
+but the normal touch drag case reported no native movement after successful
+injection. Mouse normal/fullscreen/maximized cases passed in that same process.
+This is retained as unresolved evidence, not classified as an environment-only
+failure or hidden by rerunning the release.
+
+Test-only window-procedure and message-queue observers record pointer delivery,
+flags, cancellation and target classes solely for the fixture's own native
+windows. `Windows Caption Input Diagnostics` builds and repeats only that
+fixture on the hosted Windows image; it cannot qualify or publish a release.
+A local controlled UI-queue delay did not reproduce the hosted failure, so no
+product change is justified from that hypothesis. The existing full release
+gates remain unchanged, and v0.1.147 remains untagged pending diagnosis.
+Local window-procedure observation passed ten consecutive complete drag runs
+in 196.52 seconds (`drag-observer-repeat.log`); the additional queue observer
+build and drag run passed separately (`drag-queue-observer-test.log`). These
+passes do not erase or explain the hosted failure.

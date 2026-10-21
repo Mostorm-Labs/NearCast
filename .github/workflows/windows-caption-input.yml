@@ -1,0 +1,52 @@
+name: Windows Caption Input Diagnostics
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/local-cast-control-p0-p1]
+    paths: [.github/workflows/windows-caption-input.yml]
+
+permissions:
+  contents: read
+
+env:
+  GITHUB_TOKEN: ${{ github.token }}
+
+# Diagnostic evidence only. This workflow cannot qualify or publish a release.
+jobs:
+  caption-input:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Exact public dependency checkouts
+        run: |
+          git config --global core.longpaths true
+          git config --global url."https://github.com/Mostorm-Labs/NearCast-UxPlay.git".insteadOf "https://gitee.com/auditoryworks_hamedal/UxPlay.git"
+          git submodule update --init --recursive third_party/axent third_party/uxplay
+          if ($LASTEXITCODE -ne 0) { throw 'Recursive dependency checkout failed' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Frozen build inputs
+        run: ./scripts/Set-UnifiedBuildInputs.ps1
+      - uses: actions/cache@v4
+        with:
+          path: third_party/prebuilt/airplay
+          key: nearcast-airplay-${{ runner.os }}-${{ hashFiles('resources/dependencies/windows-unified.lock.json') }}
+      - name: Verified SDK
+        run: ./scripts/Restore-AirPlayDependencies.ps1 -RequireSha256
+      - name: Build only owned caption fixture
+        run: |
+          cmake -S . -B build -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON -DNEARCAST_ENABLE_HID_GSTREAMER=ON "-DAXENT_AXTP_SPEC_ROOT=$env:AXTP_SPEC_PATH"
+          if ($LASTEXITCODE -ne 0) { throw 'Caption configure failed' }
+          cmake --build build --config Release --target PresentationControlsWebViewTest --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Caption fixture build failed' }
+      - name: Observe native input on fixture windows only
+        run: |
+          ctest --test-dir build -C Release -R '^PresentationCaptionDragTest$' --repeat until-fail:10 --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Caption input observation failed; inspect pointer trace above' }

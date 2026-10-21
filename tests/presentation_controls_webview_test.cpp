@@ -14,8 +14,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;using Microsoft::WRL::Callback;
 using namespace nearcast::ui;
@@ -314,14 +316,65 @@ void pageBehavior(){
 // Unlike the DOM bridge test, this exercises a real held mouse button through
 // the production WebView and observes the native top-level window position.
 // Only this fixture's known HWND receives input; no receiver/sender is touched.
+constexpr wchar_t dragTraceProperty[]=L"NearCastTestDragTrace";
+constexpr UINT dragTraceBarrier=WM_APP+816;
+struct NativeDragTrace {
+    HWND input=nullptr,parent=nullptr;WNDPROC inputProcedure=nullptr,parentProcedure=nullptr;HHOOK hook=nullptr;
+    std::mutex mutex;std::vector<std::string> messages;
+    std::atomic<bool> barrierReached{false},barrierReleased{false};
+    std::atomic<unsigned> downs{0},updates{0},ups{0};
+    void Dump(){std::lock_guard<std::mutex> lock(mutex);for(const auto& line:messages)std::cerr<<line<<'\n';}
+    ~NativeDragTrace(){if(hook)UnhookWindowsHookEx(hook);}
+};
+std::atomic<NativeDragTrace*> nativeDragTrace{nullptr};
+LRESULT CALLBACK traceNativeDragQueue(int code,WPARAM w,LPARAM l){
+    auto* trace=nativeDragTrace.load();
+    if(code==HC_ACTION&&w==PM_REMOVE&&trace){
+        const auto& message=*reinterpret_cast<const MSG*>(l);
+        if((message.hwnd==trace->parent||IsChild(trace->parent,message.hwnd))&&
+            (message.message==WM_POINTERDOWN||message.message==WM_POINTERUPDATE||message.message==WM_POINTERUP||message.message==WM_POINTERCAPTURECHANGED)){
+            POINTER_INFO info{};const bool known=GetPointerInfo(GET_POINTERID_WPARAM(message.wParam),&info);const auto error=known?0:GetLastError();
+            wchar_t name[128]{};GetClassNameW(message.hwnd,name,128);
+            std::lock_guard<std::mutex> lock(trace->mutex);
+            trace->messages.push_back("queue class="+utf8(name)+" message="+std::to_string(message.message)+" known="+std::to_string(known)+" error="+std::to_string(error)+" flags="+std::to_string(info.pointerFlags));
+        }
+    }
+    return CallNextHookEx(nullptr,code,w,l);
+}
+LRESULT CALLBACK traceNativeDrag(HWND hwnd,UINT message,WPARAM w,LPARAM l){
+    auto& trace=*static_cast<NativeDragTrace*>(GetPropW(hwnd,dragTraceProperty));
+    const bool pointer=message==WM_POINTERDOWN||message==WM_POINTERUPDATE||message==WM_POINTERUP||message==WM_POINTERCAPTURECHANGED;
+    if(pointer||message==WM_ACTIVATE||message==WM_CANCELMODE||message==WM_CAPTURECHANGED||message==WM_LBUTTONDOWN||message==WM_LBUTTONUP){
+        POINTER_INFO info{};const bool known=pointer&&GetPointerInfo(GET_POINTERID_WPARAM(w),&info);
+        const auto error=known?0:GetLastError();
+        const auto line=std::string(hwnd==trace.input?"caption":"parent")+" message="+std::to_string(message)+
+            " pointer="+std::to_string(GET_POINTERID_WPARAM(w))+" known="+std::to_string(known)+
+            " error="+std::to_string(error)+" flags="+std::to_string(info.pointerFlags)+
+            " x="+std::to_string(info.ptPixelLocation.x)+" y="+std::to_string(info.ptPixelLocation.y);
+        std::lock_guard<std::mutex> lock(trace.mutex);trace.messages.push_back(line);
+    }
+    if(message==dragTraceBarrier){
+        trace.barrierReached=true;const auto limit=GetTickCount64()+5000;
+        while(!trace.barrierReleased&&GetTickCount64()<limit)Sleep(1);
+        return 0;
+    }
+    const auto result=CallWindowProcW(hwnd==trace.input?trace.inputProcedure:trace.parentProcedure,hwnd,message,w,l);
+    if(hwnd==trace.input){if(message==WM_POINTERDOWN)++trace.downs;else if(message==WM_POINTERUPDATE)++trace.updates;else if(message==WM_POINTERUP)++trace.ups;}
+    return result;
+}
 void captionDragHost(){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    NativeDragTrace trace;
     PresentationControlsHost host;const bool started=host.Start(false);check(started,host.Error().c_str());
     const HWND video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
     const HWND input=FindWindowExW(parent,nullptr,L"NearCastPresentationDragSurface",nullptr);
     BYTE alpha=0;DWORD alphaFlags=0;
     check(input&&GetLayeredWindowAttributes(input,nullptr,&alpha,&alphaFlags)&&alpha==1&&(alphaFlags&LWA_ALPHA),
         "native caption input has no opaque WebView backing and retains hit testing");
+    trace.input=input;trace.parent=parent;trace.inputProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(input,GWLP_WNDPROC));trace.parentProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(parent,GWLP_WNDPROC));
+    SetPropW(input,dragTraceProperty,&trace);SetPropW(parent,dragTraceProperty,&trace);
+    SetWindowLongPtrW(input,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(traceNativeDrag));SetWindowLongPtrW(parent,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(traceNativeDrag));
+    nativeDragTrace=&trace;trace.hook=SetWindowsHookExW(WH_GETMESSAGE,traceNativeDragQueue,nullptr,GetWindowThreadProcessId(parent,nullptr));check(trace.hook!=nullptr,"owned caption thread input observer installed");
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
     RuntimeConfig bootstrap;std::filesystem::path root(NEARCAST_UNIFIED_GST_ROOT);
     bootstrap.runtimeBinDirectory=(root/"bin").u8string();bootstrap.pluginPath=(root/"lib/gstreamer-1.0").u8string();bootstrap.pluginSystemPath=bootstrap.pluginPath;
@@ -397,6 +450,8 @@ void captionDragHost(){
         if(faded)check(!host.ControlsVisible(),"touch starts with a fully faded title strip");
         check(inputOwner(point),"touch input belongs to caption surface above D3D11 and WebView");
         RECT before{};GetWindowRect(parent,&before);
+        const bool delayed=GetEnvironmentVariableW(L"NEARCAST_DRAG_DIAGNOSTIC_DELAY",nullptr,0)!=0;
+        if(delayed){trace.barrierReached=false;trace.barrierReleased=false;PostMessageW(input,dragTraceBarrier,0,0);wait([&]{return trace.barrierReached.load();},"owned caption diagnostic barrier reached");}
         POINTER_TOUCH_INFO contact{};contact.pointerInfo.pointerType=PT_TOUCH;contact.pointerInfo.pointerId=0;
         const auto inject=[&](DWORD flags,POINT p){
             contact.pointerInfo.pointerFlags=flags;contact.pointerInfo.ptPixelLocation=p;
@@ -407,9 +462,11 @@ void captionDragHost(){
         for(int i=0;i<4;++i){std::this_thread::sleep_for(std::chrono::milliseconds(20));inject(POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT,point);}
         POINT end{};for(int step=1;step<=5;++step){end={point.x+18*step,point.y+14*step};inject(POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT,end);std::this_thread::sleep_for(std::chrono::milliseconds(30));}
         inject(POINTER_FLAG_UP,end);
+        trace.barrierReleased=true;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         RECT after{};GetWindowRect(parent,&after);
         std::cout<<label<<": before="<<before.left<<','<<before.top<<" after="<<after.left<<','<<after.top<<" fullscreen="<<host.WindowState().fullscreen<<std::endl;
+        if(before.left==after.left&&before.top==after.top)trace.Dump();
         check(!host.WindowState().fullscreen&&!host.WindowState().maximized&&(before.left!=after.left||before.top!=after.top),label);
     };
     touchDrag("normal touch immediate press-and-drag moves the actual native window");
@@ -428,6 +485,7 @@ void captionDragHost(){
     check(host.WindowState().maximized,"stationary tap never restores maximized bounds");
     check(host.TakeCommands().empty(),"caption dragging never creates media operations");
     pipeline.Stop();clock.Stop();host.Stop();
+    if(trace.hook){UnhookWindowsHookEx(trace.hook);trace.hook=nullptr;}nativeDragTrace=nullptr;
     check(!IsWindow(input),"caption input destroyed with its host");
     SetThreadDpiAwarenessContext(previousDpi);
 }

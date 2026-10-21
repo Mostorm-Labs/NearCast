@@ -2353,11 +2353,23 @@ void verifyExecutionFoundation()
                         HidUnifiedRouteStatus::Routed,
                 "W4 media must enter independent branches");
     };
-    for (int index = 0; index < 4; ++index) submitW4(index);
+    // FIFO is ordered by committed MediaReady admission, not Submit calls on
+    // independent asynchronous branches. Establish this fixture's order before
+    // asserting an exact victim and unchanged survivor bindings below.
+    for (int index = 0; index < 4; ++index) {
+        submitW4(index);
+        require(waitUntil([&]() {
+            const auto state = fourView.Snapshot();
+            return state.presentedSessions.size() == static_cast<std::size_t>(index + 1) &&
+                state.slots[index].occupant == w4Sessions[index];
+        }), "W4 FIFO fixture must commit each receiver in its expected slot");
+    }
     require(waitUntil([&]() {
                 const auto state = fourView.Snapshot();
                 return state.presentedSessions.size() == 4 &&
-                    state.audibleSessions.size() == 1;
+                    state.audibleSessions.size() == 1 &&
+                    state.videoPipeline.activeBranchCount == 4 &&
+                    state.audioPipeline.activeBranchCount == 4;
             }), "W4 must present four sessions with only one audible");
     const auto w4Before = fourView.Snapshot();
     const bool w4GridReady = w4Before.presentationCapacity == 4 && w4Before.slots.size() == 4 &&
@@ -2450,6 +2462,12 @@ void verifyExecutionFoundation()
     }
     require(w4FocusInherited, "replacement must inherit victim focus without dual audibility");
     const auto w4Retention = fourView.TakeRetentionRequests();
+    if (w4Retention.size() != 1 || w4Retention.front().session != w4Sessions[0]) {
+        std::cerr << "W4 expected victim=" << w4Sessions[0].id
+                  << " actual oldest=" << w4Before.slots[0].occupant->id;
+        for (const auto& request : w4Retention) std::cerr << " retained=" << request.session.id;
+        std::cerr << '\n';
+    }
     require(w4Retention.size() == 1 && w4Retention.front().session == w4Sessions[0],
             "W4 retention must name only displaced receiver session");
     const auto w4BranchBefore = fourView.SessionSnapshot(w4Sessions[1]);
@@ -2550,7 +2568,14 @@ void verifyExecutionFoundation()
                         HidUnifiedRouteStatus::Routed,
                 "W9 media must enter independent branches");
     };
-    for (int index = 0; index < 9; ++index) submitW9(index);
+    for (int index = 0; index < 9; ++index) {
+        submitW9(index);
+        require(waitUntil([&]() {
+            const auto state = nineView.Snapshot();
+            return state.presentedSessions.size() == static_cast<std::size_t>(index + 1) &&
+                state.slots[index].occupant == w9Sessions[index];
+        }), "W9 FIFO fixture must commit each receiver in its expected slot");
+    }
     require(waitUntil([&]() {
                 const auto state = nineView.Snapshot();
                 return state.presentedSessions.size() == 9 &&
@@ -2869,7 +2894,14 @@ void verifyExecutionFoundation()
                         HidUnifiedRouteStatus::Routed,
                 "W16 media must enter independent branches");
     };
-    for (int index = 0; index < 16; ++index) submitW16(index);
+    for (int index = 0; index < 16; ++index) {
+        submitW16(index);
+        require(waitUntil([&]() {
+            const auto state = sixteenView.Snapshot();
+            return state.presentedSessions.size() == static_cast<std::size_t>(index + 1) &&
+                state.slots[index].occupant == w16Sessions[index];
+        }), "W16 FIFO fixture must commit each receiver in its expected slot");
+    }
     require(waitUntil([&]() {
                 const auto state = sixteenView.Snapshot();
                 return state.presentedSessions.size() == 16 &&

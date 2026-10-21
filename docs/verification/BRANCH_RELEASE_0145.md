@@ -145,3 +145,22 @@ The corrected test passed five consecutive runs in 119.51 seconds
 
 The user has selected v0.1.147 as the replacement branch test version. No tag
 will be created until the corrected source passes the required release gates.
+
+### Clean W4 fixture: admission order
+
+The clean `a1dbd2c` full run passed 85/86; its W4 retention assertion assumed
+that the first submitted branch would also be first to complete MediaReady.
+Independent native branch readiness can reorder those commits. Forcing the
+initial order to 1,0,2,3 reproduced the exact assertion: expected `w4-0`, oldest
+slot occupant `w4-1`, retention request `w4-1` (`w4-readiness-red.log`). The
+product retained the actual FIFO victim correctly.
+
+W4/W9/W16 FIFO fixtures now wait for each expected slot admission before
+submitting the next initial receiver. W4 also waits for all four audio branches
+before checking its complete initial grid. Existing shared-pipeline identity,
+survivor fences, concurrent feeder progress, audio cutover, retention and
+recovery assertions remain intact. No production admission or media behavior
+changes. The superseded cloud run `39689484738` was canceled before tagging;
+the clean failure and controlled-order reproduction remain evidence.
+The corrected native test passed five consecutive runs in 93.26 seconds
+(`w4-readiness-green.log`); boundary and whitespace checks also passed.

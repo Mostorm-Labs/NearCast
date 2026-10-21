@@ -72,6 +72,7 @@ function Test-AirPlayDepsReady {
         } catch {
             $bonjourReady = $false
         } finally {
+            # Close the query and release the database before dependency restore.
             if ($null -ne $view) {
                 try {
                     $view.Close() | Out-Null

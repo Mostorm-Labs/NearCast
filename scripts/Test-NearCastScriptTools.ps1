@@ -263,6 +263,10 @@ public static class FakeWix
 }
 
 $airPlayDependencyRestore = Get-Content -LiteralPath (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1') -Raw
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'Test-AirPlayDependencyRestore.ps1')
+if ($LASTEXITCODE -ne 0) {
+    throw 'AirPlay dependency restore file-handle regression test failed.'
+}
 foreach ($needle in @(
     '$view.Execute() | Out-Null',
     '$view.Close() | Out-Null',

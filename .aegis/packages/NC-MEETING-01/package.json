@@ -1,0 +1,39 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-MEETING-01",
+  "execution_authority_mode": "repo_materialized",
+  "repository": {
+    "provider": "github",
+    "full_name": "Mostorm-Labs/NearCast"
+  },
+  "execution_ref": "codex/local-cast-control-p0-p1",
+  "task_anchor": {
+    "revision": "9d0bec4556b452a5a5f4b0710eb6074f98b044ed",
+    "relation": "ancestor"
+  },
+  "resume_cursor": null,
+  "local_refs": {
+    "authority_lock_ref": {
+      "path": "authority.lock.json",
+      "sha256": "47a4020764a0786dd81759372679628422c26b3e5897efd320c45a3911f5168d"
+    },
+    "verification_lock_ref": {
+      "path": "verification.lock.json",
+      "sha256": "e30384344a00b3beb82286cedd179e98dca0e40dc5608dc8fa6555b20b52a185"
+    },
+    "execution_contract_ref": {
+      "path": "execution-contract.json",
+      "sha256": "74d7832ecbb21e04099ba5ee2a87ef88f132350c91ae9b5043958fe83ddf768a"
+    },
+    "implementation_context_ref": {
+      "path": "implementation-context.md",
+      "sha256": "8791f199afcbbffd21f6285e7cada3756c41f36b90b2d98d560869a38ab34605"
+    },
+    "evidence_contract_ref": {
+      "path": "evidence-contract.json",
+      "sha256": "2eaf99d7cbd9033f49cf19ce53c5cb8bf41fff14b38a84e94f2ae2869eb3dad3"
+    }
+  },
+  "continue_until_terminal_state": true,
+  "return_surface": "LOCAL_ENGINEERING_NOT_GATE"
+}

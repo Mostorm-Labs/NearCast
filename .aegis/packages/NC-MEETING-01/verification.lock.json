@@ -1,0 +1,55 @@
+{
+  "state": "CURRENT",
+  "obligations": [
+    {
+      "id": "M1",
+      "requirement": "Deterministic focus, default manual, auto admission/suspension, identity, left/right 84/16 and bounded list",
+      "oracle": "New pure MeetingPresentationPolicyTest and layout tests",
+      "acceptance": "Required behavioral assertions pass; existing unrelated failures require baseline evidence, not silent exclusion",
+      "evidence_required": [
+        "command logs",
+        "exact source/input identities"
+      ]
+    },
+    {
+      "id": "M2",
+      "requirement": "Follow switch, explicit mute, exclusive/mix weighted gain, stable session/clock, recovery",
+      "oracle": "AudioPolicyTest and actual synthetic GStreamer branch gains/recovery",
+      "acceptance": "Required behavioral assertions pass; existing unrelated failures require baseline evidence, not silent exclusion",
+      "evidence_required": [
+        "command logs",
+        "exact source/input identities"
+      ]
+    },
+    {
+      "id": "M3",
+      "requirement": "Single-click controls, fenced double-click focus/exit, sidebar menus and native hit input",
+      "oracle": "Production HTML/real WebView and native host interaction tests",
+      "acceptance": "Required behavioral assertions pass; existing unrelated failures require baseline evidence, not silent exclusion",
+      "evidence_required": [
+        "command logs",
+        "exact source/input identities"
+      ]
+    },
+    {
+      "id": "M4",
+      "requirement": "Generated dev contract, common service, dedup/revision, settings persistence failure/restart",
+      "oracle": "Spec/runtime/Axent checks plus actual host/WS integration and settings store tests",
+      "acceptance": "Required behavioral assertions pass; existing unrelated failures require baseline evidence, not silent exclusion",
+      "evidence_required": [
+        "command logs",
+        "exact source/input identities"
+      ]
+    },
+    {
+      "id": "M5",
+      "requirement": "No regressions, no running receiver mutation, exact reproducibility",
+      "oracle": "Release build, full applicable CTest, boundary, debugger checks, diff and independent clean recursive checkout/build",
+      "acceptance": "Required behavioral assertions pass; existing unrelated failures require baseline evidence, not silent exclusion",
+      "evidence_required": [
+        "command logs",
+        "exact source/input identities"
+      ]
+    }
+  ]
+}

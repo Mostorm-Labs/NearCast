@@ -1,0 +1,57 @@
+{
+  "task_id": "NC-MEETING-01",
+  "implementation": {
+    "required_changes": [
+      "Implement r5 in NearCast including product UI, owner state and audio weights",
+      "Author necessary protocol amendment in isolated AXTP development worktree; freeze and generate a fingerprinted unpublished snapshot, preserve original AXTP directory read-only",
+      "Adapt runtime generated facts/Axent narrow route adapter and WS debugger as needed",
+      "Persist follow preference with existing field-level transactions; preserve legacy routes"
+    ],
+    "forbidden_changes": [
+      "Operate/stop/restart running receiver",
+      "Read/copy/hash private keys or publish passwords/tokens/SDP/ICE",
+      "Resume automation or change media clocks, HID retry, GStreamer patched dependency",
+      "Release/tag/force-push/main branch changes"
+    ]
+  },
+  "tests": {
+    "required": [
+      "M1",
+      "M2",
+      "M3",
+      "M4",
+      "M5"
+    ]
+  },
+  "hosted_verification": {
+    "required": [],
+    "optional": [
+      "Windows CI after review"
+    ]
+  },
+  "evidence": {
+    "blocking": [
+      "M1-M5 exact local command evidence and content-addressed checkpoint(s)"
+    ],
+    "corroborative": [
+      "Physical AirPlay/WebCast/HID visual, touch and listening acceptance"
+    ]
+  },
+  "terminal_success": {
+    "all_of": [
+      "Required code and generated development input implemented; local verification and clean recursive reproduction complete; real device acceptance explicitly separate"
+    ]
+  },
+  "terminal_blockers": {
+    "explicit_classes": [
+      "AUTHORITY_CONFLICT",
+      "MISSING_REQUIRED_INPUT",
+      "ENVIRONMENT_BLOCKER",
+      "FROZEN_VERIFICATION_FAILURE",
+      "NEW_HIGH_IMPACT_FAILURE_MODE"
+    ]
+  },
+  "return_policy": {
+    "continue_until_terminal_state": true
+  }
+}

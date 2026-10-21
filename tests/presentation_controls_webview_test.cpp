@@ -318,15 +318,16 @@ void pageBehavior(){
 // Only this fixture's known HWND receives input; no receiver/sender is touched.
 constexpr wchar_t dragTraceProperty[]=L"NearCastTestDragTrace";
 constexpr UINT dragTraceBarrier=WM_APP+816;
+struct NativeDragTrace;
+std::atomic<NativeDragTrace*> nativeDragTrace{nullptr};
 struct NativeDragTrace {
     HWND input=nullptr,parent=nullptr;WNDPROC inputProcedure=nullptr,parentProcedure=nullptr;HHOOK hook=nullptr;
     std::mutex mutex;std::vector<std::string> messages;
     std::atomic<bool> barrierReached{false},barrierReleased{false};
     std::atomic<unsigned> downs{0},updates{0},ups{0};
-    void Dump(){std::lock_guard<std::mutex> lock(mutex);for(const auto& line:messages)std::cerr<<line<<'\n';}
-    ~NativeDragTrace(){if(hook)UnhookWindowsHookEx(hook);}
+    void Dump(){std::lock_guard<std::mutex> lock(mutex);std::cerr<<"native receipts down="<<downs<<" update="<<updates<<" up="<<ups<<'\n';for(const auto& line:messages)std::cerr<<line<<'\n';}
+    ~NativeDragTrace(){if(hook)UnhookWindowsHookEx(hook);auto* expected=this;nativeDragTrace.compare_exchange_strong(expected,nullptr);}
 };
-std::atomic<NativeDragTrace*> nativeDragTrace{nullptr};
 LRESULT CALLBACK traceNativeDragQueue(int code,WPARAM w,LPARAM l){
     auto* trace=nativeDragTrace.load();
     if(code==HC_ACTION&&w==PM_REMOVE&&trace){
@@ -346,7 +347,7 @@ LRESULT CALLBACK traceNativeDrag(HWND hwnd,UINT message,WPARAM w,LPARAM l){
     const bool pointer=message==WM_POINTERDOWN||message==WM_POINTERUPDATE||message==WM_POINTERUP||message==WM_POINTERCAPTURECHANGED;
     if(pointer||message==WM_ACTIVATE||message==WM_CANCELMODE||message==WM_CAPTURECHANGED||message==WM_LBUTTONDOWN||message==WM_LBUTTONUP){
         POINTER_INFO info{};const bool known=pointer&&GetPointerInfo(GET_POINTERID_WPARAM(w),&info);
-        const auto error=known?0:GetLastError();
+        const auto error=pointer&&!known?GetLastError():0;
         const auto line=std::string(hwnd==trace.input?"caption":"parent")+" message="+std::to_string(message)+
             " pointer="+std::to_string(GET_POINTERID_WPARAM(w))+" known="+std::to_string(known)+
             " error="+std::to_string(error)+" flags="+std::to_string(info.pointerFlags)+
@@ -442,7 +443,7 @@ void captionDragHost(){
     SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);check(host.WindowState().maximized,"maximized drag starting state");
     drag("maximized immediate press-and-drag restores and moves the actual native window");
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"isolated native touch injection available");
-    const auto touchDrag=[&](const char* label,bool faded=false){
+    const auto touchDrag=[&](const char* label,bool faded=false,bool delayed=false){
         POINT point{MulDiv(180,GetDpiForWindow(parent),96),MulDiv(24,GetDpiForWindow(parent),96)};ClientToScreen(parent,&point);
         SetForegroundWindow(parent);SetCursorPos(point.x,point.y);
         SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(MulDiv(180,GetDpiForWindow(parent),96),MulDiv(24,GetDpiForWindow(parent),96)));
@@ -450,7 +451,8 @@ void captionDragHost(){
         if(faded)check(!host.ControlsVisible(),"touch starts with a fully faded title strip");
         check(inputOwner(point),"touch input belongs to caption surface above D3D11 and WebView");
         RECT before{};GetWindowRect(parent,&before);
-        const bool delayed=GetEnvironmentVariableW(L"NEARCAST_DRAG_DIAGNOSTIC_DELAY",nullptr,0)!=0;
+        const auto upBefore=trace.ups.load();
+        struct ReleaseQueue{NativeDragTrace& trace;std::thread thread;~ReleaseQueue(){trace.barrierReleased=true;if(thread.joinable())thread.join();}} releaseQueue{trace};
         if(delayed){trace.barrierReached=false;trace.barrierReleased=false;PostMessageW(input,dragTraceBarrier,0,0);wait([&]{return trace.barrierReached.load();},"owned caption diagnostic barrier reached");}
         POINTER_TOUCH_INFO contact{};contact.pointerInfo.pointerType=PT_TOUCH;contact.pointerInfo.pointerId=0;
         const auto inject=[&](DWORD flags,POINT p){
@@ -462,10 +464,18 @@ void captionDragHost(){
         for(int i=0;i<4;++i){std::this_thread::sleep_for(std::chrono::milliseconds(20));inject(POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT,point);}
         POINT end{};for(int step=1;step<=5;++step){end={point.x+18*step,point.y+14*step};inject(POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT,end);std::this_thread::sleep_for(std::chrono::milliseconds(30));}
         inject(POINTER_FLAG_UP,end);
-        trace.barrierReleased=true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if(delayed)releaseQueue.thread=std::thread([&]{Sleep(400);trace.barrierReleased=true;});
+        else trace.barrierReleased=true;
+        // Injection enqueues asynchronous native input. Inspect the window only
+        // after its own UI procedure has completed the final UP, not after a
+        // scheduler-dependent sleep. No hold threshold is added to the gesture.
+        try{wait([&]{return trace.ups.load()>upBefore;},"native touch-up completes before inspecting window position");}
+        catch(...){trace.Dump();throw;}
         RECT after{};GetWindowRect(parent,&after);
+        const bool upProcessedAtRead=trace.ups.load()>upBefore;
+        if(releaseQueue.thread.joinable())releaseQueue.thread.join();
         std::cout<<label<<": before="<<before.left<<','<<before.top<<" after="<<after.left<<','<<after.top<<" fullscreen="<<host.WindowState().fullscreen<<std::endl;
+        std::cout<<"native touch-up processed at position assertion="<<upProcessedAtRead<<std::endl;
         if(before.left==after.left&&before.top==after.top)trace.Dump();
         check(!host.WindowState().fullscreen&&!host.WindowState().maximized&&(before.left!=after.left||before.top!=after.top),label);
     };
@@ -474,6 +484,7 @@ void captionDragHost(){
     touchDrag("fullscreen touch immediate press-and-drag restores and moves the actual native window");
     SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
     touchDrag("maximized touch immediate press-and-drag restores and moves the actual native window");
+    touchDrag("queued touch input is inspected only after native completion",false,true);
     drag("faded title first mouse press moves without a reveal tap",true);
     touchDrag("faded title first touch moves without a reveal tap",true);
     SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);

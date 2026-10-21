@@ -180,8 +180,28 @@ windows. `Windows Caption Input Diagnostics` builds and repeats only that
 fixture on the hosted Windows image; it cannot qualify or publish a release.
 A local controlled UI-queue delay did not reproduce the hosted failure, so no
 product change is justified from that hypothesis. The existing full release
-gates remain unchanged, and v0.1.147 remains untagged pending diagnosis.
+gates remain unchanged; at that checkpoint v0.1.147 remained untagged.
 Local window-procedure observation passed ten consecutive complete drag runs
 in 196.52 seconds (`drag-observer-repeat.log`); the additional queue observer
 build and drag run passed separately (`drag-queue-observer-test.log`). These
 passes do not erase or explain the hosted failure.
+
+Hosted diagnostic `39694334579` passed ten consecutive complete drag runs.
+The original hosted cause still cannot be inferred from those passes. A
+separate deterministic test-harness defect was demonstrated by pausing only
+the owned fixture's UI queue until 400ms after touch UP injection. The old
+100ms sleep then asserted unchanged bounds while `native touch-up processed
+at position assertion=0` (`drag-delivery-red-2.log`). The first attempt instead
+failed the foreground-ownership precondition and was not counted as this
+reproduction (`drag-delivery-red.log`).
+
+The harness now waits for the same fixture's window procedure to complete UP
+before inspecting native bounds. The injected gesture, immediate-drag policy,
+normal/fullscreen/maximized and faded-strip assertions are retained, and a
+400ms queued-input case guards the missing-delivery-fence regression. Failed
+delivery still fails with the owned-window pointer trace; there is no skip or
+retry to turn a missing input event into a pass. Production dragging is
+unchanged, and no claim is made that this proves the original hosted cause.
+The completion-fenced test, including its controlled delayed queue, passed
+three consecutive runs in 56.92 seconds (`drag-delivery-green.log`); dependency
+boundaries and whitespace checks passed.

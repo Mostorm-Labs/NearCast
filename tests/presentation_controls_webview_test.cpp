@@ -30,6 +30,59 @@ template<class F>void wait(F f,const char* message){
 }
 std::string utf8(const std::wstring& s){const int n=WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);std::string b(n,0);WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n,nullptr,nullptr);return b;}
 std::wstring wide(const std::string& s){const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);std::wstring b(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n);return b;}
+constexpr UINT reentrantCloseMessage=WM_APP+812;
+constexpr wchar_t reentrantCloseProperty[]=L"NearCastTestReentrantClose";
+struct ReentrantClose {
+    PresentationControlsHost& host;ControlsFrame frame;HWND parent,drag;
+    WNDPROC parentProcedure=nullptr,dragProcedure=nullptr;
+    bool minimize=false,atShow=false,armed=false;std::atomic<bool> observed{false};
+};
+LRESULT CALLBACK reentrantDrag(HWND hwnd,UINT message,WPARAM w,LPARAM l){
+    auto& state=*static_cast<ReentrantClose*>(GetPropW(hwnd,reentrantCloseProperty));
+    if(message==WM_WINDOWPOSCHANGING&&state.armed&&!state.atShow){
+        state.armed=false;state.observed=true;
+        SendMessageW(state.parent,state.minimize?WM_SYSCOMMAND:WM_CLOSE,state.minimize?SC_MINIMIZE:0,0);
+    }
+    return CallWindowProcW(state.dragProcedure,hwnd,message,w,l);
+}
+LRESULT CALLBACK reentrantParent(HWND hwnd,UINT message,WPARAM w,LPARAM l){
+    auto& state=*static_cast<ReentrantClose*>(GetPropW(hwnd,reentrantCloseProperty));
+    if(message==WM_WINDOWPOSCHANGING&&state.armed&&state.atShow&&
+       (reinterpret_cast<WINDOWPOS*>(l)->flags&SWP_SHOWWINDOW)){
+        state.armed=false;state.observed=true;
+        SendMessageW(hwnd,state.minimize?WM_SYSCOMMAND:WM_CLOSE,state.minimize?SC_MINIMIZE:0,0);
+    }
+    if(message==reentrantCloseMessage){
+        state.host.Update(state.frame);
+        // Force Refresh's native z-order repair before it captures admissions.
+        SetWindowPos(state.drag,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        state.armed=true;
+        CallWindowProcW(state.parentProcedure,hwnd,WM_TIMER,1,0);
+        state.armed=false;
+        CallWindowProcW(state.parentProcedure,hwnd,WM_TIMER,1,0);
+        // Retire callbacks on the owning UI thread; no queued
+        // callback can outlive the stack-owned test context.
+        SetWindowLongPtrW(state.drag,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(state.dragProcedure));
+        SetWindowLongPtrW(hwnd,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(state.parentProcedure));
+        RemovePropW(state.drag,reentrantCloseProperty);RemovePropW(hwnd,reentrantCloseProperty);
+        return 0;
+    }
+    return CallWindowProcW(state.parentProcedure,hwnd,message,w,l);
+}
+void closeDuringAdmissionRefresh(PresentationControlsHost& host,HWND parent,const ControlsFrame& frame,bool minimize=false,bool atShow=false){
+    const HWND drag=FindWindowExW(parent,nullptr,L"NearCastPresentationDragSurface",nullptr);
+    check(drag!=nullptr,"owned drag surface for deterministic native reentrancy");
+    ReentrantClose state{host,frame,parent,drag};
+    state.minimize=minimize;state.atShow=atShow;
+    check(SetPropW(parent,reentrantCloseProperty,&state)&&SetPropW(drag,reentrantCloseProperty,&state),"owned reentrancy context");
+    state.parentProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(parent,GWLP_WNDPROC));
+    state.dragProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(drag,GWLP_WNDPROC));
+    SetWindowLongPtrW(parent,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(reentrantParent));
+    SetWindowLongPtrW(drag,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(reentrantDrag));
+    SendMessageW(parent,reentrantCloseMessage,0,0);
+    check(state.observed,"close really reentered Refresh through native z-order handling");
+    SendMessageW(parent,WM_TIMER,1,0);
+}
 void pageBehavior(){
     check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"test COM STA");
     HWND hwnd=CreateWindowExW(0,L"STATIC",L"NearCast controls test",WS_POPUP,0,0,1280,720,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -401,12 +454,17 @@ void backgroundHost(){
     SendMessageW(parent,WM_TIMER,1,0);SendMessageW(parent,WM_CLOSE,0,0);
     check(!host.WindowState().visible&&!host.CloseRequested()&&IsWindow(video),"close hides without sealing media or receiving");
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(!host.WindowState().visible,"same cast cannot reopen a manually hidden window");
-    frame.regions.push_back({b,{1,640,0,640,720},false,false});host.Update(frame);
-    SendMessageW(parent,WM_CLOSE,0,0);host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    frame.regions.push_back({b,{1,640,0,640,720},false,false});
+    closeDuringAdmissionRefresh(host,parent,frame);
     check(!host.WindowState().visible,"close consumes a concurrently queued admission instead of reopening on its delayed update");
+    frame.regions.back().target.session.generation++;
+    closeDuringAdmissionRefresh(host,parent,frame,false,true);
+    check(!host.WindowState().visible,"close during native ShowWindow cannot be undone by the outer show");
     frame.regions.back().target.session.generation++;host.Update(frame);
     wait([&]{return host.WindowState().visible;},"a newly joined cast can reopen the hidden window");
-    SendMessageW(parent,WM_SYSCOMMAND,SC_MINIMIZE,0);check(host.WindowState().minimized,"native minimize preserves the receiving window");
+    frame.regions.back().target.session.generation++;
+    closeDuringAdmissionRefresh(host,parent,frame,true);
+    check(host.WindowState().minimized,"native minimize consumes concurrent admission even when Refresh is reentered");
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(host.WindowState().minimized,"ordinary updates preserve operator minimization");
     check(host.RaiseWindow()&&host.WindowState().visible&&!host.WindowState().minimized,"explicit raise restores a minimized window");
     SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);check(host.WindowState().maximized,"borderless window can maximize");

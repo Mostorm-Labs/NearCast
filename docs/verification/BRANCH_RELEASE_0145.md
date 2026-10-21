@@ -98,6 +98,26 @@ artifacts are not deleted by this release task.
 
 ## Limits
 
+### Publication blocked at the immutable v0.1.145 tag
+
+Release run `39681898043` passed 85/86 tests and stopped before creating a
+GitHub Release. `PresentationControlsWebViewTest` found a real visibility race:
+native z-order repair can synchronously reenter the UI with WM_CLOSE while an
+older Refresh is still running; that older refresh then displays an admission
+which the operator already hid. A second deterministic case closes the window
+inside ShowWindow itself, before the outer native show commits. Both original
+failures are retained in `reentrant-close-red.log` and `reentrant-show-test.log`.
+
+The correction keeps operator-consumed admission identities separate from the
+refresh snapshot, and fences native visibility work with an operator revision.
+Closing/minimizing captures current published and committed identities; a stale
+outer refresh reasserts the newer hide/minimize request. Automatic idle hiding
+does not consume later admissions, and a genuinely new session generation can
+still wake the receiver. Tests deliver both reentrant message orders on owned
+native windows without sleeps or product-only test hooks. The v0.1.145 tag is
+retained unchanged and unpublished; a replacement version requires the user's
+choice under the repository release policy.
+
 Synthetic media, test doubles and isolated control integration do not establish
 physical four-source audio/video quality or eight-hour coverage. Existing
 real-device observations keep their original scope. No firewall installer was

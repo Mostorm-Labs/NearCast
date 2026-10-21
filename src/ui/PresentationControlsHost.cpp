@@ -74,6 +74,10 @@ struct PresentationControlsHost::Impl {
     RECT captionBounds{};
     bool captionPrepared=false;
     std::set<std::string> activity;
+    std::set<std::string> suppressedAdmissions;
+    enum class OperatorVisibility { Hidden, Minimized, Raised };
+    OperatorVisibility operatorVisibility=OperatorVisibility::Hidden;
+    std::uint64_t operatorVisibilityRevision=0;
     std::set<std::string> authActivity;
     AirPlayPasswordToast passwordToast;
     POINT lastPointer{LONG_MIN,LONG_MIN};
@@ -90,7 +94,22 @@ struct PresentationControlsHost::Impl {
         }else{DeleteObject(region);DeleteObject(copy);}
     }
 
-    void Hide(){
+    static std::set<std::string> ActivityKeys(const ControlsFrame& value){
+        std::set<std::string> result;
+        for(const auto& entry:value.regions)result.insert(nlohmann::json::array({entry.target.session.id,std::to_string(entry.target.session.generation)}).dump());
+        for(const auto& peer:value.waitingShares)result.insert("webcast-wait:"+peer);
+        return result;
+    }
+    void SuppressCurrentAdmissions(OperatorVisibility visibility){
+        // WM_CLOSE/minimize may reenter Refresh before its snapshot/commit.
+        // Keep the operator's fence separate from that older refresh's state.
+        auto consumed=activity;
+        {std::lock_guard<std::mutex> lock(mutex);const auto current=ActivityKeys(frame);consumed.insert(current.begin(),current.end());}
+        suppressedAdmissions=std::move(consumed);
+        operatorVisibility=visibility;++operatorVisibilityRevision;
+    }
+    void Hide(bool operatorAction=true){
+        if(operatorAction)SuppressCurrentAdmissions(OperatorVisibility::Hidden);
         CancelCaptionDrag();
         chromeHeld=false;chromeUntil=authUntil=0;
         if(const HWND hwnd=window.load())ShowWindow(hwnd,SW_HIDE);
@@ -98,6 +117,7 @@ struct PresentationControlsHost::Impl {
     void Raise(){
         if(interactionClosed)return;
         const HWND hwnd=window.load();if(!hwnd)return;
+        operatorVisibility=OperatorVisibility::Raised;++operatorVisibilityRevision;
         chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();
         ShowWindow(hwnd,IsIconic(hwnd)?SW_RESTORE:SW_SHOW);
         SetWindowPos(hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
@@ -109,7 +129,7 @@ struct PresentationControlsHost::Impl {
         if(interactionClosed)return;
         Refresh(); // Consume the latest admission before an operator hides it.
         switch(action){
-        case PresentationWindowAction::Minimize:ShowWindow(window,SW_MINIMIZE);break;
+        case PresentationWindowAction::Minimize:SuppressCurrentAdmissions(OperatorVisibility::Minimized);ShowWindow(window,SW_MINIMIZE);break;
         case PresentationWindowAction::ToggleMaximize:
             if(fullscreen){Fullscreen();break;}
             ShowWindow(window,IsZoomed(window)?SW_RESTORE:SW_MAXIMIZE);break;
@@ -158,9 +178,20 @@ struct PresentationControlsHost::Impl {
         if(refreshing){refreshAgain=true;return;}
         refreshing=true;
         struct RefreshScope {
-            Impl& self;
-            ~RefreshScope(){self.refreshing=false;if(self.refreshAgain){self.refreshAgain=false;if(!self.interactionClosed)PostMessageW(self.window,updateMessage,0,0);}}
-        } scope{*this};
+            Impl& self;std::uint64_t visibilityRevision;
+            ~RefreshScope(){
+                // ShowWindow itself can deliver an operator action before the
+                // outer native show commits. Reassert the newer request after
+                // every older refresh has finished its native work.
+                if(!self.interactionClosed&&self.operatorVisibilityRevision!=visibilityRevision){
+                    if(self.operatorVisibility==OperatorVisibility::Hidden)self.Hide(false);
+                    else if(self.operatorVisibility==OperatorVisibility::Minimized)ShowWindow(self.window,SW_MINIMIZE);
+                    else {ShowWindow(self.window,IsIconic(self.window)?SW_RESTORE:SW_SHOW);SetForegroundWindow(self.window);}
+                }
+                self.refreshing=false;
+                if(self.refreshAgain){self.refreshAgain=false;if(!self.interactionClosed)PostMessageW(self.window,updateMessage,0,0);}
+            }
+        } scope{*this,operatorVisibilityRevision};
         // A sink can reorder its borrowed native video parent during reset.
         // Keep both product surfaces above it, without repeated z-order churn.
         if(dragSurface&&GetWindow(window,GW_CHILD)!=dragSurface)
@@ -170,13 +201,11 @@ struct PresentationControlsHost::Impl {
         RECT client{};GetClientRect(window,&client);const unsigned dpi=GetDpiForWindow(window);
         ControlsFrame latest;
         {std::lock_guard<std::mutex> lock(mutex);latest=frame;updatePending=false;}
-        std::set<std::string> next;
-        for(const auto& entry:latest.regions)next.insert(nlohmann::json::array({entry.target.session.id,std::to_string(entry.target.session.generation)}).dump());
-        for(const auto& peer:latest.waitingShares)next.insert("webcast-wait:"+peer);
+        auto next=ActivityKeys(latest);
         std::set<std::string> auth(latest.incomingRequests.begin(),latest.incomingRequests.end());
         const bool newAuth=std::any_of(auth.begin(),auth.end(),[&](const auto& key){return !authActivity.count(key);});
         authActivity=std::move(auth);
-        const bool incoming=std::any_of(next.begin(),next.end(),[&](const auto& key){return !activity.count(key);});
+        const bool incoming=std::any_of(next.begin(),next.end(),[&](const auto& key){return !activity.count(key)&&!suppressedAdmissions.count(key);});
         const bool becameIdle=!activity.empty() && next.empty();activity=std::move(next);
         if(show && incoming){
             // Baseline the cursor before the HWND appears: a stationary
@@ -184,7 +213,7 @@ struct PresentationControlsHost::Impl {
             GetCursorPos(&lastPointer);
             ShowWindow(window,IsIconic(window)?SW_RESTORE:SW_SHOW);
             SetForegroundWindow(window);
-        }else if(show && becameIdle)Hide();
+        }else if(show && becameIdle)Hide(false);
         // One auth surface: replace the visible strip, otherwise use its narrow
         // top-level counterpart without undoing operator hide/minimize.
         const bool mainVisible=IsWindowVisible(window)&&!IsIconic(window);
@@ -460,7 +489,7 @@ struct PresentationControlsHost::Impl {
         const bool main=hwnd==self->window.load();
         if(m==raiseMessage){self->Raise();return !self->interactionClosed;}
         if(m==WM_CLOSE&&main){self->Refresh();self->Hide();self->Refresh();return 0;}
-        if(m==WM_SYSCOMMAND&&main&&(w&0xFFF0)==SC_MINIMIZE)self->Refresh();
+        if(m==WM_SYSCOMMAND&&main&&(w&0xFFF0)==SC_MINIMIZE){self->Refresh();self->SuppressCurrentAdmissions(OperatorVisibility::Minimized);}
         if(m==WM_COMMAND&&main){
             if(LOWORD(w)==PresentationExitCommand){self->Exit();return 0;}
         }

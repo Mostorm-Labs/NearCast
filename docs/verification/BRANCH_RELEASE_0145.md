@@ -1,0 +1,78 @@
+# v0.1.145 branch release verification
+
+Scope: `codex/local-cast-control-p0-p1`, Windows x64, Unified receiver,
+ControlPlane WS Debugger and Tools Manager. This is a branch alpha, not a main
+promotion. Latest codex-develop was merged rather than rewriting published
+feature history. No user receiver was restarted and automatic observation
+remained disabled.
+
+## Reproducible inputs
+
+Run `scripts/Set-UnifiedBuildInputs.ps1` before configuring. It restores and
+verifies the tracked development protocol archive, exports `AXTP_SPEC_PATH`
+and pins the dependency archive from
+`resources/dependencies/windows-unified.lock.json`. Configure with
+`-DAXENT_AXTP_SPEC_ROOT="$env:AXTP_SPEC_PATH"` and both
+`NEARCAST_ENABLE_AIRPLAY_UXPLAY` / `NEARCAST_ENABLE_HID_GSTREAMER` enabled.
+The formal runtime release lock is unchanged; the development snapshot is
+explicitly unpublished. Restore checks the exact patched audio library and
+Unified/WebRTC factories, including on a cache hit.
+
+All recursive dependency commits are published. UxPlay's pinned commit is on
+both the Gitee origin and GitHub mirror; CI can use the mirror when Gitee is
+unavailable. A fresh recursive checkout must reproduce these pointers without
+copying local Git objects, identities, WebView profiles or receiver settings.
+
+## Local evidence and executable checks
+
+Evidence root on the development machine:
+`C:/Users/NearHub/.codex/local-dev/nearcast-branch-release-20261022/evidence`.
+Failures and subsequent diagnoses are retained alongside successful logs.
+
+- `cmake --build <build> --config Release --parallel`: full native build.
+- `ctest --test-dir <build> -C Release --output-on-failure`: 86/86 passed
+  before final package-path fixes. The eight affected App/WebView/drag/password
+  tests passed after those fixes (`native-portable-affected-ctest.log`). Final
+  source also requires the clean-checkout and hosted full-suite gates below.
+- Corrected the HID test fixture's exact hotplug-window owner and asynchronous
+  observation predicate, without changing product retry semantics. Five
+  consecutive targeted runs passed (`hotplug-fixture-ctest.log`). Earlier
+  scheduler-dependent failures remain in the evidence.
+- `scripts/Test-AxtpDependencyBoundary.ps1`, `git diff --check`,
+  `scripts/Test-NearCastScriptTools.ps1` and install-prerequisite checks passed.
+- Runtime version/source-mode checks and generated-artifact drift checks
+  passed against the frozen development input. Formal release-lock regression
+  is distinct from development-snapshot validation.
+- `tests/native_audio_alignment` builds against the pinned SDK and passes its
+  native regression. The dependency policy's wrong-patch rejection also passes.
+- Debugger: `npm test`, `npm run build`, `npm run test:browser`,
+  `npm run test:native`, `npm audit --audit-level=high`, and the locked Tauri
+  Release build passed. The audit reports zero vulnerabilities. Desktop smoke
+  exercises only the new tool, without connecting to the user's receiver.
+- Tools Manager: `--self-test-launch-options`, `--self-test-run-args` and
+  `--self-test-ui` passed. Persistence uses isolated test directories.
+- The actual packaged App passes control/settings-save/reconnect integration
+  with developer SDK paths removed (`packaged-native-final.log`). Each fixture
+  uses its own settings, WebView profile and loopback port, with all receiver
+  protocols disabled. Initial missing DLL and WebView loader failures led to
+  explicit owned-runtime bootstrap fixes; compiling alone did not detect them.
+
+## Clean and hosted gates
+
+The release procedure requires an independent clean recursive checkout/build,
+the full hosted Windows Build workflow, then an immutable tag on that exact
+validated remote branch tip. Windows Build rehearses receiver ZIP, script-tools
+ZIP and MSI creation, native audio and full CTest, frontend/desktop tools,
+provenance and SDK-free packaged-App integration before the tag is pushed.
+Windows Release repeats these checks and publishes alpha assets plus matching
+backend upload metadata. CI run URLs and final source SHA are recorded in the
+delivery evidence after execution; this document does not predeclare those
+gates successful.
+
+## Limits
+
+Synthetic media, test doubles and isolated control integration do not establish
+physical four-source audio/video quality or eight-hour coverage. Existing
+real-device observations keep their original scope. No firewall installer was
+executed against the user's system; MSI rules are built and structurally
+verified for application-owned Domain/Private TCP and UDP traffic only.

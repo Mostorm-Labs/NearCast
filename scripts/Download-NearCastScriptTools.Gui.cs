@@ -14,8 +14,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("NearCast Tools Manager")]
 [assembly: AssemblyProduct("NearCast Tools Manager")]
 [assembly: AssemblyCompany("Mostorm Labs")]
-[assembly: AssemblyVersion("1.3.1.0")]
-[assembly: AssemblyFileVersion("1.3.1.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 namespace NearCast.Tools
 {
@@ -121,6 +121,9 @@ namespace NearCast.Tools
         private readonly TextBox runningPathsText = new TextBox();
         private readonly Button refreshRunningStatusButton = new Button();
         private readonly TextBox runArguments = new TextBox();
+        private readonly Button configureLaunchButton = new Button();
+        private LaunchOptions launchOptions = LaunchOptions.Load();
+        private string extraRunArguments = String.Empty;
         private readonly Button runNearCastButton = new Button();
         private readonly Button stopNearCastButton = new Button();
         private readonly TextBox feedbackEmail = new TextBox();
@@ -161,6 +164,16 @@ namespace NearCast.Tools
                 "NearCast");
             feedbackEmail.Text = "developer@auditoryworks.tech";
             feedbackMessage.Text = "NearCast diagnostic log upload.";
+            runArguments.Text = launchOptions.CommandLine(extraRunArguments);
+            configureLaunchButton.Click += delegate {
+                using (LaunchOptionsDialog dialog = new LaunchOptionsDialog(launchOptions, extraRunArguments)) {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    launchOptions = dialog.Selected; extraRunArguments = dialog.ExtraArguments;
+                    runArguments.Text = launchOptions.CommandLine(extraRunArguments);
+                    try { launchOptions.Save(); }
+                    catch (Exception error) { MessageBox.Show(this, "本次配置已更新，但无法记忆启动配置：" + error.Message, "NearCast", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+                }
+            };
             RefreshInstalledVersion(false);
             RefreshRunningStatus(false);
             UpdateControls();
@@ -350,6 +363,7 @@ namespace NearCast.Tools
             ConfigureCompactActionButton(browseNearCastButton, "选择 nearcast.exe...");
             browseNearCastButton.AutoSize = false;
             browseNearCastButton.Width = 128;
+            browseNearCastButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             browseNearCastButton.Margin = new Padding(3, 0, 3, 0);
             localGrid.Controls.Add(browseNearCastButton, 4, 0);
 
@@ -364,13 +378,17 @@ namespace NearCast.Tools
             ConfigureCompactActionButton(refreshInstalledVersionButton, "刷新已安装版本");
             refreshInstalledVersionButton.AutoSize = false;
             refreshInstalledVersionButton.Width = 128;
+            refreshInstalledVersionButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             refreshInstalledVersionButton.Margin = new Padding(3, 0, 3, 0);
             localGrid.Controls.Add(refreshInstalledVersionButton, 4, 1);
 
-            localGrid.Controls.Add(NewLabel("启动参数："), 0, 2);
+            localGrid.Controls.Add(NewLabel("启动预览："), 0, 2);
             runArguments.Dock = DockStyle.Fill;
+            runArguments.ReadOnly = true;
+            runArguments.BackColor = SystemColors.Window;
             localGrid.Controls.Add(runArguments, 1, 2);
-            localGrid.SetColumnSpan(runArguments, 2);
+            ConfigureCompactActionButton(configureLaunchButton, "启动配置…");
+            localGrid.Controls.Add(configureLaunchButton, 2, 2);
             ConfigureCompactActionButton(runNearCastButton, "运行 NearCast");
             ConfigureCompactActionButton(stopNearCastButton, "停止 NearCast");
             FlowLayoutPanel runActions = new FlowLayoutPanel();
@@ -703,6 +721,7 @@ namespace NearCast.Tools
             refreshInstalledVersionButton.Enabled = enabled;
             refreshRunningStatusButton.Enabled = enabled;
             runArguments.Enabled = enabled;
+            configureLaunchButton.Enabled = enabled;
             runNearCastButton.Enabled = enabled;
             stopNearCastButton.Enabled = enabled;
             feedbackEmail.Enabled = enabled;
@@ -1516,11 +1535,16 @@ namespace NearCast.Tools
                 string userArgsFile = Path.Combine(root, "gui-user-args.txt");
                 ExtractResource(RunBatchResource, runBatch);
                 ExtractResource(DiagnosticsResource, diagnostics);
-                File.WriteAllLines(userArgsFile, SplitCommandLine(request.RunArguments), Encoding.Default);
+                string[] nativeArguments = SplitCommandLine(request.RunArguments);
+                bool legacy = false;
+                for (int index = 0; index + 1 < nativeArguments.Length; index++) {
+                    if (String.Equals(nativeArguments[index], "--profile", StringComparison.OrdinalIgnoreCase)) legacy = String.Equals(nativeArguments[index + 1], "legacy", StringComparison.OrdinalIgnoreCase);
+                }
+                File.WriteAllLines(userArgsFile, nativeArguments, new UTF8Encoding(false));
 
                 ProcessStartInfo start = new ProcessStartInfo();
                 start.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
-                start.Arguments = "/d /s /c \"\"" + runBatch + "\" -r\"";
+                start.Arguments = "/d /s /c \"\"" + runBatch + "\" -r " + (legacy ? "-legacy" : "-unified") + "\"";
                 start.UseShellExecute = false;
                 start.CreateNoWindow = true;
                 start.RedirectStandardOutput = true;
@@ -1530,6 +1554,7 @@ namespace NearCast.Tools
                 start.StandardErrorEncoding = oem;
                 start.EnvironmentVariables["NEARCAST_GUI_TARGET_PATH"] = request.NearCastTarget;
                 start.EnvironmentVariables["NEARCAST_GUI_USER_ARGS_FILE"] = userArgsFile;
+                start.EnvironmentVariables["NEARCAST_GUI_ARGS_UTF8"] = "1";
                 ScriptResult result = ExecuteProcess(start, request.Operation);
                 return result;
             } finally {
@@ -1872,7 +1897,7 @@ namespace NearCast.Tools
             };
         }
 
-        private static string[] SplitCommandLine(string commandLine)
+        internal static string[] SplitCommandLine(string commandLine)
         {
             if (String.IsNullOrWhiteSpace(commandLine)) {
                 return new string[0];
@@ -2188,12 +2213,22 @@ namespace NearCast.Tools
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length == 1 && String.Equals(args[0], "--self-test-launch-options", StringComparison.OrdinalIgnoreCase)) {
+                return LaunchOptions.SelfTest() && LaunchOptionsDialog.UiSelfTest() ? 0 : 10;
+            }
+            if (args.Length == 2 && String.Equals(args[0], "--render-launch-preview", StringComparison.OrdinalIgnoreCase)) {
+                using (LaunchOptionsDialog preview = new LaunchOptionsDialog(new LaunchOptions { Capacity = 4, Protocols = "hid,airplay,webcast", LanControl = true }, String.Empty)) {
+                    preview.RenderPreview(Path.GetFullPath(args[1]));
+                }
+                return 0;
+            }
             if (args.Length == 1 && String.Equals(args[0], "--self-test-ui", StringComparison.OrdinalIgnoreCase)) {
                 using (DownloaderForm testForm = new DownloaderForm()) {
-                    return testForm.VersionSelectionBindingIsValid() &&
-                        testForm.RunningStatusViewIsValid() &&
-                        testForm.CompactButtonAlignmentIsValid() &&
-                        testForm.SystemProxyOptionIsValid() ? 0 : 5;
+                    if (!testForm.VersionSelectionBindingIsValid()) return 51;
+                    if (!testForm.RunningStatusViewIsValid()) return 52;
+                    if (!testForm.CompactButtonAlignmentIsValid()) return 53;
+                    if (!testForm.SystemProxyOptionIsValid()) return 54;
+                    return 0;
                 }
             }
             if (args.Length == 2 && String.Equals(args[0], "--render-preview", StringComparison.OrdinalIgnoreCase)) {

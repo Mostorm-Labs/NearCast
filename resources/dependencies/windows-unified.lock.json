@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "url": "https://github.com/Mostorm-Labs/NearCast/releases/download/airplay-deps-windows-x64-20260916-nc-msp-02/nearcast-unified-deps-1.28.4-20261022-r3.zip",
+  "sha256": "6caa839a231c4a7e686fd517dd386acac42bedaf360626fd1e2128308300aa70",
+  "gstreamerVersion": "1.28.4",
+  "patchedAudioSha256": "2df776577bf00774845b25f0ea7a53773498bab15e5de3fae5f0124238aa6e6b"
+}

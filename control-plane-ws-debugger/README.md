@@ -13,10 +13,14 @@ Protocol references:
 - Waits for AXTP `op=0` hello, then automatically sends `op=2` identify.
 - Uses the returned `sid` for AXTP `op=7` method requests.
 - Shows `op=8` responses and `op=6` feature-specific events in a filterable log.
-- Provides built-in templates for the current `cast.*` ControlPlane methods.
+- Provides a primary control console with live source cards and ten typed settings.
+- Separates configured, applied, saved and active-startup values, locks and restart/unsaved/unapplied status.
+- Sends one explicit field per Apply; Save each change is opt-in. Source stop requires confirmation.
+- Keeps templates, frames and raw experiments in a collapsed advanced inspector.
+- Remembers only a plain WebSocket endpoint (no credentials/query/fragment).
 - Provides a raw JSON sender for protocol experiments.
 - Detects Unified P0/P1 capabilities and loads a combined atomic snapshot.
-- Prepares exact per-presentation stop/audio requests and single-field settings patches.
+- Prepares exact per-presentation stop/audio/focus requests and single-field settings patches.
 - Queries asynchronous results by their original runtime/client/command identity.
 
 This is an AXTP WebSocket JSON profile client, not a JSON-RPC 2.0 client.

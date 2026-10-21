@@ -16,6 +16,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Unified-DependencyPolicy.ps1")
 
 function Resolve-FullPath {
     param([string]$PathValue)
@@ -124,11 +125,16 @@ function Test-GStreamerFeatureRegistered {
     $oldPluginPath = $env:GST_PLUGIN_PATH_1_0
     $oldSystemPluginPath = $env:GST_PLUGIN_SYSTEM_PATH_1_0
     $oldScanner = $env:GST_PLUGIN_SCANNER
+    $oldRegistry = $env:GST_REGISTRY
+    $oldRegistry1 = $env:GST_REGISTRY_1_0
+    $probeRegistry = Join-Path ([System.IO.Path]::GetTempPath()) ('nearcast-dependency-probe-' + [guid]::NewGuid().ToString('N') + '.bin')
     try {
         $env:PATH = (Join-Path $Root "bin") + ";" + $oldPath
         $env:GST_PLUGIN_PATH_1_0 = $pluginPath
         $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $pluginPath
         $env:GST_PLUGIN_SCANNER = $scanner
+        $env:GST_REGISTRY = $probeRegistry
+        $env:GST_REGISTRY_1_0 = $probeRegistry
         & $inspect $Feature *> $null
         return $LASTEXITCODE -eq 0
     } catch {
@@ -138,6 +144,9 @@ function Test-GStreamerFeatureRegistered {
         $env:GST_PLUGIN_PATH_1_0 = $oldPluginPath
         $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $oldSystemPluginPath
         $env:GST_PLUGIN_SCANNER = $oldScanner
+        $env:GST_REGISTRY = $oldRegistry
+        $env:GST_REGISTRY_1_0 = $oldRegistry1
+        if (Test-Path -LiteralPath $probeRegistry) { Remove-Item -LiteralPath $probeRegistry -Force }
     }
 }
 
@@ -214,6 +223,8 @@ $DestinationRoot = Resolve-FullPath $DestinationRoot
 Assert-ChildPath -Parent $repoRoot -Child $DestinationRoot
 
 if (-not $Force -and (Test-AirPlayDepsReady -Root $DestinationRoot)) {
+    Assert-UnifiedAudioDependency -GStreamerRoot (Join-Path $DestinationRoot "gstreamer/1.0/msvc_x86_64")
+    Assert-UnifiedDependencyFactories -GStreamerRoot (Join-Path $DestinationRoot "gstreamer/1.0/msvc_x86_64")
     Write-Host "AirPlay dependency root is already populated: $DestinationRoot"
     exit 0
 }
@@ -281,7 +292,7 @@ try {
     }
 
     New-Item -ItemType Directory -Force -Path $DestinationRoot | Out-Null
-    foreach ($name in @("gstreamer", "vcpkg", "vcpkg-root", "dnssd", "bonjour", "webview2", "manifest.json")) {
+    foreach ($name in @("gstreamer", "vcpkg", "vcpkg-root", "dnssd", "bonjour", "webview2", "sources", "manifest.json")) {
         $target = Join-Path $DestinationRoot $name
         if (Test-Path -LiteralPath $target) {
             Remove-Item -LiteralPath $target -Recurse -Force
@@ -294,6 +305,8 @@ try {
         throw "Restored dependency archive does not match the expected AirPlay layout: $DestinationRoot"
     }
 
+    Assert-UnifiedAudioDependency -GStreamerRoot (Join-Path $DestinationRoot "gstreamer/1.0/msvc_x86_64")
+    Assert-UnifiedDependencyFactories -GStreamerRoot (Join-Path $DestinationRoot "gstreamer/1.0/msvc_x86_64")
     Write-Host "AirPlay dependencies restored to $DestinationRoot"
 } finally {
     if (Test-Path -LiteralPath $workRoot) {

@@ -515,9 +515,10 @@ Run-NearCast.bat -r -protocols none
 
 Use -path to choose a local build. Omitted receivers do not start. The debugger
 reads capabilities and an atomic combined snapshot; select an occupied exact
-target to prepare per-route stop/audio, or prepare one of six settings fields
-with explicit persistence. Press Send for mutations and Query for their original
-asynchronous result. Capacity/protocol/profile settings are next-start changes;
+target for per-route stop/audio/focus. The primary console exposes all ten settings
+with typed controls, current/applied/saved/startup values and explicit Save each
+change. Apply sends one field; Stop requires confirmation. Advanced templates and
+raw frames remain in the collapsed inspector. Query the original asynchronous result. Capacity/protocol/profile settings are next-start changes;
 the debugger never restarts the receiver or replays writes on reconnect.
 
 Control defaults to loopback in both profiles. To control Unified from another
@@ -542,6 +543,14 @@ manager binary, so the tooling can upgrade itself in a later cycle.
 ```text
 NearCastToolsManager.exe
 ```
+
+Use Startup configuration to select Unified/Legacy, receiver protocols, source
+capacity, layout/audio overrides and local/LAN control with its port. Product
+settings default to Use saved setting; choosing an override is explicit. The
+argument preview is read-only. Advanced extra arguments cannot duplicate managed
+options and are never saved. Only nonsecret GUI choices are remembered under
+%LOCALAPPDATA%/NearCastToolsManager/launch-options.json. Editing does not operate
+a running receiver. Presentation preferences are live in the ControlPlane console.
 
 The online version query includes all Mosapi states by default. The underlying
 scripts also accept `-ReleaseFilter all|release|alpha|beta` when a narrower

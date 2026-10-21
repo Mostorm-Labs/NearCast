@@ -443,16 +443,19 @@ void ConfigureProductRuntimeEnvironment()
     const std::wstring packageDnssdBin = JoinPath(packageRuntimeRoot, L"dnssd\\Bin");
     const std::wstring packageDnssdDll = JoinPath(packageDnssdBin, L"dnssd.dll");
     const std::wstring packageWebView2Bin = JoinPath(packageRuntimeRoot, L"webview2");
+    const bool packagedRuntime = PathExists(packageRuntimeRoot, true);
 
     std::vector<std::wstring> runtimePaths;
     AddUniqueExistingPath(runtimePaths, JoinPath(packageGStreamerRoot, L"bin"));
     AddUniqueExistingPath(runtimePaths, packageDnssdBin);
     AddUniqueExistingPath(runtimePaths, packageVcpkgBin);
     AddUniqueExistingPath(runtimePaths, packageWebView2Bin);
-    AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
-    AddUniqueExistingPath(runtimePaths, NEARCAST_HID_GSTREAMER_BIN_DIR);
-    AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_DNSSD_BIN_DIR);
-    AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_VCPKG_BIN_DIR);
+    if (!packagedRuntime) {
+        AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
+        AddUniqueExistingPath(runtimePaths, NEARCAST_HID_GSTREAMER_BIN_DIR);
+        AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_DNSSD_BIN_DIR);
+        AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_VCPKG_BIN_DIR);
+    }
 
     for (const auto& path : runtimePaths) {
         const DLL_DIRECTORY_COOKIE cookie = AddDllDirectory(path.c_str());
@@ -468,14 +471,14 @@ void ConfigureProductRuntimeEnvironment()
     if (PathExists(packageGStreamerRoot, true)) {
         gstreamerRoots.push_back(packageGStreamerRoot);
     }
-    if (IsNonEmptyPath(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR) &&
+    if (!packagedRuntime && IsNonEmptyPath(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR) &&
         PathExists(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR, true)) {
         const std::wstring compiledGStreamerRoot = ParentDirectory(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
         if (!compiledGStreamerRoot.empty()) {
             gstreamerRoots.push_back(compiledGStreamerRoot);
         }
     }
-    if (IsNonEmptyPath(NEARCAST_HID_GSTREAMER_BIN_DIR) &&
+    if (!packagedRuntime && IsNonEmptyPath(NEARCAST_HID_GSTREAMER_BIN_DIR) &&
         PathExists(NEARCAST_HID_GSTREAMER_BIN_DIR, true)) {
         const std::wstring hidGStreamerRoot = ParentDirectory(NEARCAST_HID_GSTREAMER_BIN_DIR);
         if (!hidGStreamerRoot.empty()) {
@@ -486,7 +489,7 @@ void ConfigureProductRuntimeEnvironment()
 
     if (PathExists(packageDnssdDll, false)) {
         SetEnvironmentVariableLogged(L"NEARCAST_DNSSD_DLL", packageDnssdDll);
-    } else if (IsNonEmptyPath(NEARCAST_AIRPLAY_DNSSD_DLL) &&
+    } else if (!packagedRuntime && IsNonEmptyPath(NEARCAST_AIRPLAY_DNSSD_DLL) &&
                PathExists(NEARCAST_AIRPLAY_DNSSD_DLL, false)) {
         if (SetEnvironmentVariableW(L"NEARCAST_DNSSD_DLL", NEARCAST_AIRPLAY_DNSSD_DLL)) {
             Log::Write(L"AirPlay DNSSD runtime pinned: %s", NEARCAST_AIRPLAY_DNSSD_DLL);
@@ -1717,7 +1720,14 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 #if defined(NEARCAST_WITH_UNIFIED_HOST)
     try {
         if(nearcast::casting::SelectUnifiedProfile(options)) {
+            // Unified shares the product's owned DLL paths, without running
+            // legacy source admission/installer policy for disabled protocols.
+            if(!EnsureVcRuntimeForGStreamer(options))return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
+            ConfigureProductRuntimeEnvironment();
             auto unified=nearcast::casting::MakeUnifiedAppOptions(options,showCommand);
+            const auto runtimeRoot=JoinPath(ModuleDirectory(),L"runtime");
+            if(PathExists(runtimeRoot,true))
+                unified.gstreamerRoot=WideToUtf8(JoinPath(runtimeRoot,L"gstreamer"));
             unifiedHost_=std::make_unique<nearcast::casting::UnifiedCastHost>();
             std::string error;
             if(!unifiedHost_->Start(std::move(unified),error)) {

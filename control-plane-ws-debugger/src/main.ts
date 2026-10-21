@@ -1,4 +1,6 @@
 import "./styles.css";
+import { ControlConsole } from "./control-console";
+import { rememberedEndpoint } from "./control-console-model";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { UnifiedDebugState, WebCastBackendDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
 import {
@@ -439,7 +441,8 @@ app.innerHTML = `
       <section class="connect-strip" aria-label="Connection controls">
         <label class="field url-field">
           <span>Endpoint</span>
-          <input id="endpointInput" spellcheck="false" value="${DEFAULT_URL}" />
+          <input id="endpointInput" list="recentEndpoints" spellcheck="false" value="${DEFAULT_URL}" placeholder="ws://receiver-ip:7020/" />
+          <datalist id="recentEndpoints"></datalist>
         </label>
         <label class="field event-mask-field">
           <span>Event masks</span>
@@ -458,6 +461,8 @@ app.innerHTML = `
         </button>
       </section>
 
+      <section id="operatorConsole" class="operator-console" aria-label="Receiver control console"></section>
+      <details class="advanced-workspace"><summary>Advanced protocol inspector · templates, JSON &amp; event logs</summary>
       <section class="dashboard">
         <aside class="panel command-panel">
           <div class="panel-header">
@@ -568,7 +573,7 @@ app.innerHTML = `
             </button>
           </div>
         </aside>
-      </section>
+      </section></details>
     </section>
   </main>
 `;
@@ -608,6 +613,11 @@ const refreshUnifiedButton = requireElement<HTMLButtonElement>("refreshUnifiedBu
 const queryOperationButton = requireElement<HTMLButtonElement>("queryOperationButton");
 const unifiedStatus = requireElement<HTMLElement>("unifiedStatus");
 const unifiedStateView = requireElement<HTMLElement>("unifiedStateView");
+const operatorConsole = new ControlConsole(requireElement<HTMLElement>("operatorConsole"));
+try {
+  const saved = rememberedEndpoint(localStorage.getItem("nearcast.receiverEndpoint") ?? "");
+  if (saved) { endpointInput.value = saved; requireElement<HTMLDataListElement>("recentEndpoints").append(new Option(saved, saved)); }
+} catch { /* Storage can be unavailable; connection remains usable. */ }
 
 let socket: WebSocket | null = null;
 let status: ConnectionStatus = "disconnected";
@@ -628,7 +638,7 @@ let counts = {
 };
 
 renderTemplates();
-setEditor(requestTemplates[0]);
+setEditor(requestTemplates.find(template => template.method === "cast.getControlCapabilities")!);
 rawInput.value = prettyJson({
   sid: "",
   op: 2,
@@ -640,6 +650,7 @@ rawInput.value = prettyJson({
 setStatus("disconnected", "Ready to connect");
 wireWindowControls();
 wireEvents();
+renderUnified();
 
 function wireWindowControls(): void {
   if (!isTauriRuntime()) {
@@ -760,6 +771,8 @@ function connect(): void {
   const activeSocket = socket;
   socket.addEventListener("open", () => {
     if (socket !== activeSocket) return;
+    const remembered = rememberedEndpoint(endpoint);
+    if (remembered) try { localStorage.setItem("nearcast.receiverEndpoint", remembered); } catch { /* optional preference */ }
     setStatus("connected", "Waiting for server hello");
     addLog({
       direction: "system",
@@ -1056,6 +1069,8 @@ function handleControlResponse(data: JsonObject | undefined): void {
   if (snapshotRequestId === data.id) snapshotRequestId = undefined;
   const result = objectField(data, "result"), responseStatus = objectField(data, "status");
   if (responseStatus?.ok !== true || !result) {
+    if (request.method.startsWith("cast.set") || request.method === "cast.stopPresentation")
+      operatorConsole.showError(`${request.method} returned an error (status ${String(responseStatus?.code ?? "unknown")}). Query the original result before retrying.`);
     if (request.method === "cast.getControlCapabilities") {
       webcastBackend.beginConnection();
       unified.beginConnection(); unifiedMessage = "Unified capability probe rejected. Legacy templates and Raw JSON remain available.";
@@ -1091,6 +1106,8 @@ function handleControlResponse(data: JsonObject | undefined): void {
 }
 
 function renderUnified(): void {
+  operatorConsole.update({ unified, backend: webcastBackend, connected: isIdentified(), send: sendRequest,
+    refresh: () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); }, error: (message, error) => { operatorConsole.showError(message); addErrorLog(message, error); } });
   const selected = targetSelect.value;
   const targets = unified.targets();
   targetSelect.innerHTML = `<option value="">Select an occupied target</option>` + targets.map((choice) =>

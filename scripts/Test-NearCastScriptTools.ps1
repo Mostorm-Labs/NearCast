@@ -221,16 +221,16 @@ public static class FakeWix
     $namespaces.AddNamespace('wix', 'http://wixtoolset.org/schemas/v4/wxs')
     $namespaces.AddNamespace('firewall', 'http://wixtoolset.org/schemas/v4/wxs/firewall')
     $firewallRules = @($wxs.SelectNodes('//firewall:FirewallException', $namespaces))
-    if ($firewallRules.Count -ne 2) {
-        throw "NearCast MSI must contain exactly two program firewall rules, one for Domain and one for Private; found $($firewallRules.Count)."
+    if ($firewallRules.Count -ne 4) {
+        throw "NearCast MSI must contain four program rules: TCP and WebRTC UDP for Domain and Private; found $($firewallRules.Count)."
     }
-    $profiles = @($firewallRules | ForEach-Object { $_.Profile } | Sort-Object)
-    if (($profiles -join ',') -ne 'domain,private') {
-        throw "NearCast MSI firewall profiles must be domain and private; found '$($profiles -join ',')'."
+    $profiles = @($firewallRules | ForEach-Object { $_.Protocol + ':' + $_.Profile } | Sort-Object)
+    if (($profiles -join ',') -ne 'tcp:domain,tcp:private,udp:domain,udp:private') {
+        throw "NearCast MSI requires exactly one of each TCP/UDP Domain/Private pair; found '$($profiles -join ',')'."
     }
     foreach ($rule in $firewallRules) {
-        if ($rule.Protocol -ne 'tcp' -or $rule.Outbound -eq 'yes') {
-            throw 'NearCast MSI firewall exceptions must be inbound TCP rules.'
+        if ($rule.Protocol -notin @('tcp','udp') -or $rule.Outbound -eq 'yes') {
+            throw 'NearCast MSI firewall exceptions must be inbound TCP/UDP rules.'
         }
         if ($rule.Scope -ne 'any') {
             throw "NearCast MSI firewall exceptions must accept AirPlay clients from any remote address within the selected network profiles; found scope '$($rule.Scope)'."

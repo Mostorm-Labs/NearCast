@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$GStreamerRoot = "",
+    [string]$PatchedAudioLibrary = "",
+    [string]$GStreamerBaseSourceArchive = "",
     [string]$VcpkgRoot = "",
     [string]$VcpkgTriplet = "x64-windows",
     [string]$DnssdRoot = "",
@@ -15,6 +17,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Unified-DependencyPolicy.ps1")
 
 function Resolve-FullPath {
     param([string]$PathValue)
@@ -370,6 +373,7 @@ $requiredGStreamerFeatures = @(
     "fakesrc",
     "fakesink"
 )
+$requiredGStreamerFeatures = @($requiredGStreamerFeatures + $script:UnifiedWebCastFactories | Sort-Object -Unique)
 $optionalGStreamerFeatures = @(
     "d3d11h265dec",
     "identity",
@@ -509,6 +513,21 @@ try {
         }
     }
 
+    if ($PatchedAudioLibrary) {
+        if ((Get-FileHash $PatchedAudioLibrary -Algorithm SHA256).Hash -ne $script:UnifiedAudioSha256) { throw "Unknown audio patch binary" }
+        Copy-Item -LiteralPath $PatchedAudioLibrary -Destination (Join-Path $gstOut "bin/gstaudio-1.0-0.dll") -Force
+    }
+    Assert-UnifiedAudioDependency -GStreamerRoot $gstOut
+    if (!$GStreamerBaseSourceArchive) { throw "Corresponding gst-plugins-base source archive is required" }
+    if ((Get-FileHash $GStreamerBaseSourceArchive -Algorithm SHA256).Hash -ne 'A898AFD5766172B0049E6781558E0689098BF87B9D82B846C652E571C01D60D8') { throw 'Corresponding upstream source archive hash mismatch' }
+    $sourceRoot = Join-Path $payloadRoot 'sources/gstreamer'
+    New-Item -ItemType Directory -Force -Path $sourceRoot | Out-Null
+    Copy-Item -LiteralPath $GStreamerBaseSourceArchive -Destination $sourceRoot
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../third_party/patches/gstreamer/gstaudiobasesink-forward-interval-1.28.4.patch') -Destination $sourceRoot
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../third_party/patches/gstreamer/README.md') -Destination $sourceRoot
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../third_party/patches/gstreamer/verified-build.json') -Destination $sourceRoot
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../tests/native_audio_alignment/native_alignment.cpp') -Destination $sourceRoot
+
     # Re-run discovery against the copied tree with a fresh registry.  This
     # prevents a developer-machine registry or plugin path from making a
     # dependency archive look complete when its own payload is not.
@@ -569,13 +588,13 @@ try {
         copiedRuntimeFeatureProbe = "passed"
         vcpkgTriplet = $VcpkgTriplet
         gstreamerPlugins = if ($copyAllGStreamerPlugins) { "all" } else { "feature-derived-minimal" }
-        sources = [ordered]@{
-            gstreamer = $gstreamer
-            vcpkg = $vcpkgInstalled
-            dnssd = $dnssd
-            bonjourInstallers = @($bonjourInstallerFiles)
-            bonjourSetupExe = if ($bonjourSetupSource.Count -gt 0) { $bonjourSetupSource[0] } else { "" }
-            webview2 = $webview2
+        audioLibrarySha256 = $script:UnifiedAudioSha256
+        audioPatchSourceRevision = 'b46f881eaa8126eddfd21b5ae5512f8d4ff36255'
+        audioPatchSha256 = (Get-FileHash (Join-Path $sourceRoot 'gstaudiobasesink-forward-interval-1.28.4.patch') -Algorithm SHA256).Hash
+        correspondingSource = [ordered]@{
+            archive = 'sources/gstreamer/' + (Split-Path $GStreamerBaseSourceArchive -Leaf)
+            sha256 = (Get-FileHash $GStreamerBaseSourceArchive -Algorithm SHA256).Hash
+            upstream = 'https://gstreamer.freedesktop.org/src/gst-plugins-base/'
         }
     }
     $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $payloadRoot "manifest.json") -Encoding UTF8

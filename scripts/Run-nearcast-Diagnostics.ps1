@@ -484,7 +484,11 @@ if ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
 }
 if (-not [string]::IsNullOrWhiteSpace($AppArgsFile)) {
     try {
-        $fileArgs = @(Get-Content -LiteralPath $AppArgsFile -ErrorAction Stop)
+        $fileArgs = if ($env:NEARCAST_GUI_ARGS_UTF8 -eq '1') {
+            @(Get-Content -LiteralPath $AppArgsFile -Encoding UTF8 -ErrorAction Stop)
+        } else {
+            @(Get-Content -LiteralPath $AppArgsFile -ErrorAction Stop)
+        }
         $AppArgs = @($AppArgs) + $fileArgs
     } catch {
         Write-Launcher ("ERROR: failed to read -AppArgsFile '{0}': {1}" -f $AppArgsFile, $_.Exception.Message)

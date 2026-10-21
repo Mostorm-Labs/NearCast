@@ -59,7 +59,7 @@ if(NOT NEARCAST_GIT_SHA)
 endif()
 
 execute_process(
-    COMMAND git describe --tags --always --dirty
+    COMMAND git describe --tags --match "v[0-9]*" --always --dirty
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     OUTPUT_VARIABLE NEARCAST_VERSION
     OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -1809,6 +1809,15 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
             target_link_libraries(nearcast_unified_host PUBLIC nearcast_mixed_unified nearcast_webcast_native
                 nearcast_presentation_controls_win nearcast_unified_control nearcast_control_plane shell32 advapi32)
             target_link_libraries(nearcast PRIVATE nearcast_unified_host)
+            if(MSVC)
+                # These imports arrive with WebCast/IXWebSocket. Resolve them
+                # only after the product bootstrap installs its owned runtime
+                # DLL directories; an SDK PATH must not be required to launch.
+                target_link_options(nearcast PRIVATE
+                    /DELAYLOAD:gstwebrtc-1.0-0.dll
+                    /DELAYLOAD:gstsdp-1.0-0.dll
+                    /DELAYLOAD:libssl-3-x64.dll)
+            endif()
             target_compile_definitions(nearcast PRIVATE NEARCAST_WITH_UNIFIED_HOST=1)
             # The formal App must be runnable when built on its own. A full
             # build used to mask this dependency via the probe/UI test targets.
@@ -1824,6 +1833,15 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
             endif()
             target_compile_definitions(UnifiedControlHostIntegrationTest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
             add_test(NAME UnifiedControlHostIntegrationTest COMMAND UnifiedControlHostIntegrationTest)
+            file(READ "${CMAKE_CURRENT_SOURCE_DIR}/resources/dependencies/windows-unified.lock.json" _nearcast_dependency_lock)
+            string(JSON _nearcast_audio_test_sha GET "${_nearcast_dependency_lock}" patchedAudioSha256)
+            string(LENGTH "${_nearcast_audio_test_sha}" _nearcast_audio_sha_length)
+            if(NOT _nearcast_audio_sha_length EQUAL 64 OR NOT _nearcast_audio_test_sha MATCHES "^[a-f0-9]+$")
+                message(FATAL_ERROR "Invalid verified audio dependency fingerprint")
+            endif()
+            string(TOUPPER "${_nearcast_audio_test_sha}" _nearcast_audio_test_sha)
+            set_tests_properties(UnifiedControlHostIntegrationTest PROPERTIES
+                ENVIRONMENT "NEARCAST_TEST_PATCHED_AUDIO_SHA256=${_nearcast_audio_test_sha}")
             add_test(NAME UnifiedAirPlayPasswordPromptTest COMMAND UnifiedControlHostIntegrationTest --password-prompt-only)
             add_test(NAME UnifiedAirPlayPairingPinPromptTest COMMAND UnifiedControlHostIntegrationTest --pairing-pin-only)
             add_test(NAME UnifiedAirPlayHttpPairingPromptTest COMMAND UnifiedControlHostIntegrationTest --pairing-http-only)

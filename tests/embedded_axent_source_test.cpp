@@ -223,7 +223,8 @@ bool sendHotplugEvent(std::uint32_t vid,
                       std::uint32_t pid,
                       WPARAM event,
                       std::chrono::milliseconds timeout,
-                      std::wstring_view deviceTag = L"nearcast-hotplug-test")
+                      std::wstring_view deviceTag = L"nearcast-hotplug-test",
+                      const nearcast::sources::EmbeddedAxentSource* expectedSource = nullptr)
 {
     constexpr wchar_t kHotplugWindowClass[] = L"NearCastEmbeddedAxentHotplugWindow";
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -234,7 +235,9 @@ bool sendHotplugEvent(std::uint32_t vid,
                     HWND_MESSAGE, candidate, kHotplugWindowClass, nullptr)) != nullptr) {
             DWORD processId = 0;
             GetWindowThreadProcessId(candidate, &processId);
-            if (processId == GetCurrentProcessId()) {
+            if (processId == GetCurrentProcessId() &&
+                (!expectedSource || GetWindowLongPtrW(candidate, GWLP_USERDATA) ==
+                    reinterpret_cast<LONG_PTR>(expectedSource))) {
                 hotplugWindow = candidate;
                 break;
             }
@@ -284,9 +287,10 @@ bool sendHotplugRemoval(std::uint32_t vid,
 bool sendHotplugArrival(std::uint32_t vid,
                         std::uint32_t pid,
                         std::chrono::milliseconds timeout,
-                        std::wstring_view deviceTag = L"nearcast-hotplug-test")
+                        std::wstring_view deviceTag = L"nearcast-hotplug-test",
+                        const nearcast::sources::EmbeddedAxentSource* expectedSource = nullptr)
 {
-    return sendHotplugEvent(vid, pid, DBT_DEVICEARRIVAL, timeout, deviceTag);
+    return sendHotplugEvent(vid, pid, DBT_DEVICEARRIVAL, timeout, deviceTag, expectedSource);
 }
 
 bool waitForHotplugTeardown(nearcast::sources::EmbeddedAxentSource& source,
@@ -1627,12 +1631,21 @@ int main(int argc, char** argv)
         return fail("explicit B selection should succeed while A lease remains active");
     }
     auto pendingRaceStatus = selectionRaceSource.StatusSnapshot(false);
-    if (!pendingRaceStatus.at("deviceInventory").value("selectionPending", false) ||
-        pendingRaceStatus.at("deviceInventory").value("activeLeaseKey", std::string{}) !=
-            "endpoint/device-a" ||
-        pendingRaceStatus.at("session").value("inventoryKey", std::string{}) !=
-            "endpoint/device-a") {
-        return fail("active A lease must remain attributable while B selection is pending");
+    const auto& pendingInventory = pendingRaceStatus.at("deviceInventory");
+    const auto& observedLease = pendingInventory.at("activeLeaseKey");
+    const auto& observedSession = pendingRaceStatus.at("session").at("inventoryKey");
+    // Selection wakes a separate worker. This observer may see A pending,
+    // the joined no-lease boundary, or B already installed. Require exact
+    // attribution in every state, not a scheduler-dependent intermediate.
+    const bool observedPending = pendingInventory.at("selectionPending").get<bool>();
+    const bool coherentOwner = observedLease.is_null()
+        ? observedSession.is_null() && !observedPending
+        : ((observedLease == "endpoint/device-a" || observedLease == "endpoint/device-b") &&
+           observedSession == observedLease &&
+           observedPending == (observedLease != "endpoint/device-b"));
+    if (pendingInventory.at("selectedKey") != "endpoint/device-b" || !coherentOwner) {
+        selectionRaceSource.Shutdown();
+        return fail("asynchronous selection snapshot must keep selected, lease and session ownership coherent");
     }
     if (!selectionRaceSource.SelectDeviceByInventoryKey("endpoint/device-a").selected) {
         return fail("selection-race setup should restore A before reconnect");
@@ -2292,9 +2305,20 @@ int main(int argc, char** argv)
         return fail("absent HID should leave a running host without a media lease");
     }
     deferredDeviceState->present.store(true, std::memory_order_relaxed);
-    if (!sendHotplugArrival(deferredOptions.vid, deferredOptions.pid, 1000ms) ||
-        !waitForFlowCounter(deferredSource, "hidReconnects", 1, 3000ms) ||
-        deferredSource.FlowControlState().at("mediaLease") != true) {
+    const bool deliveredArrival = sendHotplugArrival(
+        deferredOptions.vid, deferredOptions.pid, 1000ms,
+        L"nearcast-hotplug-test", &deferredSource);
+    const auto reopenedDeadline = std::chrono::steady_clock::now() + 3000ms;
+    bool reopenedDeferred = false;
+    while (deliveredArrival && std::chrono::steady_clock::now() < reopenedDeadline) {
+        const auto flow = deferredSource.FlowControlState();
+        if (flow.value("hidReconnects", std::uint64_t{0}) >= 1 && flow.at("mediaLease") == true) {
+            reopenedDeferred = true;
+            break;
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    if (!reopenedDeferred) {
         return fail("HID arrival should reconnect an initially idle source");
     }
     deferredSource.Shutdown();

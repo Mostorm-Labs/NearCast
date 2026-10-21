@@ -23,6 +23,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Unified-DependencyPolicy.ps1")
 
 function Resolve-FullPath {
     param([string]$PathValue)
@@ -814,7 +815,8 @@ if ($requireAirPlayRuntimeEffective) {
         "directsoundsink"
     )
 }
-$requiredGStreamerFeatures = @($requiredGStreamerFeatures | Sort-Object -Unique)
+$requiredGStreamerFeatures = @($requiredGStreamerFeatures + $script:UnifiedWebCastFactories | Sort-Object -Unique)
+if ($requireGStreamerRuntime) { Assert-UnifiedAudioDependency -GStreamerRoot $gstRoot }
 $optionalGStreamerFeatures = @(
     $optionalGStreamerFeatures |
         Where-Object { $requiredGStreamerFeatures -notcontains $_ } |
@@ -860,6 +862,19 @@ if ($requireGStreamerRuntime) {
         $sourceGStreamerManifest["hidAudioDecoderCandidates"] = $availableHidDecoders
     }
 }
+$sourceCommit = (& git -C $repoRoot rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Cannot identify package source' }
+$sourceDirty = @(& git -C $repoRoot status --porcelain --untracked-files=no).Count -ne 0
+if ($env:GITHUB_ACTIONS -eq 'true' -and $sourceDirty) { throw 'CI release/build packaging refuses modified source' }
+$provenance = [ordered]@{
+    sourceCommit = $sourceCommit
+    sourceDirty = $sourceDirty
+    protocol = Get-Content (Join-Path $repoRoot 'resources/protocol/development-input.json') -Raw | ConvertFrom-Json
+    dependencies = Get-Content (Join-Path $repoRoot 'resources/dependencies/windows-unified.lock.json') -Raw | ConvertFrom-Json
+    protocolReleaseValidation = 'not claimed: adopted unpublished development snapshot'
+}
+$provenance | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $packageDir 'build-provenance.json') -Encoding UTF8
+
 if ($requireGStreamerRuntime) {
     $packageGStreamerRoot = Join-Path $runtimeRoot "gstreamer"
     Copy-DirectoryIfExists -Source (Join-Path $gstRoot "bin") -Destination (Join-Path $packageGStreamerRoot "bin")
@@ -906,6 +921,7 @@ if ($requireGStreamerRuntime) {
         }
     }
     $packagedGStreamerRoot = Join-Path $runtimeRoot "gstreamer"
+    Assert-UnifiedAudioDependency -GStreamerRoot $packagedGStreamerRoot
     $gstreamerManifest = Get-GStreamerRuntimeProbe `
         -Root $packagedGStreamerRoot `
         -RequiredFeatures $requiredGStreamerFeatures `
@@ -983,6 +999,7 @@ if ($requireAirPlayRuntimeEffective) {
     Copy-FileIfExists -Source $bonjour64Installer -Destination (Join-Path $runtimeRoot "bonjour\Bonjour64.msi")
     Copy-FileIfExists -Source $bonjourInstaller -Destination (Join-Path $runtimeRoot "bonjour\Bonjour.msi")
     Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "webview2\runtimes\win-x64\native\WebView2Loader.dll") -Destination (Join-Path $runtimeRoot "webview2\WebView2Loader.dll")
+    Copy-DirectoryIfExists -Source (Join-Path $AirPlayPrebuiltRoot "sources") -Destination (Join-Path $runtimeRoot "dependency-sources")
     Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "manifest.json") -Destination (Join-Path $runtimeRoot "airplay-deps-manifest.json")
 }
 

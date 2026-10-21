@@ -1,0 +1,17 @@
+{
+  "upstream": "https://github.com/GStreamer/gstreamer",
+  "tag": "1.28.4",
+  "commit": "b46f881eaa8126eddfd21b5ae5512f8d4ff36255",
+  "unmodifiedSourceSha256": "c424864a2e804c0292dcc6f6abf0c68688285042c14511cb2e2a0b56df7f48db",
+  "patchSha256": "16e53a5445a1e3190ddf003414c9754e526230ff2a4bc61aeeb482f954728cbb",
+  "sourceArchiveSha256": "a898afd5766172b0049e6781558e0689098bf87b9d82b846c652e571c01d60d8",
+  "originalAudioDllSha256": "2df776577bf00774845b25f0ea7a53773498bab15e5de3fae5f0124238aa6e6b",
+  "patchedAudioDllSha256": "2df776577bf00774845b25f0ea7a53773498bab15e5de3fae5f0124238aa6e6b",
+  "toolchain": "MSVC x64 release MD; Meson 1.12.1; Ninja 1.13.2; GLib 2.82.4; Orc 0.4.42",
+  "exportsCompared": 279,
+  "nativeOracle": {
+    "originalExit": 1,
+    "patchedExit": 0
+  },
+  "physicalAudioQualification": "No claim of uninterrupted audible playback; existing real-device observations remain scoped to their recorded intervals."
+}

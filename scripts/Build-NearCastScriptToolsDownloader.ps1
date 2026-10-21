@@ -25,6 +25,7 @@ function Resolve-FullPath {
 
 $repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
 $sourcePath = Join-Path $PSScriptRoot "Download-NearCastScriptTools.Gui.cs"
+$launchOptionsPath = Join-Path $PSScriptRoot "NearCast-LaunchOptions.cs"
 $embeddedScriptPath = Join-Path $PSScriptRoot "Download-NearCastScriptTools.ps1"
 $installScriptPath = Join-Path $PSScriptRoot "Install-LatestNearCast.ps1"
 $prerequisiteModulePath = Join-Path $PSScriptRoot "NearCast-InstallPrerequisites.psm1"
@@ -39,6 +40,7 @@ $OutputPath = Resolve-FullPath $OutputPath
 
 foreach ($required in @(
     $sourcePath,
+    $launchOptionsPath,
     $embeddedScriptPath,
     $installScriptPath,
     $prerequisiteModulePath,
@@ -88,7 +90,8 @@ $arguments = @(
     "/reference:System.Drawing.dll",
     "/reference:System.Windows.Forms.dll",
     "/reference:$webExtensions",
-    $sourcePath
+    $sourcePath,
+    $launchOptionsPath
 )
 
 Write-Host "Compiling NearCast Tools Manager..."

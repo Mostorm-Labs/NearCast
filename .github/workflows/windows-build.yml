@@ -24,6 +24,7 @@ env:
   NEARCAST_AIRPLAY_DEPS_SHA256: ${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
   NEARCAST_AIRPLAY_DEPS_TOKEN: ${{ secrets.NEARCAST_AIRPLAY_DEPS_TOKEN }}
   GITHUB_TOKEN: ${{ github.token }}
+  NEARCAST_UI_ARTIFACTS: ${{ github.workspace }}/artifacts/tool-ui
 
 jobs:
   build:
@@ -47,10 +48,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Checkout build submodules
         run: |
           $ErrorActionPreference = "Stop"
+          git config --global core.longpaths true
           $previousErrorActionPreference = $ErrorActionPreference
           $ErrorActionPreference = "Continue"
           git submodule update --init --recursive third_party/axent third_party/uxplay
@@ -77,16 +81,48 @@ jobs:
             }
           }
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache debugger native build
+        uses: actions/cache@v4
+        with:
+          path: |
+            control-plane-ws-debugger/src-tauri/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: nearcast-debugger-${{ runner.os }}-${{ hashFiles('control-plane-ws-debugger/package-lock.json', 'control-plane-ws-debugger/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            nearcast-debugger-${{ runner.os }}-
+
+      - name: Verify frozen development build inputs
+        run: |
+          .\scripts\Set-UnifiedBuildInputs.ps1
+          node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-versioning.mjs check
+          if ($LASTEXITCODE -ne 0) { throw "Protocol metadata check failed" }
+
+      - name: Verify generated protocol artifacts
+        run: |
+          $generator = 'third_party/axent/third_party/axtp-cpp-runtime/devtools/generators'
+          npx --yes pnpm@11.3.0 --dir $generator install --frozen-lockfile --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "Generator dependency restore failed" }
+          npx --yes pnpm@11.3.0 --dir $generator run build
+          if ($LASTEXITCODE -ne 0) { throw "Generator build failed" }
+          node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/check-generated-runtime.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Generated artifact drift" }
+          node --test third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-spec-input.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Protocol provenance regression" }
+
       - name: Check AXTP dependency boundary
         run: |
           $ErrorActionPreference = "Stop"
           .\scripts\Test-AxtpDependencyBoundary.ps1
 
-      - name: Check script tools
-        run: |
-          $ErrorActionPreference = "Stop"
-          .\scripts\Test-NearCastInstallPrerequisites.ps1
-          .\scripts\Test-NearCastScriptTools.ps1
 
       - name: Test presentation verification calculators and harness
         run: |
@@ -97,19 +133,28 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party/prebuilt/airplay
-          key: nearcast-airplay-${{ runner.os }}-${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
+          key: nearcast-airplay-${{ runner.os }}-${{ hashFiles('resources/dependencies/windows-unified.lock.json') }}
 
       - name: Restore AirPlay dependencies
         run: |
           $ErrorActionPreference = "Stop"
           .\scripts\Restore-AirPlayDependencies.ps1 -RequireSha256
 
+      - name: Check script tools
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\Test-NearCastInstallPrerequisites.ps1
+          .\scripts\Test-NearCastScriptTools.ps1
+
+
       - name: Configure
         run: |
           $ErrorActionPreference = "Stop"
           cmake -S . -B build -A x64 `
             -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `
-            -DNEARCAST_ENABLE_HID_GSTREAMER=ON
+            -DNEARCAST_ENABLE_HID_GSTREAMER=ON `
+            -DAXENT_AXTP_SPEC_ROOT="$env:AXTP_SPEC_PATH"
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
 
       - name: Build
         run: |
@@ -122,6 +167,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
+
+      - name: Build release helpers
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\Build-NearCastFeedbackUploader.ps1 `
+            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe"
+          .\scripts\Build-NearCastScriptToolsDownloader.ps1 `
+            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe"
+          .\tools\windows\na20-nt10-tail-tool\work\Build-NA20-NT10-Tail-Tool.ps1 `
+            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
+            -AxtpctlPath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe"
+          .\scripts\Build-NearCastGStreamerDiagnostics.ps1 `
+            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe"
+          .\scripts\Build-NearCastMdnsDiagnostics.ps1 `
+            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
 
       - name: Generate synthetic presentation evidence bundle
         run: |
@@ -190,10 +250,46 @@ jobs:
             -SyntheticFixture KnownPass
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Test verified audio dependency
+        run: |
+          .\scripts\Test-UnifiedDependencyPolicy.ps1
+          $sdk = (Resolve-Path third_party/prebuilt/airplay/gstreamer/1.0/msvc_x86_64).Path
+          cmake -S tests/native_audio_alignment -B build-audio -A x64 "-DGSTREAMER_ROOT=$sdk"
+          if ($LASTEXITCODE -ne 0) { throw "Audio fixture configure failed" }
+          cmake --build build-audio --config Release
+          if ($LASTEXITCODE -ne 0) { throw "Audio fixture build failed" }
+          ctest --test-dir build-audio -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "Audio dependency regression failed" }
+
       - name: Test
         run: |
           $ErrorActionPreference = "Stop"
           ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "CTest failed" }
+
+      - name: Test debugger and startup configuration
+        run: |
+          foreach ($check in @('--self-test-launch-options','--self-test-run-args','--self-test-ui')) {
+            $result = Start-Process -FilePath build/script-tools/Release/NearCastToolsManager.exe -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
+            if ($result.ExitCode -ne 0) { throw "Tools Manager $check failed" }
+          }
+          Push-Location control-plane-ws-debugger
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm test
+          if ($LASTEXITCODE -ne 0) { throw "Debugger unit checks failed" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "Debugger build failed" }
+          npm run test:browser
+          if ($LASTEXITCODE -ne 0) { throw "Debugger browser checks failed" }
+          $env:NEARCAST_ISOLATED_EXE = (Resolve-Path ../build/Release/nearcast.exe).Path
+          npm run test:native
+          if ($LASTEXITCODE -ne 0) { throw "Debugger native App integration failed" }
+          npm audit --audit-level=high
+          if ($LASTEXITCODE -ne 0) { throw "Debugger dependency audit failed" }
+          npx tauri build --no-bundle -- --locked
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed" }
+          Pop-Location
 
       - name: Package
         run: |
@@ -205,8 +301,31 @@ jobs:
             -PackageName NearCast-windows-x64-Release `
             -CreateSymbolsPackage `
             -RequireAirPlayRuntime `
-            -RequireHidGStreamerRuntime
+            -RequireHidGStreamerRuntime `
+            -IncludeNotices
           .\dist\NearCast-windows-x64-Release\nearcast.exe --version
+
+      - name: Rehearse script-tools packaging
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\Package-NearCast-ScriptTools.ps1 `
+            -OutputRoot dist `
+            -PackageName "NearCast-CI-script-tools" `
+            -ControlPlaneDebuggerExePath "${{ github.workspace }}\control-plane-ws-debugger\src-tauri\target\release\nearcast-control-plane-ws-debugger.exe" `
+            -AxtpctlExePath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe" `
+            -FeedbackUploaderExePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
+            -ToolsManagerExePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" `
+            -PairingToolExePath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
+            -GStreamerDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe" `
+            -MdnsDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
+
+      - name: Test self-contained packaged App control
+        run: |
+          $env:NEARCAST_ISOLATED_EXE = (Resolve-Path "dist/NearCast-windows-x64-Release/nearcast.exe").Path
+          $env:NEARCAST_PACKAGED_RUNTIME = '1'
+          node control-plane-ws-debugger/scripts/check-control-console-native.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged App requires missing runtime dependencies' }
+          Remove-Item Env:NEARCAST_PACKAGED_RUNTIME
 
       - name: Check package docs
         run: |
@@ -237,6 +356,30 @@ jobs:
             }
           }
 
+      - name: Install WiX
+        run: |
+          $ErrorActionPreference = "Continue"
+          dotnet tool install --global wix --version 4.0.5
+          if ($LASTEXITCODE -ne 0) {
+            dotnet tool update --global wix --version 4.0.5
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to install or update WiX dotnet tool."
+          }
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix --version
+          wix extension add -g WixToolset.Util.wixext/4.0.5
+          wix extension add -g WixToolset.Firewall.wixext/4.0.5
+          wix extension list -g
+
+      - name: Rehearse MSI packaging
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          $versionLine = Get-Content dist/NearCast-windows-x64-Release/VERSION.txt | Where-Object { $_ -match '^version=' } | Select-Object -First 1
+          if (!$versionLine) { throw 'Package version missing' }
+          .\scripts\Build-NearCastMsi.ps1 -PackageRoot dist/NearCast-windows-x64-Release -OutputRoot dist -Version $versionLine.Substring(8)
+
       - name: Check formatting
         run: |
           $ErrorActionPreference = "Stop"
@@ -252,6 +395,10 @@ jobs:
             dist/NearCast-windows-x64-Release.zip.sha256
             dist/NearCast-windows-x64-Release-symbols.zip
             dist/NearCast-windows-x64-Release-symbols.zip.sha256
+            dist/NearCast-CI-script-tools.zip
+            dist/NearCast-CI-script-tools.zip.sha256
+            dist/NearCast-*-windows-x64.msi
+            dist/NearCast-*-windows-x64.msi.sha256
           retention-days: 3
 
       - name: Upload presentation verification evidence
@@ -260,6 +407,18 @@ jobs:
           name: NearCast-presentation-verification-${{ github.sha }}
           path: artifacts/presentation-verification
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload validation diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NearCast-validation-${{ github.run_id }}
+          path: |
+            build/Testing/Temporary/*.log
+            build-audio/Testing/Temporary/*.log
+            artifacts/tool-ui
+          if-no-files-found: ignore
           retention-days: 14
 
   promotion_notice:

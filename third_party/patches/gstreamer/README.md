@@ -71,3 +71,35 @@ Expected oracle:
 Neither this fixture nor output counters prove continuous audible playback.
 Shipping the patch requires a separately reviewed dependency build/package and
 real-device regression; ordinary SDK builds do not automatically contain it.
+
+## October 22 branch distribution
+
+The branch test release pins the separately built GStreamer 1.28.4 library
+`2DF776577BF00774845B25F0EA7A53773498BAB15E5DE3FAE5F0124238AA6E6B`.
+`verified-build.json` records its source, patch, SDK ABI/export comparison and
+native oracle. The earlier diagnostic hash above is historical and is not the
+shipping artifact. The dependency zip includes the corresponding upstream
+`gst-plugins-base-1.28.4.tar.xz` (SHA256
+`a898afd5766172b0049e6781558e0689098bf87b9d82b846c652e571c01d60d8`), patch,
+licenses in that source archive, and native fixture. Receiver packages retain
+these under `runtime/dependency-sources`.
+
+To rebuild, extract that source archive in an isolated directory and apply the
+patch to its `gst-libs/gst/audio/gstaudiobasesink.c` (strip the monorepo
+`subprojects/gst-plugins-base` path, or apply from the exact monorepo commit).
+Use the matching MSVC x64 GStreamer 1.28.4 SDK pkg-config dependencies with
+GLib 2.82.4/Orc 0.4.42, MSVC release MD, Meson 1.12.1 and Ninja 1.13.2:
+
+```text
+meson setup build gst-plugins-base-1.28.4 --buildtype=release -Db_vscrt=md -Dauto_features=disabled -Dorc=enabled -Dglib_debug=disabled -Dglib_assert=false -Dglib_checks=false -Dwrap_mode=nofallback
+meson compile -C build gst-libs/gst/audio/gstaudio-1.0-0.dll
+```
+
+Build in the x64 Visual Studio developer shell with SDK `bin` on PATH and
+`PKG_CONFIG_PATH` pointing to its `lib/pkgconfig`. If `glib-mkenums` has a Python
+shebang, use a Meson native-file binary override to invoke it with Python.
+Keep the resulting DLL separate from installed or running copies. Compare
+exports to the original SDK library, then run both native regression variants
+as described above. The SHA pins the tested binary, not a promise of identical
+bytes from a different compiler installation. Shipping this narrow correction
+does not close all physical audio-quality observations.

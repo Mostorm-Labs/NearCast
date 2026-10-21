@@ -115,6 +115,18 @@ const webcastBackend = new WebCastBackendDebugState();
 let backendAttempts = 0;
 
 export const requestTemplates: RequestTemplate[] = [
+  { method: "cast.setPresentationFocus", title: "Make selected target primary", group: "Presentation", icon: "appWindow",
+    description: "Exact current target and optimistic meeting revision. Does not reconnect sources.", params: { controlVersion: 1, display: "primary" } },
+  { method: "cast.setPresentationFocus", title: "Return primary to split", group: "Presentation", icon: "appWindow",
+    description: "Select the current primary. Automatic entry waits for the next new admission.", params: { controlVersion: 1, display: "split" } },
+  { method: "cast.setPresentationSettings", title: "Enable Presentation", group: "Presentation", icon: "appWindow",
+    description: "Independent enable switch; one explicitly saved field.", params: { controlVersion: 1, persist: true, patch: { presentationEnabled: true } } },
+  { method: "cast.setPresentationSettings", title: "Set Presentation entry", group: "Presentation", icon: "appWindow",
+    description: "Manual waits for focus; automatic immediately uses existing admissions.", params: { controlVersion: 1, persist: true, patch: { presentationMode: "manual" } } },
+  { method: "cast.setPresentationSettings", title: "Set preview side", group: "Presentation", icon: "appWindow",
+    description: "Left or right with fixed 84/16 geometry.", params: { controlVersion: 1, persist: true, patch: { presentationSidebar: "right" } } },
+  { method: "cast.setPresentationSettings", title: "Follow main audio", group: "Presentation", icon: "audio",
+    description: "Remembered follow switch. Exclusive follows primary; mix uses primary 84% and peers together 16%.", params: { controlVersion: 1, persist: true, patch: { presentationAudioFollow: true } } },
   { method: "cast.getWebCastBackendState", title: "WebCast backend", group: "WebCast", icon: "wifi",
     description: "Atomic cloud/local backend selection, independent listener and peer state. Requires advertised support.", params: { controlVersion: 1 } },
   { method: "cast.getStatus", title: "Status with WebCast backend", group: "WebCast", icon: "wifi",
@@ -470,6 +482,7 @@ app.innerHTML = `
             <label class="field"><span>Setting field</span><select id="settingFieldSelect">
               <option>layoutMode</option><option>audioControlMode</option><option>audioMixMode</option>
               <option>capacity</option><option>enabledProtocols</option><option>profileHint</option>
+              <option>presentationEnabled</option><option>presentationMode</option><option>presentationSidebar</option><option>presentationAudioFollow</option>
             </select></label>
             <label class="field"><span>Setting value (JSON)</span><input id="settingValueInput" spellcheck="false" value='"auto-fit-content"' /></label>
             <label class="persist-field"><input id="persistSettingInput" type="checkbox" /> Persist this field</label>
@@ -1065,7 +1078,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
       }
       if (unified.acceptSnapshot(result)) { syncAttempts = 0; unifiedMessage = "Atomic state is current. Prepare writes, then send explicitly."; }
       else requestUnifiedSnapshot();
-    } else if (["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.getControlOperation"].includes(request.method)) {
+    } else if (["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.setPresentationFocus", "cast.getControlOperation"].includes(request.method)) {
       unified.acceptOperation(result);
       // P1 progress is queried, not inferred from P0 operation events.
       unified.stale = true; requestUnifiedSnapshot();

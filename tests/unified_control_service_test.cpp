@@ -24,6 +24,8 @@ Json Projection() {
             {"effectiveCapacity",0},{"appliedCapacity",2},{"layoutMode","fixed-ratio"},{"layoutSettling",false},{"slots",Json::array()}}},
         {"audioPolicy",{{"controlMode","automatic"},{"mixMode","exclusive"},{"enabledSessions",Json::array({Ref("a")})},{"effectiveAudioSessions",Json::array({Ref("a")})}}},
         {"window",{{"hasWindow",true},{"visible",true},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
+    p["presentation"]["meeting"]={{"enabled",true},{"mode","manual"},{"sidebar","right"},{"audioFollow",true},
+        {"revision","0"},{"suspended",false},{"sidebarPage",0},{"sidebarPageCount",1},{"mainSharePermille",840},{"audioFollowActive",false}};
     for(unsigned i=0;i<2;++i) {
         const auto* id=i==0?"a":"b";const auto* protocol=i==0?"airplay":"webcast";
         p["receivers"].push_back({{"receiverId",protocol},{"protocol",protocol},{"state","ready"},{"observedAt","2026-10-20T00:00:00Z"}});
@@ -96,6 +98,18 @@ struct Fixture {
             if(field=="layoutMode")state["presentation"]["layoutMode"]=value;
             if(field=="audioControlMode")state["audioPolicy"]["controlMode"]=value;
             if(field=="audioMixMode")state["audioPolicy"]["mixMode"]=value;
+            const std::map<std::string,std::string> meetingFields={{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"}};
+            if(const auto key=meetingFields.find(field);key!=meetingFields.end())state["presentation"]["meeting"][key->second]=value;
+            return UnifiedOwnerResult{true,true,Status::success(),"INTENT_APPLIED","notApplicable"};
+        };
+        owner.mutateFocus=[this](const Json& command){
+            ++mutations;auto& m=state["presentation"]["meeting"];
+            if(command.at("expectedMeetingRevision")!=m.at("revision"))return UnifiedOwnerResult{false,false,Status::invalid_state(),"STALE_TARGET","notApplicable"};
+            const auto& slots=state["presentation"]["slots"];
+            if(std::none_of(slots.begin(),slots.end(),[&](const auto& slot){return slot.value("target",Json())==command.at("target");}))return UnifiedOwnerResult{};
+            if(command.at("display")=="primary")m["primary"]=command.at("target").at("session");
+            else {if(!m.contains("primary")||m["primary"]!=command.at("target").at("session"))return UnifiedOwnerResult{};m.erase("primary");}
+            m["revision"]=std::to_string(std::stoull(m["revision"].get<std::string>())+1);
             return UnifiedOwnerResult{true,true,Status::success(),"INTENT_APPLIED","notApplicable"};
         };
         service=std::make_unique<UnifiedControlService>(std::move(options),std::move(owner));service->Poll();
@@ -407,6 +421,20 @@ void FailureObservations() {
     const auto state=live.Snapshot()["presentationSettings"];
     Require(live.liveCalls==calls && state["applicationIssues"].empty() && state["unappliedFields"].empty(),"PS03 returning to confirmed policy clears resolved failure without an inverse setter");
 }
+void MeetingContracts(){
+    Fixture f;auto p=f.Params();p["target"]=Target("b",1);p["display"]="primary";p["expectedMeetingRevision"]="0";
+    Require(f.service->Call("cast.setPresentationFocus",p).status.ok(),"meeting focus queued with exact target");
+    const auto done=f.Wait(p);Require(done["state"]=="applied"&&f.Snapshot()["presentation"]["meeting"]["primary"]==Ref("b"),"meeting focus committed");
+    const auto calls=f.mutations;Require(f.service->Call("cast.setPresentationFocus",p).body==done&&f.mutations==calls,"dedup precedes meeting revision comparison");
+    p["commandId"]=NewControlUuid();p["target"]=Target("a",0);f.service->Call("cast.setPresentationFocus",p);
+    Require(f.Wait(p)["state"]=="rejected"&&f.Snapshot()["presentation"]["meeting"]["primary"]==Ref("b"),"stale queued focus cannot switch current primary");
+    auto setting=f.Settings("presentationAudioFollow",false,true);f.service->Call("cast.setPresentationSettings",setting);
+    Require(f.Wait(setting)["state"]=="applied"&&f.store->Read().overrides["presentationAudioFollow"]==false,"follow false saved through field transaction");
+    Require(f.Snapshot()["presentationSettings"]["applied"]["presentationAudioFollow"]==false,"follow false adopted");
+    f.store->fail=true;setting=f.Settings("presentationAudioFollow",true,true);f.service->Call("cast.setPresentationSettings",setting);
+    Require(f.Wait(setting)["state"]=="failed"&&f.Snapshot()["presentationSettings"]["configured"]["presentationAudioFollow"]==false,"failed follow persistence retains configured/applied false");
+    std::cout<<"Meeting exact target, dedup, revision and field persistence passed\n";
 }
-int main(){try{P0();WebCastBackendContracts();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();std::cout<<"Unified control service and real store tests passed\n";return 0;}
+}
+int main(){try{P0();WebCastBackendContracts();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();MeetingContracts();std::cout<<"Unified control service and real store tests passed\n";return 0;}
 catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

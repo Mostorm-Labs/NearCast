@@ -1,0 +1,92 @@
+#include "presentation/MeetingPresentationPolicy.h"
+#include <algorithm>
+#include <cmath>
+namespace nearcast::presentation {
+namespace {
+bool has(const std::vector<SessionKey>& v,const SessionKey& k){return std::find(v.begin(),v.end(),k)!=v.end();}
+constexpr std::size_t previewsPerPage=4;
+}
+void MeetingPresentationPolicy::Select(const SessionKey& k){
+    const auto found=std::find(order_.begin(),order_.end(),k);
+    if(found==order_.end())return;
+    if(primary_){const auto old=std::find(order_.begin(),order_.end(),*primary_);if(old!=order_.end())std::iter_swap(old,found);}
+    else std::rotate(order_.begin(),found,found+1);
+    primary_=k;page_=0;
+}
+void MeetingPresentationPolicy::Configure(const MeetingSettings& s){
+    if(s==settings_)return;
+    const auto old=settings_;settings_=s;
+    if(!s.enabled){primary_.reset();suspended_=false;page_=0;}
+    else if(s.mode==MeetingMode::Automatic&&(!old.enabled||old.mode!=s.mode)){
+        suspended_=false;if(!admissionOrder_.empty())Select(admissionOrder_.back());
+    }else if(!old.enabled){primary_.reset();suspended_=false;}
+    else if(old.mode!=s.mode)suspended_=false;
+    ++revision_;
+}
+void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& presented,const std::vector<SessionKey>& admissions){
+    const auto oldOrder=order_;const auto oldPrimary=primary_;const auto oldSuspended=suspended_;const auto oldPage=page_;
+    const auto removeGone=[&](auto& v){v.erase(std::remove_if(v.begin(),v.end(),[&](const auto& k){return !has(presented,k);}),v.end());};
+    removeGone(order_);removeGone(admissionOrder_);
+    std::optional<SessionKey> newest;
+    auto append=[&](const SessionKey& k){
+        if(k.id.empty()||!k.generation||!has(presented,k)||has(admissionOrder_,k))return;
+        admissionOrder_.push_back(k);order_.push_back(k);newest=k;
+    };
+    for(const auto& k:admissions){
+        if(!has(presented,k)||k.id.empty()||!k.generation)continue;
+        // The coordinator can re-admit the same session under a new slot binding.
+        // A committed admission is new even when SessionKey has not changed.
+        admissionOrder_.erase(std::remove(admissionOrder_.begin(),admissionOrder_.end(),k),admissionOrder_.end());
+        if(has(order_,k)){admissionOrder_.push_back(k);newest=k;if(primary_==k)primary_.reset();}
+        else append(k);
+    }
+    for(const auto& k:presented)append(k); // Startup/reconciliation of an already committed set.
+    if(order_.empty()){primary_.reset();suspended_=false;page_=0;}
+    else if(settings_.enabled){
+        if(primary_&&!has(presented,*primary_))primary_.reset();
+        if(settings_.mode==MeetingMode::Automatic){
+            if(newest){suspended_=false;Select(*newest);}
+            else if(!suspended_&&!primary_)Select(admissionOrder_.back());
+        }
+    }
+    page_=std::min(page_,PageCount()-1);
+    if(newest||oldOrder!=order_||oldPrimary!=primary_||oldSuspended!=suspended_||oldPage!=page_)++revision_;
+}
+bool MeetingPresentationPolicy::Focus(const SessionKey& k,bool primary,std::optional<std::uint32_t> page){
+    if(!settings_.enabled||!has(order_,k))return false;
+    // Validate against the resulting rail, not the base view's source count.
+    // Invalid paging must never commit a focus change first.
+    if(page&&(!primary||*page>=std::max<std::size_t>(1,(order_.size()-1+previewsPerPage-1)/previewsPerPage)))return false;
+    if(primary){if(primary_==k&&!suspended_)return page?SetPage(*page):true;Select(k);suspended_=false;if(page)page_=*page;}
+    else {if(primary_!=k)return false;primary_.reset();page_=0;suspended_=settings_.mode==MeetingMode::Automatic;}
+    ++revision_;return true;
+}
+bool MeetingPresentationPolicy::SetPage(std::uint32_t page){
+    if(!primary_||page>=PageCount())return false;
+    if(page_!=page){page_=page;++revision_;}return true;
+}
+std::vector<SessionKey> MeetingPresentationPolicy::Previews()const{
+    auto result=order_;if(primary_)result.erase(std::remove(result.begin(),result.end(),*primary_),result.end());return result;
+}
+std::uint32_t MeetingPresentationPolicy::PageCount()const{
+    const auto count=order_.size()-(primary_?1:0);
+    return static_cast<std::uint32_t>(std::max<std::size_t>(1,(count+previewsPerPage-1)/previewsPerPage));
+}
+std::optional<std::vector<SlotGeometry>> MeetingPresentationPolicy::Geometry(const std::vector<MeetingSlot>& slots,SurfaceExtent s)const{
+    if(!settings_.enabled||!primary_||slots.empty())return std::nullopt;
+    if(!std::isfinite(s.width)||!std::isfinite(s.height)||s.width<=0||s.height<=0)return std::nullopt;
+    if(slots.size()==1)return std::vector<SlotGeometry>{{slots[0].slotId,0,0,s.width,s.height}};
+    const auto preview=Previews();const double rail=s.width*.16,main=s.width-rail;
+    const bool left=settings_.sidebar==MeetingSidebar::Left;
+    const std::size_t first=page_*previewsPerPage,last=std::min(preview.size(),first+previewsPerPage);
+    const double cell=s.height/static_cast<double>(std::max<std::size_t>(1,last-first));
+    std::vector<SlotGeometry> result;
+    for(const auto& slot:slots){
+        if(slot.session==*primary_){result.push_back({slot.slotId,left?rail:0,0,main,s.height});continue;}
+        const auto it=std::find(preview.begin(),preview.end(),slot.session);if(it==preview.end())return std::nullopt;
+        const auto i=static_cast<std::size_t>(it-preview.begin());const bool visible=i>=first&&i<last;
+        result.push_back({slot.slotId,left?0:main,visible?cell*(i-first):0,rail,cell,visible});
+    }
+    return result;
+}
+}

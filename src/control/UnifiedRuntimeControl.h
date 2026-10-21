@@ -13,6 +13,7 @@ public:
     std::function<std::string(const presentation::SessionKey&)> cleanupCommitted;
     ControlJson Capture() const;
     UnifiedOwnerResult Mutate(const ControlJson& target,bool stop,bool enabled);
+    UnifiedOwnerResult MutateFocus(const ControlJson& command);
     UnifiedOwnerResult ApplySetting(const std::string& field,const ControlJson& value);
 private:
     std::shared_ptr<Runtime> runtime_;

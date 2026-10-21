@@ -1,6 +1,7 @@
 #pragma once
 #include "presentation/PresentationControl.h"
 #include "presentation/GridLayoutEngine.h"
+#include "presentation/MeetingPresentationPolicy.h"
 #include <optional>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@ struct ControlsRegion {
     nearcast::presentation::PresentationControlTarget target;
     nearcast::presentation::SlotGeometry geometry;
     bool enabled=false, effective=false;
+    bool audioLocked=false;
 };
 // Private display payload. Never include these fields in ordinary diagnostics.
 struct PairingCodeEntry { std::string label,code,status; };
@@ -29,6 +31,12 @@ struct ControlsFrame {
     // Private AirPlay challenges only. A hidden/minimized presentation may show
     // these in a separate non-activating prompt; never include WebCast codes.
     std::vector<PairingCodeEntry> airplayPasswords;
+    nearcast::presentation::MeetingSettings meeting;
+    std::optional<nearcast::presentation::SessionKey> primary;
+    std::uint64_t meetingRevision=0;
+    std::string settingsRevision="0";
+    std::uint32_t sidebarPage=0,sidebarPageCount=1;
+    bool supportsMeeting=false,canPersist=false;
 };
 std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&);
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
@@ -42,18 +50,23 @@ struct ControlsRow {
     bool visible=false;
     std::uint64_t until=0;
     bool held=false;
+    std::uint64_t blockedUntil=0;
 };
 struct PresentationControlCommand {
     nearcast::presentation::PresentationControlTarget target;
     nearcast::presentation::PresentationControlAction action{};
     bool enabled=false;
     std::string requestId;
+    std::optional<std::uint64_t> expectedMeetingRevision;
+    std::optional<std::uint32_t> sidebarPage;
+    std::string settingField,settingValue,expectedSettingsRevision;
 };
 std::optional<PresentationControlCommand> ParsePresentationControl(const std::string& message);
 class PresentationControls {
 public:
     void Update(const ControlsFrame&,double width,double height,unsigned dpi,std::uint64_t now);
-    bool RevealAt(double x,double y,std::uint64_t now);
+    bool RevealAt(double x,double y,std::uint64_t now,std::uint64_t nativeDoubleClickMs=0);
+    bool ControlAllowed(const nearcast::presentation::PresentationControlTarget&,std::uint64_t now) const;
     bool Hold(const nearcast::presentation::PresentationControlTarget&,bool held,std::uint64_t now);
     std::vector<ControlsRow> Rows(std::uint64_t now) const;
 private:

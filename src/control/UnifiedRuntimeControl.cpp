@@ -27,6 +27,16 @@ ControlJson UnifiedRuntimeControl::Capture() const {
             {"enabledSessions",Json::array()},{"effectiveAudioSessions",Json::array()}}},
         {"window",windowFacts?windowFacts():Json{{"hasWindow",false},{"visible",false},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
     if(capacity.validatedCapacity)result["presentation"]["validatedCapacity"]=*capacity.validatedCapacity;
+    Json meeting={{"enabled",state.meeting.enabled},{"mode",state.meeting.mode==presentation::MeetingMode::Automatic?"automatic":"manual"},
+        {"sidebar",state.meeting.sidebar==presentation::MeetingSidebar::Left?"left":"right"},{"audioFollow",state.meeting.audioFollow},
+        {"revision",std::to_string(state.meetingRevision)},{"suspended",state.meetingSuspended},
+        {"sidebarPage",state.sidebarPage},{"sidebarPageCount",state.sidebarPageCount},{"mainSharePermille",840},
+        {"audioFollowActive",state.meeting.enabled&&state.meeting.audioFollow&&state.primarySession.has_value()}};
+    if(state.primarySession)meeting["primary"]=Ref(*state.primarySession);
+    result["presentation"]["meeting"]=std::move(meeting);
+    result["audioPolicy"]["appliedGains"]=Json::array();
+    for(std::size_t i=0;i<state.audibleSessions.size()&&i<state.audioGains.size();++i)
+        result["audioPolicy"]["appliedGains"].push_back({{"session",Ref(state.audibleSessions[i])},{"gainPpm",static_cast<std::uint32_t>(state.audioGains[i]*1000000.0+0.5)}});
     for(const auto& session:snapshot.sessions) {
         const auto& semantic=session.semantic;
         static const char* receiverStates[]={"opening","open","mediaStarting","mediaActive","stopping","closed","failed"};
@@ -84,8 +94,33 @@ UnifiedOwnerResult UnifiedRuntimeControl::ApplySetting(const std::string& field,
     if(field=="layoutMode")accepted=runtime_->SetLayoutMode(value=="fixed-ratio"?presentation::LayoutMode::FixedRatio:presentation::LayoutMode::AutoFitContent);
     else if(field=="audioControlMode")accepted=runtime_->SetAudioControlMode(value=="automatic"?presentation::AudioControlMode::Automatic:presentation::AudioControlMode::Manual);
     else if(field=="audioMixMode")accepted=runtime_->SetAudioMixMode(value=="exclusive"?presentation::AudioMixMode::Exclusive:presentation::AudioMixMode::Mix);
+    else if(field=="presentationEnabled"||field=="presentationMode"||field=="presentationSidebar"||field=="presentationAudioFollow"){
+        auto settings=before.meeting;
+        if(field=="presentationEnabled")settings.enabled=value.get<bool>();
+        if(field=="presentationMode")settings.mode=value=="automatic"?presentation::MeetingMode::Automatic:presentation::MeetingMode::Manual;
+        if(field=="presentationSidebar")settings.sidebar=value=="left"?presentation::MeetingSidebar::Left:presentation::MeetingSidebar::Right;
+        if(field=="presentationAudioFollow")settings.audioFollow=value.get<bool>();
+        accepted=runtime_->SetMeetingSettings(settings);
+    }
     const auto after=runtime_->CaptureControlSnapshot().presentation;
-    const bool changed=before.layoutMode!=after.layoutMode || before.audioControlMode!=after.audioControlMode || before.audioMixMode!=after.audioMixMode;
+    const bool changed=before.layoutMode!=after.layoutMode || before.audioControlMode!=after.audioControlMode || before.audioMixMode!=after.audioMixMode || !(before.meeting==after.meeting);
     return {accepted,changed,accepted?Status::success():Status::unavailable(),accepted?"INTENT_APPLIED":"CONTROL_FAILED","notApplicable"};
+}
+UnifiedOwnerResult UnifiedRuntimeControl::MutateFocus(const Json& command){
+    try{
+        const auto& t=command.at("target");
+        const auto decimal=[](const Json& v){const auto n=axent::control::parse_decimal_uint64(v.get<std::string>());if(!n)throw std::invalid_argument("fence");return *n;};
+        presentation::PresentationControlTarget target{{t.at("session").at("id").get<std::string>(),decimal(t.at("session").at("generation"))},
+            t.at("slotId").get<std::uint32_t>(),decimal(t.at("bindingGeneration")),decimal(t.at("lifecycleGeneration"))};
+        const auto expected=decimal(command.at("expectedMeetingRevision"));
+        const auto display=command.at("display").get<std::string>();
+        if(display!="primary"&&display!="split")throw std::invalid_argument("display");
+        std::optional<std::uint32_t> page;
+        if(command.contains("sidebarPage")){if(display!="primary")throw std::invalid_argument("page");page=command.at("sidebarPage").get<std::uint32_t>();}
+        const auto r=runtime_->ApplyPresentationControlDetailed(target,display=="primary"?presentation::PresentationControlAction::SetPrimary:presentation::PresentationControlAction::EndPrimary,false,expected,page);
+        if(r.status==gst::PresentationMutationStatus::Applied)return {true,r.committed,Status::success(),"INTENT_APPLIED","notApplicable"};
+        return {false,r.committed,r.status==gst::PresentationMutationStatus::Unavailable?Status::unavailable():Status::invalid_state(),
+            r.status==gst::PresentationMutationStatus::StaleTarget?"STALE_TARGET":"FOCUS_NOT_APPLIED","notApplicable"};
+    }catch(...){return {false,false,Status::invalid_argument(),"INVALID_ARGUMENT","notApplicable"};}
 }
 } // namespace nearcast::control

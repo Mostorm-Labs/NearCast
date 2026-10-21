@@ -920,6 +920,7 @@ add_library(nearcast_presentation_semantics STATIC
     src/presentation/AudioPolicyEngine.cpp
     src/presentation/GridLayoutEngine.cpp
     src/presentation/PresentationLayoutEngine.cpp
+    src/presentation/MeetingPresentationPolicy.cpp
     src/presentation/HidCapacityOneSessionCoordinator.cpp
     src/presentation/PipelineTimeAdapter.cpp
     src/presentation/PresentationAdmissionPolicy.cpp
@@ -1025,6 +1026,10 @@ add_executable(PresentationLayoutEngineTest tests/presentation_layout_engine_tes
 target_compile_features(PresentationLayoutEngineTest PRIVATE cxx_std_17)
 target_link_libraries(PresentationLayoutEngineTest PRIVATE nearcast_presentation_semantics)
 add_test(NAME PresentationLayoutEngineTest COMMAND PresentationLayoutEngineTest)
+
+add_executable(MeetingPresentationPolicyTest tests/meeting_presentation_policy_test.cpp)
+target_link_libraries(MeetingPresentationPolicyTest PRIVATE nearcast_presentation_semantics)
+add_test(NAME MeetingPresentationPolicyTest COMMAND MeetingPresentationPolicyTest)
 
 add_executable(HidConcurrentCapacityOneTest
     tests/hid_concurrent_capacity_one_test.cpp

@@ -121,6 +121,19 @@ void pageBehavior(){
     wait([&]{return script(L"getComputedStyle(document.querySelector('#pairing')).visibility")=="hidden";},"codes fade with the title bar rather than covering media");
     script(L"document.querySelector('#window-minimize').click()");check(windowCommands.size()==2,"late hidden title click is inert");
     check(script(L"document.querySelector('#window-maximize').getAttribute('aria-label')")=="Restore","fullscreen label follows confirmed native state");
+    auto meetingFrame=frame;meetingFrame["meeting"]={{"supported",true},{"enabled",true},{"mode","manual"},{"sidebar","right"},
+        {"audioFollow",true},{"revision","9007199254740993"},{"settingsRevision","9007199254740994"},
+        {"canPersist",true},{"menuOpen",true},{"primaryTarget",target},{"page",0},{"pageCount",2}};
+    view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#meeting-menu').hidden")==false;},"production menu shows independent follow setting");
+    script(L"document.querySelector('#meeting-follow').click();document.querySelector('#meeting-follow').click()");
+    wait([&]{return commands.size()==1;},"one pending follow setting action");
+    check(commands[0].settingField=="presentationAudioFollow"&&commands[0].settingValue=="false"&&commands[0].expectedSettingsRevision=="9007199254740994","follow preference carries explicit false and exact uint64 settings revision");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-follow').disabled")==false;},"follow operation ack releases UI");
+    script(L"document.querySelector('#meeting-split').click()");wait([&]{return commands.size()==1;},"menu split queues exact role request");
+    check(commands[0].action==nearcast::presentation::PresentationControlAction::EndPrimary&&commands[0].expectedMeetingRevision==9007199254740993ULL,"menu uses explicit split and never JavaScript-number revision rounding");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#window-toolbar').inert")==false;},"code strip is revealed again before interaction tests");
     wait([&]{return script(L"document.querySelectorAll('#pairing .code-value').length")==1;},"default top bar contains only WebCast");
@@ -554,13 +567,38 @@ void embeddedHost(bool windowClose){
     video.Stop();clock.Stop();check(IsWindow(reinterpret_cast<HWND>(window)),"host outlives stopped native graph");host.Stop();
     check(!IsWindow(reinterpret_cast<HWND>(window)),"UI shutdown reclaims borrowed window after graph stops");
 }
+void meetingHost(){
+    PresentationControlsHost host;check(host.Start(false),"isolated meeting UI starts");
+    const HWND video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
+    const HWND surface=FindWindowExW(parent,nullptr,L"NearCastPresentationGestureSurface",nullptr);
+    check(surface!=nullptr,"independent native source input surface exists");
+    nearcast::presentation::PresentationControlTarget a{{"meeting-a",1},0,8,3},b{{"meeting-b",1},1,9,3};
+    ControlsFrame frame{1280,720,{{a,{0,0,0,640,720},false,false},{b,{1,640,0,640,720},false,false}}};
+    frame.supportsMeeting=true;frame.meetingRevision=7;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    RECT client{};GetClientRect(parent,&client);const auto point=MAKELPARAM(client.right/4,client.bottom/2);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);check(host.TakeCommands().empty(),"first native click only reveals controls");
+    SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);auto commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].target==a&&commands[0].action==nearcast::presentation::PresentationControlAction::SetPrimary&&commands[0].expectedMeetingRevision==7,"native double click queues one exact focus with meeting revision");
+    frame.primary=a.session;frame.meetingRevision=8;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::EndPrimary,"double main queues explicit split instead of fullscreen");
+    frame.primary.reset();frame.meetingRevision=9;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);
+    frame.regions[0].geometry.width=480;frame.regions[1].geometry.x=480;frame.regions[1].geometry.width=800;
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty(),"changed projected rectangle cancels the old first click even when target and role revision match");
+    frame.meeting.enabled=false;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty(),"disabled meeting cannot intercept a role action");
+    host.BeginShutdown();SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty()&&!IsWindowVisible(surface),"late native gesture cannot resurrect sealed UI");host.Stop();
+}
 }
 int main(int argc,char** argv){try{
     const std::string mode=argc>1?argv[1]:"";
     if(mode=="--auth-only"){authPromptHost();return 0;}
     if(mode=="--frame-only"){backgroundHost();return 0;}
     if(mode=="--drag-only"){captionDragHost();return 0;}
+    if(mode=="--meeting-only"){meetingHost();return 0;}
     if(mode!="--host-only")pageBehavior();
-    if(mode!="--page-only"){backgroundHost();authPromptHost();embeddedHost(true);embeddedHost(false);}
+    if(mode!="--page-only"){backgroundHost();authPromptHost();embeddedHost(true);embeddedHost(false);meetingHost();}
     return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

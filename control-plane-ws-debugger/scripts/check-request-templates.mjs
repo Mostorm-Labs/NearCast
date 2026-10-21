@@ -54,14 +54,14 @@ const resetVideoStreamTemplate = requestTemplates.find(
 assert.ok(resetVideoStreamTemplate, "reset encoder FPS request template should exist");
 assert.deepEqual(resetVideoStreamTemplate.params, { resetFields: ["frameRate"] });
 
-for (const method of ["cast.getControlCapabilities", "cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.getControlOperation", "cast.setPresentationSettings"]) {
+for (const method of ["cast.getControlCapabilities", "cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.getControlOperation", "cast.setPresentationSettings", "cast.setPresentationFocus"]) {
   assert.ok(requestTemplates.some((item) => item.method === method), `Missing Unified method: ${method}`);
 }
 const settings = requestTemplates.filter((item) => item.method === "cast.setPresentationSettings");
-assert.equal(settings.length, 6);
+assert.equal(settings.length, 10);
 assert.deepEqual(settings.flatMap((item) => Object.keys(item.params.patch)).sort(),
-  ["layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"].sort());
-for (const item of settings) { assert.equal(Object.keys(item.params.patch).length, 1); assert.equal(item.params.persist, false); }
+  ["layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow"].sort());
+for (const item of settings) { assert.equal(Object.keys(item.params.patch).length, 1); assert.equal(item.params.persist, item.group === "Presentation"); }
 assert.match(source, /return methodName\.startsWith\("get"\)/, "Selecting a mutation template must not send a write");
 
 function findMatchingBracket(text, start) {

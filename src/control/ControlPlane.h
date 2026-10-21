@@ -55,10 +55,10 @@ inline constexpr ControlRouteDefinition kDeviceGetInfoRoute{std::nullopt, "devic
 inline constexpr ControlRouteDefinition kVideoRequestKeyFrameRoute{std::nullopt, "video.requestKeyFrame"};
 
 // IDs are resolved through the Axent generated-contract adapter.
-inline constexpr std::array<ControlRouteDefinition,6> kUnifiedControlMethodRoutes={{{std::nullopt,"cast.getControlCapabilities"},
+inline constexpr std::array<ControlRouteDefinition,7> kUnifiedControlMethodRoutes={{{std::nullopt,"cast.getControlCapabilities"},
     {std::nullopt,"cast.stopPresentation"},{std::nullopt,"cast.setSessionAudioEnabled"},
     {std::nullopt,"cast.getControlOperation"},{std::nullopt,"cast.setPresentationSettings"},
-    {std::nullopt,"cast.getWebCastBackendState"}}};
+    {std::nullopt,"cast.getWebCastBackendState"},{std::nullopt,"cast.setPresentationFocus"}}};
 
 inline constexpr std::array<ControlRouteDefinition, 23> kControlPlaneMethodRoutes = {
     kCastGetSessionRoute,

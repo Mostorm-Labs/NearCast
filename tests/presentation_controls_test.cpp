@@ -63,6 +63,11 @@ int main() {
         check(!ParsePresentationControl("{bad")&&!ParsePresentationControl("null"),"malformed messages fail closed");
         auto stale=a;stale.bindingGeneration++;
         check(!model.Hold(stale,true,100),"stale web hover cannot hold reused slot");
+        model.Update(frame,1280,1000,96,14000);rows=model.Rows(14000);
+        check(model.RevealAt(rows[0].toolbar.x+10,rows[0].toolbar.y+10,14000,500),"native body click reveals hidden controls beneath its point");
+        check(!model.ControlAllowed(a,14001)&&!model.ControlAllowed(a,14499),"second click cannot hit a newly revealed mute or stop button");
+        check(model.ControlAllowed(a,14500),"newly revealed buttons become usable after the native double-click interval");
+        check(!model.ControlAllowed(stale,14500)&&!model.ControlAllowed(a,17001),"stale bindings and faded controls cannot submit actions");
         std::cout<<"Presentation controls geometry, reveal, expiry and bridge tests passed\n";
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; }
 }

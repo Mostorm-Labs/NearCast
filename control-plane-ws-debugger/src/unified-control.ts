@@ -7,9 +7,10 @@ export const unifiedStatusParams: JsonObject = {
 };
 export const settingsDefaults: JsonObject = {
   layoutMode: "auto-fit-content", audioControlMode: "automatic", audioMixMode: "exclusive",
-  capacity: 2, enabledProtocols: ["hid", "airplay", "webcast"], profileHint: "unified"
+  capacity: 2, enabledProtocols: ["hid", "airplay", "webcast"], profileHint: "unified",
+  presentationEnabled: true, presentationMode: "manual", presentationSidebar: "right", presentationAudioFollow: true
 };
-const mutations = new Set(["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings"]);
+const mutations = new Set(["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.setPresentationFocus"]);
 const featureEvents = new Set(["cast.receiversChanged", "cast.sessionsChanged", "cast.presentationChanged",
   "cast.audioPolicyChanged", "cast.windowChanged", "cast.controlOperationChanged"]);
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -163,6 +164,19 @@ export class UnifiedDebugState {
       if (method === "cast.setSessionAudioEnabled" && object(this.capabilities.audioPolicy)?.supportsPerSessionEnable !== true)
         throw new Error("Per-session audio control is unavailable");
       params.target = clone(target.target);
+      if (method === "cast.setPresentationFocus") {
+        if (!object(this.capabilities.meetingPresentation)) throw new Error("Meeting presentation is unavailable");
+        const meeting = object(object(this.snapshot.presentation)?.meeting);
+        if (!meeting) throw new Error("Meeting state is missing");
+        decimal(meeting.revision); params.expectedMeetingRevision = meeting.revision;
+        if (params.display !== "primary" && params.display !== "split") throw new Error("Explicit primary or split is required");
+        const primary = object(meeting.primary), selected = object(target.target.session);
+        if (params.display === "split" && (!primary || !selected || primary.id !== selected.id || primary.generation !== selected.generation))
+          throw new Error("Back to split must target the current primary");
+        if (params.sidebarPage !== undefined && (params.display !== "primary" || typeof params.sidebarPage !== "number" ||
+          !Number.isInteger(params.sidebarPage) || params.sidebarPage < 0 || typeof meeting.sidebarPageCount !== "number" || params.sidebarPage >= meeting.sidebarPageCount))
+          throw new Error("Sidebar page is out of range");
+      }
     }
     return params;
   }

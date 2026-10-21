@@ -47,6 +47,10 @@ Json Canonical(const std::string& method,const Json& params) {
         command["target"]=Known(params.at("target"),{"slotId","bindingGeneration","lifecycleGeneration"});
         command["target"]["session"]=Known(params.at("target").at("session"),{"id","generation"});
         if(method=="cast.setSessionAudioEnabled")command["enabled"]=params.at("enabled");
+        if(method=="cast.setPresentationFocus"){
+            command["expectedMeetingRevision"]=params.at("expectedMeetingRevision");command["display"]=params.at("display");
+            if(params.contains("sidebarPage"))command["sidebarPage"]=params.at("sidebarPage");
+        }
         if(method=="cast.stopPresentation" && params.contains("reason"))command["reason"]=params["reason"];
     }
     return command;
@@ -77,6 +81,9 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
     options.defaults={{"layoutMode","auto-fit-content"},{"audioControlMode","manual"},{"audioMixMode","exclusive"},
         {"capacity",1},{"enabledProtocols",Json::array({"airplay","hid","webcast"})},{"profileHint","legacy"}};
     options.startup=options.defaults;
+    const Json meetingDefaults={{"presentationEnabled",true},{"presentationMode","manual"},{"presentationSidebar","right"},{"presentationAudioFollow",true}};
+    for(const auto& pair:meetingDefaults.items())options.defaults[pair.key()]=pair.value();
+    options.startup=options.defaults;
     options.startup["profileHint"]="unified"; // This service runs in an explicitly selected Unified composition.
     options.settingsCapability={{"fields",Json::array({"layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"})},
         {"liveFields",Json::array({"layoutMode","audioControlMode","audioMixMode"})},
@@ -88,6 +95,9 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
         {"capacityChoices",Json::array({1,2,4,9,16})},{"layoutModes",Json::array({"fixed-ratio","auto-fit-content"})}};
     options.audioCapability={{"controlModes",Json::array({"automatic","manual"})},
         {"mixModes",Json::array({"exclusive","mix"})},{"supportsPerSessionEnable",true},{"reportsEffectiveSet",true}};
+    for(const auto* field:{"presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow"}){
+        options.settingsCapability["fields"].push_back(field);options.settingsCapability["liveFields"].push_back(field);
+    }
     return options;
 }
 
@@ -242,6 +252,11 @@ struct UnifiedControlService::Impl {
         applied["layoutMode"]=projection.at("presentation").at("layoutMode");
         applied["audioControlMode"]=projection.at("audioPolicy").at("controlMode");
         applied["audioMixMode"]=projection.at("audioPolicy").at("mixMode");
+        if(projection.at("presentation").contains("meeting")){
+            const auto& m=projection.at("presentation").at("meeting");
+            for(const auto& pair:std::map<std::string,std::string>{{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"}})
+                applied[pair.first]=m.at(pair.second);
+        }
         applied["capacity"]=projection.at("presentation").at("appliedCapacity");
         applied["enabledProtocols"]=activeStartup.at("enabledProtocols");
         applied["profileHint"]=activeStartup.at("profileHint");
@@ -268,6 +283,11 @@ struct UnifiedControlService::Impl {
             {"presentation",options.presentationCapability},{"audioPolicy",options.audioCapability},
             {"operations",{{"supportsQuery",true},{"supportsDedup",true},{"limits",LimitsJson(options.limits)}}},
             {"presentationSettings",options.settingsCapability}};
+        if(Has(options.settingsCapability.at("fields"),"presentationEnabled")){
+            result["meetingPresentation"]={{"modes",Json::array({"manual","automatic"})},{"sidebars",Json::array({"left","right"})},
+                {"mainSharePermille",840},{"supportsAudioFollow",true},{"supportsPaging",true}};
+            result["methods"].push_back("cast.setPresentationFocus");
+        }
         if(HasWebCastBackend()) {
             result["webcastBackend"]=options.webcastBackendCapability;
             result["methods"].push_back("cast.getWebCastBackendState");
@@ -312,7 +332,7 @@ struct UnifiedControlService::Impl {
         const auto& patch=command.at("patch");
         if(!patch.is_object() || patch.size()!=1)return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         const auto field=patch.begin().key();const auto& value=patch.begin().value();
-        static const std::set<std::string> keys={"layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"};
+        static const std::set<std::string> keys={"layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow"};
         if(!keys.count(field))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         if(!Has(options.settingsCapability.at("fields"),field))return Error(Status::not_supported(),"SETTINGS_FIELD_UNSUPPORTED");
         if(std::find(options.lockedFields.begin(),options.lockedFields.end(),field)!=options.lockedFields.end())return Error(Status::invalid_state(),"SETTINGS_LOCKED");
@@ -321,7 +341,8 @@ struct UnifiedControlService::Impl {
         if(command.at("persist").get<bool>() && (!options.store || !options.settingsCapability.value("supportsPersistence",false)))
             return Error(Status::not_supported(),"SETTINGS_PERSIST_UNSUPPORTED");
         const auto range=Status::from_protocol_code(0x000B);
-        if(field=="capacity") {if(!Has(options.settingsCapability.at("capacityChoices"),value))return Error(range,"SETTINGS_OUT_OF_RANGE");}
+        if(field.rfind("presentation",0)==0){if(!IsPresentationSettingValue(field,value))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");}
+        else if(field=="capacity") {if(!Has(options.settingsCapability.at("capacityChoices"),value))return Error(range,"SETTINGS_OUT_OF_RANGE");}
         else if(field=="enabledProtocols") {
             std::set<std::string> seen;
             for(const auto& item:value)if(!item.is_string() || !seen.insert(item.get<std::string>()).second)
@@ -363,10 +384,14 @@ struct UnifiedControlService::Impl {
             Prune();const auto key=Key(params);
             const auto old=records.find(key);
             if(method=="cast.getControlOperation")return old==records.end()?Error(Status::not_found(),"UNKNOWN_OUTCOME"):Result{Status::success(),old->second.operation};
-            if(method!="cast.stopPresentation" && method!="cast.setSessionAudioEnabled" && method!=kSettings)
+            if(method!="cast.stopPresentation" && method!="cast.setSessionAudioEnabled" && method!="cast.setPresentationFocus" && method!=kSettings)
                 return Error(Status::not_supported(),"METHOD_UNSUPPORTED");
             const auto command=Canonical(method,params);
             if(old!=records.end())return old->second.command==command?Result{Status::success(),old->second.operation}:Error(Status::invalid_argument(),"COMMAND_ID_CONFLICT");
+            if(method=="cast.setPresentationFocus"){
+                if(!Has(options.settingsCapability.at("fields"),"presentationEnabled"))return Error(Status::not_supported(),"METHOD_UNSUPPORTED");
+                if(command.contains("sidebarPage")&&command.at("display")!="primary")return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+            }
             if(method==kSettings) {
                 if(auto error=CheckSetting(command,false))return *error;
             } else {
@@ -495,7 +520,8 @@ struct UnifiedControlService::Impl {
         }
         if(command.at("method")==kSettings){FinishSetting(key,std::nullopt);return;}
         UnifiedOwnerResult result;
-        try {if(owner.mutatePresentation)result=owner.mutatePresentation(command.at("target"),
+        try {if(command.at("method")=="cast.setPresentationFocus"){if(owner.mutateFocus)result=owner.mutateFocus(command);}
+            else if(owner.mutatePresentation)result=owner.mutatePresentation(command.at("target"),
             command.at("method")=="cast.stopPresentation",command.value("enabled",false));}catch(...){result.status=Status::internal_error();}
         Json next;try{if(owner.capture)next=owner.capture();}catch(...){}
         std::lock_guard<std::mutex> lock(mutex);if(sealed)return;

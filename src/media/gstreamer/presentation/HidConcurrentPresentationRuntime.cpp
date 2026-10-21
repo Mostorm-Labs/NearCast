@@ -81,12 +81,14 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     std::vector<nearcast::presentation::RetentionRequest> retention;
     std::vector<nearcast::presentation::SlotGeometry> slotGeometry;
     nearcast::presentation::PresentationLayoutEngine layoutEngine;
+    nearcast::presentation::MeetingPresentationPolicy meeting;
     std::uint64_t lastLayoutApplyMs = 0;
     bool layoutGeometryPending = false;
     std::optional<SessionKey> audioFocus;
     nearcast::presentation::AudioPolicyEngine audioPolicy;
     std::size_t audioAdmissionCursor = 0;
     std::vector<SessionKey> audibleSessions;
+    std::vector<double> audioGains;
     std::uint64_t submittedVideo = 0;
     std::uint64_t submittedAudio = 0;
     std::uint64_t rejected = 0;
@@ -106,6 +108,9 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     result.presentedSessions = coordinator.PresentedSessions();
     result.slots = coordinator.Slots();
     result.slotGeometry = slotGeometry;
+    result.meeting=meeting.Settings();result.primarySession=meeting.Primary();
+    result.meetingRevision=meeting.Revision();result.meetingSuspended=meeting.Suspended();
+    result.sidebarPage=meeting.Page();result.sidebarPageCount=meeting.PageCount();result.audioGains=audioGains;
     result.layoutMode = options.layoutMode;
     result.layoutSettling = layoutEngine.Settling() || layoutGeometryPending;
     result.audioFocus = audioFocus;
@@ -466,9 +471,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         }
     }
 
-    void ApplyAudioPolicyLocked(
-        const std::vector<SessionKey>& presented,
-        const std::vector<nearcast::presentation::RetentionRequest>& = {})
+    void ReconcilePoliciesLocked(const std::vector<SessionKey>& presented)
     {
         std::vector<SessionKey> admissions;
         const auto& events=coordinator.Events();
@@ -476,8 +479,18 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             if(events[audioAdmissionCursor].kind==nearcast::presentation::PresentationControlEventKind::CandidateActivated)
                 admissions.push_back(events[audioAdmissionCursor].candidate);
         }
-        audioPolicy.ReconcilePresented(presented,admissions);
+        // Coordinator CandidateActivated follows SlotBindingCommit. Ordinary
+        // recovery readiness does not emit it and cannot reset saved intent.
+        audioPolicy.ReconcilePresented(presented,admissions,admissions);
+        meeting.Reconcile(presented,admissions);
+        audioPolicy.FollowPrimary(meeting.Settings().enabled&&meeting.Settings().audioFollow?meeting.Primary():std::nullopt);
         audioFocus = audioPolicy.Focus();
+    }
+    void ApplyAudioPolicyLocked(
+        const std::vector<SessionKey>& presented,
+        const std::vector<nearcast::presentation::RetentionRequest>& = {})
+    {
+        ReconcilePoliciesLocked(presented);
         if (!audio) {
             return;
         }
@@ -509,13 +522,16 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             const bool audible = std::find(
                 effective.audibleSessions.begin(), effective.audibleSessions.end(),
                 runtimeState->session) != effective.audibleSessions.end();
-            participation.push_back(
-                AudioBranchParticipation{*runtimeState->audioHandle, audible});
+            const auto index=std::find(effective.audibleSessions.begin(),effective.audibleSessions.end(),runtimeState->session)-effective.audibleSessions.begin();
+            participation.push_back(AudioBranchParticipation{*runtimeState->audioHandle,audible,
+                audible?effective.gains[static_cast<std::size_t>(index)]:0.0});
         }
         if (participation.empty()) {
             audibleSessions.clear();
+            audioGains.clear();
         } else if (audio->ApplyParticipation(participation).get()) {
             audibleSessions = effective.audibleSessions;
+            audioGains = effective.gains;
         }
     }
 
@@ -556,6 +572,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         const auto displaced = coordinator.DrainMediaReady();
         const auto presented = coordinator.PresentedSessions();
         const auto slots = coordinator.Slots();
+        ReconcilePoliciesLocked(presented);
         if (presented.empty()) {
             slotGeometry.clear();
             layoutEngine.Reset();
@@ -578,7 +595,12 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             const auto uiNowMs = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count());
-            const auto layout = layoutEngine.Update(
+            std::vector<nearcast::presentation::MeetingSlot> meetingSlots;
+            for(const auto& slot:slots)if(slot.occupant)meetingSlots.push_back({slot.slotId,slot.bindingGeneration,*slot.occupant});
+            const auto meetingLayout=meeting.Geometry(meetingSlots,{static_cast<double>(options.presentationSurfaceWidth),static_cast<double>(options.presentationSurfaceHeight)});
+            // Reset only geometry interpolation at a view transition, never media or slot identity.
+            if(meetingLayout)layoutEngine.Reset();
+            const auto layout = meetingLayout?meetingLayout:layoutEngine.Update(
                 content,
                 nearcast::presentation::SurfaceExtent{
                     static_cast<double>(options.presentationSurfaceWidth),
@@ -804,6 +826,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         lastLayoutApplyMs = 0;
         audioFocus.reset();
         audioPolicy = nearcast::presentation::AudioPolicyEngine{};
+        meeting=nearcast::presentation::MeetingPresentationPolicy{};audioGains.clear();
         audioAdmissionCursor = 0;
         audibleSessions.clear();
         if (audio) audio->Stop();
@@ -852,6 +875,7 @@ bool HidConcurrentPresentationRuntime::Start(
     runtime_->options = options;
     runtime_->audioPolicy = nearcast::presentation::AudioPolicyEngine(options.audioControlMode,options.audioMixMode);
     runtime_->layoutEngine = nearcast::presentation::PresentationLayoutEngine(options.layoutMode);
+    runtime_->meeting.Configure(options.meeting);
     if (options.enableVideo) {
         runtime_->video = std::make_unique<VideoPresentationPipeline>();
         VideoPipelineConfig config;
@@ -1392,9 +1416,19 @@ bool HidConcurrentPresentationRuntime::SetAudioFocus(const SessionKey& session)
                     branch->state != BranchLifecycleState::Active)) {
         return false;
     }
-    runtime_->audioPolicy.SetSessionEnabled(session,true);
+    if(!runtime_->audioPolicy.SetSessionEnabled(session,true))return false;
     runtime_->ApplyAudioPolicyLocked(presented);
     return true;
+}
+
+bool HidConcurrentPresentationRuntime::SetMeetingSettings(const nearcast::presentation::MeetingSettings& settings)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if(!runtime_->started||runtime_->clockRecoveryFrozen||
+        (settings.mode!=nearcast::presentation::MeetingMode::Manual&&settings.mode!=nearcast::presentation::MeetingMode::Automatic)||
+        (settings.sidebar!=nearcast::presentation::MeetingSidebar::Left&&settings.sidebar!=nearcast::presentation::MeetingSidebar::Right))return false;
+    runtime_->meeting.Configure(settings);runtime_->options.meeting=settings;
+    runtime_->ProcessPresentationLocked();runtime_->RequestPresentationPoll();return true;
 }
 
 bool HidConcurrentPresentationRuntime::SetAudioControlMode(nearcast::presentation::AudioControlMode mode)
@@ -1446,7 +1480,8 @@ bool HidConcurrentPresentationRuntime::ApplyPresentationControl(
 
 PresentationMutationResult HidConcurrentPresentationRuntime::ApplyPresentationControlDetailed(
     const nearcast::presentation::PresentationControlTarget& target,
-    nearcast::presentation::PresentationControlAction action, bool enabled)
+    nearcast::presentation::PresentationControlAction action, bool enabled,
+    std::optional<std::uint64_t> expectedMeetingRevision,std::optional<std::uint32_t> sidebarPage)
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     if (!runtime_->started || runtime_->clockRecoveryFrozen)
@@ -1462,6 +1497,14 @@ PresentationMutationResult HidConcurrentPresentationRuntime::ApplyPresentationCo
     if (slot==slots.end()) {
         const auto current=std::find_if(slots.begin(),slots.end(),[&](const auto& value){return value.slotId==target.slotId;});
         return {current!=slots.end() && current->occupant?PresentationMutationStatus::StaleTarget:PresentationMutationStatus::NotPresented, false};
+    }
+    if(action==nearcast::presentation::PresentationControlAction::SetPrimary||action==nearcast::presentation::PresentationControlAction::EndPrimary){
+        runtime_->ReconcilePoliciesLocked(runtime_->coordinator.PresentedSessions());
+        if(!expectedMeetingRevision||*expectedMeetingRevision!=runtime_->meeting.Revision())return {PresentationMutationStatus::StaleTarget,false};
+        const auto before=runtime_->meeting.Revision();
+        if(!runtime_->meeting.Focus(target.session,action==nearcast::presentation::PresentationControlAction::SetPrimary,sidebarPage))return {PresentationMutationStatus::Failed,false};
+        runtime_->ProcessPresentationLocked();runtime_->RequestPresentationPoll();
+        return {PresentationMutationStatus::Applied,before!=runtime_->meeting.Revision()};
     }
     if(action==nearcast::presentation::PresentationControlAction::SetAudioEnabled) {
         if(!runtime_->audio||!runtime_->audioPolicy.SetSessionEnabled(target.session,enabled)) return {PresentationMutationStatus::Failed, false};

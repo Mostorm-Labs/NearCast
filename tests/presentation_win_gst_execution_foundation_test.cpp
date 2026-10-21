@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -608,12 +609,35 @@ void verifyRuntimeAudioPolicies() {
     require(after.slots==policyIdentity.slots&&after.audioPipeline.pipelineId==identity.audioPipeline.pipelineId&&
         after.audioPipeline.pipelineEpoch==identity.audioPipeline.pipelineEpoch&&after.audioPipeline.baseTimeNs==identity.audioPipeline.baseTimeNs&&
         after.audioPipeline.presentationClockEpoch==identity.audioPipeline.presentationClockEpoch,"policy changes preserve graph, clock and slot identity");
+    const auto meetingIdentity=runtime.Snapshot();
+    auto focus=runtime.ApplyPresentationControlDetailed(uiTarget(*a),PresentationControlAction::SetPrimary,false,meetingIdentity.meetingRevision);
+    require(focus.status==PresentationMutationStatus::Applied&&runtime.Snapshot().primarySession==a,"exact owner focuses without re-admission");
+    require(std::abs(runtime.SessionSnapshot(*a)->audioBranch->audioGain-.84)<1e-8&&std::abs(runtime.SessionSnapshot(*b)->audioBranch->audioGain-.16)<1e-8,"actual shared audio graph applies 84/16 weights, not 1/N twice");
+    const auto recoveryBefore=runtime.Snapshot();RuntimeFailureNotification failure;
+    failure.observation={FailureSource::AudioMixer,MediaKind::Audio,false,"meeting-weighted-audio-recovery"};
+    failure.lifecycleGeneration=recoveryBefore.lifecycleGeneration;failure.presentationClockEpoch=recoveryBefore.audioPipeline.presentationClockEpoch;failure.pipelineEpoch=recoveryBefore.audioPipeline.pipelineEpoch;
+    require(runtime.EnqueueFailure(failure)&&runtime.WaitForRecoveryIdle(),"weighted meeting shared audio recovery completes");
+    require(waitUntil([&]{feed(*a);feed(*b);const auto left=runtime.SessionSnapshot(*a),right=runtime.SessionSnapshot(*b);return left&&right&&left->audioBranch&&right->audioBranch&&std::abs(left->audioBranch->audioGain-.84)<1e-8&&std::abs(right->audioBranch->audioGain-.16)<1e-8;}),"recovery restores final weighted gains rather than uniform 1/N");
+    const auto recoveredIdentity=runtime.Snapshot();require(recoveredIdentity.primarySession==a&&recoveredIdentity.audioPipeline.pipelineEpoch==recoveryBefore.audioPipeline.pipelineEpoch+1&&recoveredIdentity.audioPipeline.presentationClockEpoch==recoveryBefore.audioPipeline.presentationClockEpoch,"audio recovery preserves primary and common clock");
+    require(runtime.ApplyPresentationControlDetailed(uiTarget(*b),PresentationControlAction::SetPrimary,false,meetingIdentity.meetingRevision).status==PresentationMutationStatus::StaleTarget,"stale meeting revision cannot switch audio or primary");
+    auto meeting=runtime.Snapshot().meeting;meeting.audioFollow=false;require(runtime.SetMeetingSettings(meeting),"follow off applies");
+    require(runtime.SessionSnapshot(*a)->audioBranch->audioGain==.5&&runtime.SessionSnapshot(*b)->audioBranch->audioGain==.5,"off restores normal mix gain");
+    require(runtime.ApplyPresentationControlDetailed(uiTarget(*b),PresentationControlAction::SetPrimary,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied,"change picture with follow off");
+    require(runtime.SessionSnapshot(*a)->audioBranch->audioGain==.5&&runtime.SessionSnapshot(*b)->audioBranch->audioGain==.5,"picture swap with follow off does not alter gains");
+    require(runtime.SetAudioControlMode(AudioControlMode::Manual),"global manual remains independent");meeting.audioFollow=true;require(runtime.SetMeetingSettings(meeting),"follow on in manual mode");
+    require(runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*b}&&runtime.SessionSnapshot(*b)->audioBranch->audioGain==1.0,"only-ready-main uses unity, even global manual");
+    require(runtime.SetAudioMixMode(AudioMixMode::Exclusive),"exclusive follow switch");
+    require(runtime.ApplyPresentationControlDetailed(uiTarget(*a),PresentationControlAction::SetPrimary,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied&&runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*a},"actual exclusive focus follows primary under manual");
+    require(runtime.SetAudioEnabled(*a,false),"explicit primary mute accepted");runtime.PollPresentation();require(runtime.Snapshot().audibleSessions.empty(),"follow polling cannot unmute primary");
+    const auto preserved=runtime.Snapshot();require(preserved.slots==meetingIdentity.slots&&preserved.audioPipeline.pipelineEpoch==recoveredIdentity.audioPipeline.pipelineEpoch&&preserved.audioPipeline.baseTimeNs==recoveredIdentity.audioPipeline.baseTimeNs,"meeting controls preserve clock and binding identity");
+    require(runtime.ApplyPresentationControlDetailed(uiTarget(*a),PresentationControlAction::EndPrimary,false,preserved.meetingRevision).status==PresentationMutationStatus::Applied,"leave emphasis");
+    require(runtime.SetAudioControlMode(AudioControlMode::Automatic),"restore explicit baseline policy for withdrawal check");
     require(runtime.ApplyPresentationControl(uiTarget(*b),PresentationControlAction::StopCasting),"UI Stop retires exactly B");runtime.PollPresentation();
     const auto stopped=runtime.TakeRetentionRequests();
     require(stopped.size()==1&&stopped.front().session==*b&&stopped.front().action==RetentionAction::Disconnect,"UI Stop queues one exact protocol disconnect");
     require(runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*a}&&runtime.SessionSnapshot(*a)->audioBranch->audioGain==1.0,"remaining mixed source regains unity gain");
     require(!runtime.SetAudioEnabled(*b,true),"closed session cannot be reenabled");
-    require(runtime.Snapshot().audioPipeline.pipelineEpoch==identity.audioPipeline.pipelineEpoch,"per-view Stop preserves shared pipeline");
+    require(runtime.Snapshot().audioPipeline.pipelineEpoch==recoveredIdentity.audioPipeline.pipelineEpoch,"per-view Stop preserves shared pipeline");
     runtime.Stop();require(!runtime.SetAudioControlMode(AudioControlMode::Manual)&&!runtime.SetAudioEnabled(*a,true),"stopped runtime rejects controls");
 }
 
@@ -1063,6 +1087,20 @@ void verifyFixedTwoViewLayout(bool adaptive = false)
             std::abs(pixels.left) <= 2 && std::abs(pixels.right - 499) <= 2 &&
             std::abs(pixels.top - 159) <= 2 && std::abs(pixels.bottom - 440) <= 2;
     }), "actual landscape pixels must remain centered/uncropped inside their fixed half");
+    const auto beforeMeeting=runtime.Snapshot();
+    const auto focusTarget=[&](const SessionKey& key){const auto s=runtime.Snapshot();
+        const auto slot=std::find_if(s.slots.begin(),s.slots.end(),[&](const auto& x){return x.occupant==key;});
+        require(slot!=s.slots.end(),"meeting pixel fixture has exact slot");
+        return nearcast::presentation::PresentationControlTarget{key,slot->slotId,slot->bindingGeneration,s.lifecycleGeneration};};
+    require(runtime.ApplyPresentationControlDetailed(focusTarget(*a),nearcast::presentation::PresentationControlAction::SetPrimary,false,beforeMeeting.meetingRevision).status==PresentationMutationStatus::Applied,"meeting primary A applies on actual video graph");
+    require(waitUntil([&]{feed();const auto pixels=readLayoutFrame();return pixels.width==1000&&pixels.height==600&&std::abs(pixels.left)<=3&&std::abs(pixels.right-839)<=3&&std::abs(pixels.top-64)<=3&&std::abs(pixels.bottom-535)<=3;}),"real compositor red A pixels fit 84 percent main region");
+    require(runtime.ApplyPresentationControlDetailed(focusTarget(*b),nearcast::presentation::PresentationControlAction::SetPrimary,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied,"meeting primary B swaps without reconnect");
+    require(waitUntil([&]{feed();const auto pixels=readLayoutFrame();return std::abs(pixels.left-840)<=3&&std::abs(pixels.right-999)<=3&&std::abs(pixels.top-255)<=3&&std::abs(pixels.bottom-344)<=3;}),"real compositor red A moves to 16 percent preview without crop");
+    auto meetingPolicy=runtime.Snapshot().meeting;meetingPolicy.sidebar=nearcast::presentation::MeetingSidebar::Left;
+    require(runtime.SetMeetingSettings(meetingPolicy),"meeting rail mirrors live");
+    require(waitUntil([&]{feed();const auto pixels=readLayoutFrame();return std::abs(pixels.left)<=3&&std::abs(pixels.right-159)<=3&&std::abs(pixels.top-255)<=3&&std::abs(pixels.bottom-344)<=3;}),"real compositor preview follows left rail");
+    require(runtime.ApplyPresentationControlDetailed(focusTarget(*b),nearcast::presentation::PresentationControlAction::EndPrimary,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied,"meeting returns to unchanged fixed split");
+    require(runtime.Snapshot().slotGeometry==equalHalves&&runtime.Snapshot().slots==beforeMeeting.slots&&runtime.Snapshot().videoPipeline.pipelineEpoch==beforeMeeting.videoPipeline.pipelineEpoch&&runtime.Snapshot().videoPipeline.baseTimeNs==beforeMeeting.videoPipeline.baseTimeNs,"meeting geometry changes preserve actual graph clocks and bindings");
     const auto identity = runtime.Snapshot();
     setAspect(1, 3, 4);
     require(waitUntil([&] {

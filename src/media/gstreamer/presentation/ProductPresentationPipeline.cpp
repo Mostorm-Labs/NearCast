@@ -1493,7 +1493,7 @@ std::future<VideoLayoutCommandResult> ProductPresentationPipeline::ApplyVideoLay
                          "ypos", static_cast<gint>(std::lround(binding.geometry.y)),
                          "width", static_cast<gint>(std::lround(binding.geometry.width)),
                          "height", static_cast<gint>(std::lround(binding.geometry.height)),
-                         "alpha", 1.0, nullptr);
+                         "alpha", binding.geometry.visible ? 1.0 : 0.0, nullptr);
             if (branch.state == BranchLifecycleState::Ready) {
                 GstPad* binSrc = gst_element_get_static_pad(branch.bin, "src");
                 if (binSrc != nullptr && branch.boundaryProbeId != 0) {
@@ -1507,7 +1507,7 @@ std::future<VideoLayoutCommandResult> ProductPresentationPipeline::ApplyVideoLay
 #endif
             branch.handle.slotBindingGeneration = binding.slotBindingGeneration;
             branch.geometry = binding.geometry;
-            branch.visible = true;
+            branch.visible = binding.geometry.visible;
             if (branch.state == BranchLifecycleState::Ready) {
                 branch.state = BranchLifecycleState::Active;
                 impl_->RecordLocked(&branch, branch.state, true);
@@ -1548,15 +1548,24 @@ std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
             const auto& branch=*entry.second;
             if (branch.state!=BranchLifecycleState::Ready && branch.state!=BranchLifecycleState::Active) continue;
             const auto requested=std::find_if(participation.begin(),participation.end(),[&](const auto& item){return item.handle.opaqueId==entry.first;});
-            complete.push_back({branch.handle,requested==participation.end()?branch.audible:requested->audible});
+            complete.push_back({branch.handle,requested==participation.end()?branch.audible:requested->audible,
+                requested==participation.end()?std::optional<double>{branch.audioGain}:requested->gain});
         }
         const auto count=std::count_if(complete.begin(),complete.end(),[](const auto& item){return item.audible;});
         const double gain=count?1.0/static_cast<double>(count):0.0;
-        const auto apply = [this,gain](const AudioBranchParticipation& item) {
+        const bool weighted=std::any_of(participation.begin(),participation.end(),[](const auto& item){return item.gain.has_value();});
+        const auto desiredGain=[weighted,gain](const AudioBranchParticipation& item){return item.audible?(weighted?item.gain.value_or(gain):gain):0.0;};
+        double total=0;
+        for(const auto& item:complete){
+            if(item.gain&&(!std::isfinite(*item.gain)||*item.gain<0||*item.gain>1||(!item.audible&&*item.gain!=0)))return false;
+            total+=desiredGain(item);
+        }
+        if(total>1.0+1e-9)return false; // Validate the entire transaction before touching any pad.
+        const auto apply = [this,desiredGain](const AudioBranchParticipation& item) {
             auto& branch = *impl_->branches.at(item.handle.opaqueId);
             const bool changed = branch.audible != item.audible;
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
-            g_object_set(branch.mixerPad, "volume", item.audible ? gain : 0.0, nullptr);
+            g_object_set(branch.mixerPad, "volume", desiredGain(item), nullptr);
             if (branch.state == BranchLifecycleState::Ready) {
                 GstPad* binSrc = gst_element_get_static_pad(branch.bin, "src");
                 if (binSrc != nullptr && branch.boundaryProbeId != 0) {
@@ -1569,7 +1578,7 @@ std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
             }
 #endif
             branch.audible = item.audible;
-            branch.audioGain = item.audible ? gain : 0.0;
+            branch.audioGain = desiredGain(item);
             if (changed) {
                 impl_->RecordLocked(&branch, branch.state, true, FailureScope::None,
                                     ExecutionEventKind::AudioParticipation,
@@ -1584,7 +1593,7 @@ std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
         // membership changes never briefly sum two unity-gain inputs.
         std::vector<AudioBranchParticipation> increases;
         for (const auto& item : complete) {
-            if ((item.audible ? gain : 0.0) <= impl_->branches.at(item.handle.opaqueId)->audioGain) {
+            if (desiredGain(item) <= impl_->branches.at(item.handle.opaqueId)->audioGain) {
                 apply(item);
             } else increases.push_back(item);
         }

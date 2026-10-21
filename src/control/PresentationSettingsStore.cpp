@@ -53,7 +53,9 @@ public:
         if(observed.revision==std::numeric_limits<std::uint64_t>::max())return {SettingsSaveStatus::Failed,observed};
         auto overrides=observed.overrides;overrides[field]=value;
         const auto revision=observed.revision.value_or(0)+1;
-        const auto bytes=Json{{"settingsSchemaVersion",1},{"storeRevision",std::to_string(revision)},
+        const bool meeting=overrides.contains("presentationEnabled")||overrides.contains("presentationMode")||
+            overrides.contains("presentationSidebar")||overrides.contains("presentationAudioFollow");
+        const auto bytes=Json{{"settingsSchemaVersion",meeting?2:1},{"storeRevision",std::to_string(revision)},
             {"overrides",overrides}}.dump(2)+"\n";
         auto temporary=path_;temporary+=L".pending";
         HANDLE file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -97,7 +99,7 @@ private:
         result.state="invalid";
         try {
             const auto json=Json::parse(bytes);
-            if(!json.is_object() || !json.contains("settingsSchemaVersion") || !json["settingsSchemaVersion"].is_number_integer() || json["settingsSchemaVersion"]!=1 ||
+            if(!json.is_object() || !json.contains("settingsSchemaVersion") || !json["settingsSchemaVersion"].is_number_integer() || (json["settingsSchemaVersion"]!=1&&json["settingsSchemaVersion"]!=2) ||
                 !json.contains("storeRevision") || !json["storeRevision"].is_string() ||
                 !json.contains("overrides") || !json["overrides"].is_object())return result;
             for(const auto& item:json.items())
@@ -116,6 +118,9 @@ private:
 }
 
 bool IsPresentationSettingValue(const std::string& field,const Json& value) {
+    if(field=="presentationEnabled"||field=="presentationAudioFollow")return value.is_boolean();
+    if(field=="presentationMode")return value=="manual"||value=="automatic";
+    if(field=="presentationSidebar")return value=="left"||value=="right";
     if(field=="layoutMode")return value=="fixed-ratio" || value=="auto-fit-content";
     if(field=="audioControlMode")return value=="automatic" || value=="manual";
     if(field=="audioMixMode")return value=="exclusive" || value=="mix";

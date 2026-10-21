@@ -260,6 +260,7 @@ struct AudioBranchParticipation
 {
     PresentationBranchHandle handle;
     bool audible = false;
+    std::optional<double> gain; // Explicit final product weight; absent preserves legacy 1/N.
 };
 
 struct ProductPipelineSnapshot

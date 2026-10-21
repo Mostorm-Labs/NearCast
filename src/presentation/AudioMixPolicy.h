@@ -26,6 +26,7 @@ struct AudioPlatformCapability {
 
 struct EffectiveAudioSet {
     std::vector<SessionKey> audibleSessions;
+    std::vector<double> gains; // Aligned final normalized weights, owned by product audio policy.
 };
 
 class AudioMixPolicy {

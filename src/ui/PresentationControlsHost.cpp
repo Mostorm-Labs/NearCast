@@ -45,7 +45,13 @@ struct PresentationControlsHost::Impl {
     std::atomic<bool> closeRequested{false};
     std::atomic<bool> interactionClosed{false};
     std::atomic<HWND> window{nullptr},video{nullptr};
-    HWND overlay=nullptr,dragSurface=nullptr;
+    HWND overlay=nullptr,dragSurface=nullptr,sourceSurface=nullptr;
+    HRGN sourceHitRegion=nullptr;
+    bool meetingMenuOpen=false,captionMeeting=false;
+    std::optional<nearcast::presentation::PresentationControlTarget> lastTapTarget;
+    ControlRect lastTapArea{};
+    std::uint64_t lastTapTime=0,lastTapRevision=0,gestureRequest=0;
+    POINT lastTapPoint{},touchOrigin{};UINT32 sourcePointer=0;bool sourceMoved=false;
     HRGN appliedHitRegion=nullptr;
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
@@ -122,7 +128,7 @@ struct PresentationControlsHost::Impl {
     bool CurrentTarget(const nearcast::presentation::PresentationControlTarget& target)const{
         // Caller holds mutex: frame is the latest runtime binding projection,
         // not the possibly older DOM/model currently visible on the UI thread.
-        return std::any_of(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==target;});
+        return std::any_of(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==target&&r.geometry.visible;});
     }
     void SealInteraction(){
         std::lock_guard<std::mutex> lock(mutex);interactionClosed=true;
@@ -136,6 +142,8 @@ struct PresentationControlsHost::Impl {
         model.Update({},0,0,96,GetTickCount64());lastFrame.clear();
         if(overlay)Clip(CreateRectRgn(0,0,0,0));
         if(dragSurface)ShowWindow(dragSurface,SW_HIDE);
+        if(sourceSurface){SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);ShowWindow(sourceSurface,SW_HIDE);}
+        lastTapTarget.reset();meetingMenuOpen=false;
         Post({{"type","frame"},{"rows",nlohmann::json::array()}});
         if(controller)controller->put_IsVisible(FALSE);
         if(main)ShowWindow(main,SW_HIDE);
@@ -195,8 +203,23 @@ struct PresentationControlsHost::Impl {
         nlohmann::json message={{"type","frame"},{"rows",nlohmann::json::array()}};
         HRGN region=CreateRectRgn(0,0,0,0);const double d=std::max(1U,dpi)/96.0;
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
+        if(captionMeeting!=latest.supportsMeeting){captionMeeting=latest.supportsMeeting;
+            const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
+            const int menu=captionMeeting?static_cast<int>(56*dpi/96):0;
+            if(dragSurface)SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,
+                std::max(0L,client.right-static_cast<LONG>(112*dpi/96)-edge-menu),
+                std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
+        }
         const auto now=GetTickCount64(),until=std::max(chromeUntil,authUntil);
         const bool chromeVisible=now<until;chromeShown=chromeVisible;
+        if(!chromeVisible)meetingMenuOpen=false;
+        message["meeting"]={{"supported",latest.supportsMeeting},{"enabled",latest.meeting.enabled},
+            {"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
+            {"sidebar",latest.meeting.sidebar==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
+            {"audioFollow",latest.meeting.audioFollow},{"revision",std::to_string(latest.meetingRevision)},
+            {"settingsRevision",latest.settingsRevision},{"canPersist",latest.canPersist},{"menuOpen",meetingMenuOpen},
+            {"page",latest.sidebarPage},{"pageCount",latest.sidebarPageCount}};
+        if(latest.primary)for(const auto& row:rows)if(row.region.target.session==*latest.primary)message["meeting"]["primaryTarget"]=targetJson(row.region.target);
         message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
         // Remove the WebView backing when its visual strip fades. A separate
@@ -208,13 +231,31 @@ struct PresentationControlsHost::Impl {
         for(const auto& row:rows){
             const auto& r=row.toolbar;
             message["rows"].push_back({{"target",targetJson(row.region.target)},
-                {"enabled",row.region.enabled},{"effective",row.region.effective},{"visible",row.visible},
+                {"enabled",row.region.enabled},{"effective",row.region.effective},{"visible",row.visible},{"audioLocked",row.region.audioLocked},
+                {"interactive",model.ControlAllowed(row.region.target,now)},
                 {"toolbar",{{"x",r.x/d},{"y",r.y/d},{"width",r.width/d},{"height",r.height/d}}}});
             if(row.visible||(row.until&&GetTickCount64()<row.until+180)){
                 HRGN rect=CreateRoundRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),
                     static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)),static_cast<int>(40*d),static_cast<int>(40*d));
                 CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
             }
+        }
+        if(meetingMenuOpen&&latest.supportsMeeting){
+            HRGN menu=CreateRectRgn(static_cast<int>(8*d),static_cast<int>(60*d),static_cast<int>(std::min<double>(client.right,288*d)),static_cast<int>(std::min<double>(client.bottom,362*d)));
+            CombineRgn(region,region,menu,RGN_OR);DeleteObject(menu);
+        }
+        if(sourceSurface){
+            HRGN input=CreateRectRgn(0,0,0,0);
+            if(latest.supportsMeeting&&latest.meeting.enabled)for(const auto& row:rows){
+                const auto& a=row.area;
+                HRGN rect=CreateRectRgn(static_cast<int>(std::ceil(a.x)),static_cast<int>(std::ceil(std::max(a.y,top.height))),
+                    static_cast<int>(std::floor(a.x+a.width)),static_cast<int>(std::floor(a.y+a.height)));
+                CombineRgn(input,input,rect,RGN_OR);DeleteObject(rect);
+            }
+            if(!sourceHitRegion||!EqualRgn(input,sourceHitRegion)){
+                if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=CreateRectRgn(0,0,0,0);CombineRgn(sourceHitRegion,input,nullptr,RGN_COPY);
+                SetWindowRgn(sourceSurface,input,TRUE);
+            }else DeleteObject(input);
         }
         auto entries=nlohmann::json::array();
         for(const auto& entry:PairingDisplayEntries(latest)){
@@ -241,23 +282,26 @@ struct PresentationControlsHost::Impl {
     void Resize(){
         RECT r{};GetClientRect(window,&r);
         MoveWindow(video,0,0,r.right,r.bottom,TRUE);MoveWindow(overlay,0,0,r.right,r.bottom,TRUE);
+        if(sourceSurface)SetWindowPos(sourceSurface,overlay,0,0,r.right,r.bottom,SWP_NOACTIVATE);
         if(controller){controller->put_Bounds(r);controller->NotifyParentWindowPositionChanged();}
         SetWindowPos(overlay,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         if(dragSurface){
             const unsigned dpi=GetDpiForWindow(window);
             const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
-            SetWindowPos(dragSurface,HWND_TOP,edge,edge,std::max(0L,r.right-static_cast<LONG>(112*dpi/96)-edge),
+            bool meeting=false;{std::lock_guard<std::mutex> lock(mutex);meeting=frame.supportsMeeting;}
+            const int menu=meeting?static_cast<int>(56*dpi/96):0;
+            SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,std::max(0L,r.right-static_cast<LONG>(112*dpi/96)-edge-menu),
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
         }
         Refresh();
     }
-    void Reveal(HWND source,int x,int y,bool motion=false){
+    void Reveal(HWND source,int x,int y,bool motion=false,bool nativeTap=false){
         if(interactionClosed)return;
         POINT p{x,y};MapWindowPoints(source,window,&p,1);
         if(motion){POINT screen=p;ClientToScreen(window,&screen);
             if(screen.x==lastPointer.x&&screen.y==lastPointer.y)return;lastPointer=screen;}
         chromeUntil=GetTickCount64()+chromeIdleMs;
-        model.RevealAt(p.x,p.y,GetTickCount64());Refresh();
+        model.RevealAt(p.x,p.y,GetTickCount64(),nativeTap?GetDoubleClickTime():0);Refresh();
     }
     void CancelCaptionDrag(){
         captionActive=false;captionPointer=0;captionPrepared=false;
@@ -323,12 +367,54 @@ struct PresentationControlsHost::Impl {
         }
         Refresh();
     }
+    void SourceTap(POINT p){
+        if(interactionClosed)return;
+        const auto rows=model.Rows(GetTickCount64());
+        auto hit=std::find_if(rows.begin(),rows.end(),[&](const auto& row){const auto& a=row.area;return p.x>=a.x&&p.x<a.x+a.width&&p.y>=a.y&&p.y<a.y+a.height;});
+        if(hit==rows.end()){lastTapTarget.reset();return;}
+        const auto now=GetTickCount64();const int tolerance=static_cast<int>(12*GetDpiForWindow(window)/96);
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto current=std::find_if(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==hit->region.target&&r.geometry==hit->region.geometry;});
+        if(!frame.supportsMeeting||!frame.meeting.enabled||current==frame.regions.end()||!CurrentTarget(hit->region.target)){lastTapTarget.reset();return;}
+        const bool sameArea=lastTapArea.x==hit->area.x&&lastTapArea.y==hit->area.y&&
+            lastTapArea.width==hit->area.width&&lastTapArea.height==hit->area.height;
+        const bool twice=lastTapTarget==hit->region.target&&sameArea&&lastTapRevision==frame.meetingRevision&&now-lastTapTime<=GetDoubleClickTime()&&
+            std::abs(p.x-lastTapPoint.x)<=tolerance&&std::abs(p.y-lastTapPoint.y)<=tolerance;
+        if(twice){
+            if(commands.size()<32){PresentationControlCommand c;c.target=hit->region.target;
+                c.action=frame.primary==c.target.session?nearcast::presentation::PresentationControlAction::EndPrimary:nearcast::presentation::PresentationControlAction::SetPrimary;
+                c.expectedMeetingRevision=frame.meetingRevision;c.requestId="gesture-"+std::to_string(++gestureRequest);commands.push_back(std::move(c));}
+            lastTapTarget.reset();
+        }else{lastTapTarget=hit->region.target;lastTapArea=hit->area;lastTapTime=now;lastTapPoint=p;lastTapRevision=frame.meetingRevision;}
+    }
     static LRESULT CALLBACK Procedure(HWND hwnd,UINT m,WPARAM w,LPARAM l){
         auto* self=reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
         if(m==WM_NCCREATE){self=static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
         if(!self)return DefWindowProcW(hwnd,m,w,l);
         if(m==shutdownMessage){self->ShutdownUi();return 0;}
         if(m==stopMessage){DestroyWindow(hwnd);return 0;}
+        if(hwnd==self->sourceSurface){
+            if(self->interactionClosed)return 0;
+            if(m==WM_LBUTTONDOWN||m==WM_LBUTTONDBLCLK){
+                if((GetMessageExtraInfo()&0xFFFFFF00)==0xFF515700)return 0; // Ignore touch-promoted mouse copies.
+                self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),false,true);self->SourceTap({GET_X_LPARAM(l),GET_Y_LPARAM(l)});return 0;
+            }
+            if(m==WM_MOUSEMOVE){self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),true);return 0;}
+            if(m==WM_POINTERDOWN||m==WM_POINTERUPDATE||m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){
+                const auto id=GET_POINTERID_WPARAM(w);POINTER_INFO info{};
+                if(m==WM_POINTERCAPTURECHANGED){self->sourcePointer=0;return 0;}
+                if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
+                POINT p=info.ptPixelLocation;ScreenToClient(hwnd,&p);
+                if(m==WM_POINTERDOWN&&(info.pointerFlags&POINTER_FLAG_PRIMARY)){
+                    self->sourcePointer=id;self->touchOrigin=p;self->sourceMoved=false;self->Reveal(hwnd,p.x,p.y,false,true);
+                }else if(self->sourcePointer==id){
+                    const int tolerance=static_cast<int>(12*GetDpiForWindow(hwnd)/96);
+                    self->sourceMoved=self->sourceMoved||std::abs(p.x-self->touchOrigin.x)>tolerance||std::abs(p.y-self->touchOrigin.y)>tolerance;
+                    if(m==WM_POINTERUP){if(!self->sourceMoved&&!(info.pointerFlags&POINTER_FLAG_CANCELED))self->SourceTap(p);else self->lastTapTarget.reset();self->sourcePointer=0;}
+                }
+                return 0;
+            }
+        }
         const bool main=hwnd==self->window.load();
         if(m==raiseMessage){self->Raise();return !self->interactionClosed;}
         if(m==WM_CLOSE&&main){self->Refresh();self->Hide();self->Refresh();return 0;}
@@ -445,6 +531,9 @@ struct PresentationControlsHost::Impl {
             const bool held=j["held"].get<bool>();
             chromeHeld=held;if(held)chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();return S_OK;
         }
+        if(j.value("type",nlohmann::json{})=="meeting-menu"&&j.contains("open")&&j["open"].is_boolean()){
+            meetingMenuOpen=j["open"].get<bool>();chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();Resize();return S_OK;
+        }
         if(auto action=ParsePresentationWindowAction(bytes)){WindowAction(*action);return S_OK;}
         if(j.value("type",nlohmann::json{})=="hold"&&j.contains("held")&&j["held"].is_boolean()){
             const bool held=j["held"].get<bool>();j["type"]="control";j["action"]="stop";j["requestId"]="hold";
@@ -454,7 +543,10 @@ struct PresentationControlsHost::Impl {
             }
         }else if(auto c=ParsePresentationControl(bytes)){
             bool accepted=false;
-            {std::lock_guard<std::mutex> lock(mutex);if(!interactionClosed&&CurrentTarget(c->target)&&commands.size()<32){commands.push_back(*c);accepted=true;}}
+            {std::lock_guard<std::mutex> lock(mutex);if(!interactionClosed&&commands.size()<32&&
+                ((!c->settingField.empty()&&frame.supportsMeeting&&c->expectedSettingsRevision==frame.settingsRevision)||
+                 (c->settingField.empty()&&CurrentTarget(c->target)&&
+                  (c->expectedMeetingRevision?*c->expectedMeetingRevision==frame.meetingRevision:model.ControlAllowed(c->target,GetTickCount64()))))){commands.push_back(*c);accepted=true;}}
             if(!accepted)Post({{"type","ack"},{"requestId",c->requestId},{"accepted",false}});
         }
         return S_OK;
@@ -468,10 +560,14 @@ struct PresentationControlsHost::Impl {
         RegisterClassW(&wc);
         WNDCLASSW dragClass=wc;dragClass.lpszClassName=L"NearCastPresentationDragSurface";
         RegisterClassW(&dragClass);
+        WNDCLASSW gestureClass=wc;gestureClass.lpszClassName=L"NearCastPresentationGestureSurface";
+        RegisterClassW(&gestureClass);
         HWND main=CreateWindowExW(0,wc.lpszClassName,L"NearCast Unified Presentation",(WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
             CW_USEDEFAULT,CW_USEDEFAULT,1296,759,nullptr,nullptr,wc.hInstance,this);window=main;
         video=CreateWindowExW(0,wc.lpszClassName,L"NearCast native video",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
         overlay=CreateWindowExW(0,wc.lpszClassName,L"NearCast presentation controls",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        sourceSurface=CreateWindowExW(WS_EX_LAYERED,gestureClass.lpszClassName,L"NearCast presentation gestures",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        if(sourceSurface){SetLayeredWindowAttributes(sourceSurface,0,1,LWA_ALPHA);SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);}
         dragSurface=CreateWindowExW(WS_EX_LAYERED,dragClass.lpszClassName,L"",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,
             0,0,0,0,main,nullptr,wc.hInstance,this);
         const bool inputReady=dragSurface&&SetLayeredWindowAttributes(dragSurface,0,1,LWA_ALPHA);
@@ -489,6 +585,10 @@ struct PresentationControlsHost::Impl {
         using Create=HRESULT(STDAPICALLTYPE*)(PCWSTR,PCWSTR,ICoreWebView2EnvironmentOptions*,ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
         auto create=loader?reinterpret_cast<Create>(GetProcAddress(loader,"CreateCoreWebView2EnvironmentWithOptions")):nullptr;
         wchar_t local[MAX_PATH]{};GetEnvironmentVariableW(L"LOCALAPPDATA",local,MAX_PATH);std::wstring profile=std::wstring(local)+L"\\NearCast\\WebView2";
+        // Explicit process-local engineering override keeps isolated tests out
+        // of an operator's live WebView profile; normal product default is unchanged.
+        std::wstring isolated(32768,L'\0');const auto isolatedSize=GetEnvironmentVariableW(L"NEARCAST_WEBVIEW_PROFILE_ROOT",isolated.data(),static_cast<DWORD>(isolated.size()));
+        if(isolatedSize&&isolatedSize<isolated.size()){isolated.resize(isolatedSize);profile=std::move(isolated);}
         if(!create)Fail("Packaged WebView2Loader.dll unavailable");
         else{
             Stage("creating WebView environment");
@@ -550,6 +650,7 @@ struct PresentationControlsHost::Impl {
         passwordToast.Stop();
         if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
         if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
+        if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;
         if(loader)FreeLibrary(loader);loader=nullptr;window=nullptr;video=nullptr;overlay=nullptr;dragSurface=nullptr;CoUninitialize();
     }
 };

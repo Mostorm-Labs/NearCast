@@ -18,10 +18,12 @@ public:
     explicit AudioPolicyEngine(AudioControlMode control = AudioControlMode::Automatic,
                                AudioMixMode mix = AudioMixMode::Exclusive);
     void ReconcilePresented(const std::vector<SessionKey>& presented,
-                            const std::vector<SessionKey>& admissionsInOrder = {});
+                            const std::vector<SessionKey>& admissionsInOrder = {},
+                            const std::vector<SessionKey>& committedNewBindings = {});
     bool SetControlMode(AudioControlMode mode);
     bool SetMixMode(AudioMixMode mode);
     bool SetSessionEnabled(const SessionKey& session, bool enabled);
+    void FollowPrimary(const std::optional<SessionKey>& primary);
     AudioControlMode ControlMode() const { return control_; }
     AudioMixMode MixMode() const { return mix_; }
     std::optional<SessionKey> Focus() const;
@@ -29,10 +31,11 @@ public:
     EffectiveAudioSet Evaluate(std::vector<AudioSessionState> states,
                               AudioPlatformCapability capability) const;
 private:
-    struct Entry { SessionKey session; bool enabled=false; std::uint64_t enabledOrder=0; };
+    struct Entry { SessionKey session; bool enabled=false; std::uint64_t enabledOrder=0; bool explicitlyMuted=false; };
     std::vector<Entry> entries_; // Admission order, independent of physical slot.
     std::uint64_t nextOrder_=0;
     AudioControlMode control_;
     AudioMixMode mix_;
+    std::optional<SessionKey> primary_;
 };
 } // namespace nearcast::presentation

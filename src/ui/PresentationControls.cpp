@@ -54,18 +54,29 @@ std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std:
 }
 namespace {
 bool inside(const ControlRect& r,double x,double y) { return x>=r.x&&y>=r.y&&x<r.x+r.width&&y<r.y+r.height; }
-std::optional<std::uint64_t> number(const nlohmann::json& j,const char* key) {
+std::optional<std::uint64_t> number(const nlohmann::json& j,const char* key,bool allowZero=false) {
     if(!j.contains(key)||!j[key].is_string()) return {};
     const auto s=j[key].get<std::string>();std::uint64_t result=0;
     const auto parsed=std::from_chars(s.data(),s.data()+s.size(),result);
-    if(s.empty()||parsed.ec!=std::errc{}||parsed.ptr!=s.data()+s.size()||!result) return {};
+    if(s.empty()||s.size()>20||(s.size()>1&&s[0]=='0')||parsed.ec!=std::errc{}||parsed.ptr!=s.data()+s.size()||(!allowZero&&!result)) return {};
     return result;
 }
 }
 std::optional<PresentationControlCommand> ParsePresentationControl(const std::string& text) {
     if(text.size()>4096) return {};
     const auto j=nlohmann::json::parse(text,nullptr,false);
-    if(!j.is_object()||j.value("type",nlohmann::json{})!="control"||!j.contains("target")||!j["target"].is_object()) return {};
+    if(!j.is_object())return {};
+    if(j.value("type",nlohmann::json{})=="meeting-setting"){
+        if(!j.contains("requestId")||!j["requestId"].is_string()||!j.contains("field")||!j["field"].is_string()||!j.contains("value")||!number(j,"expectedSettingsRevision",true))return {};
+        const auto field=j["field"].get<std::string>();const auto& value=j["value"];
+        if(!((field=="presentationEnabled"||field=="presentationAudioFollow")&&value.is_boolean())&&
+           !(field=="presentationMode"&&(value=="manual"||value=="automatic"))&&
+           !(field=="presentationSidebar"&&(value=="left"||value=="right")))return {};
+        PresentationControlCommand c;c.requestId=j["requestId"].get<std::string>();
+        if(c.requestId.empty()||c.requestId.size()>64)return {};
+        c.settingField=field;c.settingValue=value.dump();c.expectedSettingsRevision=j["expectedSettingsRevision"].get<std::string>();return c;
+    }
+    if(j.value("type",nlohmann::json{})!="control"||!j.contains("target")||!j["target"].is_object()) return {};
     const auto& t=j["target"];
     if(!t.contains("sessionId")||!t["sessionId"].is_string()||!t.contains("slotId")||!t["slotId"].is_number_unsigned()) return {};
     const auto id=t["sessionId"].get<std::string>();
@@ -78,6 +89,14 @@ std::optional<PresentationControlCommand> ParsePresentationControl(const std::st
     if(j.value("action",nlohmann::json{})=="audio"&&j.contains("enabled")&&j["enabled"].is_boolean()) {
         c.action=nearcast::presentation::PresentationControlAction::SetAudioEnabled;c.enabled=j["enabled"].get<bool>();
     } else if(j.value("action",nlohmann::json{})=="stop") c.action=nearcast::presentation::PresentationControlAction::StopCasting;
+    else if(j.value("action",nlohmann::json{})=="primary"||j.value("action",nlohmann::json{})=="split"){
+        c.expectedMeetingRevision=number(j,"expectedMeetingRevision",true);if(!c.expectedMeetingRevision)return {};
+        c.action=j["action"]=="primary"?nearcast::presentation::PresentationControlAction::SetPrimary:nearcast::presentation::PresentationControlAction::EndPrimary;
+        if(j.contains("sidebarPage")){
+            if(j["action"]!="primary"||!j["sidebarPage"].is_number_unsigned()||j["sidebarPage"].get<std::uint64_t>()>15)return {};
+            c.sidebarPage=j["sidebarPage"].get<std::uint32_t>();
+        }
+    }
     else return {};
     return c;
 }
@@ -89,18 +108,28 @@ void PresentationControls::Update(const ControlsFrame& frame,double width,double
     const double x=(width-frame.canvasWidth*scale)/2,y=(height-frame.canvasHeight*scale)/2;
     for(const auto& r:frame.regions) {
         const auto& g=r.geometry;
+        if(!g.visible)continue;
         if(!std::isfinite(g.x)||!std::isfinite(g.y)||!std::isfinite(g.width)||!std::isfinite(g.height)||
            g.width<=0||g.height<=0||g.x<0||g.y<0||g.x+g.width>frame.canvasWidth+0.1||g.y+g.height>frame.canvasHeight+0.1) continue;
         ControlsRow row;row.region=r;row.area={x+g.x*scale,y+g.y*scale,g.width*scale,g.height*scale};
         const double d=std::min({std::max(1U,dpi)/96.0,row.area.width/80.0,row.area.height/112.0});
         row.toolbar={row.area.x+row.area.width-68*d,row.area.y+(row.area.height-104*d)/2,56*d,104*d};
         const auto old=std::find_if(previous.begin(),previous.end(),[&](const auto& p){return p.region.target==r.target;});
-        if(old!=previous.end()){row.until=old->until;row.held=old->held;}
+        if(old!=previous.end()){row.until=old->until;row.held=old->held;row.blockedUntil=old->blockedUntil;}
         row.visible=now<row.until;rows_.push_back(row);
     }
 }
-bool PresentationControls::RevealAt(double x,double y,std::uint64_t now) {
-    for(auto& r:rows_) if(inside(r.area,x,y)){r.until=now+3000;return true;}
+bool PresentationControls::RevealAt(double x,double y,std::uint64_t now,std::uint64_t nativeDoubleClickMs) {
+    for(auto& r:rows_) if(inside(r.area,x,y)){
+        // A body click must not reveal a destructive button underneath the
+        // second click of that same gesture. Ordinary hover is unaffected.
+        if(nativeDoubleClickMs&&now>=r.until&&inside(r.toolbar,x,y))r.blockedUntil=now+nativeDoubleClickMs;
+        r.until=now+3000;return true;
+    }
+    return false;
+}
+bool PresentationControls::ControlAllowed(const nearcast::presentation::PresentationControlTarget& target,std::uint64_t now)const{
+    for(const auto& r:rows_)if(r.region.target==target)return now<r.until&&now>=r.blockedUntil;
     return false;
 }
 bool PresentationControls::Hold(const nearcast::presentation::PresentationControlTarget& target,bool held,std::uint64_t now) {

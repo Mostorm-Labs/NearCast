@@ -154,7 +154,7 @@ struct UnifiedCastHost::Impl {
             return axent::control::ControlResult{Status::success(),
             {{"identity",{{"deviceId",options.installationEndpoint}}},
              {"product",{{"productType","windowsDevice"},{"model","NearCast"}}},
-             {"capability",{{"domains",Json::array({"cast","device"})},{"features",Json::array({"device.info","cast.presentation","cast.audioPolicy","cast.controlOperations","cast.presentationSettings"})},
+             {"capability",{{"domains",Json::array({"cast","device"})},{"features",Json::array({"device.info","cast.presentation","cast.audioPolicy","cast.controlOperations","cast.presentationSettings","cast.meetingPresentation"})},
                  {"profiles",Json::array({"unified"})}}}}};};
         bindings.getWindowState=[this](const Json&){auto snapshot=control->Call("cast.getStatus",Json::object());
             return snapshot.status.ok()?axent::control::ControlResult{Status::success(),snapshot.body.at("window")}:snapshot;};
@@ -178,8 +178,17 @@ struct UnifiedCastHost::Impl {
                     {"slotId",command.target.slotId},{"bindingGeneration",std::to_string(command.target.bindingGeneration)},
                     {"lifecycleGeneration",std::to_string(command.target.lifecycleGeneration)}}}};
             const bool stop=command.action==presentation::PresentationControlAction::StopCasting;
-            if(!stop)params["enabled"]=command.enabled;
-            const auto accepted=control->Call(stop?"cast.stopPresentation":"cast.setSessionAudioEnabled",params);
+            std::string method=stop?"cast.stopPresentation":"cast.setSessionAudioEnabled";
+            if(!command.settingField.empty()){
+                method="cast.setPresentationSettings";params.erase("target");
+                params["expectedSettingsRevision"]=command.expectedSettingsRevision;
+                params["patch"]={{command.settingField,Json::parse(command.settingValue)}};params["persist"]=static_cast<bool>(store);
+            }else if(command.action==presentation::PresentationControlAction::SetPrimary||command.action==presentation::PresentationControlAction::EndPrimary){
+                method="cast.setPresentationFocus";params["expectedMeetingRevision"]=std::to_string(command.expectedMeetingRevision.value_or(0));
+                params["display"]=command.action==presentation::PresentationControlAction::SetPrimary?"primary":"split";
+                if(command.sidebarPage)params["sidebarPage"]=*command.sidebarPage;
+            }else if(!stop)params["enabled"]=command.enabled;
+            const auto accepted=control->Call(method,params);
             if(!accepted.status.ok())ui->Acknowledge(command.requestId,false);
             else uiOperations[command.requestId]=std::move(params);
         }
@@ -193,12 +202,17 @@ struct UnifiedCastHost::Impl {
         }
         const auto state=runtime->CaptureControlSnapshot().presentation;
         ui::ControlsFrame frame;
+        frame.supportsMeeting=true;frame.meeting=state.meeting;frame.primary=state.primarySession;frame.meetingRevision=state.meetingRevision;
+        frame.sidebarPage=state.sidebarPage;frame.sidebarPageCount=state.sidebarPageCount;frame.canPersist=static_cast<bool>(store);
+        const auto settings=control->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"presentationSettings"})}});
+        if(settings.status.ok())frame.settingsRevision=settings.body.at("presentationSettings").at("settingsRevision").get<std::string>();
         for(const auto& slot:state.slots)if(slot.occupant) {
             const auto geometry=std::find_if(state.slotGeometry.begin(),state.slotGeometry.end(),[&](const auto& g){return g.slotId==slot.slotId;});
             if(geometry==state.slotGeometry.end())continue;
             frame.regions.push_back({{*slot.occupant,slot.slotId,slot.bindingGeneration,state.lifecycleGeneration},*geometry,
                 std::find(state.enabledAudioSessions.begin(),state.enabledAudioSessions.end(),*slot.occupant)!=state.enabledAudioSessions.end(),
-                std::find(state.audibleSessions.begin(),state.audibleSessions.end(),*slot.occupant)!=state.audibleSessions.end()});
+                std::find(state.audibleSessions.begin(),state.audibleSessions.end(),*slot.occupant)!=state.audibleSessions.end(),
+                state.meeting.enabled&&state.meeting.audioFollow&&state.primarySession&&state.audioMixMode==presentation::AudioMixMode::Exclusive&&state.primarySession!=slot.occupant});
         }
         if(Enabled("airplay")) {
             if(options.airplay.randomPassword) {
@@ -252,6 +266,10 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         output.layoutMode=s.startup.at("layoutMode")=="fixed-ratio"?presentation::LayoutMode::FixedRatio:presentation::LayoutMode::AutoFitContent;
         output.audioControlMode=s.startup.at("audioControlMode")=="automatic"?presentation::AudioControlMode::Automatic:presentation::AudioControlMode::Manual;
         output.audioMixMode=s.startup.at("audioMixMode")=="exclusive"?presentation::AudioMixMode::Exclusive:presentation::AudioMixMode::Mix;
+        output.meeting.enabled=s.startup.at("presentationEnabled").get<bool>();
+        output.meeting.mode=s.startup.at("presentationMode")=="automatic"?presentation::MeetingMode::Automatic:presentation::MeetingMode::Manual;
+        output.meeting.sidebar=s.startup.at("presentationSidebar")=="left"?presentation::MeetingSidebar::Left:presentation::MeetingSidebar::Right;
+        output.meeting.audioFollow=s.startup.at("presentationAudioFollow").get<bool>();
         if(s.ui)output.videoWindowHandle=s.ui->VideoWindowHandle();
         if(!s.runtime->Start(output))throw std::runtime_error("shared presentation start failed");
         s.observer.diagnostics=s.options.diagnostics;
@@ -288,6 +306,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
             projection["webcastBackend"]=control::ProjectWebCastBackend(backend);return projection;
         };
         callbacks.mutatePresentation=[&s](const auto& target,bool stop,bool enabled){return s.adapter->Mutate(target,stop,enabled);};
+        callbacks.mutateFocus=[&s](const auto& command){return s.adapter->MutateFocus(command);};
         callbacks.applySetting=[&s](const auto& field,const auto& value){return s.adapter->ApplySetting(field,value);};
         callbacks.publish=[&s](auto events){return s.endpoint.PublishUnifiedEvents(std::move(events));};
         config.webcastBackendCapability=control::WebCastBackendCapability();

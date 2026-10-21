@@ -27,6 +27,7 @@ struct UnifiedControlOwner {
     std::function<UnifiedOwnerResult(const ControlJson&,bool,bool)> mutatePresentation;
     std::function<UnifiedOwnerResult(const std::string&,const ControlJson&)> applySetting;
     std::function<bool(std::vector<UnifiedControlEvent>)> publish;
+    std::function<UnifiedOwnerResult(const ControlJson&)> mutateFocus;
 };
 struct UnifiedControlOptions {
     std::string runtimeInstanceId;

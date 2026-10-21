@@ -160,7 +160,8 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
         const auto challenge=sender.setup("popup-fixture");require(challenge.status==401,"real RTSP request raises password challenge");
         std::cout<<"password fixture: challenge delivered\n";
         if(mode=="visible"){
-            const HWND overlay=GetWindow(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()),GW_HWNDPREV);
+            const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+            require(overlay!=nullptr,"locate the owned controls surface independently of gesture/video z-order");
             wait([&]{const HRGN r=CreateRectRgn(0,0,0,0);const bool hit=GetWindowRgn(overlay,r)!=0&&PtInRegion(r,20,20);DeleteObject(r);return hit&&!promptVisible();},"visible main window automatically reveals its authentication strip without duplicate popup");
         }else wait(promptVisible,"hidden/minimized main window automatically shows the private AirPlay prompt");
         std::cout<<"password fixture: auth surface available\n";
@@ -238,7 +239,7 @@ void Run() {
     require(expected && fingerprint==expected,"test refuses original audio dependency");
     Rpc rpc(host);auto caps=rpc.Success("cast.getControlCapabilities",Json::object());
     require(rpc.Call("cast.getControlCapabilities",Json::array())["status"]["code"]==10,"non-object parameters retain type through Axent and are rejected");
-    require(caps.at("presentationSettings").at("fields").size()==6,"actual product advertises all P1 fields");
+    require(caps.at("presentationSettings").at("fields").size()==10&&caps.contains("meetingPresentation"),"actual product advertises base and meeting P1 fields");
     const auto info=rpc.Success("device.getInfo",Json::object());require(info["identity"]["deviceId"]=="endpoint/isolated-control-host","device info independent of HID leases");
     wire->opened();host.Poll();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");
     host.Poll();host.Poll();require(codeHandoffs==1,"opt-in startup WebCast code handoff occurs exactly once before first source");
@@ -300,8 +301,29 @@ void Run() {
     wait([&]{return host.AirPlayService()->snapshots().empty();},"AirPlay protocol closed evidence");
     require(host.Hid()->Snapshot().provider.activeProjectionCount==1 && host.WebCast()->Snapshot().nativePeers==1,"AirPlay stop preserves HID and WebCast");
     const auto before=rpc.Snapshot();const auto hidTarget=TargetFor(before,"hid"),webTarget=TargetFor(before,"webcast");
+    const auto mediaIdentity=host.Runtime()->Snapshot();
+    auto focus=rpc.Params();focus["target"]=webTarget;focus["display"]="primary";
+    focus["expectedMeetingRevision"]=before["presentation"]["meeting"]["revision"];
+    rpc.Success("cast.setPresentationFocus",focus);const auto focused=rpc.Done(focus);
+    require(focused["state"]=="applied"&&rpc.Snapshot()["presentation"]["meeting"]["primary"]==webTarget["session"],"actual AXTP focus reaches shared product owner");
+    require(rpc.Success("cast.setPresentationFocus",focus)==focused,"same focus command deduplicates after meeting revision changes");
+    auto staleFocus=rpc.Params();staleFocus["target"]=hidTarget;staleFocus["display"]="primary";staleFocus["expectedMeetingRevision"]=focus["expectedMeetingRevision"];
+    rpc.Success("cast.setPresentationFocus",staleFocus);require(rpc.Done(staleFocus)["state"]=="rejected","old meeting revision rejected on actual owner");
+    auto changed=host.Runtime()->Snapshot();
+    require(changed.slots==mediaIdentity.slots&&changed.videoPipeline.pipelineEpoch==mediaIdentity.videoPipeline.pipelineEpoch&&changed.videoPipeline.baseTimeNs==mediaIdentity.videoPipeline.baseTimeNs,"focus preserves slots and real video graph identity");
+    require(std::any_of(changed.slotGeometry.begin(),changed.slotGeometry.end(),[&](const auto& g){return g.slotId==webTarget["slotId"].get<unsigned>()&&std::abs(g.width-1075.2)<.01;}),"actual video owner applies fixed 84 percent geometry");
+    auto followOff=rpc.Params();followOff["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
+    followOff["patch"]={{"presentationAudioFollow",false}};followOff["persist"]=true;
+    rpc.Success("cast.setPresentationSettings",followOff);require(rpc.Done(followOff)["state"]=="applied"&&!host.Runtime()->Snapshot().meeting.audioFollow,"actual field store saves follow false before live apply");
+    auto automatic=rpc.Params();automatic["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
+    automatic["patch"]={{"presentationMode","automatic"}};automatic["persist"]=false;
+    rpc.Success("cast.setPresentationSettings",automatic);require(rpc.Done(automatic)["state"]=="applied"&&rpc.Snapshot()["presentation"]["meeting"]["primary"]==hidTarget["session"],"enabling automatic immediately resolves existing latest admission");
+    auto split=rpc.Params();split["target"]=hidTarget;split["display"]="split";split["expectedMeetingRevision"]=rpc.Snapshot()["presentation"]["meeting"]["revision"];
+    rpc.Success("cast.setPresentationFocus",split);require(rpc.Done(split)["state"]=="applied","actual automatic view can return to split");
+    for(unsigned i=0;i<5;++i)host.Poll();
+    require(rpc.Snapshot()["presentation"]["meeting"]["suspended"]==true&&!rpc.Snapshot()["presentation"]["meeting"].contains("primary"),"state polls do not re-enter suspended automatic display");
     require(rpc.Call("cast.stopSession",Json::object())["status"]["code"]==3,"ambiguous old global mutation explicitly unsupported");
-    auto setting=rpc.Params();setting["patch"]={{"layoutMode","auto-fit-content"}};setting["persist"]=true;setting["expectedSettingsRevision"]=before["presentationSettings"]["settingsRevision"];
+    auto setting=rpc.Params();setting["patch"]={{"layoutMode","auto-fit-content"}};setting["persist"]=true;setting["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
     rpc.Success("cast.setPresentationSettings",setting);const auto savedOperation=rpc.Done(setting);
     require(savedOperation["state"]=="applied" && host.Runtime()->Snapshot().layoutMode==presentation::LayoutMode::AutoFitContent,"P1 actual store and actual live layout owner");
     const auto videoEpoch=host.Runtime()->Snapshot().videoPipeline.pipelineEpoch;rpc.Reconnect();
@@ -316,6 +338,7 @@ void Run() {
     casting::UnifiedCastHostOptions restart;restart.syntheticOutput=true;restart.controls=false;restart.controlPort=0;restart.settingsPath=data/"settings.json";restart.startupOverrides={{"enabledProtocols",Json::array()}};
     require(host.Start(std::move(restart),error),"all-disabled still has independent product control host");Rpc next(host);const auto restored=next.Snapshot();
     require(host.Control()->RuntimeInstanceId()!=epoch && restored["presentationSettings"]["configured"]["layoutMode"]=="auto-fit-content","saved field reload and new runtime epoch");
+    require(restored["presentationSettings"]["configured"]["presentationAudioFollow"]==false&&!host.Runtime()->Snapshot().meeting.audioFollow,"saved follow false survives actual host restart");
     require(restored["receivers"].size()==3 && restored["sessions"].empty(),"truthful disabled receiver projection");
     AppOptions app;app.presentationSettingsPath=(data/"settings.json").wstring();
     require(!casting::SelectUnifiedProfile(app),"saved layout alone cannot change the legacy default profile");

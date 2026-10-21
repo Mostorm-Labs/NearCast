@@ -22,10 +22,12 @@ std::optional<AudioMixMode> ParseAudioMixMode(std::string_view value) {
 }
 AudioPolicyEngine::AudioPolicyEngine(AudioControlMode control,AudioMixMode mix):control_(control),mix_(mix) {}
 void AudioPolicyEngine::ReconcilePresented(const std::vector<SessionKey>& presented,
-                                          const std::vector<SessionKey>& admissionsInOrder) {
+                                          const std::vector<SessionKey>& admissionsInOrder,
+                                          const std::vector<SessionKey>& committedNewBindings) {
     bool enabledDeparted=false;
     entries_.erase(std::remove_if(entries_.begin(),entries_.end(),[&](const Entry& entry){
-        const bool gone=std::find(presented.begin(),presented.end(),entry.session)==presented.end();
+        const bool gone=std::find(presented.begin(),presented.end(),entry.session)==presented.end()||
+            std::find(committedNewBindings.begin(),committedNewBindings.end(),entry.session)!=committedNewBindings.end();
         enabledDeparted=enabledDeparted||(gone&&entry.enabled);
         return gone;
     }),entries_.end());
@@ -44,7 +46,7 @@ bool AudioPolicyEngine::SetControlMode(AudioControlMode mode) {
     if(mode!=AudioControlMode::Automatic&&mode!=AudioControlMode::Manual)return false;
     if(mode==control_)return true;
     control_=mode;
-    for(auto& entry:entries_)entry.enabled=false;
+    for(auto& entry:entries_){entry.enabled=false;entry.explicitlyMuted=false;}
     if(mode==AudioControlMode::Automatic) {
         if(mix_==AudioMixMode::Mix)for(auto& entry:entries_){entry.enabled=true;entry.enabledOrder=++nextOrder_;}
         else if(!entries_.empty())SetSessionEnabled(entries_.back().session,true);
@@ -61,10 +63,20 @@ bool AudioPolicyEngine::SetMixMode(AudioMixMode mode) {
 bool AudioPolicyEngine::SetSessionEnabled(const SessionKey& session,bool enabled) {
     const auto found=std::find_if(entries_.begin(),entries_.end(),[&](const Entry& entry){return entry.session==session;});
     if(found==entries_.end())return false;
+    if(enabled&&primary_&&mix_==AudioMixMode::Exclusive&&session!=*primary_)return false;
     if(enabled&&mix_==AudioMixMode::Exclusive)for(auto& entry:entries_)entry.enabled=false;
     found->enabled=enabled;
+    found->explicitlyMuted=!enabled;
     if(enabled)found->enabledOrder=++nextOrder_;
     return true;
+}
+void AudioPolicyEngine::FollowPrimary(const std::optional<SessionKey>& primary) {
+    primary_=primary;
+    if(!primary_)return; // Keep current intent when leaving follow; never restore a stale list.
+    const auto found=std::find_if(entries_.begin(),entries_.end(),[&](const auto& e){return e.session==*primary_;});
+    if(found==entries_.end())return;
+    if(mix_==AudioMixMode::Exclusive)for(auto& e:entries_)if(e.session!=*primary_)e.enabled=false;
+    if(!found->explicitlyMuted&&!found->enabled){found->enabled=true;found->enabledOrder=++nextOrder_;}
 }
 std::optional<SessionKey> AudioPolicyEngine::Focus() const {
     const Entry* newest=nullptr;
@@ -79,6 +91,15 @@ std::vector<SessionKey> AudioPolicyEngine::EnabledSessions() const {
 EffectiveAudioSet AudioPolicyEngine::Evaluate(std::vector<AudioSessionState> states,AudioPlatformCapability capability) const {
     const auto enabled=EnabledSessions();
     for(auto& state:states)state.selected=std::find(enabled.begin(),enabled.end(),state.session)!=enabled.end();
-    return AudioMixPolicy::Evaluate(mix_==AudioMixMode::Exclusive?AudioPolicy::SingleFocus:AudioPolicy::MixPresented,states,Focus(),capability);
+    if(primary_)std::stable_partition(states.begin(),states.end(),[&](const auto& s){return s.session==*primary_;});
+    auto result=AudioMixPolicy::Evaluate(mix_==AudioMixMode::Exclusive?AudioPolicy::SingleFocus:AudioPolicy::MixPresented,states,primary_?primary_:Focus(),capability);
+    const auto& audible=result.audibleSessions;
+    const bool main=primary_&&std::find(audible.begin(),audible.end(),*primary_)!=audible.end();
+    const auto peers=audible.size()-(main?1:0);
+    for(const auto& k:audible){
+        if(primary_&&mix_==AudioMixMode::Mix)result.gains.push_back(k==*primary_?(peers?.84:1.0):.16/static_cast<double>(peers));
+        else result.gains.push_back(1.0/static_cast<double>(audible.size()));
+    }
+    return result;
 }
 } // namespace nearcast::presentation

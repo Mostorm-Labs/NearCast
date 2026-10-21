@@ -71,6 +71,22 @@ const invalid = structuredClone(replacement); invalid.presentation.slots[0].targ
 assert.throws(() => state.acceptSnapshot(invalid), /fence/);
 console.log("Unified debugger: exact fences, uint64, six fields, lock/persist, dual snapshot barriers, reconnect/epoch and immutable results passed.");
 
+const meetingState = new UnifiedDebugState(id);
+const meetingCaps = structuredClone(caps);meetingCaps.methods.push("cast.setPresentationFocus");meetingCaps.meetingPresentation={supportsAudioFollow:true};
+meetingCaps.presentationSettings.fields.push("presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow");
+const meetingSnapshot=structuredClone(snapshot);meetingSnapshot.presentation.meeting={revision:"9007199254740995",primary:target.session,sidebarPageCount:2};
+meetingState.acceptCapabilities(meetingCaps);meetingState.acceptSnapshot(meetingSnapshot);
+const meetingChoice=meetingState.targets()[0];
+const focus=meetingState.prepare("cast.setPresentationFocus",{display:"primary",sidebarPage:1},meetingChoice.key);
+assert.equal(focus.expectedMeetingRevision,"9007199254740995");assert.deepEqual(focus.target,target);
+assert.throws(()=>meetingState.prepare("cast.setPresentationFocus",{display:"split",sidebarPage:0},meetingChoice.key),/page/);
+assert.throws(()=>meetingState.prepare("cast.setPresentationFocus",{display:"primary",sidebarPage:2},meetingChoice.key),/page/);
+const follow=meetingState.prepare("cast.setPresentationSettings",{patch:{presentationAudioFollow:false},persist:true});
+assert.equal(follow.persist,true);assert.equal(follow.patch.presentationAudioFollow,false);
+const baseSplit=structuredClone(meetingSnapshot);delete baseSplit.presentation.meeting.primary;meetingState.acceptSnapshot(baseSplit);
+assert.throws(()=>meetingState.prepare("cast.setPresentationFocus",{display:"split"},meetingChoice.key),/current primary/);
+console.log("Meeting debugger: advertised methods, exact revision, explicit focus/split, page bounds and saved false passed.");
+
 const backendCaps = {...caps, webcastBackend:{supportsSnapshot:true,supportsEvents:true,sequenceModel:"independent-full-state"},
   methods:[...caps.methods,"cast.getWebCastBackendState"], events:["cast.webcastBackendChanged"]};
 const backendValue = (sequence, revision=sequence) => ({ backendContext:{controlVersion:1,runtimeInstanceId:epoch,

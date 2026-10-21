@@ -365,6 +365,19 @@ void Run() {
 int main(int argc,char** argv){try{
     std::cout.setf(std::ios::unitbuf);
     const std::string mode=argc>1?argv[1]:"";
+    if(mode=="--console-fixture"){
+        require(argc==5,"console fixture requires isolated settings, port and runtime root");
+        const auto port=std::stoul(argv[3]);require(port>0&&port<=65535,"isolated console port");
+        casting::UnifiedCastHostOptions options;options.syntheticOutput=true;options.visible=false;
+        options.settingsPath=std::filesystem::u8path(argv[2]);options.controlPort=static_cast<std::uint16_t>(port);
+        options.controlBindAddress="127.0.0.1";options.gstreamerRoot=argv[4];
+        options.startupOverrides={{"enabledProtocols",Json::array()},{"capacity",4}};
+        casting::UnifiedCastHost host;std::string error;
+        if(!host.Start(std::move(options),error))throw std::runtime_error("console fixture: "+error);
+        std::cout<<"Real Unified host/store/AXTP with synthetic media output; no physical audio/video assertion.\n";
+        while(host.Poll())std::this_thread::sleep_for(5ms);
+        host.Stop();return 0;
+    }
     if(mode=="--hidden-app-startup"){CheckHiddenAppProcess();return 0;}
     if(mode=="--password-prompt-only"||mode=="--pairing-pin-only"||mode=="--pairing-http-only"||mode=="--hidden-app-child"){
         const auto data=std::filesystem::temp_directory_path()/("nearcast-password-prompt-"+control::NewControlUuid());

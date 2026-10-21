@@ -355,6 +355,7 @@ jobs:
           npm run test:browser
           if ($LASTEXITCODE -ne 0) { throw "Debugger browser checks failed" }
           $env:NEARCAST_ISOLATED_EXE = (Resolve-Path ../build/Release/nearcast.exe).Path
+          $env:NEARCAST_SYNTHETIC_HOST_FIXTURE = (Resolve-Path ../build/Release/UnifiedControlHostIntegrationTest.exe).Path
           npm run test:native
           if ($LASTEXITCODE -ne 0) { throw "Debugger native App integration failed" }
           npm audit --audit-level=high
@@ -389,12 +390,13 @@ jobs:
             -MdnsDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
           .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
 
-      - name: Test self-contained packaged App control
+      - name: Test packaged runtime with synthetic host control
         run: |
           $env:NEARCAST_ISOLATED_EXE = (Resolve-Path "dist/NearCast-${{ github.ref_name }}-windows-x64/nearcast.exe").Path
+          $env:NEARCAST_SYNTHETIC_HOST_FIXTURE = (Resolve-Path build/Release/UnifiedControlHostIntegrationTest.exe).Path
           $env:NEARCAST_PACKAGED_RUNTIME = '1'
           node control-plane-ws-debugger/scripts/check-control-console-native.mjs
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged App requires missing runtime dependencies' }
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged runtime host/control integration failed' }
           Remove-Item Env:NEARCAST_PACKAGED_RUNTIME
 
       - name: Check package docs
@@ -543,6 +545,7 @@ jobs:
           prerelease: ${{ steps.release_identity.outputs.prerelease }}
           make_latest: ${{ steps.release_identity.outputs.make-latest }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           body_path: ${{ steps.release_identity.outputs.notes-path }}
           files: |
             dist/NearCast-${{ github.ref_name }}-windows-x64.zip
@@ -555,6 +558,8 @@ jobs:
             dist/NearCast-*-windows-x64.msi.sha256
 
       - name: Upload validation diagnostics
+        id: diagnostics_attachment
+        continue-on-error: true
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -564,7 +569,13 @@ jobs:
             build-audio/Testing/Temporary/*.log
             artifacts/tool-ui
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 3
+
+      - name: Report optional attachment failure
+        if: always() && steps.diagnostics_attachment.outcome == 'failure'
+        run: |
+          Write-Warning 'Optional Actions diagnostics upload failed; inspect storage quota. Release/test commands remain mandatory and their text logs are retained.'
+          'Actions diagnostics could not be uploaded. Mandatory validation and GitHub Release asset upload remain strict.' >> $env:GITHUB_STEP_SUMMARY
 
   upload_windows_artifacts_to_mosapi:
     name: Upload Windows Artifacts To Mosapi CMS

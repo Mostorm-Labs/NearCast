@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, mkdir, readdir, unlink, cp, copyFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { fileURLToPath } from 'node:url';
@@ -13,23 +13,43 @@ if(!exe)throw new Error('Set NEARCAST_ISOLATED_EXE to an independent test build,
 const data=await mkdtemp(path.join(os.tmpdir(),'nearcast-console-native-'));
 const dependencies=path.resolve(process.env.NEARCAST_TEST_DEPENDENCIES ?? fileURLToPath(new URL('../../third_party/prebuilt/airplay',import.meta.url)));
 const packaged=process.env.NEARCAST_PACKAGED_RUNTIME==='1';
-const gstRoot=packaged?path.join(path.dirname(path.resolve(exe)),'runtime/gstreamer'):path.join(dependencies,'gstreamer/1.0/msvc_x86_64');
+const fixture=process.env.NEARCAST_SYNTHETIC_HOST_FIXTURE;
+let executable=exe;
+let gstRoot=packaged?path.join(path.dirname(path.resolve(exe)),'runtime/gstreamer'):path.join(dependencies,'gstreamer/1.0/msvc_x86_64');
+if(fixture){
+  executable=path.join(data,'synthetic-host.exe');await copyFile(fixture,executable);
+  if(packaged){
+    // Only the package's public runtime, never settings/identity/private keys.
+    await cp(path.join(path.dirname(path.resolve(exe)),'runtime'),path.join(data,'runtime'),{recursive:true});
+    gstRoot=path.join(data,'runtime/gstreamer');
+  }else{
+    await copyFile(path.join(path.dirname(path.resolve(fixture)),'WebView2Loader.dll'),path.join(data,'WebView2Loader.dll'));
+  }
+}
 const basePath=packaged?(process.env.PATH??'').split(path.delimiter).filter(p=>!/gstreamer|vcpkg|dnssd|[/\\]sdk[/\\]bin/i.test(p)).join(path.delimiter):process.env.PATH;
-const receiverPath=packaged?basePath:[path.join(dependencies,'dnssd/Bin'),path.join(dependencies,'vcpkg/installed/x64-windows/bin'),path.join(gstRoot,'bin'),basePath].join(path.delimiter);
+const fixtureRuntime=packaged?path.join(data,'runtime'):dependencies;
+const receiverPath=packaged&&!fixture?basePath:[path.join(fixtureRuntime,'dnssd/Bin'),path.join(fixtureRuntime,packaged?'vcpkg/bin':'vcpkg/installed/x64-windows/bin'),path.join(gstRoot,'bin'),basePath].join(path.delimiter);
 const store=path.join(data,'settings.json'),port=19820;
 const guard=net.createServer();
 await new Promise((ok,no)=>guard.once('error',no).listen(port,'127.0.0.1',ok));
 await new Promise(ok=>guard.close(ok));
 const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:4180,strictPort:true}});
-let receiver,browser,page;
+let receiver,browser,page,stderr='';
+async function ownLogs(){
+  if(!receiver?.pid)return [];
+  const directory=path.dirname(path.resolve(executable));
+  return (await readdir(directory)).filter(name=>new RegExp(`^nearcast-\\d+-\\d+-${receiver.pid}-\\d+\\.log$`).test(name)).map(name=>path.join(directory,name));
+}
 try {
   await server.listen();
   // All protocols disabled: no device, identity, discovery or public signaling is started.
-  receiver=spawn(exe,['--profile','unified','--protocols','none','--capacity','4','--control-bind','127.0.0.1','--control-port',String(port),'--settings-file',store],
-    {cwd:data,windowsHide:true,stdio:'ignore',env:{...process.env,
+  const args=fixture?['--console-fixture',store,String(port),gstRoot]:['--profile','unified','--protocols','none','--capacity','4','--control-bind','127.0.0.1','--control-port',String(port),'--settings-file',store,'--log'];
+  receiver=spawn(executable,args,
+    {cwd:data,windowsHide:true,stdio:['ignore','ignore','pipe'],env:{...process.env,
       PATH:receiverPath,GSTREAMER_1_0_ROOT_MSVC_X86_64:gstRoot,
       NEARCAST_WEBVIEW_PROFILE_ROOT:path.join(data,'webview'),
       GST_REGISTRY:path.join(data,'registry.bin'),GST_REGISTRY_1_0:path.join(data,'registry.bin')}});
+  receiver.stderr.on('data',chunk=>{stderr=(stderr+chunk.toString()).slice(-65536);});
   receiver.on('error',e=>{throw e;});
   let ready=false;
   for(let attempt=0;attempt<100;++attempt){
@@ -60,8 +80,13 @@ try {
   assert.equal(receiver.exitCode,null,'no automatic receiver restart');
   const out=process.env.NEARCAST_UI_ARTIFACTS;
   if(out){await mkdir(out,{recursive:true});await page.screenshot({path:path.join(out,'control-console-native.png'),fullPage:true});}
-  console.log('PASS: real native Unified App + Axent WebSocket + browser console; typed live save, next-start capacity, disk store and reconnect. Protocols disabled; no physical AV claim.');
+  console.log(`PASS: real native Unified ${fixture?'host (synthetic media fixture)':'App (product output)'} + Axent WebSocket + browser console; typed live save, next-start capacity, disk store and reconnect. Protocols disabled; no physical AV claim.`);
 } catch(error) {
+  if(stderr)console.error('Owned isolated receiver stderr:',stderr.slice(-4096));
+  for(const file of await ownLogs()){
+    const failures=(await readFile(file,'utf8')).split(/\r?\n/).filter(line=>/Unified App startup failed:|Invalid Unified App configuration:/.test(line));
+    for(const line of failures)console.error('Owned isolated receiver startup:',line);
+  }
   if(page){console.error('Isolated setting state:',await page.locator('[data-field="presentationAudioFollow"]').innerText());
     console.error('Isolated operation:',await page.locator('.console-operation').innerText());}
   throw error;
@@ -69,9 +94,12 @@ try {
   await browser?.close();await server.close();
   if(receiver && receiver.exitCode===null){
     // Close only this retained child, by posting WM_QUIT to its own window thread.
-    const script=`$p=Get-Process -Id ${receiver.pid} -ErrorAction Stop; if($p.MainModule.FileName -ne '${path.resolve(exe).replaceAll("'","''")}'){throw 'Wrong process'}; Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class QuitOwnedConsoleFixture{delegate bool E(IntPtr w,IntPtr p);[DllImport("user32.dll")]static extern bool EnumWindows(E e,IntPtr p);[DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr w,out uint p);[DllImport("user32.dll")]static extern bool PostThreadMessage(uint t,uint m,IntPtr w,IntPtr l);public static void Quit(uint pid){EnumWindows((w,p)=>{uint actual;uint thread=GetWindowThreadProcessId(w,out actual);if(actual==pid)PostThreadMessage(thread,18,IntPtr.Zero,IntPtr.Zero);return true;},IntPtr.Zero);}}';[QuitOwnedConsoleFixture]::Quit(${receiver.pid})`;
+    const script=`$p=Get-Process -Id ${receiver.pid} -ErrorAction Stop; if($p.MainModule.FileName -ne '${path.resolve(executable).replaceAll("'","''")}'){throw 'Wrong process'}; Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class QuitOwnedConsoleFixture{delegate bool E(IntPtr w,IntPtr p);[DllImport("user32.dll")]static extern bool EnumWindows(E e,IntPtr p);[DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr w,out uint p);[DllImport("user32.dll")]static extern bool PostThreadMessage(uint t,uint m,IntPtr w,IntPtr l);public static void Quit(uint pid){EnumWindows((w,p)=>{uint actual;uint thread=GetWindowThreadProcessId(w,out actual);if(actual==pid)PostThreadMessage(thread,18,IntPtr.Zero,IntPtr.Zero);return true;},IntPtr.Zero);}}';[QuitOwnedConsoleFixture]::Quit(${receiver.pid})`;
     try{execFileSync('powershell.exe',['-NoProfile','-Command',script],{windowsHide:true,stdio:'pipe'});}catch(error){console.error('Owned fixture graceful shutdown unavailable:',error.status);}
     await Promise.race([new Promise(ok=>receiver.once('exit',ok)),new Promise(ok=>setTimeout(ok,5000))]);
     if(receiver.exitCode===null){receiver.kill();await new Promise(ok=>receiver.once('exit',ok));}
   }
+  // Never ship fixture logs in the subsequently generated MSI. Only remove
+  // files belonging to the child retained by this driver, never other logs.
+  for(const file of await ownLogs())await unlink(file);
 }

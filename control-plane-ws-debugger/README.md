@@ -192,6 +192,13 @@ not establish normal sound or video.
 
 Validation: `npm test`, `npm run build`, `npm run tauri:build -- --no-bundle -- --locked`.
 The local integration uses an isolated all-disabled receiver, not a user's active casting process.
+`NEARCAST_ISOLATED_EXE` selects that independent App. For hosted machines without
+an audio output device, set `NEARCAST_SYNTHETIC_HOST_FIXTURE` to the built
+`UnifiedControlHostIntegrationTest.exe`: this exercises the real shared host,
+store and AXTP endpoint with synthetic media sinks. `NEARCAST_PACKAGED_RUNTIME=1`
+copies only the package's public runtime into a fresh fixture directory and
+removes SDK paths. Synthetic-host results and actual product-output App results
+are printed separately; neither asserts physical audio/video quality.
 
 ## Environment notes
 

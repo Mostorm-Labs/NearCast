@@ -63,7 +63,7 @@ The release procedure requires an independent clean recursive checkout/build,
 the full hosted Windows Build workflow, then an immutable tag on that exact
 validated remote branch tip. Windows Build rehearses receiver ZIP, script-tools
 ZIP and MSI creation, native audio and full CTest, frontend/desktop tools,
-provenance and SDK-free packaged-App integration before the tag is pushed.
+provenance and SDK-free packaged-runtime control integration before the tag is pushed.
 Windows Release repeats these checks and publishes alpha assets plus matching
 backend upload metadata. CI run URLs and final source SHA are recorded in the
 delivery evidence after execution; this document does not predeclare those
@@ -75,6 +75,26 @@ The page is now concatenated from smaller runtime strings. A byte-equivalence
 check confirmed identical HTML/JS; the native WebView regression and script /
 boundary checks passed locally. The failed run remains evidence, and the
 corrected source must pass a new hosted preflight before tagging.
+
+Run `39671882701` subsequently passed the full hosted native suite, but the
+product-output App integration could not start on that VM. The independent
+read-only Windows Host Facts run `39675830751` confirmed no sound devices and
+`GetDefaultAudioEndpoint` result `0x80070490`. Hosted console tests therefore
+use the explicit `UnifiedControlHostIntegrationTest --console-fixture` mode:
+the real shared host, store, control service and Axent endpoint, with synthetic
+media sinks. The packaged-runtime check copies only public runtime files into
+an isolated fixture directory and uses those files without SDK paths. The
+fixture is not shipped, and no synthetic switch is added to the product App.
+Actual product-output App/packaged-App integration remains separately verified
+on the development machine with a real output device. Hosted synthetic results
+do not assert product WASAPI output or physical display quality.
+
+The same run also exposed exhausted GitHub Actions attachment storage. Temporary
+Actions ZIP/evidence uploads are best effort with an explicit job-summary
+warning and shorter retention. Native/test/package commands, mandatory Release
+asset uploads and backend uploads stay fatal on failure. Text workflow logs
+retain the results when optional attachments cannot be stored. Existing
+artifacts are not deleted by this release task.
 
 ## Limits
 

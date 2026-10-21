@@ -283,6 +283,7 @@ jobs:
           npm run test:browser
           if ($LASTEXITCODE -ne 0) { throw "Debugger browser checks failed" }
           $env:NEARCAST_ISOLATED_EXE = (Resolve-Path ../build/Release/nearcast.exe).Path
+          $env:NEARCAST_SYNTHETIC_HOST_FIXTURE = (Resolve-Path ../build/Release/UnifiedControlHostIntegrationTest.exe).Path
           npm run test:native
           if ($LASTEXITCODE -ne 0) { throw "Debugger native App integration failed" }
           npm audit --audit-level=high
@@ -319,12 +320,13 @@ jobs:
             -GStreamerDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe" `
             -MdnsDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
 
-      - name: Test self-contained packaged App control
+      - name: Test packaged runtime with synthetic host control
         run: |
           $env:NEARCAST_ISOLATED_EXE = (Resolve-Path "dist/NearCast-windows-x64-Release/nearcast.exe").Path
+          $env:NEARCAST_SYNTHETIC_HOST_FIXTURE = (Resolve-Path build/Release/UnifiedControlHostIntegrationTest.exe).Path
           $env:NEARCAST_PACKAGED_RUNTIME = '1'
           node control-plane-ws-debugger/scripts/check-control-console-native.mjs
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged App requires missing runtime dependencies' }
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged runtime host/control integration failed' }
           Remove-Item Env:NEARCAST_PACKAGED_RUNTIME
 
       - name: Check package docs
@@ -386,6 +388,8 @@ jobs:
           git diff --check
 
       - name: Upload Artifact
+        id: package_attachment
+        continue-on-error: true
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
@@ -399,17 +403,21 @@ jobs:
             dist/NearCast-CI-script-tools.zip.sha256
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
-          retention-days: 3
+          retention-days: 1
 
       - name: Upload presentation verification evidence
+        id: presentation_attachment
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: NearCast-presentation-verification-${{ github.sha }}
           path: artifacts/presentation-verification
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
       - name: Upload validation diagnostics
+        id: diagnostics_attachment
+        continue-on-error: true
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -419,7 +427,13 @@ jobs:
             build-audio/Testing/Temporary/*.log
             artifacts/tool-ui
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 3
+
+      - name: Report optional attachment failure
+        if: always() && (steps.package_attachment.outcome == 'failure' || steps.presentation_attachment.outcome == 'failure' || steps.diagnostics_attachment.outcome == 'failure')
+        run: |
+          Write-Warning 'Optional Actions attachment upload failed; inspect storage quota. Validation commands remain mandatory and their text logs are retained.'
+          'Actions attachments could not be uploaded. Native/tests/package gates remain strict; GitHub Release assets use a separate mandatory upload.' >> $env:GITHUB_STEP_SUMMARY
 
   promotion_notice:
     name: Promotion build delegated

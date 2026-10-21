@@ -123,3 +123,25 @@ physical four-source audio/video quality or eight-hour coverage. Existing
 real-device observations keep their original scope. No firewall installer was
 executed against the user's system; MSI rules are built and structurally
 verified for application-owned Domain/Private TCP and UDP traffic only.
+
+### Repair preflight: HID test synchronization
+
+Run `39685777572` passed the corrected native visibility regression, but stopped
+at 85/86 because `EmbeddedAxentSourceTest` asserted an acquired media lease as
+soon as `hidReconnects` increased. That field counts attempts: the reconnect
+worker records it before acquiring and committing the lease. An existing
+lease-acquire barrier reproduces the same failure deterministically with
+unchanged product code (`recovery-race-red.log`).
+
+The test now waits for both the attempt count and acquired lease in one flow
+snapshot within the original three-second bound. The same readiness predicate
+is used by the idle-arrival and arrival-before-cleanup fixtures. The recovery
+case explicitly holds the existing barrier, proves that an attempt without a
+lease is not ready, releases it, and still verifies a new media generation and
+key-frame latch reset. No production HID, retry, wire or timeout policy changes.
+Original cloud failures remain retained; they are not erased by a rerun.
+The corrected test passed five consecutive runs in 119.51 seconds
+(`recovery-race-green.log`); the dependency boundary and whitespace checks passed.
+
+The user has selected v0.1.147 as the replacement branch test version. No tag
+will be created until the corrected source passes the required release gates.

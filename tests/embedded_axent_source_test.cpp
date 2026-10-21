@@ -51,6 +51,26 @@ bool waitForFlowCounter(nearcast::sources::EmbeddedAxentSource& source,
     }
 }
 
+bool waitForRecoveredMediaLease(nearcast::sources::EmbeddedAxentSource& source,
+                                std::uint64_t minimumReconnects,
+                                std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto flow = source.FlowControlState();
+        // hidReconnects counts attempts before lease acquisition completes.
+        // Read both conditions from one snapshot rather than racing the worker.
+        if (flow.value("hidReconnects", std::uint64_t{0}) >= minimumReconnects &&
+            flow.at("mediaLease") == true) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
 bool waitForActiveStreams(nearcast::sources::EmbeddedAxentSource& source,
                           std::uint32_t minimum,
                           std::chrono::milliseconds timeout)
@@ -2308,17 +2328,8 @@ int main(int argc, char** argv)
     const bool deliveredArrival = sendHotplugArrival(
         deferredOptions.vid, deferredOptions.pid, 1000ms,
         L"nearcast-hotplug-test", &deferredSource);
-    const auto reopenedDeadline = std::chrono::steady_clock::now() + 3000ms;
-    bool reopenedDeferred = false;
-    while (deliveredArrival && std::chrono::steady_clock::now() < reopenedDeadline) {
-        const auto flow = deferredSource.FlowControlState();
-        if (flow.value("hidReconnects", std::uint64_t{0}) >= 1 && flow.at("mediaLease") == true) {
-            reopenedDeferred = true;
-            break;
-        }
-        std::this_thread::sleep_for(5ms);
-    }
-    if (!reopenedDeferred) {
+    if (!deliveredArrival ||
+        !waitForRecoveredMediaLease(deferredSource, 1, 3000ms)) {
         return fail("HID arrival should reconnect an initially idle source");
     }
     deferredSource.Shutdown();
@@ -3846,8 +3857,7 @@ int main(int argc, char** argv)
         hotplugTerminalStatus.at("window").at("visible") != false) {
         return fail("hotplug teardown should release the session and expose a closed product window while the host remains running");
     }
-    if (!waitForFlowCounter(hotplugSource, "hidReconnects", 1, 3000ms) ||
-        hotplugSource.FlowControlState().at("mediaLease") != true) {
+    if (!waitForRecoveredMediaLease(hotplugSource, 1, 3000ms)) {
         return fail("arrival-before-cleanup should schedule one reconnect after the settle window");
     }
     hotplugSource.Shutdown();
@@ -4349,10 +4359,22 @@ int main(int argc, char** argv)
         if (!sendHotplugRemoval(sessionOptions.vid, sessionOptions.pid, 1000ms)) {
             return fail("physical session recovery should remove the device from authoritative discovery");
         }
+        sessionSource.ArmLeaseAcquireBarrierForTest();
         sessionState->present.store(true, std::memory_order_relaxed);
         if (!sendHotplugArrival(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
-            !waitForFlowCounter(sessionSource, "hidReconnects", 1, 3000ms) ||
-            sessionSource.FlowControlState().at("mediaLease") != true ||
+            !sessionSource.WaitForLeaseAcquireBarrierForTest(3000ms)) {
+            sessionSource.ReleaseLeaseAcquireBarrierForTest();
+            return fail("physical session recovery should reach the lease-acquire boundary");
+        }
+        const auto pendingRecovery = sessionSource.FlowControlState();
+        if (pendingRecovery.value("hidReconnects", std::uint64_t{0}) < 1 ||
+            pendingRecovery.at("mediaLease") != false ||
+            waitForRecoveredMediaLease(sessionSource, 1, 1ms)) {
+            sessionSource.ReleaseLeaseAcquireBarrierForTest();
+            return fail("reconnect attempt must not imply an acquired media lease");
+        }
+        sessionSource.ReleaseLeaseAcquireBarrierForTest();
+        if (!waitForRecoveredMediaLease(sessionSource, 1, 3000ms) ||
             !openAsyncKeyFrameVideoStream(sessionSource, 0x1001, 43)) {
             return fail("physical session recovery should establish a fresh media generation");
         }

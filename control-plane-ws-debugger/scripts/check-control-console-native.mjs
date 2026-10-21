@@ -38,7 +38,8 @@ let receiver,browser,page,stderr='';
 async function ownLogs(){
   if(!receiver?.pid)return [];
   const directory=path.dirname(path.resolve(executable));
-  return (await readdir(directory)).filter(name=>new RegExp(`^nearcast-\\d+-\\d+-${receiver.pid}-\\d+\\.log$`).test(name)).map(name=>path.join(directory,name));
+  const owned=new RegExp(`^nearcast-(?:\\d+-\\d+-${receiver.pid}-\\d+|early-\\d+-\\d+-${receiver.pid})\\.log$`);
+  return (await readdir(directory)).filter(name=>owned.test(name)).map(name=>path.join(directory,name));
 }
 try {
   await server.listen();

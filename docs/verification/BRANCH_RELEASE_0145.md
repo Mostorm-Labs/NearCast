@@ -69,6 +69,13 @@ backend upload metadata. CI run URLs and final source SHA are recorded in the
 delivery evidence after execution; this document does not predeclare those
 gates successful.
 
+The first hosted preflight (run `39668677982`) stopped at VS 2022 error C2026:
+the presentation WebView page exceeded that compiler's wide-literal limit.
+The page is now concatenated from smaller runtime strings. A byte-equivalence
+check confirmed identical HTML/JS; the native WebView regression and script /
+boundary checks passed locally. The failed run remains evidence, and the
+corrected source must pass a new hosted preflight before tagging.
+
 ## Limits
 
 Synthetic media, test doubles and isolated control integration do not establish

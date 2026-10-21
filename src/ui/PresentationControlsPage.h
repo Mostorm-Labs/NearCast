@@ -2,6 +2,8 @@
 #include "ui/NearHubGlass.h"
 #include <string>
 namespace nearcast::ui {
+// Keep each wide literal below the VS 2022 limit; runtime concatenation
+// preserves the page bytes without a single oversized compiler literal.
 inline const wchar_t* PresentationControlsPage() { static const auto page=std::wstring(LR"html(<!doctype html>
 <html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -43,7 +45,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #waiting-share.compact .waiting-label{font-size:14px}
 #waiting-share.compact h1{font-size:22px;margin:12px 0}
 #waiting-share.compact p{font-size:15px;max-width:min(264px,calc(100% - 44px));margin:0 auto}
-</style></head><body><header id="window-toolbar" class="glass-panel" aria-label="Pairing and window controls" aria-hidden="true" inert>
+)html"+LR"html(</style></head><body><header id="window-toolbar" class="glass-panel" aria-label="Pairing and window controls" aria-hidden="true" inert>
 <button type="button" id="meeting-toggle" aria-label="Presentation settings" title="Presentation settings" hidden><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM17 4v16M17 10h4m-4 5h4"/></svg></button>
 <section id="pairing" aria-label="Pairing code" hidden></section>
 <button type="button" id="window-minimize" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 24 24"><path d="M5 16h14"/></svg></button>
@@ -77,7 +79,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <h1>Choose what to share on your device</h1><p>Select a screen or window, then share it here.</p></div>
 </section><script>
 (()=>{
-  'use strict';
+)html"+LR"html(  'use strict';
   const views=new Map();let request=0;
   const key=t=>JSON.stringify([t.sessionId,t.sessionGeneration,t.slotId,t.bindingGeneration,t.lifecycleGeneration]);
   const live=v=>v.node.isConnected&&views.get(key(v.row.target))===v;
@@ -114,7 +116,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   for(const side of ['left','right'])document.getElementById('sidebar-'+side).addEventListener('click',e=>{
     e.stopPropagation();if(!e.currentTarget.hidden)setting('presentationSidebar',side,true);
   });
-  function updateMeeting(value){
+)html"+LR"html(  function updateMeeting(value){
     meeting=value||null;const supported=!!meeting?.supported;
     meetingToggle.hidden=!supported;meetingMenu.hidden=!(supported&&meeting.menuOpen&&windowBar.classList.contains('visible'));
     for(const id of ['enabled','mode','side','follow','split','prev','next'])meetingButton(id).disabled=!!meetingPending;
@@ -160,7 +162,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     waiting.classList.toggle('compact',!!value.compact);
     waiting.querySelector('.waiting-label').textContent=count>1?'Waiting for sharing · '+count+' devices':'Waiting for sharing';
   }
-  function updatePairing(value){
+)html"+LR"html(  function updatePairing(value){
     const signature=JSON.stringify(value||null);if(signature===lastPairing)return;lastPairing=signature;
     pairing.replaceChildren();pairing.hidden=true;
     if(!value||!value.bounds||!Array.isArray(value.entries))return;
@@ -201,7 +203,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     node.addEventListener('keydown',()=>hold(v,true));
     return v;
   }
-  chrome.webview.addEventListener('message',e=>{
+)html"+LR"html(  chrome.webview.addEventListener('message',e=>{
     const m=e.data;if(!m||typeof m!=='object')return;
     if(m.type==='ack'){
       if(meetingPending===m.requestId){meetingPending=null;meetingButton('result').textContent=m.accepted?(meeting?.canPersist?'Applied':'Applied for this run'):'Not applied. Check current state and try again.';updateMeeting(meeting);}

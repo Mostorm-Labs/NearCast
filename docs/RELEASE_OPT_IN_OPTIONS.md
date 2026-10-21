@@ -6,6 +6,27 @@
 
 ## 1. 默认启动
 
+### 当前 Unified 分支测试版
+
+推荐使用 Tools Manager 的“启动配置”，或脚本工具：
+
+```powershell
+.\Run-NearCast.bat -r -protocols "hid,airplay,webcast" --capacity 4 --airplay-password
+.\Run-NearCast.bat -r -lan -protocols "airplay,webcast" --capacity 2
+```
+
+脚本默认选择 Unified，`-legacy` 选择旧入口。直接运行 EXE 时用
+`--profile unified` 明确选择；以下未注明 Unified 的 source/HID 诊断说明属于旧入口。
+Unified 使用 `--protocols`，不混用旧 `--source`。容量可选 1/2/4/9/16；未覆盖时沿用
+保存值，内置默认容量 1、布局 auto-fit-content、音频 manual/exclusive。启动参数不隐式保存。
+`--control-lan` 显式开放局域网控制（默认 loopback，端口 7020），外部工具连接
+`ws://<接收端IP>:7020/`。`--airplay-password` 不带值启用每次连接随机密码。
+
+Unified 后台等待上屏，提供可自动隐藏的 WebView 顶栏；系统需安装 Microsoft Edge
+WebView2 Runtime。包内 WebView2Loader 不是 Evergreen Runtime。配置修改不会自动重启。
+
+### 旧入口默认行为
+
 ```powershell
 .\nearcast.exe
 ```

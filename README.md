@@ -121,7 +121,7 @@ cmake -S . -B build-hid-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON -DNEA
 
 AirPlay 构建需要 GStreamer MSVC x86_64 SDK、OpenSSL、libplist、Bonjour/DNSSD、WebView2 SDK header 以及 UxPlay 相关依赖。推荐的仓库内依赖布局见 [third_party/prebuilt/airplay/README.md](third_party/prebuilt/airplay/README.md)。
 
-> **AI / 开发者固定提示：** 本项目优先使用 GitHub Release 中维护的[精简版 AirPlay Windows x64 运行时依赖包](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260814-162942)，可直接下载 [nearcast-airplay-deps-windows-x64-20260814-162942.zip](https://github.com/Mostorm-Labs/NearCast/releases/download/airplay-deps-windows-x64-20260814-162942/nearcast-airplay-deps-windows-x64-20260814-162942.zip)，SHA-256 为 `0768C47F3DF888BDDBCA7531299F11776188D2EE029332294A1AF08BB2F1575C`。本地构建、CI 和发布打包应优先通过 `scripts/Restore-AirPlayDependencies.ps1` 及 `NEARCAST_AIRPLAY_DEPS_URL` / `NEARCAST_AIRPLAY_DEPS_SHA256` 恢复该归档；不要把完整 GStreamer SDK 或整个 vcpkg 安装目录当作发布运行时复制，否则会得到约 900 MB 的非精简包体并造成错误的体积判断。
+> **本分支的固定构建输入：** 先运行 `scripts/Set-UnifiedBuildInputs.ps1`，再运行 `scripts/Restore-AirPlayDependencies.ps1 -RequireSha256`。前者读取 [依赖锁](resources/dependencies/windows-unified.lock.json)，绑定 GStreamer 1.28.4、已验证的音频补丁与完整 Unified/WebRTC SDK，同时恢复带指纹的未发布 AXTP 开发快照。CMake 需传入 `-DAXENT_AXTP_SPEC_ROOT="$env:AXTP_SPEC_PATH"`。旧精简 AirPlay 归档不足以构建当前 Unified 版本，不应覆盖本分支绑定。SDK 用于构建；发布脚本按实际功能裁剪运行时，并附带修改库的对应源码与 notices。
 
 ## 源码树运行
 
@@ -229,7 +229,8 @@ LAN 调试需要显式开启：
 .\nearcast.exe --profile unified --protocols none
 ```
 
-`none` 只保留呈现/控制主机；启动参数不会隐式保存配置。Unified 控制面当前只绑定 loopback，
+`none` 只保留呈现/控制主机；启动参数不会隐式保存配置。Unified 控制面默认只绑定 loopback；
+需要其他电脑连接时显式使用 `--control-lan`（脚本用 `-lan`），连接 `ws://<接收端IP>:7020/`。
 不要混用旧 `--source` / capture / HID 诊断参数。脚本工具可用
 `Run-NearCast.bat -r -path <构建目录> -protocols "airplay,webcast" --airplay-password`，
 会选择 Unified 并省略不兼容的旧默认参数。脚本不带参数时也明确选择 Unified；`-legacy`
@@ -251,17 +252,21 @@ Unified 参数采用短名称，旧 `--presentation-*` 名称保留为兼容别�
 显式开声。控制端口仍为 `7020`；`--airplay-password` 不带值可启用每次连接随机密码。
 
 Unified 启动时在后台等待，不显示窗口或托盘图标。新投屏或 AirPlay 密码请求到达时
-显示窗口，最后一路下屏后自动隐藏。关闭窗口只隐藏并继续接收；最小化或关闭后，
+显示窗口或独立的密码浮窗，最后一路下屏后自动隐藏。系统关闭操作只隐藏并继续接收；最小化或隐藏后，
 当前投屏的普通状态刷新不会反复弹窗。窗口没有原生标题栏，鼠标移动/点击或触控点击
-可以唤出透明 WebView 顶栏，右上角提供最小化、最大化/还原和关闭；顶栏闲置后淡出，
-逐路按钮和常驻投屏码仍各自工作。F11 全屏和窗口边缘缩放保留。
+可以唤出透明 WebView 顶栏，右上角提供最小化、全屏/还原两个按钮；顶栏和逐路按钮闲置后淡出。
+AirPlay 请求临时显示密码，其他时候顶栏可显示 WebCast 码；新来源上屏不会自动展示 WebCast 码。
+按下顶栏非按钮区域即可拖动。F11 全屏和窗口边缘缩放保留。
 
 控制端可调用 `cast.setWindowState`，参数 `{"alwaysOnTop":true}`，显示隐藏窗口、
 还原最小化并执行一次前置；空闲时也可用它显示窗口查看投屏码。此操作不会停止投屏、
 重启接收器或持续置顶。直接退出接收端仍使用显式外部停止/生命周期管理。
 
-[WebSocketDebugger](control-plane-ws-debugger/README.md) 已支持 P0/P1 能力/联合快照、精确逐路控制、
-异步操作查询和六字段设置。连接后先取快照；写操作准备后需显式发送，重连不会重放。
+[WebSocketDebugger](control-plane-ws-debugger/README.md) 提供逐路控制和十字段设置的接收端控制台，
+区分配置、应用、保存和启动值。每次 Apply 只修改一个字段，保存需显式选择；重连不会重放写操作。
+Tools Manager 的“启动配置”可选择协议、容量、布局/音频覆盖和局域网控制，并预览参数。
+接收端 WebView 控件和 Tauri 调试器需要系统安装 Microsoft Edge WebView2 Runtime；包内的
+`WebView2Loader.dll` 是加载器，不能代替 Evergreen Runtime。
 
 ## 发布包
 
@@ -279,7 +284,7 @@ PDB 会进入单独的 symbols 包。`README.md`、`docs\`、`config\` 和三方
 
 GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID + AirPlay 包。相关变量：
 
-- `NEARCAST_AIRPLAY_DEPS_URL`：应指向上述[精简版依赖 Release](https://github.com/Mostorm-Labs/NearCast/releases/tag/airplay-deps-windows-x64-20260814-162942)中的归档资产。
+- `NEARCAST_AIRPLAY_DEPS_URL`：本分支由 `scripts/Set-UnifiedBuildInputs.ps1` 根据依赖锁设置。
 - `NEARCAST_AIRPLAY_DEPS_SHA256`
 - 可选 secret：`NEARCAST_AIRPLAY_DEPS_TOKEN`
 

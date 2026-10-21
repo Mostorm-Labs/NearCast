@@ -292,14 +292,29 @@ try {
     }
 
     New-Item -ItemType Directory -Force -Path $DestinationRoot | Out-Null
-    foreach ($name in @("gstreamer", "vcpkg", "vcpkg-root", "dnssd", "bonjour", "webview2", "sources", "manifest.json")) {
-        $target = Join-Path $DestinationRoot $name
-        if (Test-Path -LiteralPath $target) {
-            Remove-Item -LiteralPath $target -Recurse -Force
+    # The signed SDK setup is a tracked build-time fallback, not part of the
+    # restored/runtime payload. Replacing Bonjour must not delete that source
+    # file or make an otherwise clean recursive checkout dirty.
+    $bonjourSdk = Join-Path $DestinationRoot 'bonjour/bonjoursdksetup.exe'
+    $bonjourSdkBackup = Join-Path $workRoot 'retained-bonjour-sdk.exe'
+    if (Test-Path -LiteralPath $bonjourSdk -PathType Leaf) {
+        Copy-Item -LiteralPath $bonjourSdk -Destination $bonjourSdkBackup
+    }
+    try {
+        foreach ($name in @("gstreamer", "vcpkg", "vcpkg-root", "dnssd", "bonjour", "webview2", "sources", "manifest.json")) {
+            $target = Join-Path $DestinationRoot $name
+            Assert-ChildPath -Parent $DestinationRoot -Child $target
+            if (Test-Path -LiteralPath $target) {
+                Remove-Item -LiteralPath $target -Recurse -Force
+            }
+        }
+        Copy-DirectoryContents -Source $payloadRoot -Destination $DestinationRoot
+    } finally {
+        if (Test-Path -LiteralPath $bonjourSdkBackup -PathType Leaf) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $bonjourSdk -Parent) | Out-Null
+            Copy-Item -LiteralPath $bonjourSdkBackup -Destination $bonjourSdk -Force
         }
     }
-
-    Copy-DirectoryContents -Source $payloadRoot -Destination $DestinationRoot
 
     if (-not (Test-AirPlayDepsReady -Root $DestinationRoot)) {
         throw "Restored dependency archive does not match the expected AirPlay layout: $DestinationRoot"

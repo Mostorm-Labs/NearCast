@@ -284,6 +284,8 @@ $bonjourArchive = Join-Path $bonjourRestoreRoot 'payload.zip'
 New-Item -ItemType Directory -Force -Path (Join-Path $bonjourDestination 'bonjour') | Out-Null
 New-Item -ItemType Directory -Force -Path $bonjourPayload | Out-Null
 try {
+    $retainedSdk = Join-Path $bonjourDestination 'bonjour\bonjoursdksetup.exe'
+    [System.IO.File]::WriteAllBytes($retainedSdk, [byte[]](1, 7, 21, 255))
     Copy-Item `
         -LiteralPath (Join-Path $repoRoot 'third_party\prebuilt\airplay\bonjour\Bonjour64.msi') `
         -Destination (Join-Path $bonjourDestination 'bonjour\Bonjour64.msi') `
@@ -321,6 +323,10 @@ try {
     if ($restoreProcess.ExitCode -eq 0 -or
             (Test-Path -LiteralPath (Join-Path $bonjourDestination 'bonjour\Bonjour64.msi') -PathType Leaf)) {
         throw "Restore-AirPlayDependencies.ps1 did not replace the existing Bonjour payload. ExitCode=$($restoreProcess.ExitCode) Output=$restoreOutput"
+    }
+    if (-not (Test-Path -LiteralPath $retainedSdk -PathType Leaf) -or
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($retainedSdk)) -ne 'AQcV/w==') {
+        throw 'Dependency replacement must retain the tracked build-only Bonjour SDK, including on validation failure.'
     }
 } finally {
     Remove-Item -LiteralPath $bonjourRestoreRoot -Recurse -Force -ErrorAction SilentlyContinue

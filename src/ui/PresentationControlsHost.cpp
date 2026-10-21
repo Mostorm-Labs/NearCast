@@ -49,6 +49,8 @@ struct PresentationControlsHost::Impl {
     HRGN sourceHitRegion=nullptr;
     bool meetingMenuOpen=false,captionMeeting=false;
     std::optional<nearcast::presentation::PresentationControlTarget> lastTapTarget;
+    std::optional<nearcast::presentation::MeetingSidebar> lastTapSide;
+    std::string lastSideSettingsRevision;
     ControlRect lastTapArea{};
     std::uint64_t lastTapTime=0,lastTapRevision=0,gestureRequest=0;
     POINT lastTapPoint{},touchOrigin{};UINT32 sourcePointer=0;bool sourceMoved=false;
@@ -143,7 +145,7 @@ struct PresentationControlsHost::Impl {
         if(overlay)Clip(CreateRectRgn(0,0,0,0));
         if(dragSurface)ShowWindow(dragSurface,SW_HIDE);
         if(sourceSurface){SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);ShowWindow(sourceSurface,SW_HIDE);}
-        lastTapTarget.reset();meetingMenuOpen=false;
+        lastTapTarget.reset();lastTapSide.reset();meetingMenuOpen=false;
         Post({{"type","frame"},{"rows",nlohmann::json::array()}});
         if(controller)controller->put_IsVisible(FALSE);
         if(main)ShowWindow(main,SW_HIDE);
@@ -220,6 +222,17 @@ struct PresentationControlsHost::Impl {
             {"settingsRevision",latest.settingsRevision},{"canPersist",latest.canPersist},{"menuOpen",meetingMenuOpen},
             {"page",latest.sidebarPage},{"pageCount",latest.sidebarPageCount}};
         if(latest.primary)for(const auto& row:rows)if(row.region.target.session==*latest.primary)message["meeting"]["primaryTarget"]=targetJson(row.region.target);
+        const auto sideShortcuts=PresentationSidebarShortcuts(latest,client.right,client.bottom,dpi);
+        message["meeting"]["sideShortcuts"]=nlohmann::json::array();
+        for(const auto& shortcut:sideShortcuts)if(shortcut.side!=latest.meeting.sidebar){
+            const auto& r=shortcut.button;
+            message["meeting"]["sideShortcuts"].push_back({{"side",shortcut.side==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
+                {"bounds",{{"x",r.x/d},{"y",r.y/d},{"width",r.width/d},{"height",r.height/d}}}});
+            if(chromeVisible||(until&&now<until+180)){
+                HRGN rect=CreateRoundRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)),static_cast<int>(24*d),static_cast<int>(24*d));
+                CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
+            }
+        }
         message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
         // Remove the WebView backing when its visual strip fades. A separate
@@ -250,6 +263,12 @@ struct PresentationControlsHost::Impl {
                 const auto& a=row.area;
                 HRGN rect=CreateRectRgn(static_cast<int>(std::ceil(a.x)),static_cast<int>(std::ceil(std::max(a.y,top.height))),
                     static_cast<int>(std::floor(a.x+a.width)),static_cast<int>(std::floor(a.y+a.height)));
+                CombineRgn(input,input,rect,RGN_OR);DeleteObject(rect);
+            }
+            // Window-edge letterbox space belongs to navigation too, even
+            // outside the projected logical canvas. Keep the header separate.
+            for(const auto& shortcut:sideShortcuts){const auto& r=shortcut.edge;
+                HRGN rect=CreateRectRgn(static_cast<int>(r.x),static_cast<int>(r.y),static_cast<int>(r.x+r.width),static_cast<int>(r.y+r.height));
                 CombineRgn(input,input,rect,RGN_OR);DeleteObject(rect);
             }
             if(!sourceHitRegion||!EqualRgn(input,sourceHitRegion)){
@@ -370,9 +389,32 @@ struct PresentationControlsHost::Impl {
     void SourceTap(POINT p){
         if(interactionClosed)return;
         const auto rows=model.Rows(GetTickCount64());
+        RECT client{};GetClientRect(window,&client);const auto dpi=GetDpiForWindow(window);
+        const auto now=GetTickCount64();const int tolerance=static_cast<int>(12*dpi/96);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto shortcuts=PresentationSidebarShortcuts(frame,client.right,client.bottom,dpi);
+            const auto edge=std::find_if(shortcuts.begin(),shortcuts.end(),[&](const auto& s){const auto& r=s.edge;return p.x>=r.x&&p.x<r.x+r.width&&p.y>=r.y&&p.y<r.y+r.height;});
+            if(edge!=shortcuts.end()){
+                lastTapTarget.reset();
+                if(frame.meeting.sidebar==edge->side){lastTapSide.reset();return;}
+                const auto& r=edge->edge;
+                const bool sameArea=lastTapArea.x==r.x&&lastTapArea.y==r.y&&lastTapArea.width==r.width&&lastTapArea.height==r.height;
+                const bool twice=lastTapSide==edge->side&&sameArea&&lastTapRevision==frame.meetingRevision&&
+                    lastSideSettingsRevision==frame.settingsRevision&&now-lastTapTime<=GetDoubleClickTime()&&
+                    std::abs(p.x-lastTapPoint.x)<=tolerance&&std::abs(p.y-lastTapPoint.y)<=tolerance;
+                if(twice){
+                    if(commands.size()<32){PresentationControlCommand c;c.requestId="edge-"+std::to_string(++gestureRequest);
+                        c.settingField="presentationSidebar";c.settingValue=edge->side==nearcast::presentation::MeetingSidebar::Left?"\"left\"":"\"right\"";
+                        c.expectedSettingsRevision=frame.settingsRevision;commands.push_back(std::move(c));}
+                    lastTapSide.reset();
+                }else{lastTapSide=edge->side;lastTapArea=r;lastTapTime=now;lastTapPoint=p;lastTapRevision=frame.meetingRevision;lastSideSettingsRevision=frame.settingsRevision;}
+                return;
+            }
+            lastTapSide.reset();
+        }
         auto hit=std::find_if(rows.begin(),rows.end(),[&](const auto& row){const auto& a=row.area;return p.x>=a.x&&p.x<a.x+a.width&&p.y>=a.y&&p.y<a.y+a.height;});
         if(hit==rows.end()){lastTapTarget.reset();return;}
-        const auto now=GetTickCount64();const int tolerance=static_cast<int>(12*GetDpiForWindow(window)/96);
         std::lock_guard<std::mutex> lock(mutex);
         const auto current=std::find_if(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==hit->region.target&&r.geometry==hit->region.geometry;});
         if(!frame.supportsMeeting||!frame.meeting.enabled||current==frame.regions.end()||!CurrentTarget(hit->region.target)){lastTapTarget.reset();return;}
@@ -402,7 +444,7 @@ struct PresentationControlsHost::Impl {
             if(m==WM_MOUSEMOVE){self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),true);return 0;}
             if(m==WM_POINTERDOWN||m==WM_POINTERUPDATE||m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){
                 const auto id=GET_POINTERID_WPARAM(w);POINTER_INFO info{};
-                if(m==WM_POINTERCAPTURECHANGED){self->sourcePointer=0;return 0;}
+                if(m==WM_POINTERCAPTURECHANGED){self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();return 0;}
                 if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
                 POINT p=info.ptPixelLocation;ScreenToClient(hwnd,&p);
                 if(m==WM_POINTERDOWN&&(info.pointerFlags&POINTER_FLAG_PRIMARY)){
@@ -410,7 +452,7 @@ struct PresentationControlsHost::Impl {
                 }else if(self->sourcePointer==id){
                     const int tolerance=static_cast<int>(12*GetDpiForWindow(hwnd)/96);
                     self->sourceMoved=self->sourceMoved||std::abs(p.x-self->touchOrigin.x)>tolerance||std::abs(p.y-self->touchOrigin.y)>tolerance;
-                    if(m==WM_POINTERUP){if(!self->sourceMoved&&!(info.pointerFlags&POINTER_FLAG_CANCELED))self->SourceTap(p);else self->lastTapTarget.reset();self->sourcePointer=0;}
+                    if(m==WM_POINTERUP){if(!self->sourceMoved&&!(info.pointerFlags&POINTER_FLAG_CANCELED))self->SourceTap(p);else {self->lastTapTarget.reset();self->lastTapSide.reset();}self->sourcePointer=0;}
                 }
                 return 0;
             }

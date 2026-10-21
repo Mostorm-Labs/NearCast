@@ -52,6 +52,16 @@ std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std:
     if(action=="drag")return PresentationWindowAction::Drag;
     return {};
 }
+std::vector<SidebarShortcut> PresentationSidebarShortcuts(const ControlsFrame& frame,double width,double height,unsigned dpi){
+    if(!frame.supportsMeeting||!frame.meeting.enabled||!frame.primary||frame.regions.size()<2||
+       !std::isfinite(width)||!std::isfinite(height))return {};
+    if(std::none_of(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target.session==*frame.primary&&r.geometry.visible;}))return {};
+    const double d=std::max(1U,dpi)/96.0,top=PairingStripHeightDip*d;
+    if(width<120*d||height<top+80*d)return {};
+    const double y=top+(height-top-64*d)/2;
+    return {{nearcast::presentation::MeetingSidebar::Left,{0,top,52*d,height-top},{8*d,y,44*d,64*d}},
+            {nearcast::presentation::MeetingSidebar::Right,{width-52*d,top,52*d,height-top},{width-52*d,y,44*d,64*d}}};
+}
 namespace {
 bool inside(const ControlRect& r,double x,double y) { return x>=r.x&&y>=r.y&&x<r.x+r.width&&y<r.y+r.height; }
 std::optional<std::uint64_t> number(const nlohmann::json& j,const char* key,bool allowZero=false) {

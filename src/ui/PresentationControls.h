@@ -42,6 +42,11 @@ std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&);
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
 ControlRect WebCastWaitingRect(bool hasMedia,std::size_t pairingCount,double width,double height,unsigned dpi);
+struct SidebarShortcut {
+    nearcast::presentation::MeetingSidebar side;
+    ControlRect edge,button;
+};
+std::vector<SidebarShortcut> PresentationSidebarShortcuts(const ControlsFrame&,double width,double height,unsigned dpi);
 enum class PresentationWindowAction { Minimize, ToggleMaximize, ToggleFullscreen, Hide, Drag };
 std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& message);
 struct ControlsRow {

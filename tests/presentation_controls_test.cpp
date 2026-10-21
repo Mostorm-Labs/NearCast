@@ -68,6 +68,13 @@ int main() {
         check(!model.ControlAllowed(a,14001)&&!model.ControlAllowed(a,14499),"second click cannot hit a newly revealed mute or stop button");
         check(model.ControlAllowed(a,14500),"newly revealed buttons become usable after the native double-click interval");
         check(!model.ControlAllowed(stale,14500)&&!model.ControlAllowed(a,17001),"stale bindings and faded controls cannot submit actions");
+        frame.supportsMeeting=true;frame.primary=a.session;
+        auto shortcuts=PresentationSidebarShortcuts(frame,1280,720,96);
+        check(shortcuts.size()==2&&shortcuts[0].button.x==8&&shortcuts[0].button.width==44&&shortcuts[0].edge.y==56&&shortcuts[1].edge.x==1228,"edge shortcuts include window letterbox space and exclude the caption");
+        const auto scaledShortcuts=PresentationSidebarShortcuts(frame,2560,1440,192);
+        check(scaledShortcuts.size()==2&&scaledShortcuts[0].button.x==16&&scaledShortcuts[0].edge.y==112&&scaledShortcuts[1].edge.x==2456,"edge shortcut hit zones and buttons follow physical DPI");
+        frame.primary.reset();check(PresentationSidebarShortcuts(frame,1280,720,96).empty(),"base split does not intercept source gestures as side navigation");
+        frame.primary=a.session;frame.meeting.enabled=false;check(PresentationSidebarShortcuts(frame,1280,720,96).empty(),"disabled presentation exposes no sidebar shortcuts");
         std::cout<<"Presentation controls geometry, reveal, expiry and bridge tests passed\n";
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; }
 }

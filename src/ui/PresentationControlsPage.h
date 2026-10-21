@@ -27,6 +27,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #meeting-menu button{display:flex;align-items:center;justify-content:space-between;width:100%;height:36px;flex-basis:36px;border-radius:8px;padding:6px 10px;margin:4px 0;font-size:13px}
 #meeting-menu .pages{display:flex;gap:8px}#meeting-menu .pages button{width:50%}
 #meeting-result{display:block;font-size:12px;min-height:16px;color:var(--ds-content-secondary)}
+.sidebar-shortcut{position:absolute;z-index:4;border-radius:12px;padding:8px;color:#fff;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .18s,visibility .18s}
+.sidebar-shortcut.visible{opacity:1;visibility:visible;pointer-events:auto}.sidebar-shortcut[hidden]{display:none}
 #waiting-share{position:absolute;display:grid;place-content:center;overflow:hidden;container-type:size;padding:20px;border-radius:0;color:var(--ds-content-primary);pointer-events:none}
 #waiting-share[hidden]{display:none}
 #waiting-share .waiting-copy{position:relative;z-index:1;max-width:1080px;text-align:center;font-family:'Segoe UI',sans-serif}
@@ -54,7 +56,10 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <button type="button" id="meeting-split">Back to split</button>
 <div class="pages"><button type="button" id="meeting-prev">Previous</button><button type="button" id="meeting-next">Next</button></div>
 <span id="meeting-result" role="status" aria-live="polite"></span>
-</section><section id="waiting-share" class="glass-panel" role="status" aria-live="polite" hidden>
+</section>
+<button type="button" id="sidebar-left" class="sidebar-shortcut glass-panel" aria-label="Move preview list to the left" title="Move preview list to the left" hidden><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+<button type="button" id="sidebar-right" class="sidebar-shortcut glass-panel" aria-label="Move preview list to the right" title="Move preview list to the right" hidden><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+<section id="waiting-share" class="glass-panel" role="status" aria-live="polite" hidden>
 <!-- Launcher WaitingShare.vue artwork, exact source and hashes in resources/webcast/README.md. -->
 <svg class="waiting-rings" viewBox="0 0 516 532" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
 <circle cx="93.5" cy="109.5" r="422.5" fill="#429BFC" fill-opacity="0.1"/>
@@ -87,8 +92,10 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   const meetingMenu=document.getElementById('meeting-menu'),meetingToggle=document.getElementById('meeting-toggle');
   const meetingButton=id=>document.getElementById('meeting-'+id);
   meetingToggle.addEventListener('click',()=>{if(windowBar.classList.contains('visible')&&meeting?.supported)send({type:'meeting-menu',open:meetingMenu.hidden});});
-  function setting(field,value){
-    if(!meeting?.supported||meetingMenu.hidden||meetingPending)return;
+  function setting(field,value,shortcut=false){
+    if(!meeting?.supported||meetingPending)return;
+    if(shortcut){if(!meeting.enabled||!meeting.primaryTarget||!windowBar.classList.contains('visible')||meeting.sidebar===value)return;}
+    else if(meetingMenu.hidden)return;
     meetingPending='meeting-'+String(++request);meetingButton('result').textContent='Applying…';
     send({type:'meeting-setting',requestId:meetingPending,field,value,expectedSettingsRevision:meeting.settingsRevision});updateMeeting(meeting);
   }
@@ -104,10 +111,20 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   meetingButton('split').addEventListener('click',()=>meetingFocus('split'));
   meetingButton('prev').addEventListener('click',()=>meetingFocus('primary',meeting.page-1));
   meetingButton('next').addEventListener('click',()=>meetingFocus('primary',meeting.page+1));
+  for(const side of ['left','right'])document.getElementById('sidebar-'+side).addEventListener('click',e=>{
+    e.stopPropagation();if(!e.currentTarget.hidden)setting('presentationSidebar',side,true);
+  });
   function updateMeeting(value){
     meeting=value||null;const supported=!!meeting?.supported;
     meetingToggle.hidden=!supported;meetingMenu.hidden=!(supported&&meeting.menuOpen&&windowBar.classList.contains('visible'));
     for(const id of ['enabled','mode','side','follow','split','prev','next'])meetingButton(id).disabled=!!meetingPending;
+    for(const side of ['left','right']){
+      const button=document.getElementById('sidebar-'+side),shortcut=meeting?.sideShortcuts?.find(s=>s.side===side),r=shortcut?.bounds;
+      const visible=!!(supported&&meeting.enabled&&meeting.primaryTarget&&meeting.sidebar!==side&&windowBar.classList.contains('visible')&&r&&
+        ['x','y','width','height'].every(k=>Number.isFinite(r[k]))&&r.width>0&&r.height>0);
+      button.hidden=!shortcut;button.classList.toggle('visible',visible);button.inert=!visible;button.setAttribute('aria-hidden',String(!visible));button.disabled=!!meetingPending||!visible;
+      if(visible)Object.assign(button.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});
+    }
     if(!supported)return;
     meetingButton('enabled').textContent='Presentation: '+(meeting.enabled?'On':'Off');meetingButton('enabled').setAttribute('aria-pressed',String(!!meeting.enabled));
     meetingButton('mode').textContent='Entry: '+(meeting.mode==='automatic'?'Automatic':'Manual');

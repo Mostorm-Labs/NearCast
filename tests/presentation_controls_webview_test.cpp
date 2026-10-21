@@ -4,6 +4,7 @@
 #include "media/gstreamer/GStreamerRuntime.h"
 #define NOMINMAX
 #include <windows.h>
+#include <windowsx.h>
 #include <dwmapi.h>
 #include <objbase.h>
 #include <unknwn.h>
@@ -131,6 +132,20 @@ void pageBehavior(){
     check(commands[0].settingField=="presentationAudioFollow"&&commands[0].settingValue=="false"&&commands[0].expectedSettingsRevision=="9007199254740994","follow preference carries explicit false and exact uint64 settings revision");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
     wait([&]{return script(L"document.querySelector('#meeting-follow').disabled")==false;},"follow operation ack releases UI");
+    meetingFrame["meeting"]["menuOpen"]=false;
+    meetingFrame["meeting"]["sideShortcuts"]=nlohmann::json::array({{{"side","left"},{"bounds",{{"x",8},{"y",356},{"width",44},{"height",64}}}}});
+    view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#sidebar-left').classList.contains('visible')")==true;},"edge arrow is discoverable without opening the settings menu");
+    script(L"document.querySelector('#sidebar-left').click();document.querySelector('#sidebar-left').click()");
+    wait([&]{return commands.size()==1;},"edge arrow shares bounded pending settings operation");
+    check(commands[0].settingField=="presentationSidebar"&&commands[0].settingValue=="\"left\""&&commands[0].expectedSettingsRevision=="9007199254740994","edge arrow sets explicit side with exact settings CAS instead of role mutation");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    auto fadedMeeting=meetingFrame;fadedMeeting["window"]["visible"]=false;
+    view->PostWebMessageAsJson(wide(fadedMeeting.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#sidebar-left').inert")==true;},"faded edge arrow leaves pointer and keyboard interaction");
+    script(L"document.querySelector('#sidebar-left').click()");check(commands.empty(),"late hidden edge arrow cannot mutate side");
+    meetingFrame["meeting"]["menuOpen"]=true;view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#meeting-menu').hidden")==false;},"menu is restored after edge shortcut tests");
     script(L"document.querySelector('#meeting-split').click()");wait([&]{return commands.size()==1;},"menu split queues exact role request");
     check(commands[0].action==nearcast::presentation::PresentationControlAction::EndPrimary&&commands[0].expectedMeetingRevision==9007199254740993ULL,"menu uses explicit split and never JavaScript-number revision rounding");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
@@ -582,6 +597,28 @@ void meetingHost(){
     frame.primary=a.session;frame.meetingRevision=8;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
     check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::EndPrimary,"double main queues explicit split instead of fullscreen");
+    frame.settingsRevision="9007199254740994";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    const auto leftEdge=MAKELPARAM(12*GetDpiForWindow(parent)/96,client.bottom/3);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,leftEdge);SendMessageW(surface,WM_LBUTTONDBLCLK,0,leftEdge);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].settingField=="presentationSidebar"&&commands[0].settingValue=="\"left\""&&commands[0].expectedSettingsRevision=="9007199254740994","double left edge sets left rail through the settings service instead of exiting primary");
+    frame.meeting.sidebar=nearcast::presentation::MeetingSidebar::Left;frame.settingsRevision="9007199254740995";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,leftEdge);SendMessageW(surface,WM_LBUTTONDBLCLK,0,leftEdge);
+    check(host.TakeCommands().empty(),"repeated current-side edge gesture is idempotent and cannot end primary");
+    const auto rightEdge=MAKELPARAM(client.right-12*GetDpiForWindow(parent)/96,client.bottom/3);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,rightEdge);
+    frame.settingsRevision="9007199254740996";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDBLCLK,0,rightEdge);
+    check(host.TakeCommands().empty(),"settings change between edge taps cancels the stale gesture");
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);check(host.TakeCommands().empty(),"source body tap breaks the previous edge candidate");
+    SendMessageW(surface,WM_LBUTTONDOWN,0,rightEdge);SendMessageW(surface,WM_LBUTTONDBLCLK,0,rightEdge);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].settingField=="presentationSidebar"&&commands[0].settingValue=="\"right\"","double right edge sets right rail without changing focus");
+    auto letterboxed=frame;letterboxed.canvasWidth=640;letterboxed.meeting.sidebar=nearcast::presentation::MeetingSidebar::Right;
+    letterboxed.regions[0].geometry.width=320;letterboxed.regions[1].geometry.x=320;letterboxed.regions[1].geometry.width=320;
+    host.Update(letterboxed);SendMessageW(parent,WM_TIMER,1,0);
+    HRGN sourceRegion=CreateRectRgn(0,0,0,0);GetWindowRgn(surface,sourceRegion);
+    check(PtInRegion(sourceRegion,GET_X_LPARAM(leftEdge),GET_Y_LPARAM(leftEdge))&&!PtInRegion(sourceRegion,1,1),"real native input region includes outer letterbox edge and excludes caption");DeleteObject(sourceRegion);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,leftEdge);SendMessageW(surface,WM_LBUTTONDBLCLK,0,leftEdge);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].settingValue=="\"left\"","outer letterbox double tap sets side even beyond the projected source canvas");
     frame.primary.reset();frame.meetingRevision=9;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);
     frame.regions[0].geometry.width=480;frame.regions[1].geometry.x=480;frame.regions[1].geometry.width=800;

@@ -12,6 +12,8 @@ The primary uses 84% of logical width; the left/right rail uses 16%. Content kee
 
 The top-left Presentation button opens enabled, entry, side, Follow main audio, Back to split and page controls. This menu shares the fading top strip. Native source mouse/touch taps target the current projected geometry; double taps carry full identity and meeting revision. A single product service handles UI and remote mutations. Disabled Presentation does not keep an active native source hit region; shutdown seals it before media teardown.
 
+While primary sharing has at least two sources, revealing controls also shows a chevron at the opposite window edge. Clicking it explicitly moves the preview list to that side through the same persisted P1 `presentationSidebar` setting used by the menu. Double-clicking/tapping the narrow left or right content edge is an equivalent shortcut; repeating the current side is a no-op. The hit zones include outer canvas letterboxing, exclude the title strip, and do not interpret the whole main half as navigation. A changed settings/meeting revision or edge geometry cancels a pending edge double tap. The chevron fades and becomes inert with the title controls; source-body double-click still selects primary or returns to split.
+
 Changing a projected rectangle between clicks cancels the pending double-click. If a body click reveals a mute/stop button directly under its point, that button stays unarmed for the native double-click interval, so the second click cannot accidentally stop a source. Invalid focus/page combinations reject before either change commits.
 
 ## Audio

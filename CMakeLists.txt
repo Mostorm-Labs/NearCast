@@ -832,6 +832,14 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         "NEARCAST_AIRPLAY_DNSSD_DLL=L\"${NEARCAST_DNSSD_RUNTIME_DLL}\""
     )
     target_link_libraries(nearcast PRIVATE nearcast_uxplay_runtime)
+    # OpenSSL's DLL CRT bridge must live in the final executable. Keeping it
+    # only in probes/tests hides failures when the App loads a persisted key.
+    if(TARGET OpenSSL::applink)
+        target_link_libraries(nearcast PRIVATE OpenSSL::applink)
+        add_executable(NearCastOpenSslApplinkTest tests/nearcast_openssl_applink_test.cpp)
+        add_test(NAME NearCastOpenSslApplinkTest
+            COMMAND NearCastOpenSslApplinkTest $<TARGET_FILE:nearcast>)
+    endif()
     if(MSVC)
         target_link_libraries(nearcast PRIVATE delayimp)
         target_link_options(nearcast PRIVATE

@@ -3,6 +3,8 @@
 #include <string_view>
 
 namespace nearcast::presentation {
+enum class MeetingView { Split, Sidebar, Focus };
+inline const char* MeetingViewName(MeetingView view) { return view==MeetingView::Focus?"focus":view==MeetingView::Sidebar?"sidebar":"split"; }
 enum class MeetingMode { Manual, Automatic };
 enum class MeetingSidebar { Left, Right };
 struct MeetingSettings {
@@ -10,11 +12,19 @@ struct MeetingSettings {
     MeetingMode mode=MeetingMode::Manual;
     MeetingSidebar sidebar=MeetingSidebar::Right;
     bool audioFollow=true;
+    bool focusOnDoubleClick=true;
+    bool splitOnDoubleClick=false;
 };
 inline bool operator==(const MeetingSettings& a,const MeetingSettings& b){
-    return a.enabled==b.enabled&&a.mode==b.mode&&a.sidebar==b.sidebar&&a.audioFollow==b.audioFollow;
+    return a.enabled==b.enabled&&a.mode==b.mode&&a.sidebar==b.sidebar&&a.audioFollow==b.audioFollow&&a.focusOnDoubleClick==b.focusOnDoubleClick&&a.splitOnDoubleClick==b.splitOnDoubleClick;
 }
-struct MeetingSlot { SlotId slotId=0;std::uint64_t bindingGeneration=0;SessionKey session; };
+struct MeetingSlot {
+    SlotId slotId=0;
+    std::uint64_t bindingGeneration=0;
+    SessionKey session;
+    // Decoded display ratio (including pixel aspect ratio); unknown uses 16:9.
+    double displayAspectRatio=0.0;
+};
 // Pure product policy, serialized by the shared runtime owner. Reconcile consumes
 // committed admissions, never frames, connections or provider-local counters.
 class MeetingPresentationPolicy {
@@ -23,6 +33,8 @@ public:
     void Configure(const MeetingSettings&);
     void Reconcile(const std::vector<SessionKey>& presented,const std::vector<SessionKey>& admissions);
     bool Focus(const SessionKey&,bool primary,std::optional<std::uint32_t> page=std::nullopt);
+    bool SetFocusView(const SessionKey&);
+    MeetingView View() const { return primary_?(focusView_?MeetingView::Focus:MeetingView::Sidebar):MeetingView::Split; }
     bool SetPage(std::uint32_t page);
     std::optional<SessionKey> Primary()const{return primary_;}
     bool Suspended()const{return suspended_;}
@@ -36,7 +48,7 @@ private:
     MeetingSettings settings_;
     std::vector<SessionKey> order_,admissionOrder_;
     std::optional<SessionKey> primary_;
-    bool suspended_=false;
+    bool suspended_=false,focusView_=false;
     std::uint64_t revision_=0;
     std::uint32_t page_=0;
 };

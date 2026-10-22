@@ -8,6 +8,8 @@ export const settingDefinitions: SettingDefinition[] = [
   { key: "presentationEnabled", label: "Presentation", group: "Meeting", choices: [true, false] },
   { key: "presentationMode", label: "Presentation entry", group: "Meeting", choices: ["manual", "automatic"] },
   { key: "presentationSidebar", label: "Preview list", group: "Meeting", choices: ["left", "right"] },
+  { key: "presentationSplitOnDoubleClick", label: "Double-click includes Split", group: "Meeting", choices: [true, false] },
+  { key: "presentationFocusOnDoubleClick", label: "Double-click for Focus", group: "Meeting", choices: [true, false] },
   { key: "presentationAudioFollow", label: "Follow main audio", group: "Meeting", choices: [true, false] },
   { key: "capacity", label: "Source capacity", group: "Next startup", kind: "capacity", choices: [1, 2, 4, 9, 16], restart: true },
   { key: "enabledProtocols", label: "Enabled receivers", group: "Next startup", kind: "protocols", restart: true },

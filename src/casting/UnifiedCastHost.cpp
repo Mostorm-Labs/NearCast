@@ -183,9 +183,9 @@ struct UnifiedCastHost::Impl {
                 method="cast.setPresentationSettings";params.erase("target");
                 params["expectedSettingsRevision"]=command.expectedSettingsRevision;
                 params["patch"]={{command.settingField,Json::parse(command.settingValue)}};params["persist"]=static_cast<bool>(store);
-            }else if(command.action==presentation::PresentationControlAction::SetPrimary||command.action==presentation::PresentationControlAction::EndPrimary){
+            }else if(command.action==presentation::PresentationControlAction::SetPrimary||command.action==presentation::PresentationControlAction::EndPrimary||command.action==presentation::PresentationControlAction::SetFocusView){
                 method="cast.setPresentationFocus";params["expectedMeetingRevision"]=std::to_string(command.expectedMeetingRevision.value_or(0));
-                params["display"]=command.action==presentation::PresentationControlAction::SetPrimary?"primary":"split";
+                params["display"]=command.action==presentation::PresentationControlAction::SetPrimary?"primary":command.action==presentation::PresentationControlAction::SetFocusView?"focus":"split";
                 if(command.sidebarPage)params["sidebarPage"]=*command.sidebarPage;
             }else if(!stop)params["enabled"]=command.enabled;
             const auto accepted=control->Call(method,params);
@@ -200,9 +200,9 @@ struct UnifiedCastHost::Impl {
                 ui->Acknowledge(i->first,result.status.ok() && result.body.at("state")=="applied");i=uiOperations.erase(i);
             } else ++i;
         }
-        const auto state=runtime->CaptureControlSnapshot().presentation;
+        const auto snapshot=runtime->CaptureControlSnapshot();const auto& state=snapshot.presentation;
         ui::ControlsFrame frame;
-        frame.supportsMeeting=true;frame.meeting=state.meeting;frame.primary=state.primarySession;frame.meetingRevision=state.meetingRevision;
+        frame.supportsMeeting=true;frame.meeting=state.meeting;frame.meetingView=state.meetingView;frame.primary=state.primarySession;frame.meetingRevision=state.meetingRevision;
         frame.sidebarPage=state.sidebarPage;frame.sidebarPageCount=state.sidebarPageCount;frame.canPersist=static_cast<bool>(store);
         const auto settings=control->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"presentationSettings"})}});
         if(settings.status.ok())frame.settingsRevision=settings.body.at("presentationSettings").at("settingsRevision").get<std::string>();
@@ -213,6 +213,9 @@ struct UnifiedCastHost::Impl {
                 std::find(state.enabledAudioSessions.begin(),state.enabledAudioSessions.end(),*slot.occupant)!=state.enabledAudioSessions.end(),
                 std::find(state.audibleSessions.begin(),state.audibleSessions.end(),*slot.occupant)!=state.audibleSessions.end(),
                 state.meeting.enabled&&state.meeting.audioFollow&&state.primarySession&&state.audioMixMode==presentation::AudioMixMode::Exclusive&&state.primarySession!=slot.occupant});
+            const auto session=std::find_if(snapshot.sessions.begin(),snapshot.sessions.end(),[&](const auto& s){return s.session==*slot.occupant;});
+            if(session!=snapshot.sessions.end())frame.regions.back().protocol=session->semantic.binding.protocol;
+            frame.regions.back().admissionSequence=slot.admissionSequence;
         }
         if(Enabled("airplay")) {
             if(options.airplay.randomPassword) {
@@ -270,6 +273,8 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         output.meeting.mode=s.startup.at("presentationMode")=="automatic"?presentation::MeetingMode::Automatic:presentation::MeetingMode::Manual;
         output.meeting.sidebar=s.startup.at("presentationSidebar")=="left"?presentation::MeetingSidebar::Left:presentation::MeetingSidebar::Right;
         output.meeting.audioFollow=s.startup.at("presentationAudioFollow").get<bool>();
+        output.meeting.focusOnDoubleClick=s.startup.at("presentationFocusOnDoubleClick").get<bool>();
+        output.meeting.splitOnDoubleClick=s.startup.at("presentationSplitOnDoubleClick").get<bool>();
         if(s.ui)output.videoWindowHandle=s.ui->VideoWindowHandle();
         if(!s.runtime->Start(output))throw std::runtime_error("shared presentation start failed");
         s.observer.diagnostics=s.options.diagnostics;

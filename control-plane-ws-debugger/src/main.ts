@@ -121,6 +121,14 @@ export const requestTemplates: RequestTemplate[] = [
     description: "Exact current target and optimistic meeting revision. Does not reconnect sources.", params: { controlVersion: 1, display: "primary" } },
   { method: "cast.setPresentationFocus", title: "Return primary to split", group: "Presentation", icon: "appWindow",
     description: "Select the current primary. Automatic entry waits for the next new admission.", params: { controlVersion: 1, display: "split" } },
+  { method: "cast.setPresentationFocus", title: "Enter Focus view", group: "Presentation", icon: "appWindow",
+    description: "Requires advertised Focus support and the exact current primary. Keeps other sources admitted.", params: { controlVersion: 1, display: "focus" } },
+  { method: "cast.setPresentationFocus", title: "Show sidebar previews", group: "Presentation", icon: "appWindow",
+    description: "Select the current primary to restore Sidebar from Focus. Explicit view change, independent of gesture preferences.", params: { controlVersion: 1, display: "primary" } },
+  { method: "cast.setPresentationSettings", title: "Double-click enters Focus", group: "Presentation", icon: "appWindow",
+    description: "Independent remembered preference, default on. One field and explicit save.", params: { controlVersion: 1, persist: true, patch: { presentationFocusOnDoubleClick: true } } },
+  { method: "cast.setPresentationSettings", title: "Double-click includes Split", group: "Presentation", icon: "appWindow",
+    description: "Independent remembered preference, default off. Both on cycle Split to Sidebar to Focus to Split.", params: { controlVersion: 1, persist: true, patch: { presentationSplitOnDoubleClick: false } } },
   { method: "cast.setPresentationSettings", title: "Enable Presentation", group: "Presentation", icon: "appWindow",
     description: "Independent enable switch; one explicitly saved field.", params: { controlVersion: 1, persist: true, patch: { presentationEnabled: true } } },
   { method: "cast.setPresentationSettings", title: "Set Presentation entry", group: "Presentation", icon: "appWindow",
@@ -487,7 +495,7 @@ app.innerHTML = `
             <label class="field"><span>Setting field</span><select id="settingFieldSelect">
               <option>layoutMode</option><option>audioControlMode</option><option>audioMixMode</option>
               <option>capacity</option><option>enabledProtocols</option><option>profileHint</option>
-              <option>presentationEnabled</option><option>presentationMode</option><option>presentationSidebar</option><option>presentationAudioFollow</option>
+              <option>presentationEnabled</option><option>presentationMode</option><option>presentationSidebar</option><option>presentationAudioFollow</option><option>presentationFocusOnDoubleClick</option><option>presentationSplitOnDoubleClick</option>
             </select></label>
             <label class="field"><span>Setting value (JSON)</span><input id="settingValueInput" spellcheck="false" value='"auto-fit-content"' /></label>
             <label class="persist-field"><input id="persistSettingInput" type="checkbox" /> Persist this field</label>

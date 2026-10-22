@@ -81,7 +81,7 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
     options.defaults={{"layoutMode","auto-fit-content"},{"audioControlMode","manual"},{"audioMixMode","exclusive"},
         {"capacity",1},{"enabledProtocols",Json::array({"airplay","hid","webcast"})},{"profileHint","legacy"}};
     options.startup=options.defaults;
-    const Json meetingDefaults={{"presentationEnabled",true},{"presentationMode","manual"},{"presentationSidebar","right"},{"presentationAudioFollow",true}};
+    const Json meetingDefaults={{"presentationEnabled",true},{"presentationMode","manual"},{"presentationSidebar","right"},{"presentationAudioFollow",true},{"presentationFocusOnDoubleClick",true},{"presentationSplitOnDoubleClick",false}};
     for(const auto& pair:meetingDefaults.items())options.defaults[pair.key()]=pair.value();
     options.startup=options.defaults;
     options.startup["profileHint"]="unified"; // This service runs in an explicitly selected Unified composition.
@@ -95,7 +95,7 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
         {"capacityChoices",Json::array({1,2,4,9,16})},{"layoutModes",Json::array({"fixed-ratio","auto-fit-content"})}};
     options.audioCapability={{"controlModes",Json::array({"automatic","manual"})},
         {"mixModes",Json::array({"exclusive","mix"})},{"supportsPerSessionEnable",true},{"reportsEffectiveSet",true}};
-    for(const auto* field:{"presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow"}){
+    for(const auto* field:{"presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationSplitOnDoubleClick"}){
         options.settingsCapability["fields"].push_back(field);options.settingsCapability["liveFields"].push_back(field);
     }
     return options;
@@ -254,8 +254,8 @@ struct UnifiedControlService::Impl {
         applied["audioMixMode"]=projection.at("audioPolicy").at("mixMode");
         if(projection.at("presentation").contains("meeting")){
             const auto& m=projection.at("presentation").at("meeting");
-            for(const auto& pair:std::map<std::string,std::string>{{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"}})
-                applied[pair.first]=m.at(pair.second);
+            for(const auto& pair:std::map<std::string,std::string>{{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationSplitOnDoubleClick","splitOnDoubleClick"}})
+                applied[pair.first]=pair.second=="focusOnDoubleClick"?Json(m.value(pair.second,true)):pair.second=="splitOnDoubleClick"?Json(m.value(pair.second,false)):m.at(pair.second);
         }
         applied["capacity"]=projection.at("presentation").at("appliedCapacity");
         applied["enabledProtocols"]=activeStartup.at("enabledProtocols");
@@ -285,7 +285,7 @@ struct UnifiedControlService::Impl {
             {"presentationSettings",options.settingsCapability}};
         if(Has(options.settingsCapability.at("fields"),"presentationEnabled")){
             result["meetingPresentation"]={{"modes",Json::array({"manual","automatic"})},{"sidebars",Json::array({"left","right"})},
-                {"mainSharePermille",840},{"supportsAudioFollow",true},{"supportsPaging",true}};
+                {"mainSharePermille",840},{"supportsAudioFollow",true},{"supportsPaging",true},{"supportsFocusView",true}};
             result["methods"].push_back("cast.setPresentationFocus");
         }
         if(HasWebCastBackend()) {
@@ -332,7 +332,7 @@ struct UnifiedControlService::Impl {
         const auto& patch=command.at("patch");
         if(!patch.is_object() || patch.size()!=1)return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         const auto field=patch.begin().key();const auto& value=patch.begin().value();
-        static const std::set<std::string> keys={"layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow"};
+        static const std::set<std::string> keys={"layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationSplitOnDoubleClick"};
         if(!keys.count(field))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         if(!Has(options.settingsCapability.at("fields"),field))return Error(Status::not_supported(),"SETTINGS_FIELD_UNSUPPORTED");
         if(std::find(options.lockedFields.begin(),options.lockedFields.end(),field)!=options.lockedFields.end())return Error(Status::invalid_state(),"SETTINGS_LOCKED");

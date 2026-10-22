@@ -5,7 +5,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 $lock = Get-Content (Join-Path $repo 'resources/protocol/development-input.json') -Raw | ConvertFrom-Json
 $archive = Join-Path $repo $lock.archive
 if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $lock.archiveSha256) { throw 'Protocol archive hash mismatch' }
-if (!$DestinationRoot) { $DestinationRoot = Join-Path $repo 'build-inputs/axtp' }
+if (!$DestinationRoot) { $DestinationRoot = Join-Path $repo ('build-inputs/axtp-' + $lock.snapshotSha256.Substring(0,12)) }
 if (Test-Path $DestinationRoot) {
     # Never merge into a stale or externally edited input. Verification below is strict.
     if (!(Test-Path (Join-Path $DestinationRoot '.axtp-local-snapshot.json'))) { throw 'Protocol destination is occupied' }

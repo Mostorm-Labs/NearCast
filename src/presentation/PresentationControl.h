@@ -13,5 +13,5 @@ struct PresentationControlTarget {
 inline bool operator==(const PresentationControlTarget& a,const PresentationControlTarget& b) {
     return a.session==b.session&&a.slotId==b.slotId&&a.bindingGeneration==b.bindingGeneration&&a.lifecycleGeneration==b.lifecycleGeneration;
 }
-enum class PresentationControlAction { SetAudioEnabled, StopCasting, SetPrimary, EndPrimary };
+enum class PresentationControlAction { SetAudioEnabled, StopCasting, SetPrimary, EndPrimary, SetFocusView };
 }

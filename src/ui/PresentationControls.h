@@ -13,6 +13,8 @@ struct ControlsRegion {
     nearcast::presentation::SlotGeometry geometry;
     bool enabled=false, effective=false;
     bool audioLocked=false;
+    std::string protocol;
+    std::optional<std::uint64_t> admissionSequence;
 };
 // Private display payload. Never include these fields in ordinary diagnostics.
 struct PairingCodeEntry { std::string label,code,status; };
@@ -33,18 +35,31 @@ struct ControlsFrame {
     std::vector<PairingCodeEntry> airplayPasswords;
     nearcast::presentation::MeetingSettings meeting;
     std::optional<nearcast::presentation::SessionKey> primary;
+    nearcast::presentation::MeetingView meetingView=nearcast::presentation::MeetingView::Split;
     std::uint64_t meetingRevision=0;
     std::string settingsRevision="0";
     std::uint32_t sidebarPage=0,sidebarPageCount=1;
     bool supportsMeeting=false,canPersist=false;
 };
+std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame&,const nearcast::presentation::SessionKey&);
 std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&);
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
+ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice=false);
+// Observes committed admissions, independent of resize/layout/lifecycle recovery.
+class FocusAdmissionNotice {
+public:
+    void Update(const ControlsFrame&,std::uint64_t now);
+    std::string Text(std::uint64_t now) const;
+private:
+    bool initialized_=false,wasFocus_=false;
+    std::uint64_t lifecycle_=0,admissionFloor_=0,until_=0;
+    std::vector<std::string> protocols_;
+};
 ControlRect WebCastWaitingRect(bool hasMedia,std::size_t pairingCount,double width,double height,unsigned dpi);
 struct SidebarShortcut {
     nearcast::presentation::MeetingSidebar side;
-    ControlRect edge,button;
+    ControlRect edge;
 };
 std::vector<SidebarShortcut> PresentationSidebarShortcuts(const ControlsFrame&,double width,double height,unsigned dpi);
 enum class PresentationWindowAction { Minimize, ToggleMaximize, ToggleFullscreen, Hide, Drag };

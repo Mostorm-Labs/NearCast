@@ -16,9 +16,9 @@ try {
   const errors=[]; page.on('pageerror', error=>errors.push(error.message));
   const epoch='00000000-0000-4000-8000-000000000001';
   const target={session:{id:'fixture-airplay',generation:'18446744073709551614'},slotId:0,bindingGeneration:'9007199254740993',lifecycleGeneration:'12'};
-  const values={layoutMode:'auto-fit-content',audioControlMode:'manual',audioMixMode:'exclusive',capacity:2,enabledProtocols:['hid','airplay','webcast'],profileHint:'unified',presentationEnabled:true,presentationMode:'manual',presentationSidebar:'right',presentationAudioFollow:true};
-  const caps={runtimeInstanceId:epoch,supportedControlVersions:[1],methods:['cast.setPresentationSettings','cast.stopPresentation','cast.setSessionAudioEnabled','cast.setPresentationFocus','cast.getControlOperation'],events:[],audioPolicy:{supportsPerSessionEnable:true},presentationSettings:{fields:Object.keys(values),supportsPersistence:true},meetingPresentation:{}};
-  const snapshot={controlSync:{controlVersion:1,runtimeInstanceId:epoch,revision:'9007199254740993',eventSequence:'10'},receivers:[{receiverId:'airplay',protocol:'airplay',state:'ready'}],sessions:[{receiverId:'airplay',protocol:'airplay',session:target.session}],presentation:{lifecycleGeneration:'12',slots:[{occupied:true,slotId:0,bindingGeneration:target.bindingGeneration,target}],meeting:{revision:'23',primary:null,sidebarPageCount:1}},audioPolicy:{enabledSessions:[]},window:{},presentationSettings:{settingsRevision:'9007199254740993',settingsEventSequence:'20',lockedFields:[],configured:{...values},applied:{...values},activeStartup:{...values},persistedValues:{...values},pendingRestart:[],unsavedFields:[],unappliedFields:[],storageState:'ready',storeRevision:'5',appliedControlRevision:'9007199254740993'}};
+  const values={layoutMode:'auto-fit-content',audioControlMode:'manual',audioMixMode:'exclusive',capacity:2,enabledProtocols:['hid','airplay','webcast'],profileHint:'unified',presentationEnabled:true,presentationMode:'manual',presentationSidebar:'right',presentationAudioFollow:true,presentationFocusOnDoubleClick:true,presentationSplitOnDoubleClick:false};
+  const caps={runtimeInstanceId:epoch,supportedControlVersions:[1],methods:['cast.setPresentationSettings','cast.stopPresentation','cast.setSessionAudioEnabled','cast.setPresentationFocus','cast.getControlOperation'],events:["cast.presentationChanged","cast.presentationSettingsChanged","cast.audioPolicyChanged","cast.controlOperationChanged"],audioPolicy:{supportsPerSessionEnable:true},presentationSettings:{fields:Object.keys(values),supportsPersistence:true},meetingPresentation:{supportsFocusView:true}};
+  const snapshot={controlSync:{controlVersion:1,runtimeInstanceId:epoch,revision:'9007199254740993',eventSequence:'10'},receivers:[{receiverId:'airplay',protocol:'airplay',state:'ready'}],sessions:[{receiverId:'airplay',protocol:'airplay',session:target.session}],presentation:{lifecycleGeneration:'12',slots:[{occupied:true,slotId:0,bindingGeneration:target.bindingGeneration,target}],meeting:{revision:'23',enabled:true,mode:'manual',sidebar:'right',audioFollow:true,focusOnDoubleClick:true,splitOnDoubleClick:false,view:'split',primary:null,sidebarPage:0,sidebarPageCount:2}},audioPolicy:{enabledSessions:[]},window:{},presentationSettings:{settingsRevision:'9007199254740993',settingsEventSequence:'20',lockedFields:[],configured:{...values},applied:{...values},activeStartup:{...values},persistedValues:{...values},pendingRestart:[],unsavedFields:[],unappliedFields:[],storageState:'ready',storeRevision:'5',appliedControlRevision:'9007199254740993'}};
   const writes=[];let operation;let hold=false;let peer;
   await page.routeWebSocket('ws://127.0.0.1:18720/', socket=>{
     peer=socket;
@@ -40,6 +40,15 @@ try {
           snapshot.presentationSettings.pendingRestart=['capacity'];
           if(params.persist)Object.assign(snapshot.presentationSettings.persistedValues,params.patch);
         }
+        if(method==='cast.setPresentationFocus'){
+          snapshot.presentation.meeting.primary=params.display==='split'?null:target.session;
+          snapshot.presentation.meeting.view=params.display==='primary'?'sidebar':params.display;
+          if(params.sidebarPage!==undefined)snapshot.presentation.meeting.sidebarPage=params.sidebarPage;
+          snapshot.presentation.meeting.revision=String(BigInt(snapshot.presentation.meeting.revision)+1n);
+          snapshot.controlSync.eventSequence=String(BigInt(snapshot.controlSync.eventSequence)+1n);
+          snapshot.controlSync.revision=String(BigInt(snapshot.controlSync.revision)+1n);
+          socket.send(JSON.stringify({op:6,d:{event:'cast.presentationChanged',data:{context:{controlVersion:1,runtimeInstanceId:epoch,eventSequence:snapshot.controlSync.eventSequence,revision:snapshot.controlSync.revision,partIndex:0,partCount:1,batchId:snapshot.controlSync.eventSequence},presentation:snapshot.presentation}}}));
+        }
         result=operation;
       }
       socket.send(JSON.stringify({op:8,sid:'fixture-session',d:{id,status:{ok:true},result}}));
@@ -50,7 +59,7 @@ try {
   assert.equal(await page.locator('[data-apply]:enabled').count(),0);
   await page.locator('#endpointInput').fill('ws://127.0.0.1:18720/');
   await page.locator('#connectButton').click();
-  await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===10);
+  await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===12);
   assert.equal(await page.locator('.source-card').count(),1);
   assert.equal(writes.length,0);
   await page.locator('[data-group="Next startup"]').click();
@@ -68,23 +77,44 @@ try {
   assert.deepEqual(writes[1].params.target,target,'target fences retain decimal uint64 strings');
   await page.locator('[data-source-action="stop"]').click();assert.equal(writes.length,2,'stop requires confirmation');
   await page.locator('[data-cancel-stop]').click();assert.equal(writes.length,2);
+  assert.match(await page.locator('.presentation-state').innerText(),/View: split/);
+  await page.locator('[data-source-action="focus"]').click();
+  await page.waitForFunction(()=>document.querySelector('.presentation-state').textContent.includes('View: sidebar')&&!document.querySelector('[data-presentation-view="focus"]').disabled);
+  assert.deepEqual(writes[2].params.target,target);assert.equal(writes[2].params.expectedMeetingRevision,'23');
+  await page.locator('[data-presentation-view="focus"]').click();
+  await page.waitForFunction(()=>document.querySelector('.presentation-state').textContent.includes('View: focus')&&!document.querySelector('[data-presentation-view="primary"]').disabled);
+  assert.equal(writes[3].params.display,'focus');
+  await page.locator('[data-presentation-view="primary"]').click();
+  await page.waitForFunction(()=>document.querySelector('.presentation-state').textContent.includes('View: sidebar')&&!document.querySelector('[data-presentation-page="1"]').disabled);
+  await page.locator('[data-presentation-page="1"]').click();
+  await page.waitForFunction(()=>document.querySelector('.presentation-state').textContent.includes('Page: 2/2')&&!document.querySelector('[data-presentation-view="split"]').disabled);
+  assert.equal(writes[5].params.sidebarPage,1);
+  await page.locator('[data-presentation-view="split"]').click();
+  await page.waitForFunction(()=>document.querySelector('.presentation-state').textContent.includes('View: split'));
+  assert.equal(writes.length,7);assert.equal(writes[6].params.display,'split');
+  await page.locator('.presentation-events summary').click();
+  assert.equal(await page.locator('.presentation-event-list li').count(),5);
+  assert.match(await page.locator('.presentation-event-list').innerText(),/cast.presentationChanged/);
   snapshot.presentationSettings.lockedFields=['capacity'];
   await page.locator('[data-refresh]').click();
   await page.waitForFunction(()=>document.querySelector('[data-apply="capacity"]').disabled);
   assert.match(await page.locator('[data-field="capacity"] .setting-flags').innerText(),/Locked/);
   // A partial feature commit invalidates the whole UI until a complete snapshot arrives.
   hold=true;
-  peer.send(JSON.stringify({op:6,d:{event:'cast.sessionsChanged',data:{context:{controlVersion:1,runtimeInstanceId:epoch,eventSequence:'11',revision:'9007199254740994',partIndex:0,partCount:2,batchId:'11'},sessions:[]}}}));
+  const nextSequence=String(BigInt(snapshot.controlSync.eventSequence)+1n);
+  peer.send(JSON.stringify({op:6,d:{event:'cast.sessionsChanged',data:{context:{controlVersion:1,runtimeInstanceId:epoch,eventSequence:nextSequence,revision:snapshot.controlSync.revision,partIndex:0,partCount:2,batchId:'11'},sessions:[]}}}));
   await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===0);
-  assert.equal(writes.length,2);
+  assert.equal(writes.length,7);
+  assert.match(await page.locator('.presentation-state').innerText(),/Synchronizing/);
+  assert.match(await page.locator('.presentation-event-list').innerText(),/Waiting for complete state/);
   assert.equal(await page.locator('.advanced-workspace').getAttribute('open'),null,'raw inspector is collapsed');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'no horizontal overflow');
-  hold=false;snapshot.controlSync.eventSequence='12';snapshot.controlSync.revision='9007199254740994';snapshot.presentationSettings.appliedControlRevision='9007199254740994';
+  hold=false;snapshot.controlSync.eventSequence=String(BigInt(nextSequence)+1n);snapshot.presentationSettings.appliedControlRevision=snapshot.controlSync.revision;
   await page.locator('[data-refresh]').click();
-  await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===9);
+  await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===11);
   const out=process.env.NEARCAST_UI_ARTIFACTS;
   if(out){await mkdir(out,{recursive:true});await page.screenshot({path:path.join(out,'control-console.png'),fullPage:true});}
   await page.locator('#disconnectButton').click();
-  assert.equal(writes.length,2);assert.deepEqual(errors,[]);
-  console.log('PASS: actual console DOM/AXTP connect, 10 fields, explicit one-field save, exact fencing, confirmation, locks and commit barrier; no write replay.');
+  assert.equal(writes.length,7);assert.deepEqual(errors,[]);
+  console.log('PASS: actual console DOM/AXTP connect, 12 fields, Presentation views/paging/events, explicit one-field save, exact fencing, confirmation, locks and commit barrier; no write replay.');
 } finally {await browser?.close();await server.close();}

@@ -2,9 +2,9 @@
   "sourceMode": "local-development-snapshot",
   "repository": "https://github.com/Mostorm-Labs/axtp",
   "baselineCommit": "fb50e5936604d54a35370173b07e57b2bc6a3df3",
-  "snapshotSha256": "75d935beac274a4e161e798d491741410b561d16165a02d34107f8b33e97dda8",
-  "version": "0.18.0-dev.75d935beac27",
+  "snapshotSha256": "20bdd3c35ce73190da15b22fc24a4e3f2effcc6600883eeb9cb09e6d43fcd1db",
+  "version": "0.18.0-dev.20bdd3c35ce7",
   "published": false,
-  "archive": "resources/protocol/axtp-75d935beac27.zip",
-  "archiveSha256": "483b0e61f104a2cc32e0433e0b583b01743dcfe8aef00b09cdeec431c983255a"
+  "archive": "resources/protocol/axtp-20bdd3c35ce7.zip",
+  "archiveSha256": "7489e1ecbd8195312d748ef19555f630f4057084576acd202d25d8653f03f3b0"
 }

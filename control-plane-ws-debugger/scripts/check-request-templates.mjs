@@ -58,9 +58,9 @@ for (const method of ["cast.getControlCapabilities", "cast.stopPresentation", "c
   assert.ok(requestTemplates.some((item) => item.method === method), `Missing Unified method: ${method}`);
 }
 const settings = requestTemplates.filter((item) => item.method === "cast.setPresentationSettings");
-assert.equal(settings.length, 10);
+assert.equal(settings.length, 12);
 assert.deepEqual(settings.flatMap((item) => Object.keys(item.params.patch)).sort(),
-  ["layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow"].sort());
+  ["layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationSplitOnDoubleClick"].sort());
 for (const item of settings) { assert.equal(Object.keys(item.params.patch).length, 1); assert.equal(item.params.persist, item.group === "Presentation"); }
 assert.match(source, /return methodName\.startsWith\("get"\)/, "Selecting a mutation template must not send a write");
 

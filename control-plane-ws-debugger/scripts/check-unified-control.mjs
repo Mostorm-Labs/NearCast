@@ -117,3 +117,30 @@ assert.equal(tinyBackend.stale,true);assert.equal(tinyBackend.acceptSnapshot(bac
 backend.acceptCapabilities({...backendCaps,runtimeInstanceId:nextEpoch});assert.equal(backend.snapshot,undefined);
 assert.throws(()=>backend.acceptSnapshot(future),/epoch/);backend.beginConnection();assert.equal(backend.supported,false);
 console.log("WebCast backend independent mirror, snapshot race, gaps, bounds, epochs and compatibility passed");
+
+const focusState = new UnifiedDebugState(id);
+const focusCaps = {...caps,methods:[...caps.methods,"cast.setPresentationFocus"],meetingPresentation:{supportsFocusView:true}};
+const focusSnapshot = structuredClone(snapshot);
+focusSnapshot.presentation.meeting={primary:target.session,revision:"9007199254740995",view:"focus",sidebarPageCount:1};
+focusState.acceptCapabilities(focusCaps);assert.equal(focusState.acceptSnapshot(focusSnapshot),true);
+const focusChoice=focusState.targets()[0];
+assert.equal(focusState.prepare("cast.setPresentationFocus",{display:"focus"},focusChoice.key).expectedMeetingRevision,"9007199254740995");
+assert.equal(focusState.prepare("cast.setPresentationFocus",{display:"primary"},focusChoice.key).display,"primary");
+focusState.acceptCapabilities({...focusCaps,meetingPresentation:{}});focusState.acceptSnapshot(focusSnapshot);
+assert.throws(()=>focusState.prepare("cast.setPresentationFocus",{display:"focus"},focusChoice.key),/unavailable/);
+console.log("Focus/Sidebar explicit views preserve exact revision and require advertised capability");
+
+const eventMirror = new UnifiedDebugState(id);
+eventMirror.acceptCapabilities(caps);eventMirror.acceptSnapshot(snapshot);
+for(let sequence=11;sequence<51;sequence++)eventMirror.observeEvent("cast.presentationChanged",{context:{controlVersion:1,runtimeInstanceId:epoch,eventSequence:String(sequence),revision:"9007199254740994"},presentation:{meeting:{view:"focus"}}});
+assert.equal(eventMirror.presentationEvents.length,32,"Presentation history is bounded");
+assert.equal(eventMirror.presentationEvents.at(-1).sequence,"50");
+assert.equal(eventMirror.presentationEvents.at(-1).revision,"9007199254740994","revision remains exact decimal text");
+assert.equal(eventMirror.stale,true);
+assert.equal(eventMirror.snapshot.presentation.meeting,undefined,"observed event payload is never installed as a partial snapshot");
+eventMirror.observeEvent("cast.presentationChanged",{context:{controlVersion:1,runtimeInstanceId:epoch,eventSequence:"50",revision:"9007199254740994"}});
+assert.equal(eventMirror.presentationEvents.length,32,"duplicate event does not add history");
+eventMirror.observeEvent("cast.presentationSettingsChanged",{settingsContext:{controlVersion:1,runtimeInstanceId:epoch,settingsEventSequence:"21",settingsRevision:"9007199254740995"}});
+assert.equal(eventMirror.presentationEvents.at(-1).stream,"settings","settings cursor is independent");
+eventMirror.beginConnection();assert.equal(eventMirror.presentationEvents.length,0,"reconnect resets connection-scoped history");
+console.log("Presentation control event observations: bounded history, exact dual cursors, duplicate filtering and complete-snapshot barrier passed.");

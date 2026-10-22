@@ -53,7 +53,7 @@ try {
   receiver.stderr.on('data',chunk=>{stderr=(stderr+chunk.toString()).slice(-65536);});
   receiver.on('error',e=>{throw e;});
   let ready=false;
-  for(let attempt=0;attempt<100;++attempt){
+  for(let attempt=0;attempt<300;++attempt){
     if(receiver.exitCode!==null)throw new Error(`Isolated receiver exited: ${receiver.exitCode}`);
     ready=await new Promise(ok=>{const s=net.connect(port,'127.0.0.1');s.once('connect',()=>{s.destroy();ok(true);});s.once('error',()=>ok(false));});
     if(ready)break;await new Promise(ok=>setTimeout(ok,150));
@@ -63,7 +63,7 @@ try {
   page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(15000);
   await page.goto('http://127.0.0.1:4180');
   await page.locator('#endpointInput').fill(`ws://127.0.0.1:${port}/`);await page.locator('#connectButton').click();
-  await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===10);
+  await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===12);
   assert.equal(await page.locator('.source-card').count(),0);
   await page.locator('[data-console-persist]').check();
   await page.locator('[data-group="Meeting"]').click();
@@ -76,7 +76,7 @@ try {
   assert.match(await page.locator('[data-field="capacity"] .setting-flags').innerText(),/Restart pending/);
   const saved=JSON.parse(await readFile(store,'utf8'));assert.ok(JSON.stringify(saved).includes('presentationAudioFollow'));
   await page.locator('#disconnectButton').click();await page.locator('#connectButton').click();
-  await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===10);
+  await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===12);
   assert.match(await page.locator('[data-field="capacity"] .setting-values').innerText(),/Configured: 2.*Applied: 4.*Saved: 2.*Startup: 4/);
   assert.equal(receiver.exitCode,null,'no automatic receiver restart');
   const out=process.env.NEARCAST_UI_ARTIFACTS;

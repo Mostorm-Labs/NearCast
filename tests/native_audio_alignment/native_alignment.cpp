@@ -6,6 +6,9 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <cmath>
+#include <cstring>
+#include <string>
 #define NOMINMAX
 #include <windows.h>
 
@@ -67,6 +70,15 @@ static GstBuffer* pcm(GstClockTime pts)
     auto* buffer = gst_buffer_new_allocate(nullptr, 480 * 2 * sizeof(float), nullptr);
     GST_BUFFER_PTS(buffer) = pts;
     GST_BUFFER_DURATION(buffer) = 10 * GST_MSECOND;
+    GstMapInfo mapped{};
+    if (gst_buffer_map(buffer, &mapped, GST_MAP_WRITE)) {
+        for (unsigned i = 0; i < 480; ++i) {
+            const float value = static_cast<float>(0.2 * std::sin(2 * 3.14159265358979323846 * 1000 * i / 48000));
+            std::memcpy(mapped.data + i * 8, &value, 4);
+            std::memcpy(mapped.data + i * 8 + 4, &value, 4);
+        }
+        gst_buffer_unmap(buffer, &mapped);
+    }
     return buffer;
 }
 int main(int argc, char** argv)
@@ -98,6 +110,37 @@ int main(int argc, char** argv)
     // Identity calibration is deterministic; no scheduler, observer, or CPU load needed.
     gst_clock_set_calibration(sink->provided_clock, 0, 0, 1, 1);
     auto* ring = reinterpret_cast<TestRing*>(sink->ringbuffer);
+    if (argc > 1 && std::string(argv[1]) == "--clock-fidelity") {
+        // Public calibration only; continuous PTS and the real native render
+        // code. The virtual device records the requested sample count, not a
+        // microphone waveform or an assertion about the operator's sound.
+        bool changed = false;
+        for (const gint offsetMs : {0, 1, -1, 5, -5, 20}) {
+            sink->next_sample = GST_CLOCK_TIME_NONE;
+            gst_clock_set_calibration(sink->provided_clock, 0, 0, 1, 1);
+            buffer = pcm(GST_SECOND);
+            require(GST_BASE_SINK_GET_CLASS(base)->render(base, buffer) == GST_FLOW_OK, "calibration baseline renders");
+            gst_buffer_unref(buffer);
+            require(ring->output == 480, "identity calibration retains 480 frames");
+            gst_clock_set_calibration(sink->provided_clock, GST_SECOND,
+                GST_SECOND + static_cast<gint64>(offsetMs) * GST_MSECOND, 1, 1);
+            buffer = pcm(GST_SECOND + 10 * GST_MSECOND);
+            const auto before = ring->commits;
+            const auto flow = GST_BASE_SINK_GET_CLASS(base)->render(base, buffer);
+            gst_buffer_unref(buffer);
+            require(flow == GST_FLOW_OK && ring->commits == before + 1 && ring->input == 480 && ring->output > 0,
+                "patched native forward render always submits positive sample counts");
+            std::cout << "clockOffsetStepMs=" << offsetMs << " continuousInputFrames=" << ring->input
+                << " requestedDeviceFrames=" << ring->output
+                << " impliedToneHz=" << 1000.0 * ring->input / ring->output << std::endl;
+            if (offsetMs == 0) require(ring->output == 480, "zero calibration change preserves cadence");
+            else if (offsetMs == 1 || offsetMs == -1) changed |= ring->output != 480;
+        }
+        require(changed, "oracle observes rate correction with continuous source and no mixer");
+        gst_element_set_state(element, GST_STATE_NULL);gst_object_unref(element);
+        std::cout << "Native clock-step mechanism verified; physical occurrence and audible fidelity not established\n";
+        return 0;
+    }
     bool allSafe = true;
     for (const gint correction : {0, 1, 240, 479, 481, 960, 1872, -240, -480, 480}) {
         constexpr guint64 start = 48000;

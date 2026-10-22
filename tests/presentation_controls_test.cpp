@@ -23,6 +23,9 @@ int main() {
         check(highDpi.x==232&&highDpi.y==12&&highDpi.width==2096&&highDpi.height==88,"code strip preserves physical DPI scaling");
         check(WindowToolbarRect(2560,1440,192).height==112&&PairingStripHeightDip==56,"title strip and password popup share one 56 DIP height");
         check(WindowToolbarRect(0,1440,192).height==0,"minimized geometry remains empty");
+        const auto toast=PresentationViewToastRect(1280,720,96),toastDpi=PresentationViewToastRect(2560,1440,192);
+        check(toast.x==520&&toast.y==640&&toast.width==240&&toast.height==52,"compact view toast is centered above the bottom inset");
+        check(toastDpi.x==toast.x*2&&toastDpi.y==toast.y*2&&toastDpi.width==480&&toastDpi.height==104,"toast clipping follows physical DPI");
         const auto guide=WebCastWaitingRect(false,2,1280,720,96);
         check(guide.x==16&&guide.y==68&&guide.width==1248&&guide.height==636,"idle WebCast guide reserves only the shared top row");
         const auto compact=WebCastWaitingRect(true,2,1280,720,96);
@@ -70,11 +73,53 @@ int main() {
         check(!model.ControlAllowed(stale,14500)&&!model.ControlAllowed(a,17001),"stale bindings and faded controls cannot submit actions");
         frame.supportsMeeting=true;frame.primary=a.session;
         auto shortcuts=PresentationSidebarShortcuts(frame,1280,720,96);
-        check(shortcuts.size()==2&&shortcuts[0].button.x==8&&shortcuts[0].button.width==44&&shortcuts[0].edge.y==56&&shortcuts[1].edge.x==1228,"edge shortcuts include window letterbox space and exclude the caption");
+        check(shortcuts.size()==2&&shortcuts[0].edge.y==56&&shortcuts[1].edge.x==1228,"edge shortcuts include window letterbox space and exclude the caption");
         const auto scaledShortcuts=PresentationSidebarShortcuts(frame,2560,1440,192);
-        check(scaledShortcuts.size()==2&&scaledShortcuts[0].button.x==16&&scaledShortcuts[0].edge.y==112&&scaledShortcuts[1].edge.x==2456,"edge shortcut hit zones and buttons follow physical DPI");
+        check(scaledShortcuts.size()==2&&scaledShortcuts[0].edge.y==112&&scaledShortcuts[1].edge.x==2456,"edge gesture hit zones follow physical DPI");
         frame.primary.reset();check(PresentationSidebarShortcuts(frame,1280,720,96).empty(),"base split does not intercept source gestures as side navigation");
         frame.primary=a.session;frame.meeting.enabled=false;check(PresentationSidebarShortcuts(frame,1280,720,96).empty(),"disabled presentation exposes no sidebar shortcuts");
+        ControlsFrame noticeFrame;noticeFrame.supportsMeeting=true;noticeFrame.primary=a.session;noticeFrame.meetingView=MeetingView::Focus;
+        noticeFrame.regions={{a,{0,0,0,1280,720},false,false,false,"airplay",10}};
+        FocusAdmissionNotice notice;notice.Update(noticeFrame,100);
+        check(notice.Text(100).empty(),"initial Focus snapshot does not invent a join");
+        noticeFrame.regions.push_back({b,{1,0,0,1280,720,false},false,false,false,"webcast",11});notice.Update(noticeFrame,200);
+        check(notice.Text(200)=="WebCast joined. Double-click to show all.","hidden committed WebCast admission receives the approved wording");
+        notice.Update(noticeFrame,5100);check(!notice.Text(5199).empty()&&notice.Text(5200).empty(),"polls cannot extend the five-second notice");
+        noticeFrame.regions[1].admissionSequence=12;noticeFrame.regions[1].protocol="hid";notice.Update(noticeFrame,5300);
+        noticeFrame.regions.push_back({{{"C",1},2,14,7},{2,0,0,1280,720,false},false,false,false,"airplay",13});notice.Update(noticeFrame,5400);
+        check(notice.Text(5400)=="NearCast / AirPlay joined. Double-click to show all.","rapid admissions coalesce by protocol without unbounded names or identities");
+        noticeFrame.regions[1].geometry.visible=true;noticeFrame.regions[1].admissionSequence=14;notice.Update(noticeFrame,5500);
+        check(notice.Text(5500)=="NearCast / AirPlay joined. Double-click to show all.","visible automatic primary does not produce a hidden-source notice");
+        noticeFrame.meetingView=MeetingView::Sidebar;notice.Update(noticeFrame,5600);check(notice.Text(5600).empty(),"leaving Focus dismisses notice immediately");
+        noticeFrame.meetingView=MeetingView::Focus;notice.Update(noticeFrame,5700);check(notice.Text(5700).empty(),"entering Focus does not announce existing previews");
+        for(auto& r:noticeFrame.regions)++r.target.lifecycleGeneration;
+        noticeFrame.regions[1].admissionSequence=1;notice.Update(noticeFrame,5800);check(notice.Text(5800).empty(),"lifecycle replacement establishes a new baseline instead of reporting recovery as admission");
+        noticeFrame.regions[1].admissionSequence=15;noticeFrame.regions[1].protocol="untrusted label";noticeFrame.regions[1].geometry.visible=false;
+        notice.Update(noticeFrame,5900);check(notice.Text(5900).empty(),"only canonical protocol labels enter a notice");
+        const auto noticeRect=PresentationViewToastRect(1280,720,96,true),noticeDpi=PresentationViewToastRect(2560,1440,192,true);
+        check(noticeRect.width==520&&noticeRect.height==64&&noticeDpi.width==1040&&noticeDpi.x==noticeRect.x*2,"admission notice uses one compact DPI-projected rectangle");
+        ControlsFrame compactCards;compactCards.canvasWidth=1280;compactCards.canvasHeight=720;
+        compactCards.regions={{a,{0,1075.2,160,204.8,115.2},false,false},{b,{1,1075.2,291.2,204.8,115.2},false,false}};
+        for(const auto dpi:{96U,144U,192U,288U}){
+            model.Update(compactCards,1280,720,dpi,0);const auto previews=model.Rows(0);
+            for(const auto& preview:previews){const auto& r=preview.toolbar;const auto& area=preview.area;
+                check(r.x>=area.x&&r.y>=area.y&&r.x+r.width<=area.x+area.width&&r.y+r.height<=area.y+area.height,"compact source controls remain inside their own card");
+                if(dpi>=144)check(r.width>r.height,"short preview controls use a horizontal row instead of shrinking two stacked buttons");
+            }
+        }
+        ControlsFrame cycle;
+        check(cycle.meeting.focusOnDoubleClick&&!cycle.meeting.splitOnDoubleClick,"default is Focus on and Split cycle off");
+        for(bool focus:{false,true})for(bool split:{false,true}){
+            cycle.meeting.focusOnDoubleClick=focus;cycle.meeting.splitOnDoubleClick=split;
+            cycle.primary.reset();cycle.meetingView=MeetingView::Split;
+            check(PresentationDoubleClickAction(cycle,a.session)==PresentationControlAction::SetPrimary,"every setting combination enters Sidebar from Split");
+            cycle.primary=a.session;cycle.meetingView=MeetingView::Sidebar;
+            const auto action=PresentationDoubleClickAction(cycle,a.session);
+            check(focus?action==PresentationControlAction::SetFocusView:split?action==PresentationControlAction::EndPrimary:!action,"Sidebar next action follows both independent preferences");
+            check(PresentationDoubleClickAction(cycle,b.session)==PresentationControlAction::SetPrimary,"preview always selects main without collapsing to Split");
+            cycle.meetingView=MeetingView::Focus;
+            check(PresentationDoubleClickAction(cycle,a.session)==(split?PresentationControlAction::EndPrimary:PresentationControlAction::SetPrimary),"Focus returns to Split only when included in cycle");
+        }
         std::cout<<"Presentation controls geometry, reveal, expiry and bridge tests passed\n";
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; }
 }

@@ -21,6 +21,7 @@ void MeetingPresentationPolicy::Configure(const MeetingSettings& s){
         suspended_=false;if(!admissionOrder_.empty())Select(admissionOrder_.back());
     }else if(!old.enabled){primary_.reset();suspended_=false;}
     else if(old.mode!=s.mode)suspended_=false;
+    if(!primary_||(old.focusOnDoubleClick&&!s.focusOnDoubleClick))focusView_=false;
     ++revision_;
 }
 void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& presented,const std::vector<SessionKey>& admissions){
@@ -49,6 +50,7 @@ void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& present
             else if(!suspended_&&!primary_)Select(admissionOrder_.back());
         }
     }
+    if(!primary_)focusView_=false;
     page_=std::min(page_,PageCount()-1);
     if(newest||oldOrder!=order_||oldPrimary!=primary_||oldSuspended!=suspended_||oldPage!=page_)++revision_;
 }
@@ -57,9 +59,13 @@ bool MeetingPresentationPolicy::Focus(const SessionKey& k,bool primary,std::opti
     // Validate against the resulting rail, not the base view's source count.
     // Invalid paging must never commit a focus change first.
     if(page&&(!primary||*page>=std::max<std::size_t>(1,(order_.size()-1+previewsPerPage-1)/previewsPerPage)))return false;
-    if(primary){if(primary_==k&&!suspended_)return page?SetPage(*page):true;Select(k);suspended_=false;if(page)page_=*page;}
+    if(primary){if(primary_==k&&!suspended_&&!focusView_)return page?SetPage(*page):true;Select(k);suspended_=false;if(page)page_=*page;}
     else {if(primary_!=k)return false;primary_.reset();page_=0;suspended_=settings_.mode==MeetingMode::Automatic;}
-    ++revision_;return true;
+    focusView_=false;++revision_;return true;
+}
+bool MeetingPresentationPolicy::SetFocusView(const SessionKey& k){
+    if(!settings_.enabled||primary_!=k)return false;
+    if(!focusView_){focusView_=true;++revision_;}return true;
 }
 bool MeetingPresentationPolicy::SetPage(std::uint32_t page){
     if(!primary_||page>=PageCount())return false;
@@ -75,17 +81,43 @@ std::uint32_t MeetingPresentationPolicy::PageCount()const{
 std::optional<std::vector<SlotGeometry>> MeetingPresentationPolicy::Geometry(const std::vector<MeetingSlot>& slots,SurfaceExtent s)const{
     if(!settings_.enabled||!primary_||slots.empty())return std::nullopt;
     if(!std::isfinite(s.width)||!std::isfinite(s.height)||s.width<=0||s.height<=0)return std::nullopt;
+    if(focusView_){
+        std::vector<SlotGeometry> result;
+        for(const auto& slot:slots)result.push_back({slot.slotId,0,0,s.width,s.height,slot.session==*primary_});
+        return result;
+    }
     if(slots.size()==1)return std::vector<SlotGeometry>{{slots[0].slotId,0,0,s.width,s.height}};
     const auto preview=Previews();const double rail=s.width*.16,main=s.width-rail;
     const bool left=settings_.sidebar==MeetingSidebar::Left;
     const std::size_t first=page_*previewsPerPage,last=std::min(preview.size(),first+previewsPerPage);
-    const double cell=s.height/static_cast<double>(std::max<std::size_t>(1,last-first));
+    // Pack the visible previews by their decoded content height, then center
+    // the whole stack. Full-height equal cells leave large letterbox gaps
+    // between landscape sources and place their controls in those empty cells.
+    const auto count=last-first;
+    const double gap=count>1?std::min(s.width/80.0,s.height/(2.0*count)):0.0;
+    std::vector<double> heights(count),tops(count);
+    double heightFraction=0.0;
+    for(std::size_t i=first;i<last;++i){
+        const auto slot=std::find_if(slots.begin(),slots.end(),[&](const auto& item){return item.session==preview[i];});
+        if(slot==slots.end())return std::nullopt;
+        const double ratio=std::isfinite(slot->displayAspectRatio)&&slot->displayAspectRatio>0.0
+            ?slot->displayAspectRatio:16.0/9.0;
+        heights[i-first]=std::clamp(rail/ratio,std::min(1.0,s.height),s.height);
+        heightFraction+=heights[i-first]/s.height;
+    }
+    const double gapHeight=count?gap*(count-1):0.0;
+    const double scale=heightFraction>0.0?std::min(1.0,(1.0-gapHeight/s.height)/heightFraction):1.0;
+    double top=std::max(0.0,(s.height*(1.0-heightFraction*scale)-gapHeight)/2.0);
+    for(std::size_t i=0;i<count;++i){
+        heights[i]*=scale;tops[i]=top;top+=heights[i]+gap;
+    }
     std::vector<SlotGeometry> result;
     for(const auto& slot:slots){
         if(slot.session==*primary_){result.push_back({slot.slotId,left?rail:0,0,main,s.height});continue;}
         const auto it=std::find(preview.begin(),preview.end(),slot.session);if(it==preview.end())return std::nullopt;
         const auto i=static_cast<std::size_t>(it-preview.begin());const bool visible=i>=first&&i<last;
-        result.push_back({slot.slotId,left?0:main,visible?cell*(i-first):0,rail,cell,visible});
+        result.push_back({slot.slotId,left?0:main,visible?tops[i-first]:0,rail,
+            visible?heights[i-first]:std::min(s.height,rail*9.0/16.0),visible});
     }
     return result;
 }

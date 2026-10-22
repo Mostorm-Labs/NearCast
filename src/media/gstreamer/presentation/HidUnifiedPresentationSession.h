@@ -193,6 +193,7 @@ struct HidConcurrentPresentationSnapshot
     std::optional<nearcast::presentation::SessionKey> primarySession;
     std::uint64_t meetingRevision=0;
     bool meetingSuspended=false;
+    nearcast::presentation::MeetingView meetingView=nearcast::presentation::MeetingView::Split;
     std::uint32_t sidebarPage=0,sidebarPageCount=1;
     std::vector<double> audioGains; // Aligned with successfully applied audibleSessions.
     bool started = false;

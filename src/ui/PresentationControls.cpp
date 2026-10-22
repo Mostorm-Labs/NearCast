@@ -5,6 +5,14 @@
 #include <cmath>
 
 namespace nearcast::ui {
+std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame& frame,const nearcast::presentation::SessionKey& target){
+    using namespace nearcast::presentation;
+    if(frame.primary!=target)return PresentationControlAction::SetPrimary;
+    if(frame.meetingView==MeetingView::Focus)return frame.meeting.splitOnDoubleClick?PresentationControlAction::EndPrimary:PresentationControlAction::SetPrimary;
+    if(frame.meeting.focusOnDoubleClick)return PresentationControlAction::SetFocusView;
+    if(frame.meeting.splitOnDoubleClick)return PresentationControlAction::EndPrimary;
+    return {};
+}
 std::vector<PairingCodeEntry> AirPlayPasswordEntries(const std::vector<PairingCodeEntry>& input){
     std::vector<PairingCodeEntry> result;
     for(const auto& entry:input){
@@ -40,6 +48,37 @@ ControlRect WebCastWaitingRect(bool hasMedia,std::size_t,double width,double hei
     const double h=hasMedia?std::min(240*d,available):available;
     return {hasMedia?width-margin-w:margin,hasMedia?height-margin-h:top,w,h};
 }
+ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice){
+    if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
+    const double d=std::max(1U,dpi)/96.0,w=std::min((admissionNotice?520:240)*d,width),h=std::min((admissionNotice?64:52)*d,height);
+    return {(width-w)/2,std::max(0.0,height-28*d-h),w,h};
+}
+void FocusAdmissionNotice::Update(const ControlsFrame& frame,std::uint64_t now){
+    using namespace nearcast::presentation;
+    const bool focus=frame.supportsMeeting&&frame.meeting.enabled&&frame.primary&&frame.meetingView==MeetingView::Focus;
+    const auto lifecycle=frame.regions.empty()?lifecycle_:frame.regions.front().target.lifecycleGeneration;
+    const bool baseline=!initialized_||lifecycle!=lifecycle_;
+    if(baseline){admissionFloor_=0;protocols_.clear();until_=0;}
+    if(!focus||!wasFocus_||now>=until_){protocols_.clear();until_=0;}
+    auto floor=admissionFloor_;
+    for(const auto& region:frame.regions)if(region.admissionSequence){
+        floor=std::max(floor,*region.admissionSequence);
+        if(!baseline&&wasFocus_&&focus&&*region.admissionSequence>admissionFloor_&&
+           region.target.session!=*frame.primary&&!region.geometry.visible){
+            const std::string protocol=region.protocol=="hid"?"NearCast":region.protocol=="airplay"?"AirPlay":region.protocol=="webcast"?"WebCast":"";
+            if(!protocol.empty()){
+                if(std::find(protocols_.begin(),protocols_.end(),protocol)==protocols_.end())protocols_.push_back(protocol);
+                until_=now+5000;
+            }
+        }
+    }
+    admissionFloor_=floor;lifecycle_=lifecycle;initialized_=true;wasFocus_=focus;
+}
+std::string FocusAdmissionNotice::Text(std::uint64_t now)const{
+    if(now>=until_||protocols_.empty())return {};
+    std::string text;for(const auto& protocol:protocols_){if(!text.empty())text+=" / ";text+=protocol;}
+    return text+" joined. Double-click to show all.";
+}
 std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& text){
     if(text.size()>4096)return {};
     const auto j=nlohmann::json::parse(text,nullptr,false);
@@ -53,14 +92,13 @@ std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std:
     return {};
 }
 std::vector<SidebarShortcut> PresentationSidebarShortcuts(const ControlsFrame& frame,double width,double height,unsigned dpi){
-    if(!frame.supportsMeeting||!frame.meeting.enabled||!frame.primary||frame.regions.size()<2||
+    if(!frame.supportsMeeting||!frame.meeting.enabled||frame.meetingView==nearcast::presentation::MeetingView::Focus||!frame.primary||frame.regions.size()<2||
        !std::isfinite(width)||!std::isfinite(height))return {};
     if(std::none_of(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target.session==*frame.primary&&r.geometry.visible;}))return {};
     const double d=std::max(1U,dpi)/96.0,top=PairingStripHeightDip*d;
     if(width<120*d||height<top+80*d)return {};
-    const double y=top+(height-top-64*d)/2;
-    return {{nearcast::presentation::MeetingSidebar::Left,{0,top,52*d,height-top},{8*d,y,44*d,64*d}},
-            {nearcast::presentation::MeetingSidebar::Right,{width-52*d,top,52*d,height-top},{width-52*d,y,44*d,64*d}}};
+    return {{nearcast::presentation::MeetingSidebar::Left,{0,top,52*d,height-top}},
+            {nearcast::presentation::MeetingSidebar::Right,{width-52*d,top,52*d,height-top}}};
 }
 namespace {
 bool inside(const ControlRect& r,double x,double y) { return x>=r.x&&y>=r.y&&x<r.x+r.width&&y<r.y+r.height; }
@@ -79,7 +117,7 @@ std::optional<PresentationControlCommand> ParsePresentationControl(const std::st
     if(j.value("type",nlohmann::json{})=="meeting-setting"){
         if(!j.contains("requestId")||!j["requestId"].is_string()||!j.contains("field")||!j["field"].is_string()||!j.contains("value")||!number(j,"expectedSettingsRevision",true))return {};
         const auto field=j["field"].get<std::string>();const auto& value=j["value"];
-        if(!((field=="presentationEnabled"||field=="presentationAudioFollow")&&value.is_boolean())&&
+        if(!((field=="presentationEnabled"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationSplitOnDoubleClick")&&value.is_boolean())&&
            !(field=="presentationMode"&&(value=="manual"||value=="automatic"))&&
            !(field=="presentationSidebar"&&(value=="left"||value=="right")))return {};
         PresentationControlCommand c;c.requestId=j["requestId"].get<std::string>();
@@ -99,9 +137,9 @@ std::optional<PresentationControlCommand> ParsePresentationControl(const std::st
     if(j.value("action",nlohmann::json{})=="audio"&&j.contains("enabled")&&j["enabled"].is_boolean()) {
         c.action=nearcast::presentation::PresentationControlAction::SetAudioEnabled;c.enabled=j["enabled"].get<bool>();
     } else if(j.value("action",nlohmann::json{})=="stop") c.action=nearcast::presentation::PresentationControlAction::StopCasting;
-    else if(j.value("action",nlohmann::json{})=="primary"||j.value("action",nlohmann::json{})=="split"){
+    else if(j.value("action",nlohmann::json{})=="primary"||j.value("action",nlohmann::json{})=="split"||j.value("action",nlohmann::json{})=="focus"){
         c.expectedMeetingRevision=number(j,"expectedMeetingRevision",true);if(!c.expectedMeetingRevision)return {};
-        c.action=j["action"]=="primary"?nearcast::presentation::PresentationControlAction::SetPrimary:nearcast::presentation::PresentationControlAction::EndPrimary;
+        c.action=j["action"]=="primary"?nearcast::presentation::PresentationControlAction::SetPrimary:j["action"]=="focus"?nearcast::presentation::PresentationControlAction::SetFocusView:nearcast::presentation::PresentationControlAction::EndPrimary;
         if(j.contains("sidebarPage")){
             if(j["action"]!="primary"||!j["sidebarPage"].is_number_unsigned()||j["sidebarPage"].get<std::uint64_t>()>15)return {};
             c.sidebarPage=j["sidebarPage"].get<std::uint32_t>();
@@ -122,8 +160,13 @@ void PresentationControls::Update(const ControlsFrame& frame,double width,double
         if(!std::isfinite(g.x)||!std::isfinite(g.y)||!std::isfinite(g.width)||!std::isfinite(g.height)||
            g.width<=0||g.height<=0||g.x<0||g.y<0||g.x+g.width>frame.canvasWidth+0.1||g.y+g.height>frame.canvasHeight+0.1) continue;
         ControlsRow row;row.region=r;row.area={x+g.x*scale,y+g.y*scale,g.width*scale,g.height*scale};
-        const double d=std::min({std::max(1U,dpi)/96.0,row.area.width/80.0,row.area.height/112.0});
-        row.toolbar={row.area.x+row.area.width-68*d,row.area.y+(row.area.height-104*d)/2,56*d,104*d};
+        const double dpiScale=std::max(1U,dpi)/96.0;
+        const double vertical=std::min({dpiScale,row.area.width/80.0,row.area.height/112.0});
+        const double horizontal=std::min({dpiScale,row.area.width/112.0,row.area.height/64.0});
+        if(row.area.height<112*dpiScale&&horizontal>vertical)
+            row.toolbar={row.area.x+row.area.width-108*horizontal,row.area.y+(row.area.height-56*horizontal)/2,104*horizontal,56*horizontal};
+        else
+            row.toolbar={row.area.x+row.area.width-68*vertical,row.area.y+(row.area.height-104*vertical)/2,56*vertical,104*vertical};
         const auto old=std::find_if(previous.begin(),previous.end(),[&](const auto& p){return p.region.target==r.target;});
         if(old!=previous.end()){row.until=old->until;row.held=old->held;row.blockedUntil=old->blockedUntil;}
         row.visible=now<row.until;rows_.push_back(row);

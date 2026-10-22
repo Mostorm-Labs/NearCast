@@ -1,5 +1,6 @@
 export type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
 export type JsonObject = { [key: string]: JsonValue };
+export type PresentationEventObservation = { name: string; sequence: string; revision: string; stream: "control" | "settings" };
 export type TargetChoice = { key: string; label: string; target: JsonObject };
 
 export const unifiedStatusParams: JsonObject = {
@@ -8,7 +9,7 @@ export const unifiedStatusParams: JsonObject = {
 export const settingsDefaults: JsonObject = {
   layoutMode: "auto-fit-content", audioControlMode: "manual", audioMixMode: "exclusive",
   capacity: 1, enabledProtocols: ["hid", "airplay", "webcast"], profileHint: "unified",
-  presentationEnabled: true, presentationMode: "manual", presentationSidebar: "right", presentationAudioFollow: true
+  presentationEnabled: true, presentationMode: "manual", presentationSidebar: "right", presentationAudioFollow: true, presentationFocusOnDoubleClick: true, presentationSplitOnDoubleClick: false
 };
 const mutations = new Set(["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.setPresentationFocus"]);
 const featureEvents = new Set(["cast.receiversChanged", "cast.sessionsChanged", "cast.presentationChanged",
@@ -40,6 +41,7 @@ export class UnifiedDebugState {
   stale = true;
   lastCommand?: JsonObject;
   lastOperation?: JsonObject;
+  readonly presentationEvents: PresentationEventObservation[] = [];
   private observedControl = 0n;
   private observedSettings = 0n;
   private readonly newUuid: () => string;
@@ -50,7 +52,7 @@ export class UnifiedDebugState {
   }
   beginConnection(): void {
     this.capabilities = undefined; this.snapshot = undefined; this.stale = true;
-    this.observedControl = 0n; this.observedSettings = 0n;
+    this.observedControl = 0n; this.observedSettings = 0n; this.presentationEvents.length = 0;
     // Retain only query identity across a reconnect. Never enqueue/replay writes.
   }
   acceptCapabilities(value: JsonObject): void {
@@ -58,7 +60,7 @@ export class UnifiedDebugState {
     if (!Array.isArray(value.supportedControlVersions) || !value.supportedControlVersions.includes(1))
       throw new Error("Server does not advertise control version 1");
     if (this.capabilities?.runtimeInstanceId !== value.runtimeInstanceId) {
-      this.snapshot = undefined; this.observedControl = 0n; this.observedSettings = 0n;
+      this.snapshot = undefined; this.observedControl = 0n; this.observedSettings = 0n; this.presentationEvents.length = 0;
     }
     this.capabilities = clone(value); this.stale = true;
   }
@@ -116,6 +118,12 @@ export class UnifiedDebugState {
     const sequence = decimal(context[settings ? "settingsEventSequence" : "eventSequence"]);
     const previous = settings ? this.observedSettings : this.observedControl;
     if (sequence <= previous) return false;
+    const revision = context[settings ? "settingsRevision" : "revision"];
+    decimal(revision);
+    if (["cast.presentationChanged", "cast.presentationSettingsChanged", "cast.audioPolicyChanged", "cast.controlOperationChanged"].includes(name)) {
+      this.presentationEvents.push({ name, sequence: String(sequence), revision: String(revision), stream: settings ? "settings" : "control" });
+      if (this.presentationEvents.length > 32) this.presentationEvents.shift();
+    }
     if (settings) this.observedSettings = sequence; else this.observedControl = sequence;
     if (name === "cast.controlOperationChanged" && object(data.operation)) this.acceptOperation(object(data.operation)!);
     this.stale = true; return true;
@@ -169,10 +177,11 @@ export class UnifiedDebugState {
         const meeting = object(object(this.snapshot.presentation)?.meeting);
         if (!meeting) throw new Error("Meeting state is missing");
         decimal(meeting.revision); params.expectedMeetingRevision = meeting.revision;
-        if (params.display !== "primary" && params.display !== "split") throw new Error("Explicit primary or split is required");
+        if (params.display !== "primary" && params.display !== "split" && params.display !== "focus") throw new Error("Explicit primary, split or focus is required");
+        if (params.display === "focus" && object(this.capabilities.meetingPresentation)?.supportsFocusView !== true) throw new Error("Focus view is unavailable");
         const primary = object(meeting.primary), selected = object(target.target.session);
-        if (params.display === "split" && (!primary || !selected || primary.id !== selected.id || primary.generation !== selected.generation))
-          throw new Error("Back to split must target the current primary");
+        if ((params.display === "split" || params.display === "focus") && (!primary || !selected || primary.id !== selected.id || primary.generation !== selected.generation))
+          throw new Error("View change must target the current primary");
         if (params.sidebarPage !== undefined && (params.display !== "primary" || typeof params.sidebarPage !== "number" ||
           !Number.isInteger(params.sidebarPage) || params.sidebarPage < 0 || typeof meeting.sidebarPageCount !== "number" || params.sidebarPage >= meeting.sidebarPageCount))
           throw new Error("Sidebar page is out of range");

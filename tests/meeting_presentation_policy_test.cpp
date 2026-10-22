@@ -2,6 +2,7 @@
 #include "presentation/AudioPolicyEngine.h"
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 using namespace nearcast::presentation;
 namespace {
@@ -59,5 +60,90 @@ void audio(){
     x.ReconcilePresented({a,b},{a},{a});x.FollowPrimary(a);
     check(x.Evaluate({{a,true,true},{b,true,true}},{2}).audibleSessions==std::vector<SessionKey>{a},"new binding admission starts fresh audio intent without inheriting a prior admission mute");
 }
+void centeredPreviews(){
+    MeetingPresentationPolicy p;
+    p.Reconcile({a,b,c},{a,b,c});check(p.Focus(a,true),"focus for compact preview fixture");
+    const std::vector<MeetingSlot> slots{{0,1,a},{1,1,b},{2,1,c}};
+    auto g=p.Geometry(slots,{1920,1080});
+    check(g&&g->size()==3,"compact preview geometry exists");
+    const auto& upper=(*g)[1];const auto& lower=(*g)[2];
+    check(std::abs(upper.height-172.8)<1e-8&&std::abs(lower.height-172.8)<1e-8,
+          "landscape previews use compact content height rather than half the canvas");
+    check(std::abs(upper.y-355.2)<1e-8&&std::abs(lower.y-552)<1e-8,
+          "two previews form a vertically centered stack with one modest 24-pixel gap");
+    check(upper.x==1612.8&&lower.x==upper.x&&upper.width==307.2,
+          "compact stack preserves the 84/16 division");
+    auto settings=p.Settings();settings.sidebar=MeetingSidebar::Left;p.Configure(settings);
+    const auto mirrored=p.Geometry(slots,{1920,1080});
+    check(mirrored&&(*mirrored)[1].x==0&&(*mirrored)[1].y==upper.y&&(*mirrored)[2].y==lower.y,
+          "left and right preview stacks have the same centered vertical geometry");
+    auto mixed=slots;mixed[1].displayAspectRatio=16.0/9;mixed[2].displayAspectRatio=9.0/16;
+    g=p.Geometry(mixed,{1920,1080});
+    check(g&&std::abs((*g)[1].y-168.5333333333333)<1e-8&&std::abs((*g)[2].height-546.1333333333333)<1e-8,
+          "mixed portrait and landscape previews use decoded content proportions");
+    check(std::abs((*g)[2].y-(*g)[1].y-(*g)[1].height-24)<1e-8&&
+          std::abs((*g)[1].y-(1080-(*g)[2].y-(*g)[2].height))<1e-8,
+          "mixed content keeps a small gap and balanced outer margins");
+    mixed[1].displayAspectRatio=9.0/16;g=p.Geometry(mixed,{1920,1080});
+    check(g&&std::abs((*g)[1].y)<1e-8&&std::abs((*g)[1].height-528)<1e-8&&
+          std::abs((*g)[2].y-552)<1e-8&&std::abs((*g)[2].height-528)<1e-8,
+          "tall previews share the available height without overlap or clipping");
+    for(const auto invalid:{0.0,-1.0,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}){
+        auto unknown=slots;unknown[1].displayAspectRatio=invalid;unknown[2].displayAspectRatio=invalid;
+        check(p.Geometry(unknown,{1920,1080})==mirrored,"unknown source ratios safely use compact 16:9 previews");
+    }
+    for(unsigned total=2;total<=16;++total){
+        MeetingPresentationPolicy paged;std::vector<SessionKey> sessions;std::vector<MeetingSlot> pageSlots;
+        for(unsigned i=0;i<total;++i){sessions.push_back({std::to_string(i),1});pageSlots.push_back({i,1,sessions.back(),16.0/9});}
+        paged.Reconcile(sessions,sessions);check(paged.Focus(sessions[0],true),"paged compact focus");
+        for(unsigned page=0;page<paged.PageCount();++page){
+            check(paged.SetPage(page),"compact page is selectable");
+            for(const auto size:{SurfaceExtent{1920,1080},SurfaceExtent{1279,719},SurfaceExtent{600,1000},SurfaceExtent{1000,100}}){
+                const auto layout=paged.Geometry(pageSlots,size);check(bool(layout),"compact resized page exists");
+                double firstTop=-1,lastBottom=0;unsigned visible=0;
+                for(const auto& region:*layout){
+                    if(region.slotId==0||!region.visible)continue;
+                    check(region.width>0&&region.height>0&&region.x>=0&&region.y>=-1e-8&&
+                          region.x+region.width<=size.width+1e-8&&region.y+region.height<=size.height+1e-8,
+                          "every visible preview stays within the canvas");
+                    if(firstTop<0)firstTop=region.y;else check(region.y>=lastBottom,"preview cards never overlap");
+                    lastBottom=region.y+region.height;++visible;
+                }
+                check(visible>0&&visible<=4&&std::abs(firstTop-(size.height-lastBottom))<1e-8,
+                      "each page centers its own visible preview stack including the last partial page");
+            }
+        }
+        check(paged.Previews().size()==total-1&&paged.Primary()==sessions[0],"geometry cannot change bindings or primary");
+    }
 }
-int main(){try{policy();audio();std::cout<<"Meeting presentation policy passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+}
+void focusView(){
+    for(unsigned count:{2U,4U,7U,16U}){
+        MeetingPresentationPolicy p;std::vector<SessionKey> keys;std::vector<MeetingSlot> slots;
+        for(unsigned i=0;i<count;++i){keys.push_back({std::to_string(i),1});slots.push_back({i,1,keys.back(),16.0/9});}
+        p.Reconcile(keys,keys);check(!p.SetFocusView(keys[0]),"split has no current primary to expand");
+        check(p.Focus(keys[0],true)&&p.SetFocusView(keys[0]),"sidebar expands exact primary");
+        const auto settings=p.Settings();const auto revision=p.Revision();
+        check(p.SetFocusView(keys[0])&&p.Revision()==revision,"focus retry is idempotent");
+        check(!p.SetFocusView(keys[1])&&p.Revision()==revision,"focus cannot silently select a different source");
+        for(const auto extent:{SurfaceExtent{1920,1080},SurfaceExtent{600,1000}}){
+            auto g=p.Geometry(slots,extent);check(g&&g->size()==count,"focus retains every admitted slot");
+            unsigned shown=0;for(const auto& slot:*g)if(slot.visible){++shown;check(slot.slotId==0&&slot.x==0&&slot.y==0&&slot.width==extent.width&&slot.height==extent.height,"focus fills the logical canvas");}
+            check(shown==1,"all previews hidden without removing slots");
+        }
+        check(p.Settings()==settings&&p.Previews().size()==count-1,"view cannot mutate settings or membership");
+        check(p.Focus(keys[0],true)&&p.View()==MeetingView::Sidebar,"first return restores sidebar");
+        check(p.SetFocusView(keys[0]),"enter Focus before preference change");
+        auto preference=p.Settings();preference.focusOnDoubleClick=false;p.Configure(preference);
+        check(p.View()==MeetingView::Sidebar&&p.Primary()==keys[0],"disabling Focus double-click restores Sidebar without changing main");
+        check(p.Focus(keys[0],false)&&p.View()==MeetingView::Split,"explicit split still restores base layout");
+        auto options=p.Settings();options.mode=MeetingMode::Automatic;p.Configure(options);
+        check(p.SetFocusView(keys.back()),"automatic primary can expand");
+        options=p.Settings();options.splitOnDoubleClick=true;p.Configure(options);
+        check(p.View()==MeetingView::Focus,"changing only Split cycle preference does not change current view");
+        const SessionKey newer{"newer",1};keys.push_back(newer);p.Reconcile(keys,{newer});
+        check(p.Primary()==newer&&p.View()==MeetingView::Focus,"automatic admissions change primary without revealing rail");
+        p.Reconcile({},{});check(p.View()==MeetingView::Split,"empty presentation clears transient focus");
+    }
+}
+int main(){try{policy();audio();centeredPreviews();focusView();std::cout<<"Meeting presentation policy passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

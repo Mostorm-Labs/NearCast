@@ -110,7 +110,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     result.slotGeometry = slotGeometry;
     result.meeting=meeting.Settings();result.primarySession=meeting.Primary();
     result.meetingRevision=meeting.Revision();result.meetingSuspended=meeting.Suspended();
-    result.sidebarPage=meeting.Page();result.sidebarPageCount=meeting.PageCount();result.audioGains=audioGains;
+    result.meetingView=meeting.View();result.sidebarPage=meeting.Page();result.sidebarPageCount=meeting.PageCount();result.audioGains=audioGains;
     result.layoutMode = options.layoutMode;
     result.layoutSettling = layoutEngine.Settling() || layoutGeometryPending;
     result.audioFocus = audioFocus;
@@ -582,6 +582,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
 
         if (video && !presented.empty()) {
             std::vector<nearcast::presentation::LayoutContent> content;
+            std::vector<nearcast::presentation::MeetingSlot> meetingSlots;
             for (const auto& slot : slots) {
                 if (slot.occupant) {
                     const auto* state = Find(*slot.occupant);
@@ -590,13 +591,13 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
                     content.push_back({slot.slotId,
                         branch ? branch->decodedVideoDisplayAspectRatio : 0.0,
                         slot.bindingGeneration});
+                    meetingSlots.push_back({slot.slotId,slot.bindingGeneration,*slot.occupant,
+                        branch ? branch->decodedVideoDisplayAspectRatio : 0.0});
                 }
             }
             const auto uiNowMs = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count());
-            std::vector<nearcast::presentation::MeetingSlot> meetingSlots;
-            for(const auto& slot:slots)if(slot.occupant)meetingSlots.push_back({slot.slotId,slot.bindingGeneration,*slot.occupant});
             const auto meetingLayout=meeting.Geometry(meetingSlots,{static_cast<double>(options.presentationSurfaceWidth),static_cast<double>(options.presentationSurfaceHeight)});
             // Reset only geometry interpolation at a view transition, never media or slot identity.
             if(meetingLayout)layoutEngine.Reset();
@@ -1498,11 +1499,13 @@ PresentationMutationResult HidConcurrentPresentationRuntime::ApplyPresentationCo
         const auto current=std::find_if(slots.begin(),slots.end(),[&](const auto& value){return value.slotId==target.slotId;});
         return {current!=slots.end() && current->occupant?PresentationMutationStatus::StaleTarget:PresentationMutationStatus::NotPresented, false};
     }
-    if(action==nearcast::presentation::PresentationControlAction::SetPrimary||action==nearcast::presentation::PresentationControlAction::EndPrimary){
+    if(action==nearcast::presentation::PresentationControlAction::SetPrimary||action==nearcast::presentation::PresentationControlAction::EndPrimary||action==nearcast::presentation::PresentationControlAction::SetFocusView){
         runtime_->ReconcilePoliciesLocked(runtime_->coordinator.PresentedSessions());
         if(!expectedMeetingRevision||*expectedMeetingRevision!=runtime_->meeting.Revision())return {PresentationMutationStatus::StaleTarget,false};
         const auto before=runtime_->meeting.Revision();
-        if(!runtime_->meeting.Focus(target.session,action==nearcast::presentation::PresentationControlAction::SetPrimary,sidebarPage))return {PresentationMutationStatus::Failed,false};
+        if(!(action==nearcast::presentation::PresentationControlAction::SetFocusView
+            ?(!sidebarPage&&runtime_->meeting.SetFocusView(target.session))
+            :runtime_->meeting.Focus(target.session,action==nearcast::presentation::PresentationControlAction::SetPrimary,sidebarPage)))return {PresentationMutationStatus::Failed,false};
         runtime_->ProcessPresentationLocked();runtime_->RequestPresentationPoll();
         return {PresentationMutationStatus::Applied,before!=runtime_->meeting.Revision()};
     }

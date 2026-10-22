@@ -26,6 +26,17 @@ namespace {
 constexpr UINT updateMessage=WM_APP+101,stopMessage=WM_APP+102,ackMessage=WM_APP+103,shutdownMessage=WM_APP+104;
 constexpr UINT raiseMessage=WM_APP+106;
 constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
+bool PasswordStripVisibleToUser(HWND window){
+    if(!IsWindowVisible(window)||IsIconic(window)||GetAncestor(GetForegroundWindow(),GA_ROOT)!=window)return false;
+    DWORD cloaked=0;
+    if(SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_CLOAKED,&cloaked,sizeof(cloaked)))&&cloaked)return false;
+    RECT strip{};POINT origin{};
+    if(!GetClientRect(window,&strip)||!ClientToScreen(window,&origin))return false;
+    strip.bottom=std::min<LONG>(strip.bottom,MulDiv(PairingStripHeightDip,GetDpiForWindow(window),96));
+    if(IsRectEmpty(&strip))return false;
+    OffsetRect(&strip,origin.x,origin.y);
+    return MonitorFromRect(&strip,MONITOR_DEFAULTTONULL)!=nullptr;
+}
 std::wstring wide(const std::string& s){
     const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);
     std::wstring result(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),result.data(),n);return result;
@@ -45,7 +56,10 @@ struct PresentationControlsHost::Impl {
     std::atomic<bool> closeRequested{false};
     std::atomic<bool> interactionClosed{false};
     std::atomic<HWND> window{nullptr},video{nullptr};
-    HWND overlay=nullptr,dragSurface=nullptr,sourceSurface=nullptr;
+    HWND overlay=nullptr,dragSurface=nullptr,sourceSurface=nullptr,toastSurface=nullptr;
+    std::optional<nearcast::presentation::MeetingView> lastView;
+    std::uint64_t viewToastUntil=0;
+    FocusAdmissionNotice admissionNotice;
     HRGN sourceHitRegion=nullptr;
     bool meetingMenuOpen=false,captionMeeting=false;
     std::optional<nearcast::presentation::PresentationControlTarget> lastTapTarget;
@@ -65,9 +79,9 @@ struct PresentationControlsHost::Impl {
     std::vector<std::pair<std::string,bool>> acknowledgements;
     std::string lastFrame;
     std::atomic<bool> fullscreen{false};
-    bool restoredMaximized=false,chromeHeld=false;
+    bool restoredMaximized=false,chromeHeld=false,authOnMain=false,authOnPopup=false;
     std::atomic<bool> chromeShown{false};
-    std::uint64_t chromeUntil=0,authUntil=0;
+    std::uint64_t chromeUntil=0,authUntil=0,popupAuthUntil=0;
     bool captionActive=false;
     UINT32 captionPointer=0;
     POINT captionOrigin{};
@@ -159,13 +173,14 @@ struct PresentationControlsHost::Impl {
     void ShutdownUi(){
         CancelCaptionDrag();chromeShown=false;
         SealInteraction();
-        passwordToast.Hide();authActivity.clear();
+        passwordToast.Hide();authActivity.clear();authOnMain=authOnPopup=false;authUntil=popupAuthUntil=0;
         const HWND main=window.load();if(main)KillTimer(main,1);
         model.Update({},0,0,96,GetTickCount64());lastFrame.clear();
         if(overlay)Clip(CreateRectRgn(0,0,0,0));
         if(dragSurface)ShowWindow(dragSurface,SW_HIDE);
+        if(toastSurface)ShowWindow(toastSurface,SW_HIDE);
         if(sourceSurface){SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);ShowWindow(sourceSurface,SW_HIDE);}
-        lastTapTarget.reset();lastTapSide.reset();meetingMenuOpen=false;
+        lastTapTarget.reset();lastTapSide.reset();meetingMenuOpen=false;admissionNotice={};
         Post({{"type","frame"},{"rows",nlohmann::json::array()}});
         if(controller)controller->put_IsVisible(FALSE);
         if(main)ShowWindow(main,SW_HIDE);
@@ -194,8 +209,10 @@ struct PresentationControlsHost::Impl {
         } scope{*this,operatorVisibilityRevision};
         // A sink can reorder its borrowed native video parent during reset.
         // Keep both product surfaces above it, without repeated z-order churn.
-        if(dragSurface&&GetWindow(window,GW_CHILD)!=dragSurface)
+        if(dragSurface&&GetWindow(window,GW_CHILD)!=dragSurface&&GetWindow(window,GW_CHILD)!=toastSurface)
             SetWindowPos(dragSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        if(toastSurface&&GetWindow(window,GW_CHILD)==toastSurface&&GetWindow(toastSurface,GW_HWNDNEXT)!=dragSurface)
+            SetWindowPos(dragSurface,toastSurface,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         if(dragSurface&&GetWindow(overlay,GW_HWNDPREV)!=dragSurface)
             SetWindowPos(overlay,dragSurface,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         RECT client{};GetClientRect(window,&client);const unsigned dpi=GetDpiForWindow(window);
@@ -214,13 +231,26 @@ struct PresentationControlsHost::Impl {
             ShowWindow(window,IsIconic(window)?SW_RESTORE:SW_SHOW);
             SetForegroundWindow(window);
         }else if(show && becameIdle)Hide(false);
-        // One auth surface: replace the visible strip, otherwise use its narrow
-        // top-level counterpart without undoing operator hide/minimize.
-        const bool mainVisible=IsWindowVisible(window)&&!IsIconic(window);
+        // WS_VISIBLE alone also describes a fully covered/background window.
+        // Route pending challenges to the independent non-activating prompt
+        // unless the presentation's strip is actually foreground and onscreen.
+        const bool mainVisible=PasswordStripVisibleToUser(window);
         const auto passwords=AirPlayPasswordEntries(latest.airplayPasswords);
-        if(passwords.empty())authUntil=0;
-        else if(newAuth)authUntil=GetTickCount64()+authIdleMs;
-        passwordToast.Update(window,show&&!mainVisible,passwords);
+        const bool nextAuthOnMain=show&&mainVisible&&!passwords.empty();
+        if(!nextAuthOnMain)authUntil=0;
+        else if(newAuth||!authOnMain)authUntil=GetTickCount64()+authIdleMs;
+        // A popup-to-strip handoff is a fresh opportunity to read the same
+        // pending challenge, even if its previous eight-second lease expired.
+        authOnMain=nextAuthOnMain;
+        const bool nextAuthOnPopup=show&&!mainVisible&&!passwords.empty();
+        if(!nextAuthOnPopup)popupAuthUntil=0;
+        else if(newAuth||!authOnPopup)popupAuthUntil=GetTickCount64()+authIdleMs;
+        // A sender can leave its control transport/challenge pending after
+        // dismissing its password dialog. Bound only the private UI lease;
+        // retaining an auth attempt for TCP reconnect must not pin a topmost
+        // prompt for minutes. Unchanged frame/timer refreshes cannot renew it.
+        authOnPopup=nextAuthOnPopup;
+        passwordToast.Update(window,nextAuthOnPopup&&GetTickCount64()<popupAuthUntil,passwords);
         POINT pointer{};
         if(IsWindowVisible(window) && !IsIconic(window) && GetCursorPos(&pointer)){
             const HWND under=WindowFromPoint(pointer);
@@ -241,27 +271,20 @@ struct PresentationControlsHost::Impl {
                 std::max(0L,client.right-static_cast<LONG>(112*dpi/96)-edge-menu),
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
         }
+        const auto view=latest.primary?(latest.meetingView==nearcast::presentation::MeetingView::Focus?nearcast::presentation::MeetingView::Focus:nearcast::presentation::MeetingView::Sidebar):nearcast::presentation::MeetingView::Split;
+        if(lastView&&*lastView!=view&&!latest.regions.empty())viewToastUntil=GetTickCount64()+2000;
+        lastView=view;
         const auto now=GetTickCount64(),until=std::max(chromeUntil,authUntil);
         const bool chromeVisible=now<until;chromeShown=chromeVisible;
         if(!chromeVisible)meetingMenuOpen=false;
         message["meeting"]={{"supported",latest.supportsMeeting},{"enabled",latest.meeting.enabled},
-            {"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
+            {"view",nearcast::presentation::MeetingViewName(view)},{"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
             {"sidebar",latest.meeting.sidebar==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
-            {"audioFollow",latest.meeting.audioFollow},{"revision",std::to_string(latest.meetingRevision)},
+            {"audioFollow",latest.meeting.audioFollow},{"focusOnDoubleClick",latest.meeting.focusOnDoubleClick},{"splitOnDoubleClick",latest.meeting.splitOnDoubleClick},{"revision",std::to_string(latest.meetingRevision)},
             {"settingsRevision",latest.settingsRevision},{"canPersist",latest.canPersist},{"menuOpen",meetingMenuOpen},
             {"page",latest.sidebarPage},{"pageCount",latest.sidebarPageCount}};
         if(latest.primary)for(const auto& row:rows)if(row.region.target.session==*latest.primary)message["meeting"]["primaryTarget"]=targetJson(row.region.target);
         const auto sideShortcuts=PresentationSidebarShortcuts(latest,client.right,client.bottom,dpi);
-        message["meeting"]["sideShortcuts"]=nlohmann::json::array();
-        for(const auto& shortcut:sideShortcuts)if(shortcut.side!=latest.meeting.sidebar){
-            const auto& r=shortcut.button;
-            message["meeting"]["sideShortcuts"].push_back({{"side",shortcut.side==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
-                {"bounds",{{"x",r.x/d},{"y",r.y/d},{"width",r.width/d},{"height",r.height/d}}}});
-            if(chromeVisible||(until&&now<until+180)){
-                HRGN rect=CreateRoundRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)),static_cast<int>(24*d),static_cast<int>(24*d));
-                CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
-            }
-        }
         message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
         // Remove the WebView backing when its visual strip fades. A separate
@@ -277,15 +300,40 @@ struct PresentationControlsHost::Impl {
                 {"interactive",model.ControlAllowed(row.region.target,now)},
                 {"toolbar",{{"x",r.x/d},{"y",r.y/d},{"width",r.width/d},{"height",r.height/d}}}});
             if(row.visible||(row.until&&GetTickCount64()<row.until+180)){
+                const auto corner=static_cast<int>(40*std::min(r.width,r.height)/56);
                 HRGN rect=CreateRoundRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),
-                    static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)),static_cast<int>(40*d),static_cast<int>(40*d));
+                    static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)),corner,corner);
                 CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
             }
         }
         if(meetingMenuOpen&&latest.supportsMeeting){
-            HRGN menu=CreateRectRgn(static_cast<int>(8*d),static_cast<int>(60*d),static_cast<int>(std::min<double>(client.right,288*d)),static_cast<int>(std::min<double>(client.bottom,362*d)));
+            HRGN menu=CreateRectRgn(static_cast<int>(8*d),static_cast<int>(60*d),static_cast<int>(std::min<double>(client.right,288*d)),static_cast<int>(std::min<double>(client.bottom,402*d)));
             CombineRgn(region,region,menu,RGN_OR);DeleteObject(menu);
         }
+        HRGN toastInput=CreateRectRgn(0,0,0,0);
+        const auto addRect=[](HRGN into,const ControlRect& r){
+            if(r.width<=0||r.height<=0)return;
+            HRGN part=CreateRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)));
+            CombineRgn(into,into,part,RGN_OR);DeleteObject(part);
+        };
+        admissionNotice.Update(latest,now);const auto notice=admissionNotice.Text(now);
+        const bool toastVisible=!notice.empty()||now<viewToastUntil;
+        message["viewToast"]={{"visible",toastVisible},{"text",!notice.empty()?notice:view==nearcast::presentation::MeetingView::Focus?"Focus view":view==nearcast::presentation::MeetingView::Sidebar?"Sidebar view":"Split view"}};
+        if(toastVisible){
+            const auto toast=PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty());
+            message["viewToast"]["bounds"]={{"x",toast.x/d},{"y",toast.y/d},{"width",toast.width/d},{"height",toast.height/d}};
+            addRect(region,toast);addRect(toastInput,toast); // Transparent native input forwards body gestures under the toast.
+        }
+        // Source action buttons and the settings menu win over toast forwarding.
+        for(const auto& row:rows)if(row.visible||(row.until&&now<row.until+180)){
+            const auto& r=row.toolbar;HRGN buttons=CreateRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)));
+            CombineRgn(toastInput,toastInput,buttons,RGN_DIFF);DeleteObject(buttons);
+        }
+        if(meetingMenuOpen&&latest.supportsMeeting){
+            HRGN menu=CreateRectRgn(static_cast<int>(8*d),static_cast<int>(60*d),static_cast<int>(std::min<double>(client.right,288*d)),static_cast<int>(std::min<double>(client.bottom,402*d)));
+            CombineRgn(toastInput,toastInput,menu,RGN_DIFF);DeleteObject(menu);
+        }
+        if(toastSurface){SetWindowRgn(toastSurface,toastInput,TRUE);if(GetWindow(window,GW_CHILD)!=toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}else DeleteObject(toastInput);
         if(sourceSurface){
             HRGN input=CreateRectRgn(0,0,0,0);
             if(latest.supportsMeeting&&latest.meeting.enabled)for(const auto& row:rows){
@@ -331,6 +379,7 @@ struct PresentationControlsHost::Impl {
         RECT r{};GetClientRect(window,&r);
         MoveWindow(video,0,0,r.right,r.bottom,TRUE);MoveWindow(overlay,0,0,r.right,r.bottom,TRUE);
         if(sourceSurface)SetWindowPos(sourceSurface,overlay,0,0,r.right,r.bottom,SWP_NOACTIVATE);
+        if(toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,r.right,r.bottom,SWP_NOACTIVATE);
         if(controller){controller->put_Bounds(r);controller->NotifyParentWindowPositionChanged();}
         SetWindowPos(overlay,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         if(dragSurface){
@@ -449,14 +498,15 @@ struct PresentationControlsHost::Impl {
         if(!frame.supportsMeeting||!frame.meeting.enabled||current==frame.regions.end()||!CurrentTarget(hit->region.target)){lastTapTarget.reset();return;}
         const bool sameArea=lastTapArea.x==hit->area.x&&lastTapArea.y==hit->area.y&&
             lastTapArea.width==hit->area.width&&lastTapArea.height==hit->area.height;
-        const bool twice=lastTapTarget==hit->region.target&&sameArea&&lastTapRevision==frame.meetingRevision&&now-lastTapTime<=GetDoubleClickTime()&&
+        const bool twice=lastTapTarget==hit->region.target&&sameArea&&lastTapRevision==frame.meetingRevision&&lastSideSettingsRevision==frame.settingsRevision&&now-lastTapTime<=GetDoubleClickTime()&&
             std::abs(p.x-lastTapPoint.x)<=tolerance&&std::abs(p.y-lastTapPoint.y)<=tolerance;
         if(twice){
-            if(commands.size()<32){PresentationControlCommand c;c.target=hit->region.target;
-                c.action=frame.primary==c.target.session?nearcast::presentation::PresentationControlAction::EndPrimary:nearcast::presentation::PresentationControlAction::SetPrimary;
+            const auto action=PresentationDoubleClickAction(frame,hit->region.target.session);
+            if(action&&commands.size()<32){PresentationControlCommand c;c.target=hit->region.target;
+                c.action=*action;
                 c.expectedMeetingRevision=frame.meetingRevision;c.requestId="gesture-"+std::to_string(++gestureRequest);commands.push_back(std::move(c));}
             lastTapTarget.reset();
-        }else{lastTapTarget=hit->region.target;lastTapArea=hit->area;lastTapTime=now;lastTapPoint=p;lastTapRevision=frame.meetingRevision;}
+        }else{lastTapTarget=hit->region.target;lastTapArea=hit->area;lastTapTime=now;lastTapPoint=p;lastTapRevision=frame.meetingRevision;lastSideSettingsRevision=frame.settingsRevision;}
     }
     static LRESULT CALLBACK Procedure(HWND hwnd,UINT m,WPARAM w,LPARAM l){
         auto* self=reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
@@ -464,7 +514,7 @@ struct PresentationControlsHost::Impl {
         if(!self)return DefWindowProcW(hwnd,m,w,l);
         if(m==shutdownMessage){self->ShutdownUi();return 0;}
         if(m==stopMessage){DestroyWindow(hwnd);return 0;}
-        if(hwnd==self->sourceSurface){
+        if(hwnd==self->sourceSurface||hwnd==self->toastSurface){
             if(self->interactionClosed)return 0;
             if(m==WM_LBUTTONDOWN||m==WM_LBUTTONDBLCLK){
                 if((GetMessageExtraInfo()&0xFFFFFF00)==0xFF515700)return 0; // Ignore touch-promoted mouse copies.
@@ -633,16 +683,20 @@ struct PresentationControlsHost::Impl {
         RegisterClassW(&dragClass);
         WNDCLASSW gestureClass=wc;gestureClass.lpszClassName=L"NearCastPresentationGestureSurface";
         RegisterClassW(&gestureClass);
+        WNDCLASSW toastClass=wc;toastClass.lpszClassName=L"NearCastPresentationToastInput";
+        RegisterClassW(&toastClass);
         HWND main=CreateWindowExW(0,wc.lpszClassName,L"NearCast Unified Presentation",(WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
             CW_USEDEFAULT,CW_USEDEFAULT,1296,759,nullptr,nullptr,wc.hInstance,this);window=main;
         video=CreateWindowExW(0,wc.lpszClassName,L"NearCast native video",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
         overlay=CreateWindowExW(0,wc.lpszClassName,L"NearCast presentation controls",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
         sourceSurface=CreateWindowExW(WS_EX_LAYERED,gestureClass.lpszClassName,L"NearCast presentation gestures",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
         if(sourceSurface){SetLayeredWindowAttributes(sourceSurface,0,1,LWA_ALPHA);SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);}
+        toastSurface=CreateWindowExW(WS_EX_LAYERED,toastClass.lpszClassName,L"NearCast toast input",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        if(toastSurface){SetLayeredWindowAttributes(toastSurface,0,1,LWA_ALPHA);SetWindowRgn(toastSurface,CreateRectRgn(0,0,0,0),TRUE);}
         dragSurface=CreateWindowExW(WS_EX_LAYERED,dragClass.lpszClassName,L"",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,
             0,0,0,0,main,nullptr,wc.hInstance,this);
         const bool inputReady=dragSurface&&SetLayeredWindowAttributes(dragSurface,0,1,LWA_ALPHA);
-        if(!main||!video.load()||!overlay||!inputReady){const auto reason="Presentation window creation failed: "+std::to_string(GetLastError());Fail(reason.c_str());if(main)DestroyWindow(main);CoUninitialize();return;}
+        if(!main||!video.load()||!overlay||!inputReady||!toastSurface){const auto reason="Presentation window creation failed: "+std::to_string(GetLastError());Fail(reason.c_str());if(main)DestroyWindow(main);CoUninitialize();return;}
         // CreateWindow adds WS_CAPTION to a non-popup overlapped window even
         // when omitted from the requested style. Remove that actual style too.
         SetWindowLongPtrW(main,GWL_STYLE,GetWindowLongPtrW(main,GWL_STYLE)&~WS_CAPTION);
@@ -726,7 +780,7 @@ struct PresentationControlsHost::Impl {
         passwordToast.Stop();
         if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
         if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
-        if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;
+        if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;toastSurface=nullptr;
         if(loader)FreeLibrary(loader);loader=nullptr;window=nullptr;video=nullptr;overlay=nullptr;dragSurface=nullptr;CoUninitialize();
     }
 };

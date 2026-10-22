@@ -884,3 +884,13 @@ pre {
     justify-items: start;
   }
 }
+
+/* Operator Presentation state is installed only from complete P0/P1 snapshots. */
+.presentation-workspace { padding-bottom:14px; margin-bottom:14px; border-bottom:1px solid #e0e7ef; }
+.presentation-state,.presentation-events p,.presentation-event-list { font-size:11px; line-height:1.65; color:#64758a; overflow-wrap:anywhere; }
+.presentation-actions { display:flex; gap:6px; flex-wrap:wrap; }
+.presentation-actions button { min-height:30px; height:auto; font-size:11px; padding:6px 10px; }
+.presentation-actions button[aria-pressed="true"] { background:#e5f1ff; border-color:#83b8ed; }
+.presentation-events { margin-top:12px; }.presentation-events summary { cursor:pointer; font-size:12px; }
+.presentation-event-list { max-height:160px; overflow:auto; padding-left:18px; }
+.presentation-event-list strong,.presentation-event-list span { display:block; }

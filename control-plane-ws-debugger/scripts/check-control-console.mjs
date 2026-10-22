@@ -4,9 +4,9 @@ import ts from "typescript";
 const source = readFileSync(new URL("../src/control-console-model.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
 const { settingDefinitions, settingFacts, decodeSettingDraft, rememberedEndpoint, displayValue } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
-assert.equal(settingDefinitions.length, 10);
+assert.equal(settingDefinitions.length, 12);
 assert.deepEqual(settingDefinitions.filter(d=>d.restart).map(d=>d.key), ["capacity", "enabledProtocols", "profileHint"]);
-for (const [field,value] of Object.entries({layoutMode:'"fixed-ratio"',audioControlMode:'"manual"',audioMixMode:'"mix"',profileHint:'"unified"',presentationEnabled:'false',presentationMode:'"automatic"',presentationSidebar:'"left"',presentationAudioFollow:'false'})) {
+for (const [field,value] of Object.entries({layoutMode:'"fixed-ratio"',audioControlMode:'"manual"',audioMixMode:'"mix"',profileHint:'"unified"',presentationEnabled:'false',presentationMode:'"automatic"',presentationSidebar:'"left"',presentationAudioFollow:'false',presentationFocusOnDoubleClick:'false',presentationSplitOnDoubleClick:'true'})) {
   assert.deepEqual(decodeSettingDraft(field,value),JSON.parse(value));
   assert.throws(()=>decodeSettingDraft(field,'"wrong"'));
 }
@@ -23,4 +23,4 @@ assert.equal(settingFacts(undefined,undefined,"capacity").supported,false);
 assert.equal(displayValue(undefined),"Unknown");assert.equal(displayValue(false),"Off");
 assert.equal(rememberedEndpoint("ws://192.168.1.2:7020"),"ws://192.168.1.2:7020/");
 for(const value of ["https://host/","ws://u:password@host/","ws://host/?token=secret","ws://host/#secret","not-url"])assert.equal(rememberedEndpoint(value),undefined);
-console.log("Control console: ten typed fields, restart/save distinctions, invalid edits and nonsecret connection preferences passed.");
+console.log("Control console: twelve typed fields, restart/save distinctions, invalid edits and nonsecret connection preferences passed.");

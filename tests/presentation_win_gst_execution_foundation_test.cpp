@@ -883,6 +883,28 @@ void verifySingleViewCanvas()
 #endif
 }
 
+void verifyCompactPreviewCanvas()
+{
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    auto* tracer = GST_TRACER(g_object_new(layout_tracer_get_type(), nullptr));
+    gst_object_ref_sink(tracer);
+    gst_object_unref(tracer);
+    nearcast::presentation::MeetingPresentationPolicy meeting;
+    const SessionKey main{"compact-main",1},upper{"compact-upper",1},lower{"compact-lower",1};
+    meeting.Reconcile({main,upper,lower},{main,upper,lower});
+    require(meeting.Focus(main,true),"compact compositor fixture has a main source");
+    const std::vector<nearcast::presentation::MeetingSlot> slots{
+        {0,1,main,16.0/9},{1,1,upper,16.0/9},{2,1,lower,16.0/9}};
+    auto compact=meeting.Geometry(slots,{1920,1080});require(bool(compact),"compact right stack exists");
+    verifyCanvasCase(160,90,1920,1080,(*compact)[1],{1920,1080,1613,355,1919,527});
+    verifyCanvasCase(160,90,1920,1080,(*compact)[2],{1920,1080,1613,552,1919,724});
+    auto settings=meeting.Settings();settings.sidebar=nearcast::presentation::MeetingSidebar::Left;meeting.Configure(settings);
+    compact=meeting.Geometry(slots,{1920,1080});require(bool(compact),"compact left stack exists");
+    verifyCanvasCase(160,90,1920,1080,(*compact)[1],{1920,1080,0,355,306,527});
+    verifyCanvasCase(160,90,1920,1080,(*compact)[2],{1920,1080,0,552,306,724});
+#endif
+}
+
 void verifyFixedTwoViewLayout(bool adaptive = false)
 {
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
@@ -1009,6 +1031,16 @@ void verifyFixedTwoViewLayout(bool adaptive = false)
                 std::abs(pixels.right-662)<=2 && std::abs(pixels.top-114)<=3 &&
                 std::abs(pixels.bottom-485)<=3;
         }),"adaptive geometry must reach actual compositor pixels, contain and center landscape content");
+        const auto beforeAutoFocus=runtime.Snapshot();
+        const auto autoSlot=std::find_if(beforeAutoFocus.slots.begin(),beforeAutoFocus.slots.end(),[&](const auto& slot){return slot.occupant==*a;});
+        require(autoSlot!=beforeAutoFocus.slots.end(),"adaptive focus has exact admission");
+        const nearcast::presentation::PresentationControlTarget autoTarget{*a,autoSlot->slotId,autoSlot->bindingGeneration,beforeAutoFocus.lifecycleGeneration};
+        require(runtime.ApplyPresentationControlDetailed(autoTarget,nearcast::presentation::PresentationControlAction::SetPrimary,false,beforeAutoFocus.meetingRevision).status==PresentationMutationStatus::Applied,"Auto Fit enters sidebar through same owner");
+        require(runtime.ApplyPresentationControlDetailed(autoTarget,nearcast::presentation::PresentationControlAction::SetFocusView,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied,"Auto Fit enters Focus without changing base mode");
+        require(waitUntil([&]{feed();const auto pixels=readLayoutFrame();return pixels.width==1000&&pixels.height==600&&std::abs(pixels.left)<=3&&std::abs(pixels.right-999)<=3&&std::abs(pixels.top-19)<=3&&std::abs(pixels.bottom-580)<=3;}),"actual adaptive Focus primary fills canvas width without crop or stretch");
+        require(runtime.ApplyPresentationControlDetailed(autoTarget,nearcast::presentation::PresentationControlAction::EndPrimary,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied,"Auto Fit focus can return to Split explicitly");
+        require(waitUntil([&]{feed();const auto state=runtime.Snapshot();return !state.layoutSettling&&state.slotGeometry==beforeAutoFocus.slotGeometry;}),"Split restores Auto Fit computed proportions rather than forced 50/50");
+        require(runtime.Snapshot().layoutMode==beforeAutoFocus.layoutMode&&runtime.Snapshot().slots==beforeAutoFocus.slots&&runtime.Snapshot().videoPipeline.pipelineEpoch==beforeAutoFocus.videoPipeline.pipelineEpoch&&runtime.Snapshot().videoPipeline.baseTimeNs==beforeAutoFocus.videoPipeline.baseTimeNs,"adaptive view roundtrip preserves base layout, slots and clocks");
         const auto beforeMode=runtime.Snapshot();
         require(runtime.SetAudioControlMode(nearcast::presentation::AudioControlMode::Manual)&&runtime.Snapshot().audibleSessions.empty()&&
             runtime.SetAudioMixMode(nearcast::presentation::AudioMixMode::Mix)&&runtime.SetAudioEnabled(*a,true),"live audio controls apply alongside adaptive video");
@@ -1093,12 +1125,28 @@ void verifyFixedTwoViewLayout(bool adaptive = false)
         require(slot!=s.slots.end(),"meeting pixel fixture has exact slot");
         return nearcast::presentation::PresentationControlTarget{key,slot->slotId,slot->bindingGeneration,s.lifecycleGeneration};};
     require(runtime.ApplyPresentationControlDetailed(focusTarget(*a),nearcast::presentation::PresentationControlAction::SetPrimary,false,beforeMeeting.meetingRevision).status==PresentationMutationStatus::Applied,"meeting primary A applies on actual video graph");
+    require(waitUntil([&]{feed();const auto s=runtime.Snapshot();
+        const auto preview=std::find_if(s.slotGeometry.begin(),s.slotGeometry.end(),[&](const auto& item){return item.slotId==focusTarget(*b).slotId;});
+        return preview!=s.slotGeometry.end()&&std::abs(preview->height-284.4444444444444)<0.01&&std::abs(preview->y-157.7777777777778)<0.01;
+    }),"shared runtime packs the portrait preview using the real decoded ratio");
     require(waitUntil([&]{feed();const auto pixels=readLayoutFrame();return pixels.width==1000&&pixels.height==600&&std::abs(pixels.left)<=3&&std::abs(pixels.right-839)<=3&&std::abs(pixels.top-64)<=3&&std::abs(pixels.bottom-535)<=3;}),"real compositor red A pixels fit 84 percent main region");
     require(runtime.ApplyPresentationControlDetailed(focusTarget(*b),nearcast::presentation::PresentationControlAction::SetPrimary,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied,"meeting primary B swaps without reconnect");
     require(waitUntil([&]{feed();const auto pixels=readLayoutFrame();return std::abs(pixels.left-840)<=3&&std::abs(pixels.right-999)<=3&&std::abs(pixels.top-255)<=3&&std::abs(pixels.bottom-344)<=3;}),"real compositor red A moves to 16 percent preview without crop");
     auto meetingPolicy=runtime.Snapshot().meeting;meetingPolicy.sidebar=nearcast::presentation::MeetingSidebar::Left;
     require(runtime.SetMeetingSettings(meetingPolicy),"meeting rail mirrors live");
     require(waitUntil([&]{feed();const auto pixels=readLayoutFrame();return std::abs(pixels.left)<=3&&std::abs(pixels.right-159)<=3&&std::abs(pixels.top-255)<=3&&std::abs(pixels.bottom-344)<=3;}),"real compositor preview follows left rail");
+    const auto beforeFocusView=runtime.Snapshot();
+    require(runtime.ApplyPresentationControlDetailed(focusTarget(*b),nearcast::presentation::PresentationControlAction::SetFocusView,false,beforeFocusView.meetingRevision).status==PresentationMutationStatus::Applied,"focus view applies through exact runtime owner");
+    require(waitUntil([&]{feed();const auto pixels=readLayoutFrame();return pixels.width==1000&&pixels.height==600&&pixels.right<0;}),"actual compositor hides red preview pixels in focus");
+    const auto focusedView=runtime.Snapshot();
+    require(focusedView.meetingView==nearcast::presentation::MeetingView::Focus&&focusedView.slots==beforeFocusView.slots&&focusedView.presentedSessions==beforeFocusView.presentedSessions&&focusedView.layoutMode==beforeFocusView.layoutMode&&focusedView.audibleSessions==beforeFocusView.audibleSessions&&focusedView.audioGains==beforeFocusView.audioGains&&focusedView.videoPipeline.pipelineEpoch==beforeFocusView.videoPipeline.pipelineEpoch&&focusedView.videoPipeline.baseTimeNs==beforeFocusView.videoPipeline.baseTimeNs,"focus preserves admissions, layout strategy, audio and graph clock");
+    require(runtime.ApplyPresentationControlDetailed(focusTarget(*b),nearcast::presentation::PresentationControlAction::SetPrimary,false,focusedView.meetingRevision).status==PresentationMutationStatus::Applied,"focus restores existing sidebar");
+    require(waitUntil([&]{feed();const auto pixels=readLayoutFrame();return std::abs(pixels.left)<=3&&std::abs(pixels.right-159)<=3;}),"actual compositor restores live red preview without reconnect");
+    require(runtime.ApplyPresentationControlDetailed(focusTarget(*b),nearcast::presentation::PresentationControlAction::SetFocusView,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied,"enter Focus before live preference disable");
+    auto focusPreference=runtime.Snapshot().meeting;focusPreference.focusOnDoubleClick=false;
+    require(runtime.SetMeetingSettings(focusPreference)&&runtime.Snapshot().meetingView==nearcast::presentation::MeetingView::Sidebar,"live preference disable restores Sidebar through the real owner");
+    require(waitUntil([&]{feed();const auto pixels=readLayoutFrame();return std::abs(pixels.left)<=3&&std::abs(pixels.right-159)<=3;}),"disabling Focus preference restores actual preview pixels");
+    require(runtime.Snapshot().slots==focusedView.slots&&runtime.Snapshot().audioGains==focusedView.audioGains&&runtime.Snapshot().videoPipeline.pipelineEpoch==focusedView.videoPipeline.pipelineEpoch,"preference disable preserves media bindings, audio and graph epoch");
     require(runtime.ApplyPresentationControlDetailed(focusTarget(*b),nearcast::presentation::PresentationControlAction::EndPrimary,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied,"meeting returns to unchanged fixed split");
     require(runtime.Snapshot().slotGeometry==equalHalves&&runtime.Snapshot().slots==beforeMeeting.slots&&runtime.Snapshot().videoPipeline.pipelineEpoch==beforeMeeting.videoPipeline.pipelineEpoch&&runtime.Snapshot().videoPipeline.baseTimeNs==beforeMeeting.videoPipeline.baseTimeNs,"meeting geometry changes preserve actual graph clocks and bindings");
     const auto identity = runtime.Snapshot();
@@ -3325,6 +3373,11 @@ int wmain(int argc, wchar_t** argv)
         verifyMixedAudioGain();
         verifyRuntimeAudioPolicies();
         std::cout << "Real audio policy/gain/runtime tests passed\n";
+        return 0;
+    }
+    if (argc > 2 && std::wstring(argv[2]) == L"--compact-preview-only") {
+        verifyCompactPreviewCanvas();
+        std::cout << "Compact centered preview compositor pixels passed\n";
         return 0;
     }
     if (argc > 2 && std::wstring(argv[2]) == L"--native-window-only") {

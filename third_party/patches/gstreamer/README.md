@@ -72,6 +72,29 @@ Neither this fixture nor output counters prove continuous audible playback.
 Shipping the patch requires a separately reviewed dependency build/package and
 real-device regression; ordinary SDK builds do not automatically contain it.
 
+## Isolated fidelity diagnostics
+
+`PresentationAudioFidelityTest <runtime-root>` generates PCM at 48/44.1 kHz and
+AAC/ALAC corpora, then feeds the actual product decoder, conversion and mixer
+graph. Test-only tracing measures frequency in 100 ms windows, sine-fit residual,
+sample counts, PTS/duration agreement and segment changes at decoded PCM,
+normalized PCM, mixer output and sink input. A shifted tone and an incorrect
+duration are negative controls for the measurement oracle. The default run uses
+the silent synthetic output and makes no physical audio-quality claim.
+
+`PresentationAudioFidelityTest <runtime-root> --device-clock` explicitly opts into
+a separate real shared-mode WASAPI graph for twelve seconds of **digital
+silence**. It samples that test graph's clock calibration and device progress;
+it does not record, change system output/volume, or control an existing receiver.
+This hardware observation is intentionally excluded from CTest.
+
+`NativeAudioAlignmentRegression --clock-fidelity` keeps continuous source PTS
+and changes only public device-clock calibration. It records the real native
+render code's requested device-frame counts at the virtual ringbuffer boundary.
+The printed `impliedToneHz` is derived from the requested frame ratio, not a
+measured microphone waveform. This distinguishes a demonstrated correction
+mechanism from proof that the operator's hardware experienced that correction.
+
 ## October 22 branch distribution
 
 The branch test release pins the separately built GStreamer 1.28.4 library

@@ -24,7 +24,7 @@ Json Projection() {
             {"effectiveCapacity",0},{"appliedCapacity",2},{"layoutMode","fixed-ratio"},{"layoutSettling",false},{"slots",Json::array()}}},
         {"audioPolicy",{{"controlMode","automatic"},{"mixMode","exclusive"},{"enabledSessions",Json::array({Ref("a")})},{"effectiveAudioSessions",Json::array({Ref("a")})}}},
         {"window",{{"hasWindow",true},{"visible",true},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
-    p["presentation"]["meeting"]={{"enabled",true},{"mode","manual"},{"sidebar","right"},{"audioFollow",true},
+    p["presentation"]["meeting"]={{"enabled",true},{"mode","manual"},{"sidebar","right"},{"audioFollow",true},{"focusOnDoubleClick",true},{"splitOnDoubleClick",false},
         {"revision","0"},{"suspended",false},{"sidebarPage",0},{"sidebarPageCount",1},{"mainSharePermille",840},{"audioFollowActive",false}};
     for(unsigned i=0;i<2;++i) {
         const auto* id=i==0?"a":"b";const auto* protocol=i==0?"airplay":"webcast";
@@ -98,7 +98,7 @@ struct Fixture {
             if(field=="layoutMode")state["presentation"]["layoutMode"]=value;
             if(field=="audioControlMode")state["audioPolicy"]["controlMode"]=value;
             if(field=="audioMixMode")state["audioPolicy"]["mixMode"]=value;
-            const std::map<std::string,std::string> meetingFields={{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"}};
+            const std::map<std::string,std::string> meetingFields={{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationSplitOnDoubleClick","splitOnDoubleClick"}};
             if(const auto key=meetingFields.find(field);key!=meetingFields.end())state["presentation"]["meeting"][key->second]=value;
             return UnifiedOwnerResult{true,true,Status::success(),"INTENT_APPLIED","notApplicable"};
         };
@@ -107,7 +107,8 @@ struct Fixture {
             if(command.at("expectedMeetingRevision")!=m.at("revision"))return UnifiedOwnerResult{false,false,Status::invalid_state(),"STALE_TARGET","notApplicable"};
             const auto& slots=state["presentation"]["slots"];
             if(std::none_of(slots.begin(),slots.end(),[&](const auto& slot){return slot.value("target",Json())==command.at("target");}))return UnifiedOwnerResult{};
-            if(command.at("display")=="primary")m["primary"]=command.at("target").at("session");
+            if(command.at("display")=="primary"){m["primary"]=command.at("target").at("session");m["view"]="sidebar";}
+            else if(command.at("display")=="focus"){if(!m.contains("primary")||m["primary"]!=command.at("target").at("session"))return UnifiedOwnerResult{};m["view"]="focus";}
             else {if(!m.contains("primary")||m["primary"]!=command.at("target").at("session"))return UnifiedOwnerResult{};m.erase("primary");}
             m["revision"]=std::to_string(std::stoull(m["revision"].get<std::string>())+1);
             return UnifiedOwnerResult{true,true,Status::success(),"INTENT_APPLIED","notApplicable"};
@@ -428,11 +429,34 @@ void MeetingContracts(){
     const auto calls=f.mutations;Require(f.service->Call("cast.setPresentationFocus",p).body==done&&f.mutations==calls,"dedup precedes meeting revision comparison");
     p["commandId"]=NewControlUuid();p["target"]=Target("a",0);f.service->Call("cast.setPresentationFocus",p);
     Require(f.Wait(p)["state"]=="rejected"&&f.Snapshot()["presentation"]["meeting"]["primary"]==Ref("b"),"stale queued focus cannot switch current primary");
+    Require(f.Snapshot()["presentationSettings"]["configured"]["presentationFocusOnDoubleClick"]==true,"Focus gesture preference defaults on");
+    auto preference=f.Settings("presentationFocusOnDoubleClick",false,true);
+    f.service->Call("cast.setPresentationSettings",preference);const auto preferenceDone=f.Wait(preference);
+    Require(preferenceDone["state"]=="applied"&&f.Snapshot()["presentationSettings"]["applied"]["presentationFocusOnDoubleClick"]==false&&f.store->Read().overrides["presentationFocusOnDoubleClick"]==false,"Focus off saves before live apply");
+    const auto liveCount=f.liveCalls;
+    Require(f.service->Call("cast.setPresentationSettings",preference).body==preferenceDone&&f.liveCalls==liveCount,"Focus preference retry is deduplicated before revision comparison");
+    f.store->fail=true;preference=f.Settings("presentationFocusOnDoubleClick",true,true);f.service->Call("cast.setPresentationSettings",preference);
+    Require(f.Wait(preference)["state"]=="failed"&&f.Snapshot()["presentationSettings"]["configured"]["presentationFocusOnDoubleClick"]==false&&f.Snapshot()["presentationSettings"]["applied"]["presentationFocusOnDoubleClick"]==false,"failed Focus preference save preserves configured and applied off");
+    f.store->fail=false;
+    Require(f.Snapshot()["presentationSettings"]["configured"]["presentationSplitOnDoubleClick"]==false,"Split inclusion defaults off independently from Focus");
+    auto splitPreference=f.Settings("presentationSplitOnDoubleClick",true,true);f.service->Call("cast.setPresentationSettings",splitPreference);
+    Require(f.Wait(splitPreference)["state"]=="applied"&&f.store->Read().overrides["presentationSplitOnDoubleClick"]==true&&f.Snapshot()["presentationSettings"]["applied"]["presentationSplitOnDoubleClick"]==true,"Split preference saves and applies without changing Focus off");
+    Require(f.Snapshot()["presentationSettings"]["configured"]["presentationFocusOnDoubleClick"]==false,"Split preference cannot implicitly enable Focus");
     auto setting=f.Settings("presentationAudioFollow",false,true);f.service->Call("cast.setPresentationSettings",setting);
     Require(f.Wait(setting)["state"]=="applied"&&f.store->Read().overrides["presentationAudioFollow"]==false,"follow false saved through field transaction");
     Require(f.Snapshot()["presentationSettings"]["applied"]["presentationAudioFollow"]==false,"follow false adopted");
     f.store->fail=true;setting=f.Settings("presentationAudioFollow",true,true);f.service->Call("cast.setPresentationSettings",setting);
     Require(f.Wait(setting)["state"]=="failed"&&f.Snapshot()["presentationSettings"]["configured"]["presentationAudioFollow"]==false,"failed follow persistence retains configured/applied false");
+    auto focus=f.Params();focus["target"]=Target("b",1);focus["display"]="focus";focus["expectedMeetingRevision"]=f.Snapshot()["presentation"]["meeting"]["revision"];
+    f.events.clear();const auto prior=f.Snapshot();
+    Require(f.service->Call("cast.setPresentationFocus",focus).status.ok(),"capability-gated focus admitted through generated schema");
+    const auto focused=f.Wait(focus);Require(focused["state"]=="applied"&&f.Snapshot()["presentation"]["meeting"]["view"]=="focus","full replacement reports Focus without changing primary");
+    Require(f.Snapshot()["presentationSettings"]==prior["presentationSettings"]&&f.Snapshot()["audioPolicy"]==prior["audioPolicy"],"view transition changes neither settings nor audio stream");
+    bool saw=false;for(const auto& event:f.events)if(event.name=="cast.presentationChanged")saw=event.data.dump().find("focus")!=std::string::npos;
+    Require(saw,"Focus participates in existing event commit groups");
+    Require(f.service->Call("cast.setPresentationFocus",focus).body==focused,"Focus duplicate returns original terminal result before revision check");
+    auto invalid=focus;invalid["commandId"]=NewControlUuid();invalid["sidebarPage"]=0;
+    Require(!f.service->Call("cast.setPresentationFocus",invalid).status.ok(),"Focus rejects page rather than partially mutating");
     std::cout<<"Meeting exact target, dedup, revision and field persistence passed\n";
 }
 }

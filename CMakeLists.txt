@@ -1116,6 +1116,26 @@ if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME PresentationNativeViewportTest COMMAND PresentationWinGstExecutionFoundationTest
         "${_nearcast_presentation_foundation_runtime_root}" --native-window-only)
     set_tests_properties(PresentationNativeViewportTest PROPERTIES TIMEOUT 45)
+    add_test(NAME MeetingPreviewCanvasTest COMMAND PresentationWinGstExecutionFoundationTest
+        "${_nearcast_presentation_foundation_runtime_root}" --compact-preview-only)
+    set_tests_properties(MeetingPreviewCanvasTest PROPERTIES TIMEOUT 30)
+    add_executable(PresentationAudioFidelityTest
+        tests/presentation_audio_fidelity_test.cpp
+        src/media/gstreamer/GStreamerRuntime.cpp)
+    target_compile_features(PresentationAudioFidelityTest PRIVATE cxx_std_17)
+    target_compile_definitions(PresentationAudioFidelityTest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_include_directories(PresentationAudioFidelityTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(PresentationAudioFidelityTest PRIVATE nearcast_presentation_win_gst_foundation
+        nearcast_presentation_semantics)
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(PresentationAudioFidelityTest PRIVATE PkgConfig::GSTREAMER_HID)
+    else()
+        target_link_libraries(PresentationAudioFidelityTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+    endif()
+    add_test(NAME PresentationAudioFidelityTest COMMAND PresentationAudioFidelityTest
+        "${_nearcast_presentation_foundation_runtime_root}")
+    set_tests_properties(PresentationAudioFidelityTest PROPERTIES TIMEOUT 60
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_nearcast_presentation_foundation_runtime_root}/bin")
 endif()
 
 add_executable(PresentationAudioSegmentRecoveryTest

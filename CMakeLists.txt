@@ -937,6 +937,7 @@ target_include_directories(nearcast_presentation_semantics PUBLIC
 add_library(nearcast_presentation_win_gst_foundation STATIC
     src/media/gstreamer/GStreamerAudioCaps.cpp
     src/media/gstreamer/presentation/AudioPresentationPipeline.cpp
+    src/media/gstreamer/presentation/AudioDiagnosticCapture.cpp
     src/media/gstreamer/presentation/HidConcurrentPresentationRuntime.cpp
     src/media/gstreamer/presentation/HidUnifiedPresentationSession.cpp
     src/media/gstreamer/presentation/PresentationClockDomainWinGst.cpp
@@ -945,6 +946,31 @@ add_library(nearcast_presentation_win_gst_foundation STATIC
     src/media/gstreamer/presentation/ProductPresentationPipeline.cpp
     src/media/gstreamer/presentation/VideoPresentationPipeline.cpp
 )
+
+if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    target_sources(nearcast_presentation_win_gst_foundation PRIVATE
+        src/media/gstreamer/presentation/AudioDiagnosticGst.cpp)
+    target_include_directories(nearcast_presentation_win_gst_foundation PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/gstreamer)
+    add_executable(AudioDiagnosticNativeTest tests/audio_diagnostic_native_test.cpp)
+    target_compile_features(AudioDiagnosticNativeTest PRIVATE cxx_std_17)
+    target_include_directories(AudioDiagnosticNativeTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/gstreamer)
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(AudioDiagnosticNativeTest PRIVATE PkgConfig::GSTREAMER_HID)
+    else()
+        target_link_libraries(AudioDiagnosticNativeTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+    endif()
+endif()
+target_link_libraries(nearcast_presentation_win_gst_foundation PRIVATE advapi32)
+
+add_executable(AudioDiagnosticCaptureTest tests/audio_diagnostic_capture_test.cpp
+    src/media/gstreamer/presentation/AudioDiagnosticCapture.cpp)
+target_include_directories(AudioDiagnosticCaptureTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(AudioDiagnosticCaptureTest PRIVATE cxx_std_17)
+target_compile_definitions(AudioDiagnosticCaptureTest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(AudioDiagnosticCaptureTest PRIVATE advapi32)
+add_test(NAME AudioDiagnosticCaptureTest COMMAND AudioDiagnosticCaptureTest)
+set_tests_properties(AudioDiagnosticCaptureTest PROPERTIES TIMEOUT 15)
 target_compile_features(nearcast_presentation_win_gst_foundation PUBLIC cxx_std_17)
 target_include_directories(nearcast_presentation_win_gst_foundation PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src

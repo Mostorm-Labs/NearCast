@@ -1,5 +1,6 @@
 #include "media/gstreamer/presentation/ProductPresentationPipeline.h"
 #include "media/gstreamer/GStreamerAudioCaps.h"
+#include "media/gstreamer/presentation/AudioDiagnosticCapture.h"
 
 #include "presentation/PipelineTimeAdapter.h"
 
@@ -21,6 +22,7 @@
 #include <gst/audio/gstaudiobasesink.h>
 #include <gst/gst.h>
 #include <gst/video/videooverlay.h>
+#include "media/gstreamer/presentation/AudioDiagnosticGst.h"
 #endif
 
 namespace nearcast::media::gstreamer::presentation {
@@ -437,7 +439,11 @@ struct ProductPresentationPipeline::Impl
     void SampleAudioOutput()
     {
         GstElement* retainedSink = nullptr;
+        struct QueueSample { GstElement* appsrc; GstElement* queue; AudioCaptureRecord record; };
+        std::vector<QueueSample> queueSamples;
         std::uint64_t epoch = 0;
+        std::uint64_t captureClockEpoch = 0;
+        std::string capturePipelineId;
         const auto now = HostNowNs();
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -446,6 +452,29 @@ struct ProductPresentationPipeline::Impl
             lastAudioSampleHostNs = now;
             retainedSink = GST_ELEMENT(gst_object_ref(sink));
             epoch = snapshot.pipelineEpoch;
+            captureClockEpoch = snapshot.presentationClockEpoch; capturePipelineId = snapshot.pipelineId;
+            if (audioCapture && audioCapture->Active()) for (const auto& entry : branches) {
+                const auto& branch = *entry.second;
+                if (!branch.appsrc || !branch.queue) continue;
+                AudioCaptureRecord r; r.stage = "buffer-levels"; r.pipelineEpoch = epoch;
+                r.pipelineId = capturePipelineId; r.presentationClockEpoch = captureClockEpoch;
+                r.branchId = branch.handle.opaqueId; r.sessionGeneration = branch.handle.session.generation;
+                r.trackGeneration = branch.handle.trackGeneration; r.branchGeneration = branch.handle.branchGeneration;
+                r.ingressBuffers = branch.ingress.size(); r.ingressBytes = branch.queuedBytes;
+                r.ingressWouldBlock = branch.wouldBlockCount;
+                queueSamples.push_back({GST_ELEMENT(gst_object_ref(branch.appsrc)),
+                                       GST_ELEMENT(gst_object_ref(branch.queue)), std::move(r)});
+            }
+        }
+        for (auto& q : queueSamples) {
+            g_object_get(q.appsrc, "current-level-buffers", &q.record.appsrcBuffers,
+                         "current-level-bytes", &q.record.appsrcBytes, "current-level-time", &q.record.appsrcTime, nullptr);
+            guint buffers = 0, bytes = 0;
+            g_object_get(q.queue, "current-level-buffers", &buffers, "current-level-bytes", &bytes,
+                         "current-level-time", &q.record.queueTime, nullptr);
+            q.record.queueBuffers = buffers; q.record.queueBytes = bytes;
+            gst_object_unref(q.appsrc); gst_object_unref(q.queue);
+            audioCapture->Record(std::move(q.record));
         }
         AudioOutputDiagnostics sample;
         sample.sampledHostNs = now;
@@ -478,6 +507,20 @@ struct ProductPresentationPipeline::Impl
             sample.samplesDone = gst_audio_ring_buffer_samples_done(ring);
             sample.delaySamples = gst_audio_ring_buffer_delay(ring);
             gst_object_unref(ring);
+        }
+        if (audioCapture && audioCapture->Active()) {
+            AudioCaptureRecord r;
+            r.stage = "device-clock"; r.hostNs = sample.sampledHostNs; r.pipelineEpoch = epoch;
+            r.pipelineId = capturePipelineId; r.presentationClockEpoch = captureClockEpoch;
+            std::ostringstream detail;
+            detail << "internal=" << sample.deviceInternalNs << " adjusted=" << sample.deviceAdjustedNs
+                   << " calibrationInternal=" << sample.calibrationInternalNs
+                   << " calibrationExternal=" << sample.calibrationExternalNs
+                   << " numerator=" << sample.calibrationNumerator << " denominator=" << sample.calibrationDenominator
+                   << " samplesDone=" << sample.samplesDone << " delayFrames=" << sample.delaySamples
+                   << " rendered=" << sample.rendered << " dropped=" << sample.dropped
+                   << " clockValid=" << sample.deviceClockValid << " ringValid=" << sample.ringBufferValid;
+            r.detail = detail.str(); audioCapture->Record(std::move(r));
         }
         gst_object_unref(retainedSink);
         std::lock_guard<std::mutex> lock(mutex);
@@ -529,6 +572,11 @@ struct ProductPresentationPipeline::Impl
     {
         if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) != 0) {
             auto* self = static_cast<Impl*>(data);
+            if (self->audioCapture) {
+                try { AttachAudioDeviceDiagnostic(self->sink, self->audioCapture, self->snapshot.pipelineEpoch,
+                                                  self->snapshot.pipelineId, self->snapshot.presentationClockEpoch); }
+                catch (...) { /* diagnostic admission cannot interrupt rendering */ }
+            }
             self->outputProgress.fetch_add(1, std::memory_order_relaxed);
             if (self->snapshot.diagnosticsEnabled) ProgressProbe(nullptr, info, &self->sinkProgress);
         }
@@ -668,6 +716,26 @@ struct ProductPresentationPipeline::Impl
         gst_element_set_start_time(pipeline, GST_CLOCK_TIME_NONE);
         snapshot.baseTimeNs = gst_clock_get_time(clock);
         gst_element_set_base_time(pipeline, snapshot.baseTimeNs);
+        if (audioCapture) {
+            AudioCaptureRecord config; config.stage = "sink-config"; config.pipelineEpoch = snapshot.pipelineEpoch;
+            config.pipelineId = snapshot.pipelineId; config.presentationClockEpoch = snapshot.presentationClockEpoch;
+            if (GST_IS_AUDIO_BASE_SINK(sink)) {
+                gint64 bufferTime = 0, latencyTime = 0, drift = 0; guint64 alignment = 0, wait = 0;
+                g_object_get(sink, "buffer-time", &bufferTime, "latency-time", &latencyTime,
+                             "drift-tolerance", &drift, "alignment-threshold", &alignment, "discont-wait", &wait, nullptr);
+                config.detail = "bufferTimeUs=" + std::to_string(bufferTime) + " latencyTimeUs=" + std::to_string(latencyTime)
+                    + " driftToleranceUs=" + std::to_string(drift) + " alignmentThresholdNs=" + std::to_string(alignment)
+                    + " discontWaitNs=" + std::to_string(wait) + " slave=RESAMPLE provideClock=false master=GstSystemClock";
+            } else config.detail = "synthetic=true noPhysicalDevice=true";
+            audioCapture->Record(std::move(config));
+            AudioCaptureRecord r; r.stage = "after-mixer"; r.pipelineEpoch = snapshot.pipelineEpoch;
+            r.pipelineId = snapshot.pipelineId; r.presentationClockEpoch = snapshot.presentationClockEpoch;
+            GstPad* mixSrc = gst_element_get_static_pad(mixer, "src");
+            InstallAudioDiagnosticTap(mixSrc, audioCapture, r); gst_object_unref(mixSrc);
+            InstallAudioMixerDiagnostic(mixer, audioCapture, snapshot.pipelineEpoch, snapshot.pipelineId, snapshot.presentationClockEpoch);
+            GstPad* input = gst_element_get_static_pad(sink, "sink"); r.stage = "sink-input";
+            InstallAudioDiagnosticTap(input, audioCapture, r); gst_object_unref(input);
+        }
         if (snapshot.diagnosticsEnabled) {
             mixedProgress.Reset();
             sinkProgress.Reset();
@@ -883,6 +951,25 @@ struct ProductPresentationPipeline::Impl
             return false;
         }
         GstElement* terminal = encoded ? branch.capsFilter : branch.queue;
+        if (audioCapture) {
+            AudioCaptureRecord r; r.stage = "decoded"; r.pipelineEpoch = branch.handle.pipelineEpoch;
+            r.pipelineId = snapshot.pipelineId; r.presentationClockEpoch = snapshot.presentationClockEpoch;
+            r.branchId = branch.handle.opaqueId; r.sessionGeneration = branch.handle.session.generation;
+            r.trackGeneration = branch.handle.trackGeneration; r.branchGeneration = branch.handle.branchGeneration;
+            GstPad* decoded = gst_element_get_static_pad(branch.decoder ? branch.decoder : branch.queue, "src");
+            InstallAudioDiagnosticTap(decoded, audioCapture, r); gst_object_unref(decoded);
+            r.stage = "before-mixer";
+            GstPad* pcm = gst_element_get_static_pad(terminal, "src");
+            InstallAudioDiagnosticTap(pcm, audioCapture, r, branch.appsrc, branch.queue); gst_object_unref(pcm);
+            r.stage = "branch-config";
+            guint64 appBytes = 0, appBuffers = 0, appTime = 0;
+            g_object_get(branch.appsrc, "max-bytes", &appBytes, "max-buffers", &appBuffers, "max-time", &appTime, nullptr);
+            r.detail = "ingressMaxBuffers=" + std::to_string(bufferCapacity) + " ingressMaxBytes=" + std::to_string(byteCapacity)
+                + " appsrcMaxBytes=" + std::to_string(appBytes) + " appsrcMaxBuffers=" + std::to_string(appBuffers)
+                + " appsrcMaxTime=" + std::to_string(appTime) + " appsrcBlock=false queueMaxTime=0"
+                + (branch.encodedDescriptor ? " codec=" + branch.encodedDescriptor->codec : " synthetic=true");
+            audioCapture->Record(std::move(r));
+        }
         if (kind == nearcast::presentation::MediaKind::Video) {
             GstPad* decodedSrc = gst_element_get_static_pad(encoded ? branch.decoder : branch.queue, "src");
             if (decodedSrc == nullptr) return false;
@@ -915,6 +1002,7 @@ struct ProductPresentationPipeline::Impl
             return false;
         }
         branch.mixerPad = gst_element_request_pad_simple(mixer, "sink_%u");
+        if (audioCapture && branch.mixerPad) TagAudioDiagnosticBranch(branch.mixerPad, branch.handle.opaqueId);
         GstPad* binSrc = gst_element_get_static_pad(branch.bin, "src");
         const bool linked = branch.mixerPad != nullptr && binSrc != nullptr &&
                             gst_pad_link(binSrc, branch.mixerPad) == GST_PAD_LINK_OK;
@@ -1048,7 +1136,19 @@ struct ProductPresentationPipeline::Impl
             byteCapacity = std::max<std::size_t>(1, bytes);
             snapshot.pipelineEpoch = 1;
             snapshot.availability = FoundationAvailability::Available;
+            if (kind == nearcast::presentation::MediaKind::Audio) {
+                try { audioCapture = AudioDiagnosticCapture::FromEnvironment(snapshot.pipelineId); }
+                catch (...) {
+                    // Invalid explicit capture requests fail startup; never silently
+                    // run a supposed diagnostic session without its evidence.
+                    gst_object_unref(clock); clock = nullptr;
+                    snapshot.availability = FoundationAvailability::CapabilityUnavailable;
+                    return false;
+                }
+                snapshot.diagnosticsEnabled = snapshot.diagnosticsEnabled || bool(audioCapture);
+            }
             if (!BuildPipelineLocked()) {
+                if (audioCapture) audioCapture->Stop();
                 snapshot.availability = FoundationAvailability::CapabilityUnavailable;
                 snapshot.lastFailureScope = SharedFailure();
                 gst_object_unref(clock);
@@ -1115,6 +1215,7 @@ struct ProductPresentationPipeline::Impl
         std::lock_guard<std::mutex> lock(mutex);
         started = false;
 #endif
+        if (audioCapture) audioCapture->Stop();
     }
 
     void Feed()
@@ -1210,6 +1311,21 @@ struct ProductPresentationPipeline::Impl
                 GST_BUFFER_PTS(buffer) = mapped.timestamp->ptsNs;
                 GST_BUFFER_DTS(buffer) = mapped.timestamp->dtsNs;
                 GST_BUFFER_DURATION(buffer) = mapped.timestamp->durationNs;
+                if (audioCapture && audioCapture->Active()) {
+                    AudioCaptureRecord r; r.stage = "appsrc-submit";
+                    r.pipelineId = snapshot.pipelineId; r.presentationClockEpoch = snapshot.presentationClockEpoch;
+                    r.pipelineEpoch = branch->handle.pipelineEpoch; r.branchId = branch->handle.opaqueId;
+                    r.sessionGeneration = branch->handle.session.generation; r.trackGeneration = branch->handle.trackGeneration;
+                    r.branchGeneration = branch->handle.branchGeneration; r.segmentRevision = sample.target.mappingRevision;
+                    r.pts = mapped.timestamp->ptsNs; r.dts = mapped.timestamp->dtsNs; r.duration = mapped.timestamp->durationNs;
+                    r.ingressBuffers = branch->ingress.size(); r.ingressBytes = branch->queuedBytes;
+                    r.ingressWouldBlock = branch->wouldBlockCount;
+                    r.detail = "targetClockNs=" + std::to_string(sample.target.targetClockTimeNs)
+                        + " mapperSegment=" + std::to_string(sample.target.mapperSegmentId)
+                        + " recovery=" + std::to_string(static_cast<int>(sample.recovery))
+                        + " discontinuity=" + std::to_string(mapped.timestamp->discontinuity);
+                    audioCapture->Record(std::move(r));
+                }
                 if (mapped.timestamp->discontinuity ||
                     sample.recovery != BranchRecoveryAction::None) {
                     GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DISCONT);
@@ -1259,6 +1375,7 @@ struct ProductPresentationPipeline::Impl
     std::uint32_t canvasHeight = 720;
     std::size_t bufferCapacity = 1;
     StageProgress mixedProgress, sinkProgress;
+    std::shared_ptr<AudioDiagnosticCapture> audioCapture;
     std::uint64_t lastAudioSampleHostNs = 0;
     std::size_t byteCapacity = 1;
     std::uint64_t nextBranchId = 0;
@@ -1564,6 +1681,14 @@ std::future<bool> ProductPresentationPipeline::ApplyAudioParticipation(
         const auto apply = [this,desiredGain](const AudioBranchParticipation& item) {
             auto& branch = *impl_->branches.at(item.handle.opaqueId);
             const bool changed = branch.audible != item.audible;
+            if (impl_->audioCapture && impl_->audioCapture->Active() &&
+                (changed || branch.audioGain != desiredGain(item))) {
+                AudioCaptureRecord r; r.stage = "audio-participation"; r.pipelineEpoch = branch.handle.pipelineEpoch;
+                r.pipelineId = impl_->snapshot.pipelineId; r.presentationClockEpoch = impl_->snapshot.presentationClockEpoch;
+                r.branchId = branch.handle.opaqueId; r.branchGeneration = branch.handle.branchGeneration;
+                r.detail = "audible=" + std::to_string(item.audible) + " gain=" + std::to_string(desiredGain(item));
+                impl_->audioCapture->Record(std::move(r));
+            }
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
             g_object_set(branch.mixerPad, "volume", desiredGain(item), nullptr);
             if (branch.state == BranchLifecycleState::Ready) {

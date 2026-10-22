@@ -1,4 +1,5 @@
 #include "webcast/GstWebRtcReceiver.h"
+#include "media/gstreamer/presentation/AudioDiagnosticGst.h"
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>
 #include <gst/webrtc/webrtc.h>
@@ -12,6 +13,7 @@
 namespace nearcast::webcast {
 using namespace nearcast::media;
 namespace {
+std::atomic<std::uint64_t> captureHelperId{0};
 std::uint64_t hostNow(){return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
 EncodedMediaChunkFlag h264Flags(const EncodedMediaBytes& bytes){
     auto flags=EncodedMediaChunkFlag::EndOfFrame;
@@ -31,6 +33,8 @@ GstWebRTCSessionDescription* description(const std::string& text,GstWebRTCSDPTyp
 }
 }
 struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
+    std::shared_ptr<nearcast::media::gstreamer::presentation::AudioDiagnosticCapture> audioCapture;
+    std::uint64_t captureId = ++captureHelperId;
     enum class Op { Public, Remote, Answer, Local };
     struct Pending {Op op=Op::Public;std::uint64_t promiseId=0,negotiation=0;bool okay=true;std::string sdp;RtcEvent event{RtcEventKind::Fault};std::size_t bytes=0;};
     struct PromiseContext {std::shared_ptr<State> state;Op op;std::uint64_t id,negotiation;};
@@ -163,10 +167,22 @@ struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
         if(self.tracks.size()>=4||std::any_of(self.tracks.begin(),self.tracks.end(),[&](const auto& item){return !item.second.ended&&item.second.kind==mediaKind;})){self.fail("multiple_tracks_per_kind");return;}
         const char* launch=videoKind?
             "queue max-size-buffers=64 max-size-bytes=2097152 max-size-time=0 leaky=downstream ! rtph264depay request-keyframe=true wait-for-keyframe=true ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=out sync=false async=false max-buffers=8 drop=true":
-            "queue max-size-buffers=64 max-size-bytes=2097152 max-size-time=0 leaky=downstream ! rtpopusdepay ! opusdec ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved ! appsink name=out sync=false async=false max-buffers=8 drop=true";
+            "queue name=audioqueue max-size-buffers=64 max-size-bytes=2097152 max-size-time=0 leaky=downstream ! rtpopusdepay ! opusdec name=audiodecoder ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved ! appsink name=out sync=false async=false max-buffers=8 drop=true";
         GError* error=nullptr;auto* bin=gst_parse_bin_from_description(launch,TRUE,&error);
         if(!bin||error){if(error)g_error_free(error);if(bin)gst_object_unref(bin);self.fail("receiver_branch_unavailable");return;}
         auto* sink=gst_bin_get_by_name(GST_BIN(bin),"out");auto generation=++self.nextTrack;
+        if(audioKind&&self.audioCapture) {
+            using namespace nearcast::media::gstreamer::presentation;
+            AudioCaptureRecord r;r.stage="webcast-opus-decoded";r.branchId=self.captureId;r.trackGeneration=generation;
+            r.pipelineId="webrtc-helper-"+std::to_string(self.captureId);
+            r.detail="clockDomain=webrtc-helper; PTS is not product pipeline time";
+            auto* decoder=gst_bin_get_by_name(GST_BIN(bin),"audiodecoder");
+            auto* queue=gst_bin_get_by_name(GST_BIN(bin),"audioqueue");
+            auto* pad=gst_element_get_static_pad(decoder,"src");
+            InstallAudioDiagnosticTap(pad,self.audioCapture,r,nullptr,queue);gst_object_unref(pad);gst_object_unref(decoder);
+            pad=gst_element_get_static_pad(sink,"sink");r.stage="webcast-handoff";
+            InstallAudioDiagnosticTap(pad,self.audioCapture,r,nullptr,queue);gst_object_unref(pad);gst_object_unref(queue);
+        }
         auto* context=new SampleContext{&self,mediaKind,generation};GstAppSinkCallbacks callbacks{};callbacks.new_sample=sample;
         gst_app_sink_set_callbacks(GST_APP_SINK(sink),&callbacks,context,+[](gpointer p){delete static_cast<SampleContext*>(p);});gst_object_unref(sink);
         gst_bin_add(GST_BIN(self.pipeline),bin);auto* target=gst_element_get_static_pad(bin,"sink");
@@ -192,6 +208,8 @@ GstWebRtcReceiver::GstWebRtcReceiver():state_(std::make_shared<State>()){}
 GstWebRtcReceiver::~GstWebRtcReceiver(){Stop();}
 bool GstWebRtcReceiver::Start(const std::string& stun){
     auto& s=*state_;if(s.started||s.stopping)return false;
+    try{s.audioCapture=nearcast::media::gstreamer::presentation::AudioDiagnosticCapture::FromEnvironment("webcast-helper");}
+    catch(...){return false;}
     if(!gst_is_initialized())gst_init(nullptr,nullptr);
     for(const char* factory:{"webrtcbin","nicesrc","dtlssrtpdec","sctpdec","rtph264depay","h264parse","rtpopusdepay","opusdec","audioconvert","audioresample","appsink"}){
         auto* found=gst_element_factory_find(factory);if(!found)return false;gst_object_unref(found);

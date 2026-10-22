@@ -236,7 +236,8 @@ void verifyCorpus(const std::string& name,const Corpus& corpus){
 }
 void observePhysicalDeviceClock(){
     // Explicit opt-in only, never CTest. A separate shared-mode product graph
-    // submits digital silence: no recording, system settings or audible tone.
+    // submits digital silence: no system capture/settings change or audible tone.
+    // Explicit diagnostic environment variables may save this generated silence.
     PresentationClockDomainWinGst clock;require(clock.Start(),"physical observation clock starts");
     AudioPresentationPipeline pipeline;AudioPipelineConfig config;config.diagnosticsEnabled=true;
     require(pipeline.Start(clock,config),"independent product WASAPI graph starts");
@@ -281,7 +282,7 @@ void observePhysicalDeviceClock(){
         <<" samplesDoneDelta="<<lastDone-firstDone<<" internalElapsedNs="<<lastInternal-firstInternal
         <<" rendered="<<final.audioOutput.rendered<<" dropped="<<final.audioOutput.dropped<<std::endl;
     require(enabled&&valid>20&&lastDone>firstDone&&lastInternal>firstInternal,"real shared audio device exposes advancing clock and ringbuffer diagnostics");
-    std::cout<<"Physical silent clock observation complete; no waveform capture or audible-quality verdict\n";
+    std::cout<<"Physical silent clock observation complete; only generated silence, no loopback capture or audible-quality verdict\n";
 }
 std::string utf8(const std::wstring& text){const int n=WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);std::string out(n,0);WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),n,nullptr,nullptr);return out;}
 }

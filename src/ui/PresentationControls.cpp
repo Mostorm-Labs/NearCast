@@ -22,8 +22,10 @@ std::vector<PairingCodeEntry> AirPlayPasswordEntries(const std::vector<PairingCo
     }
     return result;
 }
-std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame& frame){
-    auto passwords=AirPlayPasswordEntries(frame.airplayPasswords);
+std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame& frame,bool airplayDisplayActive){
+    // Retained protocol credentials can outlive the private display lease.
+    // Both surfaces use that lease; operator interaction only reveals the bar.
+    auto passwords=airplayDisplayActive?AirPlayPasswordEntries(frame.airplayPasswords):std::vector<PairingCodeEntry>{};
     return passwords.empty()?frame.pairing:passwords;
 }
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi){
@@ -37,6 +39,13 @@ ControlRect PairingBannerRect(std::size_t count,double width,double height,unsig
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
     return {0,0,width,std::min(height,PairingStripHeightDip*std::max(1U,dpi)/96.0)};
+}
+ControlRect AirPlayPasswordBannerRect(std::size_t count,double width,double height,unsigned dpi){
+    auto banner=PairingBannerRect(count,width,height,dpi);
+    if(banner.width<=0)return {};
+    banner.width=std::min(banner.width,360*std::max(1U,dpi)/96.0);
+    banner.x=(width-banner.width)/2;
+    return banner;
 }
 ControlRect WebCastWaitingRect(bool hasMedia,std::size_t,double width,double height,unsigned dpi){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};

@@ -24,14 +24,15 @@ struct ControlsFrame {
     double canvasWidth=1280,canvasHeight=720;
     std::vector<ControlsRegion> regions;
     std::vector<PairingCodeEntry> pairing;
-    // Stable request identities only, never passwords. Pending authentication
-    // must be visible before media admission can complete.
+    // Stable display-request identities only, never passwords. A retained
+    // authentication challenge can have another occurrence on a new verified
+    // transport; ordinary frame refreshes retain the same occurrence.
     std::vector<std::string> incomingRequests;
     // Exact WebCast peer/generation identities, never credentials. These are
     // waiting UI activity, not media slots or admitted/presented sessions.
     std::vector<std::string> waitingShares;
-    // Private AirPlay challenges only. A hidden/minimized presentation may show
-    // these in a separate non-activating prompt; never include WebCast codes.
+    // Private AirPlay challenges only. The shared display lease gates both the
+    // non-activating popup and top-bar content without revealing that bar.
     std::vector<PairingCodeEntry> airplayPasswords;
     nearcast::presentation::MeetingSettings meeting;
     std::optional<nearcast::presentation::SessionKey> primary;
@@ -42,9 +43,10 @@ struct ControlsFrame {
     bool supportsMeeting=false,canPersist=false;
 };
 std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame&,const nearcast::presentation::SessionKey&);
-std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&);
+std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&,bool airplayDisplayActive);
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
+ControlRect AirPlayPasswordBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice=false);
 // Observes committed admissions, independent of resize/layout/lifecycle recovery.
 class FocusAdmissionNotice {

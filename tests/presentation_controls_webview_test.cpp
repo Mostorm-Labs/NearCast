@@ -231,12 +231,33 @@ void pageBehavior(){
     wait([&]{return script(L"document.querySelector('#view-toast').hidden")==true;},"expired arrival notice is removed");
     check(script(L"getComputedStyle(document.querySelector('#pairing .code-value')).color")=="rgb(255, 255, 255)","requested white code rather than brand-blue text");
     auto bannerOnly=frame;bannerOnly["rows"]=nlohmann::json::array();
-    const auto actualPasswordCopy=AirPlayPasswordEntries({{"private owner","1234",""}});
-    bannerOnly["pairing"]["entries"]=nlohmann::json::array({{{"label",actualPasswordCopy.at(0).label},{"code","1234"},{"status",""}}});
+    ControlsFrame privateChallenge;privateChallenge.pairing={{"WebCast","AB12",""}};
+    privateChallenge.airplayPasswords={{"private owner","1234",""}};
+    bannerOnly["pairing"]["entries"]=nlohmann::json::array();
+    for(const auto& entry:PairingDisplayEntries(privateChallenge,true))
+        bannerOnly["pairing"]["entries"].push_back({{"label",entry.label},{"code",entry.code},{"status",entry.status}});
+    bannerOnly["pairing"]["airplay"]=true;bannerOnly["pairing"]["columns"]=1;
+    bannerOnly["pairing"]["bounds"]={{"x",460},{"y",6},{"width",360},{"height",44}};
     view->PostWebMessageAsJson(wide(bannerOnly.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('#pairing .code-label').textContent")=="AirPlay";},"AirPlay request replaces the shared strip");
-    check(script(L"document.querySelector('#pairing').textContent.includes('AB12')")==false,"WebCast text is removed during authentication");
+    wait([&]{return script(L"document.querySelector('#pairing .code-label').textContent")=="AirPlay";},"manually revealed top bar uses the current AirPlay request");
+    check(script(L"document.querySelector('#pairing').textContent.includes('AB12')")==false,"WebCast text cannot show through an AirPlay popup");
+    check(script(L"(()=>{const p=document.querySelector('#pairing .code-entry'),r=p.getBoundingClientRect();return r.width===360&&r.y===7&&getComputedStyle(p).opacity==='1'})()")==true,"AirPlay text uses the popup column width and vertical alignment");
+    bannerOnly["pairing"]["coveredByPasswordPopup"]=true;
+    view->PostWebMessageAsJson(wide(bannerOnly.dump()).c_str());
+    wait([&]{return script(L"getComputedStyle(document.querySelector('#pairing .code-entry')).opacity")=="0";},"aligned popup suppresses the second text paint to prevent blurry overlap");
+    check(script(L"document.querySelector('#pairing .code-value').textContent")=="1234","top bar retains the same current AirPlay content while the popup paints it");
+    bannerOnly["pairing"]["coveredByPasswordPopup"]=false;
+    bannerOnly["pairing"]["airplay"]=false;
+    bannerOnly["pairing"]["bounds"]=frame["pairing"]["bounds"];
+    bannerOnly["pairing"]["entries"]=nlohmann::json::array();
+    for(const auto& entry:PairingDisplayEntries(privateChallenge,false))
+        bannerOnly["pairing"]["entries"].push_back({{"label",entry.label},{"code",entry.code},{"status",entry.status}});
+    view->PostWebMessageAsJson(wide(bannerOnly.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#pairing .code-label').textContent")=="WebCast";},"top bar must restore WebCast when the popup lease ends despite a retained pending challenge");
+    check(script(L"document.querySelector('#pairing').textContent.includes('1234')")==false,"expired private code is removed from the DOM instead of becoming visible after the popup disappears");
+    check(script(L"getComputedStyle(document.querySelector('#pairing .code-entry')).opacity")=="1","expired popup cannot leave fallback code hidden by the overlap mask");
     bannerOnly["pairing"]["entries"]=frame["pairing"]["entries"];
+    bannerOnly["pairing"]["airplay"]=false;
     bannerOnly["pairing"]["entries"][0]["code"]="CD34";
     view->PostWebMessageAsJson(wide(bannerOnly.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#pairing .code-value').textContent")=="CD34";},"new valid code replaces old code with no cast rows");
@@ -596,10 +617,15 @@ void authPromptHost(){
         return result;
     };
     const auto promptVisible=[&]{return prompt()&&IsWindowVisible(prompt());};
+    const auto promptAboveMain=[&]{
+        for(HWND above=GetWindow(parent,GW_HWNDPREV);above;above=GetWindow(above,GW_HWNDPREV))
+            if(above==prompt())return true;
+        return false;
+    };
     ControlsFrame frame;frame.pairing={{"WebCast","TEST",""}};host.Update(frame);
     SendMessageW(parent,WM_TIMER,1,0);
     check(!promptVisible()&&!host.WindowState().visible,"idle WebCast code never creates a popup");
-    frame.pairing.push_back({"AirPlay #1","1234",""});frame.airplayPasswords={frame.pairing.back()};
+    frame.airplayPasswords={{"AirPlay #1","1234",""}};
     const auto popupStarted=GetTickCount64();
     frame.incomingRequests={"candidate1:challenge1"};host.Update(frame);
     wait(promptVisible,"hidden media window presents an independent AirPlay password prompt");
@@ -611,6 +637,21 @@ void authPromptHost(){
     RECT promptBounds{};GetWindowRect(toast,&promptBounds);
     check(promptBounds.bottom-promptBounds.top==MulDiv(PairingStripHeightDip,GetDpiForWindow(parent),96),"background auth popup has exactly the main strip height, including DPI");
     check(promptBounds.right-promptBounds.left<=MulDiv(360,GetDpiForWindow(parent),96),"background auth popup is a narrow strip");
+    const auto checkIsland=[&]{
+        MONITORINFO monitor{sizeof(monitor)};RECT popup{};
+        check(GetMonitorInfoW(MonitorFromWindow(parent,MONITOR_DEFAULTTONEAREST),&monitor)&&GetWindowRect(prompt(),&popup),"read owned island/monitor geometry");
+        const int width=popup.right-popup.left,height=popup.bottom-popup.top;
+        check(popup.top==monitor.rcWork.top&&popup.left==monitor.rcWork.left+(monitor.rcWork.right-monitor.rcWork.left-width)/2,
+            "AirPlay island is anchored to the screen work-area top center in every window state");
+        check(height==MulDiv(PairingStripHeightDip,GetDpiForWindow(parent),96),"screen island retains the top-bar height at actual DPI");
+        const auto shape=CreateRectRgn(0,0,0,0);const auto regionType=GetWindowRgn(prompt(),shape);
+        const bool notch=regionType!=ERROR&&!PtInRegion(shape,1,1)&&!PtInRegion(shape,width-2,1)&&
+            PtInRegion(shape,width/2,1)&&!PtInRegion(shape,1,height/2)&&
+            PtInRegion(shape,MulDiv(18,GetDpiForWindow(parent),96),height/2)&&
+            !PtInRegion(shape,1,height-2)&&PtInRegion(shape,width/2,height-2);
+        DeleteObject(shape);check(notch,"screen island has concave waterdrop shoulders and convex lower corners without a backing rectangle");
+    };
+    checkIsland();
     check(!host.WindowState().visible&&GetForegroundWindow()!=toast,"auth prompt neither opens the media window nor takes keyboard focus");
     check((GetWindowLongPtrW(toast,GWL_EXSTYLE)&(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW))==(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW),"auth prompt is non-activating and absent from taskbar");
     wchar_t title[128]{};GetWindowTextW(toast,title,128);
@@ -644,17 +685,18 @@ void authPromptHost(){
     // readiness/COM scheduling is allowed to consume part of the eight seconds.
     check(host.RaiseWindow(),"foreground auth fixture raises only its owned presentation");
     wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"owned presentation is actually foreground before testing in-window auth");
+    wait([&]{return !host.ControlsVisible();},"ordinary raise lease expires before the foreground password request");
     const auto authStarted=GetTickCount64();
     frame.airplayPasswords={{"AirPlay #2","5678",""}};frame.incomingRequests={"candidate2:challenge2"};host.Update(frame);
-    SendMessageW(parent,WM_TIMER,1,0);check(!promptVisible(),"visible main window uses its replacement strip, with no duplicate popup");
-    const auto titleHit=[&]{return host.ControlsVisible();};
-    wait(titleHit,"new AirPlay challenge commits a visible native strip");
+    SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"foreground password request always shows the independent popup");
+    checkIsland();
+    check(!host.ControlsVisible(),"AirPlay request changes content without revealing the top bar");
     std::this_thread::sleep_for(std::chrono::milliseconds(4200));
-    check(titleHit(),"AirPlay password strip remains readable beyond the ordinary 3-5 second timeout");
-    wait([&]{return !titleHit();},"AirPlay password strip eventually hides while the transparent drag area remains");
+    check(promptVisible()&&!host.ControlsVisible(),"foreground popup remains readable without revealing the top bar");
+    wait([&]{return !promptVisible();},"foreground password popup eventually hides while the challenge remains pending");
     const auto authElapsed=GetTickCount64()-authStarted;
-    std::cout<<"AirPlay strip request-to-expiry interval="<<authElapsed<<"ms"<<std::endl;
-    check(authElapsed>=7900&&authElapsed<10000,"AirPlay password strip expires at about eight seconds without indefinite holds");
+    std::cout<<"AirPlay foreground popup request-to-expiry interval="<<authElapsed<<"ms"<<std::endl;
+    check(authElapsed>=7900&&authElapsed<10000,"foreground password popup expires at about eight seconds without indefinite holds");
     struct ForegroundFixture {
         HWND window=CreateWindowExW(0,L"STATIC",L"NearCast synthetic foreground fixture",WS_OVERLAPPEDWINDOW,
             80,80,420,240,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -663,24 +705,37 @@ void authPromptHost(){
     check(other.window!=nullptr,"create owned background-routing fixture");
     ShowWindow(other.window,SW_SHOW);SetForegroundWindow(other.window);
     wait([&]{return GetForegroundWindow()==other.window;},"owned unrelated window becomes foreground");
-    wait(promptVisible,"background normal window routes pending auth to standalone popup, even after strip expiry");
+    SendMessageW(parent,WM_TIMER,1,0);
+    check(!promptVisible(),"changing foreground cannot renew an expired challenge lease");
+    frame.incomingRequests={"candidate2:challenge3"};host.Update(frame);
+    wait(promptVisible,"new challenge shows a popup over a covered normal window");
     check(host.WindowState().visible&&!host.WindowState().minimized&&GetForegroundWindow()==other.window,
         "background auth never restores or activates the media window");
     check(host.RaiseWindow(),"operator returns to foreground media");
-    wait([&]{return !promptVisible()&&host.ControlsVisible();},"popup-to-strip handoff renews the eight-second display lease for the same pending challenge");
+    SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"bringing the main window forward keeps the popup visible");
+    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+    check(host.WindowState().maximized&&promptVisible()&&promptAboveMain(),"maximized presentation still shows the separate AirPlay popup above the receiver");
+    checkIsland();
+    SendMessageW(video,WM_KEYDOWN,VK_F11,0);
+    check(host.WindowState().fullscreen&&promptVisible()&&promptAboveMain(),"fullscreen presentation still shows the separate AirPlay popup above the receiver");
+    checkIsland();
+    SendMessageW(video,WM_KEYDOWN,VK_ESCAPE,0);
+    SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);
     RECT onscreen{};GetWindowRect(parent,&onscreen);
     SetWindowPos(parent,nullptr,-32000,-32000,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     wait(promptVisible,"offscreen foreground presentation still uses an onscreen auth popup");
     SetWindowPos(parent,nullptr,onscreen.left,onscreen.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
-    wait([&]{return !promptVisible()&&host.ControlsVisible();},"onscreen handoff restores the password strip");
+    SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"returning onscreen does not suppress the popup");
+    checkIsland();
     frame.airplayPasswords.clear();frame.incomingRequests.clear();host.Update(frame);
     SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(parent,WM_SYSCOMMAND,SC_MINIMIZE,0);
     frame.airplayPasswords={{"AirPlay","5678",""}};frame.incomingRequests={"candidate-min:challenge-min"};host.Update(frame);
     wait(promptVisible,"minimized media window shows the separate password prompt");
+    checkIsland();
     check(host.WindowState().minimized,"password request cannot undo operator minimization");
     check(host.RaiseWindow(),"explicit operator raise restores presentation");
-    wait([&]{return !promptVisible()&&host.ControlsVisible();},"raising the media window transfers auth to a readable strip");
+    SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"raising a minimized window does not withdraw its password popup");
     SendMessageW(parent,WM_CLOSE,0,0);
     wait(promptVisible,"hidden presentation keeps its pending auth visible in the small prompt");
     frame.airplayPasswords={{"AirPlay invalid","BAD",""}};host.Update(frame);
@@ -689,8 +744,17 @@ void authPromptHost(){
     host.BeginShutdown();check(!promptVisible(),"shutdown synchronously removes the independent private prompt");
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(!promptVisible(),"late callbacks cannot reopen a shutdown prompt");
     host.Stop();check(!IsWindow(toast),"UI teardown destroys its auth window");
+    PresentationControlsHost silent;check(silent.Start(false),silent.Error().c_str());
+    silent.Update(frame);
+    const HWND silentParent=GetParent(reinterpret_cast<HWND>(silent.VideoWindowHandle()));
+    SendMessageW(silentParent,WM_TIMER,1,0);
+    const DWORD silentThread=GetWindowThreadProcessId(silentParent,nullptr);
+    HWND candidate=nullptr;
+    while((candidate=FindWindowExW(nullptr,candidate,L"NearCastAirPlayPasswordToast",nullptr)))
+        check(GetWindowThreadProcessId(candidate,nullptr)!=silentThread,"explicit no-display host cannot create its own password popup");
+    silent.Stop();
     SetThreadDpiAwarenessContext(previousDpi);
-    std::cout<<"AirPlay-only prompt, non-activation, cancel, minimize, main-strip transfer and shutdown passed\n";
+    std::cout<<"AirPlay-only popup, independent foreground/maximize/fullscreen visibility, bounded lease, cancel and shutdown passed\n";
 }
 void embeddedHost(bool windowClose){
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;

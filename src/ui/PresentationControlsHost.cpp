@@ -26,17 +26,6 @@ namespace {
 constexpr UINT updateMessage=WM_APP+101,stopMessage=WM_APP+102,ackMessage=WM_APP+103,shutdownMessage=WM_APP+104;
 constexpr UINT raiseMessage=WM_APP+106;
 constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
-bool PasswordStripVisibleToUser(HWND window){
-    if(!IsWindowVisible(window)||IsIconic(window)||GetAncestor(GetForegroundWindow(),GA_ROOT)!=window)return false;
-    DWORD cloaked=0;
-    if(SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_CLOAKED,&cloaked,sizeof(cloaked)))&&cloaked)return false;
-    RECT strip{};POINT origin{};
-    if(!GetClientRect(window,&strip)||!ClientToScreen(window,&origin))return false;
-    strip.bottom=std::min<LONG>(strip.bottom,MulDiv(PairingStripHeightDip,GetDpiForWindow(window),96));
-    if(IsRectEmpty(&strip))return false;
-    OffsetRect(&strip,origin.x,origin.y);
-    return MonitorFromRect(&strip,MONITOR_DEFAULTTONULL)!=nullptr;
-}
 std::wstring wide(const std::string& s){
     const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);
     std::wstring result(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),result.data(),n);return result;
@@ -79,9 +68,9 @@ struct PresentationControlsHost::Impl {
     std::vector<std::pair<std::string,bool>> acknowledgements;
     std::string lastFrame;
     std::atomic<bool> fullscreen{false};
-    bool restoredMaximized=false,chromeHeld=false,authOnMain=false,authOnPopup=false;
+    bool restoredMaximized=false,chromeHeld=false,authPending=false;
     std::atomic<bool> chromeShown{false};
-    std::uint64_t chromeUntil=0,authUntil=0,popupAuthUntil=0;
+    std::uint64_t chromeUntil=0,authDisplayUntil=0;
     bool captionActive=false;
     UINT32 captionPointer=0;
     POINT captionOrigin{};
@@ -125,7 +114,7 @@ struct PresentationControlsHost::Impl {
     void Hide(bool operatorAction=true){
         if(operatorAction)SuppressCurrentAdmissions(OperatorVisibility::Hidden);
         CancelCaptionDrag();
-        chromeHeld=false;chromeUntil=authUntil=0;
+        chromeHeld=false;chromeUntil=0;
         if(const HWND hwnd=window.load())ShowWindow(hwnd,SW_HIDE);
     }
     void Raise(){
@@ -173,7 +162,7 @@ struct PresentationControlsHost::Impl {
     void ShutdownUi(){
         CancelCaptionDrag();chromeShown=false;
         SealInteraction();
-        passwordToast.Hide();authActivity.clear();authOnMain=authOnPopup=false;authUntil=popupAuthUntil=0;
+        passwordToast.Hide();authActivity.clear();authPending=false;authDisplayUntil=0;
         const HWND main=window.load();if(main)KillTimer(main,1);
         model.Update({},0,0,96,GetTickCount64());lastFrame.clear();
         if(overlay)Clip(CreateRectRgn(0,0,0,0));
@@ -231,26 +220,23 @@ struct PresentationControlsHost::Impl {
             ShowWindow(window,IsIconic(window)?SW_RESTORE:SW_SHOW);
             SetForegroundWindow(window);
         }else if(show && becameIdle)Hide(false);
-        // WS_VISIBLE alone also describes a fully covered/background window.
-        // Route pending challenges to the independent non-activating prompt
-        // unless the presentation's strip is actually foreground and onscreen.
-        const bool mainVisible=PasswordStripVisibleToUser(window);
+        // Authentication has one automatic display surface. Main-window
+        // visibility, foreground, minimization and fullscreen never route or
+        // suppress a challenge, and never renew its private display lease.
         const auto passwords=AirPlayPasswordEntries(latest.airplayPasswords);
-        const bool nextAuthOnMain=show&&mainVisible&&!passwords.empty();
-        if(!nextAuthOnMain)authUntil=0;
-        else if(newAuth||!authOnMain)authUntil=GetTickCount64()+authIdleMs;
-        // A popup-to-strip handoff is a fresh opportunity to read the same
-        // pending challenge, even if its previous eight-second lease expired.
-        authOnMain=nextAuthOnMain;
-        const bool nextAuthOnPopup=show&&!mainVisible&&!passwords.empty();
-        if(!nextAuthOnPopup)popupAuthUntil=0;
-        else if(newAuth||!authOnPopup)popupAuthUntil=GetTickCount64()+authIdleMs;
+        const bool pending=show&&!passwords.empty();
+        const auto authNow=GetTickCount64();
+        if(!pending)authDisplayUntil=0;
+        else if(newAuth||!authPending)authDisplayUntil=authNow+authIdleMs;
         // A sender can leave its control transport/challenge pending after
         // dismissing its password dialog. Bound only the private UI lease;
         // retaining an auth attempt for TCP reconnect must not pin a topmost
         // prompt for minutes. Unchanged frame/timer refreshes cannot renew it.
-        authOnPopup=nextAuthOnPopup;
-        passwordToast.Update(window,nextAuthOnPopup&&GetTickCount64()<popupAuthUntil,passwords);
+        authPending=pending;
+        // Capture one display decision for the entire refresh. Retained
+        // credentials must not stay on the top bar after the popup expires.
+        const bool authDisplayActive=pending&&authNow<authDisplayUntil;
+        passwordToast.Update(window,authDisplayActive,passwords);
         POINT pointer{};
         if(IsWindowVisible(window) && !IsIconic(window) && GetCursorPos(&pointer)){
             const HWND under=WindowFromPoint(pointer);
@@ -274,7 +260,7 @@ struct PresentationControlsHost::Impl {
         const auto view=latest.primary?(latest.meetingView==nearcast::presentation::MeetingView::Focus?nearcast::presentation::MeetingView::Focus:nearcast::presentation::MeetingView::Sidebar):nearcast::presentation::MeetingView::Split;
         if(lastView&&*lastView!=view&&!latest.regions.empty())viewToastUntil=GetTickCount64()+2000;
         lastView=view;
-        const auto now=GetTickCount64(),until=std::max(chromeUntil,authUntil);
+        const auto now=GetTickCount64(),until=chromeUntil;
         const bool chromeVisible=now<until;chromeShown=chromeVisible;
         if(!chromeVisible)meetingMenuOpen=false;
         message["meeting"]={{"supported",latest.supportsMeeting},{"enabled",latest.meeting.enabled},
@@ -354,12 +340,14 @@ struct PresentationControlsHost::Impl {
             }else DeleteObject(input);
         }
         auto entries=nlohmann::json::array();
-        for(const auto& entry:PairingDisplayEntries(latest)){
+        for(const auto& entry:PairingDisplayEntries(latest,authDisplayActive)){
             if(entries.size()==53)break;
             entries.push_back({{"label",entry.label.substr(0,96)},{"code",entry.code.substr(0,64)},{"status",entry.status.substr(0,128)}});
         }
-        const auto banner=PairingBannerRect(entries.size(),client.right,client.bottom,dpi);
-        message["pairing"]={{"entries",std::move(entries)},{"bounds",{{"x",banner.x/d},{"y",banner.y/d},{"width",banner.width/d},{"height",banner.height/d}}}};
+        const auto banner=authDisplayActive?AirPlayPasswordBannerRect(entries.size(),client.right,client.bottom,dpi):PairingBannerRect(entries.size(),client.right,client.bottom,dpi);
+        message["pairing"]={{"entries",std::move(entries)},{"airplay",authDisplayActive},{"coveredByPasswordPopup",authDisplayActive&&passwordToast.OverlapsStrip(window,banner)},
+            {"columns",authDisplayActive?std::max(1,std::min(static_cast<int>(passwords.size()),static_cast<int>(banner.width/(160*d)))):1},
+            {"bounds",{{"x",banner.x/d},{"y",banner.y/d},{"width",banner.width/d},{"height",banner.height/d}}}};
         const bool compact=!latest.regions.empty();
         const auto waiting=WebCastWaitingRect(compact,latest.pairing.size(),client.right,client.bottom,dpi);
         message["waitingShare"]={{"count",std::min<std::size_t>(17,latest.waitingShares.size())},{"compact",compact},

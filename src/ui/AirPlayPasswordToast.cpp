@@ -1,6 +1,7 @@
 #include "ui/AirPlayPasswordToast.h"
 #include <windowsx.h>
 #include <algorithm>
+#include <cmath>
 
 namespace nearcast::ui {
 namespace {
@@ -13,6 +14,27 @@ bool same(const std::vector<PairingCodeEntry>& a,const std::vector<PairingCodeEn
     for(std::size_t i=0;i<a.size();++i)if(a[i].label!=b[i].label||a[i].code!=b[i].code)return false;
     return true;
 }
+HRGN WaterdropIsland(int width,int height,unsigned dpi){
+    // Concave shoulders flow from the screen edge into the narrower body;
+    // convex lower corners round it back out. The window's region, rather
+    // than a painted backing rectangle, owns the complete silhouette.
+    const int shoulder=std::max(1,std::min({MulDiv(16,dpi,96),width/4,height/3}));
+    const int lower=std::max(1,std::min({MulDiv(20,dpi,96),(width-2*shoulder)/2,height-shoulder}));
+    const int sk=static_cast<int>(std::lround(shoulder*.55228475)),bk=static_cast<int>(std::lround(lower*.55228475));
+    const auto dc=CreateCompatibleDC(nullptr);if(!dc)return nullptr;
+    const auto curve=[&](LONG x1,LONG y1,LONG x2,LONG y2,LONG x,LONG y){
+        const POINT points[]={{x1,y1},{x2,y2},{x,y}};return PolyBezierTo(dc,points,3)!=FALSE;
+    };
+    const bool path=BeginPath(dc)&&MoveToEx(dc,0,0,nullptr)&&LineTo(dc,width,0)&&
+        curve(width-sk,0,width-shoulder,shoulder-sk,width-shoulder,shoulder)&&
+        LineTo(dc,width-shoulder,height-lower)&&
+        curve(width-shoulder,height-lower+bk,width-shoulder-lower+bk,height,width-shoulder-lower,height)&&
+        LineTo(dc,shoulder+lower,height)&&
+        curve(shoulder+lower-bk,height,shoulder,height-lower+bk,shoulder,height-lower)&&
+        LineTo(dc,shoulder,shoulder)&&curve(shoulder,shoulder-sk,sk,0,0,0)&&CloseFigure(dc)&&EndPath(dc);
+    const auto region=path?PathToRegion(dc):nullptr;
+    if(!path)AbortPath(dc);DeleteDC(dc);return region;
+}
 }
 AirPlayPasswordToast::~AirPlayPasswordToast(){Stop();}
 void AirPlayPasswordToast::Hide(){
@@ -20,6 +42,14 @@ void AirPlayPasswordToast::Hide(){
     passwords_.clear();offset_=0;
 }
 void AirPlayPasswordToast::Stop(){Hide();if(window_)DestroyWindow(window_);window_=nullptr;}
+bool AirPlayPasswordToast::OverlapsStrip(HWND presentation,const ControlRect& banner)const{
+    if(!window_||!IsWindowVisible(window_)||banner.width<=0||banner.height<=0)return false;
+    RECT popup{},intersection{};POINT origin{};
+    if(!GetWindowRect(window_,&popup)||!ClientToScreen(presentation,&origin))return false;
+    const RECT strip{origin.x+static_cast<LONG>(std::floor(banner.x)),origin.y+static_cast<LONG>(std::floor(banner.y)),
+        origin.x+static_cast<LONG>(std::ceil(banner.x+banner.width)),origin.y+static_cast<LONG>(std::ceil(banner.y+banner.height))};
+    return IntersectRect(&intersection,&popup,&strip)!=FALSE;
+}
 void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vector<PairingCodeEntry>& input){
     auto next=display?AirPlayPasswordEntries(input):std::vector<PairingCodeEntry>{};
     if(next.empty()){Hide();return;}
@@ -33,23 +63,28 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
     const int workWidth=static_cast<int>(area.right-area.left),workHeight=static_cast<int>(area.bottom-area.top);
     if(workWidth<=px(24)||workHeight<px(PairingStripHeightDip+24)){Hide();return;}
     const int width=std::min(px(360),workWidth-px(24)),height=px(PairingStripHeightDip);
+    // One screen anchor in every presentation state. Do not move the island
+    // between a window's client area and monitor space on maximize/restore.
+    const int x=area.left+(area.right-area.left-width)/2,y=area.top;
     visibleEntries_=std::max(1,std::min(static_cast<int>(passwords_.size()),width/std::max(1,px(160))));
     offset_=std::clamp(offset_,0,std::max(0,static_cast<int>(passwords_.size())-visibleEntries_));
-    if(!window_){
+    const bool created=!window_;
+    if(created){
         WNDCLASSW wc{};wc.lpfnWndProc=Procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"NearCastAirPlayPasswordToast";
         wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
         // No owner: a minimized presentation must not suppress its auth prompt.
         window_=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,wc.lpszClassName,
             L"NearCast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
         if(!window_)return;
-        // One rounded translucent surface. No DWM/Acrylic or child WebView backing.
+        // One translucent island. No DWM/Acrylic or child WebView backing.
         SetLayeredWindowAttributes(window_,0,220,LWA_ALPHA);
     }
     RECT old{};GetWindowRect(window_,&old);
-    const int x=area.left+(area.right-area.left-width)/2,y=area.top+px(12);
     const bool moved=old.left!=x||old.top!=y||old.right-old.left!=width||old.bottom-old.top!=height;
-    if(moved){
-        SetWindowRgn(window_,CreateRoundRectRgn(0,0,width+1,height+1,px(40),px(40)),TRUE);
+    if(moved||created){
+        const auto island=WaterdropIsland(width,height,dpi_);
+        if(!island){Hide();return;}
+        if(!SetWindowRgn(window_,island,TRUE)){DeleteObject(island);Hide();return;}
     }
     if(moved||changed||!IsWindowVisible(window_))SetWindowPos(window_,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
     if(changed||moved)InvalidateRect(window_,nullptr,FALSE);
@@ -72,9 +107,9 @@ void AirPlayPasswordToast::Paint(){
     for(int column=0;column<visibleEntries_&&offset_+column<static_cast<int>(passwords_.size());++column){
         const auto& entry=passwords_[offset_+column];
         const int left=column*client.right/visibleEntries_+px(8),right=(column+1)*client.right/visibleEntries_-px(8);
-        text(wide(entry.label),{left,px(6),right,px(22)},11,RGB(189,199,216),L"Segoe UI",FW_NORMAL);
+        text(wide(entry.label),{left,px(7),right,px(23)},11,RGB(148,163,184),L"Segoe UI",FW_NORMAL);
         SetTextCharacterExtra(dc,px(3));
-        text(wide(entry.code),{left,px(22),right,px(48)},24,RGB(255,255,255),L"Consolas",FW_SEMIBOLD);
+        text(wide(entry.code),{left,px(23),right,px(49)},24,RGB(255,255,255),L"Consolas",FW_SEMIBOLD);
         SetTextCharacterExtra(dc,0);
     }
     BitBlt(output,0,0,client.right,client.bottom,dc,0,0,SRCCOPY);SelectObject(dc,oldBitmap);DeleteObject(bitmap);DeleteDC(dc);EndPaint(window_,&paint);

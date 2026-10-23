@@ -9,6 +9,7 @@ class AirPlayPasswordToast {
 public:
     ~AirPlayPasswordToast();
     void Update(HWND presentation,bool display,const std::vector<PairingCodeEntry>& passwords);
+    bool OverlapsStrip(HWND presentation,const ControlRect& banner) const;
     void Hide();
     void Stop();
 private:

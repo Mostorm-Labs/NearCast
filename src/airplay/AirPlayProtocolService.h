@@ -12,6 +12,10 @@ struct ProtocolPasswordChallenge {
     uint64_t candidateId{}, challengeId{}; // Authentication attempt/challenge, may span TCPs; NOT a media session.
     std::array<char, 5> code{}; // Four decimal digits + NUL; secret, local display only.
     enum class Kind { SessionPassword, PairingPin } kind = Kind::SessionPassword;
+    // Local display occurrence, not an authentication generation or wire value.
+    // Reattaching a retained challenge on a new verified control transport
+    // requests another bounded UI lease without rotating its code/deadline.
+    uint64_t displayRequestId{};
 };
 struct ProtocolSession {
     uint64_t id{};             // Service-minted, never a socket/IP/claimed device ID.
@@ -69,6 +73,8 @@ public:
     virtual bool admit(const ProtocolSession&) noexcept = 0;
     // Bounded, serialized secret delivery. Do not re-enter service APIs from
     // these two callbacks, or send codes to ordinary diagnostics/telemetry.
+    // passwordRequired may repeat the same candidate/challenge with a fresh
+    // displayRequestId when a new verified transport resumes that attempt.
     virtual void passwordRequired(const ProtocolPasswordChallenge&) noexcept {}
     virtual void passwordDismissed(uint64_t candidateId, uint64_t challengeId) noexcept {}
     virtual void closed(const ProtocolSession&) noexcept {}

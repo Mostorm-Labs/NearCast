@@ -19,6 +19,10 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #pairing{position:absolute;display:flex;align-items:center;gap:12px;padding:0 8px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;background:transparent;color:#fff;cursor:default;touch-action:none}
 #pairing[hidden]{display:none}
 #pairing .code-entry:only-child{flex:1 1 0;min-width:0;max-width:100%}
+#pairing.airplay{gap:0;padding:0}#pairing.airplay .code-entry{flex:0 0 var(--auth-entry-width);max-width:none}
+/* The overlapping native island paints this text once. Keep the current content
+   ready for a manually revealed strip after the popup's private lease ends. */
+#pairing.popup-covered .code-entry{opacity:0;pointer-events:none}
 #window-toolbar{position:absolute;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:4px 6px;border:0;border-bottom:1px solid var(--ds-glass);border-radius:0;z-index:3;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .18s,visibility .18s;touch-action:none;user-select:none}
 #window-toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
 #window-toolbar button{border:1.5px solid var(--ds-glass);border-radius:16px;background:var(--ds-surface-2);width:48px;flex-basis:48px}
@@ -158,6 +162,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     pairing.replaceChildren();pairing.hidden=true;
     if(!value||!value.bounds||!Array.isArray(value.entries))return;
     const r=value.bounds;if(!['x','y','width','height'].every(k=>Number.isFinite(r[k]))||r.width<=0||r.height<=0)return;
+    pairing.classList.toggle('airplay',!!value.airplay);
+    pairing.classList.toggle('popup-covered',!!value.airplay&&!!value.coveredByPasswordPopup);
+    pairing.style.setProperty('--auth-entry-width',r.width/Math.max(1,Math.min(52,Number(value.columns)||1))+'px');
     for(const entry of value.entries.slice(0,53)){
       if(!entry||typeof entry.label!=='string'||typeof entry.code!=='string'||typeof entry.status!=='string')continue;
       const node=document.createElement('div');node.className='code-entry';

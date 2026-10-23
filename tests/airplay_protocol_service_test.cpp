@@ -407,6 +407,7 @@ struct PasswordObservation : Observation {
         std::lock_guard<std::mutex> lock(mutex); require(!challenges.empty(), "password delivered to private observer"); return challenges.back();
     }
     size_t pendingCount() { std::lock_guard<std::mutex> lock(mutex); return pending.size(); }
+    size_t displayCount() { std::lock_guard<std::mutex> lock(mutex); return challenges.size(); }
 };
 void pairingPinHasAnIndependentPrivateLifetime() {
     PasswordObservation o;AirPlayProtocolService service(o);AirPlayProtocolService::Config cfg;
@@ -442,6 +443,7 @@ void pendingPasswordMustSurviveControlReconnect() {
     a.verify(false, "pending-password-A"); b.verify(false, "pending-password-B"); a.fairplay(); b.fairplay();
     auto ca = a.setup("identical-claim"); require(ca.status == 401, "A waits for user password"); const auto pa = o.last();
     auto cb = b.setup("identical-claim"); require(cb.status == 401, "B independently waits for user password"); const auto pb = o.last();
+    const auto displaysBeforeReconnect = o.displayCount();
     a.socket.close();
     require(b.request("OPTIONS", "*").status == 200, "process earlier A closure before B control response");
     require(o.pendingCount() == 2, "A pending password must survive closed control TCP while user enters it");
@@ -449,8 +451,19 @@ void pendingPasswordMustSurviveControlReconnect() {
     require(again.publicKey == a.publicKey && again.secret != a.secret, "same verified sender, independent new TCP ephemeral secret");
     auto fresh = again.setup("identical-claim"); require(fresh.status == 401, "reconnected TCP still needs its own Digest challenge");
     require(Client::nonce(fresh) != Client::nonce(ca) && o.pendingCount() == 2, "same pending password, independent nonce, no duplicate candidate");
+    require(o.displayCount() == displaysBeforeReconnect + 1,
+            "reconnecting verified sender reannounces its pending password for a new display lease");
+    const auto redisplayed = o.last();
+    require(redisplayed.candidateId == pa.candidateId && redisplayed.challengeId == pa.challengeId && redisplayed.code == pa.code,
+            "redisplay preserves the original authentication attempt, challenge and password");
+    require(pa.displayRequestId && redisplayed.displayRequestId > pb.displayRequestId,
+            "redisplay carries a fresh local occurrence independent of the authentication challenge");
     auto replay = again.setup("identical-claim", Client::digest(Client::nonce(ca), pa.code.data()));
     require(replay.status == 401, "old TCP Digest cannot authenticate new TCP");
+    require(o.displayCount() == displaysBeforeReconnect + 1,
+            "repeated SETUP and failed Digest on the same transport do not renew the display lease");
+    require(o.last().displayRequestId == redisplayed.displayRequestId,
+            "same-transport retry retains its display occurrence");
     require(again.setup("identical-claim", Client::digest(Client::nonce(replay), pa.code.data())).status == 200,
             "original user-visible password authenticates same verified sender after TCP reconnect");
     require(b.setup("identical-claim", Client::digest(Client::nonce(cb), pb.code.data())).status == 200,
@@ -478,6 +491,7 @@ void expiredAndConsumedPasswordsCannotAuthorizeReconnect() {
     Client b(service.port()); b.timingPort = timing.port; b.verify(false, "password-expiry-peer"); b.fairplay();
     auto cb = b.setup("same-claim"); require(cb.status == 401 && o.pendingCount() == 1, "reconnect attaches original pending attempt");
     require(o.last().challengeId == pa.challengeId, "reconnect does not generate/extend a pending challenge");
+    require(o.last().displayRequestId != pa.displayRequestId, "redisplay does not extend the fixed authentication expiry");
     std::this_thread::sleep_for(std::chrono::milliseconds(1100)); service.poll();
     require(o.pendingCount() == 0, "original deadline expires even after a later control reconnect");
     auto expired = b.setup("same-claim", Client::digest(Client::nonce(cb), pa.code.data()));

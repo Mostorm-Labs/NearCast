@@ -9,20 +9,32 @@ void check(bool value, const char* message) { if (!value) throw std::runtime_err
 int main() {
     try {
         ControlsFrame codes;codes.pairing={{"WebCast","AB12",""}};
-        check(PairingDisplayEntries(codes).size()==1&&PairingDisplayEntries(codes)[0].label=="WebCast","default strip contains only WebCast, no idle AirPlay placeholder");
+        check(PairingDisplayEntries(codes,false).size()==1&&PairingDisplayEntries(codes,false)[0].label=="WebCast","default strip contains only WebCast, no idle AirPlay placeholder");
         codes.airplayPasswords={{"private owner label","1234",""}};
-        auto authCodes=PairingDisplayEntries(codes);
+        auto authCodes=AirPlayPasswordEntries(codes.airplayPasswords);
         // Stable ASCII-only copy intentionally avoids localization dependencies.
         const std::string expectedLabel="AirPlay";
         check(authCodes.size()==1&&authCodes[0].label==expectedLabel&&authCodes[0].code=="1234","AirPlay label is exactly the untranslated protocol name");
+        check(PairingDisplayEntries(codes,true).size()==1&&PairingDisplayEntries(codes,true)[0].label=="AirPlay"&&PairingDisplayEntries(codes,true)[0].code=="1234","manually revealed top bar uses current AirPlay content during the shared display lease");
+        check(PairingDisplayEntries(codes,false)[0].label=="WebCast"&&PairingDisplayEntries(codes,false)[0].code=="AB12",
+            "expired popup lease must remove the AirPlay password from the top bar even while authentication remains pending");
+        check(codes.airplayPasswords[0].code=="1234"&&PairingDisplayEntries(codes,true)[0].label=="AirPlay",
+            "a fresh display lease can show the retained challenge again without changing protocol credentials");
+        codes.pairing.clear();check(PairingDisplayEntries(codes,false).empty(),"no fallback code leaves the expired authentication strip empty");
+        codes.pairing={{"WebCast","AB12",""}};
+        codes.airplayPasswords.clear();check(PairingDisplayEntries(codes,true)[0].label=="WebCast","withdrawal immediately clears the strip before the display deadline");
         codes.airplayPasswords={{"bad","BAD",""}};
-        check(PairingDisplayEntries(codes)[0].label=="WebCast","invalid/withdrawn challenge cannot hide current WebCast code");
+        check(PairingDisplayEntries(codes,true)[0].label=="WebCast","invalid/withdrawn challenge cannot hide current WebCast code");
         const auto banner=PairingBannerRect(2,1280,720,96);
         check(banner.x==116&&banner.y==6&&banner.width==1048&&banner.height==44,"code strip is centered with symmetric button gutters");
         const auto highDpi=PairingBannerRect(2,2560,1440,192);
         check(highDpi.x==232&&highDpi.y==12&&highDpi.width==2096&&highDpi.height==88,"code strip preserves physical DPI scaling");
         check(WindowToolbarRect(2560,1440,192).height==112&&PairingStripHeightDip==56,"title strip and password popup share one 56 DIP height");
         check(WindowToolbarRect(0,1440,192).height==0,"minimized geometry remains empty");
+        const auto authBanner=AirPlayPasswordBannerRect(1,1280,720,96),authBannerDpi=AirPlayPasswordBannerRect(2,2560,1440,192);
+        check(authBanner.x==460&&authBanner.y==6&&authBanner.width==360&&authBanner.height==44,"AirPlay text has a narrow centered popup-compatible strip");
+        check(authBannerDpi.x==2*authBanner.x&&authBannerDpi.y==2*authBanner.y&&authBannerDpi.width==720&&authBannerDpi.height==88,"maximized AirPlay text geometry scales with the native popup");
+        check(AirPlayPasswordBannerRect(1,320,720,96).width==88&&AirPlayPasswordBannerRect(0,1280,720,96).width==0,"AirPlay strip preserves button gutters and empty-state geometry");
         const auto toast=PresentationViewToastRect(1280,720,96),toastDpi=PresentationViewToastRect(2560,1440,192);
         check(toast.x==520&&toast.y==640&&toast.width==240&&toast.height==52,"compact view toast is centered above the bottom inset");
         check(toastDpi.x==toast.x*2&&toastDpi.y==toast.y*2&&toastDpi.width==480&&toastDpi.height==104,"toast clipping follows physical DPI");

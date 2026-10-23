@@ -123,6 +123,57 @@ void CheckWindowControl(const std::filesystem::path& data){
     require(rpc.Call("cast.setWindowState",{{"alwaysOnTop",true},{"fullscreen",true}})["status"]["code"]==3,"unsupported window mutations are not silently acknowledged");
     require(rpc.Snapshot()["sessions"].empty(),"raise never invents a media session");host.Stop();
 }
+void CheckPasswordReconnectPrompt(const std::filesystem::path& data){
+    struct PasswordObserver final:airplay::ProtocolObserver {
+        std::mutex mutex;airplay::ProtocolPasswordChallenge current{};
+        bool admit(const airplay::ProtocolSession&)noexcept override{return true;}
+        void passwordRequired(const airplay::ProtocolPasswordChallenge& value)noexcept override{std::lock_guard<std::mutex> lock(mutex);current=value;}
+        void passwordDismissed(std::uint64_t candidate,std::uint64_t challenge)noexcept override{std::lock_guard<std::mutex> lock(mutex);if(current.candidateId==candidate&&current.challengeId==challenge)current={};}
+        auto Capture(){std::lock_guard<std::mutex> lock(mutex);return current;}
+    } observer;
+    casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+    options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"retry-auth-settings.json";
+    options.startupOverrides={{"enabledProtocols",Json::array({"airplay"})}};
+    options.airplay.advertise=false;options.airplay.port=0;options.airplay.randomPassword=true;
+    options.airplay.passwordAttemptTimeoutSeconds=30;options.diagnostics=&observer;
+    std::string error;require(host.Start(std::move(options),error),"isolated retry password/UI host starts");
+    const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
+    const DWORD thread=GetWindowThreadProcessId(parent,nullptr);
+    const auto promptVisible=[&]{HWND candidate=nullptr;while((candidate=FindWindowExW(nullptr,candidate,L"NearCastAirPlayPasswordToast",nullptr)))if(GetWindowThreadProcessId(candidate,nullptr)==thread&&IsWindowVisible(candidate))return true;return false;};
+    const auto wait=[&](auto predicate,const char* why){
+        const auto end=std::chrono::steady_clock::now()+10s;
+        while(std::chrono::steady_clock::now()<end){require(host.Poll(),"retry password/UI host remains active");if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);
+    };
+    airplay_test::TimingPeer timing(28100);
+    airplay_test::Client first(host.AirPlayService()->port());first.timingPort=timing.port;
+    first.verify(false,"popup-cancel-retry-fixture");first.fairplay();
+    require(first.setup("popup-cancel-retry-fixture").status==401,"first retry fixture requests a password");
+    wait(promptVisible,"initial retry fixture shows a popup");const auto original=observer.Capture();
+    wait([&]{return !promptVisible();},"first display lease ends before the retained authentication attempt expires");
+    first.socket.close();require(host.Poll(),"process canceled transport without retiring its verified-peer password");
+    airplay_test::Client retry(host.AirPlayService()->port());retry.timingPort=timing.port;
+    retry.verify(false,"popup-cancel-retry-fixture");retry.fairplay();
+    require(retry.publicKey==first.publicKey,"retry uses the same verified sender identity");
+    const auto retryStarted=GetTickCount64();
+    const auto response=retry.setup("popup-cancel-retry-fixture");require(response.status==401,"retry sender receives a new password dialog challenge");
+    wait(promptVisible,"cancel then reconnect must reopen the actual popup for the retained password");
+    const auto current=observer.Capture();
+    require(current.candidateId==original.candidateId&&current.challengeId==original.challengeId&&current.code==original.code,
+        "retry display preserves the pending authentication secret and challenge");
+    require(current.displayRequestId!=original.displayRequestId,"host receives a new display occurrence for the retained challenge");
+    const auto refreshAt=std::chrono::steady_clock::now()+4s;
+    while(std::chrono::steady_clock::now()<refreshAt){require(host.Poll(),"pump retained retry display");std::this_thread::sleep_for(5ms);}
+    const auto repeated=retry.setup("popup-cancel-retry-fixture");
+    require(repeated.status==401,"same transport may repeat unauthenticated SETUP");
+    wait([&]{return !promptVisible();},"reopened popup still expires despite repeated requests on the same transport");
+    require(GetTickCount64()-retryStarted>=7900&&GetTickCount64()-retryStarted<10000,"retry grants one bounded eight-second display lease");
+    require(retry.setup("popup-cancel-retry-fixture",airplay_test::Client::digest(airplay_test::Client::nonce(repeated),original.code.data())).status==200,
+        "original password still authenticates after the retry display lease expires");
+    wait([&]{return !observer.Capture().challengeId&&!promptVisible();},"authentication retires retry display state");
+    require(retry.request("TEARDOWN","/stream").status==200,"retry fixture ends only its own media session");
+    host.Stop();require(!promptVisible(),"retry shutdown leaves no private prompt");
+    std::cout<<"Cancel/reconnect reopens a bounded popup without rotating the password or extending authentication (credentials not logged)\n";
+}
 void CheckPasswordPrompt(const std::filesystem::path& data){
     struct PasswordObserver final:airplay::ProtocolObserver {
         std::mutex mutex;airplay::ProtocolPasswordChallenge current{};
@@ -151,19 +202,20 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
         while(std::chrono::steady_clock::now()<end){require(host.Poll(),"password/UI host remains active");if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);
     };
     airplay_test::TimingPeer timing(28000);
-    for(const std::string mode:{"hidden","visible","minimized"}){
+    for(const std::string mode:{"hidden","visible","maximized","fullscreen","minimized"}){
         std::cout<<"password fixture: begin "<<mode<<'\n';
         if(mode=="hidden")SendMessageW(parent,WM_CLOSE,0,0);
-        else {require(host.Controls()->RaiseWindow(),"prepare independently visible auth host");if(mode=="minimized")SendMessageW(parent,WM_SYSCOMMAND,SC_MINIMIZE,0);}
+        else {
+            require(host.Controls()->RaiseWindow(),"prepare independently visible auth host");
+            if(mode=="maximized")SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+            if(mode=="fullscreen")SendMessageW(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()),WM_KEYDOWN,VK_F11,0);
+            if(mode=="minimized")SendMessageW(parent,WM_SYSCOMMAND,SC_MINIMIZE,0);
+        }
         airplay_test::Client sender(host.AirPlayService()->port());sender.timingPort=timing.port;
         const auto identity="popup-fixture-"+mode;sender.verify(false,identity.c_str());sender.fairplay();
         const auto challenge=sender.setup("popup-fixture");require(challenge.status==401,"real RTSP request raises password challenge");
         std::cout<<"password fixture: challenge delivered\n";
-        if(mode=="visible"){
-            const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
-            require(overlay!=nullptr,"locate the owned controls surface independently of gesture/video z-order");
-            wait([&]{const HRGN r=CreateRectRgn(0,0,0,0);const bool hit=GetWindowRgn(overlay,r)!=0&&PtInRegion(r,20,20);DeleteObject(r);return hit&&!promptVisible();},"visible main window automatically reveals its authentication strip without duplicate popup");
-        }else wait(promptVisible,"hidden/minimized main window automatically shows the private AirPlay prompt");
+        wait(promptVisible,"real password request shows the private popup in every main-window state");
         std::cout<<"password fixture: auth surface available\n";
         if(mode=="hidden")require(!host.Controls()->WindowState().visible,"authentication cannot open a hidden presentation");
         if(mode=="minimized")require(host.Controls()->WindowState().minimized,"authentication cannot undo minimization");
@@ -176,6 +228,8 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
         require(sender.request("TEARDOWN","/stream").status==200,"fixture ends its own authenticated session");
         std::cout<<"password fixture: RTSP teardown acknowledged\n";
         wait([&]{return host.AirPlayService()->snapshots().empty();},"fixture teardown drains its exact presentation");
+        if(mode=="fullscreen")SendMessageW(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()),WM_KEYDOWN,VK_ESCAPE,0);
+        if(mode=="maximized")SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);
         std::cout<<"password fixture: presentation retired\n";
     }
     airplay_test::Client expired(host.AirPlayService()->port());expired.timingPort=timing.port;
@@ -184,7 +238,8 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
     wait([&]{return !promptVisible()&&!observer.Capture().challengeId;},"protocol expiry clears the actual popup without a media admission");
     std::cout<<"password fixture: expiry retired\n";
     host.Stop();require(!promptVisible(),"native protocol/UI shutdown removes all owned prompts");
-    std::cout<<"Real RTSP password challenge, hidden/visible/minimized display, Digest consumption and expiry passed (credentials not logged)\n";
+    std::cout<<"Real RTSP password challenge, hidden/visible/maximized/fullscreen/minimized popup, Digest consumption and expiry passed (credentials not logged)\n";
+    CheckPasswordReconnectPrompt(data);
 }
 void CheckPairingPinPrompt(const std::filesystem::path& data,bool http,int appShowCommand=-1){
     casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
@@ -247,8 +302,16 @@ void Run() {
     const auto readyBackend=backendRpc.Success("cast.getWebCastBackendState",{{"controlVersion",1}});
     require(readyBackend["state"]["selectedBackend"]=="cloud"&&readyBackend["backendContext"]!=initialBackend["backendContext"],"production host captures actual signaling room transition");
     bool observedBackend=false;
-    {std::lock_guard<std::mutex> lock(backendRpc.mutex);for(const auto& event:backendRpc.messages)
-        if(event.at("op")==6&&event.at("d").value("event","")=="cast.webcastBackendChanged"&&event.at("d").at("data")==readyBackend)observedBackend=true;}
+    // The event callback runs on the WebSocket thread. A snapshot response is
+    // not a delivery barrier for that callback; wait for the exact generated
+    // event rather than assuming it has arrived when the RPC returns.
+    const auto backendEventDeadline=std::chrono::steady_clock::now()+8s;
+    while(!observedBackend&&std::chrono::steady_clock::now()<backendEventDeadline){
+        require(host.Poll(),"backend event fixture host remains active");
+        {std::lock_guard<std::mutex> lock(backendRpc.mutex);for(const auto& event:backendRpc.messages)
+            if(event.at("op")==6&&event.at("d").value("event","")=="cast.webcastBackendChanged"&&event.at("d").at("data")==readyBackend)observedBackend=true;}
+        if(!observedBackend)std::this_thread::sleep_for(5ms);
+    }
     require(observedBackend,"real subscribed AXTP publishes generated validated backend event");
     backendRpc.Reconnect();require(backendRpc.Success("cast.getWebCastBackendState",{{"controlVersion",1}})==readyBackend,"reconnect backend snapshot barrier retains current epoch");
 

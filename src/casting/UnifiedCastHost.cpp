@@ -29,7 +29,11 @@ public:
     void diagnostic(int level,const char* text)noexcept override{if(diagnostics)diagnostics->diagnostic(level,text);}
     void controlDiagnostic(const airplay::ProtocolControlDiagnostic& value)noexcept override{if(diagnostics)diagnostics->controlDiagnostic(value);}
     void passwordRequired(const airplay::ProtocolPasswordChallenge& value)noexcept override {
-        {std::lock_guard<std::mutex> lock(mutex);for(auto& slot:challenges)if(!slot.challengeId || slot.candidateId==value.candidateId){slot=value;break;}}
+        {std::lock_guard<std::mutex> lock(mutex);
+            auto slot=std::find_if(challenges.begin(),challenges.end(),[&](const auto& entry){return entry.challengeId&&entry.candidateId==value.candidateId;});
+            if(slot==challenges.end())slot=std::find_if(challenges.begin(),challenges.end(),[](const auto& entry){return !entry.challengeId;});
+            if(slot!=challenges.end())*slot=value;
+        }
         if(diagnostics)diagnostics->passwordRequired(value);
     }
     void passwordDismissed(std::uint64_t candidate,std::uint64_t challenge)noexcept override {
@@ -221,7 +225,7 @@ struct UnifiedCastHost::Impl {
             if(options.airplay.randomPassword) {
                 {std::lock_guard<std::mutex> lock(observer.mutex);for(const auto& value:observer.challenges)if(value.challengeId){
                     frame.airplayPasswords.push_back({"AirPlay",value.code.data(),""});
-                    frame.incomingRequests.push_back(std::to_string(value.candidateId)+":"+std::to_string(value.challengeId));
+                    frame.incomingRequests.push_back(std::to_string(value.candidateId)+":"+std::to_string(value.challengeId)+":"+std::to_string(value.displayRequestId));
                 }}
             }
         }

@@ -247,17 +247,18 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
     try {
         auto config=control::DefaultUnifiedControlOptions();
         s.store=s.options.settingsStore;
-        if(!s.store && !s.options.settingsPath.empty())s.store=control::OpenPresentationSettingsStore(s.options.settingsPath);
+        // A store may be injected by isolated contract fixtures only. The
+        // shipping host never opens settingsPath: Launcher owns persistence.
         auto observed=s.store?s.store->Read():control::SettingsStoreObservation{};
+        if(!s.store)observed.state="unavailable"; // No receiver storage owner; do not invent saved defaults.
         s.startup=config.defaults;
         if(observed.state=="loaded" || observed.state=="saved")for(const auto& item:observed.overrides.items())s.startup[item.key()]=item.value();
         for(const auto& item:s.options.startupOverrides.items()) {
             if(!control::IsPresentationSettingValue(item.key(),item.value()))throw std::invalid_argument("invalid startup setting");
             s.startup[item.key()]=item.value();
         }
-        // App selected this implementation before constructing us; engineering
-        // callers also explicitly choose Unified. The durable no-file default
-        // remains legacy and must not be mislabeled persisted as Unified.
+        // App selected this implementation before constructing us. There is no
+        // implicit disk configuration; Launcher supplies startup preferences.
         s.startup["profileHint"]="unified";
         std::sort(s.startup["enabledProtocols"].begin(),s.startup["enabledProtocols"].end());
         media::gstreamer::RuntimeConfig bootstrap;

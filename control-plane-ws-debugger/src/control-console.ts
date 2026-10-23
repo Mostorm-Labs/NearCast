@@ -123,7 +123,10 @@ export class ControlConsole {
     const persist = this.root.querySelector<HTMLInputElement>("[data-console-persist]")!;
     persist.disabled = locked || object(caps?.presentationSettings)?.supportsPersistence !== true;
     if (object(caps?.presentationSettings)?.supportsPersistence !== true) persist.checked = false;
-    this.root.querySelector(".storage-status")!.textContent = `Storage: ${displayValue(settings?.storageState)}  ·  Revision: ${displayValue(settings?.storeRevision)}${Array.isArray(settings?.applicationIssues) && settings.applicationIssues.length ? `  ·  Issues: ${displayValue(settings.applicationIssues)}` : ""}`;
+    this.root.querySelector(".settings-help")!.textContent = object(caps?.presentationSettings)?.supportsPersistence === true
+      ? "Apply one field at a time. Saving is explicit. Startup changes never restart the receiver."
+      : "This receiver does not save settings. Changes last for this run. Configure startup values in Launcher; startup-only requests are not saved for the next launch.";
+    this.root.querySelector(".storage-status")!.textContent = `Storage: ${object(caps?.presentationSettings)?.supportsPersistence === true ? displayValue(settings?.storageState) : "Launcher managed (runtime only)"}  ·  Revision: ${displayValue(settings?.storeRevision)}${Array.isArray(settings?.applicationIssues) && settings.applicationIssues.length ? `  ·  Issues: ${displayValue(settings.applicationIssues)}` : ""}`;
     const meeting = object(object(snapshot?.presentation)?.meeting);
     const choices = unified.targets(), primary = object(meeting?.primary);
     const main = choices.find(choice => { const session = object(choice.target.session); return primary && session?.id === primary.id && session?.generation === primary.generation; });

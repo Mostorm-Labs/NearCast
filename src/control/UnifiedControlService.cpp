@@ -79,7 +79,7 @@ std::string NewControlUuid() {
 UnifiedControlOptions DefaultUnifiedControlOptions() {
     UnifiedControlOptions options;
     options.defaults={{"layoutMode","auto-fit-content"},{"audioControlMode","manual"},{"audioMixMode","exclusive"},
-        {"capacity",1},{"enabledProtocols",Json::array({"airplay","hid","webcast"})},{"profileHint","legacy"}};
+        {"capacity",1},{"enabledProtocols",Json::array({"airplay","hid"})},{"profileHint","unified"}};
     options.startup=options.defaults;
     const Json meetingDefaults={{"presentationEnabled",true},{"presentationMode","manual"},{"presentationSidebar","right"},{"presentationAudioFollow",true},{"presentationFocusOnDoubleClick",true},{"presentationSplitOnDoubleClick",false}};
     for(const auto& pair:meetingDefaults.items())options.defaults[pair.key()]=pair.value();

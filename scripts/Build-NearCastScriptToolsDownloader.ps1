@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Builds the single-file NearCast Tools Manager WinForms executable.
 
@@ -82,16 +82,21 @@ $arguments = @(
     "/resource:$installScriptPath,NearCast.InstallLatest.ps1",
     "/resource:$prerequisiteModulePath,NearCast.InstallPrerequisites.psm1",
     "/resource:$runBatchPath,NearCast.RunNearCast.bat",
+    "/resource:$(Join-Path $PSScriptRoot 'Run-NearCast.ps1'),NearCast.RunNearCast.ps1",
+    "/resource:$(Join-Path $PSScriptRoot 'nearcast-launch-contract.json'),NearCast.LaunchContract.json",
     "/resource:$diagnosticsScriptPath,NearCast.RunDiagnostics.ps1",
     "/resource:$stopScriptPath,NearCast.StopNearCast.ps1",
     "/resource:$uploadLogsScriptPath,NearCast.UploadNearCastLogs.ps1",
     "/reference:System.dll",
     "/reference:System.Core.dll",
+    "/reference:System.IO.Compression.dll",
+    "/reference:System.IO.Compression.FileSystem.dll",
     "/reference:System.Drawing.dll",
     "/reference:System.Windows.Forms.dll",
     "/reference:$webExtensions",
     $sourcePath,
     $launchOptionsPath
+    (Join-Path $PSScriptRoot "NearCast-VersionedLaunch.cs")
 )
 
 Write-Host "Compiling NearCast Tools Manager..."

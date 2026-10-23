@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$BuildRoot = "build",
     [string]$Configuration = "Release",
@@ -526,6 +526,11 @@ function Find-BuildOutputFile {
 
     $escapedConfiguration = [regex]::Escape($Configuration)
     $escapedFileName = [regex]::Escape($FileName)
+    # Standard CMake output locations first. Recursing through MSVC object
+    # paths can exceed Windows PowerShell 5's path limit on a long worktree.
+    foreach ($candidate in @((Join-Path $BuildRoot "$Configuration/$FileName"),(Join-Path $BuildRoot $FileName))) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return Get-Item -LiteralPath $candidate }
+    }
     $file = Get-ChildItem -Path $BuildRoot -Recurse -Filter $FileName -File |
         Where-Object { $_.FullName -match "\\$escapedConfiguration\\$escapedFileName$" } |
         Select-Object -First 1
@@ -674,6 +679,11 @@ Set-Content `
     -Encoding ASCII
 
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Run-nearcast-Diagnostics.ps1") -Destination (Join-Path $packageDir "Run-nearcast-Diagnostics.ps1")
+foreach ($launchFile in @('Run-NearCast.bat','Run-NearCast.ps1','nearcast-launch-contract.json','STARTUP_CONTRACT.md')) {
+    Copy-Item -LiteralPath (Join-Path $repoRoot ('scripts/' + $launchFile)) -Destination (Join-Path $packageDir $launchFile) -Force
+}
+& (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $packageDir -Version $version -SourceRevision $gitSha
+
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Check-NearCastGStreamer.ps1") -Destination (Join-Path $packageDir "Check-NearCastGStreamer.ps1")
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Check-NearCastGStreamer.bat") -Destination (Join-Path $packageDir "Check-NearCastGStreamer.bat")
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\NearCast-GStreamer-Diagnostics.ps1") -Destination (Join-Path $packageDir "NearCast-GStreamer-Diagnostics.ps1")
@@ -1024,7 +1034,8 @@ GStreamer prerequisite note:
   A failed D3D11 startup probe refreshes only the NearCast-owned GStreamer
   registry under the current user's LocalAppData directory.
 
-Install, run, stop, and ControlPlane WebSocket debugger tools are distributed
+Matching Run-NearCast.bat, PowerShell runner and startup contract are installed
+with the receiver. Install, stop and ControlPlane WebSocket debugger tools are distributed
 separately in NearCast-<version>-script-tools.zip. Extract that zip to a normal
 working directory outside C:\Program Files\NearCast.
 

@@ -145,6 +145,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           .\scripts\Test-NearCastInstallPrerequisites.ps1
           .\scripts\Test-NearCastScriptTools.ps1
+          .\scripts\Test-NearCastLaunchProfiles.ps1
 
 
       - name: Configure
@@ -167,6 +168,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
+
+      - name: Verify EXE startup contract without starting receiver
+        run: ./scripts/Test-NearCastLaunchProfiles.ps1 -Executable build/Release/nearcast.exe
 
       - name: Build release helpers
         run: |
@@ -333,6 +337,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $packageRoot = "dist\NearCast-windows-x64-Release"
+          .\scripts\Test-NearCastLaunchPackage.ps1 -PackageRoot $packageRoot -ToolsArchive "dist\NearCast-CI-script-tools.zip"
           if (-not (Test-Path -LiteralPath (Join-Path $packageRoot "OPT_IN_OPTIONS.md") -PathType Leaf)) {
             throw "OPT_IN_OPTIONS.md is missing from package root."
           }

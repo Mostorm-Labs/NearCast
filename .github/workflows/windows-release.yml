@@ -275,6 +275,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           .\scripts\Test-NearCastInstallPrerequisites.ps1
           .\scripts\Test-NearCastScriptTools.ps1
+          .\scripts\Test-NearCastLaunchProfiles.ps1
 
 
       - name: Configure
@@ -328,6 +329,7 @@ jobs:
           if ($toolsManagerTest.ExitCode -ne 0) {
             throw "NearCast Tools Manager self-test failed with exit code $($toolsManagerTest.ExitCode)."
           }
+          ./scripts/Test-NearCastLaunchProfiles.ps1 -Executable build/Release/nearcast.exe
           foreach ($check in @('--self-test-launch-options','--self-test-run-args','--self-test-ui')) {
             $result = Start-Process -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
             if ($result.ExitCode -ne 0) { throw "Tools Manager $check failed" }
@@ -431,7 +433,6 @@ jobs:
             "Install-LatestNearCast.ps1",
             "NearCast-InstallPrerequisites.psm1",
             "Test-NearCastInstallPrerequisites.ps1",
-            "Run-NearCast.bat",
             "Stop-NearCast.bat",
             "Stop-NearCast.ps1",
             "Restart-NearCast.bat",
@@ -452,6 +453,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $toolsZip -PathType Leaf)) {
             throw "Script tools zip is missing: $toolsZip"
           }
+          .\scripts\Test-NearCastLaunchPackage.ps1 -PackageRoot $packageRoot -ToolsArchive $toolsZip
           $toolsInspectRoot = "dist\script-tools-inspect"
           if (Test-Path -LiteralPath $toolsInspectRoot) {
             Remove-Item -LiteralPath $toolsInspectRoot -Recurse -Force
@@ -468,6 +470,10 @@ jobs:
             "Install-LatestNearCast.ps1",
             "NearCast-InstallPrerequisites.psm1",
             "Run-NearCast.bat",
+            "Run-NearCast.ps1",
+            "nearcast-launch-contract.json",
+            "nearcast-launch-package.json",
+            "STARTUP_CONTRACT.md",
             "Run-nearcast-Diagnostics.ps1",
             "Stop-NearCast.bat",
             "Stop-NearCast.ps1",

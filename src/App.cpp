@@ -1733,6 +1733,29 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             if(!unifiedHost_->Start(std::move(unified),error)) {
                 Log::Write(L"Unified App startup failed: %hs",error.c_str());unifiedHost_.reset();return E_FAIL;
             }
+            // Private startup handshake for the co-versioned Launcher only.
+            // No pairing secrets, source identities or media data are exported.
+            wchar_t reportPath[32768]{};
+            const auto reportLength=GetEnvironmentVariableW(L"NEARCAST_STARTUP_RESULT_PATH",reportPath,32768);
+            if(reportLength>0 && reportLength<32768) {
+                const auto snapshot=unifiedHost_->Control()->Call("cast.getStatus",{{"controlVersion",1},
+                    {"include",nlohmann::json::array({"unifiedControl","presentationSettings"})}});
+                if(snapshot.status.ok()) {
+                    const nlohmann::json report={{"schemaVersion",1},{"status","controlReady"},
+                        {"runtimeInstanceId",unifiedHost_->Control()->RuntimeInstanceId()},
+                        {"controlPort",unifiedHost_->ControlPort()},{"controlBindAddress",WideToUtf8(options.controlBindAddress)},{"airplayName",WideToUtf8(options.airplay.name)},
+                        {"configured",snapshot.body.at("presentationSettings").at("configured")},
+                        {"applied",snapshot.body.at("presentationSettings").at("applied")}};
+                    const auto payload=report.dump();const auto temporary=std::wstring(reportPath)+L".writing";
+                    const HANDLE file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+                    if(file!=INVALID_HANDLE_VALUE) {
+                        DWORD written=0;const bool saved=WriteFile(file,payload.data(),static_cast<DWORD>(payload.size()),&written,nullptr)
+                            && written==payload.size() && FlushFileBuffers(file);
+                        CloseHandle(file);
+                        if(!saved || !MoveFileW(temporary.c_str(),reportPath))DeleteFileW(temporary.c_str());
+                    }
+                }
+            }
             initialized_=true;return S_OK;
         }
         if(options.presentationStartupOverrides!="{}")return E_INVALIDARG;

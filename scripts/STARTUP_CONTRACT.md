@@ -1,0 +1,57 @@
+# NearCast startup interface 1.0
+
+`Run-NearCast.bat -r` is the stable public entry. Its matching PowerShell script
+owns argument adaptation. EXE owns defaults: Unified, HID+AirPlay, capacity 1,
+auto-fit-content, manual/exclusive audio. Receiver settings files are neither
+loaded nor written. Nonsecret startup preferences belong to Launcher.
+
+```
+Run-NearCast.bat -r --airplay-password --airplay-name "Meeting Room"
+Run-NearCast.bat -r --capacity 4 --protocols "hid,airplay,webcast"
+Run-NearCast.bat -r --dry-run --future-option=value
+```
+
+No password flag means no AirPlay password; `--airplay-password` means a random
+password for each connection, not a supplied/static password. With no name,
+EXE generates `nearcast-xxxx` at startup (four lowercase alphanumeric characters).
+Capacity accepts 1/2/4/9/16. Protocols accept a unique comma-separated selection
+of hid/airplay/webcast, or none. Omitting them means capacity 1 and HID+AirPlay,
+regardless of old saved files. `-legacy` explicitly selects the historical host.
+`-d` requires Legacy. `-path` selects an installed/package executable.
+
+`nearcast-launch-contract.json` is the machine-readable argument/alias/value
+reference. Defaults there document EXE defaults; CI compares the non-launching
+`nearcast.exe --launch-check` response to them. The runner does not inject a
+second set of product defaults. This probe is not sent to historical binaries.
+
+Presentation startup preferences: --presentation-enabled true|false,
+--presentation-mode manual|automatic, --presentation-sidebar left|right,
+--presentation-audio-follow true|false,
+--presentation-focus-on-double-click true|false,
+--presentation-split-on-double-click true|false. Defaults are enabled/manual/right,
+audio follow on, Focus double click on, Split double click off. Runtime UI/AXTP
+changes are live but volatile. Capability supportsPersistence is false;
+persist=true is rejected, never silently converted to a save. A retired
+--settings-file is consumed and explicitly reported not applied, never read.
+
+Unknown optional options are ignored with notApplied records. Prefer
+--future-option=value for future options because historical parsers do not know
+their arity. Known invalid/missing values are errors. Unmet authentication is
+an error. Deprecated supported names remain aliases. Unsupported optional
+features can degrade only with an explicit not-applied/unverified result.
+
+The runner prints a launch result path (or uses NEARCAST_LAUNCH_RESULT_PATH).
+Its JSON distinguishes validated parameters, process state, and servicesReady.
+Process creation or survival alone never proves media/backend readiness. No PIN,
+password value, token, private key, or SDP is included in this result.
+
+Manager's configuration UI always exposes the current capability set. It runs
+scripts from the target's matching installed launch bundle, or downloads the
+same version's SHA256-verified script-tools. It never substitutes embedded
+latest scripts for an old receiver. Historical bundles without a declaration
+use a small legacy baseline and explicitly report other requests unverified or
+not applied. Their original scripts cannot retrospectively report activation.
+
+EXE, dependencies, runner, contract and package hash receipt form one version
+unit. Updating or rolling back selects the matching unit. Startup itself does
+not install, stop, restart, or replace an existing receiver.

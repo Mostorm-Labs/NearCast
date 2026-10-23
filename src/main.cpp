@@ -2,6 +2,7 @@
 #include "EarlyDiagnostics.h"
 #include "HResult.h"
 #include "Log.h"
+#include "control/UnifiedControlService.h"
 
 #include <mfapi.h>
 #include <shellapi.h>
@@ -12,6 +13,7 @@
 #include <exception>
 #include <intrin.h>
 #include <limits>
+#include <map>
 #include <random>
 #include <string>
 #include <nlohmann/json.hpp>
@@ -408,14 +410,14 @@ General:
   --identity-seal-golden-image --identity-confirm
                                          Remove identity and mark this image unprovisioned, then exit.
   --source all|hid|airplay|uvc           Select receiver source. Default: all (HID + AirPlay; UVC is explicit).
-  --profile legacy|unified               Explicit product composition; otherwise saved profile, then legacy.
-  --settings-file <path>                 Isolated or per-user settings store (explicit saves only).
+  --profile legacy|unified               Explicit product composition; default: unified.
+  --settings-file <path>                 Retired; reported not applied (Launcher owns persistence).
   --capacity 1|2|4|9|16                   Unified startup capacity. Default: 1.
   --layout fixed-ratio|auto-fit-content   Unified layout. Default: auto-fit-content.
   --audio-control automatic|manual       Unified audio control. Default: manual.
   --audio-mix exclusive|mix              Unified audio mix. Default: exclusive.
-  --protocols <list|none>                Comma-separated hid,airplay,webcast; default: all three.
-                                         Requires Unified profile. Saved settings override defaults.
+  --protocols <list|none>                Comma-separated hid,airplay,webcast; default: hid,airplay.
+                                         Requires Unified profile. Launcher supplies startup overrides.
                                          Old --presentation-* names remain compatibility aliases.
   --debug                                Show HID debug UI and raise diagnostic log level.
   --no-overlay                           Disable on-screen overlay controls.
@@ -501,7 +503,8 @@ Compatibility aliases:
   --hid-catch-up-trigger-ms <0..60000>    Alias for --hid-max-queue-latency-ms.
 
 Notes:
-  Unknown arguments are logged and ignored. Numeric HID fields accept decimal or 0x-prefixed hex.
+  --launch-check                        Validate and report JSON without starting services.
+  Unknown arguments are reported as not applied and ignored. Numeric HID fields accept decimal or 0x-prefixed hex.
   Runtime HID flow/audio/window controls are also available through the WebSocket ControlPlane.
 )";
 
@@ -733,6 +736,7 @@ std::wstring GenerateDefaultAirPlayName()
 struct ParsedCommandLine {
     AppOptions options;
     bool valid = true;
+    nlohmann::json ignoredOptions = nlohmann::json::array();
 };
 
 struct IdentityMaintenanceCommand {
@@ -841,10 +845,18 @@ int RunIdentityMaintenanceCommand(const IdentityMaintenanceCommand& command)
         : static_cast<int>(E_FAIL);
 }
 
+std::string LaunchUtf8(const std::wstring& value) {
+    if(value.empty())return {};
+    const int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value.data(),static_cast<int>(value.size()),nullptr,0,nullptr,nullptr);
+    if(size<=0)return "<invalid-unicode>";
+    std::string text(size,'\0');WideCharToMultiByte(CP_UTF8,0,value.data(),static_cast<int>(value.size()),text.data(),size,nullptr,nullptr);return text;
+}
+
 ParsedCommandLine ParseCommandLine()
 {
     ParsedCommandLine parsed;
     AppOptions& options = parsed.options;
+    options.presentationProfile = "unified";
     std::optional<UINT32> initialBufferOverride;
     std::optional<UINT32> maxQueueLatencyOverride;
     std::optional<UINT32> catchUpRecoveryBufferOverride;
@@ -859,13 +871,31 @@ ParsedCommandLine ParseCommandLine()
 
     for (int i = 1; i < argc; ++i) {
         std::wstring arg = argv[i];
-        const bool legacyPresentationAlias = arg.rfind(L"--presentation-", 0) == 0;
+        const bool legacyPresentationAlias = arg==L"--presentation-profile" || arg==L"--presentation-capacity" ||
+            arg==L"--presentation-protocols" || arg==L"--presentation-layout" || arg==L"--presentation-audio-control" ||
+            arg==L"--presentation-audio-mix" || arg==L"--presentation-settings-file";
         if (legacyPresentationAlias) arg = L"--" + arg.substr(15);
         if(arg.rfind(L"--hid-",0)==0 || arg.rfind(L"--video-",0)==0 || arg==L"--debug" || arg==L"--no-overlay" ||
             arg==L"--uvc-match" || arg==L"--uac-match" || arg==L"--preview-sink" || arg==L"--airplay-no-audio" ||
             arg==L"--airplay-video-sink" || arg==L"--airplay-ws-port" || arg==L"--airplay-debug" || arg==L"--airplay-trace-packets")
             options.legacyCaptureOptionsExplicit=true;
-        if(legacyPresentationAlias || arg==L"--profile" || arg==L"--settings-file" || arg==L"--capacity" ||
+        const std::map<std::wstring,std::string> meetingFields={
+            {L"--presentation-enabled","presentationEnabled"},{L"--presentation-mode","presentationMode"},
+            {L"--presentation-sidebar","presentationSidebar"},{L"--presentation-audio-follow","presentationAudioFollow"},
+            {L"--presentation-focus-on-double-click","presentationFocusOnDoubleClick"},
+            {L"--presentation-split-on-double-click","presentationSplitOnDoubleClick"}};
+        const auto meetingField=meetingFields.find(arg);
+        if(meetingField!=meetingFields.end()) {
+            if(i+1>=argc){parsed.valid=false;break;}
+            const std::wstring value=argv[++i];const std::string text(value.begin(),value.end());
+            nlohmann::json setting;
+            if(meetingField->second=="presentationMode" || meetingField->second=="presentationSidebar")setting=text;
+            else if(text=="true" || text=="false")setting=text=="true";
+            else {parsed.valid=false;break;}
+            if(!nearcast::control::IsPresentationSettingValue(meetingField->second,setting)){parsed.valid=false;break;}
+            auto startup=nlohmann::json::parse(options.presentationStartupOverrides);startup[meetingField->second]=setting;
+            options.presentationStartupOverrides=startup.dump();
+        } else if(legacyPresentationAlias || arg==L"--profile" || arg==L"--settings-file" || arg==L"--capacity" ||
             arg==L"--protocols" || arg==L"--layout" || arg==L"--audio-control" || arg==L"--audio-mix") {
             if(i+1>=argc){parsed.valid=false;break;}
             const std::wstring value=argv[++i];
@@ -874,7 +904,10 @@ ParsedCommandLine ParseCommandLine()
             if(arg==L"--profile") {
                 if(text!="legacy" && text!="unified"){parsed.valid=false;break;}
                 options.presentationProfile=text;
-            } else if(arg==L"--settings-file") options.presentationSettingsPath=value;
+            } else if(arg==L"--settings-file") {
+                // Accepted as a retired argument, but it cannot affect startup.
+                parsed.ignoredOptions.push_back({{"option","--settings-file"},{"reason","receiverPersistenceRemoved"}});
+            }
             else if(arg==L"--capacity") {
                 UINT32 capacity=0;if(!ParsePositiveUInt32Decimal(value,&capacity) ||
                     (capacity!=1 && capacity!=2 && capacity!=4 && capacity!=9 && capacity!=16)){parsed.valid=false;break;}
@@ -1110,7 +1143,8 @@ ParsedCommandLine ParseCommandLine()
             options.hid.autoKeyframeOnDrop = true;
         } else if (arg == L"--hid-no-auto-keyframe-on-drop") {
             options.hid.autoKeyframeOnDrop = false;
-        } else if (arg == L"--airplay-name" && i + 1 < argc) {
+        } else if (arg == L"--airplay-name") {
+            if(i+1>=argc || !argv[i+1][0] || std::wstring(argv[i+1]).rfind(L"--",0)==0){parsed.valid=false;break;}
             options.airplay.name = argv[++i];
         } else if (arg == L"--airplay-pin") {
             if (options.airplay.authMode != AirPlayAuthMode::None) {
@@ -1143,12 +1177,16 @@ ParsedCommandLine ParseCommandLine()
         } else if (arg == L"--airplay-trace-packets") {
             options.airplay.debug = true;
             options.airplay.tracePackets = true;
+        } else if (arg == L"--launch-check") {
+            // Non-launch validation is handled before identity/media/UI setup.
         } else if (arg == L"--version") {
             // Handled before app startup; accepted here so it is not reported as unknown.
         } else if (arg == L"--log") {
             // Handled before Log::Initialize; accepted here so it is not reported as unknown.
         } else {
-            Log::Write(L"Unknown argument ignored: %s", arg.c_str());
+            const auto end=arg.find(L'=');const auto name=arg.substr(0,end);
+            if(name.rfind(L"-",0)==0)parsed.ignoredOptions.push_back({{"option",LaunchUtf8(name)},{"reason","unknownOption"}});
+            Log::Write(L"Unknown argument ignored (not applied).");
         }
     }
 
@@ -1200,6 +1238,25 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     if (CommandLineHasFlag(L"--version")) {
         PrintVersionAndExit();
         return 0;
+    }
+
+    if (CommandLineHasFlag(L"--launch-check")) {
+        const auto parsed=ParseCommandLine();
+        auto startup=nearcast::control::DefaultUnifiedControlOptions().defaults;
+        startup.update(nlohmann::json::parse(parsed.options.presentationStartupOverrides));
+        const auto profile=parsed.options.presentationProfile.empty()?"unified":parsed.options.presentationProfile;
+        startup["profileHint"]=profile;
+        const bool supported=profile=="legacy"?nlohmann::json::parse(parsed.options.presentationStartupOverrides).empty():(!parsed.options.legacyCaptureOptionsExplicit &&
+            parsed.options.sourceMode==AppSourceMode::All && parsed.options.airplay.authMode!=AirPlayAuthMode::FixedPassword &&
+            parsed.options.airplay.authMode!=AirPlayAuthMode::Pin);
+        const bool valid=parsed.valid && supported;
+        const auto auth=parsed.options.airplay.authMode==AirPlayAuthMode::RandomPassword?"randomPerConnection":
+            parsed.options.airplay.authMode==AirPlayAuthMode::None?"none":"legacyOnly";
+        const nlohmann::json report={{"schemaVersion",1},{"valid",valid},{"profile",profile},
+            {"startup",startup},{"settingsPersistence",false},{"ignoredOptions",parsed.ignoredOptions},
+            {"airplayAuthentication",auth},{"airplayName",LaunchUtf8(parsed.options.airplay.name)},{"runtimeInitialized",false}};
+        const auto json=report.dump(-1,' ',true)+"\n";
+        PrintTextAndExit(std::wstring(json.begin(),json.end()));return valid?0:2;
     }
 
     const IdentityMaintenanceCommand identityMaintenance = ParseIdentityMaintenanceCommand();

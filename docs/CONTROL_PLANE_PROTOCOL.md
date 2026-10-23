@@ -1,5 +1,12 @@
 # NearCast ControlPlane 协议实现方案
 
+> 2026-10-24 启动配置更新：正式 Unified 接收端不再读取或保存投屏配置。
+> 启动值仅来自参数与 EXE 默认值，Launcher 负责记忆。实时控制保持可用，
+> capability `supportsPersistence=false`，`persist=true` 明确拒绝。下文的保存流程
+> 属于历史设计／通用存储合同验证，不能当作当前产品能力；见
+> [当前启动合同](../scripts/STARTUP_CONTRACT.md)。
+
+
 最后更新：2026-07-16
 
 2026-10-20 多路迁移提案：[能力清单](architecture/UNIFIED_CONTROL_CAPABILITY_MATRIX.md)、

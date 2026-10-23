@@ -288,8 +288,8 @@ void LimitsAndRaces() {
 void SettingsContracts() {
     Fixture f([](auto& o){o.lockedFields={"profileHint"};});
     const auto defaults=f.Snapshot()["presentationSettings"];
-    Require(defaults["configured"]["profileHint"]=="unified" && defaults["activeStartup"]["profileHint"]=="unified" && defaults["persistedValues"]["profileHint"]=="legacy" &&
-        std::find(defaults["unsavedFields"].begin(),defaults["unsavedFields"].end(),"profileHint")!=defaults["unsavedFields"].end(),"PS05 no-file startup profile remains legacy; explicit Unified selection is unsaved");
+    Require(defaults["configured"]["profileHint"]=="unified" && defaults["activeStartup"]["profileHint"]=="unified" && defaults["persistedValues"]["profileHint"]=="unified" &&
+        std::find(defaults["unsavedFields"].begin(),defaults["unsavedFields"].end(),"profileHint")==defaults["unsavedFields"].end(),"PS05 no-file default is Unified; generic store fixture baseline agrees");
     const std::vector<Json> invalid={Json::object(),Json{{"capacity",4},{"layoutMode","fixed-ratio"}},Json{{"unknown",1}},Json{{"capacity",nullptr}},Json{{"enabledProtocols",Json::array({"hid","hid"})}}};
     for(const auto& patch:invalid) {
         auto p=f.Settings("capacity",4);p["patch"]=patch;
@@ -301,8 +301,8 @@ void SettingsContracts() {
     auto reordered=protocols;reordered["patch"]["enabledProtocols"]=Json::array({"airplay","webcast"});
     Require(f.service->Call("cast.setPresentationSettings",reordered).body==done,"PS02 protocol set order canonicalized");
     auto state=f.Snapshot()["presentationSettings"];
-    Require(state["configured"]["enabledProtocols"]==Json::array({"airplay","webcast"}) && state["applied"]["enabledProtocols"].size()==3 && f.liveCalls==0,"PS04 protocols restart-only");
-    auto cancel=f.Settings("enabledProtocols",Json::array({"hid","webcast","airplay"}));
+    Require(state["configured"]["enabledProtocols"]==Json::array({"airplay","webcast"}) && state["applied"]["enabledProtocols"].size()==2 && f.liveCalls==0,"PS04 protocols restart-only");
+    auto cancel=f.Settings("enabledProtocols",Json::array({"hid","airplay"}));
     Require(f.service->Call("cast.setPresentationSettings",cancel).status.ok(),"PS05 cancel restart intent queued");f.Wait(cancel);
     state=f.Snapshot()["presentationSettings"];Require(state["pendingRestart"].empty(),"PS05 restoring active startup cancels restart without touching sessions");
     const auto settingsBefore=state["settingsRevision"];

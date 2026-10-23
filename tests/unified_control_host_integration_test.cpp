@@ -283,7 +283,8 @@ void Run() {
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
     unsigned codeHandoffs=0;options.initialWebCastCode=[&](const std::string& code){require(code=="4321","private startup handoff contains only fixture WebCast code");++codeHandoffs;};
     options.controls=true;options.visible=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"settings.json";
-    options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"capacity",4},{"layoutMode","fixed-ratio"},{"audioControlMode","automatic"}};
+    options.settingsStore=control::OpenPresentationSettingsStore(options.settingsPath); // Explicit contract fixture, not product persistence.
+    options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"enabledProtocols",Json::array({"hid","airplay","webcast"})},{"capacity",4},{"layoutMode","fixed-ratio"},{"audioControlMode","automatic"}};
     options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";options.webcast.localFallback=false;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
@@ -415,15 +416,31 @@ void Run() {
     const auto video=host.WebCast()->Snapshot().videoBuffers;wait([&]{return host.WebCast()->Snapshot().videoBuffers>video+4;},"WebCast progresses after independent HID stop");
     stop=rpc.Params();stop["target"]=webTarget;rpc.Success("cast.stopPresentation",stop);require(rpc.Done(stop)["state"]=="applied" && host.WebCast()->Snapshot().nativePeers==0,"exact WebCast native peer retirement");
     const auto epoch=host.Control()->RuntimeInstanceId();host.Stop();require(!host.Runtime(),"joined native/media teardown");
-    casting::UnifiedCastHostOptions restart;restart.syntheticOutput=true;restart.controls=false;restart.controlPort=0;restart.settingsPath=data/"settings.json";restart.startupOverrides={{"enabledProtocols",Json::array()}};
+    casting::UnifiedCastHostOptions restart;restart.syntheticOutput=true;restart.controls=false;restart.controlPort=0;restart.settingsPath=data/"settings.json";restart.settingsStore=control::OpenPresentationSettingsStore(restart.settingsPath);restart.startupOverrides={{"enabledProtocols",Json::array()}};
     require(host.Start(std::move(restart),error),"all-disabled still has independent product control host");Rpc next(host);const auto restored=next.Snapshot();
     require(host.Control()->RuntimeInstanceId()!=epoch && restored["presentationSettings"]["configured"]["layoutMode"]=="auto-fit-content","saved field reload and new runtime epoch");
     require(restored["presentationSettings"]["configured"]["presentationAudioFollow"]==false&&!host.Runtime()->Snapshot().meeting.audioFollow,"saved follow false survives actual host restart");
     require(restored["presentationSettings"]["configured"]["presentationFocusOnDoubleClick"]==false&&!host.Runtime()->Snapshot().meeting.focusOnDoubleClick,"saved Focus preference survives actual host restart");
     require(restored["presentationSettings"]["configured"]["presentationSplitOnDoubleClick"]==true&&host.Runtime()->Snapshot().meeting.splitOnDoubleClick,"saved Split preference reloads independently from Focus off");
     require(restored["receivers"].size()==3 && restored["sessions"].empty(),"truthful disabled receiver projection");
+    // Same old file, no injected store: shipping composition must ignore it.
+    host.Stop();casting::UnifiedCastHostOptions volatileOptions;
+    volatileOptions.controls=false;volatileOptions.syntheticOutput=true;volatileOptions.controlPort=0;
+    volatileOptions.settingsPath=data/"settings.json";volatileOptions.startupOverrides={{"enabledProtocols",Json::array()}};
+    const auto previousStore=control::OpenPresentationSettingsStore(volatileOptions.settingsPath)->Read().overrides;
+    require(host.Start(std::move(volatileOptions),error),"stateless product composition starts with old file present");
+    Rpc volatileRpc(host);const auto fresh=volatileRpc.Snapshot();
+    require(!volatileRpc.Success("cast.getControlCapabilities",Json::object())["presentationSettings"]["supportsPersistence"].get<bool>(),"shipping host does not advertise persistence");
+    require(fresh["presentationSettings"]["configured"]["capacity"]==1 &&
+        fresh["presentationSettings"]["configured"]["presentationAudioFollow"]==true &&
+        fresh["presentationSettings"]["configured"]["presentationSplitOnDoubleClick"]==false,"old persisted preferences do not affect startup");
+    auto forbiddenSave=volatileRpc.Params();forbiddenSave["patch"]={{"layoutMode","fixed-ratio"}};forbiddenSave["persist"]=true;
+    forbiddenSave["expectedSettingsRevision"]=fresh["presentationSettings"]["settingsRevision"];
+    require(!host.Control()->Call("cast.setPresentationSettings",forbiddenSave).status.ok(),"persist=true is explicitly rejected");
+    require(control::OpenPresentationSettingsStore(data/"settings.json")->Read().overrides==previousStore,"old settings file remains untouched");
+    host.Stop();
     AppOptions app;app.presentationSettingsPath=(data/"settings.json").wstring();
-    require(!casting::SelectUnifiedProfile(app),"saved layout alone cannot change the legacy default profile");
+    require(casting::SelectUnifiedProfile(app),"product default profile is Unified and ignores saved files");
     app.presentationProfile="unified";app.presentationStartupOverrides=R"({"enabledProtocols":[]})";
     const auto appOptions=casting::MakeUnifiedAppOptions(app);
     require(casting::SelectUnifiedProfile(app) && appOptions.airplay.keyFile.empty(),"explicit Unified profile wins; disabled AirPlay does not touch product identity");

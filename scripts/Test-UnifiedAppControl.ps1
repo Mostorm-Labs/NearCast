@@ -1,5 +1,5 @@
-param([Parameter(Mandatory=$true)][string]$Executable,[Parameter(Mandatory=$true)][string]$EvidenceDirectory,
-  [switch]$LegacyPresentationAliases,[switch]$ExplicitStartupOverrides)
+﻿param([Parameter(Mandatory=$true)][string]$Executable,[Parameter(Mandatory=$true)][string]$EvidenceDirectory,
+  [switch]$LegacyPresentationAliases,[switch]$ExplicitStartupOverrides,[switch]$UsePackagedRunner)
 $ErrorActionPreference='Stop'
 $Executable=[System.IO.Path]::GetFullPath($Executable).Replace([char]'/',[char]'\')
 Add-Type -TypeDefinition @"
@@ -12,6 +12,8 @@ public static class NearCastOwnedWindowClose {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr handle,out uint code);
+  public static uint ExitCode(IntPtr handle) {uint code;if(!GetExitCodeProcess(handle,out code))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());return code;}
   // WM_CLOSE hides the new background receiver. The native Exit command
   // (PresentationExitCommand) is the explicit, coordinated shutdown path.
   public static bool Close(int ownedPid) {bool posted=false;EnumWindows((h,p)=>{uint id;GetWindowThreadProcessId(h,out id);if(id==(uint)ownedPid){var s=new StringBuilder(256);GetClassName(h,s,256);if(s.ToString()=="NearCastUnifiedPresentationHost")posted=PostMessage(h,0x111,new IntPtr(0xC002),IntPtr.Zero);}return true;},IntPtr.Zero);return posted;}
@@ -31,7 +33,24 @@ if($ExplicitStartupOverrides){
 $start.Environment['GST_REGISTRY_1_0']=Join-Path $directory 'registry.bin'
 $start.Environment['GST_REGISTRY']=Join-Path $directory 'registry.bin'
 $start.Environment['WEBVIEW2_USER_DATA_FOLDER']=Join-Path $directory 'webview'
-$process=[System.Diagnostics.Process]::Start($start);$ownedStart=$process.StartTime.ToUniversalTime();$socket=$null
+if($UsePackagedRunner){
+  $argumentsFile=Join-Path $directory 'launcher-input.txt';[IO.File]::WriteAllLines($argumentsFile,@($start.ArgumentList),[Text.UTF8Encoding]::new($false))
+  $resultFile=Join-Path $directory 'launcher-result.json'
+  $start.FileName=(Get-Command powershell.exe).Source;$start.ArgumentList.Clear()
+  foreach($argument in @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path (Split-Path -Parent $Executable) 'Run-NearCast.ps1'),'-r')){$start.ArgumentList.Add($argument)}
+  $start.Environment['NEARCAST_GUI_TARGET_PATH']=$Executable;$start.Environment['NEARCAST_GUI_USER_ARGS_FILE']=$argumentsFile;$start.Environment['NEARCAST_LAUNCH_RESULT_PATH']=$resultFile
+  $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true;$start.StandardOutputEncoding=[Text.Encoding]::UTF8
+  $launcher=[Diagnostics.Process]::Start($start);$outTask=$launcher.StandardOutput.ReadToEndAsync();$errTask=$launcher.StandardError.ReadToEndAsync()
+  if(!$launcher.WaitForExit(35000)){throw 'Packaged runner did not finish within its startup deadline'}
+  if(!$outTask.Wait(2000) -or !$errTask.Wait(2000)){throw 'Receiver inherited Launcher pipes; EOF must not depend on receiver exit'}
+  $stdout=$outTask.Result;$stderr=$errTask.Result
+  if($launcher.ExitCode -ne 0){throw "Packaged runner failed: $stdout $stderr"}
+  $launchResult=Get-Content -LiteralPath $resultFile -Raw -Encoding UTF8|ConvertFrom-Json -AsHashtable
+  if($launchResult.status -ne 'controlReady' -or !$launchResult.configurationVerified -or $launchResult.servicesReady){throw 'Packaged runner must distinguish control startup from media readiness'}
+  $process=[Diagnostics.Process]::GetProcessById($launchResult.pid)
+  if($process.MainModule.FileName -ne $Executable -or $process.StartTime.ToUniversalTime() -ne ([DateTime]$launchResult.birthUtc).ToUniversalTime()){throw 'Startup handshake process identity mismatch'}
+}else{$process=[System.Diagnostics.Process]::Start($start)}
+$ownedStart=$process.StartTime.ToUniversalTime();$ownedHandle=$process.Handle;$socket=$null
 $report=[ordered]@{exe=$Executable;pid=$process.Id;birthUtc=$ownedStart.ToString('O');port=$port;dataDirectory=$directory;legacyAliases=[bool]$LegacyPresentationAliases;explicitStartupOverrides=[bool]$ExplicitStartupOverrides;tests=@()}
 function Receive-Json {
   $buffer=[byte[]]::new(2097152);$memory=[System.IO.MemoryStream]::new()
@@ -43,10 +62,11 @@ function Send-Json($value) {
   $socket.SendAsync([ArraySegment[byte]]::new($bytes),[System.Net.WebSockets.WebSocketMessageType]::Text,$true,[System.Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
 }
 $script:request=0
-function Call($method,$params) {
+function Call($method,$params,$expectFailure=$false) {
   $script:request++;$id=$script:request
   Send-Json @{sid=$script:sid;op=7;d=@{id=$id;method=$method;params=$params}}
   do{$reply=Receive-Json}while($reply.op -ne 8 -or $reply.d.id -ne $id)
+  if($expectFailure){if($reply.d.status.ok){throw "$method unexpectedly succeeded"};return $reply.d}
   if(!$reply.d.status.ok){throw "$method failed: $($reply.d.status.code)"};return $reply.d.result
 }
 try {
@@ -60,7 +80,7 @@ try {
   $socket=[System.Net.WebSockets.ClientWebSocket]::new();$socket.ConnectAsync([uri]"ws://127.0.0.1:$port/",[System.Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
   $hello=Receive-Json;if($hello.op -ne 0 -or $hello.d.axtpVersion -notlike '*-dev.*'){throw 'Unexpected local source version'}
   Send-Json @{sid='';op=2;d=@{randomSeed=927381;eventMasks='cast.*'}};$identified=Receive-Json;$script:sid=$identified.sid
-  $caps=Call 'cast.getControlCapabilities' @{};if($caps.presentationSettings.fields.Count -ne 6){throw 'Incomplete formal App P1 capability'}
+  $caps=Call 'cast.getControlCapabilities' @{};if($caps.presentationSettings.fields.Count -ne 12){throw 'Incomplete formal App P1 capability'}
   $initial=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
   $expected=if($ExplicitStartupOverrides){@{capacity=2;layoutMode='fixed-ratio';audioControlMode='automatic';audioMixMode='mix'}}else{@{capacity=1;layoutMode='auto-fit-content';audioControlMode='manual';audioMixMode='exclusive'}}
   foreach($field in $expected.Keys){if($initial.presentationSettings.configured[$field] -ne $expected[$field] -or $initial.presentationSettings.applied[$field] -ne $expected[$field]){throw "Unified startup setting mismatch: $field"}}
@@ -72,6 +92,7 @@ try {
   if($backend.backendContext.runtimeInstanceId -ne $caps.runtimeInstanceId -or ($backend|ConvertTo-Json -Depth 20 -Compress) -ne ($joint.webcastBackend|ConvertTo-Json -Depth 20 -Compress)){throw 'Backend snapshot barriers differ'}
   $report.webcastBackend=$backend
   $report.initialSnapshot=$initial
+  if($caps.presentationSettings.supportsPersistence -or $initial.presentationSettings.storageState -ne 'unavailable' -or $initial.presentationSettings.ContainsKey('persistedValues')){throw 'Shipping App must not advertise receiver-side persisted state'}
   if($initial.window.visible){throw 'Unified startup unexpectedly showed the window'}
   $raised=Call 'cast.setWindowState' @{alwaysOnTop=$true}
   if(!$raised.visible -or $raised.alwaysOnTop){throw 'Formal App must show hidden UI with one-time front placement'}
@@ -84,7 +105,7 @@ try {
   $layout=if($ExplicitStartupOverrides){'auto-fit-content'}else{'fixed-ratio'}
   $audio=if($ExplicitStartupOverrides){'manual'}else{'automatic'}
   $mix=if($ExplicitStartupOverrides){'exclusive'}else{'mix'}
-  foreach($change in @(@{field='layoutMode';value=$layout;persist=$true},@{field='audioControlMode';value=$audio;persist=$true},@{field='audioMixMode';value=$mix;persist=$true},@{field='capacity';value=4;persist=$true},@{field='enabledProtocols';value=@();persist=$true},@{field='profileHint';value='legacy';persist=$false})){
+  foreach($change in @(@{field='layoutMode';value=$layout;persist=$false},@{field='audioControlMode';value=$audio;persist=$false},@{field='audioMixMode';value=$mix;persist=$false},@{field='capacity';value=4;persist=$false},@{field='enabledProtocols';value=@();persist=$false},@{field='profileHint';value='legacy';persist=$false},@{field='presentationEnabled';value=$false;persist=$false},@{field='presentationMode';value='automatic';persist=$false},@{field='presentationSidebar';value='left';persist=$false},@{field='presentationAudioFollow';value=$false;persist=$false},@{field='presentationFocusOnDoubleClick';value=$false;persist=$false},@{field='presentationSplitOnDoubleClick';value=$true;persist=$false})){
     $snapshot=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
     if($snapshot.sessions.Count -ne 0){throw 'Isolated App unexpectedly has media sessions'}
     $command=[guid]::NewGuid().ToString();$params=@{controlVersion=1;runtimeInstanceId=$caps.runtimeInstanceId;clientInstanceId=$client;commandId=$command;expectedSettingsRevision=$snapshot.presentationSettings.settingsRevision;persist=$change.persist;patch=@{}}
@@ -94,6 +115,11 @@ try {
     if($operation.state -ne 'applied'){throw "Formal App setting failed: $($change.field) / $($operation.outcomeReason)"}
     $report.tests+=@{field=$change.field;result=$operation.settingsResult}
   }
+  $beforeSave=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
+  $rejected=Call 'cast.setPresentationSettings' @{controlVersion=1;runtimeInstanceId=$caps.runtimeInstanceId;clientInstanceId=$client;commandId=[guid]::NewGuid().ToString();expectedSettingsRevision=$beforeSave.presentationSettings.settingsRevision;persist=$true;patch=@{layoutMode='auto-fit-content'}} $true
+  $report.persistenceRejected=$rejected.status
+  $afterSave=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
+  if($afterSave.presentationSettings.settingsRevision -ne $beforeSave.presentationSettings.settingsRevision){throw 'Rejected save mutated configured state'}
   $report.finalSnapshot=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')};$report.result='passed'
 } catch {$report.result='failed';$report.error=$_.Exception.Message;throw} finally {
   if($socket){$socket.Dispose()}
@@ -102,11 +128,10 @@ try {
     $report.closePosted=[NearCastOwnedWindowClose]::Close($process.Id)
     $report.exited=$process.WaitForExit(15000)
   }else{$report.exited=$true}
-  if($process.HasExited){$report.exitCode=$process.ExitCode}
+  if($process.HasExited){$report.exitCode=[NearCastOwnedWindowClose]::ExitCode($ownedHandle)}
   $report | ConvertTo-Json -Depth 50 | Set-Content -LiteralPath (Join-Path $directory 'result.json') -Encoding utf8
   Write-Output "Formal App evidence: $directory"
 }
 if(!$report.exited -or $report.exitCode -ne 0){throw 'Isolated App did not exit normally'}
-$stored=Get-Content -LiteralPath (Join-Path $directory 'settings.json') -Raw|ConvertFrom-Json -AsHashtable
-if($stored.overrides.ContainsKey('profileHint')){throw 'Temporary profile was implicitly saved at exit'}
-Write-Output 'Formal App six-field AXTP and normal owned-process shutdown passed.'
+if(Test-Path -LiteralPath (Join-Path $directory 'settings.json')){throw 'Shipping receiver unexpectedly wrote a settings file'}
+Write-Output 'Formal App twelve-field volatile AXTP settings and normal owned-process shutdown passed.'

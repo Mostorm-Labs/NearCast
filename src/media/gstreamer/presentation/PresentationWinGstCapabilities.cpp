@@ -192,6 +192,7 @@ UnifiedPresentationCapabilities ProbeUnifiedPresentationCapabilities()
     for (const char* candidate : {"wasapi2sink", "wasapisink"}) {
         if (hasFactory(candidate) && factoryHasProperty(candidate, "sync") &&
             factoryHasProperty(candidate, "provide-clock") &&
+            factoryEnumPropertySupports(candidate, "slave-method", "none") &&
             factoryEnumPropertySupports(candidate, "slave-method", "resample")) {
             result.audioSinkFactory = candidate;
             break;

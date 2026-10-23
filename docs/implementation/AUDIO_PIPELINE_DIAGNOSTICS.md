@@ -1,8 +1,10 @@
 # Bounded audio pipeline diagnostics
 
-This diagnostic branch collects evidence. Its default does not change the mixer,
-clock, resampling, queue limits, gains, source recovery or audio policy. The existing
-GStreamer 1.28.4 forward-interval alignment correction remains required.
+This branch collects bounded diagnostic evidence and defaults shared product
+audio output to clock slaving NONE following the three-protocol comparison.
+Mixer behavior, the shared master clock, sample-format/rate normalization, queue
+limits, gains and source recovery stay unchanged. The existing GStreamer 1.28.4
+forward-interval alignment correction remains required.
 
 ## Buffer ownership and the hypotheses under investigation
 
@@ -38,11 +40,11 @@ and segment records, not inferred from increasing output counters.
 
 There is no explicit queue between mixer and WASAPI. Conversion/resampling and
 the audio sink's ringbuffer follow it. Product policy selects GstSystemClock as
-the shared master, with `provide-clock=false` and `slave-method=RESAMPLE` on the
-sink. Thus the ringbuffer can receive a different output frame count from the
-incoming PCM frame count even when mixer output and sink-input PCM match. This
-was observed during the first HID capture. The short three-protocol NONE
-comparison below tests this output-slaving hypothesis separately from mixing.
+the shared master, with `provide-clock=false` and `slave-method=NONE` on the
+sink by default. The prior RESAMPLE policy can change the ringbuffer output
+frame count even when mixer output and sink-input PCM match. This was observed
+during the first HID capture. The short three-protocol NONE comparison below
+tests this output-slaving hypothesis separately from mixing.
 
 WebCast additionally has a leaky RTP queue (64 buffers / 2 MiB), Opus decoding,
 conversion to S16LE / 48 kHz / stereo and an appsink (8 buffers, dropping).
@@ -81,10 +83,12 @@ Rejoining a source does not rearm the existing capture deadline.
 
 ### Explicit clock-slaving comparison
 
-`NEARCAST_AUDIO_CLOCK_TRIAL=none` selects `GST_AUDIO_BASE_SINK_SLAVE_NONE` on
-the shared product audio output for a newly launched comparison receiver.
-`resample`, an empty value or an absent variable keeps the baseline RESAMPLE;
-other values reject audio graph construction. No installed settings are saved.
+An absent or empty `NEARCAST_AUDIO_CLOCK_TRIAL` defaults to
+`GST_AUDIO_BASE_SINK_SLAVE_NONE` on the shared product audio output.
+`none` explicitly selects the same default; `resample` opts into the prior
+RESAMPLE policy for comparison. Other values reject audio graph construction.
+No installed settings are saved. The selection applies to a newly launched
+receiver and is independent of PCM capture activation.
 The same policy covers NearCast/HID, WebCast and AirPlay after their product
 audio branches converge. The shared system master, `sync=true`,
 `provide-clock=false`, normalization, mixer gains and buffer limits stay fixed.
@@ -95,8 +99,8 @@ Capture expiry does not revert the policy or stop the receiver.
 for every pipeline epoch. Verify this record rather than just the launch
 environment. Use separate bounded captures and a single audible source for
 each protocol. Compare native input/output frame counts and actual PCM, and
-record human listening feedback. NONE is an A/B diagnostic: short-term audio
-improvement does not establish long-term device drift or AV synchronization.
+record human listening feedback. The short-term NONE audio improvement does
+not establish long-term device drift or AV synchronization.
 
 | Stage | Meaning |
 | --- | --- |
@@ -201,10 +205,11 @@ uninterrupted or long-term correct playback. The capture observes scheduled
 ring memory, not hardware loopback.
 
 The result strongly implicates output RESAMPLE clock slaving in the reported
-modulation. NONE remains an explicit local trial, not the production default.
-A downstream task reproducing this listening result must set
-`NEARCAST_AUDIO_CLOCK_TRIAL=none` before launch. Long-duration device/master
-drift and AV sync, pause/resume, reconnect, output-device changes and the
-retained skipped-output evidence still require qualification before choosing a
-permanent production clock policy. Private PCM, machine-specific runs and raw
-recordings are not repository artifacts.
+modulation. Following this comparison, NONE is now the shared product output
+default; downstream launches need no environment override to use it. Set
+`NEARCAST_AUDIO_CLOCK_TRIAL=resample` only to reproduce the prior policy.
+Long-duration device/master drift and AV sync, pause/resume, reconnect,
+output-device changes and the retained skipped-output evidence still require
+qualification. Changing the default does not expand the listening verdict to
+those untested cases. Private PCM, machine-specific runs and raw recordings
+are not repository artifacts.

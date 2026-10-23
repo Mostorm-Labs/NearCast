@@ -194,8 +194,8 @@ void verifyClockTrial(){
         require(ConfigureAudioSinkClockTrial(sink),"valid clock trial is configured");
         gint method=-1;gboolean sync=FALSE,provide=TRUE;
         g_object_get(sink,"slave-method",&method,"sync",&sync,"provide-clock",&provide,nullptr);
-        require(method==(trial&&std::string(trial)=="none"?GST_AUDIO_BASE_SINK_SLAVE_NONE:GST_AUDIO_BASE_SINK_SLAVE_RESAMPLE)&&sync&&!provide,
-                "NONE alone changes slaving; default, scheduling and clock ownership remain explicit");
+        require(method==(trial&&std::string(trial)=="resample"?GST_AUDIO_BASE_SINK_SLAVE_RESAMPLE:GST_AUDIO_BASE_SINK_SLAVE_NONE)&&sync&&!provide,
+                "NONE is the default for absent/empty values; RESAMPLE requires explicit opt-in; scheduling and clock ownership stay fixed");
     }
     g_setenv("NEARCAST_AUDIO_CLOCK_TRIAL","nonne",TRUE);
     require(!ConfigureAudioSinkClockTrial(sink),"invalid trial is rejected instead of silently testing RESAMPLE");

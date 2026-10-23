@@ -5,17 +5,19 @@
 
 namespace nearcast::media::gstreamer::presentation {
 
-// Explicit local A/B diagnostic only. Keep the product clock and scheduling
-// policy fixed; do not make an unqualified clock-drift workaround the default.
+// Preserve output PCM by default. The prior RESAMPLE policy remains an explicit
+// local A/B option; shared clock ownership and sink scheduling stay fixed.
 inline bool ConfigureAudioSinkClockTrial(GstElement* sink)
 {
     const char* trial = g_getenv("NEARCAST_AUDIO_CLOCK_TRIAL");
-    auto method = GST_AUDIO_BASE_SINK_SLAVE_RESAMPLE;
+    auto method = GST_AUDIO_BASE_SINK_SLAVE_NONE;
     if (trial != nullptr && *trial != '\0') {
         if (std::strcmp(trial, "none") == 0) {
             method = GST_AUDIO_BASE_SINK_SLAVE_NONE;
-        } else if (std::strcmp(trial, "resample") != 0) {
-            return false; // A misspelled trial must not silently run the baseline.
+        } else if (std::strcmp(trial, "resample") == 0) {
+            method = GST_AUDIO_BASE_SINK_SLAVE_RESAMPLE;
+        } else {
+            return false; // A misspelled override must not silently use the default.
         }
     }
     g_object_set(sink, "sync", TRUE, "provide-clock", FALSE,

@@ -61,7 +61,8 @@ $env:NEARCAST_AUDIO_CAPTURE_SECONDS = '60' # 1..120; default 60
 # Restore/clear these variables in this shell after launching it.
 ```
 
-No environment variable means no recording/probes. `--hid-media-diagnostics`
+An absent or empty capture-directory variable means no recording/probes. An
+empty seconds variable uses the default limit. `--hid-media-diagnostics`
 alone does not record PCM. One shared recorder/budget is used by the product
 graph and WebRTC helpers. Each run creates a fresh directory protected for the
 current user and SYSTEM. There are no source names, passwords, pairing codes,

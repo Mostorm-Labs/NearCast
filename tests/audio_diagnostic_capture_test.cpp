@@ -27,6 +27,9 @@ int main() {
     try {
         SetEnvironmentVariableW(L"NEARCAST_AUDIO_CAPTURE_DIR", nullptr);
         Check(!AudioDiagnosticCapture::FromEnvironment("disabled"), "capture must be disabled by default");
+        SetEnvironmentVariableW(L"NEARCAST_AUDIO_CAPTURE_DIR", L"");
+        Check(!AudioDiagnosticCapture::FromEnvironment("empty-disabled"), "empty capture directory must disable capture");
+        SetEnvironmentVariableW(L"NEARCAST_AUDIO_CAPTURE_DIR", nullptr);
         AudioCaptureOptions options;
         options.directory = std::filesystem::temp_directory_path() / "NearCast-audio-capture-tests";
         options.seconds = 2;
@@ -36,6 +39,13 @@ int main() {
         invalid = options; invalid.directory = "relative"; rejected = false;
         try { AudioDiagnosticCapture::Create(invalid, "bad"); } catch (...) { rejected = true; }
         Check(rejected, "relative capture path must be rejected");
+        SetEnvironmentVariableW(L"NEARCAST_AUDIO_CAPTURE_DIR", options.directory.c_str());
+        SetEnvironmentVariableW(L"NEARCAST_AUDIO_CAPTURE_SECONDS", L"");
+        auto defaultDuration = AudioDiagnosticCapture::FromEnvironment("empty-seconds");
+        Check(bool(defaultDuration), "empty capture seconds must use the default limit");
+        defaultDuration->Stop();
+        SetEnvironmentVariableW(L"NEARCAST_AUDIO_CAPTURE_DIR", nullptr);
+        SetEnvironmentVariableW(L"NEARCAST_AUDIO_CAPTURE_SECONDS", nullptr);
         auto capture = AudioDiagnosticCapture::Create(options, "exact");
         AudioCaptureRecord record; record.stage = "before-mixer"; record.format = "S16LE";
         record.rate = 48000; record.channels = 2; record.frames = 64;

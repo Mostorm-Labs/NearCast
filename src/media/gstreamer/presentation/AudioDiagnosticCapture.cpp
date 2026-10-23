@@ -59,7 +59,11 @@ std::wstring Environment(const wchar_t* name)
     const auto size = GetEnvironmentVariableW(name, nullptr, 0);
     if (!size) return {};
     std::wstring value(size, L'\0');
+    SetLastError(ERROR_SUCCESS);
     const auto used = GetEnvironmentVariableW(name, value.data(), size);
+    // A present empty Win32 value needs one code unit but copies zero
+    // characters successfully. PowerShell/.NET may retain it when clearing.
+    if (!used && size == 1 && GetLastError() == ERROR_SUCCESS) return {};
     if (!used || used >= size) throw std::runtime_error("audio capture environment changed");
     value.resize(used); return value;
 }

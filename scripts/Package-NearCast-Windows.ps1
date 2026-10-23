@@ -682,7 +682,8 @@ Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Run-nearcast-Diagnostics
 foreach ($launchFile in @('Run-NearCast.bat','Run-NearCast.ps1','nearcast-launch-contract.json','STARTUP_CONTRACT.md')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot ('scripts/' + $launchFile)) -Destination (Join-Path $packageDir $launchFile) -Force
 }
-& (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $packageDir -Version $version -SourceRevision $gitSha
+$launchRevision = Get-GitValue -RepoRoot $repoRoot -Arguments @("rev-parse", "HEAD")
+& (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $packageDir -Version $version -SourceRevision $launchRevision
 
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Check-NearCastGStreamer.ps1") -Destination (Join-Path $packageDir "Check-NearCastGStreamer.ps1")
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Check-NearCastGStreamer.bat") -Destination (Join-Path $packageDir "Check-NearCastGStreamer.bat")

@@ -23,6 +23,7 @@
 #include <gst/gst.h>
 #include <gst/video/videooverlay.h>
 #include "media/gstreamer/presentation/AudioDiagnosticGst.h"
+#include "media/gstreamer/presentation/AudioSinkClockTrial.h"
 #endif
 
 namespace nearcast::media::gstreamer::presentation {
@@ -663,8 +664,10 @@ struct ProductPresentationPipeline::Impl
         if (outputMode == PresentationOutputMode::SyntheticTest) {
             g_object_set(sink, "sync", FALSE, "async", FALSE, nullptr);
         } else if (kind == nearcast::presentation::MediaKind::Audio) {
-            g_object_set(sink, "sync", TRUE, "provide-clock", FALSE, "slave-method",
-                         GST_AUDIO_BASE_SINK_SLAVE_RESAMPLE, nullptr);
+            if (!ConfigureAudioSinkClockTrial(sink)) {
+                DestroyPipelineLocked();
+                return false;
+            }
         }
         if (outputMode == PresentationOutputMode::Product &&
             kind == nearcast::presentation::MediaKind::Video &&
@@ -721,11 +724,18 @@ struct ProductPresentationPipeline::Impl
             config.pipelineId = snapshot.pipelineId; config.presentationClockEpoch = snapshot.presentationClockEpoch;
             if (GST_IS_AUDIO_BASE_SINK(sink)) {
                 gint64 bufferTime = 0, latencyTime = 0, drift = 0; guint64 alignment = 0, wait = 0;
+                gint method = 0; gboolean provideClock = FALSE, sync = FALSE;
                 g_object_get(sink, "buffer-time", &bufferTime, "latency-time", &latencyTime,
-                             "drift-tolerance", &drift, "alignment-threshold", &alignment, "discont-wait", &wait, nullptr);
+                             "drift-tolerance", &drift, "alignment-threshold", &alignment, "discont-wait", &wait,
+                             "slave-method", &method, "provide-clock", &provideClock, "sync", &sync, nullptr);
                 config.detail = "bufferTimeUs=" + std::to_string(bufferTime) + " latencyTimeUs=" + std::to_string(latencyTime)
                     + " driftToleranceUs=" + std::to_string(drift) + " alignmentThresholdNs=" + std::to_string(alignment)
-                    + " discontWaitNs=" + std::to_string(wait) + " slave=RESAMPLE provideClock=false master=GstSystemClock";
+                    + " discontWaitNs=" + std::to_string(wait) + " slave="
+                    + (method == GST_AUDIO_BASE_SINK_SLAVE_NONE ? "NONE" :
+                       method == GST_AUDIO_BASE_SINK_SLAVE_RESAMPLE ? "RESAMPLE" : "OTHER")
+                    + " slaveValue=" + std::to_string(method)
+                    + " provideClock=" + (provideClock ? "true" : "false")
+                    + " sync=" + (sync ? "true" : "false") + " master=GstSystemClock";
             } else config.detail = "synthetic=true noPhysicalDevice=true";
             audioCapture->Record(std::move(config));
             AudioCaptureRecord r; r.stage = "after-mixer"; r.pipelineEpoch = snapshot.pipelineEpoch;

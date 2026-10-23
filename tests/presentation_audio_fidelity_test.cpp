@@ -2,6 +2,7 @@
 // no sender, receiver identity, recording or running receiver is involved.
 #include "media/gstreamer/GStreamerRuntime.h"
 #include "media/gstreamer/presentation/AudioPresentationPipeline.h"
+#include "media/gstreamer/presentation/AudioSinkClockTrial.h"
 #include <gst/app/gstappsink.h>
 #include <gst/audio/audio.h>
 #include <gst/gst.h>
@@ -181,6 +182,28 @@ Metrics analyze(const std::vector<Block>& blocks,std::uint64_t from,std::uint64_
     return m;
 }
 bool stable(const Metrics& m){return std::abs(m.frequencyHz-frequency)<0.5&&m.minHz>frequency-0.5&&m.maxHz<frequency+0.5&&m.noiseRatio<0.1&&m.peak>0.1&&m.peak<0.4&&!m.gaps&&!m.regressions&&!m.durationErrors;}
+void verifyClockTrial(){
+    const char* value=g_getenv("NEARCAST_AUDIO_CLOCK_TRIAL");
+    const bool wasSet=value!=nullptr;const std::string saved=value?value:"";
+    struct Restore {bool set;std::string value;~Restore(){if(set)g_setenv("NEARCAST_AUDIO_CLOCK_TRIAL",value.c_str(),TRUE);else g_unsetenv("NEARCAST_AUDIO_CLOCK_TRIAL");}} restore{wasSet,saved};
+    auto* sink=gst_element_factory_make("wasapi2sink",nullptr);
+    if(!sink)sink=gst_element_factory_make("wasapisink",nullptr);
+    require(sink!=nullptr,"real audio sink is available for policy inspection without opening a device");
+    for(const char* trial:{static_cast<const char*>(nullptr),"","resample","none"}){
+        if(trial)g_setenv("NEARCAST_AUDIO_CLOCK_TRIAL",trial,TRUE);else g_unsetenv("NEARCAST_AUDIO_CLOCK_TRIAL");
+        require(ConfigureAudioSinkClockTrial(sink),"valid clock trial is configured");
+        gint method=-1;gboolean sync=FALSE,provide=TRUE;
+        g_object_get(sink,"slave-method",&method,"sync",&sync,"provide-clock",&provide,nullptr);
+        require(method==(trial&&std::string(trial)=="none"?GST_AUDIO_BASE_SINK_SLAVE_NONE:GST_AUDIO_BASE_SINK_SLAVE_RESAMPLE)&&sync&&!provide,
+                "NONE alone changes slaving; default, scheduling and clock ownership remain explicit");
+    }
+    g_setenv("NEARCAST_AUDIO_CLOCK_TRIAL","nonne",TRUE);
+    require(!ConfigureAudioSinkClockTrial(sink),"invalid trial is rejected instead of silently testing RESAMPLE");
+    gint method=-1;g_object_get(sink,"slave-method",&method,nullptr);
+    require(method==GST_AUDIO_BASE_SINK_SLAVE_NONE,"invalid trial does not mutate the sink");
+    gst_object_unref(sink);
+    std::cout<<"Clock trial configuration oracle passed (no physical device opened)\n";
+}
 void verifyOracle(){
     Block block;block.rate=48000;block.pts=0;block.duration=2*GST_SECOND;
     for(unsigned i=0;i<96000;++i)block.samples.push_back(0.2*std::sin(2*pi*frequency*i/48000));
@@ -294,7 +317,7 @@ int wmain(int argc,wchar_t** argv){try{
     config.registryPath=utf8((std::filesystem::temp_directory_path()/(L"nearcast-fidelity-"+std::to_wstring(GetCurrentProcessId())+L".bin")).wstring());
     require(ConfigureGStreamerRuntime(config),"matching isolated runtime bootstraps");
     if(argc==3){observePhysicalDeviceClock();return 0;}
-    verifyOracle();
+    verifyClockTrial();verifyOracle();
     // Encode before activating the tracer: the corpus producer is not a
     // product input/output stage and must not pollute measured boundaries.
     const auto aac=encodedCorpus("aac"),alac=encodedCorpus("alac");

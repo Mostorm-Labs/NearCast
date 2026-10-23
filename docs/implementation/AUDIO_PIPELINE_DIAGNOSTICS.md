@@ -1,7 +1,7 @@
 # Bounded audio pipeline diagnostics
 
-This diagnostic branch collects evidence; it does not change the mixer, clock,
-resampling, queue limits, gains, source recovery or audio policy. The existing
+This diagnostic branch collects evidence. Its default does not change the mixer,
+clock, resampling, queue limits, gains, source recovery or audio policy. The existing
 GStreamer 1.28.4 forward-interval alignment correction remains required.
 
 ## Buffer ownership and the hypotheses under investigation
@@ -41,8 +41,8 @@ the audio sink's ringbuffer follow it. Product policy selects GstSystemClock as
 the shared master, with `provide-clock=false` and `slave-method=RESAMPLE` on the
 sink. Thus the ringbuffer can receive a different output frame count from the
 incoming PCM frame count even when mixer output and sink-input PCM match. This
-is a central hypothesis for speed/pitch variation; occurrence during real
-playback is still to be measured.
+was observed during the first HID capture. The short three-protocol NONE
+comparison below tests this output-slaving hypothesis separately from mixing.
 
 WebCast additionally has a leaky RTP queue (64 buffers / 2 MiB), Opus decoding,
 conversion to S16LE / 48 kHz / stereo and an appsink (8 buffers, dropping).
@@ -78,6 +78,25 @@ slot-capacity and exception counters. Stop joins the writer and fences late call
 Rejoining a source does not rearm the existing capture deadline.
 
 ## Recorded points
+
+### Explicit clock-slaving comparison
+
+`NEARCAST_AUDIO_CLOCK_TRIAL=none` selects `GST_AUDIO_BASE_SINK_SLAVE_NONE` on
+the shared product audio output for a newly launched comparison receiver.
+`resample`, an empty value or an absent variable keeps the baseline RESAMPLE;
+other values reject audio graph construction. No installed settings are saved.
+The same policy covers NearCast/HID, WebCast and AirPlay after their product
+audio branches converge. The shared system master, `sync=true`,
+`provide-clock=false`, normalization, mixer gains and buffer limits stay fixed.
+This disables output clock-rate compensation, not format/rate normalization.
+Capture expiry does not revert the policy or stop the receiver.
+
+`sink-config` reads back the effective slave method, sync and clock ownership
+for every pipeline epoch. Verify this record rather than just the launch
+environment. Use separate bounded captures and a single audible source for
+each protocol. Compare native input/output frame counts and actual PCM, and
+record human listening feedback. NONE is an A/B diagnostic: short-term audio
+improvement does not establish long-term device drift or AV synchronization.
 
 | Stage | Meaning |
 | --- | --- |
@@ -149,3 +168,43 @@ Record which source was audible and any perceived defect time. Compare the
 first point where PCM/time changes, queue occupancy, discontinuities and native
 device frame ratios. Synthetic tests, build success and the independent
 appsrc experiment do not close the user's real audio-quality report.
+
+## Local three-protocol comparison, 2026-10-23
+
+The diagnostic receiver was built on the current UI baseline (`34327af`) with
+the existing GStreamer 1.28.4 forward-interval patch and the optional native
+capture hook. Each protocol was tested in a separate bounded capture with one
+audible branch at unity gain. Read-back confirmed `slave=NONE`, `sync=true`,
+`provide-clock=false`, and the unchanged shared GstSystemClock. The user
+reported natural playback for NearCast/HID, WebCast and AirPlay.
+
+| Protocol | Fully comparable non-silent native commits | Changed frame counts / PCM |
+| --- | ---: | ---: |
+| NearCast/HID | 4242 | 0 |
+| WebCast | 2869 | 0 |
+| AirPlay | 3438 | 0 |
+
+Every comparable commit retained 480 input and 480 output frames, with identical
+PCM. In the earlier HID RESAMPLE capture, 379 of 1541 non-silent commits changed
+frame count (observed output range 417..537). These are per-run comparisons of
+the sink input with its scheduled native output, not waveform comparisons of
+different recordings. Mixer output and sink-input PCM also matched within all
+three NONE captures. All capture writers closed without rejected records or
+I/O failures; they reached the shared byte budget after approximately 61..65
+seconds, rather than recording the full 120-second maximum.
+
+Three WebCast transactions (four skipped regions) and four AirPlay transactions
+(four skipped regions) contained explicit native skipped-output records and
+were excluded from the full-PCM comparison. AirPlay segment changes were kept
+separate. Neither this exclusion nor the natural-listening reports establish
+uninterrupted or long-term correct playback. The capture observes scheduled
+ring memory, not hardware loopback.
+
+The result strongly implicates output RESAMPLE clock slaving in the reported
+modulation. NONE remains an explicit local trial, not the production default.
+A downstream task reproducing this listening result must set
+`NEARCAST_AUDIO_CLOCK_TRIAL=none` before launch. Long-duration device/master
+drift and AV sync, pause/resume, reconnect, output-device changes and the
+retained skipped-output evidence still require qualification before choosing a
+permanent production clock policy. Private PCM, machine-specific runs and raw
+recordings are not repository artifacts.

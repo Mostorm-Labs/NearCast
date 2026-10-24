@@ -109,6 +109,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     result.slots = coordinator.Slots();
     result.slotGeometry = slotGeometry;
     result.meeting=meeting.Settings();result.primarySession=meeting.Primary();
+    result.preferredPrimarySession=meeting.PreferredPrimary();
     result.meetingRevision=meeting.Revision();result.meetingSuspended=meeting.Suspended();
     result.meetingView=meeting.View();result.sidebarPage=meeting.Page();result.sidebarPageCount=meeting.PageCount();result.audioGains=audioGains;
     result.layoutMode = options.layoutMode;

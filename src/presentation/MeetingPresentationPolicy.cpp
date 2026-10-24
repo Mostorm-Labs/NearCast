@@ -11,23 +11,23 @@ void MeetingPresentationPolicy::Select(const SessionKey& k){
     if(found==order_.end())return;
     if(primary_){const auto old=std::find(order_.begin(),order_.end(),*primary_);if(old!=order_.end())std::iter_swap(old,found);}
     else std::rotate(order_.begin(),found,found+1);
-    primary_=k;page_=0;
+    primary_=k;lastPrimary_=k;page_=0;
 }
 void MeetingPresentationPolicy::Configure(const MeetingSettings& s){
     if(s==settings_)return;
     const auto old=settings_;settings_=s;
     if(!s.enabled){primary_.reset();suspended_=false;page_=0;}
-    else if(s.mode==MeetingMode::Automatic&&(!old.enabled||old.mode!=s.mode)){
-        suspended_=false;if(!admissionOrder_.empty())Select(admissionOrder_.back());
-    }else if(!old.enabled){primary_.reset();suspended_=false;}
+    else if(!old.enabled){primary_.reset();suspended_=false;}
     else if(old.mode!=s.mode)suspended_=false;
     if(!primary_||(old.focusOnDoubleClick&&!s.focusOnDoubleClick))focusView_=false;
     ++revision_;
 }
 void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& presented,const std::vector<SessionKey>& admissions){
     const auto oldOrder=order_;const auto oldPrimary=primary_;const auto oldSuspended=suspended_;const auto oldPage=page_;
+    const bool presentationActive=primary_.has_value();
     const auto removeGone=[&](auto& v){v.erase(std::remove_if(v.begin(),v.end(),[&](const auto& k){return !has(presented,k);}),v.end());};
     removeGone(order_);removeGone(admissionOrder_);
+    if(lastPrimary_&&!has(presented,*lastPrimary_))lastPrimary_.reset();
     std::optional<SessionKey> newest;
     auto append=[&](const SessionKey& k){
         if(k.id.empty()||!k.generation||!has(presented,k)||has(admissionOrder_,k))return;
@@ -46,8 +46,10 @@ void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& present
     else if(settings_.enabled){
         if(primary_&&!has(presented,*primary_))primary_.reset();
         if(settings_.mode==MeetingMode::Automatic){
-            if(newest){suspended_=false;Select(*newest);}
-            else if(!suspended_&&!primary_)Select(admissionOrder_.back());
+            // Automatic chooses primary only inside an active Presentation.
+            // Grid is an operator layout, never an automatic-entry waiting state.
+            if(presentationActive&&newest){suspended_=false;Select(*newest);}
+            else if(presentationActive&&!suspended_&&!primary_)Select(admissionOrder_.back());
         }
     }
     if(!primary_)focusView_=false;
@@ -73,6 +75,12 @@ bool MeetingPresentationPolicy::SetPage(std::uint32_t page){
 }
 std::vector<SessionKey> MeetingPresentationPolicy::Previews()const{
     auto result=order_;if(primary_)result.erase(std::remove(result.begin(),result.end(),*primary_),result.end());return result;
+}
+std::optional<SessionKey> MeetingPresentationPolicy::PreferredPrimary()const{
+    if(primary_)return primary_;
+    if(lastPrimary_&&has(order_,*lastPrimary_))return lastPrimary_;
+    if(!admissionOrder_.empty())return admissionOrder_.back();
+    return {};
 }
 std::uint32_t MeetingPresentationPolicy::PageCount()const{
     const auto count=order_.size()-(primary_?1:0);

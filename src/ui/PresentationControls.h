@@ -2,6 +2,7 @@
 #include "presentation/PresentationControl.h"
 #include "presentation/GridLayoutEngine.h"
 #include "presentation/MeetingPresentationPolicy.h"
+#include "presentation/PresentationLayoutEngine.h"
 #include <optional>
 #include <string>
 #include <vector>
@@ -36,6 +37,8 @@ struct ControlsFrame {
     std::vector<PairingCodeEntry> airplayPasswords;
     nearcast::presentation::MeetingSettings meeting;
     std::optional<nearcast::presentation::SessionKey> primary;
+    std::optional<nearcast::presentation::SessionKey> preferredPrimary;
+    nearcast::presentation::LayoutMode contentAdaptation=nearcast::presentation::LayoutMode::AutoFitContent;
     nearcast::presentation::MeetingView meetingView=nearcast::presentation::MeetingView::Split;
     std::uint64_t meetingRevision=0;
     std::string settingsRevision="0";
@@ -48,6 +51,7 @@ ControlRect PairingBannerRect(std::size_t count,double width,double height,unsig
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
 ControlRect AirPlayPasswordBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice=false);
+ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi);
 // Observes committed admissions, independent of resize/layout/lifecycle recovery.
 class FocusAdmissionNotice {
 public:

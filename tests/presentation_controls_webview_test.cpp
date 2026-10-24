@@ -32,6 +32,19 @@ template<class F>void wait(F f,const char* message){
 }
 std::string utf8(const std::wstring& s){const int n=WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);std::string b(n,0);WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n,nullptr,nullptr);return b;}
 std::wstring wide(const std::string& s){const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);std::wstring b(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n);return b;}
+void activateOwnedFixture(HWND window){
+    if(GetAncestor(GetForegroundWindow(),GA_ROOT)==window)return;
+    // A background test runner cannot assume SetForegroundWindow succeeds.
+    // Establish the foreground precondition with actual input, fenced to this
+    // fixture's current caption. Never send clicks to an unrelated window.
+    struct RestoreCursor {POINT point{};RestoreCursor(){GetCursorPos(&point);}~RestoreCursor(){SetCursorPos(point.x,point.y);}} restore;
+    const auto d=GetDpiForWindow(window)/96.0;POINT point{static_cast<LONG>(180*d),static_cast<LONG>(24*d)};ClientToScreen(window,&point);
+    check(GetAncestor(WindowFromPoint(point),GA_ROOT)==window,"foreground activation point belongs only to the owned fixture");
+    check(SetCursorPos(point.x,point.y),"place cursor over owned fixture caption");
+    INPUT events[2]{};events[0].type=events[1].type=INPUT_MOUSE;events[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;events[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+    check(SendInput(2,events,sizeof(INPUT))==2,"activate owned fixture with a real click");
+    wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==window;},"actual input activates the owned fixture");
+}
 constexpr UINT reentrantCloseMessage=WM_APP+812;
 constexpr wchar_t reentrantCloseProperty[]=L"NearCastTestReentrantClose";
 struct ReentrantClose {
@@ -160,7 +173,7 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==true;},"media/leave update clears waiting artwork");
     wait([&]{return script(L"document.querySelector('#window-toolbar').classList.contains('visible')")==true;},"real transparent title controls are revealed by host state");
-    check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(18, 21, 27, 0.86)","codes and window controls share one continuous dark strip");
+    check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(18, 21, 27, 0.78)","codes and window controls share one subtly translucent dark strip");
     check(script(L"document.querySelector('#window-close')===null")==true,"window close is absent; route stop remains independent");
     check(script(L"(()=>{const s=getComputedStyle(document.querySelector('#window-toolbar'));return [s.borderBottomWidth,s.borderBottomColor,s.borderRadius,s.backdropFilter]})()")
         ==nlohmann::json::array({"1px","rgba(255, 255, 255, 0.1)","0px","blur(20px)"}),"adapted glass tint, subtle border and blur use shared tokens");
@@ -179,7 +192,7 @@ void pageBehavior(){
     check(script(L"document.querySelector('#window-maximize').getAttribute('aria-label')")=="Restore","fullscreen label follows confirmed native state");
     auto meetingFrame=frame;meetingFrame["meeting"]={{"supported",true},{"enabled",true},{"mode","manual"},{"sidebar","right"},
         {"audioFollow",true},{"revision","9007199254740993"},{"settingsRevision","9007199254740994"},
-        {"canPersist",true},{"menuOpen",true},{"primaryTarget",target},{"page",0},{"pageCount",2}};
+        {"canPersist",true},{"menuOpen",true},{"view","sidebar"},{"contentAdaptation","auto-fit"},{"primaryTarget",target},{"presentationTarget",target},{"page",0},{"pageCount",2}};
     view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#meeting-menu').hidden")==false;},"production menu shows independent follow setting");
     script(L"document.querySelector('#meeting-follow').click();document.querySelector('#meeting-follow').click()");
@@ -193,15 +206,34 @@ void pageBehavior(){
     check(commands[0].settingField=="presentationFocusOnDoubleClick"&&commands[0].settingValue=="false"&&commands[0].expectedSettingsRevision=="9007199254740994","Focus preference uses exact existing settings transaction");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
     wait([&]{return script(L"document.querySelector('#meeting-focus').disabled")==false;},"Focus preference operation ack releases UI");
-    check(script(L"document.querySelector('#meeting-cycle-split').getAttribute('aria-pressed')")=="false","Split inclusion is independently off by default in the actual menu");
-    script(L"document.querySelector('#meeting-cycle-split').click()");wait([&]{return commands.size()==1;},"Split preference queues one independent setting");
+    check(script(L"document.querySelector('#meeting-cycle-grid').getAttribute('aria-pressed')")=="false","Split inclusion is independently off by default in the actual menu");
+    script(L"document.querySelector('#meeting-cycle-grid').click()");wait([&]{return commands.size()==1;},"Split preference queues one independent setting");
     check(commands[0].settingField=="presentationSplitOnDoubleClick"&&commands[0].settingValue=="true","Split toggle does not implicitly change Focus preference");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
-    wait([&]{return script(L"document.querySelector('#meeting-cycle-split').disabled")==false;},"Split preference acknowledgement releases menu");
-    check(script(L"document.querySelector('#sidebar-left')===null&&document.querySelector('#sidebar-right')===null&&document.querySelector('#meeting-side')===null")==true,"all side placement buttons removed; only native edge double taps remain");
-    script(L"document.querySelector('#meeting-split').click()");wait([&]{return commands.size()==1;},"menu split queues exact role request");
+    wait([&]{return script(L"document.querySelector('#meeting-cycle-grid').disabled")==false;},"Split preference acknowledgement releases menu");
+    check(script(L"document.querySelector('#sidebar-left')===null&&document.querySelector('#sidebar-right')===null&&document.querySelector('#meeting-enabled')===null&&document.querySelector('#meeting-split')===null")==true,"one Layout selector replaces the old switch/back button and edge arrows remain absent");
+    script(L"document.querySelector('#meeting-grid').click()");wait([&]{return commands.size()==1;},"menu split queues exact role request");
     check(commands[0].action==nearcast::presentation::PresentationControlAction::EndPrimary&&commands[0].expectedMeetingRevision==9007199254740993ULL,"menu uses explicit split and never JavaScript-number revision rounding");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-side').disabled")==false;},"layout command acknowledgement releases menu");
+    check(script(L"document.querySelector('#meeting-presentation').getAttribute('aria-pressed')")=="true","Presentation is the selected Layout independently of adaptation");
+    check(script(L"document.querySelector('#meeting-mode').textContent")=="Primary selection: Manual","mode describes primary selection, not entry");
+    script(L"document.querySelector('#meeting-side').click()");wait([&]{return commands.size()==1;},"side preference remains directly configurable");
+    check(commands[0].settingField=="presentationSidebar"&&commands[0].settingValue=="\"left\"","side button preserves the existing setting contract");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-fixed').disabled")==false;},"side operation finishes before content change");
+    script(L"document.querySelector('#meeting-fixed').click()");wait([&]{return commands.size()==1;},"content adaptation queues its independent setting");
+    check(commands[0].settingField=="layoutMode"&&commands[0].settingValue=="\"fixed-ratio\""&&commands[0].expectedSettingsRevision=="9007199254740994","adaptation retains existing wire values and exact settings fence");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    auto gridFrame=meetingFrame;gridFrame["meeting"].erase("primaryTarget");gridFrame["meeting"]["view"]="split";gridFrame["meeting"]["mode"]="automatic";
+    view->PostWebMessageAsJson(wide(gridFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#presentation-options').hidden")==true;},"Grid hides Presentation-only preferences without clearing them");
+    check(script(L"document.querySelector('#meeting-grid').getAttribute('aria-pressed')")=="true","Grid is a distinct selected Layout");
+    script(L"document.querySelector('#meeting-presentation').click();document.querySelector('#meeting-presentation').click()");wait([&]{return commands.size()==1;},"Layout entry queues only one exact-target operation");
+    check(commands[0].action==nearcast::presentation::PresentationControlAction::SetPrimary&&commands[0].target.session.generation==9007199254740993ULL&&commands[0].expectedMeetingRevision==9007199254740993ULL,"Layout selection uses the current preferred target and uint64 meeting fence");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",false}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-result').textContent.startsWith('Not applied')")==true;},"stale layout is reported, never replayed");
+    check(script(L"(()=>{const a=Number(getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor.split(',').pop().replace(')',''));return a>0&&a<1})()")==true,"only the title surface is translucent");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#window-toolbar').inert")==false;},"code strip is revealed again before interaction tests");
     wait([&]{return script(L"document.querySelectorAll('#pairing .code-value').length")==1;},"default top bar contains only WebCast");
@@ -215,12 +247,15 @@ void pageBehavior(){
     check(script(L"Array.from(document.querySelectorAll('button')).every(b=>!/\\p{Script=Han}/u.test(b.title+b.getAttribute('aria-label')))")==true,"control tooltips and accessible labels use English");
     auto focusVisuals=frame;
     focusVisuals["divider"]={{"visible",true},{"focus",true},{"bounds",{{"x",1256},{"y",320},{"width",24},{"height",72}}}};
-    focusVisuals["viewToast"]={{"visible",true},{"text","Focus view"}};
+    focusVisuals["viewToast"]={{"visible",true},{"layout","Presentation layout"},{"view","Focus view"}};
     focusVisuals["viewPreview"]={{"x",640},{"y",56},{"height",664},{"label","Release for Split view"}};
     view->PostWebMessageAsJson(wide(focusVisuals.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('#view-toast').textContent")=="Focus view";},"actual English view toast appears");
-    check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return [s.borderRadius,s.width,s.height,s.fontSize]})()")==nlohmann::json::array({"0px","240px","52px","18px"}),"every layout toast uses the same compact square material");
+    wait([&]{return script(L"document.querySelector('#toast-layout').textContent+'|'+document.querySelector('#toast-view').textContent")=="Presentation layout|Focus view";},"actual English view toast appears");
+    check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return [s.borderRadius,s.width,s.height,s.fontSize]})()")==nlohmann::json::array({"0px","320px","64px","18px"}),"every layout toast uses the same compact square material");
     check(script(L"(()=>{const t=document.querySelector('#view-toast');return !t.hidden&&getComputedStyle(t).pointerEvents==='none'&&!document.querySelector('#view-divider')&&!document.querySelector('#view-preview')})()")==true,"drag artwork is absent and toast cannot capture browser input");
+    check(script(L"(()=>{const a=getComputedStyle(document.querySelector('#toast-layout')),b=getComputedStyle(document.querySelector('#toast-view'));return parseInt(a.fontWeight)>parseInt(b.fontWeight)&&parseFloat(a.fontSize)>parseFloat(b.fontSize)&&getComputedStyle(document.querySelector('#view-toast')).flexDirection==='column'})()")==true,"Layout is the heavier first line; View is a lighter separate line");
+    auto gridToast=focusVisuals;gridToast["viewToast"]={{"visible",true},{"layout","Grid layout"},{"view",""}};view->PostWebMessageAsJson(wide(gridToast.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#toast-layout').textContent==='Grid layout'&&document.querySelector('#toast-view').hidden")==true;},"Grid toast never exposes the retired Split view name");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#view-toast').hidden")==true;},"host expiry removes toast and canceled guide");
     auto noticeVisuals=frame;noticeVisuals["viewToast"]={{"visible",true},{"text","NearCast joined. Double-click to show all."},{"bounds",{{"x",380},{"y",628},{"width",520},{"height",64}}}};
@@ -455,16 +490,18 @@ void captionDragHost(){
     const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
     // Both z-order updates belong to the UI thread; do not assert the midpoint
     // observed by this test thread between its two native calls.
-    wait([&]{return GetWindow(parent,GW_CHILD)==input&&GetWindow(overlay,GW_HWNDPREV)==input;},
+    const HWND toastInput=FindWindowExW(parent,nullptr,L"NearCastPresentationToastInput",nullptr);
+    check(toastInput!=nullptr,"caption fixture includes the existing transparent notice input layer");
+    wait([&]{const auto top=GetWindow(parent,GW_CHILD);return (top==input||(top==toastInput&&GetWindow(toastInput,GW_HWNDNEXT)==input))&&GetWindow(overlay,GW_HWNDPREV)==input;},
         "media child reorder restores caption and WebView above native video");
     const auto inputOwner=[&](POINT point){
         const auto hit=WindowFromPoint(point);wchar_t name[128]{};GetClassNameW(hit,name,128);
-        if(GetForegroundWindow()!=parent||hit!=input){
+        if(hit!=input){
             RECT bounds{};GetWindowRect(input,&bounds);
             std::cout<<"caption input diagnostic: foregroundFixture="<<(GetForegroundWindow()==parent)
                 <<" hitInput="<<(hit==input)<<" hitClass="<<utf8(name)<<" bounds="<<bounds.left<<','<<bounds.top<<','<<bounds.right<<','<<bounds.bottom<<std::endl;
         }
-        return GetForegroundWindow()==parent&&hit==input;
+        return hit==input;
     };
     const auto drag=[&](const char* label,bool faded=false){
         const auto scale=GetDpiForWindow(parent)/96.0;
@@ -479,6 +516,7 @@ void captionDragHost(){
         INPUT input{};input.type=INPUT_MOUSE;input.mi.dwFlags=MOUSEEVENTF_LEFTDOWN;
         check(SendInput(1,&input,sizeof(input))==1,"fixture mouse down injected");
         std::this_thread::sleep_for(std::chrono::milliseconds(70));
+        check(GetAncestor(GetForegroundWindow(),GA_ROOT)==parent,"actual caption press activates the owned window before dragging");
         for(int step=1;step<=5;++step){
             input.mi.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
             input.mi.dx=MulDiv(point.x+18*step-GetSystemMetrics(SM_XVIRTUALSCREEN),65535,GetSystemMetrics(SM_CXVIRTUALSCREEN)-1);
@@ -684,6 +722,7 @@ void authPromptHost(){
     // Start at submission, not after waiting for another thread's region:
     // readiness/COM scheduling is allowed to consume part of the eight seconds.
     check(host.RaiseWindow(),"foreground auth fixture raises only its owned presentation");
+    activateOwnedFixture(parent);
     wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"owned presentation is actually foreground before testing in-window auth");
     wait([&]{return !host.ControlsVisible();},"ordinary raise lease expires before the foreground password request");
     const auto authStarted=GetTickCount64();

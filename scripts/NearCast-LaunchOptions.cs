@@ -25,7 +25,7 @@ namespace NearCast.Tools
         public string AirPlayName = String.Empty;
         public string SettingsFile = String.Empty; // Retired v1 preference, never forwarded.
         public bool PresentationEnabled = true;
-        public string PresentationMode = "manual";
+        public string PresentationMode = "automatic";
         public string PresentationSidebar = "right";
         public bool PresentationAudioFollow = true;
         public bool PresentationFocusOnDoubleClick = true;
@@ -177,12 +177,12 @@ namespace NearCast.Tools
         private readonly NumericUpDown port = new NumericUpDown { Minimum = 1, Maximum = 65535, Value = 7020, Width = 100 };
         private readonly CheckBox password = new CheckBox { Text = "AirPlay 每次连接使用随机密码", AutoSize = true };
         private readonly TextBox name = new TextBox();
-        private readonly CheckBox meetingEnabled = new CheckBox { Text = "启用 Presentation", AutoSize = true };
+        private readonly CheckBox meetingEnabled = new CheckBox { Text = "允许 Presentation 交互（兼容参数）", AutoSize = true };
         private readonly ComboBox meetingMode = Choices(new string[] { "manual", "automatic" }, false);
         private readonly ComboBox meetingSidebar = Choices(new string[] { "right", "left" }, false);
         private readonly CheckBox meetingFollow = new CheckBox { Text = "声音跟随主画面", AutoSize = true };
         private readonly CheckBox meetingFocus = new CheckBox { Text = "双击进入 Focus", AutoSize = true };
-        private readonly CheckBox meetingSplit = new CheckBox { Text = "双击循环包含 Split", AutoSize = true };
+        private readonly CheckBox meetingSplit = new CheckBox { Text = "双击循环包含 Grid", AutoSize = true };
         private readonly TextBox extra = new TextBox();
         private readonly TextBox preview = new TextBox { ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical, Height = 82 };
         private readonly Label hint = new Label { AutoSize = true, ForeColor = Color.FromArgb(80, 100, 120) };
@@ -204,10 +204,10 @@ namespace NearCast.Tools
             Row(grid, "启动方案", profile); protocols.Items.AddRange(new object[] { "HID", "AirPlay", "WebCast" });
             FlowLayoutPanel protocolGroup = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false }; protocolGroup.Controls.Add(savedProtocols); protocolGroup.Controls.Add(protocols); Row(grid, "启用投屏协议", protocolGroup);
             FlowLayoutPanel capacityGroup = new FlowLayoutPanel { AutoSize = true, WrapContents = false }; capacityGroup.Controls.Add(capacityOverride); capacityGroup.Controls.Add(capacity); Row(grid, "同时上屏数量", capacityGroup);
-            Row(grid, "内容布局", layout); Row(grid, "音频选择", audioControl); Row(grid, "音频输出", audioMix);
+            Row(grid, "内容适配模式", layout); Row(grid, "音频选择", audioControl); Row(grid, "音频输出", audioMix);
             Label meeting = new Label { Text = "所有选项均按最新版本能力展示。运行旧版本时会提示未生效或未验证项，不会把降级当作已经生效。", AutoSize = true, MaximumSize = new Size(470, 0), ForeColor = Color.FromArgb(80, 100, 120) }; Row(meetingGrid, "能力与兼容", meeting);
-            Row(meetingGrid, "Presentation", meetingEnabled); Row(meetingGrid, "进入方式", meetingMode); Row(meetingGrid, "预览列表", meetingSidebar);
-            Row(meetingGrid, "Presentation 音频", meetingFollow); Row(meetingGrid, "Focus 交互", meetingFocus); Row(meetingGrid, "Split 交互", meetingSplit);
+            Row(meetingGrid, "Presentation", meetingEnabled); Row(meetingGrid, "主对象选择", meetingMode); Row(meetingGrid, "预览列表", meetingSidebar);
+            Row(meetingGrid, "Presentation 音频", meetingFollow); Row(meetingGrid, "Focus 交互", meetingFocus); Row(meetingGrid, "Grid 交互", meetingSplit);
             Row(network, "控制范围", lan); Row(network, "WebSocket 端口", port); Row(network, "AirPlay 验证", password); Row(network, "AirPlay 名称（可选）", name); Row(network, "高级附加参数", extra);
             Label advice = new Label { Text = "本机控制默认仅监听 127.0.0.1。局域网连接请填写接收端电脑 IP，端口默认 7020。附加参数不能重复上方管理的配置项，且不会被记忆。", AutoSize = true, MaximumSize = new Size(470, 0), ForeColor = Color.FromArgb(80, 100, 120) }; Row(network, "说明", advice);
             preview.Dock = DockStyle.Fill; root.Controls.Add(preview, 0, 2); root.Controls.Add(hint, 0, 3);

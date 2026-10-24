@@ -9,6 +9,32 @@
 
 Accepted input: [meeting analysis r5](MEETING_PRESENTATION_MODE_ANALYSIS.md), user approval on 2026-10-21. This is local engineering work, not a release or physical source qualification.
 
+## Current UI model (2026-10-24)
+
+[Accepted UI execution scope](LAYOUT_UI_CONCEPTS_EXECUTION.md) supersedes the
+older entry/layout terminology below. Layout is Grid or Presentation; Content
+adaptation is independent Fixed/Auto-fit. Presentation has Sidebar and Focus
+views. Grid is the startup layout; Automatic primary selection is the new
+preference default and never auto-enters Presentation while Grid is selected.
+Within Presentation, one shared Automatic/Manual preference applies to both
+Sidebar and Focus. Focus only fills the current canvas, never toggles native
+window fullscreen. Sidebar retains its compact centered 84/16 geometry.
+
+The title menu has a Layout selector, independent Content adaptation selector,
+and Presentation preferences. It restores a live prior primary, otherwise the
+latest committed admission. Preferences, content adaptation and audio policy
+survive view changes within the current run. Double-click transitions match the
+four combinations in the execution scope. The toast uses a heavier Layout line
+and a lighter View line; Grid has no Split view label. Top-strip background is
+translucent without changing text/button opacity or fade/drag behavior.
+
+No public AXTP schema or new control method is introduced here. Existing
+`layoutMode`, `presentationEnabled`, `presentationSplitOnDoubleClick`, and
+`split` wire labels remain legacy projections. Their naming/compatibility
+migration and debugger support belong to the next protocol/control iteration.
+The paragraphs below preserve historical implementation detail; references to
+manual startup, automatic entry or Split UI are superseded by this section.
+
 ## Product behavior
 
 Presentation is independent of `layoutMode`. Fresh defaults are enabled, manual entry, right rail and Follow main audio enabled. Existing saved preferences take precedence. A manual installation initially uses Fixed/Auto; double-clicking a source makes it primary, double-clicking a preview swaps it with primary, and double-clicking primary in Sidebar enters Focus by default; double-clicking Focus restores Sidebar. Returning by double-click to Split is independently controlled by Double-click includes Split, which defaults off. Single-click only reveals per-source controls. The title strip continues to drag immediately.

@@ -258,6 +258,7 @@ struct PresentationControlsHost::Impl {
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
         }
         const auto view=latest.primary?(latest.meetingView==nearcast::presentation::MeetingView::Focus?nearcast::presentation::MeetingView::Focus:nearcast::presentation::MeetingView::Sidebar):nearcast::presentation::MeetingView::Split;
+        const auto menuRect=PresentationMenuRect(view!=nearcast::presentation::MeetingView::Split,client.right,client.bottom,dpi);
         if(lastView&&*lastView!=view&&!latest.regions.empty())viewToastUntil=GetTickCount64()+2000;
         lastView=view;
         const auto now=GetTickCount64(),until=chromeUntil;
@@ -268,8 +269,10 @@ struct PresentationControlsHost::Impl {
             {"sidebar",latest.meeting.sidebar==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
             {"audioFollow",latest.meeting.audioFollow},{"focusOnDoubleClick",latest.meeting.focusOnDoubleClick},{"splitOnDoubleClick",latest.meeting.splitOnDoubleClick},{"revision",std::to_string(latest.meetingRevision)},
             {"settingsRevision",latest.settingsRevision},{"canPersist",latest.canPersist},{"menuOpen",meetingMenuOpen},
+            {"contentAdaptation",latest.contentAdaptation==nearcast::presentation::LayoutMode::FixedRatio?"fixed":"auto-fit"},
             {"page",latest.sidebarPage},{"pageCount",latest.sidebarPageCount}};
         if(latest.primary)for(const auto& row:rows)if(row.region.target.session==*latest.primary)message["meeting"]["primaryTarget"]=targetJson(row.region.target);
+        if(latest.preferredPrimary)for(const auto& row:latest.regions)if(row.target.session==*latest.preferredPrimary)message["meeting"]["presentationTarget"]=targetJson(row.target);
         const auto sideShortcuts=PresentationSidebarShortcuts(latest,client.right,client.bottom,dpi);
         message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
@@ -293,7 +296,7 @@ struct PresentationControlsHost::Impl {
             }
         }
         if(meetingMenuOpen&&latest.supportsMeeting){
-            HRGN menu=CreateRectRgn(static_cast<int>(8*d),static_cast<int>(60*d),static_cast<int>(std::min<double>(client.right,288*d)),static_cast<int>(std::min<double>(client.bottom,402*d)));
+            HRGN menu=CreateRectRgn(static_cast<int>(menuRect.x),static_cast<int>(menuRect.y),static_cast<int>(menuRect.x+menuRect.width),static_cast<int>(menuRect.y+menuRect.height));
             CombineRgn(region,region,menu,RGN_OR);DeleteObject(menu);
         }
         HRGN toastInput=CreateRectRgn(0,0,0,0);
@@ -304,7 +307,9 @@ struct PresentationControlsHost::Impl {
         };
         admissionNotice.Update(latest,now);const auto notice=admissionNotice.Text(now);
         const bool toastVisible=!notice.empty()||now<viewToastUntil;
-        message["viewToast"]={{"visible",toastVisible},{"text",!notice.empty()?notice:view==nearcast::presentation::MeetingView::Focus?"Focus view":view==nearcast::presentation::MeetingView::Sidebar?"Sidebar view":"Split view"}};
+        message["viewToast"]={{"visible",toastVisible},{"text",notice},
+            {"layout",view==nearcast::presentation::MeetingView::Split?"Grid layout":"Presentation layout"},
+            {"view",view==nearcast::presentation::MeetingView::Focus?"Focus view":view==nearcast::presentation::MeetingView::Sidebar?"Sidebar view":""}};
         if(toastVisible){
             const auto toast=PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty());
             message["viewToast"]["bounds"]={{"x",toast.x/d},{"y",toast.y/d},{"width",toast.width/d},{"height",toast.height/d}};
@@ -316,7 +321,7 @@ struct PresentationControlsHost::Impl {
             CombineRgn(toastInput,toastInput,buttons,RGN_DIFF);DeleteObject(buttons);
         }
         if(meetingMenuOpen&&latest.supportsMeeting){
-            HRGN menu=CreateRectRgn(static_cast<int>(8*d),static_cast<int>(60*d),static_cast<int>(std::min<double>(client.right,288*d)),static_cast<int>(std::min<double>(client.bottom,402*d)));
+            HRGN menu=CreateRectRgn(static_cast<int>(menuRect.x),static_cast<int>(menuRect.y),static_cast<int>(menuRect.x+menuRect.width),static_cast<int>(menuRect.y+menuRect.height));
             CombineRgn(toastInput,toastInput,menu,RGN_DIFF);DeleteObject(menu);
         }
         if(toastSurface){SetWindowRgn(toastSurface,toastInput,TRUE);if(GetWindow(window,GW_CHILD)!=toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}else DeleteObject(toastInput);

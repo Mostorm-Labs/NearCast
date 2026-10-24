@@ -207,6 +207,7 @@ struct UnifiedCastHost::Impl {
         const auto snapshot=runtime->CaptureControlSnapshot();const auto& state=snapshot.presentation;
         ui::ControlsFrame frame;
         frame.supportsMeeting=true;frame.meeting=state.meeting;frame.meetingView=state.meetingView;frame.primary=state.primarySession;frame.meetingRevision=state.meetingRevision;
+        frame.preferredPrimary=state.preferredPrimarySession;frame.contentAdaptation=state.layoutMode;
         frame.sidebarPage=state.sidebarPage;frame.sidebarPageCount=state.sidebarPageCount;frame.canPersist=static_cast<bool>(store);
         const auto settings=control->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"presentationSettings"})}});
         if(settings.status.ok())frame.settingsRevision=settings.body.at("presentationSettings").at("settingsRevision").get<std::string>();

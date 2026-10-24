@@ -36,8 +36,12 @@ int main() {
         check(authBannerDpi.x==2*authBanner.x&&authBannerDpi.y==2*authBanner.y&&authBannerDpi.width==720&&authBannerDpi.height==88,"maximized AirPlay text geometry scales with the native popup");
         check(AirPlayPasswordBannerRect(1,320,720,96).width==88&&AirPlayPasswordBannerRect(0,1280,720,96).width==0,"AirPlay strip preserves button gutters and empty-state geometry");
         const auto toast=PresentationViewToastRect(1280,720,96),toastDpi=PresentationViewToastRect(2560,1440,192);
-        check(toast.x==520&&toast.y==640&&toast.width==240&&toast.height==52,"compact view toast is centered above the bottom inset");
-        check(toastDpi.x==toast.x*2&&toastDpi.y==toast.y*2&&toastDpi.width==480&&toastDpi.height==104,"toast clipping follows physical DPI");
+        check(toast.x==480&&toast.y==628&&toast.width==320&&toast.height==64,"two-level layout toast is centered above the bottom inset");
+        check(toastDpi.x==toast.x*2&&toastDpi.y==toast.y*2&&toastDpi.width==640&&toastDpi.height==128,"toast clipping follows physical DPI");
+        const auto gridMenu=PresentationMenuRect(false,1280,720,96),presentationMenu=PresentationMenuRect(true,1280,720,96);
+        check(gridMenu.width==328&&gridMenu.height==178&&presentationMenu.height==446,"Layout menu clipping follows the visible option groups");
+        const auto smallMenu=PresentationMenuRect(true,400,300,192);
+        check(smallMenu.width==368&&smallMenu.y==120&&smallMenu.height==164,"small high-DPI menu stays in the client area with a bottom inset");
         const auto guide=WebCastWaitingRect(false,2,1280,720,96);
         check(guide.x==16&&guide.y==68&&guide.width==1248&&guide.height==636,"idle WebCast guide reserves only the shared top row");
         const auto compact=WebCastWaitingRect(true,2,1280,720,96);

@@ -191,6 +191,8 @@ struct HidConcurrentPresentationSnapshot
 {
     nearcast::presentation::MeetingSettings meeting;
     std::optional<nearcast::presentation::SessionKey> primarySession;
+    // Private UI selection hint; never persisted or added to the wire snapshot.
+    std::optional<nearcast::presentation::SessionKey> preferredPrimarySession;
     std::uint64_t meetingRevision=0;
     bool meetingSuspended=false;
     nearcast::presentation::MeetingView meetingView=nearcast::presentation::MeetingView::Split;

@@ -59,8 +59,14 @@ ControlRect WebCastWaitingRect(bool hasMedia,std::size_t,double width,double hei
 }
 ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
-    const double d=std::max(1U,dpi)/96.0,w=std::min((admissionNotice?520:240)*d,width),h=std::min((admissionNotice?64:52)*d,height);
+    const double d=std::max(1U,dpi)/96.0,w=std::min((admissionNotice?520:320)*d,width),h=std::min(64*d,height);
     return {(width-w)/2,std::max(0.0,height-28*d-h),w,h};
+}
+ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi){
+    if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
+    const double d=std::max(1U,dpi)/96.0;
+    if(width<=16*d||height<=68*d)return {};
+    return {8*d,60*d,std::min(328*d,width-16*d),std::min((presentation?446:178)*d,height-68*d)};
 }
 void FocusAdmissionNotice::Update(const ControlsFrame& frame,std::uint64_t now){
     using namespace nearcast::presentation;
@@ -128,7 +134,8 @@ std::optional<PresentationControlCommand> ParsePresentationControl(const std::st
         const auto field=j["field"].get<std::string>();const auto& value=j["value"];
         if(!((field=="presentationEnabled"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationSplitOnDoubleClick")&&value.is_boolean())&&
            !(field=="presentationMode"&&(value=="manual"||value=="automatic"))&&
-           !(field=="presentationSidebar"&&(value=="left"||value=="right")))return {};
+           !(field=="presentationSidebar"&&(value=="left"||value=="right"))&&
+           !(field=="layoutMode"&&(value=="fixed-ratio"||value=="auto-fit-content")))return {};
         PresentationControlCommand c;c.requestId=j["requestId"].get<std::string>();
         if(c.requestId.empty()||c.requestId.size()>64)return {};
         c.settingField=field;c.settingValue=value.dump();c.expectedSettingsRevision=j["expectedSettingsRevision"].get<std::string>();return c;

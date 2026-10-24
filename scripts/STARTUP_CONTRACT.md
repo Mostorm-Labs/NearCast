@@ -28,7 +28,7 @@ Presentation startup preferences: --presentation-enabled true|false,
 --presentation-mode manual|automatic, --presentation-sidebar left|right,
 --presentation-audio-follow true|false,
 --presentation-focus-on-double-click true|false,
---presentation-split-on-double-click true|false. Defaults are enabled/manual/right,
+--presentation-split-on-double-click true|false. Defaults are enabled/automatic/right,
 audio follow on, Focus double click on, Split double click off. Runtime UI/AXTP
 changes are live but volatile. Capability supportsPersistence is false;
 persist=true is rejected, never silently converted to a save. A retired
@@ -55,3 +55,8 @@ not applied. Their original scripts cannot retrospectively report activation.
 EXE, dependencies, runner, contract and package hash receipt form one version
 unit. Updating or rolling back selects the matching unit. Startup itself does
 not install, stop, restart, or replace an existing receiver.
+
+Layout starts in Grid. Automatic selects newer primary sources only after explicit
+Presentation entry; it never changes Grid into Presentation on admission. The
+existing --layout flag describes Content adaptation, independently of that UI
+Layout. Wire naming/compatibility migration is deferred.

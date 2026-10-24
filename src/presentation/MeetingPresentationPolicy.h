@@ -9,7 +9,7 @@ enum class MeetingMode { Manual, Automatic };
 enum class MeetingSidebar { Left, Right };
 struct MeetingSettings {
     bool enabled=true;
-    MeetingMode mode=MeetingMode::Manual;
+    MeetingMode mode=MeetingMode::Automatic;
     MeetingSidebar sidebar=MeetingSidebar::Right;
     bool audioFollow=true;
     bool focusOnDoubleClick=true;
@@ -37,6 +37,7 @@ public:
     MeetingView View() const { return primary_?(focusView_?MeetingView::Focus:MeetingView::Sidebar):MeetingView::Split; }
     bool SetPage(std::uint32_t page);
     std::optional<SessionKey> Primary()const{return primary_;}
+    std::optional<SessionKey> PreferredPrimary()const;
     bool Suspended()const{return suspended_;}
     std::uint64_t Revision()const{return revision_;}
     std::uint32_t Page()const{return page_;}
@@ -47,7 +48,7 @@ private:
     void Select(const SessionKey&);
     MeetingSettings settings_;
     std::vector<SessionKey> order_,admissionOrder_;
-    std::optional<SessionKey> primary_;
+    std::optional<SessionKey> primary_,lastPrimary_;
     bool suspended_=false,focusView_=false;
     std::uint64_t revision_=0;
     std::uint32_t page_=0;

@@ -24,7 +24,7 @@ Json Projection() {
             {"effectiveCapacity",0},{"appliedCapacity",2},{"layoutMode","fixed-ratio"},{"layoutSettling",false},{"slots",Json::array()}}},
         {"audioPolicy",{{"controlMode","automatic"},{"mixMode","exclusive"},{"enabledSessions",Json::array({Ref("a")})},{"effectiveAudioSessions",Json::array({Ref("a")})}}},
         {"window",{{"hasWindow",true},{"visible",true},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
-    p["presentation"]["meeting"]={{"enabled",true},{"mode","manual"},{"sidebar","right"},{"audioFollow",true},{"focusOnDoubleClick",true},{"splitOnDoubleClick",false},
+    p["presentation"]["meeting"]={{"enabled",true},{"mode","automatic"},{"sidebar","right"},{"audioFollow",true},{"focusOnDoubleClick",true},{"splitOnDoubleClick",false},
         {"revision","0"},{"suspended",false},{"sidebarPage",0},{"sidebarPageCount",1},{"mainSharePermille",840},{"audioFollowActive",false}};
     for(unsigned i=0;i<2;++i) {
         const auto* id=i==0?"a":"b";const auto* protocol=i==0?"airplay":"webcast";

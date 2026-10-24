@@ -17,7 +17,7 @@
     "airplayName": "nearcast-[0-9a-z]{4}",
     "presentation": {
       "enabled": true,
-      "mode": "manual",
+      "mode": "automatic",
       "sidebar": "right",
       "audioFollow": true,
       "focusOnDoubleClick": true,

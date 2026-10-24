@@ -360,6 +360,8 @@ void Run() {
     }
     gst_element_set_state(encoder,GST_STATE_NULL);gst_object_unref(sink);gst_object_unref(encoder);
     wait([&]{return host.Runtime()->Snapshot().presentedSessions.size()==3;},"three protocols share actual product runtime");
+    require(!host.Runtime()->Snapshot().primarySession&&host.Runtime()->Snapshot().meeting.mode==presentation::MeetingMode::Automatic,
+        "real multi-protocol admissions keep default Grid despite Automatic primary selection");
     auto airStop=rpc.Params();airStop["target"]=TargetFor(rpc.Snapshot(),"airplay");rpc.Success("cast.stopPresentation",airStop);
     require(rpc.Done(airStop)["state"]=="applied","AirPlay exact control reaches real protocol disconnect");
     wait([&]{return host.AirPlayService()->snapshots().empty();},"AirPlay protocol closed evidence");
@@ -398,11 +400,13 @@ void Run() {
     rpc.Success("cast.setPresentationSettings",followOff);require(rpc.Done(followOff)["state"]=="applied"&&!host.Runtime()->Snapshot().meeting.audioFollow,"actual field store saves follow false before live apply");
     auto automatic=rpc.Params();automatic["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
     automatic["patch"]={{"presentationMode","automatic"}};automatic["persist"]=false;
-    rpc.Success("cast.setPresentationSettings",automatic);require(rpc.Done(automatic)["state"]=="applied"&&rpc.Snapshot()["presentation"]["meeting"]["primary"]==hidTarget["session"],"enabling automatic immediately resolves existing latest admission");
-    auto split=rpc.Params();split["target"]=hidTarget;split["display"]="split";split["expectedMeetingRevision"]=rpc.Snapshot()["presentation"]["meeting"]["revision"];
+    rpc.Success("cast.setPresentationSettings",automatic);require(rpc.Done(automatic)["state"]=="applied"&&rpc.Snapshot()["presentation"]["meeting"]["primary"]==webTarget["session"],"Automatic changes future admission policy, preserving the explicitly selected primary");
+    auto split=rpc.Params();split["target"]=webTarget;split["display"]="split";split["expectedMeetingRevision"]=rpc.Snapshot()["presentation"]["meeting"]["revision"];
     rpc.Success("cast.setPresentationFocus",split);require(rpc.Done(split)["state"]=="applied","actual automatic view can return to split");
     for(unsigned i=0;i<5;++i)host.Poll();
     require(rpc.Snapshot()["presentation"]["meeting"]["suspended"]==true&&!rpc.Snapshot()["presentation"]["meeting"].contains("primary"),"state polls do not re-enter suspended automatic display");
+    require(host.Runtime()->Snapshot().preferredPrimarySession&&*host.Runtime()->Snapshot().preferredPrimarySession==presentation::SessionKey{webTarget["session"]["id"].get<std::string>(),std::stoull(webTarget["session"]["generation"].get<std::string>())},
+        "private UI Layout entry remembers the live prior main without exposing a new wire field");
     require(rpc.Call("cast.stopSession",Json::object())["status"]["code"]==3,"ambiguous old global mutation explicitly unsupported");
     auto setting=rpc.Params();setting["patch"]={{"layoutMode","auto-fit-content"}};setting["persist"]=true;setting["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
     rpc.Success("cast.setPresentationSettings",setting);const auto savedOperation=rpc.Done(setting);

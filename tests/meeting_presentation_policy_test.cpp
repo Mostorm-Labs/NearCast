@@ -70,6 +70,14 @@ void policy(){
     check(base.Focus(five[0],true,0)&&!base.Focus(five[0],false,0)&&base.Primary()==five[0],"split rejects a page without changing the current primary");
 }
 void audio(){
+    AudioPolicyEngine master(AudioControlMode::Manual,AudioMixMode::Mix);
+    master.ReconcilePresented({a,b},{a,b});master.SetSessionEnabled(a,true);master.SetSessionEnabled(b,true);
+    const auto selected=master.EnabledSessions();master.SetMasterMuted(true);
+    check(master.Evaluate({{a,true,true},{b,true,true}},{3}).audibleSessions.empty()&&master.EnabledSessions()==selected,"master mute preserves source intentions");
+    master.ReconcilePresented({a,b,c},{c});master.SetSessionEnabled(c,true);
+    check(master.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3}).audibleSessions.empty(),"new arrivals cannot bypass master mute");
+    master.SetMasterMuted(false);
+    check(master.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3}).audibleSessions.size()==3,"unmute restores retained and newly selected sources");
     AudioPolicyEngine e(AudioControlMode::Manual,AudioMixMode::Mix);
     e.ReconcilePresented({a,b,c},{a,b,c});e.SetSessionEnabled(b,true);e.SetSessionEnabled(c,true);
     e.FollowPrimary(a);auto r=e.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3});
@@ -166,7 +174,7 @@ void focusView(){
         check(p.Focus(keys[0],false)&&p.View()==MeetingView::Split,"explicit split still restores base layout");
         auto options=p.Settings();options.mode=MeetingMode::Automatic;p.Configure(options);
         check(!p.Primary()&&p.Focus(keys.back(),true)&&p.SetFocusView(keys.back()),"Automatic preference retains Grid until explicit selection, then primary can expand");
-        options=p.Settings();options.splitOnDoubleClick=true;p.Configure(options);
+        options=p.Settings();options.gridOnDoubleClick=true;p.Configure(options);
         check(p.View()==MeetingView::Focus,"changing only Split cycle preference does not change current view");
         const SessionKey newer{"newer",1};keys.push_back(newer);p.Reconcile(keys,{newer});
         check(p.Primary()==newer&&p.View()==MeetingView::Focus,"automatic admissions change primary without revealing rail");

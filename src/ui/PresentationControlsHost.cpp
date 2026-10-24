@@ -267,7 +267,7 @@ struct PresentationControlsHost::Impl {
         message["meeting"]={{"supported",latest.supportsMeeting},{"enabled",latest.meeting.enabled},
             {"view",nearcast::presentation::MeetingViewName(view)},{"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
             {"sidebar",latest.meeting.sidebar==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
-            {"audioFollow",latest.meeting.audioFollow},{"focusOnDoubleClick",latest.meeting.focusOnDoubleClick},{"splitOnDoubleClick",latest.meeting.splitOnDoubleClick},{"revision",std::to_string(latest.meetingRevision)},
+            {"audioFollow",latest.meeting.audioFollow},{"focusOnDoubleClick",latest.meeting.focusOnDoubleClick},{"gridOnDoubleClick",latest.meeting.gridOnDoubleClick},{"revision",std::to_string(latest.meetingRevision)},
             {"settingsRevision",latest.settingsRevision},{"canPersist",latest.canPersist},{"menuOpen",meetingMenuOpen},
             {"contentAdaptation",latest.contentAdaptation==nearcast::presentation::LayoutMode::FixedRatio?"fixed":"auto-fit"},
             {"page",latest.sidebarPage},{"pageCount",latest.sidebarPageCount}};

@@ -89,6 +89,7 @@ std::vector<SessionKey> AudioPolicyEngine::EnabledSessions() const {
     return result;
 }
 EffectiveAudioSet AudioPolicyEngine::Evaluate(std::vector<AudioSessionState> states,AudioPlatformCapability capability) const {
+    if(masterMuted_)return {};
     const auto enabled=EnabledSessions();
     for(auto& state:states)state.selected=std::find(enabled.begin(),enabled.end(),state.session)!=enabled.end();
     if(primary_)std::stable_partition(states.begin(),states.end(),[&](const auto& s){return s.session==*primary_;});

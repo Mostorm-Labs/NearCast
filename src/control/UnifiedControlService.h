@@ -33,6 +33,8 @@ struct UnifiedControlOptions {
     std::string runtimeInstanceId;
     ControlJson defaults, startup, settingsCapability, presentationCapability, audioCapability;
     ControlJson webcastBackendCapability; // Optional independent backend observation stream.
+    ControlJson airplayCapability;
+    ControlJson legacyMethods=ControlJson::array();
     std::vector<std::string> lockedFields;
     UnifiedControlLimits limits;
     std::shared_ptr<IPresentationSettingsStore> store;

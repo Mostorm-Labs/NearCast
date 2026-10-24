@@ -208,7 +208,7 @@ void pageBehavior(){
     wait([&]{return script(L"document.querySelector('#meeting-focus').disabled")==false;},"Focus preference operation ack releases UI");
     check(script(L"document.querySelector('#meeting-cycle-grid').getAttribute('aria-pressed')")=="false","Split inclusion is independently off by default in the actual menu");
     script(L"document.querySelector('#meeting-cycle-grid').click()");wait([&]{return commands.size()==1;},"Split preference queues one independent setting");
-    check(commands[0].settingField=="presentationSplitOnDoubleClick"&&commands[0].settingValue=="true","Split toggle does not implicitly change Focus preference");
+    check(commands[0].settingField=="presentationGridOnDoubleClick"&&commands[0].settingValue=="true","Split toggle does not implicitly change Focus preference");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
     wait([&]{return script(L"document.querySelector('#meeting-cycle-grid').disabled")==false;},"Split preference acknowledgement releases menu");
     check(script(L"document.querySelector('#sidebar-left')===null&&document.querySelector('#sidebar-right')===null&&document.querySelector('#meeting-enabled')===null&&document.querySelector('#meeting-split')===null")==true,"one Layout selector replaces the old switch/back button and edge arrows remain absent");
@@ -223,7 +223,7 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
     wait([&]{return script(L"document.querySelector('#meeting-fixed').disabled")==false;},"side operation finishes before content change");
     script(L"document.querySelector('#meeting-fixed').click()");wait([&]{return commands.size()==1;},"content adaptation queues its independent setting");
-    check(commands[0].settingField=="layoutMode"&&commands[0].settingValue=="\"fixed-ratio\""&&commands[0].expectedSettingsRevision=="9007199254740994","adaptation retains existing wire values and exact settings fence");
+    check(commands[0].settingField=="contentAdaptation"&&commands[0].settingValue=="\"fixed\""&&commands[0].expectedSettingsRevision=="9007199254740994","adaptation uses the adopted independent wire field and exact settings fence");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
     auto gridFrame=meetingFrame;gridFrame["meeting"].erase("primaryTarget");gridFrame["meeting"]["view"]="split";gridFrame["meeting"]["mode"]="automatic";
     view->PostWebMessageAsJson(wide(gridFrame.dump()).c_str());
@@ -978,12 +978,12 @@ void meetingHost(){
     SendMessageW(surface,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(client.right-2,client.bottom/2));
     SendMessageW(surface,WM_LBUTTONUP,0,MAKELPARAM(client.right-2,client.bottom/2));
     check(host.TakeCommands().empty(),"dragging former divider cannot change view");
-    frame.meeting.focusOnDoubleClick=false;frame.meeting.splitOnDoubleClick=true;frame.settingsRevision="9007199254740995";
+    frame.meeting.focusOnDoubleClick=false;frame.meeting.gridOnDoubleClick=true;frame.settingsRevision="9007199254740995";
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
     check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::EndPrimary,"off: native primary double-click requests Split");
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);
-    frame.meeting.focusOnDoubleClick=true;frame.meeting.splitOnDoubleClick=false;frame.settingsRevision="9007199254740996";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    frame.meeting.focusOnDoubleClick=true;frame.meeting.gridOnDoubleClick=false;frame.settingsRevision="9007199254740996";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty(),"settings update between taps cancels stale gesture");
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
     check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::SetFocusView,"on: native primary double-click requests Focus");
@@ -992,10 +992,10 @@ void meetingHost(){
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
     check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::SetPrimary,"double primary in Focus restores sidebar before split");
-    frame.meeting.splitOnDoubleClick=true;frame.settingsRevision="9007199254740997";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    frame.meeting.gridOnDoubleClick=true;frame.settingsRevision="9007199254740997";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
     check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::EndPrimary,"both enabled: Focus primary requests Split");
-    frame.meetingView=nearcast::presentation::MeetingView::Sidebar;frame.meeting.focusOnDoubleClick=false;frame.meeting.splitOnDoubleClick=false;frame.settingsRevision="9007199254740998";
+    frame.meetingView=nearcast::presentation::MeetingView::Sidebar;frame.meeting.focusOnDoubleClick=false;frame.meeting.gridOnDoubleClick=false;frame.settingsRevision="9007199254740998";
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);
     check(host.TakeCommands().empty(),"both disabled: native double-click reveals controls without a view mutation");

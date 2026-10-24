@@ -15,11 +15,11 @@ using airplay_test::require;
 using namespace std::chrono_literals;
 namespace {
 struct Rpc {
-    casting::UnifiedCastHost& host;ix::WebSocket socket;std::mutex mutex;std::deque<Json> messages;
+    casting::UnifiedCastHost& host;ix::WebSocket socket;std::mutex mutex;std::deque<Json> messages;std::map<std::string,unsigned> eventCounts;
     std::string sid;unsigned next=0;
     explicit Rpc(casting::UnifiedCastHost& h,const std::string& address="127.0.0.1"):host(h) {
         socket.setUrl("ws://"+address+":"+std::to_string(host.ControlPort())+"/");socket.disableAutomaticReconnection();
-        socket.setOnMessageCallback([this](const ix::WebSocketMessagePtr& m){if(m->type==ix::WebSocketMessageType::Message){std::lock_guard<std::mutex> lock(mutex);messages.push_back(Json::parse(m->str));}});
+        socket.setOnMessageCallback([this](const ix::WebSocketMessagePtr& m){if(m->type==ix::WebSocketMessageType::Message){std::lock_guard<std::mutex> lock(mutex);auto value=Json::parse(m->str);if(value.at("op")==6)++eventCounts[value.at("d").value("event",std::string{})];messages.push_back(std::move(value));}});
         Identify();
     }
     void Identify() {
@@ -28,6 +28,7 @@ struct Rpc {
     }
     void Reconnect(){socket.stop();{std::lock_guard<std::mutex> lock(mutex);messages.clear();}Identify();}
     ~Rpc(){socket.stop();}
+    unsigned Events(const char* name){std::lock_guard<std::mutex> lock(mutex);return eventCounts[name];}
     Json Take(unsigned op,unsigned id=0) {
         const auto until=std::chrono::steady_clock::now()+8s;
         while(std::chrono::steady_clock::now()<until) {
@@ -83,7 +84,7 @@ void CheckStartupSelections(const std::filesystem::path& data) {
         Rpc rpc(host);const auto snapshot=rpc.Snapshot();std::sort(selected.begin(),selected.end());
         require(snapshot["presentationSettings"]["activeStartup"]["enabledProtocols"]==selected,"selected startup protocols are captured exactly");
         const auto& configured=snapshot["presentationSettings"]["configured"];
-        require(configured["capacity"]==1 && configured["layoutMode"]=="auto-fit-content" &&
+        require(configured["capacity"]==1 && configured["contentAdaptation"]=="auto-fit" &&
             configured["audioControlMode"]=="manual" && configured["audioMixMode"]=="exclusive","fresh Unified defaults");
         const auto caps=rpc.Success("cast.getControlCapabilities",Json::object());
         require(caps.contains("webcastBackend")&&caps["webcastBackend"]["supportsEvents"]==true,"real AXTP discovers backend feature");
@@ -276,7 +277,47 @@ void CheckHiddenAppProcess(){
     GetExitCodeProcess(process.hProcess,&code);CloseHandle(process.hProcess);
     require(waited==WAIT_OBJECT_0&&code==0,"Hidden App policy must allow initial AirPlay PIN display (child process)");
 }
+void CheckLegacyPendingBoundary() {
+    auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+    options.controls=false;options.syntheticOutput=true;options.controlPort=0;
+    options.startupOverrides={{"enabledProtocols",Json::array({"airplay","webcast"})},{"capacity",4}};
+    options.airplay.randomPassword=true;options.airplay.advertise=false;options.airplay.port=0;
+    options.webcast.stunServer="";options.webcast.localFallback=false;
+    options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
+    std::string error;require(host.Start(std::move(options),error),"pending-connection compatibility host");Rpc rpc(host);
+    wire->opened();host.Poll();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");host.Poll();
+    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();wire->sent.clear();
+    webcast_fixture::Sender sender;wire->message(Json{{"type","offer"},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{"offer",sender.Offer()}}.dump());
+    airplay_test::Client apple(host.AirPlayService()->port());require(apple.request("POST","/pair-pin-start").status==200,"pending AirPlay PIN without a media session");
+    for(unsigned i=0;i<5;++i)host.Poll();
+    auto before=rpc.Snapshot();require(!before["airplay"]["attempts"].empty()&&before["sessions"].empty()&&host.WebCast()->Snapshot().nativePeers==1,"auth and data-only peers are independently visible without fabricated media");
+    require(rpc.Success("cast.getPinCodeConfig",Json::object())["hasPinCode"]==true,"old PIN metadata remains available without exposing digits");
+    require(rpc.Success("cast.getSession",Json::object())["receiverPhase"]=="authenticating","old session query projects pending authentication");
+    require(rpc.Success("cast.setAirPlayName",{{"displayName","NearCast compatibility fixture"}}).contains("publishState"),"old live-name call has truthful publication status");
+    for(unsigned i=0;i<200&&rpc.Success("cast.getAirPlayName",Json::object())["displayName"]!="NearCast compatibility fixture";++i)std::this_thread::sleep_for(5ms);
+    require(rpc.Success("cast.getAirPlayName",Json::object())["displayName"]=="NearCast compatibility fixture","old getter and atomic state observe native discovery rename");
+    const auto timeoutId=++rpc.next;
+    rpc.socket.sendText(Json{{"sid",rpc.sid},{"op",7},{"d",{{"id",timeoutId},{"method","cast.setMuted"},{"params",{{"muted",true}}}}}}.dump());
+    const auto responseDeadline=std::chrono::steady_clock::now()+8s;bool responded=false;
+    while(!responded&&std::chrono::steady_clock::now()<responseDeadline){
+        {std::lock_guard<std::mutex> lock(rpc.mutex);responded=std::any_of(rpc.messages.begin(),rpc.messages.end(),[&](const auto& m){return m.at("op")==8&&m.at("d").value("id",0U)==timeoutId;});}
+        if(!responded)std::this_thread::sleep_for(5ms); // Deliberately do not pump the host owner.
+    }
+    require(responded,"bounded legacy request returns while its owner is unavailable");const auto timedOut=rpc.Take(8,timeoutId).at("d");
+    require(!timedOut.at("status").at("ok").get<bool>()&&timedOut.at("result").at("reason")=="UNKNOWN_OUTCOME"&&!host.Runtime()->Snapshot().masterMuted,"timed-out queued command is never executed or replayed by later owner polls");
+    require(rpc.Success("cast.setMuted",{{"muted",true}})["muted"]==true,"mute is available before media arrives");
+    require(rpc.Success("cast.stopSession",Json::object())["accepted"]==true,"targetless old stop accepts all existing connections");
+    for(unsigned i=0;i<20;++i){host.Poll();std::this_thread::sleep_for(5ms);}
+    auto after=rpc.Snapshot();require(host.WebCast()->Snapshot().nativePeers==0&&host.AirPlayService()->running()&&host.AirPlayService()->port()!=0,"stop retires pending peers while retaining listener");
+    require(rpc.Success("cast.getPinCodeConfig",Json::object())["hasPinCode"]==false&&after["presentation"]["layoutMode"]=="grid"&&after["audioPolicy"]["masterMuted"]==true,"pending password cleared, Grid reset and master intention retained");
+    bool newEvent=false;{std::lock_guard<std::mutex> lock(rpc.mutex);for(const auto& e:rpc.messages)if(e.at("op")==6&&e.at("d").value("event","")=="cast.airplayChanged"){
+        newEvent=true;require(axent::control::validate_payload("cast.airplayChanged",axent::control::PayloadRole::Event,e.at("d").at("data")),"new authentication event uses generated schema");
+        require(e.dump().find("pinCode\":")==std::string::npos&&e.dump().find("password\":")==std::string::npos,"generic event never carries a password");}}
+    require(newEvent,"actual subscribed AXTP delivers AirPlay atomic events");
+    airplay_test::Client later(host.AirPlayService()->port());require(later.request("POST","/pair-pin-start").status==200,"stop-all does not block later authentication");host.Stop();
+}
 void Run() {
+    CheckLegacyPendingBoundary();
     const auto data=std::filesystem::temp_directory_path()/("nearcast-control-host-"+control::NewControlUuid());
     std::filesystem::create_directories(data);const auto registry=(data/"registry.bin").wstring();
     require(SetEnvironmentVariableW(L"GST_REGISTRY_1_0",registry.c_str()) && SetEnvironmentVariableW(L"GST_REGISTRY",registry.c_str()),"isolated GStreamer registry");
@@ -284,7 +325,7 @@ void Run() {
     unsigned codeHandoffs=0;options.initialWebCastCode=[&](const std::string& code){require(code=="4321","private startup handoff contains only fixture WebCast code");++codeHandoffs;};
     options.controls=true;options.visible=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"settings.json";
     options.settingsStore=control::OpenPresentationSettingsStore(options.settingsPath); // Explicit contract fixture, not product persistence.
-    options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"enabledProtocols",Json::array({"hid","airplay","webcast"})},{"capacity",4},{"layoutMode","fixed-ratio"},{"audioControlMode","automatic"}};
+    options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"enabledProtocols",Json::array({"hid","airplay","webcast"})},{"capacity",4},{"contentAdaptation","fixed"},{"audioControlMode","automatic"}};
     options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";options.webcast.localFallback=false;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
@@ -368,12 +409,12 @@ void Run() {
     require(host.Hid()->Snapshot().provider.activeProjectionCount==1 && host.WebCast()->Snapshot().nativePeers==1,"AirPlay stop preserves HID and WebCast");
     const auto before=rpc.Snapshot();const auto hidTarget=TargetFor(before,"hid"),webTarget=TargetFor(before,"webcast");
     const auto mediaIdentity=host.Runtime()->Snapshot();
-    auto focus=rpc.Params();focus["target"]=webTarget;focus["display"]="primary";
+    auto focus=rpc.Params();focus["target"]=webTarget;focus["display"]="sidebar";
     focus["expectedMeetingRevision"]=before["presentation"]["meeting"]["revision"];
     rpc.Success("cast.setPresentationFocus",focus);const auto focused=rpc.Done(focus);
     require(focused["state"]=="applied"&&rpc.Snapshot()["presentation"]["meeting"]["primary"]==webTarget["session"],"actual AXTP focus reaches shared product owner");
     require(rpc.Success("cast.setPresentationFocus",focus)==focused,"same focus command deduplicates after meeting revision changes");
-    auto staleFocus=rpc.Params();staleFocus["target"]=hidTarget;staleFocus["display"]="primary";staleFocus["expectedMeetingRevision"]=focus["expectedMeetingRevision"];
+    auto staleFocus=rpc.Params();staleFocus["target"]=hidTarget;staleFocus["display"]="sidebar";staleFocus["expectedMeetingRevision"]=focus["expectedMeetingRevision"];
     rpc.Success("cast.setPresentationFocus",staleFocus);require(rpc.Done(staleFocus)["state"]=="rejected","old meeting revision rejected on actual owner");
     auto changed=host.Runtime()->Snapshot();
     require(changed.slots==mediaIdentity.slots&&changed.videoPipeline.pipelineEpoch==mediaIdentity.videoPipeline.pipelineEpoch&&changed.videoPipeline.baseTimeNs==mediaIdentity.videoPipeline.baseTimeNs,"focus preserves slots and real video graph identity");
@@ -384,13 +425,13 @@ void Run() {
     const auto expanded=rpc.Done(expand);require(expanded["state"]=="applied"&&rpc.Snapshot()["presentation"]["meeting"]["view"]=="focus","real AXTP transport, adapter, service and runtime share Focus state");
     require(host.Runtime()->Snapshot().slots==beforeExpand.slots&&host.Runtime()->Snapshot().audibleSessions==beforeExpand.audibleSessions,"real Focus request retains media bindings and audio selection");
     require(rpc.Success("cast.setPresentationFocus",expand)==expanded,"real Focus request deduplicates across revision advance");
-    auto restore=rpc.Params();restore["target"]=webTarget;restore["display"]="primary";restore["expectedMeetingRevision"]=rpc.Snapshot()["presentation"]["meeting"]["revision"];
+    auto restore=rpc.Params();restore["target"]=webTarget;restore["display"]="sidebar";restore["expectedMeetingRevision"]=rpc.Snapshot()["presentation"]["meeting"]["revision"];
     rpc.Success("cast.setPresentationFocus",restore);require(rpc.Done(restore)["state"]=="applied"&&rpc.Snapshot()["presentation"]["meeting"]["view"]=="sidebar","legacy primary request restores sidebar from Focus");
     auto followOff=rpc.Params();followOff["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
     auto splitPreference=rpc.Params();splitPreference["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
-    splitPreference["patch"]={{"presentationSplitOnDoubleClick",true}};splitPreference["persist"]=true;
+    splitPreference["patch"]={{"presentationGridOnDoubleClick",true}};splitPreference["persist"]=true;
     rpc.Success("cast.setPresentationSettings",splitPreference);
-    require(rpc.Done(splitPreference)["state"]=="applied"&&host.Runtime()->Snapshot().meeting.splitOnDoubleClick,"actual Split preference reaches runtime and store independently");
+    require(rpc.Done(splitPreference)["state"]=="applied"&&host.Runtime()->Snapshot().meeting.gridOnDoubleClick,"actual Split preference reaches runtime and store independently");
     auto focusPreference=rpc.Params();focusPreference["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
     focusPreference["patch"]={{"presentationFocusOnDoubleClick",false}};focusPreference["persist"]=true;
     rpc.Success("cast.setPresentationSettings",focusPreference);
@@ -401,14 +442,20 @@ void Run() {
     auto automatic=rpc.Params();automatic["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
     automatic["patch"]={{"presentationMode","automatic"}};automatic["persist"]=false;
     rpc.Success("cast.setPresentationSettings",automatic);require(rpc.Done(automatic)["state"]=="applied"&&rpc.Snapshot()["presentation"]["meeting"]["primary"]==webTarget["session"],"Automatic changes future admission policy, preserving the explicitly selected primary");
-    auto split=rpc.Params();split["target"]=webTarget;split["display"]="split";split["expectedMeetingRevision"]=rpc.Snapshot()["presentation"]["meeting"]["revision"];
+    auto split=rpc.Params();split["target"]=webTarget;split["display"]="grid";split["expectedMeetingRevision"]=rpc.Snapshot()["presentation"]["meeting"]["revision"];
     rpc.Success("cast.setPresentationFocus",split);require(rpc.Done(split)["state"]=="applied","actual automatic view can return to split");
     for(unsigned i=0;i<5;++i)host.Poll();
-    require(rpc.Snapshot()["presentation"]["meeting"]["suspended"]==true&&!rpc.Snapshot()["presentation"]["meeting"].contains("primary"),"state polls do not re-enter suspended automatic display");
+    require(rpc.Snapshot()["presentation"]["layoutMode"]=="grid"&&!rpc.Snapshot()["presentation"]["meeting"].contains("primary"),"state polls do not re-enter Presentation after returning to Grid");
     require(host.Runtime()->Snapshot().preferredPrimarySession&&*host.Runtime()->Snapshot().preferredPrimarySession==presentation::SessionKey{webTarget["session"]["id"].get<std::string>(),std::stoull(webTarget["session"]["generation"].get<std::string>())},
         "private UI Layout entry remembers the live prior main without exposing a new wire field");
-    require(rpc.Call("cast.stopSession",Json::object())["status"]["code"]==3,"ambiguous old global mutation explicitly unsupported");
-    auto setting=rpc.Params();setting["patch"]={{"layoutMode","auto-fit-content"}};setting["persist"]=true;setting["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
+    const auto intentions=host.Runtime()->Snapshot().enabledAudioSessions;
+    require(rpc.Success("cast.setMuted",{{"muted",true}})["muted"]==true,"old targetless mute sets independent global output gate");
+    require(rpc.Success("cast.getAudio",Json::object())["muted"]==true&&host.Runtime()->Snapshot().audibleSessions.empty()&&host.Runtime()->Snapshot().enabledAudioSessions==intentions,"global mute preserves every per-source intention");
+    require(rpc.Snapshot()["audioPolicy"]["masterMuted"]==true,"atomic state exposes the master gate");
+    require(rpc.Success("cast.getSession",Json::object())["receiverPhase"]=="rendering","old query aggregates multiple sources");
+    require(rpc.Call("cast.setPinCode",{{"pinCode","1234"}})["status"]["ok"]==false,"fixed PIN cannot report false success");
+    require(rpc.Success("cast.setMuted",{{"muted",false}})["muted"]==false&&host.Runtime()->Snapshot().enabledAudioSessions==intentions,"unmute restores original intentions without replacing policy");
+    auto setting=rpc.Params();setting["patch"]={{"contentAdaptation","auto-fit"}};setting["persist"]=true;setting["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
     rpc.Success("cast.setPresentationSettings",setting);const auto savedOperation=rpc.Done(setting);
     require(savedOperation["state"]=="applied" && host.Runtime()->Snapshot().layoutMode==presentation::LayoutMode::AutoFitContent,"P1 actual store and actual live layout owner");
     const auto videoEpoch=host.Runtime()->Snapshot().videoPipeline.pipelineEpoch;rpc.Reconnect();
@@ -419,14 +466,18 @@ void Run() {
     require(host.Hid()->Snapshot().provider.activeProjectionCount==0 && host.WebCast()->Snapshot().nativePeers==1,"stopping HID preserves WebCast");
     const auto video=host.WebCast()->Snapshot().videoBuffers;wait([&]{return host.WebCast()->Snapshot().videoBuffers>video+4;},"WebCast progresses after independent HID stop");
     stop=rpc.Params();stop["target"]=webTarget;rpc.Success("cast.stopPresentation",stop);require(rpc.Done(stop)["state"]=="applied" && host.WebCast()->Snapshot().nativePeers==0,"exact WebCast native peer retirement");
+    wait([&]{return rpc.Events("cast.sessionStopped")>0;},"last source produces an aggregate legacy stop notification");
+    require(rpc.Events("cast.sessionStarted")==1&&rpc.Events("cast.sessionStopped")==1,"old lifecycle observes first presentation and final withdrawal; independent source stops do not falsify the receiver lifecycle");
     const auto epoch=host.Control()->RuntimeInstanceId();host.Stop();require(!host.Runtime(),"joined native/media teardown");
     casting::UnifiedCastHostOptions restart;restart.syntheticOutput=true;restart.controls=false;restart.controlPort=0;restart.settingsPath=data/"settings.json";restart.settingsStore=control::OpenPresentationSettingsStore(restart.settingsPath);restart.startupOverrides={{"enabledProtocols",Json::array()}};
     require(host.Start(std::move(restart),error),"all-disabled still has independent product control host");Rpc next(host);const auto restored=next.Snapshot();
-    require(host.Control()->RuntimeInstanceId()!=epoch && restored["presentationSettings"]["configured"]["layoutMode"]=="auto-fit-content","saved field reload and new runtime epoch");
+    require(host.Control()->RuntimeInstanceId()!=epoch && restored["presentationSettings"]["configured"]["contentAdaptation"]=="auto-fit","saved field reload and new runtime epoch");
     require(restored["presentationSettings"]["configured"]["presentationAudioFollow"]==false&&!host.Runtime()->Snapshot().meeting.audioFollow,"saved follow false survives actual host restart");
     require(restored["presentationSettings"]["configured"]["presentationFocusOnDoubleClick"]==false&&!host.Runtime()->Snapshot().meeting.focusOnDoubleClick,"saved Focus preference survives actual host restart");
-    require(restored["presentationSettings"]["configured"]["presentationSplitOnDoubleClick"]==true&&host.Runtime()->Snapshot().meeting.splitOnDoubleClick,"saved Split preference reloads independently from Focus off");
+    require(restored["presentationSettings"]["configured"]["presentationGridOnDoubleClick"]==true&&host.Runtime()->Snapshot().meeting.gridOnDoubleClick,"saved Split preference reloads independently from Focus off");
     require(restored["receivers"].size()==3 && restored["sessions"].empty(),"truthful disabled receiver projection");
+    require(restored["airplay"]["attempts"].empty()&&restored["audioPolicy"]["masterMuted"]==false,"new runtime cannot inherit old authentication observations or master mute");
+    require(next.Success("cast.setMuted",{{"muted",true}})["muted"]==true&&next.Success("cast.setMuted",{{"muted",false}})["muted"]==false,"legacy owner command lane reopens after a complete host lifecycle");
     // Same old file, no injected store: shipping composition must ignore it.
     host.Stop();casting::UnifiedCastHostOptions volatileOptions;
     volatileOptions.controls=false;volatileOptions.syntheticOutput=true;volatileOptions.controlPort=0;
@@ -437,8 +488,8 @@ void Run() {
     require(!volatileRpc.Success("cast.getControlCapabilities",Json::object())["presentationSettings"]["supportsPersistence"].get<bool>(),"shipping host does not advertise persistence");
     require(fresh["presentationSettings"]["configured"]["capacity"]==1 &&
         fresh["presentationSettings"]["configured"]["presentationAudioFollow"]==true &&
-        fresh["presentationSettings"]["configured"]["presentationSplitOnDoubleClick"]==false,"old persisted preferences do not affect startup");
-    auto forbiddenSave=volatileRpc.Params();forbiddenSave["patch"]={{"layoutMode","fixed-ratio"}};forbiddenSave["persist"]=true;
+        fresh["presentationSettings"]["configured"]["presentationGridOnDoubleClick"]==false,"old persisted preferences do not affect startup");
+    auto forbiddenSave=volatileRpc.Params();forbiddenSave["patch"]={{"contentAdaptation","fixed"}};forbiddenSave["persist"]=true;
     forbiddenSave["expectedSettingsRevision"]=fresh["presentationSettings"]["settingsRevision"];
     require(!host.Control()->Call("cast.setPresentationSettings",forbiddenSave).status.ok(),"persist=true is explicitly rejected");
     require(control::OpenPresentationSettingsStore(data/"settings.json")->Read().overrides==previousStore,"old settings file remains untouched");
@@ -473,6 +524,7 @@ int main(int argc,char** argv){try{
         const auto port=std::stoul(argv[3]);require(port>0&&port<=65535,"isolated console port");
         casting::UnifiedCastHostOptions options;options.syntheticOutput=true;options.visible=false;
         options.settingsPath=std::filesystem::u8path(argv[2]);options.controlPort=static_cast<std::uint16_t>(port);
+        options.settingsStore=control::OpenPresentationSettingsStore(options.settingsPath); // Explicit test fixture only.
         options.controlBindAddress="127.0.0.1";options.gstreamerRoot=argv[4];
         options.startupOverrides={{"enabledProtocols",Json::array()},{"capacity",4}};
         casting::UnifiedCastHost host;std::string error;

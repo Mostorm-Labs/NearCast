@@ -118,25 +118,25 @@ let backendAttempts = 0;
 
 export const requestTemplates: RequestTemplate[] = [
   { method: "cast.setPresentationFocus", title: "Make selected target primary", group: "Presentation", icon: "appWindow",
-    description: "Exact current target and optimistic meeting revision. Does not reconnect sources.", params: { controlVersion: 1, display: "primary" } },
-  { method: "cast.setPresentationFocus", title: "Return primary to split", group: "Presentation", icon: "appWindow",
-    description: "Select the current primary. Automatic entry waits for the next new admission.", params: { controlVersion: 1, display: "split" } },
+    description: "Exact current target and optimistic meeting revision. Does not reconnect sources.", params: { controlVersion: 1, display: "sidebar" } },
+  { method: "cast.setPresentationFocus", title: "Return to Grid layout", group: "Presentation", icon: "appWindow",
+    description: "Select the current primary. New arrivals stay in Grid until Presentation is selected.", params: { controlVersion: 1, display: "grid" } },
   { method: "cast.setPresentationFocus", title: "Enter Focus view", group: "Presentation", icon: "appWindow",
     description: "Requires advertised Focus support and the exact current primary. Keeps other sources admitted.", params: { controlVersion: 1, display: "focus" } },
   { method: "cast.setPresentationFocus", title: "Show sidebar previews", group: "Presentation", icon: "appWindow",
-    description: "Select the current primary to restore Sidebar from Focus. Explicit view change, independent of gesture preferences.", params: { controlVersion: 1, display: "primary" } },
+    description: "Select the current primary to restore Sidebar from Focus. Explicit view change, independent of gesture preferences.", params: { controlVersion: 1, display: "sidebar" } },
   { method: "cast.setPresentationSettings", title: "Double-click enters Focus", group: "Presentation", icon: "appWindow",
-    description: "Independent remembered preference, default on. One field and explicit save.", params: { controlVersion: 1, persist: true, patch: { presentationFocusOnDoubleClick: true } } },
-  { method: "cast.setPresentationSettings", title: "Double-click includes Split", group: "Presentation", icon: "appWindow",
-    description: "Independent remembered preference, default off. Both on cycle Split to Sidebar to Focus to Split.", params: { controlVersion: 1, persist: true, patch: { presentationSplitOnDoubleClick: false } } },
-  { method: "cast.setPresentationSettings", title: "Enable Presentation", group: "Presentation", icon: "appWindow",
-    description: "Independent enable switch; one explicitly saved field.", params: { controlVersion: 1, persist: true, patch: { presentationEnabled: true } } },
-  { method: "cast.setPresentationSettings", title: "Set Presentation entry", group: "Presentation", icon: "appWindow",
-    description: "Manual waits for focus; automatic immediately uses existing admissions.", params: { controlVersion: 1, persist: true, patch: { presentationMode: "manual" } } },
+    description: "Independent runtime preference, default on. One field and explicit runtime-only application.", params: { controlVersion: 1, persist: false, patch: { presentationFocusOnDoubleClick: true } } },
+  { method: "cast.setPresentationSettings", title: "Double-click cycle includes Grid", group: "Presentation", icon: "appWindow",
+    description: "Independent runtime preference, default off. Both on cycle Grid to Sidebar to Focus to Grid.", params: { controlVersion: 1, persist: false, patch: { presentationGridOnDoubleClick: false } } },
+  { method: "cast.setPresentationSettings", title: "Select Presentation layout", group: "Presentation", icon: "appWindow",
+    description: "Independent layout selection; Grid or Presentation.", params: { controlVersion: 1, persist: false, patch: { layoutMode: "presentation" } } },
+  { method: "cast.setPresentationSettings", title: "Set primary selection", group: "Presentation", icon: "appWindow",
+    description: "Inside Presentation, Automatic selects new arrivals; Manual retains the selected primary.", params: { controlVersion: 1, persist: false, patch: { presentationMode: "manual" } } },
   { method: "cast.setPresentationSettings", title: "Set preview side", group: "Presentation", icon: "appWindow",
-    description: "Left or right with fixed 84/16 geometry.", params: { controlVersion: 1, persist: true, patch: { presentationSidebar: "right" } } },
+    description: "Left or right with fixed 84/16 geometry.", params: { controlVersion: 1, persist: false, patch: { presentationSidebar: "right" } } },
   { method: "cast.setPresentationSettings", title: "Follow main audio", group: "Presentation", icon: "audio",
-    description: "Remembered follow switch. Exclusive follows primary; mix uses primary 84% and peers together 16%.", params: { controlVersion: 1, persist: true, patch: { presentationAudioFollow: true } } },
+    description: "Independent follow switch. Exclusive follows primary; mix uses primary 84% and peers together 16%.", params: { controlVersion: 1, persist: false, patch: { presentationAudioFollow: true } } },
   { method: "cast.getWebCastBackendState", title: "WebCast backend", group: "WebCast", icon: "wifi",
     description: "Atomic cloud/local backend selection, independent listener and peer state. Requires advertised support.", params: { controlVersion: 1 } },
   { method: "cast.getStatus", title: "Status with WebCast backend", group: "WebCast", icon: "wifi",
@@ -172,9 +172,9 @@ export const requestTemplates: RequestTemplate[] = [
     description: "Query the original runtime/client/command identity; never replay it.", icon: "eye", params: { controlVersion: 1 }
   },
   {
-    method: "cast.setPresentationSettings", title: "Set layout", group: "Unified settings",
-    description: "One layout field; live apply, no persistence by default.", icon: "appWindow",
-    params: { controlVersion: 1, persist: false, patch: { layoutMode: "auto-fit-content" } }
+    method: "cast.setPresentationSettings", title: "Set content adaptation", group: "Unified settings",
+    description: "Independent content adaptation; preserves aspect ratio.", icon: "appWindow",
+    params: { controlVersion: 1, persist: false, patch: { contentAdaptation: "auto-fit" } }
   },
   {
     method: "cast.setPresentationSettings", title: "Set audio control", group: "Unified settings",
@@ -495,9 +495,9 @@ app.innerHTML = `
             <label class="field"><span>Setting field</span><select id="settingFieldSelect">
               <option>layoutMode</option><option>audioControlMode</option><option>audioMixMode</option>
               <option>capacity</option><option>enabledProtocols</option><option>profileHint</option>
-              <option>presentationEnabled</option><option>presentationMode</option><option>presentationSidebar</option><option>presentationAudioFollow</option><option>presentationFocusOnDoubleClick</option><option>presentationSplitOnDoubleClick</option>
+              <option>contentAdaptation</option><option>presentationMode</option><option>presentationSidebar</option><option>presentationAudioFollow</option><option>presentationFocusOnDoubleClick</option><option>presentationGridOnDoubleClick</option>
             </select></label>
-            <label class="field"><span>Setting value (JSON)</span><input id="settingValueInput" spellcheck="false" value='"auto-fit-content"' /></label>
+            <label class="field"><span>Setting value (JSON)</span><input id="settingValueInput" spellcheck="false" value='"auto-fit"' /></label>
             <label class="persist-field"><input id="persistSettingInput" type="checkbox" /> Persist this field</label>
             <button class="secondary-action" id="prepareSettingButton" disabled>Prepare setting request</button>
             <small>Mutations require Send. Capacity / protocols / profile apply after an explicit restart.</small>
@@ -1006,6 +1006,7 @@ function sendRequest(method: string, params: JsonObject): number | undefined {
   try { unified.recordSent(method, params); }
   catch (error) { addErrorLog("Invalid command identity; use Raw JSON for invalid-input probes", error); return; }
   const timeout = setTimeout(() => {
+    operatorConsole.requestTimedOut(id);
     pendingRequests.delete(id);
     if (snapshotRequestId === id) snapshotRequestId = undefined;
     if (method === "cast.getWebCastBackendState") webcastBackend.stale = true;
@@ -1076,9 +1077,10 @@ function handleControlResponse(data: JsonObject | undefined): void {
   pendingRequests.delete(data.id); clearTimeout(request.timeout);
   if (snapshotRequestId === data.id) snapshotRequestId = undefined;
   const result = objectField(data, "result"), responseStatus = objectField(data, "status");
+  operatorConsole.acceptLegacyResponse(data.id,responseStatus?.ok===true,result);
   if (responseStatus?.ok !== true || !result) {
     if (request.method.startsWith("cast.set") || request.method === "cast.stopPresentation")
-      operatorConsole.showError(`${request.method} returned an error (status ${String(responseStatus?.code ?? "unknown")}). Query the original result before retrying.`);
+      operatorConsole.showError(`${request.method} returned an error (status ${String(responseStatus?.code ?? "unknown")}). ${["cast.setPresentationSettings","cast.setPresentationFocus","cast.setSessionAudioEnabled","cast.stopPresentation"].includes(request.method)?"Query the original operation if previously accepted.":"Refresh observed state before another action."} No automatic retry.`);
     if (request.method === "cast.getControlCapabilities") {
       webcastBackend.beginConnection();
       unified.beginConnection(); unifiedMessage = "Unified capability probe rejected. Legacy templates and Raw JSON remain available.";
@@ -1105,6 +1107,8 @@ function handleControlResponse(data: JsonObject | undefined): void {
       unified.acceptOperation(result);
       // P1 progress is queried, not inferred from P0 operation events.
       unified.stale = true; requestUnifiedSnapshot();
+    } else if (["cast.setMuted","cast.setAudio","cast.setAirPlayName","cast.stopSession","cast.setWindowState"].includes(request.method)) {
+      unified.stale=true;requestUnifiedSnapshot();
     }
   } catch (error) {
     unified.stale = true; unifiedMessage = "Unified response could not be synchronized. Refresh before preparing writes.";
@@ -1114,7 +1118,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
 }
 
 function renderUnified(): void {
-  operatorConsole.update({ unified, backend: webcastBackend, connected: isIdentified(), send: sendRequest,
+  operatorConsole.update({ unified, backend: webcastBackend, connected: isIdentified(), endpoint:endpointInput.value, send: sendRequest,
     refresh: () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); }, error: (message, error) => { operatorConsole.showError(message); addErrorLog(message, error); } });
   const selected = targetSelect.value;
   const targets = unified.targets();

@@ -89,7 +89,7 @@ function New-NearCastLaunchPlan {
         } elseif ($d.arity -eq 'optional') {
             if ($inline) { $value=$parts[1] } elseif ($i+1 -lt $Arguments.Count -and !$Arguments[$i+1].StartsWith('-')) { $value=$Arguments[++$i] }
         } elseif ($inline) { throw "$key is a switch and does not accept a value." }
-        if ($d.retired) { $ignored.Add([ordered]@{option=$d.name;reason='receiverPersistenceRemoved';applied=$false}); continue }
+        if ($d.retired -and $d.choices -and $value -cnotin $d.choices) { throw "Invalid value for $key." }; if ($d.retired) { $ignored.Add([ordered]@{option=$d.name;reason=$(if($d.retiredReason){$d.retiredReason}else{'receiverPersistenceRemoved'});applied=$false}); continue }
         if ($d.choices -and $value -cnotin $d.choices) { throw "Invalid value for $key. Allowed: $($d.choices -join ',')." }
         if ($d.kind -eq 'protocols') {
             $list=@($value.Split(',')); $unique=@($list | Select-Object -Unique)

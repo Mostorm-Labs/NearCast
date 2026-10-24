@@ -72,16 +72,16 @@ try {
   await page.waitForFunction(()=>document.querySelector('[data-field="presentationAudioFollow"] .setting-values').textContent.includes('Configured: Off  ·  Applied: Off  ·  Saved: Off'));
   await page.locator('[data-group="Next startup"]').click();
   await page.locator('[data-field="capacity"] select').selectOption('2');await page.locator('[data-apply="capacity"]').click();
-  await page.waitForFunction(()=>document.querySelector('[data-field="capacity"] .setting-values').textContent.includes('Configured: 2  ·  Applied: 4  ·  Saved: 2  ·  Startup: 4'));
-  assert.match(await page.locator('[data-field="capacity"] .setting-flags').innerText(),/Restart pending/);
+  await page.waitForFunction(()=>document.querySelector('.startup-command').textContent.includes('--capacity 2'));
+  assert.match(await page.locator('[data-field="capacity"] .setting-values').innerText(),/Configured: 4.*Applied: 4.*Startup: 4/);
   const saved=JSON.parse(await readFile(store,'utf8'));assert.ok(JSON.stringify(saved).includes('presentationAudioFollow'));
   await page.locator('#disconnectButton').click();await page.locator('#connectButton').click();
   await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===12);
-  assert.match(await page.locator('[data-field="capacity"] .setting-values').innerText(),/Configured: 2.*Applied: 4.*Saved: 2.*Startup: 4/);
+  assert.match(await page.locator('[data-field="capacity"] .setting-values').innerText(),/Configured: 4.*Applied: 4.*Startup: 4/);
   assert.equal(receiver.exitCode,null,'no automatic receiver restart');
   const out=process.env.NEARCAST_UI_ARTIFACTS;
   if(out){await mkdir(out,{recursive:true});await page.screenshot({path:path.join(out,'control-console-native.png'),fullPage:true});}
-  console.log(`PASS: real native Unified ${fixture?'host (synthetic media fixture)':'App (product output)'} + Axent WebSocket + browser console; typed live save, next-start capacity, disk store and reconnect. Protocols disabled; no physical AV claim.`);
+  console.log(`PASS: real native Unified ${fixture?'host (synthetic media fixture)':'App (product output)'} + Axent WebSocket + browser console; typed live save, startup-only command preview, disk store and reconnect. Protocols disabled; no physical AV claim.`);
 } catch(error) {
   if(stderr)console.error('Owned isolated receiver stderr:',stderr.slice(-4096));
   for(const file of await ownLogs()){

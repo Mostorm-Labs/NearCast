@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "launchApiVersion": "1.0",
+  "launchApiVersion": "1.1",
   "entrypoint": "Run-NearCast.bat",
   "argumentOwnership": "PowerShell adapter; EXE owns defaults",
   "defaults": {
@@ -16,13 +16,13 @@
     "airplayAuthentication": "none",
     "airplayName": "nearcast-[0-9a-z]{4}",
     "presentation": {
-      "enabled": true,
       "mode": "automatic",
       "sidebar": "right",
       "audioFollow": true,
       "focusOnDoubleClick": true,
-      "splitOnDoubleClick": false
-    }
+      "gridOnDoubleClick": false
+    },
+    "contentAdaptation": "auto-fit"
   },
   "settingsPersistence": false,
   "nonLaunchingProbe": "--launch-check",
@@ -72,10 +72,13 @@
       "arity": 1,
       "choices": [
         "auto-fit-content",
-        "fixed-ratio"
+        "fixed-ratio",
+        "fixed",
+        "auto-fit"
       ],
       "aliases": [
-        "--presentation-layout"
+        "--presentation-layout",
+        "--content-adaptation"
       ],
       "profiles": [
         "unified"
@@ -118,7 +121,9 @@
       ],
       "profiles": [
         "unified"
-      ]
+      ],
+      "retired": true,
+      "retiredReason": "layoutFeatureGateRemoved"
     },
     {
       "name": "--presentation-mode",
@@ -165,7 +170,7 @@
       ]
     },
     {
-      "name": "--presentation-split-on-double-click",
+      "name": "--presentation-grid-on-double-click",
       "arity": 1,
       "choices": [
         "true",
@@ -173,6 +178,9 @@
       ],
       "profiles": [
         "unified"
+      ],
+      "aliases": [
+        "--presentation-split-on-double-click"
       ]
     },
     {

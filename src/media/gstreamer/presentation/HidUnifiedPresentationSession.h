@@ -210,6 +210,7 @@ struct HidConcurrentPresentationSnapshot
     nearcast::presentation::AudioControlMode audioControlMode = nearcast::presentation::AudioControlMode::Automatic;
     nearcast::presentation::AudioMixMode audioMixMode = nearcast::presentation::AudioMixMode::Exclusive;
     std::vector<nearcast::presentation::SessionKey> enabledAudioSessions;
+    bool masterMuted=false;
     std::optional<nearcast::presentation::SessionKey> audioFocus;
     std::vector<nearcast::presentation::SessionKey> audibleSessions;
     ProductPipelineSnapshot videoPipeline;
@@ -301,6 +302,8 @@ class HidConcurrentPresentationRuntime
         std::uint64_t queueAgeMs = 0);
     void PollPresentation();
     bool SetLayoutMode(nearcast::presentation::LayoutMode mode);
+    bool SetPresentationLayout(bool presentation);
+    bool SetMasterMuted(bool muted);
     bool SetMeetingSettings(const nearcast::presentation::MeetingSettings&);
     bool SetAudioFocus(const nearcast::presentation::SessionKey& session);
     bool SetAudioControlMode(nearcast::presentation::AudioControlMode mode);

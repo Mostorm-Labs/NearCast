@@ -119,13 +119,13 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   }
   meetingButton('grid').addEventListener('click',()=>{if(meeting?.primaryTarget)meetingFocus('split');});
   meetingButton('presentation').addEventListener('click',()=>{if(!meeting?.primaryTarget||meeting.view==='focus')meetingFocus('primary',undefined,meeting.presentationTarget||meeting.primaryTarget);});
-  meetingButton('fixed').addEventListener('click',()=>setting('layoutMode','fixed-ratio'));
-  meetingButton('auto-fit').addEventListener('click',()=>setting('layoutMode','auto-fit-content'));
+  meetingButton('fixed').addEventListener('click',()=>setting('contentAdaptation','fixed'));
+  meetingButton('auto-fit').addEventListener('click',()=>setting('contentAdaptation','auto-fit'));
   meetingButton('side').addEventListener('click',()=>setting('presentationSidebar',meeting.sidebar==='left'?'right':'left'));
   meetingButton('mode').addEventListener('click',()=>setting('presentationMode',meeting.mode==='manual'?'automatic':'manual'));
   meetingButton('follow').addEventListener('click',()=>setting('presentationAudioFollow',!meeting.audioFollow));
   meetingButton('focus').addEventListener('click',()=>setting('presentationFocusOnDoubleClick',meeting.focusOnDoubleClick===false));
-  meetingButton('cycle-grid').addEventListener('click',()=>setting('presentationSplitOnDoubleClick',!meeting.splitOnDoubleClick));
+  meetingButton('cycle-grid').addEventListener('click',()=>setting('presentationGridOnDoubleClick',!meeting.gridOnDoubleClick));
   meetingButton('prev').addEventListener('click',()=>meetingFocus('primary',meeting.page-1));
   meetingButton('next').addEventListener('click',()=>meetingFocus('primary',meeting.page+1));
 )html"+LR"html(  function updateMeeting(value){
@@ -144,7 +144,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     meetingButton('side').textContent='Preview position: '+(meeting.sidebar==='left'?'Left':'Right');
     meetingButton('follow').textContent='Follow main audio: '+(meeting.audioFollow?'On':'Off');meetingButton('follow').setAttribute('aria-pressed',String(!!meeting.audioFollow));
     meetingButton('focus').textContent='Double-click for Focus: '+(meeting.focusOnDoubleClick!==false?'On':'Off');meetingButton('focus').setAttribute('aria-pressed',String(meeting.focusOnDoubleClick!==false));
-    meetingButton('cycle-grid').textContent='Double-click cycle includes Grid: '+(meeting.splitOnDoubleClick?'On':'Off');meetingButton('cycle-grid').setAttribute('aria-pressed',String(!!meeting.splitOnDoubleClick));
+    meetingButton('cycle-grid').textContent='Double-click cycle includes Grid: '+(meeting.gridOnDoubleClick?'On':'Off');meetingButton('cycle-grid').setAttribute('aria-pressed',String(!!meeting.gridOnDoubleClick));
     meetingButton('prev').disabled=!!meetingPending||!meeting.primaryTarget||meeting.view==='focus'||meeting.page===0;
     meetingButton('next').disabled=!!meetingPending||!meeting.primaryTarget||meeting.view==='focus'||meeting.page+1>=meeting.pageCount;
   }

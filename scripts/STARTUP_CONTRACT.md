@@ -24,12 +24,12 @@ reference. Defaults there document EXE defaults; CI compares the non-launching
 `nearcast.exe --launch-check` response to them. The runner does not inject a
 second set of product defaults. This probe is not sent to historical binaries.
 
-Presentation startup preferences: --presentation-enabled true|false,
+Presentation startup preferences:
 --presentation-mode manual|automatic, --presentation-sidebar left|right,
 --presentation-audio-follow true|false,
 --presentation-focus-on-double-click true|false,
---presentation-split-on-double-click true|false. Defaults are enabled/automatic/right,
-audio follow on, Focus double click on, Split double click off. Runtime UI/AXTP
+--presentation-grid-on-double-click true|false (the previous --presentation-split-on-double-click remains an alias). Defaults are automatic/right,
+audio follow on, Focus double click on, Grid double click off. Runtime UI/AXTP
 changes are live but volatile. Capability supportsPersistence is false;
 persist=true is rejected, never silently converted to a save. A retired
 --settings-file is consumed and explicitly reported not applied, never read.
@@ -59,4 +59,8 @@ not install, stop, restart, or replace an existing receiver.
 Layout starts in Grid. Automatic selects newer primary sources only after explicit
 Presentation entry; it never changes Grid into Presentation on admission. The
 existing --layout flag describes Content adaptation, independently of that UI
-Layout. Wire naming/compatibility migration is deferred.
+Layout. The current control contract uses layoutMode=grid/presentation and
+contentAdaptation=fixed/auto-fit. --layout also accepts fixed/auto-fit and the
+--content-adaptation alias, while retaining the original CLI spellings.
+--presentation-enabled is retired: it is reported as not applied and no longer
+gates double-click entry.

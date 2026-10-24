@@ -42,8 +42,8 @@ if($Executable) {
     $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
     if($process.ExitCode){throw "Non-launch EXE defaults probe failed: $errors"}
     $actual=$json|ConvertFrom-Json
-    foreach($pair in @(@('capacity','capacity'),@('layoutMode','layout'),@('audioControlMode','audioControl'),@('audioMixMode','audioMix'),@('profileHint','profile'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.($pair[1])){throw 'Machine contract drifted from EXE defaults'}}
-    foreach($pair in @(@('presentationEnabled','enabled'),@('presentationMode','mode'),@('presentationSidebar','sidebar'),@('presentationAudioFollow','audioFollow'),@('presentationFocusOnDoubleClick','focusOnDoubleClick'),@('presentationSplitOnDoubleClick','splitOnDoubleClick'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.presentation.($pair[1])){throw 'Presentation launch contract default drift'}}
+    foreach($pair in @(@('capacity','capacity'),@('contentAdaptation','contentAdaptation'),@('audioControlMode','audioControl'),@('audioMixMode','audioMix'),@('profileHint','profile'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.($pair[1])){throw 'Machine contract drifted from EXE defaults'}}
+    foreach($pair in @(@('presentationMode','mode'),@('presentationSidebar','sidebar'),@('presentationAudioFollow','audioFollow'),@('presentationFocusOnDoubleClick','focusOnDoubleClick'),@('presentationGridOnDoubleClick','gridOnDoubleClick'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.presentation.($pair[1])){throw 'Presentation launch contract default drift'}}
     if((($actual.startup.enabledProtocols|Sort-Object) -join ',') -ne (($contract.defaults.protocols|Sort-Object) -join ',') -or $actual.settingsPersistence -or $actual.runtimeInitialized){throw 'Startup defaults or non-launch probe contract violated'}
 }
 Write-Output 'Startup defaults, old flags, aliases, protocol/capacity selections, unknown outcomes, Unicode and validation passed; no receiver service started.'

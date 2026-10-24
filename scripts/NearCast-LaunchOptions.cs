@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -85,7 +85,6 @@ namespace NearCast.Tools
                 Choice(values, "--layout", Layout, new string[] { "fixed-ratio", "auto-fit-content" });
                 Choice(values, "--audio-control", AudioControl, new string[] { "automatic", "manual" });
                 Choice(values, "--audio-mix", AudioMix, new string[] { "exclusive", "mix" });
-                Add(values, "--presentation-enabled", PresentationEnabled ? "true" : "false");
                 Choice(values, "--presentation-mode", PresentationMode, new string[] { "manual", "automatic" });
                 Choice(values, "--presentation-sidebar", PresentationSidebar, new string[] { "left", "right" });
                 Add(values, "--presentation-audio-follow", PresentationAudioFollow ? "true" : "false");
@@ -98,7 +97,7 @@ namespace NearCast.Tools
             if (RandomAirPlayPassword) values.Add("--airplay-password");
             if (!String.IsNullOrWhiteSpace(AirPlayName)) Add(values, "--airplay-name", AirPlayName.Trim());
 
-            HashSet<string> reserved = new HashSet<string>(new string[] { "--profile", "--presentation-profile", "--protocols", "--capacity", "--presentation-capacity", "--layout", "--presentation-layout", "--audio-control", "--presentation-audio-control", "--audio-mix", "--presentation-audio-mix", "--control-bind", "--control-lan", "--control-port", "--airplay-password", "--airplay-name", "--presentation-enabled", "--presentation-mode", "--presentation-sidebar", "--presentation-audio-follow", "--presentation-focus-on-double-click", "--presentation-split-on-double-click", "-legacy", "-unified", "-protocols", "-lan", "-path", "-r", "-d" }, StringComparer.OrdinalIgnoreCase);
+            HashSet<string> reserved = new HashSet<string>(new string[] { "--profile", "--presentation-profile", "--protocols", "--capacity", "--presentation-capacity", "--layout", "--presentation-layout", "--audio-control", "--presentation-audio-control", "--audio-mix", "--presentation-audio-mix", "--control-bind", "--control-lan", "--control-port", "--airplay-password", "--airplay-name", "--presentation-enabled", "--presentation-mode", "--presentation-sidebar", "--presentation-audio-follow", "--presentation-focus-on-double-click", "--presentation-split-on-double-click", "--presentation-grid-on-double-click", "--content-adaptation", "-legacy", "-unified", "-protocols", "-lan", "-path", "-r", "-d" }, StringComparer.OrdinalIgnoreCase);
             foreach (string arg in DownloaderForm.SplitCommandLine(extra)) {
                 string key = arg.Split('=')[0];
                 if (reserved.Contains(key)) throw new ArgumentException("附加参数与配置项重复，请在上方修改：" + key);
@@ -206,7 +205,7 @@ namespace NearCast.Tools
             FlowLayoutPanel capacityGroup = new FlowLayoutPanel { AutoSize = true, WrapContents = false }; capacityGroup.Controls.Add(capacityOverride); capacityGroup.Controls.Add(capacity); Row(grid, "同时上屏数量", capacityGroup);
             Row(grid, "内容适配模式", layout); Row(grid, "音频选择", audioControl); Row(grid, "音频输出", audioMix);
             Label meeting = new Label { Text = "所有选项均按最新版本能力展示。运行旧版本时会提示未生效或未验证项，不会把降级当作已经生效。", AutoSize = true, MaximumSize = new Size(470, 0), ForeColor = Color.FromArgb(80, 100, 120) }; Row(meetingGrid, "能力与兼容", meeting);
-            Row(meetingGrid, "Presentation", meetingEnabled); Row(meetingGrid, "主对象选择", meetingMode); Row(meetingGrid, "预览列表", meetingSidebar);
+            Row(meetingGrid, "主对象选择", meetingMode); Row(meetingGrid, "预览列表", meetingSidebar);
             Row(meetingGrid, "Presentation 音频", meetingFollow); Row(meetingGrid, "Focus 交互", meetingFocus); Row(meetingGrid, "Grid 交互", meetingSplit);
             Row(network, "控制范围", lan); Row(network, "WebSocket 端口", port); Row(network, "AirPlay 验证", password); Row(network, "AirPlay 名称（可选）", name); Row(network, "高级附加参数", extra);
             Label advice = new Label { Text = "本机控制默认仅监听 127.0.0.1。局域网连接请填写接收端电脑 IP，端口默认 7020。附加参数不能重复上方管理的配置项，且不会被记忆。", AutoSize = true, MaximumSize = new Size(470, 0), ForeColor = Color.FromArgb(80, 100, 120) }; Row(network, "说明", advice);

@@ -17,6 +17,13 @@ struct ProtocolPasswordChallenge {
     // requests another bounded UI lease without rotating its code/deadline.
     uint64_t displayRequestId{};
 };
+struct ProtocolAuthenticationEvent {
+    enum class State { Incoming, WaitingForPassword, Authenticated, Ended, Failed, TimedOut };
+    uint64_t attemptId{}, challengeId{}, displayRequestId{};
+    State state=State::Incoming;
+    const char* reason=""; // Static bounded category only, never client text/secrets.
+};
+struct ProtocolDiscoveryState { std::string name, publishState; };
 struct ProtocolSession {
     uint64_t id{};             // Service-minted, never a socket/IP/claimed device ID.
     uint64_t generation{};
@@ -77,6 +84,7 @@ public:
     // displayRequestId when a new verified transport resumes that attempt.
     virtual void passwordRequired(const ProtocolPasswordChallenge&) noexcept {}
     virtual void passwordDismissed(uint64_t candidateId, uint64_t challengeId) noexcept {}
+    virtual void authenticationChanged(const ProtocolAuthenticationEvent&) noexcept {}
     virtual void closed(const ProtocolSession&) noexcept {}
     virtual void audioFormat(const ProtocolSession&, const ProtocolAudioFormat&) noexcept {}
     virtual void videoFormat(const ProtocolSession&, const ProtocolVideoFormat&) noexcept {}
@@ -119,6 +127,9 @@ public:
     // down that control transport, never waits/joins or stops another sender.
     // Success means shutdown requested; closed/snapshots prove completion.
     bool requestDisconnect(uint64_t sessionId, uint64_t generation) noexcept;
+    unsigned requestDisconnectAll() noexcept;
+    bool requestRename(const std::string& name) noexcept;
+    ProtocolDiscoveryState discoveryState() const;
     std::vector<ProtocolSnapshot> snapshots() const;
     static unsigned transportBudget(unsigned capacityPreset) noexcept;
 private:

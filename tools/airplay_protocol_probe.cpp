@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
                     "One injected product runtime, no native UxPlay renderer. Same --run/--name/--key-file/"
                     "--capacity/--seconds/--airplay-password/--password-file options as protocol probe; "
                     "--synthetic-output is an explicit automated-test fakesink mode. "
-                    "--layout-mode fixed-ratio|auto-fit-content selects video layout (default fixed-ratio). "
+                    "--layout-mode fixed|auto-fit selects video layout (default fixed). "
                     "--audio-control-mode automatic|manual and --audio-mix-mode exclusive|mix select independent audio policies (default automatic/exclusive). "
                     "--capacity accepts any integer 1..16; product choices are 1/2/4/9/16. "
                     "--controls webview|none selects right-side per-view mute/stop UI; product output defaults webview, synthetic output none. "
@@ -293,7 +293,8 @@ int main(int argc, char** argv) {
             }
             if (option == "--layout-mode") {
                 if (layoutSpecified || i+1>=argc) throw std::runtime_error("one explicit layout-mode value required");
-                const auto parsed=nearcast::presentation::ParseLayoutMode(argv[++i]);
+                const std::string value=argv[++i];
+                const auto parsed=nearcast::presentation::ParseLayoutMode(value=="fixed"?"fixed-ratio":value=="auto-fit"?"auto-fit-content":value);
                 if (!parsed) throw std::runtime_error("unsupported layout mode");
                 layoutMode=*parsed;layoutSpecified=true;continue;
             }
@@ -365,7 +366,7 @@ int main(int argc, char** argv) {
         hostOptions.webcast.endpoint=webcastUrl;hostOptions.webcast.name=config.name;
 #endif
         hostOptions.startupOverrides={{"enabledProtocols",protocols},{"capacity",config.capacityPreset},
-            {"layoutMode",nearcast::presentation::LayoutModeName(layoutMode)},
+            {"contentAdaptation",layoutMode==nearcast::presentation::LayoutMode::FixedRatio?"fixed":"auto-fit"},
             {"audioControlMode",nearcast::presentation::AudioControlModeName(audioControlMode)},
             {"audioMixMode",nearcast::presentation::AudioMixModeName(audioMixMode)}};
         std::string error;
@@ -456,7 +457,7 @@ int main(int argc, char** argv) {
 #endif
                   << ",\"controls\":" << quote(controlsMode)
                   << ",\"presentationCapacity\":" << runtime->Snapshot().presentationCapacity
-                  << ",\"layoutMode\":" << quote(nearcast::presentation::LayoutModeName(layoutMode))
+                  << ",\"contentAdaptation\":" << quote(layoutMode==nearcast::presentation::LayoutMode::FixedRatio?"fixed":"auto-fit")
                   << ",\"audioControlMode\":" << quote(nearcast::presentation::AudioControlModeName(audioControlMode))
                   << ",\"audioMixMode\":" << quote(nearcast::presentation::AudioMixModeName(audioMixMode)) << "}\n";
 #else
@@ -630,7 +631,7 @@ int main(int argc, char** argv) {
                 << ",\"enabledAudioCount\":" << view.enabledAudioSessions.size()
                 << ",\"mixed\":" << view.audioPipeline.mixed.buffers << ",\"mixedGap\":" << view.audioPipeline.mixed.gapBuffers
                 << ",\"sinkInput\":" << view.audioPipeline.sinkInput.buffers
-                << ",\"layoutMode\":" << quote(nearcast::presentation::LayoutModeName(view.layoutMode))
+                << ",\"contentAdaptation\":" << quote(view.layoutMode==nearcast::presentation::LayoutMode::FixedRatio?"fixed":"auto-fit")
                 << ",\"layoutSettling\":" << (view.layoutSettling?"true":"false") << "}\n" << std::flush;
 #endif
             display.update(observer);

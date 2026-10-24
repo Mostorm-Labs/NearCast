@@ -66,7 +66,7 @@ Json LimitsJson(const UnifiedControlLimits& l) {
 constexpr const char* kSettings="cast.setPresentationSettings";
 const std::map<std::string,std::string> kFeatureEvents={{"receivers","cast.receiversChanged"},
     {"sessions","cast.sessionsChanged"},{"presentation","cast.presentationChanged"},
-    {"audioPolicy","cast.audioPolicyChanged"},{"window","cast.windowChanged"}};
+    {"audioPolicy","cast.audioPolicyChanged"},{"window","cast.windowChanged"},{"airplay","cast.airplayChanged"}};
 }
 
 std::string NewControlUuid() {
@@ -78,24 +78,24 @@ std::string NewControlUuid() {
 
 UnifiedControlOptions DefaultUnifiedControlOptions() {
     UnifiedControlOptions options;
-    options.defaults={{"layoutMode","auto-fit-content"},{"audioControlMode","manual"},{"audioMixMode","exclusive"},
+    options.defaults={{"layoutMode","grid"},{"contentAdaptation","auto-fit"},{"audioControlMode","manual"},{"audioMixMode","exclusive"},
         {"capacity",1},{"enabledProtocols",Json::array({"airplay","hid"})},{"profileHint","unified"}};
     options.startup=options.defaults;
-    const Json meetingDefaults={{"presentationEnabled",true},{"presentationMode","automatic"},{"presentationSidebar","right"},{"presentationAudioFollow",true},{"presentationFocusOnDoubleClick",true},{"presentationSplitOnDoubleClick",false}};
+    const Json meetingDefaults={{"presentationMode","automatic"},{"presentationSidebar","right"},{"presentationAudioFollow",true},{"presentationFocusOnDoubleClick",true},{"presentationGridOnDoubleClick",false}};
     for(const auto& pair:meetingDefaults.items())options.defaults[pair.key()]=pair.value();
     options.startup=options.defaults;
     options.startup["profileHint"]="unified"; // This service runs in an explicitly selected Unified composition.
-    options.settingsCapability={{"fields",Json::array({"layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"})},
-        {"liveFields",Json::array({"layoutMode","audioControlMode","audioMixMode"})},
+    options.settingsCapability={{"fields",Json::array({"layoutMode","contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"})},
+        {"liveFields",Json::array({"layoutMode","contentAdaptation","audioControlMode","audioMixMode"})},
         {"restartOnlyFields",Json::array({"capacity","enabledProtocols","profileHint"})},{"supportsPersistence",true},
-        {"capacityChoices",Json::array({1,2,4,9,16})},{"layoutModes",Json::array({"fixed-ratio","auto-fit-content"})},
+        {"capacityChoices",Json::array({1,2,4,9,16})},{"layoutModes",Json::array({"grid","presentation"})},{"contentAdaptations",Json::array({"fixed","auto-fit"})},
         {"profileHints",Json::array({"legacy","unified"})},{"minEnabledProtocols",0}};
     options.presentationCapability={{"protocols",Json::array({"hid","airplay","webcast"})},
         {"supportsAtomicSnapshot",true},{"supportsStrictTargets",true},{"maxPresentationCapacity",16},
-        {"capacityChoices",Json::array({1,2,4,9,16})},{"layoutModes",Json::array({"fixed-ratio","auto-fit-content"})}};
+        {"capacityChoices",Json::array({1,2,4,9,16})},{"layoutModes",Json::array({"grid","presentation"})},{"contentAdaptations",Json::array({"fixed","auto-fit"})}};
     options.audioCapability={{"controlModes",Json::array({"automatic","manual"})},
-        {"mixModes",Json::array({"exclusive","mix"})},{"supportsPerSessionEnable",true},{"reportsEffectiveSet",true}};
-    for(const auto* field:{"presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationSplitOnDoubleClick"}){
+        {"mixModes",Json::array({"exclusive","mix"})},{"supportsMasterMute",true},{"supportsPerSessionEnable",true},{"reportsEffectiveSet",true}};
+    for(const auto* field:{"presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"}){
         options.settingsCapability["fields"].push_back(field);options.settingsCapability["liveFields"].push_back(field);
     }
     return options;
@@ -193,7 +193,7 @@ struct UnifiedControlService::Impl {
     }
     bool ValidProjection(const Json& p)const {
         try {
-            for(const auto& section:kFeatureEvents)if(!p.contains(section.first))return false;
+            for(const auto& section:kFeatureEvents)if((section.first!="airplay"||options.airplayCapability.is_object())&&!p.contains(section.first))return false;
             auto full=p;full["controlSync"]=Cursor();full["sampledAt"]=Timestamp();
             if(HasWebCastBackend()) {
                 if(!p.contains("webcastBackend"))return false;
@@ -235,7 +235,7 @@ struct UnifiedControlService::Impl {
         const bool backendChanged=HasWebCastBackend() && (!projection.contains("webcastBackend") ||
             projection.at("webcastBackend")!=next.at("webcastBackend"));
         std::vector<UnifiedControlEvent> changed;
-        for(const auto& section:kFeatureEvents)if(!valid || projection.at(section.first)!=next.at(section.first)) {
+        for(const auto& section:kFeatureEvents)if(next.contains(section.first)&&(!valid || !projection.contains(section.first) || projection.at(section.first)!=next.at(section.first))) {
             if(section.first=="window")changed.push_back({section.second,{{"changedFields",Json::array({"state"})},{"state",next.at("window")}}});
             else changed.push_back({section.second,{{section.first,next.at(section.first)}}});
         }
@@ -249,13 +249,18 @@ struct UnifiedControlService::Impl {
     }
     void RefreshApplied() {
         if(!valid)return;
-        applied["layoutMode"]=projection.at("presentation").at("layoutMode");
+        const auto layout=projection.at("presentation").at("layoutMode");
+        // Gestures, admissions/departures and explicit focus commands change
+        // the same layout truth. Do not overwrite a failed, unapplied intent.
+        if(!applied.contains("layoutMode") || configured.at("layoutMode")==applied.at("layoutMode"))configured["layoutMode"]=layout;
+        applied["layoutMode"]=layout;
+        applied["contentAdaptation"]=projection.at("presentation").at("contentAdaptation");
         applied["audioControlMode"]=projection.at("audioPolicy").at("controlMode");
         applied["audioMixMode"]=projection.at("audioPolicy").at("mixMode");
         if(projection.at("presentation").contains("meeting")){
             const auto& m=projection.at("presentation").at("meeting");
-            for(const auto& pair:std::map<std::string,std::string>{{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationSplitOnDoubleClick","splitOnDoubleClick"}})
-                applied[pair.first]=pair.second=="focusOnDoubleClick"?Json(m.value(pair.second,true)):pair.second=="splitOnDoubleClick"?Json(m.value(pair.second,false)):m.at(pair.second);
+            for(const auto& pair:std::map<std::string,std::string>{{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationGridOnDoubleClick","gridOnDoubleClick"}})
+                applied[pair.first]=pair.second=="focusOnDoubleClick"?Json(m.value(pair.second,true)):pair.second=="gridOnDoubleClick"?Json(m.value(pair.second,false)):m.at(pair.second);
         }
         applied["capacity"]=projection.at("presentation").at("appliedCapacity");
         applied["enabledProtocols"]=activeStartup.at("enabledProtocols");
@@ -283,7 +288,7 @@ struct UnifiedControlService::Impl {
             {"presentation",options.presentationCapability},{"audioPolicy",options.audioCapability},
             {"operations",{{"supportsQuery",true},{"supportsDedup",true},{"limits",LimitsJson(options.limits)}}},
             {"presentationSettings",options.settingsCapability}};
-        if(Has(options.settingsCapability.at("fields"),"presentationEnabled")){
+        if(Has(options.settingsCapability.at("fields"),"layoutMode")){
             result["meetingPresentation"]={{"modes",Json::array({"manual","automatic"})},{"sidebars",Json::array({"left","right"})},
                 {"mainSharePermille",840},{"supportsAudioFollow",true},{"supportsPaging",true},{"supportsFocusView",true}};
             result["methods"].push_back("cast.setPresentationFocus");
@@ -294,6 +299,10 @@ struct UnifiedControlService::Impl {
             result["events"].push_back("cast.webcastBackendChanged");
             result["statusSections"].push_back("webcastBackend");
         }
+        if(options.airplayCapability.is_object()){
+            result["airplayControl"]=options.airplayCapability;result["events"].push_back("cast.airplayChanged");result["statusSections"].push_back("airplay");
+        }
+        for(const auto& method:options.legacyMethods)result["methods"].push_back(method);
         return result;
     }
     Result Snapshot(const Json& params)const {
@@ -308,7 +317,7 @@ struct UnifiedControlService::Impl {
             if(section=="unifiedControl")p0=true;
             if(section=="presentationSettings")p1=true;
             if(section=="webcastBackend")backend=true;
-            if(section=="controlSync" || section=="receivers" || section=="sessions" || section=="presentation" || section=="audioPolicy")newSection=true;
+            if(section=="controlSync" || section=="receivers" || section=="sessions" || section=="presentation" || section=="audioPolicy" || section=="airplay")newSection=true;
         }
         const bool versioned=params.contains("controlVersion");
         if((p0 || p1 || backend || newSection) && !versioned)return Error(Status::not_supported(),"CONTROL_VERSION_REQUIRED");
@@ -316,12 +325,13 @@ struct UnifiedControlService::Impl {
             for(const auto& section:include) {
                 const auto name=section.get<std::string>();
                 if(name=="webcastBackend" && !HasWebCastBackend())return Error(Status::not_supported(),"STATUS_SECTION_UNSUPPORTED");
+                if(name=="airplay" && !options.airplayCapability.is_object())return Error(Status::not_supported(),"STATUS_SECTION_UNSUPPORTED");
                 if(name!="webcastBackend" && name!="unifiedControl" && name!="presentationSettings" && name!="controlSync" &&
                     name!="receiver" && name!="sampledAt" && !kFeatureEvents.count(name))
                     return Error(Status::not_supported(),"STATUS_SECTION_UNSUPPORTED");
             }
             result["controlSync"]=Cursor();
-            for(const auto& section:kFeatureEvents)if(p0 || Has(include,section.first))result[section.first]=projection.at(section.first);
+            for(const auto& section:kFeatureEvents)if((p0 || Has(include,section.first))&&projection.contains(section.first))result[section.first]=projection.at(section.first);
             if(p1)result["presentationSettings"]=Settings();
             if(backend)result["webcastBackend"]=BackendSnapshot(projection.at("webcastBackend"));
         }
@@ -332,7 +342,7 @@ struct UnifiedControlService::Impl {
         const auto& patch=command.at("patch");
         if(!patch.is_object() || patch.size()!=1)return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         const auto field=patch.begin().key();const auto& value=patch.begin().value();
-        static const std::set<std::string> keys={"layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationSplitOnDoubleClick"};
+        static const std::set<std::string> keys={"layoutMode","contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"};
         if(!keys.count(field))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         if(!Has(options.settingsCapability.at("fields"),field))return Error(Status::not_supported(),"SETTINGS_FIELD_UNSUPPORTED");
         if(std::find(options.lockedFields.begin(),options.lockedFields.end(),field)!=options.lockedFields.end())return Error(Status::invalid_state(),"SETTINGS_LOCKED");
@@ -340,6 +350,8 @@ struct UnifiedControlService::Impl {
             return Error(Status::invalid_state(),"SETTINGS_REVISION_CONFLICT");
         if(command.at("persist").get<bool>() && (!options.store || !options.settingsCapability.value("supportsPersistence",false)))
             return Error(Status::not_supported(),"SETTINGS_PERSIST_UNSUPPORTED");
+        if(field=="layoutMode"&&value=="presentation"&&std::none_of(projection.at("sessions").begin(),projection.at("sessions").end(),[](const auto& s){return s.at("presentationEligibility")=="presented";}))
+            return Error(Status::invalid_state(),"LAYOUT_REQUIRES_PRESENTED_SOURCE");
         const auto range=Status::from_protocol_code(0x000B);
         if(field.rfind("presentation",0)==0){if(!IsPresentationSettingValue(field,value))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");}
         else if(field=="capacity") {if(!Has(options.settingsCapability.at("capacityChoices"),value))return Error(range,"SETTINGS_OUT_OF_RANGE");}
@@ -351,6 +363,7 @@ struct UnifiedControlService::Impl {
             if(value.size()<options.settingsCapability.at("minEnabledProtocols").get<std::size_t>())return Error(range,"SETTINGS_OUT_OF_RANGE");
         } else {
             const auto choices=field=="layoutMode"?options.settingsCapability.at("layoutModes"):
+                field=="contentAdaptation"?options.settingsCapability.at("contentAdaptations"):
                 field=="profileHint"?options.settingsCapability.at("profileHints"):
                 options.audioCapability.at(field=="audioControlMode"?"controlModes":"mixModes");
             if(!Has(choices,value))return Error(Status::not_supported(),"SETTINGS_MODE_UNSUPPORTED");
@@ -389,8 +402,8 @@ struct UnifiedControlService::Impl {
             const auto command=Canonical(method,params);
             if(old!=records.end())return old->second.command==command?Result{Status::success(),old->second.operation}:Error(Status::invalid_argument(),"COMMAND_ID_CONFLICT");
             if(method=="cast.setPresentationFocus"){
-                if(!Has(options.settingsCapability.at("fields"),"presentationEnabled"))return Error(Status::not_supported(),"METHOD_UNSUPPORTED");
-                if(command.contains("sidebarPage")&&command.at("display")!="primary")return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+                if(!Has(options.settingsCapability.at("fields"),"layoutMode"))return Error(Status::not_supported(),"METHOD_UNSUPPORTED");
+                if(command.contains("sidebarPage")&&command.at("display")!="sidebar")return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
             }
             if(method==kSettings) {
                 if(auto error=CheckSetting(command,false))return *error;

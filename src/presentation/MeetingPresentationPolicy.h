@@ -13,10 +13,10 @@ struct MeetingSettings {
     MeetingSidebar sidebar=MeetingSidebar::Right;
     bool audioFollow=true;
     bool focusOnDoubleClick=true;
-    bool splitOnDoubleClick=false;
+    bool gridOnDoubleClick=false;
 };
 inline bool operator==(const MeetingSettings& a,const MeetingSettings& b){
-    return a.enabled==b.enabled&&a.mode==b.mode&&a.sidebar==b.sidebar&&a.audioFollow==b.audioFollow&&a.focusOnDoubleClick==b.focusOnDoubleClick&&a.splitOnDoubleClick==b.splitOnDoubleClick;
+    return a.enabled==b.enabled&&a.mode==b.mode&&a.sidebar==b.sidebar&&a.audioFollow==b.audioFollow&&a.focusOnDoubleClick==b.focusOnDoubleClick&&a.gridOnDoubleClick==b.gridOnDoubleClick;
 }
 struct MeetingSlot {
     SlotId slotId=0;

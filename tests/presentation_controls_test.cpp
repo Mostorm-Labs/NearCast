@@ -124,9 +124,9 @@ int main() {
             }
         }
         ControlsFrame cycle;
-        check(cycle.meeting.focusOnDoubleClick&&!cycle.meeting.splitOnDoubleClick,"default is Focus on and Split cycle off");
+        check(cycle.meeting.focusOnDoubleClick&&!cycle.meeting.gridOnDoubleClick,"default is Focus on and Split cycle off");
         for(bool focus:{false,true})for(bool split:{false,true}){
-            cycle.meeting.focusOnDoubleClick=focus;cycle.meeting.splitOnDoubleClick=split;
+            cycle.meeting.focusOnDoubleClick=focus;cycle.meeting.gridOnDoubleClick=split;
             cycle.primary.reset();cycle.meetingView=MeetingView::Split;
             check(PresentationDoubleClickAction(cycle,a.session)==PresentationControlAction::SetPrimary,"every setting combination enters Sidebar from Split");
             cycle.primary=a.session;cycle.meetingView=MeetingView::Sidebar;

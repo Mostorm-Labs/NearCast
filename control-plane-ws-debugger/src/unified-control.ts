@@ -7,13 +7,13 @@ export const unifiedStatusParams: JsonObject = {
   controlVersion: 1, include: ["unifiedControl", "presentationSettings"]
 };
 export const settingsDefaults: JsonObject = {
-  layoutMode: "auto-fit-content", audioControlMode: "manual", audioMixMode: "exclusive",
-  capacity: 1, enabledProtocols: ["hid", "airplay", "webcast"], profileHint: "unified",
-  presentationEnabled: true, presentationMode: "manual", presentationSidebar: "right", presentationAudioFollow: true, presentationFocusOnDoubleClick: true, presentationSplitOnDoubleClick: false
+  layoutMode: "grid", contentAdaptation: "auto-fit", audioControlMode: "manual", audioMixMode: "exclusive",
+  capacity: 1, enabledProtocols: ["hid", "airplay"], profileHint: "unified",
+  presentationMode: "automatic", presentationSidebar: "right", presentationAudioFollow: true, presentationFocusOnDoubleClick: true, presentationGridOnDoubleClick: false
 };
 const mutations = new Set(["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.setPresentationFocus"]);
 const featureEvents = new Set(["cast.receiversChanged", "cast.sessionsChanged", "cast.presentationChanged",
-  "cast.audioPolicyChanged", "cast.windowChanged", "cast.controlOperationChanged"]);
+  "cast.audioPolicyChanged", "cast.windowChanged", "cast.controlOperationChanged", "cast.airplayChanged"]);
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function object(value: unknown): JsonObject | undefined {
@@ -177,12 +177,12 @@ export class UnifiedDebugState {
         const meeting = object(object(this.snapshot.presentation)?.meeting);
         if (!meeting) throw new Error("Meeting state is missing");
         decimal(meeting.revision); params.expectedMeetingRevision = meeting.revision;
-        if (params.display !== "primary" && params.display !== "split" && params.display !== "focus") throw new Error("Explicit primary, split or focus is required");
+        if (params.display !== "sidebar" && params.display !== "grid" && params.display !== "focus") throw new Error("Explicit sidebar, grid or focus is required");
         if (params.display === "focus" && object(this.capabilities.meetingPresentation)?.supportsFocusView !== true) throw new Error("Focus view is unavailable");
         const primary = object(meeting.primary), selected = object(target.target.session);
-        if ((params.display === "split" || params.display === "focus") && (!primary || !selected || primary.id !== selected.id || primary.generation !== selected.generation))
+        if ((params.display === "grid" || params.display === "focus") && (!primary || !selected || primary.id !== selected.id || primary.generation !== selected.generation))
           throw new Error("View change must target the current primary");
-        if (params.sidebarPage !== undefined && (params.display !== "primary" || typeof params.sidebarPage !== "number" ||
+        if (params.sidebarPage !== undefined && (params.display !== "sidebar" || typeof params.sidebarPage !== "number" ||
           !Number.isInteger(params.sidebarPage) || params.sidebarPage < 0 || typeof meeting.sidebarPageCount !== "number" || params.sidebarPage >= meeting.sidebarPageCount))
           throw new Error("Sidebar page is out of range");
       }

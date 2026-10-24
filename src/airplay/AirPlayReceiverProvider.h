@@ -24,6 +24,7 @@ public:
     void discontinuity(const ProtocolSession&, const char*, int) noexcept override;
     void passwordRequired(const ProtocolPasswordChallenge&) noexcept override;
     void passwordDismissed(uint64_t, uint64_t) noexcept override;
+    void authenticationChanged(const ProtocolAuthenticationEvent&) noexcept override;
     void diagnostic(int, const char*) noexcept override;
     void controlDiagnostic(const ProtocolControlDiagnostic&) noexcept override;
     bool WaitForIdle(unsigned timeoutMs = 5000);

@@ -880,10 +880,11 @@ ParsedCommandLine ParseCommandLine()
             arg==L"--airplay-video-sink" || arg==L"--airplay-ws-port" || arg==L"--airplay-debug" || arg==L"--airplay-trace-packets")
             options.legacyCaptureOptionsExplicit=true;
         const std::map<std::wstring,std::string> meetingFields={
-            {L"--presentation-enabled","presentationEnabled"},{L"--presentation-mode","presentationMode"},
+            {L"--presentation-mode","presentationMode"},
             {L"--presentation-sidebar","presentationSidebar"},{L"--presentation-audio-follow","presentationAudioFollow"},
             {L"--presentation-focus-on-double-click","presentationFocusOnDoubleClick"},
-            {L"--presentation-split-on-double-click","presentationSplitOnDoubleClick"}};
+            {L"--presentation-split-on-double-click","presentationGridOnDoubleClick"},
+            {L"--presentation-grid-on-double-click","presentationGridOnDoubleClick"}};
         const auto meetingField=meetingFields.find(arg);
         if(meetingField!=meetingFields.end()) {
             if(i+1>=argc){parsed.valid=false;break;}
@@ -895,8 +896,11 @@ ParsedCommandLine ParseCommandLine()
             if(!nearcast::control::IsPresentationSettingValue(meetingField->second,setting)){parsed.valid=false;break;}
             auto startup=nlohmann::json::parse(options.presentationStartupOverrides);startup[meetingField->second]=setting;
             options.presentationStartupOverrides=startup.dump();
+        } else if(arg==L"--presentation-enabled") {
+            if(i+1>=argc || (std::wstring(argv[i+1])!=L"true" && std::wstring(argv[i+1])!=L"false")){parsed.valid=false;break;}
+            ++i;parsed.ignoredOptions.push_back({{"option","--presentation-enabled"},{"reason","layoutFeatureGateRemoved"}});
         } else if(legacyPresentationAlias || arg==L"--profile" || arg==L"--settings-file" || arg==L"--capacity" ||
-            arg==L"--protocols" || arg==L"--layout" || arg==L"--audio-control" || arg==L"--audio-mix") {
+            arg==L"--protocols" || arg==L"--layout" || arg==L"--content-adaptation" || arg==L"--audio-control" || arg==L"--audio-mix") {
             if(i+1>=argc){parsed.valid=false;break;}
             const std::wstring value=argv[++i];
             const std::string text(value.begin(),value.end());
@@ -921,11 +925,11 @@ ParsedCommandLine ParseCommandLine()
                 }
                 startup["enabledProtocols"]=std::move(protocols);
             } else {
-                const auto key=arg==L"--layout"?"layoutMode":arg==L"--audio-control"?"audioControlMode":arg==L"--audio-mix"?"audioMixMode":"";
-                const bool valid=std::string(key)=="layoutMode"?(text=="fixed-ratio" || text=="auto-fit-content"):
+                const auto key=(arg==L"--layout"||arg==L"--content-adaptation")?"contentAdaptation":arg==L"--audio-control"?"audioControlMode":arg==L"--audio-mix"?"audioMixMode":"";
+                const bool valid=std::string(key)=="contentAdaptation"?(text=="fixed-ratio" || text=="auto-fit-content" || text=="fixed" || text=="auto-fit"):
                     std::string(key)=="audioControlMode"?(text=="automatic" || text=="manual"):
                     std::string(key)=="audioMixMode"?(text=="exclusive" || text=="mix"):false;
-                if(!valid){parsed.valid=false;break;}startup[key]=text;
+                if(!valid){parsed.valid=false;break;}startup[key]=text=="fixed-ratio"?"fixed":text=="auto-fit-content"?"auto-fit":text;
             }
             options.presentationStartupOverrides=startup.dump();
         } else if (arg == L"--hid-debug") {

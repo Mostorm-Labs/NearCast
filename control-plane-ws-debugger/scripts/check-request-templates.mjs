@@ -60,8 +60,8 @@ for (const method of ["cast.getControlCapabilities", "cast.stopPresentation", "c
 const settings = requestTemplates.filter((item) => item.method === "cast.setPresentationSettings");
 assert.equal(settings.length, 12);
 assert.deepEqual(settings.flatMap((item) => Object.keys(item.params.patch)).sort(),
-  ["layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationSplitOnDoubleClick"].sort());
-for (const item of settings) { assert.equal(Object.keys(item.params.patch).length, 1); assert.equal(item.params.persist, item.group === "Presentation"); }
+  ["contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","layoutMode","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"].sort());
+for (const item of settings) { assert.equal(Object.keys(item.params.patch).length, 1); assert.equal(item.params.persist, false); }
 assert.match(source, /return methodName\.startsWith\("get"\)/, "Selecting a mutation template must not send a write");
 
 function findMatchingBracket(text, start) {

@@ -699,7 +699,7 @@ struct ControlPlane::Impl {
         if (pinChanged && !sentPinRequired && !suppressStatusPinEvent) {
             SendEvent(kCastPinCodeChanged, PinCodeChangedEventData(previousPin, currentPin, timestamp));
         }
-        if (!activeProtocolChanged &&
+        if ((!activeProtocolChanged || JsonBool(previousAudio, "muted", false) != JsonBool(currentAudio, "muted", false)) &&
             ComparableFields(previousAudio, {"enabled", "muted", "effectivePlayback", "audioDelayMs"}) !=
                 ComparableFields(currentAudio, {"enabled", "muted", "effectivePlayback", "audioDelayMs"})) {
             SendEvent(

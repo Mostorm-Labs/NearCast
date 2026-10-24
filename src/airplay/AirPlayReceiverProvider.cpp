@@ -261,6 +261,7 @@ void AirPlayReceiverProvider::discontinuity(const ProtocolSession& s,const char*
 }
 void AirPlayReceiverProvider::passwordRequired(const ProtocolPasswordChallenge& c) noexcept { if(impl_->observer) impl_->observer->passwordRequired(c); }
 void AirPlayReceiverProvider::passwordDismissed(uint64_t a,uint64_t b) noexcept { if(impl_->observer) impl_->observer->passwordDismissed(a,b); }
+void AirPlayReceiverProvider::authenticationChanged(const ProtocolAuthenticationEvent& e) noexcept {if(impl_->observer)impl_->observer->authenticationChanged(e);}
 void AirPlayReceiverProvider::diagnostic(int l,const char* t) noexcept { if(impl_->observer) impl_->observer->diagnostic(l,t); }
 void AirPlayReceiverProvider::controlDiagnostic(const ProtocolControlDiagnostic& d) noexcept { if(impl_->observer) impl_->observer->controlDiagnostic(d); }
 bool AirPlayReceiverProvider::WaitForIdle(unsigned ms) { std::unique_lock<std::mutex> lock(impl_->mutex);

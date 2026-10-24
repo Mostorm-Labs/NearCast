@@ -118,6 +118,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     result.audioControlMode = audioPolicy.ControlMode();
     result.audioMixMode = audioPolicy.MixMode();
     result.enabledAudioSessions = audioPolicy.EnabledSessions();
+    result.masterMuted = audioPolicy.MasterMuted();
     result.audibleSessions = audibleSessions;
     if (video) result.videoPipeline = video->Snapshot();
     if (audio) result.audioPipeline = audio->Snapshot();
@@ -487,13 +488,13 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         audioPolicy.FollowPrimary(meeting.Settings().enabled&&meeting.Settings().audioFollow?meeting.Primary():std::nullopt);
         audioFocus = audioPolicy.Focus();
     }
-    void ApplyAudioPolicyLocked(
+    bool ApplyAudioPolicyLocked(
         const std::vector<SessionKey>& presented,
         const std::vector<nearcast::presentation::RetentionRequest>& = {})
     {
         ReconcilePoliciesLocked(presented);
         if (!audio) {
-            return;
+            return false;
         }
         std::vector<nearcast::presentation::AudioSessionState> audioStates;
         for (const auto& session : presented) {
@@ -530,10 +531,13 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         if (participation.empty()) {
             audibleSessions.clear();
             audioGains.clear();
+            return true;
         } else if (audio->ApplyParticipation(participation).get()) {
             audibleSessions = effective.audibleSessions;
             audioGains = effective.gains;
+            return true;
         }
+        return false;
     }
 
     bool ProcessPresentationLocked()
@@ -1400,6 +1404,27 @@ bool HidConcurrentPresentationRuntime::SetLayoutMode(nearcast::presentation::Lay
     }
     runtime_->RequestPresentationPoll();
     return true;
+}
+
+bool HidConcurrentPresentationRuntime::SetPresentationLayout(bool presentation)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if(!runtime_->started || runtime_->clockRecoveryFrozen)return false;
+    if(presentation){
+        const auto target=runtime_->meeting.PreferredPrimary();
+        if(!target || !runtime_->meeting.Focus(*target,true))return false;
+    }else if(const auto primary=runtime_->meeting.Primary()){
+        if(!runtime_->meeting.Focus(*primary,false))return false;
+    }
+    runtime_->ProcessPresentationLocked();runtime_->RequestPresentationPoll();return true;
+}
+
+bool HidConcurrentPresentationRuntime::SetMasterMuted(bool muted)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if(!runtime_->started || runtime_->clockRecoveryFrozen || !runtime_->audio)return false;
+    runtime_->audioPolicy.SetMasterMuted(muted);
+    return runtime_->ApplyAudioPolicyLocked(runtime_->coordinator.PresentedSessions());
 }
 
 bool HidConcurrentPresentationRuntime::SetAudioFocus(const SessionKey& session)

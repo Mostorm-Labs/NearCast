@@ -28,7 +28,7 @@ $start.WorkingDirectory=$directory
 $prefix=if($LegacyPresentationAliases){'--presentation-'}else{'--'}
 foreach($argument in @(($prefix+'profile'),'unified',($prefix+'protocols'),'none',($prefix+'settings-file'),(Join-Path $directory 'settings.json'),'--control-port',[string]$port)){$start.ArgumentList.Add($argument)}
 if($ExplicitStartupOverrides){
-  foreach($argument in @(($prefix+'capacity'),'2',($prefix+'layout'),'fixed-ratio',($prefix+'audio-control'),'automatic',($prefix+'audio-mix'),'mix')){$start.ArgumentList.Add($argument)}
+  foreach($argument in @(($prefix+'capacity'),'2',($prefix+'layout'),'fixed',($prefix+'audio-control'),'automatic',($prefix+'audio-mix'),'mix')){$start.ArgumentList.Add($argument)}
 }
 $start.Environment['GST_REGISTRY_1_0']=Join-Path $directory 'registry.bin'
 $start.Environment['GST_REGISTRY']=Join-Path $directory 'registry.bin'
@@ -82,7 +82,7 @@ try {
   Send-Json @{sid='';op=2;d=@{randomSeed=927381;eventMasks='cast.*'}};$identified=Receive-Json;$script:sid=$identified.sid
   $caps=Call 'cast.getControlCapabilities' @{};if($caps.presentationSettings.fields.Count -ne 12){throw 'Incomplete formal App P1 capability'}
   $initial=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
-  $expected=if($ExplicitStartupOverrides){@{capacity=2;layoutMode='fixed-ratio';audioControlMode='automatic';audioMixMode='mix'}}else{@{capacity=1;layoutMode='auto-fit-content';audioControlMode='manual';audioMixMode='exclusive'}}
+  $expected=if($ExplicitStartupOverrides){@{capacity=2;layoutMode='fixed';audioControlMode='automatic';audioMixMode='mix'}}else{@{capacity=1;layoutMode='auto-fit';audioControlMode='manual';audioMixMode='exclusive'}}
   foreach($field in $expected.Keys){if($initial.presentationSettings.configured[$field] -ne $expected[$field] -or $initial.presentationSettings.applied[$field] -ne $expected[$field]){throw "Unified startup setting mismatch: $field"}}
   if($initial.presentationSettings.activeStartup.enabledProtocols.Count -ne 0 -or $initial.sessions.Count -ne 0){throw 'Isolated startup unexpectedly enabled a receiver'}
   if(!$caps.webcastBackend.supportsSnapshot -or !$caps.webcastBackend.supportsEvents){throw 'Missing WebCast backend discovery'}
@@ -102,10 +102,10 @@ try {
   $report.audioLibrary=$audio[0].FileName;$report.audioSha256=(Get-FileHash -LiteralPath $audio[0].FileName -Algorithm SHA256).Hash
   if($report.audioSha256 -ne '2DF776577BF00774845B25F0EA7A53773498BAB15E5DE3FAE5F0124238AA6E6B'){throw 'Formal App loaded original audio library'}
   $client=[guid]::NewGuid().ToString()
-  $layout=if($ExplicitStartupOverrides){'auto-fit-content'}else{'fixed-ratio'}
+  $layout=if($ExplicitStartupOverrides){'auto-fit'}else{'fixed'}
   $audio=if($ExplicitStartupOverrides){'manual'}else{'automatic'}
   $mix=if($ExplicitStartupOverrides){'exclusive'}else{'mix'}
-  foreach($change in @(@{field='layoutMode';value=$layout;persist=$false},@{field='audioControlMode';value=$audio;persist=$false},@{field='audioMixMode';value=$mix;persist=$false},@{field='capacity';value=4;persist=$false},@{field='enabledProtocols';value=@();persist=$false},@{field='profileHint';value='legacy';persist=$false},@{field='presentationEnabled';value=$false;persist=$false},@{field='presentationMode';value='automatic';persist=$false},@{field='presentationSidebar';value='left';persist=$false},@{field='presentationAudioFollow';value=$false;persist=$false},@{field='presentationFocusOnDoubleClick';value=$false;persist=$false},@{field='presentationSplitOnDoubleClick';value=$true;persist=$false})){
+  foreach($change in @(@{field='contentAdaptation';value=$layout;persist=$false},@{field='audioControlMode';value=$audio;persist=$false},@{field='audioMixMode';value=$mix;persist=$false},@{field='capacity';value=4;persist=$false},@{field='enabledProtocols';value=@();persist=$false},@{field='profileHint';value='legacy';persist=$false},@{field='layoutMode';value='grid';persist=$false},@{field='presentationMode';value='automatic';persist=$false},@{field='presentationSidebar';value='left';persist=$false},@{field='presentationAudioFollow';value=$false;persist=$false},@{field='presentationFocusOnDoubleClick';value=$false;persist=$false},@{field='presentationGridOnDoubleClick';value=$true;persist=$false})){
     $snapshot=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
     if($snapshot.sessions.Count -ne 0){throw 'Isolated App unexpectedly has media sessions'}
     $command=[guid]::NewGuid().ToString();$params=@{controlVersion=1;runtimeInstanceId=$caps.runtimeInstanceId;clientInstanceId=$client;commandId=$command;expectedSettingsRevision=$snapshot.presentationSettings.settingsRevision;persist=$change.persist;patch=@{}}
@@ -116,7 +116,7 @@ try {
     $report.tests+=@{field=$change.field;result=$operation.settingsResult}
   }
   $beforeSave=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
-  $rejected=Call 'cast.setPresentationSettings' @{controlVersion=1;runtimeInstanceId=$caps.runtimeInstanceId;clientInstanceId=$client;commandId=[guid]::NewGuid().ToString();expectedSettingsRevision=$beforeSave.presentationSettings.settingsRevision;persist=$true;patch=@{layoutMode='auto-fit-content'}} $true
+  $rejected=Call 'cast.setPresentationSettings' @{controlVersion=1;runtimeInstanceId=$caps.runtimeInstanceId;clientInstanceId=$client;commandId=[guid]::NewGuid().ToString();expectedSettingsRevision=$beforeSave.presentationSettings.settingsRevision;persist=$true;patch=@{contentAdaptation='auto-fit'}} $true
   $report.persistenceRejected=$rejected.status
   $afterSave=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
   if($afterSave.presentationSettings.settingsRevision -ne $beforeSave.presentationSettings.settingsRevision){throw 'Rejected save mutated configured state'}

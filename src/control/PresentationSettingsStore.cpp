@@ -53,8 +53,8 @@ public:
         if(observed.revision==std::numeric_limits<std::uint64_t>::max())return {SettingsSaveStatus::Failed,observed};
         auto overrides=observed.overrides;overrides[field]=value;
         const auto revision=observed.revision.value_or(0)+1;
-        const bool meeting=overrides.contains("presentationEnabled")||overrides.contains("presentationMode")||
-            overrides.contains("presentationSidebar")||overrides.contains("presentationAudioFollow")||overrides.contains("presentationFocusOnDoubleClick")||overrides.contains("presentationSplitOnDoubleClick");
+        const bool meeting=overrides.contains("presentationMode")||
+            overrides.contains("presentationSidebar")||overrides.contains("presentationAudioFollow")||overrides.contains("presentationFocusOnDoubleClick")||overrides.contains("presentationGridOnDoubleClick");
         const auto bytes=Json{{"settingsSchemaVersion",meeting?2:1},{"storeRevision",std::to_string(revision)},
             {"overrides",overrides}}.dump(2)+"\n";
         auto temporary=path_;temporary+=L".pending";
@@ -118,10 +118,11 @@ private:
 }
 
 bool IsPresentationSettingValue(const std::string& field,const Json& value) {
-    if(field=="presentationEnabled"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationSplitOnDoubleClick")return value.is_boolean();
+    if(field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick")return value.is_boolean();
     if(field=="presentationMode")return value=="manual"||value=="automatic";
     if(field=="presentationSidebar")return value=="left"||value=="right";
-    if(field=="layoutMode")return value=="fixed-ratio" || value=="auto-fit-content";
+    if(field=="contentAdaptation")return value=="fixed" || value=="auto-fit";
+    if(field=="layoutMode")return value=="grid" || value=="presentation";
     if(field=="audioControlMode")return value=="automatic" || value=="manual";
     if(field=="audioMixMode")return value=="exclusive" || value=="mix";
     if(field=="profileHint")return value=="legacy" || value=="unified";

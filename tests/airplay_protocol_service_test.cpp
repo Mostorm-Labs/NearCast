@@ -118,6 +118,13 @@ struct Observation : ProtocolObserver {
     unsigned limit = 2;
     bool lateCallback{};
     std::atomic<unsigned> controlEvents{0};
+    std::vector<ProtocolAuthenticationEvent> authentication;
+    void authenticationChanged(const ProtocolAuthenticationEvent& event) noexcept override { std::lock_guard<std::mutex> lock(mutex);authentication.push_back(event); }
+    bool noLiveAuthentication() {
+        std::lock_guard<std::mutex> lock(mutex);std::map<std::uint64_t,ProtocolAuthenticationEvent::State> latest;
+        for(const auto& event:authentication)latest[event.attemptId]=event.state;
+        return std::none_of(latest.begin(),latest.end(),[](const auto& item){const auto s=item.second;return s==ProtocolAuthenticationEvent::State::Incoming||s==ProtocolAuthenticationEvent::State::WaitingForPassword||s==ProtocolAuthenticationEvent::State::Authenticated;});
+    }
     void controlDiagnostic(const ProtocolControlDiagnostic&) noexcept override { ++controlEvents; }
     bool admit(const ProtocolSession& session) noexcept override {
         std::lock_guard<std::mutex> lock(mutex);
@@ -409,6 +416,44 @@ struct PasswordObservation : Observation {
     size_t pendingCount() { std::lock_guard<std::mutex> lock(mutex); return pending.size(); }
     size_t displayCount() { std::lock_guard<std::mutex> lock(mutex); return challenges.size(); }
 };
+void discoveryRenameAndStopAll() {
+    PasswordObservation o;AirPlayProtocolService service(o);AirPlayProtocolService::Config cfg;
+    cfg.randomPassword=true;cfg.capacityPreset=4;std::string error;
+    require(service.start(cfg,error),"discovery/stop-all isolated service");
+    TimingPeer timing(32000);Client playing(service.port()),waiting(service.port());
+    playing.timingPort=timing.port;playing.verify();playing.fairplay();auto challenge=playing.setup("playing");auto secret=o.last();
+    require(playing.setup("playing",Client::digest(Client::nonce(challenge),secret.code.data())).status==200,"active fixture admission");
+    require(waiting.request("POST","/pair-pin-start").status==200&&o.pendingCount()==1,"pre-verification password request exists independently");
+    const auto identity=service.snapshots().front().session;const auto port=service.port();
+    require(service.requestRename("NearCast isolated renamed"),"live name reconfiguration accepted on native owner");
+    for(unsigned i=0;i<200&&service.discoveryState().name!="NearCast isolated renamed";++i)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    require(service.discoveryState().name=="NearCast isolated renamed"&&service.discoveryState().publishState=="unpublished","unadvertised fixture never claims DNS publication");
+    require(service.snapshots().size()==1&&service.snapshots()[0].session.id==identity.id&&service.port()==port&&playing.request("OPTIONS","*").status==200,"rename preserves verified media transport, identity and listener");
+    require(service.requestDisconnectAll()>=2&&o.pendingCount()==0,"stop-all covers active and unauthenticated password transports");
+    for(unsigned i=0;i<200&&!service.snapshots().empty();++i)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    require(service.snapshots().empty()&&service.running()&&service.port()==port,"cleanup completes without stopping receiver listener");
+    Client later(service.port());require(later.request("POST","/pair-pin-start").status==200&&o.pendingCount()==1,"a genuinely later request is still accepted");
+    {std::lock_guard<std::mutex> lock(o.mutex);require(std::any_of(o.authentication.begin(),o.authentication.end(),[](const auto& e){return e.state==ProtocolAuthenticationEvent::State::WaitingForPassword;})&&std::any_of(o.authentication.begin(),o.authentication.end(),[](const auto& e){return e.state==ProtocolAuthenticationEvent::State::Ended;}),"secret-free authentication progress and closure are observable");}
+    service.stop();
+    std::cout<<"discovery owner rename, active/pending stop boundary and later authentication passed\n";
+}
+void advertisedRenamePreservesMedia() {
+    Observation o;AirPlayProtocolService service(o);AirPlayProtocolService::Config cfg;
+    const auto suffix=std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto directory=std::filesystem::temp_directory_path()/("nearcast-discovery-"+suffix);
+    std::filesystem::create_directories(directory);cfg.keyFile=(directory/"isolated-discovery-key.pem").string();
+    cfg.advertise=true;cfg.name="NearCast isolated "+suffix;cfg.receiverDeviceId="02:CA:26:10:24:01";
+    std::string error;require(service.start(cfg,error),"isolated advertised service starts with its own generated identity");
+    require(service.discoveryState().publishState=="published","both Bonjour registrations acknowledged, not merely requested");
+    TimingPeer timing(34000);Client c(service.port());c.timingPort=timing.port;c.verify();c.fairplay();require(c.setup("discovery-fixture").status==200,"active transport before published rename");
+    const auto session=service.snapshots().front().session;const auto renamed="NearCast renamed "+suffix;
+    require(service.requestRename(renamed),"published rename accepted");
+    for(unsigned i=0;i<800&&service.discoveryState().publishState=="republishing";++i)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    require(service.discoveryState().name==renamed&&service.discoveryState().publishState=="published","replacement RAOP and AirPlay services acknowledged");
+    require(service.snapshots().size()==1&&service.snapshots()[0].session.id==session.id&&c.request("OPTIONS","*").status==200&&c.request("GET","/info").status==200,"discovery replacement retains the active media owner and live metadata reader");
+    service.stop();std::filesystem::remove(cfg.keyFile);std::filesystem::remove(directory);
+    std::cout<<"actual Bonjour name replacement preserves active transport and metadata lifetime\n";
+}
 void pairingPinHasAnIndependentPrivateLifetime() {
     PasswordObservation o;AirPlayProtocolService service(o);AirPlayProtocolService::Config cfg;
     cfg.randomPassword=true;cfg.passwordAttemptTimeoutSeconds=1;std::string error;
@@ -586,6 +631,7 @@ void serviceRandomPasswordIsScopedAndRenewed() {
     require(b.request("TEARDOWN", "/stream", binary(plist_new_dict())).status == 200, "B frees a logical slot");
     require(d.setup("D-retry").status == 200, "authenticated but never admitted candidate can retry after capacity frees");
     service.stop(); require(o.pendingCount() == 0, "stop clears password display state");
+    require(o.noLiveAuthentication(),"complete stop leaves no phantom incoming attempt after reconnect/teardown");
     std::cout << "service random passwords: challenge isolation, retry, same/new TCP reconnect and private dismissal passed\n";
 }
 }
@@ -593,6 +639,6 @@ int main() {
     WSADATA sockets{};
     if (WSAStartup(MAKEWORD(2, 2), &sockets)) return 1;
     struct NetworkOwner { ~NetworkOwner() { WSACleanup(); } } networkOwner;
-    try { partialConstruction(); persistedReceiverIdentityMustStartAndReload(); pendingPasswordMustSurviveControlReconnect(); expiredAndConsumedPasswordsCannotAuthorizeReconnect(); pendingPasswordsAreBoundedIndependentlyOfOpenTcpCount(); passwordProviderCannotPromoteFailedDigest(); authenticationIsolation(); randomPinIsolation(); randomPasswordMustNotSurviveFullTeardown(); serviceRandomPasswordIsScopedAndRenewed(); legacyAdmission(); mediaIsolationAndService(); receiverDisconnectIsScoped(); capacityAndRollback(); return 0; }
+    try { advertisedRenamePreservesMedia(); discoveryRenameAndStopAll(); partialConstruction(); persistedReceiverIdentityMustStartAndReload(); pendingPasswordMustSurviveControlReconnect(); expiredAndConsumedPasswordsCannotAuthorizeReconnect(); pendingPasswordsAreBoundedIndependentlyOfOpenTcpCount(); passwordProviderCannotPromoteFailedDigest(); authenticationIsolation(); randomPinIsolation(); randomPasswordMustNotSurviveFullTeardown(); serviceRandomPasswordIsScopedAndRenewed(); legacyAdmission(); mediaIsolationAndService(); receiverDisconnectIsScoped(); capacityAndRollback(); return 0; }
     catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }

@@ -25,6 +25,7 @@ public:
     bool Start();
     void Poll();
     bool ApplyRetention(const nearcast::presentation::RetentionRequest&);
+    bool QuiesceCurrent();
     void Stop();
     UnifiedHidReceiverSnapshot Snapshot() const;
     axent::AxentHost* ControlHost() noexcept;

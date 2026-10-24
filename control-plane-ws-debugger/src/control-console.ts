@@ -3,6 +3,7 @@ import { object, type JsonObject, type JsonValue, type UnifiedDebugState, type W
 
 const escape = (v: unknown) => String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 type ConsoleState = { unified: UnifiedDebugState; backend: WebCastBackendDebugState; connected: boolean;
+  endpoint?: string;
   send: (method: string, params: JsonObject) => number | undefined; refresh: () => void; error: (message: string, error: unknown) => void };
 
 export class ControlConsole {
@@ -14,12 +15,20 @@ export class ControlConsole {
   private pollTimer?: ReturnType<typeof setTimeout>;
   private resumeQueryAfterSync = false;
   private confirmStop?: string;
+  private legacyPending?: number;
+  private legacyMessage = "";
+  private legacyMethod = "";
+  private nameDirty = false;
   constructor(private readonly root: HTMLElement) {
     root.innerHTML = `<div class="console-heading"><div><span class="eyebrow">RECEIVER WORKSPACE</span><h2>Connect. Configure. Present.</h2></div><button class="secondary-action" data-refresh>Refresh state</button></div>
-      <div class="console-health" role="status"></div><div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Presentation</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>Presentation events <span class="presentation-event-count">0</span></summary><p>Observed events trigger a complete state refresh. Partial event groups never become displayed state.</p><ol class="presentation-event-list"></ol></details></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Source state reflects receiver input. Check the screen and speakers for media quality.</p></section>
+      <div class="console-health" role="status"></div><div class="receiver-overview"></div>
+      <div class="receiver-actions"><button class="secondary-action" data-global-action="raise">Show receiver</button><button class="secondary-action" data-global-action="mute">Mute all</button><button class="secondary-action danger-action" data-global-action="stop-all">Stop all…</button><span class="global-confirm" role="status"></span></div>
+      <div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Layout & view</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>State events <span class="presentation-event-count">0</span></summary><p>Only complete synchronized state is displayed. Inspect full frames in Advanced.</p><ol class="presentation-event-list"></ol></details></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Audio selection and actual output readiness are shown separately. Check the screen and speakers for media quality.</p>
+      <section class="airplay-workspace"><h3>AirPlay</h3><p class="airplay-state" role="status"></p><label class="airplay-name-label">Receiver name<div class="setting-edit"><input data-airplay-name maxlength="63" autocomplete="off"><button class="secondary-action" data-airplay-rename>Rename</button></div></label><p class="password-policy"></p><details><summary>Authentication activity</summary><ol class="authentication-events"></ol></details></section>
+      <section class="backend-workspace"><h3>WebCast backend</h3><div class="backend-state"></div></section></section>
       <section class="settings-workspace"><div class="settings-heading"><h3>Receiver settings</h3><label><input type="checkbox" data-console-persist> Save each change</label></div><p class="settings-help">Apply changes one field at a time. Saving is explicit. Startup changes never restart the receiver.</p>
       <nav class="setting-tabs" aria-label="Settings groups">${["Layout & audio", "Meeting", "Next startup"].map((g, i) => `<button data-group="${escape(g)}" class="${i ? "" : "selected"}">${escape(g)}</button>`).join("")}</nav>
-      <div class="setting-rows">${settingDefinitions.map(d => `<article class="console-setting" data-field="${d.key}" data-setting-group="${escape(d.group)}" ${d.group === "Layout & audio" ? "" : "hidden"}><div class="setting-title"><strong>${d.label}</strong><span>${d.restart ? "Next startup" : "Live"}</span></div><div class="setting-edit">${d.kind === "protocols" ? `<fieldset aria-label="${d.label}">${["hid", "airplay", "webcast"].map(p => `<label><input type="checkbox" value="${p}">${p === "hid" ? "HID" : p === "airplay" ? "AirPlay" : "WebCast"}</label>`).join("")}</fieldset>` : `<select aria-label="${d.label}">${d.choices!.map(v => `<option value="${escape(JSON.stringify(v))}">${escape(displayValue(v))}</option>`).join("")}</select>`}<button class="secondary-action" data-apply="${d.key}">Apply</button></div><div class="setting-values"></div><div class="setting-flags" role="status"></div></article>`).join("")}</div><div class="storage-status"></div></section></div>
+      <div class="setting-rows">${settingDefinitions.map(d => `<article class="console-setting" data-field="${d.key}" data-setting-group="${escape(d.group)}" ${d.group === "Layout & audio" ? "" : "hidden"}><div class="setting-title"><strong>${d.label}</strong><span>${d.restart ? "Startup only" : "Live"}</span></div><div class="setting-edit">${d.kind === "protocols" ? `<fieldset aria-label="${d.label}">${["hid", "airplay", "webcast"].map(p => `<label><input type="checkbox" value="${p}">${p === "hid" ? "NearCast (HID)" : p === "airplay" ? "AirPlay" : "WebCast"}</label>`).join("")}</fieldset>` : `<select aria-label="${d.label}">${d.choices!.map(v => `<option value="${escape(JSON.stringify(v))}">${escape(displayValue(v))}</option>`).join("")}</select>`}<button class="secondary-action" data-apply="${d.key}">${d.restart ? "Preview command" : "Apply"}</button></div><div class="setting-values"></div><div class="setting-flags" role="status"></div></article>`).join("")}</div><pre class="startup-command" tabindex="0" hidden></pre><div class="storage-status"></div></section></div>
       <p class="console-error" role="alert" hidden></p><div class="console-operation" role="status" aria-live="polite">No command sent.</div>`;
     root.addEventListener("change", e => {
       const element = e.target as HTMLInputElement | HTMLSelectElement, row = element.closest<HTMLElement>("[data-field]");
@@ -27,6 +36,7 @@ export class ControlConsole {
       try { this.drafts.set(row.dataset.field!, this.readDraft(row)); this.update(this.state!); }
       catch (error) { this.state?.error("Invalid setting", error); }
     });
+    root.querySelector<HTMLInputElement>("[data-airplay-name]")!.addEventListener("input",()=>this.nameDirty=true);
     root.addEventListener("click", e => {
       const button = (e.target as HTMLElement).closest<HTMLButtonElement>("button");
       if (!button || button.disabled || !this.state) return;
@@ -40,22 +50,37 @@ export class ControlConsole {
       if (button.hasAttribute("data-dismiss-command")) { this.busyCommand = undefined; if (this.pollTimer) clearTimeout(this.pollTimer); this.pollTimer = undefined; this.update(this.state); return; }
       if (button.hasAttribute("data-cancel-stop")) { this.confirmStop = undefined; this.update(this.state); return; }
       try {
+        if(button.hasAttribute("data-airplay-rename")){
+          const name=root.querySelector<HTMLInputElement>("[data-airplay-name]")!.value.trim();
+          if(!name || new TextEncoder().encode(name).length>63 || /[\x00-\x1f]/.test(name))throw new Error("Use a receiver name of 1–63 UTF-8 bytes without control characters");
+          this.sendLegacy("cast.setAirPlayName",{displayName:name,apply:"immediate"});return;
+        }
+        const global=button.dataset.globalAction;
+        if(global){
+          if(global==="stop-all"&&this.confirmStop!=="@all"){this.confirmStop="@all";this.update(this.state);return;}
+          if(global==="raise")this.sendLegacy("cast.setWindowState",{alwaysOnTop:true});
+          if(global==="mute")this.sendLegacy("cast.setMuted",{muted:object(this.state.unified.snapshot?.audioPolicy)?.masterMuted!==true});
+          if(global==="stop-all")this.sendLegacy("cast.stopSession",{reason:"externalRequest",force:true});
+          return;
+        }
         if (button.dataset.apply) {
           const key = button.dataset.apply, row = root.querySelector<HTMLElement>(`[data-field="${key}"]`)!;
+          if(settingDefinitions.find(d=>d.key===key)?.restart){this.previewStartup();return;}
           const value = this.readDraft(row), persist = root.querySelector<HTMLInputElement>("[data-console-persist]")!.checked;
           this.mutate("cast.setPresentationSettings", { patch: { [key]: value }, persist });
           return;
         }
         const presentationAction = button.dataset.presentationView, page = button.dataset.presentationPage;
         if (presentationAction || page) {
-          this.mutate("cast.setPresentationFocus", { display: presentationAction ?? "primary", ...(page === undefined ? {} : { sidebarPage: Number(page) }) }, button.dataset.target!);
+          if(presentationAction==="sidebar"&&!button.dataset.target){this.mutate("cast.setPresentationSettings",{patch:{layoutMode:"presentation"},persist:false});return;}
+          this.mutate("cast.setPresentationFocus", { display: presentationAction ?? "sidebar", ...(page === undefined ? {} : { sidebarPage: Number(page) }) }, button.dataset.target!);
           return;
         }
         const key = button.dataset.target!, action = button.dataset.sourceAction;
         if (action === "stop" && this.confirmStop !== key) { this.confirmStop = key; this.update(this.state); return; }
         if (action === "stop") this.mutate("cast.stopPresentation", { reason: "operator" }, key);
         else if (action === "audio") this.mutate("cast.setSessionAudioEnabled", { enabled: button.dataset.enabled === "true" }, key);
-        else if (action === "focus" || action === "split" || action === "expand" || action === "sidebar") this.mutate("cast.setPresentationFocus", { display: action === "focus" || action === "sidebar" ? "primary" : action === "expand" ? "focus" : "split" }, key);
+        else if (action === "focus" || action === "grid" || action === "expand" || action === "sidebar") this.mutate("cast.setPresentationFocus", { display: action === "focus" || action === "sidebar" ? "sidebar" : action === "expand" ? "focus" : "grid" }, key);
       } catch (error) { this.state.error("Action was not sent", error); }
     });
   }
@@ -63,13 +88,41 @@ export class ControlConsole {
     const alert = this.root.querySelector<HTMLElement>(".console-error")!;
     alert.textContent = message; alert.hidden = false;
   }
+  acceptLegacyResponse(id:number,ok:boolean,result?:JsonObject){
+    if(this.legacyPending!==id)return;
+    if(result?.reason==="UNKNOWN_OUTCOME"){this.requestTimedOut(id);return;}
+    this.legacyPending=undefined;
+    if(ok&&this.state)this.state.unified.stale=true;
+    this.legacyMessage=ok?`${this.legacyMethod}: request accepted${result?.publishState?` · Discovery: ${result.publishState}`:""}. Refreshing observed state; acceptance is not cleanup or publication proof.`:`${this.legacyMethod}: request failed${result?.reason?`: ${result.reason}`:""}. No retry was sent.`;
+  }
+  requestTimedOut(id:number){
+    if(this.legacyPending!==id)return;this.legacyPending=undefined;
+    if(this.state)this.state.unified.stale=true;
+    this.legacyMessage="Result unknown. Refresh state before another action; this legacy request has no replay token. Nothing was replayed.";
+  }
+  private sendLegacy(method:string,params:JsonObject){
+    if(!this.state||this.legacyPending||this.busyCommand)throw new Error("Wait for the pending action");
+    const id=this.state.send(method,params);if(id===undefined)return;
+    this.legacyPending=id;this.legacyMethod=method;this.legacyMessage="Waiting for receiver acknowledgement…";this.confirmStop=undefined;this.update(this.state);
+  }
+  private previewStartup(){
+    const value=(key:string)=>this.readDraft(this.root.querySelector<HTMLElement>(`[data-field="${key}"]`)!);
+    const protocols=value("enabledProtocols") as string[];
+    let command=`.\\Run-NearCast.bat -r --profile ${value("profileHint")} --capacity ${value("capacity")} --protocols '${protocols.length?protocols.join(","):"none"}'`;
+    const air=object(this.state?.unified.snapshot?.airplay);
+    if(air?.randomPasswordEnabled===true)command+=" --airplay-password";
+    if(typeof air?.displayName==="string"&&air.displayName)command+=` --airplay-name '${air.displayName.replace(/'/g,"''")}'`;
+    const preview=this.root.querySelector<HTMLElement>(".startup-command")!;preview.hidden=false;
+    preview.textContent=`PowerShell · next launch only\n${command}\n\nPreview only: no setting was sent, saved or restarted.`;
+  }
   private readDraft(row: HTMLElement): JsonValue {
     const key = row.dataset.field!;
     return decodeSettingDraft(key, key === "enabledProtocols" ? Array.from(row.querySelectorAll<HTMLInputElement>("input:checked"), c => c.value) : row.querySelector<HTMLInputElement | HTMLSelectElement>("input,select")!.value);
   }
   private mutate(method: string, base: JsonObject, target = "") {
-    if (!this.state || this.busyCommand) throw new Error("Query the pending command before starting another action");
+    if (!this.state || this.busyCommand || this.legacyPending) throw new Error("Query the pending command before starting another action");
     const params = this.state.unified.prepare(method, base, target);
+    this.legacyMessage="";
     this.root.querySelector<HTMLElement>(".console-error")!.hidden = true;
     if (this.state.send(method, params) === undefined) return;
     this.busyCommand = String(params.commandId); this.polling = 0; this.confirmStop = undefined;
@@ -90,7 +143,7 @@ export class ControlConsole {
     const { unified, backend, connected } = state, snapshot = unified.snapshot, caps = unified.capabilities;
     this.root.querySelector<HTMLButtonElement>("[data-refresh]")!.disabled = !connected;
     const epoch = caps?.runtimeInstanceId;
-    if (epoch && epoch !== this.epoch) { this.drafts.clear(); this.confirmStop = undefined; this.busyCommand = undefined; this.resumeQueryAfterSync = false; this.epoch = epoch; }
+    if (epoch && epoch !== this.epoch) { this.drafts.clear(); this.confirmStop = undefined; this.busyCommand = undefined; this.resumeQueryAfterSync = false; if(this.legacyPending)this.requestTimedOut(this.legacyPending);this.epoch = epoch; }
     const operation = unified.lastOperation;
     if (this.busyCommand && unified.lastCommand?.commandId !== this.busyCommand) this.busyCommand = undefined;
     if (this.busyCommand && operation?.commandId === this.busyCommand && operation.state !== "queued") {
@@ -98,13 +151,47 @@ export class ControlConsole {
     }
     if (!connected && this.pollTimer) { clearTimeout(this.pollTimer); this.pollTimer = undefined; }
     if (!connected && this.busyCommand) this.resumeQueryAfterSync = true;
-    const fresh = connected && !unified.stale && !!snapshot, locked = !fresh || !!this.busyCommand;
+    if(!connected&&this.legacyPending)this.requestTimedOut(this.legacyPending);
+    const fresh = connected && !unified.stale && !!snapshot, locked = !fresh || !!this.busyCommand || this.legacyPending!==undefined;
     if (fresh && this.busyCommand && this.resumeQueryAfterSync) {
       this.resumeQueryAfterSync = false; this.polling = 0; this.scheduleQuery();
     }
     const receivers = Array.isArray(snapshot?.receivers) ? snapshot.receivers.map(object) : [];
     this.root.querySelector(".console-health")!.textContent = !connected ? "Connect to a receiver to read its capabilities and settings." : !fresh ? "Synchronizing state. Controls are unavailable until the complete snapshot is fresh." :
       receivers.map(r => `${r?.protocol}: ${r?.state}`).join("  ·  ") + `  ·  WebCast: ${!backend.supported ? "backend details unavailable" : backend.stale ? "syncing" : displayValue(object(backend.snapshot?.state)?.selectedBackend)}`;
+    const presentation=object(snapshot?.presentation),audio=object(snapshot?.audioPolicy),air=object(snapshot?.airplay);
+    const count=Array.isArray(snapshot?.sessions)?snapshot.sessions.length:0;
+    this.root.querySelector(".receiver-overview")!.innerHTML=[
+      ["Sources",`${count} / ${displayValue(presentation?.appliedCapacity)}`],
+      ["Layout",displayValue(presentation?.layoutMode)],
+      ["Content adaptation",displayValue(presentation?.contentAdaptation)],
+      ["Audio",audio?.masterMuted===true?"Master muted":`${displayValue(audio?.mixMode)} · ${displayValue(audio?.controlMode)}`]
+    ].map(([title,value])=>`<div><span>${escape(title)}</span><strong>${fresh?escape(value):"—"}</strong></div>`).join("");
+    const supported=Array.isArray(caps?.methods)?caps.methods:[];
+    for(const [action,method] of [["raise","cast.setWindowState"],["mute","cast.setMuted"],["stop-all","cast.stopSession"]]){
+      const button=this.root.querySelector<HTMLButtonElement>(`[data-global-action="${action}"]`)!;
+      button.disabled=locked||!supported.includes(method);
+      if(action==="mute"){button.textContent=audio?.masterMuted===true?"Unmute all":"Mute all";button.setAttribute("aria-pressed",String(audio?.masterMuted===true));}
+      if(action==="stop-all")button.textContent=this.confirmStop==="@all"?"Confirm stop all":"Stop all…";
+    }
+    this.root.querySelector(".global-confirm")!.innerHTML=this.confirmStop==="@all"?`Ends current sharing, waiting-for-password and waiting-for-share connections. <button data-cancel-stop>Cancel</button>`:"";
+    this.root.querySelector(".airplay-state")!.textContent=!fresh?"Synchronizing…":!air?"AirPlay details are not advertised.":`${air.enabled?"Enabled":"Disabled"} · Discovery: ${displayValue(air.publishState)} · Current name: ${displayValue(air.displayName)}`;
+    const nameInput=this.root.querySelector<HTMLInputElement>("[data-airplay-name]")!;
+    if(!this.nameDirty&&document.activeElement!==nameInput)nameInput.value=typeof air?.displayName==="string"?air.displayName:"";
+    if(air?.displayName===nameInput.value)this.nameDirty=false;
+    nameInput.disabled=locked||air?.enabled!==true||!supported.includes("cast.setAirPlayName");
+    this.root.querySelector<HTMLButtonElement>("[data-airplay-rename]")!.disabled=nameInput.disabled;
+    this.root.querySelector(".password-policy")!.textContent=air?`Random password: ${air.randomPasswordEnabled?"On":"Off"} · Startup only. Passwords stay in the receiver's local prompt.`:"";
+    const attempts=Array.isArray(air?.attempts)?air.attempts.map(object).filter(Boolean):[];
+    this.root.querySelector(".authentication-events")!.innerHTML=attempts.length?attempts.slice(-8).reverse().map(a=>`<li><strong>${escape(displayValue(a?.state))}</strong><span>Attempt ${escape(a?.attemptId)} · Challenge ${escape(a?.challengeId)} · ${escape(a?.reason??"")}</span></li>`).join(""):"<li>No authentication activity.</li>";
+    const backendState=object(backend.snapshot?.state),cloud=object(backendState?.cloud),local=object(backendState?.local),localSignal=object(local?.signaling);
+    let localLink="";
+    if(fresh&&!backend.stale&&local?.serviceState==="running"&&typeof local.servicePort==="number")try{
+      const url=new URL(state.endpoint??"");const sender=`https://${url.hostname}:${local.servicePort}/#/sender`;
+      localLink=`<a href="${escape(sender)}" target="_blank" rel="noopener noreferrer">Open local sender · ${escape(sender)}</a>`;
+    }catch{/* No endpoint means no guessed sender address. */}
+    this.root.querySelector(".backend-state")!.innerHTML=!backend.supported?"Backend details unavailable.":backend.stale?"Synchronizing backend state…":
+      `<p>New joins: <strong>${escape(displayValue(backendState?.selectedBackend))}</strong></p><div class="backend-nodes"><div>Cloud<strong>${escape(displayValue(cloud?.state))}</strong><span>${escape(displayValue(cloud?.connectedPeerCount))} connected peers</span></div><div>Local<strong>${escape(displayValue(local?.serviceState))}</strong><span>${escape(displayValue(localSignal?.connectedPeerCount))} connected peers</span></div></div>${localLink}<p class="source-note">Existing cloud and local sessions may coexist.</p>`;
     const settings = object(snapshot?.presentationSettings);
     for (const definition of settingDefinitions) {
       const row = this.root.querySelector<HTMLElement>(`[data-field="${definition.key}"]`)!, facts = settingFacts(snapshot, caps, definition.key);
@@ -116,6 +203,7 @@ export class ControlConsole {
         else input.value = definition.kind === "capacity" ? String(value) : JSON.stringify(value);
       });
       row.querySelector<HTMLButtonElement>("[data-apply]")!.disabled = locked || !facts.supported || facts.locked;
+      if(definition.key==="layoutMode")row.querySelector<HTMLOptionElement>('option[value=\'"presentation"\']')!.disabled=unified.targets().length===0;
       row.querySelector(".setting-values")!.textContent = `Configured: ${displayValue(facts.configured)}  ·  Applied: ${displayValue(facts.applied)}  ·  Saved: ${displayValue(facts.saved)}${definition.restart ? `  ·  Startup: ${displayValue(facts.startup)}` : ""}`;
       const draft = this.drafts.has(definition.key) && JSON.stringify(value) !== JSON.stringify(facts.configured);
       row.querySelector(".setting-flags")!.textContent = [!facts.supported ? "Not supported" : "", facts.locked ? "Locked by receiver" : "", facts.pendingRestart ? "Restart pending" : "", facts.unsaved ? "Not saved" : "", facts.unapplied ? "Not applied" : "", draft ? "Edited, not sent" : ""].filter(Boolean).join(" · ");
@@ -130,13 +218,13 @@ export class ControlConsole {
     const meeting = object(object(snapshot?.presentation)?.meeting);
     const choices = unified.targets(), primary = object(meeting?.primary);
     const main = choices.find(choice => { const session = object(choice.target.session); return primary && session?.id === primary.id && session?.generation === primary.generation; });
-    const view = meeting?.view ?? (primary ? "sidebar" : "split");
+    const view = meeting?.view ?? "grid";
     this.root.querySelector(".presentation-state")!.textContent = !fresh ? "Synchronizing Presentation state…" : !object(caps?.meetingPresentation) ? "Presentation control is unavailable on this receiver." :
-      `View: ${displayValue(view)} · Entry: ${displayValue(meeting?.mode)} · List: ${displayValue(meeting?.sidebar)} · Follow audio: ${displayValue(meeting?.audioFollow)} · Focus double-click: ${displayValue(meeting?.focusOnDoubleClick ?? true)} · Include Split: ${displayValue(meeting?.splitOnDoubleClick ?? false)} · Page: ${Number(meeting?.sidebarPage ?? 0) + 1}/${displayValue(meeting?.sidebarPageCount)} · Meeting revision: ${displayValue(meeting?.revision)}`;
-    const canFocus = !locked && !!main && meeting?.enabled === true && Array.isArray(caps?.methods) && caps.methods.includes("cast.setPresentationFocus");
-    const viewButton = (display: string, label: string, unavailable = false) => `<button class="secondary-action" data-presentation-view="${display}" data-target="${escape(main?.key ?? "")}" ${!canFocus || unavailable ? "disabled" : ""} aria-pressed="${view === display || display === "primary" && view === "sidebar"}">${label}</button>`;
+      `Layout: ${displayValue(presentation?.layoutMode)}${view!=="grid"?` · View: ${displayValue(view)}`:""} · Primary selection: ${displayValue(meeting?.mode)} · Preview: ${displayValue(meeting?.sidebar)} · Follow audio: ${displayValue(meeting?.audioFollow)} · Page: ${Number(meeting?.sidebarPage ?? 0) + 1}/${displayValue(meeting?.sidebarPageCount)}`;
+    const canFocus = !locked && choices.length>0 && Array.isArray(caps?.methods) && caps.methods.includes("cast.setPresentationFocus");
+    const viewButton = (display: string, label: string, unavailable = false) => `<button class="secondary-action" data-presentation-view="${display}" data-target="${escape(main?.key ?? "")}" ${!canFocus || unavailable ? "disabled" : ""} aria-pressed="${view === display}">${label}</button>`;
     const pageButton = (page: number, label: string) => `<button class="secondary-action" data-presentation-page="${page}" data-target="${escape(main?.key ?? "")}" ${!canFocus || view !== "sidebar" || page < 0 || page >= Number(meeting?.sidebarPageCount ?? 0) ? "disabled" : ""}>${label}</button>`;
-    this.root.querySelector(".presentation-actions")!.innerHTML = viewButton("split", "Split view", view === "split") + viewButton("primary", "Sidebar view", view === "sidebar") + viewButton("focus", "Focus view", view === "focus" || object(caps?.meetingPresentation)?.supportsFocusView !== true) + pageButton(Number(meeting?.sidebarPage ?? 0) - 1, "Previous previews") + pageButton(Number(meeting?.sidebarPage ?? 0) + 1, "Next previews");
+    this.root.querySelector(".presentation-actions")!.innerHTML = viewButton("grid", "Grid layout", view === "grid") + viewButton("sidebar", "Sidebar view", view === "sidebar") + viewButton("focus", "Focus view", !main || view === "focus" || object(caps?.meetingPresentation)?.supportsFocusView !== true) + pageButton(Number(meeting?.sidebarPage ?? 0) - 1, "Previous previews") + pageButton(Number(meeting?.sidebarPage ?? 0) + 1, "Next previews");
     this.root.querySelector(".presentation-event-count")!.textContent = String(unified.presentationEvents.length);
     this.root.querySelector(".presentation-event-list")!.innerHTML = unified.presentationEvents.length ? [...unified.presentationEvents].reverse().map(event => `<li><strong>${escape(event.name)}</strong><span>${escape(event.stream)} sequence ${escape(event.sequence)} · revision ${escape(event.revision)} · ${fresh ? "State synchronized" : "Waiting for complete state"}</span></li>`).join("") : "<li>No Presentation events observed on this connection.</li>";
     this.root.querySelector(".source-count")!.textContent = String(choices.length);
@@ -147,10 +235,13 @@ export class ControlConsole {
       const enabled = object(snapshot?.audioPolicy)?.enabledSessions;
       const audioOn = Array.isArray(enabled) && enabled.some(same);
       const button = (action: string, text: string, method: string, extra = "") => `<button class="secondary-action ${action === "stop" ? "danger-action" : ""}" data-source-action="${action}" data-target="${escape(choice.key)}" ${locked || !methods.includes(method) ? "disabled" : ""} ${extra}>${text}</button>`;
-      return `<article class="source-card"><strong>${escape(choice.label)}</strong><span>${isPrimary ? (meeting?.view === "focus" ? "Focus view" : "Primary sharing") : "Connected source"}</span><div>${button(isPrimary ? "split" : "focus", isPrimary ? "Back to split" : "Make primary", "cast.setPresentationFocus")}${isPrimary && object(caps?.meetingPresentation)?.supportsFocusView === true ? button(meeting?.view === "focus" ? "sidebar" : "expand", meeting?.view === "focus" ? "Show sidebar" : "Focus view", "cast.setPresentationFocus") : ""}${button("audio", audioOn ? "Mute" : "Enable audio", "cast.setSessionAudioEnabled", `data-enabled="${!audioOn}"`)}${button("stop", this.confirmStop === choice.key ? "Confirm stop" : "Stop…", "cast.stopPresentation")}${this.confirmStop === choice.key ? '<button data-cancel-stop>Cancel</button>' : ""}</div></article>`;
+      const source=Array.isArray(snapshot?.sessions)?snapshot.sessions.map(object).find(s=>{const ref=object(s?.session);return ref&&session&&ref.id===session.id&&ref.generation===session.generation;}):undefined;
+      const effective=audio?.effectiveAudioSessions,playing=Array.isArray(effective)&&effective.some(same);
+      const protocol=source?.protocol==="hid"?"NearCast":displayValue(source?.protocol);
+      return `<article class="source-card"><strong>${escape(protocol)} <span class="source-slot">Slot ${Number(choice.target.slotId)+1}</span></strong><span>${isPrimary ? (meeting?.view === "focus" ? "Focus view" : "Primary sharing") : "Connected source"} · ${escape(displayValue(source?.receiverState))}</span><span class="source-audio">Audio: ${audioOn?"selected":"off"} · ${audio?.masterMuted===true?"master muted":playing?"output ready":displayValue(source?.audioReadiness)}</span><details><summary>Session identity</summary><code>${escape(choice.label)}</code></details><div>${button(isPrimary ? "grid" : "focus", isPrimary ? "Grid layout" : "Make primary", "cast.setPresentationFocus")}${isPrimary && object(caps?.meetingPresentation)?.supportsFocusView === true ? button(meeting?.view === "focus" ? "sidebar" : "expand", meeting?.view === "focus" ? "Show sidebar" : "Focus view", "cast.setPresentationFocus") : ""}${button("audio", audioOn ? "Mute source" : "Enable audio", "cast.setSessionAudioEnabled", `data-enabled="${!audioOn}"`)}${button("stop", this.confirmStop === choice.key ? "Confirm stop" : "Stop…", "cast.stopPresentation")}${this.confirmStop === choice.key ? '<button data-cancel-stop>Cancel</button>' : ""}</div></article>`;
     }).join("") : `<div class="console-empty">${fresh ? "Waiting for a sharing source. The receiver stays ready in the background." : "Source state is not fresh yet."}</div>`;
     const details = object(operation?.settingsResult), previousRuntime = caps && unified.lastCommand && unified.lastCommand.runtimeInstanceId !== caps.runtimeInstanceId;
     const result = previousRuntime && (!operation || operation.state === "queued") ? "Original result belongs to a previous receiver runtime and is unknown. No write was replayed." : operation ? [displayValue(operation.state), details ? settingDefinitions.find(d => d.key === details.field)?.label : "", details ? `Save: ${displayValue(details.persistenceStatus)} · Apply: ${displayValue(details.applicationStatus)}` : ""].filter(Boolean).join(" · ") : this.busyCommand ? this.polling > 8 ? "Outcome is unknown. Query the original result; no write was replayed." : "Waiting for the original command result…" : "No command sent.";
-    this.root.querySelector(".console-operation")!.innerHTML = `${escape(result)}${unified.lastCommand ? `<button class="secondary-action" data-query ${connected ? "" : "disabled"}>Query original result</button>` : ""}${this.busyCommand && (this.polling > 8 || !connected) ? '<button class="secondary-action" data-dismiss-command>Dismiss pending result</button>' : ""}`;
+    this.root.querySelector(".console-operation")!.innerHTML = `${escape(this.legacyMessage||result)}${unified.lastCommand&&!this.legacyMessage ? `<button class="secondary-action" data-query ${connected ? "" : "disabled"}>Query original result</button>` : ""}${this.busyCommand && (this.polling > 8 || !connected) ? '<button class="secondary-action" data-dismiss-command>Dismiss pending result</button>' : ""}`;
   }
 }

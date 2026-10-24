@@ -44,6 +44,7 @@ public:
     void Poll();
     bool ApplyRetention(const nearcast::presentation::RetentionRequest&);
     bool OwnsPresentation(const nearcast::presentation::SessionKey&)const;
+    std::size_t StopCurrentPeers(); // Owner lane; keeps both signaling receivers alive.
     void Stop();
     WebCastHostSnapshot Snapshot()const;
     WebCastBackendObservation BackendObservation()const;

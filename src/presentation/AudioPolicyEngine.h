@@ -24,6 +24,8 @@ public:
     bool SetMixMode(AudioMixMode mode);
     bool SetSessionEnabled(const SessionKey& session, bool enabled);
     void FollowPrimary(const std::optional<SessionKey>& primary);
+    void SetMasterMuted(bool muted) { masterMuted_=muted; }
+    bool MasterMuted() const { return masterMuted_; }
     AudioControlMode ControlMode() const { return control_; }
     AudioMixMode MixMode() const { return mix_; }
     std::optional<SessionKey> Focus() const;
@@ -37,5 +39,6 @@ private:
     AudioControlMode control_;
     AudioMixMode mix_;
     std::optional<SessionKey> primary_;
+    bool masterMuted_=false;
 };
 } // namespace nearcast::presentation

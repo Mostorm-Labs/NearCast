@@ -162,6 +162,11 @@ bool WebCastUnifiedHost::ApplyRetention(const nearcast::presentation::RetentionR
 bool WebCastUnifiedHost::OwnsPresentation(const nearcast::presentation::SessionKey& session)const {
     return impl_->provider.OwnsPresentation(session)||(impl_->localReceiver&&impl_->localReceiver->OwnsPresentation(session));
 }
+std::size_t WebCastUnifiedHost::StopCurrentPeers(){
+    auto& s=*impl_;const auto peers=s.signaling.Peers();
+    for(const auto& peer:peers)s.apply(s.signaling.Retire(peer));
+    return peers.size()+(s.localReceiver?s.localReceiver->StopCurrentPeers():0);
+}
 void WebCastUnifiedHost::Stop(){
     auto& s=*impl_;if(s.stopped)return;s.stopped=true;
     if(s.localReceiver){s.localReceiver->Stop();s.localReceiver.reset();}

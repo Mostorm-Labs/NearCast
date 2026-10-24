@@ -2,13 +2,13 @@ import type { JsonObject, JsonValue } from "./unified-control";
 
 export type SettingDefinition = { key: string; label: string; group: string; choices?: JsonValue[]; restart?: boolean; kind?: "protocols" | "capacity" };
 export const settingDefinitions: SettingDefinition[] = [
-  { key: "layoutMode", label: "Content layout", group: "Layout & audio", choices: ["auto-fit-content", "fixed-ratio"] },
+  { key: "layoutMode", label: "Layout", group: "Layout & audio", choices: ["grid", "presentation"] },
+  { key: "contentAdaptation", label: "Content adaptation", group: "Layout & audio", choices: ["auto-fit", "fixed"] },
   { key: "audioControlMode", label: "Audio selection", group: "Layout & audio", choices: ["manual", "automatic"] },
   { key: "audioMixMode", label: "Audio output", group: "Layout & audio", choices: ["exclusive", "mix"] },
-  { key: "presentationEnabled", label: "Presentation", group: "Meeting", choices: [true, false] },
-  { key: "presentationMode", label: "Presentation entry", group: "Meeting", choices: ["manual", "automatic"] },
+  { key: "presentationMode", label: "Primary selection", group: "Meeting", choices: ["automatic", "manual"] },
   { key: "presentationSidebar", label: "Preview list", group: "Meeting", choices: ["left", "right"] },
-  { key: "presentationSplitOnDoubleClick", label: "Double-click includes Split", group: "Meeting", choices: [true, false] },
+  { key: "presentationGridOnDoubleClick", label: "Double-click cycle includes Grid", group: "Meeting", choices: [true, false] },
   { key: "presentationFocusOnDoubleClick", label: "Double-click for Focus", group: "Meeting", choices: [true, false] },
   { key: "presentationAudioFollow", label: "Follow main audio", group: "Meeting", choices: [true, false] },
   { key: "capacity", label: "Source capacity", group: "Next startup", kind: "capacity", choices: [1, 2, 4, 9, 16], restart: true },

@@ -1162,6 +1162,10 @@ if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         "${_nearcast_presentation_foundation_runtime_root}")
     set_tests_properties(PresentationAudioFidelityTest PROPERTIES TIMEOUT 60
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_nearcast_presentation_foundation_runtime_root}/bin")
+    # The session model links the same foundation object as the native graph.
+    # It needs the configured DLL directory even when its test opens no graph.
+    set_tests_properties(HidUnifiedPresentationSessionTest PROPERTIES TIMEOUT 30
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_nearcast_presentation_foundation_runtime_root}/bin")
 endif()
 
 add_executable(PresentationAudioSegmentRecoveryTest

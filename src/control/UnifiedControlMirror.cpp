@@ -11,7 +11,7 @@ std::uint64_t Decimal(const ControlJson& value) {
     if(!n)throw std::invalid_argument("noncanonical cursor");return *n;
 }
 const std::map<std::string,std::string> Sections={{"cast.receiversChanged","receivers"},{"cast.sessionsChanged","sessions"},
-    {"cast.presentationChanged","presentation"},{"cast.audioPolicyChanged","audioPolicy"},{"cast.windowChanged","window"}};
+    {"cast.presentationChanged","presentation"},{"cast.audioPolicyChanged","audioPolicy"},{"cast.windowChanged","window"},{"cast.airplayChanged","airplay"}};
 }
 UnifiedControlMirror::UnifiedControlMirror(std::size_t events,std::size_t bytes):maxEvents_(events),maxBytes_(bytes){BeginSync();}
 void UnifiedControlMirror::BeginSync(){syncing_=true;buffer_.clear();bytes_=0;parts_=ControlJson::array();}

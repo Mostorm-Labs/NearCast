@@ -6,7 +6,7 @@ const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.Modu
 const { settingDefinitions, settingFacts, decodeSettingDraft, rememberedEndpoint, displayValue } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 assert.equal(settingDefinitions.length, 12);
 assert.deepEqual(settingDefinitions.filter(d=>d.restart).map(d=>d.key), ["capacity", "enabledProtocols", "profileHint"]);
-for (const [field,value] of Object.entries({layoutMode:'"fixed-ratio"',audioControlMode:'"manual"',audioMixMode:'"mix"',profileHint:'"unified"',presentationEnabled:'false',presentationMode:'"automatic"',presentationSidebar:'"left"',presentationAudioFollow:'false',presentationFocusOnDoubleClick:'false',presentationSplitOnDoubleClick:'true'})) {
+for (const [field,value] of Object.entries({layoutMode:'"grid"',contentAdaptation:'"fixed"',audioControlMode:'"manual"',audioMixMode:'"mix"',profileHint:'"unified"',presentationMode:'"automatic"',presentationSidebar:'"left"',presentationAudioFollow:'false',presentationFocusOnDoubleClick:'false',presentationGridOnDoubleClick:'true'})) {
   assert.deepEqual(decodeSettingDraft(field,value),JSON.parse(value));
   assert.throws(()=>decodeSettingDraft(field,'"wrong"'));
 }

@@ -65,7 +65,7 @@ struct Child {
         startup.hStdOutput = out; startup.hStdError = err; startup.hStdInput = input;
         auto command = quoted(exe) + L" --run --name \"probe-flow-fixture\" --capacity " + (mixed ? L"4" : (unified ? L"2" : L"4")) + (untilClosed?L" --until-closed":L" --seconds 16") + L" --key-file " + quoted(dir / "receiver.pem");
         if (!mixed) command += L" --airplay-password --password-file " + quoted(dir / "passwords.txt");
-        if (unified) command += untilClosed?L" --synthetic-output --layout-mode auto-fit-content --controls webview":L" --synthetic-output --layout-mode auto-fit-content --controls none";
+        if (unified) command += untilClosed?L" --synthetic-output --layout-mode auto-fit --controls webview":L" --synthetic-output --layout-mode auto-fit --controls none";
         if (mixed) command += L" --with-hid";
         if (mixed) command += audioArgs.empty()?L" --audio-control-mode manual --audio-mix-mode mix":audioArgs;
         PROCESS_INFORMATION info{};
@@ -174,7 +174,7 @@ void verify(const std::filesystem::path& exe, const std::filesystem::path& dll, 
         if (unified) {
             require(read(trace).find("\"outputOwner\":\"UnifiedPresentation\"") != std::string::npos,
                     "actual integrated entry owns Unified output, not metadata-only probe");
-            require(read(trace).find("\"layoutMode\":\"auto-fit-content\"") != std::string::npos,
+            require(read(trace).find("\"contentAdaptation\":\"auto-fit\"") != std::string::npos,
                     "actual integrated entry must apply the explicit layout category");
             waitFor([&] { return read(trace).find("\"event\":\"unified-sample\"") != std::string::npos; },
                     "integrated entry starts its actual shared runtime");
@@ -326,7 +326,7 @@ void verifyMixed(const std::filesystem::path& exe, const std::filesystem::path& 
             while (std::getline(lines, line)) {
                 if (field(line,"event") == "started") {
                     require(field(line,"hidEnabled") == "true" && field(line,"capacity") == "4" &&
-                        field(line,"presentationCapacity") == "4" && field(line,"layoutMode") == "auto-fit-content" &&
+                        field(line,"presentationCapacity") == "4" && field(line,"contentAdaptation") == "auto-fit" &&
                         field(line,"randomPasswordPerCastingSession") == "false", "actual mixed entry applies shared capacity four and no-password configuration");
                     require(field(line,"audioControlMode")=="manual"&&field(line,"audioMixMode")=="mix","actual mixed entry independently applies both audio policies");
                     port = static_cast<unsigned short>(std::stoul(field(line,"port")));

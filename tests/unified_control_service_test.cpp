@@ -21,10 +21,10 @@ Json Projection() {
     Json p={{"receiver",{{"role","receiver"},{"protocols",Json::array({"airplay","webcast"})},{"state","ready"},{"receiverPhase","rendering"}}},
         {"receivers",Json::array()},{"sessions",Json::array()},
         {"presentation",{{"started",true},{"lifecycleGeneration","1"},{"configuredCapacity",2},{"validationAvailable",false},
-            {"effectiveCapacity",0},{"appliedCapacity",2},{"layoutMode","fixed-ratio"},{"layoutSettling",false},{"slots",Json::array()}}},
-        {"audioPolicy",{{"controlMode","automatic"},{"mixMode","exclusive"},{"enabledSessions",Json::array({Ref("a")})},{"effectiveAudioSessions",Json::array({Ref("a")})}}},
+            {"effectiveCapacity",0},{"appliedCapacity",2},{"layoutMode","grid"},{"contentAdaptation","fixed"},{"layoutSettling",false},{"slots",Json::array()}}},
+        {"audioPolicy",{{"controlMode","automatic"},{"mixMode","exclusive"},{"masterMuted",false},{"enabledSessions",Json::array({Ref("a")})},{"effectiveAudioSessions",Json::array({Ref("a")})}}},
         {"window",{{"hasWindow",true},{"visible",true},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
-    p["presentation"]["meeting"]={{"enabled",true},{"mode","automatic"},{"sidebar","right"},{"audioFollow",true},{"focusOnDoubleClick",true},{"splitOnDoubleClick",false},
+    p["presentation"]["meeting"]={{"enabled",true},{"mode","automatic"},{"sidebar","right"},{"audioFollow",true},{"focusOnDoubleClick",true},{"gridOnDoubleClick",false},
         {"revision","0"},{"suspended",false},{"sidebarPage",0},{"sidebarPageCount",1},{"mainSharePermille",840},{"audioFollowActive",false}};
     for(unsigned i=0;i<2;++i) {
         const auto* id=i==0?"a":"b";const auto* protocol=i==0?"airplay":"webcast";
@@ -65,9 +65,9 @@ struct Fixture {
     explicit Fixture(std::function<void(UnifiedControlOptions&)> configure={}) {
         auto options=DefaultUnifiedControlOptions();options.store=store;options.initialStore=store->Read();
         // These race/failure fixtures intentionally model an existing two-slot
-        // automatic/fixed-ratio installation, independently of fresh defaults.
-        options.startup["capacity"]=2;options.startup["layoutMode"]="fixed-ratio";options.startup["audioControlMode"]="automatic";
-        options.defaults["capacity"]=2;options.defaults["layoutMode"]="fixed-ratio";options.defaults["audioControlMode"]="automatic";
+        // automatic/fixed installation, independently of fresh defaults.
+        options.startup["capacity"]=2;options.startup["contentAdaptation"]="fixed";options.startup["audioControlMode"]="automatic";
+        options.defaults["capacity"]=2;options.defaults["contentAdaptation"]="fixed";options.defaults["audioControlMode"]="automatic";
         options.monotonicNow=[this]{return now;};if(configure)configure(options);
         UnifiedControlOwner owner;
         owner.capture=[this]{return state;};
@@ -95,10 +95,11 @@ struct Fixture {
         owner.applySetting=[this](const std::string& field,const Json& value) {
             {std::unique_lock<std::mutex> lock(liveMutex);liveEntered=true;liveChanged.notify_all();liveChanged.wait(lock,[&]{return !blockLive;});}
             ++liveCalls;if(liveFail)return UnifiedOwnerResult{};
+            if(field=="contentAdaptation")state["presentation"]["contentAdaptation"]=value;
             if(field=="layoutMode")state["presentation"]["layoutMode"]=value;
             if(field=="audioControlMode")state["audioPolicy"]["controlMode"]=value;
             if(field=="audioMixMode")state["audioPolicy"]["mixMode"]=value;
-            const std::map<std::string,std::string> meetingFields={{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationSplitOnDoubleClick","splitOnDoubleClick"}};
+            const std::map<std::string,std::string> meetingFields={{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationGridOnDoubleClick","gridOnDoubleClick"}};
             if(const auto key=meetingFields.find(field);key!=meetingFields.end())state["presentation"]["meeting"][key->second]=value;
             return UnifiedOwnerResult{true,true,Status::success(),"INTENT_APPLIED","notApplicable"};
         };
@@ -107,9 +108,9 @@ struct Fixture {
             if(command.at("expectedMeetingRevision")!=m.at("revision"))return UnifiedOwnerResult{false,false,Status::invalid_state(),"STALE_TARGET","notApplicable"};
             const auto& slots=state["presentation"]["slots"];
             if(std::none_of(slots.begin(),slots.end(),[&](const auto& slot){return slot.value("target",Json())==command.at("target");}))return UnifiedOwnerResult{};
-            if(command.at("display")=="primary"){m["primary"]=command.at("target").at("session");m["view"]="sidebar";}
+            if(command.at("display")=="sidebar"){m["primary"]=command.at("target").at("session");m["view"]="sidebar";state["presentation"]["layoutMode"]="presentation";}
             else if(command.at("display")=="focus"){if(!m.contains("primary")||m["primary"]!=command.at("target").at("session"))return UnifiedOwnerResult{};m["view"]="focus";}
-            else {if(!m.contains("primary")||m["primary"]!=command.at("target").at("session"))return UnifiedOwnerResult{};m.erase("primary");}
+            else {if(!m.contains("primary")||m["primary"]!=command.at("target").at("session"))return UnifiedOwnerResult{};m.erase("primary");m.erase("view");state["presentation"]["layoutMode"]="grid";}
             m["revision"]=std::to_string(std::stoull(m["revision"].get<std::string>())+1);
             return UnifiedOwnerResult{true,true,Status::success(),"INTENT_APPLIED","notApplicable"};
         };
@@ -136,6 +137,8 @@ struct Fixture {
 };
 void P0() {
     Fixture f;auto caps=f.service->Call("cast.getControlCapabilities",Json::object());Require(caps.status.ok(),"C01 capabilities");
+    Require(caps.body.at("presentation").at("layoutModes")==Json::array({"grid","presentation"}),
+        "Layout contract must describe Grid/Presentation, not content adaptation");
     Require(axent::control::validate_payload("cast.getControlCapabilities",axent::control::PayloadRole::Response,caps.body),"generated capabilities shape");
     const auto initial=f.Snapshot();auto command=f.Params();command["target"]=Target("a",0);command["enabled"]=false;
     Require(f.service->Call("cast.setSessionAudioEnabled",command).status.ok(),"P0 queued");
@@ -191,7 +194,7 @@ void Settings() {
     f.liveFail=false;auto retry=f.Settings("audioMixMode","mix");Require(f.service->Call("cast.setPresentationSettings",retry).status.ok(),"explicit retry queued");
     Require(f.Wait(retry).at("state")=="applied","same desired but unapplied is retried");
     f.store->fail=true;const auto before=f.Snapshot()["presentationSettings"];
-    auto failure=f.Settings("layoutMode","auto-fit-content",true);Require(f.service->Call("cast.setPresentationSettings",failure).status.ok(),"save failure queued");
+    auto failure=f.Settings("contentAdaptation","auto-fit",true);Require(f.service->Call("cast.setPresentationSettings",failure).status.ok(),"save failure queued");
     done=f.Wait(failure);state=f.Snapshot()["presentationSettings"];
     Require(done.at("state")=="failed" && state["configured"]==before["configured"] && state["applied"]==before["applied"],"PS06 save failure preserves policy");
     auto only=f.service->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"presentationSettings"})}});
@@ -290,7 +293,7 @@ void SettingsContracts() {
     const auto defaults=f.Snapshot()["presentationSettings"];
     Require(defaults["configured"]["profileHint"]=="unified" && defaults["activeStartup"]["profileHint"]=="unified" && defaults["persistedValues"]["profileHint"]=="unified" &&
         std::find(defaults["unsavedFields"].begin(),defaults["unsavedFields"].end(),"profileHint")==defaults["unsavedFields"].end(),"PS05 no-file default is Unified; generic store fixture baseline agrees");
-    const std::vector<Json> invalid={Json::object(),Json{{"capacity",4},{"layoutMode","fixed-ratio"}},Json{{"unknown",1}},Json{{"capacity",nullptr}},Json{{"enabledProtocols",Json::array({"hid","hid"})}}};
+    const std::vector<Json> invalid={Json::object(),Json{{"capacity",4},{"contentAdaptation","fixed"}},Json{{"unknown",1}},Json{{"capacity",nullptr}},Json{{"enabledProtocols",Json::array({"hid","hid"})}}};
     for(const auto& patch:invalid) {
         auto p=f.Settings("capacity",4);p["patch"]=patch;
         Require(!f.service->Call("cast.setPresentationSettings",p).status.ok(),"PS01 malformed single-field patch refused");
@@ -398,13 +401,13 @@ void WebCastBackendContracts() {
 }
 void ConcurrentCommitBoundary() {
     Fixture f;f.blockLive=true;const auto before=f.Snapshot()["presentationSettings"];
-    const auto p=f.Settings("layoutMode","auto-fit-content");Require(f.service->Call("cast.setPresentationSettings",p).status.ok(),"concurrent live setting admission");
+    const auto p=f.Settings("contentAdaptation","auto-fit");Require(f.service->Call("cast.setPresentationSettings",p).status.ok(),"concurrent live setting admission");
     std::thread owner([&]{f.service->Poll();});
     bool entered=false;{std::unique_lock<std::mutex> lock(f.liveMutex);entered=f.liveChanged.wait_for(lock,std::chrono::seconds(2),[&]{return f.liveEntered;});}
     const auto middle=f.Snapshot()["presentationSettings"];
     {std::lock_guard<std::mutex> lock(f.liveMutex);f.blockLive=false;f.liveChanged.notify_all();}owner.join();
-    Require(entered && middle["configured"]["layoutMode"]=="auto-fit-content" && middle["applied"]["layoutMode"]=="fixed-ratio" &&
-        middle["settingsRevision"]!=before["settingsRevision"] && middle["unappliedFields"]==Json::array({"layoutMode"}),"PS10 configured commit advances barrier before unlocked owner execution");
+    Require(entered && middle["configured"]["contentAdaptation"]=="auto-fit" && middle["applied"]["contentAdaptation"]=="fixed" &&
+        middle["settingsRevision"]!=before["settingsRevision"] && middle["unappliedFields"]==Json::array({"contentAdaptation"}),"PS10 configured commit advances barrier before unlocked owner execution");
     Require(f.Wait(p).at("state")=="applied" && f.Snapshot()["presentationSettings"]["unappliedFields"].empty(),"PS11 later applied policy commit is coherent");
     std::cout<<"PS10 concurrent host commit boundary passed\n";
 }
@@ -417,13 +420,17 @@ void FailureObservations() {
     stop=owner.Params();stop["target"]=Target("a",0);Require(owner.service->Call("cast.stopPresentation",stop).status.ok(),"C08 partial execution admitted");failed=owner.Wait(stop);
     Require(failed["state"]=="failed" && failed.contains("appliedRevision") && failed["ownerCleanup"]=="failed" && owner.Snapshot()["sessions"].size()==2,"C08 truthful partial commit, no fictitious rollback or other-session stop");
     owner.service->Poll();Require(owner.service->Call("cast.getControlOperation",Fixture::KnownQuery(stop)).body==failed,"partial terminal immutable after later observations");
-    Fixture live;live.liveFail=true;auto p=live.Settings("layoutMode","auto-fit-content");live.service->Call("cast.setPresentationSettings",p);Require(live.Wait(p)["state"]=="failed","live apply failure fixture");
-    const auto calls=live.liveCalls;p=live.Settings("layoutMode","fixed-ratio");live.service->Call("cast.setPresentationSettings",p);Require(live.Wait(p)["state"]=="applied","return desired to confirmed policy");
+    Fixture live;live.liveFail=true;auto p=live.Settings("contentAdaptation","auto-fit");live.service->Call("cast.setPresentationSettings",p);Require(live.Wait(p)["state"]=="failed","live apply failure fixture");
+    const auto calls=live.liveCalls;p=live.Settings("contentAdaptation","fixed");live.service->Call("cast.setPresentationSettings",p);Require(live.Wait(p)["state"]=="applied","return desired to confirmed policy");
     const auto state=live.Snapshot()["presentationSettings"];
     Require(live.liveCalls==calls && state["applicationIssues"].empty() && state["unappliedFields"].empty(),"PS03 returning to confirmed policy clears resolved failure without an inverse setter");
 }
 void MeetingContracts(){
-    Fixture f;auto p=f.Params();p["target"]=Target("b",1);p["display"]="primary";p["expectedMeetingRevision"]="0";
+    Fixture empty;empty.state["sessions"]=Json::array();empty.state["presentation"]["slots"]=Json::array();empty.state["audioPolicy"]["enabledSessions"]=Json::array();empty.state["audioPolicy"]["effectiveAudioSessions"]=Json::array();empty.service->Poll();
+    const auto noSource=empty.Settings("layoutMode","presentation");const auto before=empty.Snapshot();
+    Require(empty.service->Call("cast.setPresentationSettings",noSource).status==Status::invalid_state()&&empty.Snapshot()["presentationSettings"]==before["presentationSettings"],"empty receiver stays Grid without adopting a future Presentation entry");
+    Require(!empty.service->Call("cast.getStatus",{{"include",Json::array({"airplay"})}}).status.ok(),"new authentication section requires explicit control version and capability");
+    Fixture f;auto p=f.Params();p["target"]=Target("b",1);p["display"]="sidebar";p["expectedMeetingRevision"]="0";
     Require(f.service->Call("cast.setPresentationFocus",p).status.ok(),"meeting focus queued with exact target");
     const auto done=f.Wait(p);Require(done["state"]=="applied"&&f.Snapshot()["presentation"]["meeting"]["primary"]==Ref("b"),"meeting focus committed");
     const auto calls=f.mutations;Require(f.service->Call("cast.setPresentationFocus",p).body==done&&f.mutations==calls,"dedup precedes meeting revision comparison");
@@ -438,9 +445,9 @@ void MeetingContracts(){
     f.store->fail=true;preference=f.Settings("presentationFocusOnDoubleClick",true,true);f.service->Call("cast.setPresentationSettings",preference);
     Require(f.Wait(preference)["state"]=="failed"&&f.Snapshot()["presentationSettings"]["configured"]["presentationFocusOnDoubleClick"]==false&&f.Snapshot()["presentationSettings"]["applied"]["presentationFocusOnDoubleClick"]==false,"failed Focus preference save preserves configured and applied off");
     f.store->fail=false;
-    Require(f.Snapshot()["presentationSettings"]["configured"]["presentationSplitOnDoubleClick"]==false,"Split inclusion defaults off independently from Focus");
-    auto splitPreference=f.Settings("presentationSplitOnDoubleClick",true,true);f.service->Call("cast.setPresentationSettings",splitPreference);
-    Require(f.Wait(splitPreference)["state"]=="applied"&&f.store->Read().overrides["presentationSplitOnDoubleClick"]==true&&f.Snapshot()["presentationSettings"]["applied"]["presentationSplitOnDoubleClick"]==true,"Split preference saves and applies without changing Focus off");
+    Require(f.Snapshot()["presentationSettings"]["configured"]["presentationGridOnDoubleClick"]==false,"Split inclusion defaults off independently from Focus");
+    auto splitPreference=f.Settings("presentationGridOnDoubleClick",true,true);f.service->Call("cast.setPresentationSettings",splitPreference);
+    Require(f.Wait(splitPreference)["state"]=="applied"&&f.store->Read().overrides["presentationGridOnDoubleClick"]==true&&f.Snapshot()["presentationSettings"]["applied"]["presentationGridOnDoubleClick"]==true,"Split preference saves and applies without changing Focus off");
     Require(f.Snapshot()["presentationSettings"]["configured"]["presentationFocusOnDoubleClick"]==false,"Split preference cannot implicitly enable Focus");
     auto setting=f.Settings("presentationAudioFollow",false,true);f.service->Call("cast.setPresentationSettings",setting);
     Require(f.Wait(setting)["state"]=="applied"&&f.store->Read().overrides["presentationAudioFollow"]==false,"follow false saved through field transaction");

@@ -64,6 +64,7 @@ bool UnifiedHidReceiverHost::ApplyRetention(const nearcast::presentation::Retent
     if (!impl_->provider || request.action != nearcast::presentation::RetentionAction::Disconnect) return false;
     return impl_->provider->ApplyRetentionRequest(request);
 }
+bool UnifiedHidReceiverHost::QuiesceCurrent(){return !impl_->provider||impl_->provider->QuiescePresentation();}
 void UnifiedHidReceiverHost::Stop() {
     if (impl_->provider) { impl_->provider->Stop(); impl_->provider.reset(); }
     if (impl_->host.running()) impl_->host.stop();

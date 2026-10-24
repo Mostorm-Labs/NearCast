@@ -8,9 +8,9 @@ namespace nearcast::ui {
 std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame& frame,const nearcast::presentation::SessionKey& target){
     using namespace nearcast::presentation;
     if(frame.primary!=target)return PresentationControlAction::SetPrimary;
-    if(frame.meetingView==MeetingView::Focus)return frame.meeting.splitOnDoubleClick?PresentationControlAction::EndPrimary:PresentationControlAction::SetPrimary;
+    if(frame.meetingView==MeetingView::Focus)return frame.meeting.gridOnDoubleClick?PresentationControlAction::EndPrimary:PresentationControlAction::SetPrimary;
     if(frame.meeting.focusOnDoubleClick)return PresentationControlAction::SetFocusView;
-    if(frame.meeting.splitOnDoubleClick)return PresentationControlAction::EndPrimary;
+    if(frame.meeting.gridOnDoubleClick)return PresentationControlAction::EndPrimary;
     return {};
 }
 std::vector<PairingCodeEntry> AirPlayPasswordEntries(const std::vector<PairingCodeEntry>& input){
@@ -132,10 +132,10 @@ std::optional<PresentationControlCommand> ParsePresentationControl(const std::st
     if(j.value("type",nlohmann::json{})=="meeting-setting"){
         if(!j.contains("requestId")||!j["requestId"].is_string()||!j.contains("field")||!j["field"].is_string()||!j.contains("value")||!number(j,"expectedSettingsRevision",true))return {};
         const auto field=j["field"].get<std::string>();const auto& value=j["value"];
-        if(!((field=="presentationEnabled"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationSplitOnDoubleClick")&&value.is_boolean())&&
+        if(!((field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick")&&value.is_boolean())&&
            !(field=="presentationMode"&&(value=="manual"||value=="automatic"))&&
            !(field=="presentationSidebar"&&(value=="left"||value=="right"))&&
-           !(field=="layoutMode"&&(value=="fixed-ratio"||value=="auto-fit-content")))return {};
+           !(field=="contentAdaptation"&&(value=="fixed"||value=="auto-fit")))return {};
         PresentationControlCommand c;c.requestId=j["requestId"].get<std::string>();
         if(c.requestId.empty()||c.requestId.size()>64)return {};
         c.settingField=field;c.settingValue=value.dump();c.expectedSettingsRevision=j["expectedSettingsRevision"].get<std::string>();return c;

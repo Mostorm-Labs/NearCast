@@ -10,7 +10,7 @@ const id = () => `00000000-0000-4000-8000-${String(++uuid).padStart(12, "0")}`;
 const epoch = id(), nextEpoch = id();
 const caps = { runtimeInstanceId: epoch, supportedControlVersions: [1],
   methods: ["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings"],
-  audioPolicy: { supportsPerSessionEnable: true }, presentationSettings: { fields: ["layoutMode","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"], supportsPersistence: true } };
+  audioPolicy: { supportsPerSessionEnable: true }, presentationSettings: { fields: ["layoutMode","contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"], supportsPersistence: true } };
 const target = { session: { id: "source-a", generation: "18446744073709551614" }, slotId: 0,
   bindingGeneration: "9007199254740993", lifecycleGeneration: "12" };
 const snapshot = { controlSync: { controlVersion: 1, runtimeInstanceId: epoch, revision: "9007199254740993", eventSequence: "10" },
@@ -31,12 +31,12 @@ const stop = state.prepare("cast.stopPresentation", { reason: "debugger" }, choi
 assert.deepEqual(stop.target, target); assert.equal(stop.target.bindingGeneration, "9007199254740993");
 const again = state.prepare("cast.stopPresentation", {}, choice.key);
 assert.notEqual(stop.commandId, again.commandId); assert.equal(stop.clientInstanceId, again.clientInstanceId);
-for (const [field, value] of Object.entries({ layoutMode:"auto-fit-content",audioControlMode:"manual",audioMixMode:"mix",capacity:4,enabledProtocols:["airplay","webcast"],profileHint:"unified" })) {
+for (const [field, value] of Object.entries({ layoutMode:"grid",contentAdaptation:"auto-fit",audioControlMode:"manual",audioMixMode:"mix",capacity:4,enabledProtocols:["airplay","webcast"],profileHint:"unified" })) {
   const params = state.prepare("cast.setPresentationSettings", { patch:{[field]:value},persist:false });
   assert.equal(params.expectedSettingsRevision, "9007199254740993"); assert.equal(params.persist, false);
 }
 assert.throws(() => state.prepare("cast.setPresentationSettings", { patch:{capacity:4} }), /explicit persist/);
-assert.throws(() => state.prepare("cast.setPresentationSettings", { patch:{capacity:4,layoutMode:"auto-fit-content"},persist:false }), /One setting/);
+assert.throws(() => state.prepare("cast.setPresentationSettings", { patch:{capacity:4,layoutMode:"grid",contentAdaptation:"auto-fit"},persist:false }), /One setting/);
 const locked = structuredClone(snapshot);locked.presentationSettings.lockedFields=["capacity"];state.acceptSnapshot(locked);
 assert.throws(() => state.prepare("cast.setPresentationSettings", { patch:{capacity:4},persist:true }), /locked/);
 state.acceptSnapshot(snapshot);
@@ -73,18 +73,18 @@ console.log("Unified debugger: exact fences, uint64, six fields, lock/persist, d
 
 const meetingState = new UnifiedDebugState(id);
 const meetingCaps = structuredClone(caps);meetingCaps.methods.push("cast.setPresentationFocus");meetingCaps.meetingPresentation={supportsAudioFollow:true};
-meetingCaps.presentationSettings.fields.push("presentationEnabled","presentationMode","presentationSidebar","presentationAudioFollow");
+meetingCaps.presentationSettings.fields.push("presentationMode","presentationSidebar","presentationAudioFollow");
 const meetingSnapshot=structuredClone(snapshot);meetingSnapshot.presentation.meeting={revision:"9007199254740995",primary:target.session,sidebarPageCount:2};
 meetingState.acceptCapabilities(meetingCaps);meetingState.acceptSnapshot(meetingSnapshot);
 const meetingChoice=meetingState.targets()[0];
-const focus=meetingState.prepare("cast.setPresentationFocus",{display:"primary",sidebarPage:1},meetingChoice.key);
+const focus=meetingState.prepare("cast.setPresentationFocus",{display:"sidebar",sidebarPage:1},meetingChoice.key);
 assert.equal(focus.expectedMeetingRevision,"9007199254740995");assert.deepEqual(focus.target,target);
-assert.throws(()=>meetingState.prepare("cast.setPresentationFocus",{display:"split",sidebarPage:0},meetingChoice.key),/page/);
-assert.throws(()=>meetingState.prepare("cast.setPresentationFocus",{display:"primary",sidebarPage:2},meetingChoice.key),/page/);
+assert.throws(()=>meetingState.prepare("cast.setPresentationFocus",{display:"grid",sidebarPage:0},meetingChoice.key),/page/);
+assert.throws(()=>meetingState.prepare("cast.setPresentationFocus",{display:"sidebar",sidebarPage:2},meetingChoice.key),/page/);
 const follow=meetingState.prepare("cast.setPresentationSettings",{patch:{presentationAudioFollow:false},persist:true});
 assert.equal(follow.persist,true);assert.equal(follow.patch.presentationAudioFollow,false);
 const baseSplit=structuredClone(meetingSnapshot);delete baseSplit.presentation.meeting.primary;meetingState.acceptSnapshot(baseSplit);
-assert.throws(()=>meetingState.prepare("cast.setPresentationFocus",{display:"split"},meetingChoice.key),/current primary/);
+assert.throws(()=>meetingState.prepare("cast.setPresentationFocus",{display:"grid"},meetingChoice.key),/current primary/);
 console.log("Meeting debugger: advertised methods, exact revision, explicit focus/split, page bounds and saved false passed.");
 
 const backendCaps = {...caps, webcastBackend:{supportsSnapshot:true,supportsEvents:true,sequenceModel:"independent-full-state"},
@@ -125,7 +125,7 @@ focusSnapshot.presentation.meeting={primary:target.session,revision:"90071992547
 focusState.acceptCapabilities(focusCaps);assert.equal(focusState.acceptSnapshot(focusSnapshot),true);
 const focusChoice=focusState.targets()[0];
 assert.equal(focusState.prepare("cast.setPresentationFocus",{display:"focus"},focusChoice.key).expectedMeetingRevision,"9007199254740995");
-assert.equal(focusState.prepare("cast.setPresentationFocus",{display:"primary"},focusChoice.key).display,"primary");
+assert.equal(focusState.prepare("cast.setPresentationFocus",{display:"sidebar"},focusChoice.key).display,"sidebar");
 focusState.acceptCapabilities({...focusCaps,meetingPresentation:{}});focusState.acceptSnapshot(focusSnapshot);
 assert.throws(()=>focusState.prepare("cast.setPresentationFocus",{display:"focus"},focusChoice.key),/unavailable/);
 console.log("Focus/Sidebar explicit views preserve exact revision and require advertised capability");

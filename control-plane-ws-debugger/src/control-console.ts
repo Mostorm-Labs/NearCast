@@ -88,9 +88,9 @@ export class ControlConsole {
     const alert = this.root.querySelector<HTMLElement>(".console-error")!;
     alert.textContent = message; alert.hidden = false;
   }
-  acceptLegacyResponse(id:number,ok:boolean,result?:JsonObject){
+  acceptLegacyResponse(id:number,ok:boolean,result?:JsonObject,statusCode?:number){
     if(this.legacyPending!==id)return;
-    if(result?.reason==="UNKNOWN_OUTCOME"){this.requestTimedOut(id);return;}
+    if(result?.reason==="UNKNOWN_OUTCOME"||statusCode===0x0006||statusCode===0x003e){this.requestTimedOut(id);return;}
     this.legacyPending=undefined;
     if(ok&&this.state)this.state.unified.stale=true;
     this.legacyMessage=ok?`${this.legacyMethod}: request accepted${result?.publishState?` · Discovery: ${result.publishState}`:""}. Refreshing observed state; acceptance is not cleanup or publication proof.`:`${this.legacyMethod}: request failed${result?.reason?`: ${result.reason}`:""}. No retry was sent.`;

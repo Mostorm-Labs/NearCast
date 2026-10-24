@@ -447,10 +447,15 @@ void advertisedRenamePreservesMedia() {
     require(service.discoveryState().publishState=="published","both Bonjour registrations acknowledged, not merely requested");
     TimingPeer timing(34000);Client c(service.port());c.timingPort=timing.port;c.verify();c.fairplay();require(c.setup("discovery-fixture").status==200,"active transport before published rename");
     const auto session=service.snapshots().front().session;const auto renamed="NearCast renamed "+suffix;
+    c.tracks(8);c.videoConfig(96,64,34000);c.video(0x51,34000);c.audio(0x61,1,44100,34000);
+    waitFor([&]{return o.count(session.id,true)>0&&o.count(session.id,false)>0;},"encrypted audio/video ingress active before rename");
+    const auto videoBefore=o.count(session.id,true),audioBefore=o.count(session.id,false);
     require(service.requestRename(renamed),"published rename accepted");
     for(unsigned i=0;i<800&&service.discoveryState().publishState=="republishing";++i)std::this_thread::sleep_for(std::chrono::milliseconds(5));
     require(service.discoveryState().name==renamed&&service.discoveryState().publishState=="published","replacement RAOP and AirPlay services acknowledged");
     require(service.snapshots().size()==1&&service.snapshots()[0].session.id==session.id&&c.request("OPTIONS","*").status==200&&c.request("GET","/info").status==200,"discovery replacement retains the active media owner and live metadata reader");
+    c.video(0x52,34000);c.audio(0x62,2,44580,34000);
+    waitFor([&]{return o.count(session.id,true)>videoBefore&&o.count(session.id,false)>audioBefore;},"the same encrypted media binding continues after discovery replacement without reauthentication");
     service.stop();std::filesystem::remove(cfg.keyFile);std::filesystem::remove(directory);
     std::cout<<"actual Bonjour name replacement preserves active transport and metadata lifetime\n";
 }

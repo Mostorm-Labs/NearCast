@@ -304,7 +304,7 @@ void CheckLegacyPendingBoundary() {
         if(!responded)std::this_thread::sleep_for(5ms); // Deliberately do not pump the host owner.
     }
     require(responded,"bounded legacy request returns while its owner is unavailable");const auto timedOut=rpc.Take(8,timeoutId).at("d");
-    require(!timedOut.at("status").at("ok").get<bool>()&&timedOut.at("result").at("reason")=="UNKNOWN_OUTCOME"&&!host.Runtime()->Snapshot().masterMuted,"timed-out queued command is never executed or replayed by later owner polls");
+    require(timedOut.at("status").at("code")==axent::control::ControlStatus::timeout().code&&!host.Runtime()->Snapshot().masterMuted,"canonical wire timeout carries no success body; queued command is never executed or replayed by later owner polls");
     require(rpc.Success("cast.setMuted",{{"muted",true}})["muted"]==true,"mute is available before media arrives");
     require(rpc.Success("cast.stopSession",Json::object())["accepted"]==true,"targetless old stop accepts all existing connections");
     for(unsigned i=0;i<20;++i){host.Poll();std::this_thread::sleep_for(5ms);}
@@ -518,6 +518,15 @@ void Run() {
 }
 int main(int argc,char** argv){try{
     std::cout.setf(std::ios::unitbuf);
+    WSADATA networkData{};require(WSAStartup(MAKEWORD(2,2),&networkData)==0,"fixture owns a Winsock lifetime independently of receiver start/stop");
+    struct NetworkOwner {~NetworkOwner(){WSACleanup();}} networkOwner;
+    // Never share WebView browser/cache state with a live receiver or another
+    // test process. Preserve an explicit fixture root supplied by the driver.
+    std::wstring webviewProfile(32768,L'\0');const auto profileLength=GetEnvironmentVariableW(L"NEARCAST_WEBVIEW_PROFILE_ROOT",webviewProfile.data(),static_cast<DWORD>(webviewProfile.size()));
+    if(profileLength&&profileLength<webviewProfile.size())webviewProfile.resize(profileLength);
+    else webviewProfile=(std::filesystem::temp_directory_path()/("nearcast-control-webview-"+control::NewControlUuid())).wstring();
+    std::filesystem::create_directories(webviewProfile);
+    require(SetEnvironmentVariableW(L"NEARCAST_WEBVIEW_PROFILE_ROOT",webviewProfile.c_str())&&SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER",webviewProfile.c_str()),"process-isolated WebView fixture profile");
     const std::string mode=argc>1?argv[1]:"";
     if(mode=="--console-fixture"){
         require(argc==5,"console fixture requires isolated settings, port and runtime root");

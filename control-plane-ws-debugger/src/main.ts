@@ -1077,7 +1077,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
   pendingRequests.delete(data.id); clearTimeout(request.timeout);
   if (snapshotRequestId === data.id) snapshotRequestId = undefined;
   const result = objectField(data, "result"), responseStatus = objectField(data, "status");
-  operatorConsole.acceptLegacyResponse(data.id,responseStatus?.ok===true,result);
+  operatorConsole.acceptLegacyResponse(data.id,responseStatus?.ok===true,result,Number(responseStatus?.code));
   if (responseStatus?.ok !== true || !result) {
     if (request.method.startsWith("cast.set") || request.method === "cast.stopPresentation")
       operatorConsole.showError(`${request.method} returned an error (status ${String(responseStatus?.code ?? "unknown")}). ${["cast.setPresentationSettings","cast.setPresentationFocus","cast.setSessionAudioEnabled","cast.stopPresentation"].includes(request.method)?"Query the original operation if previously accepted.":"Refresh observed state before another action."} No automatic retry.`);

@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory=$true)][string]$Executable,[Parameter(Mandatory=$true)][string]$EvidenceDirectory,
+param([Parameter(Mandatory=$true)][string]$Executable,[Parameter(Mandatory=$true)][string]$EvidenceDirectory,
   [switch]$LegacyPresentationAliases,[switch]$ExplicitStartupOverrides,[switch]$UsePackagedRunner)
 $ErrorActionPreference='Stop'
 $Executable=[System.IO.Path]::GetFullPath($Executable).Replace([char]'/',[char]'\')
@@ -33,6 +33,7 @@ if($ExplicitStartupOverrides){
 $start.Environment['GST_REGISTRY_1_0']=Join-Path $directory 'registry.bin'
 $start.Environment['GST_REGISTRY']=Join-Path $directory 'registry.bin'
 $start.Environment['WEBVIEW2_USER_DATA_FOLDER']=Join-Path $directory 'webview'
+$start.Environment['NEARCAST_WEBVIEW_PROFILE_ROOT']=Join-Path $directory 'webview'
 if($UsePackagedRunner){
   $argumentsFile=Join-Path $directory 'launcher-input.txt';[IO.File]::WriteAllLines($argumentsFile,@($start.ArgumentList),[Text.UTF8Encoding]::new($false))
   $resultFile=Join-Path $directory 'launcher-result.json'
@@ -82,7 +83,7 @@ try {
   Send-Json @{sid='';op=2;d=@{randomSeed=927381;eventMasks='cast.*'}};$identified=Receive-Json;$script:sid=$identified.sid
   $caps=Call 'cast.getControlCapabilities' @{};if($caps.presentationSettings.fields.Count -ne 12){throw 'Incomplete formal App P1 capability'}
   $initial=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
-  $expected=if($ExplicitStartupOverrides){@{capacity=2;layoutMode='fixed';audioControlMode='automatic';audioMixMode='mix'}}else{@{capacity=1;layoutMode='auto-fit';audioControlMode='manual';audioMixMode='exclusive'}}
+  $expected=if($ExplicitStartupOverrides){@{capacity=2;layoutMode='grid';contentAdaptation='fixed';audioControlMode='automatic';audioMixMode='mix'}}else{@{capacity=1;layoutMode='grid';contentAdaptation='auto-fit';audioControlMode='manual';audioMixMode='exclusive'}}
   foreach($field in $expected.Keys){if($initial.presentationSettings.configured[$field] -ne $expected[$field] -or $initial.presentationSettings.applied[$field] -ne $expected[$field]){throw "Unified startup setting mismatch: $field"}}
   if($initial.presentationSettings.activeStartup.enabledProtocols.Count -ne 0 -or $initial.sessions.Count -ne 0){throw 'Isolated startup unexpectedly enabled a receiver'}
   if(!$caps.webcastBackend.supportsSnapshot -or !$caps.webcastBackend.supportsEvents){throw 'Missing WebCast backend discovery'}

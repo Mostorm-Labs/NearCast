@@ -160,9 +160,9 @@ export class ControlConsole {
     this.root.querySelector(".console-health")!.textContent = !connected ? "Connect to a receiver to read its capabilities and settings." : !fresh ? "Synchronizing state. Controls are unavailable until the complete snapshot is fresh." :
       receivers.map(r => `${r?.protocol}: ${r?.state}`).join("  ·  ") + `  ·  WebCast: ${!backend.supported ? "backend details unavailable" : backend.stale ? "syncing" : displayValue(object(backend.snapshot?.state)?.selectedBackend)}`;
     const presentation=object(snapshot?.presentation),audio=object(snapshot?.audioPolicy),air=object(snapshot?.airplay);
-    const count=Array.isArray(snapshot?.sessions)?snapshot.sessions.length:0;
+    const choices = unified.targets();
     this.root.querySelector(".receiver-overview")!.innerHTML=[
-      ["Sources",`${count} / ${displayValue(presentation?.appliedCapacity)}`],
+      ["Sources",`${choices.length} / ${displayValue(presentation?.appliedCapacity)}`],
       ["Layout",displayValue(presentation?.layoutMode)],
       ["Content adaptation",displayValue(presentation?.contentAdaptation)],
       ["Audio",audio?.masterMuted===true?"Master muted":`${displayValue(audio?.mixMode)} · ${displayValue(audio?.controlMode)}`]
@@ -216,7 +216,7 @@ export class ControlConsole {
       : "This receiver does not save settings. Changes last for this run. Configure startup values in Launcher; startup-only requests are not saved for the next launch.";
     this.root.querySelector(".storage-status")!.textContent = `Storage: ${object(caps?.presentationSettings)?.supportsPersistence === true ? displayValue(settings?.storageState) : "Launcher managed (runtime only)"}  ·  Revision: ${displayValue(settings?.storeRevision)}${Array.isArray(settings?.applicationIssues) && settings.applicationIssues.length ? `  ·  Issues: ${displayValue(settings.applicationIssues)}` : ""}`;
     const meeting = object(object(snapshot?.presentation)?.meeting);
-    const choices = unified.targets(), primary = object(meeting?.primary);
+    const primary = object(meeting?.primary);
     const main = choices.find(choice => { const session = object(choice.target.session); return primary && session?.id === primary.id && session?.generation === primary.generation; });
     const view = meeting?.view ?? "grid";
     this.root.querySelector(".presentation-state")!.textContent = !fresh ? "Synchronizing Presentation state…" : !object(caps?.meetingPresentation) ? "Presentation control is unavailable on this receiver." :

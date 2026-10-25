@@ -19,6 +19,14 @@ try {
   const values={layoutMode:'grid',contentAdaptation:'auto-fit',audioControlMode:'manual',audioMixMode:'exclusive',capacity:2,enabledProtocols:['hid','airplay','webcast'],profileHint:'unified',presentationMode:'manual',presentationSidebar:'right',presentationAudioFollow:true,presentationFocusOnDoubleClick:true,presentationGridOnDoubleClick:false};
   const caps={runtimeInstanceId:epoch,supportedControlVersions:[1],methods:['cast.setPresentationSettings','cast.stopPresentation','cast.setSessionAudioEnabled','cast.setPresentationFocus','cast.getControlOperation','cast.setMuted','cast.stopSession','cast.setWindowState','cast.setAirPlayName'],events:["cast.presentationChanged","cast.presentationSettingsChanged","cast.audioPolicyChanged","cast.controlOperationChanged"],audioPolicy:{supportsPerSessionEnable:true,supportsMasterMute:true},presentationSettings:{fields:Object.keys(values),supportsPersistence:true},meetingPresentation:{supportsFocusView:true},airplayControl:{supportsLiveRename:true}};
   const snapshot={controlSync:{controlVersion:1,runtimeInstanceId:epoch,revision:'9007199254740993',eventSequence:'10'},receivers:[{receiverId:'airplay',protocol:'airplay',state:'ready'}],sessions:[{receiverId:'airplay',protocol:'airplay',session:target.session}],presentation:{layoutMode:'grid',contentAdaptation:'auto-fit',lifecycleGeneration:'12',slots:[{occupied:true,slotId:0,bindingGeneration:target.bindingGeneration,target}],meeting:{revision:'23',mode:'manual',sidebar:'right',audioFollow:true,focusOnDoubleClick:true,gridOnDoubleClick:false,sidebarPage:0,sidebarPageCount:2}},airplay:{enabled:true,displayName:'NearCast browser fixture',publishState:'published',randomPasswordEnabled:true,attempts:[{attemptId:'18446744073709551614',state:'waitingForPassword'}]},audioPolicy:{masterMuted:false,enabledSessions:[],effectiveAudioSessions:[]},window:{},presentationSettings:{settingsRevision:'9007199254740993',settingsEventSequence:'20',lockedFields:[],configured:{...values},applied:{...values},activeStartup:{...values},persistedValues:{...values},pendingRestart:[],unsavedFields:[],unappliedFields:[],storageState:'ready',storeRevision:'5',appliedControlRevision:'9007199254740993'}};
+  // A connected HID device and an ended connection are session records, not
+  // additional sharing sources. Only the occupied presentation slot is active.
+  snapshot.sessions.push(
+    {receiverId:'hid',protocol:'hid',session:{id:'idle-device',generation:'1'},presentationEligibility:'notEligible'},
+    {receiverId:'webcast',protocol:'webcast',session:{id:'ended-peer',generation:'1'},presentationEligibility:'notPresented'}
+  );
+  snapshot.presentation.appliedCapacity=2;
+  snapshot.presentation.slots.push({occupied:false,slotId:1,bindingGeneration:'0'});
   const writes=[];let operation;let hold=false;let peer;let timeoutNext=false;
   await page.routeWebSocket('ws://127.0.0.1:18720/', socket=>{
     peer=socket;
@@ -66,6 +74,8 @@ try {
   await page.locator('#connectButton').click();
   await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===12);
   assert.equal(await page.locator('.source-card').count(),1);
+  assert.equal(await page.locator('.receiver-overview > div').first().locator('strong').innerText(),'1 / 2','summary counts occupied sharing slots, not idle devices or session history');
+  assert.equal(await page.locator('.source-count').innerText(),'1','summary and source cards use the same sharing-source population');
   assert.equal(writes.length,0);
   await page.locator('[data-group="Next startup"]').click();
   await page.locator('[data-field="capacity"] select').selectOption('4');

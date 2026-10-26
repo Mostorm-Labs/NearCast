@@ -35,15 +35,6 @@ fn fit_to_work_area(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 
 pub fn run() {
     tauri::Builder::default()
-        .on_window_event(|window, event| {
-            if window.label() == "main"
-                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
-            {
-                // A debugger has no background receiver role. Native Close
-                // ends this tool, including when WebView owns hidden helpers.
-                window.app_handle().exit(0);
-            }
-        })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(error) = fit_to_work_area(&window) {

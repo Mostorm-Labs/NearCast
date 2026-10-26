@@ -17,7 +17,8 @@
     "tauri:build": "tauri build",
     "test:browser": "node scripts/check-control-console-browser.mjs",
     "test:native": "node scripts/check-control-console-native.mjs",
-    "test:workspaces": "node scripts/check-debugger-workspaces.mjs"
+    "test:workspaces": "node scripts/check-debugger-workspaces.mjs",
+    "test:desktop": "pwsh -NoProfile -File scripts/check-native-window.ps1"
   },
   "dependencies": {
     "@tauri-apps/api": "2.11.1",

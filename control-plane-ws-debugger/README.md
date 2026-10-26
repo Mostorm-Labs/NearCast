@@ -93,6 +93,17 @@ npm run test:workspaces
 npm run tauri:build
 ```
 
+After building on Windows, check the actual isolated desktop WebView, work-area
+sizing and native minimize/maximize/restore/close (no desktop capture):
+
+```powershell
+pwsh -NoProfile -File scripts/check-native-window.ps1 -Executable C:\path\to\nearcast-control-plane-ws-debugger.exe -EvidenceDirectory C:\temp\debugger-evidence
+```
+
+The driver creates its own debugger process, private WebView profile and temporary
+loopback diagnostic port. It never connects to a receiver. It closes only that
+owned test process and fails the test if native Close does not exit normally.
+
 The workspace browser tests use a synthetic AXTP peer and render their own app,
 not a desktop screenshot. Native host integration is separately invoked with
 `NEARCAST_ISOLATED_EXE` and `NEARCAST_SYNTHETIC_HOST_FIXTURE` pointing at independent

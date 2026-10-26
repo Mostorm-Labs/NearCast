@@ -693,10 +693,10 @@ struct ControlPlane::Impl {
         const std::string timestamp = JsonString(status, "sampledAt", NowIsoUtc());
         const bool suppressStatusPinEvent = suppressNextStatusPinEvent.exchange(false);
         const bool sentPinRequired = isPinRequired && (!wasPinRequired || pinChanged);
-        if (sentPinRequired && !suppressStatusPinEvent) {
+        if (sentPinRequired && !suppressStatusPinEvent && !services.ownsPinCodeEvents) {
             SendEvent(kCastPinCodeRequired, PinCodeRequiredEventData(sensitiveStatus, currentPin, timestamp));
         }
-        if (pinChanged && !sentPinRequired && !suppressStatusPinEvent) {
+        if (pinChanged && !sentPinRequired && !suppressStatusPinEvent && !services.ownsPinCodeEvents) {
             SendEvent(kCastPinCodeChanged, PinCodeChangedEventData(previousPin, currentPin, timestamp));
         }
         if ((!activeProtocolChanged || JsonBool(previousAudio, "muted", false) != JsonBool(currentAudio, "muted", false)) &&

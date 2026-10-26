@@ -43,7 +43,7 @@ struct Rpc {
         const auto id=++next;socket.sendText(Json{{"sid",sid},{"op",7},{"d",{{"id",id},{"method",method},{"params",params}}}}.dump());return Take(8,id).at("d");
     }
     Json Success(const char* method,const Json& params) {
-        const auto response=Call(method,params);require(response.at("status").at("ok"),"actual AXTP method success");return response.at("result");
+        const auto response=Call(method,params);if(!response.at("status").at("ok"))throw std::runtime_error(std::string("actual AXTP method failed: ")+method+" status="+response.at("status").dump());return response.at("result");
     }
     Json Snapshot(){return Success("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"unifiedControl","presentationSettings"})}});}
     Json Params(){return {{"controlVersion",1},{"runtimeInstanceId",host.Control()->RuntimeInstanceId()},{"clientInstanceId",client},{"commandId",control::NewControlUuid()}};}
@@ -190,6 +190,7 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
     options.airplay.passwordAttemptTimeoutSeconds=5;options.diagnostics=&observer;
     std::string error;require(host.Start(std::move(options),error),"isolated real AirPlay password/UI host starts");
     std::cout<<"password fixture: host ready\n";
+    Rpc rpc(host);
     const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
     const DWORD thread=GetWindowThreadProcessId(parent,nullptr);
     const auto promptVisible=[&]{
@@ -221,8 +222,10 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
         if(mode=="hidden")require(!host.Controls()->WindowState().visible,"authentication cannot open a hidden presentation");
         if(mode=="minimized")require(host.Controls()->WindowState().minimized,"authentication cannot undo minimization");
         const auto password=observer.Capture();require(password.challengeId!=0,"private protocol owner delivered a current challenge");
+        require(rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}})["pinCode"]==password.code.data(),"wire query matches the actual usable RTSP password");
         const auto authenticated=sender.setup("popup-fixture",airplay_test::Client::digest(airplay_test::Client::nonce(challenge),password.code.data()));
         require(authenticated.status==200,"the displayed private challenge remains valid in the real protocol owner");
+        require(!rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}})["hasPinCode"],"authentication consumes the queried credential");
         std::cout<<"password fixture: authenticated\n";
         wait([&]{return !promptVisible();},"successful real authentication withdraws the popup");
         std::cout<<"password fixture: prompt consumed\n";
@@ -237,6 +240,7 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
     expired.verify(false,"popup-expiry-fixture");expired.fairplay();require(expired.setup("popup-expiry-fixture").status==401,"real expiring auth request");
     wait(promptVisible,"expiry fixture prompt appears");
     wait([&]{return !promptVisible()&&!observer.Capture().challengeId;},"protocol expiry clears the actual popup without a media admission");
+    require(!rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}})["hasPinCode"],"expired RTSP password is unavailable to the control query");
     std::cout<<"password fixture: expiry retired\n";
     host.Stop();require(!promptVisible(),"native protocol/UI shutdown removes all owned prompts");
     std::cout<<"Real RTSP password challenge, hidden/visible/maximized/fullscreen/minimized popup, Digest consumption and expiry passed (credentials not logged)\n";
@@ -291,6 +295,7 @@ void CheckLegacyPendingBoundary() {
     airplay_test::Client apple(host.AirPlayService()->port());require(apple.request("POST","/pair-pin-start").status==200,"pending AirPlay PIN without a media session");
     for(unsigned i=0;i<5;++i)host.Poll();
     auto before=rpc.Snapshot();require(!before["airplay"]["attempts"].empty()&&before["sessions"].empty()&&host.WebCast()->Snapshot().nativePeers==1,"auth and data-only peers are independently visible without fabricated media");
+    require(axent::control::validate_payload("cast.getPinCodeConfig",axent::control::PayloadRole::Request,Json::object()),"legacy empty PIN query validates");
     require(rpc.Success("cast.getPinCodeConfig",Json::object())["hasPinCode"]==true,"old PIN metadata remains available without exposing digits");
     require(rpc.Success("cast.getSession",Json::object())["receiverPhase"]=="authenticating","old session query projects pending authentication");
     require(rpc.Success("cast.setAirPlayName",{{"displayName","NearCast compatibility fixture"}}).contains("publishState"),"old live-name call has truthful publication status");
@@ -316,9 +321,11 @@ void CheckLegacyPendingBoundary() {
     require(newEvent,"actual subscribed AXTP delivers AirPlay atomic events");
     airplay_test::Client later(host.AirPlayService()->port());require(later.request("POST","/pair-pin-start").status==200,"stop-all does not block later authentication");host.Stop();
 }
+#include "current_code_control_fixture.h"
 void Run() {
     CheckLegacyPendingBoundary();
     const auto data=std::filesystem::temp_directory_path()/("nearcast-control-host-"+control::NewControlUuid());
+    CheckCurrentCodes(data);
     std::filesystem::create_directories(data);const auto registry=(data/"registry.bin").wstring();
     require(SetEnvironmentVariableW(L"GST_REGISTRY_1_0",registry.c_str()) && SetEnvironmentVariableW(L"GST_REGISTRY",registry.c_str()),"isolated GStreamer registry");
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;

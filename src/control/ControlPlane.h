@@ -185,6 +185,8 @@ struct ControlPlaneServices {
     std::function<ControlPlaneResult(const nlohmann::json& params)> selectDevice;
     std::function<ControlPlaneResult(const std::string& method,const nlohmann::json& params)> unifiedControl;
     std::function<ControlPlaneResult(const nlohmann::json& params)> getLocalDeviceInfo;
+    // Unified publishes independently scoped credential events on its owner lane.
+    bool ownsPinCodeEvents = false;
 };
 
 struct ControlPlaneMethodBinding {

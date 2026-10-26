@@ -1,6 +1,7 @@
 import "./styles.css";
 import "./workspace.css";
 import { ControlConsole } from "./control-console";
+import { CastCodes, redactCredentials } from "./cast-codes";
 import { rememberedEndpoint } from "./control-console-model";
 import { workspaceMarkup, selectTab } from "./workspace-shell";
 import { UnifiedDebugState, WebCastBackendDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
@@ -116,6 +117,7 @@ const DEFAULT_EVENT_MASKS = "cast.*";
 const MAX_LOGS = 600;
 const unified = new UnifiedDebugState();
 const webcastBackend = new WebCastBackendDebugState();
+const castCodes = new CastCodes();
 let backendAttempts = 0;
 
 export const requestTemplates: RequestTemplate[] = [
@@ -284,10 +286,12 @@ export const requestTemplates: RequestTemplate[] = [
     method: "cast.getPinCodeConfig",
     title: "PIN config",
     group: "PIN",
-    description: "Read PIN policy; include sensitive fields when allowed.",
+    description: "Read current AirPlay challenges; optionally select an exact attemptId.",
     icon: "shield",
-    params: { includeSensitive: true }
+    params: { protocol: "airplay", includeSecret: true }
   },
+  { method: "cast.getPinCodeConfig", title: "WebCast code", group: "PIN", icon: "shield",
+    description: "Read the current usable code of the selected cloud/local backend.", params: { protocol:"webcast", includeSecret:true } },
   {
     method: "cast.setPinCodeConfig",
     title: "Enable PIN",
@@ -737,6 +741,7 @@ function handleIncoming(data: unknown): void {
     renderMetrics();
     refreshRequestPreview();
     requestCapabilities();
+    castCodes.query(sendRequest);
     return;
   }
 
@@ -753,6 +758,7 @@ function handleIncoming(data: unknown): void {
     renderMetrics();
     try {
       const eventData = objectField(envelope.d, "data");
+      if(eventData){const protocol=castCodes.changed(eventName,eventData);if(protocol)castCodes.query(sendRequest,protocol);}
       if (eventData && eventName === "cast.webcastBackendChanged") {
         try { if (webcastBackend.observeEvent(eventName, eventData)) requestBackendSnapshot(); }
         catch (error) { addErrorLog("Invalid WebCast backend event", error); requestCapabilities(); }
@@ -862,6 +868,7 @@ function sendRequest(method: string, params: JsonObject): number | undefined {
   catch (error) { addErrorLog("Invalid command identity; use Raw JSON for invalid-input probes", error); return; }
   const timeout = setTimeout(() => {
     operatorConsole.requestTimedOut(id);
+    castCodes.accept(id,false);
     pendingRequests.delete(id);
     if (snapshotRequestId === id) snapshotRequestId = undefined;
     if (method === "cast.getWebCastBackendState") webcastBackend.stale = true;
@@ -893,6 +900,7 @@ function sendRequest(method: string, params: JsonObject): number | undefined {
 }
 
 function resetUnifiedConnection(): void {
+  castCodes.reset();
   for (const request of pendingRequests.values()) clearTimeout(request.timeout);
   pendingRequests.clear(); snapshotRequestId = undefined; syncAttempts = 0;
   webcastBackend.beginConnection(); backendAttempts = 0;
@@ -934,6 +942,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
   pendingRequests.delete(data.id); clearTimeout(request.timeout);
   if (snapshotRequestId === data.id) snapshotRequestId = undefined;
   const result = objectField(data, "result"), responseStatus = objectField(data, "status");
+  castCodes.accept(data.id,responseStatus?.ok===true,result);
   if (data.id === lastManualRequestId) editorFeedback(`${request.method} · response ${data.id}: ${responseStatus?.ok === true ? "OK" : `error ${String(responseStatus?.code ?? "unknown")}`}. ${result?.state === "queued" ? "Accepted; query the original operation for completion." : "Inspect the full response in Traffic."}`, responseStatus?.ok !== true);
   operatorConsole.acceptLegacyResponse(data.id,responseStatus?.ok===true,result,Number(responseStatus?.code));
   if (responseStatus?.ok !== true || !result) {
@@ -976,7 +985,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
 }
 
 function renderUnified(): void {
-  operatorConsole.update({ unified, backend: webcastBackend, connected: isIdentified(), syncMessage:unifiedMessage, endpoint:endpointInput.value, send: sendRequest,
+  operatorConsole.update({ unified, backend: webcastBackend, codes:castCodes, refreshCodes:()=>{castCodes.query(sendRequest);renderUnified();}, connected: isIdentified(), syncMessage:unifiedMessage, endpoint:endpointInput.value, send: sendRequest,
     refresh: () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); }, error: (message, error) => { operatorConsole.showError(message); addErrorLog(message, error); } });
   const selected = targetSelect.value;
   const targets = unified.targets();
@@ -1169,6 +1178,9 @@ function addErrorLog(title: string, error: unknown): void {
 }
 
 function addLog(entry: Omit<LogEntry, "id" | "at">): void {
+  const safe=redactCredentials(entry.payload);
+  const changed=JSON.stringify(safe)!==JSON.stringify(entry.payload);
+  entry={...entry,payload:safe,...(changed&&entry.wireText?{wireText:JSON.stringify(safe)}:{})};
   const fullEntry: LogEntry = {
     id: ++logId,
     at: new Date(),

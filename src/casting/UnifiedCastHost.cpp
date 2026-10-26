@@ -28,6 +28,12 @@ public:
     std::mutex mutex;
     std::array<airplay::ProtocolPasswordChallenge,52> challenges{};
     std::deque<Json> authenticationEvents;
+    struct CodeEvent { airplay::ProtocolPasswordChallenge challenge; bool available; };
+    std::deque<CodeEvent> codeEvents;
+    void queueCode(const airplay::ProtocolPasswordChallenge& value,bool available)noexcept {
+        try{if(codeEvents.size()==256){codeEvents.pop_front();++droppedAuthenticationEvents;}codeEvents.push_back({value,available});}
+        catch(...){++droppedAuthenticationEvents;}
+    }
     std::uint64_t droppedAuthenticationEvents=0;
     bool admit(const airplay::ProtocolSession& session)noexcept override{return !diagnostics || diagnostics->admit(session);}
     void closed(const airplay::ProtocolSession& session)noexcept override{if(diagnostics)diagnostics->closed(session);}
@@ -39,11 +45,15 @@ public:
             auto slot=std::find_if(challenges.begin(),challenges.end(),[&](const auto& entry){return entry.challengeId&&entry.candidateId==value.candidateId;});
             if(slot==challenges.end())slot=std::find_if(challenges.begin(),challenges.end(),[](const auto& entry){return !entry.challengeId;});
             if(slot!=challenges.end())*slot=value;
+            queueCode(value,true);
         }
         if(diagnostics)diagnostics->passwordRequired(value);
     }
     void passwordDismissed(std::uint64_t candidate,std::uint64_t challenge)noexcept override {
-        {std::lock_guard<std::mutex> lock(mutex);for(auto& slot:challenges)if(slot.candidateId==candidate && slot.challengeId==challenge)slot={};}
+        {std::lock_guard<std::mutex> lock(mutex);for(auto& slot:challenges)if(slot.candidateId==candidate && slot.challengeId==challenge){
+            auto retired=slot;retired.code.fill(0);
+            queueCode(retired,false);slot={};
+        }}
         if(diagnostics)diagnostics->passwordDismissed(candidate,challenge);
     }
     void authenticationChanged(const airplay::ProtocolAuthenticationEvent& e)noexcept override {
@@ -89,6 +99,56 @@ struct UnifiedCastHost::Impl {
     bool requestsClosed=false;
     std::map<std::string,Json> authentication;
     std::string legacySignature;
+    Json previousWebCode;
+
+    static Json Challenge(const airplay::ProtocolPasswordChallenge& value,bool secret) {
+        Json result={{"attemptId",std::to_string(value.candidateId)},{"challengeId",std::to_string(value.challengeId)},
+            {"displayRequestId",std::to_string(value.displayRequestId)}};
+        if(secret&&value.code[0])result["pinCode"]=value.code.data();return result;
+    }
+    Json AirPlayCode(const Json& challenges,bool secret) const {
+        const bool available=!challenges.empty();
+        Json result={{"enabled",Enabled("airplay")&&options.airplay.randomPassword},{"hasPinCode",available},
+            {"protocol","airplay"},{"generatedBy","uxplay"},{"pinDisplay","both"},{"visibility","both"},
+            {"redactionRequired",true},{"redacted",available&&!secret},{"challenges",challenges}};
+        if(secret&&challenges.size()==1&&challenges[0].contains("pinCode"))result["pinCode"]=challenges[0].at("pinCode");
+        return result;
+    }
+    Json CodeState(const std::string& protocol,bool secret,const std::string& attempt={}) {
+        if(protocol=="airplay"){
+            Json challenges=Json::array();
+            {std::lock_guard<std::mutex> lock(observer.mutex);for(const auto& c:observer.challenges)
+                if(c.challengeId&&(attempt.empty()||attempt==std::to_string(c.candidateId)))challenges.push_back(Challenge(c,secret));}
+            return AirPlayCode(challenges,secret);
+        }
+        const auto selected=web?web->BackendObservation().selected:webcast::WebCastBackendKind::None;
+        const std::string backend=selected==webcast::WebCastBackendKind::Cloud?"cloud":selected==webcast::WebCastBackendKind::Local?"local":"none";
+        const auto code=web&&backend!="none"?web->PrivatePairCode():std::string{};
+        Json result={{"enabled",Enabled("webcast")},{"hasPinCode",!code.empty()},{"protocol","webcast"},{"backend",backend},
+            {"generatedBy",backend=="local"?"nearcast":"external"},{"pinDisplay","both"},{"visibility","both"},
+            {"redactionRequired",true},{"redacted",!code.empty()&&!secret}};
+        if(secret&&!code.empty())result["pinCode"]=code;return result;
+    }
+    void PublishCodeChanges(){
+        std::deque<LocalObserver::CodeEvent> events;
+        {std::lock_guard<std::mutex> lock(observer.mutex);events.swap(observer.codeEvents);}
+        for(const auto& e:events){
+            // Dedicated credential stream: retain exact occurrence identity even
+            // if creation and consumption both happened between host polls.
+            auto entry=Challenge(e.challenge,e.available);
+            auto config=AirPlayCode(e.available?Json::array({entry}):Json::array(),true);
+            endpoint.QueueEvent(control::kCastPinCodeChanged,{{"changedFields",Json::array({"hasPinCode","pinCode","challenges"})},
+                {"config",config},{"challenge",entry},{"reason","generated"},{"updatedAt",ObservedAt()},{"redactionRequired",true}});
+            if(e.available)endpoint.QueueEvent(control::kCastPinCodeRequired,{{"source",{{"protocol","airplay"}}},
+                {"pinCode",e.challenge.code.data()},{"config",config},{"visibility","both"},{"redactionRequired",true},{"requestedAt",ObservedAt()}});
+        }
+        auto current=CodeState("webcast",true);
+        if(current!=previousWebCode){
+            if(!previousWebCode.is_null())endpoint.QueueEvent(control::kCastPinCodeChanged,{{"changedFields",Json::array({"backend","hasPinCode","pinCode"})},
+                {"config",current},{"reason","backendChanged"},{"updatedAt",ObservedAt()},{"redactionRequired",true}});
+            previousWebCode=std::move(current);
+        }
+    }
 
     axent::control::ControlResult OnOwner(std::function<axent::control::ControlResult()> execute){
         auto r=std::make_shared<OwnerRequest>();r->execute=std::move(execute);auto future=r->result.get_future();
@@ -175,8 +235,6 @@ struct UnifiedCastHost::Impl {
             const auto phase=e.at("state").get<std::string>();const auto reason=e.value("reason",std::string{});
             auto snapshot=Snapshot();
             if(phase=="incoming"&&snapshot.status.ok()&&control::LegacyUnifiedSession(snapshot.body).at("receiverPhase")!="rendering")endpoint.QueueEvent(control::kCastSessionIncoming,{{"receiverPhase","incoming"},{"protocol","airplay"},{"authRequired",options.airplay.randomPassword}});
-            if(phase=="waitingForPassword"&&e.at("displayRequestId")!="0")endpoint.QueueEvent(control::kCastPinCodeRequired,{{"visibility","localUi"},{"redactionRequired",true},{"requestedAt",ObservedAt()}});
-            if(phase=="waitingForPassword"&&e.at("displayRequestId")!="0")endpoint.QueueEvent(control::kCastPinCodeChanged,{{"changedFields",Json::array({"hasPinCode"})},{"config",{{"enabled",options.airplay.randomPassword},{"hasPinCode",true},{"redacted",true}}},{"redactionRequired",true}});
             if(reason=="wrongPin"||phase=="timedOut")endpoint.QueueEvent(control::kCastPinCodeAuthFailed,{{"authFailureReason",phase=="timedOut"?"timeout":"wrongPin"},{"failedAt",ObservedAt()}});
         }
     }
@@ -232,6 +290,7 @@ struct UnifiedCastHost::Impl {
     }
     control::ControlPlaneServices Bindings() {
         control::ControlPlaneServices bindings;
+        bindings.ownsPinCodeEvents=true;
         const auto unsupported=[](const Json&){return axent::control::ControlResult{Status::not_supported(),Json::object()};};
         bindings.stopSession=[this](const Json& p){return LegacyStop(p);};
         bindings.setAudio=[this](const Json& p){return LegacyAudioWrite(p,false);};
@@ -271,7 +330,9 @@ struct UnifiedCastHost::Impl {
             if(params.contains("controlVersion"))return control->Call("cast.getStatus",params);
             if(params.contains("include"))for(const auto& section:params["include"])if(section=="unifiedControl"||section=="presentationSettings"||section=="webcastBackend"||section=="airplay")return control->Call("cast.getStatus",params);
             if(!axent::control::validate_payload("cast.getStatus",axent::control::PayloadRole::Request,params))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
-            auto p=Snapshot();if(p.status.ok())p.body=control::LegacyUnifiedStatus(p.body);return p;
+            return OnOwner([this,params]{auto p=Snapshot();if(p.status.ok()){
+                p.body=control::LegacyUnifiedStatus(p.body);p.body["pinCode"]=CodeState("airplay",params.value("includeSensitive",false));
+                p.body["redacted"]=p.body["pinCode"].at("redacted");}return p;});
         };
         bindings.getSession=[this](const Json& params){
             if(!axent::control::validate_payload("cast.getSession",axent::control::PayloadRole::Request,params))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
@@ -290,7 +351,13 @@ struct UnifiedCastHost::Impl {
             return axent::control::ControlResult{Status::success(),control::LegacyUnifiedAudio(r.body,id)};
         };
         bindings.getAirPlayName=[this](const Json&){auto r=Snapshot();if(!r.status.ok())return r;const auto& a=r.body.at("airplay");return axent::control::ControlResult{Status::success(),{{"displayName",a.at("displayName")},{"publishState",a.at("publishState")}}};};
-        bindings.getPinCodeConfig=[this](const Json&){auto r=Snapshot();return r.status.ok()?axent::control::ControlResult{Status::success(),control::LegacyUnifiedStatus(r.body).at("pinCode")}:r;};
+        bindings.getPinCodeConfig=[this](const Json& p){
+            if(!axent::control::validate_payload("cast.getPinCodeConfig",axent::control::PayloadRole::Request,p))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            const auto protocol=p.value("protocol",std::string("airplay"));
+            if(protocol=="webcast"&&p.contains("attemptId"))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            return OnOwner([this,p,protocol]{return axent::control::ControlResult{Status::success(),CodeState(protocol,
+                p.value("includeSecret",false)||p.value("includeSensitive",false),p.value("attemptId",std::string{}))};});
+        };
         bindings.getLocalDeviceInfo=[this](const Json& params){
             if(!axent::control::validate_payload("device.getInfo",axent::control::PayloadRole::Request,params))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
             if(options.installationEndpoint.empty())return axent::control::ControlResult{Status::unavailable(),Json::object()};
@@ -384,7 +451,7 @@ UnifiedCastHost::~UnifiedCastHost(){Stop();}
 bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
     auto& s=*impl_;if(!s.stopped){error="host already started";return false;}
     s.options=std::move(options);s.stopped=false;s.receiverObservations.clear();s.uiOperations.clear();s.failedProviders.clear();error.clear();
-    s.authentication.clear();s.legacySignature.clear();
+    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;
     {std::lock_guard<std::mutex> lock(s.requestsMutex);s.requests.clear();s.requestsClosed=false;}
     try {
         auto config=control::DefaultUnifiedControlOptions();
@@ -478,7 +545,7 @@ bool UnifiedCastHost::Poll() {
     if(s.ui && (s.ui->CloseRequested() || !s.ui->Error().empty()))return false;
     if(s.service && s.Enabled("airplay")){if(s.service->running())s.service->poll();else s.failedProviders.insert("airplay");}
     if(s.hid)s.hid->Poll();if(s.web)s.web->Poll();
-    s.PublishAuthentication();s.DrainOwnerRequests();s.control->Poll();s.Drain();s.UpdateUi();s.PublishLegacyChanges();return true;
+    s.PublishAuthentication();s.PublishCodeChanges();s.DrainOwnerRequests();s.control->Poll();s.Drain();s.UpdateUi();s.PublishLegacyChanges();return true;
 }
 void UnifiedCastHost::Stop() {
     auto& s=*impl_;if(s.stopped)return;s.stopped=true;s.started=false;
@@ -487,8 +554,8 @@ void UnifiedCastHost::Stop() {
     s.endpoint.Stop();
     if(s.service)s.service->stop();if(s.web)s.web->Stop();if(s.hid)s.hid->Stop();if(s.air)s.air->Stop();
     if(s.runtime)s.runtime->Stop();if(s.ui)s.ui->Stop();
-    s.control.reset();s.adapter.reset();s.web.reset();s.hid.reset();s.service.reset();s.air.reset();s.runtime.reset();s.ui.reset();s.store.reset();
-    {std::lock_guard<std::mutex> lock(s.observer.mutex);s.observer.challenges={};s.observer.authenticationEvents.clear();s.observer.droppedAuthenticationEvents=0;s.observer.diagnostics=nullptr;}
+    s.control.reset();s.adapter.reset();s.web.reset();s.hid.reset();s.service.reset();s.air.reset();s.runtime.reset();s.ui.reset();s.store.reset();s.previousWebCode=nullptr;
+    {std::lock_guard<std::mutex> lock(s.observer.mutex);s.observer.challenges={};s.observer.authenticationEvents.clear();s.observer.codeEvents.clear();s.observer.droppedAuthenticationEvents=0;s.observer.diagnostics=nullptr;}
 }
 std::shared_ptr<control::UnifiedRuntimeControl::Runtime> UnifiedCastHost::Runtime()const{return impl_->runtime;}
 control::UnifiedControlService* UnifiedCastHost::Control()const{return impl_->control.get();}

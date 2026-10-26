@@ -411,6 +411,10 @@ NearCast 当前在 HID runtime 中支持该方法，调用后会立即更新当�
 
 ### 7.1 `cast.getPinCodeConfig`
 
+Unified 当前实现补充见 [Current AirPlay / WebCast codes](contracts/CURRENT_CAST_CODES.md)：
+`protocol=airplay/webcast` 区分码的所有者；`includeSecret=true` 与旧
+`includeSensitive=true` 均支持。查询当前可用码，变更使用原 PIN events 通知。
+
 请求参数无 required 字段。响应最小字段：
 
 ```json

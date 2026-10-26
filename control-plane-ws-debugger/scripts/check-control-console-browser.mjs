@@ -27,7 +27,7 @@ try {
   );
   snapshot.presentation.appliedCapacity=2;
   snapshot.presentation.slots.push({occupied:false,slotId:1,bindingGeneration:'0'});
-  const writes=[];let operation;let hold=false;let peer;let timeoutNext=false;
+  const writes=[];let operation;let hold=false;let peer;let timeoutNext=false;let currentCode='TEST';
   await page.routeWebSocket('ws://127.0.0.1:18720/', socket=>{
     peer=socket;
     socket.onMessage(raw=>{
@@ -38,7 +38,8 @@ try {
       let result;
       if(method==='cast.setMuted'&&timeoutNext){timeoutNext=false;writes.push({method,params});socket.send(JSON.stringify({op:8,sid:'fixture-session',d:{id,status:{ok:false,code:6,msg:'TIMEOUT'}}}));return;}
 
-      if(method==='cast.getControlCapabilities')result=caps;
+      if(method==='cast.getPinCodeConfig')result={protocol:params.protocol,enabled:true,hasPinCode:true,pinCode:params.protocol==='webcast'?currentCode:'1234',backend:params.protocol==='webcast'?'cloud':undefined};
+      else if(method==='cast.getControlCapabilities')result=caps;
       else if(method==='cast.getStatus'){if(hold)return;result=snapshot;}
       else if(method==='cast.getControlOperation')result=operation;
       else {
@@ -73,6 +74,15 @@ try {
   await page.locator('#endpointInput').fill('ws://127.0.0.1:18720/');
   await page.locator('#connectButton').click();
   await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===12);
+  await page.waitForFunction(()=>document.querySelector('[data-code="webcast"]').textContent==='TEST · cloud');
+  assert.equal(await page.locator('[data-code="airplay"]').textContent(),'1234');
+  currentCode='NEXT';peer.send(JSON.stringify({op:6,d:{event:'cast.pinCodeChanged',data:{config:{protocol:'webcast',hasPinCode:true,pinCode:currentCode},redactionRequired:true,changedFields:['pinCode']}}}));
+  await page.waitForFunction(()=>document.querySelector('[data-code="webcast"]').textContent==='NEXT · cloud');
+  await page.locator('[data-workspace="protocol"]').click();await page.locator('#followLatestInput').uncheck();
+  await page.locator('#logList [data-log-id]').filter({hasText:'cast.pinCodeChanged'}).first().click();
+  const credentialFrame=await page.locator('#selectedView').textContent();
+  assert.ok(credentialFrame.includes('[redacted]')&&!credentialFrame.includes('NEXT'),'actual event inspector stores a redacted copy');
+  await page.locator('[data-workspace="receiver"]').click();
   assert.equal(await page.locator('.source-card').count(),1);
   assert.equal(await page.locator('.receiver-overview > div').first().locator('strong').innerText(),'1 / 2','summary counts occupied sharing slots, not idle devices or session history');
   assert.equal(await page.locator('.source-count').innerText(),'1','summary and source cards use the same sharing-source population');

@@ -1,8 +1,10 @@
 import { settingDefinitions, settingFacts, displayValue, decodeSettingDraft } from "./control-console-model";
+import type { CastCodes } from "./cast-codes";
 import { object, type JsonObject, type JsonValue, type UnifiedDebugState, type WebCastBackendDebugState } from "./unified-control";
 
 const escape = (v: unknown) => String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 type ConsoleState = { unified: UnifiedDebugState; backend: WebCastBackendDebugState; connected: boolean;
+  codes: CastCodes; refreshCodes: () => void;
   syncMessage?: string;
   endpoint?: string;
   send: (method: string, params: JsonObject) => number | undefined; refresh: () => void; error: (message: string, error: unknown) => void };
@@ -26,6 +28,7 @@ export class ControlConsole {
       <div class="receiver-actions"><button class="secondary-action" data-global-action="raise">Show receiver</button><button class="secondary-action" data-global-action="mute">Mute all</button><button class="secondary-action danger-action" data-global-action="stop-all">Stop all…</button><span class="global-confirm" role="status"></span></div>
       <div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Layout & view</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>State events <span class="presentation-event-count">0</span></summary><p>Only complete synchronized state is displayed. Inspect full frames in Advanced.</p><ol class="presentation-event-list"></ol></details></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Audio selection and actual output readiness are shown separately. Check the screen and speakers for media quality.</p>
       <section class="airplay-workspace"><h3>AirPlay</h3><p class="airplay-state" role="status"></p><label class="airplay-name-label">Receiver name<div class="setting-edit"><input data-airplay-name maxlength="63" autocomplete="off"><button class="secondary-action" data-airplay-rename>Rename</button></div></label><p class="password-policy"></p><details><summary>Authentication activity</summary><ol class="authentication-events"></ol></details></section>
+      <section class="codes-workspace"><h3>Current pairing codes</h3><button class="secondary-action" data-refresh-codes>Refresh codes</button><p>AirPlay <strong data-code="airplay"></strong></p><p>WebCast <strong data-code="webcast"></strong></p><small>Current authentication / selected backend only. Credentials are redacted in Traffic and exports.</small></section>
       <section class="backend-workspace"><h3>WebCast backend</h3><div class="backend-state"></div></section></section>
       <section class="settings-workspace"><div class="settings-heading"><h3>Receiver settings</h3><label><input type="checkbox" data-console-persist> Save each change</label></div><p class="settings-help">Apply changes one field at a time. Saving is explicit. Startup changes never restart the receiver.</p>
       <nav class="setting-tabs" aria-label="Settings groups">${["Layout & audio", "Meeting", "Next startup"].map((g, i) => `<button data-group="${escape(g)}" class="${i ? "" : "selected"}">${escape(g)}</button>`).join("")}</nav>
@@ -47,6 +50,7 @@ export class ControlConsole {
         root.querySelector(".setting-rows")!.scrollTop = 0; return;
       }
       if (button.hasAttribute("data-refresh")) { this.state.refresh(); return; }
+      if (button.hasAttribute("data-refresh-codes")) { this.state.refreshCodes(); return; }
       if (button.hasAttribute("data-query")) { this.query(); return; }
       if (button.hasAttribute("data-dismiss-command")) { this.busyCommand = undefined; if (this.pollTimer) clearTimeout(this.pollTimer); this.pollTimer = undefined; this.update(this.state); return; }
       if (button.hasAttribute("data-cancel-stop")) { this.confirmStop = undefined; this.update(this.state); return; }
@@ -140,6 +144,8 @@ export class ControlConsole {
     this.pollTimer = setTimeout(() => { this.pollTimer = undefined; if (this.busyCommand && this.state?.connected) { this.query(); this.scheduleQuery(); } }, 1200);
   }
   update(state: ConsoleState) {
+    for(const protocol of ["airplay","webcast"] as const)this.root.querySelector(`[data-code="${protocol}"]`)!.textContent=state.connected?state.codes.display(protocol):"Disconnected";
+    this.root.querySelector<HTMLButtonElement>("[data-refresh-codes]")!.disabled=!state.connected;
     this.state = state;
     const { unified, backend, connected } = state, snapshot = unified.snapshot, caps = unified.capabilities;
     this.root.querySelector<HTMLButtonElement>("[data-refresh]")!.disabled = !connected;
@@ -182,7 +188,7 @@ export class ControlConsole {
     if(air?.displayName===nameInput.value)this.nameDirty=false;
     nameInput.disabled=locked||air?.enabled!==true||!supported.includes("cast.setAirPlayName");
     this.root.querySelector<HTMLButtonElement>("[data-airplay-rename]")!.disabled=nameInput.disabled;
-    this.root.querySelector(".password-policy")!.textContent=air?`Random password: ${air.randomPasswordEnabled?"On":"Off"} · Startup only. Passwords stay in the receiver's local prompt.`:"";
+    this.root.querySelector(".password-policy")!.textContent=air?`Random password: ${air.randomPasswordEnabled?"On":"Off"} · Startup only. Current codes are queried separately below.`:"";
     const attempts=Array.isArray(air?.attempts)?air.attempts.map(object).filter(Boolean):[];
     this.root.querySelector(".authentication-events")!.innerHTML=attempts.length?attempts.slice(-8).reverse().map(a=>`<li><strong>${escape(displayValue(a?.state))}</strong><span>Attempt ${escape(a?.attemptId)} · Challenge ${escape(a?.challengeId)} · ${escape(a?.reason??"")}</span></li>`).join(""):"<li>No authentication activity.</li>";
     const backendState=object(backend.snapshot?.state),cloud=object(backendState?.cloud),local=object(backendState?.local),localSignal=object(local?.signaling);

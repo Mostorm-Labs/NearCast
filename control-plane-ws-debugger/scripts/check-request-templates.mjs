@@ -62,7 +62,8 @@ assert.equal(settings.length, 12);
 assert.deepEqual(settings.flatMap((item) => Object.keys(item.params.patch)).sort(),
   ["contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","layoutMode","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"].sort());
 for (const item of settings) { assert.equal(Object.keys(item.params.patch).length, 1); assert.equal(item.params.persist, false); }
-assert.match(source, /return methodName\.startsWith\("get"\)/, "Selecting a mutation template must not send a write");
+assert.doesNotMatch(source, /shouldAutoSendTemplate/, "Selecting any template only prepares the editor");
+assert.match(source, /sendEditedButton\.addEventListener\("click"/, "Manual request sending remains explicit");
 
 function findMatchingBracket(text, start) {
   assert.equal(text[start], "[", "requestTemplates should be initialized with an array literal");

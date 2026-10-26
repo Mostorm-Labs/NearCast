@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "test": "npm run test:templates && npm run test:ui-layout && npm run test:unified && npm run test:console",
+    "test": "node scripts/check-request-templates.mjs && node scripts/check-ui-layout.mjs && node scripts/check-unified-control.mjs && node scripts/check-control-console.mjs",
     "test:console": "node scripts/check-control-console.mjs",
     "test:templates": "node scripts/check-request-templates.mjs",
     "test:ui-layout": "node scripts/check-ui-layout.mjs",
@@ -16,7 +16,8 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "test:browser": "node scripts/check-control-console-browser.mjs",
-    "test:native": "node scripts/check-control-console-native.mjs"
+    "test:native": "node scripts/check-control-console-native.mjs",
+    "test:workspaces": "node scripts/check-debugger-workspaces.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.11.1",

@@ -144,7 +144,7 @@ try {
   assert.equal(writes.length,12);
   assert.match(await page.locator('.presentation-state').innerText(),/Synchronizing/);
   assert.match(await page.locator('.presentation-event-list').innerText(),/Waiting for complete state/);
-  assert.equal(await page.locator('.advanced-workspace').getAttribute('open'),null,'raw inspector is collapsed');
+  assert.equal(await page.locator('[data-workspace="protocol"]').count(),1,'manual protocol workspace is always discoverable');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'no horizontal overflow');
   assert.equal(await page.evaluate(()=>document.querySelector('.console-operation').getBoundingClientRect().top>=document.querySelector('.console-columns').getBoundingClientRect().bottom),true,'operation result never overlaps AirPlay or source actions');
   hold=false;snapshot.controlSync.eventSequence=String(BigInt(nextSequence)+1n);snapshot.presentationSettings.appliedControlRevision=snapshot.controlSync.revision;

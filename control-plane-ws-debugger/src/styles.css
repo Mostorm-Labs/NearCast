@@ -10,7 +10,6 @@
 }
 
 /* Daily receiver control is separate from protocol-negative experiments. */
-.debug-window:has(.operator-console) { overflow-y: auto; }
 .operator-console { display:flex; flex-direction:column; flex:0 0 auto; min-height:0; margin:0 18px 14px; border:1px solid #d6e0ea; border-radius:14px; background:white; overflow:hidden; }
 .operator-console>div,.operator-console>p { flex-shrink:0; }
 .operator-console .secondary-action { width:auto; flex:0 0 auto; background:#eef4fa; color:#275a80; border:1px solid #ccdce9; box-shadow:none; font-weight:600; }

@@ -1,7 +1,8 @@
 import "./styles.css";
+import "./workspace.css";
 import { ControlConsole } from "./control-console";
 import { rememberedEndpoint } from "./control-console-model";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { workspaceMarkup, selectTab } from "./workspace-shell";
 import { UnifiedDebugState, WebCastBackendDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
 import {
   Activity,
@@ -53,7 +54,7 @@ type ConnectionStatus =
 
 type Direction = "in" | "out" | "system";
 type LogKind = "hello" | "identify" | "request" | "response" | "event" | "raw" | "error" | "system";
-type LogFilter = "all" | "response" | "event" | "error" | "raw";
+type LogFilter = "all" | "request" | "response" | "event" | "error" | "raw";
 
 type AxtpEnvelope = {
   sid: string;
@@ -412,185 +413,12 @@ if (!app) {
   throw new Error("App mount element not found");
 }
 
-app.innerHTML = `
-  <main class="app-shell">
-    <section class="debug-window">
-      <header class="window-titlebar" id="windowTitlebar">
-        <div class="window-brand">
-          ${iconMarkup("appWindow")}
-          <span>NearCast ControlPlane WS Debugger</span>
-        </div>
-        <div class="window-controls" aria-label="Window controls">
-          <button class="window-control" id="minimizeWindowButton" title="Minimize" aria-label="Minimize">
-            ${iconMarkup("minimize")}
-          </button>
-          <button class="window-control" id="maximizeWindowButton" title="Maximize" aria-label="Maximize">
-            ${iconMarkup("square")}
-          </button>
-          <button class="window-control close" id="closeWindowButton" title="Close" aria-label="Close">
-            ${iconMarkup("x")}
-          </button>
-        </div>
-      </header>
-      <section class="topbar">
-        <div>
-          <div class="eyebrow">NearCast ControlPlane</div>
-          <h1>WebSocket Debugger</h1>
-        </div>
-        <div class="connection-summary">
-          <span class="status-dot" id="statusDot"></span>
-          <div>
-            <strong id="statusText">Disconnected</strong>
-            <span id="statusDetail">AXTP JSON profile, not JSON-RPC</span>
-          </div>
-        </div>
-      </section>
-
-      <section class="connect-strip" aria-label="Connection controls">
-        <label class="field url-field">
-          <span>Endpoint</span>
-          <input id="endpointInput" list="recentEndpoints" spellcheck="false" value="${DEFAULT_URL}" placeholder="ws://receiver-ip:7020/" />
-          <datalist id="recentEndpoints"></datalist>
-        </label>
-        <label class="field event-mask-field">
-          <span>Event masks</span>
-          <input id="eventMasksInput" spellcheck="false" value="${DEFAULT_EVENT_MASKS}" />
-        </label>
-        <label class="field seed-field">
-          <span>Seed</span>
-          <input id="seedInput" type="number" min="0" step="1" value="1" />
-        </label>
-        <button class="primary-action" id="connectButton" title="Open WebSocket connection">
-          ${iconMarkup("plug")}
-          <span>Connect</span>
-        </button>
-        <button class="icon-button" id="disconnectButton" title="Close WebSocket connection" disabled>
-          ${iconMarkup("unplug")}
-        </button>
-      </section>
-
-      <section id="operatorConsole" class="operator-console" aria-label="Receiver control console"></section>
-      <details class="advanced-workspace"><summary>Advanced protocol inspector · templates, JSON &amp; event logs</summary>
-      <section class="dashboard">
-        <aside class="panel command-panel">
-          <div class="panel-header">
-            <div>
-              <h2>Requests</h2>
-              <p>AXTP op 7 templates from the ControlPlane protocol.</p>
-            </div>
-            <button class="icon-button" id="sendEditedButton" title="Send edited request" disabled>
-              ${iconMarkup("send")}
-            </button>
-          </div>
-          <div class="command-scroll">
-          <section class="unified-controls" aria-label="Unified control">
-            <div class="unified-toolbar">
-              <strong>P0 / P1</strong>
-              <button class="icon-button" id="refreshUnifiedButton" title="Refresh capabilities and atomic state" disabled>${iconMarkup("refresh")}</button>
-              <button class="icon-button" id="queryOperationButton" title="Query original command outcome" disabled>${iconMarkup("eye")}</button>
-            </div>
-            <p id="webcastBackendStatus">WebCast backend: awaiting capabilities.</p>
-            <p id="unifiedStatus">Connect to read Unified capabilities.</p>
-            <label class="field"><span>Exact presentation target</span><select id="targetSelect" disabled><option value="">No fresh target</option></select></label>
-            <label class="field"><span>Setting field</span><select id="settingFieldSelect">
-              <option>layoutMode</option><option>audioControlMode</option><option>audioMixMode</option>
-              <option>capacity</option><option>enabledProtocols</option><option>profileHint</option>
-              <option>contentAdaptation</option><option>presentationMode</option><option>presentationSidebar</option><option>presentationAudioFollow</option><option>presentationFocusOnDoubleClick</option><option>presentationGridOnDoubleClick</option>
-            </select></label>
-            <label class="field"><span>Setting value (JSON)</span><input id="settingValueInput" spellcheck="false" value='"auto-fit"' /></label>
-            <label class="persist-field"><input id="persistSettingInput" type="checkbox" /> Persist this field</label>
-            <button class="secondary-action" id="prepareSettingButton" disabled>Prepare setting request</button>
-            <small>Mutations require Send. Capacity / protocols / profile apply after an explicit restart.</small>
-          </section>
-          <div class="request-editor">
-            <label class="field">
-              <span>Method</span>
-              <input id="methodInput" spellcheck="false" value="cast.getStatus" />
-            </label>
-            <label class="field json-field">
-              <span>Params</span>
-              <textarea id="paramsInput" spellcheck="false">{}</textarea>
-            </label>
-          </div>
-          <div class="template-groups" id="templateGroups"></div>
-          </div>
-        </aside>
-
-        <section class="panel telemetry-panel">
-          <div class="panel-header">
-            <div>
-              <h2>Telemetry</h2>
-              <p>Hello, identified, responses, and feature-specific events.</p>
-            </div>
-            <div class="toolbar">
-              <button class="icon-button" id="copyLogsButton" title="Copy visible logs">
-                ${iconMarkup("copy")}
-              </button>
-              <button class="icon-button" id="clearLogsButton" title="Clear logs">
-                ${iconMarkup("erase")}
-              </button>
-            </div>
-          </div>
-          <div class="metrics">
-            <div class="metric">
-              <span>Requests</span>
-              <strong id="requestMetric">0</strong>
-            </div>
-            <div class="metric">
-              <span>Events</span>
-              <strong id="eventMetric">0</strong>
-            </div>
-            <div class="metric">
-              <span>Failures</span>
-              <strong id="failureMetric">0</strong>
-            </div>
-          </div>
-          <div class="filter-row" role="tablist" aria-label="Log filters">
-            ${filterButtonMarkup("all", "All", true)}
-            ${filterButtonMarkup("response", "Responses")}
-            ${filterButtonMarkup("event", "Events")}
-            ${filterButtonMarkup("error", "Errors")}
-            ${filterButtonMarkup("raw", "Raw")}
-          </div>
-          <div class="log-list" id="logList" aria-live="polite"></div>
-        </section>
-
-        <aside class="panel inspector-panel">
-          <div class="panel-header">
-            <div>
-              <h2>Inspector</h2>
-              <p>Last selected message and raw AXTP sender.</p>
-            </div>
-            <button class="icon-button" id="copySelectedButton" title="Copy selected payload" disabled>
-              ${iconMarkup("copy")}
-            </button>
-          </div>
-          <details class="unified-state"><summary>Atomic state, settings &amp; operation</summary><pre id="unifiedStateView">No snapshot.</pre></details>
-          <div class="selected-view" id="selectedView">
-            <div class="empty-state">
-              ${iconMarkup("eye")}
-              <span>Select a log row to inspect JSON.</span>
-            </div>
-          </div>
-          <div class="raw-sender">
-            <div class="section-label">Raw frame</div>
-            <textarea id="rawInput" spellcheck="false"></textarea>
-            <button class="secondary-action" id="sendRawButton" disabled>
-              ${iconMarkup("terminal")}
-              <span>Send Raw JSON</span>
-            </button>
-          </div>
-        </aside>
-      </section></details>
-    </section>
-  </main>
-`;
+app.innerHTML = workspaceMarkup({ endpoint: DEFAULT_URL, eventMasks: DEFAULT_EVENT_MASKS, icon: iconMarkup,
+  filters: [filterButtonMarkup("all", "All", true), filterButtonMarkup("request", "Requests"),
+    filterButtonMarkup("response", "Responses"), filterButtonMarkup("event", "Events"),
+    filterButtonMarkup("error", "Errors"), filterButtonMarkup("raw", "Raw")].join("") });
 
 const endpointInput = requireElement<HTMLInputElement>("endpointInput");
-const windowTitlebar = requireElement<HTMLElement>("windowTitlebar");
-const minimizeWindowButton = requireElement<HTMLButtonElement>("minimizeWindowButton");
-const maximizeWindowButton = requireElement<HTMLButtonElement>("maximizeWindowButton");
-const closeWindowButton = requireElement<HTMLButtonElement>("closeWindowButton");
 const eventMasksInput = requireElement<HTMLInputElement>("eventMasksInput");
 const seedInput = requireElement<HTMLInputElement>("seedInput");
 const connectButton = requireElement<HTMLButtonElement>("connectButton");
@@ -629,6 +457,8 @@ try {
 
 let socket: WebSocket | null = null;
 let status: ConnectionStatus = "disconnected";
+let currentEditor = "request";
+let currentInspector = "payload";
 let sid = "";
 let requestId = 1000;
 let logId = 0;
@@ -637,6 +467,8 @@ let activeFilter: LogFilter = "all";
 let logs: LogEntry[] = [];
 const pendingRequests = new Map<number, { method: string; params: JsonObject; timeout: ReturnType<typeof setTimeout> }>();
 let snapshotRequestId: number | undefined;
+let lastManualRequestId: number | undefined;
+let activeTemplateMethod: string | undefined;
 let syncAttempts = 0;
 let unifiedMessage = "Connect to read Unified capabilities.";
 let counts = {
@@ -656,49 +488,43 @@ rawInput.value = prettyJson({
   }
 });
 setStatus("disconnected", "Ready to connect");
-wireWindowControls();
+refreshIdentifyPreview();
+wireWorkspaceNavigation();
 wireEvents();
 renderUnified();
 
-function wireWindowControls(): void {
-  if (!isTauriRuntime()) {
-    document.documentElement.classList.add("browser-preview");
-    return;
-  }
-
-  const currentWindow = getCurrentWindow();
-
-  windowTitlebar.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button")) {
-      return;
-    }
-
-    void currentWindow.startDragging();
-  });
-
-  windowTitlebar.addEventListener("dblclick", (event) => {
-    if ((event.target as HTMLElement).closest("button")) {
-      return;
-    }
-
-    void currentWindow.toggleMaximize();
-  });
-
-  minimizeWindowButton.addEventListener("click", () => {
-    void currentWindow.minimize();
-  });
-
-  maximizeWindowButton.addEventListener("click", () => {
-    void currentWindow.toggleMaximize();
-  });
-
-  closeWindowButton.addEventListener("click", () => {
-    void currentWindow.close();
-  });
+function showWorkspace(value: string): void {
+  selectTab(document, "[data-workspace]", "[data-workspace-panel]", "workspace", value);
 }
-
-function isTauriRuntime(): boolean {
-  return "__TAURI_INTERNALS__" in window;
+function showEditor(value: string): void {
+  currentEditor = value;
+  selectTab(document, "[data-editor]", "[data-editor-panel]", "editor", value);
+  refreshRequestPreview();
+}
+function showInspector(value: string): void {
+  currentInspector = value;
+  document.querySelectorAll<HTMLButtonElement>("[data-inspector]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.inspector === value)));
+  document.querySelectorAll<HTMLElement>("[data-inspector-panel]").forEach(panel => panel.hidden = panel.dataset.inspectorPanel !== value);
+  copySelectedButton.disabled = value === "state" ? !unified.capabilities && !unified.snapshot : selectedLogId === null;
+}
+function wireWorkspaceNavigation(): void {
+  for (const [selector, key, action] of [["[data-workspace]", "workspace", showWorkspace], ["[data-editor]", "editor", showEditor]] as const) {
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>(selector)];
+    buttons.forEach((button, index) => {
+      button.addEventListener("click", () => action(button.dataset[key]!));
+      button.addEventListener("keydown", event => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+        action(buttons[next].dataset[key]!); buttons[next].focus();
+      });
+    });
+  }
+  document.querySelectorAll<HTMLButtonElement>("[data-inspector]").forEach(button => button.addEventListener("click", () => showInspector(button.dataset.inspector!)));
+  document.addEventListener("keydown", event => {
+    if (event.ctrlKey && ["1", "2"].includes(event.key)) { event.preventDefault(); showWorkspace(event.key === "1" ? "receiver" : "protocol"); }
+    if (event.key === "Escape") requireElement<HTMLDetailsElement>("connectionOptions").open = false;
+  });
 }
 
 function wireEvents(): void {
@@ -709,6 +535,26 @@ function wireEvents(): void {
   clearLogsButton.addEventListener("click", clearLogs);
   copyLogsButton.addEventListener("click", copyVisibleLogs);
   copySelectedButton.addEventListener("click", copySelectedPayload);
+  requireElement<HTMLInputElement>("templateSearch").addEventListener("input", renderTemplates);
+  requireElement<HTMLInputElement>("logSearch").addEventListener("input", renderLogs);
+  requireElement<HTMLInputElement>("followLatestInput").addEventListener("change", event => {
+    if ((event.target as HTMLInputElement).checked) { selectedLogId = logs[0]?.id ?? null; renderLogs(); renderSelected(); }
+  });
+  requireElement<HTMLButtonElement>("newRequestButton").addEventListener("click", () => {
+    showEditor("request"); methodInput.value = ""; paramsInput.value = "{}";
+    requireElement<HTMLElement>("editorHint").textContent = "Custom request. Enter any method and JSON object; Send is explicit.";
+    refreshRequestPreview(); methodInput.focus();
+  });
+  requireElement<HTMLButtonElement>("formatRequestButton").addEventListener("click", () => formatEditor(paramsInput));
+  requireElement<HTMLButtonElement>("formatRawButton").addEventListener("click", () => formatEditor(rawInput));
+  requireElement<HTMLButtonElement>("loadRawButton").addEventListener("click", () => {
+    rawInput.value = requireElement<HTMLElement>("requestPreview").textContent ?? ""; showEditor("raw"); rawInput.focus();
+  });
+  endpointInput.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); connect(); } });
+  for (const editor of [methodInput, paramsInput, rawInput]) editor.addEventListener("keydown", event => {
+    const key = event as KeyboardEvent;
+    if (key.key === "Enter" && key.ctrlKey && !key.repeat) { key.preventDefault(); currentEditor === "raw" ? sendRawFrame() : sendEditedRequest(); }
+  });
   refreshUnifiedButton.addEventListener("click", () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); });
   queryOperationButton.addEventListener("click", () => {
     try { sendRequest("cast.getControlOperation", unified.prepare("cast.getControlOperation", {})); }
@@ -724,7 +570,7 @@ function wireEvents(): void {
       const params = unified.prepare("cast.setPresentationSettings", { persist: persistSettingInput.checked,
         patch: { [settingFieldSelect.value]: parseJson(settingValueInput.value) } });
       methodInput.value = "cast.setPresentationSettings"; paramsInput.value = prettyJson(params); refreshRequestPreview();
-    } catch (error) { addErrorLog("Cannot prepare setting", error); }
+    } catch (error) { editorFeedback(error instanceof Error ? error.message : "Cannot prepare setting", true); addErrorLog("Cannot prepare setting", error); }
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-filter]").forEach((button) => {
@@ -737,8 +583,12 @@ function wireEvents(): void {
     });
   });
 
-  methodInput.addEventListener("input", refreshRequestPreview);
+  methodInput.addEventListener("input", () => {
+    if (methodInput.value.trim() !== activeTemplateMethod) requireElement<HTMLElement>("editorHint").textContent = "Custom method. Enter a JSON object; the frame is sent only when you choose Send.";
+    refreshRequestPreview();
+  });
   paramsInput.addEventListener("input", refreshRequestPreview);
+  rawInput.addEventListener("input", refreshRequestPreview);
   eventMasksInput.addEventListener("input", refreshIdentifyPreview);
   seedInput.addEventListener("input", refreshIdentifyPreview);
 }
@@ -920,10 +770,11 @@ function handleIncoming(data: unknown): void {
     if (ok === false) {
       counts.failures += 1;
     }
+    const respondingTo = typeof envelope.d?.id === "number" ? pendingRequests.get(envelope.d.id) : undefined;
     addLog({
       direction: "in",
       kind: ok === false ? "error" : "response",
-      title: responseTitle(envelope.d),
+      title: respondingTo?.method ?? responseTitle(envelope.d),
       subtitle: responseSubtitle(envelope.d),
       payload: envelope,
       ok
@@ -969,12 +820,14 @@ function sendEditedRequest(): void {
     }
     params = parsed;
   } catch (error) {
+    editorFeedback(error instanceof Error ? error.message : "Invalid JSON", true);
     addErrorLog("Cannot send request", error);
     return;
   }
 
   const method = methodInput.value.trim();
   if (!method) {
+    editorFeedback("Method is required.", true);
     addLog({
       direction: "system",
       kind: "error",
@@ -985,7 +838,8 @@ function sendEditedRequest(): void {
     return;
   }
 
-  sendRequest(method, params);
+  const id = sendRequest(method, params);
+  if (id !== undefined) { lastManualRequestId = id; refreshRequestPreview(); editorFeedback(`Request ${id} sent. Inspect the response; no automatic retry.`); }
 }
 
 function sendRequest(method: string, params: JsonObject): number | undefined {
@@ -1012,6 +866,7 @@ function sendRequest(method: string, params: JsonObject): number | undefined {
     if (method === "cast.getWebCastBackendState") webcastBackend.stale = true;
     addErrorLog("Request timed out", new Error(`${method}: outcome unknown; query the original command identity, do not replay automatically`));
     unifiedMessage = "Request timed out. Outcome is unknown; no write was replayed."; renderUnified();
+    if (id === lastManualRequestId) editorFeedback(`${method}: response timed out; outcome unknown. Query the original operation, never replay automatically.`, true);
   }, 20000);
   pendingRequests.set(id, { method, params: structuredClone(params), timeout });
   const frame: AxtpEnvelope = {
@@ -1031,6 +886,7 @@ function sendRequest(method: string, params: JsonObject): number | undefined {
     title: method,
     subtitle: `id ${id}`
   });
+  refreshRequestPreview();
   renderUnified();
   return id;
 }
@@ -1077,6 +933,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
   pendingRequests.delete(data.id); clearTimeout(request.timeout);
   if (snapshotRequestId === data.id) snapshotRequestId = undefined;
   const result = objectField(data, "result"), responseStatus = objectField(data, "status");
+  if (data.id === lastManualRequestId) editorFeedback(`${request.method} · response ${data.id}: ${responseStatus?.ok === true ? "OK" : `error ${String(responseStatus?.code ?? "unknown")}`}. ${result?.state === "queued" ? "Accepted; query the original operation for completion." : "Inspect the full response in Traffic."}`, responseStatus?.ok !== true);
   operatorConsole.acceptLegacyResponse(data.id,responseStatus?.ok===true,result,Number(responseStatus?.code));
   if (responseStatus?.ok !== true || !result) {
     if (request.method.startsWith("cast.set") || request.method === "cast.stopPresentation")
@@ -1118,7 +975,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
 }
 
 function renderUnified(): void {
-  operatorConsole.update({ unified, backend: webcastBackend, connected: isIdentified(), endpoint:endpointInput.value, send: sendRequest,
+  operatorConsole.update({ unified, backend: webcastBackend, connected: isIdentified(), syncMessage:unifiedMessage, endpoint:endpointInput.value, send: sendRequest,
     refresh: () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); }, error: (message, error) => { operatorConsole.showError(message); addErrorLog(message, error); } });
   const selected = targetSelect.value;
   const targets = unified.targets();
@@ -1140,6 +997,8 @@ function renderUnified(): void {
   unifiedStateView.textContent = prettyJson({ fresh: !unified.stale, capabilities: unified.capabilities ?? null,
     snapshot: unified.snapshot ?? null, lastCommand: unified.lastCommand ?? null,
     lastOperation: unified.lastOperation ?? null, webcastBackend: { supported: webcastBackend.supported, fresh: !webcastBackend.stale, snapshot: webcastBackend.snapshot ?? null } });
+  requireElement<HTMLElement>("pendingSummary").textContent = `${pendingRequests.size} pending`;
+  if (currentInspector === "state") copySelectedButton.disabled = !unified.capabilities && !unified.snapshot;
 }
 
 function sendRawFrame(): void {
@@ -1147,14 +1006,17 @@ function sendRawFrame(): void {
   try {
     payload = parseJson(rawInput.value);
   } catch (error) {
+    editorFeedback(error instanceof Error ? error.message : "Invalid JSON", true);
     addErrorLog("Cannot send raw frame", error);
     return;
   }
 
+  if (!socket || socket.readyState !== WebSocket.OPEN) { editorFeedback("Connect before sending a raw frame.", true); return; }
   sendFrame(payload, {
     kind: "raw",
     title: "Raw frame"
   });
+  editorFeedback("Raw frame sent exactly as entered. No automatic retry.");
 }
 
 function sendFrame(payload: unknown, meta: Pick<LogEntry, "kind" | "title" | "subtitle">): void {
@@ -1180,7 +1042,9 @@ function sendFrame(payload: unknown, meta: Pick<LogEntry, "kind" | "title" | "su
 
 function renderTemplates(): void {
   const grouped = new Map<string, RequestTemplate[]>();
+  const search = requireElement<HTMLInputElement>("templateSearch").value.trim().toLowerCase();
   requestTemplates.forEach((template) => {
+    if (search && !`${template.method} ${template.title} ${template.group} ${template.description}`.toLowerCase().includes(search)) return;
     const items = grouped.get(template.group) ?? [];
     items.push(template);
     grouped.set(template.group, items);
@@ -1197,7 +1061,7 @@ function renderTemplates(): void {
         </section>
       `;
     })
-    .join("");
+    .join("") || '<div class="empty-state compact">No matching template. You can still enter any method manually.</div>';
 
   templateGroups.querySelectorAll<HTMLButtonElement>("[data-template]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -1207,8 +1071,7 @@ function renderTemplates(): void {
       }
       try {
         setEditor(template);
-        if (isIdentified() && shouldAutoSendTemplate(template)) sendEditedRequest();
-      } catch (error) { addErrorLog("Cannot prepare request", error); }
+      } catch (error) { editorFeedback(error instanceof Error ? error.message : "Cannot prepare request", true); addErrorLog("Cannot prepare request", error); }
     });
   });
 }
@@ -1231,23 +1094,33 @@ function setEditor(template: RequestTemplate): void {
   const params = unified.prepare(template.method, template.params, targetSelect.value);
   methodInput.value = template.method;
   paramsInput.value = prettyJson(params);
+  activeTemplateMethod = template.method;
+  requireElement<HTMLElement>("editorHint").textContent = [template.description, template.caution].filter(Boolean).join(" ");
+  showEditor("request");
   refreshRequestPreview();
 }
 
-function shouldAutoSendTemplate(template: RequestTemplate): boolean {
-  const methodName = template.method.split(".").at(-1) ?? template.method;
-  return methodName.startsWith("get");
+function editorFeedback(message: string, error = false): void {
+  const feedback = requireElement<HTMLElement>("editorFeedback");
+  feedback.textContent = message; feedback.dataset.error = String(error);
+}
+
+function formatEditor(editor: HTMLTextAreaElement): void {
+  try { editor.value = prettyJson(parseJson(editor.value)); refreshRequestPreview(); }
+  catch (error) { editorFeedback(`Invalid JSON: ${error instanceof Error ? error.message : "Cannot format"}`, true); }
 }
 
 function refreshRequestPreview(): void {
   let params: unknown = {};
+  let requestError = "";
   try {
     params = parseJson(paramsInput.value);
-  } catch {
-    params = { invalidJson: true };
+    if (!isJsonObject(params)) requestError = "Params must be a JSON object.";
+    else if (!methodInput.value.trim()) requestError = "Enter a method name.";
+  } catch (error) {
+    requestError = `Invalid JSON: ${error instanceof Error ? error.message : "Cannot parse Params"}`;
   }
-
-  rawInput.value = prettyJson({
+  requireElement<HTMLElement>("requestPreview").textContent = requestError || prettyJson({
     sid,
     op: 7,
     d: {
@@ -1256,11 +1129,17 @@ function refreshRequestPreview(): void {
       params
     }
   });
+  sendEditedButton.disabled = !isIdentified() || !!requestError;
+  requireElement<HTMLButtonElement>("loadRawButton").disabled = !!requestError;
+  let rawError = "";
+  try { parseJson(rawInput.value); } catch (error) { rawError = `Invalid JSON: ${error instanceof Error ? error.message : "Cannot parse frame"}`; }
+  sendRawButton.disabled = !socket || socket.readyState !== WebSocket.OPEN || !!rawError;
+  const error = currentEditor === "raw" ? rawError : requestError;
+  editorFeedback(error || (isIdentified() ? "Ready. Send is explicit; drafts are kept when switching workspaces." : "Connect to send. You can prepare and edit requests offline."), !!error);
 }
 
 function refreshIdentifyPreview(): void {
-  if (status === "disconnected" || status === "connecting" || !sid) {
-    rawInput.value = prettyJson({
+    requireElement<HTMLElement>("identifyPreview").textContent = prettyJson({
       sid: "",
       op: 2,
       d: {
@@ -1268,7 +1147,6 @@ function refreshIdentifyPreview(): void {
         eventMasks: eventMasksInput.value.trim() || DEFAULT_EVENT_MASKS
       }
     });
-  }
 }
 
 function addErrorLog(title: string, error: unknown): void {
@@ -1291,13 +1169,18 @@ function addLog(entry: Omit<LogEntry, "id" | "at">): void {
     ...entry
   };
   logs = [fullEntry, ...logs].slice(0, MAX_LOGS);
-  selectedLogId = fullEntry.id;
+  const follow = requireElement<HTMLInputElement>("followLatestInput").checked;
+  if (follow) selectedLogId = fullEntry.id;
+  else if (selectedLogId !== null && !logs.some(item => item.id === selectedLogId)) selectedLogId = null;
   renderLogs();
-  renderSelected();
+  if (follow || selectedLogId === null) renderSelected();
 }
 
 function renderLogs(): void {
   const visibleLogs = filteredLogs();
+  const position = logList.scrollTop;
+  requireElement<HTMLElement>("trafficCount").textContent = String(logs.length);
+  requireElement<HTMLElement>("trafficSummary").textContent = `${visibleLogs.length} of ${logs.length} messages · limit ${MAX_LOGS}`;
   if (visibleLogs.length === 0) {
     logList.innerHTML = `
       <div class="empty-state compact">
@@ -1312,10 +1195,13 @@ function renderLogs(): void {
   logList.querySelectorAll<HTMLButtonElement>("[data-log-id]").forEach((button) => {
     button.addEventListener("click", () => {
       selectedLogId = Number(button.dataset.logId);
+      requireElement<HTMLInputElement>("followLatestInput").checked = false;
+      showInspector("payload");
       renderLogs();
       renderSelected();
     });
   });
+  logList.scrollTop = requireElement<HTMLInputElement>("followLatestInput").checked ? 0 : position;
 }
 
 function logEntryMarkup(entry: LogEntry): string {
@@ -1345,7 +1231,7 @@ function renderSelected(): void {
         <span>Select a log row to inspect JSON.</span>
       </div>
     `;
-    copySelectedButton.disabled = true;
+    copySelectedButton.disabled = currentInspector !== "state" || !unified.capabilities && !unified.snapshot;
     return;
   }
 
@@ -1371,6 +1257,7 @@ function setStatus(nextStatus: ConnectionStatus, detail: string): void {
   statusDot.dataset.status = nextStatus;
   statusText.textContent = statusLabel(nextStatus);
   statusDetail.textContent = detail;
+  statusDetail.title = detail;
 }
 
 function updateControls(): void {
@@ -1385,6 +1272,7 @@ function updateControls(): void {
   seedInput.disabled = open || connecting;
   sendRawButton.disabled = !open;
   sendEditedButton.disabled = !identified;
+  refreshRequestPreview();
   renderUnified();
 }
 
@@ -1415,6 +1303,7 @@ async function copyVisibleLogs(): Promise<void> {
 }
 
 async function copySelectedPayload(): Promise<void> {
+  if (currentInspector === "state") { await copyText(unifiedStateView.textContent ?? ""); return; }
   const entry = logs.find((item) => item.id === selectedLogId);
   if (!entry) {
     return;
@@ -1437,19 +1326,22 @@ async function copyText(text: string): Promise<void> {
 }
 
 function filteredLogs(): LogEntry[] {
+  const search = requireElement<HTMLInputElement>("logSearch").value.trim().toLowerCase();
+  const matching = logs.filter(entry => !search || `${entry.title} ${entry.subtitle ?? ""} ${entry.kind} ${entry.direction}`.toLowerCase().includes(search));
   if (activeFilter === "all") {
-    return logs;
+    return matching;
   }
 
   if (activeFilter === "error") {
-    return logs.filter((entry) => entry.kind === "error" || entry.ok === false);
+    return matching.filter((entry) => entry.kind === "error" || entry.ok === false);
   }
+  if (activeFilter === "response") return matching.filter(entry => entry.kind === "response" || entry.kind === "error" && isJsonObject(entry.payload) && entry.payload.op === 8);
 
   if (activeFilter === "raw") {
-    return logs.filter((entry) => entry.kind === "raw" || entry.kind === "hello" || entry.kind === "identify");
+    return matching.filter((entry) => entry.kind === "raw" || entry.kind === "hello" || entry.kind === "identify");
   }
 
-  return logs.filter((entry) => entry.kind === activeFilter);
+  return matching.filter((entry) => entry.kind === activeFilter);
 }
 
 function parseIncomingData(data: unknown): { ok: true; value: JsonValue } | { ok: false; raw: string } {

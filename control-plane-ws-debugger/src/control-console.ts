@@ -3,6 +3,7 @@ import { object, type JsonObject, type JsonValue, type UnifiedDebugState, type W
 
 const escape = (v: unknown) => String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 type ConsoleState = { unified: UnifiedDebugState; backend: WebCastBackendDebugState; connected: boolean;
+  syncMessage?: string;
   endpoint?: string;
   send: (method: string, params: JsonObject) => number | undefined; refresh: () => void; error: (message: string, error: unknown) => void };
 
@@ -20,7 +21,7 @@ export class ControlConsole {
   private legacyMethod = "";
   private nameDirty = false;
   constructor(private readonly root: HTMLElement) {
-    root.innerHTML = `<div class="console-heading"><div><span class="eyebrow">RECEIVER WORKSPACE</span><h2>Connect. Configure. Present.</h2></div><button class="secondary-action" data-refresh>Refresh state</button></div>
+    root.innerHTML = `<div class="console-heading"><div><h2>Receiver controls</h2></div><button class="secondary-action" data-refresh>Refresh state</button></div>
       <div class="console-health" role="status"></div><div class="receiver-overview"></div>
       <div class="receiver-actions"><button class="secondary-action" data-global-action="raise">Show receiver</button><button class="secondary-action" data-global-action="mute">Mute all</button><button class="secondary-action danger-action" data-global-action="stop-all">Stop all…</button><span class="global-confirm" role="status"></span></div>
       <div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Layout & view</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>State events <span class="presentation-event-count">0</span></summary><p>Only complete synchronized state is displayed. Inspect full frames in Advanced.</p><ol class="presentation-event-list"></ol></details></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Audio selection and actual output readiness are shown separately. Check the screen and speakers for media quality.</p>
@@ -157,7 +158,7 @@ export class ControlConsole {
       this.resumeQueryAfterSync = false; this.polling = 0; this.scheduleQuery();
     }
     const receivers = Array.isArray(snapshot?.receivers) ? snapshot.receivers.map(object) : [];
-    this.root.querySelector(".console-health")!.textContent = !connected ? "Connect to a receiver to read its capabilities and settings." : !fresh ? "Synchronizing state. Controls are unavailable until the complete snapshot is fresh." :
+    this.root.querySelector(".console-health")!.textContent = !connected ? "Connect to a receiver to read its capabilities and settings." : !fresh ? state.syncMessage ?? "Synchronizing state. Controls are unavailable until the complete snapshot is fresh." :
       receivers.map(r => `${r?.protocol}: ${r?.state}`).join("  ·  ") + `  ·  WebCast: ${!backend.supported ? "backend details unavailable" : backend.stale ? "syncing" : displayValue(object(backend.snapshot?.state)?.selectedBackend)}`;
     const presentation=object(snapshot?.presentation),audio=object(snapshot?.audioPolicy),air=object(snapshot?.airplay);
     const choices = unified.targets();

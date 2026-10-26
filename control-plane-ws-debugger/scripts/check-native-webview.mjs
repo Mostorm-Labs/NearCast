@@ -5,12 +5,12 @@ import assert from 'node:assert/strict';
 const require=createRequire(new URL('../package.json',import.meta.url));
 const {chromium}=require('playwright');
 const endpoint=`http://127.0.0.1:${Number(process.argv[2])}`;
-const deadline=Date.now()+45000;let browser;
+const deadline=Date.now()+45000;let browser;let lastError='No response';
 while(Date.now()<deadline){
- try{const r=await fetch(endpoint+'/json/version',{signal:AbortSignal.timeout(1000)});if(r.ok){browser=await chromium.connectOverCDP(endpoint,{timeout:3000});break;}}catch{}
+ try{const r=await fetch(endpoint+'/json/version',{signal:AbortSignal.timeout(1000)});if(r.ok){browser=await chromium.connectOverCDP(endpoint,{timeout:3000});break;}lastError=`HTTP ${r.status}`;}catch(error){lastError=error.message;}
  await new Promise(ok=>setTimeout(ok,200));
 }
-if(!browser){console.error('Owned WebView did not expose its isolated test endpoint');process.exit(1);}
+if(!browser){console.error('Owned WebView test endpoint unavailable:',endpoint,lastError);process.exit(1);}
 const pages=browser.contexts().flatMap(context=>context.pages());
 const page=pages.find(p=>!p.url().startsWith('devtools:'))??pages[0];
 if(!page){console.error('Owned WebView has no app page');process.exit(1);}

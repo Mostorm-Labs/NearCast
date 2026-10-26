@@ -27,10 +27,11 @@ public static class OwnedDebuggerWindow {
 }
 '@
 # Own isolated debugger only. It never connects automatically. No desktop capture.
-$env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $evidence ('native-webview-fixture-'+[guid]::NewGuid().ToString('N'))
+$env:WEBVIEW2_USER_DATA_FOLDER=Join-Path ([IO.Path]::GetTempPath()) ('nc-debugger-wv-'+[guid]::NewGuid().ToString('N'))
 $portOwner=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0);$portOwner.Start();$cdpPort=$portOwner.LocalEndpoint.Port;$portOwner.Stop()
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$cdpPort --remote-debugging-address=127.0.0.1"
 $child=Start-Process -FilePath $Executable -WorkingDirectory (Split-Path -Parent $Executable) -WindowStyle Hidden -PassThru
+@{pid=$child.Id;executable=$Executable;cdpPort=$cdpPort;webviewProfile=$env:WEBVIEW2_USER_DATA_FOLDER}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $evidence 'owned-launch.json') -Encoding utf8
 $previousDpi=[OwnedDebuggerWindow]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
 try{
  & node (Join-Path $PSScriptRoot 'check-native-webview.mjs') $cdpPort $evidence;if($LASTEXITCODE){throw 'Owned native WebView initialization failed'}

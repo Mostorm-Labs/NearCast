@@ -43,6 +43,9 @@ codex/debugger-workspace-redesign. No push, release or receiver manipulation.
 - Structured and Raw drafts survive tab changes, connection changes and events.
   Copying a generated frame into Raw is explicit. Ctrl+Enter sends only from the
   focused editor and never when disconnected. Invalid JSON has an inline error.
+  Raw syntax checking must not normalize the sent text. Preserve oversized numeric
+  tokens, duplicate keys and whitespace for negative probes; inspection/copy use
+  the same original wire text rather than a parsed/re-serialized approximation.
 - Traffic provides request/response/event/error/raw filters, search and an
   explicit Follow latest option. Selecting a message pauses following; events do
   not replace that selection. Keep the bounded 600-entry history and explicit

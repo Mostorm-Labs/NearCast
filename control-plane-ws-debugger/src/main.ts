@@ -80,6 +80,7 @@ type LogEntry = {
   title: string;
   subtitle?: string;
   payload?: unknown;
+  wireText?: string;
   ok?: boolean;
 };
 
@@ -1002,9 +1003,10 @@ function renderUnified(): void {
 }
 
 function sendRawFrame(): void {
+  const wireText = rawInput.value;
   let payload: unknown;
   try {
-    payload = parseJson(rawInput.value);
+    payload = parseJson(wireText);
   } catch (error) {
     editorFeedback(error instanceof Error ? error.message : "Invalid JSON", true);
     addErrorLog("Cannot send raw frame", error);
@@ -1012,9 +1014,13 @@ function sendRawFrame(): void {
   }
 
   if (!socket || socket.readyState !== WebSocket.OPEN) { editorFeedback("Connect before sending a raw frame.", true); return; }
-  sendFrame(payload, {
+  socket.send(wireText);
+  addLog({
+    direction: "out",
     kind: "raw",
-    title: "Raw frame"
+    title: "Raw frame",
+    wireText,
+    payload
   });
   editorFeedback("Raw frame sent exactly as entered. No automatic retry.");
 }
@@ -1242,7 +1248,7 @@ function renderSelected(): void {
       <strong>${escapeHtml(entry.title)}</strong>
       <time>${entry.at.toLocaleString()}</time>
     </div>
-    <pre>${escapeHtml(prettyJson(entry.payload ?? null))}</pre>
+    <pre>${escapeHtml(entry.wireText ?? prettyJson(entry.payload ?? null))}</pre>
   `;
 }
 
@@ -1296,7 +1302,7 @@ function clearLogs(): void {
 async function copyVisibleLogs(): Promise<void> {
   const text = filteredLogs()
     .map((entry) => {
-      return `[${entry.at.toISOString()}] ${entry.direction.toUpperCase()} ${entry.kind} ${entry.title}\n${prettyJson(entry.payload ?? null)}`;
+      return `[${entry.at.toISOString()}] ${entry.direction.toUpperCase()} ${entry.kind} ${entry.title}\n${entry.wireText ?? prettyJson(entry.payload ?? null)}`;
     })
     .join("\n\n");
   await copyText(text);
@@ -1308,7 +1314,7 @@ async function copySelectedPayload(): Promise<void> {
   if (!entry) {
     return;
   }
-  await copyText(prettyJson(entry.payload ?? null));
+  await copyText(entry.wireText ?? prettyJson(entry.payload ?? null));
 }
 
 async function copyText(text: string): Promise<void> {

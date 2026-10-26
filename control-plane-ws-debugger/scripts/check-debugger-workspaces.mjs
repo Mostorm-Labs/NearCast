@@ -12,10 +12,10 @@ try {
  await server.listen();browser=await chromium.launch({channel:'msedge',headless:true});
  const page=await browser.newPage({viewport:{width:1280,height:800}});page.setDefaultTimeout(15000);
  await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.__copied=text}}));
- const frames=[];let peer;
+ const frames=[];const wireTexts=[];let peer;
  await page.routeWebSocket('ws://127.0.0.1:18723/',socket=>{
   peer=socket;socket.onMessage(raw=>{
-   const request=JSON.parse(String(raw));frames.push(request);
+   wireTexts.push(String(raw));const request=JSON.parse(String(raw));frames.push(request);
    if(request.op===2){socket.send(JSON.stringify({sid:'fixture-session',op:3,d:{}}));return;}
    if(request.op!==7)return;
    const unsupported=request.d.method==='cast.getControlCapabilities';
@@ -28,7 +28,7 @@ try {
  assert.ok((await page.locator('.connect-strip').boundingBox()).height<=64,'connection uses one compact row');
  await page.locator('[data-workspace="protocol"]').click();
  await page.locator('[data-editor="raw"]').click();
- const rawDraft='{"sid":"manual","op":99,"d":{"probe":true}}';await page.locator('#rawInput').fill(rawDraft);
+ const rawDraft='{ "sid": "manual", "op": 99, "d": { "probe": true, "large": 9007199254740993 } }';await page.locator('#rawInput').fill(rawDraft);
  await page.locator('[data-editor="request"]').click();
  await page.locator('#methodInput').fill('cast.debugEcho');await page.locator('#paramsInput').fill('{"message":"manual","value":42}');
  await page.locator('.connection-options > summary').click();
@@ -70,6 +70,8 @@ try {
  await page.locator('[data-editor="raw"]').click();assert.equal(await page.locator('#rawInput').inputValue(),rawDraft);
  await page.locator('#sendRawButton').click();await page.waitForTimeout(50);
  assert.ok(frames.some(f=>f.op===99&&f.sid==='manual'),'Raw sends the exact manually supplied envelope');
+ assert.ok(wireTexts.includes(rawDraft),'Raw preserves original text and oversized numeric tokens without JSON.parse/stringify normalization');
+ assert.ok((await page.locator('#selectedView').innerText()).includes('9007199254740993'),'inspector preserves the original Raw numeric token');
  await page.locator('[data-editor="request"]').click();
  await page.locator('#loadRawButton').click();assert.equal(JSON.parse(await page.locator('#rawInput').inputValue()).d.method,'cast.debugEcho');
  const countBeforeLayout=frames.length;

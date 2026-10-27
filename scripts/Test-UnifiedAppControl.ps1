@@ -81,9 +81,9 @@ try {
   $socket=[System.Net.WebSockets.ClientWebSocket]::new();$socket.ConnectAsync([uri]"ws://127.0.0.1:$port/",[System.Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
   $hello=Receive-Json;if($hello.op -ne 0 -or $hello.d.axtpVersion -notlike '*-dev.*'){throw 'Unexpected local source version'}
   Send-Json @{sid='';op=2;d=@{randomSeed=927381;eventMasks='cast.*'}};$identified=Receive-Json;$script:sid=$identified.sid
-  $caps=Call 'cast.getControlCapabilities' @{};if($caps.presentationSettings.fields.Count -ne 12){throw 'Incomplete formal App P1 capability'}
+  $caps=Call 'cast.getControlCapabilities' @{};if($caps.presentationSettings.fields.Count -ne 13 -or $caps.presentationSettings.fields -notcontains 'presentationAutoEnter'){throw 'Incomplete formal App P1 capability'}
   $initial=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
-  $expected=if($ExplicitStartupOverrides){@{capacity=2;layoutMode='grid';contentAdaptation='fixed';audioControlMode='automatic';audioMixMode='mix'}}else{@{capacity=1;layoutMode='grid';contentAdaptation='auto-fit';audioControlMode='manual';audioMixMode='exclusive'}}
+  $expected=if($ExplicitStartupOverrides){@{capacity=2;layoutMode='presentation';presentationAutoEnter=$true;contentAdaptation='fixed';audioControlMode='automatic';audioMixMode='mix'}}else{@{capacity=1;layoutMode='presentation';presentationAutoEnter=$true;contentAdaptation='auto-fit';audioControlMode='manual';audioMixMode='exclusive'}}
   foreach($field in $expected.Keys){if($initial.presentationSettings.configured[$field] -ne $expected[$field] -or $initial.presentationSettings.applied[$field] -ne $expected[$field]){throw "Unified startup setting mismatch: $field"}}
   if($initial.presentationSettings.activeStartup.enabledProtocols.Count -ne 0 -or $initial.sessions.Count -ne 0){throw 'Isolated startup unexpectedly enabled a receiver'}
   if(!$caps.webcastBackend.supportsSnapshot -or !$caps.webcastBackend.supportsEvents){throw 'Missing WebCast backend discovery'}

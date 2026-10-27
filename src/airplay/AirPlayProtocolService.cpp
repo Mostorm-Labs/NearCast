@@ -154,6 +154,14 @@ struct AirPlayProtocolService::Impl {
             {std::lock_guard<std::mutex> contextLock(c.mutex);if(c.disconnecting)return;}
             ensureAttempt(c);
             owner.expirePasswordsLocked(Clock::now());
+            if(c.pairingPin&&c.pairingPin->pending&&c.requestedPairingGeneration==c.pairingPin->codeGeneration){
+                const auto& a=*c.pairingPin;const auto display=owner.nextDisplayRequestId.fetch_add(1);
+                // A retransmission/new dialog occurrence is not a new secret,
+                // proof generation or authentication deadline.
+                owner.observer.passwordRequired({a.id,a.challengeId,a.code,ProtocolPasswordChallenge::Kind::PairingPin,display,a.codeGeneration});
+                owner.observer.authenticationChanged({a.id,a.challengeId,display,ProtocolAuthenticationEvent::State::WaitingForPassword,"pairingPin"});
+                return;
+            }
             if(c.pairingPin){
                 if(c.pairingPin->pending)owner.observer.authenticationChanged({c.pairingPin->id,c.pairingPin->challengeId,0,ProtocolAuthenticationEvent::State::Ended,"replacedChallenge"});
                 owner.retirePasswordLocked(*c.pairingPin);owner.pendingPairingPins.erase(c.pairingPin->id);c.pairingPin.reset();
@@ -178,6 +186,11 @@ struct AirPlayProtocolService::Impl {
         auto& c=context(cls);auto& owner=c.owner;
         std::lock_guard<std::mutex> lock(owner.passwordsMutex);
         {std::lock_guard<std::mutex> contextLock(c.mutex);if(c.disconnecting)return nullptr;}
+        owner.expirePasswordsLocked(Clock::now());
+        if(c.pairingPin&&c.pairingPin->pending){
+            c.requestedPairingCode=c.pairingPin->code;c.requestedPairingGeneration=c.pairingPin->codeGeneration;
+            return c.requestedPairingCode.data();
+        }
         if(!owner.accessCode.generation)return nullptr;
         c.requestedPairingCode=owner.accessCode.code;c.requestedPairingGeneration=owner.accessCode.generation;
         return c.requestedPairingCode.data();

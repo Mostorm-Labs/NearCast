@@ -36,6 +36,10 @@ static void preparedAccessCodeIsFrozenAcrossConcurrentJoins() {
     require(pairingCode.kind==ProtocolPasswordChallenge::Kind::PairingPin&&pairingCode.code==access.code&&pairingCode.codeGeneration==access.generation,"initial pairing and verified-device password draw from the same prepared access generation");
     rows=service.snapshots();const auto third=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.session.id!=first.id&&row.session.id!=secondSession.id;});
     require(third!=rows.end(),"C exact media handle exists");require(service.presentationStarted(third->session.id,third->session.generation),"C presentation rotates while initial pairing is waiting");
+    require(pairing.request("POST","/pair-pin-start").status==200,"same initial-pairing transport redisplays its pending request");
+    const auto redisplayed=observer.last();
+    require(redisplayed.challengeId==pairingCode.challengeId&&redisplayed.codeGeneration==pairingCode.codeGeneration&&redisplayed.code==pairingCode.code&&redisplayed.displayRequestId!=pairingCode.displayRequestId,
+        "same-transport SRP redisplay preserves its bound code and challenge across public rotation");
     auto srp=plist_new_dict();plist_dict_set_item(srp,"method",plist_new_string("pin"));plist_dict_set_item(srp,"user",plist_new_string("prepared-pairing-fixture"));
     require(pairing.request("POST","/pair-setup-pin",binary(srp),"Content-Type: application/x-apple-binary-plist\r\n").status==200,"initial SRP request remains usable across another source's public rotation");
     const auto future=service.privateAccessCode();service.requestDisconnectAll();require(service.privateAccessCode().generation==future.generation,"stop-all retires connections while keeping future access available");

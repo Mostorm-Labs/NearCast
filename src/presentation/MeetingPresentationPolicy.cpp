@@ -11,20 +11,21 @@ void MeetingPresentationPolicy::Select(const SessionKey& k){
     if(found==order_.end())return;
     if(primary_){const auto old=std::find(order_.begin(),order_.end(),*primary_);if(old!=order_.end())std::iter_swap(old,found);}
     else std::rotate(order_.begin(),found,found+1);
-    primary_=k;lastPrimary_=k;page_=0;
+    primary_=k;lastPrimary_=k;page_=0;presentationSelected_=true;autoEnterSuppressed_=false;
 }
 void MeetingPresentationPolicy::Configure(const MeetingSettings& s){
     if(s==settings_)return;
     const auto old=settings_;settings_=s;
-    if(!s.enabled){primary_.reset();suspended_=false;page_=0;}
+    if(!s.enabled){primary_.reset();presentationSelected_=false;suspended_=false;page_=0;}
     else if(!old.enabled){primary_.reset();suspended_=false;}
     else if(old.mode!=s.mode)suspended_=false;
+    if(!old.autoEnter&&s.autoEnter)autoEnterSuppressed_=false;
     if(!primary_||(old.focusOnDoubleClick&&!s.focusOnDoubleClick))focusView_=false;
     ++revision_;
 }
 void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& presented,const std::vector<SessionKey>& admissions){
     const auto oldOrder=order_;const auto oldPrimary=primary_;const auto oldSuspended=suspended_;const auto oldPage=page_;
-    const bool presentationActive=primary_.has_value();
+    const auto oldSelected=presentationSelected_,oldSuppressed=autoEnterSuppressed_;
     const auto removeGone=[&](auto& v){v.erase(std::remove_if(v.begin(),v.end(),[&](const auto& k){return !has(presented,k);}),v.end());};
     removeGone(order_);removeGone(admissionOrder_);
     if(lastPrimary_&&!has(presented,*lastPrimary_))lastPrimary_.reset();
@@ -42,19 +43,39 @@ void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& present
         else append(k);
     }
     for(const auto& k:presented)append(k); // Startup/reconciliation of an already committed set.
-    if(order_.empty()){primary_.reset();suspended_=false;page_=0;}
+    if(order_.empty()){
+        primary_.reset();suspended_=false;page_=0;
+        // Startup may select Presentation before media exists. Only a real
+        // last-source withdrawal ends a round and rearms automatic entry.
+        if(!oldOrder.empty()){presentationSelected_=false;autoEnterSuppressed_=false;}
+    }
     else if(settings_.enabled){
         if(primary_&&!has(presented,*primary_))primary_.reset();
-        if(settings_.mode==MeetingMode::Automatic){
-            // Automatic chooses primary only inside an active Presentation.
-            // Grid is an operator layout, never an automatic-entry waiting state.
-            if(presentationActive&&newest){suspended_=false;Select(*newest);}
-            else if(presentationActive&&!suspended_&&!primary_)Select(admissionOrder_.back());
+        if(!presentationSelected_&&settings_.autoEnter&&!autoEnterSuppressed_&&order_.size()>=2)
+            presentationSelected_=true;
+        if(presentationSelected_){
+            if(!primary_||(settings_.mode==MeetingMode::Automatic&&newest)){
+                suspended_=false;Select(newest.value_or(admissionOrder_.back()));
+            }
         }
     }
     if(!primary_)focusView_=false;
     page_=std::min(page_,PageCount()-1);
-    if(newest||oldOrder!=order_||oldPrimary!=primary_||oldSuspended!=suspended_||oldPage!=page_)++revision_;
+    if(newest||oldOrder!=order_||oldPrimary!=primary_||oldSuspended!=suspended_||oldPage!=page_||oldSelected!=presentationSelected_||oldSuppressed!=autoEnterSuppressed_)++revision_;
+}
+bool MeetingPresentationPolicy::SetLayout(bool presentation){
+    if(presentation&&!settings_.enabled)return false;
+    if(presentation){
+        if(const auto target=PreferredPrimary())return Focus(*target,true);
+        if(!presentationSelected_){presentationSelected_=true;autoEnterSuppressed_=false;++revision_;}
+        return true;
+    }
+    const bool suppress=!order_.empty();
+    if(presentationSelected_||primary_||autoEnterSuppressed_!=suppress){
+        primary_.reset();presentationSelected_=false;focusView_=false;page_=0;
+        autoEnterSuppressed_=suppress;suspended_=suppress&&settings_.mode==MeetingMode::Automatic;++revision_;
+    }
+    return true;
 }
 bool MeetingPresentationPolicy::Focus(const SessionKey& k,bool primary,std::optional<std::uint32_t> page){
     if(!settings_.enabled||!has(order_,k))return false;
@@ -62,7 +83,7 @@ bool MeetingPresentationPolicy::Focus(const SessionKey& k,bool primary,std::opti
     // Invalid paging must never commit a focus change first.
     if(page&&(!primary||*page>=std::max<std::size_t>(1,(order_.size()-1+previewsPerPage-1)/previewsPerPage)))return false;
     if(primary){if(primary_==k&&!suspended_&&!focusView_)return page?SetPage(*page):true;Select(k);suspended_=false;if(page)page_=*page;}
-    else {if(primary_!=k)return false;primary_.reset();page_=0;suspended_=settings_.mode==MeetingMode::Automatic;}
+    else {if(primary_!=k)return false;return SetLayout(false);}
     focusView_=false;++revision_;return true;
 }
 bool MeetingPresentationPolicy::SetFocusView(const SessionKey& k){

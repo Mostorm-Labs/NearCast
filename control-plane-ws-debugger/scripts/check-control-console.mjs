@@ -4,9 +4,9 @@ import ts from "typescript";
 const source = readFileSync(new URL("../src/control-console-model.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
 const { settingDefinitions, settingFacts, decodeSettingDraft, rememberedEndpoint, displayValue } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
-assert.equal(settingDefinitions.length, 12);
+assert.equal(settingDefinitions.length, 13);
 assert.deepEqual(settingDefinitions.filter(d=>d.restart).map(d=>d.key), ["capacity", "enabledProtocols", "profileHint"]);
-for (const [field,value] of Object.entries({layoutMode:'"grid"',contentAdaptation:'"fixed"',audioControlMode:'"manual"',audioMixMode:'"mix"',profileHint:'"unified"',presentationMode:'"automatic"',presentationSidebar:'"left"',presentationAudioFollow:'false',presentationFocusOnDoubleClick:'false',presentationGridOnDoubleClick:'true'})) {
+for (const [field,value] of Object.entries({layoutMode:'"grid"',contentAdaptation:'"fixed"',audioControlMode:'"manual"',audioMixMode:'"mix"',profileHint:'"unified"',presentationAutoEnter:'true',presentationMode:'"automatic"',presentationSidebar:'"left"',presentationAudioFollow:'false',presentationFocusOnDoubleClick:'false',presentationGridOnDoubleClick:'true'})) {
   assert.deepEqual(decodeSettingDraft(field,value),JSON.parse(value));
   assert.throws(()=>decodeSettingDraft(field,'"wrong"'));
 }

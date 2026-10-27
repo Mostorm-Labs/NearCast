@@ -9,6 +9,8 @@ enum class MeetingMode { Manual, Automatic };
 enum class MeetingSidebar { Left, Right };
 struct MeetingSettings {
     bool enabled=true;
+    // Low-level compositions opt in; the product host supplies its default.
+    bool autoEnter=false;
     MeetingMode mode=MeetingMode::Automatic;
     MeetingSidebar sidebar=MeetingSidebar::Right;
     bool audioFollow=true;
@@ -16,7 +18,7 @@ struct MeetingSettings {
     bool gridOnDoubleClick=false;
 };
 inline bool operator==(const MeetingSettings& a,const MeetingSettings& b){
-    return a.enabled==b.enabled&&a.mode==b.mode&&a.sidebar==b.sidebar&&a.audioFollow==b.audioFollow&&a.focusOnDoubleClick==b.focusOnDoubleClick&&a.gridOnDoubleClick==b.gridOnDoubleClick;
+    return a.enabled==b.enabled&&a.autoEnter==b.autoEnter&&a.mode==b.mode&&a.sidebar==b.sidebar&&a.audioFollow==b.audioFollow&&a.focusOnDoubleClick==b.focusOnDoubleClick&&a.gridOnDoubleClick==b.gridOnDoubleClick;
 }
 struct MeetingSlot {
     SlotId slotId=0;
@@ -32,9 +34,12 @@ public:
     const MeetingSettings& Settings()const{return settings_;}
     void Configure(const MeetingSettings&);
     void Reconcile(const std::vector<SessionKey>& presented,const std::vector<SessionKey>& admissions);
+    bool SetLayout(bool presentation);
+    bool PresentationSelected()const{return presentationSelected_;}
+    bool AutoEnterSuppressed()const{return autoEnterSuppressed_;}
     bool Focus(const SessionKey&,bool primary,std::optional<std::uint32_t> page=std::nullopt);
     bool SetFocusView(const SessionKey&);
-    MeetingView View() const { return primary_?(focusView_?MeetingView::Focus:MeetingView::Sidebar):MeetingView::Split; }
+    MeetingView View() const { return presentationSelected_?(focusView_?MeetingView::Focus:MeetingView::Sidebar):MeetingView::Split; }
     bool SetPage(std::uint32_t page);
     std::optional<SessionKey> Primary()const{return primary_;}
     std::optional<SessionKey> PreferredPrimary()const;
@@ -50,6 +55,7 @@ private:
     std::vector<SessionKey> order_,admissionOrder_;
     std::optional<SessionKey> primary_,lastPrimary_;
     bool suspended_=false,focusView_=false;
+    bool presentationSelected_=false,autoEnterSuppressed_=false;
     std::uint64_t revision_=0;
     std::uint32_t page_=0;
 };

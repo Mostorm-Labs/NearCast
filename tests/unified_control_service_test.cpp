@@ -66,6 +66,7 @@ struct Fixture {
         auto options=DefaultUnifiedControlOptions();options.store=store;options.initialStore=store->Read();
         // These race/failure fixtures intentionally model an existing two-slot
         // automatic/fixed installation, independently of fresh defaults.
+        options.startup["layoutMode"]="grid";options.defaults["layoutMode"]="grid";
         options.startup["capacity"]=2;options.startup["contentAdaptation"]="fixed";options.startup["audioControlMode"]="automatic";
         options.defaults["capacity"]=2;options.defaults["contentAdaptation"]="fixed";options.defaults["audioControlMode"]="automatic";
         options.monotonicNow=[this]{return now;};if(configure)configure(options);
@@ -99,7 +100,7 @@ struct Fixture {
             if(field=="layoutMode")state["presentation"]["layoutMode"]=value;
             if(field=="audioControlMode")state["audioPolicy"]["controlMode"]=value;
             if(field=="audioMixMode")state["audioPolicy"]["mixMode"]=value;
-            const std::map<std::string,std::string> meetingFields={{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationGridOnDoubleClick","gridOnDoubleClick"}};
+            const std::map<std::string,std::string> meetingFields={{"presentationAutoEnter","autoEnter"},{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationGridOnDoubleClick","gridOnDoubleClick"}};
             if(const auto key=meetingFields.find(field);key!=meetingFields.end())state["presentation"]["meeting"][key->second]=value;
             return UnifiedOwnerResult{true,true,Status::success(),"INTENT_APPLIED","notApplicable"};
         };
@@ -445,6 +446,8 @@ void MeetingContracts(){
     f.store->fail=true;preference=f.Settings("presentationFocusOnDoubleClick",true,true);f.service->Call("cast.setPresentationSettings",preference);
     Require(f.Wait(preference)["state"]=="failed"&&f.Snapshot()["presentationSettings"]["configured"]["presentationFocusOnDoubleClick"]==false&&f.Snapshot()["presentationSettings"]["applied"]["presentationFocusOnDoubleClick"]==false,"failed Focus preference save preserves configured and applied off");
     f.store->fail=false;
+    Require(f.Snapshot()["presentationSettings"]["configured"]["presentationAutoEnter"]==true,"product auto-entry defaults on independently from primary selection");
+    auto entry=f.Settings("presentationAutoEnter",false,false);f.service->Call("cast.setPresentationSettings",entry);Require(f.Wait(entry)["state"]=="applied"&&f.Snapshot()["presentationSettings"]["applied"]["presentationAutoEnter"]==false,"auto-entry uses the same bounded settings lane");
     Require(f.Snapshot()["presentationSettings"]["configured"]["presentationGridOnDoubleClick"]==false,"Split inclusion defaults off independently from Focus");
     auto splitPreference=f.Settings("presentationGridOnDoubleClick",true,true);f.service->Call("cast.setPresentationSettings",splitPreference);
     Require(f.Wait(splitPreference)["state"]=="applied"&&f.store->Read().overrides["presentationGridOnDoubleClick"]==true&&f.Snapshot()["presentationSettings"]["applied"]["presentationGridOnDoubleClick"]==true,"Split preference saves and applies without changing Focus off");
@@ -468,4 +471,4 @@ void MeetingContracts(){
 }
 }
 int main(){try{P0();WebCastBackendContracts();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();MeetingContracts();std::cout<<"Unified control service and real store tests passed\n";return 0;}
-catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}
+catch(const std::exception& error){std::cout<<"FAIL: "<<error.what()<<'\n';return 1;}}

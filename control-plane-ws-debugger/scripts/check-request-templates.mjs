@@ -58,9 +58,9 @@ for (const method of ["cast.getControlCapabilities", "cast.stopPresentation", "c
   assert.ok(requestTemplates.some((item) => item.method === method), `Missing Unified method: ${method}`);
 }
 const settings = requestTemplates.filter((item) => item.method === "cast.setPresentationSettings");
-assert.equal(settings.length, 12);
+assert.equal(settings.length, 13);
 assert.deepEqual(settings.flatMap((item) => Object.keys(item.params.patch)).sort(),
-  ["contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","layoutMode","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"].sort());
+  ["contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","layoutMode","presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"].sort());
 for (const item of settings) { assert.equal(Object.keys(item.params.patch).length, 1); assert.equal(item.params.persist, false); }
 assert.doesNotMatch(source, /shouldAutoSendTemplate/, "Selecting any template only prepares the editor");
 assert.match(source, /sendEditedButton\.addEventListener\("click"/, "Manual request sending remains explicit");

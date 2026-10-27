@@ -39,7 +39,7 @@ int main() {
         check(toast.x==480&&toast.y==628&&toast.width==320&&toast.height==64,"two-level layout toast is centered above the bottom inset");
         check(toastDpi.x==toast.x*2&&toastDpi.y==toast.y*2&&toastDpi.width==640&&toastDpi.height==128,"toast clipping follows physical DPI");
         const auto gridMenu=PresentationMenuRect(false,1280,720,96),presentationMenu=PresentationMenuRect(true,1280,720,96);
-        check(gridMenu.width==328&&gridMenu.height==178&&presentationMenu.height==446,"Layout menu clipping follows the visible option groups");
+        check(gridMenu.width==328&&gridMenu.height==216&&presentationMenu.height==484,"Layout menu includes automatic entry in either layout");
         const auto smallMenu=PresentationMenuRect(true,400,300,192);
         check(smallMenu.width==368&&smallMenu.y==120&&smallMenu.height==164,"small high-DPI menu stays in the client area with a bottom inset");
         const auto guide=WebCastWaitingRect(false,2,1280,720,96);

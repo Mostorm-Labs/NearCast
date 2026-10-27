@@ -7,9 +7,9 @@ export const unifiedStatusParams: JsonObject = {
   controlVersion: 1, include: ["unifiedControl", "presentationSettings"]
 };
 export const settingsDefaults: JsonObject = {
-  layoutMode: "grid", contentAdaptation: "auto-fit", audioControlMode: "manual", audioMixMode: "exclusive",
+  layoutMode: "presentation", contentAdaptation: "auto-fit", audioControlMode: "manual", audioMixMode: "exclusive",
   capacity: 1, enabledProtocols: ["hid", "airplay"], profileHint: "unified",
-  presentationMode: "automatic", presentationSidebar: "right", presentationAudioFollow: true, presentationFocusOnDoubleClick: true, presentationGridOnDoubleClick: false
+  presentationAutoEnter: true, presentationMode: "automatic", presentationSidebar: "right", presentationAudioFollow: true, presentationFocusOnDoubleClick: true, presentationGridOnDoubleClick: false
 };
 const mutations = new Set(["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.setPresentationFocus"]);
 const featureEvents = new Set(["cast.receiversChanged", "cast.sessionsChanged", "cast.presentationChanged",

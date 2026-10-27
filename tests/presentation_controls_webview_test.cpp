@@ -190,11 +190,24 @@ void pageBehavior(){
     wait([&]{return script(L"getComputedStyle(document.querySelector('#pairing')).visibility")=="hidden";},"codes fade with the title bar rather than covering media");
     script(L"document.querySelector('#window-minimize').click()");check(windowCommands.size()==2,"late hidden title click is inert");
     check(script(L"document.querySelector('#window-maximize').getAttribute('aria-label')")=="Restore","fullscreen label follows confirmed native state");
-    auto meetingFrame=frame;meetingFrame["meeting"]={{"supported",true},{"enabled",true},{"mode","manual"},{"sidebar","right"},
+    auto meetingFrame=frame;meetingFrame["meeting"]={{"supported",true},{"enabled",true},{"autoEnter",true},{"mode","manual"},{"sidebar","right"},
         {"audioFollow",true},{"revision","9007199254740993"},{"settingsRevision","9007199254740994"},
         {"canPersist",true},{"menuOpen",true},{"view","sidebar"},{"contentAdaptation","auto-fit"},{"primaryTarget",target},{"presentationTarget",target},{"page",0},{"pageCount",2}};
     view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#meeting-menu').hidden")==false;},"production menu shows independent follow setting");
+    auto idleMeeting=meetingFrame;idleMeeting["meeting"].erase("primaryTarget");idleMeeting["meeting"].erase("presentationTarget");
+    view->PostWebMessageAsJson(wide(idleMeeting.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#meeting-grid').disabled")==false;},"pending startup Presentation can be cancelled without inventing a primary");
+    script(L"document.querySelector('#meeting-grid').click()");wait([&]{return commands.size()==1;},"empty startup Grid uses the settings lane");
+    check(commands[0].settingField=="layoutMode"&&commands[0].settingValue=="\"grid\"","empty Layout choice is an explicit Grid setting");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#meeting-auto-enter').disabled")==false;},"restored real source menu is ready");
+    check(script(L"document.querySelector('#meeting-auto-enter').getAttribute('aria-pressed')")=="true","automatic layout entry is independently on");
+    script(L"document.querySelector('#meeting-auto-enter').click()");wait([&]{return commands.size()==1;},"automatic entry queues one live preference");
+    check(commands[0].settingField=="presentationAutoEnter"&&commands[0].settingValue=="false","entry toggle cannot change primary selection or current Layout");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-follow').disabled")==false;},"entry preference acknowledgement releases menu");
     script(L"document.querySelector('#meeting-follow').click();document.querySelector('#meeting-follow').click()");
     wait([&]{return commands.size()==1;},"one pending follow setting action");
     check(commands[0].settingField=="presentationAudioFollow"&&commands[0].settingValue=="false"&&commands[0].expectedSettingsRevision=="9007199254740994","follow preference carries explicit false and exact uint64 settings revision");

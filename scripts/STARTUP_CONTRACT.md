@@ -1,8 +1,8 @@
-# NearCast startup interface 1.0
+# NearCast startup interface 1.2
 
 `Run-NearCast.bat -r` is the stable public entry. Its matching PowerShell script
 owns argument adaptation. EXE owns defaults: Unified, HID+AirPlay, capacity 1,
-auto-fit-content, manual/exclusive audio. Receiver settings files are neither
+Presentation layout, auto-fit-content, manual/exclusive audio. Receiver settings files are neither
 loaded nor written. Nonsecret startup preferences belong to Launcher.
 
 ```
@@ -25,6 +25,7 @@ reference. Defaults there document EXE defaults; CI compares the non-launching
 second set of product defaults. This probe is not sent to historical binaries.
 
 Presentation startup preferences:
+--presentation-auto-enter true|false (default true),
 --presentation-mode manual|automatic, --presentation-sidebar left|right,
 --presentation-audio-follow true|false,
 --presentation-focus-on-double-click true|false,
@@ -56,8 +57,15 @@ EXE, dependencies, runner, contract and package hash receipt form one version
 unit. Updating or rolling back selects the matching unit. Startup itself does
 not install, stop, restart, or replace an existing receiver.
 
-Layout starts in Grid. Automatic selects newer primary sources only after explicit
-Presentation entry; it never changes Grid into Presentation on admission. The
+Layout starts in Presentation, including while waiting for the first source.
+Complete source withdrawal returns to Grid. Auto-enter Presentation is a separate
+live preference, default on: the next round enters Sidebar at two presented
+sources, and enabling it with two sources enters immediately. Explicit Grid
+selection suppresses auto-entry until all sources withdraw; it does not turn
+off the preference. Disabling auto-entry does not exit an existing Presentation.
+Automatic/Manual controls primary selection only inside Presentation.
+The auto-entry preference can be set in the window, control debugger or via
+--presentation-auto-enter at startup. The
 existing --layout flag describes Content adaptation, independently of that UI
 Layout. The current control contract uses layoutMode=grid/presentation and
 contentAdaptation=fixed/auto-fit. --layout also accepts fixed/auto-fit and the

@@ -84,7 +84,9 @@ void CheckStartupSelections(const std::filesystem::path& data) {
         Rpc rpc(host);const auto snapshot=rpc.Snapshot();std::sort(selected.begin(),selected.end());
         require(snapshot["presentationSettings"]["activeStartup"]["enabledProtocols"]==selected,"selected startup protocols are captured exactly");
         const auto& configured=snapshot["presentationSettings"]["configured"];
-        require(configured["capacity"]==1 && configured["contentAdaptation"]=="auto-fit" &&
+        require(configured["layoutMode"]=="presentation" && configured["presentationAutoEnter"]==true &&
+            snapshot["presentation"]["layoutMode"]=="presentation" && !snapshot["presentation"]["meeting"].contains("primary") &&
+            configured["capacity"]==1 && configured["contentAdaptation"]=="auto-fit" &&
             configured["audioControlMode"]=="manual" && configured["audioMixMode"]=="exclusive","fresh Unified defaults");
         const auto caps=rpc.Success("cast.getControlCapabilities",Json::object());
         require(caps.contains("webcastBackend")&&caps["webcastBackend"]["supportsEvents"]==true,"real AXTP discovers backend feature");
@@ -344,7 +346,7 @@ void Run() {
     require(expected && fingerprint==expected,"test refuses original audio dependency");
     Rpc rpc(host);auto caps=rpc.Success("cast.getControlCapabilities",Json::object());
     require(rpc.Call("cast.getControlCapabilities",Json::array())["status"]["code"]==10,"non-object parameters retain type through Axent and are rejected");
-    require(caps.at("presentationSettings").at("fields").size()==12&&caps.contains("meetingPresentation"),"actual product advertises base and meeting P1 fields including Focus double-click preference");
+    require(caps.at("presentationSettings").at("fields").size()==13&&caps.contains("meetingPresentation"),"actual product advertises independent automatic entry and primary selection preferences");
     const auto info=rpc.Success("device.getInfo",Json::object());require(info["identity"]["deviceId"]=="endpoint/isolated-control-host","device info independent of HID leases");
     wire->opened();host.Poll();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");
     host.Poll();host.Poll();require(codeHandoffs==1,"opt-in startup WebCast code handoff occurs exactly once before first source");
@@ -387,6 +389,7 @@ void Run() {
     require(host.Runtime()->Snapshot().sessionCount==0,"waiting UI does not invent a product media session");
     sender.AddMedia();sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
     wait([&]{return host.WebCast()->Snapshot().audioBuffers>10 && host.Runtime()->Snapshot().presentedSessions.size()==1;},"actual WebCast media reaches shared output");
+    require(host.Runtime()->Snapshot().primarySession==host.Runtime()->Snapshot().presentedSessions.front()&&rpc.Snapshot()["presentation"]["layoutMode"]=="presentation","first startup source selects real Presentation primary");
     wait([&]{return !guideClipped();},"first real video removes the guide through the shared product UI");
     axent::DeviceSnapshot device;device.id="fixture-hid";device.adapter="fixture";device.endpoint_id="endpoint/fixture-hid";device.connection.online=true;device.connection.transport="hid";
     host.Hid()->ControlHost()->upsert_device(device);host.Poll();const auto projection=host.Hid()->Snapshot().provider.projections.front();
@@ -416,8 +419,9 @@ void Run() {
     const auto preparedAfterMedia=rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}});
     require(preparedAfterMedia.at("codeGeneration")!=preparedBeforeMedia.at("codeGeneration"),"shared host actual AirPlay presentation commits a new public access generation");
     require(rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}}).at("codeGeneration")==preparedAfterMedia.at("codeGeneration"),"later host polls do not rotate access again");
-    require(!host.Runtime()->Snapshot().primarySession&&host.Runtime()->Snapshot().meeting.mode==presentation::MeetingMode::Automatic,
-        "real multi-protocol admissions keep default Grid despite Automatic primary selection");
+    require(host.Runtime()->Snapshot().primarySession&&host.Runtime()->Snapshot().meeting.mode==presentation::MeetingMode::Automatic&&
+        rpc.Snapshot()["presentation"]["meeting"]["primary"]==TargetFor(rpc.Snapshot(),"airplay")["session"],
+        "default Presentation uses the latest real admission as primary");
     auto airStop=rpc.Params();airStop["target"]=TargetFor(rpc.Snapshot(),"airplay");rpc.Success("cast.stopPresentation",airStop);
     require(rpc.Done(airStop)["state"]=="applied","AirPlay exact control reaches real protocol disconnect");
     wait([&]{return host.AirPlayService()->snapshots().empty();},"AirPlay protocol closed evidence");
@@ -461,8 +465,15 @@ void Run() {
     rpc.Success("cast.setPresentationFocus",split);require(rpc.Done(split)["state"]=="applied","actual automatic view can return to split");
     for(unsigned i=0;i<5;++i)host.Poll();
     require(rpc.Snapshot()["presentation"]["layoutMode"]=="grid"&&!rpc.Snapshot()["presentation"]["meeting"].contains("primary"),"state polls do not re-enter Presentation after returning to Grid");
+    require(rpc.Snapshot()["presentation"]["meeting"]["autoEnter"]==true&&rpc.Snapshot()["presentation"]["meeting"]["autoEnterSuppressed"]==true,"explicit Grid suspends entry without rewriting the preference");
     require(host.Runtime()->Snapshot().preferredPrimarySession&&*host.Runtime()->Snapshot().preferredPrimarySession==presentation::SessionKey{webTarget["session"]["id"].get<std::string>(),std::stoull(webTarget["session"]["generation"].get<std::string>())},
         "private UI Layout entry remembers the live prior main without exposing a new wire field");
+    auto entryOff=rpc.Params();entryOff["patch"]={{"presentationAutoEnter",false}};entryOff["persist"]=false;entryOff["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
+    rpc.Success("cast.setPresentationSettings",entryOff);require(rpc.Done(entryOff)["state"]=="applied"&&!host.Runtime()->Snapshot().meeting.autoEnter,"live auto-entry toggle reaches actual media owner");
+    auto entryOn=rpc.Params();entryOn["patch"]={{"presentationAutoEnter",true}};entryOn["persist"]=false;entryOn["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
+    rpc.Success("cast.setPresentationSettings",entryOn);require(rpc.Done(entryOn)["state"]=="applied"&&rpc.Snapshot()["presentation"]["layoutMode"]=="presentation"&&rpc.Snapshot()["presentation"]["meeting"]["autoEnterSuppressed"]==false,"re-enabling entry with two real sources enters Sidebar immediately");
+    auto grid=rpc.Params();grid["patch"]={{"layoutMode","grid"}};grid["persist"]=false;grid["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
+    rpc.Success("cast.setPresentationSettings",grid);require(rpc.Done(grid)["state"]=="applied"&&rpc.Snapshot()["presentation"]["layoutMode"]=="grid","explicit P1 Layout selector respects Grid with auto-entry on");
     const auto intentions=host.Runtime()->Snapshot().enabledAudioSessions;
     require(rpc.Success("cast.setMuted",{{"muted",true}})["muted"]==true,"old targetless mute sets independent global output gate");
     require(rpc.Success("cast.getAudio",Json::object())["muted"]==true&&host.Runtime()->Snapshot().audibleSessions.empty()&&host.Runtime()->Snapshot().enabledAudioSessions==intentions,"global mute preserves every per-source intention");
@@ -482,6 +493,7 @@ void Run() {
     const auto video=host.WebCast()->Snapshot().videoBuffers;wait([&]{return host.WebCast()->Snapshot().videoBuffers>video+4;},"WebCast progresses after independent HID stop");
     stop=rpc.Params();stop["target"]=webTarget;rpc.Success("cast.stopPresentation",stop);require(rpc.Done(stop)["state"]=="applied" && host.WebCast()->Snapshot().nativePeers==0,"exact WebCast native peer retirement");
     wait([&]{return rpc.Events("cast.sessionStopped")>0;},"last source produces an aggregate legacy stop notification");
+    require(rpc.Snapshot()["presentation"]["layoutMode"]=="grid"&&rpc.Snapshot()["presentation"]["meeting"]["autoEnterSuppressed"]==false,"actual final withdrawal resets Grid and rearms automatic layout entry");
     require(rpc.Events("cast.sessionStarted")==1&&rpc.Events("cast.sessionStopped")==1,"old lifecycle observes first presentation and final withdrawal; independent source stops do not falsify the receiver lifecycle");
     const auto epoch=host.Control()->RuntimeInstanceId();host.Stop();require(!host.Runtime(),"joined native/media teardown");
     casting::UnifiedCastHostOptions restart;restart.syntheticOutput=true;restart.controls=false;restart.controlPort=0;restart.settingsPath=data/"settings.json";restart.settingsStore=control::OpenPresentationSettingsStore(restart.settingsPath);restart.startupOverrides={{"enabledProtocols",Json::array()}};

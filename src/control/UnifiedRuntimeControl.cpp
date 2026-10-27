@@ -20,7 +20,7 @@ ControlJson UnifiedRuntimeControl::Capture() const {
         {"presentation",{{"started",state.started},{"lifecycleGeneration",std::to_string(state.lifecycleGeneration)},
             {"configuredCapacity",state.presentationCapacity},{"validationAvailable",capacity.validationAvailable},
             {"effectiveCapacity",capacity.effectiveCapacity},{"appliedCapacity",state.started?state.presentationCapacity:0},
-            {"layoutMode",state.primarySession?"presentation":"grid"},
+            {"layoutMode",state.presentationSelected?"presentation":"grid"},
             {"contentAdaptation",state.layoutMode==presentation::LayoutMode::FixedRatio?"fixed":"auto-fit"},
             {"layoutSettling",state.layoutSettling},{"slots",Json::array()}}},
         {"audioPolicy",{{"controlMode",state.audioControlMode==presentation::AudioControlMode::Automatic?"automatic":"manual"},
@@ -28,12 +28,13 @@ ControlJson UnifiedRuntimeControl::Capture() const {
             {"masterMuted",state.masterMuted},{"enabledSessions",Json::array()},{"effectiveAudioSessions",Json::array()}}},
         {"window",windowFacts?windowFacts():Json{{"hasWindow",false},{"visible",false},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
     if(capacity.validatedCapacity)result["presentation"]["validatedCapacity"]=*capacity.validatedCapacity;
-    Json meeting={{"mode",state.meeting.mode==presentation::MeetingMode::Automatic?"automatic":"manual"},
+    Json meeting={{"autoEnter",state.meeting.autoEnter},{"autoEnterSuppressed",state.autoEnterSuppressed},{"mode",state.meeting.mode==presentation::MeetingMode::Automatic?"automatic":"manual"},
         {"sidebar",state.meeting.sidebar==presentation::MeetingSidebar::Left?"left":"right"},{"audioFollow",state.meeting.audioFollow},{"focusOnDoubleClick",state.meeting.focusOnDoubleClick},{"gridOnDoubleClick",state.meeting.gridOnDoubleClick},
         {"revision",std::to_string(state.meetingRevision)},
         {"sidebarPage",state.sidebarPage},{"sidebarPageCount",state.sidebarPageCount},{"mainSharePermille",840},
         {"audioFollowActive",state.meeting.enabled&&state.meeting.audioFollow&&state.primarySession.has_value()}};
-    if(state.primarySession){meeting["primary"]=Ref(*state.primarySession);meeting["view"]=presentation::MeetingViewName(state.meetingView);}
+    if(state.primarySession)meeting["primary"]=Ref(*state.primarySession);
+    if(state.presentationSelected)meeting["view"]=presentation::MeetingViewName(state.meetingView);
     result["presentation"]["meeting"]=std::move(meeting);
     result["audioPolicy"]["appliedGains"]=Json::array();
     for(std::size_t i=0;i<state.audibleSessions.size()&&i<state.audioGains.size();++i)
@@ -96,8 +97,9 @@ UnifiedOwnerResult UnifiedRuntimeControl::ApplySetting(const std::string& field,
     else if(field=="layoutMode")accepted=runtime_->SetPresentationLayout(value=="presentation");
     else if(field=="audioControlMode")accepted=runtime_->SetAudioControlMode(value=="automatic"?presentation::AudioControlMode::Automatic:presentation::AudioControlMode::Manual);
     else if(field=="audioMixMode")accepted=runtime_->SetAudioMixMode(value=="exclusive"?presentation::AudioMixMode::Exclusive:presentation::AudioMixMode::Mix);
-    else if(field=="presentationMode"||field=="presentationSidebar"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick"){
+    else if(field=="presentationAutoEnter"||field=="presentationMode"||field=="presentationSidebar"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick"){
         auto settings=before.meeting;
+        if(field=="presentationAutoEnter")settings.autoEnter=value.get<bool>();
         if(field=="presentationMode")settings.mode=value=="automatic"?presentation::MeetingMode::Automatic:presentation::MeetingMode::Manual;
         if(field=="presentationSidebar")settings.sidebar=value=="left"?presentation::MeetingSidebar::Left:presentation::MeetingSidebar::Right;
         if(field=="presentationAudioFollow")settings.audioFollow=value.get<bool>();

@@ -8,6 +8,31 @@ using namespace nearcast::presentation;
 namespace {
 void check(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 const SessionKey a{"a",1},b{"b",1},c{"c",1};
+void automaticLayoutEntry(){
+    for(const auto mode:{MeetingMode::Manual,MeetingMode::Automatic}){
+        MeetingPresentationPolicy p;auto settings=p.Settings();settings.autoEnter=true;settings.mode=mode;p.Configure(settings);
+        check(p.SetLayout(true)&&p.PresentationSelected()&&!p.Primary(),"startup selects Presentation without inventing a source");
+        const auto idleRevision=p.Revision();p.Reconcile({},{});p.Reconcile({},{});
+        check(p.PresentationSelected()&&p.Revision()==idleRevision,"idle polls retain startup Layout");
+        p.Reconcile({a},{a});check(p.Primary()==a&&p.View()==MeetingView::Sidebar,"first startup source becomes primary in either selection mode");
+        p.Reconcile({a,b},{b});check(p.Primary()==(mode==MeetingMode::Automatic?b:a),"primary selection is independent of automatic layout entry");
+        check(p.SetLayout(false)&&p.AutoEnterSuppressed(),"operator Grid suspends automatic entry for this round");
+        p.Reconcile({a,b,c},{c});check(!p.PresentationSelected(),"later admission cannot override manual Grid");
+        p.Reconcile({c},{});p.Reconcile({},{});check(!p.PresentationSelected()&&!p.AutoEnterSuppressed(),"last withdrawal returns Grid and rearms next round");
+        p.Reconcile({a},{a});check(!p.Primary(),"next round one source stays Grid");
+        p.Reconcile({a,b},{b});check(p.Primary()==b&&p.View()==MeetingView::Sidebar,"second source automatically enters Sidebar even with Manual primary selection");
+        p.Reconcile({b},{});check(p.Primary()==b,"one remaining source retains Presentation");
+        p.Reconcile({c},{c});check(p.Primary()==c,"departed primary is replaced in Manual as well as Automatic");
+        p.SetLayout(false);settings.autoEnter=false;p.Configure(settings);p.Reconcile({a,b},{a,b});
+        check(!p.Primary(),"disabled automatic entry leaves Grid");
+        settings.autoEnter=true;p.Configure(settings);p.Reconcile({a,b},{});
+        check(p.Primary()==b&&!p.AutoEnterSuppressed(),"enabling with two sources enters immediately and clears prior suspension");
+        settings.autoEnter=false;p.Configure(settings);p.Reconcile({a,b,c},{c});
+        check(p.PresentationSelected()&&p.Primary()==(mode==MeetingMode::Automatic?c:b),"disabling entry neither exits Presentation nor disables primary selection");
+    }
+    MeetingPresentationPolicy idle;idle.SetLayout(true);idle.SetLayout(false);idle.Reconcile({a},{a});
+    check(!idle.PresentationSelected(),"explicit startup Grid cancels the waiting Presentation intent");
+}
 void automaticDoesNotChooseLayout(){
     MeetingPresentationPolicy p;auto settings=p.Settings();settings.mode=MeetingMode::Automatic;p.Configure(settings);
     p.Reconcile({a,b},{a,b});
@@ -181,4 +206,4 @@ void focusView(){
         p.Reconcile({},{});check(p.View()==MeetingView::Split,"empty presentation clears transient focus");
     }
 }
-int main(){try{automaticDoesNotChooseLayout();sharedPrimarySelection();policy();audio();centeredPreviews();focusView();std::cout<<"Meeting presentation policy passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{automaticLayoutEntry();automaticDoesNotChooseLayout();sharedPrimarySelection();policy();audio();centeredPreviews();focusView();std::cout<<"Meeting presentation policy passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

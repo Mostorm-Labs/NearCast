@@ -257,7 +257,7 @@ struct PresentationControlsHost::Impl {
                 std::max(0L,client.right-static_cast<LONG>(112*dpi/96)-edge-menu),
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
         }
-        const auto view=latest.primary?(latest.meetingView==nearcast::presentation::MeetingView::Focus?nearcast::presentation::MeetingView::Focus:nearcast::presentation::MeetingView::Sidebar):nearcast::presentation::MeetingView::Split;
+        const auto view=latest.primary?(latest.meetingView==nearcast::presentation::MeetingView::Focus?nearcast::presentation::MeetingView::Focus:nearcast::presentation::MeetingView::Sidebar):latest.meetingView;
         const auto menuRect=PresentationMenuRect(view!=nearcast::presentation::MeetingView::Split,client.right,client.bottom,dpi);
         if(lastView&&*lastView!=view&&!latest.regions.empty())viewToastUntil=GetTickCount64()+2000;
         lastView=view;
@@ -265,7 +265,7 @@ struct PresentationControlsHost::Impl {
         const bool chromeVisible=now<until;chromeShown=chromeVisible;
         if(!chromeVisible)meetingMenuOpen=false;
         message["meeting"]={{"supported",latest.supportsMeeting},{"enabled",latest.meeting.enabled},
-            {"view",nearcast::presentation::MeetingViewName(view)},{"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
+            {"autoEnter",latest.meeting.autoEnter},{"view",nearcast::presentation::MeetingViewName(view)},{"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
             {"sidebar",latest.meeting.sidebar==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
             {"audioFollow",latest.meeting.audioFollow},{"focusOnDoubleClick",latest.meeting.focusOnDoubleClick},{"gridOnDoubleClick",latest.meeting.gridOnDoubleClick},{"revision",std::to_string(latest.meetingRevision)},
             {"settingsRevision",latest.settingsRevision},{"canPersist",latest.canPersist},{"menuOpen",meetingMenuOpen},

@@ -146,6 +146,7 @@ struct HidUnifiedPresentationOptions
     // Borrowed NearCast-owned video child HWND. Owner outlives all graph workers.
     std::uintptr_t videoWindowHandle = 0;
     nearcast::presentation::MeetingSettings meeting;
+    bool startInPresentation = false;
 };
 
 struct HidUnifiedPresentationSnapshot
@@ -190,6 +191,7 @@ class HidUnifiedPresentationSession
 struct HidConcurrentPresentationSnapshot
 {
     nearcast::presentation::MeetingSettings meeting;
+    bool presentationSelected=false,autoEnterSuppressed=false;
     std::optional<nearcast::presentation::SessionKey> primarySession;
     // Private UI selection hint; never persisted or added to the wire snapshot.
     std::optional<nearcast::presentation::SessionKey> preferredPrimarySession;

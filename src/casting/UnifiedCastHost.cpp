@@ -231,6 +231,9 @@ struct UnifiedCastHost::Impl {
                 if(web)web->StopCurrentPeers();
                 if(hid)accepted=hid->QuiesceCurrent()&&accepted;
                 Drain();
+                // Stop-all also cancels startup's pending Presentation intent
+                // when only authentication/data-only connections existed.
+                accepted=runtime->SetPresentationLayout(false)&&accepted;
             }
             return axent::control::ControlResult{accepted?Status::success():Status::internal_error(),{{"accepted",accepted},{"receiverPhase","stopping"}}};
         });
@@ -492,7 +495,9 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         output.layoutMode=s.startup.at("contentAdaptation")=="fixed"?presentation::LayoutMode::FixedRatio:presentation::LayoutMode::AutoFitContent;
         output.audioControlMode=s.startup.at("audioControlMode")=="automatic"?presentation::AudioControlMode::Automatic:presentation::AudioControlMode::Manual;
         output.audioMixMode=s.startup.at("audioMixMode")=="exclusive"?presentation::AudioMixMode::Exclusive:presentation::AudioMixMode::Mix;
+        output.startInPresentation=s.startup.at("layoutMode")=="presentation";
         output.meeting.enabled=true;
+        output.meeting.autoEnter=s.startup.at("presentationAutoEnter").get<bool>();
         output.meeting.mode=s.startup.at("presentationMode")=="automatic"?presentation::MeetingMode::Automatic:presentation::MeetingMode::Manual;
         output.meeting.sidebar=s.startup.at("presentationSidebar")=="left"?presentation::MeetingSidebar::Left:presentation::MeetingSidebar::Right;
         output.meeting.audioFollow=s.startup.at("presentationAudioFollow").get<bool>();

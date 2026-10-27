@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "launchApiVersion": "1.1",
+  "launchApiVersion": "1.2",
   "entrypoint": "Run-NearCast.bat",
   "argumentOwnership": "PowerShell adapter; EXE owns defaults",
   "defaults": {
@@ -20,9 +20,11 @@
       "sidebar": "right",
       "audioFollow": true,
       "focusOnDoubleClick": true,
-      "gridOnDoubleClick": false
+      "gridOnDoubleClick": false,
+      "autoEnter": true
     },
-    "contentAdaptation": "auto-fit"
+    "contentAdaptation": "auto-fit",
+    "layoutMode": "presentation"
   },
   "settingsPersistence": false,
   "nonLaunchingProbe": "--launch-check",
@@ -124,6 +126,17 @@
       ],
       "retired": true,
       "retiredReason": "layoutFeatureGateRemoved"
+    },
+    {
+      "name": "--presentation-auto-enter",
+      "arity": 1,
+      "choices": [
+        "true",
+        "false"
+      ],
+      "profiles": [
+        "unified"
+      ]
     },
     {
       "name": "--presentation-mode",

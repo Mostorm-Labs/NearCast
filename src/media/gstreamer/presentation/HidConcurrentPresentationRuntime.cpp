@@ -109,6 +109,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     result.slots = coordinator.Slots();
     result.slotGeometry = slotGeometry;
     result.meeting=meeting.Settings();result.primarySession=meeting.Primary();
+    result.presentationSelected=meeting.PresentationSelected();result.autoEnterSuppressed=meeting.AutoEnterSuppressed();
     result.preferredPrimarySession=meeting.PreferredPrimary();
     result.meetingRevision=meeting.Revision();result.meetingSuspended=meeting.Suspended();
     result.meetingView=meeting.View();result.sidebarPage=meeting.Page();result.sidebarPageCount=meeting.PageCount();result.audioGains=audioGains;
@@ -882,6 +883,7 @@ bool HidConcurrentPresentationRuntime::Start(
     runtime_->audioPolicy = nearcast::presentation::AudioPolicyEngine(options.audioControlMode,options.audioMixMode);
     runtime_->layoutEngine = nearcast::presentation::PresentationLayoutEngine(options.layoutMode);
     runtime_->meeting.Configure(options.meeting);
+    runtime_->meeting.SetLayout(options.startInPresentation);
     if (options.enableVideo) {
         runtime_->video = std::make_unique<VideoPresentationPipeline>();
         VideoPipelineConfig config;
@@ -1410,12 +1412,7 @@ bool HidConcurrentPresentationRuntime::SetPresentationLayout(bool presentation)
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     if(!runtime_->started || runtime_->clockRecoveryFrozen)return false;
-    if(presentation){
-        const auto target=runtime_->meeting.PreferredPrimary();
-        if(!target || !runtime_->meeting.Focus(*target,true))return false;
-    }else if(const auto primary=runtime_->meeting.Primary()){
-        if(!runtime_->meeting.Focus(*primary,false))return false;
-    }
+    if(!runtime_->meeting.SetLayout(presentation))return false;
     runtime_->ProcessPresentationLocked();runtime_->RequestPresentationPoll();return true;
 }
 

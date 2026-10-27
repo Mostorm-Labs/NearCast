@@ -6,6 +6,7 @@ export const settingDefinitions: SettingDefinition[] = [
   { key: "contentAdaptation", label: "Content adaptation", group: "Layout & audio", choices: ["auto-fit", "fixed"] },
   { key: "audioControlMode", label: "Audio selection", group: "Layout & audio", choices: ["manual", "automatic"] },
   { key: "audioMixMode", label: "Audio output", group: "Layout & audio", choices: ["exclusive", "mix"] },
+  { key: "presentationAutoEnter", label: "Auto-enter Presentation", group: "Layout & audio", choices: [true, false] },
   { key: "presentationMode", label: "Primary selection", group: "Meeting", choices: ["automatic", "manual"] },
   { key: "presentationSidebar", label: "Preview list", group: "Meeting", choices: ["left", "right"] },
   { key: "presentationGridOnDoubleClick", label: "Double-click cycle includes Grid", group: "Meeting", choices: [true, false] },

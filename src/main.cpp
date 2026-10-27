@@ -880,6 +880,7 @@ ParsedCommandLine ParseCommandLine()
             arg==L"--airplay-video-sink" || arg==L"--airplay-ws-port" || arg==L"--airplay-debug" || arg==L"--airplay-trace-packets")
             options.legacyCaptureOptionsExplicit=true;
         const std::map<std::wstring,std::string> meetingFields={
+            {L"--presentation-auto-enter","presentationAutoEnter"},
             {L"--presentation-mode","presentationMode"},
             {L"--presentation-sidebar","presentationSidebar"},{L"--presentation-audio-follow","presentationAudioFollow"},
             {L"--presentation-focus-on-double-click","presentationFocusOnDoubleClick"},

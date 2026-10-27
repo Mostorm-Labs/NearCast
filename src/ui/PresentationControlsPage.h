@@ -63,6 +63,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <div class="segments" role="group" aria-label="Layout"><button type="button" id="meeting-grid" aria-pressed="true">Grid</button><button type="button" id="meeting-presentation" aria-pressed="false">Presentation</button></div>
 <div class="menu-heading">Content adaptation</div>
 <div class="segments" role="group" aria-label="Content adaptation"><button type="button" id="meeting-fixed" aria-pressed="false">Fixed</button><button type="button" id="meeting-auto-fit" aria-pressed="true">Auto-fit</button></div>
+<button type="button" id="meeting-auto-enter" aria-pressed="true">Auto-enter Presentation: On</button>
 <div id="presentation-options" hidden>
 <div class="menu-heading">Presentation</div>
 <button type="button" id="meeting-mode">Primary selection: Automatic</button>
@@ -117,11 +118,12 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     meetingPending='meeting-'+String(++request);
     send({type:'control',requestId:meetingPending,action:display,target,expectedMeetingRevision:meeting.revision,...(page===undefined?{}:{sidebarPage:page})});updateMeeting(meeting);
   }
-  meetingButton('grid').addEventListener('click',()=>{if(meeting?.primaryTarget)meetingFocus('split');});
+  meetingButton('grid').addEventListener('click',()=>{if(meeting?.primaryTarget)meetingFocus('split');else if(meeting?.view!=='split')setting('layoutMode','grid');});
   meetingButton('presentation').addEventListener('click',()=>{if(!meeting?.primaryTarget||meeting.view==='focus')meetingFocus('primary',undefined,meeting.presentationTarget||meeting.primaryTarget);});
   meetingButton('fixed').addEventListener('click',()=>setting('contentAdaptation','fixed'));
   meetingButton('auto-fit').addEventListener('click',()=>setting('contentAdaptation','auto-fit'));
   meetingButton('side').addEventListener('click',()=>setting('presentationSidebar',meeting.sidebar==='left'?'right':'left'));
+  meetingButton('auto-enter').addEventListener('click',()=>setting('presentationAutoEnter',!meeting.autoEnter));
   meetingButton('mode').addEventListener('click',()=>setting('presentationMode',meeting.mode==='manual'?'automatic':'manual'));
   meetingButton('follow').addEventListener('click',()=>setting('presentationAudioFollow',!meeting.audioFollow));
   meetingButton('focus').addEventListener('click',()=>setting('presentationFocusOnDoubleClick',meeting.focusOnDoubleClick===false));
@@ -131,15 +133,16 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 )html"+LR"html(  function updateMeeting(value){
     meeting=value||null;const supported=!!meeting?.supported;
     meetingToggle.hidden=!supported;meetingMenu.hidden=!(supported&&meeting.menuOpen&&windowBar.classList.contains('visible'));
-    for(const id of ['grid','presentation','fixed','auto-fit','mode','side','follow','focus','cycle-grid','prev','next'])meetingButton(id).disabled=!!meetingPending;
+    for(const id of ['grid','presentation','fixed','auto-fit','auto-enter','mode','side','follow','focus','cycle-grid','prev','next'])meetingButton(id).disabled=!!meetingPending;
     if(!supported)return;
     const grid=(meeting.view||(meeting.primaryTarget?'sidebar':'split'))==='split';
-    document.getElementById('presentation-options').hidden=grid;meetingMenu.style.height=grid?'178px':'446px';
-    meetingButton('grid').setAttribute('aria-pressed',String(grid));meetingButton('grid').disabled=!!meetingPending||!meeting.primaryTarget;
+    document.getElementById('presentation-options').hidden=grid;meetingMenu.style.height=grid?'216px':'484px';
+    meetingButton('grid').setAttribute('aria-pressed',String(grid));meetingButton('grid').disabled=!!meetingPending||grid;
     meetingButton('presentation').setAttribute('aria-pressed',String(!grid));
     meetingButton('presentation').disabled=!!meetingPending||!meeting.enabled||!(meeting.presentationTarget||meeting.primaryTarget);
     meetingButton('fixed').setAttribute('aria-pressed',String(meeting.contentAdaptation==='fixed'));
     meetingButton('auto-fit').setAttribute('aria-pressed',String(meeting.contentAdaptation!=='fixed'));
+    meetingButton('auto-enter').textContent='Auto-enter Presentation: '+(meeting.autoEnter?'On':'Off');meetingButton('auto-enter').setAttribute('aria-pressed',String(!!meeting.autoEnter));
     meetingButton('mode').textContent='Primary selection: '+(meeting.mode==='automatic'?'Automatic':'Manual');
     meetingButton('side').textContent='Preview position: '+(meeting.sidebar==='left'?'Left':'Right');
     meetingButton('follow').textContent='Follow main audio: '+(meeting.audioFollow?'On':'Off');meetingButton('follow').setAttribute('aria-pressed',String(!!meeting.audioFollow));

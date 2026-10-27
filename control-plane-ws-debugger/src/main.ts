@@ -118,6 +118,7 @@ const MAX_LOGS = 600;
 const unified = new UnifiedDebugState();
 const webcastBackend = new WebCastBackendDebugState();
 const castCodes = new CastCodes();
+let manualCodeProtocol: "airplay"|"webcast"|undefined;
 let backendAttempts = 0;
 
 export const requestTemplates: RequestTemplate[] = [
@@ -846,7 +847,12 @@ function sendEditedRequest(): void {
   }
 
   const id = sendRequest(method, params);
-  if (id !== undefined) { lastManualRequestId = id; refreshRequestPreview(); editorFeedback(`Request ${id} sent. Inspect the response; no automatic retry.`); }
+  if (id !== undefined) {
+    lastManualRequestId = id;
+    manualCodeProtocol=method==="cast.getPinCodeConfig"&&(params.includeSecret===true||params.includeSensitive===true)?
+      params.protocol==="webcast"?"webcast":params.protocol===undefined||params.protocol==="airplay"?"airplay":undefined:undefined;
+    renderCodeQuery();refreshRequestPreview(); editorFeedback(`Request ${id} sent. Inspect the response; no automatic retry.`);
+  }
 }
 
 function sendRequest(method: string, params: JsonObject): number | undefined {
@@ -877,6 +883,7 @@ function sendRequest(method: string, params: JsonObject): number | undefined {
     if (id === lastManualRequestId) editorFeedback(`${method}: response timed out; outcome unknown. Query the original operation, never replay automatically.`, true);
   }, 20000);
   pendingRequests.set(id, { method, params: structuredClone(params), timeout });
+  if(method==="cast.getPinCodeConfig")castCodes.track(id,params);
   const frame: AxtpEnvelope = {
     sid,
     op: 7,
@@ -900,6 +907,7 @@ function sendRequest(method: string, params: JsonObject): number | undefined {
 }
 
 function resetUnifiedConnection(): void {
+  manualCodeProtocol=undefined;
   castCodes.reset();
   for (const request of pendingRequests.values()) clearTimeout(request.timeout);
   pendingRequests.clear(); snapshotRequestId = undefined; syncAttempts = 0;
@@ -943,7 +951,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
   if (snapshotRequestId === data.id) snapshotRequestId = undefined;
   const result = objectField(data, "result"), responseStatus = objectField(data, "status");
   castCodes.accept(data.id,responseStatus?.ok===true,result);
-  if (data.id === lastManualRequestId) editorFeedback(`${request.method} · response ${data.id}: ${responseStatus?.ok === true ? "OK" : `error ${String(responseStatus?.code ?? "unknown")}`}. ${result?.state === "queued" ? "Accepted; query the original operation for completion." : "Inspect the full response in Traffic."}`, responseStatus?.ok !== true);
+  if (data.id === lastManualRequestId) editorFeedback(`${request.method} · response ${data.id}: ${responseStatus?.ok === true ? "OK" : `error ${String(responseStatus?.code ?? "unknown")}`}. ${manualCodeProtocol?"Current code is displayed below. Traffic shows a redacted diagnostic copy.":result?.state === "queued" ? "Accepted; query the original operation for completion." : "Inspect the response in Traffic."}`, responseStatus?.ok !== true);
   operatorConsole.acceptLegacyResponse(data.id,responseStatus?.ok===true,result,Number(responseStatus?.code));
   if (responseStatus?.ok !== true || !result) {
     if (request.method.startsWith("cast.set") || request.method === "cast.stopPresentation")
@@ -985,6 +993,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
 }
 
 function renderUnified(): void {
+  renderCodeQuery();
   operatorConsole.update({ unified, backend: webcastBackend, codes:castCodes, refreshCodes:()=>{castCodes.query(sendRequest);renderUnified();}, connected: isIdentified(), syncMessage:unifiedMessage, endpoint:endpointInput.value, send: sendRequest,
     refresh: () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); }, error: (message, error) => { operatorConsole.showError(message); addErrorLog(message, error); } });
   const selected = targetSelect.value;
@@ -1009,6 +1018,15 @@ function renderUnified(): void {
     lastOperation: unified.lastOperation ?? null, webcastBackend: { supported: webcastBackend.supported, fresh: !webcastBackend.stale, snapshot: webcastBackend.snapshot ?? null } });
   requireElement<HTMLElement>("pendingSummary").textContent = `${pendingRequests.size} pending`;
   if (currentInspector === "state") copySelectedButton.disabled = !unified.capabilities && !unified.snapshot;
+}
+
+function renderCodeQuery():void {
+  const panel=requireElement<HTMLElement>("credentialQueryResult");panel.hidden=!manualCodeProtocol||!isIdentified();
+  const output=requireElement<HTMLElement>("credentialQueryJson");
+  if(panel.hidden){output.textContent="";return;}
+  requireElement<HTMLElement>("credentialQueryTitle").textContent=`${manualCodeProtocol==="webcast"?"WebCast":"AirPlay"} · current credential query`;
+  const value=castCodes.current(manualCodeProtocol!);
+  output.textContent=value?prettyJson(value):castCodes.display(manualCodeProtocol!);
 }
 
 function sendRawFrame(): void {

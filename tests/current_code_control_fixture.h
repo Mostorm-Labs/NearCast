@@ -10,7 +10,8 @@ void CheckCurrentCodes(const std::filesystem::path& data) {
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     std::string error;require(host.Start(std::move(options),error),"code-query fixture starts independently");Rpc rpc(host);
     const auto query=[&](const char* protocol,bool secret=true){return rpc.Success("cast.getPinCodeConfig",{{"protocol",protocol},{"includeSecret",secret}});};
-    require(!query("airplay")["hasPinCode"]&&!query("webcast")["hasPinCode"],"no fabricated initial credentials");
+    const auto initialAccess=query("airplay");
+    require(initialAccess["hasPinCode"]&&initialAccess["scope"]=="access"&&initialAccess["challenges"].empty()&&!query("webcast")["hasPinCode"],"prepared AirPlay code exists before requests; WebCast code awaits its owner");
     wire->opened();host.Poll();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"C001","maxMembers":32})");host.Poll();
     wire->message(R"({"type":"reconnection_token","token":"isolated-fixture-only"})");host.Poll();
     require(query("webcast")["pinCode"]=="C001"&&query("webcast")["backend"]=="cloud","actual wire query exposes selected cloud code");
@@ -24,7 +25,7 @@ void CheckCurrentCodes(const std::filesystem::path& data) {
     require(rpc.Success("cast.getStatus",{{"includeSensitive",true}})["pinCode"]["pinCode"]==air["pinCode"],"legacy sensitive status remains compatible");
     require(!rpc.Success("cast.getStatus",Json::object())["pinCode"].contains("pinCode"),"ordinary legacy status is redacted");
     airplay_test::Client second(host.AirPlayService()->port());require(second.request("POST","/pair-pin-start").status==200,"second independent challenge");
-    air=query("airplay");require(air["challenges"].size()==2&&!air.contains("pinCode"),"parallel requests never collapse to arbitrary password");
+    air=query("airplay");require(air["challenges"].size()==2&&air["pinCode"]==initialAccess["pinCode"],"parallel requests retain identities while the public prepared code stays explicit");
     require(rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true},{"attemptId",first["attemptId"]}})["pinCode"]==first["pinCode"],"exact attempt query is fenced");
     require(!rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true},{"attemptId","18446744073709551615"}})["hasPinCode"],"uint64 selector never aliases existing attempt");
     require(!rpc.Call("cast.getPinCodeConfig",{{"protocol","unknown"}})["status"]["ok"],"unknown protocol rejected");
@@ -32,7 +33,7 @@ void CheckCurrentCodes(const std::filesystem::path& data) {
     require(!rpc.Call("cast.getPinCodeConfig",{{"attemptId",1}})["status"]["ok"],"JSON numeric attempt identity rejected");
     require(!rpc.Call("cast.getPinCodeConfig",{{"attemptId","01"}})["status"]["ok"],"noncanonical attempt identity rejected");
     require(rpc.Success("cast.stopSession",Json::object())["accepted"],"stop current authentication attempts");
-    require(!query("airplay")["hasPinCode"]&&!query("airplay").contains("pinCode"),"retired credentials are unavailable");
+    require(query("airplay")["hasPinCode"]&&query("airplay")["challenges"].empty()&&query("airplay")["pinCode"]==initialAccess["pinCode"],"retired challenges are cleared while future access remains available");
     wire->closed(12002);host.Poll();require(!query("webcast")["hasPinCode"],"disconnected cloud code never leaks through fallback");
     const auto until=std::chrono::steady_clock::now()+8s;
     while(!host.WebCast()->Snapshot().localReady&&std::chrono::steady_clock::now()<until){host.Poll();std::this_thread::sleep_for(5ms);}
@@ -53,6 +54,6 @@ void CheckCurrentCodes(const std::filesystem::path& data) {
         }else require(e.dump().find("pinCode\":")==std::string::npos,"generic streams remain credential-free");
     }}
     require(rotated&&cleared&&required,"actual socket carries rotated code, withdrawal and required credential events");
-    rpc.Reconnect();require(query("webcast")["pinCode"]=="C003"&&!query("airplay")["hasPinCode"],"reconnect recovers live state without replay");
+    rpc.Reconnect();require(query("webcast")["pinCode"]=="C003"&&query("airplay")["challenges"].empty(),"reconnect recovers current access state without replay");
     host.Stop();std::cout<<"Actual AXTP code queries, exact attempts, aliases, invalidation, backend recovery and events passed (credentials not logged)\n";
 }

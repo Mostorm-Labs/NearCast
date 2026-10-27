@@ -8,14 +8,16 @@
 #define NEARCAST_AIRPLAY_SESSION_DISCONNECT_API_VERSION 1
 
 namespace nearcast::airplay {
+struct ProtocolAccessCode { std::array<char,5> code{}; uint64_t generation{}; };
 struct ProtocolPasswordChallenge {
     uint64_t candidateId{}, challengeId{}; // Authentication attempt/challenge, may span TCPs; NOT a media session.
-    std::array<char, 5> code{}; // Four decimal digits + NUL; secret, local display only.
+    std::array<char, 5> code{}; // Four digits + NUL; private UI/credential channel, never diagnostics.
     enum class Kind { SessionPassword, PairingPin } kind = Kind::SessionPassword;
     // Local display occurrence, not an authentication generation or wire value.
     // Reattaching a retained challenge on a new verified control transport
     // requests another bounded UI lease without rotating its code/deadline.
     uint64_t displayRequestId{};
+    uint64_t codeGeneration{}; // Frozen access-code generation, not the display lease.
 };
 struct ProtocolAuthenticationEvent {
     enum class State { Incoming, WaitingForPassword, Authenticated, Ended, Failed, TimedOut };
@@ -130,6 +132,10 @@ public:
     unsigned requestDisconnectAll() noexcept;
     bool requestRename(const std::string& name) noexcept;
     ProtocolDiscoveryState discoveryState() const;
+    // Private explicit credential channel. Never include in ordinary telemetry.
+    ProtocolAccessCode privateAccessCode() const;
+    // Owner calls once shared media has actually committed this exact source.
+    bool presentationStarted(uint64_t sessionId,uint64_t generation) noexcept;
     std::vector<ProtocolSnapshot> snapshots() const;
     static unsigned transportBudget(unsigned capacityPreset) noexcept;
 private:

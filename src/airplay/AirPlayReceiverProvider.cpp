@@ -290,6 +290,14 @@ bool AirPlayReceiverProvider::OwnsPresentation(const nearcast::presentation::Ses
     for(const auto& entry:impl_->records)if(!entry.second->closed && entry.second->session && *entry.second->session==session)return true;
     return false;
 }
+std::vector<ProtocolSession> AirPlayReceiverProvider::PresentedSessions()const {
+    const auto presented=impl_->runtime->Snapshot().presentedSessions;
+    std::vector<ProtocolSession> result;std::lock_guard<std::mutex> lock(impl_->mutex);
+    for(const auto& entry:impl_->records){const auto& r=*entry.second;
+        if(!r.closed&&r.session&&std::find(presented.begin(),presented.end(),*r.session)!=presented.end())result.push_back(r.input);
+    }
+    return result;
+}
 void AirPlayReceiverProvider::Stop() {
     { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->stop=true;
       for(auto& r:impl_->records) { r.second->closed=true; r.second->frames.clear(); } impl_->bytes=0; }

@@ -61,6 +61,7 @@ export function workspaceMarkup(options: {
             <div class="send-bar"><span>Ctrl + Enter</span><button class="primary-action" id="sendRawButton" disabled>${icon('terminal')}<span>Send Raw JSON</span></button></div>
           </section>
           <p id="editorFeedback" class="editor-feedback" role="status" aria-live="polite"></p>
+          <section id="credentialQueryResult" class="credential-query-result" hidden aria-label="Sensitive pairing code result"><strong id="credentialQueryTitle">Current pairing code</strong><p>Shown here because you requested secret material. Traffic, copy and export logs remain redacted. Values refresh on code changes.</p><pre id="credentialQueryJson" tabindex="0"></pre></section>
         </section>
         <section class="panel traffic-panel">
           <div class="panel-header"><h2>Traffic</h2><div class="toolbar"><button class="icon-button" id="copyLogsButton" title="Copy filtered messages" aria-label="Copy filtered messages">${icon('copy')}</button><button class="icon-button" id="clearLogsButton" title="Clear local traffic" aria-label="Clear local traffic">${icon('erase')}</button></div></div>

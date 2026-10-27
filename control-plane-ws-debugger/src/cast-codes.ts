@@ -6,10 +6,17 @@ export class CastCodes {
   private latest = new Map<CodeProtocol, number>();
   private values = new Map<CodeProtocol, JsonObject>();
   reset() { this.pending.clear(); this.latest.clear(); this.values.clear(); }
+  track(id:number,params:JsonObject):CodeProtocol|undefined {
+    const protocol=params.protocol??"airplay";
+    if(protocol!=="airplay"&&protocol!=="webcast")return;
+    if(this.latest.get(protocol)!==id){this.values.delete(protocol);this.pending.set(id,protocol);this.latest.set(protocol,id);}
+    return protocol;
+  }
+  current(protocol:CodeProtocol):JsonObject|undefined {return this.latest.has(protocol)?undefined:this.values.get(protocol);}
   query(send: (method:string,params:JsonObject)=>number|undefined, protocol?:CodeProtocol) {
     for(const p of protocol?[protocol]:["airplay","webcast"] as CodeProtocol[]) {
       this.values.delete(p);const id=send("cast.getPinCodeConfig",{protocol:p,includeSecret:true,includeSensitive:true});
-      if(id!==undefined){this.pending.set(id,p);this.latest.set(p,id);}
+      if(id!==undefined)this.track(id,{protocol:p});
     }
   }
   accept(id:number,ok:boolean,result?:JsonObject) {
@@ -30,7 +37,8 @@ export class CastCodes {
     if(state.hasPinCode!==true)return `No active code${suffix}`;
     const entries=Array.isArray(state.challenges)?state.challenges:[];
     const codes=entries.map(c=>{const v=object(c);return typeof v?.pinCode==="string"?`Attempt ${String(v.attemptId)}: ${v.pinCode}`:"";}).filter(Boolean);
-    return (codes.length?codes.join(" · "):typeof state.pinCode==="string"?state.pinCode:"Code withheld by receiver")+suffix;
+    const prepared=state.scope==="access"&&typeof state.pinCode==="string"?`${state.pinCode} · next access code`:undefined;
+    return (prepared??(codes.length?codes.join(" · "):typeof state.pinCode==="string"?state.pinCode:"Code withheld by receiver"))+suffix;
   }
 }
 

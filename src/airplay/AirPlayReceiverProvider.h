@@ -32,6 +32,7 @@ public:
     // graph cleanup. Returns the exact protocol handle for scoped disconnect.
     std::optional<ProtocolSession> RetirePresentation(const nearcast::presentation::SessionKey&);
     bool OwnsPresentation(const nearcast::presentation::SessionKey&) const;
+    std::vector<ProtocolSession> PresentedSessions() const;
     void Stop();
     AirPlayProviderSnapshot Snapshot() const;
 private:

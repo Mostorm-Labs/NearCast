@@ -225,7 +225,7 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
         require(rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}})["pinCode"]==password.code.data(),"wire query matches the actual usable RTSP password");
         const auto authenticated=sender.setup("popup-fixture",airplay_test::Client::digest(airplay_test::Client::nonce(challenge),password.code.data()));
         require(authenticated.status==200,"the displayed private challenge remains valid in the real protocol owner");
-        require(!rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}})["hasPinCode"],"authentication consumes the queried credential");
+        require(!rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true},{"attemptId",std::to_string(password.candidateId)}})["hasPinCode"],"authentication consumes the exact bound credential");
         std::cout<<"password fixture: authenticated\n";
         wait([&]{return !promptVisible();},"successful real authentication withdraws the popup");
         std::cout<<"password fixture: prompt consumed\n";
@@ -239,8 +239,9 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
     airplay_test::Client expired(host.AirPlayService()->port());expired.timingPort=timing.port;
     expired.verify(false,"popup-expiry-fixture");expired.fairplay();require(expired.setup("popup-expiry-fixture").status==401,"real expiring auth request");
     wait(promptVisible,"expiry fixture prompt appears");
+    const auto expiring=observer.Capture();
     wait([&]{return !promptVisible()&&!observer.Capture().challengeId;},"protocol expiry clears the actual popup without a media admission");
-    require(!rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}})["hasPinCode"],"expired RTSP password is unavailable to the control query");
+    require(!rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true},{"attemptId",std::to_string(expiring.candidateId)}})["hasPinCode"],"expired RTSP password is unavailable to the exact control query");
     std::cout<<"password fixture: expiry retired\n";
     host.Stop();require(!promptVisible(),"native protocol/UI shutdown removes all owned prompts");
     std::cout<<"Real RTSP password challenge, hidden/visible/maximized/fullscreen/minimized popup, Digest consumption and expiry passed (credentials not logged)\n";
@@ -314,7 +315,7 @@ void CheckLegacyPendingBoundary() {
     require(rpc.Success("cast.stopSession",Json::object())["accepted"]==true,"targetless old stop accepts all existing connections");
     for(unsigned i=0;i<20;++i){host.Poll();std::this_thread::sleep_for(5ms);}
     auto after=rpc.Snapshot();require(host.WebCast()->Snapshot().nativePeers==0&&host.AirPlayService()->running()&&host.AirPlayService()->port()!=0,"stop retires pending peers while retaining listener");
-    require(rpc.Success("cast.getPinCodeConfig",Json::object())["hasPinCode"]==false&&after["presentation"]["layoutMode"]=="grid"&&after["audioPolicy"]["masterMuted"]==true,"pending password cleared, Grid reset and master intention retained");
+    require(rpc.Success("cast.getPinCodeConfig",Json::object())["challenges"].empty()&&after["presentation"]["layoutMode"]=="grid"&&after["audioPolicy"]["masterMuted"]==true,"pending password cleared, Grid reset and master intention retained");
     bool newEvent=false;{std::lock_guard<std::mutex> lock(rpc.mutex);for(const auto& e:rpc.messages)if(e.at("op")==6&&e.at("d").value("event","")=="cast.airplayChanged"){
         newEvent=true;require(axent::control::validate_payload("cast.airplayChanged",axent::control::PayloadRole::Event,e.at("d").at("data")),"new authentication event uses generated schema");
         require(e.dump().find("pinCode\":")==std::string::npos&&e.dump().find("password\":")==std::string::npos,"generic event never carries a password");}}
@@ -333,7 +334,7 @@ void Run() {
     options.controls=true;options.visible=false;options.syntheticOutput=true;options.controlPort=0;options.settingsPath=data/"settings.json";
     options.settingsStore=control::OpenPresentationSettingsStore(options.settingsPath); // Explicit contract fixture, not product persistence.
     options.installationEndpoint="endpoint/isolated-control-host";options.startupOverrides={{"enabledProtocols",Json::array({"hid","airplay","webcast"})},{"capacity",4},{"contentAdaptation","fixed"},{"audioControlMode","automatic"}};
-    options.airplay.advertise=false;options.airplay.port=0;options.webcast.stunServer="";options.webcast.localFallback=false;
+    options.airplay.advertise=false;options.airplay.port=0;options.airplay.randomPassword=true;options.webcast.stunServer="";options.webcast.localFallback=false;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
     std::string error;require(host.Start(std::move(options),error),"isolated shared product host starts");
@@ -396,7 +397,11 @@ void Run() {
     // Real loopback RTSP/crypto admission, independently encoded fixture
     // ingress into the same provider (not an Apple-device interop claim).
     airplay_test::TimingPeer timing(25000);airplay_test::Client apple(host.AirPlayService()->port());apple.timingPort=timing.port;
-    apple.verify();apple.fairplay();require(apple.setup("isolated-fixture").status==200,"real native AirPlay service admitted loopback peer");
+    const auto preparedBeforeMedia=rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}});
+    apple.verify();apple.fairplay();const auto needPassword=apple.setup("isolated-fixture");require(needPassword.status==401,"real native peer requests the prepared code");
+    const auto bound=rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}}).at("challenges").at(0);
+    require(apple.setup("isolated-fixture",airplay_test::Client::digest(airplay_test::Client::nonce(needPassword),bound.at("pinCode").get<std::string>().c_str())).status==200,"real native AirPlay service authenticates the bound prepared code");
+    require(rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}}).at("codeGeneration")==preparedBeforeMedia.at("codeGeneration"),"protocol admission without video does not rotate future access");
     const auto air=host.AirPlayService()->snapshots().front().session;
     GError* fixtureError=nullptr;auto* encoder=gst_parse_launch("videotestsrc num-buffers=12 ! video/x-raw,width=96,height=64,framerate=30/1 ! x264enc tune=zerolatency key-int-max=1 ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=out sync=false",&fixtureError);
     require(encoder && !fixtureError,"independent encoded AirPlay fixture");auto* sink=gst_bin_get_by_name(GST_BIN(encoder),"out");gst_element_set_state(encoder,GST_STATE_PLAYING);
@@ -408,6 +413,9 @@ void Run() {
     }
     gst_element_set_state(encoder,GST_STATE_NULL);gst_object_unref(sink);gst_object_unref(encoder);
     wait([&]{return host.Runtime()->Snapshot().presentedSessions.size()==3;},"three protocols share actual product runtime");
+    const auto preparedAfterMedia=rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}});
+    require(preparedAfterMedia.at("codeGeneration")!=preparedBeforeMedia.at("codeGeneration"),"shared host actual AirPlay presentation commits a new public access generation");
+    require(rpc.Success("cast.getPinCodeConfig",{{"includeSecret",true}}).at("codeGeneration")==preparedAfterMedia.at("codeGeneration"),"later host polls do not rotate access again");
     require(!host.Runtime()->Snapshot().primarySession&&host.Runtime()->Snapshot().meeting.mode==presentation::MeetingMode::Automatic,
         "real multi-protocol admissions keep default Grid despite Automatic primary selection");
     auto airStop=rpc.Params();airStop["target"]=TargetFor(rpc.Snapshot(),"airplay");rpc.Success("cast.stopPresentation",airStop);

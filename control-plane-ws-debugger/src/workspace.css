@@ -51,4 +51,7 @@ pre { min-height:0; padding:10px; border-radius:5px; background:#f7f9fc; color:#
 .codes-workspace { padding: 14px 0; border-block: 1px solid var(--border, #d8e2eb); }
 .codes-workspace p { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; margin: 10px 0; }
 .codes-workspace strong { overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; }
+.credential-query-result { margin: 0 16px 14px; padding: 12px; border: 1px solid #adc6d4; background: #f0f7fb; max-height: 230px; overflow: auto; }
+.credential-query-result p { margin: 6px 0; color: #5d6f7c; font-size: 12px; line-height: 1.5; }
+.credential-query-result pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .codes-workspace small { display: block; line-height: 1.5; color: var(--muted, #607080); }

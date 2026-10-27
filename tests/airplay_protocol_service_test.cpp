@@ -640,10 +640,11 @@ void serviceRandomPasswordIsScopedAndRenewed() {
     std::cout << "service random passwords: challenge isolation, retry, same/new TCP reconnect and private dismissal passed\n";
 }
 }
+#include "prepared_access_code_fixture.h"
 int main() {
     WSADATA sockets{};
     if (WSAStartup(MAKEWORD(2, 2), &sockets)) return 1;
     struct NetworkOwner { ~NetworkOwner() { WSACleanup(); } } networkOwner;
-    try { advertisedRenamePreservesMedia(); discoveryRenameAndStopAll(); partialConstruction(); persistedReceiverIdentityMustStartAndReload(); pendingPasswordMustSurviveControlReconnect(); expiredAndConsumedPasswordsCannotAuthorizeReconnect(); pendingPasswordsAreBoundedIndependentlyOfOpenTcpCount(); passwordProviderCannotPromoteFailedDigest(); authenticationIsolation(); randomPinIsolation(); randomPasswordMustNotSurviveFullTeardown(); serviceRandomPasswordIsScopedAndRenewed(); legacyAdmission(); mediaIsolationAndService(); receiverDisconnectIsScoped(); capacityAndRollback(); return 0; }
+    try { preparedAccessCodeIsFrozenAcrossConcurrentJoins(); pairingPinHasAnIndependentPrivateLifetime(); advertisedRenamePreservesMedia(); discoveryRenameAndStopAll(); partialConstruction(); persistedReceiverIdentityMustStartAndReload(); pendingPasswordMustSurviveControlReconnect(); expiredAndConsumedPasswordsCannotAuthorizeReconnect(); pendingPasswordsAreBoundedIndependentlyOfOpenTcpCount(); passwordProviderCannotPromoteFailedDigest(); authenticationIsolation(); randomPinIsolation(); randomPasswordMustNotSurviveFullTeardown(); serviceRandomPasswordIsScopedAndRenewed(); legacyAdmission(); mediaIsolationAndService(); receiverDisconnectIsScoped(); capacityAndRollback(); return 0; }
     catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }

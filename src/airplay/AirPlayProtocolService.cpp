@@ -20,7 +20,7 @@ struct AirPlayProtocolService::Impl {
     using Clock = std::chrono::steady_clock;
     struct PasswordAttempt {
         PeerKey peer{};
-        uint64_t id{}, challengeId{};
+        uint64_t id{}, challengeId{},codeGeneration{};
         std::array<char, 5> code{};
         Clock::time_point expires;
         unsigned failures{};
@@ -40,9 +40,12 @@ struct AirPlayProtocolService::Impl {
         uint64_t requestChallengeId{}, announcedChallengeId{}, authorizedCandidateId{}, authorizedChallengeId{};
         PeerKey authorizedPeer{};
         std::array<char, 5> requestCode{}; // HTTP-thread copy; expiry cannot race native Digest reads.
+        std::array<char,5> requestedPairingCode{};
+        uint64_t requestedPairingGeneration{};
+        bool accessRotatedForPresentation=false;
         ProtocolSnapshot snapshot;
         explicit Context(Impl& o) : owner(o), connectionId(o.nextConnectionId.fetch_add(1)), candidateId(o.nextCandidateId.fetch_add(1)) {}
-        ~Context() { requestCode.fill(0); }
+        ~Context() { requestCode.fill(0);requestedPairingCode.fill(0); }
     };
     ProtocolObserver& observer;
     raop_t* core{};
@@ -56,6 +59,21 @@ struct AirPlayProtocolService::Impl {
     bool controlDiagnostics{};
     unsigned passwordTimeoutSeconds = 120, pendingPasswordLimit{};
     std::mutex passwordsMutex;
+    ProtocolAccessCode accessCode;
+    uint64_t nextCodeGeneration=1;
+    static bool drawCode(std::array<char,5>& code)noexcept {
+        unsigned short draw{};
+        for(unsigned i=0;i<128;++i){
+            if(RAND_bytes(reinterpret_cast<unsigned char*>(&draw),sizeof(draw))!=1)return false;
+            if(draw<60000){std::snprintf(code.data(),code.size(),"%04u",static_cast<unsigned>(draw%10000));return true;}
+        }
+        return false;
+    }
+    bool prepareAccessCodeLocked()noexcept {
+        std::array<char,5> fresh{};
+        if(!drawCode(fresh)){accessCode={};return false;}
+        accessCode={fresh,nextCodeGeneration++};return true;
+    }
     std::map<PeerKey, std::shared_ptr<PasswordAttempt>> pendingPasswords;
     std::map<uint64_t, std::shared_ptr<PasswordAttempt>> pendingPairingPins;
     std::atomic<bool> registrationFailed{false};
@@ -145,16 +163,24 @@ struct AirPlayProtocolService::Impl {
             for(unsigned i=0;i<4;++i)if(pin[i]<'0'||pin[i]>'9')return;
             if(pin[4])return;
             auto a=std::make_shared<PasswordAttempt>();a->id=c.candidateId;a->challengeId=owner.nextChallengeId.fetch_add(1);
-            std::copy_n(pin,4,a->code.begin());a->expires=Clock::now()+std::chrono::seconds(owner.passwordTimeoutSeconds);
+            std::copy_n(pin,4,a->code.begin());a->codeGeneration=c.requestedPairingGeneration;a->expires=Clock::now()+std::chrono::seconds(owner.passwordTimeoutSeconds);
             owner.pendingPairingPins.emplace(a->id,a);c.pairingPin=a;
             const auto display=owner.nextDisplayRequestId.fetch_add(1);
-            owner.observer.passwordRequired({a->id,a->challengeId,a->code,ProtocolPasswordChallenge::Kind::PairingPin,display});
+            owner.observer.passwordRequired({a->id,a->challengeId,a->code,ProtocolPasswordChallenge::Kind::PairingPin,display,a->codeGeneration});
             owner.observer.authenticationChanged({a->id,a->challengeId,display,ProtocolAuthenticationEvent::State::WaitingForPassword,"pairingPin"});
         }catch(...){}
     }
     static bool pairingPinValid(void* cls) noexcept {
         auto& c=context(cls);auto& owner=c.owner;std::lock_guard<std::mutex> lock(owner.passwordsMutex);
         owner.expirePasswordsLocked(Clock::now());return c.pairingPin&&c.pairingPin->pending;
+    }
+    static const char* pairingPin(void* cls)noexcept {
+        auto& c=context(cls);auto& owner=c.owner;
+        std::lock_guard<std::mutex> lock(owner.passwordsMutex);
+        {std::lock_guard<std::mutex> contextLock(c.mutex);if(c.disconnecting)return nullptr;}
+        if(!owner.accessCode.generation)return nullptr;
+        c.requestedPairingCode=owner.accessCode.code;c.requestedPairingGeneration=owner.accessCode.generation;
+        return c.requestedPairingCode.data();
     }
     static void pairingPinResult(void* cls,bool authenticated) noexcept {
         auto& c=context(cls);auto& owner=c.owner;std::lock_guard<std::mutex> lock(owner.passwordsMutex);
@@ -163,18 +189,15 @@ struct AirPlayProtocolService::Impl {
     void announcePasswordLocked(Context& c,const PasswordAttempt& a) noexcept {
         c.announcedChallengeId=a.challengeId;
         const auto display=nextDisplayRequestId.fetch_add(1);
-        observer.passwordRequired({a.id,a.challengeId,a.code,ProtocolPasswordChallenge::Kind::SessionPassword,display});
+        observer.passwordRequired({a.id,a.challengeId,a.code,ProtocolPasswordChallenge::Kind::SessionPassword,display,a.codeGeneration});
         observer.authenticationChanged({a.id,a.challengeId,display,ProtocolAuthenticationEvent::State::WaitingForPassword,"passwordRequired"});
     }
-    bool generatePasswordLocked(PasswordAttempt& a,Context& c) noexcept {
-        unsigned short draw{}; bool generated = false;
-        for (unsigned i = 0; i < 128; ++i) {
-            if (RAND_bytes(reinterpret_cast<unsigned char*>(&draw), sizeof(draw)) != 1) return false;
-            if (draw < 60000) { generated = true; break; } // Unbiased four decimal digits.
-        }
-        if (!generated) return false;
+    bool generatePasswordLocked(PasswordAttempt& a,Context& c,bool prepared=false) noexcept {
+        std::array<char,5> code{};
+        if(prepared){if(!accessCode.generation)return false;code=accessCode.code;}
+        else if(!drawCode(code))return false;
         if (a.challengeId) observer.passwordDismissed(a.id, a.challengeId);
-        std::snprintf(a.code.data(), a.code.size(), "%04u", static_cast<unsigned>(draw % 10000));
+        a.code=code;a.codeGeneration=prepared?accessCode.generation:nextCodeGeneration++;
         a.challengeId = nextChallengeId.fetch_add(1); a.failures = 0;
         announcePasswordLocked(c,a); return true;
     }
@@ -196,7 +219,7 @@ struct AirPlayProtocolService::Impl {
                 a->id = c.candidateId;
                 a->expires = now + std::chrono::seconds(owner.passwordTimeoutSeconds);
                 it = owner.pendingPasswords.emplace(key, a).first;
-                if (!owner.generatePasswordLocked(*a,c)) { owner.pendingPasswords.erase(it); return nullptr; }
+                if (!owner.generatePasswordLocked(*a,c,true)) { owner.pendingPasswords.erase(it); return nullptr; }
             }
             c.attempt = it->second; c.requestChallengeId = c.attempt->challengeId;
             if(c.candidateId!=c.attempt->id){
@@ -264,7 +287,7 @@ struct AirPlayProtocolService::Impl {
             // Stop-all can latch this transport while admission reserves the
             // external graph. Recheck and roll that reservation back precisely.
             {std::lock_guard<std::mutex> lock(c.mutex);
-                if(!c.disconnecting){c.snapshot = std::move(fresh); c.active = true; return 0;}}
+                if(!c.disconnecting){c.snapshot = std::move(fresh); c.active = true;c.accessRotatedForPresentation=false; return 0;}}
             c.owner.observer.closed(fresh.session);return -1;
         } catch (...) { return -1; }
     }
@@ -391,6 +414,8 @@ struct AirPlayProtocolService::Impl {
             if (owner.controlDiagnostics) output->control_diagnostic = control;
             if (owner.randomPassword) {
                 static_assert(RAOP_SESSION_PAIRING_PIN_API_VERSION==1);
+                static_assert(RAOP_SESSION_PAIRING_PIN_PROVIDER_API_VERSION==1);
+                output->pairing_pin=pairingPin;
                 output->session_password = requestPassword; output->session_password_result = passwordResult;
                 output->display_pin=displayPairingPin;output->pairing_pin_valid=pairingPinValid;output->pairing_pin_result=pairingPinResult;
             }
@@ -446,6 +471,8 @@ bool AirPlayProtocolService::start(const Config& config, std::string& error) {
     impl_->randomPassword = config.randomPassword;
     impl_->controlDiagnostics = config.controlDiagnostics;
     impl_->passwordTimeoutSeconds = config.passwordAttemptTimeoutSeconds; impl_->pendingPasswordLimit = budget;
+    {std::lock_guard<std::mutex> lock(impl_->passwordsMutex);
+        impl_->accessCode={};if(config.randomPassword&&!impl_->prepareAccessCodeLocked()){error="AirPlay access code preparation failed";return false;}}
     impl_->registrationFailed.store(false);
     impl_->registrationMask.store(0);
     impl_->core = raop_init(&base);
@@ -485,6 +512,7 @@ void AirPlayProtocolService::stop() noexcept {
     if (impl_->core) raop_stop_httpd(impl_->core);
     {std::lock_guard<std::mutex> lock(impl_->discoveryMutex);impl_->renamePending=false;impl_->pendingName.clear();impl_->publishState="unpublished";}
     impl_->clearPasswords();
+    {std::lock_guard<std::mutex> lock(impl_->passwordsMutex);impl_->accessCode={};}
     if (impl_->discovery) { dnssd_unregister_airplay(impl_->discovery); dnssd_unregister_raop(impl_->discovery); }
     if (impl_->core) { raop_destroy(impl_->core); impl_->core = nullptr; }
     if (impl_->discovery) { dnssd_destroy(impl_->discovery); impl_->discovery = nullptr; }
@@ -523,6 +551,22 @@ bool AirPlayProtocolService::requestRename(const std::string& name) noexcept {
 }
 ProtocolDiscoveryState AirPlayProtocolService::discoveryState()const {
     std::lock_guard<std::mutex> lock(impl_->discoveryMutex);return {impl_->currentName,impl_->publishState};
+}
+ProtocolAccessCode AirPlayProtocolService::privateAccessCode()const {
+    if(!running())return {};
+    std::lock_guard<std::mutex> lock(impl_->passwordsMutex);return impl_->accessCode;
+}
+bool AirPlayProtocolService::presentationStarted(uint64_t id,uint64_t generation)noexcept {
+    auto& s=*impl_;if(!s.randomPassword||!s.core)return false;bool fresh=false;
+    {std::lock_guard<std::mutex> listLock(s.contextsMutex);for(auto* c:s.contexts){
+        std::lock_guard<std::mutex> lock(c->mutex);
+        if(c->active&&!c->disconnecting&&c->snapshot.session.id==id&&c->snapshot.session.generation==generation&&
+            c->snapshot.session.passwordAuthenticated&&!c->accessRotatedForPresentation){c->accessRotatedForPresentation=true;fresh=true;break;}
+    }}
+    if(!fresh)return false;
+    std::lock_guard<std::mutex> lock(s.passwordsMutex);
+    if(s.prepareAccessCodeLocked())return true;
+    s.observer.diagnostic(3,"AirPlay next access code unavailable after rotation failure");return false;
 }
 std::vector<ProtocolSnapshot> AirPlayProtocolService::snapshots() const {
     std::vector<ProtocolSnapshot> result;

@@ -38,7 +38,7 @@ try {
       let result;
       if(method==='cast.setMuted'&&timeoutNext){timeoutNext=false;writes.push({method,params});socket.send(JSON.stringify({op:8,sid:'fixture-session',d:{id,status:{ok:false,code:6,msg:'TIMEOUT'}}}));return;}
 
-      if(method==='cast.getPinCodeConfig')result={protocol:params.protocol,enabled:true,hasPinCode:true,pinCode:params.protocol==='webcast'?currentCode:'1234',backend:params.protocol==='webcast'?'cloud':undefined};
+      if(method==='cast.getPinCodeConfig')result={protocol:params.protocol,enabled:true,hasPinCode:params.protocol!=='webcast'||!!currentCode,pinCode:params.protocol==='webcast'?currentCode||undefined:'1234',backend:params.protocol==='webcast'?'cloud':undefined};
       else if(method==='cast.getControlCapabilities')result=caps;
       else if(method==='cast.getStatus'){if(hold)return;result=snapshot;}
       else if(method==='cast.getControlOperation')result=operation;
@@ -82,6 +82,17 @@ try {
   await page.locator('#logList [data-log-id]').filter({hasText:'cast.pinCodeChanged'}).first().click();
   const credentialFrame=await page.locator('#selectedView').textContent();
   assert.ok(credentialFrame.includes('[redacted]')&&!credentialFrame.includes('NEXT'),'actual event inspector stores a redacted copy');
+  await page.locator('#methodInput').fill('cast.getPinCodeConfig');
+  await page.locator('#paramsInput').fill('{"protocol":"webcast","includeSecret":true}');
+  await page.locator('#sendEditedButton').click();
+  await page.waitForFunction(()=>document.querySelector('#credentialQueryJson').textContent.includes('NEXT'));
+  assert.equal(await page.locator('#credentialQueryResult').isVisible(),true,'explicit manual secret query is visibly answered in Protocol Lab');
+  const queryGeometry=await page.evaluate(()=>{const panel=document.querySelector('.composer-panel').getBoundingClientRect(),result=document.querySelector('#credentialQueryResult').getBoundingClientRect(),send=document.querySelector('#sendEditedButton').getBoundingClientRect();return{panelBottom:panel.bottom,resultBottom:result.bottom,sendBottom:send.bottom,resultTop:result.top};});
+  assert.ok(queryGeometry.resultBottom<=queryGeometry.panelBottom&&queryGeometry.sendBottom<=queryGeometry.resultTop,'explicit result and Send remain inside the composer without overlapping');
+  assert.match(await page.locator('#editorFeedback').textContent(),/Current code is displayed below/);
+  currentCode='';peer.send(JSON.stringify({op:6,d:{event:'cast.pinCodeChanged',data:{config:{protocol:'webcast',hasPinCode:false},changedFields:['pinCode']}}}));
+  await page.waitForFunction(()=>document.querySelector('#credentialQueryJson').textContent.includes('"hasPinCode": false'));
+  assert.equal((await page.locator('#credentialQueryJson').textContent()).includes('NEXT'),false,'expired code is removed from the explicit display');
   await page.locator('[data-workspace="receiver"]').click();
   assert.equal(await page.locator('.source-card').count(),1);
   assert.equal(await page.locator('.receiver-overview > div').first().locator('strong').innerText(),'1 / 2','summary counts occupied sharing slots, not idle devices or session history');
@@ -163,6 +174,7 @@ try {
   const out=process.env.NEARCAST_UI_ARTIFACTS;
   if(out){await mkdir(out,{recursive:true});await page.screenshot({path:path.join(out,'control-console.png'),fullPage:true});}
   await page.locator('#disconnectButton').click();
+  await page.waitForFunction(()=>document.querySelector('#credentialQueryResult').hidden&&document.querySelector('#credentialQueryJson').textContent==='');
   assert.equal(writes.length,12);assert.deepEqual(errors,[]);
   console.log('PASS: actual console DOM/AXTP connect, 12 fields, Presentation views/paging/events, explicit one-field save, exact fencing, confirmation, locks and commit barrier; no write replay.');
 } finally {await browser?.close();await server.close();}

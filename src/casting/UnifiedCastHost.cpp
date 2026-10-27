@@ -100,18 +100,21 @@ struct UnifiedCastHost::Impl {
     std::map<std::string,Json> authentication;
     std::string legacySignature;
     Json previousWebCode;
+    Json previousAccessCode;
 
     static Json Challenge(const airplay::ProtocolPasswordChallenge& value,bool secret) {
         Json result={{"attemptId",std::to_string(value.candidateId)},{"challengeId",std::to_string(value.challengeId)},
-            {"displayRequestId",std::to_string(value.displayRequestId)}};
+            {"displayRequestId",std::to_string(value.displayRequestId)},{"codeGeneration",std::to_string(value.codeGeneration)}};
         if(secret&&value.code[0])result["pinCode"]=value.code.data();return result;
     }
-    Json AirPlayCode(const Json& challenges,bool secret) const {
-        const bool available=!challenges.empty();
+    Json AirPlayCode(const Json& challenges,bool secret,bool access=false) const {
+        const auto prepared=access&&service?service->privateAccessCode():airplay::ProtocolAccessCode{};
+        const bool available=access?prepared.generation!=0:!challenges.empty();
         Json result={{"enabled",Enabled("airplay")&&options.airplay.randomPassword},{"hasPinCode",available},
-            {"protocol","airplay"},{"generatedBy","uxplay"},{"pinDisplay","both"},{"visibility","both"},
-            {"redactionRequired",true},{"redacted",available&&!secret},{"challenges",challenges}};
-        if(secret&&challenges.size()==1&&challenges[0].contains("pinCode"))result["pinCode"]=challenges[0].at("pinCode");
+            {"protocol","airplay"},{"generatedBy","nearcast"},{"pinDisplay","both"},{"visibility","both"},
+            {"redactionRequired",true},{"redacted",available&&!secret},{"challenges",challenges},{"scope",access?"access":"challenge"}};
+        if(access){result["codeGeneration"]=std::to_string(prepared.generation);if(secret&&available)result["pinCode"]=prepared.code.data();}
+        else if(challenges.size()==1){result["codeGeneration"]=challenges[0].at("codeGeneration");if(secret&&challenges[0].contains("pinCode"))result["pinCode"]=challenges[0].at("pinCode");}
         return result;
     }
     Json CodeState(const std::string& protocol,bool secret,const std::string& attempt={}) {
@@ -119,7 +122,7 @@ struct UnifiedCastHost::Impl {
             Json challenges=Json::array();
             {std::lock_guard<std::mutex> lock(observer.mutex);for(const auto& c:observer.challenges)
                 if(c.challengeId&&(attempt.empty()||attempt==std::to_string(c.candidateId)))challenges.push_back(Challenge(c,secret));}
-            return AirPlayCode(challenges,secret);
+            return AirPlayCode(challenges,secret,attempt.empty());
         }
         const auto selected=web?web->BackendObservation().selected:webcast::WebCastBackendKind::None;
         const std::string backend=selected==webcast::WebCastBackendKind::Cloud?"cloud":selected==webcast::WebCastBackendKind::Local?"local":"none";
@@ -141,6 +144,12 @@ struct UnifiedCastHost::Impl {
                 {"config",config},{"challenge",entry},{"reason","generated"},{"updatedAt",ObservedAt()},{"redactionRequired",true}});
             if(e.available)endpoint.QueueEvent(control::kCastPinCodeRequired,{{"source",{{"protocol","airplay"}}},
                 {"pinCode",e.challenge.code.data()},{"config",config},{"visibility","both"},{"redactionRequired",true},{"requestedAt",ObservedAt()}});
+        }
+        auto access=CodeState("airplay",true);access.erase("challenges");
+        if(access!=previousAccessCode){
+            endpoint.QueueEvent(control::kCastPinCodeChanged,{{"changedFields",Json::array({"pinCode","codeGeneration","hasPinCode"})},
+                {"config",access},{"reason","generated"},{"updatedAt",ObservedAt()},{"redactionRequired",true}});
+            previousAccessCode=std::move(access);
         }
         auto current=CodeState("webcast",true);
         if(current!=previousWebCode){
@@ -451,7 +460,7 @@ UnifiedCastHost::~UnifiedCastHost(){Stop();}
 bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
     auto& s=*impl_;if(!s.stopped){error="host already started";return false;}
     s.options=std::move(options);s.stopped=false;s.receiverObservations.clear();s.uiOperations.clear();s.failedProviders.clear();error.clear();
-    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;
+    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;
     {std::lock_guard<std::mutex> lock(s.requestsMutex);s.requests.clear();s.requestsClosed=false;}
     try {
         auto config=control::DefaultUnifiedControlOptions();
@@ -545,6 +554,7 @@ bool UnifiedCastHost::Poll() {
     if(s.ui && (s.ui->CloseRequested() || !s.ui->Error().empty()))return false;
     if(s.service && s.Enabled("airplay")){if(s.service->running())s.service->poll();else s.failedProviders.insert("airplay");}
     if(s.hid)s.hid->Poll();if(s.web)s.web->Poll();
+    if(s.air&&s.service)for(const auto& source:s.air->PresentedSessions())s.service->presentationStarted(source.id,source.generation);
     s.PublishAuthentication();s.PublishCodeChanges();s.DrainOwnerRequests();s.control->Poll();s.Drain();s.UpdateUi();s.PublishLegacyChanges();return true;
 }
 void UnifiedCastHost::Stop() {
@@ -554,7 +564,7 @@ void UnifiedCastHost::Stop() {
     s.endpoint.Stop();
     if(s.service)s.service->stop();if(s.web)s.web->Stop();if(s.hid)s.hid->Stop();if(s.air)s.air->Stop();
     if(s.runtime)s.runtime->Stop();if(s.ui)s.ui->Stop();
-    s.control.reset();s.adapter.reset();s.web.reset();s.hid.reset();s.service.reset();s.air.reset();s.runtime.reset();s.ui.reset();s.store.reset();s.previousWebCode=nullptr;
+    s.control.reset();s.adapter.reset();s.web.reset();s.hid.reset();s.service.reset();s.air.reset();s.runtime.reset();s.ui.reset();s.store.reset();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;
     {std::lock_guard<std::mutex> lock(s.observer.mutex);s.observer.challenges={};s.observer.authenticationEvents.clear();s.observer.codeEvents.clear();s.observer.droppedAuthenticationEvents=0;s.observer.diagnostics=nullptr;}
 }
 std::shared_ptr<control::UnifiedRuntimeControl::Runtime> UnifiedCastHost::Runtime()const{return impl_->runtime;}

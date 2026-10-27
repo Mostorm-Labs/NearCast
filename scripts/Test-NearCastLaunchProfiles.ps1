@@ -1,12 +1,13 @@
 ﻿[CmdletBinding()]
 param([string]$Executable='')
 $ErrorActionPreference='Stop'
+& (Join-Path $PSScriptRoot 'Update-NearCastLaunchAdapter.ps1') -Check
 $contract=Get-Content (Join-Path $PSScriptRoot 'nearcast-launch-contract.json') -Raw -Encoding UTF8|ConvertFrom-Json
-function Invoke-Plan([string]$arguments,[bool]$success=$true) {
+function Invoke-Plan([string]$arguments,[bool]$success=$true,[string]$ScriptDirectory=$PSScriptRoot) {
     $start=[Diagnostics.ProcessStartInfo]::new($env:ComSpec)
     $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
     $start.StandardOutputEncoding=[Text.Encoding]::UTF8
-    $start.Arguments='/d /s /c ""'+(Join-Path $PSScriptRoot 'Run-NearCast.bat')+'" --dry-run '+$arguments+'"'
+    $start.Arguments='/d /s /c ""'+(Join-Path $ScriptDirectory 'Run-NearCast.bat')+'" --dry-run '+$arguments+'"'
     $process=[Diagnostics.Process]::Start($start);$output=$process.StandardOutput.ReadToEnd();$errorText=$process.StandardError.ReadToEnd();$process.WaitForExit()
     if(($process.ExitCode -eq 0) -ne $success){throw "Unexpected parser exit: $arguments; $output $errorText"}
     if(!$success){return}
@@ -38,6 +39,45 @@ if($legacyDegraded.notApplied[0].reason -ne 'unsupportedByProfile' -or $legacyDe
 $plan=Invoke-Plan '-legacy -r --source hid'
 if($plan.profile -ne 'legacy' -or ($plan.forwardedArguments -join '|') -ne '--profile|legacy|--source|hid'){throw 'Legacy selection changed'}
 foreach($bad in @('-r --presentation-auto-enter perhaps','-r --capacity 3','-r --capacity','-r --protocols hid,bogus','-r --protocols hid,hid','-r --protocols none,hid','-r --airplay-name','-r --layout nonsense','-r --control-port 0','-r --presentation-enabled perhaps','-d','-r --airplay-pin 1234','--airplay-password=false')) { Invoke-Plan $bad $false }
+$compatibilityRoot=Join-Path ([IO.Path]::GetTempPath()) ('nearcast-launch-compat-'+[guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $compatibilityRoot|Out-Null
+    # Launcher v2.1.0 copies a fixed BAT/PS1 whitelist, dropping declarations.
+    foreach($name in @('Run-NearCast.bat','Run-NearCast.ps1')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $compatibilityRoot}
+    $oldLauncher=Invoke-Plan '-r --airplay-password --airplay-name "Compat Room"' $true $compatibilityRoot
+    if(($oldLauncher.forwardedArguments -join '|') -ne '--airplay-password|--airplay-name|Compat Room' -or $oldLauncher.defaults.capacity -ne 1){throw 'Old Launcher deployment without a declaration cannot adapt the stable startup arguments'}
+    Invoke-Plan '-r --capacity 3' $false $compatibilityRoot
+    # Exercise the real receipt verifier without launching any process. This
+    # fixture's nearcast.exe is inert text and must never be executed.
+    foreach($name in @('Run-nearcast-Diagnostics.ps1','nearcast-launch-contract.json','STARTUP_CONTRACT.md')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $compatibilityRoot}
+    $fixtureExe=Join-Path $compatibilityRoot 'nearcast.exe'
+    [IO.File]::WriteAllText($fixtureExe,'inert receipt fixture; never execute')
+    & (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $compatibilityRoot -Version 'compatibility-fixture'
+    $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Run-NearCast.ps1'),[ref]$null,[ref]$null)
+    $functions=@($ast.FindAll({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('Get-LaunchFileHash','Assert-MatchedLaunchPackage')},$false))
+    if($functions.Count -ne 2){throw 'Receipt verifier function discovery failed'}
+    foreach($function in $functions){. ([scriptblock]::Create($function.Extent.Text))}
+    Assert-MatchedLaunchPackage $fixtureExe (Join-Path $compatibilityRoot 'Run-NearCast.ps1')
+    foreach($name in @('nearcast-launch-contract.json','Run-NearCast.ps1','nearcast.exe')){
+        $file=Join-Path $compatibilityRoot $name;$original=[IO.File]::ReadAllBytes($file)
+        try {
+            [IO.File]::WriteAllText($file,'mismatched fixture')
+            $rejected=$false;try{Assert-MatchedLaunchPackage $fixtureExe (Join-Path $compatibilityRoot 'Run-NearCast.ps1')}catch{$rejected=$true}
+            if(!$rejected){throw "Package mismatch accepted: $name"}
+        } finally {[IO.File]::WriteAllBytes($file,$original)}
+    }
+    foreach($name in @('nearcast-launch-contract.json','STARTUP_CONTRACT.md')){Remove-Item -LiteralPath (Join-Path $compatibilityRoot $name)}
+    Assert-MatchedLaunchPackage $fixtureExe (Join-Path $compatibilityRoot 'Run-NearCast.ps1')
+    $otherRunner=Join-Path $compatibilityRoot 'other-runner.ps1';[IO.File]::WriteAllText($otherRunner,'mismatched runner')
+    $rejected=$false;try{Assert-MatchedLaunchPackage $fixtureExe $otherRunner}catch{$rejected=$true}
+    if(!$rejected){throw 'A runner from another version was accepted'}
+    Remove-Item -LiteralPath (Join-Path $compatibilityRoot 'Run-NearCast.bat')
+    $rejected=$false;try{Assert-MatchedLaunchPackage $fixtureExe (Join-Path $compatibilityRoot 'Run-NearCast.ps1')}catch{$rejected=$true}
+    if(!$rejected){throw 'Missing required executable script was accepted'}
+} finally {
+    $resolved=[IO.Path]::GetFullPath($compatibilityRoot)
+    if($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($resolved).StartsWith('nearcast-launch-compat-') -and (Test-Path -LiteralPath $resolved)){Remove-Item -LiteralPath $resolved -Recurse -Force}
+}
 if($Executable) {
     $start=[Diagnostics.ProcessStartInfo]::new([IO.Path]::GetFullPath($Executable));$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
     $start.Arguments='--launch-check'

@@ -1,6 +1,7 @@
 #include "control/UnifiedControlService.h"
 #include "control/WebCastBackendState.h"
 #include "control/UnifiedControlMirror.h"
+#include "control/LegacyUnifiedProjection.h"
 #include <windows.h>
 #include <atomic>
 #include <condition_variable>
@@ -426,6 +427,31 @@ void FailureObservations() {
     const auto state=live.Snapshot()["presentationSettings"];
     Require(live.liveCalls==calls && state["applicationIssues"].empty() && state["unappliedFields"].empty(),"PS03 returning to confirmed policy clears resolved failure without an inverse setter");
 }
+void LegacySourceProjection(){
+    auto p=Projection();const auto apple=p["sessions"][0];
+    const Json idle={{"session",Ref("hid-control")},{"protocol","hid"},{"receiverState","open"},
+        {"presentationEligibility","notEligible"},{"videoTrackOpen",false},{"audioTrackOpen",false}};
+    p["presentation"]["configuredCapacity"]=1;p["presentation"]["appliedCapacity"]=1;
+    p["presentation"]["slots"]=Json::array();p["sessions"]=Json::array({idle});
+    const auto deviceOnly=p;auto summary=LegacyUnifiedSession(p);
+    Require(summary["receiverPhase"]=="idle"&&!summary.contains("sessionId"),"idle NA20 control connection is not a legacy media session at capacity1");
+    Require(p==deviceOnly,"legacy projection never changes the new raw connection snapshot");
+    const auto explicitControl=LegacyUnifiedSession(p,"hid-control");
+    Require(explicitControl["sessionId"]=="hid-control"&&explicitControl["protocol"]=="hid","explicit control connection query remains available");
+    p["sessions"].push_back(apple);const auto connected=p;summary=LegacyUnifiedStatus(p);
+    Require(summary["activeProtocol"]=="airplay"&&summary["session"]["sessionId"]=="a"&&summary["session"]["receiverPhase"]=="rendering","single AirPlay stays identifiable with idle HID control connection");
+    Require(p==connected,"legacy status does not remove connections used by new APIs or stop-all");
+    auto hid=apple;hid["session"]=Ref("hid-media");hid["protocol"]="hid";p["sessions"].push_back(hid);
+    summary=LegacyUnifiedSession(p);Require(summary["protocol"]=="unknown"&&!summary.contains("sessionId"),"multiple presented sources never select an arbitrary legacy target");
+    p["sessions"]=Json::array({idle,hid});Require(LegacyUnifiedSession(p)["protocol"]=="hid","single HID media remains distinct from idle control");
+    auto web=apple;web["protocol"]="webcast";p["sessions"]=Json::array({idle,web});
+    Require(LegacyUnifiedSession(p)["protocol"]=="unknown","legacy WebCast projection does not masquerade as HID");
+    auto priming=apple;priming["presentationEligibility"]="priming";priming["receiverState"]="mediaStarting";
+    p["sessions"]=Json::array({idle,priming});Require(LegacyUnifiedSession(p)["protocol"]=="airplay","pending real media is retained");
+    p["sessions"]=Json::array({idle});p["airplay"]={{"attempts",Json::array({{{"state","waitingForPassword"}}})}};
+    summary=LegacyUnifiedSession(p);Require(summary["protocol"]=="airplay"&&summary["receiverPhase"]=="authenticating"&&!summary.contains("sessionId"),"idle HID does not mask an AirPlay authentication request");
+    std::cout<<"Legacy capacity1 source projection preserves new connections and precise queries\n";
+}
 void MeetingContracts(){
     Fixture empty;empty.state["sessions"]=Json::array();empty.state["presentation"]["slots"]=Json::array();empty.state["audioPolicy"]["enabledSessions"]=Json::array();empty.state["audioPolicy"]["effectiveAudioSessions"]=Json::array();empty.service->Poll();
     const auto noSource=empty.Settings("layoutMode","presentation");const auto before=empty.Snapshot();
@@ -470,5 +496,5 @@ void MeetingContracts(){
     std::cout<<"Meeting exact target, dedup, revision and field persistence passed\n";
 }
 }
-int main(){try{P0();WebCastBackendContracts();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();MeetingContracts();std::cout<<"Unified control service and real store tests passed\n";return 0;}
+int main(){try{LegacySourceProjection();P0();WebCastBackendContracts();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();MeetingContracts();std::cout<<"Unified control service and real store tests passed\n";return 0;}
 catch(const std::exception& error){std::cout<<"FAIL: "<<error.what()<<'\n';return 1;}}

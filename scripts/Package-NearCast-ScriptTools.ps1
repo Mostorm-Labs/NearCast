@@ -46,6 +46,7 @@ function Write-ToolFile {
 }
 
 $repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
+& (Join-Path $PSScriptRoot 'Update-NearCastLaunchAdapter.ps1') -Check
 $outputRootFull = Resolve-FullPath $OutputRoot
 $toolsRoot = Join-Path $outputRootFull $PackageName
 $zipPath = Join-Path $outputRootFull ("{0}.zip" -f $PackageName)

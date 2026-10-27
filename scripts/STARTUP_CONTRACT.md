@@ -23,6 +23,12 @@ regardless of old saved files. `-legacy` explicitly selects the historical host.
 reference. Defaults there document EXE defaults; CI compares the non-launching
 `nearcast.exe --launch-check` response to them. The runner does not inject a
 second set of product defaults. This probe is not sent to historical binaries.
+The adapter embeds generated argument metadata and never reads this external
+reference at runtime. `Update-NearCastLaunchAdapter.ps1 -Check` verifies drift
+before packaging and in startup tests. Old Launcher BAT/PS1-only deployments
+can therefore omit the JSON/reference document without preventing startup.
+Neither file stores user preferences. Missing optional reference files do not
+relax the required EXE/script package hashes; present files must still match.
 
 Presentation startup preferences:
 --presentation-auto-enter true|false (default true),

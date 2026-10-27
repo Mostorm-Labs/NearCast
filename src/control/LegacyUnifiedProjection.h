@@ -19,6 +19,20 @@ inline ControlJson LegacyUnifiedAudio(const ControlJson& p,const std::string& id
 inline ControlJson LegacyUnifiedSession(const ControlJson& p,const std::string& id={}) {
     using J=ControlJson;J matches=J::array();
     for(const auto& session:p.at("sessions"))if(id.empty()||session.at("session").at("id")==id)matches.push_back(session);
+    if(id.empty()){
+        J media=J::array();
+        for(const auto& s:matches)if(s.at("presentationEligibility")=="presented")media.push_back(s);
+        if(!media.empty())matches=std::move(media);
+        else {
+            // A receiver device's control connection is not an active cast.
+            // Keep explicit ID queries and the new raw snapshot unchanged.
+            matches.erase(std::remove_if(matches.begin(),matches.end(),[](const auto& s){
+                return s.at("protocol")=="hid"&&s.at("presentationEligibility")=="notEligible"&&
+                    (s.at("receiverState")=="opening"||s.at("receiverState")=="open")&&
+                    !s.value("videoTrackOpen",false)&&!s.value("audioTrackOpen",false);
+            }),matches.end());
+        }
+    }
     bool presented=false;
     for(const auto& s:matches)presented=presented||s.at("presentationEligibility")=="presented";
     std::string phase=presented?"rendering":"idle",state=presented?"casting":"idle";

@@ -102,6 +102,18 @@ void CheckStartupSelections(const std::filesystem::path& data) {
         auto enabled=[&](const char* protocol){return std::find(selected.begin(),selected.end(),protocol)!=selected.end();};
         require((host.Hid()!=nullptr)==enabled("hid") && (host.WebCast()!=nullptr)==enabled("webcast") &&
             host.AirPlayService()->running()==enabled("airplay"),"disabled protocols do not start their receivers");
+        if(enabled("hid")){
+            axent::DeviceSnapshot device;device.id="idle-na20";device.adapter="fixture";
+            device.endpoint_id="endpoint/idle-na20";device.connection.online=true;device.connection.transport="hid";
+            host.Hid()->ControlHost()->upsert_device(device);host.Poll();
+            const auto raw=rpc.Snapshot();const auto legacy=rpc.Success("cast.getStatus",Json::object());
+            const auto session=rpc.Success("cast.getSession",Json::object());
+            require(raw["sessions"].size()==1&&raw["sessions"][0]["protocol"]=="hid"&&
+                !raw["sessions"][0]["videoTrackOpen"].get<bool>()&&!raw["sessions"][0]["audioTrackOpen"].get<bool>(),"real Axent idle control connection is retained by the new API");
+            require(legacy["receiver"]["receiverPhase"]=="idle"&&legacy["activeProtocol"]=="none"&&
+                !session.contains("sessionId"),"capacity1 legacy AXTP reports no cast for an idle NA20 connection");
+            for(const auto& slot:raw["presentation"]["slots"])require(!slot.value("occupied",false),"idle NA20 consumes no presentation slot");
+        }
         for(const auto& receiver:snapshot["receivers"]) {
             const auto protocol=receiver["protocol"].get<std::string>();const bool active=enabled(protocol.c_str());
             require(active?(receiver["state"]!="disabled" && receiver["state"]!="failed"):receiver["state"]=="disabled","receiver state agrees with actual startup ownership");

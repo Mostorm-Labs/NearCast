@@ -679,6 +679,7 @@ Set-Content `
     -Encoding ASCII
 
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Run-nearcast-Diagnostics.ps1") -Destination (Join-Path $packageDir "Run-nearcast-Diagnostics.ps1")
+& (Join-Path $PSScriptRoot 'Update-NearCastLaunchAdapter.ps1') -Check
 foreach ($launchFile in @('Run-NearCast.bat','Run-NearCast.ps1','nearcast-launch-contract.json','STARTUP_CONTRACT.md')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot ('scripts/' + $launchFile)) -Destination (Join-Path $packageDir $launchFile) -Force
 }

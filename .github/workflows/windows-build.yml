@@ -9,6 +9,11 @@ on:
       - "docs/**"
       - "third_party/axent/docs/**"
   workflow_dispatch:
+    inputs:
+      discoveryOnly:
+        description: Verify the real Bonjour protocol integration only
+        type: boolean
+        default: false
 
 concurrency:
   # A new push to the same PR supersedes the older build.  This avoids paying
@@ -35,9 +40,11 @@ jobs:
     # (or the source PR) provides the required full build once instead of
     # repeating it for both bookkeeping PRs.
     if: >-
-      github.event_name != 'pull_request' || !(
-        (github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'codex-develop') ||
-        (github.event.pull_request.base.ref == 'codex-develop' && github.event.pull_request.head.ref == 'main')
+      !inputs.discoveryOnly && (
+        github.event_name != 'pull_request' || !(
+          (github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'codex-develop') ||
+          (github.event.pull_request.base.ref == 'codex-develop' && github.event.pull_request.head.ref == 'main')
+        )
       )
     runs-on: windows-2022
 
@@ -458,3 +465,8 @@ jobs:
         run: |
           echo "Skipping duplicate Windows build for a branch promotion/back-merge PR."
           echo "The source feature PR and the immutable release tag carry the full Windows gates."
+
+  discovery_verification:
+    if: github.event_name == 'workflow_dispatch' && inputs.discoveryOnly
+    uses: ./.github/workflows/windows-discovery-verification.yml
+    secrets: inherit

@@ -140,6 +140,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           .\scripts\Restore-AirPlayDependencies.ps1 -RequireSha256
 
+      - name: Prepare Bonjour for native discovery tests
+        # Native advertised-service tests require the system responder, not
+        # only the SDK client DLL restored above.
+        run: ./scripts/Initialize-NearCastCiDiscovery.ps1
+
       - name: Check script tools
         run: |
           $ErrorActionPreference = "Stop"

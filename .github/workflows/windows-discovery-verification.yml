@@ -1,0 +1,49 @@
+name: Windows Discovery Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GITHUB_TOKEN: ${{ github.token }}
+  NEARCAST_AIRPLAY_DEPS_TOKEN: ${{ secrets.NEARCAST_AIRPLAY_DEPS_TOKEN }}
+
+jobs:
+  discovery:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout exact build dependencies
+        run: |
+          git config --global core.longpaths true
+          git config --global url."https://github.com/Mostorm-Labs/NearCast-UxPlay.git".insteadOf "https://gitee.com/auditoryworks_hamedal/UxPlay.git"
+          git submodule update --init --recursive third_party/axent third_party/uxplay
+          if ($LASTEXITCODE) { throw 'Recursive dependency checkout failed' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Restore locked development inputs
+        run: |
+          ./scripts/Set-UnifiedBuildInputs.ps1
+          ./scripts/Restore-AirPlayDependencies.ps1 -RequireSha256
+      - name: Prepare actual Bonjour service
+        run: ./scripts/Initialize-NearCastCiDiscovery.ps1
+      - name: Configure
+        run: |
+          cmake -S . -B build -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON -DAXENT_AXTP_SPEC_ROOT="$env:AXTP_SPEC_PATH"
+          if ($LASTEXITCODE) { throw 'Configure failed' }
+      - name: Build protocol integration target
+        run: |
+          cmake --build build --config Release --target AirPlayProtocolServiceTest --parallel
+          if ($LASTEXITCODE) { throw 'Build failed' }
+      - name: Test real publication and authenticated transport
+        run: |
+          ctest --test-dir build -C Release -R '^AirPlayProtocolServiceTest$' --output-on-failure
+          if ($LASTEXITCODE) { throw 'Real Bonjour integration failed' }

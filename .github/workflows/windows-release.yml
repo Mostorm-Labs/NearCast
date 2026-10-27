@@ -270,6 +270,9 @@ jobs:
           $ErrorActionPreference = "Stop"
           .\scripts\Restore-AirPlayDependencies.ps1 -RequireSha256
 
+      - name: Prepare Bonjour for native discovery tests
+        run: ./scripts/Initialize-NearCastCiDiscovery.ps1
+
       - name: Check script tools
         run: |
           $ErrorActionPreference = "Stop"

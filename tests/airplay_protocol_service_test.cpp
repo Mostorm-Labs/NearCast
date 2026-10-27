@@ -443,7 +443,7 @@ void advertisedRenamePreservesMedia() {
     const auto directory=std::filesystem::temp_directory_path()/("nearcast-discovery-"+suffix);
     std::filesystem::create_directories(directory);cfg.keyFile=(directory/"isolated-discovery-key.pem").string();
     cfg.advertise=true;cfg.name="NearCast isolated "+suffix;cfg.receiverDeviceId="02:CA:26:10:24:01";
-    std::string error;require(service.start(cfg,error),"isolated advertised service starts with its own generated identity");
+    std::string error;if(!service.start(cfg,error))throw std::runtime_error("isolated advertised service start failed: "+error);
     require(service.discoveryState().publishState=="published","both Bonjour registrations acknowledged, not merely requested");
     TimingPeer timing(34000);Client c(service.port());c.timingPort=timing.port;c.verify();c.fairplay();require(c.setup("discovery-fixture").status==200,"active transport before published rename");
     const auto session=service.snapshots().front().session;const auto renamed="NearCast renamed "+suffix;

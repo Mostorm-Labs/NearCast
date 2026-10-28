@@ -288,7 +288,7 @@
   ],
   "compatibility": {
     "unknownOptional": "notApplied",
-    "invalidKnownValue": "error",
+    "invalidKnownValue": "fallbackAndReport",
     "missingOptional": "fixedDefault",
     "requiredBehaviorUnavailable": "error",
     "retired": "notApplied",

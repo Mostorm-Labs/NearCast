@@ -38,7 +38,21 @@ $legacyDegraded=Invoke-Plan '-legacy -r --capacity 4'
 if($legacyDegraded.notApplied[0].reason -ne 'unsupportedByProfile' -or $legacyDegraded.forwardedArguments -contains '--capacity'){throw 'Unsupported optional feature was not reported as degraded'}
 $plan=Invoke-Plan '-legacy -r --source hid'
 if($plan.profile -ne 'legacy' -or ($plan.forwardedArguments -join '|') -ne '--profile|legacy|--source|hid'){throw 'Legacy selection changed'}
-foreach($bad in @('-r --presentation-auto-enter perhaps','-r --capacity 3','-r --capacity','-r --protocols hid,bogus','-r --protocols hid,hid','-r --protocols none,hid','-r --airplay-name','-r --layout nonsense','-r --control-port 0','-r --presentation-enabled perhaps','-d','-r --airplay-pin 1234','--airplay-password=false')) { Invoke-Plan $bad $false }
+$degraded=Invoke-Plan '-r --capacity 3'
+if (($degraded.forwardedArguments -join '|') -ne '--capacity|1' -or $degraded.notApplied[0].reason -ne 'invalidValue' -or $degraded.notApplied[0].fallback -ne 1) { throw 'Invalid capacity must fall back to one and report degradation' }
+foreach($arg in @('--presentation-auto-enter perhaps','--presentation-enabled perhaps','--profile unknown','--protocols hid,bogus','--protocols hid,hid','--protocols none,hid','--layout nonsense')) {
+    $degraded=Invoke-Plan "-r $arg"
+    if ($degraded.notApplied[0].reason -ne 'invalidValue') { throw "Invalid optional argument was not reported: $arg" }
+}
+$degraded=Invoke-Plan '-r --control-port 0 --control-bind invalid-address'
+if (($degraded.forwardedArguments -join '|') -ne '--control-port|7020|--control-bind|local' -or $degraded.notApplied.Count -ne 2) { throw 'Invalid control address or port did not fall back safely' }
+foreach($arg in @('--capacity','--airplay-name')) {
+    $missing=Invoke-Plan "-r $arg --airplay-password"
+    if ($missing.notApplied[0].reason -ne 'missingValue' -or $missing.forwardedArguments -notcontains '--airplay-password') { throw "Missing value swallowed the next option: $arg" }
+}
+$debugDegraded=Invoke-Plan '-d'
+if ($debugDegraded.notApplied[0].option -ne '-d' -or $debugDegraded.notApplied[0].reason -ne 'unsupportedByProfile') { throw 'Unsupported debug mode must not prevent unified startup' }
+foreach($bad in @('-r --airplay-pin 1234','--airplay-password=false')) { Invoke-Plan $bad $false }
 $compatibilityRoot=Join-Path ([IO.Path]::GetTempPath()) ('nearcast-launch-compat-'+[guid]::NewGuid().ToString('N'))
 try {
     New-Item -ItemType Directory -Path $compatibilityRoot|Out-Null
@@ -46,7 +60,8 @@ try {
     foreach($name in @('Run-NearCast.bat','Run-NearCast.ps1')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $compatibilityRoot}
     $oldLauncher=Invoke-Plan '-r --airplay-password --airplay-name "Compat Room"' $true $compatibilityRoot
     if(($oldLauncher.forwardedArguments -join '|') -ne '--airplay-password|--airplay-name|Compat Room' -or $oldLauncher.defaults.capacity -ne 1){throw 'Old Launcher deployment without a declaration cannot adapt the stable startup arguments'}
-    Invoke-Plan '-r --capacity 3' $false $compatibilityRoot
+    $degraded=Invoke-Plan '-r --capacity 3' $true $compatibilityRoot
+    if ($degraded.notApplied[0].reason -ne 'invalidValue') { throw 'Old Launcher capacity fallback was not reported' }
     # Exercise the real receipt verifier without launching any process. This
     # fixture's nearcast.exe is inert text and must never be executed.
     foreach($name in @('Run-nearcast-Diagnostics.ps1','nearcast-launch-contract.json','STARTUP_CONTRACT.md')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $compatibilityRoot}
@@ -87,5 +102,31 @@ if($Executable) {
     foreach($pair in @(@('layoutMode','layoutMode'),@('capacity','capacity'),@('contentAdaptation','contentAdaptation'),@('audioControlMode','audioControl'),@('audioMixMode','audioMix'),@('profileHint','profile'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.($pair[1])){throw 'Machine contract drifted from EXE defaults'}}
     foreach($pair in @(@('presentationAutoEnter','autoEnter'),@('presentationMode','mode'),@('presentationSidebar','sidebar'),@('presentationAudioFollow','audioFollow'),@('presentationFocusOnDoubleClick','focusOnDoubleClick'),@('presentationGridOnDoubleClick','gridOnDoubleClick'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.presentation.($pair[1])){throw 'Presentation launch contract default drift'}}
     if((($actual.startup.enabledProtocols|Sort-Object) -join ',') -ne (($contract.defaults.protocols|Sort-Object) -join ',') -or $actual.settingsPersistence -or $actual.runtimeInitialized){throw 'Startup defaults or non-launch probe contract violated'}
+    $start.Arguments='--launch-check --source all --video-backend source-reader --video-format h264 --video-fps 0 --preview-sink default --hid-vid 0x0581 --hid-pid 0x2582 --hid-flow-mode conservative --airplay-video-sink d3d11videosink --airplay-ws-port 0 --airplay-debug --capacity 3 --airplay-password'
+    $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
+    if($process.ExitCode){throw "Historical unified argument probe failed: $errors"}
+    $actual=$json|ConvertFrom-Json
+    if (!$actual.valid -or $actual.startup.capacity -ne 1 -or $actual.airplayAuthentication -ne 'randomPerConnection' -or $actual.runtimeInitialized) { throw 'Historical argument fallback or password behavior is incorrect' }
+    foreach($name in @('--source','--video-backend','--hid-vid','--airplay-video-sink','--capacity')) {
+        if (@($actual.ignoredOptions | Where-Object { $_.option -eq $name }).Count -ne 1) { throw "Missing non-applied outcome for $name" }
+    }
+    $start.Arguments='--launch-check --video-backend source-reader --profile legacy'
+    $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
+    if($process.ExitCode){throw "Legacy argument probe failed: $errors"}
+    $actual=$json|ConvertFrom-Json
+    if($actual.profile -ne 'legacy' -or @($actual.ignoredOptions | Where-Object { $_.option -eq '--video-backend' }).Count) { throw 'Legacy arguments were incorrectly suppressed' }
+    $start.Arguments='--launch-check --capacity --airplay-password --control-port 0 --control-bind invalid-address'
+    $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
+    if($process.ExitCode){throw "Missing optional value probe failed: $errors"}
+    $actual=$json|ConvertFrom-Json
+    if($actual.startup.capacity -ne 1 -or $actual.airplayAuthentication -ne 'randomPerConnection' -or @($actual.ignoredOptions | Where-Object { $_.option -eq '--capacity' -and $_.reason -eq 'missingValue' }).Count -ne 1 -or @($actual.ignoredOptions | Where-Object { $_.option -eq '--control-port' -and $_.reason -eq 'invalidValue' }).Count -ne 1 -or @($actual.ignoredOptions | Where-Object { $_.option -eq '--control-bind' -and $_.reason -eq 'invalidValue' -and $_.fallback -eq 'local' }).Count -ne 1) { throw 'Missing value or control fallback was not reported correctly' }
+    $start.Arguments='--launch-check --settings-file --airplay-password'
+    $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
+    if($process.ExitCode){throw "Missing retired setting value probe failed: $errors"}
+    $actual=$json|ConvertFrom-Json
+    if($actual.airplayAuthentication -ne 'randomPerConnection' -or @($actual.ignoredOptions | Where-Object { $_.option -eq '--settings-file' -and $_.reason -eq 'missingValue' }).Count -ne 1) { throw 'Missing retired setting swallowed the required password flag' }
+    $start.Arguments='--launch-check --airplay-password 1234'
+    $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
+    if($process.ExitCode -eq 0 -or ($json|ConvertFrom-Json).valid) { throw 'An unsupported fixed password must not silently become unauthenticated' }
 }
 Write-Output 'Startup defaults, old flags, aliases, protocol/capacity selections, unknown outcomes, Unicode and validation passed; no receiver service started.'

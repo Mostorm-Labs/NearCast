@@ -1,3 +1,5 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "App.h"
 #include "EarlyDiagnostics.h"
 #include "HResult.h"
@@ -869,8 +871,53 @@ ParsedCommandLine ParseCommandLine()
         return parsed;
     }
 
+    // Classify historical capture options independently of profile order.
+    bool unifiedArguments = true;
+    for (int j = 1; j + 1 < argc; ++j) {
+        const std::wstring key = argv[j];
+        if (key == L"--profile" || key == L"--presentation-profile")
+            unifiedArguments = std::wstring(argv[j + 1]) != L"legacy";
+    }
+
     for (int i = 1; i < argc; ++i) {
         std::wstring arg = argv[i];
+        const auto equals = arg.find(L'=');
+        const auto legacyName = arg.substr(0, equals);
+        const bool optionalValue = legacyName==L"--capacity" || legacyName==L"--presentation-capacity" ||
+            legacyName==L"--profile" || legacyName==L"--presentation-profile" || legacyName==L"--protocols" ||
+            legacyName==L"--presentation-protocols" || legacyName==L"--settings-file" || legacyName==L"--presentation-settings-file" ||
+            legacyName==L"--layout" || legacyName==L"--content-adaptation" || legacyName==L"--audio-control" ||
+            legacyName==L"--presentation-layout" || legacyName==L"--presentation-audio-control" ||
+            legacyName==L"--audio-mix" || legacyName==L"--presentation-audio-mix" || legacyName==L"--airplay-name" || legacyName==L"--control-port" ||
+            legacyName==L"--control-bind" || legacyName==L"--presentation-mode" || legacyName==L"--presentation-sidebar" ||
+            legacyName==L"--presentation-auto-enter" || legacyName==L"--presentation-audio-follow" ||
+            legacyName==L"--presentation-focus-on-double-click" || legacyName==L"--presentation-grid-on-double-click" ||
+            legacyName==L"--presentation-split-on-double-click" || legacyName==L"--presentation-enabled";
+        if(unifiedArguments && optionalValue && equals==std::wstring::npos &&
+           (i+1>=argc || std::wstring(argv[i+1]).rfind(L"--",0)==0)) {
+            parsed.ignoredOptions.push_back({{"option",LaunchUtf8(legacyName)},{"reason","missingValue"},{"applied",false}});
+            if(legacyName==L"--capacity" || legacyName==L"--presentation-capacity") {
+                auto startup=nlohmann::json::parse(options.presentationStartupOverrides);startup["capacity"]=1;options.presentationStartupOverrides=startup.dump();
+            }
+            continue;
+        }
+        const bool legacySwitch = legacyName == L"--debug" || legacyName == L"--no-overlay" ||
+            legacyName == L"--airplay-no-audio" || legacyName == L"--airplay-debug" ||
+            legacyName == L"--airplay-trace-packets" || legacyName == L"--hid-debug" ||
+            legacyName == L"--hid-no-video" || legacyName == L"--hid-no-audio" ||
+            legacyName == L"--hid-muted" || legacyName == L"--hid-unmuted" ||
+            legacyName == L"--hid-media-diagnostics" || legacyName == L"--hid-auto-keyframe-on-drop" ||
+            legacyName == L"--hid-no-auto-keyframe-on-drop";
+        const bool legacyValue = legacyName == L"--source" || legacyName == L"--uvc-match" ||
+            legacyName == L"--uac-match" || legacyName == L"--preview-sink" ||
+            legacyName == L"--airplay-video-sink" || legacyName == L"--airplay-ws-port" ||
+            legacyName.rfind(L"--video-", 0) == 0 ||
+            (legacyName.rfind(L"--hid-", 0) == 0 && !legacySwitch);
+        if (unifiedArguments && (legacySwitch || legacyValue)) {
+            parsed.ignoredOptions.push_back({{"option",LaunchUtf8(legacyName)}, {"reason","unsupportedByUnified"}, {"applied",false}});
+            if (legacyValue && equals == std::wstring::npos && i + 1 < argc && argv[i + 1][0] != L'-') ++i;
+            continue;
+        }
         const bool legacyPresentationAlias = arg==L"--presentation-profile" || arg==L"--presentation-capacity" ||
             arg==L"--presentation-protocols" || arg==L"--presentation-layout" || arg==L"--presentation-audio-control" ||
             arg==L"--presentation-audio-mix" || arg==L"--presentation-settings-file";
@@ -893,13 +940,20 @@ ParsedCommandLine ParseCommandLine()
             nlohmann::json setting;
             if(meetingField->second=="presentationMode" || meetingField->second=="presentationSidebar")setting=text;
             else if(text=="true" || text=="false")setting=text=="true";
-            else {parsed.valid=false;break;}
-            if(!nearcast::control::IsPresentationSettingValue(meetingField->second,setting)){parsed.valid=false;break;}
+            else {
+                if(!unifiedArguments){parsed.valid=false;break;}
+                parsed.ignoredOptions.push_back({{"option",LaunchUtf8(arg)},{"reason","invalidValue"},{"applied",false}});continue;
+            }
+            if(!nearcast::control::IsPresentationSettingValue(meetingField->second,setting)){
+                if(!unifiedArguments){parsed.valid=false;break;}
+                parsed.ignoredOptions.push_back({{"option",LaunchUtf8(arg)},{"reason","invalidValue"},{"applied",false}});continue;
+            }
             auto startup=nlohmann::json::parse(options.presentationStartupOverrides);startup[meetingField->second]=setting;
             options.presentationStartupOverrides=startup.dump();
         } else if(arg==L"--presentation-enabled") {
-            if(i+1>=argc || (std::wstring(argv[i+1])!=L"true" && std::wstring(argv[i+1])!=L"false")){parsed.valid=false;break;}
-            ++i;parsed.ignoredOptions.push_back({{"option","--presentation-enabled"},{"reason","layoutFeatureGateRemoved"}});
+            if(i+1>=argc || argv[i+1][0]==L'-'){parsed.valid=false;break;}
+            const std::wstring value=argv[++i];
+            parsed.ignoredOptions.push_back({{"option","--presentation-enabled"},{"reason",(value==L"true" || value==L"false")?"layoutFeatureGateRemoved":"invalidValue"},{"applied",false}});
         } else if(legacyPresentationAlias || arg==L"--profile" || arg==L"--settings-file" || arg==L"--capacity" ||
             arg==L"--protocols" || arg==L"--layout" || arg==L"--content-adaptation" || arg==L"--audio-control" || arg==L"--audio-mix") {
             if(i+1>=argc){parsed.valid=false;break;}
@@ -907,7 +961,10 @@ ParsedCommandLine ParseCommandLine()
             const std::string text(value.begin(),value.end());
             auto startup=nlohmann::json::parse(options.presentationStartupOverrides);
             if(arg==L"--profile") {
-                if(text!="legacy" && text!="unified"){parsed.valid=false;break;}
+                if(text!="legacy" && text!="unified"){
+                    parsed.ignoredOptions.push_back({{"option","--profile"},{"reason","invalidValue"},{"applied",false},{"fallback","unified"}});
+                    options.presentationProfile="unified";continue;
+                }
                 options.presentationProfile=text;
             } else if(arg==L"--settings-file") {
                 // Accepted as a retired argument, but it cannot affect startup.
@@ -915,14 +972,22 @@ ParsedCommandLine ParseCommandLine()
             }
             else if(arg==L"--capacity") {
                 UINT32 capacity=0;if(!ParsePositiveUInt32Decimal(value,&capacity) ||
-                    (capacity!=1 && capacity!=2 && capacity!=4 && capacity!=9 && capacity!=16)){parsed.valid=false;break;}
+                    (capacity!=1 && capacity!=2 && capacity!=4 && capacity!=9 && capacity!=16)){
+                    if(!unifiedArguments){parsed.valid=false;break;}
+                    parsed.ignoredOptions.push_back({{"option","--capacity"},{"reason","invalidValue"},{"applied",false},{"fallback",1}});
+                    capacity=1;
+                }
                 startup["capacity"]=capacity;
             } else if(arg==L"--protocols") {
-                auto protocols=nlohmann::json::array();std::size_t start=0;
+                auto protocols=nlohmann::json::array();std::size_t start=0;bool bad=false;
                 if(text!="none")for(;;) {
                     const auto end=text.find(',',start);const auto item=text.substr(start,end==std::string::npos?end:end-start);
-                    if((item!="hid" && item!="airplay" && item!="webcast") || std::find(protocols.begin(),protocols.end(),item)!=protocols.end()){parsed.valid=false;break;}
+                    if((item!="hid" && item!="airplay" && item!="webcast") || std::find(protocols.begin(),protocols.end(),item)!=protocols.end()){bad=true;break;}
                     protocols.push_back(item);if(end==std::string::npos)break;start=end+1;
+                }
+                if(bad){
+                    if(!unifiedArguments){parsed.valid=false;break;}
+                    parsed.ignoredOptions.push_back({{"option","--protocols"},{"reason","invalidValue"},{"applied",false}});continue;
                 }
                 startup["enabledProtocols"]=std::move(protocols);
             } else {
@@ -930,7 +995,10 @@ ParsedCommandLine ParseCommandLine()
                 const bool valid=std::string(key)=="contentAdaptation"?(text=="fixed-ratio" || text=="auto-fit-content" || text=="fixed" || text=="auto-fit"):
                     std::string(key)=="audioControlMode"?(text=="automatic" || text=="manual"):
                     std::string(key)=="audioMixMode"?(text=="exclusive" || text=="mix"):false;
-                if(!valid){parsed.valid=false;break;}startup[key]=text=="fixed-ratio"?"fixed":text=="auto-fit-content"?"auto-fit":text;
+                if(!valid){
+                    if(!unifiedArguments){parsed.valid=false;break;}
+                    parsed.ignoredOptions.push_back({{"option",LaunchUtf8(arg)},{"reason","invalidValue"},{"applied",false}});continue;
+                }startup[key]=text=="fixed-ratio"?"fixed":text=="auto-fit-content"?"auto-fit":text;
             }
             options.presentationStartupOverrides=startup.dump();
         } else if (arg == L"--hid-debug") {
@@ -978,11 +1046,20 @@ ParsedCommandLine ParseCommandLine()
         } else if (arg == L"--video-fps" && i + 1 < argc) {
             options.targetVideoFps = ParseVideoFpsValue(argv[++i]);
         } else if (arg == L"--control-bind" && i + 1 < argc) {
-            options.controlBindAddress = NormalizeControlBindAddress(argv[++i]);
+            const auto address=NormalizeControlBindAddress(argv[++i]);
+            IN_ADDR ipv4{}; IN6_ADDR ipv6{};
+            if(unifiedArguments && InetPtonW(AF_INET,address.c_str(),&ipv4)!=1 && InetPtonW(AF_INET6,address.c_str(),&ipv6)!=1) {
+                options.controlBindAddress=L"127.0.0.1";
+                parsed.ignoredOptions.push_back({{"option","--control-bind"},{"reason","invalidValue"},{"applied",false},{"fallback","local"}});
+            } else options.controlBindAddress=address;
         } else if (arg == L"--control-lan") {
             options.controlBindAddress = L"0.0.0.0";
         } else if (arg == L"--control-port" && i + 1 < argc) {
-            options.controlPort = ParseUInt32OrKeep(L"--control-port", argv[++i], options.controlPort, 65535);
+            UINT32 value=0;
+            if(unifiedArguments && (!ParseUInt32Value(argv[i+1],65535,&value) || value==0)) {
+                ++i;options.controlPort=7020;
+                parsed.ignoredOptions.push_back({{"option","--control-port"},{"reason","invalidValue"},{"applied",false},{"fallback",7020}});
+            } else options.controlPort = ParseUInt32OrKeep(L"--control-port", argv[++i], options.controlPort, 65535);
         } else if (arg == L"--no-overlay") {
             options.enableOverlay = false;
             options.hid.enableOverlay = false;
@@ -1149,7 +1226,11 @@ ParsedCommandLine ParseCommandLine()
         } else if (arg == L"--hid-no-auto-keyframe-on-drop") {
             options.hid.autoKeyframeOnDrop = false;
         } else if (arg == L"--airplay-name") {
-            if(i+1>=argc || !argv[i+1][0] || std::wstring(argv[i+1]).rfind(L"--",0)==0){parsed.valid=false;break;}
+            if(i+1>=argc || !argv[i+1][0] || std::wstring(argv[i+1]).rfind(L"--",0)==0){
+                if(!unifiedArguments){parsed.valid=false;break;}
+                if(i+1<argc && !argv[i+1][0]) ++i;
+                parsed.ignoredOptions.push_back({{"option","--airplay-name"},{"reason","missingValue"},{"applied",false}});continue;
+            }
             options.airplay.name = argv[++i];
         } else if (arg == L"--airplay-pin") {
             if (options.airplay.authMode != AirPlayAuthMode::None) {
@@ -1287,6 +1368,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     Log::Checkpoint(L"ParseCommandLine before media initialization");
     const ParsedCommandLine parsedCommandLine = ParseCommandLine();
+    for (const auto& item : parsedCommandLine.ignoredOptions) {
+        const auto name = item.value("option", std::string());
+        const auto reason = item.value("reason", std::string());
+        Log::Write(L"Startup option not applied: %hs (%hs)", name.c_str(), reason.c_str());
+    }
     if (!parsedCommandLine.valid) {
         Log::Shutdown();
         return static_cast<int>(E_INVALIDARG);

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -93,6 +94,72 @@ void Configure(const std::wstring& directory, const std::wstring& prefix, std::s
     Log::ConfigureForTesting(options);
 }
 
+void ConfigureRetention(const std::wstring& directory, std::uint64_t days, std::size_t files, std::uint64_t bytes)
+{
+    Log::TestOptions options;
+    options.directory = directory;
+    options.filePrefix = L"retention-current";
+    options.queueLimit = 64;
+    options.maxSegmentBytes = 1024 * 1024;
+    options.retainedSegments = 5;
+    options.retentionDays = days;
+    options.retentionFiles = files;
+    options.retentionBytes = bytes;
+    Log::ConfigureForTesting(options);
+}
+
+std::wstring RetentionFile(const std::wstring& directory, int index, DWORD processId = 999999)
+{
+    wchar_t name[160] = {};
+    swprintf_s(name, L"nearcast-20200101-000000-%lu-%03d.log", static_cast<unsigned long>(processId), index);
+    return directory + L"\\" + name;
+}
+
+std::wstring EarlyRetentionFile(const std::wstring& directory, DWORD processId)
+{
+    wchar_t name[160] = {};
+    swprintf_s(name, L"nearcast-early-20200101-000000-%lu.log", static_cast<unsigned long>(processId));
+    return directory + L"\\" + name;
+}
+
+bool WriteSizedFile(const std::wstring& path, std::size_t bytes)
+{
+    std::ofstream file(path, std::ios::binary);
+    if (!file) {
+        return false;
+    }
+    std::string data(bytes, 'x');
+    file.write(data.data(), static_cast<std::streamsize>(data.size()));
+    return file.good();
+}
+
+bool FileExists(const std::wstring& path)
+{
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool SetLastWriteTimeOffset(const std::wstring& path, int daysAgo)
+{
+    HANDLE file = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    FILETIME now = {};
+    GetSystemTimeAsFileTime(&now);
+    ULARGE_INTEGER value = {};
+    value.LowPart = now.dwLowDateTime;
+    value.HighPart = now.dwHighDateTime;
+    constexpr ULONGLONG kDay = 24ull * 60ull * 60ull * 10000000ull;
+    value.QuadPart -= static_cast<ULONGLONG>(daysAgo) * kDay;
+    FILETIME adjusted = {};
+    adjusted.dwLowDateTime = value.LowPart;
+    adjusted.dwHighDateTime = value.HighPart;
+    const BOOL ok = SetFileTime(file, nullptr, nullptr, &adjusted);
+    CloseHandle(file);
+    return ok != FALSE;
+}
+
 bool TestLevelFilteringAndCompatibility()
 {
     const std::wstring directory = TestDirectory();
@@ -169,6 +236,69 @@ bool TestRotation()
     return files.size() >= 2 && files.size() <= 5 && Contains(ReadFileUtf8(files.back()), "[INFO] [render]");
 }
 
+bool TestRetentionLimitsAndActiveProtection()
+{
+    const std::wstring directory = TestDirectory();
+    ConfigureRetention(directory, 1, 3, 300);
+
+    const std::wstring oldFile = RetentionFile(directory, 0);
+    const std::wstring recent1 = RetentionFile(directory, 1);
+    const std::wstring recent2 = RetentionFile(directory, 2);
+    const std::wstring recent3 = RetentionFile(directory, 3);
+    const std::wstring recent4 = RetentionFile(directory, 4);
+    const std::wstring active = RetentionFile(directory, 5, GetCurrentProcessId());
+    const std::wstring oldEarly = EarlyRetentionFile(directory, 999998);
+    const std::wstring activeEarly = EarlyRetentionFile(directory, GetCurrentProcessId());
+    if (!WriteSizedFile(oldFile, 100) || !WriteSizedFile(recent1, 100) || !WriteSizedFile(recent2, 100) ||
+        !WriteSizedFile(recent3, 100) || !WriteSizedFile(recent4, 100) || !WriteSizedFile(active, 100) ||
+        !WriteSizedFile(oldEarly, 100) || !WriteSizedFile(activeEarly, 100) ||
+        !WriteSizedFile(directory + L"\\sentinel.txt", 100) ||
+        !SetLastWriteTimeOffset(oldFile, 2) || !SetLastWriteTimeOffset(oldEarly, 2)) {
+        return false;
+    }
+
+    ScopedLog scoped;
+    Log::Initialize(true);
+    Log::FlushForTesting();
+
+    const auto files = MatchingFiles(directory, L"nearcast");
+    bool hasRecent1 = false;
+    bool hasRecent2 = false;
+    bool hasRecent3 = false;
+    bool hasRecent4 = false;
+    for (const auto& file : files) {
+        hasRecent1 = hasRecent1 || file == recent1;
+        hasRecent2 = hasRecent2 || file == recent2;
+        hasRecent3 = hasRecent3 || file == recent3;
+        hasRecent4 = hasRecent4 || file == recent4;
+    }
+    const bool ok = !FileExists(oldFile) &&
+        !FileExists(oldEarly) &&
+        FileExists(active) &&
+        FileExists(activeEarly) &&
+        FileExists(directory + L"\\sentinel.txt") &&
+        files.size() <= 5 &&
+        (hasRecent2 || hasRecent3 || hasRecent4) &&
+        !(hasRecent1 && hasRecent2 && hasRecent3 && hasRecent4);
+    return ok;
+}
+
+bool TestRetentionDeletionFailureDoesNotBlockStartup()
+{
+    const std::wstring directory = TestDirectory();
+    ConfigureRetention(directory, 0, 1, 1);
+    const std::wstring protectedFile = RetentionFile(directory, 0);
+    if (!WriteSizedFile(protectedFile, 100) || SetFileAttributesW(protectedFile.c_str(), FILE_ATTRIBUTE_READONLY) == FALSE) {
+        return false;
+    }
+
+    ScopedLog scoped;
+    Log::Initialize(true);
+    Log::FlushForTesting();
+    SetFileAttributesW(protectedFile.c_str(), FILE_ATTRIBUTE_NORMAL);
+    return !Log::FilePath().empty() && FileExists(Log::FilePath()) && FileExists(protectedFile);
+}
+
 } // namespace
 
 int main()
@@ -183,6 +313,8 @@ int main()
         {"checkpoint flush", TestCheckpointFlush},
         {"queue drops low priority", TestQueueDropsLowPriority},
         {"rotation", TestRotation},
+        {"retention limits and active protection", TestRetentionLimitsAndActiveProtection},
+        {"retention deletion failure does not block startup", TestRetentionDeletionFailureDoesNotBlockStartup},
     };
 
     for (const auto& test : tests) {

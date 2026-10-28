@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -27,6 +28,10 @@ struct PendingLogLine {
 constexpr std::size_t kDefaultQueueLimit = 8192;
 constexpr std::uint64_t kDefaultMaxSegmentBytes = 10ull * 1024ull * 1024ull;
 constexpr std::size_t kDefaultRetainedSegments = 5;
+constexpr std::uint64_t kDefaultRetentionDays = 7;
+constexpr std::size_t kDefaultRetentionFiles = 100;
+constexpr std::uint64_t kDefaultRetentionBytes = 100ull * 1024ull * 1024ull;
+constexpr ULONGLONG kFileTimeTicksPerDay = 24ull * 60ull * 60ull * 10000000ull;
 
 std::mutex g_logMutex;
 std::mutex g_logFileMutex;
@@ -50,6 +55,9 @@ bool g_fileLoggingEnabled = false;
 std::size_t g_queueLimit = kDefaultQueueLimit;
 std::uint64_t g_maxSegmentBytes = kDefaultMaxSegmentBytes;
 std::size_t g_retainedSegments = kDefaultRetainedSegments;
+std::uint64_t g_retentionDays = kDefaultRetentionDays;
+std::size_t g_retentionFiles = kDefaultRetentionFiles;
+std::uint64_t g_retentionBytes = kDefaultRetentionBytes;
 
 #if defined(NEARCAST_LOG_TESTING)
 bool g_hasTestOptions = false;
@@ -220,6 +228,221 @@ std::wstring BuildSegmentPath(std::size_t segmentIndex)
         return fileName;
     }
     return g_logDirectory + L"\\" + fileName;
+}
+
+struct RetentionCandidate {
+    std::wstring path;
+    FILETIME lastWriteTime = {};
+    std::uint64_t bytes = 0;
+    DWORD processId = 0;
+    bool protectedFile = false;
+};
+
+bool IsDecimal(const std::wstring& value)
+{
+    if (value.empty()) {
+        return false;
+    }
+    for (wchar_t character : value) {
+        if (character < L'0' || character > L'9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ParseNearCastLogProcessId(const std::wstring& fileName, DWORD& processId)
+{
+    constexpr wchar_t kPrefix[] = L"nearcast-";
+    constexpr std::size_t kPrefixLength = ARRAYSIZE(kPrefix) - 1;
+    if (fileName.size() <= kPrefixLength + 4 || fileName.compare(0, kPrefixLength, kPrefix) != 0 ||
+        fileName.substr(fileName.size() - 4) != L".log") {
+        return false;
+    }
+
+    std::wstring stem = fileName.substr(kPrefixLength, fileName.size() - kPrefixLength - 4);
+    if (stem.rfind(L"early-", 0) == 0) {
+        stem.erase(0, 6);
+    }
+    const std::size_t dateDash = stem.find(L'-');
+    const std::size_t timeDash = dateDash == std::wstring::npos ? std::wstring::npos : stem.find(L'-', dateDash + 1);
+    const std::size_t processDash = timeDash == std::wstring::npos ? std::wstring::npos : stem.find(L'-', timeDash + 1);
+    if (dateDash != 8 || timeDash != 15 ||
+        !IsDecimal(stem.substr(0, dateDash)) || !IsDecimal(stem.substr(dateDash + 1, 6))) {
+        return false;
+    }
+
+    const std::size_t processEnd = processDash == std::wstring::npos ? stem.size() : processDash;
+    const std::wstring processText = stem.substr(timeDash + 1, processEnd - timeDash - 1);
+    if (!IsDecimal(processText)) {
+        return false;
+    }
+
+    const std::wstring suffix = processDash == std::wstring::npos ? std::wstring() : stem.substr(processDash + 1);
+    if (!suffix.empty() && !IsDecimal(suffix)) {
+        return false;
+    }
+
+    try {
+        const unsigned long value = std::stoul(processText);
+        if (value == 0 || value > std::numeric_limits<DWORD>::max()) {
+            return false;
+        }
+        processId = static_cast<DWORD>(value);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool IsLiveProcess(DWORD processId)
+{
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+    if (process == nullptr) {
+        const DWORD error = GetLastError();
+        return error == ERROR_ACCESS_DENIED;
+    }
+
+    DWORD exitCode = 0;
+    const bool running = GetExitCodeProcess(process, &exitCode) != FALSE && exitCode == STILL_ACTIVE;
+    CloseHandle(process);
+    return running;
+}
+
+std::vector<std::wstring> KnownLogDirectories()
+{
+    std::vector<std::wstring> directories;
+    auto add = [&directories](const std::wstring& value) {
+        if (value.empty()) {
+            return;
+        }
+        const std::wstring normalized = TrimTrailingSlashes(value);
+        for (const auto& existing : directories) {
+            if (_wcsicmp(existing.c_str(), normalized.c_str()) == 0) {
+                return;
+            }
+        }
+        directories.push_back(normalized);
+    };
+
+#if defined(NEARCAST_LOG_TESTING)
+    if (g_hasTestOptions && !g_testOptions.directory.empty()) {
+        add(g_testOptions.directory);
+        return directories;
+    }
+#endif
+
+    add(ExecutableDirectory());
+    const std::wstring localAppData = LocalAppDataDirectory();
+    if (!localAppData.empty()) {
+        add(localAppData + L"\\nearcast\\logs");
+    }
+    add(TempDirectory());
+    return directories;
+}
+
+bool GetFileTimeTicks(const FILETIME& fileTime, ULONGLONG& ticks)
+{
+    ULARGE_INTEGER value = {};
+    value.LowPart = fileTime.dwLowDateTime;
+    value.HighPart = fileTime.dwHighDateTime;
+    ticks = value.QuadPart;
+    return ticks != 0;
+}
+
+std::vector<RetentionCandidate> EnumerateRetentionCandidates(const std::wstring& directory)
+{
+    std::vector<RetentionCandidate> candidates;
+    const std::wstring pattern = directory + L"\\nearcast-*.log";
+    WIN32_FIND_DATAW data = {};
+    HANDLE find = FindFirstFileW(pattern.c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) {
+        return candidates;
+    }
+
+    do {
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            continue;
+        }
+        DWORD processId = 0;
+        if (!ParseNearCastLogProcessId(data.cFileName, processId)) {
+            continue;
+        }
+
+        ULARGE_INTEGER size = {};
+        size.LowPart = data.nFileSizeLow;
+        size.HighPart = data.nFileSizeHigh;
+        RetentionCandidate candidate;
+        candidate.path = directory + L"\\" + data.cFileName;
+        candidate.lastWriteTime = data.ftLastWriteTime;
+        candidate.bytes = size.QuadPart;
+        candidate.processId = processId;
+        candidate.protectedFile = processId == GetCurrentProcessId() || IsLiveProcess(processId);
+        candidates.push_back(std::move(candidate));
+    } while (FindNextFileW(find, &data));
+
+    FindClose(find);
+    return candidates;
+}
+
+void CleanupLogRetention()
+{
+    const std::vector<std::wstring> directories = KnownLogDirectories();
+    if (directories.empty()) {
+        return;
+    }
+
+    std::vector<RetentionCandidate> candidates;
+    for (const auto& directory : directories) {
+        std::vector<RetentionCandidate> found = EnumerateRetentionCandidates(directory);
+        candidates.insert(candidates.end(), found.begin(), found.end());
+    }
+    if (candidates.empty()) {
+        return;
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const RetentionCandidate& left, const RetentionCandidate& right) {
+        const int timeOrder = CompareFileTime(&left.lastWriteTime, &right.lastWriteTime);
+        if (timeOrder != 0) {
+            return timeOrder < 0;
+        }
+        return _wcsicmp(left.path.c_str(), right.path.c_str()) < 0;
+    });
+
+    FILETIME nowFileTime = {};
+    GetSystemTimeAsFileTime(&nowFileTime);
+    ULONGLONG nowTicks = 0;
+    GetFileTimeTicks(nowFileTime, nowTicks);
+    const ULONGLONG ageTicks = g_retentionDays > std::numeric_limits<ULONGLONG>::max() / kFileTimeTicksPerDay
+        ? std::numeric_limits<ULONGLONG>::max()
+        : static_cast<ULONGLONG>(g_retentionDays) * kFileTimeTicksPerDay;
+
+    std::uint64_t totalBytes = 0;
+    std::size_t totalFiles = candidates.size();
+    for (auto& candidate : candidates) {
+        totalBytes += candidate.bytes;
+        ULONGLONG writeTicks = 0;
+        const bool olderThanRetention = GetFileTimeTicks(candidate.lastWriteTime, writeTicks) &&
+            nowTicks > writeTicks && nowTicks - writeTicks > ageTicks;
+        if (!candidate.protectedFile && olderThanRetention && DeleteFileW(candidate.path.c_str()) != FALSE) {
+            totalBytes -= candidate.bytes;
+            candidate.bytes = 0;
+            --totalFiles;
+            continue;
+        }
+    }
+
+    for (auto& candidate : candidates) {
+        if (candidate.protectedFile || candidate.bytes == 0 ||
+            (totalFiles <= g_retentionFiles && totalBytes <= g_retentionBytes)) {
+            continue;
+        }
+        if (DeleteFileW(candidate.path.c_str()) != FALSE) {
+            totalBytes -= candidate.bytes;
+            candidate.bytes = 0;
+            --totalFiles;
+        }
+    }
 }
 
 void AddLogPathCandidate(std::vector<std::wstring>& candidates, const std::wstring& directory, const std::wstring& fileName)
@@ -692,10 +915,16 @@ void ApplyTestOptionsLocked()
     g_queueLimit = std::max<std::size_t>(1, g_testOptions.queueLimit);
     g_maxSegmentBytes = std::max<std::uint64_t>(1, g_testOptions.maxSegmentBytes);
     g_retainedSegments = std::max<std::size_t>(1, g_testOptions.retainedSegments);
+    g_retentionDays = g_testOptions.retentionDays;
+    g_retentionFiles = std::max<std::size_t>(1, g_testOptions.retentionFiles);
+    g_retentionBytes = std::max<std::uint64_t>(1, g_testOptions.retentionBytes);
 #else
     g_queueLimit = kDefaultQueueLimit;
     g_maxSegmentBytes = kDefaultMaxSegmentBytes;
     g_retainedSegments = kDefaultRetainedSegments;
+    g_retentionDays = kDefaultRetentionDays;
+    g_retentionFiles = kDefaultRetentionFiles;
+    g_retentionBytes = kDefaultRetentionBytes;
 #endif
 }
 
@@ -726,6 +955,7 @@ void Initialize(bool enableFileLogging)
         if (g_fileLoggingEnabled) {
             std::lock_guard<std::mutex> fileLock(g_logFileMutex);
             if (g_logFile == INVALID_HANDLE_VALUE) {
+                CleanupLogRetention();
                 g_logFile = OpenLogFileForCurrentProcess(g_logFilePath);
             }
         } else {

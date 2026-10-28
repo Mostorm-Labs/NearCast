@@ -85,22 +85,43 @@ function Get-LogDirectories {
 function Get-NearCastLogFiles {
     param([string]$ApplicationDirectory)
 
-    $seen = @{}
-    $items = New-Object System.Collections.Generic.List[object]
-    foreach ($directory in @(Get-LogDirectories -ApplicationDirectory $ApplicationDirectory)) {
-        if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
-            continue
-        }
-        foreach ($item in @(Get-ChildItem -LiteralPath $directory -Filter 'nearcast-*.log' -File -ErrorAction SilentlyContinue)) {
-            $full = (Resolve-Path -LiteralPath $item.FullName).ProviderPath
-            $key = $full.ToLowerInvariant()
-            if (-not $seen.ContainsKey($key)) {
-                $seen[$key] = $true
-                $items.Add($item)
-            }
+    # Bound archive work after a crash loop; keep old logs on disk.
+    if (-not ('NearCastLogCandidateCollector' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+public static class NearCastLogCandidateCollector {
+    sealed class Order : IComparer<FileInfo> {
+        public int Compare(FileInfo a, FileInfo b) {
+            int n = a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc);
+            return n != 0 ? n : StringComparer.OrdinalIgnoreCase.Compare(a.FullName, b.FullName);
         }
     }
-    return @($items | Sort-Object LastWriteTime, FullName -Descending)
+    public sealed class Result { public FileInfo[] Files; public int Omitted; }
+    public static Result Collect(string[] directories, int limit) {
+        var files = new SortedSet<FileInfo>(new Order());
+        int count = 0;
+        foreach (string directory in directories) {
+            if (!Directory.Exists(directory)) continue;
+            try {
+                foreach (string path in Directory.EnumerateFiles(directory, "nearcast-*.log", SearchOption.TopDirectoryOnly)) {
+                    var file = new FileInfo(path);
+                    count++;
+                    files.Add(file);
+                    if (files.Count > limit) files.Remove(files.Min);
+                }
+            } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+        return new Result { Files = files.Reverse().ToArray(), Omitted = Math.Max(0, count - files.Count) };
+    }
+}
+'@
+    }
+    $selection = [NearCastLogCandidateCollector]::Collect([string[]]@(Get-LogDirectories -ApplicationDirectory $ApplicationDirectory), 1000)
+    $script:NearCastLogCandidatesOmitted = $selection.Omitted
+    return @($selection.Files)
 }
 
 function Copy-FilePrefix {
@@ -137,6 +158,17 @@ function Copy-FilePrefix {
 function Get-ApplicationVersion {
     param([string]$ApplicationDirectory)
 
+    $exe = Join-Path $ApplicationDirectory 'nearcast.exe'
+    $receiptPath = Join-Path $ApplicationDirectory 'nearcast-launch-package.json'
+    if ((Test-Path -LiteralPath $exe -PathType Leaf) -and (Test-Path -LiteralPath $receiptPath -PathType Leaf)) {
+        try {
+            $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($receipt.schemaVersion -eq 1 -and $receipt.packageVersion -and $receipt.executableSha256 -and
+                (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ieq $receipt.executableSha256) {
+                return [string]$receipt.packageVersion
+            }
+        } catch { }
+    }
     $versionFile = Join-Path $ApplicationDirectory 'VERSION.txt'
     if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
         $contents = (Get-Content -LiteralPath $versionFile -Raw).Trim()
@@ -149,7 +181,6 @@ function Get-ApplicationVersion {
             return $contents
         }
     }
-    $exe = Join-Path $ApplicationDirectory 'nearcast.exe'
     if (Test-Path -LiteralPath $exe -PathType Leaf) {
         $value = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
         if (-not [string]::IsNullOrWhiteSpace($value)) {
@@ -207,6 +238,7 @@ function New-DiagnosticArchive {
             installDir = $ApplicationDirectory
             applicationVersion = Get-ApplicationVersion -ApplicationDirectory $ApplicationDirectory
             maxBytes = $ByteLimit
+            olderFilesOmittedByCount = $script:NearCastLogCandidatesOmitted
             files = @($manifestFiles)
         }
         $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $staging 'manifest.json') -Encoding UTF8

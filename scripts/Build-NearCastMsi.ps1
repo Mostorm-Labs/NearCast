@@ -173,6 +173,8 @@ foreach ($line in $directoryXml) {
 }
 $wxs.Add('        <Component Id="cmp_RemoveLegacyNearCastExe" Guid="*">')
 $wxs.Add('          <RemoveFile Id="RemoveLegacyNearCastExe" Name="nearcast.exe" On="install" />')
+$wxs.Add('          <RemoveFile Id="RemoveLegacyVersionMetadata" Name="VERSION.txt" On="install" />')
+$wxs.Add('          <RemoveFile Id="RemoveLegacyBuildProvenance" Name="build-provenance.json" On="install" />')
 $wxs.Add('          <RegistryValue Root="HKLM" Key="Software\NearCast" Name="LegacyExeCleanup" Type="integer" Value="1" KeyPath="yes" />')
 $wxs.Add('        </Component>')
 $wxs.Add('      </Directory>')

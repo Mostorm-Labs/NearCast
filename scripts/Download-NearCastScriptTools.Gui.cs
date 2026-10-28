@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -1833,6 +1833,13 @@ namespace NearCast.Tools
                 return result;
             }
 
+            string receiptVersion = VersionedLaunch.InstalledVersionFromReceipt(result.InstallDirectory, result.ExecutablePath);
+            if (receiptVersion != null) {
+                result.Version = receiptVersion;
+                result.Source = "nearcast-launch-package.json (EXE verified)";
+                return result;
+            }
+
             if (File.Exists(versionPath)) {
                 string contents = File.ReadAllText(versionPath, Encoding.UTF8).Trim();
                 string[] lines = contents.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None);
@@ -2110,6 +2117,20 @@ namespace NearCast.Tools
                     return 91;
                 }
 
+                string fixtureExe = Path.Combine(root, "nearcast.exe");
+                string fixtureHash;
+                using (System.Security.Cryptography.SHA256 hash = System.Security.Cryptography.SHA256.Create())
+                using (Stream input = File.OpenRead(fixtureExe))
+                    fixtureHash = BitConverter.ToString(hash.ComputeHash(input)).Replace("-", "").ToLowerInvariant();
+                File.WriteAllText(Path.Combine(root, "nearcast-launch-package.json"),
+                    new JavaScriptSerializer().Serialize(new { schemaVersion = 1, packageVersion = "v9.8.8", executableSha256 = fixtureHash }));
+                InstalledVersionInfo receipt = DetectInstalledVersion(root);
+                if (receipt.Version != "v9.8.8" || receipt.Source != "nearcast-launch-package.json (EXE verified)") return 94;
+                File.AppendAllText(fixtureExe, "changed");
+                bool rejected = false;
+                try { DetectInstalledVersion(root); } catch (InvalidOperationException) { rejected = true; }
+                if (!rejected) return 95;
+                File.Delete(Path.Combine(root, "nearcast-launch-package.json"));
                 File.Delete(versionPath);
                 InstalledVersionInfo fallback = DetectInstalledVersion(Assembly.GetExecutingAssembly().Location);
                 string expectedVersion = Assembly.GetExecutingAssembly().GetName().Version.ToString();

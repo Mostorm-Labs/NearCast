@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -36,6 +36,20 @@ namespace NearCast.Tools
             using (SHA256 hash = SHA256.Create()) using (Stream stream = File.OpenRead(path))
                 return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
         }
+        internal static string InstalledVersionFromReceipt(string root, string executable)
+        {
+            string path = Path.Combine(root, "nearcast-launch-package.json");
+            if (!File.Exists(path)) return null;
+            Dictionary<string, object> receipt = Json(path);
+            object schema, version, expected;
+            if (!receipt.TryGetValue("schemaVersion", out schema) || Convert.ToInt32(schema) != 1 ||
+                !receipt.TryGetValue("packageVersion", out version) ||
+                !receipt.TryGetValue("executableSha256", out expected) ||
+                !String.Equals(Hash(executable), Convert.ToString(expected), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("安装包版本信息与接收端 EXE 不匹配，请重新安装配套版本。 ");
+            NormalizeVersion(Convert.ToString(version));
+            return Convert.ToString(version);
+        }
         internal static void ValidateReceipt(string root, string version, string executable)
         {
             Dictionary<string, object> receipt = Json(Path.Combine(root, "nearcast-launch-package.json"));
@@ -43,7 +57,10 @@ namespace NearCast.Tools
                 throw new InvalidOperationException("启动工具与接收端版本不一致，未启动。");
             Dictionary<string, object> files = receipt["files"] as Dictionary<string, object>;
             foreach (string required in new [] { "Run-NearCast.bat", "Run-NearCast.ps1", "Run-nearcast-Diagnostics.ps1", "nearcast-launch-contract.json", "STARTUP_CONTRACT.md" }) {
-                if (files == null || !files.ContainsKey(required) || !File.Exists(Path.Combine(root, required)) || Hash(Path.Combine(root, required)) != Convert.ToString(files[required]).ToLowerInvariant())
+                bool optionalReference = required == "nearcast-launch-contract.json" || required == "STARTUP_CONTRACT.md";
+                if (files == null || !files.ContainsKey(required)) throw new InvalidOperationException("启动包声明不完整：" + required);
+                if (optionalReference && !File.Exists(Path.Combine(root, required))) continue;
+                if (!File.Exists(Path.Combine(root, required)) || Hash(Path.Combine(root, required)) != Convert.ToString(files[required]).ToLowerInvariant())
                     throw new InvalidOperationException("配套启动文件缺失或校验失败：" + required);
             }
             object expected;
@@ -53,7 +70,7 @@ namespace NearCast.Tools
         internal static LaunchBundle Resolve(string installRoot, string version, string executable, string cacheRoot, Func<string, string, string> fetchVerifiedZip)
         {
             version = NormalizeVersion(version);
-            if (File.Exists(Path.Combine(installRoot, "nearcast-launch-contract.json"))) {
+            if (File.Exists(Path.Combine(installRoot, "nearcast-launch-package.json"))) {
                 ValidateReceipt(installRoot, version, executable);
                 return new LaunchBundle { Root = installRoot, Version = version, Declared = true };
             }
@@ -166,6 +183,11 @@ namespace NearCast.Tools
                 }
                 File.WriteAllText(Path.Combine(package, "nearcast-launch-package.json"), new JavaScriptSerializer().Serialize(new { schemaVersion = 1, packageVersion = "v0.1.147", files = files }));
                 ValidateReceipt(package, "0.1.147", null);
+                File.Delete(Path.Combine(package, "nearcast-launch-contract.json"));
+                File.Delete(Path.Combine(package, "STARTUP_CONTRACT.md"));
+                ValidateReceipt(package, "0.1.147", null);
+                File.WriteAllText(Path.Combine(package, "nearcast-launch-contract.json"), "fixture");
+                File.WriteAllText(Path.Combine(package, "STARTUP_CONTRACT.md"), "fixture");
                 bool mismatch = false;
                 try { ValidateReceipt(package, "0.1.149", null); } catch (InvalidOperationException) { mismatch = true; }
                 if (!mismatch) return false;

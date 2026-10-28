@@ -19,7 +19,8 @@ $cases = @(
 foreach ($case in $cases) {
     $process = Start-Process `
         -FilePath $NearCastExe `
-        -ArgumentList $case.Arguments `
+        -ArgumentList (@('--profile', 'legacy') + $case.Arguments) `
+        -WindowStyle Hidden `
         -PassThru `
         -Wait
     if ($process.ExitCode -ne $expectedInvalidArgument) {

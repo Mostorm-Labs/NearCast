@@ -125,6 +125,11 @@ if($Executable) {
     if($process.ExitCode){throw "Missing retired setting value probe failed: $errors"}
     $actual=$json|ConvertFrom-Json
     if($actual.airplayAuthentication -ne 'randomPerConnection' -or @($actual.ignoredOptions | Where-Object { $_.option -eq '--settings-file' -and $_.reason -eq 'missingValue' }).Count -ne 1) { throw 'Missing retired setting swallowed the required password flag' }
+    $start.Arguments='--launch-check --hid-video-frame-rate 0'
+    $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
+    if($process.ExitCode){throw "Unified obsolete frame rate argument probe failed: $errors"}
+    $actual=$json|ConvertFrom-Json
+    if(!$actual.valid -or $actual.runtimeInitialized -or @($actual.ignoredOptions | Where-Object { $_.option -eq '--hid-video-frame-rate' -and $_.reason -eq 'unsupportedByUnified' }).Count -ne 1) { throw 'Unified must report the ignored legacy frame rate without starting services' }
     $start.Arguments='--launch-check --airplay-password 1234'
     $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
     if($process.ExitCode -eq 0 -or ($json|ConvertFrom-Json).valid) { throw 'An unsupported fixed password must not silently become unauthenticated' }

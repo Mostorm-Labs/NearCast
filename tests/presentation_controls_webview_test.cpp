@@ -23,6 +23,10 @@ using Microsoft::WRL::ComPtr;using Microsoft::WRL::Callback;
 using namespace nearcast::ui;
 namespace {
 void check(bool b,const char* m){if(!b)throw std::runtime_error(m);}
+bool isAbove(HWND first,HWND second){
+    for(HWND window=first;window;window=GetWindow(window,GW_HWNDNEXT))if(window==second)return true;
+    return false;
+}
 template<class F>void wait(F f,const char* message){
     const auto end=GetTickCount64()+15000;
     while(!f()){
@@ -195,6 +199,7 @@ void pageBehavior(){
         {"canPersist",true},{"menuOpen",true},{"view","sidebar"},{"contentAdaptation","auto-fit"},{"primaryTarget",target},{"presentationTarget",target},{"page",0},{"pageCount",2}};
     view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#meeting-menu').hidden")==false;},"production menu shows independent follow setting");
+    check(script(L"document.querySelector('#meeting-toggle').hidden")==true,"layout menu entry stays hidden when meeting controls are supported");
     auto idleMeeting=meetingFrame;idleMeeting["meeting"].erase("primaryTarget");idleMeeting["meeting"].erase("presentationTarget");
     view->PostWebMessageAsJson(wide(idleMeeting.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#meeting-grid').disabled")==false;},"pending startup Presentation can be cancelled without inventing a primary");
@@ -628,7 +633,26 @@ void backgroundHost(){
     SendMessageW(parent,WM_TIMER,1,0);check(!host.WindowState().visible,"authentication alone cannot open the media window");
     nearcast::presentation::PresentationControlTarget a{{"A",1},0,1,1},b{{"B",1},1,1,1};
     frame.incomingRequests.clear();frame.regions={{a,{0,0,0,1280,720},false,false}};host.Update(frame);
-    SendMessageW(parent,WM_TIMER,1,0);SendMessageW(parent,WM_CLOSE,0,0);
+    wait([&]{return host.WindowState().visible;},"first media admission has been processed");
+    HWND other=CreateWindowExW(0,L"STATIC",L"NearCast admission z-order fixture",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+        0,0,200,120,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    check(other!=nullptr,"create independent z-order fixture");
+    SetWindowPos(other,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    SetWindowPos(other,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    wait([&]{return isAbove(other,parent);},"independent fixture starts above receiver");
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    check(isAbove(other,parent),"ordinary refresh does not raise an existing source");
+    frame.waitingShares={"webcast-peer-new"};host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    wait([&]{return isAbove(parent,other);},"new WebCast waiting page raises the receiver");
+    SetWindowPos(other,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    SetWindowPos(other,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    wait([&]{return isAbove(other,parent);},"fixture returns above receiver before media admission");
+    frame.waitingShares.clear();
+    frame.regions.push_back({b,{1,640,0,640,720},false,false});host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    wait([&]{return isAbove(parent,other);},"new media admission raises the receiver above an ordinary window");
+    check(!(GetWindowLongPtrW(parent,GWL_EXSTYLE)&WS_EX_TOPMOST),"admission raise does not leave a persistent topmost window");
+    DestroyWindow(other);frame.regions.pop_back();host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(parent,WM_CLOSE,0,0);
     check(!host.WindowState().visible&&!host.CloseRequested()&&IsWindow(video),"close hides without sealing media or receiving");
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(!host.WindowState().visible,"same cast cannot reopen a manually hidden window");
     frame.regions.push_back({b,{1,640,0,640,720},false,false});

@@ -132,7 +132,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   meetingButton('next').addEventListener('click',()=>meetingFocus('primary',meeting.page+1));
 )html"+LR"html(  function updateMeeting(value){
     meeting=value||null;const supported=!!meeting?.supported;
-    meetingToggle.hidden=!supported;meetingMenu.hidden=!(supported&&meeting.menuOpen&&windowBar.classList.contains('visible'));
+    meetingToggle.hidden=true;meetingMenu.hidden=!(supported&&meeting.menuOpen&&windowBar.classList.contains('visible'));
     for(const id of ['grid','presentation','fixed','auto-fit','auto-enter','mode','side','follow','focus','cycle-grid','prev','next'])meetingButton(id).disabled=!!meetingPending;
     if(!supported)return;
     const grid=(meeting.view||(meeting.primaryTarget?'sidebar':'split'))==='split';

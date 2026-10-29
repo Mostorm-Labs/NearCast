@@ -18,6 +18,7 @@
 #include <cmath>
 #include <climits>
 #include <set>
+#include <cstdio>
 
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Callback;
@@ -77,6 +78,7 @@ struct PresentationControlsHost::Impl {
     RECT captionBounds{};
     bool captionPrepared=false;
     std::set<std::string> activity;
+    std::set<std::string> mediaActivity;
     std::set<std::string> suppressedAdmissions;
     enum class OperatorVisibility { Hidden, Minimized, Raised };
     OperatorVisibility operatorVisibility=OperatorVisibility::Hidden;
@@ -102,6 +104,21 @@ struct PresentationControlsHost::Impl {
         for(const auto& entry:value.regions)result.insert(nlohmann::json::array({entry.target.session.id,std::to_string(entry.target.session.generation)}).dump());
         for(const auto& peer:value.waitingShares)result.insert("webcast-wait:"+peer);
         return result;
+    }
+    static std::set<std::string> MediaKeys(const ControlsFrame& value){
+        std::set<std::string> result;
+        for(const auto& entry:value.regions)result.insert(nlohmann::json::array({entry.target.session.id,std::to_string(entry.target.session.generation)}).dump());
+        return result;
+    }
+    void RaiseAdmissionOnce(HWND hwnd){
+        // A temporary topmost transition raises the window without making it
+        // permanently topmost. Windows may still deny foreground activation.
+        const bool wasTopmost=(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
+        const BOOL raised=SetWindowPos(hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        const BOOL restored=wasTopmost||SetWindowPos(hwnd,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        const BOOL activated=SetForegroundWindow(hwnd);
+        const bool foreground=GetAncestor(GetForegroundWindow(),GA_ROOT)==hwnd;
+        std::fprintf(stderr,"[presentation] admission-raise raised=%d topmost-restored=%d activation-requested=%d foreground=%d\n",raised!=0,restored!=0,activated!=0,foreground);
     }
     void SuppressCurrentAdmissions(OperatorVisibility visibility){
         // WM_CLOSE/minimize may reenter Refresh before its snapshot/commit.
@@ -212,13 +229,18 @@ struct PresentationControlsHost::Impl {
         const bool newAuth=std::any_of(auth.begin(),auth.end(),[&](const auto& key){return !authActivity.count(key);});
         authActivity=std::move(auth);
         const bool incoming=std::any_of(next.begin(),next.end(),[&](const auto& key){return !activity.count(key)&&!suppressedAdmissions.count(key);});
+        const auto nextMedia=MediaKeys(latest);
+        const bool incomingMedia=std::any_of(nextMedia.begin(),nextMedia.end(),[&](const auto& key){return !mediaActivity.count(key)&&!suppressedAdmissions.count(key);});
+        mediaActivity=nextMedia;
         const bool becameIdle=!activity.empty() && next.empty();activity=std::move(next);
-        if(show && incoming){
+        if(show && (incoming||incomingMedia)){
             // Baseline the cursor before the HWND appears: a stationary
             // pointer must not turn admission-induced WM_MOUSEMOVE into input.
             GetCursorPos(&lastPointer);
             ShowWindow(window,IsIconic(window)?SW_RESTORE:SW_SHOW);
-            SetForegroundWindow(window);
+            if(operatorVisibilityRevision==scope.visibilityRevision){
+                RaiseAdmissionOnce(window);
+            }
         }else if(show && becameIdle)Hide(false);
         // Authentication has one automatic display surface. Main-window
         // visibility, foreground, minimization and fullscreen never route or
@@ -252,7 +274,7 @@ struct PresentationControlsHost::Impl {
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
         if(captionMeeting!=latest.supportsMeeting){captionMeeting=latest.supportsMeeting;
             const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
-            const int menu=captionMeeting?static_cast<int>(56*dpi/96):0;
+            const int menu=0;
             if(dragSurface)SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,
                 std::max(0L,client.right-static_cast<LONG>(112*dpi/96)-edge-menu),
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
@@ -378,8 +400,7 @@ struct PresentationControlsHost::Impl {
         if(dragSurface){
             const unsigned dpi=GetDpiForWindow(window);
             const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
-            bool meeting=false;{std::lock_guard<std::mutex> lock(mutex);meeting=frame.supportsMeeting;}
-            const int menu=meeting?static_cast<int>(56*dpi/96):0;
+            const int menu=0;
             SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,std::max(0L,r.right-static_cast<LONG>(112*dpi/96)-edge-menu),
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
         }

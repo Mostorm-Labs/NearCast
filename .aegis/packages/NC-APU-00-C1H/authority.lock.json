@@ -1,0 +1,7 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C1H", "state":"CURRENT",
+  "repository":{"provider":"github","full_name":"Mostorm-Labs/NearCast"},
+  "sources":[{"path":"docs/implementation/AIRPLAY_UNIFIED_PRESENTATION_IMPLEMENTATION_PLAN.md","revision":"7f03a97fc3089f7d38070bfead7e63784644a2b6","sha256":"de5b7d02b07549ccac71e076c5d75938e08621e1a8841933b64f0ab01f45362f","trusted_sections":["5.1","6 AP-U00","7"]}],
+  "authorization":"User explicitly requested the HTTP service-worker teardown repair after C1R's finding.",
+  "frozen_statements":["An external serialized owner joins an outstanding HTTP worker before destroying service/logger, even after spontaneous exit.","Keep C1/C1R callback ownership and media-worker corrections. Preserve Legacy authentication/admission/wire/media clocks and product policy.","Lifecycle start/stop/destroy remain externally serialized; callbacks cannot synchronously stop/destroy their owner.","Keep callback factory disabled in the product; no live-app restart, remote push, release or Gate claim."]
+}

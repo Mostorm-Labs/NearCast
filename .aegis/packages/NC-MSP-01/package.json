@@ -1,0 +1,73 @@
+{
+  "continue_until_terminal_state": true,
+  "entry_preflight": {
+    "fresh_physical_w0_required": false,
+    "repository_identity_first": true,
+    "require_authority_current": true,
+    "require_exact_source_identity_revision_content_hash": true,
+    "require_unambiguous_scope_and_terminal_criteria": true,
+    "require_verification_obligation_separation": true,
+    "task_anchor_relation_check": "ancestor",
+    "validate_all_local_refs": true
+  },
+  "execution_authority_mode": "repo_materialized",
+  "execution_ref": "codex/nc-msp-01-presentation-semantic-kernel",
+  "legacy_control_record": {
+    "path": "docs/implementation/packages/NC-MSP-01_PRESENTATION_SEMANTIC_KERNEL.md",
+    "revision": "88cedd808328a3834e899c93fbf5d4c5a7ecaad5",
+    "role": "human-readable P31 control record; not executor entrypoint after this materialization"
+  },
+  "local_refs": {
+    "authority_lock_ref": {
+      "path": "authority.lock.json",
+      "sha256": "15318c1321abc7e9bcb8a40fb17eb4510610db354c0721c634e7880f98904179"
+    },
+    "evidence_contract_ref": {
+      "path": "evidence-contract.json",
+      "sha256": "05b3cf0056a8f908af63acbab85dad49b092572512c93e0aead6b59de8686e35"
+    },
+    "execution_contract_ref": {
+      "path": "execution-contract.json",
+      "sha256": "a00101de4016964d8adea9ca12c21a7ed7c4bc04b9005c04e3f68575ca055ec1"
+    },
+    "implementation_context_ref": {
+      "path": "implementation-context.md",
+      "sha256": "0ee526b61d90780997b075dadd06786e3732a87890cfc8c434f59d938e929cd5"
+    },
+    "verification_lock_ref": {
+      "path": "verification.lock.json",
+      "sha256": "d46bf6152ead926248ff53fd3042a93802b4bd17c3309f18a1e4f3d52398bda8"
+    }
+  },
+  "name": "Presentation Semantic Kernel",
+  "package_path": ".aegis/packages/NC-MSP-01/package.json",
+  "predecessor_gate": {
+    "hosted_run": {
+      "artifact_digest": "sha256:c568f4264d1c32fe3098a68333c0963b44343100320d1bdc1b1007392fb3a414",
+      "artifact_id": 10404341520,
+      "artifact_name": "NearCast-presentation-verification-d82d77ed7846c372a178487e9a97a083ee57e83b",
+      "job_id": 104438775251,
+      "run_id": 34986190487
+    },
+    "result_revision": "d82d77ed7846c372a178487e9a97a083ee57e83b",
+    "stage": "P34",
+    "task_id": "NC-MSP-00",
+    "verdict": "PASS"
+  },
+  "preferred_executor": "codex",
+  "process_profile": "Standard",
+  "repository": {
+    "full_name": "Mostorm-Labs/NearCast",
+    "provider": "github"
+  },
+  "resume_cursor": null,
+  "return_surface": "CONTROL_REVIEW",
+  "schema_version": "0.1",
+  "stage": "P31",
+  "status": "READY_FOR_P32",
+  "task_anchor": {
+    "relation": "ancestor",
+    "revision": "d82d77ed7846c372a178487e9a97a083ee57e83b"
+  },
+  "task_id": "NC-MSP-01"
+}

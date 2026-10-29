@@ -1,0 +1,32 @@
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace nearcast::webcast {
+class WebCastTransport;
+struct LocalWebCastOptions {
+    std::filesystem::path dataDirectory;
+    std::string bindAddress="0.0.0.0";
+    std::uint16_t port=78;
+};
+struct LocalWebCastSnapshot {bool running=false;std::uint16_t port=0;std::uint32_t error=0;std::size_t clients=0;};
+// Owned HTTPS/WSS service, never an external executable or another receiver's
+// server. Its separate TLS identity is created locally under a user-only ACL.
+class LocalWebCastBackend {
+public:
+    LocalWebCastBackend();
+    ~LocalWebCastBackend();
+    bool Start(const LocalWebCastOptions&);
+    void Poll();
+    void Stop();
+    LocalWebCastSnapshot Snapshot()const;
+    std::vector<std::string> PrivateSenderUrls()const;
+    std::string ReceiverEndpoint()const;
+    std::unique_ptr<WebCastTransport> NewReceiverTransport()const;
+private:
+    struct Impl;std::unique_ptr<Impl> impl_;
+};
+}

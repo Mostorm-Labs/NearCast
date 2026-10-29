@@ -1,0 +1,138 @@
+{
+  "acceptance_oracle_refs": [
+    "PresentationSemanticKernelTest",
+    "HidGstSplitPolicyTest",
+    "full applicable CTest Release suite",
+    "Windows Release configure/build",
+    "scripts/verification/Test-NearCastPresentationVerification.ps1",
+    "git diff --check"
+  ],
+  "evidence_compilation_contract_ref": "evidence-contract.json",
+  "obligation_set": {
+    "id": "NC-MSP-01-P20-V0-v1",
+    "obligations": [
+      {
+        "acceptance": "Required value contracts compile as C++17, execute without platform/runtime dependencies, and semantic cases pass.",
+        "evidence_required": [
+          "E2",
+          "E8"
+        ],
+        "id": "MSP01-O01",
+        "oracle": "PresentationSemanticKernelTest compile/runtime coverage.",
+        "requirement": "Framework-neutral presentation value contracts exist for session/track/clock/slot/cutover/audio/capability/fence concepts."
+      },
+      {
+        "acceptance": "Both reconstructed targets equal intended absolute target; local PTS may differ.",
+        "evidence_required": [
+          "E2"
+        ],
+        "id": "MSP01-O02",
+        "oracle": "Map one common absolute target through distinct base-times and reconstruct target from local PTS + own base-time.",
+        "requirement": "Absolute target maps independently through each pipeline base-time."
+      },
+      {
+        "acceptance": "Mapper/adapter introduces no hidden fixed 300ms offset and preserves explicit anchor semantics exactly.",
+        "evidence_required": [
+          "E2",
+          "E3"
+        ],
+        "id": "MSP01-O03",
+        "oracle": "Exercise zero, non-300ms, and caller-provided anchor/lead cases.",
+        "requirement": "Generic semantic mapping must not duplicate HID presentation lead."
+      },
+      {
+        "acceptance": "Every stale applicable identity is rejected; unrelated current identity remains accepted.",
+        "evidence_required": [
+          "E2"
+        ],
+        "id": "MSP01-O04",
+        "oracle": "Current vs stale session/track/pipeline/slot generations, plus unrelated-session independence.",
+        "requirement": "Stale applicable generation/fence identities fail closed independently."
+      },
+      {
+        "acceptance": "Victim is oldest committed admission; reservation uses its exact slot; unaffected slots retain identity/generation.",
+        "evidence_required": [
+          "E2"
+        ],
+        "id": "MSP01-O05",
+        "oracle": "Deterministic admission sequence with hotplug order disagreement and replacement reservation.",
+        "requirement": "Full-capacity replacement uses oldest committed-admission FIFO and exact victim-slot reuse."
+      },
+      {
+        "acceptance": "All geometry is deterministic/in-bounds and incomplete final rows are centered.",
+        "evidence_required": [
+          "E2"
+        ],
+        "id": "MSP01-O06",
+        "oracle": "Layout counts 1..16 including count 3 and other incomplete final rows.",
+        "requirement": "Incomplete final grid row is centered for deterministic layouts through 16 slots."
+      },
+      {
+        "acceptance": "Victim remains current before commit; cancel/failure preserves it; stale token cannot commit; post-commit cannot move backward.",
+        "evidence_required": [
+          "E2"
+        ],
+        "id": "MSP01-O07",
+        "oracle": "Legal state transitions, pre-commit cancel/failure, stale slot token commit.",
+        "requirement": "Cutover transaction is pre-commit safe and token/generation validated."
+      },
+      {
+        "acceptance": "Effective audible set size is 0 or 1; focus change does not mutate video slot identity.",
+        "evidence_required": [
+          "E2"
+        ],
+        "id": "MSP01-O08",
+        "oracle": "Evaluate presented/ready/focus changes in pure AudioMixPolicy.",
+        "requirement": "SingleFocus permits at most one audible session."
+      },
+      {
+        "acceptance": "effective <= configured, validated, 16; clamp/unavailable state explicit; no promotion from missing validation.",
+        "evidence_required": [
+          "E2"
+        ],
+        "id": "MSP01-O09",
+        "oracle": "Capacity cases below/equal/above validated and above hard limit; unavailable validation.",
+        "requirement": "Effective capacity is explicitly clamped to configured, validated, and hard limit 16."
+      },
+      {
+        "acceptance": "All required regressions/build/hygiene checks pass on exact result revision.",
+        "evidence_required": [
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "E7"
+        ],
+        "id": "MSP01-O10",
+        "oracle": "HidGstSplitPolicyTest, full applicable CTest, Windows Release build, verification-foundation PowerShell test, git diff --check.",
+        "requirement": "Existing V0 regression contracts remain valid."
+      }
+    ]
+  },
+  "schema_version": "0.1",
+  "state": "CURRENT",
+  "task_id": "NC-MSP-01",
+  "trusted_basis": {
+    "qualification_exclusions": [
+      "Fresh physical W0/Q0",
+      "W1 Unified comparative qualification",
+      "Capacity1Concurrent",
+      "W2",
+      "W4",
+      "W9",
+      "W16"
+    ],
+    "revision": "d82d77ed7846c372a178487e9a97a083ee57e83b"
+  },
+  "verification_spec": {
+    "content_hash": {
+      "algorithm": "git-blob-sha1",
+      "value": "d8a229b1e44be23fcea27ad76f8067a74157804e"
+    },
+    "path": "docs/verification/MULTI_SESSION_PRESENTATION_VERIFICATION_DESIGN.md",
+    "primary_domain": "V0",
+    "provider": "github",
+    "repository": "Mostorm-Labs/NearCast",
+    "revision": "d82d77ed7846c372a178487e9a97a083ee57e83b"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version":"0.1","task_id":"NC-APU-00-C2P2H",
+  "implementation":{"required_changes":["Predicate check synchronized with stop signal before entering NTP timed wait","Deterministic early-signal regression with production source and test-only OS-boundary barriers","Combined candidate verification and operator documentation"],"allowed_files":["third_party/uxplay/lib/raop_ntp.c","tests/uxplay_ntp_stop_test.c","CMakeLists.txt","docs/implementation/AIRPLAY_PROTOCOL_SERVICE.md",".aegis/packages/NC-APU-00-C2P2H/*","artifacts/airplay-password-attempt-repair-20261016/*"],"preserved_work":["NC-APU-00-C2P2 uncommitted authentication repair and all prior evidence"],"forbidden_changes":["NTP algorithm or normal sampling interval","Media timestamps, clock mapping or playback parameters","Test timeout relaxation","Unrelated source/HID/AXTP behavior","Remote push, release or SDK replacement"]},
+  "implementation_design_preflight_required":true,
+  "oracle_precondition":{"red_required":true,"expected_failure":"Completed early stop signal is lost and join still waits for the three-second timed wait.","observation_seam":"Actual worker and join completion, no private struct or grep oracle"},
+  "tests":{"required":["H1","H2","H3"]},"hosted_verification":{"required":[],"optional":[]},
+  "evidence":{"blocking":["H1-H3 exact local engineering evidence"],"corroborative":["coordinated Apple test"]},
+  "terminal_success":{"all_of":["H1-H3 and C2P2 local obligations complete","native commit and parent pin materialized locally","hardware limits explicit"]},
+  "terminal_blockers":{"explicit_classes":["AUTHORITY_CONFLICT","MISSING_REQUIRED_INPUT","ENVIRONMENT_BLOCKER","FROZEN_VERIFICATION_FAILURE","NEW_HIGH_IMPACT_FAILURE_MODE"]},
+  "return_policy":{"continue_until_terminal_state":true,"no_gate_or_review_readiness_claim":true}
+}

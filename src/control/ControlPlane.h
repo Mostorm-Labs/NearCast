@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,10 +16,13 @@
 
 #include "axent/control/control_contract.hpp"
 
+namespace axent { class AxentHost; }
+
 namespace nearcast::control {
+struct UnifiedControlEvent;
 
 struct ControlRouteDefinition {
-    std::uint32_t protocolId = 0;
+    std::optional<std::uint32_t> protocolId;
     std::string_view name;
     bool allowPrivate = false;
 };
@@ -44,8 +48,19 @@ inline constexpr ControlRouteDefinition kCastGetStatusRoute{0x1612, "cast.getSta
 inline constexpr ControlRouteDefinition kCastSetAudioDelayRoute{0x1613, "cast.setAudioDelay"};
 inline constexpr ControlRouteDefinition kCastSetVideoStreamParamsRoute{0x1614, "cast.setVideoStreamParams"};
 inline constexpr ControlRouteDefinition kCastSubscribeEventsRoute{0x7F23, "cast.subscribeEvents", true};
+inline constexpr ControlRouteDefinition kCastGetDevicesRoute{0x7F24, "cast.getDevices", true};
+inline constexpr ControlRouteDefinition kCastSelectDeviceRoute{0x7F25, "cast.selectDevice", true};
 
-inline constexpr std::array<ControlRouteDefinition, 21> kControlPlaneMethodRoutes = {
+inline constexpr ControlRouteDefinition kDeviceGetInfoRoute{std::nullopt, "device.getInfo"};
+inline constexpr ControlRouteDefinition kVideoRequestKeyFrameRoute{std::nullopt, "video.requestKeyFrame"};
+
+// IDs are resolved through the Axent generated-contract adapter.
+inline constexpr std::array<ControlRouteDefinition,7> kUnifiedControlMethodRoutes={{{std::nullopt,"cast.getControlCapabilities"},
+    {std::nullopt,"cast.stopPresentation"},{std::nullopt,"cast.setSessionAudioEnabled"},
+    {std::nullopt,"cast.getControlOperation"},{std::nullopt,"cast.setPresentationSettings"},
+    {std::nullopt,"cast.getWebCastBackendState"},{std::nullopt,"cast.setPresentationFocus"}}};
+
+inline constexpr std::array<ControlRouteDefinition, 23> kControlPlaneMethodRoutes = {
     kCastGetSessionRoute,
     kCastStopSessionRoute,
     kCastGetAirPlayNameRoute,
@@ -67,6 +82,8 @@ inline constexpr std::array<ControlRouteDefinition, 21> kControlPlaneMethodRoute
     kCastSetAudioDelayRoute,
     kCastSetVideoStreamParamsRoute,
     kCastSubscribeEventsRoute,
+    kCastGetDevicesRoute,
+    kCastSelectDeviceRoute,
 };
 
 inline constexpr ControlRouteDefinition kCastSessionIncomingRoute{0x1601, "cast.sessionIncoming"};
@@ -97,45 +114,53 @@ inline constexpr std::array<ControlRouteDefinition, 12> kControlPlaneEventRoutes
     kCastFlowControlChangedRoute,
 };
 
-inline constexpr std::uint32_t kCastGetSession = kCastGetSessionRoute.protocolId;
-inline constexpr std::uint32_t kCastStopSession = kCastStopSessionRoute.protocolId;
-inline constexpr std::uint32_t kCastGetAirPlayName = kCastGetAirPlayNameRoute.protocolId;
-inline constexpr std::uint32_t kCastSetAirPlayName = kCastSetAirPlayNameRoute.protocolId;
-inline constexpr std::uint32_t kCastGetAudio = kCastGetAudioRoute.protocolId;
-inline constexpr std::uint32_t kCastSetAudio = kCastSetAudioRoute.protocolId;
-inline constexpr std::uint32_t kCastSetMuted = kCastSetMutedRoute.protocolId;
-inline constexpr std::uint32_t kCastSetAudioDelay = kCastSetAudioDelayRoute.protocolId;
-inline constexpr std::uint32_t kCastSetVideoStreamParams = kCastSetVideoStreamParamsRoute.protocolId;
-inline constexpr std::uint32_t kCastGetPinCodeConfig = kCastGetPinCodeConfigRoute.protocolId;
-inline constexpr std::uint32_t kCastSetPinCodeConfig = kCastSetPinCodeConfigRoute.protocolId;
-inline constexpr std::uint32_t kCastSetPinCode = kCastSetPinCodeRoute.protocolId;
-inline constexpr std::uint32_t kCastGetWindowState = kCastGetWindowStateRoute.protocolId;
-inline constexpr std::uint32_t kCastSetWindowState = kCastSetWindowStateRoute.protocolId;
-inline constexpr std::uint32_t kCastGetBackendStatus = kCastGetBackendStatusRoute.protocolId;
-inline constexpr std::uint32_t kCastRestartBackend = kCastRestartBackendRoute.protocolId;
-inline constexpr std::uint32_t kCastGetFlowControlState = kCastGetFlowControlStateRoute.protocolId;
-inline constexpr std::uint32_t kCastSetRenderFps = kCastSetRenderFpsRoute.protocolId;
-inline constexpr std::uint32_t kCastSetFlowPolicy = kCastSetFlowPolicyRoute.protocolId;
-inline constexpr std::uint32_t kCastGetStatus = kCastGetStatusRoute.protocolId;
-inline constexpr std::uint32_t kCastSubscribeEvents = kCastSubscribeEventsRoute.protocolId;
+inline constexpr std::uint32_t kCastGetSession = *kCastGetSessionRoute.protocolId;
+inline constexpr std::uint32_t kCastStopSession = *kCastStopSessionRoute.protocolId;
+inline constexpr std::uint32_t kCastGetAirPlayName = *kCastGetAirPlayNameRoute.protocolId;
+inline constexpr std::uint32_t kCastSetAirPlayName = *kCastSetAirPlayNameRoute.protocolId;
+inline constexpr std::uint32_t kCastGetAudio = *kCastGetAudioRoute.protocolId;
+inline constexpr std::uint32_t kCastSetAudio = *kCastSetAudioRoute.protocolId;
+inline constexpr std::uint32_t kCastSetMuted = *kCastSetMutedRoute.protocolId;
+inline constexpr std::uint32_t kCastSetAudioDelay = *kCastSetAudioDelayRoute.protocolId;
+inline constexpr std::uint32_t kCastSetVideoStreamParams = *kCastSetVideoStreamParamsRoute.protocolId;
+inline constexpr std::uint32_t kCastGetPinCodeConfig = *kCastGetPinCodeConfigRoute.protocolId;
+inline constexpr std::uint32_t kCastSetPinCodeConfig = *kCastSetPinCodeConfigRoute.protocolId;
+inline constexpr std::uint32_t kCastSetPinCode = *kCastSetPinCodeRoute.protocolId;
+inline constexpr std::uint32_t kCastGetWindowState = *kCastGetWindowStateRoute.protocolId;
+inline constexpr std::uint32_t kCastSetWindowState = *kCastSetWindowStateRoute.protocolId;
+inline constexpr std::uint32_t kCastGetBackendStatus = *kCastGetBackendStatusRoute.protocolId;
+inline constexpr std::uint32_t kCastRestartBackend = *kCastRestartBackendRoute.protocolId;
+inline constexpr std::uint32_t kCastGetFlowControlState = *kCastGetFlowControlStateRoute.protocolId;
+inline constexpr std::uint32_t kCastSetRenderFps = *kCastSetRenderFpsRoute.protocolId;
+inline constexpr std::uint32_t kCastSetFlowPolicy = *kCastSetFlowPolicyRoute.protocolId;
+inline constexpr std::uint32_t kCastGetStatus = *kCastGetStatusRoute.protocolId;
+inline constexpr std::uint32_t kCastSubscribeEvents = *kCastSubscribeEventsRoute.protocolId;
+inline constexpr std::uint32_t kCastGetDevices = *kCastGetDevicesRoute.protocolId;
+inline constexpr std::uint32_t kCastSelectDevice = *kCastSelectDeviceRoute.protocolId;
 
-inline constexpr std::uint32_t kCastSessionIncoming = kCastSessionIncomingRoute.protocolId;
-inline constexpr std::uint32_t kCastSessionStateChanged = kCastSessionStateChangedRoute.protocolId;
-inline constexpr std::uint32_t kCastSessionStarted = kCastSessionStartedRoute.protocolId;
-inline constexpr std::uint32_t kCastSessionStopped = kCastSessionStoppedRoute.protocolId;
-inline constexpr std::uint32_t kCastSessionFailed = kCastSessionFailedRoute.protocolId;
-inline constexpr std::uint32_t kCastAudioChanged = kCastAudioChangedRoute.protocolId;
-inline constexpr std::uint32_t kCastPinCodeChanged = kCastPinCodeChangedRoute.protocolId;
-inline constexpr std::uint32_t kCastPinCodeRequired = kCastPinCodeRequiredRoute.protocolId;
-inline constexpr std::uint32_t kCastPinCodeAuthFailed = kCastPinCodeAuthFailedRoute.protocolId;
-inline constexpr std::uint32_t kCastWindowChanged = kCastWindowChangedRoute.protocolId;
-inline constexpr std::uint32_t kCastBackendChanged = kCastBackendChangedRoute.protocolId;
-inline constexpr std::uint32_t kCastFlowControlChanged = kCastFlowControlChangedRoute.protocolId;
+inline constexpr std::uint32_t kCastSessionIncoming = *kCastSessionIncomingRoute.protocolId;
+inline constexpr std::uint32_t kCastSessionStateChanged = *kCastSessionStateChangedRoute.protocolId;
+inline constexpr std::uint32_t kCastSessionStarted = *kCastSessionStartedRoute.protocolId;
+inline constexpr std::uint32_t kCastSessionStopped = *kCastSessionStoppedRoute.protocolId;
+inline constexpr std::uint32_t kCastSessionFailed = *kCastSessionFailedRoute.protocolId;
+inline constexpr std::uint32_t kCastAudioChanged = *kCastAudioChangedRoute.protocolId;
+inline constexpr std::uint32_t kCastPinCodeChanged = *kCastPinCodeChangedRoute.protocolId;
+inline constexpr std::uint32_t kCastPinCodeRequired = *kCastPinCodeRequiredRoute.protocolId;
+inline constexpr std::uint32_t kCastPinCodeAuthFailed = *kCastPinCodeAuthFailedRoute.protocolId;
+inline constexpr std::uint32_t kCastWindowChanged = *kCastWindowChangedRoute.protocolId;
+inline constexpr std::uint32_t kCastBackendChanged = *kCastBackendChangedRoute.protocolId;
+inline constexpr std::uint32_t kCastFlowControlChanged = *kCastFlowControlChangedRoute.protocolId;
 
 using ControlStatus = axent::control::ControlStatus;
 using ControlPlaneResult = axent::control::ControlResult;
 
 struct ControlPlaneServices {
+    // Product-owned AXTP bridge. These callbacks deliberately expose only
+    // Axent public types and remain valid while ControlPlane is running.
+    std::function<std::string()> installationSourceEndpoint;
+    std::function<std::optional<std::string>(std::string_view)> resolveEndpoint;
+    std::function<axent::AxentHost*()> axentHost;
+    std::function<std::optional<std::string>()> selectedEndpoint;
     std::function<ControlPlaneResult(const nlohmann::json& params)> getSession;
     std::function<ControlPlaneResult(const nlohmann::json& params)> stopSession;
     std::function<ControlPlaneResult(const nlohmann::json& params)> getAirPlayName;
@@ -156,6 +181,12 @@ struct ControlPlaneServices {
     std::function<ControlPlaneResult(const nlohmann::json& params)> setVideoStreamParams;
     std::function<ControlPlaneResult(const nlohmann::json& params)> setFlowPolicy;
     std::function<ControlPlaneResult(const nlohmann::json& params)> getStatus;
+    std::function<ControlPlaneResult(const nlohmann::json& params)> getDevices;
+    std::function<ControlPlaneResult(const nlohmann::json& params)> selectDevice;
+    std::function<ControlPlaneResult(const std::string& method,const nlohmann::json& params)> unifiedControl;
+    std::function<ControlPlaneResult(const nlohmann::json& params)> getLocalDeviceInfo;
+    // Unified publishes independently scoped credential events on its owner lane.
+    bool ownsPinCodeEvents = false;
 };
 
 struct ControlPlaneMethodBinding {
@@ -164,6 +195,14 @@ struct ControlPlaneMethodBinding {
 };
 
 std::vector<ControlPlaneMethodBinding> BuildControlPlaneMethodBindings(ControlPlaneServices services);
+
+struct ControlPlaneEndpointBinding {
+    ControlRouteDefinition route;
+    axent::control::EndpointControlHandler handler;
+};
+
+std::vector<ControlPlaneEndpointBinding> BuildControlPlaneEndpointBindings(
+    ControlPlaneServices services);
 
 class ControlPlane final {
 public:
@@ -177,6 +216,7 @@ public:
     void Stop();
     void NotifyStatusChanged();
     void QueueEvent(std::uint32_t eventId, nlohmann::json data);
+    bool PublishUnifiedEvents(std::vector<UnifiedControlEvent> events);
     std::uint16_t LocalPort() const;
 
 private:

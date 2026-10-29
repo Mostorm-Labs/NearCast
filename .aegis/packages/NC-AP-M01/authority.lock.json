@@ -1,0 +1,11 @@
+{
+  "task_id":"NC-AP-M01", "state":"Current",
+  "source":{"provider":"human-chat","id":"20261019-airplay-nt10-mixed-capacity4","revision":"2026-10-19","trusted":true},
+  "statements":[
+    "Integrate first if necessary, then launch a real AirPlay plus NT10 shared-output test at total capacity four, auto-fit-content, AirPlay password disabled.",
+    "Defer the password UI/latency and slow teardown issues; do not implement those fixes here.",
+    "Preserve existing shared FIFO, SingleFocus audio, protocol recovery, media parameters and product defaults.",
+    "The existing explicit validation entry may gain an opt-in HID host using Axent contracts; this is not a claim that normal App/ControlPlane integration is complete."
+  ],
+  "trusted_repository_sections":["docs/architecture/LAYER_BOUNDARIES.md","docs/architecture/PRESENTATION_LAYOUT_MODES.md","docs/implementation/AIRPLAY_UNIFIED_PRESENTATION_IMPLEMENTATION_PLAN.md: sections 3 and 5"]
+}

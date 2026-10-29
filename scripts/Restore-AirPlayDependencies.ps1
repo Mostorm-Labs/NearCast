@@ -16,6 +16,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Unified-DependencyPolicy.ps1")
 
 function Resolve-FullPath {
     param([string]$PathValue)
@@ -36,6 +37,15 @@ function Assert-ChildPath {
     }
 }
 
+function Release-ComObject {
+    param([object]$ComObject)
+
+    if ($null -ne $ComObject -and
+        [System.Runtime.InteropServices.Marshal]::IsComObject($ComObject)) {
+        [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($ComObject)
+    }
+}
+
 function Test-AirPlayDepsReady {
     param([string]$Root)
 
@@ -49,28 +59,34 @@ function Test-AirPlayDepsReady {
     $bonjour64 = Join-Path $Root "bonjour\Bonjour64.msi"
     $bonjourReady = $false
     if (Test-Path -LiteralPath $bonjour64 -PathType Leaf) {
-        $windowsInstaller = $database = $view = $record = $null
+        $windowsInstaller = $null
+        $database = $null
+        $view = $null
+        $record = $null
         try {
             $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
             $database = $windowsInstaller.OpenDatabase($bonjour64, 0)
             $view = $database.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductVersion'")
-            try {
-                $view.Execute() | Out-Null
-                $record = $view.Fetch()
-                $bonjourReady = $null -ne $record -and [version]$record.StringData(1) -ge [version]'3.0.0.0'
-            } finally {
-                $view.Close() | Out-Null
-            }
+            $view.Execute() | Out-Null
+            $record = $view.Fetch()
+            $bonjourReady = $null -ne $record -and [version]$record.StringData(1) -ge [version]'3.0.0.0'
         } catch {
             $bonjourReady = $false
         } finally {
-            # Closing the query does not close the MSI database. Release its
-            # COM handles before an incomplete dependency tree is replaced.
-            foreach ($comObject in @($record, $view, $database, $windowsInstaller)) {
-                if ($null -ne $comObject -and [System.Runtime.InteropServices.Marshal]::IsComObject($comObject)) {
-                    [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($comObject) | Out-Null
+            # Close the query and release the database before dependency restore.
+            if ($null -ne $view) {
+                try {
+                    $view.Close() | Out-Null
+                } catch {
                 }
             }
+            foreach ($comObject in @($record, $view, $database, $windowsInstaller)) {
+                Release-ComObject -ComObject $comObject
+            }
+            $record = $null
+            $view = $null
+            $database = $null
+            $windowsInstaller = $null
         }
     }
 
@@ -109,11 +125,16 @@ function Test-GStreamerFeatureRegistered {
     $oldPluginPath = $env:GST_PLUGIN_PATH_1_0
     $oldSystemPluginPath = $env:GST_PLUGIN_SYSTEM_PATH_1_0
     $oldScanner = $env:GST_PLUGIN_SCANNER
+    $oldRegistry = $env:GST_REGISTRY
+    $oldRegistry1 = $env:GST_REGISTRY_1_0
+    $probeRegistry = Join-Path ([System.IO.Path]::GetTempPath()) ('nearcast-dependency-probe-' + [guid]::NewGuid().ToString('N') + '.bin')
     try {
         $env:PATH = (Join-Path $Root "bin") + ";" + $oldPath
         $env:GST_PLUGIN_PATH_1_0 = $pluginPath
         $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $pluginPath
         $env:GST_PLUGIN_SCANNER = $scanner
+        $env:GST_REGISTRY = $probeRegistry
+        $env:GST_REGISTRY_1_0 = $probeRegistry
         & $inspect $Feature *> $null
         return $LASTEXITCODE -eq 0
     } catch {
@@ -123,6 +144,9 @@ function Test-GStreamerFeatureRegistered {
         $env:GST_PLUGIN_PATH_1_0 = $oldPluginPath
         $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $oldSystemPluginPath
         $env:GST_PLUGIN_SCANNER = $oldScanner
+        $env:GST_REGISTRY = $oldRegistry
+        $env:GST_REGISTRY_1_0 = $oldRegistry1
+        if (Test-Path -LiteralPath $probeRegistry) { Remove-Item -LiteralPath $probeRegistry -Force }
     }
 }
 
@@ -199,6 +223,8 @@ $DestinationRoot = Resolve-FullPath $DestinationRoot
 Assert-ChildPath -Parent $repoRoot -Child $DestinationRoot
 
 if (-not $Force -and (Test-AirPlayDepsReady -Root $DestinationRoot)) {
+    Assert-UnifiedAudioDependency -GStreamerRoot (Join-Path $DestinationRoot "gstreamer/1.0/msvc_x86_64")
+    Assert-UnifiedDependencyFactories -GStreamerRoot (Join-Path $DestinationRoot "gstreamer/1.0/msvc_x86_64")
     Write-Host "AirPlay dependency root is already populated: $DestinationRoot"
     exit 0
 }
@@ -266,19 +292,36 @@ try {
     }
 
     New-Item -ItemType Directory -Force -Path $DestinationRoot | Out-Null
-    foreach ($name in @("gstreamer", "vcpkg", "vcpkg-root", "dnssd", "bonjour", "webview2", "manifest.json")) {
-        $target = Join-Path $DestinationRoot $name
-        if (Test-Path -LiteralPath $target) {
-            Remove-Item -LiteralPath $target -Recurse -Force
+    # The signed SDK setup is a tracked build-time fallback, not part of the
+    # restored/runtime payload. Replacing Bonjour must not delete that source
+    # file or make an otherwise clean recursive checkout dirty.
+    $bonjourSdk = Join-Path $DestinationRoot 'bonjour/bonjoursdksetup.exe'
+    $bonjourSdkBackup = Join-Path $workRoot 'retained-bonjour-sdk.exe'
+    if (Test-Path -LiteralPath $bonjourSdk -PathType Leaf) {
+        Copy-Item -LiteralPath $bonjourSdk -Destination $bonjourSdkBackup
+    }
+    try {
+        foreach ($name in @("gstreamer", "vcpkg", "vcpkg-root", "dnssd", "bonjour", "webview2", "sources", "manifest.json")) {
+            $target = Join-Path $DestinationRoot $name
+            Assert-ChildPath -Parent $DestinationRoot -Child $target
+            if (Test-Path -LiteralPath $target) {
+                Remove-Item -LiteralPath $target -Recurse -Force
+            }
+        }
+        Copy-DirectoryContents -Source $payloadRoot -Destination $DestinationRoot
+    } finally {
+        if (Test-Path -LiteralPath $bonjourSdkBackup -PathType Leaf) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $bonjourSdk -Parent) | Out-Null
+            Copy-Item -LiteralPath $bonjourSdkBackup -Destination $bonjourSdk -Force
         }
     }
-
-    Copy-DirectoryContents -Source $payloadRoot -Destination $DestinationRoot
 
     if (-not (Test-AirPlayDepsReady -Root $DestinationRoot)) {
         throw "Restored dependency archive does not match the expected AirPlay layout: $DestinationRoot"
     }
 
+    Assert-UnifiedAudioDependency -GStreamerRoot (Join-Path $DestinationRoot "gstreamer/1.0/msvc_x86_64")
+    Assert-UnifiedDependencyFactories -GStreamerRoot (Join-Path $DestinationRoot "gstreamer/1.0/msvc_x86_64")
     Write-Host "AirPlay dependencies restored to $DestinationRoot"
 } finally {
     if (Test-Path -LiteralPath $workRoot) {

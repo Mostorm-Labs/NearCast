@@ -1,0 +1,1061 @@
+#include "ui/PresentationControlsHost.h"
+#include "ui/PresentationControlsPage.h"
+#include "media/gstreamer/presentation/VideoPresentationPipeline.h"
+#include "media/gstreamer/GStreamerRuntime.h"
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <dwmapi.h>
+#include <objbase.h>
+#include <unknwn.h>
+#include <WebView2.h>
+#include <wrl.h>
+#include <nlohmann/json.hpp>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;using Microsoft::WRL::Callback;
+using namespace nearcast::ui;
+namespace {
+void check(bool b,const char* m){if(!b)throw std::runtime_error(m);}
+bool isAbove(HWND first,HWND second){
+    for(HWND window=first;window;window=GetWindow(window,GW_HWNDNEXT))if(window==second)return true;
+    return false;
+}
+template<class F>void wait(F f,const char* message){
+    const auto end=GetTickCount64()+15000;
+    while(!f()){
+        MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
+        check(GetTickCount64()<end,message);std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+std::string utf8(const std::wstring& s){const int n=WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);std::string b(n,0);WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n,nullptr,nullptr);return b;}
+std::wstring wide(const std::string& s){const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);std::wstring b(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n);return b;}
+void activateOwnedFixture(HWND window){
+    if(GetAncestor(GetForegroundWindow(),GA_ROOT)==window)return;
+    // A background test runner cannot assume SetForegroundWindow succeeds.
+    // Establish the foreground precondition with actual input, fenced to this
+    // fixture's current caption. Never send clicks to an unrelated window.
+    struct RestoreCursor {POINT point{};RestoreCursor(){GetCursorPos(&point);}~RestoreCursor(){SetCursorPos(point.x,point.y);}} restore;
+    const auto d=GetDpiForWindow(window)/96.0;POINT point{static_cast<LONG>(180*d),static_cast<LONG>(24*d)};ClientToScreen(window,&point);
+    check(GetAncestor(WindowFromPoint(point),GA_ROOT)==window,"foreground activation point belongs only to the owned fixture");
+    check(SetCursorPos(point.x,point.y),"place cursor over owned fixture caption");
+    INPUT events[2]{};events[0].type=events[1].type=INPUT_MOUSE;events[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;events[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+    check(SendInput(2,events,sizeof(INPUT))==2,"activate owned fixture with a real click");
+    wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==window;},"actual input activates the owned fixture");
+}
+constexpr UINT reentrantCloseMessage=WM_APP+812;
+constexpr wchar_t reentrantCloseProperty[]=L"NearCastTestReentrantClose";
+struct ReentrantClose {
+    PresentationControlsHost& host;ControlsFrame frame;HWND parent,drag;
+    WNDPROC parentProcedure=nullptr,dragProcedure=nullptr;
+    bool minimize=false,atShow=false,armed=false;std::atomic<bool> observed{false};
+};
+LRESULT CALLBACK reentrantDrag(HWND hwnd,UINT message,WPARAM w,LPARAM l){
+    auto& state=*static_cast<ReentrantClose*>(GetPropW(hwnd,reentrantCloseProperty));
+    if(message==WM_WINDOWPOSCHANGING&&state.armed&&!state.atShow){
+        state.armed=false;state.observed=true;
+        SendMessageW(state.parent,state.minimize?WM_SYSCOMMAND:WM_CLOSE,state.minimize?SC_MINIMIZE:0,0);
+    }
+    return CallWindowProcW(state.dragProcedure,hwnd,message,w,l);
+}
+LRESULT CALLBACK reentrantParent(HWND hwnd,UINT message,WPARAM w,LPARAM l){
+    auto& state=*static_cast<ReentrantClose*>(GetPropW(hwnd,reentrantCloseProperty));
+    if(message==WM_WINDOWPOSCHANGING&&state.armed&&state.atShow&&
+       (reinterpret_cast<WINDOWPOS*>(l)->flags&SWP_SHOWWINDOW)){
+        state.armed=false;state.observed=true;
+        SendMessageW(hwnd,state.minimize?WM_SYSCOMMAND:WM_CLOSE,state.minimize?SC_MINIMIZE:0,0);
+    }
+    if(message==reentrantCloseMessage){
+        state.host.Update(state.frame);
+        // Force Refresh's native z-order repair before it captures admissions.
+        SetWindowPos(state.drag,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        state.armed=true;
+        CallWindowProcW(state.parentProcedure,hwnd,WM_TIMER,1,0);
+        state.armed=false;
+        CallWindowProcW(state.parentProcedure,hwnd,WM_TIMER,1,0);
+        // Retire callbacks on the owning UI thread; no queued
+        // callback can outlive the stack-owned test context.
+        SetWindowLongPtrW(state.drag,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(state.dragProcedure));
+        SetWindowLongPtrW(hwnd,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(state.parentProcedure));
+        RemovePropW(state.drag,reentrantCloseProperty);RemovePropW(hwnd,reentrantCloseProperty);
+        return 0;
+    }
+    return CallWindowProcW(state.parentProcedure,hwnd,message,w,l);
+}
+void closeDuringAdmissionRefresh(PresentationControlsHost& host,HWND parent,const ControlsFrame& frame,bool minimize=false,bool atShow=false){
+    const HWND drag=FindWindowExW(parent,nullptr,L"NearCastPresentationDragSurface",nullptr);
+    check(drag!=nullptr,"owned drag surface for deterministic native reentrancy");
+    ReentrantClose state{host,frame,parent,drag};
+    state.minimize=minimize;state.atShow=atShow;
+    check(SetPropW(parent,reentrantCloseProperty,&state)&&SetPropW(drag,reentrantCloseProperty,&state),"owned reentrancy context");
+    state.parentProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(parent,GWLP_WNDPROC));
+    state.dragProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(drag,GWLP_WNDPROC));
+    SetWindowLongPtrW(parent,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(reentrantParent));
+    SetWindowLongPtrW(drag,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(reentrantDrag));
+    SendMessageW(parent,reentrantCloseMessage,0,0);
+    check(state.observed,"close really reentered Refresh through native z-order handling");
+    SendMessageW(parent,WM_TIMER,1,0);
+}
+void pageBehavior(){
+    check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"test COM STA");
+    HWND hwnd=CreateWindowExW(0,L"STATIC",L"NearCast controls test",WS_POPUP,0,0,1280,720,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    check(hwnd!=nullptr,"test page parent");
+    ComPtr<ICoreWebView2Environment> env;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> view;
+    const auto profile=std::filesystem::temp_directory_path()/(L"nearcast-ui-test-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+    wchar_t executable[MAX_PATH]{};GetModuleFileNameW(nullptr,executable,MAX_PATH);
+    const auto loaderPath=std::filesystem::path(executable).parent_path()/L"WebView2Loader.dll";
+    HMODULE loader=LoadLibraryExW(loaderPath.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    check(loader!=nullptr,"packaged WebView loader");
+    using Create=HRESULT(STDAPICALLTYPE*)(PCWSTR,PCWSTR,ICoreWebView2EnvironmentOptions*,ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
+    auto create=reinterpret_cast<Create>(GetProcAddress(loader,"CreateCoreWebView2EnvironmentWithOptions"));
+    bool initialized=false,ready=false;HRESULT status=E_FAIL;
+    std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds;
+    std::vector<PresentationWindowAction> windowCommands;
+    check(SUCCEEDED(create(nullptr,profile.c_str(),nullptr,Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+        [&](HRESULT hr,ICoreWebView2Environment* e)->HRESULT{
+            status=hr;if(FAILED(hr)){initialized=true;return S_OK;}env=e;
+            status=e->CreateCoreWebView2Controller(hwnd,Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [&](HRESULT hr,ICoreWebView2Controller* c)->HRESULT{
+                    status=hr;if(SUCCEEDED(hr)){controller=c;c->get_CoreWebView2(&view);RECT bounds{0,0,1280,720};c->put_Bounds(bounds);
+                        // This DOM fixture uses canonical CSS pixels. Native
+                        // host tests below independently exercise actual DPI.
+                        ComPtr<ICoreWebView2Controller3> raster;check(SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&raster))),"fixture raster controller");
+                        raster->put_ShouldDetectMonitorScaleChanges(FALSE);raster->put_RasterizationScale(1.0);
+                        EventRegistrationToken token{};
+                        view->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                            [&](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* args)->HRESULT{
+                                LPWSTR text=nullptr;args->get_WebMessageAsJson(&text);const auto bytes=utf8(text?text:L"");CoTaskMemFree(text);
+                                const auto j=nlohmann::json::parse(bytes,nullptr,false);
+                                if(j.is_object()&&j.value("type","")=="ready")ready=true;
+                                else if(auto command=ParsePresentationControl(bytes))commands.push_back(*command);
+                                else if(auto action=ParsePresentationWindowAction(bytes))windowCommands.push_back(*action);
+                                else if(j.is_object()&&j.value("type","")=="hold")holds.push_back(j);
+                                return S_OK;
+                            }).Get(),&token);
+                        view->NavigateToString(PresentationControlsPage());
+                    }initialized=true;return S_OK;
+                }).Get());return S_OK;
+        }).Get())),"start real WebView environment");
+    wait([&]{return initialized;},"WebView controller initialization");check(SUCCEEDED(status)&&view,"real WebView available");
+    wait([&]{return ready;},"production controls page sends ready");
+    const auto script=[&](const wchar_t* code){
+        bool done=false;HRESULT hr=E_FAIL;std::wstring result;
+        check(SUCCEEDED(view->ExecuteScript(code,Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [&](HRESULT h,LPCWSTR text)->HRESULT{hr=h;result=text?text:L"";done=true;return S_OK;}).Get())),"execute page assertion");
+        wait([&]{return done;},"page script completion");check(SUCCEEDED(hr),"page script succeeded");return nlohmann::json::parse(utf8(result));
+    };
+    nlohmann::json target={{"sessionId","A"},{"sessionGeneration","9007199254740993"},{"slotId",0},{"bindingGeneration","12"},{"lifecycleGeneration","7"}};
+    nlohmann::json row={{"target",target},{"enabled",false},{"effective",false},{"visible",true},
+        {"toolbar",{{"x",572},{"y",308},{"width",56},{"height",104}}}};
+    nlohmann::json frame={{"type","frame"},{"rows",nlohmann::json::array({row})}};
+    frame["window"]={{"visible",true},{"maximized",false},{"fullscreen",false},
+        {"bounds",{{"x",0},{"y",0},{"width",1280},{"height",56}}}};
+    // Dummy secrets only. Codes share the reveal/fade lifecycle of the top bar.
+    frame["pairing"]={
+        {"bounds",{{"x",116},{"y",6},{"width",1048},{"height",44}}},
+        {"entries",nlohmann::json::array({{{"label","WebCast"},{"code","AB12"},{"status",""}}})}
+    };
+    check(script(L"document.querySelector('#waiting-share').hidden")==true,"idle room starts without pre-share guidance");
+    auto guideFrame=frame;guideFrame["rows"]=nlohmann::json::array();
+    guideFrame["waitingShare"]={{"count",1},{"compact",false},{"bounds",{{"x",16},{"y",148},{"width",1248},{"height",556}}}};
+    view->PostWebMessageAsJson(wide(guideFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==false;},"connected data-only peer shows the real waiting page");
+    check(script(L"document.querySelectorAll('#waiting-share svg').length")==2,"waiting page embeds both Launcher vector illustrations");
+    check(script(L"getComputedStyle(document.querySelector('#waiting-share')).borderRadius")=="0px","waiting guide fills a rectangular native clip without black corner cutouts");
+    check(script(L"document.querySelector('#waiting-share h1').textContent")=="Choose what to share on your device","Launcher selection instruction is preserved");
+    check(script(L"document.querySelectorAll('.toolbar').length")==0,"guide alone exposes no fabricated route controls");
+    guideFrame["waitingShare"]["count"]=2;guideFrame["waitingShare"]["compact"]=true;guideFrame["rows"]=frame["rows"];
+    view->PostWebMessageAsJson(wide(guideFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#waiting-share').classList.contains('compact')")==true;},"pending second source uses compact guidance beside existing media");
+    check(script(L"document.querySelector('#waiting-share .waiting-label').textContent")=="Waiting for sharing · 2 devices","multiple pending peers share one bounded guide");
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==true;},"media/leave update clears waiting artwork");
+    wait([&]{return script(L"document.querySelector('#window-toolbar').classList.contains('visible')")==true;},"real transparent title controls are revealed by host state");
+    check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(18, 21, 27, 0.78)","codes and window controls share one subtly translucent dark strip");
+    check(script(L"document.querySelector('#window-close')===null")==true,"window close is absent; route stop remains independent");
+    check(script(L"(()=>{const s=getComputedStyle(document.querySelector('#window-toolbar'));return [s.borderBottomWidth,s.borderBottomColor,s.borderRadius,s.backdropFilter]})()")
+        ==nlohmann::json::array({"1px","rgba(255, 255, 255, 0.1)","0px","blur(20px)"}),"adapted glass tint, subtle border and blur use shared tokens");
+    check(script(L"getComputedStyle(document.querySelector('#pairing')).backgroundColor")=="rgba(0, 0, 0, 0)","codes have no separate background tile");
+    check(script(L"getComputedStyle(document.querySelector('#window-minimize')).backgroundColor")=="rgba(255, 255, 255, 0.07)","buttons use Launcher surface-2 inside one continuous panel");
+    script(L"(()=>{const b=document.querySelector('#window-minimize');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
+    check(windowCommands.empty()&&commands.empty(),"touch press/release cannot duplicate window or route actions");
+    script(L"document.querySelector('#window-minimize').click();document.querySelector('#window-maximize').click()");
+    wait([&]{return windowCommands.size()==2;},"two window buttons use the real WebView bridge");
+    check(windowCommands[0]==PresentationWindowAction::Minimize&&windowCommands[1]==PresentationWindowAction::ToggleFullscreen&&commands.empty(),"window actions cannot become media stop commands");
+    auto faded=frame;faded["window"]["visible"]=false;faded["window"]["fullscreen"]=true;
+    view->PostWebMessageAsJson(wide(faded.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#window-toolbar').inert")==true;},"hidden title controls leave keyboard and pointer interaction");
+    wait([&]{return script(L"getComputedStyle(document.querySelector('#pairing')).visibility")=="hidden";},"codes fade with the title bar rather than covering media");
+    script(L"document.querySelector('#window-minimize').click()");check(windowCommands.size()==2,"late hidden title click is inert");
+    check(script(L"document.querySelector('#window-maximize').getAttribute('aria-label')")=="Restore","fullscreen label follows confirmed native state");
+    auto meetingFrame=frame;meetingFrame["meeting"]={{"supported",true},{"enabled",true},{"autoEnter",true},{"mode","manual"},{"sidebar","right"},
+        {"audioFollow",true},{"revision","9007199254740993"},{"settingsRevision","9007199254740994"},
+        {"canPersist",true},{"menuOpen",true},{"view","sidebar"},{"contentAdaptation","auto-fit"},{"primaryTarget",target},{"presentationTarget",target},{"page",0},{"pageCount",2}};
+    view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#meeting-menu').hidden")==false;},"production menu shows independent follow setting");
+    check(script(L"document.querySelector('#meeting-toggle').hidden")==true,"layout menu entry stays hidden when meeting controls are supported");
+    auto idleMeeting=meetingFrame;idleMeeting["meeting"].erase("primaryTarget");idleMeeting["meeting"].erase("presentationTarget");
+    view->PostWebMessageAsJson(wide(idleMeeting.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#meeting-grid').disabled")==false;},"pending startup Presentation can be cancelled without inventing a primary");
+    script(L"document.querySelector('#meeting-grid').click()");wait([&]{return commands.size()==1;},"empty startup Grid uses the settings lane");
+    check(commands[0].settingField=="layoutMode"&&commands[0].settingValue=="\"grid\"","empty Layout choice is an explicit Grid setting");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#meeting-auto-enter').disabled")==false;},"restored real source menu is ready");
+    check(script(L"document.querySelector('#meeting-auto-enter').getAttribute('aria-pressed')")=="true","automatic layout entry is independently on");
+    script(L"document.querySelector('#meeting-auto-enter').click()");wait([&]{return commands.size()==1;},"automatic entry queues one live preference");
+    check(commands[0].settingField=="presentationAutoEnter"&&commands[0].settingValue=="false","entry toggle cannot change primary selection or current Layout");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-follow').disabled")==false;},"entry preference acknowledgement releases menu");
+    script(L"document.querySelector('#meeting-follow').click();document.querySelector('#meeting-follow').click()");
+    wait([&]{return commands.size()==1;},"one pending follow setting action");
+    check(commands[0].settingField=="presentationAudioFollow"&&commands[0].settingValue=="false"&&commands[0].expectedSettingsRevision=="9007199254740994","follow preference carries explicit false and exact uint64 settings revision");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-follow').disabled")==false;},"follow operation ack releases UI");
+    check(script(L"document.querySelector('#meeting-focus').getAttribute('aria-pressed')")=="true","Focus preference defaults on in the actual menu");
+    script(L"document.querySelector('#meeting-focus').click();document.querySelector('#meeting-focus').click()");
+    wait([&]{return commands.size()==1;},"one pending Focus preference operation");
+    check(commands[0].settingField=="presentationFocusOnDoubleClick"&&commands[0].settingValue=="false"&&commands[0].expectedSettingsRevision=="9007199254740994","Focus preference uses exact existing settings transaction");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-focus').disabled")==false;},"Focus preference operation ack releases UI");
+    check(script(L"document.querySelector('#meeting-cycle-grid').getAttribute('aria-pressed')")=="false","Split inclusion is independently off by default in the actual menu");
+    script(L"document.querySelector('#meeting-cycle-grid').click()");wait([&]{return commands.size()==1;},"Split preference queues one independent setting");
+    check(commands[0].settingField=="presentationGridOnDoubleClick"&&commands[0].settingValue=="true","Split toggle does not implicitly change Focus preference");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-cycle-grid').disabled")==false;},"Split preference acknowledgement releases menu");
+    check(script(L"document.querySelector('#sidebar-left')===null&&document.querySelector('#sidebar-right')===null&&document.querySelector('#meeting-enabled')===null&&document.querySelector('#meeting-split')===null")==true,"one Layout selector replaces the old switch/back button and edge arrows remain absent");
+    script(L"document.querySelector('#meeting-grid').click()");wait([&]{return commands.size()==1;},"menu split queues exact role request");
+    check(commands[0].action==nearcast::presentation::PresentationControlAction::EndPrimary&&commands[0].expectedMeetingRevision==9007199254740993ULL,"menu uses explicit split and never JavaScript-number revision rounding");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-side').disabled")==false;},"layout command acknowledgement releases menu");
+    check(script(L"document.querySelector('#meeting-presentation').getAttribute('aria-pressed')")=="true","Presentation is the selected Layout independently of adaptation");
+    check(script(L"document.querySelector('#meeting-mode').textContent")=="Primary selection: Manual","mode describes primary selection, not entry");
+    script(L"document.querySelector('#meeting-side').click()");wait([&]{return commands.size()==1;},"side preference remains directly configurable");
+    check(commands[0].settingField=="presentationSidebar"&&commands[0].settingValue=="\"left\"","side button preserves the existing setting contract");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-fixed').disabled")==false;},"side operation finishes before content change");
+    script(L"document.querySelector('#meeting-fixed').click()");wait([&]{return commands.size()==1;},"content adaptation queues its independent setting");
+    check(commands[0].settingField=="contentAdaptation"&&commands[0].settingValue=="\"fixed\""&&commands[0].expectedSettingsRevision=="9007199254740994","adaptation uses the adopted independent wire field and exact settings fence");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());commands.clear();
+    auto gridFrame=meetingFrame;gridFrame["meeting"].erase("primaryTarget");gridFrame["meeting"]["view"]="split";gridFrame["meeting"]["mode"]="automatic";
+    view->PostWebMessageAsJson(wide(gridFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#presentation-options').hidden")==true;},"Grid hides Presentation-only preferences without clearing them");
+    check(script(L"document.querySelector('#meeting-grid').getAttribute('aria-pressed')")=="true","Grid is a distinct selected Layout");
+    script(L"document.querySelector('#meeting-presentation').click();document.querySelector('#meeting-presentation').click()");wait([&]{return commands.size()==1;},"Layout entry queues only one exact-target operation");
+    check(commands[0].action==nearcast::presentation::PresentationControlAction::SetPrimary&&commands[0].target.session.generation==9007199254740993ULL&&commands[0].expectedMeetingRevision==9007199254740993ULL,"Layout selection uses the current preferred target and uint64 meeting fence");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",false}}.dump()).c_str());commands.clear();
+    wait([&]{return script(L"document.querySelector('#meeting-result').textContent.startsWith('Not applied')")==true;},"stale layout is reported, never replayed");
+    check(script(L"(()=>{const a=Number(getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor.split(',').pop().replace(')',''));return a>0&&a<1})()")==true,"only the title surface is translucent");
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#window-toolbar').inert")==false;},"code strip is revealed again before interaction tests");
+    wait([&]{return script(L"document.querySelectorAll('#pairing .code-value').length")==1;},"default top bar contains only WebCast");
+    check(script(L"document.querySelector('#pairing').textContent.includes('AirPlay')")==false,"no idle AirPlay placeholder");
+    check(script(L"document.querySelector('#pairing').parentElement.id")=="window-toolbar","code strip is inside window controls, not a second overlay");
+    check(script(L"(()=>{const p=document.querySelector('#pairing').getBoundingClientRect(),b=document.querySelector('#window-minimize').getBoundingClientRect();return p.top>=0&&p.bottom<=56&&p.right<=b.left})()")==true,"codes fit the title row and cannot overlap minimize");
+    script(L"document.querySelector('#pairing').dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));document.querySelector('#pairing').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))");
+    check(windowCommands.size()==2,"touch scrolling and double click on codes never drag or maximize the window");
+    check(script(L"document.querySelector('#pairing .code-value').textContent")=="AB12","actual host code is rendered as text");
+    check(script(L"(()=>{const p=document.querySelector('#pairing').getBoundingClientRect();return Math.abs((p.left+p.right)/2-innerWidth/2)<1})()")==true,"WebCast information is centered on the complete client width");
+    check(script(L"Array.from(document.querySelectorAll('button')).every(b=>!/\\p{Script=Han}/u.test(b.title+b.getAttribute('aria-label')))")==true,"control tooltips and accessible labels use English");
+    auto focusVisuals=frame;
+    focusVisuals["divider"]={{"visible",true},{"focus",true},{"bounds",{{"x",1256},{"y",320},{"width",24},{"height",72}}}};
+    focusVisuals["viewToast"]={{"visible",true},{"layout","Presentation layout"},{"view","Focus view"}};
+    focusVisuals["viewPreview"]={{"x",640},{"y",56},{"height",664},{"label","Release for Split view"}};
+    view->PostWebMessageAsJson(wide(focusVisuals.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#toast-layout').textContent+'|'+document.querySelector('#toast-view').textContent")=="Presentation layout|Focus view";},"actual English view toast appears");
+    check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return [s.borderRadius,s.width,s.height,s.fontSize]})()")==nlohmann::json::array({"0px","320px","64px","18px"}),"every layout toast uses the same compact square material");
+    check(script(L"(()=>{const t=document.querySelector('#view-toast');return !t.hidden&&getComputedStyle(t).pointerEvents==='none'&&!document.querySelector('#view-divider')&&!document.querySelector('#view-preview')})()")==true,"drag artwork is absent and toast cannot capture browser input");
+    check(script(L"(()=>{const a=getComputedStyle(document.querySelector('#toast-layout')),b=getComputedStyle(document.querySelector('#toast-view'));return parseInt(a.fontWeight)>parseInt(b.fontWeight)&&parseFloat(a.fontSize)>parseFloat(b.fontSize)&&getComputedStyle(document.querySelector('#view-toast')).flexDirection==='column'})()")==true,"Layout is the heavier first line; View is a lighter separate line");
+    auto gridToast=focusVisuals;gridToast["viewToast"]={{"visible",true},{"layout","Grid layout"},{"view",""}};view->PostWebMessageAsJson(wide(gridToast.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#toast-layout').textContent==='Grid layout'&&document.querySelector('#toast-view').hidden")==true;},"Grid toast never exposes the retired Split view name");
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#view-toast').hidden")==true;},"host expiry removes toast and canceled guide");
+    auto noticeVisuals=frame;noticeVisuals["viewToast"]={{"visible",true},{"text","NearCast joined. Double-click to show all."},{"bounds",{{"x",380},{"y",628},{"width",520},{"height",64}}}};
+    view->PostWebMessageAsJson(wide(noticeVisuals.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#view-toast').textContent")=="NearCast joined. Double-click to show all.";},"approved arrival text appears in the actual production DOM");
+    check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return !t.hidden&&s.width==='520px'&&s.height==='64px'&&s.borderRadius==='0px'&&s.pointerEvents==='none'})()")==true,"arrival material and native bounds remain square and noninteractive");
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#view-toast').hidden")==true;},"expired arrival notice is removed");
+    check(script(L"getComputedStyle(document.querySelector('#pairing .code-value')).color")=="rgb(255, 255, 255)","requested white code rather than brand-blue text");
+    auto bannerOnly=frame;bannerOnly["rows"]=nlohmann::json::array();
+    ControlsFrame privateChallenge;privateChallenge.pairing={{"WebCast","AB12",""}};
+    privateChallenge.airplayPasswords={{"private owner","1234",""}};
+    bannerOnly["pairing"]["entries"]=nlohmann::json::array();
+    for(const auto& entry:PairingDisplayEntries(privateChallenge,true))
+        bannerOnly["pairing"]["entries"].push_back({{"label",entry.label},{"code",entry.code},{"status",entry.status}});
+    bannerOnly["pairing"]["airplay"]=true;bannerOnly["pairing"]["columns"]=1;
+    bannerOnly["pairing"]["bounds"]={{"x",460},{"y",6},{"width",360},{"height",44}};
+    view->PostWebMessageAsJson(wide(bannerOnly.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#pairing .code-label').textContent")=="AirPlay";},"manually revealed top bar uses the current AirPlay request");
+    check(script(L"document.querySelector('#pairing').textContent.includes('AB12')")==false,"WebCast text cannot show through an AirPlay popup");
+    check(script(L"(()=>{const p=document.querySelector('#pairing .code-entry'),r=p.getBoundingClientRect();return r.width===360&&r.y===7&&getComputedStyle(p).opacity==='1'})()")==true,"AirPlay text uses the popup column width and vertical alignment");
+    bannerOnly["pairing"]["coveredByPasswordPopup"]=true;
+    view->PostWebMessageAsJson(wide(bannerOnly.dump()).c_str());
+    wait([&]{return script(L"getComputedStyle(document.querySelector('#pairing .code-entry')).opacity")=="0";},"aligned popup suppresses the second text paint to prevent blurry overlap");
+    check(script(L"document.querySelector('#pairing .code-value').textContent")=="1234","top bar retains the same current AirPlay content while the popup paints it");
+    bannerOnly["pairing"]["coveredByPasswordPopup"]=false;
+    bannerOnly["pairing"]["airplay"]=false;
+    bannerOnly["pairing"]["bounds"]=frame["pairing"]["bounds"];
+    bannerOnly["pairing"]["entries"]=nlohmann::json::array();
+    for(const auto& entry:PairingDisplayEntries(privateChallenge,false))
+        bannerOnly["pairing"]["entries"].push_back({{"label",entry.label},{"code",entry.code},{"status",entry.status}});
+    view->PostWebMessageAsJson(wide(bannerOnly.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#pairing .code-label').textContent")=="WebCast";},"top bar must restore WebCast when the popup lease ends despite a retained pending challenge");
+    check(script(L"document.querySelector('#pairing').textContent.includes('1234')")==false,"expired private code is removed from the DOM instead of becoming visible after the popup disappears");
+    check(script(L"getComputedStyle(document.querySelector('#pairing .code-entry')).opacity")=="1","expired popup cannot leave fallback code hidden by the overlap mask");
+    bannerOnly["pairing"]["entries"]=frame["pairing"]["entries"];
+    bannerOnly["pairing"]["airplay"]=false;
+    bannerOnly["pairing"]["entries"][0]["code"]="CD34";
+    view->PostWebMessageAsJson(wide(bannerOnly.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#pairing .code-value').textContent")=="CD34";},"new valid code replaces old code with no cast rows");
+    check(script(L"document.querySelector('#pairing').textContent.includes('1234')")==false,"consumed AirPlay code is removed, not retained as current");
+    bannerOnly["pairing"]["entries"][0]["code"]="<img src=x onerror=alert(1)>";
+    view->PostWebMessageAsJson(wide(bannerOnly.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#pairing .code-value').textContent")=="<img src=x onerror=alert(1)>";},"untrusted text is never HTML");
+    check(script(L"document.querySelectorAll('#pairing img').length")==0,"pairing display cannot inject an element");
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==2;},"first two real DOM controls");
+    check(script(L"(()=>{const n=document.querySelector('nav');return [n.style.left,n.style.top,getComputedStyle(n).flexDirection]})()")
+        ==nlohmann::json::array({"572px","308px","column"}),"production page right-center vertical placement");
+    script(L"(()=>{const b=document.querySelector('.toolbar button');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
+    check(commands.empty(),"touch reveal/press alone never sends audio or stop");
+    script(L"document.querySelector('.toolbar button').click()");
+    wait([&]{return commands.size()==1;},"click produces one fenced desired-state command");
+    check(commands[0].enabled&&commands[0].target.session.generation==9007199254740993ULL,"exact 64-bit target and explicit enable survive browser bridge");
+    check(script(L"document.querySelector('.toolbar button').getAttribute('aria-pressed')")=="false","UI does not optimistically claim backend audio state");
+    script(L"document.querySelector('.toolbar button').click()");check(commands.size()==1,"pending action disables repeat click");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());
+    row["enabled"]=true;row["effective"]=true;frame["rows"][0]=row;view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.toolbar button').getAttribute('aria-pressed')")=="true";},"backend state updates icon");
+    script(L"document.querySelectorAll('.toolbar button')[1].click()");wait([&]{return commands.size()==2;},"stop click bridge");
+    check(commands[1].action==nearcast::presentation::PresentationControlAction::StopCasting,"stop is a per-session action, not global close");
+    auto previewRow=row;previewRow["target"]["sessionId"]="B";previewRow["target"]["slotId"]=1;
+    previewRow["toolbar"]["x"]=1212;previewRow["enabled"]=false;previewRow["effective"]=false;
+    frame["rows"].push_back(previewRow);view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==4;},"two toolbars coexist in one real WebView");
+    auto previewFrame=frame;
+    previewFrame["waitingShare"]={{"count",1},{"compact",true},{"bounds",{{"x",844},{"y",464},{"width",420},{"height",240}}}};
+    for(auto& entry:previewFrame["pairing"]["entries"]){entry["code"]="";entry["status"]="UI preview";}
+    view->PostWebMessageAsJson(wide(previewFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelectorAll('#pairing .code-value').length")==0;},"preview contains no pairing codes");
+    script(L"document.body.style.background='linear-gradient(90deg,#1d2c3d 49.8%,#14212f 50%)';(()=>{for(const [text,x] of [['Synthetic A',25],['Synthetic B',75]]){const n=document.createElement('div');n.className='synthetic-source';n.textContent=text;Object.assign(n.style,{position:'absolute',left:x+'%',top:'50%',transform:'translate(-50%,-50%)',color:'#b9c9da',fontSize:'28px',pointerEvents:'none'});document.body.append(n)}const n=document.createElement('div');n.textContent='Synthetic UI preview - no live media or pairing codes';Object.assign(n.style,{position:'absolute',bottom:'16px',left:'50%',transform:'translateX(-50%)',color:'#9aacbf',fontSize:'14px'});document.body.append(n)})()");
+    // Capture actual production HTML styling; the native video is intentionally
+    // absent in this DOM fixture. The PNG is visual evidence, not hardware proof.
+    ShowWindow(hwnd,SW_SHOWNOACTIVATE);UpdateWindow(hwnd);
+    BOOL webVisible=FALSE;controller->get_IsVisible(&webVisible);
+    std::cout<<"preview parentVisible="<<IsWindowVisible(hwnd)<<" controllerVisible="<<webVisible<<std::endl;
+    controller->put_IsVisible(TRUE);
+    auto capture=[&](const char* path){
+    ComPtr<IStream> image;check(SUCCEEDED(CreateStreamOnHGlobal(nullptr,TRUE,&image)),"preview stream");
+    bool captured=false;HRESULT captureResult=E_FAIL;
+    const auto requestCapture=view->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,image.Get(),Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+        [&](HRESULT h)->HRESULT{captureResult=h;captured=true;return S_OK;}).Get());
+    if(FAILED(requestCapture)){std::cerr<<"CapturePreview request HRESULT="<<std::hex<<requestCapture<<'\n';}
+    check(SUCCEEDED(requestCapture),"CapturePreview request accepted");
+    wait([&]{return captured;},"real WebView preview");check(SUCCEEDED(captureResult),"preview capture succeeds");
+    HGLOBAL data=nullptr;GetHGlobalFromStream(image.Get(),&data);STATSTG stat{};image->Stat(&stat,STATFLAG_NONAME);
+    auto* pixels=GlobalLock(data);std::ofstream preview(path,std::ios::binary);preview.write(static_cast<const char*>(pixels),static_cast<std::streamsize>(stat.cbSize.QuadPart));preview.close();GlobalUnlock(data);
+    };
+    capture("presentation-controls-preview.png");
+    auto waitingPreview=previewFrame;waitingPreview["rows"]=nlohmann::json::array();
+    waitingPreview["waitingShare"]={{"count",1},{"compact",false},{"bounds",{{"x",16},{"y",148},{"width",1248},{"height",556}}}};
+    view->PostWebMessageAsJson(wide(waitingPreview.dump()).c_str());
+    wait([&]{return script(L"!document.querySelector('#waiting-share').hidden&&!document.querySelector('#waiting-share').classList.contains('compact')")==true;},"full waiting preview ready without live codes");
+    script(L"document.querySelectorAll('.synthetic-source').forEach(n=>n.hidden=true)");
+    capture("webcast-waiting-preview.png");
+    frame["rows"].erase(1);
+    row["target"]["bindingGeneration"]="13";row["visible"]=false;frame["rows"][0]=row;
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button:disabled').length")==0;},"new binding does not inherit pending command");
+    check(script(L"document.querySelector('nav').classList.contains('visible')")==false,"replacement is hidden until its own reveal");
+    frame["rows"]=nlohmann::json::array();view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==0;},"withdrawal removes old controls");
+    check(script(L"document.querySelector('#pairing .code-value').textContent")=="AB12","source withdrawal cannot hide the next-source code");
+    auto offline=frame;offline["pairing"]["entries"]=nlohmann::json::array();view->PostWebMessageAsJson(wide(offline.dump()).c_str());
+    wait([&]{return script(L"document.querySelectorAll('#pairing .code-value').length")==0;},"offline frame immediately clears stale code text");
+    // Keep a real detached node reference, as queued browser events can outlive
+    // a binding. A late ack must not make it actionable or affect its peer.
+    row["visible"]=true;frame["rows"]=nlohmann::json::array({row,previewRow});
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==4;},"restore two live bindings");
+    script(L"window.withdrawnControl=document.querySelector('nav');window.withdrawnButton=withdrawnControl.querySelector('.stop')");
+    frame["rows"]=nlohmann::json::array({previewRow});
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==2;},"withdraw A while B survives");
+    const auto commandCount=commands.size(),holdCount=holds.size();
+    script(L"withdrawnButton.click();withdrawnControl.dispatchEvent(new FocusEvent('focusin',{bubbles:true}))");
+    script(L"true");
+    check(commands.size()==commandCount&&holds.size()==holdCount,"detached withdrawn controls cannot send actions or holds");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[1].requestId},{"accepted",true}}.dump()).c_str());
+    script(L"true");
+    check(script(L"document.querySelectorAll('.toolbar button').length")==2,"late acknowledgement cannot resurrect withdrawn controls");
+    script(L"document.querySelector('.toolbar button').click()");
+    wait([&]{return commands.size()==commandCount+1;},"surviving view remains interactive after peer withdrawal");
+    check(commands.back().target.session.id=="B","surviving action keeps its exact peer binding");
+    // Real browser bounds expose small-card SVG overflow that rectangle-only
+    // policy tests cannot see. Use fresh bindings, never prior pending actions.
+    auto compact=frame;compact["window"]["visible"]=false;compact["pairing"]["entries"]=nlohmann::json::array();
+    auto compactA=row;compactA["target"]["sessionId"]="compact-A";compactA["target"]["bindingGeneration"]="80";
+    auto compactB=compactA;compactB["target"]["sessionId"]="compact-B";compactB["target"]["slotId"]=1;
+    for(const bool horizontal:{false,true})for(const double scale:{0.5,1.0,1.5}){
+        const double w=(horizontal?104:56)*scale,h=(horizontal?56:104)*scale;
+        compactA["toolbar"]={{"x",1000},{"y",220},{"width",w},{"height",h}};
+        compactB["toolbar"]={{"x",1000},{"y",220+h+16},{"width",w},{"height",h}};
+        compact["rows"]=nlohmann::json::array({compactA,compactB});view->PostWebMessageAsJson(wide(compact.dump()).c_str());
+        wait([&]{return script(L"document.querySelectorAll('.toolbar').length")==2&&script(L"parseFloat(document.querySelector('.toolbar').getBoundingClientRect().width)").get<double>()==w;},"compact toolbar bounds are applied");
+        check(script(LR"js((()=>{const inside=(a,b)=>a.left>=b.left-.1&&a.top>=b.top-.1&&a.right<=b.right+.1&&a.bottom<=b.bottom+.1;return [...document.querySelectorAll('.toolbar')].every(n=>{const r=n.getBoundingClientRect();return [...n.querySelectorAll('button')].every(b=>{const q=b.getBoundingClientRect(),s=b.querySelector('svg').getBoundingClientRect();return inside(q,r)&&inside(s,q)&&Math.abs((s.left+s.right-q.left-q.right)/2)<.1&&Math.abs((s.top+s.bottom-q.top-q.bottom)/2)<.1&&document.elementFromPoint((q.left+q.right)/2,(q.top+q.bottom)/2)?.closest('button')===b})})})())js")==true,
+              "small and large real WebView buttons/icons fit their toolbar, stay centered and own their click points");
+        check(script(L"getComputedStyle(document.querySelector('.toolbar')).flexDirection")== (horizontal?"row":"column"),"short cards use horizontal source controls");
+    }
+    const auto beforeCompact=commands.size();
+    script(L"(()=>{const b=document.querySelector('.toolbar button'),r=b.getBoundingClientRect();document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2).closest('button').click()})()");
+    wait([&]{return commands.size()==beforeCompact+1;},"compact audio click is delivered once");
+    check(commands.back().target.session.id=="compact-A"&&commands.back().action==nearcast::presentation::PresentationControlAction::SetAudioEnabled,"compact audio cannot become a stop or target the adjacent source");
+    script(L"(()=>{const b=document.querySelectorAll('.toolbar')[1].querySelector('.stop'),r=b.getBoundingClientRect();document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2).closest('button').click()})()");
+    wait([&]{return commands.size()==beforeCompact+2;},"adjacent compact stop click is delivered once");
+    check(commands.back().target.session.id=="compact-B"&&commands.back().action==nearcast::presentation::PresentationControlAction::StopCasting,"compact stop retains the exact adjacent source fence");
+    controller->Close();view.Reset();controller.Reset();env.Reset();DestroyWindow(hwnd);FreeLibrary(loader);CoUninitialize();
+    std::cout<<"Real production WebView DOM touch/click, acknowledgement and binding lifecycle passed\n";
+}
+// Unlike the DOM bridge test, this exercises a real held mouse button through
+// the production WebView and observes the native top-level window position.
+// Only this fixture's known HWND receives input; no receiver/sender is touched.
+constexpr wchar_t dragTraceProperty[]=L"NearCastTestDragTrace";
+constexpr UINT dragTraceBarrier=WM_APP+816;
+struct NativeDragTrace;
+std::atomic<NativeDragTrace*> nativeDragTrace{nullptr};
+struct NativeDragTrace {
+    HWND input=nullptr,parent=nullptr;WNDPROC inputProcedure=nullptr,parentProcedure=nullptr;HHOOK hook=nullptr;
+    std::mutex mutex;std::vector<std::string> messages;
+    std::atomic<bool> barrierReached{false},barrierReleased{false};
+    std::atomic<unsigned> downs{0},updates{0},ups{0};
+    void Dump(){std::lock_guard<std::mutex> lock(mutex);std::cerr<<"native receipts down="<<downs<<" update="<<updates<<" up="<<ups<<'\n';for(const auto& line:messages)std::cerr<<line<<'\n';}
+    ~NativeDragTrace(){if(hook)UnhookWindowsHookEx(hook);auto* expected=this;nativeDragTrace.compare_exchange_strong(expected,nullptr);}
+};
+LRESULT CALLBACK traceNativeDragQueue(int code,WPARAM w,LPARAM l){
+    auto* trace=nativeDragTrace.load();
+    if(code==HC_ACTION&&w==PM_REMOVE&&trace){
+        const auto& message=*reinterpret_cast<const MSG*>(l);
+        if((message.hwnd==trace->parent||IsChild(trace->parent,message.hwnd))&&
+            (message.message==WM_POINTERDOWN||message.message==WM_POINTERUPDATE||message.message==WM_POINTERUP||message.message==WM_POINTERCAPTURECHANGED)){
+            POINTER_INFO info{};const bool known=GetPointerInfo(GET_POINTERID_WPARAM(message.wParam),&info);const auto error=known?0:GetLastError();
+            wchar_t name[128]{};GetClassNameW(message.hwnd,name,128);
+            std::lock_guard<std::mutex> lock(trace->mutex);
+            trace->messages.push_back("queue class="+utf8(name)+" message="+std::to_string(message.message)+" known="+std::to_string(known)+" error="+std::to_string(error)+" flags="+std::to_string(info.pointerFlags));
+        }
+    }
+    return CallNextHookEx(nullptr,code,w,l);
+}
+LRESULT CALLBACK traceNativeDrag(HWND hwnd,UINT message,WPARAM w,LPARAM l){
+    auto& trace=*static_cast<NativeDragTrace*>(GetPropW(hwnd,dragTraceProperty));
+    const bool pointer=message==WM_POINTERDOWN||message==WM_POINTERUPDATE||message==WM_POINTERUP||message==WM_POINTERCAPTURECHANGED;
+    if(pointer||message==WM_ACTIVATE||message==WM_CANCELMODE||message==WM_CAPTURECHANGED||message==WM_LBUTTONDOWN||message==WM_LBUTTONUP){
+        POINTER_INFO info{};const bool known=pointer&&GetPointerInfo(GET_POINTERID_WPARAM(w),&info);
+        const auto error=pointer&&!known?GetLastError():0;
+        const auto line=std::string(hwnd==trace.input?"caption":"parent")+" message="+std::to_string(message)+
+            " pointer="+std::to_string(GET_POINTERID_WPARAM(w))+" known="+std::to_string(known)+
+            " error="+std::to_string(error)+" flags="+std::to_string(info.pointerFlags)+
+            " x="+std::to_string(info.ptPixelLocation.x)+" y="+std::to_string(info.ptPixelLocation.y);
+        std::lock_guard<std::mutex> lock(trace.mutex);trace.messages.push_back(line);
+    }
+    if(message==dragTraceBarrier){
+        trace.barrierReached=true;const auto limit=GetTickCount64()+5000;
+        while(!trace.barrierReleased&&GetTickCount64()<limit)Sleep(1);
+        return 0;
+    }
+    const auto result=CallWindowProcW(hwnd==trace.input?trace.inputProcedure:trace.parentProcedure,hwnd,message,w,l);
+    if(hwnd==trace.input){if(message==WM_POINTERDOWN)++trace.downs;else if(message==WM_POINTERUPDATE)++trace.updates;else if(message==WM_POINTERUP)++trace.ups;}
+    return result;
+}
+void captionDragHost(){
+    const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    NativeDragTrace trace;
+    PresentationControlsHost host;const bool started=host.Start(false);check(started,host.Error().c_str());
+    const HWND video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
+    const HWND input=FindWindowExW(parent,nullptr,L"NearCastPresentationDragSurface",nullptr);
+    BYTE alpha=0;DWORD alphaFlags=0;
+    check(input&&GetLayeredWindowAttributes(input,nullptr,&alpha,&alphaFlags)&&alpha==1&&(alphaFlags&LWA_ALPHA),
+        "native caption input has no opaque WebView backing and retains hit testing");
+    trace.input=input;trace.parent=parent;trace.inputProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(input,GWLP_WNDPROC));trace.parentProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(parent,GWLP_WNDPROC));
+    SetPropW(input,dragTraceProperty,&trace);SetPropW(parent,dragTraceProperty,&trace);
+    SetWindowLongPtrW(input,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(traceNativeDrag));SetWindowLongPtrW(parent,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(traceNativeDrag));
+    nativeDragTrace=&trace;trace.hook=SetWindowsHookExW(WH_GETMESSAGE,traceNativeDragQueue,nullptr,GetWindowThreadProcessId(parent,nullptr));check(trace.hook!=nullptr,"owned caption thread input observer installed");
+    using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
+    RuntimeConfig bootstrap;std::filesystem::path root(NEARCAST_UNIFIED_GST_ROOT);
+    bootstrap.runtimeBinDirectory=(root/"bin").u8string();bootstrap.pluginPath=(root/"lib/gstreamer-1.0").u8string();bootstrap.pluginSystemPath=bootstrap.pluginPath;
+    bootstrap.pluginScanner=(root/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();
+    bootstrap.registryPath=(std::filesystem::temp_directory_path()/("nearcast-drag-gst-"+std::to_string(GetCurrentProcessId())+".bin")).u8string();
+    check(ConfigureGStreamerRuntime(bootstrap),"caption fixture GStreamer bootstrap");
+    PresentationClockDomainWinGst clock;check(clock.Start(),"caption fixture clock");
+    VideoPresentationPipeline pipeline;VideoPipelineConfig config;config.windowHandle=host.VideoWindowHandle();
+    check(pipeline.Start(clock,config),"real D3D11 sink under the caption drag fixture");
+    wait([&]{return GetWindow(video,GW_CHILD)!=nullptr;},"D3D11 internal child is present while dragging");
+    struct RestoreInput {
+        POINT cursor{};HWND foreground=GetForegroundWindow();
+        RestoreInput(){GetCursorPos(&cursor);}
+        ~RestoreInput(){INPUT up{};up.type=INPUT_MOUSE;up.mi.dwFlags=MOUSEEVENTF_LEFTUP;SendInput(1,&up,sizeof(up));SetCursorPos(cursor.x,cursor.y);if(IsWindow(foreground))SetForegroundWindow(foreground);}
+    } restore;
+    SetWindowPos(parent,nullptr,100,100,1000,700,SWP_NOZORDER|SWP_NOACTIVATE);
+    ControlsFrame frame;frame.pairing={{"WebCast","TEST",""}};host.Update(frame);
+    check(host.RaiseWindow(),"isolated drag fixture raised");
+    SetWindowPos(video,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    // Both z-order updates belong to the UI thread; do not assert the midpoint
+    // observed by this test thread between its two native calls.
+    const HWND toastInput=FindWindowExW(parent,nullptr,L"NearCastPresentationToastInput",nullptr);
+    check(toastInput!=nullptr,"caption fixture includes the existing transparent notice input layer");
+    wait([&]{const auto top=GetWindow(parent,GW_CHILD);return (top==input||(top==toastInput&&GetWindow(toastInput,GW_HWNDNEXT)==input))&&GetWindow(overlay,GW_HWNDPREV)==input;},
+        "media child reorder restores caption and WebView above native video");
+    const auto inputOwner=[&](POINT point){
+        const auto hit=WindowFromPoint(point);wchar_t name[128]{};GetClassNameW(hit,name,128);
+        if(hit!=input){
+            RECT bounds{};GetWindowRect(input,&bounds);
+            std::cout<<"caption input diagnostic: foregroundFixture="<<(GetForegroundWindow()==parent)
+                <<" hitInput="<<(hit==input)<<" hitClass="<<utf8(name)<<" bounds="<<bounds.left<<','<<bounds.top<<','<<bounds.right<<','<<bounds.bottom<<std::endl;
+        }
+        return hit==input;
+    };
+    const auto drag=[&](const char* label,bool faded=false){
+        const auto scale=GetDpiForWindow(parent)/96.0;
+        POINT point{static_cast<LONG>(180*scale),static_cast<LONG>(24*scale)};ClientToScreen(parent,&point);
+        SetForegroundWindow(parent);SetCursorPos(point.x,point.y);
+        SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(static_cast<int>(180*scale),static_cast<int>(24*scale)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(faded?4400:250));
+        if(faded)check(!host.ControlsVisible(),"mouse starts with a fully faded title strip");
+        check(inputOwner(point),"mouse input belongs to caption surface above D3D11 and WebView");
+        std::cout<<"fixture press at "<<point.x<<','<<point.y<<std::endl;
+        RECT before{};GetWindowRect(parent,&before);
+        INPUT input{};input.type=INPUT_MOUSE;input.mi.dwFlags=MOUSEEVENTF_LEFTDOWN;
+        check(SendInput(1,&input,sizeof(input))==1,"fixture mouse down injected");
+        std::this_thread::sleep_for(std::chrono::milliseconds(70));
+        check(GetAncestor(GetForegroundWindow(),GA_ROOT)==parent,"actual caption press activates the owned window before dragging");
+        for(int step=1;step<=5;++step){
+            input.mi.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
+            input.mi.dx=MulDiv(point.x+18*step-GetSystemMetrics(SM_XVIRTUALSCREEN),65535,GetSystemMetrics(SM_CXVIRTUALSCREEN)-1);
+            input.mi.dy=MulDiv(point.y+14*step-GetSystemMetrics(SM_YVIRTUALSCREEN),65535,GetSystemMetrics(SM_CYVIRTUALSCREEN)-1);
+            check(SendInput(1,&input,sizeof(input))==1,"fixture held mouse moved");
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        }
+        input.mi.dwFlags=MOUSEEVENTF_LEFTUP;input.mi.dx=input.mi.dy=0;SendInput(1,&input,sizeof(input));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        RECT after{};GetWindowRect(parent,&after);
+        POINT cursor{};GetCursorPos(&cursor);std::cout<<"fixture release at "<<cursor.x<<','<<cursor.y<<std::endl;
+        std::cout<<label<<": before="<<before.left<<','<<before.top<<" after="<<after.left<<','<<after.top<<" fullscreen="<<host.WindowState().fullscreen<<std::endl;
+        check(!host.WindowState().fullscreen&&!host.WindowState().maximized&&
+            (before.left!=after.left||before.top!=after.top),label);
+    };
+    drag("normal WebView immediate press-and-drag moves the actual native window");
+    SendMessageW(video,WM_KEYDOWN,VK_F11,0);check(host.WindowState().fullscreen,"fullscreen drag starting state");
+    drag("fullscreen immediate press-and-drag restores and moves the actual native window");
+    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);check(host.WindowState().maximized,"maximized drag starting state");
+    drag("maximized immediate press-and-drag restores and moves the actual native window");
+    check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"isolated native touch injection available");
+    const auto touchDrag=[&](const char* label,bool faded=false,bool delayed=false){
+        POINT point{MulDiv(180,GetDpiForWindow(parent),96),MulDiv(24,GetDpiForWindow(parent),96)};ClientToScreen(parent,&point);
+        SetForegroundWindow(parent);SetCursorPos(point.x,point.y);
+        SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(MulDiv(180,GetDpiForWindow(parent),96),MulDiv(24,GetDpiForWindow(parent),96)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(faded?4400:250));
+        if(faded)check(!host.ControlsVisible(),"touch starts with a fully faded title strip");
+        check(inputOwner(point),"touch input belongs to caption surface above D3D11 and WebView");
+        RECT before{};GetWindowRect(parent,&before);
+        const auto upBefore=trace.ups.load();
+        struct ReleaseQueue{NativeDragTrace& trace;std::thread thread;~ReleaseQueue(){trace.barrierReleased=true;if(thread.joinable())thread.join();}} releaseQueue{trace};
+        if(delayed){trace.barrierReached=false;trace.barrierReleased=false;PostMessageW(input,dragTraceBarrier,0,0);wait([&]{return trace.barrierReached.load();},"owned caption diagnostic barrier reached");}
+        POINTER_TOUCH_INFO contact{};contact.pointerInfo.pointerType=PT_TOUCH;contact.pointerInfo.pointerId=0;
+        const auto inject=[&](DWORD flags,POINT p){
+            contact.pointerInfo.pointerFlags=flags;contact.pointerInfo.ptPixelLocation=p;
+            contact.touchMask=TOUCH_MASK_CONTACTAREA;contact.rcContact={p.x-2,p.y-2,p.x+2,p.y+2};
+            if(!InjectTouchInput(1,&contact))throw std::runtime_error("fixture touch injection failed: error="+std::to_string(GetLastError())+" flags="+std::to_string(flags)+" at="+std::to_string(p.x)+","+std::to_string(p.y));
+        };
+        inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT,point);
+        for(int i=0;i<4;++i){std::this_thread::sleep_for(std::chrono::milliseconds(20));inject(POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT,point);}
+        POINT end{};for(int step=1;step<=5;++step){end={point.x+18*step,point.y+14*step};inject(POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT,end);std::this_thread::sleep_for(std::chrono::milliseconds(30));}
+        inject(POINTER_FLAG_UP,end);
+        if(delayed)releaseQueue.thread=std::thread([&]{Sleep(400);trace.barrierReleased=true;});
+        else trace.barrierReleased=true;
+        // Injection enqueues asynchronous native input. Inspect the window only
+        // after its own UI procedure has completed the final UP, not after a
+        // scheduler-dependent sleep. No hold threshold is added to the gesture.
+        try{wait([&]{return trace.ups.load()>upBefore;},"native touch-up completes before inspecting window position");}
+        catch(...){trace.Dump();throw;}
+        RECT after{};GetWindowRect(parent,&after);
+        const bool upProcessedAtRead=trace.ups.load()>upBefore;
+        if(releaseQueue.thread.joinable())releaseQueue.thread.join();
+        std::cout<<label<<": before="<<before.left<<','<<before.top<<" after="<<after.left<<','<<after.top<<" fullscreen="<<host.WindowState().fullscreen<<std::endl;
+        std::cout<<"native touch-up processed at position assertion="<<upProcessedAtRead<<std::endl;
+        if(before.left==after.left&&before.top==after.top)trace.Dump();
+        check(!host.WindowState().fullscreen&&!host.WindowState().maximized&&(before.left!=after.left||before.top!=after.top),label);
+    };
+    touchDrag("normal touch immediate press-and-drag moves the actual native window");
+    SendMessageW(video,WM_KEYDOWN,VK_F11,0);
+    touchDrag("fullscreen touch immediate press-and-drag restores and moves the actual native window");
+    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+    touchDrag("maximized touch immediate press-and-drag restores and moves the actual native window");
+    touchDrag("queued touch input is inspected only after native completion",false,true);
+    drag("faded title first mouse press moves without a reveal tap",true);
+    touchDrag("faded title first touch moves without a reveal tap",true);
+    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+    POINT tap{MulDiv(180,GetDpiForWindow(parent),96),MulDiv(24,GetDpiForWindow(parent),96)};ClientToScreen(parent,&tap);
+    SetCursorPos(tap.x,tap.y);std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    INPUT click{};click.type=INPUT_MOUSE;click.mi.dwFlags=MOUSEEVENTF_LEFTDOWN;SendInput(1,&click,sizeof(click));
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));click.mi.dwFlags=MOUSEEVENTF_LEFTUP;SendInput(1,&click,sizeof(click));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    check(host.WindowState().maximized,"stationary tap never restores maximized bounds");
+    check(host.TakeCommands().empty(),"caption dragging never creates media operations");
+    pipeline.Stop();clock.Stop();host.Stop();
+    if(trace.hook){UnhookWindowsHookEx(trace.hook);trace.hook=nullptr;}nativeDragTrace=nullptr;
+    check(!IsWindow(input),"caption input destroyed with its host");
+    SetThreadDpiAwarenessContext(previousDpi);
+}
+void backgroundHost(){
+    PresentationControlsHost host;check(host.Start(),host.Error().c_str());
+    const HWND video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
+    std::cout<<"startup visible="<<host.WindowState().visible<<" style=0x"<<std::hex<<GetWindowLongPtrW(parent,GWL_STYLE)<<std::dec<<std::endl;
+    check(!host.WindowState().visible&&!(GetWindowLongPtrW(parent,GWL_STYLE)&WS_CAPTION),"startup is hidden and borderless");
+    BOOL nc=TRUE;check(SUCCEEDED(DwmGetWindowAttribute(parent,DWMWA_NCRENDERING_ENABLED,&nc,sizeof(nc)))&&!nc,"DWM native title/icon/buttons are actually disabled, not just missing WS_CAPTION");
+    ControlsFrame frame;frame.pairing={{"WebCast","DEMO",""}};host.Update(frame);
+    SendMessageW(parent,WM_TIMER,1,0);check(!host.WindowState().visible,"an idle persistent code does not open the startup window");
+    frame.waitingShares={"webcast-peer-generation-1"};host.Update(frame);
+    wait([&]{return host.WindowState().visible;},"connected WebCast awaiting selection opens the background receiver before media");
+    SendMessageW(parent,WM_CLOSE,0,0);host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    check(!host.WindowState().visible,"same waiting peer cannot undo manual hide");
+    frame.waitingShares.push_back("webcast-peer-generation-2");host.Update(frame);
+    wait([&]{return host.WindowState().visible;},"a second pending peer is new activity");
+    frame.waitingShares.clear();host.Update(frame);
+    wait([&]{return !host.WindowState().visible;},"last pre-share disconnect returns to background without media");
+    frame.incomingRequests={"pending-auth-1"};host.Update(frame);
+    SendMessageW(parent,WM_TIMER,1,0);check(!host.WindowState().visible,"authentication alone cannot open the media window");
+    nearcast::presentation::PresentationControlTarget a{{"A",1},0,1,1},b{{"B",1},1,1,1};
+    frame.incomingRequests.clear();frame.regions={{a,{0,0,0,1280,720},false,false}};host.Update(frame);
+    wait([&]{return host.WindowState().visible;},"first media admission has been processed");
+    HWND other=CreateWindowExW(0,L"STATIC",L"NearCast admission z-order fixture",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+        0,0,200,120,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    check(other!=nullptr,"create independent z-order fixture");
+    SetWindowPos(other,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    SetWindowPos(other,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    wait([&]{return isAbove(other,parent);},"independent fixture starts above receiver");
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    check(isAbove(other,parent),"ordinary refresh does not raise an existing source");
+    frame.waitingShares={"webcast-peer-new"};host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    wait([&]{return isAbove(parent,other);},"new WebCast waiting page raises the receiver");
+    SetWindowPos(other,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    SetWindowPos(other,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    wait([&]{return isAbove(other,parent);},"fixture returns above receiver before media admission");
+    frame.waitingShares.clear();
+    frame.regions.push_back({b,{1,640,0,640,720},false,false});host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    wait([&]{return isAbove(parent,other);},"new media admission raises the receiver above an ordinary window");
+    check(!(GetWindowLongPtrW(parent,GWL_EXSTYLE)&WS_EX_TOPMOST),"admission raise does not leave a persistent topmost window");
+    DestroyWindow(other);frame.regions.pop_back();host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(parent,WM_CLOSE,0,0);
+    check(!host.WindowState().visible&&!host.CloseRequested()&&IsWindow(video),"close hides without sealing media or receiving");
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(!host.WindowState().visible,"same cast cannot reopen a manually hidden window");
+    frame.regions.push_back({b,{1,640,0,640,720},false,false});
+    closeDuringAdmissionRefresh(host,parent,frame);
+    check(!host.WindowState().visible,"close consumes a concurrently queued admission instead of reopening on its delayed update");
+    frame.regions.back().target.session.generation++;
+    closeDuringAdmissionRefresh(host,parent,frame,false,true);
+    check(!host.WindowState().visible,"close during native ShowWindow cannot be undone by the outer show");
+    frame.regions.back().target.session.generation++;host.Update(frame);
+    wait([&]{return host.WindowState().visible;},"a newly joined cast can reopen the hidden window");
+    frame.regions.back().target.session.generation++;
+    closeDuringAdmissionRefresh(host,parent,frame,true);
+    check(host.WindowState().minimized,"native minimize consumes concurrent admission even when Refresh is reentered");
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(host.WindowState().minimized,"ordinary updates preserve operator minimization");
+    check(host.RaiseWindow()&&host.WindowState().visible&&!host.WindowState().minimized,"explicit raise restores a minimized window");
+    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);check(host.WindowState().maximized,"borderless window can maximize");
+    check(host.RaiseWindow()&&host.WindowState().maximized,"raise preserves an already maximized window");
+    SendMessageW(video,WM_KEYDOWN,VK_F11,0);check(host.WindowState().fullscreen,"fullscreen is explicit, not inferred from missing caption");
+    SendMessageW(video,WM_KEYDOWN,VK_ESCAPE,0);check(!host.WindowState().fullscreen&&host.WindowState().maximized,"fullscreen restores prior maximized state");
+    frame.regions.pop_back();host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(host.WindowState().visible,"one withdrawal preserves the other view");
+    frame.regions.clear();host.Update(frame);wait([&]{return !host.WindowState().visible;},"last withdrawal automatically returns to background");
+    check(host.RaiseWindow()&&host.WindowState().visible,"control can show an idle window to read the cast code");
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(host.WindowState().visible,"idle updates do not cancel an explicit raise");
+    SendMessageW(parent,WM_COMMAND,PresentationExitCommand,0);check(host.CloseRequested()&&IsWindow(video),"explicit exit seals UI before borrowed HWND teardown");
+    host.Stop();check(!IsWindow(video),"background host reclaims its own native windows");
+    std::cout<<"Background startup, admission wake, close/minimize, idle hide, raise and fullscreen lifecycle passed\n";
+}
+void authPromptHost(){
+    const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    PresentationControlsHost host;check(host.Start(),host.Error().c_str());
+    const HWND video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
+    const DWORD uiThread=GetWindowThreadProcessId(parent,nullptr);
+    const auto prompt=[&]{
+        HWND result=nullptr,candidate=nullptr;
+        while((candidate=FindWindowExW(nullptr,candidate,L"NearCastAirPlayPasswordToast",nullptr)))
+            if(GetWindowThreadProcessId(candidate,nullptr)==uiThread){result=candidate;break;}
+        return result;
+    };
+    const auto promptVisible=[&]{return prompt()&&IsWindowVisible(prompt());};
+    const auto promptAboveMain=[&]{
+        for(HWND above=GetWindow(parent,GW_HWNDPREV);above;above=GetWindow(above,GW_HWNDPREV))
+            if(above==prompt())return true;
+        return false;
+    };
+    ControlsFrame frame;frame.pairing={{"WebCast","TEST",""}};host.Update(frame);
+    SendMessageW(parent,WM_TIMER,1,0);
+    check(!promptVisible()&&!host.WindowState().visible,"idle WebCast code never creates a popup");
+    frame.airplayPasswords={{"AirPlay #1","1234",""}};
+    const auto popupStarted=GetTickCount64();
+    frame.incomingRequests={"candidate1:challenge1"};host.Update(frame);
+    wait(promptVisible,"hidden media window presents an independent AirPlay password prompt");
+    const HWND toast=prompt();
+    COLORREF key=0;BYTE alpha=0;DWORD alphaFlags=0;
+    check(GetLayeredWindowAttributes(toast,&key,&alpha,&alphaFlags)&&alpha==220&&alphaFlags==LWA_ALPHA,"popup uses a single uniformly translucent surface");
+    check(GetWindow(toast,GW_CHILD)==nullptr,"no child WebView backing rectangle behind the native popup");
+
+    RECT promptBounds{};GetWindowRect(toast,&promptBounds);
+    check(promptBounds.bottom-promptBounds.top==MulDiv(PairingStripHeightDip,GetDpiForWindow(parent),96),"background auth popup has exactly the main strip height, including DPI");
+    check(promptBounds.right-promptBounds.left<=MulDiv(360,GetDpiForWindow(parent),96),"background auth popup is a narrow strip");
+    const auto checkIsland=[&]{
+        MONITORINFO monitor{sizeof(monitor)};RECT popup{};
+        check(GetMonitorInfoW(MonitorFromWindow(parent,MONITOR_DEFAULTTONEAREST),&monitor)&&GetWindowRect(prompt(),&popup),"read owned island/monitor geometry");
+        const int width=popup.right-popup.left,height=popup.bottom-popup.top;
+        check(popup.top==monitor.rcWork.top&&popup.left==monitor.rcWork.left+(monitor.rcWork.right-monitor.rcWork.left-width)/2,
+            "AirPlay island is anchored to the screen work-area top center in every window state");
+        check(height==MulDiv(PairingStripHeightDip,GetDpiForWindow(parent),96),"screen island retains the top-bar height at actual DPI");
+        const auto shape=CreateRectRgn(0,0,0,0);const auto regionType=GetWindowRgn(prompt(),shape);
+        const bool notch=regionType!=ERROR&&!PtInRegion(shape,1,1)&&!PtInRegion(shape,width-2,1)&&
+            PtInRegion(shape,width/2,1)&&!PtInRegion(shape,1,height/2)&&
+            PtInRegion(shape,MulDiv(18,GetDpiForWindow(parent),96),height/2)&&
+            !PtInRegion(shape,1,height-2)&&PtInRegion(shape,width/2,height-2);
+        DeleteObject(shape);check(notch,"screen island has concave waterdrop shoulders and convex lower corners without a backing rectangle");
+    };
+    checkIsland();
+    check(!host.WindowState().visible&&GetForegroundWindow()!=toast,"auth prompt neither opens the media window nor takes keyboard focus");
+    check((GetWindowLongPtrW(toast,GWL_EXSTYLE)&(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW))==(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW),"auth prompt is non-activating and absent from taskbar");
+    wchar_t title[128]{};GetWindowTextW(toast,title,128);
+    check(std::wstring(title)==L"NearCast AirPlay password","native title exposes no password or WebCast code");
+    std::this_thread::sleep_for(std::chrono::milliseconds(4200));
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    check(promptVisible(),"background password prompt remains readable beyond the ordinary chrome timeout");
+    // Some senders retain or reconnect control transports while a password
+    // dialog is open or canceled. An unchanged pending challenge must not keep
+    // a topmost surface visible until the authentication-attempt timeout.
+    wait([&]{host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);return !promptVisible();},
+        "background password prompt expires even while the same challenge keeps refreshing");
+    const auto popupElapsed=GetTickCount64()-popupStarted;
+    std::cout<<"AirPlay popup request-to-expiry interval="<<popupElapsed<<"ms"<<std::endl;
+    check(popupElapsed>=7900&&popupElapsed<10000,"background password prompt expires at about eight seconds");
+    for(unsigned i=0;i<4;++i){host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);}
+    check(!promptVisible(),"expired pending challenge cannot reopen the background prompt on another refresh");
+    frame.incomingRequests={"candidate1:challenge2"};host.Update(frame);
+    wait(promptVisible,"fresh challenge identity reopens the prompt even when its four digits match");
+    frame.airplayPasswords.clear();frame.incomingRequests.clear();frame.pairing.resize(1);host.Update(frame);
+    wait([&]{return !promptVisible();},"challenge expiry/cancel immediately withdraws the password prompt");
+    nearcast::presentation::PresentationControlTarget a{{"auth-test",1},0,1,1};
+    frame.regions={{a,{0,0,0,1280,720},false,false}};host.Update(frame);
+    wait([&]{return host.WindowState().visible;},"actual media admission opens the main window");
+    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    const HRGN authRegion=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,authRegion);
+    RECT authClient{};GetClientRect(parent,&authClient);
+    check(!host.ControlsVisible(),"consumed authentication cannot reveal WebCast on admission");DeleteObject(authRegion);
+
+    // Start at submission, not after waiting for another thread's region:
+    // readiness/COM scheduling is allowed to consume part of the eight seconds.
+    check(host.RaiseWindow(),"foreground auth fixture raises only its owned presentation");
+    activateOwnedFixture(parent);
+    wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"owned presentation is actually foreground before testing in-window auth");
+    wait([&]{return !host.ControlsVisible();},"ordinary raise lease expires before the foreground password request");
+    const auto authStarted=GetTickCount64();
+    frame.airplayPasswords={{"AirPlay #2","5678",""}};frame.incomingRequests={"candidate2:challenge2"};host.Update(frame);
+    SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"foreground password request always shows the independent popup");
+    checkIsland();
+    check(!host.ControlsVisible(),"AirPlay request changes content without revealing the top bar");
+    std::this_thread::sleep_for(std::chrono::milliseconds(4200));
+    check(promptVisible()&&!host.ControlsVisible(),"foreground popup remains readable without revealing the top bar");
+    wait([&]{return !promptVisible();},"foreground password popup eventually hides while the challenge remains pending");
+    const auto authElapsed=GetTickCount64()-authStarted;
+    std::cout<<"AirPlay foreground popup request-to-expiry interval="<<authElapsed<<"ms"<<std::endl;
+    check(authElapsed>=7900&&authElapsed<10000,"foreground password popup expires at about eight seconds without indefinite holds");
+    struct ForegroundFixture {
+        HWND window=CreateWindowExW(0,L"STATIC",L"NearCast synthetic foreground fixture",WS_OVERLAPPEDWINDOW,
+            80,80,420,240,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        ~ForegroundFixture(){if(window)DestroyWindow(window);}
+    } other;
+    check(other.window!=nullptr,"create owned background-routing fixture");
+    ShowWindow(other.window,SW_SHOW);SetForegroundWindow(other.window);
+    wait([&]{return GetForegroundWindow()==other.window;},"owned unrelated window becomes foreground");
+    SendMessageW(parent,WM_TIMER,1,0);
+    check(!promptVisible(),"changing foreground cannot renew an expired challenge lease");
+    frame.incomingRequests={"candidate2:challenge3"};host.Update(frame);
+    wait(promptVisible,"new challenge shows a popup over a covered normal window");
+    check(host.WindowState().visible&&!host.WindowState().minimized&&GetForegroundWindow()==other.window,
+        "background auth never restores or activates the media window");
+    check(host.RaiseWindow(),"operator returns to foreground media");
+    SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"bringing the main window forward keeps the popup visible");
+    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+    check(host.WindowState().maximized&&promptVisible()&&promptAboveMain(),"maximized presentation still shows the separate AirPlay popup above the receiver");
+    checkIsland();
+    SendMessageW(video,WM_KEYDOWN,VK_F11,0);
+    check(host.WindowState().fullscreen&&promptVisible()&&promptAboveMain(),"fullscreen presentation still shows the separate AirPlay popup above the receiver");
+    checkIsland();
+    SendMessageW(video,WM_KEYDOWN,VK_ESCAPE,0);
+    SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);
+    RECT onscreen{};GetWindowRect(parent,&onscreen);
+    SetWindowPos(parent,nullptr,-32000,-32000,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    wait(promptVisible,"offscreen foreground presentation still uses an onscreen auth popup");
+    SetWindowPos(parent,nullptr,onscreen.left,onscreen.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"returning onscreen does not suppress the popup");
+    checkIsland();
+    frame.airplayPasswords.clear();frame.incomingRequests.clear();host.Update(frame);
+    SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(parent,WM_SYSCOMMAND,SC_MINIMIZE,0);
+    frame.airplayPasswords={{"AirPlay","5678",""}};frame.incomingRequests={"candidate-min:challenge-min"};host.Update(frame);
+    wait(promptVisible,"minimized media window shows the separate password prompt");
+    checkIsland();
+    check(host.WindowState().minimized,"password request cannot undo operator minimization");
+    check(host.RaiseWindow(),"explicit operator raise restores presentation");
+    SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"raising a minimized window does not withdraw its password popup");
+    SendMessageW(parent,WM_CLOSE,0,0);
+    wait(promptVisible,"hidden presentation keeps its pending auth visible in the small prompt");
+    frame.airplayPasswords={{"AirPlay invalid","BAD",""}};host.Update(frame);
+    wait([&]{return !promptVisible();},"malformed/withdrawn credentials cannot remain on the prompt");
+    frame.airplayPasswords={{"AirPlay #3","9012",""}};host.Update(frame);wait(promptVisible,"a fresh challenge replaces invalid state");
+    host.BeginShutdown();check(!promptVisible(),"shutdown synchronously removes the independent private prompt");
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);check(!promptVisible(),"late callbacks cannot reopen a shutdown prompt");
+    host.Stop();check(!IsWindow(toast),"UI teardown destroys its auth window");
+    PresentationControlsHost silent;check(silent.Start(false),silent.Error().c_str());
+    silent.Update(frame);
+    const HWND silentParent=GetParent(reinterpret_cast<HWND>(silent.VideoWindowHandle()));
+    SendMessageW(silentParent,WM_TIMER,1,0);
+    const DWORD silentThread=GetWindowThreadProcessId(silentParent,nullptr);
+    HWND candidate=nullptr;
+    while((candidate=FindWindowExW(nullptr,candidate,L"NearCastAirPlayPasswordToast",nullptr)))
+        check(GetWindowThreadProcessId(candidate,nullptr)!=silentThread,"explicit no-display host cannot create its own password popup");
+    silent.Stop();
+    SetThreadDpiAwarenessContext(previousDpi);
+    std::cout<<"AirPlay-only popup, independent foreground/maximize/fullscreen visibility, bounded lease, cancel and shutdown passed\n";
+}
+void embeddedHost(bool windowClose){
+    using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
+    PresentationControlsHost host;const bool started=host.Start(false);check(started,host.Error().c_str());
+    const auto window=host.VideoWindowHandle();check(IsWindow(reinterpret_cast<HWND>(window)),"product host exposes real borrowed video HWND");
+    nearcast::presentation::PresentationControlTarget a{{"host-A",1},0,1,1},b{{"host-B",1},1,1,1};
+    ControlsFrame input{1280,720,{{a,{0,0,0,640,720},true,true},{b,{1,640,0,640,720},false,false}}};
+    input.pairing={{"WebCast","AB12",""}};
+    ControlsFrame waiting;waiting.pairing=input.pairing;host.Update(waiting);
+    const HWND parent=GetParent(reinterpret_cast<HWND>(window));
+    // Native hit regions use physical client coordinates. Match the product's
+    // DPI context and derive probes from the canonical projection, rather than
+    // assuming a 1280x720 client and 96-DPI toolbar margins.
+    RECT client{};check(GetClientRect(parent,&client),"real controls client extent");
+    const auto dpi=GetDpiForWindow(parent);
+    PresentationControls projection;projection.Update(input,client.right,client.bottom,dpi,0);
+    const auto rows=projection.Rows(0);check(rows.size()==2,"two projected native controls");
+    const auto center=[](const ControlRect& r){return POINT{static_cast<LONG>(r.x+r.width/2),static_cast<LONG>(r.y+r.height/2)};};
+    const auto aHit=center(rows[0].toolbar),bHit=center(rows[1].toolbar);
+    const auto aTouch=center(rows[0].area),bTouch=center(rows[1].area);
+    const auto bannerHit=center(PairingBannerRect(input.pairing.size(),client.right,client.bottom,dpi));
+    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    check(overlay!=nullptr,"one shared native controls surface exists");
+    const HWND chrome=GetWindow(overlay,GW_CHILD);
+    check(chrome&&(GetWindowLongPtrW(chrome,GWL_STYLE)&WS_VISIBLE),"production host must explicitly make its WebView controller visible");
+    const auto hasPoint=[&](int x,int y){HRGN r=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,r);const bool inside=PtInRegion(r,x,y);DeleteObject(r);return inside;};
+    waiting.waitingShares={"native-peer-1"};host.Update(waiting);
+    const auto guideHit=center(WebCastWaitingRect(false,waiting.pairing.size(),client.right,client.bottom,dpi));
+    wait([&]{return hasPoint(guideHit.x,guideHit.y);},"waiting artwork participates in the actual native WebView clip region");
+    waiting.waitingShares.clear();host.Update(waiting);
+    wait([&]{return !hasPoint(guideHit.x,guideHit.y);},"disconnect removes artwork from native clipping");
+    wait([&]{return !host.ControlsVisible();},"pre-share information fades while retaining the shared transparent drag input");
+    host.Update(input);
+    SendMessageW(parent,WM_TIMER,1,0); // Apply the queued frame before the synthetic click.
+    check(!host.ControlsVisible(),"source admission cannot implicitly reveal WebCast information");
+    wait([&]{return !hasPoint(bannerHit.x,bannerHit.y);},"faded title removes the WebView backing completely");
+    const HWND dragSurface=FindWindowExW(parent,nullptr,L"NearCastPresentationDragSurface",nullptr);
+    check(dragSurface&&(GetWindowLongPtrW(dragSurface,GWL_STYLE)&WS_VISIBLE),"separate native input owns faded title gestures under a hidden fixture");
+    check(!hasPoint(bHit.x,bHit.y),"hidden controls are not native hit targets");
+    const POINT topHit{client.right-static_cast<LONG>(28*dpi/96),static_cast<LONG>(28*dpi/96)};
+    check(!hasPoint(topHit.x,topHit.y),"faded window toolbar is not a native hit target");
+    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(bTouch.x,bTouch.y));
+    wait([&]{return hasPoint(bHit.x,bHit.y);},"native video single click reveals B toolbar");
+    check(hasPoint(topHit.x,topHit.y),"same native reveal enables transparent window controls");
+    check(hasPoint(bannerHit.x,bannerHit.y),"same native reveal enables the code strip in the title row");
+    check(!hasPoint(aHit.x,aHit.y)&&host.TakeCommands().empty(),"first native reveal never activates a control or another view");
+    wait([&]{SendMessageW(reinterpret_cast<HWND>(window),WM_MOUSEMOVE,0,MAKELPARAM(bTouch.x,bTouch.y));return !hasPoint(bHit.x,bHit.y);},"repeated same-position mouse notifications cannot prevent idle fade");
+    wait([&]{return !host.ControlsVisible();},"window toolbar independently hides after its own fade");
+    wait([&]{return !hasPoint(bannerHit.x,bannerHit.y);},"idle title has no lingering WebView backing");
+    check(GetWindowLongPtrW(dragSurface,GWL_STYLE)&WS_VISIBLE,"idle title retains only its native caption input surface");
+    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(aTouch.x,aTouch.y));
+    wait([&]{return hasPoint(aHit.x,aHit.y);},"reveal A before individual withdrawal");
+    ControlsFrame remaining{1280,720,{{b,{0,0,0,1280,720},false,false}}};remaining.pairing=input.pairing;host.Update(remaining);
+    wait([&]{return !hasPoint(aHit.x,aHit.y);},"withdrawn view loses native hit region while peer survives");
+    RuntimeConfig bootstrap;std::filesystem::path root(NEARCAST_UNIFIED_GST_ROOT);
+    bootstrap.runtimeBinDirectory=(root/"bin").u8string();bootstrap.pluginPath=(root/"lib/gstreamer-1.0").u8string();bootstrap.pluginSystemPath=bootstrap.pluginPath;
+    bootstrap.pluginScanner=(root/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();
+    bootstrap.registryPath=(std::filesystem::temp_directory_path()/("nearcast-ui-gst-"+std::to_string(GetCurrentProcessId())+".bin")).u8string();
+    check(ConfigureGStreamerRuntime(bootstrap),"real GStreamer bootstrap");
+    PresentationClockDomainWinGst clock;check(clock.Start(),"host clock");
+    VideoPresentationPipeline video;VideoPipelineConfig config;config.windowHandle=window;
+    check(video.Start(clock,config),"native product sink starts on UI-owned child");
+    check(video.Snapshot().videoWindowHandle==window,"product pipeline records actual borrowed HWND");
+    wait([&]{return FindWindowExW(reinterpret_cast<HWND>(window),nullptr,nullptr,nullptr)!=nullptr;},"real D3D11 internal window is parented to product host");
+    const auto rebuilt=video.Rebuild().get();check(rebuilt.rebuilt&&video.Snapshot().videoWindowHandle==window,"shared rebuild preserves host binding");
+    SendMessageW(reinterpret_cast<HWND>(window),WM_KEYDOWN,VK_F11,0);
+    check((GetWindowLongPtrW(parent,GWL_STYLE)&WS_CAPTION)==0,"host supports fullscreen without recreating media window");
+    SendMessageW(reinterpret_cast<HWND>(window),WM_KEYDOWN,VK_ESCAPE,0);
+    check((GetWindowLongPtrW(parent,GWL_STYLE)&WS_CAPTION)==0&&!host.WindowState().fullscreen,"host restores borderless normal mode");
+    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(bTouch.x,bTouch.y));
+    wait([&]{return hasPoint(bHit.x,bHit.y);},"reveal live peer before shutdown");
+    if(windowClose){
+        SendMessageW(parent,WM_CLOSE,0,0);
+        check(!host.CloseRequested(),"window close leaves receiving and media ownership alive");
+        SendMessageW(parent,WM_COMMAND,PresentationExitCommand,0);
+        check(host.CloseRequested(),"explicit native exit requests coordinated media teardown");
+    }else{
+        host.BeginShutdown();
+        check(!host.CloseRequested(),"planned shutdown does not invent an operator close");
+    }
+    check(!hasPoint(bHit.x,bHit.y),"shutdown must remove native controls before blocking media teardown");
+    check(!hasPoint(bannerHit.x,bannerHit.y),"shutdown clears the code banner native region before teardown");
+    check(!IsWindowVisible(dragSurface),"shutdown removes native caption input before media teardown");
+    host.BeginShutdown();host.BeginShutdown();host.Acknowledge("late-stale-request",true);
+    host.Update(input);
+    SendMessageW(reinterpret_cast<HWND>(window),WM_LBUTTONDOWN,0,MAKELPARAM(bTouch.x,bTouch.y));
+    check(!hasPoint(bHit.x,bHit.y)&&host.TakeCommands().empty(),"late update and reveal cannot resurrect shutdown controls");
+    check(!hasPoint(bannerHit.x,bannerHit.y),"late private-code update cannot resurrect sealed banner");
+    check(!(GetWindowLongPtrW(chrome,GWL_STYLE)&WS_VISIBLE),"shutdown hides the real WebView controller before owner teardown");
+    check(IsWindow(reinterpret_cast<HWND>(window)),"shutdown seal preserves borrowed HWND until native graph stops");
+    video.Stop();clock.Stop();check(IsWindow(reinterpret_cast<HWND>(window)),"host outlives stopped native graph");host.Stop();
+    check(!IsWindow(reinterpret_cast<HWND>(window)),"UI shutdown reclaims borrowed window after graph stops");
+}
+void compactControlsHost(){
+    PresentationControlsHost host;check(host.Start(false),"compact native controls fixture starts");
+    const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
+    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    check(overlay!=nullptr,"compact fixture has the real native WebView surface");
+    RECT client{};GetClientRect(parent,&client);const auto dpi=GetDpiForWindow(parent);
+    nearcast::presentation::PresentationControlTarget a{{"compact-main",1},0,1,1},b{{"compact-upper",1},1,2,1},c{{"compact-lower",1},2,3,1};
+    for(const bool left:{false,true}){
+        ControlsFrame frame;const double rail=204.8,main=1075.2;
+        frame.regions={{a,{0,left?rail:0,0,main,720},false,false},
+                       {b,{1,left?0:main,180,rail,115.2},false,false},
+                       {c,{2,left?0:main,311.2,rail,115.2},false,false}};
+        host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+        PresentationControls model;model.Update(frame,client.right,client.bottom,dpi,0);const auto rows=model.Rows(0);
+        for(std::size_t i=1;i<rows.size();++i){const auto& area=rows[i].area;
+            SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(static_cast<int>(area.x+area.width/2),static_cast<int>(area.y+area.height/2)));
+        }
+        const auto matches=[&]{
+            HRGN actual=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,actual);bool equal=true;
+            for(std::size_t i=1;i<rows.size();++i){const auto& r=rows[i].toolbar;
+                const int x=static_cast<int>(std::floor(r.x)),y=static_cast<int>(std::floor(r.y)),right=static_cast<int>(std::ceil(r.x+r.width)),bottom=static_cast<int>(std::ceil(r.y+r.height));
+                // The browser's 20px panel radius must be projected at the
+                // toolbar's own scale, not the monitor's unbounded DPI scale.
+                const auto diameter=static_cast<int>(2*20*std::min(r.width,r.height)/56);
+                HRGN expected=CreateRoundRectRgn(x,y,right,bottom,diameter,diameter),box=CreateRectRgn(x,y,right,bottom),part=CreateRectRgn(0,0,0,0);
+                CombineRgn(part,actual,box,RGN_AND);equal=equal&&EqualRgn(expected,part);
+                DeleteObject(part);DeleteObject(box);DeleteObject(expected);
+            }
+            const int gapX=static_cast<int>(rows[1].area.x+rows[1].area.width/2);
+            const int gapY=static_cast<int>((rows[1].area.y+rows[1].area.height+rows[2].area.y)/2);
+            equal=equal&&!PtInRegion(actual,gapX,gapY);DeleteObject(actual);return equal;
+        };
+        wait(matches,"compact left/right native clips match scaled WebView panels and leave the card gap inert");
+        check(host.TakeCommands().empty(),"revealing compact controls and crossing their gap cannot issue a media action");
+    }
+    host.Stop();
+}
+void meetingHost(){
+    PresentationControlsHost host;check(host.Start(false),"isolated meeting UI starts");
+    const HWND video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
+    const HWND surface=FindWindowExW(parent,nullptr,L"NearCastPresentationGestureSurface",nullptr);
+    check(surface!=nullptr,"independent native source input surface exists");
+    nearcast::presentation::PresentationControlTarget a{{"meeting-a",1},0,8,3},b{{"meeting-b",1},1,9,3};
+    ControlsFrame frame{1280,720,{{a,{0,0,0,640,720},false,false},{b,{1,640,0,640,720},false,false}}};
+    frame.supportsMeeting=true;frame.meetingRevision=7;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    RECT client{};GetClientRect(parent,&client);const auto point=MAKELPARAM(client.right/4,client.bottom/2);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);check(host.TakeCommands().empty(),"first native click only reveals controls");
+    SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);auto commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].target==a&&commands[0].action==nearcast::presentation::PresentationControlAction::SetPrimary&&commands[0].expectedMeetingRevision==7,"native double click queues one exact focus with meeting revision");
+    frame.primary=a.session;frame.meetingRevision=8;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::SetFocusView,"default double main queues Focus instead of window fullscreen");
+    frame.settingsRevision="9007199254740994";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    const auto leftEdge=MAKELPARAM(12*GetDpiForWindow(parent)/96,client.bottom/3);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,leftEdge);SendMessageW(surface,WM_LBUTTONDBLCLK,0,leftEdge);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].settingField=="presentationSidebar"&&commands[0].settingValue=="\"left\""&&commands[0].expectedSettingsRevision=="9007199254740994","double left edge sets left rail through the settings service instead of exiting primary");
+    frame.meeting.sidebar=nearcast::presentation::MeetingSidebar::Left;frame.settingsRevision="9007199254740995";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,leftEdge);SendMessageW(surface,WM_LBUTTONDBLCLK,0,leftEdge);
+    check(host.TakeCommands().empty(),"repeated current-side edge gesture is idempotent and cannot end primary");
+    const auto rightEdge=MAKELPARAM(client.right-12*GetDpiForWindow(parent)/96,client.bottom/3);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,rightEdge);
+    frame.settingsRevision="9007199254740996";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDBLCLK,0,rightEdge);
+    check(host.TakeCommands().empty(),"settings change between edge taps cancels the stale gesture");
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);check(host.TakeCommands().empty(),"source body tap breaks the previous edge candidate");
+    SendMessageW(surface,WM_LBUTTONDOWN,0,rightEdge);SendMessageW(surface,WM_LBUTTONDBLCLK,0,rightEdge);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].settingField=="presentationSidebar"&&commands[0].settingValue=="\"right\"","double right edge sets right rail without changing focus");
+    auto letterboxed=frame;letterboxed.canvasWidth=640;letterboxed.meeting.sidebar=nearcast::presentation::MeetingSidebar::Right;
+    letterboxed.regions[0].geometry.width=320;letterboxed.regions[1].geometry.x=320;letterboxed.regions[1].geometry.width=320;
+    host.Update(letterboxed);SendMessageW(parent,WM_TIMER,1,0);
+    HRGN sourceRegion=CreateRectRgn(0,0,0,0);GetWindowRgn(surface,sourceRegion);
+    check(PtInRegion(sourceRegion,GET_X_LPARAM(leftEdge),GET_Y_LPARAM(leftEdge))&&!PtInRegion(sourceRegion,1,1),"real native input region includes outer letterbox edge and excludes caption");DeleteObject(sourceRegion);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,leftEdge);SendMessageW(surface,WM_LBUTTONDBLCLK,0,leftEdge);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].settingValue=="\"left\"","outer letterbox double tap sets side even beyond the projected source canvas");
+    frame.primary.reset();frame.meetingRevision=9;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);
+    frame.regions[0].geometry.width=480;frame.regions[1].geometry.x=480;frame.regions[1].geometry.width=800;
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty(),"changed projected rectangle cancels the old first click even when target and role revision match");
+    frame.meeting.enabled=false;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty(),"disabled meeting cannot intercept a role action");
+    frame.meeting.enabled=true;frame.meeting.sidebar=nearcast::presentation::MeetingSidebar::Right;frame.primary=a.session;
+    frame.meetingView=nearcast::presentation::MeetingView::Sidebar;frame.meetingRevision=10;
+    frame.regions[0].geometry={0,0,0,1075.2,720};frame.regions[1].geometry={1,1075.2,302.4,204.8,115.2};
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    check(!FindWindowExW(parent,nullptr,L"NearCastPresentationDividerSurface",nullptr),"no divider drag capture surface remains");
+    const auto boundary=MAKELPARAM(static_cast<int>(client.right*.84),client.bottom/2);
+    SendMessageW(surface,WM_LBUTTONDOWN,MK_LBUTTON,boundary);
+    SendMessageW(surface,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(client.right-2,client.bottom/2));
+    SendMessageW(surface,WM_LBUTTONUP,0,MAKELPARAM(client.right-2,client.bottom/2));
+    check(host.TakeCommands().empty(),"dragging former divider cannot change view");
+    frame.meeting.focusOnDoubleClick=false;frame.meeting.gridOnDoubleClick=true;frame.settingsRevision="9007199254740995";
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::EndPrimary,"off: native primary double-click requests Split");
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);
+    frame.meeting.focusOnDoubleClick=true;frame.meeting.gridOnDoubleClick=false;frame.settingsRevision="9007199254740996";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty(),"settings update between taps cancels stale gesture");
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::SetFocusView,"on: native primary double-click requests Focus");
+    frame.meetingView=nearcast::presentation::MeetingView::Focus;frame.meetingRevision=11;
+    frame.regions[0].geometry={0,0,0,1280,720};frame.regions[1].geometry.visible=false;
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::SetPrimary,"double primary in Focus restores sidebar before split");
+    frame.meeting.gridOnDoubleClick=true;frame.settingsRevision="9007199254740997";host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::EndPrimary,"both enabled: Focus primary requests Split");
+    frame.meetingView=nearcast::presentation::MeetingView::Sidebar;frame.meeting.focusOnDoubleClick=false;frame.meeting.gridOnDoubleClick=false;frame.settingsRevision="9007199254740998";
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);
+    check(host.TakeCommands().empty(),"both disabled: native double-click reveals controls without a view mutation");
+    frame.meetingView=nearcast::presentation::MeetingView::Focus;frame.regions[0].geometry={0,0,0,1280,720};frame.regions[1].geometry.visible=false;
+    frame.regions[0].admissionSequence=1;frame.regions[1].admissionSequence=2;
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    frame.regions.push_back({{{"notice-hid",1},2,10,3},{2,0,0,1280,720,false},false,false,false,"hid",3});
+    host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    const auto noticeBounds=PresentationViewToastRect(client.right,client.bottom,GetDpiForWindow(parent),true);
+    wait([&]{HRGN region=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,region);const bool hit=PtInRegion(region,static_cast<int>(noticeBounds.x+4),static_cast<int>(noticeBounds.y+4));DeleteObject(region);return hit;},"hidden native admission expands the real WebView clip to the notice bounds");
+    check(host.TakeCommands().empty(),"admission notification never changes primary, audio, admission or settings");
+    host.BeginShutdown();SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty()&&!IsWindowVisible(surface),"late native gesture cannot resurrect sealed UI");host.Stop();
+}
+}
+int main(int argc,char** argv){try{
+    const std::string mode=argc>1?argv[1]:"";
+    if(mode=="--auth-only"){authPromptHost();return 0;}
+    if(mode=="--frame-only"){backgroundHost();return 0;}
+    if(mode=="--drag-only"){captionDragHost();return 0;}
+    if(mode=="--meeting-only"){meetingHost();return 0;}
+    if(mode=="--compact-only"){compactControlsHost();return 0;}
+    if(mode!="--host-only")pageBehavior();
+    if(mode!="--page-only"){backgroundHost();authPromptHost();embeddedHost(true);embeddedHost(false);meetingHost();compactControlsHost();}
+    return 0;
+}catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

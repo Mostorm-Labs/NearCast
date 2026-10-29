@@ -14,11 +14,12 @@
       {
         "label": "main",
         "title": "NearCast ControlPlane WS Debugger",
-        "width": 1260,
-        "height": 820,
-        "minWidth": 1040,
-        "minHeight": 680,
-        "decorations": false,
+        "width": 1380,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 600,
+        "decorations": true,
+        "visible": false,
         "shadow": true,
         "backgroundColor": "#ffffff"
       }

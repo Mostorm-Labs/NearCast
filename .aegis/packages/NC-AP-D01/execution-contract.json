@@ -1,0 +1,72 @@
+{
+  "task_id": "NC-AP-D01",
+  "implementation": {
+    "required_changes": [
+      "Add narrow native thread-safe targeted transport shutdown seam, never a global stop.",
+      "Service disconnect by opaque media id/generation; immediate close latch prevents reuse races.",
+      "Provider exact-retirement mapping, ingress fence and owner-side retention routing.",
+      "Tests and documentation."
+    ],
+    "allowed_files": [
+      "CMakeLists.txt",
+      "third_party/uxplay/lib/httpd.h",
+      "third_party/uxplay/lib/httpd.c",
+      "third_party/uxplay/lib/raop.h",
+      "third_party/uxplay/lib/raop.c",
+      "src/airplay/AirPlayProtocolService.*",
+      "src/airplay/AirPlayReceiverProvider.*",
+      "tools/airplay_protocol_probe.cpp",
+      "tests/airplay_protocol_service_test.cpp",
+      "tests/airplay_unified_receiver_test.cpp",
+      "tests/airplay_protocol_probe_flow_test.cpp",
+      "docs/implementation/AIRPLAY_PROTOCOL_SERVICE.md",
+      ".aegis/packages/NC-AP-D01/*",
+      "artifacts/airplay-receiver-disconnect-20261019/*"
+    ],
+    "preserved_snapshot": "cf30ce79297e400dae0c883d5f4fca8ab00c218c",
+    "forbidden_changes": [
+      "Authentication/wire formats/media timestamps/playback parameters",
+      "Global service stop or disconnecting other peers",
+      "FIFO/layout/default/capacity policy redesign",
+      "Axent/cpp-runtime edits",
+      "Remote pushes, user branch commit, automatic hardware next round"
+    ]
+  },
+  "tests": {
+    "required": [
+      "D1",
+      "D2",
+      "D3"
+    ]
+  },
+  "hosted_verification": {
+    "required": [],
+    "optional": []
+  },
+  "evidence": {
+    "blocking": [
+      "Exact local top/native snapshots, RED/GREEN and full recursive validation"
+    ],
+    "corroborative": [
+      "Later Apple UI/physical-device confirmation"
+    ]
+  },
+  "terminal_success": {
+    "all_of": [
+      "D1-D3 complete and preserved evidence; no physical acceptance implied"
+    ]
+  },
+  "terminal_blockers": {
+    "explicit_classes": [
+      "AUTHORITY_CONFLICT",
+      "ENVIRONMENT_BLOCKER",
+      "FROZEN_VERIFICATION_FAILURE",
+      "NEW_HIGH_IMPACT_FAILURE_MODE"
+    ]
+  },
+  "return_policy": {
+    "continue_until_terminal_state": true,
+    "return_surface": "LOCAL_ENGINEERING_NOT_GATE",
+    "no_commit_or_push_required": true
+  }
+}

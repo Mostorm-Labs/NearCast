@@ -1,0 +1,17 @@
+{
+ "task_id":"NC-AP-M01",
+ "implementation":{
+  "required_changes":["Reusable injected-runtime HID receiver owner using public Axent contracts, inventory and existing provider.","Exact per-request HID retention seam and one mixed owner-side dispatcher.","Opt-in --with-hid in existing Unified entry, no duplicate graph; existing production HID settings retained.","Integration and executable tests, documentation and bounded visible launcher."],
+  "allowed_files":["CMakeLists.txt","src/sources/UnifiedHidReceiverHost.*","src/sources/HidReceiverProvider.*","src/airplay/MixedPresentationRetention.*","tools/airplay_protocol_probe.cpp","tests/mixed_unified_receiver_integration_test.cpp","tests/airplay_protocol_probe_flow_test.cpp","docs/implementation/AIRPLAY_PROTOCOL_SERVICE.md","docs/architecture/PRESENTATION_LAYOUT_MODES.md",".aegis/packages/NC-AP-M01/*","artifacts/airplay-hid-unified-20261019/*"],
+  "preserved_snapshot":"cbc0a2b975d31cb3a6fcefcd6d45e451d995efda",
+  "forbidden_changes":["Deferred password/teardown optimization","Native UxPlay or Axent/cpp-runtime mutations","Media timing, codec/format policy, playback thresholds, existing audio focus or FIFO redesign","Product default promotion, legacy privacy bypass or pretending normal App/ControlPlane wiring is complete","User branch commits, remote pushes, SDK replacement or automatic later test rounds"]
+ },
+ "tests":{"required":["M1","M2","M3","M4"]},
+ "hosted_verification":{"required":[],"optional":[]},
+ "evidence":{"blocking":["Exact local package/result snapshots; RED/GREEN; complete working and clean recursive validation; launch readiness"],"corroborative":["Physical mixed-device picture/audio, hotplug and capacity qualification"]},
+ "terminal_success":{"all_of":["M1-M4 engineering completion with preserved evidence and explicit physical acceptance limits"]},
+ "terminal_blockers":{"explicit_classes":["AUTHORITY_CONFLICT","MISSING_REQUIRED_INPUT","ENVIRONMENT_BLOCKER","FROZEN_VERIFICATION_FAILURE","NEW_HIGH_IMPACT_FAILURE_MODE"]},
+ "return_policy":{"continue_until_terminal_state":true,"return_surface":"LOCAL_ENGINEERING_NOT_GATE","no_commit_or_push_required":true},
+ "ImplementationDesignPreflight":{"required":true,"unresolved_semantic_decisions":[],"authority_conflict":false,"verification_conflict":false,"package_scope_conflict":false},
+ "oracle_precondition":{"red_required":true,"expected_failure":"Actual old Unified executable cannot start the requested HID provider when given --with-hid.","observation_seam":"Real child-process startup and actual host snapshot"}
+}

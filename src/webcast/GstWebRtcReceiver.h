@@ -1,0 +1,40 @@
+#pragma once
+#include "media/EncodedMedia.h"
+#include "webcast/WebCastSignaling.h"
+#include <memory>
+namespace nearcast::webcast {
+struct WebCastMediaFrame {
+    nearcast::media::EncodedMediaDescriptor descriptor;
+    nearcast::media::EncodedMediaChunk chunk;
+    std::uint64_t copiedHostNs = 0;
+};
+enum class RtcEventKind { Signal, ChannelOpened, ChannelClosed, Data, Media, TrackClosed, Fault };
+struct RtcEvent {
+    RtcEventKind kind;
+    std::string type;
+    Json payload;
+    WebCastMediaFrame frame;
+};
+struct RtcSnapshot {
+    std::uint64_t videoBuffers = 0, audioBuffers = 0, dropped = 0, rejected = 0;
+    std::size_t queuedBytes = 0;
+    bool channelOpen = false, negotiating = false;
+};
+// One protocol helper per peer; no product sink and no runtime calls from its
+// callbacks. Owner polls asynchronous SDP/control results and recovered media.
+class GstWebRtcReceiver {
+public:
+    GstWebRtcReceiver();
+    ~GstWebRtcReceiver();
+    bool Start(const std::string& stunServer = "stun://stun.l.nearhub.us:3478");
+    bool ReceiveSignal(const std::string& type, const Json& payload);
+    bool SendData(const std::string&);
+    std::vector<RtcEvent> Poll();
+    void Seal();
+    void Stop();
+    RtcSnapshot Snapshot() const;
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+};
+}

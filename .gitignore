@@ -67,6 +67,10 @@ ipch/
 
 # Test and package artifacts
 *.zip
+!/resources/protocol/axtp-75d935beac27.zip
+/build-inputs/
+/.vite/
+/third_party/prebuilt/airplay/
 *.7z
 *.tar
 *.tar.gz
@@ -83,3 +87,9 @@ Desktop.ini
 
 # Superpowers visual companion state
 .superpowers/
+
+!/resources/protocol/axtp-5e17623a688d.zip
+
+!resources/protocol/axtp-41ae276fde82.zip
+
+!resources/protocol/axtp-20bdd3c35ce7.zip

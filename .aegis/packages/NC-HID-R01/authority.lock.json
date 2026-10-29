@@ -1,0 +1,11 @@
+{
+  "task_id":"NC-HID-R01","state":"Current",
+  "source":{"provider":"human-chat","id":"20261019-nt10-sender-readmission","revision":"2026-10-19","trusted":true},
+  "statements":[
+    "After HID is stopped or FIFO-replaced, unplugging and replugging NT10 must permit new presentation while NA20 remains online.",
+    "Preserve old-stream anti-resurrection fencing, exact generation/binding validation and other sources' shared output.",
+    "This supersedes only NC-AP-M01 M2's receiver-offline-only readmission restriction; shared capacity/layout/audio and protocol behavior are unchanged.",
+    "NearCast may retain bounded lifecycle observation of a parked HID media lease; parked frames are not decoded or submitted and do not occupy a presentation slot. Release the lease on receiver removal or host stop."
+  ],
+  "trusted_repository_sections":["docs/architecture/LAYER_BOUNDARIES.md"]
+}

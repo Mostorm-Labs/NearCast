@@ -7,6 +7,9 @@
 #include "audio/IAudioPlayer.h"
 #include "audio/WasapiPcmRelay.h"
 #include "control/ControlPlane.h"
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+#include "casting/UnifiedAppConfiguration.h"
+#endif
 #include "media/gstreamer/GStreamerRuntime.h"
 #include "runtime/BonjourInstallRetry.h"
 #include "runtime/WindowsRuntimePrerequisites.h"
@@ -29,6 +32,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -439,16 +443,19 @@ void ConfigureProductRuntimeEnvironment()
     const std::wstring packageDnssdBin = JoinPath(packageRuntimeRoot, L"dnssd\\Bin");
     const std::wstring packageDnssdDll = JoinPath(packageDnssdBin, L"dnssd.dll");
     const std::wstring packageWebView2Bin = JoinPath(packageRuntimeRoot, L"webview2");
+    const bool packagedRuntime = PathExists(packageRuntimeRoot, true);
 
     std::vector<std::wstring> runtimePaths;
     AddUniqueExistingPath(runtimePaths, JoinPath(packageGStreamerRoot, L"bin"));
     AddUniqueExistingPath(runtimePaths, packageDnssdBin);
     AddUniqueExistingPath(runtimePaths, packageVcpkgBin);
     AddUniqueExistingPath(runtimePaths, packageWebView2Bin);
-    AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
-    AddUniqueExistingPath(runtimePaths, NEARCAST_HID_GSTREAMER_BIN_DIR);
-    AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_DNSSD_BIN_DIR);
-    AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_VCPKG_BIN_DIR);
+    if (!packagedRuntime) {
+        AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
+        AddUniqueExistingPath(runtimePaths, NEARCAST_HID_GSTREAMER_BIN_DIR);
+        AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_DNSSD_BIN_DIR);
+        AddUniqueExistingPath(runtimePaths, NEARCAST_AIRPLAY_VCPKG_BIN_DIR);
+    }
 
     for (const auto& path : runtimePaths) {
         const DLL_DIRECTORY_COOKIE cookie = AddDllDirectory(path.c_str());
@@ -464,14 +471,14 @@ void ConfigureProductRuntimeEnvironment()
     if (PathExists(packageGStreamerRoot, true)) {
         gstreamerRoots.push_back(packageGStreamerRoot);
     }
-    if (IsNonEmptyPath(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR) &&
+    if (!packagedRuntime && IsNonEmptyPath(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR) &&
         PathExists(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR, true)) {
         const std::wstring compiledGStreamerRoot = ParentDirectory(NEARCAST_AIRPLAY_GSTREAMER_BIN_DIR);
         if (!compiledGStreamerRoot.empty()) {
             gstreamerRoots.push_back(compiledGStreamerRoot);
         }
     }
-    if (IsNonEmptyPath(NEARCAST_HID_GSTREAMER_BIN_DIR) &&
+    if (!packagedRuntime && IsNonEmptyPath(NEARCAST_HID_GSTREAMER_BIN_DIR) &&
         PathExists(NEARCAST_HID_GSTREAMER_BIN_DIR, true)) {
         const std::wstring hidGStreamerRoot = ParentDirectory(NEARCAST_HID_GSTREAMER_BIN_DIR);
         if (!hidGStreamerRoot.empty()) {
@@ -482,7 +489,7 @@ void ConfigureProductRuntimeEnvironment()
 
     if (PathExists(packageDnssdDll, false)) {
         SetEnvironmentVariableLogged(L"NEARCAST_DNSSD_DLL", packageDnssdDll);
-    } else if (IsNonEmptyPath(NEARCAST_AIRPLAY_DNSSD_DLL) &&
+    } else if (!packagedRuntime && IsNonEmptyPath(NEARCAST_AIRPLAY_DNSSD_DLL) &&
                PathExists(NEARCAST_AIRPLAY_DNSSD_DLL, false)) {
         if (SetEnvironmentVariableW(L"NEARCAST_DNSSD_DLL", NEARCAST_AIRPLAY_DNSSD_DLL)) {
             Log::Write(L"AirPlay DNSSD runtime pinned: %s", NEARCAST_AIRPLAY_DNSSD_DLL);
@@ -1071,6 +1078,16 @@ bool EnsureBonjourServiceAvailable()
                installResult.attempts,
                installResult.lastExitCode);
     return false;
+}
+#endif
+
+#if !defined(NEARCAST_ENABLE_AIRPLAY_UXPLAY) && !defined(NEARCAST_ENABLE_HID_GSTREAMER)
+HRESULT InitializeProductPrerequisites(const AppOptions& options)
+{
+    (void)options;
+    Log::Checkpoint(L"Initialize Product Prerequisites");
+    Log::Write(L"Initialize Product Prerequisites completed; no optional runtime prerequisites enabled.");
+    return S_OK;
 }
 #endif
 
@@ -1686,6 +1703,66 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         Log::Write(L"App::Initialize skipped because app is already initialized.");
         return S_OK;
     }
+    const bool identityReady =
+        options.installationIdentityState == nearcast::identity::InstallationIdentityState::Ready;
+    const bool identityFieldsValid =
+        !options.installationIdentity.persistentInstallationId.empty() &&
+        !options.installationIdentity.endpointKey.empty() &&
+        !options.installationIdentity.sourceEndpointId.empty();
+    if (!nearcast::identity::AllowsNormalStartup(options.installationIdentityState) ||
+        (identityReady && !identityFieldsValid)) {
+        Log::Write(L"NearCast installation identity is not ready; refusing normal startup.");
+        return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+    }
+    if (!identityReady) {
+        Log::Write(L"NearCast installation identity is unprovisioned; using legacy endpoint behavior.");
+    }
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+    try {
+        if(nearcast::casting::SelectUnifiedProfile(options)) {
+            // Unified shares the product's owned DLL paths, without running
+            // legacy source admission/installer policy for disabled protocols.
+            if(!EnsureVcRuntimeForGStreamer(options))return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
+            ConfigureProductRuntimeEnvironment();
+            auto unified=nearcast::casting::MakeUnifiedAppOptions(options,showCommand);
+            const auto runtimeRoot=JoinPath(ModuleDirectory(),L"runtime");
+            if(PathExists(runtimeRoot,true))
+                unified.gstreamerRoot=WideToUtf8(JoinPath(runtimeRoot,L"gstreamer"));
+            unifiedHost_=std::make_unique<nearcast::casting::UnifiedCastHost>();
+            std::string error;
+            if(!unifiedHost_->Start(std::move(unified),error)) {
+                Log::Write(L"Unified App startup failed: %hs",error.c_str());unifiedHost_.reset();return E_FAIL;
+            }
+            // Private startup handshake for the co-versioned Launcher only.
+            // No pairing secrets, source identities or media data are exported.
+            wchar_t reportPath[32768]{};
+            const auto reportLength=GetEnvironmentVariableW(L"NEARCAST_STARTUP_RESULT_PATH",reportPath,32768);
+            if(reportLength>0 && reportLength<32768) {
+                const auto snapshot=unifiedHost_->Control()->Call("cast.getStatus",{{"controlVersion",1},
+                    {"include",nlohmann::json::array({"unifiedControl","presentationSettings"})}});
+                if(snapshot.status.ok()) {
+                    const nlohmann::json report={{"schemaVersion",1},{"status","controlReady"},
+                        {"runtimeInstanceId",unifiedHost_->Control()->RuntimeInstanceId()},
+                        {"controlPort",unifiedHost_->ControlPort()},{"controlBindAddress",WideToUtf8(options.controlBindAddress)},{"airplayName",WideToUtf8(options.airplay.name)},
+                        {"configured",snapshot.body.at("presentationSettings").at("configured")},
+                        {"applied",snapshot.body.at("presentationSettings").at("applied")}};
+                    const auto payload=report.dump();const auto temporary=std::wstring(reportPath)+L".writing";
+                    const HANDLE file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+                    if(file!=INVALID_HANDLE_VALUE) {
+                        DWORD written=0;const bool saved=WriteFile(file,payload.data(),static_cast<DWORD>(payload.size()),&written,nullptr)
+                            && written==payload.size() && FlushFileBuffers(file);
+                        CloseHandle(file);
+                        if(!saved || !MoveFileW(temporary.c_str(),reportPath))DeleteFileW(temporary.c_str());
+                    }
+                }
+            }
+            initialized_=true;return S_OK;
+        }
+        if(options.presentationStartupOverrides!="{}")return E_INVALIDARG;
+    } catch(const std::exception& error) {Log::Write(L"Invalid Unified App configuration: %hs",error.what());return E_INVALIDARG;}
+#else
+    if(options.presentationProfile=="unified")return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+#endif
     const HRESULT prerequisitesHr = InitializeProductPrerequisites(options);
     if (FAILED(prerequisitesHr)) {
         return prerequisitesHr;
@@ -1719,7 +1796,9 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         hidSource_ = std::make_unique<nearcast::sources::EmbeddedAxentSource>();
 #endif
         hidSource_->SetSourceCoordinator(sourceCoordinator_.get());
-        const HRESULT hr = hidSource_->Initialize(options.hid);
+        HidAppOptions hidOptions = options.hid;
+        hidOptions.sourceEndpointId = options.installationIdentity.sourceEndpointId;
+        const HRESULT hr = hidSource_->Initialize(hidOptions);
         if (FAILED(hr)) {
             LogHResult(L"HID source Initialize", hr);
             hidSource_.reset();
@@ -1902,6 +1981,14 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         };
 
         nearcast::control::ControlPlaneServices services;
+        // Product cast routes are addressed to the provisioned installation
+        // Endpoint even when HID is unavailable (for example AirPlay-only
+        // mode or source=all with a failed HID startup). Keep this identity
+        // plumbing independent from the optional HID source callbacks below.
+        const std::string installationSourceEndpoint =
+            options.installationIdentity.sourceEndpointId;
+        services.installationSourceEndpoint =
+            [installationSourceEndpoint]() { return installationSourceEndpoint; };
         services.getStatus = [this, activeSource, fallbackSource, snapshotForSource, backendForSource, flowForSource](const nlohmann::json& params) {
             const bool includeSensitive = params.value("includeSensitive", false);
             const CastSource selected = fallbackSource();
@@ -2272,6 +2359,80 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             return nearcast::control::ControlPlaneResult{ControlStatus::unavailable(), nlohmann::json::object()};
         };
 
+        if (hidSource_) {
+            if (auto* embedded = dynamic_cast<nearcast::sources::EmbeddedAxentSource*>(hidSource_.get());
+                embedded != nullptr) {
+                services.resolveEndpoint = [embedded](std::string_view endpoint) {
+                    return embedded->ResolveControlEndpoint(endpoint);
+                };
+                services.selectedEndpoint = [embedded]() {
+                    return embedded->SelectedControlEndpoint();
+                };
+                services.axentHost = [embedded]() {
+                    return embedded->ControlHost();
+                };
+                services.getDevices = [embedded](const nlohmann::json&) {
+                    nlohmann::json devices = nlohmann::json::array();
+                    for (const auto& context : embedded->DeviceInventorySnapshot()) {
+                        devices.push_back({
+                            {"key", context.key},
+                            {"inventoryKey", context.key},
+                            {"endpointId", context.snapshot.endpoint_id.empty()
+                                ? nlohmann::json(nullptr)
+                                : nlohmann::json(context.snapshot.endpoint_id)},
+                            {"providerDeviceId", context.snapshot.id},
+                            {"adapter", context.snapshot.adapter},
+                            {"online", context.online},
+                            {"eligible", context.eligible},
+                            {"ambiguous", context.ambiguous},
+                            {"selected", context.selected},
+                            {"selectionReason", context.selection_reason},
+                            {"leaseActive", context.lease_active},
+                            {"mediaActive", context.media_active},
+                            {"mediaStreams", context.media_streams},
+                            {"sessionId", context.session_id.empty()
+                                ? nlohmann::json(nullptr)
+                                : nlohmann::json(context.session_id)},
+                        });
+                    }
+                    const auto state = embedded->DeviceInventoryState();
+                    return nearcast::control::ControlPlaneResult{
+                        ControlStatus::success(),
+                        {
+                            {"selectedKey", state.selected_key.empty()
+                                ? nlohmann::json(nullptr)
+                                : nlohmann::json(state.selected_key)},
+                            {"selectionReason", state.selection_reason},
+                            {"persistenceDiagnostic", state.persistence_diagnostic},
+                            {"devices", std::move(devices)},
+                        },
+                    };
+                };
+                services.selectDevice = [embedded](const nlohmann::json& params) {
+                    const char* keyField = params.is_object() && params.contains("inventoryKey")
+                        ? "inventoryKey" : "key";
+                    if (!params.is_object() || !params.contains(keyField) ||
+                        !params.at(keyField).is_string()) {
+                        return nearcast::control::ControlPlaneResult{
+                            ControlStatus::invalid_argument(), nlohmann::json::object()};
+                    }
+                    const auto result = embedded->SelectDeviceByInventoryKey(
+                        params.at(keyField).get<std::string>());
+                    if (!result.selected) {
+                        return nearcast::control::ControlPlaneResult{
+                            ControlStatus::not_found(),
+                            {{"selected", false}, {"reason", result.reason}, {"key", result.key}},
+                        };
+                    }
+                    return nearcast::control::ControlPlaneResult{
+                        ControlStatus::success(),
+                        {{"selected", true}, {"persisted", result.persisted},
+                         {"key", result.key}, {"reason", result.reason}},
+                    };
+                };
+            }
+        }
+
         const HRESULT controlStartHr = controlPlane_->Start(
             static_cast<std::uint16_t>(options.controlPort),
             WideToUtf8(options.controlBindAddress),
@@ -2407,6 +2568,19 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
 
 int App::Run()
 {
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+    if(unifiedHost_) {
+        while(unifiedHost_->Poll()) {
+            MSG message{};
+            while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)) {
+                if(message.message==WM_QUIT)return static_cast<int>(message.wParam);
+                TranslateMessage(&message);DispatchMessageW(&message);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        return 0;
+    }
+#endif
     if (sourceMode_ == AppSourceMode::All && hidSource_ && airPlayHost_) {
         Log::Checkpoint(L"Entering source=all supervisor loop with HID and AirPlay receivers");
         std::atomic_bool hostExited{false};
@@ -2550,6 +2724,9 @@ int App::Run()
 
 void App::Shutdown()
 {
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+    if(unifiedHost_){unifiedHost_->Stop();unifiedHost_.reset();initialized_=false;return;}
+#endif
     Log::Checkpoint(L"App::Shutdown stopping media");
     if (controlPlane_) {
         Log::Write(L"Stopping Cast ControlPlane.");

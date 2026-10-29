@@ -1,0 +1,7 @@
+{
+  "task_id": "NC-LYT-02",
+  "state": "Current",
+  "source": {"provider": "human-chat", "id": "20261019-generic-capacity-product-presets", "revision": "2026-10-19", "sha256":"5f2a0df9ff348c5439d98b814355c9c9a1a2d2963340b491d51e9669031ad490", "trusted_statement": "Reusable capacity accepts each integer from 1 through the current hard limit 16; product choices are 1/2/4/9/16. Start capacity-two Auto Fit Content join/leave test."},
+  "decisions": ["Separate generic core capacity 1..16 from product choices 1/2/4/9/16. Keep current hard limit, never claim unbounded capacity.", "Use direct --capacity 2; no presentation-only override. Report actual runtime capacity.", "Use existing FIFO/MediaReady admission and unchanged audio policy.", "Visible, password-off, bounded 600-second test; no automatic next test/restart."],
+  "supersedes": []
+}

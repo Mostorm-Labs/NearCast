@@ -1,0 +1,8 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C2R", "profile":"local-engineering",
+  "blocking_obligations":["R1","R2","R3"],
+  "directory":"artifacts/airplay-pairing-advertisement-repair-20261016",
+  "materialization":"Exact local source commit and independent clean recursive candidate; no remote review/Gate claim.",
+  "compilation":"Derive command outcomes and test counts from retained logs; hash only public engineering/diagnostic artifacts, never password file or receiver PEM.",
+  "failure_policy":"Retain RED and any failed verification/warnings; classify failures rather than hiding reruns. Apple UI acceptance is pending until real evidence."
+}

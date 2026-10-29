@@ -16,6 +16,9 @@
 #include <nlohmann/json.hpp>
 
 #include "control/ControlPlane.h"
+#include "axent/core/adapter.hpp"
+#include "axent/host/axent_host.hpp"
+#include "core/control_operation_internal.hpp"
 
 namespace {
 
@@ -156,6 +159,14 @@ Json Request(std::string sid, std::uint32_t id, const char* method, Json params)
     };
 }
 
+Json RoutedRequest(std::string sid, std::uint32_t id, const char* method,
+                   Json params, std::string src, std::string dst)
+{
+    auto request = Request(std::move(sid), id, method, std::move(params));
+    request["m"] = {{"src", std::move(src)}, {"dst", std::move(dst)}};
+    return request;
+}
+
 Json ExpectedError(
     std::string sid,
     std::uint32_t id,
@@ -202,10 +213,80 @@ void RequireHello(WebSocketProbe& client)
         {
             {"sid", ""},
             {"op", 0},
-            {"d", {{"axtpVersion", "0.13.0"}}},
+            {"d", {{"axtpVersion", std::string(axent::control::protocol_spec_version())}}},
         },
         "Hello");
 }
+
+struct EndpointCallRecord {
+    std::string deviceId;
+    std::string source;
+    std::string destination;
+    std::string method;
+};
+
+struct EndpointAdapterState {
+    std::mutex mutex;
+    std::condition_variable condition;
+    std::vector<EndpointCallRecord> calls;
+    std::shared_ptr<axent::ControlOperationSource> blockedA;
+};
+
+bool WaitForCalls(const std::shared_ptr<EndpointAdapterState>& state, std::size_t count)
+{
+    std::unique_lock<std::mutex> lock(state->mutex);
+    return state->condition.wait_for(lock, 5s, [&]() { return state->calls.size() >= count; });
+}
+
+class EndpointAdapter final : public axent::Adapter {
+public:
+    explicit EndpointAdapter(std::shared_ptr<EndpointAdapterState> state)
+        : state_(std::move(state)) {}
+
+    axent::AdapterMetadata metadata() const override { return {"axtp", "Endpoint test", true, ""}; }
+    std::vector<axent::Capability> capabilities() const override { return {}; }
+    std::vector<axent::DeviceSnapshot> discover() override {
+        auto make = [](const char* id, const char* endpoint) {
+            axent::DeviceSnapshot snapshot;
+            snapshot.id = id;
+            snapshot.adapter = "axtp";
+            snapshot.endpoint_id = endpoint;
+            snapshot.endpoint_delivery_mode = axent::EndpointDeliveryMode::NativeRelay;
+            snapshot.connection.online = true;
+            return snapshot;
+        };
+        return {make("device-a", "endpoint/device-a"), make("device-b", "endpoint/device-b")};
+    }
+    axent::ControlResult call(const std::string&, const std::string&, const nlohmann::json&) override {
+        return {axent::ControlStatus::Ok, {{"accepted", true}}};
+    }
+    axent::ControlOperationPtr call_async(const std::string& deviceId,
+                                           const std::string& method,
+                                           const nlohmann::json&, axent::ControlCallOptions = {}) override {
+        return axent::make_completed_control_operation({axent::ControlStatus::Ok, {{"deviceId", deviceId}, {"method", method}}});
+    }
+    axent::ControlOperationPtr call_async(const axent::AdapterControlRequest& request,
+                                           axent::ControlCallOptions = {}) override {
+        auto source = std::make_shared<axent::ControlOperationSource>();
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            state_->calls.push_back({request.device_id, request.source_endpoint_id,
+                                     request.destination_endpoint_id, request.method});
+            if (request.destination_endpoint_id == "endpoint/device-a" && !state_->blockedA) {
+                state_->blockedA = source;
+            } else {
+                source->complete({axent::ControlStatus::Ok, {{"deviceId", request.device_id}}});
+            }
+            state_->condition.notify_all();
+        }
+        return source->operation();
+    }
+    axent::ControlResult start_firmware_update(const std::string&, const std::string&) override {
+        return {axent::ControlStatus::Unavailable, nlohmann::json::object()};
+    }
+private:
+    std::shared_ptr<EndpointAdapterState> state_;
+};
 
 class WorkerTrace final {
 public:
@@ -250,6 +331,7 @@ private:
 
 nearcast::control::ControlPlaneServices MakeServices(
     nearcast::control::ControlPlane& controlPlane,
+    axent::AxentHost& host,
     WorkerTrace& workerTrace,
     std::atomic<int>& statusCalls,
     std::atomic<int>& renameCalls,
@@ -257,6 +339,15 @@ nearcast::control::ControlPlaneServices MakeServices(
     std::atomic<int>& videoParamsPhase)
 {
     nearcast::control::ControlPlaneServices services;
+    services.axentHost = [&host]() { return &host; };
+    services.installationSourceEndpoint = []() { return std::string("installation/source"); };
+    services.selectedEndpoint = []() { return std::optional<std::string>("endpoint/device-a"); };
+    services.resolveEndpoint = [](std::string_view endpoint) {
+        if (endpoint == "endpoint/device-a" || endpoint == "endpoint/device-b") {
+            return std::optional<std::string>(std::string(endpoint));
+        }
+        return std::optional<std::string>{};
+    };
     services.getStatus = [&statusCalls, &workerTrace, &videoParamsPhase](const Json& params) {
         ++statusCalls;
         Require(params.contains("includeSensitive") && params.at("includeSensitive").is_boolean(),
@@ -354,6 +445,15 @@ int main()
         std::atomic<int> renameCalls{0};
         std::atomic<int> videoParamsCalls{0};
         std::atomic<int> videoParamsPhase{0};
+        auto endpointState = std::make_shared<EndpointAdapterState>();
+        axent::AxentHost host;
+        axent::AxentHostOptions hostOptions;
+        hostOptions.enable_mock_adapter = false;
+        hostOptions.enable_axtp_adapter = true;
+        hostOptions.axtp_adapter_factory = [endpointState](axent::AxtpAdapterConfig) {
+            return std::make_unique<EndpointAdapter>(endpointState);
+        };
+        Require(host.start(hostOptions), "Endpoint AxentHost failed to start");
         nearcast::control::ControlPlane controlPlane;
         WorkerTrace workerTrace;
 
@@ -362,6 +462,7 @@ int main()
             "127.0.0.1",
             MakeServices(
                 controlPlane,
+                host,
                 workerTrace,
                 statusCalls,
                 renameCalls,
@@ -426,6 +527,21 @@ int main()
                     nearcast::control::ControlStatus::invalid_argument(),
                     "INVALID_ARGUMENT"),
                 "Handler error");
+
+            first.Send(RoutedRequest(firstSid, 1006, "cast.getStatus", Json::object(),
+                                     "client/a", "wrong/local-destination"));
+            const Json wrongLocalDestination = first.TakeMessage("wrong local cast destination");
+            Require(wrongLocalDestination.at("d").at("status").at("code") ==
+                        nearcast::control::ControlStatus::invalid_argument().code,
+                    "cast handler accepted a non-local destination");
+
+            first.Send(RoutedRequest(firstSid, 1007, "cast.getStatus", Json::object(),
+                                     "client/a", "installation/source"));
+            const Json reversed = first.TakeMessage("reversed cast response");
+            Require(reversed.contains("m"), "routed response omitted endpoint metadata");
+            Require(reversed.at("m").at("src") == "installation/source" &&
+                        reversed.at("m").at("dst") == "client/a",
+                    "routed response did not reverse endpoint metadata");
 
             first.Send(Request(
                 firstSid,
@@ -557,7 +673,7 @@ int main()
         Require(reconnectedResponse.at("d").at("status") == Json({{"ok", true}, {"code", 0}}),
                 "Reconnect response status changed");
 
-        Require(statusCalls.load() == 6, "Unexpected getStatus handler call count");
+        Require(statusCalls.load() == 7, "Unexpected getStatus handler call count");
         Require(renameCalls.load() == 2, "Unexpected setAirPlayName handler call count");
         Require(videoParamsCalls.load() == 1, "Unexpected setVideoStreamParams handler call count");
 
@@ -574,6 +690,47 @@ int main()
         Require(!reconnected.HasMessageFor(250ms),
                 "Existing client received another client's Identified response");
 
+        reconnected.Send(RoutedRequest(secondSid, 2000, "device.getInfo", Json::object(),
+                                       "client/a", "endpoint/device-a"));
+        Require(WaitForCalls(endpointState, 1), "A endpoint request was not captured");
+        passive.Send(RoutedRequest(sharedSid, 2001, "device.getInfo", Json::object(),
+                                   "client/b", "endpoint/device-b"));
+        Require(WaitForCalls(endpointState, 2), "B endpoint request was not captured");
+        const Json bResponse = passive.TakeMessage("B endpoint response");
+        Require(bResponse.at("d").at("id") == 2001, "B response id changed");
+        Require(bResponse.at("m").at("src") == "endpoint/device-b" &&
+                    bResponse.at("m").at("dst") == "client/b",
+                "B response metadata did not reverse");
+        Require(!reconnected.HasMessageFor(250ms),
+                "B deferred response leaked to the other client");
+        std::shared_ptr<axent::ControlOperationSource> blockedA;
+        {
+            std::lock_guard<std::mutex> lock(endpointState->mutex);
+            blockedA = endpointState->blockedA;
+        }
+        Require(blockedA != nullptr, "A request was not held for deferred completion");
+        Require(blockedA->complete({axent::ControlStatus::Ok, {{"deviceId", "device-a"}}}),
+                "A deferred completion failed");
+        const Json aResponse = reconnected.TakeMessage("A endpoint response");
+        Require(aResponse.at("d").at("id") == 2000, "A response id changed");
+        Require(aResponse.at("m").at("src") == "endpoint/device-a" &&
+                    aResponse.at("m").at("dst") == "client/a",
+                "A response metadata did not reverse");
+        Require(!passive.HasMessageFor(250ms),
+                "A deferred response leaked to the non-originating client");
+
+        reconnected.Send(Request(secondSid, 2002, "device.getInfo", Json::object()));
+        const Json metadataFree = reconnected.TakeMessage("metadata-free endpoint response");
+        Require(metadataFree.at("d").at("id") == 2002,
+                "metadata-free response id changed");
+        {
+            std::lock_guard<std::mutex> lock(endpointState->mutex);
+            Require(endpointState->calls.back().source == "installation/source" &&
+                        endpointState->calls.back().destination == "endpoint/device-a" &&
+                        endpointState->calls.back().method == "device.getInfo",
+                    "metadata-free request did not use selected endpoint/source");
+        }
+
         controlPlane.QueueEvent(
             nearcast::control::kCastSessionIncoming,
             {{"broadcast", true}});
@@ -589,6 +746,7 @@ int main()
         RequireJson(passive.TakeMessage("second broadcast event"), expectedBroadcast, "Second broadcast event");
 
         controlPlane.Stop();
+        host.stop();
         Require(controlPlane.LocalPort() == 0, "ControlPlane retained a local port after Stop");
         reconnected.WaitForClose();
         passive.WaitForClose();

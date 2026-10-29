@@ -8,6 +8,8 @@
 #endif
 
 #include "sources/AxentMediaBridge.h"
+#include "sources/AxentDeviceInventory.h"
+#include "sources/HidReceiverProvider.h"
 #include "sources/NearCastSource.h"
 #include "airplay/AirPlayOverlayStatus.h"
 
@@ -24,6 +26,7 @@
 
 #include "axent/host/axent_host.hpp"
 #include "media/MediaCore.h"
+#include "media/gstreamer/presentation/HidUnifiedPresentationSession.h"
 
 class CastSourceCoordinator;
 
@@ -46,10 +49,19 @@ public:
     void ArmMediaPayloadDrainBarrierForTest();
     bool WaitForMediaPayloadDrainBarrierForTest(std::chrono::milliseconds timeout);
     void ReleaseMediaPayloadDrainBarrierForTest();
+    void ArmLeaseAcquireBarrierForTest();
+    bool WaitForLeaseAcquireBarrierForTest(std::chrono::milliseconds timeout);
+    void ReleaseLeaseAcquireBarrierForTest();
+    bool WaitForShutdownCommitForTest(std::chrono::milliseconds timeout);
+    void ArmControlDispatchBarrierForTest();
+    bool WaitForControlDispatchBarrierForTest(std::chrono::milliseconds timeout);
+    void ReleaseControlDispatchBarrierForTest();
     bool QueueAutoKeyFrameRequestForTest(VideoKeyFrameRequest request);
     void RecordDeviceEventForTest(std::string kind, std::string reason);
 #ifdef NEARCAST_MEDIA_CORE_TESTING
     bool RequestRendererBackendFatalForTest();
+    void SetUnifiedReceiverProviderForTest(
+        std::shared_ptr<HidReceiverProvider> provider);
     // Expose only the descriptor-mapping contract to unit tests.  The
     // production conversion remains private and this seam does not add an
     // AXTP/wire field or change the public product ABI in normal builds.
@@ -62,6 +74,13 @@ public:
     void SetSourceCoordinator(CastSourceCoordinator* coordinator) override;
     void SetStatusChangedCallback(StatusChangedCallback callback) override;
     void SetAirPlayOverlayStatus(AirPlayOverlayStatus status);
+    DeviceSelectionResult SelectDeviceByInventoryKey(std::string_view key);
+    std::vector<DeviceContext> DeviceInventorySnapshot() const;
+    DeviceInventoryStatus DeviceInventoryState() const;
+    std::string ControlSourceEndpoint() const;
+    std::optional<std::string> ResolveControlEndpoint(std::string_view endpoint) const;
+    std::optional<std::string> SelectedControlEndpoint() const;
+    axent::AxentHost* ControlHost() noexcept;
     HRESULT ForceStopForPrivacy(std::wstring_view reason) override;
     nlohmann::json StatusSnapshot(bool includeSensitive) const override;
     nlohmann::json PinCodeConfig(bool includeSensitive) const override;
@@ -96,6 +115,9 @@ private:
         std::uint64_t streamGeneration = 0;
         std::uint64_t sourceEpoch = 0;
         std::uint64_t recoveryId = 0;
+        std::string inventoryKey;
+        std::string sourceEndpointId;
+        std::string destinationEndpointId;
         std::string reason;
         bool automatic = false;
         std::chrono::steady_clock::time_point queuedAt;
@@ -215,6 +237,7 @@ private:
     bool HandleHotplugRequests();
     void RequestHotplugDisconnectLocked(std::string_view reason);
     void RequestHotplugReconnectLocked(std::string_view reason);
+    bool HidCastActiveLocked() const;
     void CloseProductCastingSessionDispatchLocked(std::string_view reason, bool armLatch);
     void CleanupHotplugDisconnect(std::string reason);
     bool TryHotplugReconnect(std::string reason);
@@ -223,6 +246,8 @@ private:
     bool QueueMediaPayloadFromCallback(AxentMediaPayload payload,
                                        std::shared_ptr<MediaLifecycleGate> lifecycleGate);
     void WaitAtMediaPayloadDrainBarrierForTest();
+    void WaitAtLeaseAcquireBarrierForTest();
+    void WaitAtControlDispatchBarrierForTest();
     void DrainPendingMediaPayloads();
     bool AuthorizeMediaPayload(const AxentMediaPayload& payload);
     void ReapFinishedHandoffThread();
@@ -292,6 +317,8 @@ private:
     bool statusNotificationPending_ = false;
     axent::AxentHost host_;
     axent::SessionLease lease_;
+    std::string leaseInventoryKey_;
+    AxentDeviceInventory deviceInventory_;
     AxentMediaBridge bridge_;
     std::optional<axent::AxentHostOptions> hostOptionsOverride_;
     std::optional<axent::AxentHostOptions> activeHostOptions_;
@@ -300,6 +327,12 @@ private:
     // replacement session reuses options_.renderBackend, so an explicit Gst
     // selection is retried and can fall back only through fresh startup.
     std::shared_ptr<MediaCore> mediaCore_;
+    std::shared_ptr<nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime>
+        unifiedPresentation_;
+    std::shared_ptr<HidReceiverProvider> unifiedReceiverProvider_;
+    nearcast::media::gstreamer::presentation::PresentationExecutionProfile
+        presentationExecutionProfile_ = nearcast::media::gstreamer::presentation::
+            PresentationExecutionProfile::LegacySplitSingleSession;
     // Keep HID mute state separate from AirPlay. Product teardown mutes the
     // HID renderer, so a later HID generation must restore this state.
     bool hidMuteState_ = false;
@@ -332,6 +365,15 @@ private:
     bool mediaPayloadDrainBarrierArmedForTest_ = false;
     bool mediaPayloadDrainBarrierReachedForTest_ = false;
     bool mediaPayloadDrainBarrierReleasedForTest_ = false;
+    bool leaseAcquireBarrierArmedForTest_ = false;
+    bool leaseAcquireBarrierReachedForTest_ = false;
+    bool leaseAcquireBarrierReleasedForTest_ = false;
+    // Set only as an observable test acknowledgement after Shutdown commits
+    // stopping and clears the reconnect owner projection.
+    bool shutdownCommitReachedForTest_ = false;
+    bool controlDispatchBarrierArmedForTest_ = false;
+    bool controlDispatchBarrierReachedForTest_ = false;
+    bool controlDispatchBarrierReleasedForTest_ = false;
     bool hasLastRuntimeStats_ = false;
     std::chrono::steady_clock::time_point lastRuntimeStatsTime_;
     std::chrono::steady_clock::time_point nextProductStatsSummary_;
@@ -439,6 +481,8 @@ private:
     std::string hotplugDisconnectReason_;
     bool hotplugReconnectRequested_ = false;
     std::string hotplugReconnectReason_;
+    std::string reconnectOwnerKey_;
+    std::optional<std::string> pendingHotplugSelectionKey_;
     std::chrono::steady_clock::time_point nextHotplugReconnectAttempt_;
     HWND hotplugWindow_ = nullptr;
     HDEVNOTIFY hotplugNotification_ = nullptr;

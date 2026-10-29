@@ -1,0 +1,112 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-MSP-02",
+  "state": "CURRENT",
+  "trusted_basis": {
+    "revision": "3b3286e5aff8126c46413ae2242bded2f055963f",
+    "qualification_exclusions": [
+      "Fresh physical W0/Q0",
+      "W1 Unified comparative qualification",
+      "Capacity1Concurrent",
+      "W2",
+      "W4",
+      "W9",
+      "W16"
+    ]
+  },
+  "verification_spec": {
+    "provider": "github",
+    "repository": "Mostorm-Labs/NearCast",
+    "path": "docs/verification/MULTI_SESSION_PRESENTATION_VERIFICATION_DESIGN.md",
+    "revision": "3b3286e5aff8126c46413ae2242bded2f055963f",
+    "content_hash": {"algorithm": "git-blob-sha1", "value": "d8a229b1e44be23fcea27ad76f8067a74157804e"},
+    "primary_domains": ["V0", "V2-foundation", "V4-foundation", "V6-foundation"]
+  },
+  "obligation_set": {
+    "id": "NC-MSP-02-P20-FOUNDATION-v1",
+    "obligations": [
+      {
+        "id": "MSP02-O01",
+        "requirement": "Unified Windows execution owns one shared presentation clock while video and audio are separate product GstPipelines with independent base-times and pipeline epochs.",
+        "oracle": "PresentationWinGstExecutionFoundationTest creates/observes both product pipeline owners, verifies shared clock identity, distinct base-time snapshots, absolute-target reconstruction, and one-pipeline restart epoch isolation.",
+        "acceptance": "Both pipelines bind the same presentation clock; each reconstructs the intended absolute target using its own base-time; restarting video advances only video epoch and restarting audio advances only audio epoch.",
+        "evidence_required": ["E2", "E10"]
+      },
+      {
+        "id": "MSP02-O02",
+        "requirement": "UnifiedPresentation retains the final compositor/mixer topology at capacity one and explicitly probes the required Windows GStreamer capability profile.",
+        "oracle": "PresentationWinGstExecutionFoundationTest plus GStreamerRuntimeSmokeTest inspect the non-default Unified topology/capability snapshot and required factories/properties.",
+        "acceptance": "The video foundation contains d3d11compositor, the audio foundation contains audiomixer, required factories/capabilities are reported explicitly, and no direct-sink capacity-one topology is substituted inside UnifiedPresentation.",
+        "evidence_required": ["E2", "E3", "E10"]
+      },
+      {
+        "id": "MSP02-O03",
+        "requirement": "Structural graph mutation is serialized per media pipeline and receiver/media ingress remains bounded and non-blocking.",
+        "oracle": "PresentationWinGstExecutionFoundationTest exercises graph-control ownership, bounded submit behavior, media feeder separation, and fenced handoff under concurrent synthetic operations.",
+        "acceptance": "Only the owning graph-control context performs structural mutations; submit/feeder paths do not synchronously perform blocking state transitions; a blocked/full branch reports bounded status without blocking the other media/session lane.",
+        "evidence_required": ["E2", "E9"]
+      },
+      {
+        "id": "MSP02-O04",
+        "requirement": "A synthetic SessionVideoBin can build, prime, become Ready/Active, and detach without whole-pipeline EOS or unrelated pipeline restart.",
+        "oracle": "PresentationWinGstExecutionFoundationTest drives the complete synthetic video branch lifecycle and observes product pipeline continuity and branch generation/handle invalidation.",
+        "acceptance": "Video branch reaches Ready/Active, detaches cleanly, releases graph-owned resources, does not terminate the product pipeline, and does not advance audio pipeline epoch.",
+        "evidence_required": ["E2", "E10"]
+      },
+      {
+        "id": "MSP02-O05",
+        "requirement": "A synthetic SessionAudioBin can build, prime, become Ready/Active, and detach while the physical-output contract remains clock-following.",
+        "oracle": "PresentationWinGstExecutionFoundationTest drives the complete synthetic audio branch lifecycle and inspects effective normalized mix/output settings.",
+        "acceptance": "Audio branch reaches Ready/Active and detaches without whole-pipeline EOS; normalized mix boundary is F32LE/48000Hz/stereo/interleaved and effective sink behavior remains sync=true, provide-clock=false, resample-slave.",
+        "evidence_required": ["E2", "E10"]
+      },
+      {
+        "id": "MSP02-O06",
+        "requirement": "Inactive or unready requested inputs cannot stall an already-active synthetic branch.",
+        "oracle": "PresentationWinGstExecutionFoundationTest holds a second requested input inactive/unready while an active video/audio synthetic branch continues to make bounded progress.",
+        "acceptance": "Active branch progress continues within the test's bounded timeout and the capability/topology reports the required inactive-input isolation behavior rather than waiting indefinitely on the unready pad.",
+        "evidence_required": ["E2", "E3"]
+      },
+      {
+        "id": "MSP02-O07",
+        "requirement": "The video pipeline selects one explicit D3D11 execution domain and does not silently accept cross-adapter or hidden system-memory fallback as the normal path.",
+        "oracle": "PresentationWinGstExecutionFoundationTest exercises capability/domain selection and mismatch handling; GStreamerRuntimeSmokeTest confirms required D3D11 factories/capability discovery.",
+        "acceptance": "Selected adapter identity is observable; matching-domain path is accepted; mismatched/cross-adapter input is explicitly rejected or reports an explicit fallback capability; the normal capability path advertises D3D11Memory composition rather than silent download/re-upload.",
+        "evidence_required": ["E2", "E3"]
+      },
+      {
+        "id": "MSP02-O08",
+        "requirement": "Unified execution foundation exposes structured diagnostic state needed by P20 without claiming hardware qualification.",
+        "oracle": "PresentationWinGstExecutionFoundationTest validates structured snapshots/events for clock identity, per-pipeline epoch/base-time, capability profile, branch lifecycle, and failure scope.",
+        "acceptance": "Required execution identity and lifecycle fields are machine-observable and generation-fenced; output is diagnostic/foundation evidence only and does not emit W1/Q1 promotion claims.",
+        "evidence_required": ["E2"]
+      },
+      {
+        "id": "MSP02-O09",
+        "requirement": "LegacySplit remains the unchanged/default product path and generic presentation semantics remain framework-neutral.",
+        "oracle": "Repository scope audit plus PresentationSemanticKernelTest and HidGstSplitPolicyTest verify no forbidden Legacy/generic-boundary mutation and existing timing semantics remain intact.",
+        "acceptance": "No forbidden Legacy renderer/timing/source path changes occur; default execution profile remains LegacySplitSingleSession; src/presentation does not gain raw Gst/Win32/D3D11/COM dependencies.",
+        "evidence_required": ["E4", "E5", "E9"]
+      },
+      {
+        "id": "MSP02-O10",
+        "requirement": "All applicable deterministic, integration, build, verification-foundation, and repository-hygiene regressions pass on the exact result revision.",
+        "oracle": "PresentationWinGstExecutionFoundationTest, GStreamerRuntimeSmokeTest, PresentationSemanticKernelTest, HidGstSplitPolicyTest, full applicable Release CTest, Windows Release build, Test-NearCastPresentationVerification.ps1, and git diff --check.",
+        "acceptance": "Every frozen blocking test/build/hygiene check completes successfully on the exact result revision in reviewer-accessible hosted Windows evidence.",
+        "evidence_required": ["E2", "E3", "E4", "E5", "E6", "E7", "E8", "E10"]
+      }
+    ]
+  },
+  "acceptance_oracle_refs": [
+    "PresentationWinGstExecutionFoundationTest",
+    "GStreamerRuntimeSmokeTest",
+    "PresentationSemanticKernelTest",
+    "HidGstSplitPolicyTest",
+    "full applicable CTest Release suite",
+    "Windows Release configure/build",
+    "scripts/verification/Test-NearCastPresentationVerification.ps1",
+    "git diff --check",
+    "repository authorized-scope/dependency audit"
+  ],
+  "evidence_compilation_contract_ref": "evidence-contract.json"
+}

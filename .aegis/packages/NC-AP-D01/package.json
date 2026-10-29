@@ -1,0 +1,39 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-AP-D01",
+  "execution_authority_mode": "repo_materialized",
+  "repository": {
+    "provider": "github",
+    "full_name": "Mostorm-Labs/NearCast"
+  },
+  "execution_ref": "codex/hid-audio-sink-stall-recovery",
+  "task_anchor": {
+    "revision": "cbe13ea024d7fb1add3348cc1de3170867f103ea",
+    "relation": "ancestor"
+  },
+  "resume_cursor": null,
+  "local_refs": {
+    "authority_lock_ref": {
+      "path": "authority.lock.json",
+      "sha256": "6087c0f124c5e83d9dcc38d1b6bee008ecbf767aa34d0613a97015c7be25e179"
+    },
+    "verification_lock_ref": {
+      "path": "verification.lock.json",
+      "sha256": "239b1fd8139a8db4b0afe78b40217ca73697c72c55ff2a8916fa92de3d1fdbf8"
+    },
+    "execution_contract_ref": {
+      "path": "execution-contract.json",
+      "sha256": "3c3cee1809b98d4ad42d0712be3e207ad47cdd362755cbe816429459f4b27783"
+    },
+    "implementation_context_ref": {
+      "path": "implementation-context.md",
+      "sha256": "218ba3552a703261555ea268c0d6b98a1bd56b219c0e2e6d3a5ff8b2b9f730b5"
+    },
+    "evidence_contract_ref": {
+      "path": "evidence-contract.json",
+      "sha256": "67bd023982a65f696ee38139188abf9b214569ace3ab2ff65d0cef3d868a624c"
+    }
+  },
+  "continue_until_terminal_state": true,
+  "return_surface": "LOCAL_ENGINEERING_NOT_GATE"
+}

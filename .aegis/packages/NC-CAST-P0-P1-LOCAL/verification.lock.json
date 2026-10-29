@@ -1,0 +1,46 @@
+{
+  "obligations": [
+    {
+      "id": "V1",
+      "requirement": "Frozen development input + actual generated facts",
+      "oracle": "fingerprint verifier; generator build/test/drift; release-mode rejection",
+      "acceptance": "input unchanged; 5 methods/6 events/4 caps and schema encoding accurate",
+      "evidence_required": "command, exit status, transcript and exact input/result identity"
+    },
+    {
+      "id": "V2",
+      "requirement": "Runtime mechanism + backwards compatibility",
+      "oracle": "runtime CMake/CTest; cast encoding vectors incl decimal uint64, unknown optionals and legacy",
+      "acceptance": "all affected runtime assertions pass; release provenance separately marked unavailable",
+      "evidence_required": "command, exit status, transcript and exact input/result identity"
+    },
+    {
+      "id": "V3",
+      "requirement": "Axent public contract/endpoint",
+      "oracle": "Axent CMake/CTest and boundary checks",
+      "acceptance": "routes/events supported, async isolation, no public runtime types",
+      "evidence_required": "command, exit status, transcript and exact input/result identity"
+    },
+    {
+      "id": "V4",
+      "requirement": "Real NearCast P0 ownership and synchronization",
+      "oracle": "NearCast P0 service/host/reconnect/isolation tests using real service plus controlled protocol owners",
+      "acceptance": "C01-C11 product obligations pass incl races, immutable results and bounded retention",
+      "evidence_required": "command, exit status, transcript and exact input/result identity"
+    },
+    {
+      "id": "V5",
+      "requirement": "Real NearCast P1 state/store/policy",
+      "oracle": "PS-01..PS-12 service/store/owner tests incl actual isolated filesystem",
+      "acceptance": "all six fields, partial failures, concurrent/external edits, dual stream/combined snapshot correct",
+      "evidence_required": "command, exit status, transcript and exact input/result identity"
+    },
+    {
+      "id": "V6",
+      "requirement": "App/UI and isolated integration",
+      "oracle": "affected Windows targets + CTest, isolated ports/data/identity/synthetic media; source boundary/diff/clean recursive checkout/build",
+      "acceptance": "App/engineering host share service, original receiver untouched, physical AV gaps explicitly pending",
+      "evidence_required": "command, exit status, transcript and exact input/result identity"
+    }
+  ]
+}

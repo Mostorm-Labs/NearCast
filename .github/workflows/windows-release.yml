@@ -19,6 +19,7 @@ env:
   NEARCAST_AIRPLAY_DEPS_SHA256: ${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
   NEARCAST_AIRPLAY_DEPS_TOKEN: ${{ secrets.NEARCAST_AIRPLAY_DEPS_TOKEN }}
   GITHUB_TOKEN: ${{ github.token }}
+  NEARCAST_UI_ARTIFACTS: ${{ github.workspace }}/artifacts/tool-ui
   MOSAPI_FOLDER_ID: "546"
   MOSAPI_PRODUCT_ID: "626"
   MOSAPI_PRODUCT_SLUG: nearcast-rx-windows
@@ -27,6 +28,8 @@ jobs:
   release:
     name: Build And Release Windows x64
     runs-on: windows-2022
+    outputs:
+      channel: ${{ steps.release_identity.outputs.channel }}
 
     defaults:
       run:
@@ -37,6 +40,22 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Identify release channel
+        id: release_identity
+        run: |
+          $tag = '${{ github.ref_name }}'
+          if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') { throw 'Expected a semantic release tag' }
+          $side = ([int]$Matches[3] % 2) -eq 1
+          $notes = "docs/releases/$tag.md"
+          if (!(Test-Path $notes)) {
+            $notes = Join-Path $env:RUNNER_TEMP 'nearcast-release-notes.md'
+            "NearCast $tag. See generated changes below." | Set-Content $notes -Encoding utf8
+          }
+          "notes-path=$notes" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$($side.ToString().ToLowerInvariant())" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "channel=$(if ($side) { 'alpha' } else { 'release' })" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "make-latest=$(if ($side) { 'false' } else { 'true' })" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Resolve ControlPlane WS Debugger
         id: resolve_debugger
@@ -164,7 +183,6 @@ jobs:
           Write-Host "ControlPlane debugger exe path=$debuggerExePath"
 
       - name: Setup Node
-        if: steps.resolve_debugger.outputs.should-build == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -190,6 +208,7 @@ jobs:
       - name: Checkout build submodules
         run: |
           $ErrorActionPreference = "Stop"
+          git config --global core.longpaths true
           $previousErrorActionPreference = $ErrorActionPreference
           $ErrorActionPreference = "Continue"
           git submodule update --init --recursive third_party/axent third_party/uxplay
@@ -216,40 +235,68 @@ jobs:
             }
           }
 
+      - name: Verify frozen development build inputs
+        run: |
+          .\scripts\Set-UnifiedBuildInputs.ps1
+          node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-versioning.mjs check
+          if ($LASTEXITCODE -ne 0) { throw "Protocol metadata check failed" }
+
+      - name: Verify generated protocol artifacts
+        run: |
+          $generator = 'third_party/axent/third_party/axtp-cpp-runtime/devtools/generators'
+          npx --yes pnpm@11.3.0 --dir $generator install --frozen-lockfile --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "Generator dependency restore failed" }
+          npx --yes pnpm@11.3.0 --dir $generator run build
+          if ($LASTEXITCODE -ne 0) { throw "Generator build failed" }
+          node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/check-generated-runtime.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Generated artifact drift" }
+          node --test third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-spec-input.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Protocol provenance regression" }
+
       - name: Check AXTP dependency boundary
         run: |
           $ErrorActionPreference = "Stop"
           .\scripts\Test-AxtpDependencyBoundary.ps1
 
-      - name: Check script tools
-        run: |
-          $ErrorActionPreference = "Stop"
-          .\scripts\Test-NearCastInstallPrerequisites.ps1
-          .\scripts\Test-NearCastScriptTools.ps1
 
       - name: Cache AirPlay dependencies
         uses: actions/cache@v4
         with:
           path: third_party/prebuilt/airplay
-          key: nearcast-airplay-${{ runner.os }}-${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
+          key: nearcast-airplay-${{ runner.os }}-${{ hashFiles('resources/dependencies/windows-unified.lock.json') }}
 
       - name: Restore AirPlay dependencies
         run: |
           $ErrorActionPreference = "Stop"
           .\scripts\Restore-AirPlayDependencies.ps1 -RequireSha256
 
+      - name: Prepare Bonjour for native discovery tests
+        run: ./scripts/Initialize-NearCastCiDiscovery.ps1
+
+      - name: Check script tools
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\Test-NearCastInstallPrerequisites.ps1
+          .\scripts\Test-NearCastScriptTools.ps1
+          .\scripts\Test-NearCastLaunchProfiles.ps1
+
+
       - name: Configure
         run: |
           $ErrorActionPreference = "Stop"
           cmake -S . -B build -A x64 `
             -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `
-            -DNEARCAST_ENABLE_HID_GSTREAMER=ON
+            -DNEARCAST_ENABLE_HID_GSTREAMER=ON `
+            -DAXENT_AXTP_SPEC_ROOT="$env:AXTP_SPEC_PATH"
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
 
       - name: Build
         run: |
           $ErrorActionPreference = "Stop"
           cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Native build failed" }
           cmake --build build --config Release --target nearcast_script_tools_axtpctl --parallel
+          if ($LASTEXITCODE -ne 0) { throw "axtpctl build failed" }
           .\scripts\Build-NearCastFeedbackUploader.ps1 `
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe"
           .\scripts\Build-NearCastScriptToolsDownloader.ps1 `
@@ -261,6 +308,17 @@ jobs:
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe"
           .\scripts\Build-NearCastMdnsDiagnostics.ps1 `
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
+
+      - name: Test verified audio dependency
+        run: |
+          .\scripts\Test-UnifiedDependencyPolicy.ps1
+          $sdk = (Resolve-Path third_party/prebuilt/airplay/gstreamer/1.0/msvc_x86_64).Path
+          cmake -S tests/native_audio_alignment -B build-audio -A x64 "-DGSTREAMER_ROOT=$sdk"
+          if ($LASTEXITCODE -ne 0) { throw "Audio fixture configure failed" }
+          cmake --build build-audio --config Release
+          if ($LASTEXITCODE -ne 0) { throw "Audio fixture build failed" }
+          ctest --test-dir build-audio -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "Audio dependency regression failed" }
 
       - name: Test
         run: |
@@ -274,6 +332,11 @@ jobs:
           if ($toolsManagerTest.ExitCode -ne 0) {
             throw "NearCast Tools Manager self-test failed with exit code $($toolsManagerTest.ExitCode)."
           }
+          ./scripts/Test-NearCastLaunchProfiles.ps1 -Executable build/Release/nearcast.exe
+          foreach ($check in @('--self-test-launch-options','--self-test-run-args','--self-test-ui')) {
+            $result = Start-Process -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
+            if ($result.ExitCode -ne 0) { throw "Tools Manager $check failed" }
+          }
           $feedbackUploaderTest = Start-Process `
             -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
             -ArgumentList "--self-test" `
@@ -284,15 +347,28 @@ jobs:
             throw "NearCast feedback uploader self-test failed with exit code $($feedbackUploaderTest.ExitCode)."
           }
           ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "CTest failed" }
 
-      - name: Build ControlPlane WS Debugger
-        if: steps.resolve_debugger.outputs.should-build == 'true'
+      - name: Test ControlPlane console and build changed debugger
         run: |
           $ErrorActionPreference = "Stop"
           Push-Location control-plane-ws-debugger
           npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
           npm run test
-          npx tauri build --no-bundle
+          if ($LASTEXITCODE -ne 0) { throw "Debugger unit checks failed" }
+          npm run test:browser
+          if ($LASTEXITCODE -ne 0) { throw "Debugger browser checks failed" }
+          $env:NEARCAST_ISOLATED_EXE = (Resolve-Path ../build/Release/nearcast.exe).Path
+          $env:NEARCAST_SYNTHETIC_HOST_FIXTURE = (Resolve-Path ../build/Release/UnifiedControlHostIntegrationTest.exe).Path
+          npm run test:native
+          if ($LASTEXITCODE -ne 0) { throw "Debugger native App integration failed" }
+          npm audit --audit-level=high
+          if ($LASTEXITCODE -ne 0) { throw "Debugger dependency audit failed" }
+          if ('${{ steps.resolve_debugger.outputs.should-build }}' -eq 'true') {
+            npx tauri build --no-bundle -- --locked
+            if ($LASTEXITCODE -ne 0) { throw "Tauri build failed" }
+          }
           Pop-Location
 
       - name: Package zip
@@ -305,7 +381,8 @@ jobs:
             -PackageName "NearCast-${{ github.ref_name }}-windows-x64" `
             -CreateSymbolsPackage `
             -RequireAirPlayRuntime `
-            -RequireHidGStreamerRuntime
+            -RequireHidGStreamerRuntime `
+            -IncludeNotices
           .\scripts\Package-NearCast-ScriptTools.ps1 `
             -OutputRoot dist `
             -PackageName "NearCast-${{ github.ref_name }}-script-tools" `
@@ -317,6 +394,15 @@ jobs:
             -GStreamerDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe" `
             -MdnsDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
           .\dist\NearCast-${{ github.ref_name }}-windows-x64\nearcast.exe --version
+
+      - name: Test packaged runtime with synthetic host control
+        run: |
+          $env:NEARCAST_ISOLATED_EXE = (Resolve-Path "dist/NearCast-${{ github.ref_name }}-windows-x64/nearcast.exe").Path
+          $env:NEARCAST_SYNTHETIC_HOST_FIXTURE = (Resolve-Path build/Release/UnifiedControlHostIntegrationTest.exe).Path
+          $env:NEARCAST_PACKAGED_RUNTIME = '1'
+          node control-plane-ws-debugger/scripts/check-control-console-native.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged runtime host/control integration failed' }
+          Remove-Item Env:NEARCAST_PACKAGED_RUNTIME
 
       - name: Check package docs
         run: |
@@ -350,7 +436,6 @@ jobs:
             "Install-LatestNearCast.ps1",
             "NearCast-InstallPrerequisites.psm1",
             "Test-NearCastInstallPrerequisites.ps1",
-            "Run-NearCast.bat",
             "Stop-NearCast.bat",
             "Stop-NearCast.ps1",
             "Restart-NearCast.bat",
@@ -371,6 +456,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $toolsZip -PathType Leaf)) {
             throw "Script tools zip is missing: $toolsZip"
           }
+          .\scripts\Test-NearCastLaunchPackage.ps1 -PackageRoot $packageRoot -ToolsArchive $toolsZip
           $toolsInspectRoot = "dist\script-tools-inspect"
           if (Test-Path -LiteralPath $toolsInspectRoot) {
             Remove-Item -LiteralPath $toolsInspectRoot -Recurse -Force
@@ -387,6 +473,10 @@ jobs:
             "Install-LatestNearCast.ps1",
             "NearCast-InstallPrerequisites.psm1",
             "Run-NearCast.bat",
+            "Run-NearCast.ps1",
+            "nearcast-launch-contract.json",
+            "nearcast-launch-package.json",
+            "STARTUP_CONTRACT.md",
             "Run-nearcast-Diagnostics.ps1",
             "Stop-NearCast.bat",
             "Stop-NearCast.ps1",
@@ -461,6 +551,11 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ steps.release_identity.outputs.prerelease }}
+          make_latest: ${{ steps.release_identity.outputs.make-latest }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body_path: ${{ steps.release_identity.outputs.notes-path }}
           files: |
             dist/NearCast-${{ github.ref_name }}-windows-x64.zip
             dist/NearCast-${{ github.ref_name }}-windows-x64.zip.sha256
@@ -470,6 +565,26 @@ jobs:
             dist/NearCast-${{ github.ref_name }}-script-tools.zip.sha256
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
+
+      - name: Upload validation diagnostics
+        id: diagnostics_attachment
+        continue-on-error: true
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NearCast-validation-${{ github.run_id }}
+          path: |
+            build/Testing/Temporary/*.log
+            build-audio/Testing/Temporary/*.log
+            artifacts/tool-ui
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Report optional attachment failure
+        if: always() && steps.diagnostics_attachment.outcome == 'failure'
+        run: |
+          Write-Warning 'Optional Actions diagnostics upload failed; inspect storage quota. Release/test commands remain mandatory and their text logs are retained.'
+          'Actions diagnostics could not be uploaded. Mandatory validation and GitHub Release asset upload remain strict.' >> $env:GITHUB_STEP_SUMMARY
 
   upload_windows_artifacts_to_mosapi:
     name: Upload Windows Artifacts To Mosapi CMS
@@ -525,7 +640,9 @@ jobs:
           done < <(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | sort -V)
 
           changelog_path="dist/mosapi-changelog.md"
-          if [[ -n "$previous_tag" ]]; then
+          if [[ -f "docs/releases/$current_tag.md" ]]; then
+            cp "docs/releases/$current_tag.md" "$changelog_path"
+          elif [[ -n "$previous_tag" ]]; then
             echo "Generating changelog from $previous_tag..$current_tag"
             git log --no-merges --pretty=format:'- %s (%h)' "$previous_tag..$current_tag" > "$changelog_path"
             if [[ ! -s "$changelog_path" ]]; then
@@ -556,10 +673,11 @@ jobs:
           folder-id: ${{ env.MOSAPI_FOLDER_ID }}
           product-id: ${{ env.MOSAPI_PRODUCT_ID }}
           version: ${{ github.ref_name }}
+          state: ${{ needs.release.outputs.channel }}
           product-slug: ${{ env.MOSAPI_PRODUCT_SLUG }}
           project-name: NearCast
+          wechat-webhook-key: ${{ needs.release.outputs.channel == 'release' && secrets.WECOM_ROBOTS_KEY || '' }}
           changelog: ${{ steps.generate_changelog.outputs.changelog }}
-          wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}
           artifacts: |
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256

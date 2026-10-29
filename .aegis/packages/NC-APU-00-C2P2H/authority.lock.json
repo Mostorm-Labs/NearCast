@@ -1,0 +1,6 @@
+{
+  "schema_version":"0.1","task_id":"NC-APU-00-C2P2H","state":"CURRENT",
+  "repository":{"provider":"github","full_name":"Mostorm-Labs/NearCast"},
+  "sources":[{"provider":"user-conversation","id":"2026-10-16-include-ntp-stop-reclamation","revision":"explicit-approval-at-6027834db19f4962e3690b2d336c4d65ef0503c6","path":"implementation-context.md","sha256":"e76aa15cd8e69ae3b886d1120477fc1ca4616a4f4fcbd2ce8dbad375480fc5eb","trusted_sections":["User authorization","Frozen behavior and design preflight"]}],
+  "frozen_statements":["Include the NTP stop/wakeup synchronization repair alongside the existing password repair.","Prevent a stop signal sent before worker wait from causing an extra three-second sleep; still join before freeing sockets/state.","Do not change normal three-second sampling, NTP clock calculations, media timestamps, playback parameters or existing test timeouts.","Preserve NC-APU-00-C2P2 and prior failed evidence; no remote push, SDK replacement, product receiver restart or Gate claims."]
+}

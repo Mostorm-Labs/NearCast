@@ -1,0 +1,7 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C1H", "profile":"LOCAL_ENGINEERING_ONLY",
+  "evidence_directory":"artifacts/airplay-httpd-teardown-20261015",
+  "required":["real-worker and startup-fault RED/GREEN logs","repeat log","local full build/CTest/boundary/diff logs","independent recursive exact candidate build/CTest and identities","result.json with source/evidence SHA256 and limitations"],
+  "durable_boundary":"Local child and parent commits only; remote reviewer materialization is not authorized",
+  "not_proven":["P34/Gate review readiness","same-name authenticated multi-AirPlay","Unified AirPlay media","arbitrary concurrent lifecycle callers","POSIX runtime"]
+}

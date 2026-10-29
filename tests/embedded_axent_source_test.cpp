@@ -1,14 +1,19 @@
 #include "sources/EmbeddedAxentSource.h"
+#include "TestJsonHelpers.h"
+#include "media/gstreamer/GStreamerRuntime.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -37,6 +42,26 @@ bool waitForFlowCounter(nearcast::sources::EmbeddedAxentSource& source,
     for (;;) {
         const auto flow = source.FlowControlState();
         if (flow.value(field, std::uint64_t{0}) >= minimum) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+bool waitForRecoveredMediaLease(nearcast::sources::EmbeddedAxentSource& source,
+                                std::uint64_t minimumReconnects,
+                                std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto flow = source.FlowControlState();
+        // hidReconnects counts attempts before lease acquisition completes.
+        // Read both conditions from one snapshot rather than racing the worker.
+        if (flow.value("hidReconnects", std::uint64_t{0}) >= minimumReconnects &&
+            flow.at("mediaLease") == true) {
             return true;
         }
         if (std::chrono::steady_clock::now() >= deadline) {
@@ -151,10 +176,75 @@ bool flowCounterRemains(nearcast::sources::EmbeddedAxentSource& source,
     return true;
 }
 
+template <typename Predicate>
+bool waitForInventoryContext(
+    nearcast::sources::EmbeddedAxentSource& source,
+    std::string_view key,
+    Predicate predicate,
+    std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto inventory = source.DeviceInventorySnapshot();
+        const auto context = std::find_if(
+            inventory.begin(), inventory.end(), [&](const auto& candidate) {
+                return candidate.key == key;
+            });
+        if (context != inventory.end() && predicate(*context)) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+std::uint64_t autoKeyFrameTerminalCount(const nlohmann::json& flow)
+{
+    return flow.value("autoKeyFrameRequests", std::uint64_t{0}) +
+        flow.value("autoKeyFrameRequestCancellations", std::uint64_t{0}) +
+        flow.value("keyFrameRequestFailures", std::uint64_t{0}) +
+        flow.value("autoKeyFrameRequestExpired", std::uint64_t{0});
+}
+
+bool waitForAutoKeyFrameSettlement(
+    nearcast::sources::EmbeddedAxentSource& source,
+    std::uint64_t previousTerminalCount,
+    std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto flow = source.FlowControlState();
+        if (autoKeyFrameTerminalCount(flow) > previousTerminalCount &&
+            !flow.value("autoKeyFrameRequestPending", false) &&
+            !flow.value("autoKeyFrameRequestInFlight", false)) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+const nearcast::sources::DeviceContext* findInventoryContext(
+    const std::vector<nearcast::sources::DeviceContext>& inventory,
+    std::string_view key)
+{
+    const auto context = std::find_if(
+        inventory.begin(), inventory.end(), [&](const auto& candidate) {
+            return candidate.key == key;
+        });
+    return context == inventory.end() ? nullptr : &*context;
+}
+
 bool sendHotplugEvent(std::uint32_t vid,
                       std::uint32_t pid,
                       WPARAM event,
-                      std::chrono::milliseconds timeout)
+                      std::chrono::milliseconds timeout,
+                      std::wstring_view deviceTag = L"nearcast-hotplug-test",
+                      const nearcast::sources::EmbeddedAxentSource* expectedSource = nullptr)
 {
     constexpr wchar_t kHotplugWindowClass[] = L"NearCastEmbeddedAxentHotplugWindow";
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -165,7 +255,9 @@ bool sendHotplugEvent(std::uint32_t vid,
                     HWND_MESSAGE, candidate, kHotplugWindowClass, nullptr)) != nullptr) {
             DWORD processId = 0;
             GetWindowThreadProcessId(candidate, &processId);
-            if (processId == GetCurrentProcessId()) {
+            if (processId == GetCurrentProcessId() &&
+                (!expectedSource || GetWindowLongPtrW(candidate, GWLP_USERDATA) ==
+                    reinterpret_cast<LONG_PTR>(expectedSource))) {
                 hotplugWindow = candidate;
                 break;
             }
@@ -182,7 +274,7 @@ bool sendHotplugEvent(std::uint32_t vid,
     std::wostringstream path;
     path << L"\\\\?\\hid#vid_" << std::hex << std::setw(4) << std::setfill(L'0')
          << (vid & 0xffffU) << L"&pid_" << std::setw(4) << (pid & 0xffffU)
-         << L"#nearcast-hotplug-test";
+         << L"#" << deviceTag;
     const std::wstring pathText = path.str();
     const std::size_t notificationSize =
         offsetof(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name) +
@@ -205,16 +297,20 @@ bool sendHotplugEvent(std::uint32_t vid,
 
 bool sendHotplugRemoval(std::uint32_t vid,
                         std::uint32_t pid,
-                        std::chrono::milliseconds timeout)
+                        std::chrono::milliseconds timeout,
+                        std::wstring_view deviceTag = L"nearcast-hotplug-test")
 {
-    return sendHotplugEvent(vid, pid, DBT_DEVICEREMOVECOMPLETE, timeout);
+    return sendHotplugEvent(
+        vid, pid, DBT_DEVICEREMOVECOMPLETE, timeout, deviceTag);
 }
 
 bool sendHotplugArrival(std::uint32_t vid,
                         std::uint32_t pid,
-                        std::chrono::milliseconds timeout)
+                        std::chrono::milliseconds timeout,
+                        std::wstring_view deviceTag = L"nearcast-hotplug-test",
+                        const nearcast::sources::EmbeddedAxentSource* expectedSource = nullptr)
 {
-    return sendHotplugEvent(vid, pid, DBT_DEVICEARRIVAL, timeout);
+    return sendHotplugEvent(vid, pid, DBT_DEVICEARRIVAL, timeout, deviceTag, expectedSource);
 }
 
 bool waitForHotplugTeardown(nearcast::sources::EmbeddedAxentSource& source,
@@ -345,6 +441,7 @@ struct AsyncKeyFrameAdapterState {
     std::condition_variable cv;
     std::vector<nlohmann::json> calls;
     std::vector<std::shared_ptr<axent::ControlOperationSource>> sources;
+    std::atomic<bool> present{true};
     bool blockFirstReturn = false;
     bool firstCallEntered = false;
     bool releaseFirstReturn = false;
@@ -401,6 +498,9 @@ public:
 
     std::vector<axent::DeviceSnapshot> discover() override
     {
+        if (!state_->present.load(std::memory_order_relaxed)) {
+            return {};
+        }
         axent::DeviceSnapshot device;
         device.id = "fake-axtp-device";
         device.adapter = "axtp";
@@ -622,11 +722,705 @@ axent::AxentHostOptions makeDeferredDeviceHostOptions(
     return options;
 }
 
-} // namespace
+class TwoDeviceAdapter final : public axent::Adapter {
+public:
+    axent::AdapterMetadata metadata() const override
+    {
+        return {"axtp", "Two-device selection test adapter", true, ""};
+    }
 
-int main()
+    std::vector<axent::Capability> capabilities() const override
+    {
+        return {};
+    }
+
+    std::vector<axent::DeviceSnapshot> discover() override
+    {
+        axent::DeviceSnapshot deviceA;
+        deviceA.id = "provider-a";
+        deviceA.adapter = "axtp";
+        deviceA.identity.model = "NA20";
+        deviceA.connection.online = true;
+        deviceA.connection.transport = "hid";
+        deviceA.endpoint_id = "endpoint/device-a";
+        auto deviceB = deviceA;
+        deviceB.id = "provider-b";
+        deviceB.endpoint_id = "endpoint/device-b";
+        return {std::move(deviceA), std::move(deviceB)};
+    }
+
+    axent::ControlResult call(const std::string&,
+                              const std::string&,
+                              const nlohmann::json&) override
+    {
+        return {axent::ControlStatus::NotFound, {}};
+    }
+
+    axent::ControlResult start_firmware_update(const std::string&,
+                                               const std::string&) override
+    {
+        return {axent::ControlStatus::Unavailable, {}};
+    }
+};
+
+struct EndpointDispatchRecord {
+    std::string deviceId;
+    std::string sourceEndpointId;
+    std::string destinationEndpointId;
+    std::string method;
+    nlohmann::json params;
+};
+
+struct StableEndpointAdapterState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::atomic<bool> deviceAPresent{true};
+    std::atomic<bool> deviceBPresent{true};
+    std::vector<EndpointDispatchRecord> records;
+    std::uint32_t callRequests = 0;
+    std::uint32_t asyncCallRequests = 0;
+};
+
+class StableEndpointAdapter final : public axent::Adapter {
+public:
+    explicit StableEndpointAdapter(
+        std::shared_ptr<StableEndpointAdapterState> state)
+        : state_(std::move(state))
+    {
+    }
+
+    axent::AdapterMetadata metadata() const override
+    {
+        return {"axtp", "Stable endpoint dispatch test adapter", true, ""};
+    }
+
+    std::vector<axent::Capability> capabilities() const override
+    {
+        return {};
+    }
+
+    std::vector<axent::DeviceSnapshot> discover() override
+    {
+        std::vector<axent::DeviceSnapshot> devices;
+        axent::DeviceSnapshot deviceA;
+        deviceA.id = "provider-a";
+        deviceA.adapter = "axtp";
+        deviceA.identity.model = "NA20";
+        deviceA.connection.online = true;
+        deviceA.connection.transport = "hid";
+        deviceA.endpoint_id = "endpoint/device-a";
+        auto deviceB = deviceA;
+        deviceB.id = "provider-b";
+        deviceB.endpoint_id = "endpoint/device-b";
+        if (state_->deviceAPresent.load(std::memory_order_relaxed)) {
+            devices.push_back(std::move(deviceA));
+        }
+        if (state_->deviceBPresent.load(std::memory_order_relaxed)) {
+            devices.push_back(std::move(deviceB));
+        }
+        return devices;
+    }
+
+    axent::ControlResult call(const std::string& deviceId,
+                              const std::string& method,
+                              const nlohmann::json& params) override
+    {
+        return call(axent::AdapterControlRequest{
+            deviceId, {}, {}, axent::EndpointDeliveryMode::LocalProjection,
+            method, params});
+    }
+
+    axent::ControlResult call(const axent::AdapterControlRequest& request) override
+    {
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            ++state_->callRequests;
+            state_->records.push_back({
+                request.device_id,
+                request.source_endpoint_id,
+                request.destination_endpoint_id,
+                request.method,
+                request.params});
+        }
+        state_->cv.notify_all();
+        return {axent::ControlStatus::Ok, {{"accepted", true}}};
+    }
+
+    axent::ControlOperationPtr call_async(
+        const std::string& deviceId,
+        const std::string& method,
+        const nlohmann::json& params,
+        axent::ControlCallOptions options = {}) override
+    {
+        return call_async(axent::AdapterControlRequest{
+            deviceId, {}, {}, axent::EndpointDeliveryMode::LocalProjection,
+            method, params}, std::move(options));
+    }
+
+    axent::ControlOperationPtr call_async(
+        const axent::AdapterControlRequest& request,
+        axent::ControlCallOptions) override
+    {
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            ++state_->asyncCallRequests;
+            state_->records.push_back({
+                request.device_id,
+                request.source_endpoint_id,
+                request.destination_endpoint_id,
+                request.method,
+                request.params});
+        }
+        state_->cv.notify_all();
+        return axent::make_completed_control_operation(
+            {axent::ControlStatus::Ok, {{"accepted", true}}});
+    }
+
+    axent::ControlResult start_firmware_update(const std::string&,
+                                               const std::string&) override
+    {
+        return {axent::ControlStatus::Unavailable, {}};
+    }
+
+private:
+    std::shared_ptr<StableEndpointAdapterState> state_;
+};
+
+axent::AxentHostOptions makeStableEndpointHostOptions(
+    const std::shared_ptr<StableEndpointAdapterState>& state)
+{
+    axent::AxentHostOptions options;
+    options.enable_mock_adapter = false;
+    options.enable_axtp_adapter = true;
+    options.axtp_adapter_factory = [state](axent::AxtpAdapterConfig) {
+        return std::make_unique<StableEndpointAdapter>(state);
+    };
+    return options;
+}
+
+std::vector<EndpointDispatchRecord> endpointDispatchRecords(
+    const std::shared_ptr<StableEndpointAdapterState>& state)
+{
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->records;
+}
+
+std::pair<std::uint32_t, std::uint32_t> endpointDispatchCounts(
+    const std::shared_ptr<StableEndpointAdapterState>& state)
+{
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return {state->callRequests, state->asyncCallRequests};
+}
+
+axent::AxentHostOptions makeTwoDeviceHostOptions()
+{
+    axent::AxentHostOptions options;
+    options.enable_mock_adapter = false;
+    options.enable_axtp_adapter = true;
+    options.axtp_adapter_factory = [](axent::AxtpAdapterConfig) {
+        return std::make_unique<TwoDeviceAdapter>();
+    };
+    return options;
+}
+
+struct HotplugAttributionAdapterState {
+    std::atomic<bool> deviceAPresent{true};
+    std::atomic<bool> deviceBPresent{true};
+    bool legacyIdentity = false;
+};
+
+class HotplugAttributionAdapter final : public axent::Adapter {
+public:
+    explicit HotplugAttributionAdapter(
+        std::shared_ptr<HotplugAttributionAdapterState> state)
+        : state_(std::move(state))
+    {
+    }
+
+    axent::AdapterMetadata metadata() const override
+    {
+        return {"axtp", "Hotplug attribution test adapter", true, ""};
+    }
+
+    std::vector<axent::Capability> capabilities() const override
+    {
+        return {};
+    }
+
+    std::vector<axent::DeviceSnapshot> discover() override
+    {
+        std::vector<axent::DeviceSnapshot> devices;
+        if (state_->deviceAPresent.load(std::memory_order_relaxed)) {
+            devices.push_back(MakeHotplugDevice(
+                "nearcast-hotplug-test-a", state_->legacyIdentity ? "" : "endpoint/device-a"));
+        }
+        if (state_->deviceBPresent.load(std::memory_order_relaxed)) {
+            devices.push_back(MakeHotplugDevice(
+                "nearcast-hotplug-test-b", state_->legacyIdentity ? "" : "endpoint/device-b"));
+        }
+        return devices;
+    }
+
+    axent::ControlResult call(const std::string&,
+                              const std::string&,
+                              const nlohmann::json&) override
+    {
+        return {axent::ControlStatus::NotFound, {}};
+    }
+
+    axent::ControlResult start_firmware_update(const std::string&,
+                                               const std::string&) override
+    {
+        return {axent::ControlStatus::Unavailable, {}};
+    }
+
+private:
+    static axent::DeviceSnapshot MakeHotplugDevice(
+        std::string tag,
+        std::string endpoint)
+    {
+        axent::DeviceSnapshot device;
+        device.id = "hid:beef:cafe:\\\\?\\hid#vid_beef&pid_cafe#" + tag;
+        device.adapter = "axtp";
+        device.identity.model = "NA20";
+        device.connection.online = true;
+        device.connection.transport = "hid";
+        device.endpoint_id = std::move(endpoint);
+        return device;
+    }
+
+    std::shared_ptr<HotplugAttributionAdapterState> state_;
+};
+
+axent::AxentHostOptions makeHotplugAttributionHostOptions(
+    const std::shared_ptr<HotplugAttributionAdapterState>& state)
+{
+    axent::AxentHostOptions options;
+    options.enable_mock_adapter = false;
+    options.enable_axtp_adapter = true;
+    options.axtp_adapter_factory = [state](axent::AxtpAdapterConfig) {
+        return std::make_unique<HotplugAttributionAdapter>(state);
+    };
+    return options;
+}
+
+bool TestHotplugNewestSelectionAndDeferredCastHandoff()
 {
     using namespace std::chrono_literals;
+
+    auto state = std::make_shared<HotplugAttributionAdapterState>();
+    state->deviceBPresent.store(false, std::memory_order_relaxed);
+    nearcast::sources::EmbeddedAxentSource source(
+        makeHotplugAttributionHostOptions(state));
+    source.DisableMediaCoreForTest();
+
+    HidAppOptions options;
+    options.provider = HidProviderMode::AxentEmbedded;
+    options.vid = 0xbeef;
+    options.pid = 0xcafe;
+    options.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-hotplug-newest-" +
+          std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+    std::error_code storeError;
+    std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+    if (FAILED(source.Initialize(options))) {
+        return false;
+    }
+
+    state->deviceBPresent.store(true, std::memory_order_relaxed);
+    if (!sendHotplugArrival(options.vid, options.pid, 1000ms,
+                            L"nearcast-hotplug-newest-b") ||
+        !waitForInventoryContext(source, "endpoint/device-b",
+                                 [](const auto& context) {
+                                     return context.lease_active &&
+                                         !context.session_id.empty();
+                                 },
+                                 5000ms) ||
+        source.StatusSnapshot(false).at("deviceInventory").value(
+            "selectedKey", std::string{}) != "endpoint/device-b") {
+        source.Shutdown();
+        std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+        return false;
+    }
+
+    if (!source.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x4401, 81, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !waitForFlowCounter(source, "mediaLifecycleVideoOpened", 1, 1000ms) ||
+        !source.InjectMediaFrameForTest(makeAxentFrame(0x4401, 1, 1000, true, 81)) ||
+        !source.WaitForConsumedFramesForTest(1, 1000ms)) {
+        source.Shutdown();
+        std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+        return false;
+    }
+
+    state->deviceAPresent.store(false, std::memory_order_relaxed);
+    if (!sendHotplugRemoval(options.vid, options.pid, 1000ms,
+                            L"nearcast-hotplug-newest-a") ||
+        !waitForInventoryContext(source, "endpoint/device-a",
+                                 [](const auto& context) {
+                                     return !context.online;
+                                 },
+                                 5000ms)) {
+        source.Shutdown();
+        std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+        return false;
+    }
+    state->deviceAPresent.store(true, std::memory_order_relaxed);
+    if (!sendHotplugArrival(options.vid, options.pid, 1000ms,
+                            L"nearcast-hotplug-newest-a-rearrival")) {
+        source.Shutdown();
+        std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+        return false;
+    }
+    const auto deferredStatus = source.StatusSnapshot(false);
+    if (deferredStatus.at("deviceInventory").value(
+            "selectedKey", std::string{}) != "endpoint/device-b" ||
+        deferredStatus.at("deviceInventory").value(
+            "pendingSelectionKey", std::string{}) != "endpoint/device-a") {
+        source.Shutdown();
+        std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+        return false;
+    }
+
+    source.StopSessionFromControl({{"reason", "test-terminal"}});
+    const bool handedOff = waitForInventoryContext(
+        source, "endpoint/device-a", [](const auto& context) {
+            return context.lease_active && !context.session_id.empty();
+        }, 5000ms);
+    const auto terminalStatus = source.StatusSnapshot(false);
+    if (!handedOff ||
+        terminalStatus.at("deviceInventory").value(
+            "selectedKey", std::string{}) != "endpoint/device-a" ||
+        !terminalStatus.at("deviceInventory").at("pendingSelectionKey").is_null()) {
+        source.Shutdown();
+        std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+        return false;
+    }
+
+    state->deviceAPresent.store(false, std::memory_order_relaxed);
+    if (!sendHotplugRemoval(options.vid, options.pid, 1000ms,
+                            L"nearcast-hotplug-newest-a-offline") ||
+        !waitForInventoryContext(source, "endpoint/device-b",
+                                 [](const auto& context) {
+                                     return context.lease_active &&
+                                         !context.session_id.empty();
+                                 },
+                                 5000ms) ||
+        source.StatusSnapshot(false).at("deviceInventory").value(
+            "selectedKey", std::string{}) != "endpoint/device-b") {
+        source.Shutdown();
+        std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+        return false;
+    }
+
+    source.Shutdown();
+    std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+    return true;
+}
+
+#if defined(NEARCAST_ENABLE_GSTREAMER_RUNTIME) && NEARCAST_ENABLE_GSTREAMER_RUNTIME
+bool TestUnifiedProviderQuiescesOnAirPlayTakeover()
+{
+    using namespace std::chrono_literals;
+    using nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime;
+    using nearcast::media::gstreamer::presentation::HidUnifiedPresentationOptions;
+    using nearcast::media::gstreamer::presentation::PresentationOutputMode;
+    using nearcast::sources::HidReceiverProjectionRequest;
+    using nearcast::sources::HidReceiverProvider;
+
+    axent::AxentHost providerHost;
+    if (!providerHost.start()) {
+        std::cerr << "unified product quiesce setup failed: provider host\n";
+        return false;
+    }
+    const auto addDevice = [&](std::string id, std::string endpoint) {
+        axent::DeviceSnapshot value;
+        value.id = std::move(id);
+        value.adapter = "mock";
+        value.identity.model = "NA20";
+        value.connection.online = true;
+        value.connection.transport = "hid";
+        value.endpoint_id = std::move(endpoint);
+        providerHost.upsert_device(std::move(value));
+    };
+    addDevice("provider-quiesce-a", "endpoint/quiesce-a");
+    addDevice("provider-quiesce-b", "endpoint/quiesce-b");
+
+    auto runtime = std::make_shared<HidConcurrentPresentationRuntime>();
+    HidUnifiedPresentationOptions runtimeOptions;
+    runtimeOptions.outputMode = PresentationOutputMode::SyntheticTest;
+    runtimeOptions.enableVideo = true;
+    runtimeOptions.enableAudio = false;
+    if (!runtime->Start(runtimeOptions)) {
+        std::cerr << "unified product quiesce setup failed: runtime\n";
+        providerHost.stop();
+        return false;
+    }
+    auto provider = std::make_shared<HidReceiverProvider>(providerHost, runtime);
+    const auto projectionRequest = [](std::string inventoryKey,
+                                      std::string deviceId) {
+        HidReceiverProjectionRequest value;
+        value.inventoryKey = std::move(inventoryKey);
+        value.acquire.client_id = "nearcast-product-quiesce-test";
+        value.acquire.device_id = std::move(deviceId);
+        value.acquire.media = true;
+        return value;
+    };
+    if (!provider->Reconcile({
+            projectionRequest("endpoint/quiesce-a", "provider-quiesce-a"),
+            projectionRequest("endpoint/quiesce-b", "provider-quiesce-b")})) {
+        std::cerr << "unified product quiesce setup failed: reconcile\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+    const auto providerSnapshot = provider->Snapshot();
+    if (providerSnapshot.activeProjectionCount != 2) {
+        std::cerr << "unified product quiesce setup failed: projection count\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+    const auto projectionA = std::find_if(
+        providerSnapshot.projections.begin(), providerSnapshot.projections.end(),
+        [](const auto& value) {
+            return value.inventoryKey == "endpoint/quiesce-a";
+        });
+    if (projectionA == providerSnapshot.projections.end()) {
+        std::cerr << "unified product quiesce setup failed: projection A\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+
+    axent::MediaStreamDescriptor descriptor;
+    descriptor.key = {projectionA->axentSessionId, 0x7101, 1};
+    descriptor.kind = axent::MediaKind::Video;
+    descriptor.codec = axent::MediaCodec::H264;
+    descriptor.source = "wireless_cast_video";
+    descriptor.transport_format = "annexb";
+    descriptor.alignment = "au";
+    descriptor.stream_profile = "media.video";
+    descriptor.cursor_unit = "timestampUs";
+    if (!providerHost.publish_media_stream_event(
+            projectionA->axentSessionId,
+            {axent::MediaStreamEventKind::Opened, descriptor})) {
+        std::cerr << "unified product quiesce setup failed: stream open\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+    auto frame = makeAxentFrame(
+        descriptor.key.stream_id, 1, 7100, true, descriptor.key.generation,
+        projectionA->axentSessionId);
+    if (!providerHost.publish_media_frame(
+            projectionA->axentSessionId, std::move(frame))) {
+        std::cerr << "unified product quiesce setup failed: frame publish\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+    const auto presentationDeadline = std::chrono::steady_clock::now() + 2s;
+    while (std::chrono::steady_clock::now() < presentationDeadline &&
+           !runtime->Snapshot().presentedSession.has_value()) {
+        std::this_thread::sleep_for(5ms);
+    }
+    if (!runtime->Snapshot().presentedSession.has_value()) {
+        std::cerr << "unified product quiesce setup failed: initial presentation\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+
+    axent::AxentHostOptions sourceHostOptions;
+    sourceHostOptions.enable_mock_adapter = true;
+    sourceHostOptions.enable_axtp_adapter = false;
+    nearcast::sources::EmbeddedAxentSource source(sourceHostOptions);
+    source.DisableMediaCoreForTest();
+    HidAppOptions sourceOptions;
+    sourceOptions.provider = HidProviderMode::AxentEmbedded;
+    if (FAILED(source.Initialize(sourceOptions))) {
+        std::cerr << "unified product quiesce setup failed: source initialize\n";
+        provider->Stop();
+        runtime->Stop();
+        providerHost.stop();
+        return false;
+    }
+    source.SetUnifiedReceiverProviderForTest(provider);
+
+    CastSourceCoordinator coordinator;
+    coordinator.SetPrivacyMode(CastPrivacyMode::Product);
+    source.SetSourceCoordinator(&coordinator);
+    coordinator.RegisterSource(CastSource::Hid,
+        [&](std::wstring_view reason) {
+            return source.ForceStopForPrivacy(reason);
+        });
+    coordinator.RegisterSource(CastSource::AirPlay,
+        [](std::wstring_view) { return S_OK; });
+    const bool activatedHid = coordinator.RequestActivate(
+        CastSource::Hid, L"unified provider product test");
+    const bool activatedAirPlay = activatedHid && coordinator.RequestActivate(
+        CastSource::AirPlay, L"unified provider product takeover");
+    const auto quiesced = runtime->Snapshot();
+    const auto stillOwnedA = providerHost.acquire_session(
+        {"probe-product-quiesce-a", "provider-quiesce-a", true});
+    const auto stillOwnedB = providerHost.acquire_session(
+        {"probe-product-quiesce-b", "provider-quiesce-b", true});
+    const bool passed = activatedAirPlay && !quiesced.presentedSession.has_value() &&
+        quiesced.sessionCount == 2 &&
+        provider->Snapshot().activeProjectionCount == 2 &&
+        !stillOwnedA.acquired && stillOwnedA.status == axent::ControlStatus::Busy &&
+        !stillOwnedB.acquired && stillOwnedB.status == axent::ControlStatus::Busy;
+    if (!passed) {
+        std::cerr << "unified product quiesce diagnostic hid=" << activatedHid
+                  << " airplay=" << activatedAirPlay
+                  << " presented=" << quiesced.presentedSession.has_value()
+                  << " sessions=" << quiesced.sessionCount
+                  << " projections=" << provider->Snapshot().activeProjectionCount
+                  << " probeA=" << static_cast<int>(stillOwnedA.status)
+                  << " probeB=" << static_cast<int>(stillOwnedB.status) << '\n';
+    }
+
+    source.Shutdown();
+    provider->Stop();
+    runtime->Stop();
+    providerHost.stop();
+    return passed;
+}
+#endif
+
+bool TestHotplugRearrivalSupersedesStalePendingSelection()
+{
+    using namespace std::chrono_literals;
+
+    auto state = std::make_shared<HotplugAttributionAdapterState>();
+    state->deviceBPresent.store(false, std::memory_order_relaxed);
+    nearcast::sources::EmbeddedAxentSource source(
+        makeHotplugAttributionHostOptions(state));
+    source.DisableMediaCoreForTest();
+
+    HidAppOptions options;
+    options.provider = HidProviderMode::AxentEmbedded;
+    options.vid = 0xbeef;
+    options.pid = 0xcafe;
+    options.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-hotplug-rearrival-" +
+          std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+    std::error_code storeError;
+    std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+    if (FAILED(source.Initialize(options))) {
+        return false;
+    }
+
+    const auto cleanup = [&]() {
+        source.Shutdown();
+        std::filesystem::remove(options.selectedDeviceEndpointPath, storeError);
+    };
+
+    if (!waitForInventoryContext(source, "endpoint/device-a",
+                                 [](const auto& context) {
+                                     return context.lease_active &&
+                                         !context.session_id.empty();
+                                 },
+                                 5000ms)) {
+        cleanup();
+        return false;
+    }
+
+    if (!source.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+            0x5501, 91, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+        !waitForFlowCounter(source, "mediaLifecycleVideoOpened", 1, 1000ms) ||
+        !source.InjectMediaFrameForTest(makeAxentFrame(0x5501, 1, 1000, true, 91)) ||
+        !source.WaitForConsumedFramesForTest(1, 1000ms)) {
+        cleanup();
+        return false;
+    }
+
+    state->deviceAPresent.store(false, std::memory_order_relaxed);
+    state->deviceBPresent.store(true, std::memory_order_relaxed);
+    if (!sendHotplugRemoval(options.vid, options.pid, 1000ms,
+                            L"nearcast-hotplug-rearrival-a") ||
+        !waitForInventoryContext(source, "endpoint/device-a",
+                                 [](const auto& context) {
+                                     return !context.online;
+                                 },
+                                 5000ms)) {
+        cleanup();
+        return false;
+    }
+
+    // Reinsert A promptly after the physical disconnect.  A must be restored
+    // as the selected endpoint instead of leaving the stale B handoff behind.
+    state->deviceAPresent.store(true, std::memory_order_relaxed);
+    if (!sendHotplugArrival(options.vid, options.pid, 1000ms,
+                            L"nearcast-hotplug-rearrival-a-reinserted")) {
+        cleanup();
+        return false;
+    }
+
+    const bool reconnected = waitForInventoryContext(
+        source, "endpoint/device-a", [](const auto& context) {
+            return context.lease_active && !context.session_id.empty();
+        }, 8000ms);
+    const auto status = source.StatusSnapshot(false);
+    const auto& inventory = status.at("deviceInventory");
+    const bool selectedA = inventory.value(
+        "selectedKey", std::string{}) == "endpoint/device-a";
+    const bool noPendingSelection = inventory.at("pendingSelectionKey").is_null();
+    if (!reconnected || !selectedA || !noPendingSelection) {
+        cleanup();
+        return false;
+    }
+
+    cleanup();
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    using namespace std::chrono_literals;
+
+#if defined(NEARCAST_ENABLE_GSTREAMER_RUNTIME) && NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    nearcast::media::gstreamer::RuntimeConfig runtimeConfig;
+    if (argc >= 2 && argv[1] != nullptr) {
+        const std::filesystem::path root(argv[1]);
+        runtimeConfig.runtimeBinDirectory = (root / "bin").string();
+        runtimeConfig.pluginPath = (root / "lib" / "gstreamer-1.0").string();
+        runtimeConfig.pluginSystemPath = runtimeConfig.pluginPath;
+        runtimeConfig.pluginScanner =
+            (root / "libexec" / "gstreamer-1.0" / "gst-plugin-scanner.exe").string();
+        runtimeConfig.registryPath = (std::filesystem::temp_directory_path() /
+            ("nearcast-embedded-source-" + std::to_string(GetCurrentProcessId()) +
+             ".bin")).string();
+    }
+    if (!nearcast::media::gstreamer::ConfigureGStreamerRuntime(runtimeConfig)) {
+        return fail("embedded source test should configure the packaged GStreamer runtime");
+    }
+#endif
+
+    if (!TestHotplugRearrivalSupersedesStalePendingSelection()) {
+        return fail("reinserted selected hotplug device must supersede stale deferred selection");
+    }
+
+    if (!TestHotplugNewestSelectionAndDeferredCastHandoff()) {
+        return fail("hotplug newest selection must defer active-cast handoff and fall back after offline");
+    }
+
+#if defined(NEARCAST_ENABLE_GSTREAMER_RUNTIME) && NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    if (!TestUnifiedProviderQuiescesOnAirPlayTakeover()) {
+        return fail("AirPlay takeover must quiesce every Unified HID projection without disconnecting receivers");
+    }
+#endif
 
     HidAppOptions options;
     options.provider = HidProviderMode::AxentEmbedded;
@@ -634,6 +1428,874 @@ int main()
     axent::AxentHostOptions hostOptions;
     hostOptions.enable_mock_adapter = true;
     hostOptions.enable_axtp_adapter = false;
+
+    auto hotplugAttributionState =
+        std::make_shared<HotplugAttributionAdapterState>();
+    nearcast::sources::EmbeddedAxentSource hotplugAttributionSource(
+        makeHotplugAttributionHostOptions(hotplugAttributionState));
+    hotplugAttributionSource.DisableMediaCoreForTest();
+    HidAppOptions hotplugAttributionOptions = options;
+    hotplugAttributionOptions.vid = 0xbeef;
+    hotplugAttributionOptions.pid = 0xcafe;
+    hotplugAttributionOptions.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-hotplug-attribution-" +
+          std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+    std::error_code hotplugAttributionStoreError;
+    std::filesystem::remove(
+        hotplugAttributionOptions.selectedDeviceEndpointPath,
+        hotplugAttributionStoreError);
+    if (FAILED(hotplugAttributionSource.Initialize(hotplugAttributionOptions))) {
+        return fail("hotplug attribution source should initialize");
+    }
+    hotplugAttributionState->deviceBPresent.store(
+        false, std::memory_order_relaxed);
+    if (!sendHotplugRemoval(
+            hotplugAttributionOptions.vid,
+            hotplugAttributionOptions.pid,
+            1000ms,
+            L"nearcast-hotplug-test-b") ||
+        !flowCounterRemains(hotplugAttributionSource, "hidDisconnectCleanups", 0, 750ms) ||
+        hotplugAttributionSource.FlowControlState().at("mediaLease") != true ||
+        hotplugAttributionSource.StatusSnapshot(false).at("backend").value("hostRunning", false) != true) {
+        hotplugAttributionSource.Shutdown();
+        return fail("unselected B removal must not tear down selected A media");
+    }
+    auto removedInventory = hotplugAttributionSource.DeviceInventorySnapshot();
+    auto removedA = std::find_if(
+        removedInventory.begin(), removedInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-a";
+        });
+    auto removedB = std::find_if(
+        removedInventory.begin(), removedInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-b";
+        });
+    if (removedA == removedInventory.end() || removedB == removedInventory.end() ||
+        !removedA->online || removedA->diagnostics.offline_events != 0 ||
+        removedB->online || removedB->diagnostics.offline_events != 1) {
+        hotplugAttributionSource.Shutdown();
+        return fail("authoritative B removal must not be guessed onto active A");
+    }
+
+    hotplugAttributionState->deviceBPresent.store(
+        true, std::memory_order_relaxed);
+    if (!sendHotplugArrival(
+            hotplugAttributionOptions.vid,
+            hotplugAttributionOptions.pid,
+            1000ms,
+            L"nearcast-hotplug-test-b") ||
+        !waitForInventoryContext(
+            hotplugAttributionSource,
+            "endpoint/device-b",
+            [](const auto& context) {
+                return context.lease_active && !context.session_id.empty();
+            },
+            5000ms) ||
+        hotplugAttributionSource.StatusSnapshot(false).at("deviceInventory").value(
+            "selectedKey", std::string{}) != "endpoint/device-b") {
+        hotplugAttributionSource.Shutdown();
+        return fail("idle B arrival should select the newest online device");
+    }
+    const auto arrivedInventory =
+        hotplugAttributionSource.DeviceInventorySnapshot();
+    const auto arrivedA = std::find_if(
+        arrivedInventory.begin(), arrivedInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-a";
+        });
+    const auto arrivedB = std::find_if(
+        arrivedInventory.begin(), arrivedInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-b";
+        });
+    if (arrivedA == arrivedInventory.end() || arrivedB == arrivedInventory.end() ||
+        arrivedA->diagnostics.arrival_events != 1 ||
+        arrivedA->diagnostics.offline_events != 0 ||
+        arrivedA->lease_active || arrivedB->diagnostics.arrival_events != 2 ||
+        arrivedB->diagnostics.offline_events != 1 || !arrivedB->lease_active) {
+        hotplugAttributionSource.Shutdown();
+        return fail("B transition must be recorded once and own the idle lease");
+    }
+    hotplugAttributionSource.Shutdown();
+    std::filesystem::remove(
+        hotplugAttributionOptions.selectedDeviceEndpointPath,
+        hotplugAttributionStoreError);
+
+    // Explicit selection must hand off the product lease/media owner even
+    // when both stable devices remain online.  This is intentionally a direct
+    // API call: no synthetic hotplug event may be required to move A -> B.
+    auto directSelectionState = std::make_shared<StableEndpointAdapterState>();
+    nearcast::sources::EmbeddedAxentSource directSelectionSource(
+        makeStableEndpointHostOptions(directSelectionState));
+    directSelectionSource.DisableMediaCoreForTest();
+    HidAppOptions directSelectionOptions = options;
+    directSelectionOptions.vid = 0xbeef;
+    directSelectionOptions.pid = 0xcafe;
+    directSelectionOptions.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-direct-selection-" +
+          std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+    std::error_code directSelectionStoreError;
+    std::filesystem::remove(
+        directSelectionOptions.selectedDeviceEndpointPath,
+        directSelectionStoreError);
+    if (FAILED(directSelectionSource.Initialize(directSelectionOptions))) {
+        return fail("direct selection source should initialize");
+    }
+    const auto directInitialInventory = directSelectionSource.DeviceInventorySnapshot();
+    const auto directInitialA = findInventoryContext(
+        directInitialInventory, "endpoint/device-a");
+    const auto directInitialB = findInventoryContext(
+        directInitialInventory, "endpoint/device-b");
+    if (directInitialA == nullptr || directInitialB == nullptr ||
+        !directInitialA->lease_active || directInitialA->session_id.empty() ||
+        directInitialB->lease_active) {
+        directSelectionSource.Shutdown();
+        return fail("direct selection setup should own stable A only");
+    }
+    const auto directBHistory = directInitialB->diagnostics.history.size();
+    const auto directResult =
+        directSelectionSource.SelectDeviceByInventoryKey("endpoint/device-b");
+    if (!directResult.selected) {
+        directSelectionSource.Shutdown();
+        return fail("direct A-to-B selection should be accepted");
+    }
+    const bool directHandoff = waitForInventoryContext(
+        directSelectionSource,
+        "endpoint/device-b",
+        [](const auto& context) {
+            return context.lease_active && context.media_active &&
+                !context.session_id.empty() && context.owner_identity == context.key;
+        },
+        5000ms);
+    const auto directFinalInventory = directSelectionSource.DeviceInventorySnapshot();
+    const auto directFinalA = findInventoryContext(
+        directFinalInventory, "endpoint/device-a");
+    const auto directFinalB = findInventoryContext(
+        directFinalInventory, "endpoint/device-b");
+    const auto directFinalStatus = directSelectionSource.StatusSnapshot(false);
+    if (!directHandoff || directFinalA == nullptr || directFinalB == nullptr ||
+        directFinalA->lease_active || directFinalA->media_active ||
+        directFinalA->media_streams != 0 || !directFinalA->session_id.empty() ||
+        directFinalB->media_streams != 0 || directFinalB->session_id.empty() ||
+        directFinalStatus.at("session").value("inventoryKey", std::string{}) !=
+            "endpoint/device-b" ||
+        directFinalB->diagnostics.history.size() < directBHistory) {
+        directSelectionSource.Shutdown();
+        return fail("direct selection must clear A and activate B without erasing B history");
+    }
+    directSelectionSource.Shutdown();
+    std::filesystem::remove(
+        directSelectionOptions.selectedDeviceEndpointPath,
+        directSelectionStoreError);
+
+    auto legacyHotplugState = std::make_shared<HotplugAttributionAdapterState>();
+    legacyHotplugState->legacyIdentity = true;
+    nearcast::sources::EmbeddedAxentSource legacyHotplugSource(
+        makeHotplugAttributionHostOptions(legacyHotplugState));
+    legacyHotplugSource.DisableMediaCoreForTest();
+    HidAppOptions legacyHotplugOptions = options;
+    legacyHotplugOptions.vid = 0xbeef;
+    legacyHotplugOptions.pid = 0xcafe;
+    if (FAILED(legacyHotplugSource.Initialize(legacyHotplugOptions))) {
+        return fail("legacy hotplug source should initialize with A selected");
+    }
+    legacyHotplugState->deviceAPresent.store(false, std::memory_order_relaxed);
+    if (!sendHotplugRemoval(legacyHotplugOptions.vid, legacyHotplugOptions.pid, 1000ms,
+                            L"nearcast-hotplug-test-a") ||
+        !waitForHotplugTeardown(legacyHotplugSource, 5000ms) ||
+        !legacyHotplugSource.StatusSnapshot(false).at("backend").value("hostRunning", false)) {
+        legacyHotplugSource.Shutdown();
+        return fail("legacy selected A removal must tear down A while keeping host running");
+    }
+    const auto legacyInventory = legacyHotplugSource.DeviceInventorySnapshot();
+    const auto legacyA = std::find_if(legacyInventory.begin(), legacyInventory.end(), [](const auto& context) {
+        return context.key == "legacy:axtp:hid:beef:cafe:\\\\?\\hid#vid_beef&pid_cafe#nearcast-hotplug-test-a";
+    });
+    const auto legacyB = std::find_if(legacyInventory.begin(), legacyInventory.end(), [](const auto& context) {
+        return context.key == "legacy:axtp:hid:beef:cafe:\\\\?\\hid#vid_beef&pid_cafe#nearcast-hotplug-test-b";
+    });
+    if (legacyA == legacyInventory.end() || legacyB == legacyInventory.end() ||
+        legacyA->lease_active || legacyB->lease_active || !legacyB->online ||
+        legacyB->diagnostics.offline_events != 0) {
+        legacyHotplugSource.Shutdown();
+        return fail("legacy A teardown must remain attributable and preserve B context");
+    }
+    legacyHotplugSource.Shutdown();
+
+    // Hold reconnect immediately after it captures A's inventory generation.
+    // Selecting B while that barrier is held must make the acquired A lease
+    // stale; it may never be installed after the source mutex is reacquired.
+    nearcast::sources::EmbeddedAxentSource selectionRaceSource(
+        makeTwoDeviceHostOptions());
+    selectionRaceSource.DisableMediaCoreForTest();
+    HidAppOptions selectionRaceOptions = options;
+    selectionRaceOptions.vid = 0xbeef;
+    selectionRaceOptions.pid = 0xcafe;
+    selectionRaceOptions.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-selection-race-" + std::to_wstring(GetCurrentProcessId()) +
+          L".json")).wstring();
+    std::error_code selectionStoreError;
+    std::filesystem::remove(
+        selectionRaceOptions.selectedDeviceEndpointPath, selectionStoreError);
+    if (FAILED(selectionRaceSource.Initialize(selectionRaceOptions))) {
+        return fail("two-device selection-race source should initialize");
+    }
+    auto initialRaceStatus = selectionRaceSource.StatusSnapshot(false);
+    if (initialRaceStatus.at("session").value("inventoryKey", std::string{}) !=
+            "endpoint/device-a" ||
+        initialRaceStatus.at("session").value("deviceId", std::string{}) !=
+            "provider-a") {
+        return fail("initial lease should identify the first eligible inventory device");
+    }
+    if (!selectionRaceSource.SelectDeviceByInventoryKey("endpoint/device-b").selected) {
+        return fail("explicit B selection should succeed while A lease remains active");
+    }
+    auto pendingRaceStatus = selectionRaceSource.StatusSnapshot(false);
+    const auto& pendingInventory = pendingRaceStatus.at("deviceInventory");
+    const auto& observedLease = pendingInventory.at("activeLeaseKey");
+    const auto& observedSession = pendingRaceStatus.at("session").at("inventoryKey");
+    // Selection wakes a separate worker. This observer may see A pending,
+    // the joined no-lease boundary, or B already installed. Require exact
+    // attribution in every state, not a scheduler-dependent intermediate.
+    const bool observedPending = pendingInventory.at("selectionPending").get<bool>();
+    const bool coherentOwner = observedLease.is_null()
+        ? observedSession.is_null() && !observedPending
+        : ((observedLease == "endpoint/device-a" || observedLease == "endpoint/device-b") &&
+           observedSession == observedLease &&
+           observedPending == (observedLease != "endpoint/device-b"));
+    if (pendingInventory.at("selectedKey") != "endpoint/device-b" || !coherentOwner) {
+        selectionRaceSource.Shutdown();
+        return fail("asynchronous selection snapshot must keep selected, lease and session ownership coherent");
+    }
+    if (!selectionRaceSource.SelectDeviceByInventoryKey("endpoint/device-a").selected) {
+        return fail("selection-race setup should restore A before reconnect");
+    }
+    if (!waitForInventoryContext(
+            selectionRaceSource,
+            "endpoint/device-a",
+            [](const auto& context) {
+                return context.lease_active && context.media_active &&
+                    !context.session_id.empty();
+            },
+            5000ms) ||
+        selectionRaceSource.StatusSnapshot(false).at("deviceInventory").value(
+            "selectionPending", true)) {
+        selectionRaceSource.Shutdown();
+        return fail("selection-race setup should settle the explicit A handoff");
+    }
+    const auto raceBaselineInventory = selectionRaceSource.DeviceInventorySnapshot();
+    const auto raceBaselineA = findInventoryContext(
+        raceBaselineInventory, "endpoint/device-a");
+    const auto raceBaselineB = findInventoryContext(
+        raceBaselineInventory, "endpoint/device-b");
+    if (raceBaselineA == nullptr || raceBaselineB == nullptr) {
+        selectionRaceSource.Shutdown();
+        return fail("selection-race setup should retain both device contexts");
+    }
+    const auto raceBaselineAStale = raceBaselineA->diagnostics.stale_lease_rejections;
+    const auto raceBaselineAReconnects = raceBaselineA->diagnostics.reconnect_successes;
+    const auto raceBaselineBStale = raceBaselineB->diagnostics.stale_lease_rejections;
+    const auto raceBaselineBReconnects = raceBaselineB->diagnostics.reconnect_successes;
+    selectionRaceSource.ArmLeaseAcquireBarrierForTest();
+    if (!selectionRaceSource.SelectDeviceByInventoryKey("endpoint/device-b").selected ||
+        !selectionRaceSource.WaitForLeaseAcquireBarrierForTest(5000ms)) {
+        selectionRaceSource.ReleaseLeaseAcquireBarrierForTest();
+        selectionRaceSource.Shutdown();
+        return fail("explicit B handoff should reach the deterministic lease-acquire barrier");
+    }
+    if (!selectionRaceSource.SelectDeviceByInventoryKey("endpoint/device-a").selected) {
+        selectionRaceSource.ReleaseLeaseAcquireBarrierForTest();
+        selectionRaceSource.Shutdown();
+        return fail("A selection should succeed after reconnect captured B");
+    }
+    selectionRaceSource.ReleaseLeaseAcquireBarrierForTest();
+
+    const auto raceDeadline = std::chrono::steady_clock::now() + 5000ms;
+    bool installedA = false;
+    while (std::chrono::steady_clock::now() < raceDeadline) {
+        const auto status = selectionRaceSource.StatusSnapshot(false);
+        const auto deviceId = nearcast::tests::JsonStringField(
+            status.at("session"), "deviceId");
+        const auto inventoryKey = nearcast::tests::JsonStringField(
+            status.at("session"), "inventoryKey");
+        if (deviceId == std::optional<std::string>{"provider-a"} &&
+            inventoryKey == std::optional<std::string>{"endpoint/device-a"} &&
+            !status.at("deviceInventory").value("selectionPending", true)) {
+            installedA = true;
+            break;
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    const auto raceInventory = selectionRaceSource.DeviceInventorySnapshot();
+    const auto deviceAContext = std::find_if(
+        raceInventory.begin(), raceInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-a";
+        });
+    const auto deviceBContext = std::find_if(
+        raceInventory.begin(), raceInventory.end(), [](const auto& context) {
+            return context.key == "endpoint/device-b";
+        });
+    if (!installedA || deviceAContext == raceInventory.end() ||
+        deviceBContext == raceInventory.end() ||
+        deviceAContext->diagnostics.stale_lease_rejections != raceBaselineAStale ||
+        deviceAContext->diagnostics.reconnect_successes != raceBaselineAReconnects + 1 ||
+        deviceBContext->diagnostics.stale_lease_rejections != raceBaselineBStale + 1 ||
+        deviceBContext->diagnostics.reconnect_successes != raceBaselineBReconnects) {
+        selectionRaceSource.Shutdown();
+        return fail("stale B lease must be rejected and retried under selected A diagnostics");
+    }
+    selectionRaceSource.Shutdown();
+    std::filesystem::remove(
+        selectionRaceOptions.selectedDeviceEndpointPath, selectionStoreError);
+
+    // Hold a stable A reconnect immediately before its lease is acquired,
+    // then shut down the source.  The late lease result must not resurrect A
+    // (or leave a projected reconnect owner) after Shutdown has joined the
+    // reconnect worker.
+    {
+        auto noLeaseState = std::make_shared<StableEndpointAdapterState>();
+        nearcast::sources::EmbeddedAxentSource noLeaseShutdownSource(
+            makeStableEndpointHostOptions(noLeaseState));
+        noLeaseShutdownSource.DisableMediaCoreForTest();
+        HidAppOptions noLeaseOptions = options;
+        noLeaseOptions.vid = 0xbeef;
+        noLeaseOptions.pid = 0xcafe;
+        noLeaseOptions.selectedDeviceEndpointPath =
+            (std::filesystem::temp_directory_path() /
+             (L"nearcast-no-lease-shutdown-" +
+              std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+        std::error_code noLeaseStoreError;
+        std::filesystem::remove(
+            noLeaseOptions.selectedDeviceEndpointPath, noLeaseStoreError);
+        if (FAILED(noLeaseShutdownSource.Initialize(noLeaseOptions))) {
+            return fail("no-lease shutdown source should initialize");
+        }
+        const auto beforeRace = noLeaseShutdownSource.DeviceInventorySnapshot();
+        const auto beforeA = findInventoryContext(beforeRace, "endpoint/device-a");
+        const auto beforeB = findInventoryContext(beforeRace, "endpoint/device-b");
+        if (beforeA == nullptr || beforeB == nullptr || !beforeA->lease_active ||
+            beforeA->session_id.empty()) {
+            noLeaseShutdownSource.Shutdown();
+            return fail("no-lease shutdown setup should acquire stable A");
+        }
+        const auto beforeAReconnects = beforeA->diagnostics.reconnect_attempts;
+        const auto beforeAHistory = beforeA->diagnostics.history.size();
+        const auto beforeBHistory = beforeB->diagnostics.history.size();
+
+        noLeaseShutdownSource.ArmLeaseAcquireBarrierForTest();
+        noLeaseState->deviceAPresent.store(false, std::memory_order_relaxed);
+        if (!sendHotplugRemoval(noLeaseOptions.vid, noLeaseOptions.pid, 1000ms) ||
+            !waitForInventoryContext(noLeaseShutdownSource,
+                                     "endpoint/device-a",
+                                     [](const auto& context) {
+                                         return !context.online &&
+                                             !context.lease_active &&
+                                             !context.media_active &&
+                                             context.session_id.empty();
+                                     },
+                                     5000ms)) {
+            noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
+            noLeaseShutdownSource.Shutdown();
+            return fail("no-lease shutdown removal should mark stable A offline");
+        }
+        noLeaseState->deviceAPresent.store(true, std::memory_order_relaxed);
+        if (!sendHotplugArrival(noLeaseOptions.vid, noLeaseOptions.pid, 1000ms) ||
+            !noLeaseShutdownSource.WaitForLeaseAcquireBarrierForTest(5000ms)) {
+            noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
+            noLeaseShutdownSource.Shutdown();
+            return fail("no-lease shutdown reconnect should reach acquire barrier");
+        }
+        const auto pendingRace = noLeaseShutdownSource.DeviceInventorySnapshot();
+        const auto pendingA = findInventoryContext(pendingRace, "endpoint/device-a");
+        if (pendingA == nullptr || !pendingA->reconnect_pending ||
+            pendingA->lease_active || pendingA->media_active) {
+            noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
+            noLeaseShutdownSource.Shutdown();
+            return fail("reconnect barrier should project a pending no-lease A owner");
+        }
+
+        std::thread shutdownThread([&]() {
+            noLeaseShutdownSource.Shutdown();
+        });
+        if (!noLeaseShutdownSource.WaitForShutdownCommitForTest(5000ms)) {
+            noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
+            shutdownThread.join();
+            return fail("shutdown should commit stopping state while acquire is held");
+        }
+        // Shutdown has now set stopping, cleared reconnectOwnerKey_, and
+        // cleared the pending A projection while MediaLoop is still paused at
+        // the acquire barrier.  Only release after observing that commit.
+        const auto shutdownCommitted =
+            noLeaseShutdownSource.DeviceInventorySnapshot();
+        const auto committedA =
+            findInventoryContext(shutdownCommitted, "endpoint/device-a");
+        if (committedA == nullptr || committedA->lease_active ||
+            committedA->reconnect_pending || committedA->media_active ||
+            committedA->media_streams != 0 || !committedA->session_id.empty() ||
+            !committedA->owner_identity.empty()) {
+            noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
+            shutdownThread.join();
+            return fail("shutdown acknowledgement must expose cleared A projection");
+        }
+        noLeaseShutdownSource.ReleaseLeaseAcquireBarrierForTest();
+        shutdownThread.join();
+
+        const auto afterRace = noLeaseShutdownSource.DeviceInventorySnapshot();
+        for (const auto& context : afterRace) {
+            if (context.key != "endpoint/device-a" &&
+                context.key != "endpoint/device-b") {
+                continue;
+            }
+            if (context.lease_active || context.reconnect_pending ||
+                context.media_active || context.media_streams != 0 ||
+                !context.session_id.empty() || !context.owner_identity.empty()) {
+                return fail("shutdown must clear every current A/B lease projection");
+            }
+        }
+        const auto afterA = findInventoryContext(afterRace, "endpoint/device-a");
+        const auto afterB = findInventoryContext(afterRace, "endpoint/device-b");
+        const auto afterStatus = noLeaseShutdownSource.StatusSnapshot(false);
+        if (afterA == nullptr || afterB == nullptr ||
+            afterA->diagnostics.reconnect_attempts < beforeAReconnects ||
+            afterA->diagnostics.history.size() < beforeAHistory ||
+            afterB->diagnostics.history.size() < beforeBHistory ||
+            !afterStatus.at("session").at("sessionId").is_null() ||
+            afterStatus.at("backend").value("hostRunning", true) ||
+            afterStatus.at("deviceInventory").at("activeLeaseKey") != nullptr) {
+            return fail("shutdown must stop Host while preserving A diagnostics/history");
+        }
+        const auto stableSnapshot = noLeaseShutdownSource.DeviceInventorySnapshot();
+        const auto stableStatus = noLeaseShutdownSource.StatusSnapshot(false);
+        const auto secondSnapshot = noLeaseShutdownSource.DeviceInventorySnapshot();
+        bool snapshotStable = stableSnapshot.size() == secondSnapshot.size();
+        if (snapshotStable) {
+            for (std::size_t index = 0; index < stableSnapshot.size(); ++index) {
+                snapshotStable = stableSnapshot[index].key == secondSnapshot[index].key &&
+                    stableSnapshot[index].lease_active == secondSnapshot[index].lease_active &&
+                    stableSnapshot[index].reconnect_pending == secondSnapshot[index].reconnect_pending &&
+                    stableSnapshot[index].media_active == secondSnapshot[index].media_active &&
+                    stableSnapshot[index].session_id == secondSnapshot[index].session_id &&
+                    stableSnapshot[index].diagnostics.history == secondSnapshot[index].diagnostics.history;
+                if (!snapshotStable) {
+                    break;
+                }
+            }
+        }
+        if (!snapshotStable || stableStatus != noLeaseShutdownSource.StatusSnapshot(false)) {
+            return fail("late reconnect completion must not resurrect shutdown state");
+        }
+        std::filesystem::remove(
+            noLeaseOptions.selectedDeviceEndpointPath, noLeaseStoreError);
+    }
+
+    // Stable endpoint routing and per-context projection are exercised through
+    // the real source lifecycle.  The adapter sees the public routed request,
+    // while source barriers make the A->B ownership races deterministic.
+    {
+        auto endpointState = std::make_shared<StableEndpointAdapterState>();
+        nearcast::sources::EmbeddedAxentSource endpointSource(
+            makeStableEndpointHostOptions(endpointState));
+        endpointSource.DisableMediaCoreForTest();
+        HidAppOptions endpointOptions = options;
+        endpointOptions.vid = 0xbeef;
+        endpointOptions.pid = 0xcafe;
+        endpointOptions.sourceEndpointId = "installation/source-endpoint";
+        endpointOptions.selectedDeviceEndpointPath =
+            (std::filesystem::temp_directory_path() /
+             (L"nearcast-stable-endpoint-" +
+              std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+        std::error_code endpointStoreError;
+        std::filesystem::remove(
+            endpointOptions.selectedDeviceEndpointPath, endpointStoreError);
+        if (FAILED(endpointSource.Initialize(endpointOptions))) {
+            return fail("stable endpoint source should initialize");
+        }
+
+        const auto switchSelection = [&](std::string_view fromKey,
+                                         std::wstring_view fromTag,
+                                         std::string_view toKey,
+                                         std::wstring_view toTag) {
+            const bool fromA = fromKey == "endpoint/device-a";
+            const bool toA = toKey == "endpoint/device-a";
+            if (fromA) {
+                endpointState->deviceAPresent.store(false, std::memory_order_relaxed);
+            } else {
+                endpointState->deviceBPresent.store(false, std::memory_order_relaxed);
+            }
+            if (!sendHotplugRemoval(endpointOptions.vid,
+                                    endpointOptions.pid,
+                                    1000ms,
+                                    fromTag) ||
+                !waitForInventoryContext(endpointSource,
+                                         fromKey,
+                                         [](const auto& context) {
+                                             return !context.lease_active &&
+                                                 !context.media_active &&
+                                                 context.session_id.empty();
+                                         },
+                                         5000ms)) {
+                return false;
+            }
+            if (toA) {
+                endpointState->deviceAPresent.store(true, std::memory_order_relaxed);
+            } else {
+                endpointState->deviceBPresent.store(true, std::memory_order_relaxed);
+            }
+            // Refresh the target while the old selection is still in force,
+            // then wait for authoritative online evidence before selecting it.
+            // Explicit selection schedules the lifecycle handoff on the media
+            // worker; the extra arrival is harmless and keeps this helper
+            // compatible with the hotplug-driven path.
+            if (!sendHotplugArrival(endpointOptions.vid,
+                                    endpointOptions.pid,
+                                    1000ms,
+                                    toTag) ||
+                !waitForInventoryContext(endpointSource,
+                                         toKey,
+                                         [](const auto& context) {
+                                             return context.online &&
+                                                 context.eligible &&
+                                                 !context.ambiguous;
+                                         },
+                                         5000ms) ||
+                !endpointSource.SelectDeviceByInventoryKey(toKey).selected ||
+                !sendHotplugArrival(endpointOptions.vid,
+                                    endpointOptions.pid,
+                                    1000ms,
+                                    std::wstring(toTag) + L"-selected")) {
+                return false;
+            }
+            return waitForInventoryContext(endpointSource,
+                                           toKey,
+                                           [](const auto& context) {
+                                               return context.lease_active &&
+                                                   !context.session_id.empty();
+                                           },
+                                           5000ms);
+        };
+
+        const auto initialInventory = endpointSource.DeviceInventorySnapshot();
+        const auto initialA = findInventoryContext(initialInventory, "endpoint/device-a");
+        const auto initialB = findInventoryContext(initialInventory, "endpoint/device-b");
+        if (initialA == nullptr || initialB == nullptr ||
+            !initialA->lease_active || initialA->session_id.empty() ||
+            initialA->owner_identity != "endpoint/device-a" ||
+            !initialA->media_active || initialA->media_streams != 0 ||
+            initialA->diagnostics.media_starts == 0 || initialB->lease_active) {
+            endpointSource.Shutdown();
+            return fail("stable A initialization must project session/owner/lease state");
+        }
+        const auto initialAHistory = initialA->diagnostics.history.size();
+
+        // Make B authoritatively offline before the first A->B handoff.  This
+        // ensures both helper directions exercise arrival/online-before-select
+        // ordering instead of passing because the target happened to be online
+        // from initialization.
+        endpointState->deviceBPresent.store(false, std::memory_order_relaxed);
+        if (!sendHotplugRemoval(endpointOptions.vid,
+                                endpointOptions.pid,
+                                1000ms,
+                                L"stable-endpoint-b-before-first-switch") ||
+            !waitForInventoryContext(endpointSource,
+                                     "endpoint/device-b",
+                                     [](const auto& context) {
+                                         return !context.online &&
+                                             !context.lease_active &&
+                                             !context.media_active &&
+                                             context.session_id.empty();
+                                     },
+                                     5000ms) ||
+            !waitForInventoryContext(endpointSource,
+                                     "endpoint/device-a",
+                                     [](const auto& context) {
+                                         return context.lease_active &&
+                                             !context.session_id.empty();
+                                     },
+                                     1000ms)) {
+            endpointSource.Shutdown();
+            return fail("unselected B setup removal must preserve active A");
+        }
+
+        if (!endpointSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x2101, 7, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(endpointSource,
+                                "mediaLifecycleVideoOpened",
+                                1,
+                                1000ms) ||
+            !waitForInventoryContext(endpointSource,
+                                     "endpoint/device-a",
+                                     [](const auto& context) {
+                                         return context.media_active &&
+                                             context.media_streams == 1;
+                                     },
+                                     1000ms)) {
+            endpointSource.Shutdown();
+            return fail("opened video lifecycle must update A media projection");
+        }
+        if (!endpointSource.InjectMediaStreamEventForTest(makeClosedStreamEvent(
+                0x2101, 7, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(endpointSource,
+                                "mediaLifecycleVideoClosed",
+                                1,
+                                1000ms) ||
+            !waitForInventoryContext(endpointSource,
+                                     "endpoint/device-a",
+                                     [](const auto& context) {
+                                         return !context.media_active &&
+                                             context.media_streams == 0 &&
+                                             context.diagnostics.media_stops >= 1;
+                                     },
+                                     1000ms)) {
+            endpointSource.Shutdown();
+            return fail("closed video lifecycle must clear A media projection");
+        }
+
+        const auto normalA = endpointSource.RequestKeyFrameFromControl({
+            {"streamId", 9001},
+            {"reason", "stable-a-sync"},
+        });
+        const auto normalRecords = endpointDispatchRecords(endpointState);
+        const auto normalDispatchCounts = endpointDispatchCounts(endpointState);
+        const auto normalInventory = endpointSource.DeviceInventorySnapshot();
+        const auto normalAContext = findInventoryContext(
+            normalInventory, "endpoint/device-a");
+        const auto normalBContext = findInventoryContext(
+            normalInventory, "endpoint/device-b");
+        if (normalA.at("accepted") != true || normalRecords.size() != 1 ||
+            normalDispatchCounts.first != 0 || normalDispatchCounts.second != 1 ||
+            normalRecords.front().deviceId != "provider-a" ||
+            normalRecords.front().sourceEndpointId != "installation/source-endpoint" ||
+            normalRecords.front().destinationEndpointId != "endpoint/device-a" ||
+            normalRecords.front().method != "video.requestKeyFrame" ||
+            normalRecords.front().params.at("streamId") != 9001 ||
+            normalAContext == nullptr || normalBContext == nullptr ||
+            normalAContext->diagnostics.control_requests != 1 ||
+            normalAContext->last_control_result != "ok" ||
+            normalBContext->diagnostics.control_requests != 0 ||
+            !normalBContext->last_control_request.empty() ||
+            !normalBContext->last_control_result.empty()) {
+            endpointSource.Shutdown();
+            return fail("normal A sync control must dispatch one exact endpoint request");
+        }
+
+        // Capture a synchronous A request, switch the real lease to B while
+        // dispatch is held, and verify the stale request is fenced locally.
+        endpointSource.ArmControlDispatchBarrierForTest();
+        nlohmann::json staleSyncResult;
+        std::thread staleSyncThread([&]() {
+            staleSyncResult = endpointSource.RequestKeyFrameFromControl({
+                {"streamId", 9002},
+                {"reason", "stale-a-sync"},
+            });
+        });
+        if (!endpointSource.WaitForControlDispatchBarrierForTest(1000ms) ||
+            !switchSelection("endpoint/device-a",
+                             L"stable-endpoint-a-sync",
+                             "endpoint/device-b",
+                             L"stable-endpoint-b-sync")) {
+            endpointSource.ReleaseControlDispatchBarrierForTest();
+            staleSyncThread.join();
+            endpointSource.Shutdown();
+            return fail("stale A sync setup should switch ownership to B under barrier");
+        }
+        endpointSource.ReleaseControlDispatchBarrierForTest();
+        staleSyncThread.join();
+        const auto staleRecords = endpointDispatchRecords(endpointState);
+        if (staleSyncResult.at("accepted") != false ||
+            staleSyncResult.at("controlStatus") != "unavailable" ||
+            staleRecords.size() != 1) {
+            endpointSource.Shutdown();
+            return fail("stale A sync control must return unavailable without adapter dispatch");
+        }
+
+        // Return to A and open a fresh stream before capturing an automatic
+        // old-A request. While its endpoint dispatch is held, invoke the
+        // synchronous selection API; the lifecycle handoff itself remains on
+        // the MediaLoop and therefore does not deadlock on the dispatch gate.
+        if (!switchSelection("endpoint/device-b",
+                             L"stable-endpoint-b-return",
+                             "endpoint/device-a",
+                             L"stable-endpoint-a-return")) {
+            endpointSource.Shutdown();
+            return fail("automatic old-A setup should reacquire A");
+        }
+        const auto beforeSecondVideoOpen = endpointSource.FlowControlState().value(
+            "mediaLifecycleVideoOpened", std::uint64_t{0});
+        if (!endpointSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x2102, 8, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(endpointSource,
+                                "mediaLifecycleVideoOpened",
+                                beforeSecondVideoOpen + 1,
+                                1000ms)) {
+            endpointSource.Shutdown();
+            return fail("automatic old-A setup should reacquire A and open video");
+        }
+        // Keep B online but unselected until the barrier-held selection change;
+        // no hotplug message is sent while the MediaLoop is stopped at the
+        // dispatch barrier.
+        endpointState->deviceBPresent.store(true, std::memory_order_relaxed);
+        if (!sendHotplugArrival(endpointOptions.vid,
+                                endpointOptions.pid,
+                                1000ms,
+                                L"stable-endpoint-b-before-async") ||
+            !waitForInventoryContext(endpointSource,
+                                     "endpoint/device-b",
+                                     [](const auto& context) {
+                                         return context.online &&
+                                             context.eligible &&
+                                             !context.ambiguous;
+                                     },
+                                     5000ms)) {
+            endpointSource.Shutdown();
+            return fail("automatic old-A setup should refresh online B before barrier");
+        }
+        const auto beforeAutomaticFlow = endpointSource.FlowControlState();
+        const auto beforeAutomaticTerminalCount =
+            autoKeyFrameTerminalCount(beforeAutomaticFlow);
+        endpointSource.ArmControlDispatchBarrierForTest();
+        if (!endpointSource.QueueAutoKeyFrameRequestForTest(
+                {0x2102, 9101, "automatic-old-a"}) ||
+            !endpointSource.WaitForControlDispatchBarrierForTest(3000ms) ||
+            !endpointSource.SelectDeviceByInventoryKey("endpoint/device-b").selected) {
+            endpointSource.ReleaseControlDispatchBarrierForTest();
+            endpointSource.Shutdown();
+            return fail("automatic old-A setup should select B without MediaLoop work");
+        }
+        // The captured request may be fenced before dispatch (zero records),
+        // or may complete against its captured A endpoint.  It must never
+        // observe the newly selected B destination.
+        endpointSource.ReleaseControlDispatchBarrierForTest();
+        if (!waitForAutoKeyFrameSettlement(endpointSource,
+                                            beforeAutomaticTerminalCount,
+                                            3000ms)) {
+            endpointSource.Shutdown();
+            return fail("automatic old-A request should settle after dispatch release");
+        }
+        const auto autoRecords = endpointDispatchRecords(endpointState);
+        if (autoRecords.size() < normalRecords.size() ||
+            autoRecords.size() > normalRecords.size() + 1) {
+            endpointSource.Shutdown();
+            return fail("automatic old-A request should add at most one dispatch");
+        }
+        for (std::size_t index = normalRecords.size(); index < autoRecords.size(); ++index) {
+            if (autoRecords[index].deviceId != "provider-a" ||
+                autoRecords[index].sourceEndpointId != "installation/source-endpoint" ||
+                autoRecords[index].destinationEndpointId != "endpoint/device-a" ||
+                autoRecords[index].method != "video.requestKeyFrame") {
+                endpointSource.Shutdown();
+                return fail("automatic old-A request must never dispatch to B");
+            }
+        }
+        const auto autoDispatchCount = autoRecords.size() - normalRecords.size();
+        const auto expectedAControlRequests = 1 + autoDispatchCount;
+
+        // Now that the dispatch barrier is released and the automatic result
+        // has settled, exercise the real A->B lifecycle handoff.
+        if (!switchSelection("endpoint/device-a",
+                             L"stable-endpoint-a-async",
+                             "endpoint/device-b",
+                             L"stable-endpoint-b-async")) {
+            endpointSource.Shutdown();
+            return fail("automatic old-A setup should switch to B after barrier release");
+        }
+        const auto beforeBVideoOpen = endpointSource.FlowControlState().value(
+            "mediaLifecycleVideoOpened", std::uint64_t{0});
+        if (!endpointSource.InjectMediaStreamEventForTest(makeOpenedStreamEvent(
+                0x2103, 9, axent::MediaKind::Video, axent::MediaCodec::H264)) ||
+            !waitForFlowCounter(endpointSource,
+                                "mediaLifecycleVideoOpened",
+                                beforeBVideoOpen + 1,
+                                1000ms) ||
+            !waitForInventoryContext(endpointSource,
+                                     "endpoint/device-b",
+                                     [](const auto& context) {
+                                         return context.media_active &&
+                                             context.media_streams == 1;
+                                     },
+                                     1000ms)) {
+            endpointSource.Shutdown();
+            return fail("B video lifecycle must project the selected B stream");
+        }
+
+        const auto switchedInventory = endpointSource.DeviceInventorySnapshot();
+        const auto switchedA = findInventoryContext(switchedInventory, "endpoint/device-a");
+        const auto switchedB = findInventoryContext(switchedInventory, "endpoint/device-b");
+        if (switchedA == nullptr || switchedB == nullptr ||
+            switchedA->lease_active || switchedA->media_active ||
+            switchedA->reconnect_pending || switchedA->media_streams != 0 ||
+            !switchedB->lease_active || switchedB->session_id.empty() ||
+            switchedB->owner_identity != "endpoint/device-b" ||
+            switchedB->reconnect_pending || !switchedA->owner_identity.empty() ||
+            switchedA->session_id != std::string{} ||
+            switchedA->diagnostics.history.size() < initialAHistory ||
+            switchedA->diagnostics.media_starts < 1 ||
+            switchedA->diagnostics.media_stops < 1 ||
+            switchedA->diagnostics.session_releases < 1 ||
+            switchedB->diagnostics.reconnect_successes < 1 ||
+            switchedA->diagnostics.control_requests != 1 + autoDispatchCount ||
+            switchedA->last_control_request != "video.requestKeyFrame" ||
+            switchedA->last_control_result != "ok" ||
+            !switchedB->media_active || switchedB->media_streams != 1 ||
+            switchedB->diagnostics.media_starts < 1 ||
+            switchedB->diagnostics.control_requests != 0 ||
+            !switchedB->last_control_request.empty() ||
+            !switchedB->last_control_result.empty()) {
+            endpointSource.Shutdown();
+            return fail("A/B source projection must isolate current state and history");
+        }
+
+        const auto normalB = endpointSource.RequestKeyFrameFromControl({
+            {"streamId", 9003},
+            {"reason", "stable-b-sync"},
+        });
+        const auto finalRecords = endpointDispatchRecords(endpointState);
+        const auto finalInventory = endpointSource.DeviceInventorySnapshot();
+        const auto finalAContext = findInventoryContext(
+            finalInventory, "endpoint/device-a");
+        const auto finalBContext = findInventoryContext(
+            finalInventory, "endpoint/device-b");
+        if (normalB.at("accepted") != true ||
+            finalRecords.size() != autoRecords.size() + 1 ||
+            finalRecords.back().deviceId != "provider-b" ||
+            finalRecords.back().sourceEndpointId != "installation/source-endpoint" ||
+            finalRecords.back().destinationEndpointId != "endpoint/device-b" ||
+            finalRecords.back().method != "video.requestKeyFrame" ||
+            finalAContext == nullptr || finalBContext == nullptr ||
+            finalAContext->diagnostics.control_requests != expectedAControlRequests ||
+            finalAContext->last_control_request != "video.requestKeyFrame" ||
+            finalAContext->last_control_result != "ok" ||
+            finalBContext->diagnostics.control_requests != 1 ||
+            finalBContext->last_control_request != "video.requestKeyFrame" ||
+            finalBContext->last_control_result != "ok") {
+            endpointSource.Shutdown();
+            return fail("B control dispatch must remain owned by B after A handoff");
+        }
+        endpointSource.Shutdown();
+        const auto shutdownInventory = endpointSource.DeviceInventorySnapshot();
+        const auto shutdownA = findInventoryContext(shutdownInventory, "endpoint/device-a");
+        const auto shutdownB = findInventoryContext(shutdownInventory, "endpoint/device-b");
+        const auto shutdownStatus = endpointSource.StatusSnapshot(false);
+        if (shutdownA == nullptr || shutdownB == nullptr ||
+            shutdownA->lease_active || shutdownA->reconnect_pending || shutdownA->media_active ||
+            shutdownB->lease_active || shutdownB->reconnect_pending || shutdownB->media_active ||
+            shutdownA->media_streams != 0 || shutdownB->media_streams != 0 ||
+            !shutdownA->session_id.empty() || !shutdownB->session_id.empty() ||
+            !shutdownA->owner_identity.empty() || !shutdownB->owner_identity.empty() ||
+            shutdownA->diagnostics.control_requests != expectedAControlRequests ||
+            shutdownB->diagnostics.control_requests != 1 ||
+            shutdownA->last_control_request != "video.requestKeyFrame" ||
+            shutdownA->last_control_result != "ok" ||
+            shutdownB->last_control_request != "video.requestKeyFrame" ||
+            shutdownB->last_control_result != "ok" ||
+            shutdownA->diagnostics.history.empty() ||
+            shutdownB->diagnostics.history.empty() ||
+            !shutdownStatus.at("session").at("sessionId").is_null() ||
+            shutdownStatus.at("backend").value("hostRunning", true)) {
+            return fail("final shutdown must clear current A/B state but retain diagnostics");
+        }
+        std::filesystem::remove(
+            endpointOptions.selectedDeviceEndpointPath, endpointStoreError);
+    }
 
     // A missing HID at process startup is an idle state, not a source
     // initialization failure. Verify that the host and hotplug window remain
@@ -663,9 +2325,11 @@ int main()
         return fail("absent HID should leave a running host without a media lease");
     }
     deferredDeviceState->present.store(true, std::memory_order_relaxed);
-    if (!sendHotplugArrival(deferredOptions.vid, deferredOptions.pid, 1000ms) ||
-        !waitForFlowCounter(deferredSource, "hidReconnects", 1, 3000ms) ||
-        deferredSource.FlowControlState().at("mediaLease") != true) {
+    const bool deliveredArrival = sendHotplugArrival(
+        deferredOptions.vid, deferredOptions.pid, 1000ms,
+        L"nearcast-hotplug-test", &deferredSource);
+    if (!deliveredArrival ||
+        !waitForRecoveredMediaLease(deferredSource, 1, 3000ms)) {
         return fail("HID arrival should reconnect an initially idle source");
     }
     deferredSource.Shutdown();
@@ -805,6 +2469,8 @@ int main()
         !flow.contains("subscriptionDroppedFrames") ||
         !flow.contains("subscriptionQueuedFrames") ||
         !flow.contains("subscriptionQueueLimitFrames") ||
+        !flow.contains("presentationExecutionProfile") ||
+        !flow.contains("presentationOwner") ||
         !flow.contains("configuredDeliveryMode") ||
         !flow.contains("deliveryMode") ||
         !flow.contains("subscriptionDispatch") ||
@@ -825,6 +2491,10 @@ int main()
         !flow.contains("transportOpen") ||
         !flow.contains("consumedFrames")) {
         return fail("flow should expose embedded Axent observability fields");
+    }
+    if (flow.at("presentationExecutionProfile") != "LegacySplitSingleSession" ||
+        flow.at("presentationOwner") != "disabled-for-test") {
+        return fail("LegacySplit must remain the default and sole presentation owner");
     }
     if (flow.at("configuredDeliveryMode") != "push") {
         return fail("embedded Axent should report the configured push delivery mode");
@@ -2094,12 +3764,24 @@ int main()
     }
     gstFatalFallbackSource.Shutdown();
 
+    auto hotplugState = std::make_shared<HotplugAttributionAdapterState>();
     CastSourceCoordinator hotplugCoordinator;
     hotplugCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
     HidAppOptions hotplugOptions = lifecycleOptions;
     hotplugOptions.vid = 0xbeef;
     hotplugOptions.pid = 0xcafe;
-    nearcast::sources::EmbeddedAxentSource hotplugSource(hostOptions);
+    hotplugOptions.selectedDeviceEndpointPath =
+        (std::filesystem::temp_directory_path() /
+         (L"nearcast-hotplug-teardown-" +
+          std::to_wstring(GetCurrentProcessId()) + L".json")).wstring();
+    std::error_code hotplugStoreError;
+    std::filesystem::remove(
+        hotplugOptions.selectedDeviceEndpointPath, hotplugStoreError);
+    // Use an authoritative, stateful discovery fixture. The hotplug message
+    // identifies a VID/PID interface, while refresh_devices() determines
+    // whether the selected inventory endpoint is actually present.
+    nearcast::sources::EmbeddedAxentSource hotplugSource(
+        makeHotplugAttributionHostOptions(hotplugState));
     hotplugSource.DisableMediaCoreForTest();
     hotplugSource.SetSourceCoordinator(&hotplugCoordinator);
     hotplugCoordinator.RegisterSource(CastSource::Hid,
@@ -2141,12 +3823,14 @@ int main()
     if (hotplugActiveStatus.at("session").at("activeStreams") != 2) {
         return fail("hotplug teardown precondition should expose two active product streams");
     }
+    hotplugState->deviceAPresent.store(false, std::memory_order_relaxed);
     if (!sendHotplugRemoval(hotplugOptions.vid, hotplugOptions.pid, 1000ms)) {
         return fail("hotplug teardown should find the listener and deliver a removal message");
     }
     // Queue an arrival before the media loop has completed removal cleanup.
     // The latest expected-presence epoch must survive cleanup and schedule a
     // single reconnect instead of dropping this arrival.
+    hotplugState->deviceAPresent.store(true, std::memory_order_relaxed);
     if (!sendHotplugArrival(hotplugOptions.vid, hotplugOptions.pid, 1000ms)) {
         return fail("hotplug arrival before cleanup should be retained");
     }
@@ -2168,16 +3852,17 @@ int main()
     const auto hotplugTerminalStatus = hotplugSource.StatusSnapshot(false);
     if (hotplugTerminalStatus.at("session").at("activeStreams") != 0 ||
         hotplugTerminalStatus.at("backend").at("connected") != false ||
-        hotplugTerminalStatus.at("backend").at("hostRunning") != false ||
+        hotplugTerminalStatus.at("backend").at("hostRunning") != true ||
         hotplugTerminalStatus.at("window").at("hasWindow") != false ||
         hotplugTerminalStatus.at("window").at("visible") != false) {
-        return fail("hotplug teardown should release the session and expose a closed product window");
+        return fail("hotplug teardown should release the session and expose a closed product window while the host remains running");
     }
-    if (!waitForFlowCounter(hotplugSource, "hidReconnects", 1, 3000ms) ||
-        hotplugSource.FlowControlState().at("mediaLease") != true) {
+    if (!waitForRecoveredMediaLease(hotplugSource, 1, 3000ms)) {
         return fail("arrival-before-cleanup should schedule one reconnect after the settle window");
     }
     hotplugSource.Shutdown();
+    std::filesystem::remove(
+        hotplugOptions.selectedDeviceEndpointPath, hotplugStoreError);
 
     CastSourceCoordinator interleavedCoordinator;
     interleavedCoordinator.SetPrivacyMode(CastPrivacyMode::Product);
@@ -2670,10 +4355,26 @@ int main()
             return fail("logical stream replacement must retain automatic key-frame session latches");
         }
 
-        if (!sendHotplugRemoval(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
-            !sendHotplugArrival(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
-            !waitForFlowCounter(sessionSource, "hidReconnects", 1, 3000ms) ||
-            sessionSource.FlowControlState().at("mediaLease") != true ||
+        sessionState->present.store(false, std::memory_order_relaxed);
+        if (!sendHotplugRemoval(sessionOptions.vid, sessionOptions.pid, 1000ms)) {
+            return fail("physical session recovery should remove the device from authoritative discovery");
+        }
+        sessionSource.ArmLeaseAcquireBarrierForTest();
+        sessionState->present.store(true, std::memory_order_relaxed);
+        if (!sendHotplugArrival(sessionOptions.vid, sessionOptions.pid, 1000ms) ||
+            !sessionSource.WaitForLeaseAcquireBarrierForTest(3000ms)) {
+            sessionSource.ReleaseLeaseAcquireBarrierForTest();
+            return fail("physical session recovery should reach the lease-acquire boundary");
+        }
+        const auto pendingRecovery = sessionSource.FlowControlState();
+        if (pendingRecovery.value("hidReconnects", std::uint64_t{0}) < 1 ||
+            pendingRecovery.at("mediaLease") != false ||
+            waitForRecoveredMediaLease(sessionSource, 1, 1ms)) {
+            sessionSource.ReleaseLeaseAcquireBarrierForTest();
+            return fail("reconnect attempt must not imply an acquired media lease");
+        }
+        sessionSource.ReleaseLeaseAcquireBarrierForTest();
+        if (!waitForRecoveredMediaLease(sessionSource, 1, 3000ms) ||
             !openAsyncKeyFrameVideoStream(sessionSource, 0x1001, 43)) {
             return fail("physical session recovery should establish a fresh media generation");
         }

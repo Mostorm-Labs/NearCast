@@ -11,6 +11,7 @@
 #include <string>
 
 #include "airplay/AirPlayOptions.h"
+#include "identity/InstallationIdentity.h"
 #include "media/render/win32/MediaRenderHost.h"
 #include "video/IVideoPlayer.h"
 
@@ -20,6 +21,7 @@ class MainWindow;
 class IVideoPlayer;
 class IAudioPlayer;
 namespace nearcast::control { class ControlPlane; }
+namespace nearcast::casting { class UnifiedCastHost; }
 namespace nearcast::sources { class INearCastSource; }
 
 enum class AppSourceMode {
@@ -68,8 +70,14 @@ enum class HidSessionProbeMode {
 };
 
 struct HidAppOptions {
+    // Persistent NearCast installation endpoint used as the AXTP control
+    // source for stable-device calls. Legacy devices leave this empty.
+    std::string sourceEndpointId;
     std::wstring path;
     std::wstring serial;
+    // Empty uses the per-user LocalAppData selection store. Tests may inject
+    // an isolated file without touching the user's saved device preference.
+    std::wstring selectedDeviceEndpointPath;
     UINT32 vid = 0x0581;
     UINT32 pid = 0x2582;
     UINT32 usagePage = 0x0081;
@@ -132,6 +140,11 @@ struct HidAppOptions {
 };
 
 struct AppOptions {
+    // Empty selects the saved profile, or legacy if no saved profile exists.
+    std::string presentationProfile;
+    std::wstring presentationSettingsPath;
+    std::string presentationStartupOverrides = "{}";
+    bool legacyCaptureOptionsExplicit = false;
     AppSourceMode sourceMode = AppSourceMode::All;
     std::wstring uvcMatch;
     std::wstring uacMatch;
@@ -142,6 +155,9 @@ struct AppOptions {
     UINT32 controlPort = 7020;
     PreviewSinkMode previewSinkMode = PreviewSinkMode::Default;
     bool enableOverlay = true;
+    nearcast::identity::InstallationIdentityState installationIdentityState =
+        nearcast::identity::InstallationIdentityState::Unprovisioned;
+    nearcast::identity::InstallationIdentity installationIdentity;
     HidAppOptions hid;
     AirPlayAppOptions airplay;
 };
@@ -165,4 +181,7 @@ private:
     std::unique_ptr<MainWindow> mainWindow_;
     AppSourceMode sourceMode_ = AppSourceMode::All;
     bool initialized_ = false;
+#if defined(NEARCAST_WITH_UNIFIED_HOST)
+    std::unique_ptr<nearcast::casting::UnifiedCastHost> unifiedHost_;
+#endif
 };

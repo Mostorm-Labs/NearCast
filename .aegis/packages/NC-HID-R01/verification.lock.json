@@ -1,0 +1,7 @@
+{
+ "task_id":"NC-HID-R01","obligations":[
+  {"id":"R1","requirement":"NT10 source restart re-enters without NA20 offline transition after FIFO or UI stop.","oracle":"Real AxentHost media lifecycle/frames through HidReceiverProvider and shared runtime; SourceRecovery Closed then fresh Opened under continuously online inventory.","acceptance":"Old implementation fails re-presentation; new SessionKey generation presents only after fresh video lifecycle and safe media; peer output survives.","evidence_required":"Observed RED and GREEN Windows test logs."},
+  {"id":"R2","requirement":"Old flow cannot steal slots or bypass explicit stop.","oracle":"Continue old frames, replay same/stale opens and closes, unrelated audio/session/parameter recovery, stale UI/retention requests, repeated retirement/restart.","acceptance":"No re-entry before exact source lifecycle; stale actions cannot retire replacement; parked flow submits nothing; audio alone cannot re-admit video.","evidence_required":"Adversarial integration regressions."},
+  {"id":"R3","requirement":"Preserve bounded ownership, defaults and layers.","oracle":"Peer frame progress/pipeline identity, receiver offline removal/host stop, existing standalone provider behavior; full Release CTest in working and independently clean recursive checkout, boundary and diff checks.","acceptance":"All required checks succeed; failures retained; no Axent/UxPlay/cpp-runtime/SDK, wire, clock, latency, layout or audio-policy changes.","evidence_required":"Build/test/boundary/diff logs and exact snapshot identities."}
+ ]
+}

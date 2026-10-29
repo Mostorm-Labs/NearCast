@@ -1,0 +1,309 @@
+{
+  "schemaVersion": 1,
+  "launchApiVersion": "1.2",
+  "entrypoint": "Run-NearCast.bat",
+  "argumentOwnership": "PowerShell adapter; EXE owns defaults",
+  "defaults": {
+    "profile": "unified",
+    "capacity": 1,
+    "protocols": [
+      "hid",
+      "airplay"
+    ],
+    "layout": "auto-fit-content",
+    "audioControl": "manual",
+    "audioMix": "exclusive",
+    "airplayAuthentication": "none",
+    "airplayName": "nearcast-[0-9a-z]{4}",
+    "presentation": {
+      "mode": "automatic",
+      "sidebar": "right",
+      "audioFollow": true,
+      "focusOnDoubleClick": true,
+      "gridOnDoubleClick": false,
+      "autoEnter": true
+    },
+    "contentAdaptation": "auto-fit",
+    "layoutMode": "presentation"
+  },
+  "settingsPersistence": false,
+  "nonLaunchingProbe": "--launch-check",
+  "options": [
+    {
+      "name": "--profile",
+      "arity": 1,
+      "choices": [
+        "unified",
+        "legacy"
+      ],
+      "aliases": [
+        "--presentation-profile"
+      ]
+    },
+    {
+      "name": "--capacity",
+      "arity": 1,
+      "choices": [
+        "1",
+        "2",
+        "4",
+        "9",
+        "16"
+      ],
+      "aliases": [
+        "--presentation-capacity"
+      ],
+      "profiles": [
+        "unified"
+      ]
+    },
+    {
+      "name": "--protocols",
+      "arity": 1,
+      "kind": "protocols",
+      "aliases": [
+        "-protocols",
+        "--presentation-protocols"
+      ],
+      "profiles": [
+        "unified"
+      ]
+    },
+    {
+      "name": "--layout",
+      "arity": 1,
+      "choices": [
+        "auto-fit-content",
+        "fixed-ratio",
+        "fixed",
+        "auto-fit"
+      ],
+      "aliases": [
+        "--presentation-layout",
+        "--content-adaptation"
+      ],
+      "profiles": [
+        "unified"
+      ]
+    },
+    {
+      "name": "--audio-control",
+      "arity": 1,
+      "choices": [
+        "manual",
+        "automatic"
+      ],
+      "aliases": [
+        "--presentation-audio-control"
+      ],
+      "profiles": [
+        "unified"
+      ]
+    },
+    {
+      "name": "--audio-mix",
+      "arity": 1,
+      "choices": [
+        "exclusive",
+        "mix"
+      ],
+      "aliases": [
+        "--presentation-audio-mix"
+      ],
+      "profiles": [
+        "unified"
+      ]
+    },
+    {
+      "name": "--presentation-enabled",
+      "arity": 1,
+      "choices": [
+        "true",
+        "false"
+      ],
+      "profiles": [
+        "unified"
+      ],
+      "retired": true,
+      "retiredReason": "layoutFeatureGateRemoved"
+    },
+    {
+      "name": "--presentation-auto-enter",
+      "arity": 1,
+      "choices": [
+        "true",
+        "false"
+      ],
+      "profiles": [
+        "unified"
+      ]
+    },
+    {
+      "name": "--presentation-mode",
+      "arity": 1,
+      "choices": [
+        "manual",
+        "automatic"
+      ],
+      "profiles": [
+        "unified"
+      ]
+    },
+    {
+      "name": "--presentation-sidebar",
+      "arity": 1,
+      "choices": [
+        "left",
+        "right"
+      ],
+      "profiles": [
+        "unified"
+      ]
+    },
+    {
+      "name": "--presentation-audio-follow",
+      "arity": 1,
+      "choices": [
+        "true",
+        "false"
+      ],
+      "profiles": [
+        "unified"
+      ]
+    },
+    {
+      "name": "--presentation-focus-on-double-click",
+      "arity": 1,
+      "choices": [
+        "true",
+        "false"
+      ],
+      "profiles": [
+        "unified"
+      ]
+    },
+    {
+      "name": "--presentation-grid-on-double-click",
+      "arity": 1,
+      "choices": [
+        "true",
+        "false"
+      ],
+      "profiles": [
+        "unified"
+      ],
+      "aliases": [
+        "--presentation-split-on-double-click"
+      ]
+    },
+    {
+      "name": "--airplay-name",
+      "arity": 1,
+      "kind": "nonempty"
+    },
+    {
+      "name": "--airplay-password",
+      "arity": 0,
+      "meaning": "randomPerConnection",
+      "requiredBehavior": true
+    },
+    {
+      "name": "--airplay-pin",
+      "arity": "optional",
+      "profiles": [
+        "legacy"
+      ],
+      "requiredBehavior": true
+    },
+    {
+      "name": "--control-bind",
+      "arity": 1,
+      "kind": "bind"
+    },
+    {
+      "name": "--control-port",
+      "arity": 1,
+      "kind": "port"
+    },
+    {
+      "name": "--control-lan",
+      "arity": 0,
+      "aliases": [
+        "-lan"
+      ]
+    },
+    {
+      "name": "--source",
+      "arity": 1,
+      "choices": [
+        "all",
+        "hid",
+        "airplay"
+      ],
+      "profiles": [
+        "legacy"
+      ]
+    },
+    {
+      "name": "--settings-file",
+      "arity": 1,
+      "retired": true,
+      "aliases": [
+        "--presentation-settings-file"
+      ],
+      "replacement": "Launcher preferences"
+    },
+    {
+      "name": "--log",
+      "arity": 0
+    },
+    {
+      "name": "--debug",
+      "arity": 0,
+      "profiles": [
+        "legacy"
+      ]
+    },
+    {
+      "name": "--hid-media-diagnostics",
+      "arity": 0,
+      "profiles": [
+        "legacy"
+      ]
+    },
+    {
+      "name": "--airplay-debug",
+      "arity": 0,
+      "profiles": [
+        "legacy"
+      ]
+    },
+    {
+      "name": "--airplay-trace-packets",
+      "arity": 0,
+      "profiles": [
+        "legacy"
+      ]
+    }
+  ],
+  "compatibility": {
+    "unknownOptional": "notApplied",
+    "invalidKnownValue": "fallbackAndReport",
+    "missingOptional": "fixedDefault",
+    "requiredBehaviorUnavailable": "error",
+    "retired": "notApplied",
+    "historicalWithoutManifest": "unverified"
+  },
+  "scriptOptions": [
+    "-r",
+    "-d",
+    "-legacy",
+    "-unified",
+    "-path",
+    "--path",
+    "--dry-run",
+    "--help",
+    "-h",
+    "/?"
+  ]
+}

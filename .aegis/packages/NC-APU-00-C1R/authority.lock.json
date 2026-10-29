@@ -1,0 +1,15 @@
+{
+  "schema_version": "0.1", "task_id": "NC-APU-00-C1R", "state": "CURRENT",
+  "repository": {"provider": "github", "full_name": "Mostorm-Labs/NearCast"},
+  "sources": [
+    {"path": "docs/implementation/AIRPLAY_UNIFIED_PRESENTATION_IMPLEMENTATION_PLAN.md", "revision": "7f03a97fc3089f7d38070bfead7e63784644a2b6", "sha256": "de5b7d02b07549ccac71e076c5d75938e08621e1a8841933b64f0ab01f45362f", "trusted_sections": ["5.1", "6 AP-U00", "7"]}
+  ],
+  "authorization": "User requested continuation after the worker-teardown blocker was reported.",
+  "repairs_package_defect": "C1 omitted active worker teardown scope/oracle; preserve C1 without rewriting its frozen package.",
+  "frozen_statements": [
+    "An external serialized owner must join every started protocol worker before destroy returns and before releasing connection userdata, including spontaneous worker exit.",
+    "Callbacks must not synchronously destroy their owning protocol object/service. Lifecycle start/stop/destroy calls remain externally serialized by the connection owner.",
+    "The unsupported-codec worker exit must not join itself; preserve reset notification and listener closure.",
+    "Keep the callback factory disabled in the product. No authentication/admission, protocol media/clock, capacity, rendering or audio-policy changes. No live-app restart or remote push."
+  ]
+}

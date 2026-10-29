@@ -1,0 +1,9 @@
+{
+  "schema_version":"0.1","task_id":"NC-APU-00-C2P2H",
+  "trusted_basis":{"parent":"6027834db19f4962e3690b2d336c4d65ef0503c6","uxplay":"789ec2d2ff2349e08e2340c131f913c3a823dccb"},
+  "obligations":[
+    {"id":"H1","requirement":"A stop signal before the NTP worker enters wait must not be lost.","oracle":"Actual NTP worker with test-only OS-boundary event barriers, real UDP socket, actual condition signal and join.","acceptance":"Unchanged code fails the one-second stop deadline after a completed early signal; repaired code joins within it and releases the bound UDP port. Repeat stop and restart remain valid.","evidence_required":["deterministic RED","GREEN and repeated regression"]},
+    {"id":"H2","requirement":"Preserve protocol teardown and worker lifetime guarantees.","oracle":"Existing real protocol and worker teardown tests, unchanged response and join deadlines.","acceptance":"Password protocol and worker regression repeats succeed without hiding prior intermittent failures or extending deadlines.","evidence_required":["repeated CTest logs","failed baseline/candidate logs retained"]},
+    {"id":"H3","requirement":"Validate exact combined C2P2/C2P2H candidate.","oracle":"Full Windows build/CTest, ownership boundary, diff check, independent recursive exact candidate checkout.","acceptance":"All identified checks succeed, native commit and parent pin match; physical Apple interoperability remains explicitly pending.","evidence_required":["local and recursive logs","source identities and evidence hashes"]}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C1",
+  "implementation": {
+    "required_changes": ["Opt-in RAOP callback factory frozen before HTTP initialization", "Connection-owned callback table used by connection handlers and passed into RTP/mirror/NTP children", "Factory release after protocol child teardown and final connection flush", "Loopback regression and source audit/handoff note"],
+    "allowed_files": ["third_party/uxplay/lib/raop.h", "third_party/uxplay/lib/raop.c", "third_party/uxplay/lib/raop_handlers.h", "third_party/uxplay/lib/http_handlers.h", "tests/uxplay_callback_scope_test.cpp", "CMakeLists.txt", "docs/implementation/AIRPLAY_CALLBACK_SCOPE_PREFLIGHT.md", ".aegis/packages/NC-APU-00-C1/*"],
+    "forbidden_changes": ["Authentication/pairing/nohold behavior", "HID/Axent/cpp-runtime code", "Product rendering/audio/timing parameters", "Default profile/capacity promotion", "Restarting the running NearCast", "Remote push or release"]
+  },
+  "implementation_design_preflight_required": true,
+  "oracle_precondition": {"red_required": true, "expected_failure": "Two real accepted connections use the same service callback identity", "observation_seam": "conn_init callback identities on actual loopback accept"},
+  "tests": {"required": ["UxPlayCallbackScopeTest", "full Windows Release CTest", "Test-AxtpDependencyBoundary.ps1", "git diff --check in parent and submodule", "independent recursive candidate Windows build and affected tests"]},
+  "hosted_verification": {"required": [], "optional": ["Later hosted CI on an explicitly authorized push"]},
+  "evidence": {"blocking": ["red/green logs", "local final build/regression and recursive identity", "scope audit and explicit remaining work"], "corroborative": ["source/diff hashes"]},
+  "terminal_success": {"all_of": ["C1-C3 local engineering oracles satisfied", "no forbidden changes", "source audit distinguishes transport scopes from sender sessions", "submodule and parent work are recoverably preserved"]},
+  "terminal_blockers": {"explicit_classes": ["AUTHORITY_CONFLICT", "MISSING_REQUIRED_INPUT", "ENVIRONMENT_BLOCKER", "FROZEN_VERIFICATION_FAILURE", "NEW_HIGH_IMPACT_FAILURE_MODE"]},
+  "return_policy": {"continue_until_terminal_state": true, "no_gate_or_review_readiness_claim": true}
+}

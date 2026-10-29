@@ -1,0 +1,14 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-LYT-01",
+  "profile": "local-engineering",
+  "blocking": [
+    "RED/GREEN, full build/test, boundary/diff logs and recursive identity under artifacts/auto-fit-content-layout-20261016",
+    "Exact local Git snapshot/tree with matching independent recursive checkout"
+  ],
+  "corroborative": [
+    "Physical device visual smoothness, not blocking this source implementation"
+  ],
+  "return_surface": "LOCAL_ENGINEERING_RESULT_NOT_GATE_REVIEW",
+  "remote_materialization_required": false
+}

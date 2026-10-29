@@ -1,0 +1,129 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-MSP-02",
+  "state": "CURRENT",
+  "repository": {
+    "provider": "github",
+    "full_name": "Mostorm-Labs/NearCast"
+  },
+  "trusted_basis_revision": "3b3286e5aff8126c46413ae2242bded2f055963f",
+  "supersession": {
+    "status": "not_superseded",
+    "checked_at_packaging": "2026-09-16"
+  },
+  "sources": [
+    {
+      "id": "system-architecture",
+      "stage": "P14",
+      "path": "docs/architecture/MULTI_SESSION_PRESENTATION_ARCHITECTURE.md",
+      "revision": "3b3286e5aff8126c46413ae2242bded2f055963f",
+      "content_hash": {"algorithm": "git-blob-sha1", "value": "a28d0531d0f5843307843d16d84f9e0c3c2248ee"},
+      "trusted_sections": ["presentation clock semantics", "separate media pipeline base-time ownership", "unified presentation topology", "capacity and promotion boundaries"]
+    },
+    {
+      "id": "module-design",
+      "stage": "P15",
+      "path": "docs/architecture/MULTI_SESSION_PRESENTATION_MODULE_DESIGN.md",
+      "revision": "3b3286e5aff8126c46413ae2242bded2f055963f",
+      "content_hash": {"algorithm": "git-blob-sha1", "value": "4081aaa1e1c4a58d82a0b327a809adf6a4143f26"},
+      "trusted_sections": ["video/audio presentation pipeline ownership", "branch ownership", "graph-control ownership", "pipeline time adapter contracts", "failure scope"]
+    },
+    {
+      "id": "runtime-data-flow",
+      "stage": "P16",
+      "path": "docs/architecture/MULTI_SESSION_PRESENTATION_RUNTIME_DATA_FLOW.md",
+      "revision": "3b3286e5aff8126c46413ae2242bded2f055963f",
+      "content_hash": {"algorithm": "git-blob-sha1", "value": "869a733d6b1a17db4285308084ff973cae13e0bf"},
+      "trusted_sections": ["branch build and MediaReady lifecycle", "pipeline epoch independence", "bounded ingress", "branch failure and shared-pipeline recovery", "stale callback rejection"]
+    },
+    {
+      "id": "platform-contract",
+      "stage": "P17",
+      "path": "docs/architecture/MULTI_SESSION_PRESENTATION_PLATFORM_CONTRACT.md",
+      "revision": "3b3286e5aff8126c46413ae2242bded2f055963f",
+      "content_hash": {"algorithm": "git-blob-sha1", "value": "e75602be4d78afea3ab61256551062274dd0aa18"},
+      "trusted_sections": ["UnifiedPresentation profile", "GStreamer capability profile", "presentation clock and base-time contract", "GMainContext ownership", "video/audio pipeline realization", "D3D11 execution domain", "audio output contract"]
+    },
+    {
+      "id": "engineering-optimization",
+      "stage": "P18",
+      "path": "docs/architecture/MULTI_SESSION_PRESENTATION_ENGINEERING_OPTIMIZATION.md",
+      "revision": "3b3286e5aff8126c46413ae2242bded2f055963f",
+      "content_hash": {"algorithm": "git-blob-sha1", "value": "1485d8b5c824e6c82d860169db14d54475908f90"},
+      "trusted_sections": ["bounded queue/backpressure requirements", "D3D11 resource observability", "single-session regression boundaries", "capability publication rules"]
+    },
+    {
+      "id": "verification-design",
+      "stage": "P20",
+      "path": "docs/verification/MULTI_SESSION_PRESENTATION_VERIFICATION_DESIGN.md",
+      "revision": "3b3286e5aff8126c46413ae2242bded2f055963f",
+      "content_hash": {"algorithm": "git-blob-sha1", "value": "d8a229b1e44be23fcea27ad76f8067a74157804e"},
+      "trusted_sections": ["V0 deterministic baseline", "V2 Unified single-session proof surface", "V4 shared composition foundations", "V6 failure-domain isolation", "hosted Windows evidence"]
+    },
+    {
+      "id": "implementation-plan",
+      "stage": "P30",
+      "path": "docs/implementation/MULTI_SESSION_PRESENTATION_IMPLEMENTATION_PLAN.md",
+      "revision": "3b3286e5aff8126c46413ae2242bded2f055963f",
+      "content_hash": {"algorithm": "git-blob-sha1", "value": "08871ce356a23a79a47a89c97c09ec3018b5e861"},
+      "trusted_sections": ["NC-MSP-02 Unified Windows Execution Foundation", "implementation dependency graph", "qualification and promotion separation"]
+    }
+  ],
+  "frozen_statements": [
+    {
+      "id": "A1",
+      "bindings": ["P14", "P15", "P17"],
+      "statement": "UnifiedPresentation on Windows owns one shared presentation GstSystemClock while video and audio remain separate product GstPipeline instances with independent base-times and independent pipeline epochs."
+    },
+    {
+      "id": "A2",
+      "bindings": ["P17", "P30"],
+      "statement": "UnifiedPresentation uses the final shared topology even at capacity one: the video pipeline contains d3d11compositor and the audio pipeline contains audiomixer; runtime direct-sink to composed-topology switching is not authorized."
+    },
+    {
+      "id": "A3",
+      "bindings": ["P15", "P17"],
+      "statement": "Generic presentation modules remain free of raw GStreamer, Win32, COM, and D3D11 implementation objects; the Windows execution layer exposes opaque handles/snapshots/events instead."
+    },
+    {
+      "id": "A4",
+      "bindings": ["P16", "P17"],
+      "statement": "VideoGraphControl and AudioGraphControl each own serialized structural mutation on a dedicated execution context; receiver callbacks do not directly mutate Gst state, and media feeding is bounded and non-blocking with media/session/pipeline fence validation."
+    },
+    {
+      "id": "A5",
+      "bindings": ["P17", "P18"],
+      "statement": "The normal video execution domain is one selected D3D11 adapter with D3D11Memory preserved through decode/composition/output where capability permits; cross-adapter surfaces are never silently accepted and required compositor capabilities are explicitly probed."
+    },
+    {
+      "id": "A6",
+      "bindings": ["P17"],
+      "statement": "The initial audio mix boundary is F32LE/48000Hz/stereo/interleaved and the physical WASAPI output remains clock-following with sync=true, provide-clock=false, and resample slave behavior."
+    },
+    {
+      "id": "A7",
+      "bindings": ["P16", "P17"],
+      "statement": "A pipeline rebuild advances only that media pipeline epoch, rebinds the shared presentation clock, establishes that pipeline's new base-time, and publishes a new snapshot; rebuilding one media pipeline must not advance the other pipeline epoch."
+    },
+    {
+      "id": "A8",
+      "bindings": ["P15", "P16", "P17"],
+      "statement": "SessionVideoBin and SessionAudioBin are the session-isolation boundary inside shared product pipelines; branches can prime blocked, become Ready/Active, and detach without branch EOS owning whole-pipeline EOS or forcing unrelated branch restart."
+    },
+    {
+      "id": "A9",
+      "bindings": ["P17", "P30"],
+      "statement": "Inactive or unready requested compositor/mixer inputs must not become latency authorities for an already-active branch; request-pad ownership remains graph-control scoped and generation-fenced."
+    },
+    {
+      "id": "A10",
+      "bindings": ["P20", "P30"],
+      "statement": "NC-MSP-02 is an implementation foundation behind a non-default UnifiedPresentation profile. It does not route normal HID ownership into Unified by default, remove LegacySplit, enable multi-view product capacity, or claim W1/capability promotion."
+    },
+    {
+      "id": "A11",
+      "bindings": ["P20", "P30"],
+      "statement": "Fresh physical W0/Q0 is not an implementation-entry or Gate dependency for NC-MSP-02; Q0 remains required before later Q1/W1 comparative qualification."
+    }
+  ]
+}

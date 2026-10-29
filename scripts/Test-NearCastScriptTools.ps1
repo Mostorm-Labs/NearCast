@@ -61,6 +61,101 @@ if ($windowsPackager.IndexOf('Copy-DirectoryIfExists -Source $bonjourRoot', [Sys
     throw 'NearCast product packaging must copy the Bonjour MSI files explicitly and exclude bonjoursdksetup.exe.'
 }
 
+$packagerPath = Join-Path $scriptDir 'Package-NearCast-Windows.ps1'
+$packagerTokens = $null
+$packagerParseErrors = $null
+$packagerAst = [System.Management.Automation.Language.Parser]::ParseFile(
+    $packagerPath,
+    [ref]$packagerTokens,
+    [ref]$packagerParseErrors)
+if ($packagerParseErrors.Count -ne 0) {
+    throw "Package-NearCast-Windows.ps1 has PowerShell parse errors: $($packagerParseErrors -join '; ')"
+}
+
+$profileFunction = $packagerAst.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Get-UnifiedPresentationGStreamerPackagingProfile'
+}, $true)
+if ($null -eq $profileFunction) {
+    throw 'NearCast product packaging must expose the UnifiedPresentation GStreamer packaging profile.'
+}
+. ([scriptblock]::Create($profileFunction.Extent.Text))
+$unifiedProfile = Get-UnifiedPresentationGStreamerPackagingProfile
+$expectedUnifiedFactories = @(
+    'appsrc',
+    'queue',
+    'capsfilter',
+    'd3d11compositor',
+    'd3d11videosink',
+    'audiomixer',
+    'audioconvert',
+    'audioresample',
+    'fakesink'
+)
+$expectedUnifiedAudioSinks = @('wasapi2sink', 'wasapisink')
+if ((@($unifiedProfile.requiredFactories | Sort-Object) -join ',') -ne
+        (@($expectedUnifiedFactories | Sort-Object) -join ',')) {
+    throw "UnifiedPresentation packaging factories are incomplete: $($unifiedProfile.requiredFactories -join ',')."
+}
+if ((@($unifiedProfile.audioSinkAnyOf | Sort-Object) -join ',') -ne
+        (@($expectedUnifiedAudioSinks | Sort-Object) -join ',')) {
+    throw "UnifiedPresentation packaging audio sink alternatives are incomplete: $($unifiedProfile.audioSinkAnyOf -join ',')."
+}
+
+$evidenceFunction = $packagerAst.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Add-UnifiedPresentationGStreamerProfileEvidence'
+}, $true)
+if ($null -eq $evidenceFunction) {
+    throw 'NearCast product packaging must validate and record the UnifiedPresentation GStreamer closure.'
+}
+. ([scriptblock]::Create($evidenceFunction.Extent.Text))
+$probeFeatures = @($expectedUnifiedFactories | ForEach-Object {
+    [pscustomobject]@{ factory = $_; pluginFile = "gst-$_.dll" }
+}) + [pscustomobject]@{ factory = 'wasapisink'; pluginFile = 'gstwasapi.dll' }
+$probeManifest = [ordered]@{ features = $probeFeatures }
+Add-UnifiedPresentationGStreamerProfileEvidence `
+    -Manifest $probeManifest `
+    -Profile $unifiedProfile `
+    -ProbeName 'script-regression'
+if (($probeManifest.unifiedPresentation.requiredFactories -join ',') -ne
+        ($expectedUnifiedFactories -join ',') -or
+        ($probeManifest.unifiedPresentation.availableAudioSinks -join ',') -ne 'wasapisink') {
+    throw 'UnifiedPresentation packaging manifest evidence did not preserve the validated closure.'
+}
+
+$missingMixerManifest = [ordered]@{
+    features = @($probeFeatures | Where-Object { $_.factory -ne 'audiomixer' })
+}
+$missingMixerRejected = $false
+try {
+    Add-UnifiedPresentationGStreamerProfileEvidence `
+        -Manifest $missingMixerManifest `
+        -Profile $unifiedProfile `
+        -ProbeName 'missing-mixer-regression'
+} catch {
+    $missingMixerRejected = $_.Exception.Message -match 'audiomixer'
+}
+if (-not $missingMixerRejected) {
+    throw 'UnifiedPresentation packaging closure must reject a runtime without audiomixer.'
+}
+
+$profileCalls = @($packagerAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and
+        $node.GetCommandName() -eq 'Get-UnifiedPresentationGStreamerPackagingProfile'
+}, $true))
+$evidenceCalls = @($packagerAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and
+        $node.GetCommandName() -eq 'Add-UnifiedPresentationGStreamerProfileEvidence'
+}, $true))
+if ($profileCalls.Count -lt 1 -or $evidenceCalls.Count -lt 2) {
+    throw 'The canonical packager must consume the Unified profile and validate both source and packaged runtimes.'
+}
+
 $msiBuilderTestRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-msi-builder-{0}" -f [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $msiBuilderTestRoot | Out-Null
 $previousPath = $env:PATH
@@ -126,16 +221,16 @@ public static class FakeWix
     $namespaces.AddNamespace('wix', 'http://wixtoolset.org/schemas/v4/wxs')
     $namespaces.AddNamespace('firewall', 'http://wixtoolset.org/schemas/v4/wxs/firewall')
     $firewallRules = @($wxs.SelectNodes('//firewall:FirewallException', $namespaces))
-    if ($firewallRules.Count -ne 2) {
-        throw "NearCast MSI must contain exactly two program firewall rules, one for Domain and one for Private; found $($firewallRules.Count)."
+    if ($firewallRules.Count -ne 4) {
+        throw "NearCast MSI must contain four program rules: TCP and WebRTC UDP for Domain and Private; found $($firewallRules.Count)."
     }
-    $profiles = @($firewallRules | ForEach-Object { $_.Profile } | Sort-Object)
-    if (($profiles -join ',') -ne 'domain,private') {
-        throw "NearCast MSI firewall profiles must be domain and private; found '$($profiles -join ',')'."
+    $profiles = @($firewallRules | ForEach-Object { $_.Protocol + ':' + $_.Profile } | Sort-Object)
+    if (($profiles -join ',') -ne 'tcp:domain,tcp:private,udp:domain,udp:private') {
+        throw "NearCast MSI requires exactly one of each TCP/UDP Domain/Private pair; found '$($profiles -join ',')'."
     }
     foreach ($rule in $firewallRules) {
-        if ($rule.Protocol -ne 'tcp' -or $rule.Outbound -eq 'yes') {
-            throw 'NearCast MSI firewall exceptions must be inbound TCP rules.'
+        if ($rule.Protocol -notin @('tcp','udp') -or $rule.Outbound -eq 'yes') {
+            throw 'NearCast MSI firewall exceptions must be inbound TCP/UDP rules.'
         }
         if ($rule.Scope -ne 'any') {
             throw "NearCast MSI firewall exceptions must accept AirPlay clients from any remote address within the selected network profiles; found scope '$($rule.Scope)'."
@@ -175,10 +270,66 @@ if ($LASTEXITCODE -ne 0) {
 foreach ($needle in @(
     '$view.Execute() | Out-Null',
     '$view.Close() | Out-Null',
+    'FinalReleaseComObject',
     'return [bool]$ready')) {
     if ($airPlayDependencyRestore.IndexOf($needle, [System.StringComparison]::Ordinal) -lt 0) {
-        throw "AirPlay dependency readiness probe must return exactly one Boolean value: $needle"
+        throw "AirPlay dependency readiness probe is missing required behavior: $needle"
     }
+}
+
+$bonjourRestoreRoot = Join-Path $repoRoot ("build\script-tool-tests\bonjour-restore-lock-{0}" -f [guid]::NewGuid().ToString('N'))
+$bonjourDestination = Join-Path $bonjourRestoreRoot 'destination'
+$bonjourPayload = Join-Path $bonjourRestoreRoot 'payload'
+$bonjourArchive = Join-Path $bonjourRestoreRoot 'payload.zip'
+New-Item -ItemType Directory -Force -Path (Join-Path $bonjourDestination 'bonjour') | Out-Null
+New-Item -ItemType Directory -Force -Path $bonjourPayload | Out-Null
+try {
+    $retainedSdk = Join-Path $bonjourDestination 'bonjour\bonjoursdksetup.exe'
+    [System.IO.File]::WriteAllBytes($retainedSdk, [byte[]](1, 7, 21, 255))
+    Copy-Item `
+        -LiteralPath (Join-Path $repoRoot 'third_party\prebuilt\airplay\bonjour\Bonjour64.msi') `
+        -Destination (Join-Path $bonjourDestination 'bonjour\Bonjour64.msi') `
+        -Force
+    Set-Content -LiteralPath (Join-Path $bonjourPayload 'manifest.json') -Value '{}' -Encoding UTF8
+    Compress-Archive `
+        -Path (Join-Path $bonjourPayload '*') `
+        -DestinationPath $bonjourArchive `
+        -Force
+    $bonjourArchiveSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $bonjourArchive).Hash
+
+    $restoreStdout = Join-Path $bonjourRestoreRoot 'restore.stdout.txt'
+    $restoreStderr = Join-Path $bonjourRestoreRoot 'restore.stderr.txt'
+    $restoreHost = (Get-Process -Id $PID).Path
+    $restoreProcess = Start-Process `
+        -FilePath $restoreHost `
+        -ArgumentList @(
+            '-NoProfile',
+            '-ExecutionPolicy', 'Bypass',
+            '-File', (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1'),
+            '-ArchivePath', $bonjourArchive,
+            '-DestinationRoot', $bonjourDestination,
+            '-Sha256', $bonjourArchiveSha256) `
+        -RedirectStandardOutput $restoreStdout `
+        -RedirectStandardError $restoreStderr `
+        -Wait `
+        -PassThru `
+        -WindowStyle Hidden
+    $restoreOutput = ((Get-Content -LiteralPath $restoreStdout -Raw -ErrorAction SilentlyContinue) +
+        (Get-Content -LiteralPath $restoreStderr -Raw -ErrorAction SilentlyContinue))
+    $bonjourLockError = 'because it is being used by another process'
+    if ($restoreOutput.IndexOf($bonjourLockError, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        throw 'Restore-AirPlayDependencies.ps1 retained a Bonjour MSI COM handle while replacing the dependency root.'
+    }
+    if ($restoreProcess.ExitCode -eq 0 -or
+            (Test-Path -LiteralPath (Join-Path $bonjourDestination 'bonjour\Bonjour64.msi') -PathType Leaf)) {
+        throw "Restore-AirPlayDependencies.ps1 did not replace the existing Bonjour payload. ExitCode=$($restoreProcess.ExitCode) Output=$restoreOutput"
+    }
+    if (-not (Test-Path -LiteralPath $retainedSdk -PathType Leaf) -or
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($retainedSdk)) -ne 'AQcV/w==') {
+        throw 'Dependency replacement must retain the tracked build-only Bonjour SDK, including on validation failure.'
+    }
+} finally {
+    Remove-Item -LiteralPath $bonjourRestoreRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 foreach ($installerName in @('Install-NearCastMsi.ps1', 'Install-LatestNearCast.ps1')) {
     $installerText = Get-Content -LiteralPath (Join-Path $scriptDir $installerName) -Raw

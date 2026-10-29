@@ -13,7 +13,7 @@ $parseErrors = $null
 $tokens = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($restoreScript, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count -ne 0) { throw 'Dependency restore script contains parse errors.' }
-foreach ($functionName in @('Test-AirPlayDepsReady', 'Test-GStreamerFeatureRegistered')) {
+foreach ($functionName in @('Release-ComObject', 'Test-AirPlayDepsReady', 'Test-GStreamerFeatureRegistered')) {
     $functionAst = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName

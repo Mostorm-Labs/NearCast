@@ -1,0 +1,12 @@
+{
+  "state": "CURRENT",
+  "source": {
+    "provider": "git",
+    "repository": "Mostorm-Labs/NearCast",
+    "revision": "9d0bec4556b452a5a5f4b0710eb6074f98b044ed",
+    "path": "docs/implementation/MEETING_PRESENTATION_MODE_ANALYSIS.md",
+    "sha256": "c7db296aae72be0d94004ab4d02f09383aefd67941ae7460bb440bb298029294"
+  },
+  "authorization": "User: 好的 看起来差不多了，用这种方式来实现吧",
+  "scope": "Implement accepted r5 including its proposed boundary recommendations; preserve running receiver and all prior fixes."
+}

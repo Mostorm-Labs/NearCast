@@ -1,0 +1,8 @@
+EXPORTS
+    DNSServiceRegister
+    DNSServiceRefDeallocate
+    TXTRecordCreate
+    TXTRecordDeallocate
+    TXTRecordSetValue
+    TXTRecordGetLength
+    TXTRecordGetBytesPtr

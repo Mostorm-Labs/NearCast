@@ -1,0 +1,28 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C2P3",
+  "state": "CURRENT",
+  "repository": {
+    "provider": "github",
+    "full_name": "Mostorm-Labs/NearCast"
+  },
+  "sources": [
+    {
+      "provider": "user-conversation",
+      "id": "2026-10-16-random-password-discovery-repair",
+      "revision": "explicit-request-at-c56d89dd296152b174ae3744ae79f8321ae2b431",
+      "path": "implementation-context.md",
+      "sha256": "54d0a105b9f611f53c5ddf8d75b3308926a7cc6d01bfe8982e663a94c607dd37",
+      "trusted_sections": [
+        "User authorization",
+        "Frozen scope and design preflight"
+      ]
+    }
+  ],
+  "frozen_statements": [
+    "Align random-password discovery declaration with this UxPlay's bare -pw, not fixed-password mode.",
+    "Preserve peer-key pending attempts, fixed expiry, fresh nonces, authentication and capacity isolation.",
+    "Add real discovery-to-handshake-to-private-display regression and re-run bounded phone verification.",
+    "No media, AXTP/HID, SDK, product default, remote push or unrelated process mutations."
+  ]
+}

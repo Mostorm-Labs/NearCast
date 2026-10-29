@@ -169,6 +169,12 @@ function Test-AirPlayLaunch {
     }
 
     for ($i = 0; $i -lt $Arguments.Count; ++$i) {
+        # Unified uses the same native GStreamer dependency closure even when
+        # AirPlay itself is disabled. This only prepares loader paths; receiver
+        # activation remains owned by --protocols in the product.
+        if ($Arguments[$i] -in @('--profile','--presentation-profile') -and $i + 1 -lt $Arguments.Count -and $Arguments[$i + 1] -ieq "unified") {
+            return $true
+        }
         if ($Arguments[$i] -ieq "--source" -and $i + 1 -lt $Arguments.Count -and $Arguments[$i + 1] -ieq "airplay") {
             return $true
         }
@@ -478,7 +484,11 @@ if ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
 }
 if (-not [string]::IsNullOrWhiteSpace($AppArgsFile)) {
     try {
-        $fileArgs = @(Get-Content -LiteralPath $AppArgsFile -ErrorAction Stop)
+        $fileArgs = if ($env:NEARCAST_GUI_ARGS_UTF8 -eq '1') {
+            @(Get-Content -LiteralPath $AppArgsFile -Encoding UTF8 -ErrorAction Stop)
+        } else {
+            @(Get-Content -LiteralPath $AppArgsFile -ErrorAction Stop)
+        }
         $AppArgs = @($AppArgs) + $fileArgs
     } catch {
         Write-Launcher ("ERROR: failed to read -AppArgsFile '{0}': {1}" -f $AppArgsFile, $_.Exception.Message)

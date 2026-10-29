@@ -1,0 +1,9 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C2D1",
+  "profile": "local-engineering",
+  "staging": "artifacts/airplay-handshake-diagnostics-20261016",
+  "blocking": ["R1 observed RED/GREEN", "R2 privacy/default-off/wire invariants", "R3 Windows and recursive exact-source verification plus bounded launch"],
+  "secrets": "No private display/PEM content or hashes in evidence. Raw request input, Authorization, keys and passwords never enter new metadata. Operator may receive their own still-valid test code directly in this chat under existing explicit authorization.",
+  "return": "Local result and exact parent/native/evidence references, no Gate/review readiness or claim of repaired Apple authentication. No remote publication. Retain all failures/warnings."
+}

@@ -1,0 +1,19 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C1",
+  "state": "CURRENT",
+  "repository": {"provider": "github", "full_name": "Mostorm-Labs/NearCast"},
+  "sources": [
+    {"path": "docs/implementation/AIRPLAY_UNIFIED_PRESENTATION_IMPLEMENTATION_PLAN.md", "revision": "7f03a97fc3089f7d38070bfead7e63784644a2b6", "sha256": "de5b7d02b07549ccac71e076c5d75938e08621e1a8841933b64f0ab01f45362f", "trusted_sections": ["1", "5.1", "6 AP-U00", "9"]},
+    {"path": "docs/architecture/LAYER_BOUNDARIES.md", "revision": "7f03a97fc3089f7d38070bfead7e63784644a2b6", "sha256": "eb770417c72cfa8ba74b5306c5dc1589f7812ea5277989731eb57661cd5f9005"}
+  ],
+  "authorization": "User requested the next implementation step after approving the recorded plan.",
+  "scope": "First ownership seam within AP-U00, not completion of AP-U00 or AirPlay Unified output.",
+  "frozen_statements": [
+    "Reuse UxPlay protocol code and introduce opt-in independently owned callback contexts; preserve Legacy behavior when not configured.",
+    "Transport callback scope is not an authenticated logical sender identity or a presentation slot.",
+    "Protocol child callbacks must retain their connection context until child threads are stopped/joined; release exactly once afterwards.",
+    "Do not modify pairing, authentication, nohold admission, wire behavior, timing recovery, rendering, product audio policy or capacity in this slice.",
+    "Same-name two-device authentication/media and Shared rendering remain mandatory later evidence, not inferred from a loopback test."
+  ]
+}

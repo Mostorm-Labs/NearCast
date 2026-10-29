@@ -73,6 +73,27 @@ try {
     if ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Upload-NearCastLogs.bat') -Raw) -match '(?im)^\s*pause\s*$') {
         throw 'Upload BAT unexpectedly contains pause.'
     }
+    # An interrupted launcher can leave a very large number of logs. Verify
+    # that the archive includes the newest entries and reports the limit.
+    for ($i = 0; $i -lt 1001; $i++) {
+        $path = Join-Path $root ('nearcast-volume-{0:D4}.log' -f $i)
+        [IO.File]::WriteAllText($path, 'fixture')
+        [IO.File]::SetLastWriteTimeUtc($path, [DateTime]::UtcNow.AddDays(-2).AddSeconds($i))
+    }
+    $json = & $scriptPath -InstallDir $root -DryRun -OutputZip $archivePath -JsonOnly -NoProgress | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "Large log collection failed: $json" }
+    $result = $json.Trim() | ConvertFrom-Json
+    if ($result.fileCount -ne 1000) { throw "Expected 1000 newest logs, got $($result.fileCount)" }
+    $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
+    try {
+        $reader = New-Object IO.StreamReader($archive.GetEntry('manifest.json').Open())
+        try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+        if ($manifest.olderFilesOmittedByCount -ne 3 -or
+            @($manifest.files | Where-Object { $_.source -like '*nearcast-volume-0000.log' }).Count -ne 0 -or
+            @($manifest.files | Where-Object { $_.source -like '*nearcast-volume-1000.log' }).Count -ne 1) {
+            throw 'Newest-log selection or omission count is incorrect.'
+        }
+    } finally { $archive.Dispose() }
     Write-Host 'NearCast log upload checks passed.'
 } finally {
     $env:LOCALAPPDATA = $originalLocalAppData

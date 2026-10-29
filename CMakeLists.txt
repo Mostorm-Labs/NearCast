@@ -59,7 +59,7 @@ if(NOT NEARCAST_GIT_SHA)
 endif()
 
 execute_process(
-    COMMAND git describe --tags --always --dirty
+    COMMAND git describe --tags --match "v[0-9]*" --always --dirty
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     OUTPUT_VARIABLE NEARCAST_VERSION
     OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -663,13 +663,26 @@ set(NEARCAST_AIRPLAY_UXPLAY_EFFECTIVE
     "${NEARCAST_AIRPLAY_UXPLAY_ENABLED}" CACHE INTERNAL
     "Whether the configured NearCast binary contains AirPlay/UxPlay." FORCE)
 
+add_library(nearcast_unified_control STATIC
+    src/control/UnifiedControlMirror.cpp
+    src/control/UnifiedControlService.cpp
+    src/control/WebCastBackendState.cpp
+    src/control/PresentationSettingsStore.cpp)
+target_include_directories(nearcast_unified_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(nearcast_unified_control PUBLIC cxx_std_17)
+target_compile_definitions(nearcast_unified_control PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(nearcast_unified_control PUBLIC axent::control_contract PRIVATE ole32 bcrypt)
+add_executable(UnifiedControlServiceTest tests/unified_control_service_test.cpp)
+target_link_libraries(UnifiedControlServiceTest PRIVATE nearcast_unified_control)
+add_test(NAME UnifiedControlServiceTest COMMAND UnifiedControlServiceTest)
+set_tests_properties(UnifiedControlServiceTest PROPERTIES TIMEOUT 30)
+
 add_executable(nearcast WIN32
     src/main.cpp
     src/EarlyDiagnostics.cpp
-    src/Log.cpp
+    src/identity/InstallationIdentity.cpp
     src/App.cpp
     src/CastSourceCoordinator.cpp
-    src/control/ControlPlane.cpp
     src/airplay/AirPlayOverlayStatus.cpp
     src/airplay/AirPlayReceiverHost.cpp
     src/airplay/AirPlayStartupSupervisor.cpp
@@ -680,6 +693,7 @@ add_executable(nearcast WIN32
     src/media/gstreamer/GStreamerRuntime.cpp
     src/runtime/BonjourInstallRetry.cpp
     src/runtime/WindowsRuntimePrerequisites.cpp
+    src/verification/PresentationEvidenceRecorder.cpp
     src/media/render/win32/MediaRenderHost.cpp
     src/device/UvcDeviceEnumerator.cpp
     src/device/UacDeviceEnumerator.cpp
@@ -692,6 +706,15 @@ add_executable(nearcast WIN32
     src/WindowIconTheme.h
     ${CMAKE_CURRENT_BINARY_DIR}/generated/nearcast.rc
 )
+
+add_library(nearcast_control_plane STATIC src/control/ControlPlane.cpp src/Log.cpp)
+target_compile_features(nearcast_control_plane PUBLIC cxx_std_17)
+target_include_directories(nearcast_control_plane PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(nearcast_control_plane PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    NEARCAST_VERSION=L"${NEARCAST_VERSION}" NEARCAST_GIT_SHA=L"${NEARCAST_GIT_SHA}" NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}")
+target_link_libraries(nearcast_control_plane PUBLIC axent::axtp_control_endpoint PRIVATE user32 iphlpapi)
+target_link_libraries(nearcast PRIVATE nearcast_control_plane)
+target_sources(nearcast PRIVATE resources/presentation-dpi.manifest)
 
 target_compile_features(nearcast PRIVATE cxx_std_17)
 
@@ -749,13 +772,16 @@ target_link_libraries(nearcast PRIVATE
     mmdevapi
     propsys
     shell32
+    rpcrt4
     iphlpapi
 )
 
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_sources(nearcast PRIVATE
+        src/sources/AxentDeviceInventory.cpp
         src/sources/AxentMediaBridge.cpp
         src/sources/EmbeddedAxentSource.cpp
+        src/sources/HidReceiverProvider.cpp
     )
     target_compile_definitions(nearcast PRIVATE NEARCAST_ENABLE_AXENT_EMBEDDED=1)
     target_link_libraries(nearcast PRIVATE axent::libaxent)
@@ -806,6 +832,14 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         "NEARCAST_AIRPLAY_DNSSD_DLL=L\"${NEARCAST_DNSSD_RUNTIME_DLL}\""
     )
     target_link_libraries(nearcast PRIVATE nearcast_uxplay_runtime)
+    # OpenSSL's DLL CRT bridge must live in the final executable. Keeping it
+    # only in probes/tests hides failures when the App loads a persisted key.
+    if(TARGET OpenSSL::applink)
+        target_link_libraries(nearcast PRIVATE OpenSSL::applink)
+        add_executable(NearCastOpenSslApplinkTest tests/nearcast_openssl_applink_test.cpp)
+        add_test(NAME NearCastOpenSslApplinkTest
+            COMMAND NearCastOpenSslApplinkTest $<TARGET_FILE:nearcast>)
+    endif()
     if(MSVC)
         target_link_libraries(nearcast PRIVATE delayimp)
         target_link_options(nearcast PRIVATE
@@ -848,6 +882,363 @@ else()
 endif()
 
 enable_testing()
+
+add_library(nearcast_webcast_signaling STATIC src/webcast/WebCastSignaling.cpp src/webcast/LocalWebCastSignaling.cpp)
+target_compile_features(nearcast_webcast_signaling PUBLIC cxx_std_17)
+target_include_directories(nearcast_webcast_signaling PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(nearcast_webcast_signaling PUBLIC nlohmann_json::nlohmann_json)
+add_executable(WebCastSignalingTest tests/webcast_signaling_test.cpp)
+target_link_libraries(WebCastSignalingTest PRIVATE nearcast_webcast_signaling)
+add_executable(LocalWebCastSignalingTest tests/local_webcast_signaling_test.cpp)
+target_link_libraries(LocalWebCastSignalingTest PRIVATE nearcast_webcast_signaling)
+add_test(NAME LocalWebCastSignalingTest COMMAND LocalWebCastSignalingTest)
+find_program(NEARCAST_NODE_EXECUTABLE NAMES node)
+if(NEARCAST_NODE_EXECUTABLE)
+    add_test(NAME LocalWebCastSenderPageTest COMMAND ${NEARCAST_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/local_webcast_sender_page_test.mjs)
+endif()
+add_test(NAME WebCastSignalingTest COMMAND WebCastSignalingTest)
+set_tests_properties(WebCastSignalingTest PROPERTIES TIMEOUT 15)
+add_library(nearcast_webcast_transport STATIC src/webcast/WinHttpWebSocket.cpp)
+target_compile_features(nearcast_webcast_transport PUBLIC cxx_std_17)
+target_include_directories(nearcast_webcast_transport PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(nearcast_webcast_transport PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+target_link_libraries(nearcast_webcast_transport PRIVATE winhttp)
+add_executable(WebCastTransportTest tests/webcast_transport_test.cpp)
+target_link_libraries(WebCastTransportTest PRIVATE nearcast_webcast_transport ws2_32 bcrypt crypt32)
+add_test(NAME WebCastTransportTest COMMAND WebCastTransportTest)
+set_tests_properties(WebCastTransportTest PROPERTIES TIMEOUT 30)
+add_executable(WebCastSignalingProbe tools/webcast_signaling_probe.cpp)
+target_link_libraries(WebCastSignalingProbe PRIVATE nearcast_webcast_signaling nearcast_webcast_transport)
+add_test(NAME WebCastSignalingProbeHelp COMMAND WebCastSignalingProbe --help)
+add_test(NAME WebCastSignalingProbeRejectImplicitLaunch COMMAND WebCastSignalingProbe)
+add_test(NAME WebCastSignalingProbeRejectInsecureRemote COMMAND WebCastSignalingProbe --run --url ws://cast.nearhub.us/)
+set_tests_properties(WebCastSignalingProbeRejectImplicitLaunch WebCastSignalingProbeRejectInsecureRemote PROPERTIES WILL_FAIL TRUE)
+set_tests_properties(WebCastSignalingProbeHelp WebCastSignalingProbeRejectImplicitLaunch WebCastSignalingProbeRejectInsecureRemote PROPERTIES TIMEOUT 10)
+
+add_library(nearcast_presentation_semantics STATIC
+    src/presentation/AudioMixPolicy.cpp
+    src/presentation/AudioPolicyEngine.cpp
+    src/presentation/GridLayoutEngine.cpp
+    src/presentation/PresentationLayoutEngine.cpp
+    src/presentation/MeetingPresentationPolicy.cpp
+    src/presentation/HidCapacityOneSessionCoordinator.cpp
+    src/presentation/PipelineTimeAdapter.cpp
+    src/presentation/PresentationAdmissionPolicy.cpp
+    src/presentation/PresentationCapability.cpp
+    src/presentation/PresentationCutoverCoordinator.cpp
+    src/presentation/PresentationSlotManager.cpp
+    src/presentation/SessionTimeMapper.cpp
+)
+target_compile_features(nearcast_presentation_semantics PUBLIC cxx_std_17)
+target_include_directories(nearcast_presentation_semantics PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+add_library(nearcast_presentation_win_gst_foundation STATIC
+    src/media/gstreamer/GStreamerAudioCaps.cpp
+    src/media/gstreamer/presentation/AudioPresentationPipeline.cpp
+    src/media/gstreamer/presentation/AudioDiagnosticCapture.cpp
+    src/media/gstreamer/presentation/HidConcurrentPresentationRuntime.cpp
+    src/media/gstreamer/presentation/HidUnifiedPresentationSession.cpp
+    src/media/gstreamer/presentation/PresentationClockDomainWinGst.cpp
+    src/media/gstreamer/presentation/PresentationRecoverySupervisor.cpp
+    src/media/gstreamer/presentation/PresentationWinGstCapabilities.cpp
+    src/media/gstreamer/presentation/ProductPresentationPipeline.cpp
+    src/media/gstreamer/presentation/VideoPresentationPipeline.cpp
+)
+
+if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    target_sources(nearcast_presentation_win_gst_foundation PRIVATE
+        src/media/gstreamer/presentation/AudioDiagnosticGst.cpp)
+    target_include_directories(nearcast_presentation_win_gst_foundation PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/gstreamer)
+    add_executable(AudioDiagnosticNativeTest tests/audio_diagnostic_native_test.cpp)
+    target_compile_features(AudioDiagnosticNativeTest PRIVATE cxx_std_17)
+    target_include_directories(AudioDiagnosticNativeTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/gstreamer)
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(AudioDiagnosticNativeTest PRIVATE PkgConfig::GSTREAMER_HID)
+    else()
+        target_link_libraries(AudioDiagnosticNativeTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+    endif()
+endif()
+target_link_libraries(nearcast_presentation_win_gst_foundation PRIVATE advapi32)
+
+add_executable(AudioDiagnosticCaptureTest tests/audio_diagnostic_capture_test.cpp
+    src/media/gstreamer/presentation/AudioDiagnosticCapture.cpp)
+target_include_directories(AudioDiagnosticCaptureTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(AudioDiagnosticCaptureTest PRIVATE cxx_std_17)
+target_compile_definitions(AudioDiagnosticCaptureTest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(AudioDiagnosticCaptureTest PRIVATE advapi32)
+add_test(NAME AudioDiagnosticCaptureTest COMMAND AudioDiagnosticCaptureTest)
+set_tests_properties(AudioDiagnosticCaptureTest PROPERTIES TIMEOUT 15)
+target_compile_features(nearcast_presentation_win_gst_foundation PUBLIC cxx_std_17)
+target_include_directories(nearcast_presentation_win_gst_foundation PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(nearcast_presentation_win_gst_foundation PRIVATE
+    UNICODE
+    _UNICODE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(nearcast_presentation_win_gst_foundation PUBLIC
+    nearcast_presentation_semantics
+)
+add_executable(WebCastRecoveredTimelineTest tests/webcast_recovered_timeline_test.cpp)
+target_link_libraries(WebCastRecoveredTimelineTest PRIVATE nearcast_presentation_win_gst_foundation)
+add_test(NAME WebCastRecoveredTimelineTest COMMAND WebCastRecoveredTimelineTest)
+set_tests_properties(WebCastRecoveredTimelineTest PROPERTIES TIMEOUT 15)
+if(NEARCAST_HID_GSTREAMER_ENABLED)
+    target_compile_definitions(nearcast_presentation_win_gst_foundation PUBLIC
+        NEARCAST_ENABLE_GSTREAMER_RUNTIME=1
+    )
+    target_link_libraries(nearcast_presentation_win_gst_foundation PRIVATE
+        PkgConfig::GSTREAMER_HID
+        dxgi
+    )
+elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    target_compile_definitions(nearcast_presentation_win_gst_foundation PUBLIC
+        NEARCAST_ENABLE_GSTREAMER_RUNTIME=1
+    )
+    target_link_libraries(nearcast_presentation_win_gst_foundation PRIVATE
+        PkgConfig::GSTREAMER_RENDERER
+        dxgi
+    )
+else()
+    target_compile_definitions(nearcast_presentation_win_gst_foundation PUBLIC
+        NEARCAST_ENABLE_GSTREAMER_RUNTIME=0
+    )
+endif()
+target_link_libraries(nearcast PRIVATE nearcast_presentation_win_gst_foundation)
+if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+    # Diagnostics and borrowed video-window overlay calls live in the same
+    # foundation object. Even audio-only consumers must remain loadable before
+    # the process-level bootstrap installs the GST DLL path.
+    target_link_libraries(nearcast_presentation_win_gst_foundation INTERFACE delayimp)
+    target_link_options(nearcast_presentation_win_gst_foundation INTERFACE
+        /DELAYLOAD:gstbase-1.0-0.dll /DELAYLOAD:gstaudio-1.0-0.dll /DELAYLOAD:gstvideo-1.0-0.dll)
+endif()
+
+add_executable(PresentationSemanticKernelTest
+    tests/presentation_semantic_kernel_test.cpp
+)
+target_compile_features(PresentationSemanticKernelTest PRIVATE cxx_std_17)
+target_link_libraries(PresentationSemanticKernelTest PRIVATE
+    nearcast_presentation_semantics
+)
+add_test(NAME PresentationSemanticKernelTest COMMAND PresentationSemanticKernelTest)
+
+add_executable(PresentationAudioPolicyTest tests/presentation_audio_policy_test.cpp)
+target_link_libraries(PresentationAudioPolicyTest PRIVATE nearcast_presentation_semantics)
+add_test(NAME PresentationAudioPolicyTest COMMAND PresentationAudioPolicyTest)
+
+add_library(nearcast_presentation_controls STATIC src/ui/PresentationControls.cpp)
+target_include_directories(nearcast_presentation_controls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(nearcast_presentation_controls PUBLIC cxx_std_17)
+target_link_libraries(nearcast_presentation_controls PUBLIC nearcast_presentation_semantics nlohmann_json::nlohmann_json)
+add_executable(PresentationControlsTest tests/presentation_controls_test.cpp)
+target_link_libraries(PresentationControlsTest PRIVATE nearcast_presentation_controls)
+if(MSVC)
+    # UI copy is UTF-8; the model is a separate target from the Win32 host.
+    target_compile_options(nearcast_presentation_controls PRIVATE /utf-8)
+    target_compile_options(PresentationControlsTest PRIVATE /utf-8)
+endif()
+add_test(NAME PresentationControlsTest COMMAND PresentationControlsTest)
+add_executable(ProbeRunPolicyTest tests/probe_run_policy_test.cpp)
+target_compile_features(ProbeRunPolicyTest PRIVATE cxx_std_17)
+add_test(NAME ProbeRunPolicyTest COMMAND ProbeRunPolicyTest)
+
+add_executable(PresentationLayoutEngineTest tests/presentation_layout_engine_test.cpp)
+target_compile_features(PresentationLayoutEngineTest PRIVATE cxx_std_17)
+target_link_libraries(PresentationLayoutEngineTest PRIVATE nearcast_presentation_semantics)
+add_test(NAME PresentationLayoutEngineTest COMMAND PresentationLayoutEngineTest)
+
+add_executable(MeetingPresentationPolicyTest tests/meeting_presentation_policy_test.cpp)
+target_link_libraries(MeetingPresentationPolicyTest PRIVATE nearcast_presentation_semantics)
+add_test(NAME MeetingPresentationPolicyTest COMMAND MeetingPresentationPolicyTest)
+
+add_executable(HidConcurrentCapacityOneTest
+    tests/hid_concurrent_capacity_one_test.cpp
+)
+target_compile_features(HidConcurrentCapacityOneTest PRIVATE cxx_std_17)
+target_link_libraries(HidConcurrentCapacityOneTest PRIVATE
+    nearcast_presentation_semantics
+)
+add_test(NAME HidConcurrentCapacityOneTest COMMAND HidConcurrentCapacityOneTest)
+
+add_executable(HidUnifiedPresentationSessionTest
+    tests/hid_unified_presentation_session_test.cpp
+)
+target_compile_features(HidUnifiedPresentationSessionTest PRIVATE cxx_std_17)
+target_link_libraries(HidUnifiedPresentationSessionTest PRIVATE
+    nearcast_presentation_win_gst_foundation
+    nearcast_presentation_semantics
+)
+add_test(NAME HidUnifiedPresentationSessionTest COMMAND HidUnifiedPresentationSessionTest)
+
+add_executable(PresentationRecoverySupervisorTest
+    tests/presentation_recovery_supervisor_test.cpp
+)
+target_compile_features(PresentationRecoverySupervisorTest PRIVATE cxx_std_17)
+target_link_libraries(PresentationRecoverySupervisorTest PRIVATE
+    nearcast_presentation_win_gst_foundation
+    nearcast_presentation_semantics
+)
+add_test(NAME PresentationRecoverySupervisorTest COMMAND PresentationRecoverySupervisorTest)
+
+add_executable(PresentationWinGstExecutionFoundationTest
+    tests/presentation_win_gst_execution_foundation_test.cpp
+    src/media/gstreamer/GStreamerRuntime.cpp
+    resources/presentation-dpi.manifest
+)
+target_compile_features(PresentationWinGstExecutionFoundationTest PRIVATE cxx_std_17)
+target_include_directories(PresentationWinGstExecutionFoundationTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(PresentationWinGstExecutionFoundationTest PRIVATE
+    UNICODE
+    _UNICODE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(PresentationWinGstExecutionFoundationTest PRIVATE
+    nearcast_presentation_win_gst_foundation
+    nearcast_presentation_semantics
+)
+if(NEARCAST_HID_GSTREAMER_ENABLED)
+    target_link_libraries(PresentationWinGstExecutionFoundationTest PRIVATE
+        PkgConfig::GSTREAMER_HID
+    )
+    set(_nearcast_presentation_foundation_runtime_root "${_nearcast_hid_gstreamer_root}")
+elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    target_link_libraries(PresentationWinGstExecutionFoundationTest PRIVATE
+        PkgConfig::GSTREAMER_RENDERER
+    )
+    set(_nearcast_presentation_foundation_runtime_root "${_gstreamer_root}")
+endif()
+if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+    target_link_libraries(PresentationWinGstExecutionFoundationTest PRIVATE delayimp)
+    target_link_options(PresentationWinGstExecutionFoundationTest PRIVATE
+        /DELAYLOAD:gstapp-1.0-0.dll
+        /DELAYLOAD:gstvideo-1.0-0.dll
+        /DELAYLOAD:gstreamer-1.0-0.dll
+        /DELAYLOAD:gobject-2.0-0.dll
+        /DELAYLOAD:glib-2.0-0.dll
+    )
+endif()
+if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_test(NAME PresentationWinGstExecutionFoundationTest
+        COMMAND PresentationWinGstExecutionFoundationTest
+            "${_nearcast_presentation_foundation_runtime_root}")
+else()
+    add_test(NAME PresentationWinGstExecutionFoundationTest
+        COMMAND PresentationWinGstExecutionFoundationTest)
+endif()
+set_tests_properties(PresentationWinGstExecutionFoundationTest PROPERTIES TIMEOUT 45)
+if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_test(NAME PresentationAudioPolicyWinGstTest COMMAND PresentationWinGstExecutionFoundationTest
+        "${_nearcast_presentation_foundation_runtime_root}" --audio-policy-only)
+    set_tests_properties(PresentationAudioPolicyWinGstTest PROPERTIES TIMEOUT 30)
+    add_test(NAME PresentationNativeViewportTest COMMAND PresentationWinGstExecutionFoundationTest
+        "${_nearcast_presentation_foundation_runtime_root}" --native-window-only)
+    set_tests_properties(PresentationNativeViewportTest PROPERTIES TIMEOUT 45)
+    add_test(NAME MeetingPreviewCanvasTest COMMAND PresentationWinGstExecutionFoundationTest
+        "${_nearcast_presentation_foundation_runtime_root}" --compact-preview-only)
+    set_tests_properties(MeetingPreviewCanvasTest PROPERTIES TIMEOUT 30)
+    add_executable(PresentationAudioFidelityTest
+        tests/presentation_audio_fidelity_test.cpp
+        src/media/gstreamer/GStreamerRuntime.cpp)
+    target_compile_features(PresentationAudioFidelityTest PRIVATE cxx_std_17)
+    target_compile_definitions(PresentationAudioFidelityTest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_include_directories(PresentationAudioFidelityTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(PresentationAudioFidelityTest PRIVATE nearcast_presentation_win_gst_foundation
+        nearcast_presentation_semantics)
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(PresentationAudioFidelityTest PRIVATE PkgConfig::GSTREAMER_HID)
+    else()
+        target_link_libraries(PresentationAudioFidelityTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+    endif()
+    add_test(NAME PresentationAudioFidelityTest COMMAND PresentationAudioFidelityTest
+        "${_nearcast_presentation_foundation_runtime_root}")
+    set_tests_properties(PresentationAudioFidelityTest PROPERTIES TIMEOUT 60
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_nearcast_presentation_foundation_runtime_root}/bin")
+    # The session model links the same foundation object as the native graph.
+    # It needs the configured DLL directory even when its test opens no graph.
+    set_tests_properties(HidUnifiedPresentationSessionTest PROPERTIES TIMEOUT 30
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_nearcast_presentation_foundation_runtime_root}/bin")
+endif()
+
+add_executable(PresentationAudioSegmentRecoveryTest
+    tests/presentation_audio_segment_recovery_test.cpp
+    src/media/gstreamer/GStreamerRuntime.cpp
+)
+target_compile_features(PresentationAudioSegmentRecoveryTest PRIVATE cxx_std_17)
+target_include_directories(PresentationAudioSegmentRecoveryTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(PresentationAudioSegmentRecoveryTest PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(PresentationAudioSegmentRecoveryTest PRIVATE
+    nearcast_presentation_win_gst_foundation nearcast_presentation_semantics)
+if(NEARCAST_HID_GSTREAMER_ENABLED)
+    target_link_libraries(PresentationAudioSegmentRecoveryTest PRIVATE PkgConfig::GSTREAMER_HID)
+elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    target_link_libraries(PresentationAudioSegmentRecoveryTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+endif()
+if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+    target_link_libraries(PresentationAudioSegmentRecoveryTest PRIVATE delayimp)
+    target_link_options(PresentationAudioSegmentRecoveryTest PRIVATE
+        /DELAYLOAD:gstapp-1.0-0.dll /DELAYLOAD:gstreamer-1.0-0.dll
+        /DELAYLOAD:gobject-2.0-0.dll /DELAYLOAD:glib-2.0-0.dll)
+endif()
+if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_test(NAME PresentationAudioSegmentRecoveryTest COMMAND PresentationAudioSegmentRecoveryTest
+        "${_nearcast_presentation_foundation_runtime_root}")
+else()
+    add_test(NAME PresentationAudioSegmentRecoveryTest COMMAND PresentationAudioSegmentRecoveryTest)
+endif()
+# Includes a fresh plugin registry scan plus single/two-session timed PCM runs.
+set_tests_properties(PresentationAudioSegmentRecoveryTest PROPERTIES TIMEOUT 30)
+
+add_executable(PresentationVideoReconnectTest
+    tests/presentation_video_reconnect_test.cpp
+    src/media/gstreamer/GStreamerRuntime.cpp
+)
+target_compile_features(PresentationVideoReconnectTest PRIVATE cxx_std_17)
+target_include_directories(PresentationVideoReconnectTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(PresentationVideoReconnectTest PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(PresentationVideoReconnectTest PRIVATE
+    nearcast_presentation_win_gst_foundation nearcast_presentation_semantics)
+if(NEARCAST_HID_GSTREAMER_ENABLED)
+    target_link_libraries(PresentationVideoReconnectTest PRIVATE PkgConfig::GSTREAMER_HID)
+elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    target_link_libraries(PresentationVideoReconnectTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+endif()
+if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+    target_link_libraries(PresentationVideoReconnectTest PRIVATE delayimp)
+    target_link_options(PresentationVideoReconnectTest PRIVATE
+        /DELAYLOAD:gstapp-1.0-0.dll /DELAYLOAD:gstvideo-1.0-0.dll
+        /DELAYLOAD:gstreamer-1.0-0.dll /DELAYLOAD:gobject-2.0-0.dll /DELAYLOAD:glib-2.0-0.dll)
+endif()
+if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_test(NAME PresentationVideoReconnectTest COMMAND PresentationVideoReconnectTest
+        "${_nearcast_presentation_foundation_runtime_root}")
+else()
+    add_test(NAME PresentationVideoReconnectTest COMMAND PresentationVideoReconnectTest)
+endif()
+set_tests_properties(PresentationVideoReconnectTest PROPERTIES TIMEOUT 30)
+
+add_executable(PresentationEvidenceRecorderTest
+    tests/presentation_evidence_recorder_test.cpp
+    src/verification/PresentationEvidenceRecorder.cpp
+)
+target_compile_features(PresentationEvidenceRecorderTest PRIVATE cxx_std_17)
+target_include_directories(PresentationEvidenceRecorderTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(PresentationEvidenceRecorderTest PRIVATE
+    nlohmann_json::nlohmann_json
+)
+add_test(NAME PresentationEvidenceRecorderTest COMMAND PresentationEvidenceRecorderTest)
 
 add_test(
     NAME NearCastCliVideoFrameRateValidationTest
@@ -896,6 +1287,40 @@ add_test(
 )
 
 if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+    add_executable(AxentDeviceInventoryTest
+        tests/axent_device_inventory_test.cpp
+        src/sources/AxentDeviceInventory.cpp
+    )
+
+    target_compile_features(AxentDeviceInventoryTest PRIVATE cxx_std_17)
+    target_include_directories(AxentDeviceInventoryTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(AxentDeviceInventoryTest PRIVATE
+        axent::libaxent
+        ole32
+        shell32
+    )
+
+    add_test(NAME AxentDeviceInventoryTest COMMAND AxentDeviceInventoryTest)
+
+    add_executable(AxentDeviceInventoryHostTest
+        tests/axent_device_inventory_host_test.cpp
+        src/sources/AxentDeviceInventory.cpp
+    )
+
+    target_compile_features(AxentDeviceInventoryHostTest PRIVATE cxx_std_17)
+    target_include_directories(AxentDeviceInventoryHostTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(AxentDeviceInventoryHostTest PRIVATE
+        axent::libaxent
+        ole32
+        shell32
+    )
+
+    add_test(NAME AxentDeviceInventoryHostTest COMMAND AxentDeviceInventoryHostTest)
+
     add_executable(AxentBuildProofTest
         tests/axent_build_proof_test.cpp
     )
@@ -922,16 +1347,53 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
 
     add_test(NAME AxentMediaBridgeTest COMMAND AxentMediaBridgeTest)
 
+    add_executable(HidReceiverProviderIntegrationTest
+        tests/hid_receiver_provider_integration_test.cpp
+        src/media/gstreamer/GStreamerRuntime.cpp
+        src/sources/AxentMediaBridge.cpp
+        src/sources/HidReceiverProvider.cpp
+    )
+
+    target_compile_features(HidReceiverProviderIntegrationTest PRIVATE cxx_std_17)
+    target_include_directories(HidReceiverProviderIntegrationTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(HidReceiverProviderIntegrationTest PRIVATE
+        axent::libaxent
+        nearcast_presentation_win_gst_foundation
+    )
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(HidReceiverProviderIntegrationTest PRIVATE
+            PkgConfig::GSTREAMER_HID)
+    elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+        target_link_libraries(HidReceiverProviderIntegrationTest PRIVATE
+            PkgConfig::GSTREAMER_RENDERER)
+    endif()
+
+    if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+        add_test(NAME HidReceiverProviderIntegrationTest
+            COMMAND HidReceiverProviderIntegrationTest
+                "${_nearcast_presentation_foundation_runtime_root}")
+        set_tests_properties(HidReceiverProviderIntegrationTest PROPERTIES
+            TIMEOUT 30
+            ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}"
+        )
+    endif()
+
     add_executable(EmbeddedAxentSourceTest
         tests/embedded_axent_source_test.cpp
         src/airplay/AirPlayOverlayStatus.cpp
+        src/sources/AxentDeviceInventory.cpp
         src/sources/EmbeddedAxentSource.cpp
         src/sources/AxentMediaBridge.cpp
+        src/sources/HidReceiverProvider.cpp
         src/CastSourceCoordinator.cpp
         src/media/MediaCore.cpp
+        src/media/gstreamer/GStreamerRuntime.cpp
         src/media/gstreamer/GStreamerAudioCaps.cpp
         src/media/gstreamer/GStreamerSplitBackend.cpp
         src/media/render/win32/MediaRenderHost.cpp
+        src/verification/PresentationEvidenceRecorder.cpp
         src/Log.cpp
     )
 
@@ -957,6 +1419,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
     target_link_libraries(EmbeddedAxentSourceTest PRIVATE
         axent::libaxent
         axent::control_contract
+        nearcast_presentation_win_gst_foundation
         mfplat
         mf
         mfreadwrite
@@ -976,9 +1439,31 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         propsys
         shell32
     )
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(EmbeddedAxentSourceTest PRIVATE
+            PkgConfig::GSTREAMER_HID)
+    elseif(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+        target_link_libraries(EmbeddedAxentSourceTest PRIVATE
+            PkgConfig::GSTREAMER_RENDERER)
+    endif()
+    if(MSVC AND (NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED))
+        target_link_libraries(EmbeddedAxentSourceTest PRIVATE delayimp)
+        target_link_options(EmbeddedAxentSourceTest PRIVATE
+            /DELAYLOAD:gstapp-1.0-0.dll
+            /DELAYLOAD:gstreamer-1.0-0.dll
+            /DELAYLOAD:gobject-2.0-0.dll
+            /DELAYLOAD:glib-2.0-0.dll
+            /DELAYLOAD:gstaudio-1.0-0.dll
+        )
+    endif()
 
-    add_test(NAME EmbeddedAxentSourceTest COMMAND EmbeddedAxentSourceTest)
-    set_tests_properties(EmbeddedAxentSourceTest PROPERTIES TIMEOUT 30)
+    add_test(NAME EmbeddedAxentSourceTest
+        COMMAND EmbeddedAxentSourceTest
+            "${_nearcast_presentation_foundation_runtime_root}")
+    set_tests_properties(EmbeddedAxentSourceTest PROPERTIES
+        TIMEOUT 45
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}"
+    )
 endif()
 
 add_executable(AirPlayOverlayStatusTest
@@ -1177,6 +1662,9 @@ if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         WIN32_LEAN_AND_MEAN
         NOMINMAX
     )
+    target_link_libraries(GStreamerRuntimeSmokeTest PRIVATE
+        nearcast_presentation_win_gst_foundation
+    )
     if(NEARCAST_HID_GSTREAMER_ENABLED)
         set(_nearcast_gstreamer_smoke_root "${_nearcast_hid_gstreamer_root}")
         target_link_libraries(GStreamerRuntimeSmokeTest PRIVATE
@@ -1253,6 +1741,289 @@ add_test(NAME MediaCoreRecoveryTest COMMAND MediaCoreRecoveryTest)
 set_tests_properties(MediaCoreRecoveryTest PROPERTIES TIMEOUT 15)
 
 if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
+    add_executable(AirPlayProtocolProbe tools/airplay_protocol_probe.cpp)
+    find_library(_nearcast_webcast_webrtc NAMES gstwebrtc-1.0 PATHS "${_nearcast_presentation_foundation_runtime_root}/lib" NO_DEFAULT_PATH)
+    find_library(_nearcast_webcast_sdp NAMES gstsdp-1.0 PATHS "${_nearcast_presentation_foundation_runtime_root}/lib" NO_DEFAULT_PATH)
+    if(_nearcast_webcast_webrtc AND _nearcast_webcast_sdp)
+        if(NOT TARGET OpenSSL::SSL OR NOT TARGET ixwebsocket)
+            message(FATAL_ERROR "Unified WebCast local HTTPS fallback requires OpenSSL and IXWebSocket.")
+        endif()
+        # Axent's generic WS dependency normally builds without TLS. Enable its
+        # existing OpenSSL implementation for our product-owned LAN service;
+        # no AXTP transport or Core policy is added or modified.
+        get_target_property(_nearcast_ix_definitions ixwebsocket COMPILE_DEFINITIONS)
+        if(NOT "IXWEBSOCKET_USE_TLS" IN_LIST _nearcast_ix_definitions)
+            target_compile_definitions(ixwebsocket PUBLIC IXWEBSOCKET_USE_TLS IXWEBSOCKET_USE_OPEN_SSL)
+        elseif(NOT "IXWEBSOCKET_USE_OPEN_SSL" IN_LIST _nearcast_ix_definitions)
+            message(FATAL_ERROR "Local WebCast requires the reviewed IXWebSocket OpenSSL backend.")
+        endif()
+        include(cmake/LocalWebCastIXTLS.cmake)
+        nearcast_local_webcast_ix_tls(_nearcast_ix_openssl _nearcast_ix_server)
+        get_target_property(_nearcast_ix_sources ixwebsocket SOURCES)
+        list(FILTER _nearcast_ix_sources EXCLUDE REGEX "(^|/)(IXSocketOpenSSL|IXSocketServer)\\.cpp$")
+        set_property(TARGET ixwebsocket PROPERTY SOURCES ${_nearcast_ix_sources})
+        target_sources(ixwebsocket PRIVATE ${_nearcast_ix_openssl} ${_nearcast_ix_server})
+        target_link_libraries(ixwebsocket PUBLIC OpenSSL::SSL OpenSSL::Crypto crypt32)
+        add_library(nearcast_webcast_local STATIC src/webcast/LocalWebCastBackend.cpp)
+        target_compile_features(nearcast_webcast_local PUBLIC cxx_std_17)
+        target_compile_definitions(nearcast_webcast_local PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+        target_compile_options(nearcast_webcast_local PRIVATE /utf-8)
+        target_include_directories(nearcast_webcast_local PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(nearcast_webcast_local PUBLIC nearcast_webcast_signaling PRIVATE ixwebsocket OpenSSL::SSL OpenSSL::Crypto ws2_32 iphlpapi shell32 ole32 advapi32)
+        add_library(nearcast_webcast_native STATIC src/webcast/GstWebRtcReceiver.cpp src/webcast/WebCastReceiverProvider.cpp src/webcast/WebCastUnifiedHost.cpp)
+        target_compile_features(nearcast_webcast_native PUBLIC cxx_std_17)
+        target_compile_definitions(nearcast_webcast_native PUBLIC GST_USE_UNSTABLE_API)
+        target_link_libraries(nearcast_webcast_native PUBLIC nearcast_webcast_signaling nearcast_webcast_transport nearcast_webcast_local nearcast_presentation_win_gst_foundation
+            "${_nearcast_webcast_webrtc}" "${_nearcast_webcast_sdp}")
+        if(NEARCAST_HID_GSTREAMER_ENABLED)
+            target_link_libraries(nearcast_webcast_native PUBLIC PkgConfig::GSTREAMER_HID)
+        else()
+            target_link_libraries(nearcast_webcast_native PUBLIC PkgConfig::GSTREAMER_RENDERER)
+        endif()
+        add_executable(WebCastNativeMediaTest tests/webcast_native_media_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)
+        target_link_libraries(WebCastNativeMediaTest PRIVATE nearcast_webcast_native)
+        target_compile_definitions(WebCastNativeMediaTest PRIVATE NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+        add_test(NAME WebCastNativeMediaTest COMMAND WebCastNativeMediaTest)
+        set_tests_properties(WebCastNativeMediaTest PROPERTIES TIMEOUT 75 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}")
+        add_executable(WebCastLocalFallbackTest tests/webcast_local_fallback_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)
+        target_link_libraries(WebCastLocalFallbackTest PRIVATE nearcast_webcast_native ixwebsocket OpenSSL::SSL OpenSSL::Crypto ws2_32)
+        target_compile_definitions(WebCastLocalFallbackTest PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+        add_test(NAME WebCastLocalFallbackTest COMMAND WebCastLocalFallbackTest)
+        set_tests_properties(WebCastLocalFallbackTest PROPERTIES TIMEOUT 90 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR}")
+    endif()
+    target_link_libraries(AirPlayProtocolProbe PRIVATE nearcast_airplay_protocol_service)
+    add_library(nearcast_airplay_unified STATIC src/airplay/AirPlayReceiverProvider.cpp)
+    target_link_libraries(nearcast_airplay_unified PUBLIC nearcast_airplay_protocol_service nearcast_presentation_win_gst_foundation)
+    add_executable(AirPlayUnifiedReceiver tools/airplay_protocol_probe.cpp src/media/gstreamer/GStreamerRuntime.cpp)
+    target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_AIRPLAY_UNIFIED_RECEIVER=1
+        NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+    # All GStreamer/DXGI workers must share the host's physical-pixel coordinates.
+    # UI-thread awareness alone lets caps renegotiation recreate a half-size
+    # swapchain at 200% DPI until a UI-thread WM_SIZE corrects it.
+    target_sources(AirPlayUnifiedReceiver PRIVATE resources/presentation-dpi.manifest)
+    target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_airplay_unified)
+    if(TARGET nearcast_webcast_native)
+        target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_WITH_WEBCAST=1)
+        target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_webcast_native)
+    endif()
+    add_library(nearcast_presentation_controls_win STATIC src/ui/PresentationControlsHost.cpp src/ui/AirPlayPasswordToast.cpp)
+    target_include_directories(nearcast_presentation_controls_win PRIVATE ${NEARCAST_WEBVIEW2_INCLUDE_DIR})
+    target_compile_definitions(nearcast_presentation_controls_win PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(nearcast_presentation_controls_win PRIVATE /utf-8)
+    target_link_libraries(nearcast_presentation_controls_win PUBLIC nearcast_presentation_controls user32 gdi32 ole32 dwmapi)
+    target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_presentation_controls_win)
+    find_file(_nearcast_controls_webview_loader WebView2Loader.dll
+        PATHS "${NEARCAST_AIRPLAY_PREBUILT_ROOT}/webview2/runtimes/win-x64/native"
+              "${WEBVIEW2_ROOT}/runtimes/win-x64/native"
+              "${NEARCAST_WEBVIEW2_INCLUDE_DIR}/../../../runtimes/win-x64/native" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+    add_custom_command(TARGET AirPlayUnifiedReceiver POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nearcast_controls_webview_loader}" "$<TARGET_FILE_DIR:AirPlayUnifiedReceiver>/WebView2Loader.dll")
+    add_executable(PresentationControlsWebViewTest tests/presentation_controls_webview_test.cpp
+        src/media/gstreamer/GStreamerRuntime.cpp resources/presentation-dpi.manifest)
+    target_link_libraries(PresentationControlsWebViewTest PRIVATE nearcast_presentation_controls_win nearcast_presentation_win_gst_foundation)
+    target_include_directories(PresentationControlsWebViewTest PRIVATE ${NEARCAST_WEBVIEW2_INCLUDE_DIR})
+    target_compile_options(PresentationControlsWebViewTest PRIVATE /utf-8)
+    target_compile_definitions(PresentationControlsWebViewTest PRIVATE NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(PresentationControlsWebViewTest PRIVATE PkgConfig::GSTREAMER_HID)
+    else()
+        target_link_libraries(PresentationControlsWebViewTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+    endif()
+    add_custom_command(TARGET PresentationControlsWebViewTest POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nearcast_controls_webview_loader}" "$<TARGET_FILE_DIR:PresentationControlsWebViewTest>/WebView2Loader.dll")
+    add_test(NAME PresentationControlsWebViewTest COMMAND PresentationControlsWebViewTest)
+    set_tests_properties(PresentationControlsWebViewTest PROPERTIES TIMEOUT 90
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    add_test(NAME PresentationCaptionDragTest COMMAND PresentationControlsWebViewTest --drag-only)
+    set_tests_properties(PresentationCaptionDragTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+        add_library(nearcast_mixed_unified STATIC
+            src/sources/UnifiedHidReceiverHost.cpp
+            src/sources/AxentDeviceInventory.cpp
+            src/sources/HidReceiverProvider.cpp
+            src/sources/AxentMediaBridge.cpp
+            src/airplay/MixedPresentationRetention.cpp)
+        target_compile_features(nearcast_mixed_unified PUBLIC cxx_std_17)
+        target_link_libraries(nearcast_mixed_unified PUBLIC nearcast_airplay_unified axent::libaxent ole32 shell32)
+        target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_AIRPLAY_WITH_HID=1)
+        target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_mixed_unified)
+        if(TARGET nearcast_webcast_native)
+            add_library(nearcast_unified_host STATIC
+                src/casting/UnifiedCastHost.cpp src/casting/UnifiedAppConfiguration.cpp src/control/UnifiedRuntimeControl.cpp)
+            target_include_directories(nearcast_unified_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+            target_compile_definitions(nearcast_unified_host PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+                NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+            target_compile_options(nearcast_unified_host PRIVATE /utf-8)
+            target_compile_definitions(nearcast_unified_host PUBLIC NEARCAST_WITH_UNIFIED_HOST=1)
+            target_link_libraries(nearcast_unified_host PUBLIC nearcast_mixed_unified nearcast_webcast_native
+                nearcast_presentation_controls_win nearcast_unified_control nearcast_control_plane shell32 advapi32)
+            target_link_libraries(nearcast PRIVATE nearcast_unified_host)
+            if(MSVC)
+                # These imports arrive with WebCast/IXWebSocket. Resolve them
+                # only after the product bootstrap installs its owned runtime
+                # DLL directories; an SDK PATH must not be required to launch.
+                target_link_options(nearcast PRIVATE
+                    /DELAYLOAD:gstwebrtc-1.0-0.dll
+                    /DELAYLOAD:gstsdp-1.0-0.dll
+                    /DELAYLOAD:libssl-3-x64.dll)
+            endif()
+            target_compile_definitions(nearcast PRIVATE NEARCAST_WITH_UNIFIED_HOST=1)
+            # The formal App must be runnable when built on its own. A full
+            # build used to mask this dependency via the probe/UI test targets.
+            add_custom_command(TARGET nearcast POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nearcast_controls_webview_loader}" "$<TARGET_FILE_DIR:nearcast>/WebView2Loader.dll")
+            target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_unified_host)
+            target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_WITH_UNIFIED_HOST=1)
+            add_executable(UnifiedControlHostIntegrationTest tests/unified_control_host_integration_test.cpp
+                src/media/gstreamer/GStreamerRuntime.cpp resources/presentation-dpi.manifest)
+            target_link_libraries(UnifiedControlHostIntegrationTest PRIVATE nearcast_unified_host ixwebsocket bcrypt)
+            if(TARGET OpenSSL::applink)
+                target_link_libraries(UnifiedControlHostIntegrationTest PRIVATE OpenSSL::applink)
+            endif()
+            target_compile_definitions(UnifiedControlHostIntegrationTest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+            add_test(NAME UnifiedControlHostIntegrationTest COMMAND UnifiedControlHostIntegrationTest)
+            file(READ "${CMAKE_CURRENT_SOURCE_DIR}/resources/dependencies/windows-unified.lock.json" _nearcast_dependency_lock)
+            string(JSON _nearcast_audio_test_sha GET "${_nearcast_dependency_lock}" patchedAudioSha256)
+            string(LENGTH "${_nearcast_audio_test_sha}" _nearcast_audio_sha_length)
+            if(NOT _nearcast_audio_sha_length EQUAL 64 OR NOT _nearcast_audio_test_sha MATCHES "^[a-f0-9]+$")
+                message(FATAL_ERROR "Invalid verified audio dependency fingerprint")
+            endif()
+            string(TOUPPER "${_nearcast_audio_test_sha}" _nearcast_audio_test_sha)
+            set_tests_properties(UnifiedControlHostIntegrationTest PROPERTIES
+                ENVIRONMENT "NEARCAST_TEST_PATCHED_AUDIO_SHA256=${_nearcast_audio_test_sha}")
+            add_test(NAME UnifiedAirPlayPasswordPromptTest COMMAND UnifiedControlHostIntegrationTest --password-prompt-only)
+            add_test(NAME UnifiedAirPlayPairingPinPromptTest COMMAND UnifiedControlHostIntegrationTest --pairing-pin-only)
+            add_test(NAME UnifiedAirPlayHttpPairingPromptTest COMMAND UnifiedControlHostIntegrationTest --pairing-http-only)
+            add_test(NAME UnifiedHiddenAppStartupTest COMMAND UnifiedControlHostIntegrationTest --hidden-app-startup)
+            set_tests_properties(UnifiedControlHostIntegrationTest UnifiedAirPlayPasswordPromptTest UnifiedAirPlayPairingPinPromptTest UnifiedAirPlayHttpPairingPromptTest UnifiedHiddenAppStartupTest PROPERTIES TIMEOUT 90
+                ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+        endif()
+        add_executable(MixedUnifiedReceiverIntegrationTest tests/mixed_unified_receiver_integration_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)
+        target_link_libraries(MixedUnifiedReceiverIntegrationTest PRIVATE nearcast_mixed_unified)
+        if(NEARCAST_HID_GSTREAMER_ENABLED)
+            target_link_libraries(MixedUnifiedReceiverIntegrationTest PRIVATE PkgConfig::GSTREAMER_HID)
+        else()
+            target_link_libraries(MixedUnifiedReceiverIntegrationTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+        endif()
+        if(TARGET OpenSSL::applink)
+            target_link_libraries(MixedUnifiedReceiverIntegrationTest PRIVATE OpenSSL::applink)
+        endif()
+        target_compile_definitions(MixedUnifiedReceiverIntegrationTest PRIVATE NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+        add_test(NAME MixedUnifiedReceiverIntegrationTest COMMAND MixedUnifiedReceiverIntegrationTest)
+        set_tests_properties(MixedUnifiedReceiverIntegrationTest PROPERTIES TIMEOUT 45
+            ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    endif()
+    add_executable(AirPlayUnifiedReceiverTest tests/airplay_unified_receiver_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)
+    target_link_libraries(AirPlayUnifiedReceiverTest PRIVATE nearcast_airplay_unified)
+    if(NEARCAST_HID_GSTREAMER_ENABLED)
+        target_link_libraries(AirPlayUnifiedReceiver PRIVATE PkgConfig::GSTREAMER_HID)
+        target_link_libraries(AirPlayUnifiedReceiverTest PRIVATE PkgConfig::GSTREAMER_HID)
+    else()
+        target_link_libraries(AirPlayUnifiedReceiver PRIVATE PkgConfig::GSTREAMER_RENDERER)
+        target_link_libraries(AirPlayUnifiedReceiverTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+    endif()
+    target_compile_definitions(AirPlayUnifiedReceiverTest PRIVATE
+        NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+    add_test(NAME AirPlayUnifiedReceiverTest COMMAND AirPlayUnifiedReceiverTest)
+    set_tests_properties(AirPlayUnifiedReceiverTest PROPERTIES
+        TIMEOUT 45 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    # Intercept only external publication; real Bonjour encodes the TXT bytes.
+    add_library(AirPlayDiscoveryTestDnsSd SHARED
+        tests/airplay_discovery_test_dnssd.cpp tests/airplay_discovery_test_dnssd.def)
+    target_compile_features(AirPlayDiscoveryTestDnsSd PRIVATE cxx_std_17)
+    target_include_directories(AirPlayDiscoveryTestDnsSd PRIVATE ${NEARCAST_DNSSD_INCLUDE_DIR})
+    target_link_libraries(AirPlayDiscoveryTestDnsSd PRIVATE ws2_32)
+    add_executable(AirPlayProtocolProbeFlowTest tests/airplay_protocol_probe_flow_test.cpp)
+    target_compile_features(AirPlayProtocolProbeFlowTest PRIVATE cxx_std_17)
+    target_link_libraries(AirPlayProtocolProbeFlowTest PRIVATE nearcast_uxplay_airplay advapi32)
+    add_dependencies(AirPlayProtocolProbeFlowTest AirPlayProtocolProbe AirPlayUnifiedReceiver AirPlayDiscoveryTestDnsSd)
+    add_test(NAME AirPlayProtocolProbeFlowTest COMMAND AirPlayProtocolProbeFlowTest
+        $<TARGET_FILE:AirPlayProtocolProbe> $<TARGET_FILE:AirPlayDiscoveryTestDnsSd>)
+    set_tests_properties(AirPlayProtocolProbeFlowTest PROPERTIES TIMEOUT 45
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    add_test(NAME AirPlayUnifiedReceiverFlowTest COMMAND AirPlayProtocolProbeFlowTest
+        $<TARGET_FILE:AirPlayUnifiedReceiver> $<TARGET_FILE:AirPlayDiscoveryTestDnsSd> --unified)
+    set_tests_properties(AirPlayUnifiedReceiverFlowTest PROPERTIES TIMEOUT 45
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    add_test(NAME UnifiedReceiverUntilClosedFlowTest COMMAND AirPlayProtocolProbeFlowTest
+        $<TARGET_FILE:AirPlayUnifiedReceiver> $<TARGET_FILE:AirPlayDiscoveryTestDnsSd> --until-closed)
+    set_tests_properties(UnifiedReceiverUntilClosedFlowTest PROPERTIES TIMEOUT 45
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    if(NEARCAST_ENABLE_AXENT_EMBEDDED)
+        add_test(NAME MixedUnifiedReceiverFlowTest COMMAND AirPlayProtocolProbeFlowTest
+            $<TARGET_FILE:AirPlayUnifiedReceiver> $<TARGET_FILE:AirPlayDiscoveryTestDnsSd> --mixed)
+        set_tests_properties(MixedUnifiedReceiverFlowTest PROPERTIES TIMEOUT 45
+            ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    endif()
+    add_test(NAME AirPlayProtocolProbeHelp COMMAND AirPlayProtocolProbe --help)
+    add_test(NAME AirPlayProtocolProbeRejectImplicitLaunch COMMAND AirPlayProtocolProbe)
+    add_test(NAME AirPlayProtocolProbeRejectBadCapacity COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --capacity 17)
+    add_test(NAME AirPlayProtocolProbeRejectUnboundedDuration COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --seconds 601)
+    add_test(NAME AirPlayProtocolProbeRejectUntilClosed COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --until-closed)
+    add_test(NAME AirPlayProtocolProbeRejectPasswordWithoutDisplay COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --airplay-password)
+    add_test(NAME AirPlayProtocolProbeRejectDisplayWithoutPassword COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --password-file unused)
+    add_test(NAME AirPlayProtocolProbeRejectPasswordKeyCollision COMMAND AirPlayProtocolProbe --run --name probe --key-file unused --airplay-password --password-file unused)
+    set_tests_properties(AirPlayProtocolProbeRejectImplicitLaunch AirPlayProtocolProbeRejectBadCapacity
+        AirPlayProtocolProbeRejectUnboundedDuration AirPlayProtocolProbeRejectUntilClosed AirPlayProtocolProbeRejectPasswordWithoutDisplay
+        AirPlayProtocolProbeRejectDisplayWithoutPassword AirPlayProtocolProbeRejectPasswordKeyCollision PROPERTIES WILL_FAIL TRUE)
+    set_tests_properties(AirPlayProtocolProbeHelp AirPlayProtocolProbeRejectImplicitLaunch
+        AirPlayProtocolProbeRejectBadCapacity AirPlayProtocolProbeRejectUnboundedDuration AirPlayProtocolProbeRejectUntilClosed
+        AirPlayProtocolProbeRejectPasswordWithoutDisplay AirPlayProtocolProbeRejectDisplayWithoutPassword
+        AirPlayProtocolProbeRejectPasswordKeyCollision PROPERTIES TIMEOUT 10
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+
+    add_executable(AirPlayProtocolServiceTest tests/airplay_protocol_service_test.cpp)
+    target_compile_features(AirPlayProtocolServiceTest PRIVATE cxx_std_17)
+    target_link_libraries(AirPlayProtocolServiceTest PRIVATE nearcast_airplay_protocol_service)
+    if(MSVC AND TARGET OpenSSL::applink)
+        # OpenSSL's DLL accesses UxPlay FILE* for persisted PEM identities.
+        # Applink belongs once in each executable, never transitively in the service library.
+        target_link_libraries(AirPlayProtocolProbe PRIVATE OpenSSL::applink)
+        target_link_libraries(AirPlayUnifiedReceiver PRIVATE OpenSSL::applink)
+        target_link_libraries(AirPlayProtocolServiceTest PRIVATE OpenSSL::applink)
+    endif()
+    add_test(NAME AirPlayProtocolServiceTest COMMAND AirPlayProtocolServiceTest)
+    set_tests_properties(AirPlayProtocolServiceTest PROPERTIES TIMEOUT 60
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+
+    add_executable(UxPlayHttpdTeardownTest tests/uxplay_httpd_teardown_test.cpp)
+    target_compile_features(UxPlayHttpdTeardownTest PRIVATE cxx_std_17)
+    target_link_libraries(UxPlayHttpdTeardownTest PRIVATE nearcast_uxplay_airplay)
+    add_executable(UxPlayHttpdStartFailureTest tests/uxplay_httpd_start_failure_test.c)
+    target_link_libraries(UxPlayHttpdStartFailureTest PRIVATE nearcast_uxplay_airplay)
+    foreach(_httpd_test IN ITEMS UxPlayHttpdTeardownTest UxPlayHttpdStartFailureTest)
+        add_test(NAME ${_httpd_test} COMMAND ${_httpd_test})
+        set_tests_properties(${_httpd_test} PROPERTIES TIMEOUT 30
+            ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    endforeach()
+
+    add_executable(UxPlayWorkerTeardownTest tests/uxplay_worker_teardown_test.cpp)
+    target_compile_features(UxPlayWorkerTeardownTest PRIVATE cxx_std_17)
+    target_link_libraries(UxPlayWorkerTeardownTest PRIVATE nearcast_uxplay_airplay)
+    add_executable(UxPlayNtpStopTest tests/uxplay_ntp_stop_test.c)
+    target_link_libraries(UxPlayNtpStopTest PRIVATE nearcast_uxplay_airplay)
+    add_test(NAME UxPlayNtpStopTest COMMAND UxPlayNtpStopTest)
+    set_tests_properties(UxPlayNtpStopTest PROPERTIES TIMEOUT 30
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    add_test(NAME UxPlayWorkerTeardownTest COMMAND UxPlayWorkerTeardownTest)
+    set_tests_properties(UxPlayWorkerTeardownTest PROPERTIES TIMEOUT 30
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+
+    add_executable(UxPlayCallbackScopeTest tests/uxplay_callback_scope_test.cpp)
+    target_compile_features(UxPlayCallbackScopeTest PRIVATE cxx_std_17)
+    target_link_libraries(UxPlayCallbackScopeTest PRIVATE nearcast_uxplay_airplay)
+    add_test(NAME UxPlayCallbackScopeTest COMMAND UxPlayCallbackScopeTest)
+    set_tests_properties(UxPlayCallbackScopeTest PROPERTIES TIMEOUT 30
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+
     add_executable(UxPlayControlSessionStateTest
         tests/uxplay_control_session_state_test.cpp
     )
@@ -1329,6 +2100,31 @@ endif()
 
 add_test(NAME SourceContractCompileTest COMMAND SourceContractCompileTest)
 
+add_executable(InstallationIdentityTest
+    tests/installation_identity_test.cpp
+    src/identity/InstallationIdentity.cpp
+)
+target_compile_features(InstallationIdentityTest PRIVATE cxx_std_17)
+target_include_directories(InstallationIdentityTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(InstallationIdentityTest PRIVATE
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+target_link_libraries(InstallationIdentityTest PRIVATE
+    axent::libaxent
+    rpcrt4
+    shell32
+    ole32
+    advapi32
+)
+add_test(NAME InstallationIdentityTest COMMAND InstallationIdentityTest)
+
 add_executable(ControlPlaneBrokerTest
     tests/control_plane_broker_test.cpp
     src/control/ControlPlane.cpp
@@ -1338,6 +2134,10 @@ add_executable(ControlPlaneBrokerTest
 target_compile_features(ControlPlaneBrokerTest PRIVATE cxx_std_17)
 target_include_directories(ControlPlaneBrokerTest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    # ControlOperationSource is an intentionally private Axent producer
+    # seam used only by this characterization target. Keep the seam scoped to
+    # tests; production NearCast targets must use Axent public contracts only.
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/axent/src
 )
 target_compile_definitions(ControlPlaneBrokerTest PRIVATE
     UNICODE
@@ -1367,6 +2167,10 @@ add_executable(ControlPlaneWebSocketCharacterizationTest
 target_compile_features(ControlPlaneWebSocketCharacterizationTest PRIVATE cxx_std_17)
 target_include_directories(ControlPlaneWebSocketCharacterizationTest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    # ControlOperationSource is an intentionally private Axent producer
+    # seam used only by this characterization target. Keep the seam scoped to
+    # tests; production NearCast targets must use Axent public contracts only.
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/axent/src
 )
 target_compile_definitions(ControlPlaneWebSocketCharacterizationTest PRIVATE
     UNICODE

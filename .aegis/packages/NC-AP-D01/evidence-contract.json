@@ -1,0 +1,15 @@
+{
+  "task_id": "NC-AP-D01",
+  "profile": "local-engineering",
+  "directory": "artifacts/airplay-receiver-disconnect-20261019",
+  "blocking": [
+    "Exact top/native private-index snapshots and clean recursive verification",
+    "D1-D3 logs and unchanged current hardware identity"
+  ],
+  "corroborative": [
+    "Physical sender UI exits mirroring"
+  ],
+  "remote_materialization_required": false,
+  "secrets": "Never copy/read/hash receiver PEM or password files.",
+  "return_surface": "LOCAL_ENGINEERING_NOT_GATE"
+}

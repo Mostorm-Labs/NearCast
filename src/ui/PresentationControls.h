@@ -1,0 +1,101 @@
+#pragma once
+#include "presentation/PresentationControl.h"
+#include "presentation/GridLayoutEngine.h"
+#include "presentation/MeetingPresentationPolicy.h"
+#include "presentation/PresentationLayoutEngine.h"
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace nearcast::ui {
+struct ControlRect { double x=0,y=0,width=0,height=0; };
+struct ControlsRegion {
+    nearcast::presentation::PresentationControlTarget target;
+    nearcast::presentation::SlotGeometry geometry;
+    bool enabled=false, effective=false;
+    bool audioLocked=false;
+    std::string protocol;
+    std::optional<std::uint64_t> admissionSequence;
+};
+// Private display payload. Never include these fields in ordinary diagnostics.
+struct PairingCodeEntry { std::string label,code,status; };
+inline constexpr int PairingStripHeightDip=56;
+std::vector<PairingCodeEntry> AirPlayPasswordEntries(const std::vector<PairingCodeEntry>&);
+struct ControlsFrame {
+    double canvasWidth=1280,canvasHeight=720;
+    std::vector<ControlsRegion> regions;
+    std::vector<PairingCodeEntry> pairing;
+    // Stable display-request identities only, never passwords. A retained
+    // authentication challenge can have another occurrence on a new verified
+    // transport; ordinary frame refreshes retain the same occurrence.
+    std::vector<std::string> incomingRequests;
+    // Exact WebCast peer/generation identities, never credentials. These are
+    // waiting UI activity, not media slots or admitted/presented sessions.
+    std::vector<std::string> waitingShares;
+    // Private AirPlay challenges only. The shared display lease gates both the
+    // non-activating popup and top-bar content without revealing that bar.
+    std::vector<PairingCodeEntry> airplayPasswords;
+    nearcast::presentation::MeetingSettings meeting;
+    std::optional<nearcast::presentation::SessionKey> primary;
+    std::optional<nearcast::presentation::SessionKey> preferredPrimary;
+    nearcast::presentation::LayoutMode contentAdaptation=nearcast::presentation::LayoutMode::AutoFitContent;
+    nearcast::presentation::MeetingView meetingView=nearcast::presentation::MeetingView::Split;
+    std::uint64_t meetingRevision=0;
+    std::string settingsRevision="0";
+    std::uint32_t sidebarPage=0,sidebarPageCount=1;
+    bool supportsMeeting=false,canPersist=false;
+};
+std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame&,const nearcast::presentation::SessionKey&);
+std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&,bool airplayDisplayActive);
+ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
+ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
+ControlRect AirPlayPasswordBannerRect(std::size_t count,double width,double height,unsigned dpi);
+ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice=false);
+ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi);
+// Observes committed admissions, independent of resize/layout/lifecycle recovery.
+class FocusAdmissionNotice {
+public:
+    void Update(const ControlsFrame&,std::uint64_t now);
+    std::string Text(std::uint64_t now) const;
+private:
+    bool initialized_=false,wasFocus_=false;
+    std::uint64_t lifecycle_=0,admissionFloor_=0,until_=0;
+    std::vector<std::string> protocols_;
+};
+ControlRect WebCastWaitingRect(bool hasMedia,std::size_t pairingCount,double width,double height,unsigned dpi);
+struct SidebarShortcut {
+    nearcast::presentation::MeetingSidebar side;
+    ControlRect edge;
+};
+std::vector<SidebarShortcut> PresentationSidebarShortcuts(const ControlsFrame&,double width,double height,unsigned dpi);
+enum class PresentationWindowAction { Minimize, ToggleMaximize, ToggleFullscreen, Hide, Drag };
+std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& message);
+struct ControlsRow {
+    ControlsRegion region;
+    ControlRect area,toolbar;
+    bool visible=false;
+    std::uint64_t until=0;
+    bool held=false;
+    std::uint64_t blockedUntil=0;
+};
+struct PresentationControlCommand {
+    nearcast::presentation::PresentationControlTarget target;
+    nearcast::presentation::PresentationControlAction action{};
+    bool enabled=false;
+    std::string requestId;
+    std::optional<std::uint64_t> expectedMeetingRevision;
+    std::optional<std::uint32_t> sidebarPage;
+    std::string settingField,settingValue,expectedSettingsRevision;
+};
+std::optional<PresentationControlCommand> ParsePresentationControl(const std::string& message);
+class PresentationControls {
+public:
+    void Update(const ControlsFrame&,double width,double height,unsigned dpi,std::uint64_t now);
+    bool RevealAt(double x,double y,std::uint64_t now,std::uint64_t nativeDoubleClickMs=0);
+    bool ControlAllowed(const nearcast::presentation::PresentationControlTarget&,std::uint64_t now) const;
+    bool Hold(const nearcast::presentation::PresentationControlTarget&,bool held,std::uint64_t now);
+    std::vector<ControlsRow> Rows(std::uint64_t now) const;
+private:
+    std::vector<ControlsRow> rows_;
+};
+}

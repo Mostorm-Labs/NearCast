@@ -2,3 +2,10 @@
 *.bat text eol=crlf
 *.exe binary
 *.msi binary
+# Package references hash repository bytes; keep these stable on Windows clones.
+.aegis/packages/NC-CAST-P0-P1-LOCAL/** text eol=lf
+src/control/Unified* text eol=lf
+src/control/PresentationSettingsStore.* text eol=lf
+src/casting/** text eol=lf
+tests/unified_control* text eol=lf
+tests/webcast_native_fixture.h text eol=lf

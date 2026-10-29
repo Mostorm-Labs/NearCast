@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$BuildRoot = "build",
     [string]$Configuration = "Release",
@@ -23,6 +23,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Unified-DependencyPolicy.ps1")
 
 function Resolve-FullPath {
     param([string]$PathValue)
@@ -231,6 +232,57 @@ function Invoke-CapturedProcess {
         }
     } finally {
         $process.Dispose()
+    }
+}
+
+function Get-UnifiedPresentationGStreamerPackagingProfile {
+    return [ordered]@{
+        requiredFactories = @(
+            "appsrc",
+            "queue",
+            "capsfilter",
+            "d3d11compositor",
+            "d3d11videosink",
+            "audiomixer",
+            "audioconvert",
+            "audioresample",
+            "fakesink"
+        )
+        audioSinkAnyOf = @(
+            "wasapi2sink",
+            "wasapisink"
+        )
+    }
+}
+
+function Add-UnifiedPresentationGStreamerProfileEvidence {
+    param(
+        [System.Collections.IDictionary]$Manifest,
+        [System.Collections.IDictionary]$Profile,
+        [string]$ProbeName
+    )
+
+    $availableFactories = @($Manifest.features | ForEach-Object { $_.factory })
+    foreach ($factory in $Profile.requiredFactories) {
+        if ($availableFactories -notcontains $factory) {
+            throw "$ProbeName GStreamer runtime is missing required UnifiedPresentation factory: $factory"
+        }
+    }
+
+    $availableAudioSinks = @(
+        $Profile.audioSinkAnyOf |
+            Where-Object { $availableFactories -contains $_ }
+    )
+    if ($availableAudioSinks.Count -eq 0) {
+        throw ("{0} GStreamer runtime must expose at least one UnifiedPresentation audio sink: {1}" -f `
+            $ProbeName, ($Profile.audioSinkAnyOf -join ", "))
+    }
+
+    $Manifest["unifiedPresentation"] = [ordered]@{
+        requiredFactories = @($Profile.requiredFactories)
+        audioSinkAnyOf = @($Profile.audioSinkAnyOf)
+        availableAudioSinks = $availableAudioSinks
+        validated = $true
     }
 }
 
@@ -474,6 +526,11 @@ function Find-BuildOutputFile {
 
     $escapedConfiguration = [regex]::Escape($Configuration)
     $escapedFileName = [regex]::Escape($FileName)
+    # Standard CMake output locations first. Recursing through MSVC object
+    # paths can exceed Windows PowerShell 5's path limit on a long worktree.
+    foreach ($candidate in @((Join-Path $BuildRoot "$Configuration/$FileName"),(Join-Path $BuildRoot $FileName))) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return Get-Item -LiteralPath $candidate }
+    }
     $file = Get-ChildItem -Path $BuildRoot -Recurse -Filter $FileName -File |
         Where-Object { $_.FullName -match "\\$escapedConfiguration\\$escapedFileName$" } |
         Select-Object -First 1
@@ -622,6 +679,13 @@ Set-Content `
     -Encoding ASCII
 
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Run-nearcast-Diagnostics.ps1") -Destination (Join-Path $packageDir "Run-nearcast-Diagnostics.ps1")
+& (Join-Path $PSScriptRoot 'Update-NearCastLaunchAdapter.ps1') -Check
+foreach ($launchFile in @('Run-NearCast.bat','Run-NearCast.ps1','nearcast-launch-contract.json','STARTUP_CONTRACT.md')) {
+    Copy-Item -LiteralPath (Join-Path $repoRoot ('scripts/' + $launchFile)) -Destination (Join-Path $packageDir $launchFile) -Force
+}
+$launchRevision = Get-GitValue -RepoRoot $repoRoot -Arguments @("rev-parse", "HEAD")
+& (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $packageDir -Version $version -SourceRevision $launchRevision
+
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Check-NearCastGStreamer.ps1") -Destination (Join-Path $packageDir "Check-NearCastGStreamer.ps1")
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Check-NearCastGStreamer.bat") -Destination (Join-Path $packageDir "Check-NearCastGStreamer.bat")
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\NearCast-GStreamer-Diagnostics.ps1") -Destination (Join-Path $packageDir "NearCast-GStreamer-Diagnostics.ps1")
@@ -707,6 +771,11 @@ if ($requireGStreamerRuntime -and [string]::IsNullOrWhiteSpace($gstRoot)) {
 
 $requiredGStreamerFeatures = @("fakesrc", "fakesink")
 $optionalGStreamerFeatures = @()
+$unifiedPresentationGStreamerProfile = Get-UnifiedPresentationGStreamerPackagingProfile
+if ($requireGStreamerRuntime) {
+    $requiredGStreamerFeatures += $unifiedPresentationGStreamerProfile.requiredFactories
+    $optionalGStreamerFeatures += $unifiedPresentationGStreamerProfile.audioSinkAnyOf
+}
 $hidAudioDecoderCandidates = @("fdkaacdec", "faad", "avdec_aac")
 if ($hidGStreamerRuntimeRequired) {
     $requiredGStreamerFeatures += @(
@@ -758,7 +827,8 @@ if ($requireAirPlayRuntimeEffective) {
         "directsoundsink"
     )
 }
-$requiredGStreamerFeatures = @($requiredGStreamerFeatures | Sort-Object -Unique)
+$requiredGStreamerFeatures = @($requiredGStreamerFeatures + $script:UnifiedWebCastFactories | Sort-Object -Unique)
+if ($requireGStreamerRuntime) { Assert-UnifiedAudioDependency -GStreamerRoot $gstRoot }
 $optionalGStreamerFeatures = @(
     $optionalGStreamerFeatures |
         Where-Object { $requiredGStreamerFeatures -notcontains $_ } |
@@ -787,6 +857,10 @@ if ($requireGStreamerRuntime) {
         -RequiredFeatures $requiredGStreamerFeatures `
         -OptionalFeatures $optionalGStreamerFeatures `
         -HeadlessOptionalFeatures $headlessOptionalGStreamerFeatures
+    Add-UnifiedPresentationGStreamerProfileEvidence `
+        -Manifest $sourceGStreamerManifest `
+        -Profile $unifiedPresentationGStreamerProfile `
+        -ProbeName "Source"
     if ($hidGStreamerRuntimeRequired) {
         $availableHidDecoders = @(
             $sourceGStreamerManifest.features |
@@ -800,6 +874,19 @@ if ($requireGStreamerRuntime) {
         $sourceGStreamerManifest["hidAudioDecoderCandidates"] = $availableHidDecoders
     }
 }
+$sourceCommit = (& git -C $repoRoot rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Cannot identify package source' }
+$sourceDirty = @(& git -C $repoRoot status --porcelain --untracked-files=no).Count -ne 0
+if ($env:GITHUB_ACTIONS -eq 'true' -and $sourceDirty) { throw 'CI release/build packaging refuses modified source' }
+$provenance = [ordered]@{
+    sourceCommit = $sourceCommit
+    sourceDirty = $sourceDirty
+    protocol = Get-Content (Join-Path $repoRoot 'resources/protocol/development-input.json') -Raw | ConvertFrom-Json
+    dependencies = Get-Content (Join-Path $repoRoot 'resources/dependencies/windows-unified.lock.json') -Raw | ConvertFrom-Json
+    protocolReleaseValidation = 'not claimed: adopted unpublished development snapshot'
+}
+$provenance | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $packageDir 'build-provenance.json') -Encoding UTF8
+
 if ($requireGStreamerRuntime) {
     $packageGStreamerRoot = Join-Path $runtimeRoot "gstreamer"
     Copy-DirectoryIfExists -Source (Join-Path $gstRoot "bin") -Destination (Join-Path $packageGStreamerRoot "bin")
@@ -846,11 +933,16 @@ if ($requireGStreamerRuntime) {
         }
     }
     $packagedGStreamerRoot = Join-Path $runtimeRoot "gstreamer"
+    Assert-UnifiedAudioDependency -GStreamerRoot $packagedGStreamerRoot
     $gstreamerManifest = Get-GStreamerRuntimeProbe `
         -Root $packagedGStreamerRoot `
         -RequiredFeatures $requiredGStreamerFeatures `
         -OptionalFeatures $optionalGStreamerFeatures `
         -HeadlessOptionalFeatures $headlessOptionalGStreamerFeatures
+    Add-UnifiedPresentationGStreamerProfileEvidence `
+        -Manifest $gstreamerManifest `
+        -Profile $unifiedPresentationGStreamerProfile `
+        -ProbeName "Packaged"
     if ($hidGStreamerRuntimeRequired) {
         $packagedHidDecoders = @(
             $gstreamerManifest.features |
@@ -919,6 +1011,7 @@ if ($requireAirPlayRuntimeEffective) {
     Copy-FileIfExists -Source $bonjour64Installer -Destination (Join-Path $runtimeRoot "bonjour\Bonjour64.msi")
     Copy-FileIfExists -Source $bonjourInstaller -Destination (Join-Path $runtimeRoot "bonjour\Bonjour.msi")
     Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "webview2\runtimes\win-x64\native\WebView2Loader.dll") -Destination (Join-Path $runtimeRoot "webview2\WebView2Loader.dll")
+    Copy-DirectoryIfExists -Source (Join-Path $AirPlayPrebuiltRoot "sources") -Destination (Join-Path $runtimeRoot "dependency-sources")
     Copy-FileIfExists -Source (Join-Path $AirPlayPrebuiltRoot "manifest.json") -Destination (Join-Path $runtimeRoot "airplay-deps-manifest.json")
 }
 
@@ -943,7 +1036,8 @@ GStreamer prerequisite note:
   A failed D3D11 startup probe refreshes only the NearCast-owned GStreamer
   registry under the current user's LocalAppData directory.
 
-Install, run, stop, and ControlPlane WebSocket debugger tools are distributed
+Matching Run-NearCast.bat, PowerShell runner and startup contract are installed
+with the receiver. Install, stop and ControlPlane WebSocket debugger tools are distributed
 separately in NearCast-<version>-script-tools.zip. Extract that zip to a normal
 working directory outside C:\Program Files\NearCast.
 

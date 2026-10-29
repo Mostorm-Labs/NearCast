@@ -1,0 +1,10 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C1H",
+  "trusted_basis":{"parent":"87aff6a0ae6f56a652fb676499603daa57a45383","uxplay":"ddd7477fc880747f14022beffda0ab97889254c0"},
+  "obligations":[
+    {"id":"H1","requirement":"HTTP destroy cannot escape a terminal callback after self-exit","oracle":"Real loopback HTTP worker; invalidate its accepted socket via the existing worker-deferred seam, hold terminal logger callback, destroy from owner thread","acceptance":"Old implementation returns early (RED); candidate waits until barrier release and worker exit (GREEN)","evidence_required":["RED/GREEN logs","repeated worker test"]},
+    {"id":"H2","requirement":"Normal service stop/restart/repeated stop and connection cleanup remain valid","oracle":"Real HTTP accept and response; normal stop held at final callback; repeated restart and exclusive port rebind","acceptance":"Stop waits, per-connection cleanup finishes once, callbacks precede destroy, ports reusable","evidence_required":["native worker test","existing callback scope regression"]},
+    {"id":"H3","requirement":"Failed startup owns no thread/listener and remains restartable","oracle":"Test-only translation unit includes real httpd.c with pthread_create/listen fault wrappers, not a production hook; real sockets and subsequent normal start/stop","acceptance":"Thread creation failure returns negative and is_running false (old code RED); both listeners released; IPv4/IPv6 listen failure cleanup and retries work; IPv6 unavailable is recorded, not hidden","evidence_required":["failure-injection RED/GREEN logs"]},
+    {"id":"H4","requirement":"Preserve product boundaries and existing native-worker behavior","oracle":"Full Windows Release build/CTest, boundary script, parent/child diff checks, independent recursive exact candidate build/CTest","acceptance":"All verification commands succeed against identified candidate; live app identity unchanged","evidence_required":["local logs","independent candidate identity/logs","live process identity"]}
+  ]
+}

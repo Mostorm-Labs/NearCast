@@ -1,0 +1,583 @@
+#include "casting/UnifiedCastHost.h"
+#include "control/WebCastBackendState.h"
+#include "control/LegacyUnifiedProjection.h"
+#include "media/gstreamer/GStreamerRuntime.h"
+#include <windows.h>
+#include <algorithm>
+#include <array>
+#include <ctime>
+#include <map>
+#include <mutex>
+#include <set>
+#include <deque>
+#include <future>
+#include <atomic>
+
+namespace nearcast::casting {
+namespace {
+using Json=control::ControlJson;
+using Status=axent::control::ControlStatus;
+namespace gst=media::gstreamer::presentation;
+std::string ObservedAt() {
+    const auto time=std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm utc{};gmtime_s(&utc,&time);char text[32]{};std::strftime(text,sizeof(text),"%Y-%m-%dT%H:%M:%SZ",&utc);return text;
+}
+class LocalObserver final:public airplay::ProtocolObserver {
+public:
+    airplay::ProtocolObserver* diagnostics=nullptr;
+    std::mutex mutex;
+    std::array<airplay::ProtocolPasswordChallenge,52> challenges{};
+    std::deque<Json> authenticationEvents;
+    struct CodeEvent { airplay::ProtocolPasswordChallenge challenge; bool available; };
+    std::deque<CodeEvent> codeEvents;
+    void queueCode(const airplay::ProtocolPasswordChallenge& value,bool available)noexcept {
+        try{if(codeEvents.size()==256){codeEvents.pop_front();++droppedAuthenticationEvents;}codeEvents.push_back({value,available});}
+        catch(...){++droppedAuthenticationEvents;}
+    }
+    std::uint64_t droppedAuthenticationEvents=0;
+    bool admit(const airplay::ProtocolSession& session)noexcept override{return !diagnostics || diagnostics->admit(session);}
+    void closed(const airplay::ProtocolSession& session)noexcept override{if(diagnostics)diagnostics->closed(session);}
+    void discontinuity(const airplay::ProtocolSession& session,const char* kind,int reason)noexcept override{if(diagnostics)diagnostics->discontinuity(session,kind,reason);}
+    void diagnostic(int level,const char* text)noexcept override{if(diagnostics)diagnostics->diagnostic(level,text);}
+    void controlDiagnostic(const airplay::ProtocolControlDiagnostic& value)noexcept override{if(diagnostics)diagnostics->controlDiagnostic(value);}
+    void passwordRequired(const airplay::ProtocolPasswordChallenge& value)noexcept override {
+        {std::lock_guard<std::mutex> lock(mutex);
+            auto slot=std::find_if(challenges.begin(),challenges.end(),[&](const auto& entry){return entry.challengeId&&entry.candidateId==value.candidateId;});
+            if(slot==challenges.end())slot=std::find_if(challenges.begin(),challenges.end(),[](const auto& entry){return !entry.challengeId;});
+            if(slot!=challenges.end())*slot=value;
+            queueCode(value,true);
+        }
+        if(diagnostics)diagnostics->passwordRequired(value);
+    }
+    void passwordDismissed(std::uint64_t candidate,std::uint64_t challenge)noexcept override {
+        {std::lock_guard<std::mutex> lock(mutex);for(auto& slot:challenges)if(slot.candidateId==candidate && slot.challengeId==challenge){
+            auto retired=slot;retired.code.fill(0);
+            queueCode(retired,false);slot={};
+        }}
+        if(diagnostics)diagnostics->passwordDismissed(candidate,challenge);
+    }
+    void authenticationChanged(const airplay::ProtocolAuthenticationEvent& e)noexcept override {
+        static const char* names[]={"incoming","waitingForPassword","authenticated","ended","failed","timedOut"};
+        try{
+            Json event={{"attemptId",std::to_string(e.attemptId)},{"challengeId",std::to_string(e.challengeId)},
+                {"displayRequestId",std::to_string(e.displayRequestId)},{"state",names[static_cast<unsigned>(e.state)]},{"reason",e.reason?e.reason:""}};
+            std::lock_guard<std::mutex> lock(mutex);
+            if(authenticationEvents.size()==256){authenticationEvents.pop_front();++droppedAuthenticationEvents;}
+            authenticationEvents.push_back(std::move(event));
+        }catch(...){}
+        if(diagnostics)diagnostics->authenticationChanged(e);
+    }
+};
+}
+
+struct UnifiedCastHost::Impl {
+    UnifiedCastHostOptions options;
+    std::shared_ptr<gst::HidConcurrentPresentationRuntime> runtime;
+    std::unique_ptr<ui::PresentationControlsHost> ui;
+    LocalObserver observer;
+    std::unique_ptr<airplay::AirPlayReceiverProvider> air;
+    std::unique_ptr<airplay::AirPlayProtocolService> service;
+    std::unique_ptr<sources::UnifiedHidReceiverHost> hid;
+    std::unique_ptr<webcast::WebCastUnifiedHost> web;
+    std::unique_ptr<control::UnifiedRuntimeControl> adapter;
+    std::unique_ptr<control::UnifiedControlService> control;
+    control::ControlPlane endpoint;
+    std::map<std::string,Json> receiverObservations;
+    std::map<std::string,Json> uiOperations;
+    std::string uiClient;
+    std::set<std::string> failedProviders;
+    bool started=false,stopped=true;
+    Json startup;
+    std::shared_ptr<control::IPresentationSettingsStore> store;
+    struct OwnerRequest {
+        std::function<axent::control::ControlResult()> execute;
+        std::promise<axent::control::ControlResult> result;
+        std::atomic<unsigned> state{0}; // queued/running/cancelled
+    };
+    std::mutex requestsMutex;
+    std::deque<std::shared_ptr<OwnerRequest>> requests;
+    bool requestsClosed=false;
+    std::map<std::string,Json> authentication;
+    std::string legacySignature;
+    Json previousWebCode;
+    Json previousAccessCode;
+
+    static Json Challenge(const airplay::ProtocolPasswordChallenge& value,bool secret) {
+        Json result={{"attemptId",std::to_string(value.candidateId)},{"challengeId",std::to_string(value.challengeId)},
+            {"displayRequestId",std::to_string(value.displayRequestId)},{"codeGeneration",std::to_string(value.codeGeneration)}};
+        if(secret&&value.code[0])result["pinCode"]=value.code.data();return result;
+    }
+    Json AirPlayCode(const Json& challenges,bool secret,bool access=false) const {
+        const auto prepared=access&&service?service->privateAccessCode():airplay::ProtocolAccessCode{};
+        const bool available=access?prepared.generation!=0:!challenges.empty();
+        Json result={{"enabled",Enabled("airplay")&&options.airplay.randomPassword},{"hasPinCode",available},
+            {"protocol","airplay"},{"generatedBy","nearcast"},{"pinDisplay","both"},{"visibility","both"},
+            {"redactionRequired",true},{"redacted",available&&!secret},{"challenges",challenges},{"scope",access?"access":"challenge"}};
+        if(access){result["codeGeneration"]=std::to_string(prepared.generation);if(secret&&available)result["pinCode"]=prepared.code.data();}
+        else if(challenges.size()==1){result["codeGeneration"]=challenges[0].at("codeGeneration");if(secret&&challenges[0].contains("pinCode"))result["pinCode"]=challenges[0].at("pinCode");}
+        return result;
+    }
+    Json CodeState(const std::string& protocol,bool secret,const std::string& attempt={}) {
+        if(protocol=="airplay"){
+            Json challenges=Json::array();
+            {std::lock_guard<std::mutex> lock(observer.mutex);for(const auto& c:observer.challenges)
+                if(c.challengeId&&(attempt.empty()||attempt==std::to_string(c.candidateId)))challenges.push_back(Challenge(c,secret));}
+            return AirPlayCode(challenges,secret,attempt.empty());
+        }
+        const auto selected=web?web->BackendObservation().selected:webcast::WebCastBackendKind::None;
+        const std::string backend=selected==webcast::WebCastBackendKind::Cloud?"cloud":selected==webcast::WebCastBackendKind::Local?"local":"none";
+        const auto code=web&&backend!="none"?web->PrivatePairCode():std::string{};
+        Json result={{"enabled",Enabled("webcast")},{"hasPinCode",!code.empty()},{"protocol","webcast"},{"backend",backend},
+            {"generatedBy",backend=="local"?"nearcast":"external"},{"pinDisplay","both"},{"visibility","both"},
+            {"redactionRequired",true},{"redacted",!code.empty()&&!secret}};
+        if(secret&&!code.empty())result["pinCode"]=code;return result;
+    }
+    void PublishCodeChanges(){
+        std::deque<LocalObserver::CodeEvent> events;
+        {std::lock_guard<std::mutex> lock(observer.mutex);events.swap(observer.codeEvents);}
+        for(const auto& e:events){
+            // Dedicated credential stream: retain exact occurrence identity even
+            // if creation and consumption both happened between host polls.
+            auto entry=Challenge(e.challenge,e.available);
+            auto config=AirPlayCode(e.available?Json::array({entry}):Json::array(),true);
+            endpoint.QueueEvent(control::kCastPinCodeChanged,{{"changedFields",Json::array({"hasPinCode","pinCode","challenges"})},
+                {"config",config},{"challenge",entry},{"reason","generated"},{"updatedAt",ObservedAt()},{"redactionRequired",true}});
+            if(e.available)endpoint.QueueEvent(control::kCastPinCodeRequired,{{"source",{{"protocol","airplay"}}},
+                {"pinCode",e.challenge.code.data()},{"config",config},{"visibility","both"},{"redactionRequired",true},{"requestedAt",ObservedAt()}});
+        }
+        auto access=CodeState("airplay",true);access.erase("challenges");
+        if(access!=previousAccessCode){
+            endpoint.QueueEvent(control::kCastPinCodeChanged,{{"changedFields",Json::array({"pinCode","codeGeneration","hasPinCode"})},
+                {"config",access},{"reason","generated"},{"updatedAt",ObservedAt()},{"redactionRequired",true}});
+            previousAccessCode=std::move(access);
+        }
+        auto current=CodeState("webcast",true);
+        if(current!=previousWebCode){
+            if(!previousWebCode.is_null())endpoint.QueueEvent(control::kCastPinCodeChanged,{{"changedFields",Json::array({"backend","hasPinCode","pinCode"})},
+                {"config",current},{"reason","backendChanged"},{"updatedAt",ObservedAt()},{"redactionRequired",true}});
+            previousWebCode=std::move(current);
+        }
+    }
+
+    axent::control::ControlResult OnOwner(std::function<axent::control::ControlResult()> execute){
+        auto r=std::make_shared<OwnerRequest>();r->execute=std::move(execute);auto future=r->result.get_future();
+        {std::lock_guard<std::mutex> lock(requestsMutex);if(requestsClosed)return {Status::unavailable(),Json::object()};
+            if(requests.size()>=64)return {Status::busy(),Json::object()};requests.push_back(r);}
+        if(future.wait_for(std::chrono::seconds(3))!=std::future_status::ready){unsigned queued=0;r->state.compare_exchange_strong(queued,2);return {Status::timeout(),{{"reason","UNKNOWN_OUTCOME"}}};}
+        return future.get();
+    }
+    void DrainOwnerRequests(){
+        std::deque<std::shared_ptr<OwnerRequest>> batch;
+        {std::lock_guard<std::mutex> lock(requestsMutex);batch.swap(requests);}
+        for(const auto& r:batch){unsigned queued=0;if(!r->state.compare_exchange_strong(queued,1))continue;
+            axent::control::ControlResult result{Status::internal_error(),Json::object()};
+            try{result=r->execute();}catch(const std::invalid_argument&){result.status=Status::invalid_argument();}catch(...){}
+            // Apply, capture and publish on the same host lane before replying.
+            control->Poll();r->result.set_value(std::move(result));
+        }
+    }
+    void SealOwnerRequests(){
+        std::lock_guard<std::mutex> lock(requestsMutex);requestsClosed=true;
+        for(const auto& r:requests){unsigned queued=0;if(r->state.compare_exchange_strong(queued,2))r->result.set_value({Status::unavailable(),Json::object()});}
+        requests.clear();
+    }
+    Json AirPlayState(){
+        const auto published=service?service->discoveryState():airplay::ProtocolDiscoveryState{};
+        Json attempts=Json::array();for(const auto& a:authentication)attempts.push_back(a.second);
+        std::uint64_t drops=0;{std::lock_guard<std::mutex> lock(observer.mutex);drops=observer.droppedAuthenticationEvents;}
+        return {{"enabled",Enabled("airplay")},{"displayName",published.name.empty()?options.airplay.name:published.name},
+            {"publishState",Enabled("airplay")?published.publishState:"unpublished"},{"randomPasswordEnabled",options.airplay.randomPassword},
+            {"attempts",std::move(attempts)},{"observationDrops",std::to_string(drops)}};
+    }
+    axent::control::ControlResult Snapshot()const {
+        return control->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"unifiedControl"})}});
+    }
+    std::optional<Json> FindTarget(const Json& p,const std::string& id)const {
+        std::optional<Json> found;
+        for(const auto& slot:p.at("presentation").at("slots"))if(slot.value("occupied",false)&&slot.at("target").at("session").at("id")==id){
+            if(found)return std::nullopt;found=slot.at("target");
+        }
+        return found;
+    }
+    axent::control::ControlResult LegacyAudioWrite(const Json& params,bool mute){
+        const auto field=mute?"muted":"enabled";
+        if(!axent::control::validate_payload(mute?"cast.setMuted":"cast.setAudio",axent::control::PayloadRole::Request,params)||!params.contains(field)||!params[field].is_boolean())return {Status::invalid_argument(),Json::object()};
+        return OnOwner([this,params,mute,field]{
+            const auto id=params.value("sessionId",std::string{});const bool enabled=mute?!params.at(field).get<bool>():params.at(field).get<bool>();
+            if(id.empty()){
+                if(!runtime->SetMasterMuted(!enabled))return axent::control::ControlResult{Status::unavailable(),Json::object()};
+            }else{
+                const auto p=adapter->Capture();const auto target=FindTarget(p,id);
+                if(!target)return axent::control::ControlResult{Status::not_found(),Json::object()};
+                const auto r=adapter->Mutate(*target,false,enabled);if(!r.accepted)return axent::control::ControlResult{r.status,{{"reason",r.reason}}};
+            }
+            return axent::control::ControlResult{Status::success(),control::LegacyUnifiedAudio(adapter->Capture(),id)};
+        });
+    }
+    axent::control::ControlResult LegacyStop(const Json& params){
+        if(!axent::control::validate_payload("cast.stopSession",axent::control::PayloadRole::Request,params))return {Status::invalid_argument(),Json::object()};
+        return OnOwner([this,params]{
+            const auto id=params.value("sessionId",std::string{});auto p=adapter->Capture();bool accepted=true;
+            if(!id.empty()){
+                const auto target=FindTarget(p,id);if(!target)return axent::control::ControlResult{Status::not_found(),Json::object()};
+                const auto r=adapter->Mutate(*target,true,false);if(!r.accepted)return axent::control::ControlResult{r.status,{{"accepted",false},{"receiverPhase","stopping"},{"reason",r.reason}}};
+            }else{
+                // A finite source/transport boundary. Retire ingress before
+                // owner cleanup; neither service is stopped or restarted.
+                for(const auto& slot:p.at("presentation").at("slots"))if(slot.value("occupied",false)){
+                    const auto r=adapter->Mutate(slot.at("target"),true,false);accepted=r.accepted&&accepted;
+                }
+                if(service)service->requestDisconnectAll();
+                if(web)web->StopCurrentPeers();
+                if(hid)accepted=hid->QuiesceCurrent()&&accepted;
+                Drain();
+                // Stop-all also cancels startup's pending Presentation intent
+                // when only authentication/data-only connections existed.
+                accepted=runtime->SetPresentationLayout(false)&&accepted;
+            }
+            return axent::control::ControlResult{accepted?Status::success():Status::internal_error(),{{"accepted",accepted},{"receiverPhase","stopping"}}};
+        });
+    }
+    void PublishAuthentication(){
+        std::deque<Json> events;{std::lock_guard<std::mutex> lock(observer.mutex);events.swap(observer.authenticationEvents);}
+        for(const auto& e:events){
+            authentication[e.at("attemptId").get<std::string>()]=e;
+            while(authentication.size()>104){auto old=std::find_if(authentication.begin(),authentication.end(),[](const auto& x){return x.second.at("state")=="ended"||x.second.at("state")=="timedOut"||x.second.at("state")=="failed";});if(old==authentication.end())old=authentication.begin();authentication.erase(old);}
+            control->Poll();
+            const auto phase=e.at("state").get<std::string>();const auto reason=e.value("reason",std::string{});
+            auto snapshot=Snapshot();
+            if(phase=="incoming"&&snapshot.status.ok()&&control::LegacyUnifiedSession(snapshot.body).at("receiverPhase")!="rendering")endpoint.QueueEvent(control::kCastSessionIncoming,{{"receiverPhase","incoming"},{"protocol","airplay"},{"authRequired",options.airplay.randomPassword}});
+            if(reason=="wrongPin"||phase=="timedOut")endpoint.QueueEvent(control::kCastPinCodeAuthFailed,{{"authFailureReason",phase=="timedOut"?"timeout":"wrongPin"},{"failedAt",ObservedAt()}});
+        }
+    }
+    void PublishLegacyChanges(){
+        auto p=Snapshot();if(!p.status.ok())return;auto legacy=control::LegacyUnifiedStatus(p.body);legacy.erase("sampledAt");
+        const auto signature=legacy.dump();if(signature!=legacySignature){legacySignature=signature;endpoint.NotifyStatusChanged();}
+    }
+
+    bool Enabled(const char* protocol)const {const auto& set=startup.at("enabledProtocols");return std::find(set.begin(),set.end(),protocol)!=set.end();}
+    Json Receivers() {
+        Json result=Json::array();
+        for(const auto* protocol:{"hid","airplay","webcast"}) {
+            std::string state="disabled";
+            if(Enabled(protocol)) {
+                if(std::string(protocol)=="hid")state=hid && hid->Snapshot().axentRunning?"ready":"failed";
+                if(std::string(protocol)=="airplay")state=service && service->running()?"ready":"failed";
+                if(std::string(protocol)=="webcast") {
+                    const auto snapshot=web?web->Snapshot():webcast::WebCastHostSnapshot{};
+                    state=!web?"failed":snapshot.signaling.state==webcast::SignalingState::Ready?"ready":
+                        snapshot.signaling.state==webcast::SignalingState::Failed?"failed":"starting";
+                }
+            }
+            auto& previous=receiverObservations[protocol];
+            if(previous.is_null() || previous.at("state")!=state)previous={{"receiverId",protocol},{"protocol",protocol},{"state",state},{"observedAt",ObservedAt()}};
+            result.push_back(previous);
+        }
+        return result;
+    }
+    Json Window()const {
+        const auto state=ui?ui->WindowState():ui::PresentationWindowState{};
+        return {{"hasWindow",state.exists},{"visible",state.visible},
+            {"mode",state.fullscreen?"fullscreen":"normal"},
+            {"fullscreen",state.fullscreen},{"alwaysOnTop",false}};
+    }
+    bool CanRetire(const presentation::SessionKey& key)const {
+        if(air && air->OwnsPresentation(key))return true;
+        if(web && web->OwnsPresentation(key))return true;
+        if(hid)for(const auto& p:hid->Snapshot().provider.projections)if(p.presentationSession==key)return true;
+        return false;
+    }
+    std::string Drain(const std::optional<presentation::SessionKey>& expected=std::nullopt) {
+        std::string outcome="failed";
+        for(const auto& request:runtime->TakeRetentionRequests()) {
+            bool accepted=false;
+            // Ownership is checked by exact shared session key; no protocol
+            // name fallback and no protocol owner consumes another's queue.
+            if(hid && hid->ApplyRetention(request))accepted=true;
+            else if(air && service && airplay::ApplyAirPlayPresentationRetention(request,*air,*service))accepted=true;
+            else if(web && web->ApplyRetention(request))accepted=true;
+            if(expected && request.session==*expected)outcome=accepted?"pending":"failed";
+        }
+        return outcome;
+    }
+    control::ControlPlaneServices Bindings() {
+        control::ControlPlaneServices bindings;
+        bindings.ownsPinCodeEvents=true;
+        const auto unsupported=[](const Json&){return axent::control::ControlResult{Status::not_supported(),Json::object()};};
+        bindings.stopSession=[this](const Json& p){return LegacyStop(p);};
+        bindings.setAudio=[this](const Json& p){return LegacyAudioWrite(p,false);};
+        bindings.setMuted=[this](const Json& p){return LegacyAudioWrite(p,true);};
+        bindings.setAirPlayName=[this](const Json& p){
+            if(!axent::control::validate_payload("cast.setAirPlayName",axent::control::PayloadRole::Request,p)||!p.contains("displayName")||!p["displayName"].is_string())return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            const auto name=p.at("displayName").get<std::string>();
+            if(name.empty()||name.size()>63||std::any_of(name.begin(),name.end(),[](unsigned char c){return c<32;}))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            if(p.value("apply",std::string("immediate"))!="immediate")return axent::control::ControlResult{Status::not_supported(),{{"reason","RENAME_REQUIRES_IMMEDIATE"}}};
+            return OnOwner([this,name]{
+                if(!Enabled("airplay")||!service||!service->running())return axent::control::ControlResult{Status::unavailable(),Json::object()};
+                if(!service->requestRename(name))return axent::control::ControlResult{Status::busy(),Json::object()};
+                const auto state=service->discoveryState();return axent::control::ControlResult{Status::success(),{{"displayName",state.name},{"apply","immediate"},{"publishState",state.publishState}}};
+            });
+        };
+        bindings.setPinCodeConfig=[](const Json&){return axent::control::ControlResult{Status::not_supported(),{{"reason","STARTUP_CONFIGURATION_REQUIRED"}}};};
+        bindings.setPinCode=[](const Json&){return axent::control::ControlResult{Status::not_supported(),{{"reason","FIXED_PIN_UNSUPPORTED"}}};};
+        bindings.setWindowState=[this](const Json& params){
+            if(!axent::control::validate_payload("cast.setWindowState",axent::control::PayloadRole::Request,params) ||
+                !params.contains("alwaysOnTop") || !params["alwaysOnTop"].is_boolean())
+                return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            if(params.contains("mode") || params.contains("fullscreen") || params.contains("bounds"))
+                return axent::control::ControlResult{Status::not_supported(),Json::object()};
+            if(!ui || (params["alwaysOnTop"].get<bool>() && !ui->RaiseWindow()))
+                return axent::control::ControlResult{Status::unavailable(),Json::object()};
+            const auto state=Window();
+            if(params["alwaysOnTop"].get<bool>())endpoint.QueueEvent(control::kCastWindowChanged,{{"changedFields",Json::array({"raise"})},{"state",state}});
+            return axent::control::ControlResult{Status::success(),state};
+        };
+        bindings.restartBackend=unsupported;bindings.setRenderFps=unsupported;
+        bindings.setVideoStreamParams=unsupported;bindings.setFlowPolicy=unsupported;bindings.setAudioDelay=unsupported;
+        bindings.getBackendStatus=[this](const Json&){auto p=Snapshot();return p.status.ok()?axent::control::ControlResult{Status::success(),control::LegacyUnifiedStatus(p.body).at("backend")}:p;};
+        bindings.getFlowControlState=unsupported;bindings.getDevices=unsupported;bindings.selectDevice=unsupported;
+        bindings.installationSourceEndpoint=[this]{return options.installationEndpoint;};
+        bindings.unifiedControl=[this](const std::string& method,const Json& params){return control->Call(method,params);};
+        bindings.getStatus=[this](const Json& params){
+            if(params.contains("controlVersion"))return control->Call("cast.getStatus",params);
+            if(params.contains("include"))for(const auto& section:params["include"])if(section=="unifiedControl"||section=="presentationSettings"||section=="webcastBackend"||section=="airplay")return control->Call("cast.getStatus",params);
+            if(!axent::control::validate_payload("cast.getStatus",axent::control::PayloadRole::Request,params))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            return OnOwner([this,params]{auto p=Snapshot();if(p.status.ok()){
+                p.body=control::LegacyUnifiedStatus(p.body);p.body["pinCode"]=CodeState("airplay",params.value("includeSensitive",false));
+                p.body["redacted"]=p.body["pinCode"].at("redacted");}return p;});
+        };
+        bindings.getSession=[this](const Json& params){
+            if(!axent::control::validate_payload("cast.getSession",axent::control::PayloadRole::Request,params))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            const auto r=Snapshot();
+            if(!r.status.ok())return r;
+            const auto id=params.value("sessionId",std::string{});
+            if(!id.empty()&&std::none_of(r.body.at("sessions").begin(),r.body.at("sessions").end(),[&](const auto& s){return s.at("session").at("id")==id;}))return axent::control::ControlResult{Status::not_found(),Json::object()};
+            return axent::control::ControlResult{Status::success(),control::LegacyUnifiedSession(r.body,id)};
+        };
+        bindings.getAudio=[this](const Json& params){
+            if(!axent::control::validate_payload("cast.getAudio",axent::control::PayloadRole::Request,params))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            const auto r=Snapshot();
+            if(!r.status.ok())return r;
+            const auto id=params.value("sessionId",std::string{});
+            if(!id.empty()&&std::none_of(r.body.at("sessions").begin(),r.body.at("sessions").end(),[&](const auto& s){return s.at("session").at("id")==id;}))return axent::control::ControlResult{Status::not_found(),Json::object()};
+            return axent::control::ControlResult{Status::success(),control::LegacyUnifiedAudio(r.body,id)};
+        };
+        bindings.getAirPlayName=[this](const Json&){auto r=Snapshot();if(!r.status.ok())return r;const auto& a=r.body.at("airplay");return axent::control::ControlResult{Status::success(),{{"displayName",a.at("displayName")},{"publishState",a.at("publishState")}}};};
+        bindings.getPinCodeConfig=[this](const Json& p){
+            if(!axent::control::validate_payload("cast.getPinCodeConfig",axent::control::PayloadRole::Request,p))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            const auto protocol=p.value("protocol",std::string("airplay"));
+            if(protocol=="webcast"&&p.contains("attemptId"))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            return OnOwner([this,p,protocol]{return axent::control::ControlResult{Status::success(),CodeState(protocol,
+                p.value("includeSecret",false)||p.value("includeSensitive",false),p.value("attemptId",std::string{}))};});
+        };
+        bindings.getLocalDeviceInfo=[this](const Json& params){
+            if(!axent::control::validate_payload("device.getInfo",axent::control::PayloadRole::Request,params))return axent::control::ControlResult{Status::invalid_argument(),Json::object()};
+            if(options.installationEndpoint.empty())return axent::control::ControlResult{Status::unavailable(),Json::object()};
+            return axent::control::ControlResult{Status::success(),
+            {{"identity",{{"deviceId",options.installationEndpoint}}},
+             {"product",{{"productType","windowsDevice"},{"model","NearCast"}}},
+             {"capability",{{"domains",Json::array({"cast","device"})},{"features",Json::array({"device.info","cast.presentation","cast.audioPolicy","cast.controlOperations","cast.presentationSettings","cast.meetingPresentation"})},
+                 {"profiles",Json::array({"unified"})}}}}};};
+        bindings.getWindowState=[this](const Json&){auto snapshot=control->Call("cast.getStatus",Json::object());
+            return snapshot.status.ok()?axent::control::ControlResult{Status::success(),snapshot.body.at("window")}:snapshot;};
+        bindings.axentHost=[this]{return hid?hid->ControlHost():nullptr;};
+        return bindings;
+    }
+    void UpdateUi() {
+        if(web&&options.initialWebCastCode){
+            const auto code=web->PrivatePairCode();
+            if(web->Snapshot().nativePeers){options.initialWebCastCode={};}
+            else if(!code.empty()){
+                auto deliver=std::move(options.initialWebCastCode);options.initialWebCastCode={};deliver(code);
+            }
+        }
+        if(!ui)return;
+        for(const auto& command:ui->TakeCommands()) {
+            if(uiOperations.count(command.requestId))continue;
+            Json params={{"controlVersion",1},{"runtimeInstanceId",control->RuntimeInstanceId()},
+                {"clientInstanceId",uiClient},{"commandId",control::NewControlUuid()},
+                {"target",{{"session",{{"id",command.target.session.id},{"generation",std::to_string(command.target.session.generation)}}},
+                    {"slotId",command.target.slotId},{"bindingGeneration",std::to_string(command.target.bindingGeneration)},
+                    {"lifecycleGeneration",std::to_string(command.target.lifecycleGeneration)}}}};
+            const bool stop=command.action==presentation::PresentationControlAction::StopCasting;
+            std::string method=stop?"cast.stopPresentation":"cast.setSessionAudioEnabled";
+            if(!command.settingField.empty()){
+                method="cast.setPresentationSettings";params.erase("target");
+                params["expectedSettingsRevision"]=command.expectedSettingsRevision;
+                params["patch"]={{command.settingField,Json::parse(command.settingValue)}};params["persist"]=static_cast<bool>(store);
+            }else if(command.action==presentation::PresentationControlAction::SetPrimary||command.action==presentation::PresentationControlAction::EndPrimary||command.action==presentation::PresentationControlAction::SetFocusView){
+                method="cast.setPresentationFocus";params["expectedMeetingRevision"]=std::to_string(command.expectedMeetingRevision.value_or(0));
+                params["display"]=command.action==presentation::PresentationControlAction::SetPrimary?"sidebar":command.action==presentation::PresentationControlAction::SetFocusView?"focus":"grid";
+                if(command.sidebarPage)params["sidebarPage"]=*command.sidebarPage;
+            }else if(!stop)params["enabled"]=command.enabled;
+            const auto accepted=control->Call(method,params);
+            if(!accepted.status.ok())ui->Acknowledge(command.requestId,false);
+            else uiOperations[command.requestId]=std::move(params);
+        }
+        for(auto i=uiOperations.begin();i!=uiOperations.end();) {
+            const auto& p=i->second;
+            const auto result=control->Call("cast.getControlOperation",{{"controlVersion",1},{"runtimeInstanceId",p.at("runtimeInstanceId")},
+                {"clientInstanceId",p.at("clientInstanceId")},{"commandId",p.at("commandId")}});
+            if(!result.status.ok() || result.body.at("state")!="queued") {
+                ui->Acknowledge(i->first,result.status.ok() && result.body.at("state")=="applied");i=uiOperations.erase(i);
+            } else ++i;
+        }
+        const auto snapshot=runtime->CaptureControlSnapshot();const auto& state=snapshot.presentation;
+        ui::ControlsFrame frame;
+        frame.supportsMeeting=true;frame.meeting=state.meeting;frame.meetingView=state.meetingView;frame.primary=state.primarySession;frame.meetingRevision=state.meetingRevision;
+        frame.preferredPrimary=state.preferredPrimarySession;frame.contentAdaptation=state.layoutMode;
+        frame.sidebarPage=state.sidebarPage;frame.sidebarPageCount=state.sidebarPageCount;frame.canPersist=static_cast<bool>(store);
+        const auto settings=control->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"presentationSettings"})}});
+        if(settings.status.ok())frame.settingsRevision=settings.body.at("presentationSettings").at("settingsRevision").get<std::string>();
+        for(const auto& slot:state.slots)if(slot.occupant) {
+            const auto geometry=std::find_if(state.slotGeometry.begin(),state.slotGeometry.end(),[&](const auto& g){return g.slotId==slot.slotId;});
+            if(geometry==state.slotGeometry.end())continue;
+            frame.regions.push_back({{*slot.occupant,slot.slotId,slot.bindingGeneration,state.lifecycleGeneration},*geometry,
+                std::find(state.enabledAudioSessions.begin(),state.enabledAudioSessions.end(),*slot.occupant)!=state.enabledAudioSessions.end(),
+                std::find(state.audibleSessions.begin(),state.audibleSessions.end(),*slot.occupant)!=state.audibleSessions.end(),
+                state.meeting.enabled&&state.meeting.audioFollow&&state.primarySession&&state.audioMixMode==presentation::AudioMixMode::Exclusive&&state.primarySession!=slot.occupant});
+            const auto session=std::find_if(snapshot.sessions.begin(),snapshot.sessions.end(),[&](const auto& s){return s.session==*slot.occupant;});
+            if(session!=snapshot.sessions.end())frame.regions.back().protocol=session->semantic.binding.protocol;
+            frame.regions.back().admissionSequence=slot.admissionSequence;
+        }
+        if(Enabled("airplay")) {
+            if(options.airplay.randomPassword) {
+                {std::lock_guard<std::mutex> lock(observer.mutex);for(const auto& value:observer.challenges)if(value.challengeId){
+                    frame.airplayPasswords.push_back({"AirPlay",value.code.data(),""});
+                    frame.incomingRequests.push_back(std::to_string(value.candidateId)+":"+std::to_string(value.challengeId)+":"+std::to_string(value.displayRequestId));
+                }}
+            }
+        }
+        if(web){
+            const auto state=web->Snapshot();const auto code=web->PrivatePairCode();
+            frame.pairing.push_back({state.localReady&&!state.cloudReady?"WebCast (Local)":"WebCast",code,code.empty()?"Connecting...":""});
+            for(const auto& peer:web->WaitingForSharePeers())
+                frame.waitingShares.push_back(Json::array({peer.id,std::to_string(peer.generation)}).dump());
+        }
+        ui->Update(std::move(frame));
+    }
+};
+
+UnifiedCastHost::UnifiedCastHost():impl_(std::make_unique<Impl>()){}
+UnifiedCastHost::~UnifiedCastHost(){Stop();}
+bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
+    auto& s=*impl_;if(!s.stopped){error="host already started";return false;}
+    s.options=std::move(options);s.stopped=false;s.receiverObservations.clear();s.uiOperations.clear();s.failedProviders.clear();error.clear();
+    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;
+    {std::lock_guard<std::mutex> lock(s.requestsMutex);s.requests.clear();s.requestsClosed=false;}
+    try {
+        auto config=control::DefaultUnifiedControlOptions();
+        s.store=s.options.settingsStore;
+        // A store may be injected by isolated contract fixtures only. The
+        // shipping host never opens settingsPath: Launcher owns persistence.
+        auto observed=s.store?s.store->Read():control::SettingsStoreObservation{};
+        if(!s.store)observed.state="unavailable"; // No receiver storage owner; do not invent saved defaults.
+        s.startup=config.defaults;
+        if(observed.state=="loaded" || observed.state=="saved")for(const auto& item:observed.overrides.items())s.startup[item.key()]=item.value();
+        for(const auto& item:s.options.startupOverrides.items()) {
+            if(!control::IsPresentationSettingValue(item.key(),item.value()))throw std::invalid_argument("invalid startup setting");
+            s.startup[item.key()]=item.value();
+        }
+        // App selected this implementation before constructing us. There is no
+        // implicit disk configuration; Launcher supplies startup preferences.
+        s.startup["profileHint"]="unified";
+        std::sort(s.startup["enabledProtocols"].begin(),s.startup["enabledProtocols"].end());
+        media::gstreamer::RuntimeConfig bootstrap;
+        const std::filesystem::path root=s.options.gstreamerRoot.empty()?std::filesystem::path(NEARCAST_UNIFIED_GST_ROOT):std::filesystem::path(s.options.gstreamerRoot);
+        bootstrap.runtimeBinDirectory=(root/"bin").u8string();bootstrap.pluginPath=(root/"lib/gstreamer-1.0").u8string();
+        bootstrap.pluginSystemPath=bootstrap.pluginPath;bootstrap.pluginScanner=(root/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();
+        if(!media::gstreamer::ConfigureGStreamerRuntime(bootstrap))throw std::runtime_error("GStreamer bootstrap failed");
+        if(s.options.controls) {s.ui=std::make_unique<ui::PresentationControlsHost>();if(!s.ui->Start(s.options.visible))throw std::runtime_error(s.ui->Error());}
+        s.runtime=std::make_shared<gst::HidConcurrentPresentationRuntime>();gst::HidUnifiedPresentationOptions output;
+        output.outputMode=s.options.syntheticOutput?gst::PresentationOutputMode::SyntheticTest:gst::PresentationOutputMode::Product;
+        output.mediaDiagnostics=s.options.mediaDiagnostics;
+        output.presentationCapacity=s.startup.at("capacity").get<unsigned>();
+        output.layoutMode=s.startup.at("contentAdaptation")=="fixed"?presentation::LayoutMode::FixedRatio:presentation::LayoutMode::AutoFitContent;
+        output.audioControlMode=s.startup.at("audioControlMode")=="automatic"?presentation::AudioControlMode::Automatic:presentation::AudioControlMode::Manual;
+        output.audioMixMode=s.startup.at("audioMixMode")=="exclusive"?presentation::AudioMixMode::Exclusive:presentation::AudioMixMode::Mix;
+        output.startInPresentation=s.startup.at("layoutMode")=="presentation";
+        output.meeting.enabled=true;
+        output.meeting.autoEnter=s.startup.at("presentationAutoEnter").get<bool>();
+        output.meeting.mode=s.startup.at("presentationMode")=="automatic"?presentation::MeetingMode::Automatic:presentation::MeetingMode::Manual;
+        output.meeting.sidebar=s.startup.at("presentationSidebar")=="left"?presentation::MeetingSidebar::Left:presentation::MeetingSidebar::Right;
+        output.meeting.audioFollow=s.startup.at("presentationAudioFollow").get<bool>();
+        output.meeting.focusOnDoubleClick=s.startup.at("presentationFocusOnDoubleClick").get<bool>();
+        output.meeting.gridOnDoubleClick=s.startup.at("presentationGridOnDoubleClick").get<bool>();
+        if(s.ui)output.videoWindowHandle=s.ui->VideoWindowHandle();
+        if(!s.runtime->Start(output))throw std::runtime_error("shared presentation start failed");
+        s.observer.diagnostics=s.options.diagnostics;
+        s.air=std::make_unique<airplay::AirPlayReceiverProvider>(s.runtime,&s.observer);
+        s.service=std::make_unique<airplay::AirPlayProtocolService>(*s.air);
+        if(s.Enabled("airplay")) {
+            s.options.airplay.capacityPreset=output.presentationCapacity;
+            std::string startupError;
+            if(!s.service->start(s.options.airplay,startupError))s.failedProviders.insert("airplay");
+        }
+        if(s.Enabled("hid")) {
+            s.hid=std::make_unique<sources::UnifiedHidReceiverHost>(s.runtime,s.options.hid.value_or(sources::DefaultUnifiedHidReceiverOptions(s.options.syntheticOutput)));
+            if(!s.hid->Start()){s.failedProviders.insert("hid");s.hid->Stop();s.hid.reset();}
+        }
+        if(s.Enabled("webcast")) {
+            s.web=std::make_unique<webcast::WebCastUnifiedHost>(s.runtime,s.options.webcastTransport);
+            s.options.webcast.capacity=output.presentationCapacity;
+            if(!s.web->Start(s.options.webcast)){s.failedProviders.insert("webcast");s.web->Stop();s.web.reset();}
+        }
+        s.adapter=std::make_unique<control::UnifiedRuntimeControl>(s.runtime);
+        s.adapter->receiverFacts=[&s]{return s.Receivers();};s.adapter->windowFacts=[&s]{return s.Window();};
+        s.adapter->canRetire=[&s](const auto& key){return s.CanRetire(key);};
+        s.adapter->cleanupCommitted=[&s](const auto& key){return s.Drain(key);};
+        control::UnifiedControlOwner callbacks;
+        callbacks.capture=[&s]{
+            auto projection=s.adapter->Capture();
+            webcast::WebCastBackendObservation backend;
+            if(s.web)backend=s.web->BackendObservation();
+            else if(s.Enabled("webcast")) {
+                backend.enabled=true;backend.cloud.state=webcast::SignalingState::Failed;
+                backend.fallbackEnabled=s.options.webcast.localFallback;
+                backend.localService=backend.fallbackEnabled?webcast::LocalWebCastServiceState::Dormant:webcast::LocalWebCastServiceState::Disabled;
+            }
+            projection["webcastBackend"]=control::ProjectWebCastBackend(backend);projection["airplay"]=s.AirPlayState();return projection;
+        };
+        callbacks.mutatePresentation=[&s](const auto& target,bool stop,bool enabled){return s.adapter->Mutate(target,stop,enabled);};
+        callbacks.mutateFocus=[&s](const auto& command){return s.adapter->MutateFocus(command);};
+        callbacks.applySetting=[&s](const auto& field,const auto& value){return s.adapter->ApplySetting(field,value);};
+        callbacks.publish=[&s](auto events){return s.endpoint.PublishUnifiedEvents(std::move(events));};
+        config.webcastBackendCapability=control::WebCastBackendCapability();
+        config.airplayCapability={{"supportsEvents",true},{"supportsLiveRename",true},{"passwordPolicy","startup-only"}};
+        config.legacyMethods=Json::array({"cast.getSession","cast.stopSession","cast.getAudio","cast.setAudio","cast.setMuted",
+            "cast.getAirPlayName","cast.setAirPlayName","cast.getPinCodeConfig","cast.getWindowState","cast.setWindowState","cast.getBackendStatus"});
+        config.startup=s.startup;config.store=s.store;config.initialStore=std::move(observed);
+        config.settingsCapability["supportsPersistence"]=static_cast<bool>(s.store);
+        s.control=std::make_unique<control::UnifiedControlService>(std::move(config),std::move(callbacks));
+        s.uiClient=control::NewControlUuid();s.control->Poll();
+        if(FAILED(s.endpoint.Start(s.options.controlPort,s.options.controlBindAddress,s.Bindings())))throw std::runtime_error("control endpoint startup failed");
+        s.started=true;return true;
+    } catch(const std::exception& e) {if(error.empty())error=e.what();Stop();return false;}
+}
+bool UnifiedCastHost::Poll() {
+    auto& s=*impl_;if(!s.started || s.stopped)return false;
+    if(s.ui && (s.ui->CloseRequested() || !s.ui->Error().empty()))return false;
+    if(s.service && s.Enabled("airplay")){if(s.service->running())s.service->poll();else s.failedProviders.insert("airplay");}
+    if(s.hid)s.hid->Poll();if(s.web)s.web->Poll();
+    if(s.air&&s.service)for(const auto& source:s.air->PresentedSessions())s.service->presentationStarted(source.id,source.generation);
+    s.PublishAuthentication();s.PublishCodeChanges();s.DrainOwnerRequests();s.control->Poll();s.Drain();s.UpdateUi();s.PublishLegacyChanges();return true;
+}
+void UnifiedCastHost::Stop() {
+    auto& s=*impl_;if(s.stopped)return;s.stopped=true;s.started=false;
+    s.SealOwnerRequests();
+    if(s.ui)s.ui->BeginShutdown();if(s.control)s.control->Shutdown();
+    s.endpoint.Stop();
+    if(s.service)s.service->stop();if(s.web)s.web->Stop();if(s.hid)s.hid->Stop();if(s.air)s.air->Stop();
+    if(s.runtime)s.runtime->Stop();if(s.ui)s.ui->Stop();
+    s.control.reset();s.adapter.reset();s.web.reset();s.hid.reset();s.service.reset();s.air.reset();s.runtime.reset();s.ui.reset();s.store.reset();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;
+    {std::lock_guard<std::mutex> lock(s.observer.mutex);s.observer.challenges={};s.observer.authenticationEvents.clear();s.observer.codeEvents.clear();s.observer.droppedAuthenticationEvents=0;s.observer.diagnostics=nullptr;}
+}
+std::shared_ptr<control::UnifiedRuntimeControl::Runtime> UnifiedCastHost::Runtime()const{return impl_->runtime;}
+control::UnifiedControlService* UnifiedCastHost::Control()const{return impl_->control.get();}
+std::uint16_t UnifiedCastHost::ControlPort()const{return impl_->endpoint.LocalPort();}
+sources::UnifiedHidReceiverHost* UnifiedCastHost::Hid()const{return impl_->hid.get();}
+airplay::AirPlayReceiverProvider* UnifiedCastHost::AirPlayProvider()const{return impl_->air.get();}
+airplay::AirPlayProtocolService* UnifiedCastHost::AirPlayService()const{return impl_->service.get();}
+webcast::WebCastUnifiedHost* UnifiedCastHost::WebCast()const{return impl_->web.get();}
+ui::PresentationControlsHost* UnifiedCastHost::Controls()const{return impl_->ui.get();}
+} // namespace nearcast::casting

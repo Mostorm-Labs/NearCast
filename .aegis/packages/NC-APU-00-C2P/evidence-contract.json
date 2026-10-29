@@ -1,0 +1,7 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C2P", "profile":"local-engineering",
+  "staging":"artifacts/airplay-password-verification-20261016",
+  "blocking":["P1 behavioral RED and focused regression","P2 service/CLI verification","P3 local/recursive build, CTest, boundary, diff, exact tree hashes and process identity"],
+  "secrets":"Receiver private PEM and password display file stay outside public evidence; never commit or hash secret material into the report.",
+  "return":"Identified local engineering result only; hardware interoperability pending. Remote materialization/Gate/PR review is not requested. Preserve old regression warning and classify new failures explicitly."
+}

@@ -1,5 +1,10 @@
 import "./styles.css";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import "./workspace.css";
+import { ControlConsole } from "./control-console";
+import { CastCodes, redactCredentials } from "./cast-codes";
+import { rememberedEndpoint } from "./control-console-model";
+import { workspaceMarkup, selectTab } from "./workspace-shell";
+import { UnifiedDebugState, WebCastBackendDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
 import {
   Activity,
   AppWindow,
@@ -50,7 +55,7 @@ type ConnectionStatus =
 
 type Direction = "in" | "out" | "system";
 type LogKind = "hello" | "identify" | "request" | "response" | "event" | "raw" | "error" | "system";
-type LogFilter = "all" | "response" | "event" | "error" | "raw";
+type LogFilter = "all" | "request" | "response" | "event" | "error" | "raw";
 
 type AxtpEnvelope = {
   sid: string;
@@ -76,6 +81,7 @@ type LogEntry = {
   title: string;
   subtitle?: string;
   payload?: unknown;
+  wireText?: string;
   ok?: boolean;
 };
 
@@ -109,8 +115,99 @@ const iconNodes = {
 const DEFAULT_URL = "ws://127.0.0.1:7020/";
 const DEFAULT_EVENT_MASKS = "cast.*";
 const MAX_LOGS = 600;
+const unified = new UnifiedDebugState();
+const webcastBackend = new WebCastBackendDebugState();
+const castCodes = new CastCodes();
+let manualCodeProtocol: "airplay"|"webcast"|undefined;
+let backendAttempts = 0;
 
 export const requestTemplates: RequestTemplate[] = [
+  { method: "cast.setPresentationFocus", title: "Make selected target primary", group: "Presentation", icon: "appWindow",
+    description: "Exact current target and optimistic meeting revision. Does not reconnect sources.", params: { controlVersion: 1, display: "sidebar" } },
+  { method: "cast.setPresentationFocus", title: "Return to Grid layout", group: "Presentation", icon: "appWindow",
+    description: "Select the current primary. New arrivals stay in Grid for this source round; full withdrawal rearms automatic entry.", params: { controlVersion: 1, display: "grid" } },
+  { method: "cast.setPresentationFocus", title: "Enter Focus view", group: "Presentation", icon: "appWindow",
+    description: "Requires advertised Focus support and the exact current primary. Keeps other sources admitted.", params: { controlVersion: 1, display: "focus" } },
+  { method: "cast.setPresentationFocus", title: "Show sidebar previews", group: "Presentation", icon: "appWindow",
+    description: "Select the current primary to restore Sidebar from Focus. Explicit view change, independent of gesture preferences.", params: { controlVersion: 1, display: "sidebar" } },
+  { method: "cast.setPresentationSettings", title: "Double-click enters Focus", group: "Presentation", icon: "appWindow",
+    description: "Independent runtime preference, default on. One field and explicit runtime-only application.", params: { controlVersion: 1, persist: false, patch: { presentationFocusOnDoubleClick: true } } },
+  { method: "cast.setPresentationSettings", title: "Double-click cycle includes Grid", group: "Presentation", icon: "appWindow",
+    description: "Independent runtime preference, default off. Both on cycle Grid to Sidebar to Focus to Grid.", params: { controlVersion: 1, persist: false, patch: { presentationGridOnDoubleClick: false } } },
+  { method: "cast.setPresentationSettings", title: "Select Presentation layout", group: "Presentation", icon: "appWindow",
+    description: "Independent layout selection; Grid or Presentation.", params: { controlVersion: 1, persist: false, patch: { layoutMode: "presentation" } } },
+  { method: "cast.setPresentationSettings", title: "Auto-enter Presentation", group: "Presentation", icon: "appWindow",
+    description: "Independent layout-entry preference, default on. Enabling with two presented sources enters Sidebar; explicit Grid suspends it until all sources leave.", params: { controlVersion: 1, persist: false, patch: { presentationAutoEnter: true } } },
+  { method: "cast.setPresentationSettings", title: "Set primary selection", group: "Presentation", icon: "appWindow",
+    description: "Inside Presentation, Automatic selects new arrivals; Manual retains the selected primary.", params: { controlVersion: 1, persist: false, patch: { presentationMode: "manual" } } },
+  { method: "cast.setPresentationSettings", title: "Set preview side", group: "Presentation", icon: "appWindow",
+    description: "Left or right with fixed 84/16 geometry.", params: { controlVersion: 1, persist: false, patch: { presentationSidebar: "right" } } },
+  { method: "cast.setPresentationSettings", title: "Follow main audio", group: "Presentation", icon: "audio",
+    description: "Independent follow switch. Exclusive follows primary; mix uses primary 84% and peers together 16%.", params: { controlVersion: 1, persist: false, patch: { presentationAudioFollow: true } } },
+  { method: "cast.getWebCastBackendState", title: "WebCast backend", group: "WebCast", icon: "wifi",
+    description: "Atomic cloud/local backend selection, independent listener and peer state. Requires advertised support.", params: { controlVersion: 1 } },
+  { method: "cast.getStatus", title: "Status with WebCast backend", group: "WebCast", icon: "wifi",
+    description: "Combined state with independent backend barrier; no codes, credentials or media quality claim.",
+    params: { controlVersion: 1, include: ["unifiedControl", "presentationSettings", "webcastBackend"] } },
+
+  {
+    method: "cast.getControlCapabilities", title: "Control capabilities", group: "Unified P0/P1",
+    description: "Read supported control versions, operations, settings and limits.", icon: "shield", params: {}
+  },
+  {
+    method: "cast.getStatus", title: "Combined P0/P1 snapshot", group: "Unified P0/P1",
+    description: "One host boundary with control and settings barriers.", icon: "activity",
+    params: { controlVersion: 1, include: ["unifiedControl", "presentationSettings"] }
+  },
+  {
+    method: "cast.stopPresentation", title: "Stop selected target", group: "Unified P0/P1",
+    description: "Prepare an exact session/slot/binding/lifecycle target.", icon: "stop",
+    params: { controlVersion: 1, reason: "debugger" }, caution: "Prepared only; send explicitly."
+  },
+  {
+    method: "cast.setSessionAudioEnabled", title: "Enable selected audio", group: "Unified P0/P1",
+    description: "Prepare explicit enable for the selected presentation target.", icon: "audio",
+    params: { controlVersion: 1, enabled: true }, caution: "Prepared only; follows receiver audio policy."
+  },
+  {
+    method: "cast.setSessionAudioEnabled", title: "Disable selected audio", group: "Unified P0/P1",
+    description: "Prepare explicit disable without stopping video.", icon: "audio",
+    params: { controlVersion: 1, enabled: false }, caution: "Prepared only; send explicitly."
+  },
+  {
+    method: "cast.getControlOperation", title: "Query last operation", group: "Unified P0/P1",
+    description: "Query the original runtime/client/command identity; never replay it.", icon: "eye", params: { controlVersion: 1 }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set content adaptation", group: "Unified settings",
+    description: "Independent content adaptation; preserves aspect ratio.", icon: "appWindow",
+    params: { controlVersion: 1, persist: false, patch: { contentAdaptation: "auto-fit" } }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set audio control", group: "Unified settings",
+    description: "One audio-control field; live apply.", icon: "audio",
+    params: { controlVersion: 1, persist: false, patch: { audioControlMode: "manual" } }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set audio mix", group: "Unified settings",
+    description: "One audio-mix field; live apply.", icon: "audio",
+    params: { controlVersion: 1, persist: false, patch: { audioMixMode: "mix" } }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set capacity", group: "Unified settings",
+    description: "Configure next-start capacity. Does not restart the receiver.", icon: "list",
+    params: { controlVersion: 1, persist: false, patch: { capacity: 2 } }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set enabled protocols", group: "Unified settings",
+    description: "Configure next-start AirPlay/WebCast/HID selection.", icon: "wifi",
+    params: { controlVersion: 1, persist: false, patch: { enabledProtocols: ["airplay", "webcast"] } }
+  },
+  {
+    method: "cast.setPresentationSettings", title: "Set startup profile", group: "Unified settings",
+    description: "Configure the next-start profile. No automatic restart or exit.", icon: "appWindow",
+    params: { controlVersion: 1, persist: false, patch: { profileHint: "unified" } }
+  },
   {
     method: "cast.getStatus",
     title: "Status snapshot",
@@ -192,10 +289,12 @@ export const requestTemplates: RequestTemplate[] = [
     method: "cast.getPinCodeConfig",
     title: "PIN config",
     group: "PIN",
-    description: "Read PIN policy; include sensitive fields when allowed.",
+    description: "Read current AirPlay challenges; optionally select an exact attemptId.",
     icon: "shield",
-    params: { includeSensitive: true }
+    params: { protocol: "airplay", includeSecret: true }
   },
+  { method: "cast.getPinCodeConfig", title: "WebCast code", group: "PIN", icon: "shield",
+    description: "Read the current usable code of the selected cloud/local backend.", params: { protocol:"webcast", includeSecret:true } },
   {
     method: "cast.setPinCodeConfig",
     title: "Enable PIN",
@@ -322,160 +421,12 @@ if (!app) {
   throw new Error("App mount element not found");
 }
 
-app.innerHTML = `
-  <main class="app-shell">
-    <section class="debug-window">
-      <header class="window-titlebar" id="windowTitlebar">
-        <div class="window-brand">
-          ${iconMarkup("appWindow")}
-          <span>NearCast ControlPlane WS Debugger</span>
-        </div>
-        <div class="window-controls" aria-label="Window controls">
-          <button class="window-control" id="minimizeWindowButton" title="Minimize" aria-label="Minimize">
-            ${iconMarkup("minimize")}
-          </button>
-          <button class="window-control" id="maximizeWindowButton" title="Maximize" aria-label="Maximize">
-            ${iconMarkup("square")}
-          </button>
-          <button class="window-control close" id="closeWindowButton" title="Close" aria-label="Close">
-            ${iconMarkup("x")}
-          </button>
-        </div>
-      </header>
-      <section class="topbar">
-        <div>
-          <div class="eyebrow">NearCast ControlPlane</div>
-          <h1>WebSocket Debugger</h1>
-        </div>
-        <div class="connection-summary">
-          <span class="status-dot" id="statusDot"></span>
-          <div>
-            <strong id="statusText">Disconnected</strong>
-            <span id="statusDetail">AXTP JSON profile, not JSON-RPC</span>
-          </div>
-        </div>
-      </section>
-
-      <section class="connect-strip" aria-label="Connection controls">
-        <label class="field url-field">
-          <span>Endpoint</span>
-          <input id="endpointInput" spellcheck="false" value="${DEFAULT_URL}" />
-        </label>
-        <label class="field event-mask-field">
-          <span>Event masks</span>
-          <input id="eventMasksInput" spellcheck="false" value="${DEFAULT_EVENT_MASKS}" />
-        </label>
-        <label class="field seed-field">
-          <span>Seed</span>
-          <input id="seedInput" type="number" min="0" step="1" value="1" />
-        </label>
-        <button class="primary-action" id="connectButton" title="Open WebSocket connection">
-          ${iconMarkup("plug")}
-          <span>Connect</span>
-        </button>
-        <button class="icon-button" id="disconnectButton" title="Close WebSocket connection" disabled>
-          ${iconMarkup("unplug")}
-        </button>
-      </section>
-
-      <section class="dashboard">
-        <aside class="panel command-panel">
-          <div class="panel-header">
-            <div>
-              <h2>Requests</h2>
-              <p>AXTP op 7 templates from the ControlPlane protocol.</p>
-            </div>
-            <button class="icon-button" id="sendEditedButton" title="Send edited request" disabled>
-              ${iconMarkup("send")}
-            </button>
-          </div>
-          <div class="request-editor">
-            <label class="field">
-              <span>Method</span>
-              <input id="methodInput" spellcheck="false" value="cast.getStatus" />
-            </label>
-            <label class="field json-field">
-              <span>Params</span>
-              <textarea id="paramsInput" spellcheck="false">{}</textarea>
-            </label>
-          </div>
-          <div class="template-groups" id="templateGroups"></div>
-        </aside>
-
-        <section class="panel telemetry-panel">
-          <div class="panel-header">
-            <div>
-              <h2>Telemetry</h2>
-              <p>Hello, identified, responses, and feature-specific events.</p>
-            </div>
-            <div class="toolbar">
-              <button class="icon-button" id="copyLogsButton" title="Copy visible logs">
-                ${iconMarkup("copy")}
-              </button>
-              <button class="icon-button" id="clearLogsButton" title="Clear logs">
-                ${iconMarkup("erase")}
-              </button>
-            </div>
-          </div>
-          <div class="metrics">
-            <div class="metric">
-              <span>Requests</span>
-              <strong id="requestMetric">0</strong>
-            </div>
-            <div class="metric">
-              <span>Events</span>
-              <strong id="eventMetric">0</strong>
-            </div>
-            <div class="metric">
-              <span>Failures</span>
-              <strong id="failureMetric">0</strong>
-            </div>
-          </div>
-          <div class="filter-row" role="tablist" aria-label="Log filters">
-            ${filterButtonMarkup("all", "All", true)}
-            ${filterButtonMarkup("response", "Responses")}
-            ${filterButtonMarkup("event", "Events")}
-            ${filterButtonMarkup("error", "Errors")}
-            ${filterButtonMarkup("raw", "Raw")}
-          </div>
-          <div class="log-list" id="logList" aria-live="polite"></div>
-        </section>
-
-        <aside class="panel inspector-panel">
-          <div class="panel-header">
-            <div>
-              <h2>Inspector</h2>
-              <p>Last selected message and raw AXTP sender.</p>
-            </div>
-            <button class="icon-button" id="copySelectedButton" title="Copy selected payload" disabled>
-              ${iconMarkup("copy")}
-            </button>
-          </div>
-          <div class="selected-view" id="selectedView">
-            <div class="empty-state">
-              ${iconMarkup("eye")}
-              <span>Select a log row to inspect JSON.</span>
-            </div>
-          </div>
-          <div class="raw-sender">
-            <div class="section-label">Raw frame</div>
-            <textarea id="rawInput" spellcheck="false"></textarea>
-            <button class="secondary-action" id="sendRawButton" disabled>
-              ${iconMarkup("terminal")}
-              <span>Send Raw JSON</span>
-            </button>
-          </div>
-        </aside>
-      </section>
-    </section>
-  </main>
-`;
+app.innerHTML = workspaceMarkup({ endpoint: DEFAULT_URL, eventMasks: DEFAULT_EVENT_MASKS, icon: iconMarkup,
+  filters: [filterButtonMarkup("all", "All", true), filterButtonMarkup("request", "Requests"),
+    filterButtonMarkup("response", "Responses"), filterButtonMarkup("event", "Events"),
+    filterButtonMarkup("error", "Errors"), filterButtonMarkup("raw", "Raw")].join("") });
 
 const endpointInput = requireElement<HTMLInputElement>("endpointInput");
-const windowTitlebar = requireElement<HTMLElement>("windowTitlebar");
-const minimizeWindowButton = requireElement<HTMLButtonElement>("minimizeWindowButton");
-const maximizeWindowButton = requireElement<HTMLButtonElement>("maximizeWindowButton");
-const closeWindowButton = requireElement<HTMLButtonElement>("closeWindowButton");
 const eventMasksInput = requireElement<HTMLInputElement>("eventMasksInput");
 const seedInput = requireElement<HTMLInputElement>("seedInput");
 const connectButton = requireElement<HTMLButtonElement>("connectButton");
@@ -497,15 +448,37 @@ const copySelectedButton = requireElement<HTMLButtonElement>("copySelectedButton
 const selectedView = requireElement<HTMLDivElement>("selectedView");
 const rawInput = requireElement<HTMLTextAreaElement>("rawInput");
 const sendRawButton = requireElement<HTMLButtonElement>("sendRawButton");
+const targetSelect = requireElement<HTMLSelectElement>("targetSelect");
+const settingFieldSelect = requireElement<HTMLSelectElement>("settingFieldSelect");
+const settingValueInput = requireElement<HTMLInputElement>("settingValueInput");
+const persistSettingInput = requireElement<HTMLInputElement>("persistSettingInput");
+const prepareSettingButton = requireElement<HTMLButtonElement>("prepareSettingButton");
+const refreshUnifiedButton = requireElement<HTMLButtonElement>("refreshUnifiedButton");
+const queryOperationButton = requireElement<HTMLButtonElement>("queryOperationButton");
+const unifiedStatus = requireElement<HTMLElement>("unifiedStatus");
+const unifiedStateView = requireElement<HTMLElement>("unifiedStateView");
+const operatorConsole = new ControlConsole(requireElement<HTMLElement>("operatorConsole"));
+try {
+  const saved = rememberedEndpoint(localStorage.getItem("nearcast.receiverEndpoint") ?? "");
+  if (saved) { endpointInput.value = saved; requireElement<HTMLDataListElement>("recentEndpoints").append(new Option(saved, saved)); }
+} catch { /* Storage can be unavailable; connection remains usable. */ }
 
 let socket: WebSocket | null = null;
 let status: ConnectionStatus = "disconnected";
+let currentEditor = "request";
+let currentInspector = "payload";
 let sid = "";
 let requestId = 1000;
 let logId = 0;
 let selectedLogId: number | null = null;
 let activeFilter: LogFilter = "all";
 let logs: LogEntry[] = [];
+const pendingRequests = new Map<number, { method: string; params: JsonObject; timeout: ReturnType<typeof setTimeout> }>();
+let snapshotRequestId: number | undefined;
+let lastManualRequestId: number | undefined;
+let activeTemplateMethod: string | undefined;
+let syncAttempts = 0;
+let unifiedMessage = "Connect to read Unified capabilities.";
 let counts = {
   requests: 0,
   events: 0,
@@ -513,7 +486,7 @@ let counts = {
 };
 
 renderTemplates();
-setEditor(requestTemplates[0]);
+setEditor(requestTemplates.find(template => template.method === "cast.getControlCapabilities")!);
 rawInput.value = prettyJson({
   sid: "",
   op: 2,
@@ -523,48 +496,43 @@ rawInput.value = prettyJson({
   }
 });
 setStatus("disconnected", "Ready to connect");
-wireWindowControls();
+refreshIdentifyPreview();
+wireWorkspaceNavigation();
 wireEvents();
+renderUnified();
 
-function wireWindowControls(): void {
-  if (!isTauriRuntime()) {
-    document.documentElement.classList.add("browser-preview");
-    return;
-  }
-
-  const currentWindow = getCurrentWindow();
-
-  windowTitlebar.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button")) {
-      return;
-    }
-
-    void currentWindow.startDragging();
-  });
-
-  windowTitlebar.addEventListener("dblclick", (event) => {
-    if ((event.target as HTMLElement).closest("button")) {
-      return;
-    }
-
-    void currentWindow.toggleMaximize();
-  });
-
-  minimizeWindowButton.addEventListener("click", () => {
-    void currentWindow.minimize();
-  });
-
-  maximizeWindowButton.addEventListener("click", () => {
-    void currentWindow.toggleMaximize();
-  });
-
-  closeWindowButton.addEventListener("click", () => {
-    void currentWindow.close();
-  });
+function showWorkspace(value: string): void {
+  selectTab(document, "[data-workspace]", "[data-workspace-panel]", "workspace", value);
 }
-
-function isTauriRuntime(): boolean {
-  return "__TAURI_INTERNALS__" in window;
+function showEditor(value: string): void {
+  currentEditor = value;
+  selectTab(document, "[data-editor]", "[data-editor-panel]", "editor", value);
+  refreshRequestPreview();
+}
+function showInspector(value: string): void {
+  currentInspector = value;
+  document.querySelectorAll<HTMLButtonElement>("[data-inspector]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.inspector === value)));
+  document.querySelectorAll<HTMLElement>("[data-inspector-panel]").forEach(panel => panel.hidden = panel.dataset.inspectorPanel !== value);
+  copySelectedButton.disabled = value === "state" ? !unified.capabilities && !unified.snapshot : selectedLogId === null;
+}
+function wireWorkspaceNavigation(): void {
+  for (const [selector, key, action] of [["[data-workspace]", "workspace", showWorkspace], ["[data-editor]", "editor", showEditor]] as const) {
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>(selector)];
+    buttons.forEach((button, index) => {
+      button.addEventListener("click", () => action(button.dataset[key]!));
+      button.addEventListener("keydown", event => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+        action(buttons[next].dataset[key]!); buttons[next].focus();
+      });
+    });
+  }
+  document.querySelectorAll<HTMLButtonElement>("[data-inspector]").forEach(button => button.addEventListener("click", () => showInspector(button.dataset.inspector!)));
+  document.addEventListener("keydown", event => {
+    if (event.ctrlKey && ["1", "2"].includes(event.key)) { event.preventDefault(); showWorkspace(event.key === "1" ? "receiver" : "protocol"); }
+    if (event.key === "Escape") requireElement<HTMLDetailsElement>("connectionOptions").open = false;
+  });
 }
 
 function wireEvents(): void {
@@ -575,6 +543,43 @@ function wireEvents(): void {
   clearLogsButton.addEventListener("click", clearLogs);
   copyLogsButton.addEventListener("click", copyVisibleLogs);
   copySelectedButton.addEventListener("click", copySelectedPayload);
+  requireElement<HTMLInputElement>("templateSearch").addEventListener("input", renderTemplates);
+  requireElement<HTMLInputElement>("logSearch").addEventListener("input", renderLogs);
+  requireElement<HTMLInputElement>("followLatestInput").addEventListener("change", event => {
+    if ((event.target as HTMLInputElement).checked) { selectedLogId = logs[0]?.id ?? null; renderLogs(); renderSelected(); }
+  });
+  requireElement<HTMLButtonElement>("newRequestButton").addEventListener("click", () => {
+    showEditor("request"); methodInput.value = ""; paramsInput.value = "{}";
+    requireElement<HTMLElement>("editorHint").textContent = "Custom request. Enter any method and JSON object; Send is explicit.";
+    refreshRequestPreview(); methodInput.focus();
+  });
+  requireElement<HTMLButtonElement>("formatRequestButton").addEventListener("click", () => formatEditor(paramsInput));
+  requireElement<HTMLButtonElement>("formatRawButton").addEventListener("click", () => formatEditor(rawInput));
+  requireElement<HTMLButtonElement>("loadRawButton").addEventListener("click", () => {
+    rawInput.value = requireElement<HTMLElement>("requestPreview").textContent ?? ""; showEditor("raw"); rawInput.focus();
+  });
+  endpointInput.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); connect(); } });
+  for (const editor of [methodInput, paramsInput, rawInput]) editor.addEventListener("keydown", event => {
+    const key = event as KeyboardEvent;
+    if (key.key === "Enter" && key.ctrlKey && !key.repeat) { key.preventDefault(); currentEditor === "raw" ? sendRawFrame() : sendEditedRequest(); }
+  });
+  refreshUnifiedButton.addEventListener("click", () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); });
+  queryOperationButton.addEventListener("click", () => {
+    try { sendRequest("cast.getControlOperation", unified.prepare("cast.getControlOperation", {})); }
+    catch (error) { addErrorLog("Cannot query operation", error); }
+  });
+  settingFieldSelect.addEventListener("change", () => {
+    const field = settingFieldSelect.value;
+    const configured = objectField(objectField(unified.snapshot, "presentationSettings"), "configured");
+    settingValueInput.value = prettyJson(configured?.[field] ?? settingsDefaults[field]);
+  });
+  prepareSettingButton.addEventListener("click", () => {
+    try {
+      const params = unified.prepare("cast.setPresentationSettings", { persist: persistSettingInput.checked,
+        patch: { [settingFieldSelect.value]: parseJson(settingValueInput.value) } });
+      methodInput.value = "cast.setPresentationSettings"; paramsInput.value = prettyJson(params); refreshRequestPreview();
+    } catch (error) { editorFeedback(error instanceof Error ? error.message : "Cannot prepare setting", true); addErrorLog("Cannot prepare setting", error); }
+  });
 
   document.querySelectorAll<HTMLButtonElement>("[data-filter]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -586,8 +591,12 @@ function wireEvents(): void {
     });
   });
 
-  methodInput.addEventListener("input", refreshRequestPreview);
+  methodInput.addEventListener("input", () => {
+    if (methodInput.value.trim() !== activeTemplateMethod) requireElement<HTMLElement>("editorHint").textContent = "Custom method. Enter a JSON object; the frame is sent only when you choose Send.";
+    refreshRequestPreview();
+  });
   paramsInput.addEventListener("input", refreshRequestPreview);
+  rawInput.addEventListener("input", refreshRequestPreview);
   eventMasksInput.addEventListener("input", refreshIdentifyPreview);
   seedInput.addEventListener("input", refreshIdentifyPreview);
 }
@@ -612,6 +621,7 @@ function connect(): void {
   }
 
   sid = "";
+  resetUnifiedConnection();
   setStatus("connecting", endpoint);
   updateControls();
 
@@ -624,7 +634,11 @@ function connect(): void {
     return;
   }
 
+  const activeSocket = socket;
   socket.addEventListener("open", () => {
+    if (socket !== activeSocket) return;
+    const remembered = rememberedEndpoint(endpoint);
+    if (remembered) try { localStorage.setItem("nearcast.receiverEndpoint", remembered); } catch { /* optional preference */ }
     setStatus("connected", "Waiting for server hello");
     addLog({
       direction: "system",
@@ -637,10 +651,12 @@ function connect(): void {
   });
 
   socket.addEventListener("message", (event) => {
+    if (socket !== activeSocket) return;
     handleIncoming(event.data);
   });
 
   socket.addEventListener("error", (event) => {
+    if (socket !== activeSocket) return;
     setStatus("error", "Socket error");
     addLog({
       direction: "system",
@@ -653,6 +669,7 @@ function connect(): void {
   });
 
   socket.addEventListener("close", (event) => {
+    if (socket !== activeSocket) return;
     const reason = event.reason ? `${event.code}: ${event.reason}` : `code ${event.code}`;
     addLog({
       direction: "system",
@@ -663,6 +680,7 @@ function connect(): void {
     });
     socket = null;
     sid = "";
+    resetUnifiedConnection();
     setStatus("disconnected", reason);
     updateControls();
     renderMetrics();
@@ -696,6 +714,7 @@ function handleIncoming(data: unknown): void {
   }
 
   const envelope = parsed.value as Partial<AxtpEnvelope>;
+  if (!isJsonObject(parsed.value)) { addErrorLog("Invalid AXTP envelope", new Error("Expected an object")); return; }
   const op = envelope.op;
 
   if (op === 0) {
@@ -724,6 +743,8 @@ function handleIncoming(data: unknown): void {
     updateControls();
     renderMetrics();
     refreshRequestPreview();
+    requestCapabilities();
+    castCodes.query(sendRequest);
     return;
   }
 
@@ -738,6 +759,18 @@ function handleIncoming(data: unknown): void {
       payload: envelope
     });
     renderMetrics();
+    try {
+      const eventData = objectField(envelope.d, "data");
+      if(eventData){const protocol=castCodes.changed(eventName,eventData);if(protocol)castCodes.query(sendRequest,protocol);}
+      if (eventData && eventName === "cast.webcastBackendChanged") {
+        try { if (webcastBackend.observeEvent(eventName, eventData)) requestBackendSnapshot(); }
+        catch (error) { addErrorLog("Invalid WebCast backend event", error); requestCapabilities(); }
+      }
+      if (eventData && unified.observeEvent(eventName, eventData)) {
+        if (unified.capabilities) requestUnifiedSnapshot(); else requestCapabilities();
+      }
+      renderUnified();
+    } catch (error) { unified.stale = true; addErrorLog("Invalid Unified event", error); renderUnified(); }
     return;
   }
 
@@ -747,15 +780,17 @@ function handleIncoming(data: unknown): void {
     if (ok === false) {
       counts.failures += 1;
     }
+    const respondingTo = typeof envelope.d?.id === "number" ? pendingRequests.get(envelope.d.id) : undefined;
     addLog({
       direction: "in",
       kind: ok === false ? "error" : "response",
-      title: responseTitle(envelope.d),
+      title: respondingTo?.method ?? responseTitle(envelope.d),
       subtitle: responseSubtitle(envelope.d),
       payload: envelope,
       ok
     });
     renderMetrics();
+    handleControlResponse(envelope.d);
     return;
   }
 
@@ -795,12 +830,14 @@ function sendEditedRequest(): void {
     }
     params = parsed;
   } catch (error) {
+    editorFeedback(error instanceof Error ? error.message : "Invalid JSON", true);
     addErrorLog("Cannot send request", error);
     return;
   }
 
   const method = methodInput.value.trim();
   if (!method) {
+    editorFeedback("Method is required.", true);
     addLog({
       direction: "system",
       kind: "error",
@@ -811,11 +848,17 @@ function sendEditedRequest(): void {
     return;
   }
 
-  sendRequest(method, params);
+  const id = sendRequest(method, params);
+  if (id !== undefined) {
+    lastManualRequestId = id;
+    manualCodeProtocol=method==="cast.getPinCodeConfig"&&(params.includeSecret===true||params.includeSensitive===true)?
+      params.protocol==="webcast"?"webcast":params.protocol===undefined||params.protocol==="airplay"?"airplay":undefined:undefined;
+    renderCodeQuery();refreshRequestPreview(); editorFeedback(`Request ${id} sent. Inspect the response; no automatic retry.`);
+  }
 }
 
-function sendRequest(method: string, params: JsonObject): void {
-  if (!sid) {
+function sendRequest(method: string, params: JsonObject): number | undefined {
+  if (!isIdentified()) {
     addLog({
       direction: "system",
       kind: "error",
@@ -828,6 +871,21 @@ function sendRequest(method: string, params: JsonObject): void {
   }
 
   const id = ++requestId;
+  if (pendingRequests.size >= 128) { addErrorLog("Request queue full", new Error("Wait for pending requests or reconnect")); return; }
+  try { unified.recordSent(method, params); }
+  catch (error) { addErrorLog("Invalid command identity; use Raw JSON for invalid-input probes", error); return; }
+  const timeout = setTimeout(() => {
+    operatorConsole.requestTimedOut(id);
+    castCodes.accept(id,false);
+    pendingRequests.delete(id);
+    if (snapshotRequestId === id) snapshotRequestId = undefined;
+    if (method === "cast.getWebCastBackendState") webcastBackend.stale = true;
+    addErrorLog("Request timed out", new Error(`${method}: outcome unknown; query the original command identity, do not replay automatically`));
+    unifiedMessage = "Request timed out. Outcome is unknown; no write was replayed."; renderUnified();
+    if (id === lastManualRequestId) editorFeedback(`${method}: response timed out; outcome unknown. Query the original operation, never replay automatically.`, true);
+  }, 20000);
+  pendingRequests.set(id, { method, params: structuredClone(params), timeout });
+  if(method==="cast.getPinCodeConfig")castCodes.track(id,params);
   const frame: AxtpEnvelope = {
     sid,
     op: 7,
@@ -845,21 +903,155 @@ function sendRequest(method: string, params: JsonObject): void {
     title: method,
     subtitle: `id ${id}`
   });
+  refreshRequestPreview();
+  renderUnified();
+  return id;
+}
+
+function resetUnifiedConnection(): void {
+  manualCodeProtocol=undefined;
+  castCodes.reset();
+  for (const request of pendingRequests.values()) clearTimeout(request.timeout);
+  pendingRequests.clear(); snapshotRequestId = undefined; syncAttempts = 0;
+  webcastBackend.beginConnection(); backendAttempts = 0;
+  unified.beginConnection(); unifiedMessage = "Connect to read Unified capabilities."; renderUnified();
+}
+
+function requestCapabilities(): void {
+  if (!isIdentified() || [...pendingRequests.values()].some((item) => item.method === "cast.getControlCapabilities")) return;
+  if (snapshotRequestId !== undefined) {
+    const obsolete = pendingRequests.get(snapshotRequestId);
+    if (obsolete) clearTimeout(obsolete.timeout);
+    pendingRequests.delete(snapshotRequestId); snapshotRequestId = undefined;
+  }
+  // Invalidate in-flight backend reads before a resync; late responses are ignored.
+  for (const [id, request] of pendingRequests) if (request.method === "cast.getWebCastBackendState") {
+    clearTimeout(request.timeout); pendingRequests.delete(id);
+  }
+  unified.stale = true; unifiedMessage = "Reading receiver capabilities…";
+  sendRequest("cast.getControlCapabilities", {});
+}
+
+function requestBackendSnapshot(): void {
+  if (!webcastBackend.supported || !isIdentified() || [...pendingRequests.values()].some((item) => item.method === "cast.getWebCastBackendState")) return;
+  if (++backendAttempts > 3) { webcastBackend.stale = true; return; }
+  sendRequest("cast.getWebCastBackendState", { controlVersion: 1 });
+}
+
+function requestUnifiedSnapshot(): void {
+  if (!unified.capabilities || !isIdentified() || snapshotRequestId !== undefined) return;
+  if (++syncAttempts > 3) { unifiedMessage = "Snapshot raced newer events. Use Refresh to retry."; renderUnified(); return; }
+  unifiedMessage = "Reading an atomic P0/P1 snapshot…";
+  snapshotRequestId = sendRequest("cast.getStatus", structuredClone(unifiedStatusParams));
+}
+
+function handleControlResponse(data: JsonObject | undefined): void {
+  if (typeof data?.id !== "number") return;
+  const request = pendingRequests.get(data.id);
+  if (!request) return;
+  pendingRequests.delete(data.id); clearTimeout(request.timeout);
+  if (snapshotRequestId === data.id) snapshotRequestId = undefined;
+  const result = objectField(data, "result"), responseStatus = objectField(data, "status");
+  castCodes.accept(data.id,responseStatus?.ok===true,result);
+  if (data.id === lastManualRequestId) editorFeedback(`${request.method} · response ${data.id}: ${responseStatus?.ok === true ? "OK" : `error ${String(responseStatus?.code ?? "unknown")}`}. ${manualCodeProtocol?"Current code is displayed below. Traffic shows a redacted diagnostic copy.":result?.state === "queued" ? "Accepted; query the original operation for completion." : "Inspect the response in Traffic."}`, responseStatus?.ok !== true);
+  operatorConsole.acceptLegacyResponse(data.id,responseStatus?.ok===true,result,Number(responseStatus?.code));
+  if (responseStatus?.ok !== true || !result) {
+    if (request.method.startsWith("cast.set") || request.method === "cast.stopPresentation")
+      operatorConsole.showError(`${request.method} returned an error (status ${String(responseStatus?.code ?? "unknown")}). ${["cast.setPresentationSettings","cast.setPresentationFocus","cast.setSessionAudioEnabled","cast.stopPresentation"].includes(request.method)?"Query the original operation if previously accepted.":"Refresh observed state before another action."} No automatic retry.`);
+    if (request.method === "cast.getControlCapabilities") {
+      webcastBackend.beginConnection();
+      unified.beginConnection(); unifiedMessage = "Unified capability probe rejected. Legacy templates and Raw JSON remain available.";
+    } else if (request.method === "cast.getControlOperation") {
+      unifiedMessage = "Operation query failed / outcome unknown. No automatic replay.";
+    }
+    if (request.method === "cast.getWebCastBackendState") webcastBackend.stale = true;
+    renderUnified(); return;
+  }
+  try {
+    if (request.method === "cast.getControlCapabilities") {
+      unified.acceptCapabilities(result); webcastBackend.acceptCapabilities(result);
+      requestUnifiedSnapshot(); requestBackendSnapshot();
+    } else if (request.method === "cast.getWebCastBackendState") {
+      if (webcastBackend.acceptSnapshot(result)) backendAttempts = 0; else requestBackendSnapshot();
+    } else if (request.method === "cast.getStatus" && request.params.controlVersion === 1 &&
+      Array.isArray(request.params.include) && request.params.include.includes("unifiedControl") && request.params.include.includes("presentationSettings")) {
+      if (objectField(result, "webcastBackend") && webcastBackend.supported) {
+        if (!webcastBackend.acceptSnapshot(objectField(result, "webcastBackend")!)) requestBackendSnapshot();
+      }
+      if (unified.acceptSnapshot(result)) { syncAttempts = 0; unifiedMessage = "Atomic state is current. Prepare writes, then send explicitly."; }
+      else requestUnifiedSnapshot();
+    } else if (["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.setPresentationFocus", "cast.getControlOperation"].includes(request.method)) {
+      unified.acceptOperation(result);
+      // P1 progress is queried, not inferred from P0 operation events.
+      unified.stale = true; requestUnifiedSnapshot();
+    } else if (["cast.setMuted","cast.setAudio","cast.setAirPlayName","cast.stopSession","cast.setWindowState"].includes(request.method)) {
+      unified.stale=true;requestUnifiedSnapshot();
+    }
+  } catch (error) {
+    unified.stale = true; unifiedMessage = "Unified response could not be synchronized. Refresh before preparing writes.";
+    addErrorLog("Invalid Unified response", error);
+  }
+  renderUnified();
+}
+
+function renderUnified(): void {
+  renderCodeQuery();
+  operatorConsole.update({ unified, backend: webcastBackend, codes:castCodes, refreshCodes:()=>{castCodes.query(sendRequest);renderUnified();}, connected: isIdentified(), syncMessage:unifiedMessage, endpoint:endpointInput.value, send: sendRequest,
+    refresh: () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); }, error: (message, error) => { operatorConsole.showError(message); addErrorLog(message, error); } });
+  const selected = targetSelect.value;
+  const targets = unified.targets();
+  targetSelect.innerHTML = `<option value="">Select an occupied target</option>` + targets.map((choice) =>
+    `<option value="${escapeHtml(choice.key)}">${escapeHtml(choice.label)}</option>`).join("");
+  // A retired slot must never silently select its replacement occupant.
+  if (targets.some((choice) => choice.key === selected)) targetSelect.value = selected;
+  targetSelect.disabled = !isIdentified() || unified.stale || targets.length === 0;
+  prepareSettingButton.disabled = !isIdentified() || unified.stale || !unified.snapshot;
+  refreshUnifiedButton.disabled = !isIdentified();
+  queryOperationButton.disabled = !isIdentified() || !unified.lastCommand;
+  const backend = objectField(webcastBackend.snapshot, "state");
+  const cloud = objectField(backend, "cloud"), local = objectField(backend, "local");
+  requireElement<HTMLElement>("webcastBackendStatus").textContent = !isIdentified() ? "WebCast backend: disconnected / unknown." :
+    !webcastBackend.supported ? "WebCast backend: not advertised by this receiver." :
+    webcastBackend.stale ? "WebCast backend: stale / resynchronization required. Use Refresh if needed." :
+    `WebCast new joins: ${String(backend?.selectedBackend)} (${String(backend?.state)}). Cloud: ${String(cloud?.state)}; local: ${String(local?.serviceState)}. Connectivity does not prove media quality.`;
+  unifiedStatus.textContent = unifiedMessage;
+  unifiedStateView.textContent = prettyJson({ fresh: !unified.stale, capabilities: unified.capabilities ?? null,
+    snapshot: unified.snapshot ?? null, lastCommand: unified.lastCommand ?? null,
+    lastOperation: unified.lastOperation ?? null, webcastBackend: { supported: webcastBackend.supported, fresh: !webcastBackend.stale, snapshot: webcastBackend.snapshot ?? null } });
+  requireElement<HTMLElement>("pendingSummary").textContent = `${pendingRequests.size} pending`;
+  if (currentInspector === "state") copySelectedButton.disabled = !unified.capabilities && !unified.snapshot;
+}
+
+function renderCodeQuery():void {
+  const panel=requireElement<HTMLElement>("credentialQueryResult");panel.hidden=!manualCodeProtocol||!isIdentified();
+  const output=requireElement<HTMLElement>("credentialQueryJson");
+  if(panel.hidden){output.textContent="";return;}
+  requireElement<HTMLElement>("credentialQueryTitle").textContent=`${manualCodeProtocol==="webcast"?"WebCast":"AirPlay"} · current credential query`;
+  const value=castCodes.current(manualCodeProtocol!);
+  output.textContent=value?prettyJson(value):castCodes.display(manualCodeProtocol!);
 }
 
 function sendRawFrame(): void {
+  const wireText = rawInput.value;
   let payload: unknown;
   try {
-    payload = parseJson(rawInput.value);
+    payload = parseJson(wireText);
   } catch (error) {
+    editorFeedback(error instanceof Error ? error.message : "Invalid JSON", true);
     addErrorLog("Cannot send raw frame", error);
     return;
   }
 
-  sendFrame(payload, {
+  if (!socket || socket.readyState !== WebSocket.OPEN) { editorFeedback("Connect before sending a raw frame.", true); return; }
+  socket.send(wireText);
+  addLog({
+    direction: "out",
     kind: "raw",
-    title: "Raw frame"
+    title: "Raw frame",
+    wireText,
+    payload
   });
+  editorFeedback("Raw frame sent exactly as entered. No automatic retry.");
 }
 
 function sendFrame(payload: unknown, meta: Pick<LogEntry, "kind" | "title" | "subtitle">): void {
@@ -885,7 +1077,9 @@ function sendFrame(payload: unknown, meta: Pick<LogEntry, "kind" | "title" | "su
 
 function renderTemplates(): void {
   const grouped = new Map<string, RequestTemplate[]>();
+  const search = requireElement<HTMLInputElement>("templateSearch").value.trim().toLowerCase();
   requestTemplates.forEach((template) => {
+    if (search && !`${template.method} ${template.title} ${template.group} ${template.description}`.toLowerCase().includes(search)) return;
     const items = grouped.get(template.group) ?? [];
     items.push(template);
     grouped.set(template.group, items);
@@ -902,7 +1096,7 @@ function renderTemplates(): void {
         </section>
       `;
     })
-    .join("");
+    .join("") || '<div class="empty-state compact">No matching template. You can still enter any method manually.</div>';
 
   templateGroups.querySelectorAll<HTMLButtonElement>("[data-template]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -910,10 +1104,9 @@ function renderTemplates(): void {
       if (!template) {
         return;
       }
-      setEditor(template);
-      if (isIdentified() && shouldAutoSendTemplate(template)) {
-        sendRequest(template.method, template.params);
-      }
+      try {
+        setEditor(template);
+      } catch (error) { editorFeedback(error instanceof Error ? error.message : "Cannot prepare request", true); addErrorLog("Cannot prepare request", error); }
     });
   });
 }
@@ -933,25 +1126,36 @@ function templateButtonMarkup(template: RequestTemplate, index: number): string 
 }
 
 function setEditor(template: RequestTemplate): void {
+  const params = unified.prepare(template.method, template.params, targetSelect.value);
   methodInput.value = template.method;
-  paramsInput.value = prettyJson(template.params);
+  paramsInput.value = prettyJson(params);
+  activeTemplateMethod = template.method;
+  requireElement<HTMLElement>("editorHint").textContent = [template.description, template.caution].filter(Boolean).join(" ");
+  showEditor("request");
   refreshRequestPreview();
 }
 
-function shouldAutoSendTemplate(template: RequestTemplate): boolean {
-  const methodName = template.method.split(".").at(-1) ?? template.method;
-  return !methodName.startsWith("set");
+function editorFeedback(message: string, error = false): void {
+  const feedback = requireElement<HTMLElement>("editorFeedback");
+  feedback.textContent = message; feedback.dataset.error = String(error);
+}
+
+function formatEditor(editor: HTMLTextAreaElement): void {
+  try { editor.value = prettyJson(parseJson(editor.value)); refreshRequestPreview(); }
+  catch (error) { editorFeedback(`Invalid JSON: ${error instanceof Error ? error.message : "Cannot format"}`, true); }
 }
 
 function refreshRequestPreview(): void {
   let params: unknown = {};
+  let requestError = "";
   try {
     params = parseJson(paramsInput.value);
-  } catch {
-    params = { invalidJson: true };
+    if (!isJsonObject(params)) requestError = "Params must be a JSON object.";
+    else if (!methodInput.value.trim()) requestError = "Enter a method name.";
+  } catch (error) {
+    requestError = `Invalid JSON: ${error instanceof Error ? error.message : "Cannot parse Params"}`;
   }
-
-  rawInput.value = prettyJson({
+  requireElement<HTMLElement>("requestPreview").textContent = requestError || prettyJson({
     sid,
     op: 7,
     d: {
@@ -960,11 +1164,17 @@ function refreshRequestPreview(): void {
       params
     }
   });
+  sendEditedButton.disabled = !isIdentified() || !!requestError;
+  requireElement<HTMLButtonElement>("loadRawButton").disabled = !!requestError;
+  let rawError = "";
+  try { parseJson(rawInput.value); } catch (error) { rawError = `Invalid JSON: ${error instanceof Error ? error.message : "Cannot parse frame"}`; }
+  sendRawButton.disabled = !socket || socket.readyState !== WebSocket.OPEN || !!rawError;
+  const error = currentEditor === "raw" ? rawError : requestError;
+  editorFeedback(error || (isIdentified() ? "Ready. Send is explicit; drafts are kept when switching workspaces." : "Connect to send. You can prepare and edit requests offline."), !!error);
 }
 
 function refreshIdentifyPreview(): void {
-  if (status === "disconnected" || status === "connecting" || !sid) {
-    rawInput.value = prettyJson({
+    requireElement<HTMLElement>("identifyPreview").textContent = prettyJson({
       sid: "",
       op: 2,
       d: {
@@ -972,7 +1182,6 @@ function refreshIdentifyPreview(): void {
         eventMasks: eventMasksInput.value.trim() || DEFAULT_EVENT_MASKS
       }
     });
-  }
 }
 
 function addErrorLog(title: string, error: unknown): void {
@@ -989,19 +1198,27 @@ function addErrorLog(title: string, error: unknown): void {
 }
 
 function addLog(entry: Omit<LogEntry, "id" | "at">): void {
+  const safe=redactCredentials(entry.payload);
+  const changed=JSON.stringify(safe)!==JSON.stringify(entry.payload);
+  entry={...entry,payload:safe,...(changed&&entry.wireText?{wireText:JSON.stringify(safe)}:{})};
   const fullEntry: LogEntry = {
     id: ++logId,
     at: new Date(),
     ...entry
   };
   logs = [fullEntry, ...logs].slice(0, MAX_LOGS);
-  selectedLogId = fullEntry.id;
+  const follow = requireElement<HTMLInputElement>("followLatestInput").checked;
+  if (follow) selectedLogId = fullEntry.id;
+  else if (selectedLogId !== null && !logs.some(item => item.id === selectedLogId)) selectedLogId = null;
   renderLogs();
-  renderSelected();
+  if (follow || selectedLogId === null) renderSelected();
 }
 
 function renderLogs(): void {
   const visibleLogs = filteredLogs();
+  const position = logList.scrollTop;
+  requireElement<HTMLElement>("trafficCount").textContent = String(logs.length);
+  requireElement<HTMLElement>("trafficSummary").textContent = `${visibleLogs.length} of ${logs.length} messages · limit ${MAX_LOGS}`;
   if (visibleLogs.length === 0) {
     logList.innerHTML = `
       <div class="empty-state compact">
@@ -1016,10 +1233,13 @@ function renderLogs(): void {
   logList.querySelectorAll<HTMLButtonElement>("[data-log-id]").forEach((button) => {
     button.addEventListener("click", () => {
       selectedLogId = Number(button.dataset.logId);
+      requireElement<HTMLInputElement>("followLatestInput").checked = false;
+      showInspector("payload");
       renderLogs();
       renderSelected();
     });
   });
+  logList.scrollTop = requireElement<HTMLInputElement>("followLatestInput").checked ? 0 : position;
 }
 
 function logEntryMarkup(entry: LogEntry): string {
@@ -1049,7 +1269,7 @@ function renderSelected(): void {
         <span>Select a log row to inspect JSON.</span>
       </div>
     `;
-    copySelectedButton.disabled = true;
+    copySelectedButton.disabled = currentInspector !== "state" || !unified.capabilities && !unified.snapshot;
     return;
   }
 
@@ -1060,7 +1280,7 @@ function renderSelected(): void {
       <strong>${escapeHtml(entry.title)}</strong>
       <time>${entry.at.toLocaleString()}</time>
     </div>
-    <pre>${escapeHtml(prettyJson(entry.payload ?? null))}</pre>
+    <pre>${escapeHtml(entry.wireText ?? prettyJson(entry.payload ?? null))}</pre>
   `;
 }
 
@@ -1075,6 +1295,7 @@ function setStatus(nextStatus: ConnectionStatus, detail: string): void {
   statusDot.dataset.status = nextStatus;
   statusText.textContent = statusLabel(nextStatus);
   statusDetail.textContent = detail;
+  statusDetail.title = detail;
 }
 
 function updateControls(): void {
@@ -1089,6 +1310,8 @@ function updateControls(): void {
   seedInput.disabled = open || connecting;
   sendRawButton.disabled = !open;
   sendEditedButton.disabled = !identified;
+  refreshRequestPreview();
+  renderUnified();
 }
 
 function isIdentified(): boolean {
@@ -1111,18 +1334,19 @@ function clearLogs(): void {
 async function copyVisibleLogs(): Promise<void> {
   const text = filteredLogs()
     .map((entry) => {
-      return `[${entry.at.toISOString()}] ${entry.direction.toUpperCase()} ${entry.kind} ${entry.title}\n${prettyJson(entry.payload ?? null)}`;
+      return `[${entry.at.toISOString()}] ${entry.direction.toUpperCase()} ${entry.kind} ${entry.title}\n${entry.wireText ?? prettyJson(entry.payload ?? null)}`;
     })
     .join("\n\n");
   await copyText(text);
 }
 
 async function copySelectedPayload(): Promise<void> {
+  if (currentInspector === "state") { await copyText(unifiedStateView.textContent ?? ""); return; }
   const entry = logs.find((item) => item.id === selectedLogId);
   if (!entry) {
     return;
   }
-  await copyText(prettyJson(entry.payload ?? null));
+  await copyText(entry.wireText ?? prettyJson(entry.payload ?? null));
 }
 
 async function copyText(text: string): Promise<void> {
@@ -1140,19 +1364,22 @@ async function copyText(text: string): Promise<void> {
 }
 
 function filteredLogs(): LogEntry[] {
+  const search = requireElement<HTMLInputElement>("logSearch").value.trim().toLowerCase();
+  const matching = logs.filter(entry => !search || `${entry.title} ${entry.subtitle ?? ""} ${entry.kind} ${entry.direction}`.toLowerCase().includes(search));
   if (activeFilter === "all") {
-    return logs;
+    return matching;
   }
 
   if (activeFilter === "error") {
-    return logs.filter((entry) => entry.kind === "error" || entry.ok === false);
+    return matching.filter((entry) => entry.kind === "error" || entry.ok === false);
   }
+  if (activeFilter === "response") return matching.filter(entry => entry.kind === "response" || entry.kind === "error" && isJsonObject(entry.payload) && entry.payload.op === 8);
 
   if (activeFilter === "raw") {
-    return logs.filter((entry) => entry.kind === "raw" || entry.kind === "hello" || entry.kind === "identify");
+    return matching.filter((entry) => entry.kind === "raw" || entry.kind === "hello" || entry.kind === "identify");
   }
 
-  return logs.filter((entry) => entry.kind === activeFilter);
+  return matching.filter((entry) => entry.kind === activeFilter);
 }
 
 function parseIncomingData(data: unknown): { ok: true; value: JsonValue } | { ok: false; raw: string } {

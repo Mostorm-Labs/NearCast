@@ -6,6 +6,55 @@ NearCast MSI 使用 WiX Firewall Extension 为安装目录中的 `nearcast.exe` 
 
 NearCast MSI 不创建 Bonjour 或 UDP 5353 防火墙规则。Bonjour service、`mDNSResponder.exe` 和对应的 mDNS 防火墙例外由随包提供的 `Bonjour64.msi` 负责，NearCast 只安装、检查并使用该依赖，避免两个安装器重复管理同一条第三方规则。
 
+## 每台机器的 Endpoint 身份（OOBE / 部署）
+
+MSI **不会**生成、删除或轮换 NearCast 的机器身份。这样从 golden image
+克隆出的计算机不会意外共享同一个 Endpoint。安装后的普通最终机器必须在
+OOBE 或部署流程中，以管理员身份显式运行一次 script-tools 包中的：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\Provision-NearCastInstallationIdentity.ps1 `
+  -Action Provision
+```
+
+该命令在 `%ProgramData%\Mostorm Labs\NearCast\identity\installation-identity.json`
+创建 UUID，并派生 `app:com.mostormlabs.nearcast:<UUID>`。它可安全地被并发
+部署调用：只有一个 create-new/原子发布者获胜，其它调用会读取获胜者。
+正常启动绝不会补建缺失文件。缺失身份时 NearCast 会继续使用 legacy endpoint
+行为，因此现有机器只安装/启动即可继续工作；只有完成 Provision 后才启用稳定的
+多设备安装实例 endpoint。损坏、截断、不一致或安全属性不合规的现有身份文件仍会
+fail-closed，避免静默使用不可信身份。MSI 升级同样保留该文件。
+
+只有专用 `identity` 子目录会被设置为受保护的产品 ACL：`SYSTEM` 和
+`Administrators` 可维护它，而普通已认证桌面用户仅有读取/执行权限，因此正常
+启动可以读取身份但不能创建、修改或删除它。现有 `%ProgramData%\Mostorm Labs`
+及 `%ProgramData%\Mostorm Labs\NearCast` 中的其它产品数据不会被重新设置 ACL。
+
+开发者可在一次性、已提权的 Windows 测试机上运行真实 ACL 集成检查（测试仅在
+`%ProgramData%` 下创建随机临时子目录，不会触碰 NearCast 的生产身份）：
+
+```powershell
+$env:NEARCAST_IDENTITY_INTEGRATION = '1'
+ctest --test-dir build -C Release -R '^InstallationIdentityTest$' --output-on-failure
+```
+
+未设置该环境变量或未提权时，该测试会输出明确的 `SKIP` 消息；常规 CTest 不会
+写入 `%ProgramData%`。
+
+构建 golden image 时，安装 NearCast 后不要运行 `Provision`。在封装前，如需
+清理之前的测试身份，必须显式确认破坏性操作：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\Provision-NearCastInstallationIdentity.ps1 `
+  -Action SealGoldenImage -Confirm
+```
+
+这会移除身份 JSON 并留下 unprovisioned marker。`Reprovision` 也会轮换
+Endpoint，且同样要求 `-Confirm`；它仅适用于有意恢复机器身份的管理员维护，
+不是损坏身份的自动恢复路径。
+
 这份脚本只放在源码仓库中，当前不随 NearCast 发布主包一起分发。
 
 ## CI 调用

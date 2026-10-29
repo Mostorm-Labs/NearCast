@@ -1,0 +1,15 @@
+{
+  "schema_version":"0.1","task_id":"NC-APU-00-C2P2H","stage":"P31","status":"READY_FOR_P32_LOCAL_ENGINEERING",
+  "execution_authority_mode":"repo_materialized","repository":{"provider":"github","full_name":"Mostorm-Labs/NearCast"},
+  "execution_ref":"codex/hid-audio-sink-stall-recovery",
+  "task_anchor":{"revision":"6027834db19f4962e3690b2d336c4d65ef0503c6","relation":"ancestor"},"resume_cursor":null,
+  "supplements":"NC-APU-00-C2P2",
+  "local_refs":{
+    "authority_lock_ref":{"path":"authority.lock.json","sha256":"013e4ecad41dd0408ba74adb99177eaf48aa1c6c384cbd9b8c8d8896b75ccdac"},
+    "verification_lock_ref":{"path":"verification.lock.json","sha256":"56421cd383dd0dbd135f99d64b986ee70ede4fe43bbfb492a207aad64a69f863"},
+    "execution_contract_ref":{"path":"execution-contract.json","sha256":"e292e3f76f8c2203cd38eef86dc70711985b9e5dcd9a14d45bab8b24d843d1cd"},
+    "implementation_context_ref":{"path":"implementation-context.md","sha256":"e76aa15cd8e69ae3b886d1120477fc1ca4616a4f4fcbd2ce8dbad375480fc5eb"},
+    "evidence_contract_ref":{"path":"evidence-contract.json","sha256":"b7782f5aecf2295ca4639e33497803ce9e0e2588281bfa672c1efa2072b17296"}
+  },
+  "continue_until_terminal_state":true,"return_surface":"LOCAL_ENGINEERING_RESULT_NOT_GATE_REVIEW"
+}

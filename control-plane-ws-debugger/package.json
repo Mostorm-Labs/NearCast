@@ -5,14 +5,20 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "test": "npm run test:templates && npm run test:ui-layout",
+    "test": "node scripts/check-request-templates.mjs && node scripts/check-ui-layout.mjs && node scripts/check-unified-control.mjs && node scripts/check-control-console.mjs && node scripts/check-cast-codes.mjs",
+    "test:console": "node scripts/check-control-console.mjs",
     "test:templates": "node scripts/check-request-templates.mjs",
     "test:ui-layout": "node scripts/check-ui-layout.mjs",
+    "test:unified": "node scripts/check-unified-control.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "test:browser": "node scripts/check-control-console-browser.mjs",
+    "test:native": "node scripts/check-control-console-native.mjs",
+    "test:workspaces": "node scripts/check-debugger-workspaces.mjs",
+    "test:desktop": "pwsh -NoProfile -File scripts/check-native-window.ps1"
   },
   "dependencies": {
     "@tauri-apps/api": "2.11.1",
@@ -20,7 +26,8 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.11.4",
+    "playwright": "1.62.1",
     "typescript": "6.0.3",
-    "vite": "8.1.0"
+    "vite": "8.3.5"
   }
 }

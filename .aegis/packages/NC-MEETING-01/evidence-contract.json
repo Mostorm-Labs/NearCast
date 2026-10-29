@@ -1,0 +1,12 @@
+{
+  "profile": "LOCAL_ENGINEERING_NOT_GATE",
+  "blocking": [
+    "M1-M5 logs/source identity/dev contract fingerprint"
+  ],
+  "corroborative": [
+    "Hardware visual/audio and touch observation"
+  ],
+  "excluded": [
+    "Secrets, desktop captures, release claims"
+  ]
+}

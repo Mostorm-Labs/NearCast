@@ -47,6 +47,9 @@ struct TestOptions {
     std::size_t queueLimit = 8192;
     std::uint64_t maxSegmentBytes = 10ull * 1024ull * 1024ull;
     std::size_t retainedSegments = 5;
+    std::uint64_t retentionDays = 7;
+    std::size_t retentionFiles = 100;
+    std::uint64_t retentionBytes = 100ull * 1024ull * 1024ull;
 };
 
 void ConfigureForTesting(const TestOptions& options);

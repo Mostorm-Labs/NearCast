@@ -1,0 +1,11 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C1",
+  "trusted_basis": {"parent_revision": "7f03a97fc3089f7d38070bfead7e63784644a2b6", "uxplay_revision": "ae5683dba432c53861e70f87994a1f5befe5043c"},
+  "obligations": [
+    {"id": "C1", "requirement": "Two accepted transport scopes can own distinct callback userdata.", "oracle": "UxPlayCallbackScopeTest uses the real RAOP HTTP daemon and two loopback connections; callback identities must differ in opt-in mode.", "acceptance": "Observed callback identities are distinct and non-service identities; old shared-cls path must fail this assertion.", "evidence_required": ["red test log", "green test log"]},
+    {"id": "C2", "requirement": "Closing A flushes/releases A only; B can still process a request; rejection cannot revoke a live peer.", "oracle": "Real connection close and RTSP feedback dispatch, factory rejection and invalid-table cases, event ordering and release counts.", "acceptance": "No B close/flush on A close; B receives feedback; each successful factory result released once after its flush; rejected factory result has no published scope.", "evidence_required": ["test log", "factory lifecycle events"]},
+    {"id": "C3", "requirement": "Legacy default and existing Windows product remain compatible.", "oracle": "Legacy-mode case in new test, full Release CTest, boundary check, diff check, independent recursive candidate build/test.", "acceptance": "All commands succeed without changing old tests' thresholds or the running app.", "evidence_required": ["build/CTest logs", "recursive identity and tests", "boundary and diff logs"]}
+  ],
+  "proof_limits": ["No real sender authentication or concurrent decoded media proof", "Child RTP/NTP routing is also inspected structurally; this slice does not qualify an authenticated media stream", "No audibility, hardware capacity or Gate verdict"]
+}

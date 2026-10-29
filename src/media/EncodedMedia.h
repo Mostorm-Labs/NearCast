@@ -19,6 +19,8 @@ enum class EncodedMediaKind {
     Audio,
 };
 
+enum class MediaTimingBasis { HidSourceCursor, RecoveredLocalNtp, RecoveredSessionTime };
+
 enum class EncodedVideoCodec {
     Unknown,
     H264,
@@ -70,6 +72,13 @@ struct EncodedMediaChunk {
     // A zero device timestamp is valid at the beginning of a source clock;
     // this bit disambiguates it from old DTOs which had no timestamp field.
     bool sourceTimestampValid = false;
+    // Protocol-restored clock, never a HID cursor or a pre-mapped Gst PTS.
+    std::uint64_t recoveredTimestampNs = 0;
+    bool recoveredTimestampValid = false;
+    // Duration already spent in the protocol helper and its handoff queue.
+    // Only RecoveredSessionTime consumes this; it is not a cross-clock stamp.
+    std::uint64_t recoveredPlayoutAgeNs = 0;
+    bool recoveredPlayoutAgeValid = false;
 };
 
 struct EncodedMediaDescriptor {
@@ -92,6 +101,9 @@ struct EncodedMediaDescriptor {
     // stream. Zero means that the peer did not publish a value.
     std::uint32_t frameRate = 0;
     std::uint32_t reorderDepth = 0;
+    MediaTimingBasis timingBasis = MediaTimingBasis::HidSourceCursor;
+    EncodedMediaBytes codecData;
+    std::uint32_t samplesPerFrame = 0;
 };
 
 // Immutable codec contract produced from the lifecycle descriptor.  Payload

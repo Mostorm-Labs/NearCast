@@ -98,6 +98,8 @@ function Write-DirectoryXml {
             $xml.Add(("{0}  <File Id=""{1}"" Source=""{2}"" KeyPath=""yes"">" -f $pad, $fileId, (Escape-Xml $file.FullName)))
             $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastAirPlayFirewallDomain"" Name=""NearCast AirPlay Receiver (Domain)"" Description=""Allow inbound AirPlay TCP connections to NearCast on domain networks."" Protocol=""tcp"" Profile=""domain"" Scope=""any"" />" -f $pad))
             $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastAirPlayFirewallPrivate"" Name=""NearCast AirPlay Receiver (Private)"" Description=""Allow inbound AirPlay TCP connections to NearCast on private networks."" Protocol=""tcp"" Profile=""private"" Scope=""any"" />" -f $pad))
+            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastWebRtcFirewallDomain"" Name=""NearCast WebRTC Media (Domain)"" Description=""Allow NearCast WebRTC ICE media on domain networks."" Protocol=""udp"" Profile=""domain"" Scope=""any"" />" -f $pad))
+            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastWebRtcFirewallPrivate"" Name=""NearCast WebRTC Media (Private)"" Description=""Allow NearCast WebRTC ICE media on private networks."" Protocol=""udp"" Profile=""private"" Scope=""any"" />" -f $pad))
             $xml.Add(("{0}  </File>" -f $pad))
         } else {
             $xml.Add(("{0}  <File Id=""{1}"" Source=""{2}"" KeyPath=""yes"" />" -f $pad, $fileId, (Escape-Xml $file.FullName)))
@@ -171,6 +173,8 @@ foreach ($line in $directoryXml) {
 }
 $wxs.Add('        <Component Id="cmp_RemoveLegacyNearCastExe" Guid="*">')
 $wxs.Add('          <RemoveFile Id="RemoveLegacyNearCastExe" Name="nearcast.exe" On="install" />')
+$wxs.Add('          <RemoveFile Id="RemoveLegacyVersionMetadata" Name="VERSION.txt" On="install" />')
+$wxs.Add('          <RemoveFile Id="RemoveLegacyBuildProvenance" Name="build-provenance.json" On="install" />')
 $wxs.Add('          <RegistryValue Root="HKLM" Key="Software\NearCast" Name="LegacyExeCleanup" Type="integer" Value="1" KeyPath="yes" />')
 $wxs.Add('        </Component>')
 $wxs.Add('      </Directory>')

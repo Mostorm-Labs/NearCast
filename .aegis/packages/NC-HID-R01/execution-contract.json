@@ -1,0 +1,14 @@
+{
+ "task_id":"NC-HID-R01",
+ "implementation":{
+  "required_changes":["Opt-in mixed HID retirement parks only presentation and observes typed source lifecycle", "Fresh video source Closed/Open cycle opens a new fenced presentation generation without receiver hotplug", "Old frames/audio/stale requests do not re-admit", "Expose parked state and diagnostic action/retention causes; document lifecycle distinction"],
+  "allowed_scope":["src/sources/HidReceiverProvider.*","src/sources/UnifiedHidReceiverHost.*","src/presentation/PresentationControl.h","src/presentation/PresentationCutoverCoordinator.h","src/presentation/HidCapacityOneSessionCoordinator.*","src/media/gstreamer/presentation/HidConcurrentPresentationRuntime.cpp","tools/airplay_protocol_probe.cpp","tests/*","docs/architecture/PRESENTATION_CONTROLS.md",".aegis/packages/NC-HID-R01/*","artifacts/hid-source-readmission-20261019/*"],
+  "forbidden_changes":["Axent/cpp-runtime/UxPlay or SDK modifications", "Wire/retry/codec/clock/latency/layout/audio policy changes", "User branch/index commit or remote push", "Automatic hardware launch/restart"]
+ },
+ "tests":{"required":["R1 old-code RED then fixed GREEN", "R2 parked/stale/audio/repeated-cycle adversarial checks", "R3 affected targets and full Release CTest in working and clean-first independent recursive checkout; boundary and diff"]},
+ "hosted_verification":{"required":[],"optional":[]},
+ "evidence":{"blocking":["Private content-addressed package/result refs preserving user branch/index", "RED/GREEN and full local/recursive logs", "Dependency identities and raw hardware failure snapshot"],"corroborative":["User physical NT10 unplug/replug acceptance after implementation"]},
+ "terminal_success":{"all_of":["Required code/regressions and local engineering evidence complete; physical acceptance explicitly pending"]},
+ "terminal_blockers":{"explicit_classes":["AUTHORITY_CONFLICT","MISSING_REQUIRED_INPUT","ENVIRONMENT_BLOCKER","FROZEN_VERIFICATION_FAILURE","NEW_HIGH_IMPACT_FAILURE_MODE"]},
+ "return_policy":{"continue_until_terminal_state":true,"return_surface":"LOCAL_ENGINEERING_NOT_GATE"}
+}

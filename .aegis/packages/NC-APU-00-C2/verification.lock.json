@@ -1,0 +1,11 @@
+{
+  "schema_version":"0.1", "task_id":"NC-APU-00-C2",
+  "trusted_basis":{"parent":"e9f30dc08dad92ed661224eba0832820636cf9d7","uxplay":"bfe4fd761f8282114dbacdd32bf6718a5a7e934f"},
+  "obligations":[
+    {"id":"S1","oracle":"Real loopback RTSP clients using independent Ed25519/X25519 pair-verify and interleaved Digest challenges","acceptance":"Both CSeq transports coexist; B challenge/failure cannot invalidate A; unverified or replayed authorization cannot admit media; Legacy still rejects its second RAOP client"},
+    {"id":"S2","oracle":"Real SETUP/FairPlay/UDP audio and TCP mirror parser inputs with distinct decrypted payloads and recovered timestamp assertions","acceptance":"Independent callbacks and formats, A flush/teardown does not affect B, end after worker drain, repeat SETUP cannot overwrite live children; rejected setup reserves no resources"},
+    {"id":"S3","oracle":"Headless service/probe and real service integration tests","acceptance":"Opaque session/generation after authenticated admission, borrowed media and closed-generation rejection, bounded candidate budget and probe presets 1/4/9/16, rollback/restart without Bonjour in automation"},
+    {"id":"S4","oracle":"Full Windows Release build/CTest, boundary and diff checks, independent recursive exact candidate validation, live-process identity","acceptance":"Commands succeed against identified trees; no live receiver change; physical Apple-device interoperability explicitly pending"}
+  ],
+  "hardware_pending":["One discovery name with iPhone+iPad pair/stream/flush/exit isolation","Actual codec/clock/size values and continuity","Unified presentation and shared HID admission are subsequent slices"]
+}

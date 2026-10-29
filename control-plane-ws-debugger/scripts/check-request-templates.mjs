@@ -54,6 +54,17 @@ const resetVideoStreamTemplate = requestTemplates.find(
 assert.ok(resetVideoStreamTemplate, "reset encoder FPS request template should exist");
 assert.deepEqual(resetVideoStreamTemplate.params, { resetFields: ["frameRate"] });
 
+for (const method of ["cast.getControlCapabilities", "cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.getControlOperation", "cast.setPresentationSettings", "cast.setPresentationFocus"]) {
+  assert.ok(requestTemplates.some((item) => item.method === method), `Missing Unified method: ${method}`);
+}
+const settings = requestTemplates.filter((item) => item.method === "cast.setPresentationSettings");
+assert.equal(settings.length, 13);
+assert.deepEqual(settings.flatMap((item) => Object.keys(item.params.patch)).sort(),
+  ["contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","layoutMode","presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"].sort());
+for (const item of settings) { assert.equal(Object.keys(item.params.patch).length, 1); assert.equal(item.params.persist, false); }
+assert.doesNotMatch(source, /shouldAutoSendTemplate/, "Selecting any template only prepares the editor");
+assert.match(source, /sendEditedButton\.addEventListener\("click"/, "Manual request sending remains explicit");
+
 function findMatchingBracket(text, start) {
   assert.equal(text[start], "[", "requestTemplates should be initialized with an array literal");
 

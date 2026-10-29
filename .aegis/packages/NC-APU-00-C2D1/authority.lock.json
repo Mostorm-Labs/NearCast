@@ -1,0 +1,13 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C2D1",
+  "state": "CURRENT",
+  "repository": {"provider": "github", "full_name": "Mostorm-Labs/NearCast"},
+  "sources": [{"provider": "user-conversation", "id": "2026-10-16-sanitized-handshake-diagnostics", "revision": "explicit-request-at-99935adf3825ef6cbb30d03961f288e07a5f62c8", "path": "implementation-context.md", "sha256": "fff18e54c880d4a6bbe3dbddbb7fa75a1964874856d4f9391aafb800ce11ed3a", "trusted_sections": ["User authorization", "Frozen scope and design preflight"]}],
+  "frozen_statements": [
+    "Observe connection/parsed request/response milestones without weakening pair-verify, Digest or session isolation.",
+    "Typed enum/boolean metadata only; never raw paths, headers, Authorization, addresses, payloads or keys in new diagnostics.",
+    "Default product/service diagnostics off; bounded headless probe explicitly enables them.",
+    "Preserve existing media, timing, random-code ownership/expiry and discovery behavior. No remote push or unrelated process changes."
+  ]
+}

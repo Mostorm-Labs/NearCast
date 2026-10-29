@@ -1,0 +1,839 @@
+#include "ui/PresentationControlsHost.h"
+#include "ui/PresentationControlsPage.h"
+#include "ui/AirPlayPasswordToast.h"
+#include <windows.h>
+#include <dwmapi.h>
+#include <windowsx.h>
+#include <objbase.h>
+#include <unknwn.h>
+#include <WebView2.h>
+#include <wrl.h>
+#include <nlohmann/json.hpp>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <algorithm>
+#include <cmath>
+#include <climits>
+#include <set>
+#include <cstdio>
+
+using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::Callback;
+namespace nearcast::ui {
+namespace {
+constexpr UINT updateMessage=WM_APP+101,stopMessage=WM_APP+102,ackMessage=WM_APP+103,shutdownMessage=WM_APP+104;
+constexpr UINT raiseMessage=WM_APP+106;
+constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
+std::wstring wide(const std::string& s){
+    const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);
+    std::wstring result(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),result.data(),n);return result;
+}
+nlohmann::json targetJson(const nearcast::presentation::PresentationControlTarget& t){
+    return {{"sessionId",t.session.id},{"sessionGeneration",std::to_string(t.session.generation)},
+        {"slotId",t.slotId},{"bindingGeneration",std::to_string(t.bindingGeneration)},{"lifecycleGeneration",std::to_string(t.lifecycleGeneration)}};
+}
+}
+struct PresentationControlsHost::Impl {
+    std::thread thread;
+    mutable std::mutex mutex;
+    std::condition_variable ready;
+    bool startupDone=false,startupOk=false,updatePending=false,show=true;
+    std::string error;
+    std::string startupStage="starting UI thread";
+    std::atomic<bool> closeRequested{false};
+    std::atomic<bool> interactionClosed{false};
+    std::atomic<HWND> window{nullptr},video{nullptr};
+    HWND overlay=nullptr,dragSurface=nullptr,sourceSurface=nullptr,toastSurface=nullptr;
+    std::optional<nearcast::presentation::MeetingView> lastView;
+    std::uint64_t viewToastUntil=0;
+    FocusAdmissionNotice admissionNotice;
+    HRGN sourceHitRegion=nullptr;
+    bool meetingMenuOpen=false,captionMeeting=false;
+    std::optional<nearcast::presentation::PresentationControlTarget> lastTapTarget;
+    std::optional<nearcast::presentation::MeetingSidebar> lastTapSide;
+    std::string lastSideSettingsRevision;
+    ControlRect lastTapArea{};
+    std::uint64_t lastTapTime=0,lastTapRevision=0,gestureRequest=0;
+    POINT lastTapPoint{},touchOrigin{};UINT32 sourcePointer=0;bool sourceMoved=false;
+    HRGN appliedHitRegion=nullptr;
+    ComPtr<ICoreWebView2Environment> environment;
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> webview;
+    HMODULE loader=nullptr;
+    PresentationControls model;
+    ControlsFrame frame;
+    std::deque<PresentationControlCommand> commands;
+    std::vector<std::pair<std::string,bool>> acknowledgements;
+    std::string lastFrame;
+    std::atomic<bool> fullscreen{false};
+    bool restoredMaximized=false,chromeHeld=false,authPending=false;
+    std::atomic<bool> chromeShown{false};
+    std::uint64_t chromeUntil=0,authDisplayUntil=0;
+    bool captionActive=false;
+    UINT32 captionPointer=0;
+    POINT captionOrigin{};
+    RECT captionBounds{};
+    bool captionPrepared=false;
+    std::set<std::string> activity;
+    std::set<std::string> mediaActivity;
+    std::set<std::string> suppressedAdmissions;
+    enum class OperatorVisibility { Hidden, Minimized, Raised };
+    OperatorVisibility operatorVisibility=OperatorVisibility::Hidden;
+    std::uint64_t operatorVisibilityRevision=0;
+    std::set<std::string> authActivity;
+    AirPlayPasswordToast passwordToast;
+    POINT lastPointer{LONG_MIN,LONG_MIN};
+    bool initialNavigationPending=true;
+    bool refreshing=false,refreshAgain=false;
+    RECT restored{};
+    DWORD restoredStyle=0;
+
+    void Clip(HRGN region){
+        if(appliedHitRegion && EqualRgn(appliedHitRegion,region)){DeleteObject(region);return;}
+        const HRGN copy=CreateRectRgn(0,0,0,0);CombineRgn(copy,region,nullptr,RGN_COPY);
+        if(SetWindowRgn(overlay,region,TRUE)){
+            if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=copy;
+        }else{DeleteObject(region);DeleteObject(copy);}
+    }
+
+    static std::set<std::string> ActivityKeys(const ControlsFrame& value){
+        std::set<std::string> result;
+        for(const auto& entry:value.regions)result.insert(nlohmann::json::array({entry.target.session.id,std::to_string(entry.target.session.generation)}).dump());
+        for(const auto& peer:value.waitingShares)result.insert("webcast-wait:"+peer);
+        return result;
+    }
+    static std::set<std::string> MediaKeys(const ControlsFrame& value){
+        std::set<std::string> result;
+        for(const auto& entry:value.regions)result.insert(nlohmann::json::array({entry.target.session.id,std::to_string(entry.target.session.generation)}).dump());
+        return result;
+    }
+    void RaiseAdmissionOnce(HWND hwnd){
+        // A temporary topmost transition raises the window without making it
+        // permanently topmost. Windows may still deny foreground activation.
+        const bool wasTopmost=(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
+        const BOOL raised=SetWindowPos(hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        const BOOL restored=wasTopmost||SetWindowPos(hwnd,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        const BOOL activated=SetForegroundWindow(hwnd);
+        const bool foreground=GetAncestor(GetForegroundWindow(),GA_ROOT)==hwnd;
+        std::fprintf(stderr,"[presentation] admission-raise raised=%d topmost-restored=%d activation-requested=%d foreground=%d\n",raised!=0,restored!=0,activated!=0,foreground);
+    }
+    void SuppressCurrentAdmissions(OperatorVisibility visibility){
+        // WM_CLOSE/minimize may reenter Refresh before its snapshot/commit.
+        // Keep the operator's fence separate from that older refresh's state.
+        auto consumed=activity;
+        {std::lock_guard<std::mutex> lock(mutex);const auto current=ActivityKeys(frame);consumed.insert(current.begin(),current.end());}
+        suppressedAdmissions=std::move(consumed);
+        operatorVisibility=visibility;++operatorVisibilityRevision;
+    }
+    void Hide(bool operatorAction=true){
+        if(operatorAction)SuppressCurrentAdmissions(OperatorVisibility::Hidden);
+        CancelCaptionDrag();
+        chromeHeld=false;chromeUntil=0;
+        if(const HWND hwnd=window.load())ShowWindow(hwnd,SW_HIDE);
+    }
+    void Raise(){
+        if(interactionClosed)return;
+        const HWND hwnd=window.load();if(!hwnd)return;
+        operatorVisibility=OperatorVisibility::Raised;++operatorVisibilityRevision;
+        chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();
+        ShowWindow(hwnd,IsIconic(hwnd)?SW_RESTORE:SW_SHOW);
+        SetWindowPos(hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
+        SetWindowPos(hwnd,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE);
+        SetForegroundWindow(hwnd);Refresh();
+    }
+    void Exit(){closeRequested=true;ShutdownUi();}
+    void WindowAction(PresentationWindowAction action){
+        if(interactionClosed)return;
+        Refresh(); // Consume the latest admission before an operator hides it.
+        switch(action){
+        case PresentationWindowAction::Minimize:SuppressCurrentAdmissions(OperatorVisibility::Minimized);ShowWindow(window,SW_MINIMIZE);break;
+        case PresentationWindowAction::ToggleMaximize:
+            if(fullscreen){Fullscreen();break;}
+            ShowWindow(window,IsZoomed(window)?SW_RESTORE:SW_MAXIMIZE);break;
+        case PresentationWindowAction::ToggleFullscreen:Fullscreen();break;
+        case PresentationWindowAction::Hide:Hide();break;
+        case PresentationWindowAction::Drag:
+            {POINT point{};GetCursorPos(&point);CancelCaptionDrag();RestoreCaptionBounds(point);
+            ReleaseCapture();PostMessageW(window,WM_NCLBUTTONDOWN,HTCAPTION,MAKELPARAM(point.x,point.y));}break;
+        }
+        Refresh();
+    }
+
+    void Fail(const char* reason){
+        std::lock_guard<std::mutex> lock(mutex);error=reason;startupDone=true;startupOk=false;ready.notify_all();
+    }
+    void Stage(const char* value){std::lock_guard<std::mutex> lock(mutex);startupStage=value;}
+    void Post(const nlohmann::json& json){if(webview)webview->PostWebMessageAsJson(wide(json.dump()).c_str());}
+    bool CurrentTarget(const nearcast::presentation::PresentationControlTarget& target)const{
+        // Caller holds mutex: frame is the latest runtime binding projection,
+        // not the possibly older DOM/model currently visible on the UI thread.
+        return std::any_of(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==target&&r.geometry.visible;});
+    }
+    void SealInteraction(){
+        std::lock_guard<std::mutex> lock(mutex);interactionClosed=true;
+        frame={};commands.clear();acknowledgements.clear();updatePending=false;
+    }
+    void ShutdownUi(){
+        CancelCaptionDrag();chromeShown=false;
+        SealInteraction();
+        passwordToast.Hide();authActivity.clear();authPending=false;authDisplayUntil=0;
+        const HWND main=window.load();if(main)KillTimer(main,1);
+        model.Update({},0,0,96,GetTickCount64());lastFrame.clear();
+        if(overlay)Clip(CreateRectRgn(0,0,0,0));
+        if(dragSurface)ShowWindow(dragSurface,SW_HIDE);
+        if(toastSurface)ShowWindow(toastSurface,SW_HIDE);
+        if(sourceSurface){SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);ShowWindow(sourceSurface,SW_HIDE);}
+        lastTapTarget.reset();lastTapSide.reset();meetingMenuOpen=false;admissionNotice={};
+        Post({{"type","frame"},{"rows",nlohmann::json::array()}});
+        if(controller)controller->put_IsVisible(FALSE);
+        if(main)ShowWindow(main,SW_HIDE);
+    }
+    void Refresh(){
+        if(interactionClosed||!overlay||!window.load())return;
+        // ShowWindow/SetWindowRgn can dispatch native messages synchronously.
+        // A nested refresh must not commit a newer auth frame and then have
+        // its deadline/clip overwritten by the outer, older snapshot.
+        if(refreshing){refreshAgain=true;return;}
+        refreshing=true;
+        struct RefreshScope {
+            Impl& self;std::uint64_t visibilityRevision;
+            ~RefreshScope(){
+                // ShowWindow itself can deliver an operator action before the
+                // outer native show commits. Reassert the newer request after
+                // every older refresh has finished its native work.
+                if(!self.interactionClosed&&self.operatorVisibilityRevision!=visibilityRevision){
+                    if(self.operatorVisibility==OperatorVisibility::Hidden)self.Hide(false);
+                    else if(self.operatorVisibility==OperatorVisibility::Minimized)ShowWindow(self.window,SW_MINIMIZE);
+                    else {ShowWindow(self.window,IsIconic(self.window)?SW_RESTORE:SW_SHOW);SetForegroundWindow(self.window);}
+                }
+                self.refreshing=false;
+                if(self.refreshAgain){self.refreshAgain=false;if(!self.interactionClosed)PostMessageW(self.window,updateMessage,0,0);}
+            }
+        } scope{*this,operatorVisibilityRevision};
+        // A sink can reorder its borrowed native video parent during reset.
+        // Keep both product surfaces above it, without repeated z-order churn.
+        if(dragSurface&&GetWindow(window,GW_CHILD)!=dragSurface&&GetWindow(window,GW_CHILD)!=toastSurface)
+            SetWindowPos(dragSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        if(toastSurface&&GetWindow(window,GW_CHILD)==toastSurface&&GetWindow(toastSurface,GW_HWNDNEXT)!=dragSurface)
+            SetWindowPos(dragSurface,toastSurface,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        if(dragSurface&&GetWindow(overlay,GW_HWNDPREV)!=dragSurface)
+            SetWindowPos(overlay,dragSurface,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        RECT client{};GetClientRect(window,&client);const unsigned dpi=GetDpiForWindow(window);
+        ControlsFrame latest;
+        {std::lock_guard<std::mutex> lock(mutex);latest=frame;updatePending=false;}
+        auto next=ActivityKeys(latest);
+        std::set<std::string> auth(latest.incomingRequests.begin(),latest.incomingRequests.end());
+        const bool newAuth=std::any_of(auth.begin(),auth.end(),[&](const auto& key){return !authActivity.count(key);});
+        authActivity=std::move(auth);
+        const bool incoming=std::any_of(next.begin(),next.end(),[&](const auto& key){return !activity.count(key)&&!suppressedAdmissions.count(key);});
+        const auto nextMedia=MediaKeys(latest);
+        const bool incomingMedia=std::any_of(nextMedia.begin(),nextMedia.end(),[&](const auto& key){return !mediaActivity.count(key)&&!suppressedAdmissions.count(key);});
+        mediaActivity=nextMedia;
+        const bool becameIdle=!activity.empty() && next.empty();activity=std::move(next);
+        if(show && (incoming||incomingMedia)){
+            // Baseline the cursor before the HWND appears: a stationary
+            // pointer must not turn admission-induced WM_MOUSEMOVE into input.
+            GetCursorPos(&lastPointer);
+            ShowWindow(window,IsIconic(window)?SW_RESTORE:SW_SHOW);
+            if(operatorVisibilityRevision==scope.visibilityRevision){
+                RaiseAdmissionOnce(window);
+            }
+        }else if(show && becameIdle)Hide(false);
+        // Authentication has one automatic display surface. Main-window
+        // visibility, foreground, minimization and fullscreen never route or
+        // suppress a challenge, and never renew its private display lease.
+        const auto passwords=AirPlayPasswordEntries(latest.airplayPasswords);
+        const bool pending=show&&!passwords.empty();
+        const auto authNow=GetTickCount64();
+        if(!pending)authDisplayUntil=0;
+        else if(newAuth||!authPending)authDisplayUntil=authNow+authIdleMs;
+        // A sender can leave its control transport/challenge pending after
+        // dismissing its password dialog. Bound only the private UI lease;
+        // retaining an auth attempt for TCP reconnect must not pin a topmost
+        // prompt for minutes. Unchanged frame/timer refreshes cannot renew it.
+        authPending=pending;
+        // Capture one display decision for the entire refresh. Retained
+        // credentials must not stay on the top bar after the popup expires.
+        const bool authDisplayActive=pending&&authNow<authDisplayUntil;
+        passwordToast.Update(window,authDisplayActive,passwords);
+        POINT pointer{};
+        if(IsWindowVisible(window) && !IsIconic(window) && GetCursorPos(&pointer)){
+            const HWND under=WindowFromPoint(pointer);
+            if((under==window || IsChild(window,under)) && (pointer.x!=lastPointer.x || pointer.y!=lastPointer.y)){
+                lastPointer=pointer;ScreenToClient(window,&pointer);chromeUntil=GetTickCount64()+chromeIdleMs;
+                model.RevealAt(pointer.x,pointer.y,GetTickCount64());
+            }
+        }
+        model.Update(latest,client.right,client.bottom,dpi,GetTickCount64());
+        const auto rows=model.Rows(GetTickCount64());
+        nlohmann::json message={{"type","frame"},{"rows",nlohmann::json::array()}};
+        HRGN region=CreateRectRgn(0,0,0,0);const double d=std::max(1U,dpi)/96.0;
+        const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
+        if(captionMeeting!=latest.supportsMeeting){captionMeeting=latest.supportsMeeting;
+            const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
+            const int menu=0;
+            if(dragSurface)SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,
+                std::max(0L,client.right-static_cast<LONG>(112*dpi/96)-edge-menu),
+                std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
+        }
+        const auto view=latest.primary?(latest.meetingView==nearcast::presentation::MeetingView::Focus?nearcast::presentation::MeetingView::Focus:nearcast::presentation::MeetingView::Sidebar):latest.meetingView;
+        const auto menuRect=PresentationMenuRect(view!=nearcast::presentation::MeetingView::Split,client.right,client.bottom,dpi);
+        if(lastView&&*lastView!=view&&!latest.regions.empty())viewToastUntil=GetTickCount64()+2000;
+        lastView=view;
+        const auto now=GetTickCount64(),until=chromeUntil;
+        const bool chromeVisible=now<until;chromeShown=chromeVisible;
+        if(!chromeVisible)meetingMenuOpen=false;
+        message["meeting"]={{"supported",latest.supportsMeeting},{"enabled",latest.meeting.enabled},
+            {"autoEnter",latest.meeting.autoEnter},{"view",nearcast::presentation::MeetingViewName(view)},{"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
+            {"sidebar",latest.meeting.sidebar==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
+            {"audioFollow",latest.meeting.audioFollow},{"focusOnDoubleClick",latest.meeting.focusOnDoubleClick},{"gridOnDoubleClick",latest.meeting.gridOnDoubleClick},{"revision",std::to_string(latest.meetingRevision)},
+            {"settingsRevision",latest.settingsRevision},{"canPersist",latest.canPersist},{"menuOpen",meetingMenuOpen},
+            {"contentAdaptation",latest.contentAdaptation==nearcast::presentation::LayoutMode::FixedRatio?"fixed":"auto-fit"},
+            {"page",latest.sidebarPage},{"pageCount",latest.sidebarPageCount}};
+        if(latest.primary)for(const auto& row:rows)if(row.region.target.session==*latest.primary)message["meeting"]["primaryTarget"]=targetJson(row.region.target);
+        if(latest.preferredPrimary)for(const auto& row:latest.regions)if(row.target.session==*latest.preferredPrimary)message["meeting"]["presentationTarget"]=targetJson(row.target);
+        const auto sideShortcuts=PresentationSidebarShortcuts(latest,client.right,client.bottom,dpi);
+        message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
+            {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
+        // Remove the WebView backing when its visual strip fades. A separate
+        // almost-transparent native input surface retains caption gestures.
+        if(chromeVisible||(until&&now<until+180)){
+            HRGN rect=CreateRectRgn(0,0,client.right,static_cast<int>(std::ceil(top.height)));
+            CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
+        }
+        for(const auto& row:rows){
+            const auto& r=row.toolbar;
+            message["rows"].push_back({{"target",targetJson(row.region.target)},
+                {"enabled",row.region.enabled},{"effective",row.region.effective},{"visible",row.visible},{"audioLocked",row.region.audioLocked},
+                {"interactive",model.ControlAllowed(row.region.target,now)},
+                {"toolbar",{{"x",r.x/d},{"y",r.y/d},{"width",r.width/d},{"height",r.height/d}}}});
+            if(row.visible||(row.until&&GetTickCount64()<row.until+180)){
+                const auto corner=static_cast<int>(40*std::min(r.width,r.height)/56);
+                HRGN rect=CreateRoundRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),
+                    static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)),corner,corner);
+                CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
+            }
+        }
+        if(meetingMenuOpen&&latest.supportsMeeting){
+            HRGN menu=CreateRectRgn(static_cast<int>(menuRect.x),static_cast<int>(menuRect.y),static_cast<int>(menuRect.x+menuRect.width),static_cast<int>(menuRect.y+menuRect.height));
+            CombineRgn(region,region,menu,RGN_OR);DeleteObject(menu);
+        }
+        HRGN toastInput=CreateRectRgn(0,0,0,0);
+        const auto addRect=[](HRGN into,const ControlRect& r){
+            if(r.width<=0||r.height<=0)return;
+            HRGN part=CreateRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)));
+            CombineRgn(into,into,part,RGN_OR);DeleteObject(part);
+        };
+        admissionNotice.Update(latest,now);const auto notice=admissionNotice.Text(now);
+        const bool toastVisible=!notice.empty()||now<viewToastUntil;
+        message["viewToast"]={{"visible",toastVisible},{"text",notice},
+            {"layout",view==nearcast::presentation::MeetingView::Split?"Grid layout":"Presentation layout"},
+            {"view",view==nearcast::presentation::MeetingView::Focus?"Focus view":view==nearcast::presentation::MeetingView::Sidebar?"Sidebar view":""}};
+        if(toastVisible){
+            const auto toast=PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty());
+            message["viewToast"]["bounds"]={{"x",toast.x/d},{"y",toast.y/d},{"width",toast.width/d},{"height",toast.height/d}};
+            addRect(region,toast);addRect(toastInput,toast); // Transparent native input forwards body gestures under the toast.
+        }
+        // Source action buttons and the settings menu win over toast forwarding.
+        for(const auto& row:rows)if(row.visible||(row.until&&now<row.until+180)){
+            const auto& r=row.toolbar;HRGN buttons=CreateRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)));
+            CombineRgn(toastInput,toastInput,buttons,RGN_DIFF);DeleteObject(buttons);
+        }
+        if(meetingMenuOpen&&latest.supportsMeeting){
+            HRGN menu=CreateRectRgn(static_cast<int>(menuRect.x),static_cast<int>(menuRect.y),static_cast<int>(menuRect.x+menuRect.width),static_cast<int>(menuRect.y+menuRect.height));
+            CombineRgn(toastInput,toastInput,menu,RGN_DIFF);DeleteObject(menu);
+        }
+        if(toastSurface){SetWindowRgn(toastSurface,toastInput,TRUE);if(GetWindow(window,GW_CHILD)!=toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}else DeleteObject(toastInput);
+        if(sourceSurface){
+            HRGN input=CreateRectRgn(0,0,0,0);
+            if(latest.supportsMeeting&&latest.meeting.enabled)for(const auto& row:rows){
+                const auto& a=row.area;
+                HRGN rect=CreateRectRgn(static_cast<int>(std::ceil(a.x)),static_cast<int>(std::ceil(std::max(a.y,top.height))),
+                    static_cast<int>(std::floor(a.x+a.width)),static_cast<int>(std::floor(a.y+a.height)));
+                CombineRgn(input,input,rect,RGN_OR);DeleteObject(rect);
+            }
+            // Window-edge letterbox space belongs to navigation too, even
+            // outside the projected logical canvas. Keep the header separate.
+            for(const auto& shortcut:sideShortcuts){const auto& r=shortcut.edge;
+                HRGN rect=CreateRectRgn(static_cast<int>(r.x),static_cast<int>(r.y),static_cast<int>(r.x+r.width),static_cast<int>(r.y+r.height));
+                CombineRgn(input,input,rect,RGN_OR);DeleteObject(rect);
+            }
+            if(!sourceHitRegion||!EqualRgn(input,sourceHitRegion)){
+                if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=CreateRectRgn(0,0,0,0);CombineRgn(sourceHitRegion,input,nullptr,RGN_COPY);
+                SetWindowRgn(sourceSurface,input,TRUE);
+            }else DeleteObject(input);
+        }
+        auto entries=nlohmann::json::array();
+        for(const auto& entry:PairingDisplayEntries(latest,authDisplayActive)){
+            if(entries.size()==53)break;
+            entries.push_back({{"label",entry.label.substr(0,96)},{"code",entry.code.substr(0,64)},{"status",entry.status.substr(0,128)}});
+        }
+        const auto banner=authDisplayActive?AirPlayPasswordBannerRect(entries.size(),client.right,client.bottom,dpi):PairingBannerRect(entries.size(),client.right,client.bottom,dpi);
+        message["pairing"]={{"entries",std::move(entries)},{"airplay",authDisplayActive},{"coveredByPasswordPopup",authDisplayActive&&passwordToast.OverlapsStrip(window,banner)},
+            {"columns",authDisplayActive?std::max(1,std::min(static_cast<int>(passwords.size()),static_cast<int>(banner.width/(160*d)))):1},
+            {"bounds",{{"x",banner.x/d},{"y",banner.y/d},{"width",banner.width/d},{"height",banner.height/d}}}};
+        const bool compact=!latest.regions.empty();
+        const auto waiting=WebCastWaitingRect(compact,latest.pairing.size(),client.right,client.bottom,dpi);
+        message["waitingShare"]={{"count",std::min<std::size_t>(17,latest.waitingShares.size())},{"compact",compact},
+            {"bounds",{{"x",waiting.x/d},{"y",waiting.y/d},{"width",waiting.width/d},{"height",waiting.height/d}}}};
+        if(!latest.waitingShares.empty()&&waiting.width>0&&waiting.height>0){
+            HRGN rect=CreateRectRgn(static_cast<int>(std::floor(waiting.x)),static_cast<int>(std::floor(waiting.y)),
+                static_cast<int>(std::ceil(waiting.x+waiting.width)),static_cast<int>(std::ceil(waiting.y+waiting.height)));
+            CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
+        }
+        // Codes belong to the same fading/held top strip as the window buttons.
+        // Reapplying identical HWND regions generates native hit-test/pointer
+        // churn. Update only on real geometry/visibility changes.
+        Clip(region);
+        const auto serialized=message.dump();if(serialized!=lastFrame&&webview){Post(message);lastFrame=serialized;}
+    }
+    void Resize(){
+        RECT r{};GetClientRect(window,&r);
+        MoveWindow(video,0,0,r.right,r.bottom,TRUE);MoveWindow(overlay,0,0,r.right,r.bottom,TRUE);
+        if(sourceSurface)SetWindowPos(sourceSurface,overlay,0,0,r.right,r.bottom,SWP_NOACTIVATE);
+        if(toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,r.right,r.bottom,SWP_NOACTIVATE);
+        if(controller){controller->put_Bounds(r);controller->NotifyParentWindowPositionChanged();}
+        SetWindowPos(overlay,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        if(dragSurface){
+            const unsigned dpi=GetDpiForWindow(window);
+            const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
+            const int menu=0;
+            SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,std::max(0L,r.right-static_cast<LONG>(112*dpi/96)-edge-menu),
+                std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
+        }
+        Refresh();
+    }
+    void Reveal(HWND source,int x,int y,bool motion=false,bool nativeTap=false){
+        if(interactionClosed)return;
+        POINT p{x,y};MapWindowPoints(source,window,&p,1);
+        if(motion){POINT screen=p;ClientToScreen(window,&screen);
+            if(screen.x==lastPointer.x&&screen.y==lastPointer.y)return;lastPointer=screen;}
+        chromeUntil=GetTickCount64()+chromeIdleMs;
+        model.RevealAt(p.x,p.y,GetTickCount64(),nativeTap?GetDoubleClickTime():0);Refresh();
+    }
+    void CancelCaptionDrag(){
+        captionActive=false;captionPointer=0;captionPrepared=false;
+        if(dragSurface&&GetCapture()==dragSurface)ReleaseCapture();
+    }
+    void BeginCaptionDrag(POINT point,UINT32 pointer=0){
+        if(interactionClosed||!IsWindowVisible(window)||IsIconic(window))return;
+        CancelCaptionDrag();captionOrigin=point;GetWindowRect(window,&captionBounds);
+        captionActive=true;captionPointer=pointer;
+        if(!pointer)SetCapture(dragSurface);
+        chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();
+    }
+    void ContinueCaptionDrag(POINT point){
+        if(!captionActive)return;
+        if(interactionClosed||!IsWindowVisible(window)||IsIconic(window)){CancelCaptionDrag();return;}
+        if(point.x==captionOrigin.x&&point.y==captionOrigin.y)return;
+        // A stationary tap must not restore a fullscreen/maximized window.
+        // Restore on the first movement, with no hold or distance threshold.
+        if(!captionPrepared){RestoreCaptionBounds(captionOrigin);GetWindowRect(window,&captionBounds);captionPrepared=true;}
+        MoveCaption(point);Refresh();
+    }
+    void MoveCaption(POINT point){
+        RECT current{};GetWindowRect(window,&current);
+        const int x=captionBounds.left+point.x-captionOrigin.x;
+        const int y=captionBounds.top+point.y-captionOrigin.y;
+        if(current.left!=x||current.top!=y){
+            SetWindowPos(window,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+            chromeUntil=GetTickCount64()+chromeIdleMs;
+        }
+    }
+    void RestoreCaptionBounds(POINT point){
+        if(interactionClosed)return;
+        // The custom fullscreen style has no system caption to restore for us.
+        // Restore explicitly, preserving the pointer's title-strip anchor.
+        // Mouse and touch then share the same physical-pixel movement path.
+        if(fullscreen||IsZoomed(window)){
+            RECT before{};GetWindowRect(window,&before);
+            const auto width=std::max(1L,before.right-before.left);
+            const double anchor=std::clamp((point.x-before.left)/static_cast<double>(width),0.0,1.0);
+            const LONG offset=std::clamp(point.y-before.top,0L,static_cast<LONG>(PairingStripHeightDip*GetDpiForWindow(window)/96));
+            if(fullscreen)Fullscreen(false);
+            if(IsZoomed(window))ShowWindow(window,SW_RESTORE);
+            RECT normal{};GetWindowRect(window,&normal);
+            SetWindowPos(window,nullptr,point.x-static_cast<int>((normal.right-normal.left)*anchor),point.y-offset,
+                0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+    }
+    void Fullscreen(bool cancelDrag=true){
+        if(interactionClosed)return;
+        if(cancelDrag)CancelCaptionDrag();
+        HWND hwnd=window;fullscreen=!fullscreen;
+        if(fullscreen){
+            restoredMaximized=IsZoomed(hwnd)!=FALSE;
+            GetWindowRect(hwnd,&restored);restoredStyle=static_cast<DWORD>(GetWindowLongPtrW(hwnd,GWL_STYLE));
+            MONITORINFO monitor{sizeof(monitor)};GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor);
+            SetWindowLongPtrW(hwnd,GWL_STYLE,restoredStyle&~WS_OVERLAPPEDWINDOW);
+            SetWindowPos(hwnd,HWND_TOP,monitor.rcMonitor.left,monitor.rcMonitor.top,
+                monitor.rcMonitor.right-monitor.rcMonitor.left,monitor.rcMonitor.bottom-monitor.rcMonitor.top,SWP_FRAMECHANGED);
+        }else{
+            SetWindowLongPtrW(hwnd,GWL_STYLE,restoredStyle);
+            SetWindowPos(hwnd,nullptr,restored.left,restored.top,restored.right-restored.left,restored.bottom-restored.top,SWP_FRAMECHANGED|SWP_NOZORDER);
+            ShowWindow(hwnd,restoredMaximized?SW_MAXIMIZE:SW_RESTORE);
+        }
+        Refresh();
+    }
+    void SourceTap(POINT p){
+        if(interactionClosed)return;
+        const auto rows=model.Rows(GetTickCount64());
+        RECT client{};GetClientRect(window,&client);const auto dpi=GetDpiForWindow(window);
+        const auto now=GetTickCount64();const int tolerance=static_cast<int>(12*dpi/96);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto shortcuts=PresentationSidebarShortcuts(frame,client.right,client.bottom,dpi);
+            const auto edge=std::find_if(shortcuts.begin(),shortcuts.end(),[&](const auto& s){const auto& r=s.edge;return p.x>=r.x&&p.x<r.x+r.width&&p.y>=r.y&&p.y<r.y+r.height;});
+            if(edge!=shortcuts.end()){
+                lastTapTarget.reset();
+                if(frame.meeting.sidebar==edge->side){lastTapSide.reset();return;}
+                const auto& r=edge->edge;
+                const bool sameArea=lastTapArea.x==r.x&&lastTapArea.y==r.y&&lastTapArea.width==r.width&&lastTapArea.height==r.height;
+                const bool twice=lastTapSide==edge->side&&sameArea&&lastTapRevision==frame.meetingRevision&&
+                    lastSideSettingsRevision==frame.settingsRevision&&now-lastTapTime<=GetDoubleClickTime()&&
+                    std::abs(p.x-lastTapPoint.x)<=tolerance&&std::abs(p.y-lastTapPoint.y)<=tolerance;
+                if(twice){
+                    if(commands.size()<32){PresentationControlCommand c;c.requestId="edge-"+std::to_string(++gestureRequest);
+                        c.settingField="presentationSidebar";c.settingValue=edge->side==nearcast::presentation::MeetingSidebar::Left?"\"left\"":"\"right\"";
+                        c.expectedSettingsRevision=frame.settingsRevision;commands.push_back(std::move(c));}
+                    lastTapSide.reset();
+                }else{lastTapSide=edge->side;lastTapArea=r;lastTapTime=now;lastTapPoint=p;lastTapRevision=frame.meetingRevision;lastSideSettingsRevision=frame.settingsRevision;}
+                return;
+            }
+            lastTapSide.reset();
+        }
+        auto hit=std::find_if(rows.begin(),rows.end(),[&](const auto& row){const auto& a=row.area;return p.x>=a.x&&p.x<a.x+a.width&&p.y>=a.y&&p.y<a.y+a.height;});
+        if(hit==rows.end()){lastTapTarget.reset();return;}
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto current=std::find_if(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==hit->region.target&&r.geometry==hit->region.geometry;});
+        if(!frame.supportsMeeting||!frame.meeting.enabled||current==frame.regions.end()||!CurrentTarget(hit->region.target)){lastTapTarget.reset();return;}
+        const bool sameArea=lastTapArea.x==hit->area.x&&lastTapArea.y==hit->area.y&&
+            lastTapArea.width==hit->area.width&&lastTapArea.height==hit->area.height;
+        const bool twice=lastTapTarget==hit->region.target&&sameArea&&lastTapRevision==frame.meetingRevision&&lastSideSettingsRevision==frame.settingsRevision&&now-lastTapTime<=GetDoubleClickTime()&&
+            std::abs(p.x-lastTapPoint.x)<=tolerance&&std::abs(p.y-lastTapPoint.y)<=tolerance;
+        if(twice){
+            const auto action=PresentationDoubleClickAction(frame,hit->region.target.session);
+            if(action&&commands.size()<32){PresentationControlCommand c;c.target=hit->region.target;
+                c.action=*action;
+                c.expectedMeetingRevision=frame.meetingRevision;c.requestId="gesture-"+std::to_string(++gestureRequest);commands.push_back(std::move(c));}
+            lastTapTarget.reset();
+        }else{lastTapTarget=hit->region.target;lastTapArea=hit->area;lastTapTime=now;lastTapPoint=p;lastTapRevision=frame.meetingRevision;lastSideSettingsRevision=frame.settingsRevision;}
+    }
+    static LRESULT CALLBACK Procedure(HWND hwnd,UINT m,WPARAM w,LPARAM l){
+        auto* self=reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+        if(m==WM_NCCREATE){self=static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
+        if(!self)return DefWindowProcW(hwnd,m,w,l);
+        if(m==shutdownMessage){self->ShutdownUi();return 0;}
+        if(m==stopMessage){DestroyWindow(hwnd);return 0;}
+        if(hwnd==self->sourceSurface||hwnd==self->toastSurface){
+            if(self->interactionClosed)return 0;
+            if(m==WM_LBUTTONDOWN||m==WM_LBUTTONDBLCLK){
+                if((GetMessageExtraInfo()&0xFFFFFF00)==0xFF515700)return 0; // Ignore touch-promoted mouse copies.
+                self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),false,true);self->SourceTap({GET_X_LPARAM(l),GET_Y_LPARAM(l)});return 0;
+            }
+            if(m==WM_MOUSEMOVE){self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),true);return 0;}
+            if(m==WM_POINTERDOWN||m==WM_POINTERUPDATE||m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){
+                const auto id=GET_POINTERID_WPARAM(w);POINTER_INFO info{};
+                if(m==WM_POINTERCAPTURECHANGED){self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();return 0;}
+                if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
+                POINT p=info.ptPixelLocation;ScreenToClient(hwnd,&p);
+                if(m==WM_POINTERDOWN&&(info.pointerFlags&POINTER_FLAG_PRIMARY)){
+                    self->sourcePointer=id;self->touchOrigin=p;self->sourceMoved=false;self->Reveal(hwnd,p.x,p.y,false,true);
+                }else if(self->sourcePointer==id){
+                    const int tolerance=static_cast<int>(12*GetDpiForWindow(hwnd)/96);
+                    self->sourceMoved=self->sourceMoved||std::abs(p.x-self->touchOrigin.x)>tolerance||std::abs(p.y-self->touchOrigin.y)>tolerance;
+                    if(m==WM_POINTERUP){if(!self->sourceMoved&&!(info.pointerFlags&POINTER_FLAG_CANCELED))self->SourceTap(p);else {self->lastTapTarget.reset();self->lastTapSide.reset();}self->sourcePointer=0;}
+                }
+                return 0;
+            }
+        }
+        const bool main=hwnd==self->window.load();
+        if(m==raiseMessage){self->Raise();return !self->interactionClosed;}
+        if(m==WM_CLOSE&&main){self->Refresh();self->Hide();self->Refresh();return 0;}
+        if(m==WM_SYSCOMMAND&&main&&(w&0xFFF0)==SC_MINIMIZE){self->Refresh();self->SuppressCurrentAdmissions(OperatorVisibility::Minimized);}
+        if(m==WM_COMMAND&&main){
+            if(LOWORD(w)==PresentationExitCommand){self->Exit();return 0;}
+        }
+        if(m==WM_ENDSESSION&&main&&w){self->Exit();return 0;}
+        if(m==WM_NCCALCSIZE&&main&&w)return 0;
+        // WM_NCCALCSIZE alone does not turn off DWM/classic frame painting.
+        // The entire window is product-owned client content, including its bar.
+        if(m==WM_NCPAINT&&main)return 0;
+        if(m==WM_NCACTIVATE&&main)return TRUE;
+        if(m==WM_DWMCOMPOSITIONCHANGED&&main){
+            const DWMNCRENDERINGPOLICY policy=DWMNCRP_DISABLED;
+            DwmSetWindowAttribute(hwnd,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));return 0;
+        }
+        if(m==WM_GETMINMAXINFO&&main){
+            auto* info=reinterpret_cast<MINMAXINFO*>(l);MONITORINFO monitor{sizeof(monitor)};
+            if(GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor)){
+                const RECT area=self->fullscreen?monitor.rcMonitor:monitor.rcWork;
+                info->ptMaxPosition={area.left-monitor.rcMonitor.left,area.top-monitor.rcMonitor.top};
+                info->ptMaxSize={area.right-area.left,area.bottom-area.top};
+            }
+            const unsigned dpi=GetDpiForWindow(hwnd);info->ptMinTrackSize={static_cast<LONG>(320*dpi/96),static_cast<LONG>(240*dpi/96)};return 0;
+        }
+        if(hwnd==self->dragSurface){
+            // This UI-thread child owns input even while the WebView is clipped
+            // away or a GStreamer child owns the video area. Alpha is 1/255:
+            // zero alpha would also remove this window from native hit testing.
+            if(m==WM_LBUTTONDOWN||m==WM_LBUTTONDBLCLK){POINT p{};GetCursorPos(&p);self->BeginCaptionDrag(p);return 0;}
+            if(m==WM_MOUSEMOVE){
+                POINT p{};GetCursorPos(&p);
+                if(self->captionActive&&!self->captionPointer){
+                    if(GetAsyncKeyState(VK_LBUTTON)&0x8000)self->ContinueCaptionDrag(p);else self->CancelCaptionDrag();
+                }else self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),true);
+                return 0;
+            }
+            if(m==WM_LBUTTONUP){if(!self->captionPointer)self->CancelCaptionDrag();return 0;}
+            if(m==WM_CANCELMODE){self->CancelCaptionDrag();return 0;}
+            if(m==WM_CAPTURECHANGED){if(!self->captionPointer)self->CancelCaptionDrag();return 0;}
+            if(m==WM_POINTERDOWN||m==WM_POINTERUPDATE||m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){
+                const UINT32 id=GET_POINTERID_WPARAM(w);POINTER_INFO info{};
+                if(m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){if(self->captionActive&&self->captionPointer==id)self->CancelCaptionDrag();return 0;}
+                if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
+                if(m==WM_POINTERDOWN){
+                    if(info.pointerFlags&POINTER_FLAG_PRIMARY)self->BeginCaptionDrag(info.ptPixelLocation,id);
+                }else if(self->captionActive&&self->captionPointer==id){
+                    if((info.pointerFlags&POINTER_FLAG_INCONTACT)&&!(info.pointerFlags&POINTER_FLAG_CANCELED))self->ContinueCaptionDrag(info.ptPixelLocation);
+                    else self->CancelCaptionDrag();
+                }
+                return 0;
+            }
+        }
+        if(m==WM_NCHITTEST&&!self->fullscreen&&!IsZoomed(self->window)){
+            POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(self->window,&p);RECT r{};GetClientRect(self->window,&r);
+            const int edge=static_cast<int>(6*GetDpiForWindow(self->window)/96);const bool left=p.x<edge,right=p.x>=r.right-edge,top=p.y<edge,bottom=p.y>=r.bottom-edge;
+            if(left||right||top||bottom){if(!main)return HTTRANSPARENT;return top?(left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP):bottom?(left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM):left?HTLEFT:HTRIGHT;}
+        }
+        if(m==WM_ACTIVATE&&main&&LOWORD(w)==WA_INACTIVE){self->CancelCaptionDrag();self->chromeHeld=false;self->chromeUntil=0;self->Refresh();}
+        if(main&&(m==WM_ENTERSIZEMOVE||m==WM_MOVING||m==WM_EXITSIZEMOVE))self->chromeUntil=GetTickCount64()+chromeIdleMs;
+        if(m==WM_PARENTNOTIFY&&main&&(LOWORD(w)==WM_LBUTTONDOWN||LOWORD(w)==WM_POINTERDOWN)){
+            self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l));return 0;
+        }
+        if(m==WM_DESTROY&&hwnd==self->window.load()){PostQuitMessage(0);return 0;}
+        if(m==WM_SIZE&&hwnd==self->window.load()&&self->overlay){if(w!=SIZE_MINIMIZED)self->Resize();else self->Refresh();return 0;}
+        if(m==WM_MOVE&&self->controller)self->controller->NotifyParentWindowPositionChanged();
+        if(m==WM_DPICHANGED&&hwnd==self->window.load()){
+            const auto* r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);self->Resize();return 0;
+        }
+        if(m==WM_KEYDOWN&&((w==VK_F11)||(w==VK_ESCAPE&&self->fullscreen))){self->Fullscreen();return 0;}
+        if(m==WM_LBUTTONDBLCLK&&hwnd==self->video.load()){self->Fullscreen();return 0;}
+        if(m==WM_POINTERDOWN){
+            POINTER_INPUT_TYPE type{};if(GetPointerType(GET_POINTERID_WPARAM(w),&type)&&(type==PT_TOUCH||type==PT_PEN)){
+                POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(hwnd,&p);
+                self->Reveal(hwnd,p.x,p.y);return 0;
+            }
+        }
+        if(m==WM_LBUTTONDOWN||m==WM_MOUSEMOVE){
+            self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),m==WM_MOUSEMOVE);if(m==WM_LBUTTONDOWN)return 0;
+        }
+        if(m==WM_TIMER||m==updateMessage){self->Refresh();return 0;}
+        if(m==ackMessage){
+            if(self->interactionClosed)return 0;
+            std::vector<std::pair<std::string,bool>> copy;
+            {std::lock_guard<std::mutex> lock(self->mutex);copy.swap(self->acknowledgements);}
+            for(const auto& a:copy)self->Post({{"type","ack"},{"requestId",a.first},{"accepted",a.second}});
+            return 0;
+        }
+        return DefWindowProcW(hwnd,m,w,l);
+    }
+    HRESULT Message(ICoreWebView2WebMessageReceivedEventArgs* args){
+        LPWSTR source=nullptr;args->get_Source(&source);const bool trusted=source&&wcscmp(source,L"about:blank")==0;CoTaskMemFree(source);
+        if(!trusted){Stage("rejected page message origin");return S_OK;}
+        if(interactionClosed)return S_OK;
+        LPWSTR raw=nullptr;if(FAILED(args->get_WebMessageAsJson(&raw))||!raw)return S_OK;
+        const std::wstring text(raw);CoTaskMemFree(raw);
+        const int n=WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
+        std::string bytes(n,0);WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),bytes.data(),n,nullptr,nullptr);
+        if(bytes.size()>4096)return S_OK;
+        auto j=nlohmann::json::parse(bytes,nullptr,false);if(!j.is_object())return S_OK;
+        if(j.value("type",nlohmann::json{})=="ready"){
+            lastFrame.clear();Refresh();
+            std::lock_guard<std::mutex> lock(mutex);startupDone=startupOk=true;ready.notify_all();return S_OK;
+        }
+        if(j.value("type",nlohmann::json{})=="reveal"&&j.contains("x")&&j.contains("y")&&j["x"].is_number()&&j["y"].is_number()){
+            const double dpi=GetDpiForWindow(window)/96.0;
+            const double x=j["x"].get<double>()*dpi,y=j["y"].get<double>()*dpi;
+            if(std::isfinite(x)&&std::isfinite(y)&&std::abs(x)<INT_MAX&&std::abs(y)<INT_MAX)
+                Reveal(window,static_cast<int>(x),static_cast<int>(y),j.value("motion",nlohmann::json{})==true);
+            return S_OK;
+        }
+        if(j.value("type",nlohmann::json{})=="window-hold" && j.contains("held") && j["held"].is_boolean()){
+            const bool held=j["held"].get<bool>();
+            chromeHeld=held;if(held)chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();return S_OK;
+        }
+        if(j.value("type",nlohmann::json{})=="meeting-menu"&&j.contains("open")&&j["open"].is_boolean()){
+            meetingMenuOpen=j["open"].get<bool>();chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();Resize();return S_OK;
+        }
+        if(auto action=ParsePresentationWindowAction(bytes)){WindowAction(*action);return S_OK;}
+        if(j.value("type",nlohmann::json{})=="hold"&&j.contains("held")&&j["held"].is_boolean()){
+            const bool held=j["held"].get<bool>();j["type"]="control";j["action"]="stop";j["requestId"]="hold";
+            if(auto c=ParsePresentationControl(j.dump())){
+                bool current;{std::lock_guard<std::mutex> lock(mutex);current=!interactionClosed&&CurrentTarget(c->target);}
+                if(current){model.Hold(c->target,held,GetTickCount64());Refresh();}
+            }
+        }else if(auto c=ParsePresentationControl(bytes)){
+            bool accepted=false;
+            {std::lock_guard<std::mutex> lock(mutex);if(!interactionClosed&&commands.size()<32&&
+                ((!c->settingField.empty()&&frame.supportsMeeting&&c->expectedSettingsRevision==frame.settingsRevision)||
+                 (c->settingField.empty()&&CurrentTarget(c->target)&&
+                  (c->expectedMeetingRevision?*c->expectedMeetingRevision==frame.meetingRevision:model.ControlAllowed(c->target,GetTickCount64()))))){commands.push_back(*c);accepted=true;}}
+            if(!accepted)Post({{"type","ack"},{"requestId",c->requestId},{"accepted",false}});
+        }
+        return S_OK;
+    }
+    void Run(){
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        GetCursorPos(&lastPointer);
+        if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))){Fail("WebView UI COM initialization failed");return;}
+        WNDCLASSW wc{};wc.lpfnWndProc=Procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"NearCastUnifiedPresentationHost";
+        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));wc.style=CS_DBLCLKS;
+        RegisterClassW(&wc);
+        WNDCLASSW dragClass=wc;dragClass.lpszClassName=L"NearCastPresentationDragSurface";
+        RegisterClassW(&dragClass);
+        WNDCLASSW gestureClass=wc;gestureClass.lpszClassName=L"NearCastPresentationGestureSurface";
+        RegisterClassW(&gestureClass);
+        WNDCLASSW toastClass=wc;toastClass.lpszClassName=L"NearCastPresentationToastInput";
+        RegisterClassW(&toastClass);
+        HWND main=CreateWindowExW(0,wc.lpszClassName,L"NearCast Unified Presentation",(WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
+            CW_USEDEFAULT,CW_USEDEFAULT,1296,759,nullptr,nullptr,wc.hInstance,this);window=main;
+        video=CreateWindowExW(0,wc.lpszClassName,L"NearCast native video",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        overlay=CreateWindowExW(0,wc.lpszClassName,L"NearCast presentation controls",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        sourceSurface=CreateWindowExW(WS_EX_LAYERED,gestureClass.lpszClassName,L"NearCast presentation gestures",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        if(sourceSurface){SetLayeredWindowAttributes(sourceSurface,0,1,LWA_ALPHA);SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);}
+        toastSurface=CreateWindowExW(WS_EX_LAYERED,toastClass.lpszClassName,L"NearCast toast input",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        if(toastSurface){SetLayeredWindowAttributes(toastSurface,0,1,LWA_ALPHA);SetWindowRgn(toastSurface,CreateRectRgn(0,0,0,0),TRUE);}
+        dragSurface=CreateWindowExW(WS_EX_LAYERED,dragClass.lpszClassName,L"",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,
+            0,0,0,0,main,nullptr,wc.hInstance,this);
+        const bool inputReady=dragSurface&&SetLayeredWindowAttributes(dragSurface,0,1,LWA_ALPHA);
+        if(!main||!video.load()||!overlay||!inputReady||!toastSurface){const auto reason="Presentation window creation failed: "+std::to_string(GetLastError());Fail(reason.c_str());if(main)DestroyWindow(main);CoUninitialize();return;}
+        // CreateWindow adds WS_CAPTION to a non-popup overlapped window even
+        // when omitted from the requested style. Remove that actual style too.
+        SetWindowLongPtrW(main,GWL_STYLE,GetWindowLongPtrW(main,GWL_STYLE)&~WS_CAPTION);
+        SetWindowLongPtrW(main,GWL_EXSTYLE,GetWindowLongPtrW(main,GWL_EXSTYLE)&~WS_EX_WINDOWEDGE);
+        const DWMNCRENDERINGPOLICY policy=DWMNCRP_DISABLED;
+        DwmSetWindowAttribute(main,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));
+        SetWindowPos(main,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        SetWindowRgn(overlay,CreateRectRgn(0,0,0,0),TRUE);
+        wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::wstring path(exe);path.resize(path.find_last_of(L"\\/")+1);
+        const auto packagedLoader=path+L"runtime\\webview2\\WebView2Loader.dll";
+        loader=LoadLibraryExW(packagedLoader.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if(!loader) {
+            path+=L"WebView2Loader.dll"; // Independent engineering/test outputs.
+            loader=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        }
+        using Create=HRESULT(STDAPICALLTYPE*)(PCWSTR,PCWSTR,ICoreWebView2EnvironmentOptions*,ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
+        auto create=loader?reinterpret_cast<Create>(GetProcAddress(loader,"CreateCoreWebView2EnvironmentWithOptions")):nullptr;
+        wchar_t local[MAX_PATH]{};GetEnvironmentVariableW(L"LOCALAPPDATA",local,MAX_PATH);std::wstring profile=std::wstring(local)+L"\\NearCast\\WebView2";
+        // Explicit process-local engineering override keeps isolated tests out
+        // of an operator's live WebView profile; normal product default is unchanged.
+        std::wstring isolated(32768,L'\0');const auto isolatedSize=GetEnvironmentVariableW(L"NEARCAST_WEBVIEW_PROFILE_ROOT",isolated.data(),static_cast<DWORD>(isolated.size()));
+        if(isolatedSize&&isolatedSize<isolated.size()){isolated.resize(isolatedSize);profile=std::move(isolated);}
+        if(!create)Fail("Packaged WebView2Loader.dll unavailable");
+        else{
+            Stage("creating WebView environment");
+            const auto hr=create(nullptr,profile.c_str(),nullptr,Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+                [this](HRESULT result,ICoreWebView2Environment* env)->HRESULT{
+                    if(FAILED(result)||!env){Fail("WebView2 runtime unavailable");return S_OK;}
+                    environment=env;
+                    Stage("creating WebView controller");
+                    const auto h=env->CreateCoreWebView2Controller(overlay,Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                        [this](HRESULT result,ICoreWebView2Controller* c)->HRESULT{
+                            if(FAILED(result)||!c){Fail("WebView2 controller creation failed");return S_OK;}
+                            controller=c;c->get_CoreWebView2(&webview);
+                            Stage("loading local controls page");
+                            if(!webview){Fail("WebView2 core unavailable");return S_OK;}
+                            ComPtr<ICoreWebView2Controller2> c2;if(SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))))c2->put_DefaultBackgroundColor({0,0,0,0});
+                            ComPtr<ICoreWebView2Settings> settings;webview->get_Settings(&settings);
+                            if(settings){settings->put_AreDevToolsEnabled(FALSE);settings->put_AreDefaultContextMenusEnabled(FALSE);settings->put_IsZoomControlEnabled(FALSE);settings->put_IsStatusBarEnabled(FALSE);}
+                            EventRegistrationToken token{};
+                            controller->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>([this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* a)->HRESULT{
+                                UINT key=0;COREWEBVIEW2_KEY_EVENT_KIND kind{};a->get_VirtualKey(&key);a->get_KeyEventKind(&kind);
+                                if(kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN&&(key==VK_F11||(key==VK_ESCAPE&&fullscreen))){a->put_Handled(TRUE);PostMessageW(window,WM_KEYDOWN,key,0);}return S_OK;
+                            }).Get(),&token);
+                            webview->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>([this](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* a){return Message(a);}).Get(),&token);
+                            webview->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>([this](ICoreWebView2*,ICoreWebView2ProcessFailedEventArgs*)->HRESULT{
+                                Fail("WebView controls process failed");closeRequested=true;ShutdownUi();return S_OK;
+                            }).Get(),&token);
+                            webview->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>([this](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs* a)->HRESULT{
+                                LPWSTR uri=nullptr;a->get_Uri(&uri);BOOL user=TRUE,redirect=TRUE;
+                                a->get_IsUserInitiated(&user);a->get_IsRedirected(&redirect);
+                                // This runtime represents NavigateToString's initial request
+                                // as data:text/html, while its document origin is about:blank.
+                                // Permit only this first host-initiated inline load; never a
+                                // later data/about/http navigation initiated by page content.
+                                const bool inlineUri=uri&&(wcscmp(uri,L"about:blank")==0||wcsncmp(uri,L"data:text/html",14)==0);
+                                if(initialNavigationPending&&!user&&!redirect&&inlineUri){
+                                    initialNavigationPending=false;Stage("local page navigation started");
+                                }else{a->put_Cancel(TRUE);Stage("page navigation rejected");}
+                                CoTaskMemFree(uri);return S_OK;
+                            }).Get(),&token);
+                            webview->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>([this](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* a)->HRESULT{
+                                BOOL success=FALSE;a->get_IsSuccess(&success);if(!success){
+                                    COREWEBVIEW2_WEB_ERROR_STATUS status{};a->get_WebErrorStatus(&status);
+                                    std::string reason;{std::lock_guard<std::mutex> lock(mutex);reason="Local controls navigation failed (status "+std::to_string(static_cast<int>(status))+"): "+startupStage;}
+                                    Fail(reason.c_str());
+                                }else Stage("local page navigation completed, awaiting ready");return S_OK;
+                            }).Get(),&token);
+                            webview->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>([](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs* a)->HRESULT{a->put_Handled(TRUE);return S_OK;}).Get(),&token);
+                            webview->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>([](ICoreWebView2*,ICoreWebView2PermissionRequestedEventArgs* a)->HRESULT{a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);return S_OK;}).Get(),&token);
+                            Resize();controller->put_IsVisible(interactionClosed?FALSE:TRUE);
+                            Stage("navigating local page");if(FAILED(webview->NavigateToString(PresentationControlsPage())))Fail("Controls page navigation failed");return S_OK;
+                        }).Get());
+                    if(FAILED(h))Fail("WebView2 controller initialization failed");return S_OK;
+                }).Get());
+            if(FAILED(hr))Fail("WebView2 environment initialization failed");
+        }
+        Resize();
+        if(!interactionClosed)SetTimer(main,1,50,nullptr);
+        MSG m{};while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
+        passwordToast.Stop();
+        if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
+        if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
+        if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;toastSurface=nullptr;
+        if(loader)FreeLibrary(loader);loader=nullptr;window=nullptr;video=nullptr;overlay=nullptr;dragSurface=nullptr;CoUninitialize();
+    }
+};
+PresentationControlsHost::PresentationControlsHost():impl_(std::make_unique<Impl>()){}
+PresentationControlsHost::~PresentationControlsHost(){Stop();}
+bool PresentationControlsHost::Start(bool allowDisplay){
+    if(impl_->thread.joinable())return false;impl_->show=allowDisplay;impl_->thread=std::thread([this]{impl_->Run();});
+    std::unique_lock<std::mutex> lock(impl_->mutex);
+    if(!impl_->ready.wait_for(lock,std::chrono::seconds(15),[this]{return impl_->startupDone;}))impl_->error="WebView2 initialization timed out: "+impl_->startupStage;
+    const bool ok=impl_->startupOk;lock.unlock();if(!ok)Stop();return ok;
+}
+void PresentationControlsHost::BeginShutdown(){
+    impl_->SealInteraction();
+    // Never hold mutex while synchronously crossing to the STA. Completion
+    // means native hit testing and WebView visibility have both been disabled.
+    if(const HWND hwnd=impl_->window.load())SendMessageW(hwnd,shutdownMessage,0,0);
+}
+void PresentationControlsHost::Stop(){BeginShutdown();if(impl_->window)PostMessageW(impl_->window,stopMessage,0,0);if(impl_->thread.joinable())impl_->thread.join();}
+std::uintptr_t PresentationControlsHost::VideoWindowHandle()const{return reinterpret_cast<std::uintptr_t>(impl_->video.load());}
+bool PresentationControlsHost::CloseRequested()const{return impl_->closeRequested;}
+bool PresentationControlsHost::ControlsVisible()const{return !impl_->interactionClosed&&impl_->chromeShown;}
+PresentationWindowState PresentationControlsHost::WindowState()const{
+    const HWND hwnd=impl_->window.load();const bool exists=hwnd && IsWindow(hwnd);
+    return {exists,exists&&IsWindowVisible(hwnd)&&!IsIconic(hwnd),exists&&IsIconic(hwnd),exists&&IsZoomed(hwnd),exists&&impl_->fullscreen.load()};
+}
+bool PresentationControlsHost::RaiseWindow(){
+    const HWND hwnd=impl_->window.load();if(!hwnd||impl_->interactionClosed)return false;
+    DWORD_PTR result=0;return SendMessageTimeoutW(hwnd,raiseMessage,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result)!=0 && result!=0;
+}
+std::string PresentationControlsHost::Error()const{std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->error;}
+void PresentationControlsHost::Update(ControlsFrame frame){
+    std::lock_guard<std::mutex> lock(impl_->mutex);if(impl_->interactionClosed)return;impl_->frame=std::move(frame);
+    impl_->commands.erase(std::remove_if(impl_->commands.begin(),impl_->commands.end(),[&](const auto& c){return !impl_->CurrentTarget(c.target);}),impl_->commands.end());
+    if(!impl_->updatePending){impl_->updatePending=true;PostMessageW(impl_->window,updateMessage,0,0);}
+}
+std::vector<PresentationControlCommand> PresentationControlsHost::TakeCommands(){
+    std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationControlCommand> result(impl_->commands.begin(),impl_->commands.end());impl_->commands.clear();return result;
+}
+void PresentationControlsHost::Acknowledge(const std::string& id,bool accepted){
+    std::lock_guard<std::mutex> lock(impl_->mutex);if(impl_->interactionClosed)return;impl_->acknowledgements.emplace_back(id,accepted);PostMessageW(impl_->window,ackMessage,0,0);
+}
+}

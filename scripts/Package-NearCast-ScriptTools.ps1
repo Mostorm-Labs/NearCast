@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$OutputRoot = "dist",
     [string]$PackageName = "NearCast-script-tools",
@@ -46,6 +46,7 @@ function Write-ToolFile {
 }
 
 $repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
+& (Join-Path $PSScriptRoot 'Update-NearCastLaunchAdapter.ps1') -Check
 $outputRootFull = Resolve-FullPath $OutputRoot
 $toolsRoot = Join-Path $outputRootFull $PackageName
 $zipPath = Join-Path $outputRootFull ("{0}.zip" -f $PackageName)
@@ -97,9 +98,13 @@ foreach ($file in @(
     "InstallRun-NearCast.bat",
     "InstallRun-NearCast.ps1",
     "Install-NearCastMsi.ps1",
+    "Provision-NearCastInstallationIdentity.ps1",
     "Install-LatestNearCast.ps1",
     "NearCast-InstallPrerequisites.psm1",
     "Run-NearCast.bat",
+    "Run-NearCast.ps1",
+    "nearcast-launch-contract.json",
+    "STARTUP_CONTRACT.md",
     "Run-nearcast-Diagnostics.ps1",
     "Stop-NearCast.bat",
     "Stop-NearCast.ps1",
@@ -165,8 +170,8 @@ be run directly:
   InstallRun-NearCast.bat -latest -- --airplay-name "Room"
 
   Run-NearCast.bat -r
-  Run-NearCast.bat -d
-  Run-NearCast.bat -r -path "C:\Program Files\NearCast" --source hid
+  Run-NearCast.bat -legacy -d
+  Run-NearCast.bat -legacy -r -path "C:\Program Files\NearCast" --source hid
 
   Stop-NearCast.bat
   Stop-NearCast.bat -DryRun
@@ -284,7 +289,7 @@ diagnostics, but it does not wait for `nearcast.exe` to exit.
 ```bat
 InstallRun-NearCast.bat -latest -- --airplay-name "Room"
 InstallRun-NearCast.bat -latest -Elevate --airplay-name "Room"
-InstallRun-NearCast.bat -local .\NearCast-0.1.71-windows-x64.msi -- --source hid
+InstallRun-NearCast.bat -local .\NearCast-0.1.71-windows-x64.msi -- -legacy --source hid
 ```
 
 Use `--` to separate installer options from NearCast options. For convenience,
@@ -296,81 +301,28 @@ install a runnable version.
 Write-ToolFile -Path (Join-Path $toolsRoot "InstallRun-NearCast-USAGE.md") -Value $installRunUsage
 
 $runUsage = @'
-# NearCast run tool
+# NearCast stable run entry
 
-`Run-NearCast.bat` starts NearCast through `Run-nearcast-Diagnostics.ps1`.
-By default it launches:
+Run-NearCast.bat is a thin wrapper over the matching Run-NearCast.ps1.
+Use scripts from the installed version's package. See STARTUP_CONTRACT.md and
+nearcast-launch-contract.json for the complete, co-versioned launch contract.
 
-```text
-C:\Program Files\NearCast\nearcast.exe
 ```
-
-## Commands
-
-Regular field run:
-
-```bat
 Run-NearCast.bat -r
+Run-NearCast.bat -r --airplay-password --airplay-name "Meeting Room"
+Run-NearCast.bat -r --capacity 4 --protocols "hid,airplay,webcast"
+Run-NearCast.bat -r --dry-run --future-option=value
+Run-NearCast.bat -legacy -d
 ```
 
-Deep HID/media diagnostics:
+EXE defaults: Unified, HID+AirPlay, capacity 1, auto-fit-content,
+manual/exclusive audio; no password unless requested, random nearcast-xxxx name.
+Only Launcher remembers startup preferences. Receiver-side runtime changes are
+volatile. Unknown options are reported not applied; known invalid values fail.
+Legacy deep diagnostics are explicit; ordinary startup does not run an observer.
+The run result distinguishes configuration validation, process and control
+startup from actual receiver/media readiness.
 
-```bat
-Run-NearCast.bat -d
-```
-
-Run a specific installed, release, or debug build:
-
-```bat
-Run-NearCast.bat -r -path "C:\Program Files\NearCast"
-Run-NearCast.bat -r -path .\build\Release --source hid
-Run-NearCast.bat -d -path .\build\Debug --hid-av-sync-mode audio-master
-Run-NearCast.bat -r -path .\build\Release\nearcast.exe --source airplay
-```
-
-## Argument behavior
-
-The bat file consumes only `-r`, `-d`, `-path`, `-h`, `--help`, and `/?`.
-All other arguments are appended to the NearCast command line after the
-explicit defaults listed near the top of the bat file, so they can override a
-single option without editing the script.
-
-`-d` is `-r` plus `--debug` and `--hid-media-diagnostics`.
-
-## Default launch profile
-
-The bat file writes an explicit field profile before appending your extra
-NearCast arguments. Important defaults:
-
-```text
---source all
---control-bind 127.0.0.1 --control-port 7020
---hid-flow-mode conservative
---hid-media-delivery push
---hid-max-video-frames 0
---hid-max-queue-latency-ms 500
---hid-catch-up-recovery-buffer-ms 20
---hid-fps-cap 0
---hid-av-sync-mode independent
---hid-h264-feed-mode stream-chunk
---hid-auto-keyframe-on-drop
---airplay-video-sink d3d11videosink
---airplay-ws-port 0
---airplay-debug
-```
-
-When `NC_AIRPLAY_NAME` is empty (the default), the launcher omits
-`--airplay-name` and NearCast generates `nearcast-XXXX` from `[0-9a-z]` for that process.
-Set `NC_AIRPLAY_NAME` or pass `--airplay-name` to use a fixed name.
-
-To persistently change this profile, edit the `NC_*` variables near the top of
-`Run-NearCast.bat`. To make a one-off override, append the NearCast CLI option
-after `-r` or `-d`, for example:
-
-```bat
-Run-NearCast.bat -r --hid-media-delivery push-async
-Run-NearCast.bat -r --hid-max-queue-latency-ms 600
-```
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "Run-NearCast-USAGE.md") -Value $runUsage
 
@@ -490,10 +442,26 @@ The default local endpoint is:
 ws://127.0.0.1:7020/
 ```
 
-Start NearCast with the normal local ControlPlane listener, then open the
-debugger and connect to that URL. For LAN debugging, start NearCast with
-`--control-bind lan` or `--control-bind 0.0.0.0 --control-port 7020`, and
-connect to the LAN URL printed by NearCast logs.
+For Unified P0/P1, select receivers at startup:
+
+```bat
+Run-NearCast.bat -r -protocols "airplay,webcast" --airplay-password
+Run-NearCast.bat -r -protocols hid
+Run-NearCast.bat -r -protocols none
+```
+
+Use -path to choose a local build. Omitted receivers do not start. The debugger
+reads capabilities and an atomic combined snapshot; select an occupied exact
+target for per-route stop/audio/focus. The primary console exposes all twelve settings
+with typed controls, current/applied/saved/startup values and explicit Save each
+change. Apply sends one field; Stop requires confirmation. Advanced templates and
+raw frames remain in the collapsed inspector. Query the original asynchronous result. Capacity/protocol/profile settings are next-start changes;
+the debugger never restarts the receiver or replays writes on reconnect.
+
+Control defaults to loopback in both profiles. To control Unified from another
+computer, add `-lan` to Run-NearCast.bat, or pass `--control-lan` / explicit
+`--control-bind 0.0.0.0 --control-port 7020` to nearcast.exe. Connect the debugger
+to the receiver's actual LAN IP, never 0.0.0.0 or the other computer's localhost.
 
 Current ControlPlane LAN mode is unauthenticated. Use it only on trusted
 networks.
@@ -512,6 +480,14 @@ manager binary, so the tooling can upgrade itself in a later cycle.
 ```text
 NearCastToolsManager.exe
 ```
+
+Use Startup configuration to select Unified/Legacy, receiver protocols, source
+capacity, layout/audio overrides and local/LAN control with its port. Startup preferences are remembered by Launcher only; receiver runtime settings
+are volatile. Defaults match the EXE and are documented in STARTUP_CONTRACT.md. The
+argument preview is read-only. Advanced extra arguments cannot duplicate managed
+options and are never saved. Only nonsecret GUI choices are remembered under
+%LOCALAPPDATA%/NearCastToolsManager/launch-options.json. Editing does not operate
+a running receiver. Presentation preferences are live in the ControlPlane console.
 
 The online version query includes all Mosapi states by default. The underlying
 scripts also accept `-ReleaseFilter all|release|alpha|beta` when a narrower
@@ -576,6 +552,10 @@ The report export button writes a JSON report that can be attached to an issue.
 Write-ToolFile `
     -Path (Join-Path $toolsRoot "NearCastMdnsDiagnostics-USAGE.md") `
     -Value $mdnsDiagnosticsUsage
+
+$launchVersion = (& git -C $repoRoot describe --tags --always --dirty).Trim()
+$launchRevision = (& git -C $repoRoot rev-parse HEAD).Trim()
+& (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $toolsRoot -Version $launchVersion -SourceRevision $launchRevision
 
 if (Test-Path -LiteralPath $zipPath) {
     Remove-Item -LiteralPath $zipPath -Force

@@ -22,6 +22,8 @@
 #include <vector>
 
 #include "axent/control/axtp_control_endpoint.hpp"
+#include "control/UnifiedControlService.h"
+#include "axent/host/axent_host.hpp"
 
 namespace nearcast::control {
 namespace {
@@ -110,16 +112,29 @@ const ControlRouteDefinition* FindEventRoute(std::uint32_t eventId)
         kControlPlaneEventRoutes.begin(),
         kControlPlaneEventRoutes.end(),
         [eventId](const ControlRouteDefinition& route) {
-            return route.protocolId == eventId;
+            return route.protocolId.has_value() && *route.protocolId == eventId;
         });
     return found != kControlPlaneEventRoutes.end() ? &*found : nullptr;
 }
 
-ControlPlaneMethodBinding BindService(ControlRouteDefinition route, JsonHandler service)
+ControlPlaneMethodBinding BindService(
+    ControlRouteDefinition route,
+    JsonHandler service,
+    std::function<std::string()> sourceEndpoint)
 {
     return {
         route,
-        [service = std::move(service)](const axent::control::ControlRequest& request) {
+        [service = std::move(service), sourceEndpoint = std::move(sourceEndpoint)](const axent::control::ControlRequest& request) {
+            if(!request.params.is_object())return ControlPlaneResult{ControlStatus::invalid_argument(),nlohmann::json::object()};
+            if (!request.destination_endpoint_id.empty()) {
+                const std::string expected = sourceEndpoint ? sourceEndpoint() : std::string{};
+                if (expected.empty() || request.destination_endpoint_id != expected) {
+                    return ControlPlaneResult{
+                        ControlStatus::invalid_argument(),
+                        nlohmann::json::object(),
+                    };
+                }
+            }
             if (!service) {
                 return ControlPlaneResult{
                     ControlStatus::unavailable(),
@@ -312,29 +327,38 @@ std::vector<ControlPlaneMethodBinding> BuildControlPlaneMethodBindings(ControlPl
 {
     std::vector<ControlPlaneMethodBinding> bindings;
     bindings.reserve(kControlPlaneMethodRoutes.size());
-    bindings.push_back(BindService(kCastGetSessionRoute, std::move(services.getSession)));
-    bindings.push_back(BindService(kCastStopSessionRoute, std::move(services.stopSession)));
-    bindings.push_back(BindService(kCastGetAirPlayNameRoute, std::move(services.getAirPlayName)));
-    bindings.push_back(BindService(kCastSetAirPlayNameRoute, std::move(services.setAirPlayName)));
-    bindings.push_back(BindService(kCastGetAudioRoute, std::move(services.getAudio)));
-    bindings.push_back(BindService(kCastSetAudioRoute, std::move(services.setAudio)));
-    bindings.push_back(BindService(kCastSetMutedRoute, std::move(services.setMuted)));
-    bindings.push_back(BindService(kCastGetPinCodeConfigRoute, std::move(services.getPinCodeConfig)));
-    bindings.push_back(BindService(kCastSetPinCodeConfigRoute, std::move(services.setPinCodeConfig)));
-    bindings.push_back(BindService(kCastSetPinCodeRoute, std::move(services.setPinCode)));
-    bindings.push_back(BindService(kCastGetWindowStateRoute, std::move(services.getWindowState)));
-    bindings.push_back(BindService(kCastSetWindowStateRoute, std::move(services.setWindowState)));
-    bindings.push_back(BindService(kCastGetBackendStatusRoute, std::move(services.getBackendStatus)));
-    bindings.push_back(BindService(kCastRestartBackendRoute, std::move(services.restartBackend)));
-    bindings.push_back(BindService(kCastGetFlowControlStateRoute, std::move(services.getFlowControlState)));
-    bindings.push_back(BindService(kCastSetRenderFpsRoute, std::move(services.setRenderFps)));
-    bindings.push_back(BindService(kCastSetFlowPolicyRoute, std::move(services.setFlowPolicy)));
-    bindings.push_back(BindService(kCastGetStatusRoute, std::move(services.getStatus)));
-    bindings.push_back(BindService(kCastSetAudioDelayRoute, std::move(services.setAudioDelay)));
-    bindings.push_back(BindService(
+    const auto sourceEndpoint = services.installationSourceEndpoint;
+    const auto bind = [sourceEndpoint](ControlRouteDefinition route, JsonHandler service) {
+        return BindService(route, std::move(service), sourceEndpoint);
+    };
+    if(services.unifiedControl) {
+        for(const auto& route:kUnifiedControlMethodRoutes) {
+            bindings.push_back(bind(route,[handler=services.unifiedControl,name=std::string(route.name)](const nlohmann::json& params){return handler(name,params);}));
+        }
+    }
+    bindings.push_back(bind(kCastGetSessionRoute, std::move(services.getSession)));
+    bindings.push_back(bind(kCastStopSessionRoute, std::move(services.stopSession)));
+    bindings.push_back(bind(kCastGetAirPlayNameRoute, std::move(services.getAirPlayName)));
+    bindings.push_back(bind(kCastSetAirPlayNameRoute, std::move(services.setAirPlayName)));
+    bindings.push_back(bind(kCastGetAudioRoute, std::move(services.getAudio)));
+    bindings.push_back(bind(kCastSetAudioRoute, std::move(services.setAudio)));
+    bindings.push_back(bind(kCastSetMutedRoute, std::move(services.setMuted)));
+    bindings.push_back(bind(kCastGetPinCodeConfigRoute, std::move(services.getPinCodeConfig)));
+    bindings.push_back(bind(kCastSetPinCodeConfigRoute, std::move(services.setPinCodeConfig)));
+    bindings.push_back(bind(kCastSetPinCodeRoute, std::move(services.setPinCode)));
+    bindings.push_back(bind(kCastGetWindowStateRoute, std::move(services.getWindowState)));
+    bindings.push_back(bind(kCastSetWindowStateRoute, std::move(services.setWindowState)));
+    bindings.push_back(bind(kCastGetBackendStatusRoute, std::move(services.getBackendStatus)));
+    bindings.push_back(bind(kCastRestartBackendRoute, std::move(services.restartBackend)));
+    bindings.push_back(bind(kCastGetFlowControlStateRoute, std::move(services.getFlowControlState)));
+    bindings.push_back(bind(kCastSetRenderFpsRoute, std::move(services.setRenderFps)));
+    bindings.push_back(bind(kCastSetFlowPolicyRoute, std::move(services.setFlowPolicy)));
+    bindings.push_back(bind(kCastGetStatusRoute, std::move(services.getStatus)));
+    bindings.push_back(bind(kCastSetAudioDelayRoute, std::move(services.setAudioDelay)));
+    bindings.push_back(bind(
         kCastSetVideoStreamParamsRoute,
         std::move(services.setVideoStreamParams)));
-    bindings.push_back(BindService(
+    bindings.push_back(bind(
         kCastSubscribeEventsRoute,
         [](const nlohmann::json&) {
             return ControlPlaneResult{
@@ -360,6 +384,72 @@ std::vector<ControlPlaneMethodBinding> BuildControlPlaneMethodBindings(ControlPl
                 },
             };
         }));
+    bindings.push_back(bind(kCastGetDevicesRoute, std::move(services.getDevices)));
+    bindings.push_back(bind(kCastSelectDeviceRoute, std::move(services.selectDevice)));
+    return bindings;
+}
+
+std::vector<ControlPlaneEndpointBinding> BuildControlPlaneEndpointBindings(
+    ControlPlaneServices services)
+{
+    std::vector<ControlPlaneEndpointBinding> bindings;
+    bindings.reserve(2);
+    const auto sourceEndpoint = services.installationSourceEndpoint;
+    const auto resolveEndpoint = services.resolveEndpoint;
+    const auto selectedEndpoint = services.selectedEndpoint;
+    const auto hostProvider = services.axentHost;
+    const auto localInfo=services.getLocalDeviceInfo;
+    const auto makeHandler = [sourceEndpoint, resolveEndpoint, selectedEndpoint, hostProvider,localInfo](
+                                 std::string method) {
+        return [sourceEndpoint, resolveEndpoint, selectedEndpoint, hostProvider,localInfo,
+                method = std::move(method)](const axent::control::ControlRequest& request)
+            -> axent::ControlOperationPtr {
+            if(method=="device.getInfo" && localInfo && (request.destination_endpoint_id.empty() ||
+                (sourceEndpoint && request.destination_endpoint_id==sourceEndpoint()))) {
+                const auto result=localInfo(request.params);
+                const auto code=result.status.ok()?axent::ControlStatus::Ok:
+                    result.status==ControlStatus::unavailable()?axent::ControlStatus::Unavailable:
+                    result.status==ControlStatus::not_supported()?axent::ControlStatus::NotSupported:axent::ControlStatus::InvalidArgument;
+                return axent::make_completed_control_operation({code,result.body});
+            }
+            auto* host = hostProvider ? hostProvider() : nullptr;
+            if (host == nullptr) {
+                return axent::make_completed_control_operation(
+                    {axent::ControlStatus::Unavailable, nlohmann::json::object()});
+            }
+
+            std::string source = request.source_endpoint_id;
+            std::string destination = request.destination_endpoint_id;
+            if (source.empty() && destination.empty()) {
+                source = sourceEndpoint ? sourceEndpoint() : std::string{};
+                if (selectedEndpoint) {
+                    const auto selected = selectedEndpoint();
+                    destination = selected.value_or(std::string{});
+                }
+            } else if (source.empty() || destination.empty()) {
+                return axent::make_completed_control_operation(
+                    {axent::ControlStatus::InvalidArgument, nlohmann::json::object()});
+            } else if (!resolveEndpoint || !resolveEndpoint(destination).has_value()) {
+                return axent::make_completed_control_operation(
+                    {axent::ControlStatus::Unavailable, nlohmann::json::object()});
+            }
+
+            if (source.empty() || destination.empty()) {
+                return axent::make_completed_control_operation(
+                    {axent::ControlStatus::Unavailable, nlohmann::json::object()});
+            }
+            try {
+                return host->call_endpoint(
+                    axent::EndpointControlRequest{
+                        std::move(source), std::move(destination), std::move(method), request.params});
+            } catch (...) {
+                return axent::make_completed_control_operation(
+                    {axent::ControlStatus::Unavailable, nlohmann::json::object()});
+            }
+        };
+    };
+    bindings.push_back({kDeviceGetInfoRoute, makeHandler("device.getInfo")});
+    bindings.push_back({kVideoRequestKeyFrameRoute, makeHandler("video.requestKeyFrame")});
     return bindings;
 }
 
@@ -373,7 +463,6 @@ struct ControlPlane::Impl {
         if (requestedAddress.empty()) {
             requestedAddress = "127.0.0.1";
         }
-
         bindAddress = std::move(requestedAddress);
         services = std::move(nextServices);
         auto nextEndpoint = std::make_shared<axent::AxtpControlEndpoint>();
@@ -383,6 +472,13 @@ struct ControlPlane::Impl {
             nextRegistrations.reserve(bindings.size());
             for (auto& binding : bindings) {
                 nextRegistrations.push_back(nextEndpoint->register_handler(
+                    ToAxentRoute(binding.route),
+                    std::move(binding.handler)));
+            }
+            auto endpointBindings = BuildControlPlaneEndpointBindings(services);
+            nextRegistrations.reserve(nextRegistrations.size() + endpointBindings.size());
+            for (auto& binding : endpointBindings) {
+                nextRegistrations.push_back(nextEndpoint->register_endpoint_handler(
                     ToAxentRoute(binding.route),
                     std::move(binding.handler)));
             }
@@ -597,13 +693,13 @@ struct ControlPlane::Impl {
         const std::string timestamp = JsonString(status, "sampledAt", NowIsoUtc());
         const bool suppressStatusPinEvent = suppressNextStatusPinEvent.exchange(false);
         const bool sentPinRequired = isPinRequired && (!wasPinRequired || pinChanged);
-        if (sentPinRequired && !suppressStatusPinEvent) {
+        if (sentPinRequired && !suppressStatusPinEvent && !services.ownsPinCodeEvents) {
             SendEvent(kCastPinCodeRequired, PinCodeRequiredEventData(sensitiveStatus, currentPin, timestamp));
         }
-        if (pinChanged && !sentPinRequired && !suppressStatusPinEvent) {
+        if (pinChanged && !sentPinRequired && !suppressStatusPinEvent && !services.ownsPinCodeEvents) {
             SendEvent(kCastPinCodeChanged, PinCodeChangedEventData(previousPin, currentPin, timestamp));
         }
-        if (!activeProtocolChanged &&
+        if ((!activeProtocolChanged || JsonBool(previousAudio, "muted", false) != JsonBool(currentAudio, "muted", false)) &&
             ComparableFields(previousAudio, {"enabled", "muted", "effectivePlayback", "audioDelayMs"}) !=
                 ComparableFields(currentAudio, {"enabled", "muted", "effectivePlayback", "audioDelayMs"})) {
             SendEvent(
@@ -703,6 +799,18 @@ void ControlPlane::NotifyStatusChanged()
 void ControlPlane::QueueEvent(std::uint32_t eventId, nlohmann::json data)
 {
     impl_->QueueEvent(eventId, std::move(data));
+}
+
+bool ControlPlane::PublishUnifiedEvents(std::vector<UnifiedControlEvent> events)
+{
+    auto endpoint=impl_->EndpointSnapshot();
+    if(!endpoint || !endpoint->running())return false;
+    std::vector<axent::ControlEvent> batch;
+    for(auto& event:events) {
+        if(!axent::control::validate_payload(event.name,axent::control::PayloadRole::Event,event.data))return false;
+        batch.push_back({{std::nullopt,std::move(event.name),false},std::move(event.data)});
+    }
+    return endpoint->publish_events(std::move(batch)).ok();
 }
 
 std::uint16_t ControlPlane::LocalPort() const

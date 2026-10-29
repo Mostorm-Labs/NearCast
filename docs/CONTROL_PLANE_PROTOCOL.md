@@ -1,6 +1,25 @@
 # NearCast ControlPlane 协议实现方案
 
+> 2026-10-24 启动配置更新：正式 Unified 接收端不再读取或保存投屏配置。
+> 启动值仅来自参数与 EXE 默认值，Launcher 负责记忆。实时控制保持可用，
+> capability `supportsPersistence=false`，`persist=true` 明确拒绝。下文的保存流程
+> 属于历史设计／通用存储合同验证，不能当作当前产品能力；见
+> [当前启动合同](../scripts/STARTUP_CONTRACT.md)。
+
+
 最后更新：2026-07-16
+
+2026-10-20 多路迁移提案：[能力清单](architecture/UNIFIED_CONTROL_CAPABILITY_MATRIX.md)、
+[Unified 控制契约 v1](contracts/UNIFIED_CONTROL_PLANE_V1.md)、
+[正式 App 接入方案](implementation/UNIFIED_APP_CONTROL_PLANE_PLAN.md)。
+这些新增接口尚未注册或实现；本文继续记录既有 Legacy 兼容合同，
+不以多路提案改写已发布方法、事件或数值 ID。
+
+登记修订以 [AXTP 扩展请求 r1](contracts/AXTP_UNIFIED_CONTROL_EXTENSION_REQUEST.md) 为准。
+第二批配置字段、生效/保存语义及后续验收见
+[P1 配置接口计划](implementation/UNIFIED_PRESENTATION_SETTINGS_PLAN.md)，同为未实施提案。
+当前 cpp-runtime 实际锁定 spec/v0.15.0；下文 0.13.0 为本文件历史版本背景，
+不能用它替代实际 spec lock，也不能直接采用 r0 未登记的方法/聚合事件形状。
 
 本文档记录 NearCast 顶层 ControlPlane 默认在 `ws://127.0.0.1:7020/` 上应实现的 `cast.*` 控制协议方案。协议面按 AXTP `spec/v0.13.0` 的 `cast` domain 收敛：`cast.getStatus` 只做当前快照查询，持续变化由 feature-specific events 表达；示例 payload 默认只填写 AXTP schema 的 required 字段，optional 字段只在文字里说明。
 
@@ -16,11 +35,12 @@ ControlPlane 兼容基线是 `v0.1.65` tag 和已安装 v0.1.65 的运行态行�
 ws://127.0.0.1:7020/
 ```
 
-ControlPlane 默认只监听本机回环地址。远端调试时可以显式启动 LAN 监听：
+ControlPlane 在 Legacy 和 Unified 中均默认只监听本机回环地址。远端控制 Unified 时可以显式启动 LAN 监听：
 
 ```powershell
-.\nearcast.exe --control-lan
-.\nearcast.exe --control-bind 0.0.0.0 --control-port 7020
+.\nearcast.exe --profile unified --control-lan
+.\nearcast.exe --profile unified --control-bind 0.0.0.0 --control-port 7020
+.\Run-NearCast.bat -r -lan -protocols "hid,airplay,webcast" --airplay-password
 ```
 
 远端机器连接时使用接收端真实局域网地址，例如 `ws://192.168.1.20:7020/`。`--control-bind local|localhost|loopback` 会归一化为 `127.0.0.1`，`--control-bind lan|any|all` 会归一化为 `0.0.0.0`。端口占用时 NearCast 记录错误，但 HID/AirPlay 接收能力继续运行。当前未实现鉴权，LAN 调试需要可信网络，并可能需要 Windows 防火墙放行 nearcast 或 TCP 7020。
@@ -233,6 +253,12 @@ ControlPlane 默认只监听本机回环地址。远端调试时可以显式启�
 
 客户端不应依赖旧版 `activeSource`、`sources.hid`、`sources.airplay` 这类 ControlPlane 聚合树。当前前台状态应由 `cast.getSession` 与 feature-specific events 判断；需要全量重新校准时再调用 `cast.getStatus`。
 
+HID 多设备状态位于 `deviceInventory`：`selectedKey` 是当前 NearCast
+产品选择，`activeLeaseKey` 是实际持有媒体租约的设备；投屏期间如果检测到
+更新的可用 NA20，`pendingSelectionKey` 会暂存待切换 Endpoint，直到
+`source_disconnected`、`cast.stopSession` 或媒体 terminal/closed 信号后才应用。
+这些字段是诊断和状态校准用的可选字段，不改变单租约/单渲染管道约束。
+
 ## 5. Session 与 AirPlay 名称
 
 ### 5.1 `cast.getSession`
@@ -385,6 +411,10 @@ NearCast 当前在 HID runtime 中支持该方法，调用后会立即更新当�
 
 ### 7.1 `cast.getPinCodeConfig`
 
+Unified 当前实现补充见 [Current AirPlay / WebCast codes](contracts/CURRENT_CAST_CODES.md)：
+`protocol=airplay/webcast` 区分码的所有者；`includeSecret=true` 与旧
+`includeSensitive=true` 均支持。查询当前可用码，变更使用原 PIN events 通知。
+
 请求参数无 required 字段。响应最小字段：
 
 ```json
@@ -449,6 +479,13 @@ NearCast 当前在 HID runtime 中支持该方法，调用后会立即更新当�
 `CastSetWindowStateParams` 没有 required 字段。实现可以接受 `mode`、`fullscreen`、`alwaysOnTop`、`bounds`、`applyWhenNoWindow` 等 optional 字段。
 
 NearCast 当前支持 HID 渲染窗口和 AirPlay/UxPlay native 渲染窗口的远程拉起：传入 `alwaysOnTop: true` 时，接收端会执行一次 raise-once 动作。全屏投屏窗口会先按所在显示器的 monitor bounds 校正窗口区域，再短暂置顶并恢复为非 topmost；这不是持续保持窗口置顶，因此响应中的 `alwaysOnTop` 仍为 `false`。`alwaysOnTop: false` 当前只作为 no-op 兼容输入处理。
+
+Unified 共享窗口也支持同一调用。窗口启动时隐藏；`alwaysOnTop:true` 可以主动显示
+隐藏窗口、还原最小化并前置一次，覆盖手动隐藏/最小化状态，也可在没有媒体时显示
+投屏码。保留当前最大化/全屏状态，不重启媒体或改变逐路音频/投屏状态。响应来自实际
+窗口事实；`mode` 仍只使用协议允许的 `normal/fullscreen`，无原生标题栏不等于全屏。
+Unified 暂不支持同一请求中的 `mode/fullscreen/bounds` 修改，返回 not_supported，
+不会忽略这些已知字段后宣称成功。该接入没有增加 wire 方法或 capability。
 
 ```json
 {
@@ -832,3 +869,6 @@ Invoke-Cast "cast.getFlowControlState" @{ source="hid" }
 - 随后的 `cast.getFlowControlState({"source":"hid"})` 返回 `targetRenderFps=10`。
 - `fps=0` 返回 `status.code=0`，响应 `targetRenderFps=0`，表示取消 present FPS cap。
 - `fps=30` 返回 `status.code=0`，随后快照返回 `targetRenderFps=30`。
+
+WebCast 后端的可选查询与独立状态事件见 [后端状态控制面](WEBCAST_BACKEND_CONTROL.md)。
+此扩展不更改既有 UxPlay backend 接口，也不混入 P0/P1 事件序列。

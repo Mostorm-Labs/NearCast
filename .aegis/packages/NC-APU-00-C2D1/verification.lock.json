@@ -1,0 +1,10 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C2D1",
+  "trusted_basis": {"parent": "99935adf3825ef6cbb30d03961f288e07a5f62c8", "uxplay": "bf62df0506b794449b365bc90027851a55833416"},
+  "obligations": [
+    {"id": "R1", "requirement": "Observe parsed control ingress and final response even when rejected before password generation.", "oracle": "Actual probe process and real loopback requests, not source grep or mock callback injection.", "acceptance": "Open/request/response/close correlate by opaque connection and per-connection request number; info 200, protocol rejection 501, unverified SETUP 470, verified SETUP 401 and authenticated 200 are visible without changing those outcomes.", "evidence_required": ["behavioral RED against baseline", "GREEN", "process-flow repeated three times"]},
+    {"id": "R2", "requirement": "Diagnostics do not expose arbitrary sender input/secrets or enable themselves in normal service mode.", "oracle": "Real malicious canary requests, actual probe JSONL, known sender public-key hex, and service observer default-off test.", "acceptance": "Unknown paths become other; canary header/body/path/Authorization and raw key hex never appear. Disabled service emits no new metadata while existing protocol behavior remains. Queue overflow remains explicitly detectable.", "evidence_required": ["privacy/default-off regressions", "existing protocol/auth tests repeated three times"]},
+    {"id": "R3", "requirement": "Verify exact parent and native source candidate and launch one bounded physical diagnostic receiver.", "oracle": "Full Windows build/CTest, boundary/diff, independent clean recursive exact-source checkout and launch identity.", "acceptance": "Commands succeed with retained failure/warning history; local exact commits; diagnostic receiver has safe metadata and private code display, no default promotion. Phone-specific outcome is not inferred from local tests.", "evidence_required": ["command logs and source/evidence hashes", "independent recursive identity", "one bounded launch"]}
+  ]
+}

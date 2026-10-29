@@ -14,8 +14,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("NearCast Tools Manager")]
 [assembly: AssemblyProduct("NearCast Tools Manager")]
 [assembly: AssemblyCompany("Mostorm Labs")]
-[assembly: AssemblyVersion("1.3.1.0")]
-[assembly: AssemblyFileVersion("1.3.1.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 
 namespace NearCast.Tools
 {
@@ -92,6 +92,8 @@ namespace NearCast.Tools
         private const string InstallScriptResource = "NearCast.InstallLatest.ps1";
         private const string InstallPrerequisitesResource = "NearCast.InstallPrerequisites.psm1";
         private const string RunBatchResource = "NearCast.RunNearCast.bat";
+        private const string RunnerResource = "NearCast.RunNearCast.ps1";
+        private const string ContractResource = "NearCast.LaunchContract.json";
         private const string DiagnosticsResource = "NearCast.RunDiagnostics.ps1";
         private const string StopScriptResource = "NearCast.StopNearCast.ps1";
         private const string UploadLogsResource = "NearCast.UploadNearCastLogs.ps1";
@@ -121,6 +123,9 @@ namespace NearCast.Tools
         private readonly TextBox runningPathsText = new TextBox();
         private readonly Button refreshRunningStatusButton = new Button();
         private readonly TextBox runArguments = new TextBox();
+        private readonly Button configureLaunchButton = new Button();
+        private LaunchOptions launchOptions = LaunchOptions.Load();
+        private string extraRunArguments = String.Empty;
         private readonly Button runNearCastButton = new Button();
         private readonly Button stopNearCastButton = new Button();
         private readonly TextBox feedbackEmail = new TextBox();
@@ -161,6 +166,16 @@ namespace NearCast.Tools
                 "NearCast");
             feedbackEmail.Text = "developer@auditoryworks.tech";
             feedbackMessage.Text = "NearCast diagnostic log upload.";
+            runArguments.Text = launchOptions.CommandLine(extraRunArguments);
+            configureLaunchButton.Click += delegate {
+                using (LaunchOptionsDialog dialog = new LaunchOptionsDialog(launchOptions, extraRunArguments)) {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    launchOptions = dialog.Selected; extraRunArguments = dialog.ExtraArguments;
+                    runArguments.Text = launchOptions.CommandLine(extraRunArguments);
+                    try { launchOptions.Save(); }
+                    catch (Exception error) { MessageBox.Show(this, "本次配置已更新，但无法记忆启动配置：" + error.Message, "NearCast", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+                }
+            };
             RefreshInstalledVersion(false);
             RefreshRunningStatus(false);
             UpdateControls();
@@ -350,6 +365,7 @@ namespace NearCast.Tools
             ConfigureCompactActionButton(browseNearCastButton, "选择 nearcast.exe...");
             browseNearCastButton.AutoSize = false;
             browseNearCastButton.Width = 128;
+            browseNearCastButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             browseNearCastButton.Margin = new Padding(3, 0, 3, 0);
             localGrid.Controls.Add(browseNearCastButton, 4, 0);
 
@@ -364,13 +380,17 @@ namespace NearCast.Tools
             ConfigureCompactActionButton(refreshInstalledVersionButton, "刷新已安装版本");
             refreshInstalledVersionButton.AutoSize = false;
             refreshInstalledVersionButton.Width = 128;
+            refreshInstalledVersionButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             refreshInstalledVersionButton.Margin = new Padding(3, 0, 3, 0);
             localGrid.Controls.Add(refreshInstalledVersionButton, 4, 1);
 
-            localGrid.Controls.Add(NewLabel("启动参数："), 0, 2);
+            localGrid.Controls.Add(NewLabel("启动预览："), 0, 2);
             runArguments.Dock = DockStyle.Fill;
+            runArguments.ReadOnly = true;
+            runArguments.BackColor = SystemColors.Window;
             localGrid.Controls.Add(runArguments, 1, 2);
-            localGrid.SetColumnSpan(runArguments, 2);
+            ConfigureCompactActionButton(configureLaunchButton, "启动配置…");
+            localGrid.Controls.Add(configureLaunchButton, 2, 2);
             ConfigureCompactActionButton(runNearCastButton, "运行 NearCast");
             ConfigureCompactActionButton(stopNearCastButton, "停止 NearCast");
             FlowLayoutPanel runActions = new FlowLayoutPanel();
@@ -703,6 +723,7 @@ namespace NearCast.Tools
             refreshInstalledVersionButton.Enabled = enabled;
             refreshRunningStatusButton.Enabled = enabled;
             runArguments.Enabled = enabled;
+            configureLaunchButton.Enabled = enabled;
             runNearCastButton.Enabled = enabled;
             stopNearCastButton.Enabled = enabled;
             feedbackEmail.Enabled = enabled;
@@ -1096,6 +1117,8 @@ namespace NearCast.Tools
                     string version = GetString(root, "version");
                     bool reusedDownload = GetBoolean(root, "downloadSkipped");
                     AppendOutput(result.StandardOutput);
+                    bool startupWarning = result.Operation == "msi-install-run" && (result.StandardOutput.Contains("Not applied") || result.StandardOutput.Contains("activation/defaults are unverified"));
+                    if (startupWarning) SetProcessStage(launchStage, ProcessStageState.Warning, "启动参数存在未生效或未验证项");
                     if (reusedDownload) {
                         AppendLog("检测到 MSI 已下载完成且校验正确，本次安装直接复用本地文件。");
                     }
@@ -1104,11 +1127,11 @@ namespace NearCast.Tools
                         : "NearCast " + version + " 安装成功。" );
                     RefreshInstalledVersion(true);
                     RefreshRunningStatus(false);
-                    statusLabel.Text = result.Operation == "msi-install-run" ? "安装并启动完成" : "安装完成";
+                    statusLabel.Text = startupWarning ? "安装完成，启动配置有提示" : result.Operation == "msi-install-run" ? "安装并启动完成" : "安装完成";
                     MessageBox.Show(
                         this,
                         (reusedDownload ? "检测到 MSI 已下载完成且校验正确，本次直接复用。\r\n\r\n" : String.Empty) +
-                            (result.Operation == "msi-install-run" ? "NearCast 安装成功并已启动。" : "NearCast 安装成功。"),
+                            (startupWarning ? "NearCast 安装成功，启动命令已执行。部分参数未生效或未验证，请查看日志。" : result.Operation == "msi-install-run" ? "NearCast 安装成功并已启动。" : "NearCast 安装成功。"),
                         "NearCast 安装完成",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
@@ -1135,9 +1158,11 @@ namespace NearCast.Tools
 
                 AppendOutput(result.StandardOutput);
                 if (result.Operation == "run") {
-                    SetProcessStage(launchStage, ProcessStageState.Success, "启动诊断通过");
-                    AppendLog("NearCast 启动诊断已通过。" );
-                    statusLabel.Text = "NearCast 已启动";
+                    bool unverified = result.StandardOutput.Contains("activation/defaults are unverified");
+                    bool notApplied = unverified || result.StandardOutput.Contains("Not applied:") || result.StandardOutput.Contains("Not applied");
+                    SetProcessStage(launchStage, notApplied ? ProcessStageState.Warning : ProcessStageState.Success, notApplied ? "存在未生效/未验证参数" : "控制服务已启动");
+                    AppendLog(notApplied ? "请查看日志中的未生效/未验证项；未宣称请求配置全部生效。" : "NearCast 控制服务已启动。媒体状态请通过控制面查看。");
+                    statusLabel.Text = notApplied ? "启动完成，配置有提示" : "NearCast 已启动";
                 } else if (result.Operation == "stop") {
                     SetProcessStage(stopStage, ProcessStageState.Success, "进程已停止");
                     AppendLog("NearCast 停止操作完成。" );
@@ -1511,13 +1536,25 @@ namespace NearCast.Tools
         {
             string root = CreateOperationDirectory();
             try {
-                string runBatch = Path.Combine(root, "Run-NearCast.bat");
-                string diagnostics = Path.Combine(root, "Run-nearcast-Diagnostics.ps1");
+                InstalledVersionInfo installed = DetectInstalledVersion(request.NearCastTarget);
+                if (!installed.Installed) throw new InvalidOperationException("未找到目标接收端。");
+                string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NearCastToolsManager", "version-tools");
+                LaunchBundle bundle = VersionedLaunch.Resolve(installed.InstallDirectory, installed.Version, installed.ExecutablePath, cache,
+                    delegate(string version, string directory) {
+                        ScriptResult download = RunDownloader(new OperationRequest { Operation = "script-tools", Version = version,
+                            DownloadDirectory = directory, ReleaseFilter = "all", UseSystemProxy = request.UseSystemProxy });
+                        if (download.ExitCode != 0) throw new InvalidOperationException("无法取得目标版本配套脚本：" + download.StandardError);
+                        Dictionary<string, object> facts = ParseJsonObject(download.JsonOutput);
+                        if (VersionedLaunch.NormalizeVersion(Convert.ToString(facts["version"])) != version) throw new InvalidOperationException("下载脚本版本不一致。");
+                        return Convert.ToString(facts["zipPath"]);
+                    });
+                string runBatch = Path.Combine(bundle.Root, "Run-NearCast.bat");
                 string userArgsFile = Path.Combine(root, "gui-user-args.txt");
-                ExtractResource(RunBatchResource, runBatch);
-                ExtractResource(DiagnosticsResource, diagnostics);
-                File.WriteAllLines(userArgsFile, SplitCommandLine(request.RunArguments), Encoding.Default);
-
+                string[] nativeArguments = SplitCommandLine(request.RunArguments);
+                string warning = String.Empty;
+                if (!bundle.Declared) nativeArguments = VersionedLaunch.AdaptHistorical(nativeArguments, out warning);
+                File.WriteAllLines(userArgsFile, nativeArguments, new UTF8Encoding(false));
+                string launchResultPath = Path.Combine(root, "launch-result.json");
                 ProcessStartInfo start = new ProcessStartInfo();
                 start.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
                 start.Arguments = "/d /s /c \"\"" + runBatch + "\" -r\"";
@@ -1525,12 +1562,15 @@ namespace NearCast.Tools
                 start.CreateNoWindow = true;
                 start.RedirectStandardOutput = true;
                 start.RedirectStandardError = true;
-                Encoding oem = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
-                start.StandardOutputEncoding = oem;
-                start.StandardErrorEncoding = oem;
-                start.EnvironmentVariables["NEARCAST_GUI_TARGET_PATH"] = request.NearCastTarget;
+                Encoding outputEncoding = bundle.Declared ? new UTF8Encoding(false) : Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+                start.StandardOutputEncoding = outputEncoding; start.StandardErrorEncoding = outputEncoding;
+                start.EnvironmentVariables["NEARCAST_GUI_TARGET_PATH"] = installed.ExecutablePath;
                 start.EnvironmentVariables["NEARCAST_GUI_USER_ARGS_FILE"] = userArgsFile;
+                start.EnvironmentVariables["NEARCAST_GUI_ARGS_UTF8"] = "1";
+                start.EnvironmentVariables["NEARCAST_LAUNCH_RESULT_PATH"] = launchResultPath;
                 ScriptResult result = ExecuteProcess(start, request.Operation);
+                if (File.Exists(launchResultPath)) result.StandardOutput += "\r\n" + File.ReadAllText(launchResultPath, Encoding.UTF8);
+                result.StandardOutput = "Matched script-tools: " + bundle.Version + " (" + bundle.Root + ")\r\n" + warning + "\r\n" + result.StandardOutput;
                 return result;
             } finally {
                 DeleteOperationDirectory(root);
@@ -1793,6 +1833,13 @@ namespace NearCast.Tools
                 return result;
             }
 
+            string receiptVersion = VersionedLaunch.InstalledVersionFromReceipt(result.InstallDirectory, result.ExecutablePath);
+            if (receiptVersion != null) {
+                result.Version = receiptVersion;
+                result.Source = "nearcast-launch-package.json (EXE verified)";
+                return result;
+            }
+
             if (File.Exists(versionPath)) {
                 string contents = File.ReadAllText(versionPath, Encoding.UTF8).Trim();
                 string[] lines = contents.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None);
@@ -1872,7 +1919,7 @@ namespace NearCast.Tools
             };
         }
 
-        private static string[] SplitCommandLine(string commandLine)
+        internal static string[] SplitCommandLine(string commandLine)
         {
             if (String.IsNullOrWhiteSpace(commandLine)) {
                 return new string[0];
@@ -1949,8 +1996,9 @@ namespace NearCast.Tools
                 ResourceContains(InstallScriptResource, "Invoke-NearCastInstalledPrerequisites") &&
                 ResourceContains(InstallPrerequisitesResource, "Install-NearCastVcRuntimePrerequisite") &&
                 ResourceContains(InstallPrerequisitesResource, "Test-NearCastGStreamerPrerequisite") &&
-                ResourceContains(RunBatchResource, "NEARCAST_GUI_TARGET_PATH") &&
-                ResourceContains(RunBatchResource, "--hid-fps-cap") &&
+                ResourceContains(RunBatchResource, "Run-NearCast.ps1") &&
+                ResourceContains(RunnerResource, "NEARCAST_GUI_TARGET_PATH") &&
+                ResourceContains(ContractResource, "launchApiVersion") &&
                 ResourceDoesNotContain(RunBatchResource, "--hid-timeout-ms") &&
                 ResourceDoesNotContain(RunBatchResource, "--hid-silent-audio-policy") &&
                 ResourceDoesNotContain(RunBatchResource, "--hid-dump-dir") &&
@@ -2026,6 +2074,8 @@ namespace NearCast.Tools
                 string diagnostics = Path.Combine(root, "Run-nearcast-Diagnostics.ps1");
                 ExtractResource(RunBatchResource, runBatch);
                 ExtractResource(DiagnosticsResource, diagnostics);
+                ExtractResource(RunnerResource, Path.Combine(root, "Run-NearCast.ps1"));
+                ExtractResource(ContractResource, Path.Combine(root, "nearcast-launch-contract.json"));
                 ProcessStartInfo start = new ProcessStartInfo();
                 start.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
                 start.Arguments = "/d /s /c \"\"" + runBatch + "\" -h\"";
@@ -2067,6 +2117,20 @@ namespace NearCast.Tools
                     return 91;
                 }
 
+                string fixtureExe = Path.Combine(root, "nearcast.exe");
+                string fixtureHash;
+                using (System.Security.Cryptography.SHA256 hash = System.Security.Cryptography.SHA256.Create())
+                using (Stream input = File.OpenRead(fixtureExe))
+                    fixtureHash = BitConverter.ToString(hash.ComputeHash(input)).Replace("-", "").ToLowerInvariant();
+                File.WriteAllText(Path.Combine(root, "nearcast-launch-package.json"),
+                    new JavaScriptSerializer().Serialize(new { schemaVersion = 1, packageVersion = "v9.8.8", executableSha256 = fixtureHash }));
+                InstalledVersionInfo receipt = DetectInstalledVersion(root);
+                if (receipt.Version != "v9.8.8" || receipt.Source != "nearcast-launch-package.json (EXE verified)") return 94;
+                File.AppendAllText(fixtureExe, "changed");
+                bool rejected = false;
+                try { DetectInstalledVersion(root); } catch (InvalidOperationException) { rejected = true; }
+                if (!rejected) return 95;
+                File.Delete(Path.Combine(root, "nearcast-launch-package.json"));
                 File.Delete(versionPath);
                 InstalledVersionInfo fallback = DetectInstalledVersion(Assembly.GetExecutingAssembly().Location);
                 string expectedVersion = Assembly.GetExecutingAssembly().GetName().Version.ToString();
@@ -2188,12 +2252,22 @@ namespace NearCast.Tools
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length == 1 && String.Equals(args[0], "--self-test-launch-options", StringComparison.OrdinalIgnoreCase)) {
+                return LaunchOptions.SelfTest() && LaunchOptionsDialog.UiSelfTest() && VersionedLaunch.SelfTest() ? 0 : 10;
+            }
+            if (args.Length == 2 && String.Equals(args[0], "--render-launch-preview", StringComparison.OrdinalIgnoreCase)) {
+                using (LaunchOptionsDialog preview = new LaunchOptionsDialog(new LaunchOptions { Capacity = 4, Protocols = "hid,airplay,webcast", LanControl = true }, String.Empty)) {
+                    preview.RenderPreview(Path.GetFullPath(args[1]));
+                }
+                return 0;
+            }
             if (args.Length == 1 && String.Equals(args[0], "--self-test-ui", StringComparison.OrdinalIgnoreCase)) {
                 using (DownloaderForm testForm = new DownloaderForm()) {
-                    return testForm.VersionSelectionBindingIsValid() &&
-                        testForm.RunningStatusViewIsValid() &&
-                        testForm.CompactButtonAlignmentIsValid() &&
-                        testForm.SystemProxyOptionIsValid() ? 0 : 5;
+                    if (!testForm.VersionSelectionBindingIsValid()) return 51;
+                    if (!testForm.RunningStatusViewIsValid()) return 52;
+                    if (!testForm.CompactButtonAlignmentIsValid()) return 53;
+                    if (!testForm.SystemProxyOptionIsValid()) return 54;
+                    return 0;
                 }
             }
             if (args.Length == 2 && String.Equals(args[0], "--render-preview", StringComparison.OrdinalIgnoreCase)) {

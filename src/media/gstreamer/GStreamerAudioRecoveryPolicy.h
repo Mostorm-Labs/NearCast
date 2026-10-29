@@ -1,5 +1,7 @@
 #pragma once
 
+#include "media/AudioLatencyPolicy.h"
+
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -115,6 +117,75 @@ struct AudioBranchRecoveryState {
         attempts = 0;
         inProgress = false;
     }
+};
+
+// A timeline rephase may reset Gst's rendered counter without replacing the
+// WASAPI sink. Keep this watchdog across rephases, and reset it only when the
+// audio pipeline is actually replaced. Source silence alone is not a fault:
+// require sustained backpressure and a full queue as well as no sink progress.
+struct AudioSinkStallWatchdog {
+    struct Observation {
+        bool sinkAdvanced = false;
+        bool recover = false;
+        std::uint64_t stallMs = 0;
+    };
+
+    Observation observe(
+        std::uint64_t nowNs,
+        std::uint64_t rendered,
+        bool statsValid,
+        bool activeStream,
+        bool muted,
+        bool recentBackpressure,
+        std::uint64_t queueMs) noexcept
+    {
+        if (!statsValid || !activeStream || muted || nowNs == 0) {
+            lastProgressNs = nowNs;
+            blockedSinceNs = 0;
+            lastRendered = rendered;
+            return {};
+        }
+
+        Observation result;
+        result.sinkAdvanced = rendered > lastRendered;
+        lastRendered = rendered;
+        if (result.sinkAdvanced || lastProgressNs == 0) {
+            lastProgressNs = nowNs;
+        }
+        result.stallMs = nowNs >= lastProgressNs
+            ? (nowNs - lastProgressNs) / 1'000'000ULL : 0;
+
+        const bool blocked = recentBackpressure &&
+            queueMs >= nearcast::media::AudioLatencyPolicy::kTargetQueueAgeMs;
+        if (!blocked || result.sinkAdvanced) {
+            blockedSinceNs = 0;
+        } else if (blockedSinceNs == 0) {
+            blockedSinceNs = nowNs;
+        }
+        const auto blockedMs = blockedSinceNs != 0 && nowNs >= blockedSinceNs
+            ? (nowNs - blockedSinceNs) / 1'000'000ULL : 0;
+        result.recover = !recoveryQueued && blocked &&
+            result.stallMs >=
+                nearcast::media::AudioLatencyPolicy::kMinimumRecoveryIntervalMs &&
+            blockedMs >= nearcast::media::AudioLatencyPolicy::kMaxQueueAgeMs;
+        return result;
+    }
+
+    void markRecoveryQueued() noexcept { recoveryQueued = true; }
+
+    void resetForPipeline() noexcept
+    {
+        lastRendered = 0;
+        lastProgressNs = 0;
+        blockedSinceNs = 0;
+        recoveryQueued = false;
+    }
+
+private:
+    std::uint64_t lastRendered = 0;
+    std::uint64_t lastProgressNs = 0;
+    std::uint64_t blockedSinceNs = 0;
+    bool recoveryQueued = false;
 };
 
 } // namespace nearcast::media::gstreamer

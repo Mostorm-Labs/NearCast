@@ -1,7 +1,10 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "App.h"
 #include "EarlyDiagnostics.h"
 #include "HResult.h"
 #include "Log.h"
+#include "control/UnifiedControlService.h"
 
 #include <mfapi.h>
 #include <shellapi.h>
@@ -12,8 +15,10 @@
 #include <exception>
 #include <intrin.h>
 #include <limits>
+#include <map>
 #include <random>
 #include <string>
+#include <nlohmann/json.hpp>
 
 namespace {
 
@@ -401,7 +406,21 @@ General:
   --help, -h, /?                         Show this help text.
   --version                              Print build version and exit.
   --log                                  Enable UTF-8 file logging.
+  --identity-provision                   Explicitly provision this machine, then exit.
+  --identity-reprovision --identity-confirm
+                                         Explicitly rotate this machine identity, then exit.
+  --identity-seal-golden-image --identity-confirm
+                                         Remove identity and mark this image unprovisioned, then exit.
   --source all|hid|airplay|uvc           Select receiver source. Default: all (HID + AirPlay; UVC is explicit).
+  --profile legacy|unified               Explicit product composition; default: unified.
+  --settings-file <path>                 Retired; reported not applied (Launcher owns persistence).
+  --capacity 1|2|4|9|16                   Unified startup capacity. Default: 1.
+  --layout fixed-ratio|auto-fit-content   Unified layout. Default: auto-fit-content.
+  --audio-control automatic|manual       Unified audio control. Default: manual.
+  --audio-mix exclusive|mix              Unified audio mix. Default: exclusive.
+  --protocols <list|none>                Comma-separated hid,airplay,webcast; default: hid,airplay.
+                                         Requires Unified profile. Launcher supplies startup overrides.
+                                         Old --presentation-* names remain compatibility aliases.
   --debug                                Show HID debug UI and raise diagnostic log level.
   --no-overlay                           Disable on-screen overlay controls.
 
@@ -486,7 +505,8 @@ Compatibility aliases:
   --hid-catch-up-trigger-ms <0..60000>    Alias for --hid-max-queue-latency-ms.
 
 Notes:
-  Unknown arguments are logged and ignored. Numeric HID fields accept decimal or 0x-prefixed hex.
+  --launch-check                        Validate and report JSON without starting services.
+  Unknown arguments are reported as not applied and ignored. Numeric HID fields accept decimal or 0x-prefixed hex.
   Runtime HID flow/audio/window controls are also available through the WebSocket ControlPlane.
 )";
 
@@ -718,12 +738,127 @@ std::wstring GenerateDefaultAirPlayName()
 struct ParsedCommandLine {
     AppOptions options;
     bool valid = true;
+    nlohmann::json ignoredOptions = nlohmann::json::array();
 };
+
+struct IdentityMaintenanceCommand {
+    enum class Operation {
+        None,
+        Provision,
+        Reprovision,
+        SealGoldenImage,
+    } operation = Operation::None;
+    bool confirmationProvided = false;
+    bool valid = true;
+};
+
+bool IsElevatedAdministrator()
+{
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
+    PSID administrators = nullptr;
+    if (!AllocateAndInitializeSid(
+            &authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+            0, 0, 0, 0, 0, 0, &administrators)) {
+        return false;
+    }
+
+    BOOL isAdministrator = FALSE;
+    const BOOL checked = CheckTokenMembership(nullptr, administrators, &isAdministrator);
+    FreeSid(administrators);
+    return checked != FALSE && isAdministrator != FALSE;
+}
+
+IdentityMaintenanceCommand ParseIdentityMaintenanceCommand()
+{
+    IdentityMaintenanceCommand command;
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv == nullptr) {
+        command.valid = false;
+        return command;
+    }
+
+    unsigned int operationCount = 0;
+    for (int index = 1; index < argc; ++index) {
+        const std::wstring argument = argv[index];
+        if (argument == L"--identity-provision") {
+            command.operation = IdentityMaintenanceCommand::Operation::Provision;
+            ++operationCount;
+        } else if (argument == L"--identity-reprovision") {
+            command.operation = IdentityMaintenanceCommand::Operation::Reprovision;
+            ++operationCount;
+        } else if (argument == L"--identity-seal-golden-image") {
+            command.operation = IdentityMaintenanceCommand::Operation::SealGoldenImage;
+            ++operationCount;
+        } else if (argument == L"--identity-confirm") {
+            command.confirmationProvided = true;
+        }
+    }
+    LocalFree(argv);
+
+    if (operationCount > 1 || (operationCount == 0 && command.confirmationProvided) ||
+        ((command.operation == IdentityMaintenanceCommand::Operation::Reprovision ||
+          command.operation == IdentityMaintenanceCommand::Operation::SealGoldenImage) &&
+         !command.confirmationProvided)) {
+        command.valid = false;
+    }
+    return command;
+}
+
+int RunIdentityMaintenanceCommand(const IdentityMaintenanceCommand& command)
+{
+    if (!command.valid) {
+        PrintTextAndExit(
+            L"Identity maintenance requires exactly one operation; reprovision and golden-image seal "
+            L"also require --identity-confirm.\r\n");
+        return static_cast<int>(E_INVALIDARG);
+    }
+    if (!IsElevatedAdministrator()) {
+        PrintTextAndExit(
+            L"Machine-wide NearCast identity maintenance requires an elevated Administrator session.\r\n");
+        return static_cast<int>(HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED));
+    }
+
+    nearcast::identity::InstallationIdentityStore store(
+        nearcast::identity::InstallationIdentityStore::DefaultMachineIdentityDirectory());
+    nearcast::identity::InstallationIdentityLoadResult result;
+    switch (command.operation) {
+    case IdentityMaintenanceCommand::Operation::Provision:
+        result = store.Provision();
+        break;
+    case IdentityMaintenanceCommand::Operation::Reprovision:
+        result = store.Reprovision(command.confirmationProvided);
+        break;
+    case IdentityMaintenanceCommand::Operation::SealGoldenImage:
+        result = store.SealGoldenImage(command.confirmationProvided);
+        break;
+    case IdentityMaintenanceCommand::Operation::None:
+    default:
+        return static_cast<int>(E_INVALIDARG);
+    }
+
+    std::wstring message = L"NearCast installation identity maintenance result: ";
+    message += nearcast::identity::InstallationIdentityStateName(result.state);
+    message += L".\r\n";
+    PrintTextAndExit(message);
+    return result.state == nearcast::identity::InstallationIdentityState::Ready ||
+            result.state == nearcast::identity::InstallationIdentityState::Unprovisioned
+        ? 0
+        : static_cast<int>(E_FAIL);
+}
+
+std::string LaunchUtf8(const std::wstring& value) {
+    if(value.empty())return {};
+    const int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value.data(),static_cast<int>(value.size()),nullptr,0,nullptr,nullptr);
+    if(size<=0)return "<invalid-unicode>";
+    std::string text(size,'\0');WideCharToMultiByte(CP_UTF8,0,value.data(),static_cast<int>(value.size()),text.data(),size,nullptr,nullptr);return text;
+}
 
 ParsedCommandLine ParseCommandLine()
 {
     ParsedCommandLine parsed;
     AppOptions& options = parsed.options;
+    options.presentationProfile = "unified";
     std::optional<UINT32> initialBufferOverride;
     std::optional<UINT32> maxQueueLatencyOverride;
     std::optional<UINT32> catchUpRecoveryBufferOverride;
@@ -736,9 +871,137 @@ ParsedCommandLine ParseCommandLine()
         return parsed;
     }
 
+    // Classify historical capture options independently of profile order.
+    bool unifiedArguments = true;
+    for (int j = 1; j + 1 < argc; ++j) {
+        const std::wstring key = argv[j];
+        if (key == L"--profile" || key == L"--presentation-profile")
+            unifiedArguments = std::wstring(argv[j + 1]) != L"legacy";
+    }
+
     for (int i = 1; i < argc; ++i) {
-        const std::wstring arg = argv[i];
-        if (arg == L"--hid-debug") {
+        std::wstring arg = argv[i];
+        const auto equals = arg.find(L'=');
+        const auto legacyName = arg.substr(0, equals);
+        const bool optionalValue = legacyName==L"--capacity" || legacyName==L"--presentation-capacity" ||
+            legacyName==L"--profile" || legacyName==L"--presentation-profile" || legacyName==L"--protocols" ||
+            legacyName==L"--presentation-protocols" || legacyName==L"--settings-file" || legacyName==L"--presentation-settings-file" ||
+            legacyName==L"--layout" || legacyName==L"--content-adaptation" || legacyName==L"--audio-control" ||
+            legacyName==L"--presentation-layout" || legacyName==L"--presentation-audio-control" ||
+            legacyName==L"--audio-mix" || legacyName==L"--presentation-audio-mix" || legacyName==L"--airplay-name" || legacyName==L"--control-port" ||
+            legacyName==L"--control-bind" || legacyName==L"--presentation-mode" || legacyName==L"--presentation-sidebar" ||
+            legacyName==L"--presentation-auto-enter" || legacyName==L"--presentation-audio-follow" ||
+            legacyName==L"--presentation-focus-on-double-click" || legacyName==L"--presentation-grid-on-double-click" ||
+            legacyName==L"--presentation-split-on-double-click" || legacyName==L"--presentation-enabled";
+        if(unifiedArguments && optionalValue && equals==std::wstring::npos &&
+           (i+1>=argc || std::wstring(argv[i+1]).rfind(L"--",0)==0)) {
+            parsed.ignoredOptions.push_back({{"option",LaunchUtf8(legacyName)},{"reason","missingValue"},{"applied",false}});
+            if(legacyName==L"--capacity" || legacyName==L"--presentation-capacity") {
+                auto startup=nlohmann::json::parse(options.presentationStartupOverrides);startup["capacity"]=1;options.presentationStartupOverrides=startup.dump();
+            }
+            continue;
+        }
+        const bool legacySwitch = legacyName == L"--debug" || legacyName == L"--no-overlay" ||
+            legacyName == L"--airplay-no-audio" || legacyName == L"--airplay-debug" ||
+            legacyName == L"--airplay-trace-packets" || legacyName == L"--hid-debug" ||
+            legacyName == L"--hid-no-video" || legacyName == L"--hid-no-audio" ||
+            legacyName == L"--hid-muted" || legacyName == L"--hid-unmuted" ||
+            legacyName == L"--hid-media-diagnostics" || legacyName == L"--hid-auto-keyframe-on-drop" ||
+            legacyName == L"--hid-no-auto-keyframe-on-drop";
+        const bool legacyValue = legacyName == L"--source" || legacyName == L"--uvc-match" ||
+            legacyName == L"--uac-match" || legacyName == L"--preview-sink" ||
+            legacyName == L"--airplay-video-sink" || legacyName == L"--airplay-ws-port" ||
+            legacyName.rfind(L"--video-", 0) == 0 ||
+            (legacyName.rfind(L"--hid-", 0) == 0 && !legacySwitch);
+        if (unifiedArguments && (legacySwitch || legacyValue)) {
+            parsed.ignoredOptions.push_back({{"option",LaunchUtf8(legacyName)}, {"reason","unsupportedByUnified"}, {"applied",false}});
+            if (legacyValue && equals == std::wstring::npos && i + 1 < argc && argv[i + 1][0] != L'-') ++i;
+            continue;
+        }
+        const bool legacyPresentationAlias = arg==L"--presentation-profile" || arg==L"--presentation-capacity" ||
+            arg==L"--presentation-protocols" || arg==L"--presentation-layout" || arg==L"--presentation-audio-control" ||
+            arg==L"--presentation-audio-mix" || arg==L"--presentation-settings-file";
+        if (legacyPresentationAlias) arg = L"--" + arg.substr(15);
+        if(arg.rfind(L"--hid-",0)==0 || arg.rfind(L"--video-",0)==0 || arg==L"--debug" || arg==L"--no-overlay" ||
+            arg==L"--uvc-match" || arg==L"--uac-match" || arg==L"--preview-sink" || arg==L"--airplay-no-audio" ||
+            arg==L"--airplay-video-sink" || arg==L"--airplay-ws-port" || arg==L"--airplay-debug" || arg==L"--airplay-trace-packets")
+            options.legacyCaptureOptionsExplicit=true;
+        const std::map<std::wstring,std::string> meetingFields={
+            {L"--presentation-auto-enter","presentationAutoEnter"},
+            {L"--presentation-mode","presentationMode"},
+            {L"--presentation-sidebar","presentationSidebar"},{L"--presentation-audio-follow","presentationAudioFollow"},
+            {L"--presentation-focus-on-double-click","presentationFocusOnDoubleClick"},
+            {L"--presentation-split-on-double-click","presentationGridOnDoubleClick"},
+            {L"--presentation-grid-on-double-click","presentationGridOnDoubleClick"}};
+        const auto meetingField=meetingFields.find(arg);
+        if(meetingField!=meetingFields.end()) {
+            if(i+1>=argc){parsed.valid=false;break;}
+            const std::wstring value=argv[++i];const std::string text(value.begin(),value.end());
+            nlohmann::json setting;
+            if(meetingField->second=="presentationMode" || meetingField->second=="presentationSidebar")setting=text;
+            else if(text=="true" || text=="false")setting=text=="true";
+            else {
+                if(!unifiedArguments){parsed.valid=false;break;}
+                parsed.ignoredOptions.push_back({{"option",LaunchUtf8(arg)},{"reason","invalidValue"},{"applied",false}});continue;
+            }
+            if(!nearcast::control::IsPresentationSettingValue(meetingField->second,setting)){
+                if(!unifiedArguments){parsed.valid=false;break;}
+                parsed.ignoredOptions.push_back({{"option",LaunchUtf8(arg)},{"reason","invalidValue"},{"applied",false}});continue;
+            }
+            auto startup=nlohmann::json::parse(options.presentationStartupOverrides);startup[meetingField->second]=setting;
+            options.presentationStartupOverrides=startup.dump();
+        } else if(arg==L"--presentation-enabled") {
+            if(i+1>=argc || argv[i+1][0]==L'-'){parsed.valid=false;break;}
+            const std::wstring value=argv[++i];
+            parsed.ignoredOptions.push_back({{"option","--presentation-enabled"},{"reason",(value==L"true" || value==L"false")?"layoutFeatureGateRemoved":"invalidValue"},{"applied",false}});
+        } else if(legacyPresentationAlias || arg==L"--profile" || arg==L"--settings-file" || arg==L"--capacity" ||
+            arg==L"--protocols" || arg==L"--layout" || arg==L"--content-adaptation" || arg==L"--audio-control" || arg==L"--audio-mix") {
+            if(i+1>=argc){parsed.valid=false;break;}
+            const std::wstring value=argv[++i];
+            const std::string text(value.begin(),value.end());
+            auto startup=nlohmann::json::parse(options.presentationStartupOverrides);
+            if(arg==L"--profile") {
+                if(text!="legacy" && text!="unified"){
+                    parsed.ignoredOptions.push_back({{"option","--profile"},{"reason","invalidValue"},{"applied",false},{"fallback","unified"}});
+                    options.presentationProfile="unified";continue;
+                }
+                options.presentationProfile=text;
+            } else if(arg==L"--settings-file") {
+                // Accepted as a retired argument, but it cannot affect startup.
+                parsed.ignoredOptions.push_back({{"option","--settings-file"},{"reason","receiverPersistenceRemoved"}});
+            }
+            else if(arg==L"--capacity") {
+                UINT32 capacity=0;if(!ParsePositiveUInt32Decimal(value,&capacity) ||
+                    (capacity!=1 && capacity!=2 && capacity!=4 && capacity!=9 && capacity!=16)){
+                    if(!unifiedArguments){parsed.valid=false;break;}
+                    parsed.ignoredOptions.push_back({{"option","--capacity"},{"reason","invalidValue"},{"applied",false},{"fallback",1}});
+                    capacity=1;
+                }
+                startup["capacity"]=capacity;
+            } else if(arg==L"--protocols") {
+                auto protocols=nlohmann::json::array();std::size_t start=0;bool bad=false;
+                if(text!="none")for(;;) {
+                    const auto end=text.find(',',start);const auto item=text.substr(start,end==std::string::npos?end:end-start);
+                    if((item!="hid" && item!="airplay" && item!="webcast") || std::find(protocols.begin(),protocols.end(),item)!=protocols.end()){bad=true;break;}
+                    protocols.push_back(item);if(end==std::string::npos)break;start=end+1;
+                }
+                if(bad){
+                    if(!unifiedArguments){parsed.valid=false;break;}
+                    parsed.ignoredOptions.push_back({{"option","--protocols"},{"reason","invalidValue"},{"applied",false}});continue;
+                }
+                startup["enabledProtocols"]=std::move(protocols);
+            } else {
+                const auto key=(arg==L"--layout"||arg==L"--content-adaptation")?"contentAdaptation":arg==L"--audio-control"?"audioControlMode":arg==L"--audio-mix"?"audioMixMode":"";
+                const bool valid=std::string(key)=="contentAdaptation"?(text=="fixed-ratio" || text=="auto-fit-content" || text=="fixed" || text=="auto-fit"):
+                    std::string(key)=="audioControlMode"?(text=="automatic" || text=="manual"):
+                    std::string(key)=="audioMixMode"?(text=="exclusive" || text=="mix"):false;
+                if(!valid){
+                    if(!unifiedArguments){parsed.valid=false;break;}
+                    parsed.ignoredOptions.push_back({{"option",LaunchUtf8(arg)},{"reason","invalidValue"},{"applied",false}});continue;
+                }startup[key]=text=="fixed-ratio"?"fixed":text=="auto-fit-content"?"auto-fit":text;
+            }
+            options.presentationStartupOverrides=startup.dump();
+        } else if (arg == L"--hid-debug") {
             options.sourceMode = AppSourceMode::Hid;
             options.hid.vid = kDebugHidVid;
             options.hid.pid = kDebugHidPid;
@@ -783,11 +1046,20 @@ ParsedCommandLine ParseCommandLine()
         } else if (arg == L"--video-fps" && i + 1 < argc) {
             options.targetVideoFps = ParseVideoFpsValue(argv[++i]);
         } else if (arg == L"--control-bind" && i + 1 < argc) {
-            options.controlBindAddress = NormalizeControlBindAddress(argv[++i]);
+            const auto address=NormalizeControlBindAddress(argv[++i]);
+            IN_ADDR ipv4{}; IN6_ADDR ipv6{};
+            if(unifiedArguments && InetPtonW(AF_INET,address.c_str(),&ipv4)!=1 && InetPtonW(AF_INET6,address.c_str(),&ipv6)!=1) {
+                options.controlBindAddress=L"127.0.0.1";
+                parsed.ignoredOptions.push_back({{"option","--control-bind"},{"reason","invalidValue"},{"applied",false},{"fallback","local"}});
+            } else options.controlBindAddress=address;
         } else if (arg == L"--control-lan") {
             options.controlBindAddress = L"0.0.0.0";
         } else if (arg == L"--control-port" && i + 1 < argc) {
-            options.controlPort = ParseUInt32OrKeep(L"--control-port", argv[++i], options.controlPort, 65535);
+            UINT32 value=0;
+            if(unifiedArguments && (!ParseUInt32Value(argv[i+1],65535,&value) || value==0)) {
+                ++i;options.controlPort=7020;
+                parsed.ignoredOptions.push_back({{"option","--control-port"},{"reason","invalidValue"},{"applied",false},{"fallback",7020}});
+            } else options.controlPort = ParseUInt32OrKeep(L"--control-port", argv[++i], options.controlPort, 65535);
         } else if (arg == L"--no-overlay") {
             options.enableOverlay = false;
             options.hid.enableOverlay = false;
@@ -953,7 +1225,12 @@ ParsedCommandLine ParseCommandLine()
             options.hid.autoKeyframeOnDrop = true;
         } else if (arg == L"--hid-no-auto-keyframe-on-drop") {
             options.hid.autoKeyframeOnDrop = false;
-        } else if (arg == L"--airplay-name" && i + 1 < argc) {
+        } else if (arg == L"--airplay-name") {
+            if(i+1>=argc || !argv[i+1][0] || std::wstring(argv[i+1]).rfind(L"--",0)==0){
+                if(!unifiedArguments){parsed.valid=false;break;}
+                if(i+1<argc && !argv[i+1][0]) ++i;
+                parsed.ignoredOptions.push_back({{"option","--airplay-name"},{"reason","missingValue"},{"applied",false}});continue;
+            }
             options.airplay.name = argv[++i];
         } else if (arg == L"--airplay-pin") {
             if (options.airplay.authMode != AirPlayAuthMode::None) {
@@ -986,12 +1263,16 @@ ParsedCommandLine ParseCommandLine()
         } else if (arg == L"--airplay-trace-packets") {
             options.airplay.debug = true;
             options.airplay.tracePackets = true;
+        } else if (arg == L"--launch-check") {
+            // Non-launch validation is handled before identity/media/UI setup.
         } else if (arg == L"--version") {
             // Handled before app startup; accepted here so it is not reported as unknown.
         } else if (arg == L"--log") {
             // Handled before Log::Initialize; accepted here so it is not reported as unknown.
         } else {
-            Log::Write(L"Unknown argument ignored: %s", arg.c_str());
+            const auto end=arg.find(L'=');const auto name=arg.substr(0,end);
+            if(name.rfind(L"-",0)==0)parsed.ignoredOptions.push_back({{"option",LaunchUtf8(name)},{"reason","unknownOption"}});
+            Log::Write(L"Unknown argument ignored (not applied).");
         }
     }
 
@@ -1045,6 +1326,31 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         return 0;
     }
 
+    if (CommandLineHasFlag(L"--launch-check")) {
+        const auto parsed=ParseCommandLine();
+        auto startup=nearcast::control::DefaultUnifiedControlOptions().defaults;
+        startup.update(nlohmann::json::parse(parsed.options.presentationStartupOverrides));
+        const auto profile=parsed.options.presentationProfile.empty()?"unified":parsed.options.presentationProfile;
+        startup["profileHint"]=profile;
+        const bool supported=profile=="legacy"?nlohmann::json::parse(parsed.options.presentationStartupOverrides).empty():(!parsed.options.legacyCaptureOptionsExplicit &&
+            parsed.options.sourceMode==AppSourceMode::All && parsed.options.airplay.authMode!=AirPlayAuthMode::FixedPassword &&
+            parsed.options.airplay.authMode!=AirPlayAuthMode::Pin);
+        const bool valid=parsed.valid && supported;
+        const auto auth=parsed.options.airplay.authMode==AirPlayAuthMode::RandomPassword?"randomPerConnection":
+            parsed.options.airplay.authMode==AirPlayAuthMode::None?"none":"legacyOnly";
+        const nlohmann::json report={{"schemaVersion",1},{"valid",valid},{"profile",profile},
+            {"startup",startup},{"settingsPersistence",false},{"ignoredOptions",parsed.ignoredOptions},
+            {"airplayAuthentication",auth},{"airplayName",LaunchUtf8(parsed.options.airplay.name)},{"runtimeInitialized",false}};
+        const auto json=report.dump(-1,' ',true)+"\n";
+        PrintTextAndExit(std::wstring(json.begin(),json.end()));return valid?0:2;
+    }
+
+    const IdentityMaintenanceCommand identityMaintenance = ParseIdentityMaintenanceCommand();
+    if (identityMaintenance.operation != IdentityMaintenanceCommand::Operation::None ||
+        !identityMaintenance.valid) {
+        return RunIdentityMaintenanceCommand(identityMaintenance);
+    }
+
     const bool fileLoggingEnabled = CommandLineHasFlag(L"--log");
     EarlyDiagnostics::SetFileLoggingEnabled(fileLoggingEnabled);
     EarlyDiagnostics::Checkpoint(L"wWinMain entered before early exception handler");
@@ -1059,6 +1365,37 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     Log::Checkpoint(L"wWinMain entered. instance=0x%p showCommand=%d", instance, showCommand);
     Log::Write(L"Command line: %s", GetCommandLineW());
     LogStartupEnvironment();
+
+    Log::Checkpoint(L"ParseCommandLine before media initialization");
+    const ParsedCommandLine parsedCommandLine = ParseCommandLine();
+    for (const auto& item : parsedCommandLine.ignoredOptions) {
+        const auto name = item.value("option", std::string());
+        const auto reason = item.value("reason", std::string());
+        Log::Write(L"Startup option not applied: %hs (%hs)", name.c_str(), reason.c_str());
+    }
+    if (!parsedCommandLine.valid) {
+        Log::Shutdown();
+        return static_cast<int>(E_INVALIDARG);
+    }
+
+    AppOptions options = parsedCommandLine.options;
+    nearcast::identity::InstallationIdentityStore identityStore(
+        nearcast::identity::InstallationIdentityStore::DefaultMachineIdentityDirectory());
+    const auto identityLoad = identityStore.Load();
+    options.installationIdentityState = identityLoad.state;
+    if (!nearcast::identity::AllowsNormalStartup(identityLoad.state)) {
+        Log::Write(L"NearCast installation identity state=%s; refusing startup before window/media initialization.",
+            nearcast::identity::InstallationIdentityStateName(identityLoad.state));
+        Log::Shutdown();
+        return static_cast<int>(HRESULT_FROM_WIN32(ERROR_NOT_READY));
+    }
+    if (identityLoad.ready()) {
+        options.installationIdentity = *identityLoad.identity;
+        Log::Write(L"NearCast installation identity state=ready sourceEndpointId=%hs",
+            options.installationIdentity.sourceEndpointId.c_str());
+    } else {
+        Log::Write(L"NearCast installation identity state=unprovisioned; continuing with legacy endpoint behavior.");
+    }
 
     Log::Checkpoint(L"EnableDpiAwareness");
     EnableDpiAwareness();
@@ -1082,17 +1419,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     }
     Log::Write(L"MFStartup succeeded. MF_VERSION=0x%08X", static_cast<unsigned int>(MF_VERSION));
 
-    Log::Checkpoint(L"ParseCommandLine");
-    const ParsedCommandLine parsedCommandLine = ParseCommandLine();
-    if (!parsedCommandLine.valid) {
-        Log::Checkpoint(L"MFShutdown after command-line validation");
-        LOG_IF_FAILED(MFShutdown(), L"MFShutdown");
-        Log::Checkpoint(L"CoUninitialize after command-line validation");
-        CoUninitialize();
-        Log::Shutdown();
-        return static_cast<int>(E_INVALIDARG);
-    }
-    const AppOptions& options = parsedCommandLine.options;
     if (options.hid.debugUi) {
         Log::SetMinimumLevel(Log::LogLevel::Debug);
         Log::Write(Log::LogLevel::Info, Log::LogCategory::App, L"Log level raised to debug by --debug.");

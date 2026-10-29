@@ -1,0 +1,16 @@
+{
+  "task_id": "NC-UI-01",
+  "repository": {"provider":"github","full_name":"Mostorm-Labs/NearCast"},
+  "task_anchor":{"revision":"cbe13ea024d7fb1add3348cc1de3170867f103ea","relation":"ancestor"},
+  "implementation": {
+    "required_changes":["NearCast-owned shared WebView2 right-center per-view mute/stop toolbar", "Mouse hover and first touch tap reveal with idle fade", "Generation-fenced backend audio/stop commands and state feedback", "Native HWND sink embedding preserved across rebuilds", "Unified mixed verification entry wiring and documentation"],
+    "allowed_scope":["src/ui/Presentation*", "src/presentation/PresentationControl*", "src/media/gstreamer/presentation/*", "tools/airplay_protocol_probe.cpp", "tests/*", "CMakeLists.txt", "docs/architecture/PRESENTATION*", ".aegis/packages/NC-UI-01/*", "artifacts/presentation-controls-20261019/*"],
+    "forbidden_changes":["UxPlay/Axent/cpp-runtime edits", "Media clocks/codecs/latency thresholds", "WebCast or full ordinary-App migration", "User branch commit/push", "Automatic live receiver launch or restart"]
+  },
+  "tests":{"required":["Old entry rejects new controls selection (RED)","Pure geometry/input/expiry and malformed/stale command tests", "Real runtime audio/stop isolation and graph identity tests", "Actual WebView2 HTML pointer/touch controls and host HWND binding test", "Windows full CTest, independent clean-first recursive build and CTest, boundary and diff checks"]},
+  "hosted_verification":{"required":[],"optional":[]},
+  "evidence":{"blocking":["RED/GREEN logs", "Exact source snapshot and recursive identity", "Full test/boundary/diff logs"],"corroborative":["Physical touch and mixed-device user acceptance"]},
+  "terminal_success":{"all_of":["Required implementation and local engineering tests complete; no Gate or physical acceptance claim"]},
+  "terminal_blockers":{"explicit_classes":["AUTHORITY_CONFLICT","MISSING_REQUIRED_INPUT","ENVIRONMENT_BLOCKER","FROZEN_VERIFICATION_FAILURE","NEW_HIGH_IMPACT_FAILURE_MODE"]},
+  "return_policy":{"continue_until_terminal_state":true,"return_surface":"LOCAL_ENGINEERING_NOT_GATE"}
+}

@@ -1,0 +1,9 @@
+{
+  "schema_version": "0.1",
+  "task_id": "NC-APU-00-C1",
+  "engineering_boundary": "Local implementation/testing only, not a return claiming P34 review readiness",
+  "local_evidence_directory": "artifacts/airplay-callback-scope-20261015",
+  "required": ["RED assertion and final green transcript", "full CTest and recursive checkout logs", "parent/submodule source identities", "source preflight note with unimplemented requirements"],
+  "remote_materialization": "Not authorized in this slice. Independent P34 corroboration remains pending an explicitly authorized reviewer-accessible result/CI boundary.",
+  "must_not_claim": ["P34 PASS or READY_FOR_CONTROL_REVIEW", "Two authenticated AirPlay senders work", "AirPlay Unified output implemented", "Audible or high-capacity qualification"]
+}

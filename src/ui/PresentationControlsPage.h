@@ -1,0 +1,265 @@
+#pragma once
+#include "ui/NearHubGlass.h"
+#include <string>
+namespace nearcast::ui {
+// Keep each wide literal below the VS 2022 limit; runtime concatenation
+// preserves the page bytes without a single oversized compiler literal.
+inline const wchar_t* PresentationControlsPage() { static const auto page=std::wstring(LR"html(<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<style>)html")+NearHubGlassStyles()+LR"html(
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:'Segoe UI',sans-serif;touch-action:none}
+.toolbar{position:absolute;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;width:56px;height:104px;gap:8px;padding:2px 4px;border-radius:var(--ds-panel-radius);transform-origin:0 0;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
+.toolbar.horizontal{flex-direction:row;width:104px;height:56px;padding:4px 2px}
+.toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
+button{width:44px;height:44px;flex:0 0 44px;display:grid;place-items:center;border:1.5px solid var(--ds-glass);border-radius:16px;background:var(--ds-surface-2);backdrop-filter:blur(20px);color:var(--ds-content-primary);cursor:pointer;touch-action:manipulation;padding:9px}
+button:hover,button:focus-visible{background:#ffffff26;outline:2px solid var(--ds-primary);outline-offset:-2px}
+button:disabled{opacity:.45;cursor:wait}button[aria-pressed="true"]{background:var(--ds-primary-glass);color:var(--ds-primary)}
+button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color:var(--ds-status-error)}svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#pairing{position:absolute;display:flex;align-items:center;gap:12px;padding:0 8px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;background:transparent;color:#fff;cursor:default;touch-action:none}
+#pairing[hidden]{display:none}
+#pairing .code-entry:only-child{flex:1 1 0;min-width:0;max-width:100%}
+#pairing.airplay{gap:0;padding:0}#pairing.airplay .code-entry{flex:0 0 var(--auth-entry-width);max-width:none}
+/* The overlapping native island paints this text once. Keep the current content
+   ready for a manually revealed strip after the popup's private lease ends. */
+#pairing.popup-covered .code-entry{opacity:0;pointer-events:none}
+#window-toolbar{background:rgba(18,21,27,.78);position:absolute;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:4px 6px;border:0;border-bottom:1px solid var(--ds-glass);border-radius:0;z-index:3;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .18s,visibility .18s;touch-action:none;user-select:none}
+#window-toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
+#window-toolbar button{border:1.5px solid var(--ds-glass);border-radius:16px;background:var(--ds-surface-2);width:48px;flex-basis:48px}
+#window-toolbar button:hover,#window-toolbar button:focus-visible{background:rgba(255,255,255,.22)}
+#window-toolbar svg{width:20px;height:20px;stroke-width:1.5}
+#meeting-toggle{position:absolute;left:8px;top:6px;width:44px!important;flex-basis:44px!important}
+#meeting-menu{position:absolute;left:8px;top:60px;width:328px;max-width:calc(100% - 16px);height:446px;max-height:calc(100% - 68px);overflow:auto;z-index:5;padding:12px;color:#fff;border-radius:12px}
+#meeting-menu[hidden],#meeting-toggle[hidden]{display:none}
+#meeting-menu button{display:flex;align-items:center;justify-content:space-between;width:100%;height:36px;flex-basis:36px;border-radius:8px;padding:6px 10px;margin:4px 0;font-size:13px}
+#meeting-menu .pages,#meeting-menu .segments{display:flex;gap:8px}#meeting-menu .pages button,#meeting-menu .segments button{width:50%;flex:1 1 0}
+#meeting-menu .menu-heading{font-size:11px;font-weight:600;letter-spacing:.7px;color:var(--ds-content-tertiary);margin:5px 0 2px;text-transform:uppercase}
+#presentation-options[hidden]{display:none}
+#meeting-result{display:block;font-size:12px;min-height:16px;color:var(--ds-content-secondary)}
+#view-toast{position:absolute;left:50%;transform:translateX(-50%);height:64px;max-width:100%;display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;color:#fff;font-size:18px;font-weight:600;letter-spacing:.2px;text-align:center;padding:0 20px;line-height:24px;border:1px solid #ffffff40;border-radius:0;background:rgba(16,21,28,.94);pointer-events:none;user-select:none;z-index:8;bottom:28px;width:320px}
+#toast-layout{display:block;font-size:18px;line-height:23px;font-weight:650}#toast-view{display:block;font-size:13px;line-height:18px;font-weight:400;color:#ffffffb8}#toast-view[hidden]{display:none}
+#view-toast[hidden]{display:none}
+#waiting-share{position:absolute;display:grid;place-content:center;overflow:hidden;container-type:size;padding:20px;border-radius:0;color:var(--ds-content-primary);pointer-events:none}
+#waiting-share[hidden]{display:none}
+#waiting-share .waiting-copy{position:relative;z-index:1;max-width:1080px;text-align:center;font-family:'Segoe UI',sans-serif}
+#waiting-share .waiting-label{font-size:clamp(16px,3.5cqw,36px);font-weight:500;color:var(--ds-content-secondary)}
+#waiting-share h1{font-size:clamp(20px,5.5cqw,56px);line-height:1.3;margin:clamp(10px,5cqh,40px) 0;font-weight:700;text-wrap:balance}
+#waiting-share p{font-size:clamp(14px,3cqw,34px);line-height:1.4;margin:0;color:var(--ds-content-secondary)}
+#waiting-share svg{position:absolute;fill:none;stroke:none;pointer-events:none}
+#waiting-share .waiting-rings{width:40%;height:65%;top:0;left:0}
+#waiting-share .waiting-mark{width:12%;height:22%;right:4%;bottom:7%}
+#waiting-share.compact{padding:18px;border-radius:0}
+#waiting-share.compact .waiting-copy{max-width:340px}
+#waiting-share.compact .waiting-label{font-size:14px}
+#waiting-share.compact h1{font-size:22px;margin:12px 0}
+#waiting-share.compact p{font-size:15px;max-width:min(264px,calc(100% - 44px));margin:0 auto}
+)html"+LR"html(</style></head><body><div id="view-toast" class="glass-panel" hidden role="status" aria-live="polite"><strong id="toast-layout"></strong><span id="toast-view" hidden></span></div><header id="window-toolbar" class="glass-panel" aria-label="Pairing and window controls" aria-hidden="true" inert>
+<button type="button" id="meeting-toggle" aria-label="Layout settings" title="Layout settings" hidden><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM17 4v16M17 10h4m-4 5h4"/></svg></button>
+<section id="pairing" aria-label="Pairing code" hidden></section>
+<button type="button" id="window-minimize" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 24 24"><path d="M5 16h14"/></svg></button>
+<button type="button" id="window-maximize" aria-label="Fullscreen" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
+</header><section id="meeting-menu" class="glass-panel" aria-label="Layout and content settings" hidden>
+<div class="menu-heading">Layout</div>
+<div class="segments" role="group" aria-label="Layout"><button type="button" id="meeting-grid" aria-pressed="true">Grid</button><button type="button" id="meeting-presentation" aria-pressed="false">Presentation</button></div>
+<div class="menu-heading">Content adaptation</div>
+<div class="segments" role="group" aria-label="Content adaptation"><button type="button" id="meeting-fixed" aria-pressed="false">Fixed</button><button type="button" id="meeting-auto-fit" aria-pressed="true">Auto-fit</button></div>
+<button type="button" id="meeting-auto-enter" aria-pressed="true">Auto-enter Presentation: On</button>
+<div id="presentation-options" hidden>
+<div class="menu-heading">Presentation</div>
+<button type="button" id="meeting-mode">Primary selection: Automatic</button>
+<button type="button" id="meeting-side">Preview position: Right</button>
+<button type="button" id="meeting-follow" aria-pressed="true">Follow main audio: On</button>
+<button type="button" id="meeting-focus" aria-pressed="true">Double-click for Focus: On</button>
+<button type="button" id="meeting-cycle-grid" aria-pressed="false">Double-click cycle includes Grid: Off</button>
+<div class="pages"><button type="button" id="meeting-prev">Previous</button><button type="button" id="meeting-next">Next</button></div>
+</div><span id="meeting-result" role="status" aria-live="polite"></span>
+</section>
+<section id="waiting-share" class="glass-panel" role="status" aria-live="polite" hidden>
+<!-- Launcher WaitingShare.vue artwork, exact source and hashes in resources/webcast/README.md. -->
+<svg class="waiting-rings" viewBox="0 0 516 532" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<circle cx="93.5" cy="109.5" r="422.5" fill="#429BFC" fill-opacity="0.1"/>
+<circle cx="93.501" cy="109.501" r="297.587" fill="#429BFC" fill-opacity="0.15"/>
+<circle cx="93.4996" cy="109.5" r="150.63" fill="url(#paint0_radial_4733_825)" fill-opacity="0.4"/>
+<defs><radialGradient id="paint0_radial_4733_825" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(93.4996 109.5) rotate(90) scale(150.63)">
+<stop stop-color="#429BFC"/><stop offset="1" stop-color="#275C96"/>
+</radialGradient></defs></svg>
+<svg class="waiting-mark" viewBox="0 0 392 392" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M362 246.956C361.994 296.01 303.595 321.607 267.471 288.394L134.747 166.367L129.365 327.475C128.458 354.616 105.712 375.877 78.5542 374.972C51.3965 374.066 30.1226 351.333 31.0279 324.192L39.4498 71.5468C41.0103 24.9114 94.9374 0.884283 130.554 29.0784L133.943 31.9771L263.592 151.175V102.315C263.592 75.1574 285.622 53.1415 312.796 53.1415C339.971 53.1415 362 75.1574 362 102.315V246.956Z" fill="url(#paint0_linear_4745_874)"/>
+<defs><linearGradient id="paint0_linear_4745_874" x1="196.5" y1="17" x2="196.5" y2="375" gradientUnits="userSpaceOnUse">
+<stop stop-color="#429BFC"/><stop offset="1" stop-color="#A0CEFF"/>
+</linearGradient></defs></svg>
+<div class="waiting-copy"><div class="waiting-label">Waiting for sharing</div>
+<h1>Choose what to share on your device</h1><p>Select a screen or window, then share it here.</p></div>
+</section><script>
+(()=>{
+)html"+LR"html(  'use strict';
+  const views=new Map();let request=0;
+  const key=t=>JSON.stringify([t.sessionId,t.sessionGeneration,t.slotId,t.bindingGeneration,t.lifecycleGeneration]);
+  const live=v=>v.node.isConnected&&views.get(key(v.row.target))===v;
+  const send=m=>chrome.webview.postMessage(m);
+  const windowBar=document.getElementById('window-toolbar'),maximize=document.getElementById('window-maximize');
+  let maximizedIcon=null;
+  const windowAction=action=>{if(windowBar.classList.contains('visible')&&!windowBar.inert)send({type:'window',action});};
+  const windowHold=held=>{if(!held||windowBar.classList.contains('visible'))send({type:'window-hold',held});};
+  document.getElementById('window-minimize').addEventListener('click',()=>windowAction('minimize'));
+  maximize.addEventListener('click',()=>windowAction('toggle-fullscreen'));
+  let meeting=null,meetingPending=null;
+  const meetingMenu=document.getElementById('meeting-menu'),meetingToggle=document.getElementById('meeting-toggle');
+  const meetingButton=id=>document.getElementById('meeting-'+id);
+  meetingToggle.addEventListener('click',()=>{if(windowBar.classList.contains('visible')&&meeting?.supported)send({type:'meeting-menu',open:meetingMenu.hidden});});
+  function setting(field,value){
+    if(!meeting?.supported||meetingPending)return;
+    if(meetingMenu.hidden)return;
+    meetingPending='meeting-'+String(++request);meetingButton('result').textContent='Applying…';
+    send({type:'meeting-setting',requestId:meetingPending,field,value,expectedSettingsRevision:meeting.settingsRevision});updateMeeting(meeting);
+  }
+  function meetingFocus(display,page,target=meeting?.primaryTarget){
+    if(!target||meetingMenu.hidden||meetingPending)return;
+    meetingPending='meeting-'+String(++request);
+    send({type:'control',requestId:meetingPending,action:display,target,expectedMeetingRevision:meeting.revision,...(page===undefined?{}:{sidebarPage:page})});updateMeeting(meeting);
+  }
+  meetingButton('grid').addEventListener('click',()=>{if(meeting?.primaryTarget)meetingFocus('split');else if(meeting?.view!=='split')setting('layoutMode','grid');});
+  meetingButton('presentation').addEventListener('click',()=>{if(!meeting?.primaryTarget||meeting.view==='focus')meetingFocus('primary',undefined,meeting.presentationTarget||meeting.primaryTarget);});
+  meetingButton('fixed').addEventListener('click',()=>setting('contentAdaptation','fixed'));
+  meetingButton('auto-fit').addEventListener('click',()=>setting('contentAdaptation','auto-fit'));
+  meetingButton('side').addEventListener('click',()=>setting('presentationSidebar',meeting.sidebar==='left'?'right':'left'));
+  meetingButton('auto-enter').addEventListener('click',()=>setting('presentationAutoEnter',!meeting.autoEnter));
+  meetingButton('mode').addEventListener('click',()=>setting('presentationMode',meeting.mode==='manual'?'automatic':'manual'));
+  meetingButton('follow').addEventListener('click',()=>setting('presentationAudioFollow',!meeting.audioFollow));
+  meetingButton('focus').addEventListener('click',()=>setting('presentationFocusOnDoubleClick',meeting.focusOnDoubleClick===false));
+  meetingButton('cycle-grid').addEventListener('click',()=>setting('presentationGridOnDoubleClick',!meeting.gridOnDoubleClick));
+  meetingButton('prev').addEventListener('click',()=>meetingFocus('primary',meeting.page-1));
+  meetingButton('next').addEventListener('click',()=>meetingFocus('primary',meeting.page+1));
+)html"+LR"html(  function updateMeeting(value){
+    meeting=value||null;const supported=!!meeting?.supported;
+    meetingToggle.hidden=true;meetingMenu.hidden=!(supported&&meeting.menuOpen&&windowBar.classList.contains('visible'));
+    for(const id of ['grid','presentation','fixed','auto-fit','auto-enter','mode','side','follow','focus','cycle-grid','prev','next'])meetingButton(id).disabled=!!meetingPending;
+    if(!supported)return;
+    const grid=(meeting.view||(meeting.primaryTarget?'sidebar':'split'))==='split';
+    document.getElementById('presentation-options').hidden=grid;meetingMenu.style.height=grid?'216px':'484px';
+    meetingButton('grid').setAttribute('aria-pressed',String(grid));meetingButton('grid').disabled=!!meetingPending||grid;
+    meetingButton('presentation').setAttribute('aria-pressed',String(!grid));
+    meetingButton('presentation').disabled=!!meetingPending||!meeting.enabled||!(meeting.presentationTarget||meeting.primaryTarget);
+    meetingButton('fixed').setAttribute('aria-pressed',String(meeting.contentAdaptation==='fixed'));
+    meetingButton('auto-fit').setAttribute('aria-pressed',String(meeting.contentAdaptation!=='fixed'));
+    meetingButton('auto-enter').textContent='Auto-enter Presentation: '+(meeting.autoEnter?'On':'Off');meetingButton('auto-enter').setAttribute('aria-pressed',String(!!meeting.autoEnter));
+    meetingButton('mode').textContent='Primary selection: '+(meeting.mode==='automatic'?'Automatic':'Manual');
+    meetingButton('side').textContent='Preview position: '+(meeting.sidebar==='left'?'Left':'Right');
+    meetingButton('follow').textContent='Follow main audio: '+(meeting.audioFollow?'On':'Off');meetingButton('follow').setAttribute('aria-pressed',String(!!meeting.audioFollow));
+    meetingButton('focus').textContent='Double-click for Focus: '+(meeting.focusOnDoubleClick!==false?'On':'Off');meetingButton('focus').setAttribute('aria-pressed',String(meeting.focusOnDoubleClick!==false));
+    meetingButton('cycle-grid').textContent='Double-click cycle includes Grid: '+(meeting.gridOnDoubleClick?'On':'Off');meetingButton('cycle-grid').setAttribute('aria-pressed',String(!!meeting.gridOnDoubleClick));
+    meetingButton('prev').disabled=!!meetingPending||!meeting.primaryTarget||meeting.view==='focus'||meeting.page===0;
+    meetingButton('next').disabled=!!meetingPending||!meeting.primaryTarget||meeting.view==='focus'||meeting.page+1>=meeting.pageCount;
+  }
+  // Hover/focus are activity pulses, never permanent visibility holds.
+  windowBar.addEventListener('pointerenter',()=>windowHold(true));
+  windowBar.addEventListener('pointerleave',()=>windowHold(false));
+  windowBar.addEventListener('focusin',()=>windowHold(true));
+  windowBar.addEventListener('focusout',()=>windowHold(false));
+  windowBar.addEventListener('keydown',()=>windowHold(true));
+  windowBar.addEventListener('dblclick',e=>{if(!e.target.closest('button,#pairing'))windowAction('toggle-fullscreen');});
+  function updateWindow(value){
+    const visible=!!value?.visible,r=value?.bounds;
+    windowBar.classList.toggle('visible',visible);windowBar.inert=!visible;windowBar.setAttribute('aria-hidden',String(!visible));
+    if(r&&['x','y','width','height'].every(k=>Number.isFinite(r[k])))Object.assign(windowBar.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});
+    const restore=!!value?.fullscreen;maximize.title=restore?'Restore':'Fullscreen';maximize.setAttribute('aria-label',maximize.title);
+    if(maximizedIcon!==restore){maximizedIcon=restore;maximize.innerHTML=restore?'<svg viewBox="0 0 24 24"><path d="M8 5V3h13v13h-2M3 8h13v13H3z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg>';}
+  }
+  const pairing=document.getElementById('pairing');let lastPairing='';
+  const waiting=document.getElementById('waiting-share');let lastWaiting='';
+  function updateWaiting(value){
+    const signature=JSON.stringify(value||null);if(signature===lastWaiting)return;lastWaiting=signature;
+    const r=value?.bounds,count=value?.count;
+    waiting.hidden=!(Number.isInteger(count)&&count>0&&count<=17&&r&&
+      ['x','y','width','height'].every(k=>Number.isFinite(r[k]))&&r.width>0&&r.height>0);
+    if(waiting.hidden)return;
+    Object.assign(waiting.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});
+    waiting.classList.toggle('compact',!!value.compact);
+    waiting.querySelector('.waiting-label').textContent=count>1?'Waiting for sharing · '+count+' devices':'Waiting for sharing';
+  }
+)html"+LR"html(  function updatePairing(value){
+    const signature=JSON.stringify(value||null);if(signature===lastPairing)return;lastPairing=signature;
+    pairing.replaceChildren();pairing.hidden=true;
+    if(!value||!value.bounds||!Array.isArray(value.entries))return;
+    const r=value.bounds;if(!['x','y','width','height'].every(k=>Number.isFinite(r[k]))||r.width<=0||r.height<=0)return;
+    pairing.classList.toggle('airplay',!!value.airplay);
+    pairing.classList.toggle('popup-covered',!!value.airplay&&!!value.coveredByPasswordPopup);
+    pairing.style.setProperty('--auth-entry-width',r.width/Math.max(1,Math.min(52,Number(value.columns)||1))+'px');
+    for(const entry of value.entries.slice(0,53)){
+      if(!entry||typeof entry.label!=='string'||typeof entry.code!=='string'||typeof entry.status!=='string')continue;
+      const node=document.createElement('div');node.className='code-entry';
+      const label=document.createElement('div');label.className='code-label';label.textContent=entry.label.slice(0,96);
+      const content=document.createElement('div');content.className=entry.code?'code-value':'code-status';
+      content.textContent=(entry.code||entry.status).slice(0,entry.code?64:128);node.append(label,content);pairing.append(node);
+    }
+    Object.assign(pairing.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});
+    pairing.hidden=!pairing.children.length;
+  }
+  const speaker='<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3"/><path class="wave" d="M16 8c3 2 3 6 0 8m3-11c5 4 5 10 0 14"/><path class="cross" d="m16 9 6 6m0-6-6 6"/></svg>';
+  const close='<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>';
+  document.addEventListener('pointerdown',e=>{if(!e.target.closest('button'))send({type:'reveal',x:e.clientX,y:e.clientY});});
+  let lastMove=null;
+  document.addEventListener('pointermove',e=>{if(e.pointerType!=='mouse')return;if(lastMove&&lastMove.x===e.clientX&&lastMove.y===e.clientY)return;lastMove={x:e.clientX,y:e.clientY};send({type:'reveal',motion:true,...lastMove});});
+  function action(v,kind){
+    if(!live(v)||v.pending||!v.row.visible)return;
+    v.pending=String(++request);v.audio.disabled=v.stop.disabled=true;
+    send({type:'control',requestId:v.pending,action:kind,target:v.row.target,...(kind==='audio'?{enabled:!v.row.enabled}:{})});
+  }
+  function hold(v,enabled){if(live(v))send({type:'hold',held:enabled,target:v.row.target});}
+  function create(row){
+    const node=document.createElement('nav');node.className='toolbar glass-panel';node.setAttribute('aria-label','Source controls');
+    const audio=document.createElement('button'),stop=document.createElement('button');
+    audio.type=stop.type='button';audio.innerHTML=speaker;stop.innerHTML=close;stop.className='stop';
+    stop.title='Stop this source';stop.setAttribute('aria-label','Stop this source');node.append(audio,stop);document.body.append(node);
+    const v={node,audio,stop,row,pending:null};
+    // Activation uses click only: pointerdown/up never issue duplicate touch commands.
+    audio.addEventListener('click',()=>action(v,'audio'));stop.addEventListener('click',()=>action(v,'stop'));
+    node.addEventListener('pointerenter',()=>hold(v,true));node.addEventListener('pointerleave',()=>hold(v,false));
+    node.addEventListener('pointerdown',()=>hold(v,true));node.addEventListener('pointerup',e=>{if(e.pointerType!=='mouse')hold(v,false);});
+    node.addEventListener('pointercancel',()=>hold(v,false));
+    node.addEventListener('focusin',()=>hold(v,true));node.addEventListener('focusout',()=>hold(v,false));
+    node.addEventListener('keydown',()=>hold(v,true));
+    return v;
+  }
+)html"+LR"html(  chrome.webview.addEventListener('message',e=>{
+    const m=e.data;if(!m||typeof m!=='object')return;
+    if(m.type==='ack'){
+      if(meetingPending===m.requestId){meetingPending=null;meetingButton('result').textContent=m.accepted?(meeting?.canPersist?'Applied':'Applied for this run'):'Not applied. Check current state and try again.';updateMeeting(meeting);}
+      for(const v of views.values())if(v.pending===m.requestId){v.pending=null;v.audio.disabled=!!v.row.audioLocked||v.row.interactive===false;v.stop.disabled=v.row.interactive===false;
+        if(!m.accepted)v.node.title='Action was not applied. Try again.';}
+      return;
+    }
+    if(m.type!=='frame'||!Array.isArray(m.rows))return;
+    const toast=document.getElementById('view-toast');toast.hidden=!m.viewToast?.visible;
+    const tr=m.viewToast?.bounds;
+    if(tr&&['x','y','width','height'].every(k=>Number.isFinite(tr[k]))&&tr.width>0&&tr.height>0)
+      Object.assign(toast.style,{left:tr.x+'px',top:tr.y+'px',width:tr.width+'px',height:tr.height+'px',bottom:'auto',transform:'none'});
+    const notice=m.viewToast?.text||'',title=document.getElementById('toast-layout'),detail=document.getElementById('toast-view');
+    title.textContent=notice||m.viewToast?.layout||'';detail.textContent=notice?'':m.viewToast?.view||'';detail.hidden=!detail.textContent;
+    updateWindow(m.window);
+    updateMeeting(m.meeting);
+    updatePairing(m.pairing);
+    updateWaiting(m.waitingShare);
+    const live=new Set();
+    for(const row of m.rows){
+      const k=key(row.target);live.add(k);let v=views.get(k);if(!v){v=create(row);views.set(k,v);}v.row=row;
+      const r=row.toolbar,horizontal=r.width>r.height;v.node.classList.toggle('horizontal',horizontal);
+      // Scale the whole visual, including SVGs, borders and corner radii. The
+      // native clip and browser hit testing use these same projected bounds.
+      Object.assign(v.node.style,{left:r.x+'px',top:r.y+'px',transform:'scale('+(r.width/(horizontal?104:56))+')'});
+      v.node.classList.toggle('visible',row.visible);
+      v.audio.setAttribute('aria-pressed',String(row.enabled));v.audio.classList.toggle('waiting',row.enabled&&!row.effective);
+      v.audio.title=row.enabled?(row.effective?'Mute this source':'Audio enabled, waiting for audio. Click to mute.'):'Enable audio';
+      v.audio.disabled=!!v.pending||!!row.audioLocked||row.interactive===false;v.stop.disabled=!!v.pending||row.interactive===false;
+      if(row.audioLocked)v.audio.title='Turn off Follow main audio to select another audio source';
+      v.audio.setAttribute('aria-label',row.enabled?'Mute this source':'Enable audio');
+      v.audio.querySelector('.wave').style.display=row.enabled?'':'none';v.audio.querySelector('.cross').style.display=row.enabled?'none':'';
+    }
+    for(const [k,v]of views)if(!live.has(k)){
+      views.delete(k);v.audio.disabled=v.stop.disabled=true;v.node.remove();
+    }
+  });
+  send({type:'ready'});
+})();
+</script></body></html>)html"; return page.c_str(); }
+}

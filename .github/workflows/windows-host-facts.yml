@@ -1,0 +1,40 @@
+name: Windows Host Facts
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/local-cast-control-p0-p1]
+    paths: [.github/workflows/windows-host-facts.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  facts:
+    runs-on: windows-2022
+    steps:
+      - name: Read-only hosted audio prerequisites
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+          interface AudioEnumerator {
+            [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IntPtr devices);
+            [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, [MarshalAs(UnmanagedType.Interface)] out object device);
+          }
+          public static class HostedAudioFacts {
+            public static string DefaultRender() {
+              object owner = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")));
+              object device = null;
+              try { int hr = ((AudioEnumerator)owner).GetDefaultAudioEndpoint(0, 1, out device); return "0x" + unchecked((uint)hr).ToString("X8"); }
+              finally { if (device != null) Marshal.FinalReleaseComObject(device); Marshal.FinalReleaseComObject(owner); }
+            }
+          }
+          '@
+          [ordered]@{
+            defaultRenderHResult = [HostedAudioFacts]::DefaultRender()
+            soundDevices = @(Get-CimInstance Win32_SoundDevice | Select-Object -ExpandProperty Name)
+            displayAdapters = @(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name)
+          } | ConvertTo-Json

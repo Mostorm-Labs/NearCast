@@ -1,0 +1,92 @@
+{
+  "implementation": {
+    "required_changes": [
+      "Frozen development input + actual generated facts",
+      "Runtime mechanism + backwards compatibility",
+      "Axent public contract/endpoint",
+      "Real NearCast P0 ownership and synchronization",
+      "Real NearCast P1 state/store/policy",
+      "App/UI and isolated integration"
+    ],
+    "forbidden_changes": [
+      "upstream AXTP edits",
+      "push/tag/release",
+      "modify active receiver/config/private identity",
+      "reset/clean existing work",
+      "change media retry/admission/audio semantics"
+    ]
+  },
+  "tests": {
+    "required": [
+      {
+        "id": "V1",
+        "command_or_oracle": "fingerprint verifier; generator build/test/drift; release-mode rejection",
+        "expected_result": "input unchanged; 5 methods/6 events/4 caps and schema encoding accurate",
+        "blocking_reason": "explicit user requirement"
+      },
+      {
+        "id": "V2",
+        "command_or_oracle": "runtime CMake/CTest; cast encoding vectors incl decimal uint64, unknown optionals and legacy",
+        "expected_result": "all affected runtime assertions pass; release provenance separately marked unavailable",
+        "blocking_reason": "explicit user requirement"
+      },
+      {
+        "id": "V3",
+        "command_or_oracle": "Axent CMake/CTest and boundary checks",
+        "expected_result": "routes/events supported, async isolation, no public runtime types",
+        "blocking_reason": "explicit user requirement"
+      },
+      {
+        "id": "V4",
+        "command_or_oracle": "NearCast P0 service/host/reconnect/isolation tests using real service plus controlled protocol owners",
+        "expected_result": "C01-C11 product obligations pass incl races, immutable results and bounded retention",
+        "blocking_reason": "explicit user requirement"
+      },
+      {
+        "id": "V5",
+        "command_or_oracle": "PS-01..PS-12 service/store/owner tests incl actual isolated filesystem",
+        "expected_result": "all six fields, partial failures, concurrent/external edits, dual stream/combined snapshot correct",
+        "blocking_reason": "explicit user requirement"
+      },
+      {
+        "id": "V6",
+        "command_or_oracle": "affected Windows targets + CTest, isolated ports/data/identity/synthetic media; source boundary/diff/clean recursive checkout/build",
+        "expected_result": "App/engineering host share service, original receiver untouched, physical AV gaps explicitly pending",
+        "blocking_reason": "explicit user requirement"
+      }
+    ]
+  },
+  "hosted_verification": {
+    "required": [],
+    "optional": []
+  },
+  "evidence": {
+    "blocking": [
+      "local command transcripts",
+      "exact snapshot/version provenance",
+      "local result checkpoint commits and reproducible submodule object instructions"
+    ],
+    "corroborative": [
+      "real devices/manual AV acceptance when available; otherwise explicit pending"
+    ]
+  },
+  "terminal_success": {
+    "all_of": [
+      "V1-V6 implemented and locally verified",
+      "physical acceptance and release binding gaps explicitly separated",
+      "existing changes preserved; no forbidden operations"
+    ]
+  },
+  "terminal_blockers": {
+    "explicit_classes": [
+      "AUTHORITY_CONFLICT",
+      "MISSING_REQUIRED_INPUT",
+      "ENVIRONMENT_BLOCKER",
+      "NEW_HIGH_IMPACT_FAILURE_MODE"
+    ]
+  },
+  "return_policy": {
+    "continue_until_terminal_state": true
+  },
+  "unresolved_semantic_decisions": []
+}

@@ -27,8 +27,8 @@ bool isAbove(HWND first,HWND second){
     for(HWND window=first;window;window=GetWindow(window,GW_HWNDNEXT))if(window==second)return true;
     return false;
 }
-template<class F>void wait(F f,const char* message){
-    const auto end=GetTickCount64()+15000;
+template<class F>void wait(F f,const char* message,std::uint64_t timeoutMs=15000){
+    const auto end=GetTickCount64()+timeoutMs;
     while(!f()){
         MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
         check(GetTickCount64()<end,message);std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -142,7 +142,9 @@ void pageBehavior(){
                     }initialized=true;return S_OK;
                 }).Get());return S_OK;
         }).Get())),"start real WebView environment");
-    wait([&]{return initialized;},"WebView controller initialization");check(SUCCEEDED(status)&&view,"real WebView available");
+    // A fresh hosted Windows runner can take longer than normal to start its
+    // browser process. Keep a bounded wait and still require a real controller.
+    wait([&]{return initialized;},"WebView controller initialization",60000);check(SUCCEEDED(status)&&view,"real WebView available");
     wait([&]{return ready;},"production controls page sends ready");
     const auto script=[&](const wchar_t* code){
         bool done=false;HRESULT hr=E_FAIL;std::wstring result;

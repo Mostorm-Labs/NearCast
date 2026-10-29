@@ -10,4 +10,4 @@ if ($env:GITHUB_ENV) {
     "NEARCAST_AIRPLAY_DEPS_SHA256=$($lock.sha256)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
     "NEARCAST_TEST_PATCHED_AUDIO_SHA256=$env:NEARCAST_TEST_PATCHED_AUDIO_SHA256" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
 }
-& (Join-Path $PSScriptRoot 'Restore-DevelopmentProtocol.ps1')
+& (Join-Path $PSScriptRoot 'Restore-ReleaseProtocol.ps1')

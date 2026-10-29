@@ -235,7 +235,7 @@ jobs:
             }
           }
 
-      - name: Verify frozen development build inputs
+      - name: Verify released protocol build inputs
         run: |
           .\scripts\Set-UnifiedBuildInputs.ps1
           node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-versioning.mjs check

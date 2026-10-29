@@ -3270,9 +3270,25 @@ void verifyFeederFairness(int capacity)
     const auto blockedAudio = audio.RebuildBranch(audioBranches[0]).get();
     require(blockedVideo.accepted && blockedVideo.handle && blockedAudio.accepted &&
                 blockedAudio.handle,
-            "backpressure fixture must leave one branch priming while others stay active");
+            "backpressure fixture must rebuild one branch while others stay active");
     videoBranches[0] = *blockedVideo.handle;
     audioBranches[0] = *blockedAudio.handle;
+    // Ready branches accept ingress but are not eligible for feeder service until
+    // activation. Prime each rebuilt branch with one boundary sample and wait for
+    // Ready before filling its queue; racing an active Priming feeder made the
+    // fixture depend on the relative speed of the producer and CI worker.
+    const auto boundaryTarget = targetAt(clock.Snapshot(), 600'000'000ULL, 10'000'000ULL);
+    require(video.Submit(videoBranches[0], videoSample(boundaryTarget)).status ==
+                IngressSubmitStatus::Submitted &&
+            audio.Submit(audioBranches[0], audioSample(boundaryTarget)).status ==
+                IngressSubmitStatus::Submitted,
+            "rebuilt branches must accept a boundary sample");
+    require(waitUntil([&]() {
+                const auto v = video.Branch(videoBranches[0]);
+                const auto a = audio.Branch(audioBranches[0]);
+                return v && a && v->state == BranchLifecycleState::Ready &&
+                    a->state == BranchLifecycleState::Ready;
+            }), "rebuilt branches must reach Ready before the backpressure fixture");
     bool videoWouldBlock = false;
     bool audioWouldBlock = false;
     for (int index = 0; index < 2048 && !(videoWouldBlock && audioWouldBlock); ++index) {

@@ -878,12 +878,14 @@ $sourceCommit = (& git -C $repoRoot rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Cannot identify package source' }
 $sourceDirty = @(& git -C $repoRoot status --porcelain --untracked-files=no).Count -ne 0
 if ($env:GITHUB_ACTIONS -eq 'true' -and $sourceDirty) { throw 'CI release/build packaging refuses modified source' }
+$protocolManifest = Get-Content (Join-Path $repoRoot 'third_party/axent/third_party/axtp-cpp-runtime/generated/axtp_generated_manifest.json') -Raw | ConvertFrom-Json
+if ($protocolManifest.axtpSpec.sourceMode -ne 'release' -or !$protocolManifest.axtpSpec.published) { throw 'Package requires a released AXTP spec binding' }
 $provenance = [ordered]@{
     sourceCommit = $sourceCommit
     sourceDirty = $sourceDirty
-    protocol = Get-Content (Join-Path $repoRoot 'resources/protocol/development-input.json') -Raw | ConvertFrom-Json
+    protocol = $protocolManifest.axtpSpec
     dependencies = Get-Content (Join-Path $repoRoot 'resources/dependencies/windows-unified.lock.json') -Raw | ConvertFrom-Json
-    protocolReleaseValidation = 'not claimed: adopted unpublished development snapshot'
+    protocolReleaseValidation = 'release spec identity from runtime generated manifest; source verification performed separately'
 }
 $provenance | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $packageDir 'build-provenance.json') -Encoding UTF8
 

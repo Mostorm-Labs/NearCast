@@ -119,7 +119,6 @@ bool WebCastUnifiedHost::Start(const WebCastHostOptions& options){
     if (s.options.runtimeInstanceId.empty()) s.options.runtimeInstanceId = "runtime";
     s.maxPeers=std::min(options.capacity+2,17U);s.signaling=WebCastSignaling(options.name,32);
     if(s.options.localDiscovery){
-    if(s.options.localDiscovery){
         s.localBackend=std::make_unique<LocalWebCastBackend>();
     }
     if(s.localBackend&&s.localBackend->Start(s.options.local)){

@@ -58,6 +58,7 @@ struct PresentationControlsHost::Impl {
     ControlRect lastTapArea{};
     std::uint64_t lastTapTime=0,lastTapRevision=0,gestureRequest=0;
     POINT lastTapPoint{},touchOrigin{};UINT32 sourcePointer=0;bool sourceMoved=false;
+    std::map<UINT32,nearcast::presentation::PresentationControlTarget> touchTargets;
     HRGN appliedHitRegion=nullptr;
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
@@ -532,15 +533,21 @@ struct PresentationControlsHost::Impl {
         if(!(scale>0))return;
         const double logicalX=(p.x-(client.right-latest.canvasWidth*scale)/2.0)/scale;
         const double logicalY=(p.y-(client.bottom-latest.canvasHeight*scale)/2.0)/scale;
+        std::optional<nearcast::presentation::PresentationControlTarget> target;
+        if(phase!=PresentationTouchPhase::Down){auto known=touchTargets.find(pointerId);if(known!=touchTargets.end())target=known->second;}
         for(const auto& region:latest.regions){
             const auto& g=region.geometry;
-            if(region.protocol!="webcast"||!g.visible||g.width<=0||g.height<=0||logicalX<g.x||logicalY<g.y||logicalX>=g.x+g.width||logicalY>=g.y+g.height)continue;
+            if(region.protocol!="webcast"||!g.visible||g.width<=0||g.height<=0||
+               (target&&region.target!=*target)||(!target&&(logicalX<g.x||logicalY<g.y||logicalX>=g.x+g.width||logicalY>=g.y+g.height)))continue;
             const auto clamp=[](double value){return std::max(0.0,std::min(1.0,value));};
             std::lock_guard<std::mutex> lock(mutex);
             touchEvents.push_back({region.target,phase,static_cast<std::uint16_t>(pointerId),clamp((logicalX-g.x)/g.width),clamp((logicalY-g.y)/g.height)});
             if(touchEvents.size()>128)touchEvents.pop_front();
+            if(phase==PresentationTouchPhase::Down)touchTargets[pointerId]=region.target;
+            else if(phase==PresentationTouchPhase::Up||phase==PresentationTouchPhase::Cancel)touchTargets.erase(pointerId);
             return;
         }
+        if(phase==PresentationTouchPhase::Up||phase==PresentationTouchPhase::Cancel)touchTargets.erase(pointerId);
     }
     static LRESULT CALLBACK Procedure(HWND hwnd,UINT m,WPARAM w,LPARAM l){
         auto* self=reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
@@ -557,16 +564,16 @@ struct PresentationControlsHost::Impl {
             if(m==WM_MOUSEMOVE){self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),true);return 0;}
             if(m==WM_POINTERDOWN||m==WM_POINTERUPDATE||m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){
                 const auto id=GET_POINTERID_WPARAM(w);POINTER_INFO info{};
-                if(m==WM_POINTERCAPTURECHANGED){self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();return 0;}
+                if(m==WM_POINTERCAPTURECHANGED){std::vector<UINT32> active;for(const auto& entry:self->touchTargets)active.push_back(entry.first);for(const auto id:active)self->TouchAt(self->touchOrigin,PresentationTouchPhase::Cancel,id);self->touchTargets.clear();self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();return 0;}
                 if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
                 POINT p=info.ptPixelLocation;ScreenToClient(hwnd,&p);
-                if(m==WM_POINTERDOWN&&(info.pointerFlags&POINTER_FLAG_PRIMARY)){
-                    self->sourcePointer=id;self->touchOrigin=p;self->sourceMoved=false;self->Reveal(hwnd,p.x,p.y,false,true);
+                if(m==WM_POINTERDOWN){
                     self->TouchAt(p,PresentationTouchPhase::Down,id);
-                }else if(self->sourcePointer==id){
+                    if(info.pointerFlags&POINTER_FLAG_PRIMARY){self->sourcePointer=id;self->touchOrigin=p;self->sourceMoved=false;self->Reveal(hwnd,p.x,p.y,false,true);}
+                }else if(self->touchTargets.count(id)||self->sourcePointer==id){
                     const int tolerance=static_cast<int>(12*GetDpiForWindow(hwnd)/96);
-                    self->sourceMoved=self->sourceMoved||std::abs(p.x-self->touchOrigin.x)>tolerance||std::abs(p.y-self->touchOrigin.y)>tolerance;
-                    if(m==WM_POINTERUP){const bool canceled=(info.pointerFlags&POINTER_FLAG_CANCELED)!=0;self->TouchAt(p,canceled?PresentationTouchPhase::Cancel:PresentationTouchPhase::Up,id);if(!self->sourceMoved&&!canceled)self->SourceTap(p);else {self->lastTapTarget.reset();self->lastTapSide.reset();}self->sourcePointer=0;}
+                    if(self->sourcePointer==id)self->sourceMoved=self->sourceMoved||std::abs(p.x-self->touchOrigin.x)>tolerance||std::abs(p.y-self->touchOrigin.y)>tolerance;
+                    if(m==WM_POINTERUP){const bool canceled=(info.pointerFlags&POINTER_FLAG_CANCELED)!=0;self->TouchAt(p,canceled?PresentationTouchPhase::Cancel:PresentationTouchPhase::Up,id);if(self->sourcePointer==id){if(!self->sourceMoved&&!canceled)self->SourceTap(p);else {self->lastTapTarget.reset();self->lastTapSide.reset();}self->sourcePointer=0;}}
                     else self->TouchAt(p,PresentationTouchPhase::Move,id);
                 }
                 return 0;

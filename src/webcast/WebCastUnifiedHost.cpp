@@ -118,8 +118,17 @@ bool WebCastUnifiedHost::Start(const WebCastHostOptions& options){
     s.options=options;
     if (s.options.runtimeInstanceId.empty()) s.options.runtimeInstanceId = "runtime";
     s.maxPeers=std::min(options.capacity+2,17U);s.signaling=WebCastSignaling(options.name,32);
-    s.localBackend=std::make_unique<LocalWebCastBackend>();
-    if(!s.localBackend->Start(s.options.local))s.localBackend.reset();
+    if(s.options.localDiscovery){
+    if(s.options.localDiscovery){
+        s.localBackend=std::make_unique<LocalWebCastBackend>();
+    }
+    if(s.localBackend&&s.localBackend->Start(s.options.local)){
+        auto* backend=s.localBackend.get();
+        s.localReceiver=std::make_unique<WebCastUnifiedHost>(s.runtime,[backend]{return backend->NewReceiverTransport();},"webcast-local");
+        auto localOptions=s.options;localOptions.localFallback=false;localOptions.localDiscovery=false;localOptions.endpoint=backend->ReceiverEndpoint();localOptions.stunServer.clear();
+        if(!s.localReceiver->Start(localOptions)){s.localReceiver.reset();s.localBackend->Stop();s.localBackend.reset();}
+    } else if(s.localBackend) s.localBackend.reset();
+    }
     s.started=true;s.unavailableFrom=nowMs();s.connect();return true;
 }
 void WebCastUnifiedHost::Poll(){
@@ -194,7 +203,7 @@ void WebCastUnifiedHost::Poll(){
         if(s.localBackend){
             auto* backend=s.localBackend.get();
             s.localReceiver=std::make_unique<WebCastUnifiedHost>(s.runtime,[backend]{return backend->NewReceiverTransport();},"webcast-local");
-            auto options=s.options;options.localFallback=false;options.endpoint=backend->ReceiverEndpoint();options.stunServer.clear();
+            auto options=s.options;options.localFallback=false;options.localDiscovery=false;options.endpoint=backend->ReceiverEndpoint();options.stunServer.clear();
             if(!s.localReceiver->Start(options)){s.localReceiver.reset();s.localBackend->Stop();}
         }
         s.nextLocalAttempt=now+30000;

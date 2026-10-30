@@ -21,6 +21,7 @@ struct WebCastHostOptions {
     std::string endpoint="wss://cast.nearhub.us/",name="NearCast",stunServer="stun://stun.l.nearhub.us:3478";
     unsigned capacity=2;
     bool localFallback=true;
+    bool localDiscovery=true;
     unsigned localFallbackDelayMs=3000;
     std::string runtimeInstanceId;
     LocalWebCastOptions local;

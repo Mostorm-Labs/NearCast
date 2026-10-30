@@ -538,7 +538,7 @@ struct PresentationControlsHost::Impl {
         for(const auto& region:latest.regions){
             const auto& g=region.geometry;
             if(region.protocol!="webcast"||!g.visible||g.width<=0||g.height<=0||
-               (target&&region.target!=*target)||(!target&&(logicalX<g.x||logicalY<g.y||logicalX>=g.x+g.width||logicalY>=g.y+g.height)))continue;
+               (target&&!(region.target==*target))||(!target&&(logicalX<g.x||logicalY<g.y||logicalX>=g.x+g.width||logicalY>=g.y+g.height)))continue;
             const auto clamp=[](double value){return std::max(0.0,std::min(1.0,value));};
             std::lock_guard<std::mutex> lock(mutex);
             touchEvents.push_back({region.target,phase,static_cast<std::uint16_t>(pointerId),clamp((logicalX-g.x)/g.width),clamp((logicalY-g.y)/g.height)});

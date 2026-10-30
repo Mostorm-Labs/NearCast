@@ -1,0 +1,49 @@
+#include "webcast/LocalWebCastDiscovery.h"
+#include <algorithm>
+#include <sstream>
+
+namespace nearcast::webcast {
+namespace {
+std::string bounded(const std::string& value,std::size_t max){return value.size()<=max?value:std::string{};}
+std::string capabilityList(bool codeDisplay,bool touchback){
+    std::string result="webcast";
+    if(codeDisplay)result+=",code-display-v1";
+    if(touchback)result+=",touchback-v1";
+    return result;
+}
+}
+std::map<std::string,std::string> BuildNearCastServiceTxt(const std::string& deviceId,
+    const std::string& displayName,std::uint16_t port,bool codeDisplay,bool touchback,
+    const std::string& endpointHost){
+    if(deviceId.empty()||deviceId.size()>128||displayName.empty()||displayName.size()>128||!port||endpointHost.empty()||endpointHost.size()>255)return {};
+    return {{"id",deviceId},{"display",displayName},{"version","1"},{"capability",capabilityList(codeDisplay,touchback)},
+        {"endpoint","https://"+endpointHost+":"+std::to_string(port)},{"ttl","60"}};
+}
+bool HasNearCastCapability(const std::string& capabilities,const std::string& capability){
+    std::istringstream input(capabilities);std::string item;
+    while(std::getline(input,item,',')){item.erase(0,item.find_first_not_of(" \t"));item.erase(item.find_last_not_of(" \t")+1);if(item==capability)return true;}
+    return false;
+}
+std::optional<CodeDisplayRequest> ParseCodeDisplayRequest(const Json& request,
+    const std::string& expectedDeviceId,std::string& error){
+    error.clear();if(!request.is_object()){error="request";return std::nullopt;}
+    if(request.value("type",std::string{})!=CodeDisplayRequestType||request.value("version",0)!=1){error="version";return std::nullopt;}
+    const auto device=request.value("deviceId",std::string{}),id=request.value("requestId",std::string{}),reason=request.value("reason",std::string{});
+    if(device.empty()||device.size()>128||device!=expectedDeviceId){error="device_id";return std::nullopt;}
+    if(id.empty()||id.size()>128){error="request_id";return std::nullopt;}
+    if(reason.empty()||reason.size()>64){error="reason";return std::nullopt;}
+    return CodeDisplayRequest{device,id,reason};
+}
+Json MakeCodeDisplayResult(const std::string& requestId,const char* status){
+    const std::string id=bounded(requestId,128),value=bounded(status?status:"",32);
+    return {{"type",CodeDisplayResultType},{"version",1},{"requestId",id},{"status",value}};
+}
+bool CodeDisplayRateLimiter::Allow(const std::string& source,std::uint64_t nowMs){
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(source.empty()||!maxRequests_||!windowMs_)return false;auto& bucket=buckets_[source];
+    if(!bucket.windowStart||nowMs<bucket.windowStart||nowMs-bucket.windowStart>=windowMs_){bucket={nowMs,0};}
+    if(bucket.count>=maxRequests_)return false;++bucket.count;
+    if(buckets_.size()>256){for(auto i=buckets_.begin();i!=buckets_.end();)if(nowMs>=i->second.windowStart&&nowMs-i->second.windowStart>=windowMs_)i=buckets_.erase(i);else ++i;}
+    return true;
+}
+}

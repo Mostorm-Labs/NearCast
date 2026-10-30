@@ -7,6 +7,7 @@
 #include "webcast/LocalWebCastBackend.h"
 #include "webcast/LocalWebCastSenderPage.h"
 #include "webcast/LocalWebCastSignaling.h"
+#include "webcast/LocalWebCastDiscovery.h"
 #include "webcast/WebCastUnifiedHost.h"
 #include <ixwebsocket/IXWebSocketServer.h>
 #include <ixwebsocket/IXSocket.h>
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <dns_sd.h>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -103,24 +105,41 @@ std::map<std::string,std::string> query(const std::string& uri){
     std::istringstream parts(uri.substr(at+1));std::string part;while(std::getline(parts,part,'&')){auto split=part.find('=');if(split==std::string::npos||out.size()>=8)throw std::runtime_error("query");auto k=decode(part.substr(0,split)),v=decode(part.substr(split+1));if(!out.emplace(k,v).second||v.size()>4096)throw std::runtime_error("query");}return out;
 }
 class BoundedServer final:public ix::WebSocketServer {
+    std::string deviceId_;
+    std::function<bool()> showCode_;
+    CodeDisplayRateLimiter* limiter_;
+    std::string jsonResponse(const std::string& status,const Json& body)const{
+        const auto text=body.dump();return "HTTP/1.1 "+status+"\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nContent-Length: "+std::to_string(text.size())+"\r\n\r\n"+text;
+    }
     void handleConnection(std::unique_ptr<ix::Socket> socket,std::shared_ptr<ix::ConnectionState> state)override{
         const auto until=nowMs()+3000;auto cancel=[&]{return nowMs()>=until;};std::string head;char c=0;
         while(head.size()<16384&&head.find("\r\n\r\n")==std::string::npos){if(!socket->readByte(&c,cancel)){state->setTerminated();return;}head+=c;}
-        std::istringstream input(head);std::string method,uri,version,line;input>>method>>uri>>version;std::getline(input,line);ix::WebSocketHttpHeaders headers;bool okay=head.size()<16384&&method=="GET"&&version=="HTTP/1.1"&&uri.size()<=4096;
+        std::istringstream input(head);std::string method,uri,version,line;input>>method>>uri>>version;std::getline(input,line);ix::WebSocketHttpHeaders headers;bool okay=head.size()<16384&&(method=="GET"||method=="POST")&&version=="HTTP/1.1"&&uri.size()<=4096;
         while(std::getline(input,line)&&line!="\r"){auto split=line.find(':');if(split==std::string::npos){okay=false;break;}auto value=line.substr(split+1);while(!value.empty()&&(value.front()==' '||value.front()=='\t'))value.erase(value.begin());if(!value.empty()&&value.back()=='\r')value.pop_back();if(!headers.emplace(line.substr(0,split),value).second){okay=false;break;}}
-        if((headers.count("Content-Length")&&headers["Content-Length"]!="0")||headers.count("Transfer-Encoding"))okay=false;
+        if((method!="POST"&&headers.count("Content-Length")&&headers["Content-Length"]!="0")||headers.count("Transfer-Encoding"))okay=false;
         if(okay&&headers["Upgrade"]=="websocket"){
             if(headers.count("Origin")&&headers["Origin"]!="https://"+headers["Host"])okay=false;
             if(okay){handleUpgrade(std::move(socket),state,std::make_shared<ix::HttpRequest>(uri,method,version,"",headers));state->setTerminated();return;}
         }
-        const auto path=uri.substr(0,uri.find('?'));const bool page=path=="/"||path=="/sender"||path=="/sender/"||path=="/index.html";const bool health=path=="/health";
+        const auto path=uri.substr(0,uri.find('?'));
+        if(okay&&method=="POST"&&path=="/nearcast/code-display"){
+            const auto lengthIt=headers.find("Content-Length");std::size_t length=0;try{length=lengthIt==headers.end()?0:std::stoul(lengthIt->second);}catch(...){length=0;}
+            if(length>1024){socket->writeBytes(jsonResponse("413 Payload Too Large",{{"type",CodeDisplayResultType},{"version",1},{"requestId",""},{"status","invalid_argument"}}),cancel);state->setTerminated();return;}
+            std::string body; if(length){const auto read=socket->readBytes(length,[](int,int){return true;},[](const std::string&){},cancel);if(!read.first){state->setTerminated();return;}body=read.second;}
+            std::string error;const auto parsed=ParseCodeDisplayRequest(Json::parse(body,nullptr,false),deviceId_,error);Json result;
+            if(!parsed)result=MakeCodeDisplayResult("","invalid_argument");
+            else if(!limiter_||!limiter_->Allow(state->getRemoteIp(),nowMs()))result=MakeCodeDisplayResult(parsed->requestId,"rate_limited");
+            else result=MakeCodeDisplayResult(parsed->requestId,showCode_&&showCode_()?"shown":"unavailable");
+            socket->writeBytes(jsonResponse("200 OK",result),cancel);state->setTerminated();return;
+        }
+        const bool page=path=="/"||path=="/sender"||path=="/sender/"||path=="/index.html";const bool health=path=="/health";
         const auto body=okay?(page?std::string(LocalWebCastSenderPage()):health?std::string("{\"service\":\"nearcast-webcast\",\"version\":1}"):std::string("Not found")):std::string("Bad request");
         const auto status=!okay?"400 Bad Request":page||health?"200 OK":"404 Not Found";
         const auto response=std::string("HTTP/1.1 ")+status+"\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nContent-Type: "+(page?"text/html; charset=utf-8":"application/json")+"\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
         socket->writeBytes(response,cancel);state->setTerminated();
     }
 public:
-    BoundedServer(unsigned port,const std::string& host):ix::WebSocketServer(port,host,16,40,3,AF_INET,10){disablePerMessageDeflate();}
+    BoundedServer(unsigned port,const std::string& host,std::string deviceId,std::function<bool()> showCode,CodeDisplayRateLimiter* limiter):ix::WebSocketServer(port,host,16,40,3,AF_INET,10),deviceId_(std::move(deviceId)),showCode_(std::move(showCode)),limiter_(limiter){disablePerMessageDeflate();}
 };
 std::uint16_t ephemeralPort(){SOCKET s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(s==INVALID_SOCKET)return 0;sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);int n=sizeof a;const bool ok=bind(s,reinterpret_cast<sockaddr*>(&a),sizeof a)==0&&getsockname(s,reinterpret_cast<sockaddr*>(&a),&n)==0;closesocket(s);return ok?ntohs(a.sin_port):0;}
 class LocalTransport final:public WebCastTransport {
@@ -154,6 +173,8 @@ struct LocalWebCastBackend::Impl {
     };
     std::shared_ptr<State> state=std::make_shared<State>();std::unique_ptr<BoundedServer> server;
     LocalWebCastSnapshot snapshot;std::filesystem::path directory;std::vector<std::string> addresses;bool winsock=false;
+    std::string deviceId="nearcast-local",displayName="NearCast";std::function<bool()> showCode;
+    DNSServiceRef mdns=nullptr;CodeDisplayRateLimiter codeDisplayLimiter{3,10000};
 };
 LocalWebCastBackend::LocalWebCastBackend():impl_(std::make_unique<Impl>()){}
 LocalWebCastBackend::~LocalWebCastBackend(){Stop();}
@@ -162,12 +183,13 @@ bool LocalWebCastBackend::Start(const LocalWebCastOptions& options){
     try{
         in_addr check{};if(InetPtonA(AF_INET,options.bindAddress.c_str(),&check)!=1){s.snapshot.error=1;return false;}
         WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data)!=0){s.snapshot.error=1;return false;}s.winsock=true;
-        s.directory=options.dataDirectory;
+        s.directory=options.dataDirectory;s.deviceId=options.deviceId;s.displayName=options.displayName;s.showCode=options.showCode;
+        if(s.deviceId.empty()||s.deviceId.size()>128||s.displayName.empty()||s.displayName.size()>128)return false;
         if(s.directory.empty()){PWSTR raw=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&raw)))throw std::runtime_error("local directory");s.directory=std::filesystem::path(raw)/L"NearCast"/L"webcast-local-tls";CoTaskMemFree(raw);}
         if(!s.directory.is_absolute())throw std::runtime_error("local directory must be absolute");
         s.addresses=localAddresses(options.bindAddress);identity(s.directory,s.addresses);s.state->owner=randomText(48);
         for(unsigned attempt=0;attempt<16;++attempt){unsigned port=options.port?static_cast<unsigned>(options.port)+attempt:ephemeralPort();if(!port||port>65535)continue;
-            auto server=std::make_unique<BoundedServer>(port,options.bindAddress);ix::SocketTLSOptions tls;tls.tls=true;tls.certFile=(s.directory/L"local-cert.pem").u8string();tls.keyFile=(s.directory/L"local-key.pem").u8string();tls.caFile="NONE";server->setTLSOptions(tls);
+            auto server=std::make_unique<BoundedServer>(port,options.bindAddress,s.deviceId,s.showCode,&s.codeDisplayLimiter);ix::SocketTLSOptions tls;tls.tls=true;tls.certFile=(s.directory/L"local-cert.pem").u8string();tls.keyFile=(s.directory/L"local-key.pem").u8string();tls.caFile="NONE";server->setTLSOptions(tls);
             auto state=s.state;
             server->setOnConnectionCallback([state](std::weak_ptr<ix::WebSocket> weak,std::shared_ptr<ix::ConnectionState> connection){
                 if(auto ws=weak.lock())ws->setOnMessageCallback([state,weak,connection](const ix::WebSocketMessagePtr& m){
@@ -186,16 +208,23 @@ bool LocalWebCastBackend::Start(const LocalWebCastOptions& options){
                     }catch(...){if(auto socket=weak.lock())socket->close(1008,"invalid local signaling");}
                 });
             });
-            if(server->listen().first){server->start();s.snapshot.running=true;s.snapshot.port=static_cast<std::uint16_t>(port);s.server=std::move(server);return true;}
+            if(server->listen().first){server->start();s.snapshot.running=true;s.snapshot.port=static_cast<std::uint16_t>(port);s.server=std::move(server);
+                const auto host=s.addresses.empty()?std::string("localhost"):s.addresses.front();
+                const auto txt=BuildNearCastServiceTxt(s.deviceId,s.displayName,s.snapshot.port,options.advertiseCodeDisplay,options.advertiseTouchback,host);
+                TXTRecordRef record{};TXTRecordCreate(&record,0,nullptr);std::vector<std::string> encoded;for(const auto& item:txt){encoded.push_back(item.first+"="+item.second);TXTRecordSetValue(&record,item.first.c_str(),static_cast<uint8_t>(std::min<std::size_t>(255,encoded.back().size()-item.first.size()-1)),encoded.back().data()+item.first.size()+1);}
+                const auto error=DNSServiceRegister(&s.mdns,0,0,s.displayName.c_str(),NearCastMdnsService,nullptr,nullptr,htons(s.snapshot.port),TXTRecordGetLength(&record),TXTRecordGetBytesPtr(&record),nullptr,nullptr);TXTRecordDeallocate(&record);
+                if(error!=kDNSServiceErr_NoError){s.mdns=nullptr;s.snapshot.error=4;}
+                return true;}
         }
         s.snapshot.error=3;
     }catch(...){s.snapshot.error=2;}
     return false;
 }
 void LocalWebCastBackend::Poll(){auto& s=*impl_;if(!s.server)return;LocalSignalDeliveries out;{std::lock_guard<std::mutex> lock(s.state->mutex);if(s.state->sealed)return;out=s.state->model.Tick(nowMs());}s.state->deliver(out);}
-void LocalWebCastBackend::Stop(){auto& s=*impl_;{std::lock_guard<std::mutex> lock(s.state->mutex);s.state->sealed=true;s.state->model.Stop();s.state->sockets.clear();}if(s.server){s.server->stop();s.server.reset();}s.snapshot.running=false;if(s.winsock){WSACleanup();s.winsock=false;}}
+void LocalWebCastBackend::Stop(){auto& s=*impl_;{std::lock_guard<std::mutex> lock(s.state->mutex);s.state->sealed=true;s.state->model.Stop();s.state->sockets.clear();}if(s.mdns){DNSServiceRefDeallocate(s.mdns);s.mdns=nullptr;}if(s.server){s.server->stop();s.server.reset();}s.snapshot.running=false;if(s.winsock){WSACleanup();s.winsock=false;}}
 LocalWebCastSnapshot LocalWebCastBackend::Snapshot()const{auto result=impl_->snapshot;std::lock_guard<std::mutex> lock(impl_->state->mutex);result.clients=impl_->state->model.Clients();return result;}
 std::vector<std::string> LocalWebCastBackend::PrivateSenderUrls()const{std::vector<std::string> out;if(impl_->snapshot.running)for(const auto& address:impl_->addresses)out.push_back("https://"+address+":"+std::to_string(impl_->snapshot.port)+"/#/sender");return out;}
 std::string LocalWebCastBackend::ReceiverEndpoint()const{return impl_->snapshot.running?"wss://localhost:"+std::to_string(impl_->snapshot.port):std::string{};}
+std::string LocalWebCastBackend::DeviceId()const{return impl_->deviceId;}
 std::unique_ptr<WebCastTransport> LocalWebCastBackend::NewReceiverTransport()const{return std::make_unique<LocalTransport>((impl_->directory/L"local-cert.pem").u8string(),impl_->state->owner);}
 }

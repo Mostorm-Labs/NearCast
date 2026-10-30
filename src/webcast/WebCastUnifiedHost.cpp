@@ -117,7 +117,10 @@ bool WebCastUnifiedHost::Start(const WebCastHostOptions& options){
     if(options.localFallbackDelayMs>60000)return false;
     s.options=options;
     if (s.options.runtimeInstanceId.empty()) s.options.runtimeInstanceId = "runtime";
-    s.maxPeers=std::min(options.capacity+2,17U);s.signaling=WebCastSignaling(options.name,32);s.started=true;s.unavailableFrom=nowMs();s.connect();return true;
+    s.maxPeers=std::min(options.capacity+2,17U);s.signaling=WebCastSignaling(options.name,32);
+    s.localBackend=std::make_unique<LocalWebCastBackend>();
+    if(!s.localBackend->Start(s.options.local))s.localBackend.reset();
+    s.started=true;s.unavailableFrom=nowMs();s.connect();return true;
 }
 void WebCastUnifiedHost::Poll(){
     auto& s=*impl_;if(!s.started||s.stopped)return;
@@ -163,7 +166,7 @@ void WebCastUnifiedHost::Poll(){
         const auto session=s.provider.SessionForPeer(key);const auto snapshot=s.runtime->Snapshot();
         if(session&&snapshot.lifecycleGeneration){for(const auto& slot:snapshot.slots)if(slot.occupant&&*slot.occupant==*session){
             nearcast::presentation::PresentationControlTarget target{*session,slot.slotId,slot.bindingGeneration,snapshot.lifecycleGeneration};
-            const auto previous=s.touchback.Binding(key);const bool changed=!previous||previous->target!=target;
+            const auto previous=s.touchback.Binding(key);const bool changed=!previous||!(previous->target==target);
             const auto bindingToken = newTouchbackBindingToken();
             if(s.touchback.Bind(key,target,static_cast<std::uint32_t>(snapshot.lifecycleGeneration),bindingToken)&&changed){
                 TouchbackFrame bind;bind.kind=TouchbackFrameKind::Bind;bind.epoch=s.touchback.Binding(key)->epoch;
@@ -188,8 +191,7 @@ void WebCastUnifiedHost::Poll(){
     else if(!s.unavailableFrom)s.unavailableFrom=now;
     if(s.options.localFallback&&!s.localReceiver&&s.unavailableFrom&&now-s.unavailableFrom>=s.options.localFallbackDelayMs&&now>=s.nextLocalAttempt){
         ++s.counters.localStartAttempts;
-        s.localBackend=std::make_unique<LocalWebCastBackend>();
-        if(s.localBackend->Start(s.options.local)){
+        if(s.localBackend){
             auto* backend=s.localBackend.get();
             s.localReceiver=std::make_unique<WebCastUnifiedHost>(s.runtime,[backend]{return backend->NewReceiverTransport();},"webcast-local");
             auto options=s.options;options.localFallback=false;options.endpoint=backend->ReceiverEndpoint();options.stunServer.clear();
@@ -217,7 +219,7 @@ bool WebCastUnifiedHost::SendTouchback(const nearcast::presentation::Presentatio
     const auto prepared=s.touchback.PrepareOutgoing(target,input);
     if(!prepared)return s.localReceiver&&s.localReceiver->SendTouchback(target,input);
     for(const auto& peer:s.touchback.Peers()){
-        const auto current=s.touchback.Binding(peer);if(!current||current->target!=target)continue;
+        const auto current=s.touchback.Binding(peer);if(!current||!(current->target==target))continue;
         const auto bytes=EncodeTouchbackFrame(*prepared,1024*1024,1024);if(bytes.empty())return false;
         s.apply({Effect{EffectKind::BinaryDataSend,peer,{},bytes}});return true;
     }

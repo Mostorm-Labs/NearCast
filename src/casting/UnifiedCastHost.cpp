@@ -534,6 +534,9 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         if(s.Enabled("webcast")) {
             s.web=std::make_unique<webcast::WebCastUnifiedHost>(s.runtime,s.options.webcastTransport);
             s.options.webcast.capacity=output.presentationCapacity;
+            s.options.webcast.local.deviceId=s.options.installationEndpoint.empty()?config.runtimeInstanceId:s.options.installationEndpoint;
+            s.options.webcast.local.displayName=s.options.webcast.name;
+            s.options.webcast.local.showCode=[&s]{return s.ui&&s.ui->RaiseWindow();};
             if(!s.web->Start(s.options.webcast)){s.failedProviders.insert("webcast");s.web->Stop();s.web.reset();}
         }
         s.adapter=std::make_unique<control::UnifiedRuntimeControl>(s.runtime);

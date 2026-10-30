@@ -53,7 +53,7 @@
 
 ### Task 4: Verification and device test
 
-- [ ] Run affected Windows targets/tests, AXTP boundary check, `git diff --check`, and clean recursive checkout validation.
+- [x] Run affected Windows targets/tests, AXTP boundary check, `git diff --check`, and clean recursive checkout validation (76bc619; independent Release build and 9/9 tests).
 - [ ] Run LAN discovery, code-display, manual pairing, and AirPlay exclusion on the local machine when both binaries are available.
 
 Evidence and remaining product limits are tracked in `docs/verification/WEBCAST_DISCOVERY_LOCAL_20261030.md`. The real Bonjour/HTTPS and native product owner/UI tests use synthetic codes and generated media; they are not physical sender acceptance. Sender TLS trust, multi-interface address selection and discovery renewal require coordinated end-to-end verification.

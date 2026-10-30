@@ -60,5 +60,19 @@ environment failures without changing dependency pins.
 - AXTP formal registry/codec/Axent adoption and later HID rollout remain open;
   branch touchback bytes are not a published AXTP compatibility promise.
 
-Clean recursive checkout/build verification is recorded after reconstructing
-the implementation commit with all existing submodule pins unchanged.
+## Clean recursive reconstruction
+
+An independent clone at
+`C:/Users/NearHub/.codex/local-dev/nearcast-discovery-20261030/clean-source`
+checks out implementation commit `76bc619b6fdfce758545450f17c1f5d625900da0`.
+Parent clone used `--no-local --no-hardlinks`; local submodule URL overrides
+restore the exact pinned commits without editing `.gitmodules`. Long paths are
+enabled in the clone's Git configuration for existing JSON benchmark filenames.
+Parent and all six nested checkouts have empty porcelain status.
+
+The isolated verified SDK configures successfully. Release `nearcast` plus all
+affected test targets build from the reconstructed sources; the nine-test suite
+passes 9/9 in 111.88 seconds. Boundary and whitespace checks pass there too.
+`configure.log`, `build-trust.log`, `test-trust.log`, `clone.log` and `update.log`
+are retained under the independent verification directory. No dependency pin,
+generated header, production identity or security setting was changed.

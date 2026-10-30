@@ -1,5 +1,7 @@
 #pragma once
 #include "webcast/WebCastReceiverProvider.h"
+#include "webcast/TouchbackCodec.h"
+#include "webcast/WebCastTouchbackRouter.h"
 #include "webcast/WinHttpWebSocket.h"
 #include "webcast/LocalWebCastBackend.h"
 #include "webcast/WebCastBackendObservation.h"
@@ -43,6 +45,7 @@ public:
     bool Start(const WebCastHostOptions&);
     void Poll();
     bool ApplyRetention(const nearcast::presentation::RetentionRequest&);
+    bool SendTouchback(const PeerKey&, const TouchbackFrame&);
     bool OwnsPresentation(const nearcast::presentation::SessionKey&)const;
     std::size_t StopCurrentPeers(); // Owner lane; keeps both signaling receivers alive.
     void Stop();

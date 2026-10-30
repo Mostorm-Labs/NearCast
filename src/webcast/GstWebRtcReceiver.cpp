@@ -54,7 +54,7 @@ struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
     bool started=false,remoteReady=false,faulted=false;
     bool videoGap=false,audioGap=false;
     void push(Pending pending){
-        if(stopping)return;pending.bytes=pending.sdp.size()+pending.event.type.size()+pending.event.payload.dump().size();
+        if(stopping)return;pending.bytes=pending.sdp.size()+pending.event.type.size()+pending.event.payload.dump().size()+pending.event.binary.size();
         std::lock_guard<std::mutex> lock(queueMutex);if(stopping)return;
         if(controls.size()>=128||pending.bytes>2*1024*1024-controlBytes){overflow=true;++rejected;return;}
         controlBytes+=pending.bytes;controls.push_back(std::move(pending));
@@ -120,6 +120,10 @@ struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
         g_signal_connect(input,"on-error",G_CALLBACK(+[](GstWebRTCDataChannel*,GError*,gpointer p){auto& s=*static_cast<State*>(p);s.channelOpen=false;s.emit({RtcEventKind::ChannelClosed});}),&self);
         g_signal_connect(input,"on-message-string",G_CALLBACK(+[](GstWebRTCDataChannel*,gchar* text,gpointer p){auto& s=*static_cast<State*>(p);if(s.stopping||!s.channelOpen||!text)return;
             auto size=std::char_traits<char>::length(text);if(size>1024*1024){s.fail("data_message_limit");return;}s.emit({RtcEventKind::Data,std::string(text,size)});}),&self);
+        g_signal_connect(input,"on-message-data",G_CALLBACK(+[](GstWebRTCDataChannel*,GBytes* data,gpointer p){auto& s=*static_cast<State*>(p);if(s.stopping||!s.channelOpen||!data)return;
+            gsize size=0;const auto* bytes=static_cast<const std::uint8_t*>(g_bytes_get_data(data,&size));
+            if(!bytes||size>1024*1024){s.fail("data_message_limit");return;}
+            RtcEvent event{RtcEventKind::BinaryData};event.binary.assign(bytes,bytes+size);s.emit(std::move(event));}),&self);
     }
     static GstFlowReturn sample(GstAppSink* sink,gpointer opaque){
         auto& context=*static_cast<SampleContext*>(opaque);auto& self=*context.state;
@@ -248,6 +252,12 @@ bool GstWebRtcReceiver::SendData(const std::string& text){
     auto& s=*state_;if(s.stopping||!s.channelOpen||text.size()>1024*1024)return false;GstWebRTCDataChannel* channel=nullptr;
     {std::lock_guard<std::mutex> lock(s.channelMutex);if(s.channel)channel=GST_WEBRTC_DATA_CHANNEL(g_object_ref(s.channel));}
     if(!channel)return false;GError* error=nullptr;auto sent=gst_webrtc_data_channel_send_string_full(channel,text.c_str(),&error);if(error)g_error_free(error);g_object_unref(channel);return sent;
+}
+bool GstWebRtcReceiver::SendData(const std::vector<std::uint8_t>& data){
+    auto& s=*state_;if(s.stopping||!s.channelOpen||data.empty()||data.size()>1024*1024)return false;GstWebRTCDataChannel* channel=nullptr;
+    {std::lock_guard<std::mutex> lock(s.channelMutex);if(s.channel)channel=GST_WEBRTC_DATA_CHANNEL(g_object_ref(s.channel));}
+    if(!channel)return false;auto* bytes=g_bytes_new(data.data(),data.size());if(!bytes){g_object_unref(channel);return false;}
+    gst_webrtc_data_channel_send_data(channel,bytes);g_bytes_unref(bytes);g_object_unref(channel);return true;
 }
 std::vector<RtcEvent> GstWebRtcReceiver::Poll(){
     auto& s=*state_;if(s.stopping||!s.started)return {};std::vector<RtcEvent> out;

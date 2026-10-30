@@ -13,11 +13,12 @@ struct PeerKey {
     std::uint64_t generation = 0;
     bool operator==(const PeerKey& other) const { return id == other.id && generation == other.generation; }
 };
-enum class EffectKind { SocketSend, DataSend, PeerOpened, PeerClosed, RemoteSignal, CodeChanged, Restored, Fault };
+enum class EffectKind { SocketSend, DataSend, BinaryDataSend, PeerOpened, PeerClosed, RemoteSignal, CodeChanged, Restored, Fault };
 struct Effect {
     EffectKind kind;
     PeerKey peer;
     Json payload;
+    std::vector<std::uint8_t> binary;
 };
 using Effects = std::vector<Effect>;
 enum class SignalingState { Offline, CreatingRoom, AwaitingRestore, Ready, Failed, Stopped };

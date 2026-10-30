@@ -17,6 +17,7 @@ public:
     void CloseTrack(const PeerKey&,nearcast::media::EncodedMediaKind,std::uint64_t);
     void Close(const PeerKey&);
     std::optional<PeerKey> RetirePresentation(const nearcast::presentation::SessionKey&);
+    std::optional<nearcast::presentation::SessionKey> SessionForPeer(const PeerKey&) const;
     bool OwnsPresentation(const nearcast::presentation::SessionKey&)const;
     bool WaitForIdle(unsigned timeoutMs=5000);
     void Stop();

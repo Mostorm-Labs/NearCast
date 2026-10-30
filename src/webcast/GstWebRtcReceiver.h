@@ -2,18 +2,21 @@
 #include "media/EncodedMedia.h"
 #include "webcast/WebCastSignaling.h"
 #include <memory>
+#include <cstdint>
+#include <vector>
 namespace nearcast::webcast {
 struct WebCastMediaFrame {
     nearcast::media::EncodedMediaDescriptor descriptor;
     nearcast::media::EncodedMediaChunk chunk;
     std::uint64_t copiedHostNs = 0;
 };
-enum class RtcEventKind { Signal, ChannelOpened, ChannelClosed, Data, Media, TrackClosed, Fault };
+enum class RtcEventKind { Signal, ChannelOpened, ChannelClosed, Data, BinaryData, Media, TrackClosed, Fault };
 struct RtcEvent {
     RtcEventKind kind;
     std::string type;
     Json payload;
     WebCastMediaFrame frame;
+    std::vector<std::uint8_t> binary;
 };
 struct RtcSnapshot {
     std::uint64_t videoBuffers = 0, audioBuffers = 0, dropped = 0, rejected = 0;
@@ -29,6 +32,7 @@ public:
     bool Start(const std::string& stunServer = "stun://stun.l.nearhub.us:3478");
     bool ReceiveSignal(const std::string& type, const Json& payload);
     bool SendData(const std::string&);
+    bool SendData(const std::vector<std::uint8_t>&);
     std::vector<RtcEvent> Poll();
     void Seal();
     void Stop();

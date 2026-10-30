@@ -34,6 +34,7 @@ struct WebCastUnifiedHost::Impl {
     std::unique_ptr<WebCastUnifiedHost> localReceiver;
     std::uint64_t unavailableFrom=0,nextLocalAttempt=0;
     WebCastSignaling signaling;std::shared_ptr<Ingress> ingress=std::make_shared<Ingress>();
+    WebCastTouchbackRouter touchback;
     std::unique_ptr<WebCastTransport> transport;
     std::map<Key,std::unique_ptr<GstWebRtcReceiver>> peers;
     std::set<Key> presented,pendingCodeRefresh;
@@ -53,7 +54,7 @@ struct WebCastUnifiedHost::Impl {
         peer->Seal();++reaping;{std::lock_guard<std::mutex> lock(reapMutex);retired.push_back(std::move(peer));}reapWake.notify_one();
     }
     void close(const PeerKey& key){provider.Close(key);presented.erase(mapKey(key));pendingCodeRefresh.erase(mapKey(key));auto i=peers.find(mapKey(key));if(i==peers.end())return;
-        const auto s=i->second->Snapshot();counters.nativeDropped+=s.dropped;counters.nativeRejected+=s.rejected;
+        touchback.Fence(key);const auto s=i->second->Snapshot();counters.nativeDropped+=s.dropped;counters.nativeRejected+=s.rejected;
         auto peer=std::move(i->second);peers.erase(i);reap(std::move(peer));
     }
     void disconnected(std::uint32_t error){if(!socketOpen&&!retryAt&&stopped)return;socketOpen=false;counters.lastNetworkError=error;
@@ -76,6 +77,9 @@ struct WebCastUnifiedHost::Impl {
                 if(!socketOpen||!transport||!transport->Send(effect.payload.dump())){socketOpen=false;retryAt=nowMs()+retryDelay;append(signaling.SocketClosed(epoch,true));}break;
             case EffectKind::DataSend:
                 if(i==peers.end()||!i->second->SendData(effect.payload.dump()))append(signaling.DataSendFailed(effect));break;
+            case EffectKind::BinaryDataSend:
+                if(i==peers.end()||!i->second->SendData(effect.binary))++counters.faults;
+                break;
             case EffectKind::PeerOpened:{
                 if(peers.size()>=maxPeers||reaping>=17||!provider.Open(effect.peer)){++counters.faults;append(signaling.Retire(effect.peer));break;}
                 auto peer=std::make_unique<GstWebRtcReceiver>();
@@ -118,6 +122,12 @@ void WebCastUnifiedHost::Poll(){
             case RtcEventKind::ChannelOpened:s.signaling.ChannelState(key,true);break;
             case RtcEventKind::ChannelClosed:s.signaling.ChannelState(key,false);break;
             case RtcEventKind::Data:s.apply(s.signaling.ReceiveData(key,e.type));break;
+            case RtcEventKind::BinaryData:
+                {const auto decoded=DecodeTouchbackFrame(ByteView{e.binary.data(),e.binary.size()},1024*1024,1024);
+                if(!decoded||s.touchback.Accept(key,*decoded)==TouchbackResult::InvalidState){++s.counters.faults;
+                    if(const auto reset=s.touchback.BuildReset(key,1))s.apply({Effect{EffectKind::BinaryDataSend,key,{},EncodeTouchbackFrame(*reset,1024*1024,1024)}});
+                }}
+                break;
             case RtcEventKind::Media:
                 if(e.frame.descriptor.kind==nearcast::media::EncodedMediaKind::Video)++s.counters.videoBuffers;else ++s.counters.audioBuffers;
                 s.provider.Enqueue(key,std::move(e.frame));break;
@@ -126,7 +136,17 @@ void WebCastUnifiedHost::Poll(){
             }
         }
     }
-    for(const auto& key:s.provider.PresentedPeers())if(s.peers.count(mapKey(key))&&s.presented.insert(mapKey(key)).second)s.pendingCodeRefresh.insert(mapKey(key));
+    for(const auto& key:s.provider.PresentedPeers())if(s.peers.count(mapKey(key))){
+        if(s.presented.insert(mapKey(key)).second)s.pendingCodeRefresh.insert(mapKey(key));
+        const auto session=s.provider.SessionForPeer(key);const auto snapshot=s.runtime->Snapshot();
+        if(session&&snapshot.lifecycleGeneration){for(const auto& slot:snapshot.slots)if(slot.occupant&&*slot.occupant==*session){
+            nearcast::presentation::PresentationControlTarget target{*session,slot.slotId,slot.bindingGeneration,snapshot.lifecycleGeneration};
+            if(s.touchback.Bind(key,target,static_cast<std::uint32_t>(snapshot.lifecycleGeneration))){
+                TouchbackFrame bind;bind.kind=TouchbackFrameKind::Bind;bind.epoch=static_cast<std::uint32_t>(snapshot.lifecycleGeneration);
+                auto bytes=EncodeTouchbackFrame(bind,1024*1024,1024);if(!bytes.empty())s.apply({Effect{EffectKind::BinaryDataSend,key,{},std::move(bytes)}});
+            }break;
+        }}
+    }
     if(s.socketOpen&&s.signaling.Snapshot().state==SignalingState::Ready){
         // One request per new peer generation actually presented, not per
         // data-only join, buffer, layout refresh or existing peer recovery.
@@ -158,6 +178,13 @@ void WebCastUnifiedHost::Poll(){
 }
 bool WebCastUnifiedHost::ApplyRetention(const nearcast::presentation::RetentionRequest& r){
     if(r.action!=nearcast::presentation::RetentionAction::Disconnect)return false;auto& s=*impl_;auto peer=s.provider.RetirePresentation(r.session);if(!peer)return s.localReceiver&&s.localReceiver->ApplyRetention(r);s.apply(s.signaling.Retire(*peer));return true;
+}
+bool WebCastUnifiedHost::SendTouchback(const PeerKey& key, const TouchbackFrame& frame){
+    auto& s=*impl_;if(!s.started||s.stopped)return false;
+    if(s.peers.find(mapKey(key))==s.peers.end())return false;
+    if(!s.touchback.Binding(key))return false;
+    auto bytes=EncodeTouchbackFrame(frame,1024*1024,1024);if(bytes.empty())return false;
+    s.apply({Effect{EffectKind::BinaryDataSend,key,{},std::move(bytes)}});return true;
 }
 bool WebCastUnifiedHost::OwnsPresentation(const nearcast::presentation::SessionKey& session)const {
     return impl_->provider.OwnsPresentation(session)||(impl_->localReceiver&&impl_->localReceiver->OwnsPresentation(session));

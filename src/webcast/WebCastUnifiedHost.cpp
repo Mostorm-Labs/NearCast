@@ -189,6 +189,17 @@ bool WebCastUnifiedHost::SendTouchback(const PeerKey& key, const TouchbackFrame&
     auto bytes=EncodeTouchbackFrame(frame,1024*1024,1024);if(bytes.empty())return false;
     s.apply({Effect{EffectKind::BinaryDataSend,key,{},std::move(bytes)}});return true;
 }
+bool WebCastUnifiedHost::SendTouchback(const nearcast::presentation::PresentationControlTarget& target, const TouchbackFrame& input){
+    auto& s=*impl_;if(!s.started||s.stopped)return false;
+    const auto prepared=s.touchback.PrepareOutgoing(target,input);
+    if(!prepared)return s.localReceiver&&s.localReceiver->SendTouchback(target,input);
+    for(const auto& peer:s.touchback.Peers()){
+        const auto current=s.touchback.Binding(peer);if(!current||current->target!=target)continue;
+        const auto bytes=EncodeTouchbackFrame(*prepared,1024*1024,1024);if(bytes.empty())return false;
+        s.apply({Effect{EffectKind::BinaryDataSend,peer,{},bytes}});return true;
+    }
+    return false;
+}
 bool WebCastUnifiedHost::OwnsPresentation(const nearcast::presentation::SessionKey& session)const {
     return impl_->provider.OwnsPresentation(session)||(impl_->localReceiver&&impl_->localReceiver->OwnsPresentation(session));
 }

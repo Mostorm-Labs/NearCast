@@ -4,6 +4,7 @@
 #include "presentation/MeetingPresentationPolicy.h"
 #include "presentation/PresentationLayoutEngine.h"
 #include <optional>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,14 @@ struct ControlsFrame {
     std::string settingsRevision="0";
     std::uint32_t sidebarPage=0,sidebarPageCount=1;
     bool supportsMeeting=false,canPersist=false;
+};
+enum class PresentationTouchPhase { Down, Move, Up, Cancel };
+struct PresentationTouchEvent {
+    nearcast::presentation::PresentationControlTarget target;
+    PresentationTouchPhase phase = PresentationTouchPhase::Move;
+    std::uint16_t contactId = 0;
+    double x = 0.0; // normalized content coordinates in [0, 1]
+    double y = 0.0;
 };
 std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame&,const nearcast::presentation::SessionKey&);
 std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&,bool airplayDisplayActive);

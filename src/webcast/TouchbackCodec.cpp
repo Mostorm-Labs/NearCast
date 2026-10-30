@@ -57,7 +57,11 @@ std::vector<std::uint8_t> EncodeTouchbackFrame(const TouchbackFrame& frame,
     if (batch && !frame.controlPayload.empty()) return {};
     if (!batch && !frame.records.empty()) return {};
     if (batch) for (const auto& record : frame.records) if (!validPhase(static_cast<std::uint8_t>(record.phase))) return {};
-    const auto payloadSize = batch ? frame.records.size() * kRecordBytes : frame.controlPayload.size();
+    std::size_t payloadSize = frame.controlPayload.size();
+    if (batch) {
+        if (frame.records.size() > std::numeric_limits<std::size_t>::max() / kRecordBytes) return {};
+        payloadSize = frame.records.size() * kRecordBytes;
+    }
     std::size_t total = 0;
     if (!checkedAdd(kHeaderBytes, payloadSize, total) || total > maxBytes || total > std::numeric_limits<std::uint32_t>::max()) return {};
     std::vector<std::uint8_t> out(total, 0);

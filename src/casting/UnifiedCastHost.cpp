@@ -392,6 +392,17 @@ struct UnifiedCastHost::Impl {
             }
         }
         if(!ui)return;
+        for(const auto& touch:ui->TakeTouchEvents()) {
+            if(!web || touch.target.session.id.empty())continue;
+            webcast::TouchbackFrame frame;frame.kind=webcast::TouchbackFrameKind::Batch;
+            frame.records.push_back({touch.contactId,
+                touch.phase==ui::PresentationTouchPhase::Down?webcast::TouchbackPhase::Down:
+                touch.phase==ui::PresentationTouchPhase::Up?webcast::TouchbackPhase::Up:
+                touch.phase==ui::PresentationTouchPhase::Cancel?webcast::TouchbackPhase::Cancel:webcast::TouchbackPhase::Move,
+                0,static_cast<std::uint16_t>(std::lround(std::clamp(touch.x,0.0,1.0)*65535.0)),
+                static_cast<std::uint16_t>(std::lround(std::clamp(touch.y,0.0,1.0)*65535.0)),0,0,0});
+            web->SendTouchback(touch.target,frame);
+        }
         for(const auto& command:ui->TakeCommands()) {
             if(uiOperations.count(command.requestId))continue;
             Json params={{"controlVersion",1},{"runtimeInstanceId",control->RuntimeInstanceId()},

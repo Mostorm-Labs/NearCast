@@ -66,6 +66,7 @@ struct PresentationControlsHost::Impl {
     PresentationControls model;
     ControlsFrame frame;
     std::deque<PresentationControlCommand> commands;
+    std::deque<PresentationTouchEvent> touchEvents;
     std::vector<std::pair<std::string,bool>> acknowledgements;
     std::string lastFrame;
     std::atomic<bool> fullscreen{false};
@@ -522,6 +523,25 @@ struct PresentationControlsHost::Impl {
             lastTapTarget.reset();
         }else{lastTapTarget=hit->region.target;lastTapArea=hit->area;lastTapTime=now;lastTapPoint=p;lastTapRevision=frame.meetingRevision;lastSideSettingsRevision=frame.settingsRevision;}
     }
+    void TouchAt(POINT p, PresentationTouchPhase phase, UINT32 pointerId){
+        if(interactionClosed||pointerId>0xffffu)return;
+        RECT client{};GetClientRect(window,&client);
+        ControlsFrame latest;{std::lock_guard<std::mutex> lock(mutex);latest=frame;}
+        if(latest.canvasWidth<=0||latest.canvasHeight<=0)return;
+        const double scale=std::min(client.right/latest.canvasWidth,client.bottom/latest.canvasHeight);
+        if(!(scale>0))return;
+        const double logicalX=(p.x-(client.right-latest.canvasWidth*scale)/2.0)/scale;
+        const double logicalY=(p.y-(client.bottom-latest.canvasHeight*scale)/2.0)/scale;
+        for(const auto& region:latest.regions){
+            const auto& g=region.geometry;
+            if(region.protocol!="webcast"||!g.visible||g.width<=0||g.height<=0||logicalX<g.x||logicalY<g.y||logicalX>=g.x+g.width||logicalY>=g.y+g.height)continue;
+            const auto clamp=[](double value){return std::max(0.0,std::min(1.0,value));};
+            std::lock_guard<std::mutex> lock(mutex);
+            touchEvents.push_back({region.target,phase,static_cast<std::uint16_t>(pointerId),clamp((logicalX-g.x)/g.width),clamp((logicalY-g.y)/g.height)});
+            if(touchEvents.size()>128)touchEvents.pop_front();
+            return;
+        }
+    }
     static LRESULT CALLBACK Procedure(HWND hwnd,UINT m,WPARAM w,LPARAM l){
         auto* self=reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
         if(m==WM_NCCREATE){self=static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
@@ -542,10 +562,12 @@ struct PresentationControlsHost::Impl {
                 POINT p=info.ptPixelLocation;ScreenToClient(hwnd,&p);
                 if(m==WM_POINTERDOWN&&(info.pointerFlags&POINTER_FLAG_PRIMARY)){
                     self->sourcePointer=id;self->touchOrigin=p;self->sourceMoved=false;self->Reveal(hwnd,p.x,p.y,false,true);
+                    self->TouchAt(p,PresentationTouchPhase::Down,id);
                 }else if(self->sourcePointer==id){
                     const int tolerance=static_cast<int>(12*GetDpiForWindow(hwnd)/96);
                     self->sourceMoved=self->sourceMoved||std::abs(p.x-self->touchOrigin.x)>tolerance||std::abs(p.y-self->touchOrigin.y)>tolerance;
-                    if(m==WM_POINTERUP){if(!self->sourceMoved&&!(info.pointerFlags&POINTER_FLAG_CANCELED))self->SourceTap(p);else {self->lastTapTarget.reset();self->lastTapSide.reset();}self->sourcePointer=0;}
+                    if(m==WM_POINTERUP){const bool canceled=(info.pointerFlags&POINTER_FLAG_CANCELED)!=0;self->TouchAt(p,canceled?PresentationTouchPhase::Cancel:PresentationTouchPhase::Up,id);if(!self->sourceMoved&&!canceled)self->SourceTap(p);else {self->lastTapTarget.reset();self->lastTapSide.reset();}self->sourcePointer=0;}
+                    else self->TouchAt(p,PresentationTouchPhase::Move,id);
                 }
                 return 0;
             }
@@ -832,6 +854,9 @@ void PresentationControlsHost::Update(ControlsFrame frame){
 }
 std::vector<PresentationControlCommand> PresentationControlsHost::TakeCommands(){
     std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationControlCommand> result(impl_->commands.begin(),impl_->commands.end());impl_->commands.clear();return result;
+}
+std::vector<PresentationTouchEvent> PresentationControlsHost::TakeTouchEvents(){
+    std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationTouchEvent> result(impl_->touchEvents.begin(),impl_->touchEvents.end());impl_->touchEvents.clear();return result;
 }
 void PresentationControlsHost::Acknowledge(const std::string& id,bool accepted){
     std::lock_guard<std::mutex> lock(impl_->mutex);if(impl_->interactionClosed)return;impl_->acknowledgements.emplace_back(id,accepted);PostMessageW(impl_->window,ackMessage,0,0);

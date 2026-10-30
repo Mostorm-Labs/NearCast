@@ -12,7 +12,7 @@ bool WebCastTouchbackRouter::Bind(const PeerKey& peer,
         target.bindingGeneration == 0 || target.lifecycleGeneration == 0 || epoch == 0) return false;
     const auto existing = bindings_.find(key(peer));
     if (existing != bindings_.end() && existing->second.target == target && existing->second.epoch == epoch) return true;
-    bindings_[key(peer)] = TouchbackBinding{peer, target, epoch, 0, true, false};
+    bindings_[key(peer)] = TouchbackBinding{peer, target, epoch, 0, 0, true, false};
     return true;
 }
 
@@ -61,5 +61,20 @@ std::vector<PeerKey> WebCastTouchbackRouter::Peers() const {
     std::vector<PeerKey> result; result.reserve(bindings_.size());
     for (const auto& entry : bindings_) result.push_back(entry.second.peer);
     return result;
+}
+std::optional<TouchbackFrame> WebCastTouchbackRouter::PrepareOutgoing(
+    const nearcast::presentation::PresentationControlTarget& target, TouchbackFrame frame) {
+    for (auto& entry : bindings_) {
+        auto& binding = entry.second;
+        if (binding.target != target || !binding.enabled || binding.awaitingResetAck) continue;
+        frame.epoch = binding.epoch;
+        frame.sequence = binding.nextOutgoingSequence;
+        if (frame.kind == TouchbackFrameKind::Batch) {
+            if (frame.records.empty() || frame.records.size() > 0xffffffffu - binding.nextOutgoingSequence) return std::nullopt;
+            binding.nextOutgoingSequence += static_cast<std::uint32_t>(frame.records.size());
+        }
+        return frame;
+    }
+    return std::nullopt;
 }
 }

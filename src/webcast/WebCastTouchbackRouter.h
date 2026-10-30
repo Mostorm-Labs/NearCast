@@ -18,6 +18,7 @@ struct TouchbackBinding {
     nearcast::presentation::PresentationControlTarget target;
     std::uint32_t epoch = 0;
     std::uint32_t nextSequence = 0;
+    std::uint32_t nextOutgoingSequence = 0;
     bool enabled = false;
     bool awaitingResetAck = false;
 };
@@ -30,6 +31,7 @@ public:
     std::optional<TouchbackFrame> BuildReset(const PeerKey&, std::uint32_t reason);
     std::optional<TouchbackBinding> Binding(const PeerKey&) const;
     std::vector<PeerKey> Peers() const;
+    std::optional<TouchbackFrame> PrepareOutgoing(const nearcast::presentation::PresentationControlTarget&, TouchbackFrame);
 private:
     std::map<std::pair<std::string, std::uint64_t>, TouchbackBinding> bindings_;
 };

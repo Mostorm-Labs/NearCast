@@ -34,6 +34,7 @@ public:
     std::string Error() const;
     void Update(ControlsFrame frame);
     std::vector<PresentationControlCommand> TakeCommands();
+    std::vector<PresentationTouchEvent> TakeTouchEvents();
     void Acknowledge(const std::string& requestId,bool accepted);
 private:
     struct Impl;

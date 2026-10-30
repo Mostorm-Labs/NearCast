@@ -46,6 +46,7 @@ public:
     void Poll();
     bool ApplyRetention(const nearcast::presentation::RetentionRequest&);
     bool SendTouchback(const PeerKey&, const TouchbackFrame&);
+    bool SendTouchback(const nearcast::presentation::PresentationControlTarget&, const TouchbackFrame&);
     bool OwnsPresentation(const nearcast::presentation::SessionKey&)const;
     std::size_t StopCurrentPeers(); // Owner lane; keeps both signaling receivers alive.
     void Stop();

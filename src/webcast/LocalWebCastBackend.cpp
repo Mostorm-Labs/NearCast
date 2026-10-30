@@ -125,7 +125,7 @@ class BoundedServer final:public ix::WebSocketServer {
         if(okay&&method=="POST"&&path=="/nearcast/code-display"){
             const auto lengthIt=headers.find("Content-Length");std::size_t length=0;try{length=lengthIt==headers.end()?0:std::stoul(lengthIt->second);}catch(...){length=0;}
             if(length>1024){socket->writeBytes(jsonResponse("413 Payload Too Large",{{"type",CodeDisplayResultType},{"version",1},{"requestId",""},{"status","invalid_argument"}}),cancel);state->setTerminated();return;}
-            std::string body; if(length){const auto read=socket->readBytes(length,[](int,int){return true;},[](const std::string&){},cancel);if(!read.first){state->setTerminated();return;}body=read.second;}
+            std::string body; if(length){const auto read=socket->readBytes(length,[](int,int){return true;},nullptr,cancel);if(!read.first){state->setTerminated();return;}body=read.second;}
             std::string error;const auto parsed=ParseCodeDisplayRequest(Json::parse(body,nullptr,false),deviceId_,error);Json result;
             if(!parsed)result=MakeCodeDisplayResult("","invalid_argument");
             else if(!limiter_||!limiter_->Allow(state->getRemoteIp(),nowMs()))result=MakeCodeDisplayResult(parsed->requestId,"rate_limited");

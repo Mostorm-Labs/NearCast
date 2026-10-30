@@ -78,7 +78,6 @@ struct PresentationControlsHost::Impl {
     RECT captionBounds{};
     bool captionPrepared=false;
     std::set<std::string> activity;
-    std::set<std::string> mediaActivity;
     std::set<std::string> suppressedAdmissions;
     enum class OperatorVisibility { Hidden, Minimized, Raised };
     OperatorVisibility operatorVisibility=OperatorVisibility::Hidden;
@@ -103,11 +102,6 @@ struct PresentationControlsHost::Impl {
         std::set<std::string> result;
         for(const auto& entry:value.regions)result.insert(nlohmann::json::array({entry.target.session.id,std::to_string(entry.target.session.generation)}).dump());
         for(const auto& peer:value.waitingShares)result.insert("webcast-wait:"+peer);
-        return result;
-    }
-    static std::set<std::string> MediaKeys(const ControlsFrame& value){
-        std::set<std::string> result;
-        for(const auto& entry:value.regions)result.insert(nlohmann::json::array({entry.target.session.id,std::to_string(entry.target.session.generation)}).dump());
         return result;
     }
     void RaiseAdmissionOnce(HWND hwnd){
@@ -229,11 +223,8 @@ struct PresentationControlsHost::Impl {
         const bool newAuth=std::any_of(auth.begin(),auth.end(),[&](const auto& key){return !authActivity.count(key);});
         authActivity=std::move(auth);
         const bool incoming=std::any_of(next.begin(),next.end(),[&](const auto& key){return !activity.count(key)&&!suppressedAdmissions.count(key);});
-        const auto nextMedia=MediaKeys(latest);
-        const bool incomingMedia=std::any_of(nextMedia.begin(),nextMedia.end(),[&](const auto& key){return !mediaActivity.count(key)&&!suppressedAdmissions.count(key);});
-        mediaActivity=nextMedia;
         const bool becameIdle=!activity.empty() && next.empty();activity=std::move(next);
-        if(show && (incoming||incomingMedia)){
+        if(show && incoming){
             // Baseline the cursor before the HWND appears: a stationary
             // pointer must not turn admission-induced WM_MOUSEMOVE into input.
             GetCursorPos(&lastPointer);

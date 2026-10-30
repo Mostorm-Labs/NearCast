@@ -78,6 +78,11 @@ struct PresentationControlsHost::Impl {
     RECT captionBounds{};
     bool captionPrepared=false;
     std::set<std::string> activity;
+    // Refresh can be re-entered by native show/activation calls. Keep the
+    // admission edge latched across that nested refresh; it is cleared only
+    // after the source leaves the frame, so ordinary refreshes cannot raise
+    // the receiver repeatedly.
+    std::set<std::string> raisedAdmissions;
     std::set<std::string> suppressedAdmissions;
     enum class OperatorVisibility { Hidden, Minimized, Raised };
     OperatorVisibility operatorVisibility=OperatorVisibility::Hidden;
@@ -222,7 +227,11 @@ struct PresentationControlsHost::Impl {
         std::set<std::string> auth(latest.incomingRequests.begin(),latest.incomingRequests.end());
         const bool newAuth=std::any_of(auth.begin(),auth.end(),[&](const auto& key){return !authActivity.count(key);});
         authActivity=std::move(auth);
-        const bool incoming=std::any_of(next.begin(),next.end(),[&](const auto& key){return !activity.count(key)&&!suppressedAdmissions.count(key);});
+        for(auto it=raisedAdmissions.begin();it!=raisedAdmissions.end();){
+            if(!next.count(*it))it=raisedAdmissions.erase(it);else ++it;
+        }
+        const bool incoming=std::any_of(next.begin(),next.end(),[&](const auto& key){return !activity.count(key)&&!raisedAdmissions.count(key)&&!suppressedAdmissions.count(key);});
+        raisedAdmissions.insert(next.begin(),next.end());
         const bool becameIdle=!activity.empty() && next.empty();activity=std::move(next);
         if(show && incoming){
             // Baseline the cursor before the HWND appears: a stationary

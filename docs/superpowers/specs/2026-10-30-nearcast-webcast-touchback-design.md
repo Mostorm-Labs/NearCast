@@ -184,4 +184,3 @@ Windows 受影响 target/test、AXTP boundary check、`git diff --check`、clean
 2. 需要确认 Windows 端最终 touch injection API（仅 WebCast 接收窗口客户区，还是系统级输入）及 DPI/旋转模型；本设计默认由 NearCast presentation owner 注入抽象 sink。
 3. mDNS 服务名和 cloud discovery scope 需要与 `cast.nearhub.us` 服务端共同确定；本地发现不能先于授权模型上线。
 4. 用户批准本设计后，下一步才创建实现计划并修改代码；在此之前只允许文档、AXTP 注册讨论和测试 fixture，不创建产品代码或 Tauri 工程。
-

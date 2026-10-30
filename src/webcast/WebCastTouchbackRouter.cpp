@@ -57,4 +57,9 @@ std::optional<TouchbackBinding> WebCastTouchbackRouter::Binding(const PeerKey& p
     if (it == bindings_.end()) return std::nullopt;
     return it->second;
 }
+std::vector<PeerKey> WebCastTouchbackRouter::Peers() const {
+    std::vector<PeerKey> result; result.reserve(bindings_.size());
+    for (const auto& entry : bindings_) result.push_back(entry.second.peer);
+    return result;
+}
 }

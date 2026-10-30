@@ -120,7 +120,7 @@ void WebCastUnifiedHost::Poll(){
             switch(e.kind){
             case RtcEventKind::Signal:s.apply(s.signaling.SendSignal(key,e.type,e.payload));break;
             case RtcEventKind::ChannelOpened:s.signaling.ChannelState(key,true);break;
-            case RtcEventKind::ChannelClosed:s.signaling.ChannelState(key,false);break;
+            case RtcEventKind::ChannelClosed:s.signaling.ChannelState(key,false);s.touchback.Fence(key);break;
             case RtcEventKind::Data:s.apply(s.signaling.ReceiveData(key,e.type));break;
             case RtcEventKind::BinaryData:
                 {const auto decoded=DecodeTouchbackFrame(ByteView{e.binary.data(),e.binary.size()},1024*1024,1024);
@@ -136,17 +136,20 @@ void WebCastUnifiedHost::Poll(){
             }
         }
     }
-    for(const auto& key:s.provider.PresentedPeers())if(s.peers.count(mapKey(key))){
+    const auto presentedPeers=s.provider.PresentedPeers();std::set<Key> currentPresented;
+    for(const auto& key:presentedPeers)if(s.peers.count(mapKey(key))){currentPresented.insert(mapKey(key));
         if(s.presented.insert(mapKey(key)).second)s.pendingCodeRefresh.insert(mapKey(key));
         const auto session=s.provider.SessionForPeer(key);const auto snapshot=s.runtime->Snapshot();
         if(session&&snapshot.lifecycleGeneration){for(const auto& slot:snapshot.slots)if(slot.occupant&&*slot.occupant==*session){
             nearcast::presentation::PresentationControlTarget target{*session,slot.slotId,slot.bindingGeneration,snapshot.lifecycleGeneration};
-            if(s.touchback.Bind(key,target,static_cast<std::uint32_t>(snapshot.lifecycleGeneration))){
+            const auto previous=s.touchback.Binding(key);const bool changed=!previous||previous->target!=target||previous->epoch!=static_cast<std::uint32_t>(snapshot.lifecycleGeneration);
+            if(s.touchback.Bind(key,target,static_cast<std::uint32_t>(snapshot.lifecycleGeneration))&&changed){
                 TouchbackFrame bind;bind.kind=TouchbackFrameKind::Bind;bind.epoch=static_cast<std::uint32_t>(snapshot.lifecycleGeneration);
                 auto bytes=EncodeTouchbackFrame(bind,1024*1024,1024);if(!bytes.empty())s.apply({Effect{EffectKind::BinaryDataSend,key,{},std::move(bytes)}});
             }break;
         }}
     }
+    for(auto it=s.presented.begin();it!=s.presented.end();)if(!currentPresented.count(*it)){s.touchback.Fence({it->first,it->second});it=s.presented.erase(it);}else ++it;
     if(s.socketOpen&&s.signaling.Snapshot().state==SignalingState::Ready){
         // One request per new peer generation actually presented, not per
         // data-only join, buffer, layout refresh or existing peer recovery.

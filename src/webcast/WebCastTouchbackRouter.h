@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace nearcast::webcast {
 
@@ -28,6 +29,7 @@ public:
     TouchbackResult Accept(const PeerKey&, const TouchbackFrame&);
     std::optional<TouchbackFrame> BuildReset(const PeerKey&, std::uint32_t reason);
     std::optional<TouchbackBinding> Binding(const PeerKey&) const;
+    std::vector<PeerKey> Peers() const;
 private:
     std::map<std::pair<std::string, std::uint64_t>, TouchbackBinding> bindings_;
 };

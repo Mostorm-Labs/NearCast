@@ -171,5 +171,23 @@ attempt 的码；多台同时挑战分别显示编号。消费或超时后立即
 授权的整晚测试；与 `--seconds` 互斥。启动记录 `untilClosed=true`、`maxSeconds=0`。
 普通启动和 metadata-only 协议探针保持原有限时规则，后者不接受不限时选项。
 关闭共享呈现窗口仍正常撤下 UI、停止协议与媒体并清理私有码，不自动重启。
+
+### WebCast touchback（首版接收端）
+
+WebCast 复用每个已认证 peer 的 `control` DataChannel 承载 AXTP touchback
+二进制帧；WebSocket 仍只处理既有信令。帧使用固定 28 字节 little-endian
+header、16 字节 base record、CRC32 和有界 batch。Bind 的 control payload
+携带 runtime/session/token、slot、binding/lifecycle generation；每个 peer
+由 `PeerKey{id,generation}` 与当前 Unified presentation target 双重 fencing。
+
+NearCast 仅对 `protocol == webcast` 的 presentation region 生成 normalized
+touch events，AirPlay 不声明 touchback capability，也不会发出点触数据。窗口
+隐藏、布局/slot 复用、DataChannel 关闭、下屏和序号 gap 会清理 active contacts
+并推进 reset epoch；sender 在 Windows 使用 Pointer Injection，不能静默降级为鼠标。
+
+当前验证：sender Node tests 16/16 通过；NearCast C++ touchback targets 已注册
+到 CMake，但本机没有 Visual Studio 17 实例，尚未完成 Windows/GStreamer 编译和
+真机 WebCast 触控验收。AXTP 正式 registry method/event/field IDs 仍需登记，
+当前实现保持为无 numeric wire ID 的 codec/adapter fixture。
 此模式不启动音频诊断定时任务，不改变认证、布局、媒体参数或音频策略。
 请保持电脑开机且不休眠；没有媒体输入的挂机时长不算有效媒体稳定性覆盖。

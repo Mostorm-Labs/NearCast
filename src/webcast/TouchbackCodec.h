@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace nearcast::webcast {
@@ -47,6 +48,23 @@ struct TouchbackFrame {
     std::vector<TouchbackRecord> records;
     std::vector<std::uint8_t> controlPayload;
 };
+
+// The bind control payload is a compact, length-prefixed little-endian
+// descriptor. It keeps the authenticated DataChannel binary while allowing a
+// sender to verify the exact presentation owner without relying on a peer
+// supplied array index or display name.
+struct TouchbackBindPayload {
+    std::string runtimeInstanceId;
+    std::string sessionId;
+    std::string bindingToken;
+    std::uint64_t sessionGeneration = 0;
+    std::uint32_t slotId = 0;
+    std::uint64_t bindingGeneration = 0;
+    std::uint64_t lifecycleGeneration = 0;
+};
+
+std::vector<std::uint8_t> EncodeTouchbackBindPayload(const TouchbackBindPayload& payload);
+std::optional<TouchbackBindPayload> DecodeTouchbackBindPayload(ByteView bytes);
 
 // Returns an empty vector when the frame cannot be represented within the
 // negotiated bounds. The wire format is little-endian and has no padding.

@@ -22,6 +22,7 @@ struct WebCastHostOptions {
     unsigned capacity=2;
     bool localFallback=true;
     unsigned localFallbackDelayMs=3000;
+    std::string runtimeInstanceId;
     LocalWebCastOptions local;
 };
 struct WebCastHostSnapshot {

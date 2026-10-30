@@ -479,6 +479,8 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
     {std::lock_guard<std::mutex> lock(s.requestsMutex);s.requests.clear();s.requestsClosed=false;}
     try {
         auto config=control::DefaultUnifiedControlOptions();
+        config.runtimeInstanceId = control::NewControlUuid();
+        s.options.webcast.runtimeInstanceId = config.runtimeInstanceId;
         s.store=s.options.settingsStore;
         // A store may be injected by isolated contract fixtures only. The
         // shipping host never opens settingsPath: Launcher owns persistence.

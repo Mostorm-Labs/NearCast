@@ -21,11 +21,12 @@ struct TouchbackBinding {
     std::uint32_t nextOutgoingSequence = 0;
     bool enabled = false;
     bool awaitingResetAck = false;
+    std::string bindingToken;
 };
 
 class WebCastTouchbackRouter {
 public:
-    bool Bind(const PeerKey&, const nearcast::presentation::PresentationControlTarget&, std::uint32_t epoch);
+    bool Bind(const PeerKey&, const nearcast::presentation::PresentationControlTarget&, std::uint32_t epoch, std::string bindingToken = {});
     void Fence(const PeerKey&);
     TouchbackResult Accept(const PeerKey&, const TouchbackFrame&);
     std::optional<TouchbackFrame> BuildReset(const PeerKey&, std::uint32_t reason);

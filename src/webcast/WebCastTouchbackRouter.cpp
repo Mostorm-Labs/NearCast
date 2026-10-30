@@ -1,4 +1,5 @@
 #include "webcast/WebCastTouchbackRouter.h"
+#include <limits>
 
 namespace nearcast::webcast {
 namespace {
@@ -7,12 +8,20 @@ std::pair<std::string, std::uint64_t> key(const PeerKey& peer) { return {peer.id
 
 bool WebCastTouchbackRouter::Bind(const PeerKey& peer,
                                   const nearcast::presentation::PresentationControlTarget& target,
-                                  std::uint32_t epoch) {
+                                  std::uint32_t epoch, std::string bindingToken) {
     if (peer.id.empty() || peer.generation == 0 || target.session.id.empty() || target.session.generation == 0 ||
         target.bindingGeneration == 0 || target.lifecycleGeneration == 0 || epoch == 0) return false;
     const auto existing = bindings_.find(key(peer));
-    if (existing != bindings_.end() && existing->second.target == target && existing->second.epoch == epoch) return true;
-    bindings_[key(peer)] = TouchbackBinding{peer, target, epoch, 0, 0, true, false};
+    if (existing != bindings_.end() && existing->second.target == target) {
+        if (existing->second.epoch == 0) existing->second.epoch = epoch;
+        return true;
+    }
+    if (bindingToken.empty()) bindingToken = peer.id + ":" + std::to_string(peer.generation) + ":" + std::to_string(target.bindingGeneration) + ":" + std::to_string(target.lifecycleGeneration);
+    if (existing != bindings_.end()) {
+        if (existing->second.epoch == std::numeric_limits<std::uint32_t>::max()) return false;
+        epoch = std::max(epoch, existing->second.epoch + 1);
+    }
+    bindings_[key(peer)] = TouchbackBinding{peer, target, epoch, 0, 0, true, false, std::move(bindingToken)};
     return true;
 }
 
@@ -22,13 +31,17 @@ TouchbackResult WebCastTouchbackRouter::Accept(const PeerKey& peer, const Touchb
     auto it = bindings_.find(key(peer));
     if (it == bindings_.end()) return TouchbackResult::Stale;
     auto& binding = it->second;
-    if (!binding.enabled || frame.epoch != binding.epoch) return TouchbackResult::Stale;
-    if (frame.kind == TouchbackFrameKind::ResetAck) {
+    if (!binding.enabled) return TouchbackResult::Stale;
+    if (frame.kind == TouchbackFrameKind::Reset) {
+        if (frame.epoch <= binding.epoch) return TouchbackResult::Stale;
+        binding.epoch = frame.epoch;
+        binding.nextSequence = frame.sequence;
         binding.awaitingResetAck = false;
         return TouchbackResult::Applied;
     }
-    if (frame.kind == TouchbackFrameKind::Reset) {
-        binding.nextSequence = frame.sequence;
+    if (frame.epoch != binding.epoch) return TouchbackResult::Stale;
+    if (frame.kind == TouchbackFrameKind::ResetAck) {
+        if (!binding.awaitingResetAck) return TouchbackResult::Stale;
         binding.awaitingResetAck = false;
         return TouchbackResult::Applied;
     }
@@ -50,11 +63,14 @@ std::optional<TouchbackFrame> WebCastTouchbackRouter::BuildReset(const PeerKey& 
     auto it = bindings_.find(key(peer));
     if (it == bindings_.end()) return std::nullopt;
     auto& binding = it->second;
-    binding.awaitingResetAck = true;
+    if (binding.epoch == std::numeric_limits<std::uint32_t>::max()) return std::nullopt;
     TouchbackFrame frame;
     frame.kind = TouchbackFrameKind::Reset;
-    frame.epoch = binding.epoch;
-    frame.sequence = binding.nextSequence;
+    frame.epoch = ++binding.epoch;
+    frame.sequence = 0;
+    binding.awaitingResetAck = true;
+    binding.nextSequence = 0;
+    binding.nextOutgoingSequence = 0;
     frame.controlPayload = {static_cast<std::uint8_t>(reason), 0, 0, 0};
     return frame;
 }

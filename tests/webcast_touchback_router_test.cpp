@@ -19,11 +19,11 @@ int main() {
     check(router.Accept(a, gap) == TouchbackResult::InvalidState, "gap requests reset state");
     check(router.Accept(a, first) == TouchbackResult::Busy, "normal data is gated while reset is pending");
     auto reset = router.BuildReset(a, 2); check(reset.has_value() && reset->kind == TouchbackFrameKind::Reset, "reset is emitted for current binding");
-    TouchbackFrame ack; ack.kind = TouchbackFrameKind::ResetAck; ack.epoch = 9;
+    TouchbackFrame ack; ack.kind = TouchbackFrameKind::ResetAck; ack.epoch = reset->epoch;
     check(router.Accept(a, ack) == TouchbackResult::Applied, "reset ack reopens stream");
-    TouchbackFrame remoteReset; remoteReset.kind = TouchbackFrameKind::Reset; remoteReset.epoch = 9; remoteReset.sequence = 0;
+    TouchbackFrame remoteReset; remoteReset.kind = TouchbackFrameKind::Reset; remoteReset.epoch = 11; remoteReset.sequence = 0;
     check(router.Accept(a, remoteReset) == TouchbackResult::Applied, "remote reset is accepted and re-arms sequence");
-    TouchbackFrame capability; capability.kind = TouchbackFrameKind::Capability; capability.epoch = 9;
+    TouchbackFrame capability; capability.kind = TouchbackFrameKind::Capability; capability.epoch = 11;
     check(router.Accept(a, capability) == TouchbackResult::Applied, "control frames do not look like data faults");
     TouchbackFrame stale = first; stale.epoch = 8;
     check(router.Accept(a, stale) == TouchbackResult::Stale, "old epoch is fenced");

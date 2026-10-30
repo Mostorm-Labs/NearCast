@@ -45,6 +45,17 @@ bool checkedAdd(std::size_t a, std::size_t b, std::size_t& result) {
     result = a + b;
     return true;
 }
+void put64(std::vector<std::uint8_t>& out, std::size_t offset, std::uint64_t value) {
+    for (unsigned i = 0; i != 8; ++i) out[offset + i] = static_cast<std::uint8_t>(value >> (i * 8));
+}
+std::uint64_t get64(const std::uint8_t* data) {
+    std::uint64_t value = 0;
+    for (unsigned i = 0; i != 8; ++i) value |= static_cast<std::uint64_t>(data[i]) << (i * 8);
+    return value;
+}
+bool validString(const std::string& value, std::size_t max) {
+    return !value.empty() && value.size() <= max && value.find('\0') == std::string::npos;
+}
 }
 
 std::vector<std::uint8_t> EncodeTouchbackFrame(const TouchbackFrame& frame,
@@ -132,5 +143,36 @@ std::optional<TouchbackFrame> DecodeTouchbackFrame(ByteView bytes,
         frame.controlPayload.assign(bytes.data + kHeaderBytes, bytes.data + bytes.size);
     }
     return frame;
+}
+
+std::vector<std::uint8_t> EncodeTouchbackBindPayload(const TouchbackBindPayload& payload) {
+    if (!validString(payload.runtimeInstanceId, 128) || !validString(payload.sessionId, 128) ||
+        !validString(payload.bindingToken, 128) || payload.sessionGeneration == 0 || payload.bindingGeneration == 0 ||
+        payload.lifecycleGeneration == 0) return {};
+    const auto size = std::size_t{6} + payload.runtimeInstanceId.size() + payload.sessionId.size() + payload.bindingToken.size() +
+        std::size_t{8} + 4 + 8 + 8;
+    if (size > 1024) return {};
+    std::vector<std::uint8_t> out(size, 0); std::size_t offset = 0;
+    const auto putString = [&](const std::string& value) { put16(out, offset, static_cast<std::uint16_t>(value.size())); offset += 2; std::copy(value.begin(), value.end(), out.begin() + offset); offset += value.size(); };
+    putString(payload.runtimeInstanceId); putString(payload.sessionId); putString(payload.bindingToken);
+    put64(out, offset, payload.sessionGeneration); offset += 8; put32(out, offset, payload.slotId); offset += 4;
+    put64(out, offset, payload.bindingGeneration); offset += 8; put64(out, offset, payload.lifecycleGeneration);
+    return out;
+}
+
+std::optional<TouchbackBindPayload> DecodeTouchbackBindPayload(ByteView bytes) {
+    if (!bytes.data || bytes.size < 6 + 8 + 4 + 8 + 8 || bytes.size > 1024) return std::nullopt;
+    std::size_t offset = 0;
+    const auto readString = [&]() -> std::optional<std::string> {
+        if (offset + 2 > bytes.size) return std::nullopt; const auto length = get16(bytes.data + offset); offset += 2;
+        if (!length || length > 128 || offset + length > bytes.size) return std::nullopt;
+        std::string value(reinterpret_cast<const char*>(bytes.data + offset), length); offset += length; return value;
+    };
+    auto runtime = readString(); auto session = readString(); auto token = readString();
+    if (!runtime || !session || !token || offset + 8 + 4 + 8 + 8 != bytes.size || !validString(*runtime, 128) || !validString(*session, 128) || !validString(*token, 128)) return std::nullopt;
+    TouchbackBindPayload out{*runtime, *session, *token, get64(bytes.data + offset), 0, 0, 0}; offset += 8;
+    out.slotId = get32(bytes.data + offset); offset += 4; out.bindingGeneration = get64(bytes.data + offset); offset += 8; out.lifecycleGeneration = get64(bytes.data + offset);
+    if (!out.sessionGeneration || !out.bindingGeneration || !out.lifecycleGeneration) return std::nullopt;
+    return out;
 }
 }

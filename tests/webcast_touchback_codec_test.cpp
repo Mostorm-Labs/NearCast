@@ -41,5 +41,11 @@ int main() {
     const auto controlBytes = EncodeTouchbackFrame(control, 4096, 8);
     const auto controlDecoded = DecodeTouchbackFrame(ByteView{controlBytes.data(), controlBytes.size()}, 4096, 8);
     check(controlDecoded.has_value() && controlDecoded->controlPayload == control.controlPayload, "control payload round trips");
+    const TouchbackBindPayload bind{"runtime-a", "session-a", "opaque-token", 4, 2, 8, 11};
+    const auto bindBytes = EncodeTouchbackBindPayload(bind);
+    const auto bindDecoded = DecodeTouchbackBindPayload(ByteView{bindBytes.data(), bindBytes.size()});
+    check(bindDecoded.has_value() && bindDecoded->runtimeInstanceId == bind.runtimeInstanceId && bindDecoded->sessionId == bind.sessionId &&
+        bindDecoded->bindingToken == bind.bindingToken && bindDecoded->sessionGeneration == 4 && bindDecoded->slotId == 2 &&
+        bindDecoded->bindingGeneration == 8 && bindDecoded->lifecycleGeneration == 11, "bind payload fences exact owner");
     return 0;
 }

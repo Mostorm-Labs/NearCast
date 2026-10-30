@@ -6,11 +6,25 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <random>
 #include <set>
+#include <sstream>
 #include <thread>
 namespace nearcast::webcast {
 namespace {
 std::uint64_t nowMs(){return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
+std::string newTouchbackBindingToken(){
+    try {
+        std::random_device random;
+        std::ostringstream out;
+        out << "tb-";
+        for (unsigned i=0;i<4;++i) out << std::hex << random();
+        return out.str();
+    } catch (...) {
+        static std::atomic<std::uint64_t> fallback{0};
+        return "tb-fallback-" + std::to_string(++fallback);
+    }
+}
 using Key=std::pair<std::string,std::uint64_t>;
 Key mapKey(const PeerKey& peer){return {peer.id,peer.generation};}
 class HttpTransport final:public WebCastTransport {
@@ -101,7 +115,9 @@ bool WebCastUnifiedHost::Start(const WebCastHostOptions& options){
     auto& s=*impl_;if(s.started||s.stopped||options.capacity<1||options.capacity>16||options.name.empty()||options.name.size()>256)return false;
     try{ParseWebCastEndpoint(options.endpoint);}catch(...){return false;}
     if(options.localFallbackDelayMs>60000)return false;
-    s.options=options;s.maxPeers=std::min(options.capacity+2,17U);s.signaling=WebCastSignaling(options.name,32);s.started=true;s.unavailableFrom=nowMs();s.connect();return true;
+    s.options=options;
+    if (s.options.runtimeInstanceId.empty()) s.options.runtimeInstanceId = "runtime";
+    s.maxPeers=std::min(options.capacity+2,17U);s.signaling=WebCastSignaling(options.name,32);s.started=true;s.unavailableFrom=nowMs();s.connect();return true;
 }
 void WebCastUnifiedHost::Poll(){
     auto& s=*impl_;if(!s.started||s.stopped)return;
@@ -147,9 +163,11 @@ void WebCastUnifiedHost::Poll(){
         const auto session=s.provider.SessionForPeer(key);const auto snapshot=s.runtime->Snapshot();
         if(session&&snapshot.lifecycleGeneration){for(const auto& slot:snapshot.slots)if(slot.occupant&&*slot.occupant==*session){
             nearcast::presentation::PresentationControlTarget target{*session,slot.slotId,slot.bindingGeneration,snapshot.lifecycleGeneration};
-            const auto previous=s.touchback.Binding(key);const bool changed=!previous||previous->target!=target||previous->epoch!=static_cast<std::uint32_t>(snapshot.lifecycleGeneration);
-            if(s.touchback.Bind(key,target,static_cast<std::uint32_t>(snapshot.lifecycleGeneration))&&changed){
-                TouchbackFrame bind;bind.kind=TouchbackFrameKind::Bind;bind.epoch=static_cast<std::uint32_t>(snapshot.lifecycleGeneration);
+            const auto previous=s.touchback.Binding(key);const bool changed=!previous||previous->target!=target;
+            const auto bindingToken = newTouchbackBindingToken();
+            if(s.touchback.Bind(key,target,static_cast<std::uint32_t>(snapshot.lifecycleGeneration),bindingToken)&&changed){
+                TouchbackFrame bind;bind.kind=TouchbackFrameKind::Bind;bind.epoch=s.touchback.Binding(key)->epoch;
+                bind.controlPayload=EncodeTouchbackBindPayload({s.options.runtimeInstanceId,session->id,bindingToken,session->generation,slot.slotId,slot.bindingGeneration,snapshot.lifecycleGeneration});
                 auto bytes=EncodeTouchbackFrame(bind,1024*1024,1024);if(!bytes.empty())s.apply({Effect{EffectKind::BinaryDataSend,key,{},std::move(bytes)}});
             }break;
         }}

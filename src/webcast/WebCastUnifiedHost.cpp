@@ -124,7 +124,12 @@ void WebCastUnifiedHost::Poll(){
             case RtcEventKind::Data:s.apply(s.signaling.ReceiveData(key,e.type));break;
             case RtcEventKind::BinaryData:
                 {const auto decoded=DecodeTouchbackFrame(ByteView{e.binary.data(),e.binary.size()},1024*1024,1024);
-                if(!decoded||s.touchback.Accept(key,*decoded)==TouchbackResult::InvalidState){++s.counters.faults;
+                if(!decoded){++s.counters.faults;
+                    if(const auto reset=s.touchback.BuildReset(key,1))s.apply({Effect{EffectKind::BinaryDataSend,key,{},EncodeTouchbackFrame(*reset,1024*1024,1024)}});
+                } else if(decoded->kind==TouchbackFrameKind::Reset){
+                    if(s.touchback.Accept(key,*decoded)==TouchbackResult::Applied){TouchbackFrame ack;ack.kind=TouchbackFrameKind::ResetAck;ack.epoch=decoded->epoch;ack.sequence=decoded->sequence;
+                        s.apply({Effect{EffectKind::BinaryDataSend,key,{},EncodeTouchbackFrame(ack,1024*1024,1024)}});}
+                } else if(s.touchback.Accept(key,*decoded)==TouchbackResult::InvalidState){++s.counters.faults;
                     if(const auto reset=s.touchback.BuildReset(key,1))s.apply({Effect{EffectKind::BinaryDataSend,key,{},EncodeTouchbackFrame(*reset,1024*1024,1024)}});
                 }}
                 break;

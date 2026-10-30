@@ -21,6 +21,10 @@ int main() {
     auto reset = router.BuildReset(a, 2); check(reset.has_value() && reset->kind == TouchbackFrameKind::Reset, "reset is emitted for current binding");
     TouchbackFrame ack; ack.kind = TouchbackFrameKind::ResetAck; ack.epoch = 9;
     check(router.Accept(a, ack) == TouchbackResult::Applied, "reset ack reopens stream");
+    TouchbackFrame remoteReset; remoteReset.kind = TouchbackFrameKind::Reset; remoteReset.epoch = 9; remoteReset.sequence = 0;
+    check(router.Accept(a, remoteReset) == TouchbackResult::Applied, "remote reset is accepted and re-arms sequence");
+    TouchbackFrame capability; capability.kind = TouchbackFrameKind::Capability; capability.epoch = 9;
+    check(router.Accept(a, capability) == TouchbackResult::Applied, "control frames do not look like data faults");
     TouchbackFrame stale = first; stale.epoch = 8;
     check(router.Accept(a, stale) == TouchbackResult::Stale, "old epoch is fenced");
     router.Fence(a); check(router.Accept(a, first) == TouchbackResult::Stale, "fenced peer cannot submit");

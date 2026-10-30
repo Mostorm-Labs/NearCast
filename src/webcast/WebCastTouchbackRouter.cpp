@@ -27,6 +27,13 @@ TouchbackResult WebCastTouchbackRouter::Accept(const PeerKey& peer, const Touchb
         binding.awaitingResetAck = false;
         return TouchbackResult::Applied;
     }
+    if (frame.kind == TouchbackFrameKind::Reset) {
+        binding.nextSequence = frame.sequence;
+        binding.awaitingResetAck = false;
+        return TouchbackResult::Applied;
+    }
+    if (frame.kind == TouchbackFrameKind::Capability || frame.kind == TouchbackFrameKind::Bind || frame.kind == TouchbackFrameKind::Ack)
+        return TouchbackResult::Applied;
     if (frame.kind != TouchbackFrameKind::Batch) return TouchbackResult::InvalidState;
     if (binding.awaitingResetAck) return TouchbackResult::Busy;
     if (frame.sequence < binding.nextSequence) return TouchbackResult::Applied;

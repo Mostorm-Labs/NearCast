@@ -52,60 +52,46 @@ peer is therefore evidence of a prior successful join, not a way to request an
 unknown code. Pretending a failed/empty-code join is an admission or a discovery
 event would change access semantics and cannot solve target selection.
 
-## Proposed web journey (not implemented wire behavior)
+## Native LAN journey (2026-10-30 implementation)
 
-Recommended flow: open the WebCast website → find screens → select the named
-screen → click “show code on this screen” → read its temporary WebCast prompt →
-enter the code → use the existing join and user-gesture screen-selection flow.
-Before target selection the website needs no casting code or receiver IP from
-the person, but it still needs an authorized discovery source. With literally
-no discovery source, target identifier, room/account context or known address,
-it cannot determine which of multiple screens a person intends.
+The Tauri sender discovers the receiver's single `_nearcast._tcp.local.`
+service. WebCast, `code-display-v1` and `touchback-v1` are capabilities of that
+product service; there is no separate `_webcast._tcp` registration. Discovery
+is neither admission nor touchback authorization. A user selects a receiver,
+requests its current code on the physical display, reads it and enters it
+manually before the existing join and screen-selection flow.
 
-Cloud mode should supply a scoped device directory, separate from room
-membership. Receivers register a display name, opaque discovery ID, lease and
-display-request capability through their authenticated backend connection.
-Only an authorized room/organization/discovery scope can enumerate those
-records. A shared public IP alone is insufficient proof of room membership.
-Directory entries and display acknowledgements never contain a pairing code.
+The root WebCast host owns one local HTTPS/DNS-SD backend even while cloud
+signaling is healthy. Its advertised HTTPS endpoint accepts only the bounded
+`nearcast.code_display.request` operation at `/nearcast/code-display`; it does
+not replace the cloud WebCast signaling URL. Local fallback has its own room
+and code, and a delayed nested receiver reuses the root listener without
+starting further discovery/fallback owners.
 
-Offline mode needs a local discovery gateway/known room landing address that
-the browser can reach, or an optional native discovery bridge. The browser
-cannot be assumed to expose arbitrary mDNS/UDP discovery. Registering a DNS-SD
-service on the receiver alone does not create a cross-browser device picker.
-Local HTTPS trust and browser network permission must be handled explicitly;
-a cloud page must not silently scan address ranges or assume localhost is the
-receiver on another computer.
+The HTTP worker validates the selected device ID, JSON types/fields, version,
+1 KiB body limit and source rate limit, then enters the existing bounded product
+owner queue. That owner reads the current selected backend's code and requests
+an independent, non-activating WebCast prompt for 15 seconds. It does not open
+the media window. Code retirement and shutdown withdraw the prompt; the current
+AirPlay authentication prompt has priority. No code appears in DNS-SD TXT,
+HTTP acknowledgements, native window titles or ordinary observations.
 
-## Ownership and request lifetime
+Detailed request/response fields, capability meanings, interface selection,
+DNS-SD cache lifetime and TLS trust limits are specified in the
+[LAN discovery design](../superpowers/specs/2026-10-30-nearcast-webcast-mdns-code-display-design.md).
+The local self-signed HTTPS identity requires an explicit sender trust solution;
+normal certificate validation currently rejects an untrusted first connection.
+A successful pinned test fixture does not establish first-run product usability.
 
-The following are proposed capabilities, not adopted AXTP IDs or messages:
+## Browser and cloud scope
 
-- Web/backend: scoped discovery, target selection, bounded display request and
-  acknowledgement. Return dispatched/displayed/offline/expired, without codes.
-- WebCast signaling owner: authenticate the route to the selected receiver,
-  bind to current backend/room epoch, reject stale or unsupported requests.
-- NearCast presentation owner: reveal the existing strip if visible; otherwise
-  display a separate WebCast-only prompt for a suggested 15 seconds. It must
-  not reuse the AirPlay-only background prompt or open the media window.
-- Existing room owner: retain code rotation and join authorization. Displaying
-  a code grants no room membership, media slot, audio permission or capacity.
-
-Suggested request identity is an opaque request ID plus receiver/backend epoch
-and expiry. The receiver coalesces repeats, bounds queue/TTL, applies per-sender
-and per-screen cooldowns and never replays a display request after reconnect.
-Backend switch, room/code retirement and shutdown clear the old private text.
-The UI obtains the live code from its existing private owner at render time;
-it does not cache or return the code to a pre-join web client. A code rotated
-during the display lease updates in place; a request to an obsolete epoch is
-expired rather than redirected to a different screen/backend.
-
-Implementation requires corresponding cloud backend/sender changes and a
-capability-negotiated local signaling extension. If AXTP controllers also need
-this operation, adopt its contract in AXTP first and consume it through Axent;
-do not overload `cast.setWindowState`, backend-state events or existing join.
-Legacy senders retain code-entry join. Unsupported servers hide the discovery
-action and preserve that route. This proposal makes no new wire claims.
+An ordinary browser does not expose arbitrary mDNS discovery. The native Tauri
+bridge supplies LAN device results; a cloud-only website would still need a
+scoped device directory or an authorized local gateway. A shared public IP
+cannot establish room membership, and a cloud page must not silently scan LAN
+address ranges. Cloud directory registration and AXTP controller display-code
+operations remain future contracts; this implementation allocates no AXTP
+method IDs and does not overload join or `cast.setWindowState`.
 
 ## Verification boundary
 

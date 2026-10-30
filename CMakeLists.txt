@@ -506,6 +506,7 @@ if(_nearcast_probe_airplay_deps)
             gstreamer-sdp-1.0>=1.22
             gstreamer-video-1.0>=1.22
             gstreamer-app-1.0>=1.22
+            gstreamer-audio-1.0>=1.22
         )
         nearcast_filter_existing_include_dirs(PkgConfig::GSTREAMER_RENDERER)
         if(GSTREAMER_RENDERER_FOUND)
@@ -1799,9 +1800,12 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         set_tests_properties(WebCastNativeMediaTest PROPERTIES TIMEOUT 75 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}")
         add_executable(WebCastLocalFallbackTest tests/webcast_local_fallback_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)
         target_link_libraries(WebCastLocalFallbackTest PRIVATE nearcast_webcast_native ixwebsocket OpenSSL::SSL OpenSSL::Crypto ws2_32)
+        target_include_directories(WebCastLocalFallbackTest PRIVATE ${NEARCAST_DNSSD_INCLUDE_DIR})
         target_compile_definitions(WebCastLocalFallbackTest PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
         add_test(NAME WebCastLocalFallbackTest COMMAND WebCastLocalFallbackTest)
         set_tests_properties(WebCastLocalFallbackTest PROPERTIES TIMEOUT 90 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR}")
+        add_test(NAME WebCastDiscoveryEndpointTest COMMAND WebCastLocalFallbackTest --discovery-only)
+        set_tests_properties(WebCastDiscoveryEndpointTest PROPERTIES TIMEOUT 60 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR}")
     endif()
     target_link_libraries(AirPlayProtocolProbe PRIVATE nearcast_airplay_protocol_service)
     add_library(nearcast_airplay_unified STATIC src/airplay/AirPlayReceiverProvider.cpp)
@@ -1848,6 +1852,9 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME PresentationCaptionDragTest COMMAND PresentationControlsWebViewTest --drag-only)
     set_tests_properties(PresentationCaptionDragTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    add_test(NAME WebCastCodePromptTest COMMAND PresentationControlsWebViewTest --webcast-code-only)
+    set_tests_properties(WebCastCodePromptTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         add_library(nearcast_mixed_unified STATIC
@@ -1908,7 +1915,10 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
             add_test(NAME UnifiedAirPlayPairingPinPromptTest COMMAND UnifiedControlHostIntegrationTest --pairing-pin-only)
             add_test(NAME UnifiedAirPlayHttpPairingPromptTest COMMAND UnifiedControlHostIntegrationTest --pairing-http-only)
             add_test(NAME UnifiedHiddenAppStartupTest COMMAND UnifiedControlHostIntegrationTest --hidden-app-startup)
+            add_test(NAME UnifiedWebCastCodeDisplayTest COMMAND UnifiedControlHostIntegrationTest --webcast-code-display-only)
             set_tests_properties(UnifiedControlHostIntegrationTest UnifiedAirPlayPasswordPromptTest UnifiedAirPlayPairingPinPromptTest UnifiedAirPlayHttpPairingPromptTest UnifiedHiddenAppStartupTest PROPERTIES TIMEOUT 90
+                ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+            set_tests_properties(UnifiedWebCastCodeDisplayTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
                 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
         endif()
         add_executable(MixedUnifiedReceiverIntegrationTest tests/mixed_unified_receiver_integration_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)

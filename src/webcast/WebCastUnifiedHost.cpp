@@ -46,7 +46,7 @@ struct WebCastUnifiedHost::Impl {
     WebCastReceiverProvider provider;TransportFactory factory;WebCastHostOptions options;
     std::unique_ptr<LocalWebCastBackend> localBackend;
     std::unique_ptr<WebCastUnifiedHost> localReceiver;
-    std::uint64_t unavailableFrom=0,nextLocalAttempt=0;
+    std::uint64_t unavailableFrom=0,nextLocalAttempt=0,nextLocalReceiverAttempt=0;
     WebCastSignaling signaling;std::shared_ptr<Ingress> ingress=std::make_shared<Ingress>();
     WebCastTouchbackRouter touchback;
     std::unique_ptr<WebCastTransport> transport;
@@ -57,6 +57,17 @@ struct WebCastUnifiedHost::Impl {
     bool started=false,stopped=false,socketOpen=false;
     std::uint64_t serial=0,epoch=0,retryAt=0;unsigned retryDelay=2000,maxPeers=4;
     WebCastHostSnapshot counters;
+    bool startLocalBackend(){
+        ++counters.localStartAttempts;
+        nextLocalAttempt=nowMs()+30000;
+        auto backend=std::make_unique<LocalWebCastBackend>();
+        if(!backend->Start(options.local)){
+            counters.localError=backend->Snapshot().error;
+            if(!counters.localError)counters.localError=1;
+            return false;
+        }
+        counters.localError=0;localBackend=std::move(backend);return true;
+    }
     Impl(std::shared_ptr<WebCastReceiverProvider::Runtime> r,TransportFactory f,std::string endpoint):runtime(r),provider(std::move(r),std::move(endpoint)),factory(std::move(f)){
         if(!factory)factory=[] {return std::make_unique<HttpTransport>();};
         reaper=std::thread([this]{for(;;){std::unique_ptr<GstWebRtcReceiver> peer;
@@ -118,16 +129,9 @@ bool WebCastUnifiedHost::Start(const WebCastHostOptions& options){
     s.options=options;
     if (s.options.runtimeInstanceId.empty()) s.options.runtimeInstanceId = "runtime";
     s.maxPeers=std::min(options.capacity+2,17U);s.signaling=WebCastSignaling(options.name,32);
-    if(s.options.localDiscovery){
-        s.localBackend=std::make_unique<LocalWebCastBackend>();
-    }
-    if(s.localBackend&&s.localBackend->Start(s.options.local)){
-        auto* backend=s.localBackend.get();
-        s.localReceiver=std::make_unique<WebCastUnifiedHost>(s.runtime,[backend]{return backend->NewReceiverTransport();},"webcast-local");
-        auto localOptions=s.options;localOptions.localFallback=false;localOptions.localDiscovery=false;localOptions.endpoint=backend->ReceiverEndpoint();localOptions.stunServer.clear();
-        if(!s.localReceiver->Start(localOptions)){s.localReceiver.reset();s.localBackend->Stop();s.localBackend.reset();}
-    } else if(s.localBackend) s.localBackend.reset();
-    }
+    // Only the root owns discovery. A nested fallback receiver shares this
+    // backend and explicitly disables both localDiscovery and localFallback.
+    if(s.options.localDiscovery)s.startLocalBackend();
     s.started=true;s.unavailableFrom=nowMs();s.connect();return true;
 }
 void WebCastUnifiedHost::Poll(){
@@ -197,15 +201,17 @@ void WebCastUnifiedHost::Poll(){
     const auto now=nowMs();
     if(s.signaling.Snapshot().state==SignalingState::Ready)s.unavailableFrom=0;
     else if(!s.unavailableFrom)s.unavailableFrom=now;
-    if(s.options.localFallback&&!s.localReceiver&&s.unavailableFrom&&now-s.unavailableFrom>=s.options.localFallbackDelayMs&&now>=s.nextLocalAttempt){
-        ++s.counters.localStartAttempts;
-        if(s.localBackend){
+    if(s.options.localDiscovery&&!s.localBackend&&now>=s.nextLocalAttempt)s.startLocalBackend();
+    if(s.options.localFallback&&!s.localReceiver&&s.unavailableFrom&&now-s.unavailableFrom>=s.options.localFallbackDelayMs){
+        if(!s.localBackend&&now>=s.nextLocalAttempt)s.startLocalBackend();
+        if(s.localBackend&&now>=s.nextLocalReceiverAttempt){
+            s.nextLocalReceiverAttempt=now+30000;
             auto* backend=s.localBackend.get();
             s.localReceiver=std::make_unique<WebCastUnifiedHost>(s.runtime,[backend]{return backend->NewReceiverTransport();},"webcast-local");
             auto options=s.options;options.localFallback=false;options.localDiscovery=false;options.endpoint=backend->ReceiverEndpoint();options.stunServer.clear();
-            if(!s.localReceiver->Start(options)){s.localReceiver.reset();s.localBackend->Stop();}
+            if(!s.localReceiver->Start(options)){s.localReceiver.reset();s.counters.localError=5;}
+            else s.counters.localError=0;
         }
-        s.nextLocalAttempt=now+30000;
     }
     // Independent rooms/tokens: keep existing cloud and LAN peers alive across
     // recovery. Never migrate or replay a media session into another backend.
@@ -264,14 +270,14 @@ std::string WebCastUnifiedHost::PrivatePairCode()const{if(impl_->signaling.Snaps
 WebCastBackendObservation WebCastUnifiedHost::BackendObservation()const {
     const auto& s=*impl_;WebCastBackendObservation out;if(!s.started)return out;
     out.enabled=true;out.stopped=s.stopped;out.fallbackEnabled=s.options.localFallback;
-    out.localStartAttempts=s.counters.localStartAttempts;
+    out.localStartAttempts=s.counters.localStartAttempts;out.lastLocalStartError=s.counters.localError;
     const auto node=[](const Impl& owner){WebCastSignalingObservation n;
         n.state=owner.signaling.Snapshot().state;n.transportConnected=!owner.stopped&&owner.socketOpen;
         n.retainedPeers=owner.peers.size();n.lastNetworkError=owner.counters.lastNetworkError;
         for(const auto& p:owner.peers)if(p.second->Snapshot().channelOpen)++n.connectedPeers;return n;};
     out.cloud=node(s);
     out.localService=!out.fallbackEnabled?LocalWebCastServiceState::Disabled:
-        s.stopped?LocalWebCastServiceState::Stopped:LocalWebCastServiceState::Dormant;
+        s.stopped?LocalWebCastServiceState::Stopped:s.counters.localError?LocalWebCastServiceState::Failed:LocalWebCastServiceState::Dormant;
     if(s.localBackend){const auto local=s.localBackend->Snapshot();
         out.localPort=local.running?local.port:0;out.lastLocalStartError=local.error;
         out.localService=local.running?LocalWebCastServiceState::Running:local.error?LocalWebCastServiceState::Failed:out.localService;}

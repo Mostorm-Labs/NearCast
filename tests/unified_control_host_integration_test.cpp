@@ -5,6 +5,8 @@
 #include "control/UnifiedControlMirror.h"
 #include "webcast_native_fixture.h"
 #include <ixwebsocket/IXWebSocket.h>
+#include <ixwebsocket/IXHttpClient.h>
+#include <future>
 #include <bcrypt.h>
 #include <gst/app/gstappsink.h>
 #include <fstream>
@@ -14,6 +16,47 @@ using Json=nlohmann::json;
 using airplay_test::require;
 using namespace std::chrono_literals;
 namespace {
+void CheckWebCastCodeDisplay(const std::filesystem::path& data){
+    auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+    // Allow private prompts, while the idle media window remains hidden.
+    options.syntheticOutput=true;options.visible=true;options.controlPort=0;
+    options.startupOverrides={{"enabledProtocols",Json::array({"webcast"})}};
+    options.installationEndpoint="code-display-fixture";options.webcast.localFallback=false;
+    options.webcast.local.bindAddress="127.0.0.1";options.webcast.local.port=0;options.webcast.local.dataDirectory=data;
+    options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
+    std::string error;require(host.Start(std::move(options),error),"isolated WebCast display host starts");
+    const auto port=host.WebCast()->Snapshot().localPort;
+    require(port!=0,"healthy-cloud discovery has an owned HTTPS listener");
+    const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
+    const auto thread=GetWindowThreadProcessId(parent,nullptr);
+    const auto visible=[&]{HWND candidate=nullptr;while((candidate=FindWindowExW(nullptr,candidate,L"NearCastWebCastCodeToast",nullptr)))if(GetWindowThreadProcessId(candidate,nullptr)==thread&&IsWindowVisible(candidate))return true;return false;};
+    std::atomic<unsigned> posts{0};
+    const auto post=[&]{return std::async(std::launch::async,[&,port]{
+        const auto attempt=++posts;
+        ix::HttpClient http;ix::SocketTLSOptions tls;tls.caFile=(data/"local-cert.pem").u8string();http.setTLSOptions(tls);
+        auto request=http.createRequest();request->connectTimeout=3;request->transferTimeout=5;request->extraHeaders["Content-Type"]="application/json";
+        const auto response=http.post("https://localhost:"+std::to_string(port)+"/nearcast/code-display",Json{{"type","nearcast.code_display.request"},{"version",1},{"deviceId","code-display-fixture"},{"requestId","display-fixture"},{"reason","sender-device-selected"}}.dump(),request);
+        if(response->statusCode!=200){
+            // Shutdown may close the socket before an acknowledgement can
+            // leave the sealed owner queue; a transport failure is cancellation.
+            if(attempt==3)return Json{{"status","unavailable"},{"transportError",true}};
+            std::cerr<<"display attempt="<<attempt<<" status="<<response->statusCode<<" error="<<static_cast<int>(response->errorCode)<<" detail="<<response->errorMsg<<'\n';
+            require(false,"real product HTTPS display acknowledgement");
+        }
+        return Json::parse(response->body);
+    });};
+    const auto pump=[&](auto& future){while(future.wait_for(0ms)!=std::future_status::ready){require(host.Poll(),"display owner continues polling");std::this_thread::sleep_for(5ms);}return future.get();};
+    auto initial=post();require(pump(initial)["status"]=="unavailable"&&!visible(),"no code cannot reveal a stale prompt");
+    wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"1234","maxMembers":32})");host.Poll();
+    auto display=post();const auto result=pump(display);
+    require(result["status"]=="shown"&&result.size()==4&&visible()&&!host.Controls()->WindowState().visible,"HTTPS crosses owner queue to independent prompt without opening media or returning code");
+    wire->closed(12002);host.Poll();
+    const auto until=GetTickCount64()+2000;while(visible()&&GetTickCount64()<until){host.Poll();std::this_thread::sleep_for(5ms);}
+    require(!visible(),"code retirement withdraws actual product prompt");
+    auto pending=post();std::this_thread::sleep_for(150ms);host.Stop();
+    require(pending.wait_for(5s)==std::future_status::ready&&pending.get()["status"]=="unavailable"&&!visible(),"shutdown seals an outstanding HTTP owner request before listener join");
+    std::cout<<"Product HTTPS/owner/UI display lifecycle passed using synthetic code and output\n";
+}
 struct Rpc {
     casting::UnifiedCastHost& host;ix::WebSocket socket;std::mutex mutex;std::deque<Json> messages;std::map<std::string,unsigned> eventCounts;
     std::string sid;unsigned next=0;
@@ -567,6 +610,9 @@ int main(int argc,char** argv){try{
     std::filesystem::create_directories(webviewProfile);
     require(SetEnvironmentVariableW(L"NEARCAST_WEBVIEW_PROFILE_ROOT",webviewProfile.c_str())&&SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER",webviewProfile.c_str()),"process-isolated WebView fixture profile");
     const std::string mode=argc>1?argv[1]:"";
+    if(mode=="--webcast-code-display-only"){
+        CheckWebCastCodeDisplay(std::filesystem::temp_directory_path()/("nearcast-code-display-"+control::NewControlUuid()));return 0;
+    }
     if(mode=="--console-fixture"){
         require(argc==5,"console fixture requires isolated settings, port and runtime root");
         const auto port=std::stoul(argv[3]);require(port>0&&port<=65535,"isolated console port");

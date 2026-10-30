@@ -536,7 +536,17 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
             s.options.webcast.capacity=output.presentationCapacity;
             s.options.webcast.local.deviceId=s.options.installationEndpoint.empty()?config.runtimeInstanceId:s.options.installationEndpoint;
             s.options.webcast.local.displayName=s.options.webcast.name;
-            s.options.webcast.local.showCode=[&s]{return s.ui&&s.ui->RaiseWindow();};
+            s.options.webcast.local.advertiseCodeDisplay=static_cast<bool>(s.ui);
+            s.options.webcast.local.showCode=[&s]{
+                // The HTTPS worker cannot read the WebCast/UI owners directly.
+                // Shutdown seals this queue before joining the listener.
+                const auto result=s.OnOwner([&s]{
+                    s.UpdateUi();
+                    const bool shown=s.ui&&s.web&&!s.web->PrivatePairCode().empty()&&s.ui->ShowWebCastCode();
+                    return axent::control::ControlResult{shown?Status::success():Status::unavailable(),Json::object()};
+                });
+                return result.status.ok();
+            };
             if(!s.web->Start(s.options.webcast)){s.failedProviders.insert("webcast");s.web->Stop();s.web.reset();}
         }
         s.adapter=std::make_unique<control::UnifiedRuntimeControl>(s.runtime);

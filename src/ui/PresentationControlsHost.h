@@ -24,6 +24,9 @@ public:
     // Visual strip state is separate from its transparent drag input region.
     bool ControlsVisible() const;
     bool RaiseWindow();
+    // Display the current private WebCast code in a bounded, independent
+    // screen-top prompt; does not show or restore the media window.
+    bool ShowWebCastCode();
     // One-way, synchronous interaction seal before blocking owner teardown.
     // Hides controls/output and discards queued actions, but keeps the borrowed
     // video HWND alive. Stop() may destroy it only after the media runtime stops.

@@ -1,7 +1,7 @@
 # NearCast WebCast Touchback 设计
 
 日期：2026-10-30
-状态：设计草案，待用户批准；尚未登记 AXTP wire ID，也未开始产品代码实现。
+状态：用户已批准方案；分支已实现接收端 codec、逐路路由与 DataChannel 集成。AXTP 正式 registry 与 Axent 合同尚未登记完成，当前二进制布局是分支联调协议，不能作为已发布 AXTP 规范或 HID 兼容性承诺。
 
 ## 1. 意图与范围
 
@@ -43,7 +43,7 @@ NearCast 需要让发送端对每一路投屏单独发送点触/鼠标反向控�
 2. **AXTP JSON 事件直接走 DataChannel**：实现快且便于抓包，但每个 move 都有 JSON key/type 开销、JS/浮点解析成本高，无法满足持续触控的带宽目标；只保留为调试/兼容 fallback，不作为首版数据面。
 3. **另建 WebSocket/HTTP touchback 通道**：可独立演进，但会重复认证、重连和每路路由，触控与媒体生命周期容易分叉，也违反“首版走 WebCast DataChannel”的决策。
 
-选定方案的原则是：**AXTP 是唯一的 canonical 语义，DataChannel 是 WebCast 的承载适配器**。AXTP 注册完成前只允许写 codec/fixture，不接入生产发送端或接收端。
+选定方案的原则是：**AXTP 是 canonical 语义的归属，DataChannel 是 WebCast 的承载适配器**。当前分支的集成用于验证，不代表已注册 AXTP wire；正式发布和 HID 推广仍需完成 registry、cpp-runtime codec 与 Axent 合同适配。
 
 ### 3.2 分层归属
 

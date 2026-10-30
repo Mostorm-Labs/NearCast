@@ -18,7 +18,13 @@ struct LocalWebCastOptions {
     bool advertiseTouchback=true;
     std::function<bool()> showCode;
 };
-struct LocalWebCastSnapshot {bool running=false;std::uint16_t port=0;std::uint32_t error=0;std::size_t clients=0;};
+struct LocalWebCastSnapshot {
+    bool running=false,discoveryRegistered=false;
+    std::uint16_t port=0;
+    std::uint32_t error=0;
+    std::size_t clients=0;
+    std::int32_t discoveryError=0;
+};
 // Owned HTTPS/WSS service, never an external executable or another receiver's
 // server. Its separate TLS identity is created locally under a user-only ACL.
 class LocalWebCastBackend {

@@ -26,6 +26,7 @@ namespace nearcast::ui {
 namespace {
 constexpr UINT updateMessage=WM_APP+101,stopMessage=WM_APP+102,ackMessage=WM_APP+103,shutdownMessage=WM_APP+104;
 constexpr UINT raiseMessage=WM_APP+106;
+constexpr UINT showWebCastCodeMessage=WM_APP+107;
 constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
 std::wstring wide(const std::string& s){
     const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);
@@ -91,6 +92,8 @@ struct PresentationControlsHost::Impl {
     std::uint64_t operatorVisibilityRevision=0;
     std::set<std::string> authActivity;
     AirPlayPasswordToast passwordToast;
+    AirPlayPasswordToast webcastCodeToast{true};
+    std::uint64_t webcastCodeUntil=0;
     POINT lastPointer{LONG_MIN,LONG_MIN};
     bool initialNavigationPending=true;
     bool refreshing=false,refreshAgain=false;
@@ -180,7 +183,7 @@ struct PresentationControlsHost::Impl {
     void ShutdownUi(){
         CancelCaptionDrag();chromeShown=false;
         SealInteraction();
-        passwordToast.Hide();authActivity.clear();authPending=false;authDisplayUntil=0;
+        passwordToast.Hide();webcastCodeToast.Hide();webcastCodeUntil=0;authActivity.clear();authPending=false;authDisplayUntil=0;
         const HWND main=window.load();if(main)KillTimer(main,1);
         model.Update({},0,0,96,GetTickCount64());lastFrame.clear();
         if(overlay)Clip(CreateRectRgn(0,0,0,0));
@@ -261,6 +264,9 @@ struct PresentationControlsHost::Impl {
         // credentials must not stay on the top bar after the popup expires.
         const bool authDisplayActive=pending&&authNow<authDisplayUntil;
         passwordToast.Update(window,authDisplayActive,passwords);
+        const bool hasWebCastCode=std::any_of(latest.pairing.begin(),latest.pairing.end(),[](const auto& entry){return entry.label.rfind("WebCast",0)==0&&!entry.code.empty();});
+        if(!hasWebCastCode)webcastCodeUntil=0;
+        webcastCodeToast.Update(window,show&&!authDisplayActive&&authNow<webcastCodeUntil,latest.pairing);
         POINT pointer{};
         if(IsWindowVisible(window) && !IsIconic(window) && GetCursorPos(&pointer)){
             const HWND under=WindowFromPoint(pointer);
@@ -581,6 +587,10 @@ struct PresentationControlsHost::Impl {
         }
         const bool main=hwnd==self->window.load();
         if(m==raiseMessage){self->Raise();return !self->interactionClosed;}
+        if(m==showWebCastCodeMessage){
+            if(self->interactionClosed||!self->show)return FALSE;
+            self->webcastCodeUntil=GetTickCount64()+15000;self->Refresh();return self->webcastCodeToast.Visible();
+        }
         if(m==WM_CLOSE&&main){self->Refresh();self->Hide();self->Refresh();return 0;}
         if(m==WM_SYSCOMMAND&&main&&(w&0xFFF0)==SC_MINIMIZE){self->Refresh();self->SuppressCurrentAdmissions(OperatorVisibility::Minimized);}
         if(m==WM_COMMAND&&main){
@@ -820,7 +830,7 @@ struct PresentationControlsHost::Impl {
         Resize();
         if(!interactionClosed)SetTimer(main,1,50,nullptr);
         MSG m{};while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
-        passwordToast.Stop();
+        passwordToast.Stop();webcastCodeToast.Stop();
         if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
         if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
         if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;toastSurface=nullptr;
@@ -852,6 +862,10 @@ PresentationWindowState PresentationControlsHost::WindowState()const{
 bool PresentationControlsHost::RaiseWindow(){
     const HWND hwnd=impl_->window.load();if(!hwnd||impl_->interactionClosed)return false;
     DWORD_PTR result=0;return SendMessageTimeoutW(hwnd,raiseMessage,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result)!=0 && result!=0;
+}
+bool PresentationControlsHost::ShowWebCastCode(){
+    const HWND hwnd=impl_->window.load();if(!hwnd||impl_->interactionClosed)return false;
+    DWORD_PTR result=0;return SendMessageTimeoutW(hwnd,showWebCastCodeMessage,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result)!=0&&result!=0;
 }
 std::string PresentationControlsHost::Error()const{std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->error;}
 void PresentationControlsHost::Update(ControlsFrame frame){

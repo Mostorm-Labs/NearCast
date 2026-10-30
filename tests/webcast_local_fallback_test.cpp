@@ -6,10 +6,27 @@
 #include <ixwebsocket/IXHttpClient.h>
 #include <filesystem>
 #include <fstream>
+#include <dns_sd.h>
 using namespace nearcast::webcast;
 using namespace webcast_fixture;
 using namespace std::chrono_literals;
 static void check(bool ok,const char* why){std::cerr<<(ok?"PASS: ":"FAIL before unwind: ")<<why<<std::endl;if(!ok)throw std::runtime_error(why);}
+struct DiscoveryProbe {
+    DNSServiceRef browse=nullptr,resolve=nullptr;std::string name;bool found=false,removed=false,resolved=false;unsigned port=0;
+    ~DiscoveryProbe(){if(resolve)DNSServiceRefDeallocate(resolve);if(browse)DNSServiceRefDeallocate(browse);}
+    static void DNSSD_API Resolved(DNSServiceRef,DNSServiceFlags,uint32_t,DNSServiceErrorType error,const char*,const char*,uint16_t port,uint16_t size,const unsigned char* txt,void* context){
+        auto& self=*static_cast<DiscoveryProbe*>(context);if(error)return;
+        uint8_t length=0;const auto* id=static_cast<const char*>(TXTRecordGetValuePtr(size,txt,"id",&length));
+        self.resolved=id&&std::string(id,length)=="discovery-fixture"&&!TXTRecordContainsKey(size,txt,"pairCode")&&!TXTRecordContainsKey(size,txt,"token");self.port=ntohs(port);
+    }
+    static void DNSSD_API Browsed(DNSServiceRef,DNSServiceFlags flags,uint32_t index,DNSServiceErrorType error,const char* name,const char* type,const char* domain,void* context){
+        auto& self=*static_cast<DiscoveryProbe*>(context);if(error||self.name!=name)return;
+        if(!(flags&kDNSServiceFlagsAdd)){self.removed=true;return;}self.found=true;
+        if(!self.resolve)DNSServiceResolve(&self.resolve,0,index,name,type,domain,Resolved,&self);
+    }
+    void Start(const std::string& value){name=value;check(DNSServiceBrowse(&browse,0,0,"_nearcast._tcp","local.",Browsed,this)==kDNSServiceErr_NoError,"real Bonjour browse starts");}
+    void Poll(){for(auto ref:{browse,resolve})if(ref){fd_set set;FD_ZERO(&set);const auto fd=DNSServiceRefSockFD(ref);FD_SET(fd,&set);timeval timeout{};if(select(0,&set,nullptr,nullptr,&timeout)>0)check(DNSServiceProcessResult(ref)==kDNSServiceErr_NoError,"real Bonjour result is processed");}}
+};
 struct Client {
     ix::WebSocket socket;std::mutex mutex;std::deque<Json> messages;std::atomic<bool> closed{false};
     Client(const std::string& url,const std::filesystem::path& ca,const std::string& origin=""){
@@ -33,7 +50,11 @@ static void service(const std::filesystem::path& data){
     setsockopt(occupied,SOL_SOCKET,SO_REUSEADDR,reinterpret_cast<const char*>(&reuse),sizeof reuse);
     sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);check(bind(occupied,reinterpret_cast<sockaddr*>(&a),sizeof a)==0&&listen(occupied,1)==0,"fixture owns occupied port");int n=sizeof a;getsockname(occupied,reinterpret_cast<sockaddr*>(&a),&n);
     LocalWebCastOptions options;options.dataDirectory=data;options.bindAddress="127.0.0.1";options.port=ntohs(a.sin_port);
+    options.deviceId="discovery-fixture";std::atomic<unsigned> displays{0};options.showCode=[&]{++displays;return true;};
+    options.displayName="NearCast test "+std::to_string(GetCurrentProcessId());DiscoveryProbe discovery;discovery.Start(options.displayName);
     LocalWebCastBackend backend;check(backend.Start(options),"TLS backend starts despite occupied preferred port");
+    {const auto deadline=GetTickCount64()+8000;while(GetTickCount64()<deadline&&(!discovery.resolved||!backend.Snapshot().discoveryRegistered)){backend.Poll();discovery.Poll();std::this_thread::sleep_for(5ms);}}
+    check(discovery.found&&discovery.resolved&&discovery.port==backend.Snapshot().port&&backend.Snapshot().discoveryRegistered,"real mDNS resolves one NearCast service with correct device and secret-free TXT");
     check(backend.Snapshot().port!=options.port&&backend.Snapshot().running,"backend selects its own free port instead of borrowing or killing listener");
     const auto endpoint="https://localhost:"+std::to_string(backend.Snapshot().port);
     ix::HttpClient http;ix::SocketTLSOptions tls;tls.caFile=(data/"local-cert.pem").u8string();http.setTLSOptions(tls);
@@ -42,6 +63,14 @@ static void service(const std::filesystem::path& data){
     response=http.get(endpoint+"/",request);check(response->statusCode==200&&response->body.find("getDisplayMedia")!=std::string::npos&&response->body.find("RTCPeerConnection")!=std::string::npos,"offline sender page and data-first media flow are served without internet");
     check(response->headers.at("Cache-Control")=="no-store","HTTP page uses no-store");
     response=http.get(endpoint+"/local-key.pem",request);check(response->statusCode==404&&response->body=="Not found","service cannot expose its private identity file");
+    request->extraHeaders["Content-Type"]="application/json";
+    const Json display={{"type","nearcast.code_display.request"},{"version",1},{"deviceId",options.deviceId},{"requestId","display-1"},{"reason","sender-device-selected"}};
+    for(unsigned i=0;i<3;++i){response=http.post(endpoint+"/nearcast/code-display",display.dump(),request);const auto result=Json::parse(response->body);check(response->statusCode==200&&result["status"]=="shown"&&result.size()==4,"HTTPS code-display returns only acknowledgement");}
+    response=http.post(endpoint+"/nearcast/code-display",display.dump(),request);check(Json::parse(response->body)["status"]=="rate_limited"&&displays==3,"changing or repeating request ids cannot exceed source display budget");
+    response=http.post(endpoint+"/nearcast/code-display",Json{{"type",17}}.dump(),request);check(Json::parse(response->body)["status"]=="invalid_argument"&&displays==3,"malformed typed requests cannot invoke display");
+    response=http.post(endpoint+"/nearcast/code-display",std::string(1025,'x'),request);check(response->statusCode==413&&displays==3,"oversized request is bounded before UI");
+    request->extraHeaders["Origin"]="https://untrusted.invalid";
+    response=http.post(endpoint+"/nearcast/code-display",display.dump(),request);check(response->statusCode==400&&displays==3,"foreign browser origin cannot trigger code display");request->extraHeaders.erase("Origin");
     ix::HttpClient untrusted;auto untrustedRequest=untrusted.createRequest();untrustedRequest->connectTimeout=2;untrustedRequest->transferTimeout=2;
     check(untrusted.get(endpoint+"/health",untrustedRequest)->statusCode==0,"normal TLS client cannot silently trust the self-signed identity");
     auto transport=backend.NewReceiverTransport();std::atomic<bool> opened{false};std::atomic<unsigned> closed{0};std::mutex messagesMutex;std::vector<Json> messages;
@@ -61,7 +90,12 @@ static void service(const std::filesystem::path& data){
         check(crossOrigin.closed&&!crossOrigin.Take("connected"),"browser cross-origin upgrade cannot enter local room");
     }
     std::ifstream publicFile(data/"local-cert.pem",std::ios::binary);const std::string before((std::istreambuf_iterator<char>(publicFile)),{});publicFile.close();backend.Stop();
+    {const auto deadline=GetTickCount64()+5000;while(GetTickCount64()<deadline&&!discovery.removed){discovery.Poll();std::this_thread::sleep_for(5ms);}}
+    check(discovery.removed&&!backend.Snapshot().discoveryRegistered,"owned service stop sends real mDNS removal");
+    options.advertiseCodeDisplay=false;
     LocalWebCastBackend restart;check(restart.Start(options),"service can start a new owned lifecycle");
+    response=http.post("https://localhost:"+std::to_string(restart.Snapshot().port)+"/nearcast/code-display",display.dump(),request);
+    check(Json::parse(response->body)["status"]=="not_supported"&&displays==3,"disabled capability cannot invoke an installed callback");
     std::ifstream publicAgain(data/"local-cert.pem",std::ios::binary);const std::string after((std::istreambuf_iterator<char>(publicAgain)),{});
     check(before==after,"public certificate stays stable while addresses and validity remain usable");
     // A TCP client that never begins TLS must not spin the accept loop or keep
@@ -79,7 +113,8 @@ static void fallback(const std::filesystem::path& data){
     check(runtime->Start(output),"shared synthetic media runtime");auto wire=std::make_shared<Wire>();WebCastUnifiedHost host(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});
     WebCastHostOptions options;options.stunServer="";options.localFallbackDelayMs=0;options.local.bindAddress="127.0.0.1";options.local.port=0;options.local.dataDirectory=data;
     check(host.Start(options),"cloud-first host starts");wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"TEST","maxMembers":32})");wire->message(R"({"type":"reconnection_token","token":"fixture-cloud-only-token"})");host.Poll();
-    check(host.Snapshot().cloudReady&&!host.Snapshot().localRunning,"healthy cloud does not start a LAN listener");
+    check(host.Snapshot().cloudReady&&host.Snapshot().localRunning&&!host.Snapshot().localReady,"healthy cloud keeps one discovery listener without starting a second receiver");
+    const auto discoveryPort=host.Snapshot().localPort;
     wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"cloud-sender"})");host.Poll();Sender cloud;
     auto cloudSignal=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","cloud-sender"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     cloudSignal("offer",cloud.Offer());Client* local=nullptr;Sender* lan=nullptr;Json joined;bool cloudStopped=false;
@@ -96,6 +131,7 @@ static void fallback(const std::filesystem::path& data){
     wait([&]{return runtime->Snapshot().presentedSessions.size()==1&&host.Snapshot().videoBuffers>5&&host.Snapshot().audioBuffers>5;},"initial cloud video and audio progress");const auto cloudSession=runtime->Snapshot().presentedSessions.front();const auto before=host.Snapshot().videoBuffers;
     check(host.BackendObservation().selected==WebCastBackendKind::Cloud&&host.BackendObservation().cloud.connectedPeers==1,"owner backend cloud peer counts");
     wire->closed(12002);host.Poll();wait([&]{return host.Snapshot().localReady&&host.Snapshot().videoBuffers>before+4;},"cloud failure auto-starts actual HTTPS/WSS backend while old P2P media survives");
+    check(host.Snapshot().localPort==discoveryPort&&host.Snapshot().localStartAttempts==1,"fallback reuses the existing discovery listener");
     check(host.BackendObservation().selected==WebCastBackendKind::Local&&host.BackendObservation().cloud.connectedPeers==1&&host.BackendObservation().localService==LocalWebCastServiceState::Running,"local new-join authority independent of retained cloud P2P");
     check(!host.Snapshot().cloudReady&&host.PrivatePairCode()==host.PrivateLocalPairCode()&&!host.PrivateLocalSenderUrls().empty(),"offline UI code and address belong to local authority");
     Client sender("wss://localhost:"+std::to_string(host.Snapshot().localPort)+"/?role=sender",data/"local-cert.pem");local=&sender;std::optional<Json> received;
@@ -123,14 +159,16 @@ static void unavailable(const std::filesystem::path& data){
     WebCastUnifiedHost host(runtime);WebCastHostOptions options;options.endpoint="wss://127.0.0.1:"+std::to_string(ntohs(a.sin_port));options.localFallbackDelayMs=200;options.local.bindAddress="127.0.0.1";options.local.port=0;options.local.dataDirectory=data;
     check(host.Start(options),"actual WinHTTP primary begins");const auto until=std::chrono::steady_clock::now()+10s;
     while(std::chrono::steady_clock::now()<until){host.Poll();if(host.Snapshot().localReady&&host.Snapshot().lastNetworkError)break;std::this_thread::sleep_for(5ms);}
-    check(host.Snapshot().localReady&&!host.Snapshot().cloudReady&&host.Snapshot().lastNetworkError,"actual connection refusal triggers verified local fallback");host.Stop();closesocket(blocked);
+    check(host.Snapshot().localReady&&!host.Snapshot().cloudReady&&host.Snapshot().lastNetworkError,"actual connection refusal triggers verified local fallback");
+    check(host.Snapshot().localStartAttempts==1,"nested receiver reuses one root service without recursive discovery startup");host.Stop();closesocket(blocked);
     auto wire=std::make_shared<Wire>();WebCastUnifiedHost invalid(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});options.endpoint="wss://cast.nearhub.us/";options.localFallbackDelayMs=0;options.local.dataDirectory="relative-path-is-rejected";
     check(invalid.Start(options),"primary remains available to retry if local configuration fails");for(unsigned i=0;i<20;++i)invalid.Poll();
     check(invalid.Snapshot().localError!=0&&!invalid.Snapshot().localRunning&&invalid.Snapshot().localStartAttempts==1,"local startup failure is explicit and bounded, without busy retry or insecure substitution");check(invalid.BackendObservation().localService==LocalWebCastServiceState::Failed&&invalid.BackendObservation().lastLocalStartError!=0,"owner local startup failure exposed safely");invalid.Stop();runtime->Stop();
 }
-int main(){try{
+int main(int argc,char** argv){try{
     const auto data=std::filesystem::temp_directory_path()/("nearcast-local-test-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));std::filesystem::create_directories(data);
     const std::filesystem::path sdk(NEARCAST_UNIFIED_GST_ROOT);nearcast::media::gstreamer::RuntimeConfig config;config.runtimeBinDirectory=(sdk/"bin").u8string();config.pluginPath=(sdk/"lib/gstreamer-1.0").u8string();config.pluginSystemPath=config.pluginPath;config.pluginScanner=(sdk/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();config.registryPath=(data/"registry.bin").u8string();
+    if(argc>1&&std::string(argv[1])=="--discovery-only"){service(data/"service");std::cout<<"Local HTTPS discovery endpoint tests passed\n";return 0;}
     check(nearcast::media::gstreamer::ConfigureGStreamerRuntime(config),"isolated GStreamer bootstrap");service(data/"service");fallback(data/"fallback");unavailable(data/"unavailable");
     std::cout<<"Local TLS backend, scoped trust, port conflict, cloud/LAN P2P continuity and exact retirement passed; physical browser AV pending\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

@@ -1050,8 +1050,23 @@ void meetingHost(){
     host.BeginShutdown();SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty()&&!IsWindowVisible(surface),"late native gesture cannot resurrect sealed UI");host.Stop();
 }
 }
+static void webcastCodeDisplayHost(){
+    PresentationControlsHost host;check(host.Start(),"code-display UI starts");
+    check(!host.ShowWebCastCode(),"display unavailable before current WebCast code exists");
+    ControlsFrame frame;frame.pairing.push_back({"WebCast","1234",""});host.Update(frame);
+    check(host.ShowWebCastCode(),"explicit discovery request shows current WebCast code");
+    const HWND parent=GetParent(reinterpret_cast<HWND>(host.VideoWindowHandle()));
+    check(!host.WindowState().visible,"discovery display leaves media window hidden");
+    HWND popup=nullptr;
+    wait([&]{HWND candidate=nullptr;while((candidate=FindWindowExW(nullptr,candidate,L"NearCastWebCastCodeToast",nullptr))){DWORD pid=0;GetWindowThreadProcessId(candidate,&pid);if(pid==GetCurrentProcessId()&&IsWindowVisible(candidate)){popup=candidate;return true;}}return false;},"independent WebCast screen-top prompt is visible");
+    wchar_t title[128]{};GetWindowTextW(popup,title,128);check(std::wstring(title)==L"NearCast WebCast code","popup title has no code");
+    frame.pairing.clear();host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    wait([&]{return !IsWindowVisible(popup);},"retiring code immediately clears the prompt");
+    host.BeginShutdown();check(!host.ShowWebCastCode(),"shutdown prevents a late display request");host.Stop();
+}
 int main(int argc,char** argv){try{
     const std::string mode=argc>1?argv[1]:"";
+    if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--auth-only"){authPromptHost();return 0;}
     if(mode=="--frame-only"){backgroundHost();return 0;}
     if(mode=="--drag-only"){captionDragHost();return 0;}

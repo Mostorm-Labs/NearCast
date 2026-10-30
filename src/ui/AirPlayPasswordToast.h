@@ -7,11 +7,13 @@ namespace nearcast::ui {
 // messages, telemetry or persistent settings. Lifetime follows the UI host.
 class AirPlayPasswordToast {
 public:
+    explicit AirPlayPasswordToast(bool webcast=false):webcast_(webcast){}
     ~AirPlayPasswordToast();
     void Update(HWND presentation,bool display,const std::vector<PairingCodeEntry>& passwords);
     bool OverlapsStrip(HWND presentation,const ControlRect& banner) const;
     void Hide();
     void Stop();
+    bool Visible() const { return window_&&IsWindowVisible(window_); }
 private:
     static LRESULT CALLBACK Procedure(HWND,UINT,WPARAM,LPARAM);
     void Paint();
@@ -20,5 +22,6 @@ private:
     unsigned dpi_=96;
     int offset_=0,visibleEntries_=1;
     std::vector<PairingCodeEntry> passwords_;
+    bool webcast_=false;
 };
 }

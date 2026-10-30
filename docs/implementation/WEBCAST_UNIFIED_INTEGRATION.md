@@ -185,9 +185,19 @@ touch events，AirPlay 不声明 touchback capability，也不会发出点触数
 隐藏、布局/slot 复用、DataChannel 关闭、下屏和序号 gap 会清理 active contacts
 并推进 reset epoch；sender 在 Windows 使用 Pointer Injection，不能静默降级为鼠标。
 
-当前验证：sender Node tests 16/16 通过；NearCast C++ touchback targets 已注册
-到 CMake，但本机没有 Visual Studio 17 实例，尚未完成 Windows/GStreamer 编译和
-真机 WebCast 触控验收。AXTP 正式 registry method/event/field IDs 仍需登记，
-当前实现保持为无 numeric wire ID 的 codec/adapter fixture。
+2026-10-30 本地验证：NearCast Windows Release target 已编译；codec、router、
+capability、发现策略、真实 Bonjour/HTTPS、WebRTC H.264/Opus 和 local fallback
+测试已通过。发送端会话报告 44 项 JS 与 2 项 Rust 测试通过；真实桌面两端投屏及
+触控尚未验收。AXTP 正式 registry method/event/field IDs 仍需登记，
+当前分支布局不作为已发布 AXTP/HID 兼容性承诺。
+
+### NearCast LAN discovery 与显示码
+
+只发布一个 `_nearcast._tcp` 服务，domain 为 `local.`；WebCast、code-display-v1、
+touchback-v1 是同一产品的能力。不会发布 `_webcast._tcp`。默认云端信令和本地
+显示码端点分离，发现不会取消现场四位码确认。接收端用现有 Bonjour 依赖发布，
+停止时注销，网络地址变化重发；HTTPS 请求经产品 owner 显示独立 15 秒顶部提示，
+媒体窗保持原有可见状态。协议和已知 TLS 信任边界见
+[发现与显示码设计](../superpowers/specs/2026-10-30-nearcast-webcast-mdns-code-display-design.md)。
 此模式不启动音频诊断定时任务，不改变认证、布局、媒体参数或音频策略。
 请保持电脑开机且不休眠；没有媒体输入的挂机时长不算有效媒体稳定性覆盖。

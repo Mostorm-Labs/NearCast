@@ -7,7 +7,9 @@
 #include <string>
 
 namespace nearcast::webcast {
-inline constexpr const char* NearCastMdnsService = "_nearcast._tcp.local.";
+// Bonjour takes the registration type and DNS domain as separate arguments.
+inline constexpr const char* NearCastMdnsService = "_nearcast._tcp";
+inline constexpr const char* NearCastMdnsDomain = "local.";
 inline constexpr const char* CodeDisplayRequestType = "nearcast.code_display.request";
 inline constexpr const char* CodeDisplayResultType = "nearcast.code_display.result";
 

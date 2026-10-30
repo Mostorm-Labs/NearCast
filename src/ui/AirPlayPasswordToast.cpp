@@ -51,7 +51,14 @@ bool AirPlayPasswordToast::OverlapsStrip(HWND presentation,const ControlRect& ba
     return IntersectRect(&intersection,&popup,&strip)!=FALSE;
 }
 void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vector<PairingCodeEntry>& input){
-    auto next=display?AirPlayPasswordEntries(input):std::vector<PairingCodeEntry>{};
+    std::vector<PairingCodeEntry> next;
+    if(display){
+        if(!webcast_)next=AirPlayPasswordEntries(input);
+        else for(const auto& entry:input)if(entry.label.rfind("WebCast",0)==0&&entry.code.size()==4&&
+            std::all_of(entry.code.begin(),entry.code.end(),[](unsigned char c){return (c>='0'&&c<='9')||(c>='A'&&c<='Z')||(c>='a'&&c<='z');})){
+                next.push_back({entry.label,entry.code,{}});break;
+            }
+    }
     if(next.empty()){Hide();return;}
     MONITORINFO monitor{sizeof(monitor)};
     if(!GetMonitorInfoW(MonitorFromWindow(presentation,MONITOR_DEFAULTTONEAREST),&monitor)){Hide();return;}
@@ -70,11 +77,11 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
     offset_=std::clamp(offset_,0,std::max(0,static_cast<int>(passwords_.size())-visibleEntries_));
     const bool created=!window_;
     if(created){
-        WNDCLASSW wc{};wc.lpfnWndProc=Procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"NearCastAirPlayPasswordToast";
+        WNDCLASSW wc{};wc.lpfnWndProc=Procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=webcast_?L"NearCastWebCastCodeToast":L"NearCastAirPlayPasswordToast";
         wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
         // No owner: a minimized presentation must not suppress its auth prompt.
         window_=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,wc.lpszClassName,
-            L"NearCast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
+            webcast_?L"NearCast WebCast code":L"NearCast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
         if(!window_)return;
         // One translucent island. No DWM/Acrylic or child WebView backing.
         SetLayeredWindowAttributes(window_,0,220,LWA_ALPHA);

@@ -29,7 +29,7 @@ jobs:
     name: Build And Release Windows x64
     runs-on: windows-2022
     outputs:
-      channel: ${{ steps.release_identity.outputs.channel }}
+      channel: ${{ steps.release_identity.outputs.mosapi-channel }}
 
     defaults:
       run:
@@ -46,16 +46,17 @@ jobs:
         run: |
           $tag = '${{ github.ref_name }}'
           if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') { throw 'Expected a semantic release tag' }
-          $side = ([int]$Matches[3] % 2) -eq 1
           $notes = "docs/releases/$tag.md"
           if (!(Test-Path $notes)) {
             $notes = Join-Path $env:RUNNER_TEMP 'nearcast-release-notes.md'
             "NearCast $tag. See generated changes below." | Set-Content $notes -Encoding utf8
           }
           "notes-path=$notes" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "prerelease=$($side.ToString().ToLowerInvariant())" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "channel=$(if ($side) { 'alpha' } else { 'release' })" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "make-latest=$(if ($side) { 'false' } else { 'true' })" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          # GitHub always receives a formal release from this workflow.
+          "prerelease=false" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "make-latest=true" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          # Mosapi stays alpha until a human explicitly promotes it.
+          "mosapi-channel=alpha" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Resolve ControlPlane WS Debugger
         id: resolve_debugger

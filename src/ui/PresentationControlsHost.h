@@ -27,6 +27,7 @@ public:
     // Display the current private WebCast code in a bounded, independent
     // screen-top prompt; does not show or restore the media window.
     bool ShowWebCastCode();
+    bool ShowWebCastTrustFingerprint(const std::string& fingerprint);
     // One-way, synchronous interaction seal before blocking owner teardown.
     // Hides controls/output and discards queued actions, but keeps the borrowed
     // video HWND alive. Stop() may destroy it only after the media runtime stops.

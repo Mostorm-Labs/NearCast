@@ -1060,6 +1060,10 @@ static void webcastCodeDisplayHost(){
     HWND popup=nullptr;
     wait([&]{HWND candidate=nullptr;while((candidate=FindWindowExW(nullptr,candidate,L"NearCastWebCastCodeToast",nullptr))){DWORD pid=0;GetWindowThreadProcessId(candidate,&pid);if(pid==GetCurrentProcessId()&&IsWindowVisible(candidate)){popup=candidate;return true;}}return false;},"independent WebCast screen-top prompt is visible");
     wchar_t title[128]{};GetWindowTextW(popup,title,128);check(std::wstring(title)==L"NearCast WebCast code","popup title has no code");
+    check(!host.ShowWebCastTrustFingerprint("bad")&&host.ShowWebCastTrustFingerprint(std::string(64,'A')),"trust display accepts a full SHA256 fingerprint only");
+    const auto trustPopup=FindWindowW(L"NearCastTrustFingerprintToast",nullptr);RECT trustBounds{};
+    check(trustPopup&&IsWindowVisible(trustPopup)&&GetWindowRect(trustPopup,&trustBounds)&&trustBounds.bottom-trustBounds.top>100&&!IsWindowVisible(popup)&&!host.WindowState().visible,"full fingerprint has a separate four-line prompt and replaces the code without opening media");
+    check(host.ShowWebCastCode()&&!IsWindowVisible(trustPopup),"code request replaces fingerprint after confirmation");
     frame.pairing.clear();host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     wait([&]{return !IsWindowVisible(popup);},"retiring code immediately clears the prompt");
     host.BeginShutdown();check(!host.ShowWebCastCode(),"shutdown prevents a late display request");host.Stop();

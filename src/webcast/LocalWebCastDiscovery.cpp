@@ -5,18 +5,19 @@
 namespace nearcast::webcast {
 namespace {
 std::string bounded(const std::string& value,std::size_t max){return value.size()<=max?value:std::string{};}
-std::string capabilityList(bool codeDisplay,bool touchback){
+std::string capabilityList(bool codeDisplay,bool touchback,bool trustDisplay){
     std::string result="webcast";
     if(codeDisplay)result+=",code-display-v1";
     if(touchback)result+=",touchback-v1";
+    if(trustDisplay)result+=",trust-display-v1";
     return result;
 }
 }
 std::map<std::string,std::string> BuildNearCastServiceTxt(const std::string& deviceId,
     const std::string& displayName,std::uint16_t port,bool codeDisplay,bool touchback,
-    const std::string& endpointHost){
+    const std::string& endpointHost,bool trustDisplay){
     if(deviceId.empty()||deviceId.size()>128||displayName.empty()||displayName.size()>128||!port||endpointHost.empty()||endpointHost.size()>255)return {};
-    return {{"id",deviceId},{"display",displayName},{"version","1"},{"capability",capabilityList(codeDisplay,touchback)},
+    return {{"id",deviceId},{"display",displayName},{"version","1"},{"capability",capabilityList(codeDisplay,touchback,trustDisplay)},
         {"endpoint","https://"+endpointHost+":"+std::to_string(port)},{"ttl","60"}};
 }
 bool HasNearCastCapability(const std::string& capabilities,const std::string& capability){
@@ -40,9 +41,20 @@ std::optional<CodeDisplayRequest> ParseCodeDisplayRequest(const Json& request,
     if(reason.empty()||reason.size()>64){error="reason";return std::nullopt;}
     return CodeDisplayRequest{device,id,reason};
 }
+std::optional<CodeDisplayRequest> ParseTrustDisplayRequest(const Json& request,
+    const std::string& expectedDeviceId,std::string& error){
+    if(!request.is_object()||!request.contains("type")||request["type"]!=TrustDisplayRequestType||request.contains("reason")){
+        error="request";return std::nullopt;
+    }
+    auto normalized=request;normalized["type"]=CodeDisplayRequestType;normalized["reason"]="device-trust";
+    return ParseCodeDisplayRequest(normalized,expectedDeviceId,error);
+}
 Json MakeCodeDisplayResult(const std::string& requestId,const char* status){
     const std::string id=bounded(requestId,128),value=bounded(status?status:"",32);
     return {{"type",CodeDisplayResultType},{"version",1},{"requestId",id},{"status",value}};
+}
+Json MakeTrustDisplayResult(const std::string& requestId,const char* status){
+    auto result=MakeCodeDisplayResult(requestId,status);result["type"]=TrustDisplayResultType;return result;
 }
 bool CodeDisplayRateLimiter::Allow(const std::string& source,std::uint64_t nowMs){
     std::lock_guard<std::mutex> lock(mutex_);

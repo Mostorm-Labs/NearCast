@@ -27,6 +27,7 @@ namespace {
 constexpr UINT updateMessage=WM_APP+101,stopMessage=WM_APP+102,ackMessage=WM_APP+103,shutdownMessage=WM_APP+104;
 constexpr UINT raiseMessage=WM_APP+106;
 constexpr UINT showWebCastCodeMessage=WM_APP+107;
+constexpr UINT showTrustFingerprintMessage=WM_APP+108;
 constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
 std::wstring wide(const std::string& s){
     const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);
@@ -93,7 +94,10 @@ struct PresentationControlsHost::Impl {
     std::set<std::string> authActivity;
     AirPlayPasswordToast passwordToast;
     AirPlayPasswordToast webcastCodeToast{true};
+    AirPlayPasswordToast trustFingerprintToast{true,true};
+    std::string trustFingerprint,pendingTrustFingerprint;
     std::uint64_t webcastCodeUntil=0;
+    std::uint64_t trustFingerprintUntil=0;
     POINT lastPointer{LONG_MIN,LONG_MIN};
     bool initialNavigationPending=true;
     bool refreshing=false,refreshAgain=false;
@@ -183,7 +187,7 @@ struct PresentationControlsHost::Impl {
     void ShutdownUi(){
         CancelCaptionDrag();chromeShown=false;
         SealInteraction();
-        passwordToast.Hide();webcastCodeToast.Hide();webcastCodeUntil=0;authActivity.clear();authPending=false;authDisplayUntil=0;
+        passwordToast.Hide();webcastCodeToast.Hide();trustFingerprintToast.Hide();webcastCodeUntil=0;trustFingerprintUntil=0;trustFingerprint.clear();authActivity.clear();authPending=false;authDisplayUntil=0;
         const HWND main=window.load();if(main)KillTimer(main,1);
         model.Update({},0,0,96,GetTickCount64());lastFrame.clear();
         if(overlay)Clip(CreateRectRgn(0,0,0,0));
@@ -267,6 +271,8 @@ struct PresentationControlsHost::Impl {
         const bool hasWebCastCode=std::any_of(latest.pairing.begin(),latest.pairing.end(),[](const auto& entry){return entry.label.rfind("WebCast",0)==0&&!entry.code.empty();});
         if(!hasWebCastCode)webcastCodeUntil=0;
         webcastCodeToast.Update(window,show&&!authDisplayActive&&authNow<webcastCodeUntil,latest.pairing);
+        std::vector<PairingCodeEntry> fingerprintEntries;if(!trustFingerprint.empty())fingerprintEntries.push_back({"NearCast device fingerprint",trustFingerprint,{}});
+        trustFingerprintToast.Update(window,show&&!authDisplayActive&&authNow<trustFingerprintUntil,fingerprintEntries);
         POINT pointer{};
         if(IsWindowVisible(window) && !IsIconic(window) && GetCursorPos(&pointer)){
             const HWND under=WindowFromPoint(pointer);
@@ -589,7 +595,15 @@ struct PresentationControlsHost::Impl {
         if(m==raiseMessage){self->Raise();return !self->interactionClosed;}
         if(m==showWebCastCodeMessage){
             if(self->interactionClosed||!self->show)return FALSE;
+            self->trustFingerprintUntil=0;
             self->webcastCodeUntil=GetTickCount64()+15000;self->Refresh();return self->webcastCodeToast.Visible();
+        }
+        if(m==showTrustFingerprintMessage){
+            if(self->interactionClosed||!self->show)return FALSE;
+            {std::lock_guard<std::mutex> lock(self->mutex);self->trustFingerprint=std::move(self->pendingTrustFingerprint);}
+            if(self->trustFingerprint.empty())return FALSE;
+            self->webcastCodeUntil=0;
+            self->trustFingerprintUntil=GetTickCount64()+60000;self->Refresh();return self->trustFingerprintToast.Visible();
         }
         if(m==WM_CLOSE&&main){self->Refresh();self->Hide();self->Refresh();return 0;}
         if(m==WM_SYSCOMMAND&&main&&(w&0xFFF0)==SC_MINIMIZE){self->Refresh();self->SuppressCurrentAdmissions(OperatorVisibility::Minimized);}
@@ -830,7 +844,7 @@ struct PresentationControlsHost::Impl {
         Resize();
         if(!interactionClosed)SetTimer(main,1,50,nullptr);
         MSG m{};while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
-        passwordToast.Stop();webcastCodeToast.Stop();
+        passwordToast.Stop();webcastCodeToast.Stop();trustFingerprintToast.Stop();
         if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
         if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
         if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;toastSurface=nullptr;
@@ -866,6 +880,12 @@ bool PresentationControlsHost::RaiseWindow(){
 bool PresentationControlsHost::ShowWebCastCode(){
     const HWND hwnd=impl_->window.load();if(!hwnd||impl_->interactionClosed)return false;
     DWORD_PTR result=0;return SendMessageTimeoutW(hwnd,showWebCastCodeMessage,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result)!=0&&result!=0;
+}
+bool PresentationControlsHost::ShowWebCastTrustFingerprint(const std::string& fingerprint){
+    if(fingerprint.size()!=64||!std::all_of(fingerprint.begin(),fingerprint.end(),[](unsigned char c){return (c>='0'&&c<='9')||(c>='A'&&c<='F');}))return false;
+    const HWND hwnd=impl_->window.load();if(!hwnd||impl_->interactionClosed)return false;
+    {std::lock_guard<std::mutex> lock(impl_->mutex);impl_->pendingTrustFingerprint=fingerprint;}
+    DWORD_PTR result=0;return SendMessageTimeoutW(hwnd,showTrustFingerprintMessage,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result)!=0&&result!=0;
 }
 std::string PresentationControlsHost::Error()const{std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->error;}
 void PresentationControlsHost::Update(ControlsFrame frame){

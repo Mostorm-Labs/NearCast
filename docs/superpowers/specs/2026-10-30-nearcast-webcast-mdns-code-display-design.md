@@ -20,7 +20,7 @@ DNS-SD TXT：
 id=<opaque device id>
 display=<display name>
 version=1
-capability=webcast[,code-display-v1][,touchback-v1]
+capability=webcast[,code-display-v1][,touchback-v1][,trust-display-v1]
 endpoint=https://<host>:<port>
 ttl=60
 ```
@@ -50,7 +50,32 @@ TXT endpoint 只用于显示码请求。默认投屏信令仍走 `wss://cast.nea
 
 请求要求 `Content-Type: application/json` 和严格的 `Content-Length`，拒绝未知 JSON 字段、错误类型和异源浏览器 Origin。`shown` 只表示本地提示已显示，不承诺用户已看到或投屏已建立。HTTP worker 通过现有有界 owner 队列请求 UI；排队请求超时取消，退出先封闭队列再停止监听器。顶部 WebCast 提示持续 15 秒，不打开媒体窗口，码退役立即清除；AirPlay 认证提示优先。
 
-本地 HTTPS 沿用单独生成的自签名身份，私钥限制在用户目录内，证书 SAN 随地址变化更新。发送端当前保留系统 TLS 验证，未建立信任时请求应明确失败。首次设备信任流程仍需完成真机验收；不能静默忽略证书错误，也不能把不可信 mDNS 字段当作证书信任根。
+## 首次设备信任（用户选择）
+
+采用现场指纹核对与后续公钥固定信任。本地 HTTPS 沿用单独生成的自签名身份，私钥限制在用户目录内；固定身份是 `SHA256(DER SubjectPublicKeyInfo)`，表示为 64 位大写十六进制。证书 SAN 随 IP 变化更新时保留私钥，所以固定公钥不要求信任每张续签证书。公钥变化必须阻止原有代码显示请求并重新现场核对，不能用 mDNS 的 pin 自动覆盖信任。
+
+首次发送端只完成 TLS 握手观察候选公钥，不发送业务 HTTP；随后用该候选 SPKI 的精确校验建立连接，在发送 HTTP 前验证 pin，只允许请求以下固定端点：
+
+```text
+POST /nearcast/trust-display
+Content-Type: application/json
+```
+
+```json
+{"type":"nearcast.trust_display.request","version":1,
+ "deviceId":"<opaque id>","requestId":"<opaque id>"}
+```
+
+响应不带 fingerprint 或 code：
+
+```json
+{"type":"nearcast.trust_display.result","version":1,
+ "requestId":"<same id>","status":"shown"}
+```
+
+接收端从自己的 TLS 公钥计算指纹，经产品 owner 在顶部独立提示中显示完整指纹 60 秒，按 4 行、每行 4 组、每组 4 位排版。请求不能指定或替换接收端显示的指纹，也不能显示 code。发送端显示从 TLS 握手观察到的相同格式指纹；现场人员逐组核对后显式确认，才按精确 deviceId 保存 SPKI pin 并允许后续 code-display。此操作不替代现场四位码输入。用户可撤销保存的信任；公钥变更不得静默续信任。
+
+`trust-display-v1` 仅在接收端具备本地指纹显示回调时发布。该端点共用 code-display 的 1 KiB 请求限制、严格字段/版本/类型校验、Origin 检查和每源 3 次/10 秒预算。指纹提示与 WebCast code 提示互相替换；AirPlay 认证提示优先。它不会授权媒体或触控，协议和最终信任 UI 仍需两端真机验收。
 
 ## 实现归属
 

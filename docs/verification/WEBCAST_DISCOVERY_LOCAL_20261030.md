@@ -25,8 +25,8 @@ keeps its standard protocol registrations.
 - AXTP dependency boundary and `git diff --check` pass.
 
 Logs in the implementation worktree's ignored `build-touchback-msvc/`:
-`final-build.log`, `final-suite.log` (eight passes before the new owner fixture's
-test-configuration failure), `owner-test.log` (corrected fixture passes),
+`trust-final-build.log`, `trust-suite.log` (9/9 passes), `trust-ui-suite.log`,
+`owner-test.log` (corrected fixture passes),
 `full-sdk-media-test.log`, `restore-sdk.log`. The owner fixture originally set
 `visible=false`, which intentionally disables private display in the existing
 UI contract; it now allows prompts while asserting the idle media window stays
@@ -49,9 +49,11 @@ environment failures without changing dependency pins.
 
 - Sender session reports 44 JS and 2 Rust tests and a native build; its
   multi-interface endpoint selection and DNS-SD renewal corrections are ongoing.
-- Local HTTPS uses an existing self-signed installation identity. Sender retains
-  certificate validation; the first untrusted connection fails explicitly.
-  An explicit first-device trust journey remains a product decision.
+- User selected first-device physical comparison of the complete SPKI SHA256,
+  followed by persistent per-device pinning. The receiver now exposes a separate
+  bounded trust-display operation and four-line 60-second fingerprint prompt;
+  it cannot reveal a code or authorize media. Sender pinned-TLS confirmation and
+  persistence implementation is in progress, and needs two-end acceptance.
 - Computer Use native pipe was unavailable after retry and session reset.
   No sender picker/capture UI or physical two-end casting/touchback pass is
   claimed. Local fixtures and generated media cannot replace that acceptance.

@@ -17,6 +17,7 @@ struct LocalWebCastOptions {
     bool advertiseCodeDisplay=true;
     bool advertiseTouchback=true;
     std::function<bool()> showCode;
+    std::function<bool(const std::string&)> showTrust;
 };
 struct LocalWebCastSnapshot {
     bool running=false,discoveryRegistered=false;
@@ -38,6 +39,8 @@ public:
     std::vector<std::string> PrivateSenderUrls()const;
     std::string ReceiverEndpoint()const;
     std::string DeviceId()const;
+    // SHA256 of DER SubjectPublicKeyInfo, uppercase hex. Public identity only.
+    std::string PublicKeyFingerprint()const;
     std::unique_ptr<WebCastTransport> NewReceiverTransport()const;
 private:
     struct Impl;std::unique_ptr<Impl> impl_;

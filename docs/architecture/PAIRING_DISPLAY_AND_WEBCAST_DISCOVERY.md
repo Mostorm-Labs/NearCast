@@ -79,9 +79,13 @@ HTTP acknowledgements, native window titles or ordinary observations.
 Detailed request/response fields, capability meanings, interface selection,
 DNS-SD cache lifetime and TLS trust limits are specified in the
 [LAN discovery design](../superpowers/specs/2026-10-30-nearcast-webcast-mdns-code-display-design.md).
-The local self-signed HTTPS identity requires an explicit sender trust solution;
-normal certificate validation currently rejects an untrusted first connection.
-A successful pinned test fixture does not establish first-run product usability.
+The user selected an explicit first-device trust journey: observe the TLS public
+key, request only `/nearcast/trust-display` over a connection verifying that
+candidate key, compare the full SPKI SHA256 against the receiver's independent
+60-second prompt, then save trust by device ID. Code display remains disabled
+until confirmation. Changed keys require a new physical comparison. A pinned
+fixture does not establish first-run product usability; the sender confirmation
+UI and physical acceptance still need verification.
 
 ## Browser and cloud scope
 

@@ -31,11 +31,13 @@ void CheckWebCastCodeDisplay(const std::filesystem::path& data){
     const auto thread=GetWindowThreadProcessId(parent,nullptr);
     const auto visible=[&]{HWND candidate=nullptr;while((candidate=FindWindowExW(nullptr,candidate,L"NearCastWebCastCodeToast",nullptr)))if(GetWindowThreadProcessId(candidate,nullptr)==thread&&IsWindowVisible(candidate))return true;return false;};
     std::atomic<unsigned> posts{0};
-    const auto post=[&]{return std::async(std::launch::async,[&,port]{
+    const auto post=[&](bool trust=false){return std::async(std::launch::async,[&,port,trust]{
         const auto attempt=++posts;
         ix::HttpClient http;ix::SocketTLSOptions tls;tls.caFile=(data/"local-cert.pem").u8string();http.setTLSOptions(tls);
         auto request=http.createRequest();request->connectTimeout=3;request->transferTimeout=5;request->extraHeaders["Content-Type"]="application/json";
-        const auto response=http.post("https://localhost:"+std::to_string(port)+"/nearcast/code-display",Json{{"type","nearcast.code_display.request"},{"version",1},{"deviceId","code-display-fixture"},{"requestId","display-fixture"},{"reason","sender-device-selected"}}.dump(),request);
+        Json body={{"type",trust?"nearcast.trust_display.request":"nearcast.code_display.request"},{"version",1},{"deviceId","code-display-fixture"},{"requestId","display-fixture"}};
+        if(!trust)body["reason"]="sender-device-selected";
+        const auto response=http.post("https://localhost:"+std::to_string(port)+(trust?"/nearcast/trust-display":"/nearcast/code-display"),body.dump(),request);
         if(response->statusCode!=200){
             // Shutdown may close the socket before an acknowledgement can
             // leave the sealed owner queue; a transport failure is cancellation.
@@ -46,7 +48,7 @@ void CheckWebCastCodeDisplay(const std::filesystem::path& data){
         return Json::parse(response->body);
     });};
     const auto pump=[&](auto& future){while(future.wait_for(0ms)!=std::future_status::ready){require(host.Poll(),"display owner continues polling");std::this_thread::sleep_for(5ms);}return future.get();};
-    auto initial=post();require(pump(initial)["status"]=="unavailable"&&!visible(),"no code cannot reveal a stale prompt");
+    auto initial=post(true);require(pump(initial)["status"]=="shown"&&!visible(),"trust bootstrap displays fingerprint with no code and cannot reveal a stale code prompt");
     wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"1234","maxMembers":32})");host.Poll();
     auto display=post();const auto result=pump(display);
     require(result["status"]=="shown"&&result.size()==4&&visible()&&!host.Controls()->WindowState().visible,"HTTPS crosses owner queue to independent prompt without opening media or returning code");

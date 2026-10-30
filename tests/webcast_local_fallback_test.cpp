@@ -51,6 +51,7 @@ static void service(const std::filesystem::path& data){
     sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);check(bind(occupied,reinterpret_cast<sockaddr*>(&a),sizeof a)==0&&listen(occupied,1)==0,"fixture owns occupied port");int n=sizeof a;getsockname(occupied,reinterpret_cast<sockaddr*>(&a),&n);
     LocalWebCastOptions options;options.dataDirectory=data;options.bindAddress="127.0.0.1";options.port=ntohs(a.sin_port);
     options.deviceId="discovery-fixture";std::atomic<unsigned> displays{0};options.showCode=[&]{++displays;return true;};
+    std::string shownFingerprint;options.showTrust=[&](const auto& pin){shownFingerprint=pin;return true;};
     options.displayName="NearCast test "+std::to_string(GetCurrentProcessId());DiscoveryProbe discovery;discovery.Start(options.displayName);
     LocalWebCastBackend backend;check(backend.Start(options),"TLS backend starts despite occupied preferred port");
     {const auto deadline=GetTickCount64()+8000;while(GetTickCount64()<deadline&&(!discovery.resolved||!backend.Snapshot().discoveryRegistered)){backend.Poll();discovery.Poll();std::this_thread::sleep_for(5ms);}}
@@ -96,6 +97,10 @@ static void service(const std::filesystem::path& data){
     LocalWebCastBackend restart;check(restart.Start(options),"service can start a new owned lifecycle");
     response=http.post("https://localhost:"+std::to_string(restart.Snapshot().port)+"/nearcast/code-display",display.dump(),request);
     check(Json::parse(response->body)["status"]=="not_supported"&&displays==3,"disabled capability cannot invoke an installed callback");
+    const Json trust={{"type","nearcast.trust_display.request"},{"version",1},{"deviceId",options.deviceId},{"requestId","trust-1"}};
+    response=http.post("https://localhost:"+std::to_string(restart.Snapshot().port)+"/nearcast/trust-display",trust.dump(),request);
+    const auto trustResult=Json::parse(response->body);
+    check(trustResult["status"]=="shown"&&trustResult["type"]=="nearcast.trust_display.result"&&trustResult.size()==4&&shownFingerprint.size()==64&&shownFingerprint==backend.PublicKeyFingerprint()&&shownFingerprint==restart.PublicKeyFingerprint()&&displays==3,"trust bootstrap displays stable SPKI fingerprint without showing or returning a pairing code");
     std::ifstream publicAgain(data/"local-cert.pem",std::ios::binary);const std::string after((std::istreambuf_iterator<char>(publicAgain)),{});
     check(before==after,"public certificate stays stable while addresses and validity remain usable");
     // A TCP client that never begins TLS must not spin the accept loop or keep

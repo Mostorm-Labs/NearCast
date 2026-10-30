@@ -547,6 +547,12 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
                 });
                 return result.status.ok();
             };
+            if(s.ui)s.options.webcast.local.showTrust=[&s](const std::string& fingerprint){
+                const auto result=s.OnOwner([&s,fingerprint]{
+                    const bool shown=s.ui&&s.ui->ShowWebCastTrustFingerprint(fingerprint);
+                    return axent::control::ControlResult{shown?Status::success():Status::unavailable(),Json::object()};
+                });return result.status.ok();
+            };
             if(!s.web->Start(s.options.webcast)){s.failedProviders.insert("webcast");s.web->Stop();s.web.reset();}
         }
         s.adapter=std::make_unique<control::UnifiedRuntimeControl>(s.runtime);

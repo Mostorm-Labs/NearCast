@@ -54,8 +54,9 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
     std::vector<PairingCodeEntry> next;
     if(display){
         if(!webcast_)next=AirPlayPasswordEntries(input);
-        else for(const auto& entry:input)if(entry.label.rfind("WebCast",0)==0&&entry.code.size()==4&&
-            std::all_of(entry.code.begin(),entry.code.end(),[](unsigned char c){return (c>='0'&&c<='9')||(c>='A'&&c<='Z')||(c>='a'&&c<='z');})){
+        else for(const auto& entry:input)if((fingerprint_?entry.label.rfind("NearCast device fingerprint",0)==0:entry.label.rfind("WebCast",0)==0)&&
+            (fingerprint_?entry.code.size()==64:entry.code.size()==4)&&
+            std::all_of(entry.code.begin(),entry.code.end(),[&](unsigned char c){return fingerprint_?((c>='0'&&c<='9')||(c>='A'&&c<='F')||(c>='a'&&c<='f')):((c>='0'&&c<='9')||(c>='A'&&c<='Z')||(c>='a'&&c<='z'));})){
                 next.push_back({entry.label,entry.code,{}});break;
             }
     }
@@ -69,7 +70,7 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
     const RECT area=monitor.rcWork;
     const int workWidth=static_cast<int>(area.right-area.left),workHeight=static_cast<int>(area.bottom-area.top);
     if(workWidth<=px(24)||workHeight<px(PairingStripHeightDip+24)){Hide();return;}
-    const int width=std::min(px(360),workWidth-px(24)),height=px(PairingStripHeightDip);
+    const int width=std::min(px(fingerprint_?440:360),workWidth-px(24)),height=px(fingerprint_?136:PairingStripHeightDip);
     // One screen anchor in every presentation state. Do not move the island
     // between a window's client area and monitor space on maximize/restore.
     const int x=area.left+(area.right-area.left-width)/2,y=area.top;
@@ -77,11 +78,11 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
     offset_=std::clamp(offset_,0,std::max(0,static_cast<int>(passwords_.size())-visibleEntries_));
     const bool created=!window_;
     if(created){
-        WNDCLASSW wc{};wc.lpfnWndProc=Procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=webcast_?L"NearCastWebCastCodeToast":L"NearCastAirPlayPasswordToast";
+        WNDCLASSW wc{};wc.lpfnWndProc=Procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=fingerprint_?L"NearCastTrustFingerprintToast":webcast_?L"NearCastWebCastCodeToast":L"NearCastAirPlayPasswordToast";
         wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
         // No owner: a minimized presentation must not suppress its auth prompt.
         window_=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,wc.lpszClassName,
-            webcast_?L"NearCast WebCast code":L"NearCast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
+            fingerprint_?L"NearCast device fingerprint":webcast_?L"NearCast WebCast code":L"NearCast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
         if(!window_)return;
         // One translucent island. No DWM/Acrylic or child WebView backing.
         SetLayeredWindowAttributes(window_,0,220,LWA_ALPHA);
@@ -114,6 +115,14 @@ void AirPlayPasswordToast::Paint(){
     for(int column=0;column<visibleEntries_&&offset_+column<static_cast<int>(passwords_.size());++column){
         const auto& entry=passwords_[offset_+column];
         const int left=column*client.right/visibleEntries_+px(8),right=(column+1)*client.right/visibleEntries_-px(8);
+        if(fingerprint_){
+            text(wide(entry.label),{left,px(7),right,px(25)},12,RGB(148,163,184),L"Segoe UI",FW_NORMAL);
+            for(unsigned row=0;row<4;++row){
+                auto value=entry.code.substr(row*16,16);value.insert(12," ");value.insert(8," ");value.insert(4," ");
+                text(wide(value),{left,px(29+row*23),right,px(52+row*23)},17,RGB(255,255,255),L"Consolas",FW_SEMIBOLD);
+            }
+            continue;
+        }
         text(wide(entry.label),{left,px(7),right,px(23)},11,RGB(148,163,184),L"Segoe UI",FW_NORMAL);
         SetTextCharacterExtra(dc,px(3));
         text(wide(entry.code),{left,px(23),right,px(49)},24,RGB(255,255,255),L"Consolas",FW_SEMIBOLD);

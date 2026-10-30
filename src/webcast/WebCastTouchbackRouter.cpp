@@ -89,7 +89,7 @@ std::optional<TouchbackFrame> WebCastTouchbackRouter::PrepareOutgoing(
     const nearcast::presentation::PresentationControlTarget& target, TouchbackFrame frame) {
     for (auto& entry : bindings_) {
         auto& binding = entry.second;
-        if (binding.target != target || !binding.enabled || binding.awaitingResetAck) continue;
+        if (!(binding.target == target) || !binding.enabled || binding.awaitingResetAck) continue;
         frame.epoch = binding.epoch;
         frame.sequence = binding.nextOutgoingSequence;
         if (frame.kind == TouchbackFrameKind::Batch) {

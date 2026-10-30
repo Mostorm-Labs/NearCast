@@ -12,6 +12,7 @@
 #include <deque>
 #include <future>
 #include <atomic>
+#include <cmath>
 
 namespace nearcast::casting {
 namespace {

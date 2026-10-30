@@ -121,7 +121,7 @@ cmake -S . -B build-hid-airplay -A x64 -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON -DNEA
 
 AirPlay 构建需要 GStreamer MSVC x86_64 SDK、OpenSSL、libplist、Bonjour/DNSSD、WebView2 SDK header 以及 UxPlay 相关依赖。推荐的仓库内依赖布局见 [third_party/prebuilt/airplay/README.md](third_party/prebuilt/airplay/README.md)。
 
-> **本分支的固定构建输入：** 先运行 `scripts/Set-UnifiedBuildInputs.ps1`，再运行 `scripts/Restore-AirPlayDependencies.ps1 -RequireSha256`。前者读取 [依赖锁](resources/dependencies/windows-unified.lock.json)，绑定 GStreamer 1.28.4、已验证的音频补丁与完整 Unified/WebRTC SDK，同时恢复带指纹的未发布 AXTP 开发快照。CMake 需传入 `-DAXENT_AXTP_SPEC_ROOT="$env:AXTP_SPEC_PATH"`。旧精简 AirPlay 归档不足以构建当前 Unified 版本，不应覆盖本分支绑定。SDK 用于构建；发布脚本按实际功能裁剪运行时，并附带修改库的对应源码与 notices。
+> **本分支的固定构建输入：** 先运行 `scripts/Set-UnifiedBuildInputs.ps1`，再运行 `scripts/Restore-AirPlayDependencies.ps1 -RequireSha256`。前者读取 [依赖锁](resources/dependencies/windows-unified.lock.json)，绑定 GStreamer 1.28.4、已验证的音频补丁与完整 Unified/WebRTC SDK，同时恢复带指纹的未发布 AXTP 开发快照。依赖归档发布在 [NearCast AirPlay dependencies Release 页面](https://github.com/Mostorm-Labs/NearCast/releases#release-airplay-deps-windows-x64-20260916-nc-msp-02)，自动恢复使用依赖锁中的 asset 直链和 SHA-256。CMake 需传入 `-DAXENT_AXTP_SPEC_ROOT="$env:AXTP_SPEC_PATH"`。旧精简 AirPlay 归档不足以构建当前 Unified 版本，不应覆盖本分支绑定。SDK 用于构建；发布脚本按实际功能裁剪运行时，并附带修改库的对应源码与 notices。
 
 ## 源码树运行
 
@@ -282,7 +282,7 @@ PDB 会进入单独的 symbols 包。`README.md`、`docs\`、`config\` 和三方
 
 安装、启动、停止和 ControlPlane WebSocket 调试工具通过独立的 `NearCast-vX.Y.Z-script-tools.zip` 分发。该工具包采用平铺结构，根目录直接包含 `Install-NearCast.bat`、`Run-NearCast.bat`、`Stop-NearCast.bat` 和 `NearCast ControlPlane WS Debugger.exe`，应解压到安装目录之外的普通工作目录。
 
-GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID + AirPlay 包。相关变量：
+GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID + AirPlay 包。当前归档可从 [NearCast AirPlay dependencies Release 页面](https://github.com/Mostorm-Labs/NearCast/releases#release-airplay-deps-windows-x64-20260916-nc-msp-02)查看；相关变量：
 
 - `NEARCAST_AIRPLAY_DEPS_URL`：本分支由 `scripts/Set-UnifiedBuildInputs.ps1` 根据依赖锁设置。
 - `NEARCAST_AIRPLAY_DEPS_SHA256`

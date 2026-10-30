@@ -44,7 +44,11 @@ external dependency artifact workflow. Local copies in this directory are enough
 for developer builds.
 
 CI/release builds restore this layout from a prebuilt dependency archive instead
-of storing the binaries in the main repository. Configure these GitHub values:
+of storing the binaries in the main repository. The current Windows x64 archive
+is published on the [NearCast AirPlay dependencies Release page](https://github.com/Mostorm-Labs/NearCast/releases#release-airplay-deps-windows-x64-20260916-nc-msp-02).
+The exact asset URL and SHA-256 used by this branch are pinned in
+[`resources/dependencies/windows-unified.lock.json`](../../../resources/dependencies/windows-unified.lock.json).
+Configure these GitHub values:
 
 ```text
 vars.NEARCAST_AIRPLAY_DEPS_URL

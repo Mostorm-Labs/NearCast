@@ -45,7 +45,7 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running NearCast ControlPlane WS Debugger");
+        .expect("error while running NearHub Cast ControlPlane WS Debugger");
 }
 
 #[cfg(test)]

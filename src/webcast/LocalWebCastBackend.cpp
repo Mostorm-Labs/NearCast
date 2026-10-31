@@ -114,7 +114,7 @@ class BoundedServer final:public ix::WebSocketServer {
             if(okay){handleUpgrade(std::move(socket),state,std::make_shared<ix::HttpRequest>(uri,method,version,"",headers));state->setTerminated();return;}
         }
         const auto path=uri.substr(0,uri.find('?'));const bool page=path=="/"||path=="/sender"||path=="/sender/"||path=="/index.html";const bool health=path=="/health";
-    const auto body=okay?(page?std::string(LocalWebCastSenderPage()):health?std::string("{\"service\":\"nearhub-cast-webcast\",\"version\":1}"):std::string("Not found")):std::string("Bad request");
+        const auto body=okay?(page?std::string(LocalWebCastSenderPage()):health?std::string("{\"service\":\"nearcast-webcast\",\"version\":1}"):std::string("Not found")):std::string("Bad request");
         const auto status=!okay?"400 Bad Request":page||health?"200 OK":"404 Not Found";
         const auto response=std::string("HTTP/1.1 ")+status+"\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nContent-Type: "+(page?"text/html; charset=utf-8":"application/json")+"\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
         socket->writeBytes(response,cancel);state->setTerminated();

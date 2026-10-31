@@ -732,7 +732,7 @@ std::wstring GenerateDefaultAirPlayName()
             suffix.push_back(kAlphabet[(state >> 32) % kAlphabetLength]);
         }
     }
-    return L"NearHub Cast-" + suffix;
+    return L"nearcast-" + suffix;
 }
 
 struct ParsedCommandLine {

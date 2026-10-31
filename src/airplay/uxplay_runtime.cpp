@@ -31,7 +31,7 @@ void uxplay_embedded_raise_window_once(void);
 
 namespace {
 
-constexpr wchar_t kReceiverWindowTitle[] = L"NearCast Receiver";
+constexpr wchar_t kReceiverWindowTitle[] = L"NearHub Cast Receiver";
 constexpr auto kWindowPresentationPollInterval = std::chrono::milliseconds(250);
 
 bool IsFourDigitCode(const std::string& value)
@@ -62,7 +62,7 @@ HWND GetUxPlayMainWindow()
 
     // The native renderer may publish its child handle shortly after its
     // top-level window is created.  Resolve that short startup race by class
-    // name, but accept only a window owned by this NearCast process.
+    // name, but accept only a window owned by this NearHub Cast process.
     HWND mainWindow = FindWindowW(L"UxPlayNativeWindow", nullptr);
     DWORD processId = 0;
     if (mainWindow != nullptr) {

@@ -278,9 +278,9 @@ void pageBehavior(){
     wait([&]{return script(L"document.querySelector('#toast-layout').textContent==='Grid layout'&&document.querySelector('#toast-view').hidden")==true;},"Grid toast never exposes the retired Split view name");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#view-toast').hidden")==true;},"host expiry removes toast and canceled guide");
-    auto noticeVisuals=frame;noticeVisuals["viewToast"]={{"visible",true},{"text","NearCast joined. Double-click to show all."},{"bounds",{{"x",380},{"y",628},{"width",520},{"height",64}}}};
+    auto noticeVisuals=frame;noticeVisuals["viewToast"]={{"visible",true},{"text","NearHub Cast joined. Double-click to show all."},{"bounds",{{"x",380},{"y",628},{"width",520},{"height",64}}}};
     view->PostWebMessageAsJson(wide(noticeVisuals.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('#view-toast').textContent")=="NearCast joined. Double-click to show all.";},"approved arrival text appears in the actual production DOM");
+    wait([&]{return script(L"document.querySelector('#view-toast').textContent")=="NearHub Cast joined. Double-click to show all.";},"approved arrival text appears in the actual production DOM");
     check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return !t.hidden&&s.width==='520px'&&s.height==='64px'&&s.borderRadius==='0px'&&s.pointerEvents==='none'})()")==true,"arrival material and native bounds remain square and noninteractive");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#view-toast').hidden")==true;},"expired arrival notice is removed");
@@ -507,7 +507,7 @@ void captionDragHost(){
     ControlsFrame frame;frame.pairing={{"WebCast","TEST",""}};host.Update(frame);
     check(host.RaiseWindow(),"isolated drag fixture raised");
     SetWindowPos(video,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
     // Both z-order updates belong to the UI thread; do not assert the midpoint
     // observed by this test thread between its two native calls.
     const HWND toastInput=FindWindowExW(parent,nullptr,L"NearCastPresentationToastInput",nullptr);
@@ -732,7 +732,7 @@ void authPromptHost(){
     check(!host.WindowState().visible&&GetForegroundWindow()!=toast,"auth prompt neither opens the media window nor takes keyboard focus");
     check((GetWindowLongPtrW(toast,GWL_EXSTYLE)&(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW))==(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW),"auth prompt is non-activating and absent from taskbar");
     wchar_t title[128]{};GetWindowTextW(toast,title,128);
-    check(std::wstring(title)==L"NearCast AirPlay password","native title exposes no password or WebCast code");
+    check(std::wstring(title)==L"NearHub Cast AirPlay password","native title exposes no password or WebCast code");
     std::this_thread::sleep_for(std::chrono::milliseconds(4200));
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     check(promptVisible(),"background password prompt remains readable beyond the ordinary chrome timeout");
@@ -753,7 +753,7 @@ void authPromptHost(){
     nearcast::presentation::PresentationControlTarget a{{"auth-test",1},0,1,1};
     frame.regions={{a,{0,0,0,1280,720},false,false}};host.Update(frame);
     wait([&]{return host.WindowState().visible;},"actual media admission opens the main window");
-    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
     const HRGN authRegion=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,authRegion);
     RECT authClient{};GetClientRect(parent,&authClient);
     check(!host.ControlsVisible(),"consumed authentication cannot reveal WebCast on admission");DeleteObject(authRegion);
@@ -854,7 +854,7 @@ void embeddedHost(bool windowClose){
     const auto aHit=center(rows[0].toolbar),bHit=center(rows[1].toolbar);
     const auto aTouch=center(rows[0].area),bTouch=center(rows[1].area);
     const auto bannerHit=center(PairingBannerRect(input.pairing.size(),client.right,client.bottom,dpi));
-    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
     check(overlay!=nullptr,"one shared native controls surface exists");
     const HWND chrome=GetWindow(overlay,GW_CHILD);
     check(chrome&&(GetWindowLongPtrW(chrome,GWL_STYLE)&WS_VISIBLE),"production host must explicitly make its WebView controller visible");
@@ -929,7 +929,7 @@ void embeddedHost(bool windowClose){
 void compactControlsHost(){
     PresentationControlsHost host;check(host.Start(false),"compact native controls fixture starts");
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
-    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
     check(overlay!=nullptr,"compact fixture has the real native WebView surface");
     RECT client{};GetClientRect(parent,&client);const auto dpi=GetDpiForWindow(parent);
     nearcast::presentation::PresentationControlTarget a{{"compact-main",1},0,1,1},b{{"compact-upper",1},1,2,1},c{{"compact-lower",1},2,3,1};
@@ -1043,7 +1043,7 @@ void meetingHost(){
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     frame.regions.push_back({{{"notice-hid",1},2,10,3},{2,0,0,1280,720,false},false,false,false,"hid",3});
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
-    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
     const auto noticeBounds=PresentationViewToastRect(client.right,client.bottom,GetDpiForWindow(parent),true);
     wait([&]{HRGN region=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,region);const bool hit=PtInRegion(region,static_cast<int>(noticeBounds.x+4),static_cast<int>(noticeBounds.y+4));DeleteObject(region);return hit;},"hidden native admission expands the real WebView clip to the notice bounds");
     check(host.TakeCommands().empty(),"admission notification never changes primary, audio, admission or settings");

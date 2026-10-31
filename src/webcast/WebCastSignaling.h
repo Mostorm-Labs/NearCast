@@ -33,7 +33,7 @@ struct SignalingSnapshot {
 // protocol lock. Payloads can contain private code/token/SDP/ICE: do not log them.
 class WebCastSignaling {
 public:
-    explicit WebCastSignaling(std::string name = "NearCast", std::uint32_t ingressBudget = 32);
+    explicit WebCastSignaling(std::string name = "NearHub Cast", std::uint32_t ingressBudget = 32);
     Effects SocketOpened(std::uint64_t monotonicMs);
     Effects SocketClosed(std::uint64_t epoch, bool resumable);
     Effects Receive(std::uint64_t epoch, const std::string& text);

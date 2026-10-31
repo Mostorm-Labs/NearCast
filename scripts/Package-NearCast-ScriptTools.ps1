@@ -122,7 +122,7 @@ foreach ($file in @(
 Copy-RequiredFile `
     -Source $ControlPlaneDebuggerExePath `
     -Destination (Join-Path $toolsRoot "NearCast ControlPlane WS Debugger.exe") `
-    -DisplayName "NearCast ControlPlane WS Debugger Tauri release exe"
+    -DisplayName "NearHub Cast ControlPlane WS Debugger Tauri release exe"
 
 Copy-RequiredFile `
     -Source $AxtpctlExePath `
@@ -132,12 +132,12 @@ Copy-RequiredFile `
 Copy-RequiredFile `
     -Source $FeedbackUploaderExePath `
     -Destination (Join-Path $toolsRoot "NearCastFeedbackUploader.exe") `
-    -DisplayName "NearCast feedback uploader GUI"
+    -DisplayName "NearHub Cast feedback uploader GUI"
 
 Copy-RequiredFile `
     -Source $ToolsManagerExePath `
     -Destination (Join-Path $toolsRoot "NearCastToolsManager.exe") `
-    -DisplayName "NearCast tools manager"
+    -DisplayName "NearHub Cast tools manager"
 
 Copy-RequiredFile `
     -Source $PairingToolExePath `
@@ -147,15 +147,15 @@ Copy-RequiredFile `
 Copy-RequiredFile `
     -Source $GStreamerDiagnosticsExePath `
     -Destination (Join-Path $toolsRoot "NearCast-GStreamer-Diagnostics.exe") `
-    -DisplayName "NearCast GStreamer diagnostics tool"
+    -DisplayName "NearHub Cast GStreamer diagnostics tool"
 
 Copy-RequiredFile `
     -Source $MdnsDiagnosticsExePath `
     -Destination (Join-Path $toolsRoot "NearCastMdnsDiagnostics.exe") `
-    -DisplayName "NearCast mDNS diagnostics tool"
+    -DisplayName "NearHub Cast mDNS diagnostics tool"
 
 $readme = @'
-NearCast script tools
+NearHub Cast script tools
 
 Extract this zip to a normal working directory outside the NearCast
 installation directory. Do not extract it to C:\Program Files\NearCast.
@@ -427,7 +427,7 @@ axtpctl.exe -t mock ping
 Write-ToolFile -Path (Join-Path $toolsRoot "Axtpctl-USAGE.md") -Value $axtpctlUsage
 
 $controlPlaneUsage = @'
-# NearCast ControlPlane WS Debugger
+# NearHub Cast ControlPlane WS Debugger
 
 Run the debugger directly from this folder:
 
@@ -435,7 +435,7 @@ Run the debugger directly from this folder:
 "NearCast ControlPlane WS Debugger.exe"
 ```
 
-It is the Tauri desktop debugger for NearCast ControlPlane WebSocket traffic.
+It is the Tauri desktop debugger for NearHub Cast ControlPlane WebSocket traffic.
 The default local endpoint is:
 
 ```text
@@ -469,9 +469,9 @@ networks.
 Write-ToolFile -Path (Join-Path $toolsRoot "ControlPlane-Ws-Debugger-USAGE.md") -Value $controlPlaneUsage
 
 $toolsManagerUsage = @'
-# NearCast Tools Manager
+# NearHub Cast Tools Manager
 
-`NearCastToolsManager.exe` is the self-contained version-management utility.
+`NearCastToolsManager.exe` is the self-contained NearHub Cast version-management utility.
 It can query Mosapi, download the latest script-tools archive or MSI, inspect
 the installed version, and launch the installer. Keep it next to the other
 script tools; a newly downloaded script-tools archive contains the next
@@ -511,9 +511,9 @@ NA20-NT10-Tail-Tool.exe
 Write-ToolFile -Path (Join-Path $toolsRoot "NA20-NT10-Tail-Tool-USAGE.md") -Value $pairingToolUsage
 
 $gstreamerDiagnosticsUsage = @'
-# NearCast GStreamer diagnostics
+# NearHub Cast GStreamer diagnostics
 
-`NearCast-GStreamer-Diagnostics.exe` checks the installed NearCast GStreamer
+`NearCast-GStreamer-Diagnostics.exe` checks the installed NearHub Cast GStreamer
 runtime, codec factories, D3D11 registration and plugin-cache health. It is a
 read-only diagnostic tool unless you explicitly choose the cache repair action.
 
@@ -534,7 +534,7 @@ Write-ToolFile `
     -Value $gstreamerDiagnosticsUsage
 
 $mdnsDiagnosticsUsage = @'
-# NearCast mDNS diagnostics
+# NearHub Cast mDNS diagnostics
 
 `NearCastMdnsDiagnostics.exe` collects read-only evidence for Bonjour/mDNS and
 AirPlay discovery problems, including service state, UDP 5353 endpoints,

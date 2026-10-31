@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "NearCast ControlPlane WS Debugger",
+  "productName": "NearHub Cast ControlPlane WS Debugger",
   "version": "0.1.0",
   "identifier": "dev.nearcast.control-plane-ws-debugger",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "NearCast ControlPlane WS Debugger",
+        "title": "NearHub Cast ControlPlane WS Debugger",
         "width": 1380,
         "height": 900,
         "minWidth": 900,

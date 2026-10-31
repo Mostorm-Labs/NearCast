@@ -204,7 +204,7 @@ HRESULT AirPlayReceiverHost::StartRuntimeLocked()
         L"auth=%s, audioStartMuted=%s, noHostNameSuffix=enabled, fullscreen=enabled, "
         L"nohold=enabled, nofreeze=enabled, offlineReset=UxPlay-default, "
         L"debug=%s, packetTrace=%s, sharedTexture=disabled, "
-        L"NearCast hosted HWND=disabled.",
+        L"NearHub Cast hosted HWND=disabled.",
         options_.name.c_str(),
         options_.videoSink.c_str(),
         AirPlayAuthModeName(options_.authMode),
@@ -1198,7 +1198,7 @@ int AirPlayReceiverHost::Run()
         return static_cast<int>(startupResult.backendErrorCode);
     }
     if (startupResult.recoveredByReadOnlyProbe) {
-        Log::Write(L"AirPlay Bonjour dependency recovered during read-only monitoring; UxPlay started without restarting NearCast.");
+        Log::Write(L"AirPlay Bonjour dependency recovered during read-only monitoring; UxPlay started without restarting NearHub Cast.");
     }
 
     int exitCode = 0;

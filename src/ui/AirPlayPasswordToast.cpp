@@ -74,7 +74,7 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
         wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
         // No owner: a minimized presentation must not suppress its auth prompt.
         window_=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,wc.lpszClassName,
-            L"NearCast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
+            L"NearHub Cast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
         if(!window_)return;
         // One translucent island. No DWM/Acrylic or child WebView backing.
         SetLayeredWindowAttributes(window_,0,220,LWA_ALPHA);

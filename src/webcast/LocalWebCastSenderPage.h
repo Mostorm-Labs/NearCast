@@ -2,9 +2,9 @@
 namespace nearcast::webcast {
 inline const char* LocalWebCastSenderPage(){return u8R"html(<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NearCast 本地投屏</title><style>
+<title>NearHub Cast 本地投屏</title><style>
 *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0c1016;color:#fff;font-family:'Segoe UI','Microsoft YaHei',sans-serif}main{width:min(92vw,540px);padding:32px;background:#ffffff08;border:1px solid #ffffff26;border-radius:24px}h1{margin-top:0}p{line-height:1.6;color:#bdc7d8}input,button{font:inherit;padding:12px;border-radius:8px;border:1px solid #ffffff33}input{background:#162437;color:white;width:100%;letter-spacing:5px}button{background:#429bfc;color:#071525;cursor:pointer;margin:12px 8px 0 0}button:disabled{opacity:.4;cursor:default}label{display:block;margin-top:20px}label input{width:auto}#status{min-height:52px}video{width:100%;max-height:220px;background:black;border-radius:10px}video[hidden]{display:none}.secondary{background:transparent;color:white}
-</style></head><body><main><h1>NearCast 本地投屏</h1><p>与接收端连接到同一局域网，输入屏幕上的本地投屏码。</p>
+</style></head><body><main><h1>NearHub Cast 本地投屏</h1><p>与接收端连接到同一局域网，输入屏幕上的本地投屏码。</p>
 <form id="connect-form"><input id="code" maxlength="8" autocomplete="off" aria-label="本地投屏码" placeholder="输入本地投屏码" required><button id="connect">连接接收端</button></form>
 <p id="status" role="status">尚未连接</p><label><input type="checkbox" id="audio" checked> 同时共享声音（如浏览器支持）</label>
 <button id="share" disabled>选择屏幕或窗口</button><button id="stop" class="secondary" disabled>停止共享</button><button id="disconnect" class="secondary" disabled>断开连接</button>

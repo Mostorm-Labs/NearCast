@@ -1,8 +1,8 @@
-# NearCast
+# NearHub Cast
 
 开发或修改代码前先阅读 [NearCast / Axent / cpp-runtime 分层边界](docs/architecture/LAYER_BOUNDARIES.md)。
 
-NearCast 是一个 Windows 原生投屏接收端工程。当前主线目标是把 HID/AXTP、AirPlay 和旧 UVC/UAC 诊断路径逐步收敛到同一个进程、同一套诊断、同一套控制面和同一套发布包。
+NearHub Cast 是一个 Windows 原生投屏接收端工程。当前主线目标是把 HID/AXTP、AirPlay 和旧 UVC/UAC 诊断路径逐步收敛到同一个进程、同一套诊断、同一套控制面和同一套发布包。
 
 项目仍处在快速演进阶段。现在最重要的产品路径是 HID/AXTP；AirPlay 已通过 UxPlay/GStreamer opt-in 集成进入同一个可执行文件；UVC/UAC 保留为 legacy 诊断路径。
 
@@ -14,7 +14,7 @@ NearCast 是一个 Windows 原生投屏接收端工程。当前主线目标是�
 | AirPlay/UxPlay | opt-in / release 集成路径 | embedded UxPlay + GStreamer native window renderer | 构建和运行时依赖齐全时是 |
 | UVC/UAC | legacy 诊断路径 | Media Foundation Source Reader / Capture Engine + WASAPI | 否，需 `--source uvc` |
 
-不传 `--source` 时，NearCast 会启动当前构建中可用的生产 receiver：HID 加上已编译并可用的 AirPlay。UVC 不会作为默认入口自动启动。
+不传 `--source` 时，NearHub Cast 会启动当前构建中可用的生产 receiver：HID 加上已编译并可用的 AirPlay。UVC 不会作为默认入口自动启动。
 
 NearCast 把 HID/AXTP 的连接管理交给 `third_party/axent`。Axent 负责提供
 `axtp-cpp-runtime` 以及 HID/WebSocket concrete transport target，NearCast 只消费

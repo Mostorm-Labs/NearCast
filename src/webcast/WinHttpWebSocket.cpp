@@ -74,7 +74,7 @@ struct WinHttpWebSocket::Impl {
         if(socket&&!closing) {closing=true;WinHttpWebSocketClose(socket,WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS,nullptr,0);}
     }
     std::uint32_t Run(const WebSocketEndpoint& endpoint,const std::string& path,const Opened& opened,const Message& message) {
-        Handle session(WinHttpOpen(L"NearCast WebCast/1",endpoint.secure?WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY:WINHTTP_ACCESS_TYPE_NO_PROXY,
+        Handle session(WinHttpOpen(L"NearHub Cast WebCast/1",endpoint.secure?WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY:WINHTTP_ACCESS_TYPE_NO_PROXY,
             WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
         if(!session.value) return GetLastError();
         if(!WinHttpSetTimeouts(session.value,2000,2000,2000,2000)) return GetLastError();

@@ -88,7 +88,7 @@ void identity(const std::filesystem::path& dir,const std::vector<std::string>& a
     X509_set_version(cert.get(),2);unsigned char serial[16]{};if(RAND_bytes(serial,sizeof serial)!=1)throw std::runtime_error("local serial");serial[0]&=0x7f;
     auto* bn=BN_bin2bn(serial,sizeof serial,nullptr);auto* number=BN_to_ASN1_INTEGER(bn,nullptr);BN_free(bn);X509_set_serialNumber(cert.get(),number);ASN1_INTEGER_free(number);
     X509_gmtime_adj(X509_get_notBefore(cert.get()),-300);X509_gmtime_adj(X509_get_notAfter(cert.get()),365L*24*60*60);X509_set_pubkey(cert.get(),key.get());
-    auto* name=X509_get_subject_name(cert.get());X509_NAME_add_entry_by_txt(name,"CN",MBSTRING_ASC,reinterpret_cast<const unsigned char*>("NearCast Local WebCast"),-1,-1,0);X509_set_issuer_name(cert.get(),name);
+    auto* name=X509_get_subject_name(cert.get());X509_NAME_add_entry_by_txt(name,"CN",MBSTRING_ASC,reinterpret_cast<const unsigned char*>("NearHub Cast Local WebCast"),-1,-1,0);X509_set_issuer_name(cert.get(),name);
     X509V3_CTX ctx{};X509V3_set_ctx(&ctx,cert.get(),cert.get(),nullptr,nullptr,0);
     auto extension=[&](int nid,const std::string& value){auto* e=X509V3_EXT_conf_nid(nullptr,&ctx,nid,const_cast<char*>(value.c_str()));if(!e)throw std::runtime_error("local certificate extension");const int ok=X509_add_ext(cert.get(),e,-1);X509_EXTENSION_free(e);if(ok!=1)throw std::runtime_error("local certificate extension");};
     std::string sans="DNS:localhost,IP:127.0.0.1";for(const auto& address:addresses)if(address!="127.0.0.1")sans+=",IP:"+address;
@@ -114,7 +114,7 @@ class BoundedServer final:public ix::WebSocketServer {
             if(okay){handleUpgrade(std::move(socket),state,std::make_shared<ix::HttpRequest>(uri,method,version,"",headers));state->setTerminated();return;}
         }
         const auto path=uri.substr(0,uri.find('?'));const bool page=path=="/"||path=="/sender"||path=="/sender/"||path=="/index.html";const bool health=path=="/health";
-        const auto body=okay?(page?std::string(LocalWebCastSenderPage()):health?std::string("{\"service\":\"nearcast-webcast\",\"version\":1}"):std::string("Not found")):std::string("Bad request");
+    const auto body=okay?(page?std::string(LocalWebCastSenderPage()):health?std::string("{\"service\":\"nearhub-cast-webcast\",\"version\":1}"):std::string("Not found")):std::string("Bad request");
         const auto status=!okay?"400 Bad Request":page||health?"200 OK":"404 Not Found";
         const auto response=std::string("HTTP/1.1 ")+status+"\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nContent-Type: "+(page?"text/html; charset=utf-8":"application/json")+"\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
         socket->writeBytes(response,cancel);state->setTerminated();

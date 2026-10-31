@@ -699,13 +699,13 @@ struct PresentationControlsHost::Impl {
         RegisterClassW(&gestureClass);
         WNDCLASSW toastClass=wc;toastClass.lpszClassName=L"NearCastPresentationToastInput";
         RegisterClassW(&toastClass);
-        HWND main=CreateWindowExW(0,wc.lpszClassName,L"NearCast Unified Presentation",(WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
+        HWND main=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast Unified Presentation",(WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
             CW_USEDEFAULT,CW_USEDEFAULT,1296,759,nullptr,nullptr,wc.hInstance,this);window=main;
-        video=CreateWindowExW(0,wc.lpszClassName,L"NearCast native video",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
-        overlay=CreateWindowExW(0,wc.lpszClassName,L"NearCast presentation controls",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
-        sourceSurface=CreateWindowExW(WS_EX_LAYERED,gestureClass.lpszClassName,L"NearCast presentation gestures",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        video=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast native video",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        overlay=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast presentation controls",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        sourceSurface=CreateWindowExW(WS_EX_LAYERED,gestureClass.lpszClassName,L"NearHub Cast presentation gestures",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
         if(sourceSurface){SetLayeredWindowAttributes(sourceSurface,0,1,LWA_ALPHA);SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);}
-        toastSurface=CreateWindowExW(WS_EX_LAYERED,toastClass.lpszClassName,L"NearCast toast input",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        toastSurface=CreateWindowExW(WS_EX_LAYERED,toastClass.lpszClassName,L"NearHub Cast toast input",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
         if(toastSurface){SetLayeredWindowAttributes(toastSurface,0,1,LWA_ALPHA);SetWindowRgn(toastSurface,CreateRectRgn(0,0,0,0),TRUE);}
         dragSurface=CreateWindowExW(WS_EX_LAYERED,dragClass.lpszClassName,L"",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,
             0,0,0,0,main,nullptr,wc.hInstance,this);

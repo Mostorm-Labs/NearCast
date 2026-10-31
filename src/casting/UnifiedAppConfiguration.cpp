@@ -71,7 +71,7 @@ UnifiedCastHostOptions MakeUnifiedAppOptions(const AppOptions& options,int showC
     result.startupOverrides["profileHint"]="unified";
     result.installationEndpoint=options.installationIdentity.sourceEndpointId;result.controlPort=static_cast<std::uint16_t>(options.controlPort);
     result.controlBindAddress=Utf8(options.controlBindAddress);
-    result.airplay.name=Utf8(options.airplay.name);if(result.airplay.name.empty())result.airplay.name="NearCast";
+    result.airplay.name=Utf8(options.airplay.name);if(result.airplay.name.empty())result.airplay.name="NearHub Cast";
     result.airplay.randomPassword=options.airplay.authMode==AirPlayAuthMode::RandomPassword;
     result.airplay.advertise=true;
     auto protocols=control::DefaultUnifiedControlOptions().defaults.at("enabledProtocols");

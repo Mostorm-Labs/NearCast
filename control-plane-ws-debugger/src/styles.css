@@ -119,6 +119,11 @@ select {
 .unified-state summary { cursor: pointer; }
 .unified-state pre { max-height: 230px; overflow: auto; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+.presentation-canvas-settings { display:grid; gap:8px; margin-top:10px; padding:12px 14px; border:1px solid #dce4ec; border-radius:8px; background:#fbfcfd; }
+.presentation-canvas-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.presentation-canvas-status { overflow:hidden; color:#627185; font:11px "Cascadia Mono","Consolas",monospace; text-overflow:ellipsis; white-space:nowrap; }
+.presentation-canvas-actions { display:grid; grid-template-columns:34px 1fr; gap:8px; }
+
 button {
   border: 0;
 }

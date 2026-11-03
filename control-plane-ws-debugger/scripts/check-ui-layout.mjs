@@ -9,4 +9,6 @@ assert.doesNotMatch(source,/getCurrentWindow|wireWindowControls/,'window chrome 
 assert.doesNotMatch(read('../src/styles.css')+read('../src/workspace.css'),/debug-window:has/,'only content panels may scroll');
 assert.doesNotMatch(shell,/advanced-workspace|window-controls/,'manual work is not nested beneath the receiver console');
 for(const id of ['methodInput','paramsInput','rawInput','sendEditedButton','sendRawButton','requestPreview','selectedView','unifiedStateView'])assert.equal(shell.split(`id="${id}"`).length-1,1,`${id} has one retained editor/inspector instance`);
+for(const id of ['presentationSettingsPanel','presentationModeInput','presentationApplyButton'])assert.match(shell, new RegExp(`id="${id}"`), `${id} is present in the protocol editor`);
+assert.match(source,/cast\.presentationSettingsChanged/,"Presentation settings events refresh the canvas panel");
 console.log('Native caption and retained first-class workspace/editor contracts passed. Geometry and interactions are verified by test:workspaces.');

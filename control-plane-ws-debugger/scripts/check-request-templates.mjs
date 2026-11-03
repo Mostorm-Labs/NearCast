@@ -58,7 +58,7 @@ for (const method of ["cast.getControlCapabilities", "cast.stopPresentation", "c
   assert.ok(requestTemplates.some((item) => item.method === method), `Missing Unified method: ${method}`);
 }
 const settings = requestTemplates.filter((item) => item.method === "cast.setPresentationSettings" && item.params.patch);
-assert.equal(settings.length, 14);
+assert.equal(settings.length, 13);
 assert.deepEqual(settings.flatMap((item) => Object.keys(item.params.patch)).sort(),
   ["contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","layoutMode","presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"].sort());
 for (const item of settings) { assert.equal(Object.keys(item.params.patch).length, 1); assert.equal(item.params.persist, false); }

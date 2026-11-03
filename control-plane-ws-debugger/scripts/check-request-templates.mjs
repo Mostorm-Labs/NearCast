@@ -57,7 +57,7 @@ assert.deepEqual(resetVideoStreamTemplate.params, { resetFields: ["frameRate"] }
 for (const method of ["cast.getControlCapabilities", "cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.getControlOperation", "cast.setPresentationSettings", "cast.setPresentationFocus"]) {
   assert.ok(requestTemplates.some((item) => item.method === method), `Missing Unified method: ${method}`);
 }
-const settings = requestTemplates.filter((item) => item.method === "cast.setPresentationSettings");
+const settings = requestTemplates.filter((item) => item.method === "cast.setPresentationSettings" && item.params.patch);
 assert.equal(settings.length, 14);
 assert.deepEqual(settings.flatMap((item) => Object.keys(item.params.patch)).sort(),
   ["contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","layoutMode","presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"].sort());

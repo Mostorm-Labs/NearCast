@@ -210,14 +210,25 @@ struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
 };
 GstWebRtcReceiver::GstWebRtcReceiver():state_(std::make_shared<State>()){}
 GstWebRtcReceiver::~GstWebRtcReceiver(){Stop();}
+std::string GstWebRtcReceiver::RuntimeFailure(){
+    if(!gst_is_initialized()){
+        GError* error=nullptr;const bool okay=gst_init_check(nullptr,nullptr,&error);if(error)g_error_free(error);
+        if(!okay)return "gstreamer_init_failed";
+    }
+    for(const char* factory:{"webrtcbin","nicesrc","nicesink","dtlsdec","dtlsenc","dtlssrtpdec","dtlssrtpenc",
+        "srtpdec","srtpenc","sctpdec","sctpenc","rtpbin","rtpsession","rtph264depay","h264parse",
+        "rtpopusdepay","opusdec","audioconvert","audioresample","appsink","queue"}){
+        auto* found=gst_element_factory_find(factory);
+        if(!found)return std::string("missing_gstreamer_factory:")+factory;
+        gst_object_unref(found);
+    }
+    return {};
+}
 bool GstWebRtcReceiver::Start(const std::string& stun){
     auto& s=*state_;if(s.started||s.stopping)return false;
     try{s.audioCapture=nearcast::media::gstreamer::presentation::AudioDiagnosticCapture::FromEnvironment("webcast-helper");}
     catch(...){return false;}
-    if(!gst_is_initialized())gst_init(nullptr,nullptr);
-    for(const char* factory:{"webrtcbin","nicesrc","dtlssrtpdec","sctpdec","rtph264depay","h264parse","rtpopusdepay","opusdec","audioconvert","audioresample","appsink"}){
-        auto* found=gst_element_factory_find(factory);if(!found)return false;gst_object_unref(found);
-    }
+    if(!RuntimeFailure().empty())return false;
     s.pipeline=gst_pipeline_new(nullptr);s.rtc=gst_element_factory_make("webrtcbin",nullptr);
     if(!s.pipeline||!s.rtc){Stop();return false;}gst_bin_add(GST_BIN(s.pipeline),s.rtc);
     g_object_set(s.rtc,"bundle-policy",GST_WEBRTC_BUNDLE_POLICY_MAX_BUNDLE,nullptr);if(!stun.empty())g_object_set(s.rtc,"stun-server",stun.c_str(),nullptr);

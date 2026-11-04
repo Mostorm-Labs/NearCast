@@ -29,6 +29,9 @@ class GstWebRtcReceiver {
 public:
     GstWebRtcReceiver();
     ~GstWebRtcReceiver();
+    // Check before publishing a room/code; a working renderer alone does not
+    // imply that the deployed SDK contains the WebRTC transport plugins.
+    static std::string RuntimeFailure();
     bool Start(const std::string& stunServer = "stun://stun.l.nearhub.us:3478");
     bool ReceiveSignal(const std::string& type, const Json& payload);
     bool SendData(const std::string&);

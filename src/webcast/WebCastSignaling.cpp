@@ -169,11 +169,38 @@ Effects WebCastSignaling::ReceiveData(const PeerKey& key,const std::string& text
         if(socketOpen_&&state_==SignalingState::Ready) out.push_back(socket(WithContext({{"type","kick_member"},{"targetId",key.id}})));
         pendingKicks_.insert(key.id); RemovePeer(key.id,out); return out;
     }
+    if(str(j,"action")=="axtp-control") {
+        const auto id=str(j,"id",128), method=str(j,"method",128);
+        const auto params=j.find("params");
+        const auto result=j.find("result");
+        const auto error=j.find("error");
+        if(id.empty()||method.empty()||
+           (params==j.end()&&!((result!=j.end()&&result->is_object())||(error!=j.end()&&error->is_object())))||
+           (params!=j.end()&&!params->is_object())) return {};
+        // Control requests from the sender are delivered to the serial product
+        // owner. They are never interpreted by signaling, which only fences
+        // the authenticated peer and preserves the request envelope.
+        Json message={{"id",id},{"method",method}};
+        if(params!=j.end())message["params"]=*params;
+        if(result!=j.end())message["result"]=*result;
+        if(error!=j.end())message["error"]=*error;
+        return {{EffectKind::ControlMessage,key,std::move(message)}};
+    }
     auto data=j.find("data");
     if(str(j,"action")!="webrtc-signal"||data==j.end()||!data->is_object()) return {};
     const auto type=str(*data,"type"); auto payload=data->find("payload");
     if(payload!=data->end()&&validSignal(type,*payload)) return {{EffectKind::RemoteSignal,key,{{"type",type},{"payload",*payload}}}};
     return {};
+}
+Effects WebCastSignaling::SendControlRequest(const PeerKey& key,const std::string& id,const std::string& method,const Json& params) {
+    auto peer=Find(key); if(!peer||!peer->channelOpen||id.empty()||method.empty()||!params.is_object()) return {};
+    return {{EffectKind::DataSend,key,{{"action","axtp-control"},{"id",id},{"method",method},{"params",params}}}};
+}
+Effects WebCastSignaling::SendControlResponse(const PeerKey& key,const std::string& id,const std::string& method,const Json& result,const Json& error) {
+    auto peer=Find(key); if(!peer||!peer->channelOpen||id.empty()||method.empty()||!result.is_object()&&!error.is_object()) return {};
+    Json response={{"action","axtp-control"},{"id",id},{"method",method}};
+    if(error.is_object()&&!error.empty()) response["error"]=error; else response["result"]=result;
+    return {{EffectKind::DataSend,key,std::move(response)}};
 }
 void WebCastSignaling::ChannelState(const PeerKey& key,bool open) { if(auto peer=Find(key)) peer->channelOpen=open; }
 Effects WebCastSignaling::SendSignal(const PeerKey& key,const std::string& type,const Json& payload) {

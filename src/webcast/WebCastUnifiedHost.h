@@ -24,6 +24,11 @@ struct WebCastHostOptions {
     bool localDiscovery=true;
     unsigned localFallbackDelayMs=3000;
     std::string runtimeInstanceId;
+    // Fixed receiver failure codes only; never pass signaling/media payloads.
+    std::function<void(const std::string&)> diagnostic;
+    // Owner-lane callback for authenticated AXTP control messages received
+    // from a WebCast source. The callback must not touch transport state.
+    std::function<void(const PeerKey&, const Json&)> controlMessage;
     LocalWebCastOptions local;
 };
 struct WebCastHostSnapshot {
@@ -49,6 +54,17 @@ public:
     bool ApplyRetention(const nearcast::presentation::RetentionRequest&);
     bool SendTouchback(const PeerKey&, const TouchbackFrame&);
     bool SendTouchback(const nearcast::presentation::PresentationControlTarget&, const TouchbackFrame&);
+    std::optional<TouchbackBinding> TouchbackBindingFor(const nearcast::presentation::PresentationControlTarget&) const;
+    bool TouchbackTargetMatches(const PeerKey&, const nearcast::presentation::PresentationControlTarget&) const;
+    bool ResetTouchback(const nearcast::presentation::PresentationControlTarget&);
+    bool OpenTouchback(const nearcast::presentation::PresentationControlTarget&, const std::string& commandId,
+                       const std::string& mode, const Json& params = Json::object());
+    bool CloseTouchback(const nearcast::presentation::PresentationControlTarget&, const std::string& commandId,
+                        const std::string& reason = "requested");
+    bool AcceptTouchbackOpen(const PeerKey&, const Json&);
+    bool AcceptTouchbackClose(const PeerKey&, const Json&);
+    bool SendControlResponse(const PeerKey&, const std::string& id, const std::string& method,
+                             const Json& result, const Json& error = Json::object());
     bool OwnsPresentation(const nearcast::presentation::SessionKey&)const;
     std::size_t StopCurrentPeers(); // Owner lane; keeps both signaling receivers alive.
     void Stop();

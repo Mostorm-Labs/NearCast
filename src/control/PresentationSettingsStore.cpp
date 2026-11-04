@@ -140,6 +140,11 @@ bool IsPresentationSettingValue(const std::string& field,const Json& value) {
         }
         return true;
     }
+    if(field=="canvasMode")return value=="adaptive"||value=="fixed";
+    if(field=="baseWidth"||field=="baseHeight"||field=="maxWidth"||field=="maxHeight") {
+        if(!value.is_number_unsigned() && (!value.is_number_integer() || value.get<std::int64_t>()<1))return false;
+        const auto n=value.get<std::uint64_t>();return n>=1&&n<=16384;
+    }
     return false;
 }
 std::shared_ptr<IPresentationSettingsStore> OpenPresentationSettingsStore(const std::filesystem::path& path) {

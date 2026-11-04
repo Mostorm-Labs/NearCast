@@ -9,7 +9,8 @@ export const unifiedStatusParams: JsonObject = {
 export const settingsDefaults: JsonObject = {
   layoutMode: "presentation", contentAdaptation: "auto-fit", audioControlMode: "manual", audioMixMode: "exclusive",
   capacity: 1, enabledProtocols: ["hid", "airplay"], profileHint: "unified",
-  presentationAutoEnter: true, presentationMode: "automatic", presentationSidebar: "right", presentationAudioFollow: true, presentationFocusOnDoubleClick: true, presentationGridOnDoubleClick: false
+  presentationAutoEnter: true, presentationMode: "automatic", presentationSidebar: "right", presentationAudioFollow: true, presentationFocusOnDoubleClick: true, presentationGridOnDoubleClick: false,
+  canvasMode: "adaptive", baseWidth: 1280, baseHeight: 720, maxWidth: 16384, maxHeight: 16384
 };
 const mutations = new Set(["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.setPresentationFocus"]);
 const featureEvents = new Set(["cast.receiversChanged", "cast.sessionsChanged", "cast.presentationChanged",
@@ -146,6 +147,27 @@ export class UnifiedDebugState {
     });
   }
   prepare(method: string, base: JsonObject, targetKey = ""): JsonObject {
+    if(method==="cast.getTouchbackState"||method==="cast.setTouchbackEnabled"||method==="cast.setTouchbackMode"||method==="cast.setTouchbackResolutionPreference"){
+      if(this.stale||!this.snapshot||!this.capabilities)throw new Error("Refresh a consistent Unified snapshot first");
+      if(!Array.isArray(this.capabilities.methods)||!this.capabilities.methods.includes(method))throw new Error("Touchback is unavailable");
+      const choice=this.targets().find(t=>t.key===targetKey),session=object(choice?.target.session);
+      if(!choice||!session)throw new Error("Select a current target");
+      const source=(this.snapshot.sessions as JsonValue[]).map(object).find(s=>object(s?.session)?.id===session.id&&object(s?.session)?.generation===session.generation);
+      if(source?.protocol!=="webcast")throw new Error("Touchback requires WebCast");
+      const target={sessionId:session.id,sessionGeneration:session.generation,slotId:String(choice.target.slotId),bindingGeneration:choice.target.bindingGeneration,lifecycleGeneration:choice.target.lifecycleGeneration};
+      if(method==="cast.getTouchbackState")return {target};
+      if(method==="cast.setTouchbackEnabled") {
+        if(typeof base.enabled!=="boolean")throw new Error("Touchback enabled must be boolean");
+        return {target,enabled:base.enabled,commandId:identity(this.newUuid())};
+      }
+      if(method==="cast.setTouchbackMode") {
+        if(base.mode!=="touch"&&base.mode!=="mouse")throw new Error("Touchback mode must be touch or mouse");
+        if(base.requirement!==undefined&&base.requirement!=="preferred"&&base.requirement!=="required")throw new Error("Touchback requirement must be preferred or required");
+        return {target,mode:base.mode,requirement:base.requirement??"preferred",commandId:identity(this.newUuid())};
+      }
+      if(base.resolutionPreference!=="inherit"&&base.resolutionPreference!=="prefer1080p")throw new Error("Invalid Touchback resolution preference");
+      return {target,resolutionPreference:base.resolutionPreference,commandId:identity(this.newUuid())};
+    }
     if (method === "cast.getControlCapabilities" || method === "cast.getStatus") return clone(base);
     if (method === "cast.getControlOperation") {
       if (!this.lastCommand) throw new Error("No command to query yet");

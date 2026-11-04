@@ -28,6 +28,10 @@ ControlJson UnifiedRuntimeControl::Capture() const {
             {"masterMuted",state.masterMuted},{"enabledSessions",Json::array()},{"effectiveAudioSessions",Json::array()}}},
         {"window",windowFacts?windowFacts():Json{{"hasWindow",false},{"visible",false},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
     if(capacity.validatedCapacity)result["presentation"]["validatedCapacity"]=*capacity.validatedCapacity;
+    const auto canvasModeName=state.canvasMode==gst::PresentationCanvasMode::Fixed?"fixed":"adaptive";
+    result["presentation"]["canvasMode"]=canvasModeName;
+    result["presentation"]["canvas"]={{"mode",canvasModeName},{"baseWidth",state.canvasBaseWidth},{"baseHeight",state.canvasBaseHeight},{"maxWidth",state.canvasMaxWidth},{"maxHeight",state.canvasMaxHeight},
+        {"width",state.presentationSurfaceWidth},{"height",state.presentationSurfaceHeight}};
     Json meeting={{"autoEnter",state.meeting.autoEnter},{"autoEnterSuppressed",state.autoEnterSuppressed},{"mode",state.meeting.mode==presentation::MeetingMode::Automatic?"automatic":"manual"},
         {"sidebar",state.meeting.sidebar==presentation::MeetingSidebar::Left?"left":"right"},{"audioFollow",state.meeting.audioFollow},{"focusOnDoubleClick",state.meeting.focusOnDoubleClick},{"gridOnDoubleClick",state.meeting.gridOnDoubleClick},
         {"revision",std::to_string(state.meetingRevision)},
@@ -97,6 +101,8 @@ UnifiedOwnerResult UnifiedRuntimeControl::ApplySetting(const std::string& field,
     else if(field=="layoutMode")accepted=runtime_->SetPresentationLayout(value=="presentation");
     else if(field=="audioControlMode")accepted=runtime_->SetAudioControlMode(value=="automatic"?presentation::AudioControlMode::Automatic:presentation::AudioControlMode::Manual);
     else if(field=="audioMixMode")accepted=runtime_->SetAudioMixMode(value=="exclusive"?presentation::AudioMixMode::Exclusive:presentation::AudioMixMode::Mix);
+    else if(field=="canvasMode")accepted=runtime_->SetCanvasMode(value=="fixed"?gst::PresentationCanvasMode::Fixed:gst::PresentationCanvasMode::Adaptive);
+    else if(field=="baseWidth"||field=="baseHeight"||field=="maxWidth"||field=="maxHeight")accepted=runtime_->SetCanvasDimension(field,value.get<std::uint32_t>());
     else if(field=="presentationAutoEnter"||field=="presentationMode"||field=="presentationSidebar"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick"){
         auto settings=before.meeting;
         if(field=="presentationAutoEnter")settings.autoEnter=value.get<bool>();
@@ -108,7 +114,7 @@ UnifiedOwnerResult UnifiedRuntimeControl::ApplySetting(const std::string& field,
         accepted=runtime_->SetMeetingSettings(settings);
     }
     const auto after=runtime_->CaptureControlSnapshot().presentation;
-    const bool changed=before.layoutMode!=after.layoutMode || before.meetingRevision!=after.meetingRevision || before.audioControlMode!=after.audioControlMode || before.audioMixMode!=after.audioMixMode || !(before.meeting==after.meeting);
+    const bool changed=before.layoutMode!=after.layoutMode || before.meetingRevision!=after.meetingRevision || before.audioControlMode!=after.audioControlMode || before.audioMixMode!=after.audioMixMode || before.canvasMode!=after.canvasMode || before.canvasBaseWidth!=after.canvasBaseWidth || before.canvasBaseHeight!=after.canvasBaseHeight || before.canvasMaxWidth!=after.canvasMaxWidth || before.canvasMaxHeight!=after.canvasMaxHeight || !(before.meeting==after.meeting);
     return {accepted,changed,accepted?Status::success():Status::unavailable(),accepted?"INTENT_APPLIED":"CONTROL_FAILED","notApplicable"};
 }
 UnifiedOwnerResult UnifiedRuntimeControl::MutateFocus(const Json& command){

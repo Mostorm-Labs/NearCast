@@ -1,0 +1,29 @@
+#pragma once
+#include "axent/control/control_contract.hpp"
+#include <chrono>
+#include <functional>
+#include <map>
+#include <optional>
+
+namespace nearcast::control {
+// Product-owned, serialized on the Unified host lane. Wire IDs and schema
+// validation stay behind the Axent public control contract.
+class TouchbackControl {
+public:
+    using Json=nlohmann::json;
+    using Result=axent::control::ControlResult;
+    std::function<std::optional<Json>(const Json&)> observe;
+    std::function<bool(const Json&,bool)> setEnabled;
+    std::function<bool(const Json&,const std::string&)> setMode;
+    std::function<bool(const Json&,const std::string&)> setResolution;
+    std::function<void(const Json&)> changed;
+    Result Call(const std::string& method,const Json& params);
+    Json Snapshot(const Json& targets);
+private:
+    struct Replay {Json command;Result result;std::chrono::steady_clock::time_point time;};
+    std::map<std::string,Replay> replay_;
+    std::map<std::string,Json> states_;
+    std::map<std::string,std::uint64_t> revisions_;
+    Json State(const Json& target);
+};
+}

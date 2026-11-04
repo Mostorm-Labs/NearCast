@@ -5,6 +5,79 @@
 #include <cmath>
 
 namespace nearcast::ui {
+ControlRect PresentationTouchbackInput::Area(const ControlsRegion& region) const {
+    if(!(frame_.canvasWidth>0&&frame_.canvasHeight>0&&width_>0&&height_>0))return {};
+    const auto scale=std::min(width_/frame_.canvasWidth,height_/frame_.canvasHeight);
+    const auto& g=region.geometry;
+    return {(width_-frame_.canvasWidth*scale)/2+g.x*scale,
+        (height_-frame_.canvasHeight*scale)/2+g.y*scale,g.width*scale,g.height*scale};
+}
+void PresentationTouchbackInput::Update(const ControlsFrame& frame,double width,double height,double headerHeight){
+    // Cancel against the old binding/coordinates before replacing the frame.
+    for(auto it=contacts_.begin();it!=contacts_.end();){
+        const auto current=std::find_if(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==it->second.event.target&&r.protocol=="webcast"&&r.geometry.visible;});
+        const auto old=std::find_if(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==it->second.event.target;});
+        if(width!=width_||height!=height_||headerHeight!=headerHeight_||frame.canvasWidth!=frame_.canvasWidth||frame.canvasHeight!=frame_.canvasHeight||
+            current==frame.regions.end()||old==frame_.regions.end()||!(current->geometry==old->geometry)){
+            auto event=it->second.event;event.phase=PresentationTouchPhase::Cancel;events_.push_back(event);it=contacts_.erase(it);
+        }else ++it;
+    }
+    enabledTargets_.erase(std::remove_if(enabledTargets_.begin(),enabledTargets_.end(),[&](const auto& t){
+        return std::none_of(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==t&&r.protocol=="webcast"&&r.geometry.visible;});
+    }),enabledTargets_.end());
+    if(targetScoped_&&enabledTargets_.empty())enabled_=false;
+    frame_=frame;width_=width;height_=height;headerHeight_=headerHeight;
+    available_=std::isfinite(width)&&std::isfinite(height)&&width>0&&height>headerHeight&&
+        std::isfinite(frame.canvasWidth)&&std::isfinite(frame.canvasHeight)&&frame.canvasWidth>0&&frame.canvasHeight>0&&
+        std::any_of(frame.regions.begin(),frame.regions.end(),[](const auto& r){const auto& g=r.geometry;
+            return r.protocol=="webcast"&&g.visible&&std::isfinite(g.x)&&std::isfinite(g.y)&&std::isfinite(g.width)&&std::isfinite(g.height)&&g.width>0&&g.height>0;});
+    if(!available_)SetEnabled(false);
+}
+bool PresentationTouchbackInput::SetEnabled(bool enabled){
+    enabled_=enabled&&available_;targetScoped_=false;enabledTargets_.clear();if(!enabled_)CancelAll();return enabled_;
+}
+bool PresentationTouchbackInput::TargetEnabled(const nearcast::presentation::PresentationControlTarget& target) const {
+    return enabled_ && (!targetScoped_ || std::find(enabledTargets_.begin(),enabledTargets_.end(),target)!=enabledTargets_.end());
+}
+bool PresentationTouchbackInput::SetTargetEnabled(const nearcast::presentation::PresentationControlTarget& target,bool enabled) {
+    if(enabled && (!available_||std::none_of(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==target&&r.protocol=="webcast"&&r.geometry.visible;}))) return false;
+    targetScoped_=true;
+    enabledTargets_.erase(std::remove(enabledTargets_.begin(),enabledTargets_.end(),target),enabledTargets_.end());
+    if(enabled){enabled_=true;enabledTargets_.push_back(target);return true;}
+    for(auto it=contacts_.begin();it!=contacts_.end();) {
+        if(it->second.event.target==target){auto event=it->second.event;event.phase=PresentationTouchPhase::Cancel;events_.push_back(event);it=contacts_.erase(it);} else ++it;
+    }
+    enabled_=!enabledTargets_.empty();return true;
+}
+void PresentationTouchbackInput::CancelAll(){
+    for(const auto& entry:contacts_){auto event=entry.second.event;event.phase=PresentationTouchPhase::Cancel;events_.push_back(event);}
+    contacts_.clear();
+}
+void PresentationTouchbackInput::Pointer(PresentationTouchPhase phase,std::uint32_t contactId,double x,double y){
+    if(!enabled_||contactId>0xffff||!std::isfinite(x)||!std::isfinite(y))return;
+    auto found=contacts_.find(contactId);
+    if(events_.size()>=96){SetEnabled(false);return;}
+    if(phase==PresentationTouchPhase::Down){
+        if(found!=contacts_.end()||contacts_.size()>=32||y<headerHeight_)return;
+        for(const auto& region:frame_.regions){
+            if(region.protocol!="webcast"||!region.geometry.visible||!TargetEnabled(region.target))continue;
+            const auto area=Area(region);
+            if(!(area.width>0&&area.height>0&&x>=area.x&&x<area.x+area.width&&y>=area.y&&y<area.y+area.height))continue;
+            found=contacts_.emplace(contactId,Contact{{region.target,phase,static_cast<std::uint16_t>(contactId)},area}).first;break;
+        }
+    }
+    if(found==contacts_.end())return; // Never turn an orphan Move/Up into a Down.
+    auto& contact=found->second;
+    contact.event.phase=phase;contact.event.x=std::clamp((x-contact.area.x)/contact.area.width,0.0,1.0);
+    contact.event.y=std::clamp((y-contact.area.y)/contact.area.height,0.0,1.0);
+    // Reserve 32 terminal records. An overloaded owner exits rather than
+    // dropping Down/Up and leaving an injected contact stuck on the sender.
+    events_.push_back(contact.event);
+    if(phase==PresentationTouchPhase::Up||phase==PresentationTouchPhase::Cancel)contacts_.erase(found);
+}
+std::vector<PresentationTouchEvent> PresentationTouchbackInput::TakeEvents(){
+    std::vector<PresentationTouchEvent> result;result.swap(events_);return result;
+}
 std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame& frame,const nearcast::presentation::SessionKey& target){
     using namespace nearcast::presentation;
     if(frame.primary!=target)return PresentationControlAction::SetPrimary;

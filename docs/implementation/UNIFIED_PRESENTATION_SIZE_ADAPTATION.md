@@ -12,31 +12,38 @@ cropping are deferred, not silently retained as fallbacks.
 
 1. **Source**: decoder-negotiated video dimensions and pixel aspect ratio.
    Sources may have different resolutions, orientations or change resolution.
-2. **Canvas**: the configured `presentationSurfaceWidth/Height`. The current
-   product configuration retains its existing 1280x720 logical canvas. Layout
-   and compositor output must use exactly the same dimensions and square output
-   pixels. A source must not implicitly resize the canvas during negotiation.
+2. **Canvas**: the configured `presentationSurfaceWidth/Height`. The product
+   starts at 1280x720, then grows to the maximum negotiated video width and
+   height when a source is opened. Layout, compositor output and the UI frame
+   use exactly the same dimensions and square output pixels. A smaller source
+   does not shrink an already enlarged canvas while other sessions are active;
+   this avoids repeated graph churn and preserves stable Touchback coordinates.
 3. **Window**: the sink's available client area. Scale the entire canvas to fit
    this area while preserving aspect ratio. Window resize/maximize/restore does
    not change source ownership, recreate session branches or add timing lead.
 
-Keeping the existing logical canvas is the minimal repair; choosing a larger
-canvas for sharper 1080p/4K output is a separate quality/resource decision.
-Upscaling a 1280x720 canvas does not restore original 1080p/4K detail.
+The initial 1280x720 canvas remains compatible with existing layouts. When a
+WebCast or HID descriptor advertises a larger frame, the shared video graph is
+rebuilt on its serialized graph lane with the larger canvas and all current
+branches are reattached. This removes the 720p intermediate bottleneck before
+the sink fits the canvas to the receiver window. The 16,384-pixel per-axis
+limit remains enforced.
 
 ## Adaptation rules
 
 | Situation | Rule |
 | --- | --- |
-| One committed session | Its slot covers the full logical canvas. |
+| One committed session | Its slot covers the full current canvas. |
 | Two committed sessions, any source orientation or content | Fixed equal-width, full-canvas-height regions (50/50); retain left/right slot order. |
 | Three or more committed sessions | Keep uniform grid geometry, slot order and centered incomplete final row. |
 | Source fits slot aspect ratio | Scale to fill that slot. |
 | Source and slot ratios differ | Contain, center, preserve display aspect ratio; black letter/pillarboxing; no crop or stretch. |
 | Portrait / ultrawide source | Same rule, not a special top-left placement. |
-| Smaller / larger source | Upscale / downscale to fit its slot; never derive canvas dimensions from the largest source. |
-| Source resolution, PAR, photo proportions or landscape/portrait category changes | Update contained content size only; region widths remain 50/50, without an orientation timer, graph rebuild or audio-focus change. |
+| Smaller / larger source | Upscale / downscale to fit its slot; a larger negotiated source may grow the shared canvas, while a smaller source never shrinks it during the active presentation. |
+| Source PAR, photo proportions or landscape/portrait category changes | Update contained content size only; region widths remain 50/50, without an orientation timer or audio-focus change. A larger encoded width/height also grows the shared canvas once. |
 | Window ratio differs from canvas | Fit and center the complete canvas; black borders are expected. |
+| Larger source is opened | Grow the shared canvas to the source dimensions, rebuild once, and reattach all branches under the same clock. |
+| Smaller source follows a larger source | Keep the larger canvas until the presentation session restarts. |
 | Shared graph rebuild | Recreate the same output caps and per-pad contain policy before presentation resumes. |
 | Invalid canvas | Reject zero dimensions or dimensions beyond the compositor's 16384-pixel per-axis limit; no silent fallback. |
 
@@ -88,6 +95,10 @@ the next ready view takes the first free slot, not a historical receiver slot.
 ## Minimal implementation
 
 - Pass the configured canvas from the HID runtime to `VideoPipelineConfig`.
+- On a larger negotiated descriptor, update the shared canvas through the
+  serialized `VideoPresentationPipeline::ReconfigureCanvas` operation. The
+  runtime updates the UI `ControlsFrame` from the same snapshot, so native
+  pointer mapping and Touchback normalized coordinates remain aligned.
 - Bind compositor output width, height and PAR before first negotiation using a
   capsfilter. Preserve the existing D3D11 path without a CPU download stage.
 - Set each video compositor pad to contain and center; set canvas background

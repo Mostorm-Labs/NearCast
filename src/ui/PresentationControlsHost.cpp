@@ -28,6 +28,7 @@ constexpr UINT updateMessage=WM_APP+101,stopMessage=WM_APP+102,ackMessage=WM_APP
 constexpr UINT raiseMessage=WM_APP+106;
 constexpr UINT showWebCastCodeMessage=WM_APP+107;
 constexpr UINT showTrustFingerprintMessage=WM_APP+108;
+constexpr UINT touchbackSetMessage=WM_APP+109;
 constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
 std::wstring wide(const std::string& s){
     const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);
@@ -53,14 +54,16 @@ struct PresentationControlsHost::Impl {
     std::uint64_t viewToastUntil=0;
     FocusAdmissionNotice admissionNotice;
     HRGN sourceHitRegion=nullptr;
-    bool meetingMenuOpen=false,captionMeeting=false;
+    bool meetingMenuOpen=false,captionMeeting=false,captionTouchback=false;
     std::optional<nearcast::presentation::PresentationControlTarget> lastTapTarget;
     std::optional<nearcast::presentation::MeetingSidebar> lastTapSide;
     std::string lastSideSettingsRevision;
     ControlRect lastTapArea{};
     std::uint64_t lastTapTime=0,lastTapRevision=0,gestureRequest=0;
     POINT lastTapPoint{},touchOrigin{};UINT32 sourcePointer=0;bool sourceMoved=false;
-    std::map<UINT32,nearcast::presentation::PresentationControlTarget> touchTargets;
+    PresentationTouchbackInput touchbackInput;
+    std::optional<nearcast::presentation::PresentationControlTarget> pendingTouchbackTarget;
+    bool pendingTouchbackTargetEnabled=false;
     HRGN appliedHitRegion=nullptr;
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
@@ -69,7 +72,6 @@ struct PresentationControlsHost::Impl {
     PresentationControls model;
     ControlsFrame frame;
     std::deque<PresentationControlCommand> commands;
-    std::deque<PresentationTouchEvent> touchEvents;
     std::vector<std::pair<std::string,bool>> acknowledgements;
     std::string lastFrame;
     std::atomic<bool> fullscreen{false};
@@ -137,6 +139,7 @@ struct PresentationControlsHost::Impl {
         operatorVisibility=visibility;++operatorVisibilityRevision;
     }
     void Hide(bool operatorAction=true){
+        ExitTouchback();
         if(operatorAction)SuppressCurrentAdmissions(OperatorVisibility::Hidden);
         CancelCaptionDrag();
         chromeHeld=false;chromeUntil=0;
@@ -182,6 +185,7 @@ struct PresentationControlsHost::Impl {
     }
     void SealInteraction(){
         std::lock_guard<std::mutex> lock(mutex);interactionClosed=true;
+        touchbackInput.SetEnabled(false);
         frame={};commands.clear();acknowledgements.clear();updatePending=false;
     }
     void ShutdownUi(){
@@ -230,8 +234,15 @@ struct PresentationControlsHost::Impl {
         if(dragSurface&&GetWindow(overlay,GW_HWNDPREV)!=dragSurface)
             SetWindowPos(overlay,dragSurface,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         RECT client{};GetClientRect(window,&client);const unsigned dpi=GetDpiForWindow(window);
-        ControlsFrame latest;
-        {std::lock_guard<std::mutex> lock(mutex);latest=frame;updatePending=false;}
+        ControlsFrame latest;bool touchbackAvailable=false,touchbackEnabled=false;
+        {std::lock_guard<std::mutex> lock(mutex);latest=frame;updatePending=false;
+            touchbackInput.Update(latest,client.right,client.bottom,PairingStripHeightDip*dpi/96.0);
+            touchbackAvailable=touchbackInput.Available();touchbackEnabled=touchbackInput.Enabled();}
+        // A GStreamer sink may insert/reorder a child HWND during a track
+        // reset. While touchback is armed the native gesture surface must be
+        // restored above that borrowed video child on every refresh.
+        if(touchbackEnabled&&sourceSurface)
+            SetWindowPos(sourceSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         auto next=ActivityKeys(latest);
         std::set<std::string> auth(latest.incomingRequests.begin(),latest.incomingRequests.end());
         const bool newAuth=std::any_of(auth.begin(),auth.end(),[&](const auto& key){return !authActivity.count(key);});
@@ -278,15 +289,16 @@ struct PresentationControlsHost::Impl {
             const HWND under=WindowFromPoint(pointer);
             if((under==window || IsChild(window,under)) && (pointer.x!=lastPointer.x || pointer.y!=lastPointer.y)){
                 lastPointer=pointer;ScreenToClient(window,&pointer);chromeUntil=GetTickCount64()+chromeIdleMs;
-                model.RevealAt(pointer.x,pointer.y,GetTickCount64());
+                if(!touchbackEnabled)model.RevealAt(pointer.x,pointer.y,GetTickCount64());
             }
         }
         model.Update(latest,client.right,client.bottom,dpi,GetTickCount64());
-        const auto rows=model.Rows(GetTickCount64());
+        auto rows=model.Rows(GetTickCount64());
+        if(touchbackEnabled)for(auto& row:rows){row.visible=false;row.until=0;row.held=false;}
         nlohmann::json message={{"type","frame"},{"rows",nlohmann::json::array()}};
         HRGN region=CreateRectRgn(0,0,0,0);const double d=std::max(1U,dpi)/96.0;
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
-        if(captionMeeting!=latest.supportsMeeting){captionMeeting=latest.supportsMeeting;
+        if(captionMeeting!=latest.supportsMeeting||captionTouchback!=touchbackAvailable){captionMeeting=latest.supportsMeeting;captionTouchback=touchbackAvailable;
             const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
             const int menu=0;
             if(dragSurface)SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,
@@ -312,6 +324,7 @@ struct PresentationControlsHost::Impl {
         const auto sideShortcuts=PresentationSidebarShortcuts(latest,client.right,client.bottom,dpi);
         message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
+        message["touchback"]={{"available",touchbackAvailable},{"enabled",touchbackEnabled}};
         // Remove the WebView backing when its visual strip fades. A separate
         // almost-transparent native input surface retains caption gestures.
         if(chromeVisible||(until&&now<until+180)){
@@ -363,7 +376,7 @@ struct PresentationControlsHost::Impl {
         if(toastSurface){SetWindowRgn(toastSurface,toastInput,TRUE);if(GetWindow(window,GW_CHILD)!=toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}else DeleteObject(toastInput);
         if(sourceSurface){
             HRGN input=CreateRectRgn(0,0,0,0);
-            if(latest.supportsMeeting&&latest.meeting.enabled)for(const auto& row:rows){
+            if(touchbackEnabled||(latest.supportsMeeting&&latest.meeting.enabled))for(const auto& row:rows){
                 const auto& a=row.area;
                 HRGN rect=CreateRectRgn(static_cast<int>(std::ceil(a.x)),static_cast<int>(std::ceil(std::max(a.y,top.height))),
                     static_cast<int>(std::floor(a.x+a.width)),static_cast<int>(std::floor(a.y+a.height)));
@@ -426,7 +439,7 @@ struct PresentationControlsHost::Impl {
         if(motion){POINT screen=p;ClientToScreen(window,&screen);
             if(screen.x==lastPointer.x&&screen.y==lastPointer.y)return;lastPointer=screen;}
         chromeUntil=GetTickCount64()+chromeIdleMs;
-        model.RevealAt(p.x,p.y,GetTickCount64(),nativeTap?GetDoubleClickTime():0);Refresh();
+        if(!TouchbackEnabled())model.RevealAt(p.x,p.y,GetTickCount64(),nativeTap?GetDoubleClickTime():0);Refresh();
     }
     void CancelCaptionDrag(){
         captionActive=false;captionPointer=0;captionPrepared=false;
@@ -493,7 +506,7 @@ struct PresentationControlsHost::Impl {
         Refresh();
     }
     void SourceTap(POINT p){
-        if(interactionClosed)return;
+        if(interactionClosed||TouchbackEnabled())return;
         const auto rows=model.Rows(GetTickCount64());
         RECT client{};GetClientRect(window,&client);const auto dpi=GetDpiForWindow(window);
         const auto now=GetTickCount64();const int tolerance=static_cast<int>(12*dpi/96);
@@ -536,36 +549,37 @@ struct PresentationControlsHost::Impl {
             lastTapTarget.reset();
         }else{lastTapTarget=hit->region.target;lastTapArea=hit->area;lastTapTime=now;lastTapPoint=p;lastTapRevision=frame.meetingRevision;lastSideSettingsRevision=frame.settingsRevision;}
     }
+    bool TouchbackEnabled(){std::lock_guard<std::mutex> lock(mutex);return touchbackInput.Enabled();}
+    void ExitTouchback(){
+        {std::lock_guard<std::mutex> lock(mutex);touchbackInput.SetEnabled(false);}
+        sourcePointer=0;lastTapTarget.reset();lastTapSide.reset();
+    }
     void TouchAt(POINT p, PresentationTouchPhase phase, UINT32 pointerId){
-        if(interactionClosed||pointerId>0xffffu)return;
+        if(interactionClosed)return;
         RECT client{};GetClientRect(window,&client);
-        ControlsFrame latest;{std::lock_guard<std::mutex> lock(mutex);latest=frame;}
-        if(latest.canvasWidth<=0||latest.canvasHeight<=0)return;
-        const double scale=std::min(client.right/latest.canvasWidth,client.bottom/latest.canvasHeight);
-        if(!(scale>0))return;
-        const double logicalX=(p.x-(client.right-latest.canvasWidth*scale)/2.0)/scale;
-        const double logicalY=(p.y-(client.bottom-latest.canvasHeight*scale)/2.0)/scale;
-        std::optional<nearcast::presentation::PresentationControlTarget> target;
-        if(phase!=PresentationTouchPhase::Down){auto known=touchTargets.find(pointerId);if(known!=touchTargets.end())target=known->second;}
-        for(const auto& region:latest.regions){
-            const auto& g=region.geometry;
-            if(region.protocol!="webcast"||!g.visible||g.width<=0||g.height<=0||
-               (target&&!(region.target==*target))||(!target&&(logicalX<g.x||logicalY<g.y||logicalX>=g.x+g.width||logicalY>=g.y+g.height)))continue;
-            const auto clamp=[](double value){return std::max(0.0,std::min(1.0,value));};
-            std::lock_guard<std::mutex> lock(mutex);
-            touchEvents.push_back({region.target,phase,static_cast<std::uint16_t>(pointerId),clamp((logicalX-g.x)/g.width),clamp((logicalY-g.y)/g.height)});
-            if(touchEvents.size()>128)touchEvents.pop_front();
-            if(phase==PresentationTouchPhase::Down)touchTargets[pointerId]=region.target;
-            else if(phase==PresentationTouchPhase::Up||phase==PresentationTouchPhase::Cancel)touchTargets.erase(pointerId);
-            return;
-        }
-        if(phase==PresentationTouchPhase::Up||phase==PresentationTouchPhase::Cancel)touchTargets.erase(pointerId);
+        std::lock_guard<std::mutex> lock(mutex);
+        touchbackInput.Update(frame,client.right,client.bottom,PairingStripHeightDip*GetDpiForWindow(window)/96.0);
+        touchbackInput.Pointer(phase,pointerId,p.x,p.y);
     }
     static LRESULT CALLBACK Procedure(HWND hwnd,UINT m,WPARAM w,LPARAM l){
         auto* self=reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
         if(m==WM_NCCREATE){self=static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
         if(!self)return DefWindowProcW(hwnd,m,w,l);
         if(m==shutdownMessage){self->ShutdownUi();return 0;}
+        if(m==touchbackSetMessage){
+            RECT client{};GetClientRect(self->window,&client);
+            bool accepted=false;
+            {std::lock_guard<std::mutex> lock(self->mutex);
+                self->touchbackInput.Update(self->frame,client.right,client.bottom,PairingStripHeightDip*GetDpiForWindow(self->window)/96.0);
+                if(l&&self->pendingTouchbackTarget){
+                    const auto& target=*self->pendingTouchbackTarget;
+                    const bool current=std::any_of(self->frame.regions.begin(),self->frame.regions.end(),[&](const auto& r){return r.target==target&&r.protocol=="webcast"&&r.geometry.visible;});
+                    if(!self->pendingTouchbackTargetEnabled||current)accepted=self->touchbackInput.SetTargetEnabled(target,self->pendingTouchbackTargetEnabled);
+                    self->pendingTouchbackTarget.reset();
+                }}
+            self->sourcePointer=0;self->lastTapTarget.reset();self->lastTapSide.reset();self->meetingMenuOpen=false;
+            self->Refresh();return accepted?1:0;
+        }
         if(m==stopMessage){DestroyWindow(hwnd);return 0;}
         if(hwnd==self->sourceSurface||hwnd==self->toastSurface){
             if(self->interactionClosed)return 0;
@@ -576,17 +590,20 @@ struct PresentationControlsHost::Impl {
             if(m==WM_MOUSEMOVE){self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),true);return 0;}
             if(m==WM_POINTERDOWN||m==WM_POINTERUPDATE||m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){
                 const auto id=GET_POINTERID_WPARAM(w);POINTER_INFO info{};
-                if(m==WM_POINTERCAPTURECHANGED){std::vector<UINT32> active;for(const auto& entry:self->touchTargets)active.push_back(entry.first);for(const auto id:active)self->TouchAt(self->touchOrigin,PresentationTouchPhase::Cancel,id);self->touchTargets.clear();self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();return 0;}
+                if(m==WM_POINTERCAPTURECHANGED){std::lock_guard<std::mutex> lock(self->mutex);self->touchbackInput.CancelAll();self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();return 0;}
                 if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
-                POINT p=info.ptPixelLocation;ScreenToClient(hwnd,&p);
+                POINT p=info.ptPixelLocation;ScreenToClient(self->window,&p);
+                if(self->TouchbackEnabled()){
+                    const auto phase=(info.pointerFlags&POINTER_FLAG_CANCELED)?PresentationTouchPhase::Cancel:
+                        m==WM_POINTERDOWN?PresentationTouchPhase::Down:m==WM_POINTERUP?PresentationTouchPhase::Up:PresentationTouchPhase::Move;
+                    self->TouchAt(p,phase,id);return 0;
+                }
                 if(m==WM_POINTERDOWN){
-                    self->TouchAt(p,PresentationTouchPhase::Down,id);
                     if(info.pointerFlags&POINTER_FLAG_PRIMARY){self->sourcePointer=id;self->touchOrigin=p;self->sourceMoved=false;self->Reveal(hwnd,p.x,p.y,false,true);}
-                }else if(self->touchTargets.count(id)||self->sourcePointer==id){
+                }else if(self->sourcePointer==id){
                     const int tolerance=static_cast<int>(12*GetDpiForWindow(hwnd)/96);
                     if(self->sourcePointer==id)self->sourceMoved=self->sourceMoved||std::abs(p.x-self->touchOrigin.x)>tolerance||std::abs(p.y-self->touchOrigin.y)>tolerance;
-                    if(m==WM_POINTERUP){const bool canceled=(info.pointerFlags&POINTER_FLAG_CANCELED)!=0;self->TouchAt(p,canceled?PresentationTouchPhase::Cancel:PresentationTouchPhase::Up,id);if(self->sourcePointer==id){if(!self->sourceMoved&&!canceled)self->SourceTap(p);else {self->lastTapTarget.reset();self->lastTapSide.reset();}self->sourcePointer=0;}}
-                    else self->TouchAt(p,PresentationTouchPhase::Move,id);
+                    if(m==WM_POINTERUP){const bool canceled=(info.pointerFlags&POINTER_FLAG_CANCELED)!=0;if(self->sourcePointer==id){if(!self->sourceMoved&&!canceled)self->SourceTap(p);else {self->lastTapTarget.reset();self->lastTapSide.reset();}self->sourcePointer=0;}}
                 }
                 return 0;
             }
@@ -662,7 +679,10 @@ struct PresentationControlsHost::Impl {
             const int edge=static_cast<int>(6*GetDpiForWindow(self->window)/96);const bool left=p.x<edge,right=p.x>=r.right-edge,top=p.y<edge,bottom=p.y>=r.bottom-edge;
             if(left||right||top||bottom){if(!main)return HTTRANSPARENT;return top?(left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP):bottom?(left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM):left?HTLEFT:HTRIGHT;}
         }
-        if(m==WM_ACTIVATE&&main&&LOWORD(w)==WA_INACTIVE){self->CancelCaptionDrag();self->chromeHeld=false;self->chromeUntil=0;self->Refresh();}
+        if(m==WM_ACTIVATE&&main&&LOWORD(w)==WA_INACTIVE){
+            {std::lock_guard<std::mutex> lock(self->mutex);self->touchbackInput.CancelAll();}
+            self->CancelCaptionDrag();self->chromeHeld=false;self->chromeUntil=0;self->Refresh();}
+        if(main&&(m==WM_CANCELMODE||(m==WM_SHOWWINDOW&&!w)||(m==WM_SIZE&&w==SIZE_MINIMIZED)))self->ExitTouchback();
         if(main&&(m==WM_ENTERSIZEMOVE||m==WM_MOVING||m==WM_EXITSIZEMOVE))self->chromeUntil=GetTickCount64()+chromeIdleMs;
         if(m==WM_PARENTNOTIFY&&main&&(LOWORD(w)==WM_LBUTTONDOWN||LOWORD(w)==WM_POINTERDOWN)){
             self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l));return 0;
@@ -673,6 +693,7 @@ struct PresentationControlsHost::Impl {
         if(m==WM_DPICHANGED&&hwnd==self->window.load()){
             const auto* r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);self->Resize();return 0;
         }
+        if(m==WM_KEYDOWN&&w==VK_ESCAPE&&self->TouchbackEnabled()){self->ExitTouchback();self->Refresh();return 0;}
         if(m==WM_KEYDOWN&&((w==VK_F11)||(w==VK_ESCAPE&&self->fullscreen))){self->Fullscreen();return 0;}
         if(m==WM_LBUTTONDBLCLK&&hwnd==self->video.load()){self->Fullscreen();return 0;}
         if(m==WM_POINTERDOWN){
@@ -708,6 +729,8 @@ struct PresentationControlsHost::Impl {
             lastFrame.clear();Refresh();
             std::lock_guard<std::mutex> lock(mutex);startupDone=startupOk=true;ready.notify_all();return S_OK;
         }
+        // Touchback mode changes are native control-plane commands. WebView
+        // messages are intentionally ignored so the receiver UI cannot arm it.
         if(j.value("type",nlohmann::json{})=="reveal"&&j.contains("x")&&j.contains("y")&&j["x"].is_number()&&j["y"].is_number()){
             const double dpi=GetDpiForWindow(window)/96.0;
             const double x=j["x"].get<double>()*dpi,y=j["y"].get<double>()*dpi;
@@ -887,6 +910,14 @@ bool PresentationControlsHost::ShowWebCastTrustFingerprint(const std::string& fi
     {std::lock_guard<std::mutex> lock(impl_->mutex);impl_->pendingTrustFingerprint=fingerprint;}
     DWORD_PTR result=0;return SendMessageTimeoutW(hwnd,showTrustFingerprintMessage,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result)!=0&&result!=0;
 }
+bool PresentationControlsHost::SetTouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target,bool enabled){
+    const HWND hwnd=impl_->window.load();if(!hwnd||impl_->interactionClosed)return false;
+    {std::lock_guard<std::mutex> lock(impl_->mutex);impl_->pendingTouchbackTarget=target;impl_->pendingTouchbackTargetEnabled=enabled;}
+    DWORD_PTR result=0;return SendMessageTimeoutW(hwnd,touchbackSetMessage,enabled?1:0,1,SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result)!=0&&result!=0;
+}
+bool PresentationControlsHost::TouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target) const{
+    std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->touchbackInput.Enabled() && impl_->touchbackInput.TargetEnabled(target);
+}
 std::string PresentationControlsHost::Error()const{std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->error;}
 void PresentationControlsHost::Update(ControlsFrame frame){
     std::lock_guard<std::mutex> lock(impl_->mutex);if(impl_->interactionClosed)return;impl_->frame=std::move(frame);
@@ -897,7 +928,7 @@ std::vector<PresentationControlCommand> PresentationControlsHost::TakeCommands()
     std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationControlCommand> result(impl_->commands.begin(),impl_->commands.end());impl_->commands.clear();return result;
 }
 std::vector<PresentationTouchEvent> PresentationControlsHost::TakeTouchEvents(){
-    std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationTouchEvent> result(impl_->touchEvents.begin(),impl_->touchEvents.end());impl_->touchEvents.clear();return result;
+    std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->touchbackInput.TakeEvents();
 }
 void PresentationControlsHost::Acknowledge(const std::string& id,bool accepted){
     std::lock_guard<std::mutex> lock(impl_->mutex);if(impl_->interactionClosed)return;impl_->acknowledgements.emplace_back(id,accepted);PostMessageW(impl_->window,ackMessage,0,0);

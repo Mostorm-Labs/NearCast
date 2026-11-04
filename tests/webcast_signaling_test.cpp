@@ -51,6 +51,10 @@ int main() { try {
     s.ChannelState(a,true);
     Json dc={{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",description("offer")}}}};
     check(one(s.ReceiveData(a,dc.dump()),EffectKind::RemoteSignal).payload["type"]=="offer", "media renegotiation over DataChannel is retained");
+    auto controlRequest=s.ReceiveData(a,R"({"action":"axtp-control","id":"open-1","method":"input.openStream","params":{"streamKind":"touchback"}})");
+    check(one(controlRequest,EffectKind::ControlMessage).payload["method"]=="input.openStream","AXTP control request reaches the owner lane");
+    auto controlResponse=s.SendControlResponse(a,"open-1","input.openStream",{{"accepted",true}});
+    check(one(controlResponse,EffectKind::DataSend).payload["action"]=="axtp-control"&&one(controlResponse,EffectKind::DataSend).payload["result"]["accepted"]==true,"owner sends an explicit AXTP control response");
     auto dataAnswer=one(s.SendSignal(a,"answer",description("answer")),EffectKind::DataSend);
     check(dataAnswer.payload["action"]=="webrtc-signal", "ready channel preferred");
     check(one(s.DataSendFailed(dataAnswer),EffectKind::SocketSend).payload["targetId"]=="a", "failed data send falls back with room context");

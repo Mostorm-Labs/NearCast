@@ -1725,6 +1725,9 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             if(!EnsureVcRuntimeForGStreamer(options))return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
             ConfigureProductRuntimeEnvironment();
             auto unified=nearcast::casting::MakeUnifiedAppOptions(options,showCommand);
+            unified.webcast.diagnostic=[](const std::string& reason){
+                Log::Write(Log::LogLevel::Error,Log::LogCategory::Network,L"WebCast receiver failure: %hs",reason.c_str());
+            };
             const auto runtimeRoot=JoinPath(ModuleDirectory(),L"runtime");
             if(PathExists(runtimeRoot,true))
                 unified.gstreamerRoot=WideToUtf8(JoinPath(runtimeRoot,L"gstreamer"));

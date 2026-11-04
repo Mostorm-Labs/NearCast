@@ -1,6 +1,6 @@
 import type { JsonObject, JsonValue } from "./unified-control";
 
-export type SettingDefinition = { key: string; label: string; group: string; choices?: JsonValue[]; restart?: boolean; kind?: "protocols" | "capacity" };
+export type SettingDefinition = { key: string; label: string; group: string; choices?: JsonValue[]; restart?: boolean; kind?: "protocols" | "capacity" | "dimension" };
 export const settingDefinitions: SettingDefinition[] = [
   { key: "layoutMode", label: "Layout", group: "Layout & audio", choices: ["grid", "presentation"] },
   { key: "contentAdaptation", label: "Content adaptation", group: "Layout & audio", choices: ["auto-fit", "fixed"] },
@@ -12,6 +12,11 @@ export const settingDefinitions: SettingDefinition[] = [
   { key: "presentationGridOnDoubleClick", label: "Double-click cycle includes Grid", group: "Meeting", choices: [true, false] },
   { key: "presentationFocusOnDoubleClick", label: "Double-click for Focus", group: "Meeting", choices: [true, false] },
   { key: "presentationAudioFollow", label: "Follow main audio", group: "Meeting", choices: [true, false] },
+  { key: "canvasMode", label: "Canvas mode", group: "Canvas", choices: ["adaptive", "fixed"] },
+  { key: "baseWidth", label: "Base width", group: "Canvas", kind: "dimension" },
+  { key: "baseHeight", label: "Base height", group: "Canvas", kind: "dimension" },
+  { key: "maxWidth", label: "Maximum width", group: "Canvas", kind: "dimension" },
+  { key: "maxHeight", label: "Maximum height", group: "Canvas", kind: "dimension" },
   { key: "capacity", label: "Source capacity", group: "Next startup", kind: "capacity", choices: [1, 2, 4, 9, 16], restart: true },
   { key: "enabledProtocols", label: "Enabled receivers", group: "Next startup", kind: "protocols", restart: true },
   { key: "profileHint", label: "Receiver profile", group: "Next startup", choices: ["unified", "legacy"], restart: true }
@@ -34,6 +39,10 @@ export function decodeSettingDraft(key: string, value: string | string[]): JsonV
   if (!definition) throw new Error("Unknown setting");
   if (definition.kind === "capacity") {
     if (typeof value !== "string" || !/^(?:1|2|4|9|16)$/.test(value)) throw new Error("Capacity must be 1, 2, 4, 9 or 16");
+    return Number(value);
+  }
+  if (definition.kind === "dimension") {
+    if (typeof value !== "string" || !/^(?:[1-9][0-9]{0,3}|1[0-5][0-9]{3}|16384)$/.test(value)) throw new Error("Canvas dimension must be an integer from 1 to 16384");
     return Number(value);
   }
   if (definition.kind === "protocols") {

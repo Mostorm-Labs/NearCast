@@ -33,6 +33,8 @@ const char* PresentationExecutionProfileName(PresentationExecutionProfile profil
 std::optional<PresentationExecutionProfile>
 ParsePresentationExecutionProfile(std::string_view value);
 
+enum class PresentationCanvasMode { Adaptive, Fixed };
+
 enum class HidUnifiedRouteStatus
 {
     Routed,
@@ -139,6 +141,11 @@ struct HidUnifiedPresentationOptions
     std::uint32_t presentationCapacity = 1;
     std::uint32_t presentationSurfaceWidth = 1280;
     std::uint32_t presentationSurfaceHeight = 720;
+    PresentationCanvasMode canvasMode = PresentationCanvasMode::Adaptive;
+    std::uint32_t canvasBaseWidth = 1280;
+    std::uint32_t canvasBaseHeight = 720;
+    std::uint32_t canvasMaxWidth = 16384;
+    std::uint32_t canvasMaxHeight = 16384;
     std::size_t videoBufferCapacity = 4;
     std::size_t videoByteCapacity = 8U * 1024U * 1024U;
     std::size_t audioBufferCapacity = 16;
@@ -222,6 +229,15 @@ struct HidConcurrentPresentationSnapshot
     std::uint64_t rejected = 0;
     std::uint64_t lifecycleGeneration = 0;
     bool recoveryInProgress = false;
+    // Shared compositor surface. UI and Touchback use this same logical
+    // coordinate space when the negotiated source size grows beyond 720p.
+    std::uint32_t presentationSurfaceWidth = 1280;
+    std::uint32_t presentationSurfaceHeight = 720;
+    PresentationCanvasMode canvasMode = PresentationCanvasMode::Adaptive;
+    std::uint32_t canvasBaseWidth = 1280;
+    std::uint32_t canvasBaseHeight = 720;
+    std::uint32_t canvasMaxWidth = 16384;
+    std::uint32_t canvasMaxHeight = 16384;
 };
 
 struct RuntimeFailureNotification
@@ -310,6 +326,8 @@ class HidConcurrentPresentationRuntime
     bool SetAudioFocus(const nearcast::presentation::SessionKey& session);
     bool SetAudioControlMode(nearcast::presentation::AudioControlMode mode);
     bool SetAudioMixMode(nearcast::presentation::AudioMixMode mode);
+    bool SetCanvasMode(PresentationCanvasMode mode);
+    bool SetCanvasDimension(const std::string& field, std::uint32_t value);
     bool SetAudioEnabled(const nearcast::presentation::SessionKey& session, bool enabled);
     bool ApplyPresentationControl(const nearcast::presentation::PresentationControlTarget& target,
         nearcast::presentation::PresentationControlAction action, bool enabled = false);

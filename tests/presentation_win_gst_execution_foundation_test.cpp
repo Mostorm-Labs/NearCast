@@ -883,6 +883,97 @@ void verifySingleViewCanvas()
 #endif
 }
 
+void verifyAdaptiveCanvasReconfiguration()
+{
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    auto* tracer = GST_TRACER(g_object_new(layout_tracer_get_type(), nullptr));
+    gst_object_ref_sink(tracer);
+    gst_object_unref(tracer);
+
+    PresentationClockDomainWinGst clock;
+    require(clock.Start(), "adaptive canvas clock must start");
+    VideoPresentationPipeline video;
+    VideoPipelineConfig config;
+    config.outputMode = PresentationOutputMode::SyntheticTest;
+    config.syntheticWidth = 1920;
+    config.syntheticHeight = 1080;
+    config.presentationWidth = 1280;
+    config.presentationHeight = 720;
+    config.ingressByteCapacity = 1920U * 1080U * 4U * 4U;
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        layoutSetupEnabled = true;
+    }
+    require(video.Start(clock, config), "adaptive canvas pipeline must start");
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        layoutSetupEnabled = false;
+        require(layoutMixer != nullptr, "adaptive canvas fixture must observe its compositor");
+        g_object_set(layoutMixer, "ignore-inactive-pads", FALSE, nullptr);
+    }
+    auto branch = video.PrepareSyntheticBranch(SessionKey{"adaptive-source", 1}, 1, 1).get();
+    require(branch.accepted && branch.handle && video.Prime(*branch.handle).get(),
+            "adaptive canvas source must prime");
+    auto sample = videoSample(targetAt(clock.Snapshot(), 100'000'000ULL, 33'333'333ULL));
+    sample.payload.resize(1920U * 1080U * 4U);
+    for (int index = 0; index < 4; ++index) {
+        sample.target = targetAt(clock.Snapshot(),
+                                 100'000'000ULL + static_cast<std::uint64_t>(index) * 33'333'333ULL,
+                                 33'333'333ULL);
+        require(waitUntil([&]() {
+            const auto status = video.Submit(*branch.handle, sample).status;
+            return status == IngressSubmitStatus::Submitted;
+        }), "adaptive canvas source must accept priming frames");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    require(waitUntil([&]() {
+        const auto current = video.Branch(*branch.handle);
+        return current && current->state == BranchLifecycleState::Ready;
+    }), "adaptive canvas source must negotiate before resize");
+
+    const auto resized = video.ReconfigureCanvas(1920, 1080).get();
+    require(resized.rebuilt && resized.reattachments.size() == 1,
+            "adaptive canvas resize must rebuild and reattach the source");
+    const auto resizedHandle = resized.reattachments.front().newHandle;
+    sample.target = targetAt(clock.Snapshot(), 300'000'000ULL, 33'333'333ULL);
+    require(waitUntil([&]() {
+        return video.Submit(resizedHandle, sample).status == IngressSubmitStatus::Submitted;
+    }), "reattached source must accept its first resized frame");
+    require(waitUntil([&]() {
+        const auto current = video.Branch(resizedHandle);
+        return current && current->state == BranchLifecycleState::Ready;
+    }), "reattached source must negotiate after resize");
+    require(video.ApplyLayout({{resizedHandle, 1, {0, 0, 0, 1920, 1080}}}).get().applied,
+            "adaptive canvas resize must accept the new full-surface layout");
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        layoutFrame = {};
+        layoutCaptureEnabled = true;
+    }
+    sample.target = targetAt(clock.Snapshot(), 400'000'000ULL, 33'333'333ULL);
+    require(waitUntil([&]() {
+        return video.Submit(resizedHandle, sample).status == IngressSubmitStatus::Submitted;
+    }), "resized source must accept a frame");
+    require(waitUntil([]() {
+        layoutFrame = readLayoutFrame();
+        return layoutFrame.width > 0;
+    }), "adaptive canvas must expose a compositor frame");
+    const auto observed = readLayoutFrame();
+    require(observed.width == 1920 && observed.height == 1080,
+            "adaptive canvas must preserve the negotiated source surface");
+    {
+        std::lock_guard<std::mutex> lock(layoutCaptureMutex);
+        layoutCaptureEnabled = false;
+        if (layoutMixer) {
+            gst_object_unref(layoutMixer);
+            layoutMixer = nullptr;
+        }
+    }
+    video.Stop();
+    clock.Stop();
+#endif
+}
+
 void verifyCompactPreviewCanvas()
 {
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
@@ -3396,6 +3487,11 @@ int wmain(int argc, wchar_t** argv)
         std::cout << "Compact centered preview compositor pixels passed\n";
         return 0;
     }
+    if (argc > 2 && std::wstring(argv[2]) == L"--adaptive-canvas-only") {
+        verifyAdaptiveCanvasReconfiguration();
+        std::cout << "Adaptive canvas compositor pixels passed\n";
+        return 0;
+    }
     if (argc > 2 && std::wstring(argv[2]) == L"--native-window-only") {
         verifyNativeWindowAdmission();
         return 0;
@@ -3434,6 +3530,7 @@ int wmain(int argc, wchar_t** argv)
     sixteenViewCapacity.Stop();
 
     verifySingleViewCanvas();
+    verifyAdaptiveCanvasReconfiguration();
     verifyExecutionFoundation();
     verifyFixedTwoViewLayout();
     verifyFixedTwoViewLayout(true);

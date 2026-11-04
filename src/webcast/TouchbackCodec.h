@@ -15,11 +15,10 @@ struct ByteView {
 
 enum class TouchbackFrameKind : std::uint8_t {
     Batch = 0,
-    Capability = 1,
-    Bind = 2,
-    Reset = 3,
-    ResetAck = 4,
-    Ack = 5,
+    Reset = 1,
+    Close = 2,
+    Bind = 3,
+    Capability = 4,
 };
 
 enum class TouchbackPhase : std::uint8_t {
@@ -36,15 +35,20 @@ struct TouchbackRecord {
     std::uint16_t x = 0;
     std::uint16_t y = 0;
     std::uint16_t modifiers = 0;
+    std::int16_t wheel = 0;
     std::uint16_t dtMs = 0;
     std::uint16_t recordFlags = 0;
 };
 
 struct TouchbackFrame {
     TouchbackFrameKind kind = TouchbackFrameKind::Batch;
+    std::uint32_t streamId = 0;
+    std::uint64_t cursor = 0;
     std::uint16_t flags = 0;
     std::uint32_t epoch = 0;
     std::uint32_t sequence = 0;
+    std::uint32_t canvasToken = 0;
+    std::uint32_t geometryToken = 0;
     std::vector<TouchbackRecord> records;
     std::vector<std::uint8_t> controlPayload;
 };
@@ -67,7 +71,7 @@ std::vector<std::uint8_t> EncodeTouchbackBindPayload(const TouchbackBindPayload&
 std::optional<TouchbackBindPayload> DecodeTouchbackBindPayload(ByteView bytes);
 
 // Returns an empty vector when the frame cannot be represented within the
-// negotiated bounds. The wire format is little-endian and has no padding.
+// negotiated bounds. The AXTP STREAM and TouchBatch wire fields are big-endian.
 std::vector<std::uint8_t> EncodeTouchbackFrame(const TouchbackFrame& frame,
                                                std::size_t maxBytes,
                                                std::size_t maxRecords);

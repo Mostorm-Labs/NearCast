@@ -43,6 +43,10 @@ class ProductPresentationPipeline
     ProductPipelineSnapshot Snapshot() const;
     std::vector<ExecutionEvent> Events() const;
     std::future<PipelineRebuildResult> Rebuild();
+    // Changes the shared video compositor surface without changing clock or
+    // branch identity. The graph owner performs the caps mutation serially.
+    std::future<PipelineRebuildResult> ReconfigureCanvas(std::uint32_t width,
+                                                          std::uint32_t height);
     std::future<PipelineRebuildResult> RebindClock(PresentationClockDomainWinGst& clock);
     void SetFailureCallback(FailureCallback callback);
 

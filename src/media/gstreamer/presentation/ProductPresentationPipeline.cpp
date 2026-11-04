@@ -1919,6 +1919,34 @@ std::future<PipelineRebuildResult> ProductPresentationPipeline::Rebuild()
     });
 }
 
+std::future<PipelineRebuildResult> ProductPresentationPipeline::ReconfigureCanvas(
+    std::uint32_t width, std::uint32_t height)
+{
+    return impl_->graph.Invoke([this, width, height]() {
+        PipelineRebuildResult result;
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        if (!impl_->started || impl_->kind != nearcast::presentation::MediaKind::Video ||
+            impl_->videoCapsFilter == nullptr || width == 0 || height == 0 ||
+            width > 16384 || height > 16384) {
+            result.failureScope = impl_->SharedFailure();
+            return result;
+        }
+        impl_->canvasWidth = width;
+        impl_->canvasHeight = height;
+        // Rebuild on the graph owner so every decoder branch is recreated
+        // against the same output caps. RebuildLocked retains clock identity,
+        // branch descriptors and slot geometry, then returns new fenced handles.
+        return impl_->RebuildLocked();
+#else
+        (void)width;
+        (void)height;
+        result.failureScope = impl_->SharedFailure();
+        return result;
+#endif
+    });
+}
+
 std::future<PipelineRebuildResult>
 ProductPresentationPipeline::RebindClock(PresentationClockDomainWinGst& clock)
 {

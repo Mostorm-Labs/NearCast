@@ -136,6 +136,46 @@ int main() {
             cycle.meetingView=MeetingView::Focus;
             check(PresentationDoubleClickAction(cycle,a.session)==(split?PresentationControlAction::EndPrimary:PresentationControlAction::SetPrimary),"Focus returns to Split only when included in cycle");
         }
+        ControlsFrame touchFrame;touchFrame.regions={{a,{0,0,0,640,720},false,false},{b,{1,640,0,640,720},false,false}};
+        touchFrame.regions[0].protocol="webcast";touchFrame.regions[1].protocol="airplay";
+        PresentationTouchbackInput input;input.Update(touchFrame,1280,720);
+        check(input.Available()&&!input.Enabled(),"touchback starts off with an eligible picture");
+        input.Pointer(PresentationTouchPhase::Down,1,320,360);
+        check(input.TakeEvents().empty(),"disabled picture input produces no remote events");
+        check(input.SetEnabled(true),"receiver explicitly enables touchback");
+        input.Pointer(PresentationTouchPhase::Down,2,960,360);
+        input.Pointer(PresentationTouchPhase::Move,3,320,360);
+        input.Pointer(PresentationTouchPhase::Up,3,320,360);
+        input.Pointer(PresentationTouchPhase::Down,4,320,20);
+        check(input.TakeEvents().empty(),"AirPlay, unknown contacts and local header never generate touchback");
+        input.Pointer(PresentationTouchPhase::Down,1,320,360);
+        input.Pointer(PresentationTouchPhase::Move,1,960,360);
+        auto touches=input.TakeEvents();
+        check(touches.size()==2&&touches[0].target==a&&touches[0].x==0.5&&touches[0].y==0.5&&touches[1].target==a&&touches[1].x==1,"contact stays pinned to its original picture and clamps outside it");
+        input.SetEnabled(false);touches=input.TakeEvents();
+        check(touches.size()==1&&touches[0].phase==PresentationTouchPhase::Cancel&&touches[0].target==a,"exit cancels the active old target");
+        input.SetEnabled(true);input.Pointer(PresentationTouchPhase::Down,1,320,360);input.TakeEvents();
+        ++touchFrame.regions[0].target.bindingGeneration;input.Update(touchFrame,1280,720);touches=input.TakeEvents();
+        check(touches.size()==1&&touches[0].target==a&&touches[0].phase==PresentationTouchPhase::Cancel,"rebind cancels old generation without forwarding it to replacement");
+        input.Pointer(PresentationTouchPhase::Move,1,320,360);check(input.TakeEvents().empty(),"rebind requires a fresh Down");
+        input.Pointer(PresentationTouchPhase::Down,1,320,360);input.TakeEvents();
+        input.Update(touchFrame,2560,1440);touches=input.TakeEvents();
+        check(touches.size()==1&&touches[0].phase==PresentationTouchPhase::Cancel,"physical resize cancels the old coordinate projection");
+        touchFrame.regions[1].protocol="webcast";input.Update(touchFrame,1280,720);
+        input.Pointer(PresentationTouchPhase::Down,1,320,360);input.Pointer(PresentationTouchPhase::Down,2,960,360);touches=input.TakeEvents();
+        check(touches.size()==2&&touches[0].target==touchFrame.regions[0].target&&touches[1].target==b,"two simultaneous WebCast contacts route independently");
+        input.SetEnabled(false);touches=input.TakeEvents();check(touches.size()==2,"mode exit releases both streams");
+        input.SetEnabled(true);input.Pointer(PresentationTouchPhase::Down,65535,320,360);
+        input.Pointer(PresentationTouchPhase::Move,65535,330,370);input.Pointer(PresentationTouchPhase::Up,65535,330,370);
+        touches=input.TakeEvents();
+        check(touches.size()==3&&touches[0].contactId==65535&&touches[1].contactId==65535&&touches[2].contactId==65535&&
+            touches[0].phase==PresentationTouchPhase::Down&&touches[1].phase==PresentationTouchPhase::Move&&touches[2].phase==PresentationTouchPhase::Up,
+            "native pointer identity is opaque u16, not an index bounded by simultaneous contact count");
+        input.SetEnabled(true);input.Pointer(PresentationTouchPhase::Down,1,320,360);input.TakeEvents();
+        for(int i=0;i<200;++i)input.Pointer(PresentationTouchPhase::Move,1,320+i,360);
+        touches=input.TakeEvents();check(!input.Enabled()&&touches.size()<=128&&!touches.empty()&&touches.back().phase==PresentationTouchPhase::Cancel,"queue pressure disables input and preserves a terminal Cancel");
+        touchFrame.regions[0].protocol="airplay";touchFrame.regions[1].geometry.visible=false;input.Update(touchFrame,1280,720);
+        check(!input.Available()&&!input.SetEnabled(true),"no visible WebCast means the mode cannot be enabled");
         std::cout<<"Presentation controls geometry, reveal, expiry and bridge tests passed\n";
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; }
 }

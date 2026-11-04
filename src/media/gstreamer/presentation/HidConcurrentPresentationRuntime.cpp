@@ -114,6 +114,13 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     result.meetingRevision=meeting.Revision();result.meetingSuspended=meeting.Suspended();
     result.meetingView=meeting.View();result.sidebarPage=meeting.Page();result.sidebarPageCount=meeting.PageCount();result.audioGains=audioGains;
     result.layoutMode = options.layoutMode;
+    result.presentationSurfaceWidth = options.presentationSurfaceWidth;
+    result.presentationSurfaceHeight = options.presentationSurfaceHeight;
+    result.canvasMode = options.canvasMode;
+    result.canvasBaseWidth = options.canvasBaseWidth;
+    result.canvasBaseHeight = options.canvasBaseHeight;
+    result.canvasMaxWidth = options.canvasMaxWidth;
+    result.canvasMaxHeight = options.canvasMaxHeight;
     result.layoutSettling = layoutEngine.Settling() || layoutGeometryPending;
     result.audioFocus = audioFocus;
     result.audioControlMode = audioPolicy.ControlMode();
@@ -196,6 +203,34 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             presentationWorkPending = true;
         }
         wake.notify_one();
+    }
+
+    bool AdaptVideoCanvasLocked(const EncodedMediaDescriptor& descriptor)
+    {
+        if (descriptor.kind != EncodedMediaKind::Video || !video ||
+            descriptor.width == 0 || descriptor.height == 0) {
+            return true;
+        }
+        const auto width = options.canvasMode == PresentationCanvasMode::Fixed ? options.canvasBaseWidth : std::min(options.canvasMaxWidth, std::max(options.presentationSurfaceWidth, descriptor.width));
+        const auto height = options.canvasMode == PresentationCanvasMode::Fixed ? options.canvasBaseHeight : std::min(options.canvasMaxHeight, std::max(options.presentationSurfaceHeight, descriptor.height));
+        if (width == options.presentationSurfaceWidth &&
+            height == options.presentationSurfaceHeight) {
+            return true;
+        }
+        if (width > 16384 || height > 16384) return false;
+        const auto rebuilt = video->ReconfigureCanvas(width, height).get();
+        if (!rebuilt.rebuilt || !ApplyReattachmentsLocked(EncodedMediaKind::Video, rebuilt)) {
+            return false;
+        }
+        for (const auto& reattachment : rebuilt.reattachments) {
+            if (auto* state = Find(reattachment.newHandle.session)) {
+                state->model.BeginBranchRecovery(EncodedMediaKind::Video);
+            }
+        }
+        RequestPresentationPoll();
+        options.presentationSurfaceWidth = width;
+        options.presentationSurfaceHeight = height;
+        return true;
     }
 
     static std::string RecoveryOwnerKey(
@@ -865,6 +900,7 @@ bool HidConcurrentPresentationRuntime::Start(
     if ((!options.enableVideo && !options.enableAudio) ||
         options.presentationCapacity < 1 || options.presentationCapacity > 16 ||
         options.presentationSurfaceWidth == 0 || options.presentationSurfaceHeight == 0 ||
+        options.canvasBaseWidth == 0 || options.canvasBaseHeight == 0 || options.canvasMaxWidth < options.canvasBaseWidth || options.canvasMaxHeight < options.canvasBaseHeight || options.canvasMaxWidth > 16384 || options.canvasMaxHeight > 16384 ||
         !nearcast::presentation::CreateLayoutStrategy(options.layoutMode) ||
         !nearcast::presentation::ParseAudioControlMode(nearcast::presentation::AudioControlModeName(options.audioControlMode)) ||
         !nearcast::presentation::ParseAudioMixMode(nearcast::presentation::AudioMixModeName(options.audioMixMode))) {
@@ -1104,6 +1140,12 @@ bool HidConcurrentPresentationRuntime::OpenStream(
     if (oldHandle && oldDescriptor &&
         sameStreamKey(oldDescriptor->key, descriptor.key)) {
         return true;
+    }
+    // Keep the shared compositor at least as large as the negotiated source.
+    // This runs before opening the replacement branch so an existing set of
+    // sessions is reattached under the new canvas in one graph mutation.
+    if (!runtime_->AdaptVideoCanvasLocked(descriptor)) {
+        return false;
     }
     if (oldHandle && !runtime_->Detach(*state, descriptor.kind)) {
         return false;
@@ -1472,6 +1514,40 @@ bool HidConcurrentPresentationRuntime::SetAudioMixMode(nearcast::presentation::A
         !runtime_->audioPolicy.SetMixMode(mode)) return false;
     runtime_->options.audioMixMode = mode;
     runtime_->ApplyAudioPolicyLocked(runtime_->coordinator.PresentedSessions());
+    return true;
+}
+
+bool HidConcurrentPresentationRuntime::SetCanvasMode(PresentationCanvasMode mode)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if (!runtime_->started || runtime_->clockRecoveryFrozen) return false;
+    runtime_->options.canvasMode = mode;
+    const auto width = mode == PresentationCanvasMode::Fixed ? runtime_->options.canvasBaseWidth : runtime_->options.presentationSurfaceWidth;
+    const auto height = mode == PresentationCanvasMode::Fixed ? runtime_->options.canvasBaseHeight : runtime_->options.presentationSurfaceHeight;
+    if (width == 0 || height == 0 || width > runtime_->options.canvasMaxWidth || height > runtime_->options.canvasMaxHeight) return false;
+    runtime_->options.presentationSurfaceWidth = width;
+    runtime_->options.presentationSurfaceHeight = height;
+    runtime_->RequestPresentationPoll();
+    return true;
+}
+
+bool HidConcurrentPresentationRuntime::SetCanvasDimension(const std::string& field, std::uint32_t value)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if (!runtime_->started || runtime_->clockRecoveryFrozen || value == 0 || value > 16384) return false;
+    auto options = runtime_->options;
+    if (field == "baseWidth") options.canvasBaseWidth = value;
+    else if (field == "baseHeight") options.canvasBaseHeight = value;
+    else if (field == "maxWidth") options.canvasMaxWidth = value;
+    else if (field == "maxHeight") options.canvasMaxHeight = value;
+    else return false;
+    if (options.canvasMaxWidth < options.canvasBaseWidth || options.canvasMaxHeight < options.canvasBaseHeight) return false;
+    runtime_->options = options;
+    if (options.canvasMode == PresentationCanvasMode::Fixed) {
+        runtime_->options.presentationSurfaceWidth = options.canvasBaseWidth;
+        runtime_->options.presentationSurfaceHeight = options.canvasBaseHeight;
+    }
+    runtime_->RequestPresentationPoll();
     return true;
 }
 

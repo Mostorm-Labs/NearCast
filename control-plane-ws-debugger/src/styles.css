@@ -33,6 +33,18 @@
 .source-card>span,.source-note,.console-empty,.settings-help,.setting-values,.storage-status { color:#64758a; font-size:12px; line-height:1.6; }
 .source-card>div { display:flex; gap:6px; flex-wrap:wrap; }
 .source-card button,.console-operation button,.setting-edit button { min-height:30px; height:auto; font-size:11px; padding:6px 10px; }
+.touchback-workspace { margin:14px 0 18px; padding:14px; border:1px solid #d9e5ef; border-radius:10px; background:#fbfdff; }
+.touchback-workspace h3 { margin:0 0 6px; }
+.touchback-state { margin:0 0 10px; color:#64758a; font-size:12px; line-height:1.5; }
+.touchback-controls { display:grid; gap:10px; }
+.touchback-target { display:grid; gap:10px; padding:12px; border:1px solid #dfe7ef; border-radius:8px; background:#fff; }
+.touchback-target-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.touchback-target-heading strong { min-width:0; overflow-wrap:anywhere; font-size:12px; }
+.touchback-target-heading span { color:#64758a; font-size:11px; text-transform:capitalize; }
+.touchback-target-actions { display:grid; grid-template-columns:auto minmax(130px,1fr) minmax(130px,1fr); align-items:end; gap:10px; }
+.touchback-field { display:grid; gap:4px; color:#5f7387; font-size:11px; }
+.touchback-field select { min-width:0; min-height:32px; border:1px solid #cbd8e4; border-radius:6px; padding:6px 8px; font:inherit; font-size:12px; background:#fff; }
+.touchback-field select:disabled { color:#7c8b99; background:#f3f6f8; }
 .danger-action { color:#a93636!important; }
 .settings-heading h3 { margin:0; }.settings-heading label { display:flex; align-items:center; gap:6px; font-size:12px; }
 .settings-heading input { width:15px; height:15px; }.settings-help { margin:8px 0; }
@@ -118,11 +130,6 @@ select {
 .unified-state { flex: 0 0 auto; padding: 10px 14px; border-bottom: 1px solid #dce4ec; font-size: 12px; }
 .unified-state summary { cursor: pointer; }
 .unified-state pre { max-height: 230px; overflow: auto; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
-
-.presentation-canvas-settings { display:grid; gap:8px; margin-top:10px; padding:12px 14px; border:1px solid #dce4ec; border-radius:8px; background:#fbfcfd; }
-.presentation-canvas-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-.presentation-canvas-status { overflow:hidden; color:#627185; font:11px "Cascadia Mono","Consolas",monospace; text-overflow:ellipsis; white-space:nowrap; }
-.presentation-canvas-actions { display:grid; grid-template-columns:34px 1fr; gap:8px; }
 
 button {
   border: 0;
@@ -923,4 +930,4 @@ pre {
 .source-card code { font-size:10px; display:block; overflow-wrap:anywhere; margin-top:6px; }.source-card details { margin:6px 0; }
 .startup-command { background:#14283a; color:#e2eef9; border-radius:8px; font:12px/1.7 Consolas,monospace; padding:14px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .legacy-result { flex-basis:100%; color:#355d7c; }
-@media(max-width:720px) { .receiver-overview { grid-template-columns:repeat(2,minmax(0,1fr)); }.setting-edit fieldset { flex-wrap:wrap; }.setting-tabs { flex-wrap:wrap; } }
+@media(max-width:720px) { .receiver-overview { grid-template-columns:repeat(2,minmax(0,1fr)); }.setting-edit fieldset { flex-wrap:wrap; }.setting-tabs { flex-wrap:wrap; }.touchback-target-actions { grid-template-columns:1fr; }.touchback-target-actions button { width:100%; } }

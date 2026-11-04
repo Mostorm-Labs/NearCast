@@ -115,7 +115,7 @@ void pageBehavior(){
     using Create=HRESULT(STDAPICALLTYPE*)(PCWSTR,PCWSTR,ICoreWebView2EnvironmentOptions*,ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
     auto create=reinterpret_cast<Create>(GetProcAddress(loader,"CreateCoreWebView2EnvironmentWithOptions"));
     bool initialized=false,ready=false;HRESULT status=E_FAIL;
-    std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds;
+    std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds,touchbackCommands;
     std::vector<PresentationWindowAction> windowCommands;
     check(SUCCEEDED(create(nullptr,profile.c_str(),nullptr,Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [&](HRESULT hr,ICoreWebView2Environment* e)->HRESULT{
@@ -136,6 +136,7 @@ void pageBehavior(){
                                 else if(auto command=ParsePresentationControl(bytes))commands.push_back(*command);
                                 else if(auto action=ParsePresentationWindowAction(bytes))windowCommands.push_back(*action);
                                 else if(j.is_object()&&j.value("type","")=="hold")holds.push_back(j);
+                                else if(j.is_object()&&j.value("type","")=="touchback-mode")touchbackCommands.push_back(j);
                                 return S_OK;
                             }).Get(),&token);
                         view->NavigateToString(PresentationControlsPage());
@@ -158,6 +159,7 @@ void pageBehavior(){
     nlohmann::json frame={{"type","frame"},{"rows",nlohmann::json::array({row})}};
     frame["window"]={{"visible",true},{"maximized",false},{"fullscreen",false},
         {"bounds",{{"x",0},{"y",0},{"width",1280},{"height",56}}}};
+    frame["touchback"]={{"available",true},{"enabled",false}};
     // Dummy secrets only. Codes share the reveal/fade lifecycle of the top bar.
     frame["pairing"]={
         {"bounds",{{"x",116},{"y",6},{"width",1048},{"height",44}}},
@@ -178,6 +180,10 @@ void pageBehavior(){
     check(script(L"document.querySelector('#waiting-share .waiting-label').textContent")=="Waiting for sharing · 2 devices","multiple pending peers share one bounded guide");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==true;},"media/leave update clears waiting artwork");
+    check(script(L"document.querySelector('#touchback-toggle')===null")==true,"receiver has no local touchback switch");
+    script(L"document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+    check(touchbackCommands.empty(),"receiver page cannot change touchback authority");
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#window-toolbar').classList.contains('visible')")==true;},"real transparent title controls are revealed by host state");
     check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(18, 21, 27, 0.78)","codes and window controls share one subtly translucent dark strip");
     check(script(L"document.querySelector('#window-close')===null")==true,"window close is absent; route stop remains independent");
@@ -1068,8 +1074,54 @@ static void webcastCodeDisplayHost(){
     wait([&]{return !IsWindowVisible(popup);},"retiring code immediately clears the prompt");
     host.BeginShutdown();check(!host.ShowWebCastCode(),"shutdown prevents a late display request");host.Stop();
 }
+void touchbackModeHost(){
+    const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    PresentationControlsHost host;check(host.Start(false),"touchback native fixture starts");
+    const auto parent=GetParent(reinterpret_cast<HWND>(host.VideoWindowHandle()));
+    const auto source=FindWindowExW(parent,nullptr,L"NearCastPresentationGestureSurface",nullptr);
+    const auto overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    // Production child class is shared with the caption; locate by position if needed.
+    check(parent&&overlay&&source,"owned native fixture surfaces exist");
+    SetWindowPos(parent,nullptr,100,100,1000,700,SWP_NOZORDER|SWP_NOACTIVATE);
+    nearcast::presentation::PresentationControlTarget target{{"touch-fixture",1},0,1,1};
+    ControlsFrame frame;frame.regions={{target,{0,0,0,1280,720},false,false}};frame.regions[0].protocol="webcast";
+    host.Update(frame);check(host.RaiseWindow(),"owned touchback fixture raised");activateOwnedFixture(parent);
+    struct RestoreInput {POINT cursor{};RestoreInput(){GetCursorPos(&cursor);}~RestoreInput(){INPUT up{};up.type=INPUT_MOUSE;up.mi.dwFlags=MOUSEEVENTF_LEFTUP;SendInput(1,&up,sizeof(up));SetCursorPos(cursor.x,cursor.y);}} restore;
+    check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"native touch fixture available");
+    POINT picture{400,300};ClientToScreen(parent,&picture);
+    const auto inject=[&](DWORD flags){
+        POINTER_TOUCH_INFO contact{};contact.pointerInfo.pointerType=PT_TOUCH;contact.pointerInfo.pointerId=1;
+        contact.pointerInfo.ptPixelLocation=picture;contact.pointerInfo.pointerFlags=flags;
+        check(GetAncestor(WindowFromPoint(picture),GA_ROOT)==parent,"injection point belongs only to fixture");
+        check(InjectTouchInput(1,&contact)!=FALSE,"owned touch injection succeeds");
+    };
+    inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(20);inject(POINTER_FLAG_UP);Sleep(30);
+    check(host.TakeTouchEvents().empty(),"native touch is not forwarded before opt-in");
+    check(host.SetTouchbackEnabled(target,true),"control plane arms the exact target");
+    INPUT clicks[2]{};clicks[0].type=clicks[1].type=INPUT_MOUSE;clicks[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;clicks[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+    POINT body{400,300};ClientToScreen(parent,&body);
+    wait([&]{return WindowFromPoint(body)==source;},"enabled mode owns the native picture above video");
+    const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle());
+    SetWindowPos(video,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    SendMessageW(parent,WM_TIMER,1,0);
+    wait([&]{return WindowFromPoint(body)==source;},"video reset cannot steal touchback picture input");
+    // A mouse click is local navigation, not synthetic remote touch.
+    SetCursorPos(body.x,body.y);SendInput(2,clicks,sizeof(INPUT));Sleep(20);check(host.TakeTouchEvents().empty(),"mouse navigation never fabricates remote touch");
+    inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+    std::vector<PresentationTouchEvent> events;
+    wait([&]{auto more=host.TakeTouchEvents();events.insert(events.end(),more.begin(),more.end());return !events.empty();},"native touch reaches receiver output after explicit opt-in");
+    check(events[0].phase==PresentationTouchPhase::Down&&events[0].target==target,"native Down has exact WebCast target");
+    check(host.SetTouchbackEnabled(target,false),"control plane disables the exact target");
+    wait([&]{auto more=host.TakeTouchEvents();events.insert(events.end(),more.begin(),more.end());return events.size()>=2;},"control plane disable releases active contact");
+    check(events.back().phase==PresentationTouchPhase::Cancel&&events.back().target==target,"native mode exit cancels old target");
+    inject(POINTER_FLAG_UP);Sleep(20);check(host.TakeTouchEvents().empty(),"late physical Up after exit is discarded");
+    check(host.TakeCommands().empty(),"touchback picture gestures never issue layout/audio/stop commands");
+    host.Stop();SetThreadDpiAwarenessContext(previousDpi);
+    std::cout<<"Native receiver touchback opt-in and cancellation passed\n";
+}
 int main(int argc,char** argv){try{
     const std::string mode=argc>1?argv[1]:"";
+    if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--auth-only"){authPromptHost();return 0;}
     if(mode=="--frame-only"){backgroundHost();return 0;}

@@ -28,6 +28,10 @@ public:
     // screen-top prompt; does not show or restore the media window.
     bool ShowWebCastCode();
     bool ShowWebCastTrustFingerprint(const std::string& fingerprint);
+    // Touchback is armed only by the product control plane. The presentation
+    // WebView deliberately has no local enable/disable affordance.
+    bool SetTouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target, bool enabled);
+    bool TouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target) const;
     // One-way, synchronous interaction seal before blocking owner teardown.
     // Hides controls/output and discards queued actions, but keeps the borrowed
     // video HWND alive. Stop() may destroy it only after the media runtime stops.

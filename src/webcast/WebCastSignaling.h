@@ -13,7 +13,7 @@ struct PeerKey {
     std::uint64_t generation = 0;
     bool operator==(const PeerKey& other) const { return id == other.id && generation == other.generation; }
 };
-enum class EffectKind { SocketSend, DataSend, BinaryDataSend, PeerOpened, PeerClosed, RemoteSignal, CodeChanged, Restored, Fault };
+enum class EffectKind { SocketSend, DataSend, BinaryDataSend, PeerOpened, PeerClosed, RemoteSignal, ControlMessage, CodeChanged, Restored, Fault };
 struct Effect {
     EffectKind kind;
     PeerKey peer;
@@ -39,6 +39,8 @@ public:
     Effects SocketClosed(std::uint64_t epoch, bool resumable);
     Effects Receive(std::uint64_t epoch, const std::string& text);
     Effects ReceiveData(const PeerKey&, const std::string& text);
+    Effects SendControlRequest(const PeerKey&, const std::string& id, const std::string& method, const Json& params);
+    Effects SendControlResponse(const PeerKey&, const std::string& id, const std::string& method, const Json& result, const Json& error = {});
     void ChannelState(const PeerKey&, bool open);
     Effects SendSignal(const PeerKey&, const std::string& type, const Json& payload);
     Effects DataSendFailed(const Effect&);

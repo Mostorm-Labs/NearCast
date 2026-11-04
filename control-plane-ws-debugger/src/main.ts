@@ -209,16 +209,6 @@ export const requestTemplates: RequestTemplate[] = [
     params: { controlVersion: 1, persist: false, patch: { profileHint: "unified" } }
   },
   {
-    method: "cast.getPresentationSettings", title: "Presentation canvas", group: "Presentation",
-    description: "Read the presentation canvas settings and applied revision.", icon: "appWindow", params: {}
-  },
-  {
-    method: "cast.setPresentationSettings", title: "Set presentation canvas", group: "Presentation",
-    description: "Apply canvas sizing policy and geometry limits with revision fencing.", icon: "appWindow",
-    params: { expectedSettingsRevision: "", canvasMode: "adaptive", baseWidth: 1280, baseHeight: 720, maxWidth: 1920, maxHeight: 1080, commandId: "debugger-presentation-settings" },
-    caution: "Rebuilding the canvas can temporarily fence touchback input."
-  },
-  {
     method: "cast.getStatus",
     title: "Status snapshot",
     group: "Snapshot",
@@ -468,14 +458,6 @@ const queryOperationButton = requireElement<HTMLButtonElement>("queryOperationBu
 const unifiedStatus = requireElement<HTMLElement>("unifiedStatus");
 const unifiedStateView = requireElement<HTMLElement>("unifiedStateView");
 const operatorConsole = new ControlConsole(requireElement<HTMLElement>("operatorConsole"));
-const presentationModeInput = requireElement<HTMLSelectElement>("presentationModeInput");
-const presentationBaseWidthInput = requireElement<HTMLInputElement>("presentationBaseWidthInput");
-const presentationBaseHeightInput = requireElement<HTMLInputElement>("presentationBaseHeightInput");
-const presentationMaxWidthInput = requireElement<HTMLInputElement>("presentationMaxWidthInput");
-const presentationMaxHeightInput = requireElement<HTMLInputElement>("presentationMaxHeightInput");
-const presentationSettingsStatus = requireElement<HTMLDivElement>("presentationSettingsStatus");
-const presentationRefreshButton = requireElement<HTMLButtonElement>("presentationRefreshButton");
-const presentationApplyButton = requireElement<HTMLButtonElement>("presentationApplyButton");
 try {
   const saved = rememberedEndpoint(localStorage.getItem("nearcast.receiverEndpoint") ?? "");
   if (saved) { endpointInput.value = saved; requireElement<HTMLDataListElement>("recentEndpoints").append(new Option(saved, saved)); }
@@ -497,7 +479,6 @@ let lastManualRequestId: number | undefined;
 let activeTemplateMethod: string | undefined;
 let syncAttempts = 0;
 let unifiedMessage = "Connect to read Unified capabilities.";
-let presentationSettings: JsonObject | null = null;
 let counts = {
   requests: 0,
   events: 0,
@@ -599,8 +580,6 @@ function wireEvents(): void {
       methodInput.value = "cast.setPresentationSettings"; paramsInput.value = prettyJson(params); refreshRequestPreview();
     } catch (error) { editorFeedback(error instanceof Error ? error.message : "Cannot prepare setting", true); addErrorLog("Cannot prepare setting", error); }
   });
-  presentationRefreshButton.addEventListener("click", () => sendRequest("cast.getPresentationSettings", {}));
-  presentationApplyButton.addEventListener("click", applyPresentationSettings);
 
   document.querySelectorAll<HTMLButtonElement>("[data-filter]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -620,21 +599,6 @@ function wireEvents(): void {
   rawInput.addEventListener("input", refreshRequestPreview);
   eventMasksInput.addEventListener("input", refreshIdentifyPreview);
   seedInput.addEventListener("input", refreshIdentifyPreview);
-}
-
-function applyPresentationSettings(): void {
-  const values = [presentationBaseWidthInput, presentationBaseHeightInput, presentationMaxWidthInput, presentationMaxHeightInput]
-    .map(input => Number.parseInt(input.value, 10));
-  if (values.some(value => !Number.isInteger(value) || value < 1)) {
-    addErrorLog("Invalid presentation settings", new Error("Canvas dimensions must be positive integers"));
-    return;
-  }
-  const [baseWidth, baseHeight, maxWidth, maxHeight] = values;
-  sendRequest("cast.setPresentationSettings", {
-    ...(presentationSettings?.settingsRevision ? { expectedSettingsRevision: presentationSettings.settingsRevision } : {}),
-    canvasMode: presentationModeInput.value, baseWidth, baseHeight, maxWidth, maxHeight,
-    commandId: `debugger-presentation-${Date.now()}`
-  });
 }
 
 function connect(): void {
@@ -802,11 +766,9 @@ function handleIncoming(data: unknown): void {
         try { if (webcastBackend.observeEvent(eventName, eventData)) requestBackendSnapshot(); }
         catch (error) { addErrorLog("Invalid WebCast backend event", error); requestCapabilities(); }
       }
+      if(eventName === "cast.touchbackChanged"){unified.stale=true;requestUnifiedSnapshot();}
       if (eventData && unified.observeEvent(eventName, eventData)) {
         if (unified.capabilities) requestUnifiedSnapshot(); else requestCapabilities();
-      }
-      if (eventData && eventName === "cast.presentationSettingsChanged") {
-        updatePresentationSettings(objectField(eventData, "settings"));
       }
       renderUnified();
     } catch (error) { unified.stale = true; addErrorLog("Invalid Unified event", error); renderUnified(); }
@@ -991,9 +953,6 @@ function handleControlResponse(data: JsonObject | undefined): void {
   pendingRequests.delete(data.id); clearTimeout(request.timeout);
   if (snapshotRequestId === data.id) snapshotRequestId = undefined;
   const result = objectField(data, "result"), responseStatus = objectField(data, "status");
-  if ((request.method === "cast.getPresentationSettings" || request.method === "cast.setPresentationSettings") && result) {
-    updatePresentationSettings(objectField(result, "settings") ?? result);
-  }
   castCodes.accept(data.id,responseStatus?.ok===true,result);
   if (data.id === lastManualRequestId) editorFeedback(`${request.method} · response ${data.id}: ${responseStatus?.ok === true ? "OK" : `error ${String(responseStatus?.code ?? "unknown")}`}. ${manualCodeProtocol?"Current code is displayed below. Traffic shows a redacted diagnostic copy.":result?.state === "queued" ? "Accepted; query the original operation for completion." : "Inspect the response in Traffic."}`, responseStatus?.ok !== true);
   operatorConsole.acceptLegacyResponse(data.id,responseStatus?.ok===true,result,Number(responseStatus?.code));
@@ -1026,7 +985,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
       unified.acceptOperation(result);
       // P1 progress is queried, not inferred from P0 operation events.
       unified.stale = true; requestUnifiedSnapshot();
-    } else if (["cast.setMuted","cast.setAudio","cast.setAirPlayName","cast.stopSession","cast.setWindowState"].includes(request.method)) {
+    } else if (["cast.setMuted","cast.setAudio","cast.setAirPlayName","cast.stopSession","cast.setWindowState","cast.setTouchbackEnabled","cast.setTouchbackMode","cast.setTouchbackResolutionPreference"].includes(request.method)) {
       unified.stale=true;requestUnifiedSnapshot();
     }
   } catch (error) {
@@ -1352,29 +1311,8 @@ function updateControls(): void {
   seedInput.disabled = open || connecting;
   sendRawButton.disabled = !open;
   sendEditedButton.disabled = !identified;
-  presentationRefreshButton.disabled = !identified;
-  presentationApplyButton.disabled = !identified;
   refreshRequestPreview();
   renderUnified();
-}
-
-function updatePresentationSettings(settings: JsonObject | undefined): void {
-  if (!settings) return;
-  presentationSettings = settings;
-  const mode = stringField(settings, "canvasMode");
-  if (mode === "adaptive" || mode === "fixed") presentationModeInput.value = mode;
-  setNumberInput(presentationBaseWidthInput, settings.baseWidth);
-  setNumberInput(presentationBaseHeightInput, settings.baseHeight);
-  setNumberInput(presentationMaxWidthInput, settings.maxWidth);
-  setNumberInput(presentationMaxHeightInput, settings.maxHeight);
-  const revision = stringField(settings, "settingsRevision") ?? "-";
-  const canvasRevision = stringField(settings, "canvasRevision") ?? "-";
-  const transition = stringField(settings, "transition") ?? "unknown";
-  presentationSettingsStatus.textContent = `revision ${revision} · canvas ${canvasRevision} · ${transition}`;
-}
-
-function setNumberInput(input: HTMLInputElement, value: JsonValue | undefined): void {
-  if (typeof value === "number" && Number.isFinite(value)) input.value = String(value);
 }
 
 function isIdentified(): boolean {

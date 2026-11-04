@@ -80,15 +80,17 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
     UnifiedControlOptions options;
     options.defaults={{"layoutMode","presentation"},{"contentAdaptation","auto-fit"},{"audioControlMode","manual"},{"audioMixMode","exclusive"},
         {"capacity",1},{"enabledProtocols",Json::array({"airplay","hid"})},{"profileHint","unified"}};
+    options.defaults["canvasMode"]="adaptive";options.defaults["baseWidth"]=1280;options.defaults["baseHeight"]=720;options.defaults["maxWidth"]=16384;options.defaults["maxHeight"]=16384;
     options.startup=options.defaults;
     const Json meetingDefaults={{"presentationAutoEnter",true},{"presentationMode","automatic"},{"presentationSidebar","right"},{"presentationAudioFollow",true},{"presentationFocusOnDoubleClick",true},{"presentationGridOnDoubleClick",false}};
     for(const auto& pair:meetingDefaults.items())options.defaults[pair.key()]=pair.value();
     options.startup=options.defaults;
     options.startup["profileHint"]="unified"; // This service runs in an explicitly selected Unified composition.
-    options.settingsCapability={{"fields",Json::array({"layoutMode","contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint"})},
+    options.settingsCapability={{"fields",Json::array({"layoutMode","contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","canvasMode","baseWidth","baseHeight","maxWidth","maxHeight"})},
         {"liveFields",Json::array({"layoutMode","contentAdaptation","audioControlMode","audioMixMode"})},
         {"restartOnlyFields",Json::array({"capacity","enabledProtocols","profileHint"})},{"supportsPersistence",true},
         {"capacityChoices",Json::array({1,2,4,9,16})},{"layoutModes",Json::array({"grid","presentation"})},{"contentAdaptations",Json::array({"fixed","auto-fit"})},
+        {"canvasModes",Json::array({"adaptive","fixed"})},{"canvasMaxWidth",16384},{"canvasMaxHeight",16384},
         {"profileHints",Json::array({"legacy","unified"})},{"minEnabledProtocols",0}};
     options.presentationCapability={{"protocols",Json::array({"hid","airplay","webcast"})},
         {"supportsAtomicSnapshot",true},{"supportsStrictTargets",true},{"maxPresentationCapacity",16},
@@ -98,6 +100,7 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
     for(const auto* field:{"presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"}){
         options.settingsCapability["fields"].push_back(field);options.settingsCapability["liveFields"].push_back(field);
     }
+    for(const auto* field:{"canvasMode","baseWidth","baseHeight","maxWidth","maxHeight"})options.settingsCapability["liveFields"].push_back(field);
     return options;
 }
 
@@ -255,6 +258,8 @@ struct UnifiedControlService::Impl {
         if(!applied.contains("layoutMode") || configured.at("layoutMode")==applied.at("layoutMode"))configured["layoutMode"]=layout;
         applied["layoutMode"]=layout;
         applied["contentAdaptation"]=projection.at("presentation").at("contentAdaptation");
+        for(const auto* field:{"canvasMode","baseWidth","baseHeight","maxWidth","maxHeight"})
+            if(projection.at("presentation").contains(field))applied[field]=projection.at("presentation").at(field);
         applied["audioControlMode"]=projection.at("audioPolicy").at("controlMode");
         applied["audioMixMode"]=projection.at("audioPolicy").at("mixMode");
         if(projection.at("presentation").contains("meeting")){
@@ -303,6 +308,11 @@ struct UnifiedControlService::Impl {
             result["airplayControl"]=options.airplayCapability;result["events"].push_back("cast.airplayChanged");result["statusSections"].push_back("airplay");
         }
         for(const auto& method:options.legacyMethods)result["methods"].push_back(method);
+        if(options.touchbackCapability.is_object()){
+            result["touchback"]=options.touchbackCapability;
+            for(const auto* method:{"cast.getTouchbackState","cast.setTouchbackEnabled","cast.setTouchbackMode","cast.setTouchbackResolutionPreference"})result["methods"].push_back(method);
+            result["events"].push_back("cast.touchbackChanged");result["statusSections"].push_back("touchback");
+        }
         return result;
     }
     Result Snapshot(const Json& params)const {
@@ -326,7 +336,7 @@ struct UnifiedControlService::Impl {
                 const auto name=section.get<std::string>();
                 if(name=="webcastBackend" && !HasWebCastBackend())return Error(Status::not_supported(),"STATUS_SECTION_UNSUPPORTED");
                 if(name=="airplay" && !options.airplayCapability.is_object())return Error(Status::not_supported(),"STATUS_SECTION_UNSUPPORTED");
-                if(name!="webcastBackend" && name!="unifiedControl" && name!="presentationSettings" && name!="controlSync" &&
+                if(name!="touchback" && name!="webcastBackend" && name!="unifiedControl" && name!="presentationSettings" && name!="controlSync" &&
                     name!="receiver" && name!="sampledAt" && !kFeatureEvents.count(name))
                     return Error(Status::not_supported(),"STATUS_SECTION_UNSUPPORTED");
             }
@@ -334,6 +344,7 @@ struct UnifiedControlService::Impl {
             for(const auto& section:kFeatureEvents)if((p0 || Has(include,section.first))&&projection.contains(section.first))result[section.first]=projection.at(section.first);
             if(p1)result["presentationSettings"]=Settings();
             if(backend)result["webcastBackend"]=BackendSnapshot(projection.at("webcastBackend"));
+            if((p0||Has(include,"touchback"))&&projection.contains("touchback"))result["touchback"]=projection.at("touchback");
         }
         if(result.dump().size()>options.limits.maxSnapshotBytes)return Error(Status::unavailable(),"SNAPSHOT_LIMIT");
         return {Status::success(),std::move(result)};
@@ -342,7 +353,7 @@ struct UnifiedControlService::Impl {
         const auto& patch=command.at("patch");
         if(!patch.is_object() || patch.size()!=1)return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         const auto field=patch.begin().key();const auto& value=patch.begin().value();
-        static const std::set<std::string> keys={"layoutMode","contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"};
+        static const std::set<std::string> keys={"layoutMode","contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick","canvasMode","baseWidth","baseHeight","maxWidth","maxHeight"};
         if(!keys.count(field))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         if(!Has(options.settingsCapability.at("fields"),field))return Error(Status::not_supported(),"SETTINGS_FIELD_UNSUPPORTED");
         if(std::find(options.lockedFields.begin(),options.lockedFields.end(),field)!=options.lockedFields.end())return Error(Status::invalid_state(),"SETTINGS_LOCKED");
@@ -355,6 +366,8 @@ struct UnifiedControlService::Impl {
         const auto range=Status::from_protocol_code(0x000B);
         if(field.rfind("presentation",0)==0){if(!IsPresentationSettingValue(field,value))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");}
         else if(field=="capacity") {if(!Has(options.settingsCapability.at("capacityChoices"),value))return Error(range,"SETTINGS_OUT_OF_RANGE");}
+        else if(field=="canvasMode") {if(!Has(options.settingsCapability.at("canvasModes"),value))return Error(Status::not_supported(),"SETTINGS_MODE_UNSUPPORTED");}
+        else if(field=="baseWidth"||field=="baseHeight"||field=="maxWidth"||field=="maxHeight") {if(!IsPresentationSettingValue(field,value))return Error(range,"SETTINGS_OUT_OF_RANGE");}
         else if(field=="enabledProtocols") {
             std::set<std::string> seen;
             for(const auto& item:value)if(!item.is_string() || !seen.insert(item.get<std::string>()).second)
@@ -371,12 +384,16 @@ struct UnifiedControlService::Impl {
         return std::nullopt;
     }
     Result Call(const std::string& method,const Json& params) {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::unique_lock<std::mutex> lock(mutex);
         if(sealed)return Error(Status::unavailable(),"CONTROL_STOPPED");
         if(!params.is_object())return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
         try {
             if(params.dump().size()>options.limits.maxRequestBytes)return Error(Status::busy(),"REQUEST_LIMIT");
             if(method=="cast.getControlCapabilities")return {Status::success(),Capabilities()};
+            if(method=="cast.getTouchbackState"||method=="cast.setTouchbackEnabled"||method=="cast.setTouchbackMode"||method=="cast.setTouchbackResolutionPreference"){
+                auto handler=owner.touchback;lock.unlock();
+                return handler?handler(method,params):Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");
+            }
             if(method=="cast.getStatus") {
                 if(!axent::control::validate_payload(method,axent::control::PayloadRole::Request,params))return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
                 return Snapshot(params);

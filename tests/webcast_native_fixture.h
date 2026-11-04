@@ -20,7 +20,7 @@ static void fixtureRequire(bool ok,const char* why){if(!ok)throw std::runtime_er
 // public service. It mirrors the browser's data-first, media-later lifecycle.
 struct Sender {
     GstElement* pipeline=nullptr;GstElement* rtc=nullptr;GstWebRTCDataChannel* channel=nullptr;
-    std::mutex mutex;std::deque<Json> candidates;std::deque<std::string> data;
+    std::mutex mutex;std::deque<Json> candidates;std::deque<std::string> data;std::deque<std::vector<std::uint8_t>> binary;
     bool channelOpen=false;
     Sender(){
         pipeline=gst_pipeline_new(nullptr);rtc=gst_element_factory_make("webrtcbin",nullptr);
@@ -34,6 +34,11 @@ struct Sender {
         g_signal_emit_by_name(rtc,"create-data-channel","control",nullptr,&channel);fixtureRequire(channel!=nullptr,"sender control channel");
         g_signal_connect(channel,"on-open",G_CALLBACK(+[](GstWebRTCDataChannel*,gpointer opaque){auto& self=*static_cast<Sender*>(opaque);std::lock_guard<std::mutex> lock(self.mutex);self.channelOpen=true;}),this);
         g_signal_connect(channel,"on-message-string",G_CALLBACK(+[](GstWebRTCDataChannel*,gchar* text,gpointer opaque){auto& self=*static_cast<Sender*>(opaque);std::lock_guard<std::mutex> lock(self.mutex);self.data.emplace_back(text?text:"");}),this);
+        g_signal_connect(channel,"on-message-data",G_CALLBACK(+[](GstWebRTCDataChannel*,GBytes* bytes,gpointer opaque){
+            auto& self=*static_cast<Sender*>(opaque);gsize size=0;
+            const auto* data=static_cast<const std::uint8_t*>(g_bytes_get_data(bytes,&size));
+            std::lock_guard<std::mutex> lock(self.mutex);self.binary.emplace_back(data,data+size);
+        }),this);
     }
     ~Sender(){if(pipeline){gst_element_set_state(pipeline,GST_STATE_NULL);gst_object_unref(pipeline);}if(channel)g_object_unref(channel);}
     static GstWebRTCSessionDescription* Description(const std::string& text,GstWebRTCSDPType type){GstSDPMessage* sdp=nullptr;fixtureRequire(gst_sdp_message_new(&sdp)==GST_SDP_OK,"SDP alloc");fixtureRequire(gst_sdp_message_parse_buffer(reinterpret_cast<const guint8*>(text.data()),static_cast<guint>(text.size()),sdp)==GST_SDP_OK,"test SDP parse");return gst_webrtc_session_description_new(type,sdp);}
@@ -50,6 +55,7 @@ struct Sender {
     }
     bool Open(){std::lock_guard<std::mutex> lock(mutex);return channelOpen;}
     void Send(const Json& json){auto text=json.dump();GError* error=nullptr;bool okay=gst_webrtc_data_channel_send_string_full(channel,text.c_str(),&error);if(error)g_error_free(error);fixtureRequire(okay,"native sender DataChannel send");}
+    void SendBinary(const std::vector<std::uint8_t>& data){auto* bytes=g_bytes_new(data.data(),data.size());gst_webrtc_data_channel_send_data(channel,bytes);g_bytes_unref(bytes);}
     void AddMedia(){
         for(const char* launch:{"videotestsrc is-live=true pattern=ball ! video/x-raw,width=160,height=90,framerate=15/1 ! x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 ! h264parse ! rtph264pay pt=96 config-interval=-1 ! capsfilter caps=\"application/x-rtp,media=video,encoding-name=H264,clock-rate=90000,payload=96\"",
             "audiotestsrc is-live=true wave=sine freq=440 ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! opusenc ! rtpopuspay pt=97 ! capsfilter caps=\"application/x-rtp,media=audio,encoding-name=OPUS,clock-rate=48000,payload=97,encoding-params=(string)2\""}){

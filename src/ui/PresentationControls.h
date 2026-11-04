@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <map>
 
 namespace nearcast::ui {
 struct ControlRect { double x=0,y=0,width=0,height=0; };
@@ -53,6 +54,29 @@ struct PresentationTouchEvent {
     std::uint16_t contactId = 0;
     double x = 0.0; // normalized content coordinates in [0, 1]
     double y = 0.0;
+};
+// Receiver-local opt-in and contact ownership. No transport or sender authority
+// is inferred here. Coordinates are physical client pixels, below local chrome.
+class PresentationTouchbackInput {
+public:
+    void Update(const ControlsFrame&,double width,double height,double headerHeight=PairingStripHeightDip);
+    bool Available() const { return available_; }
+    bool Enabled() const { return enabled_; }
+    bool SetEnabled(bool);
+    bool SetTargetEnabled(const nearcast::presentation::PresentationControlTarget&, bool);
+    bool TargetEnabled(const nearcast::presentation::PresentationControlTarget&) const;
+    void Pointer(PresentationTouchPhase,std::uint32_t contactId,double x,double y);
+    void CancelAll();
+    std::vector<PresentationTouchEvent> TakeEvents();
+private:
+    struct Contact { PresentationTouchEvent event; ControlRect area; };
+    ControlsFrame frame_;
+    double width_=0,height_=0,headerHeight_=PairingStripHeightDip;
+    bool available_=false,enabled_=false,targetScoped_=false;
+    std::map<std::uint32_t,Contact> contacts_;
+    std::vector<nearcast::presentation::PresentationControlTarget> enabledTargets_;
+    std::vector<PresentationTouchEvent> events_;
+    ControlRect Area(const ControlsRegion&) const;
 };
 std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame&,const nearcast::presentation::SessionKey&);
 std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&,bool airplayDisplayActive);

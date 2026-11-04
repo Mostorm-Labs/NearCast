@@ -84,6 +84,11 @@ std::future<PipelineRebuildResult> VideoPresentationPipeline::Rebuild()
 {
     return impl_->pipeline.Rebuild();
 }
+std::future<PipelineRebuildResult> VideoPresentationPipeline::ReconfigureCanvas(
+    std::uint32_t width, std::uint32_t height)
+{
+    return impl_->pipeline.ReconfigureCanvas(width, height);
+}
 std::future<PipelineRebuildResult>
 VideoPresentationPipeline::RebindClock(PresentationClockDomainWinGst& clock)
 {

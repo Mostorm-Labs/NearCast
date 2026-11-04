@@ -144,3 +144,17 @@ eventMirror.observeEvent("cast.presentationSettingsChanged",{settingsContext:{co
 assert.equal(eventMirror.presentationEvents.at(-1).stream,"settings","settings cursor is independent");
 eventMirror.beginConnection();assert.equal(eventMirror.presentationEvents.length,0,"reconnect resets connection-scoped history");
 console.log("Presentation control event observations: bounded history, exact dual cursors, duplicate filtering and complete-snapshot barrier passed.");
+
+const touchState=new UnifiedDebugState(id);
+const touchCaps={...caps,methods:[...caps.methods,"cast.getTouchbackState","cast.setTouchbackEnabled"],touchback:{supportedModes:["touch"]}};
+const touchSnapshot=structuredClone(snapshot);touchSnapshot.sessions[0].protocol="webcast";
+touchState.acceptCapabilities(touchCaps);touchState.acceptSnapshot(touchSnapshot);
+const tk=touchState.targets()[0].key,enableTouch=touchState.prepare("cast.setTouchbackEnabled",{enabled:true},tk);
+assert.deepEqual(enableTouch.target,{sessionId:target.session.id,sessionGeneration:target.session.generation,slotId:"0",bindingGeneration:target.bindingGeneration,lifecycleGeneration:target.lifecycleGeneration});
+assert.equal(enableTouch.enabled,true);assert.match(enableTouch.commandId,/^[0-9a-f-]{36}$/);
+assert.deepEqual(touchState.prepare("cast.getTouchbackState",{},tk),{target:enableTouch.target});
+assert.notEqual(touchState.prepare("cast.setTouchbackEnabled",{enabled:false},tk).commandId,enableTouch.commandId);
+assert.throws(()=>touchState.prepare("cast.setTouchbackEnabled",{enabled:"yes"},tk),/boolean/);
+touchState.acceptSnapshot(snapshot);assert.throws(()=>touchState.prepare("cast.setTouchbackEnabled",{enabled:true},tk),/WebCast/);
+touchState.stale=true;assert.throws(()=>touchState.prepare("cast.setTouchbackEnabled",{enabled:true},tk),/Refresh/);
+console.log("Touchback debugger: exact AXTP target, fresh state, unique commands and AirPlay exclusion passed.");

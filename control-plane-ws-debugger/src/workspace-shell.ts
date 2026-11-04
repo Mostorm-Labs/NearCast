@@ -51,18 +51,6 @@ export function workspaceMarkup(options: {
               <label class="persist-field"><input id="persistSettingInput" type="checkbox" /> Persist this field</label><button class="secondary-action" id="prepareSettingButton" disabled>Prepare setting request</button>
               <small>Prepares identity, fences and revisions. Review before Send. Startup settings never restart the receiver.</small>
             </div></details>
-            <section class="presentation-canvas-settings" id="presentationSettingsPanel" aria-labelledby="presentationSettingsTitle">
-              <div class="section-label" id="presentationSettingsTitle">Presentation canvas</div>
-              <div class="presentation-canvas-grid">
-                <label class="field"><span>Mode</span><select id="presentationModeInput"><option value="adaptive">Adaptive</option><option value="fixed">Fixed</option></select></label>
-                <label class="field"><span>Base width</span><input id="presentationBaseWidthInput" type="number" min="1" step="1" value="1280" /></label>
-                <label class="field"><span>Base height</span><input id="presentationBaseHeightInput" type="number" min="1" step="1" value="720" /></label>
-                <label class="field"><span>Max width</span><input id="presentationMaxWidthInput" type="number" min="1" step="1" value="1920" /></label>
-                <label class="field"><span>Max height</span><input id="presentationMaxHeightInput" type="number" min="1" step="1" value="1080" /></label>
-              </div>
-              <div class="presentation-canvas-status" id="presentationSettingsStatus">Not loaded</div>
-              <div class="presentation-canvas-actions"><button class="icon-button" id="presentationRefreshButton" title="Read presentation settings">${icon('refresh')}</button><button class="secondary-action" id="presentationApplyButton" disabled>${icon('send')}<span>Apply canvas</span></button></div>
-            </section>
             <details class="request-preview"><summary>Outgoing frame preview</summary><pre id="requestPreview"></pre></details>
             <div class="send-bar"><span>Ctrl + Enter</span><button class="primary-action" id="sendEditedButton" disabled>${icon('send')}<span>Send request</span></button></div>
           </section>

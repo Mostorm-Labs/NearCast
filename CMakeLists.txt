@@ -667,6 +667,7 @@ set(NEARCAST_AIRPLAY_UXPLAY_EFFECTIVE
 add_library(nearcast_unified_control STATIC
     src/control/UnifiedControlMirror.cpp
     src/control/UnifiedControlService.cpp
+    src/control/TouchbackControl.cpp
     src/control/WebCastBackendState.cpp
     src/control/PresentationSettingsStore.cpp)
 target_include_directories(nearcast_unified_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -675,6 +676,9 @@ target_compile_definitions(nearcast_unified_control PRIVATE UNICODE _UNICODE WIN
 target_link_libraries(nearcast_unified_control PUBLIC axent::control_contract PRIVATE ole32 bcrypt)
 add_executable(UnifiedControlServiceTest tests/unified_control_service_test.cpp)
 target_link_libraries(UnifiedControlServiceTest PRIVATE nearcast_unified_control)
+add_executable(TouchbackControlTest tests/touchback_control_test.cpp)
+target_link_libraries(TouchbackControlTest PRIVATE nearcast_unified_control)
+add_test(NAME TouchbackControlTest COMMAND TouchbackControlTest)
 add_test(NAME UnifiedControlServiceTest COMMAND UnifiedControlServiceTest)
 set_tests_properties(UnifiedControlServiceTest PROPERTIES TIMEOUT 30)
 
@@ -1798,6 +1802,8 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         target_compile_definitions(WebCastNativeMediaTest PRIVATE NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
         add_test(NAME WebCastNativeMediaTest COMMAND WebCastNativeMediaTest)
         set_tests_properties(WebCastNativeMediaTest PROPERTIES TIMEOUT 75 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}")
+        add_test(NAME WebCastMissingRuntimeTest COMMAND WebCastNativeMediaTest --missing-runtime-only)
+        set_tests_properties(WebCastMissingRuntimeTest PROPERTIES TIMEOUT 30 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}")
         add_executable(WebCastLocalFallbackTest tests/webcast_local_fallback_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)
         target_link_libraries(WebCastLocalFallbackTest PRIVATE nearcast_webcast_native ixwebsocket OpenSSL::SSL OpenSSL::Crypto ws2_32)
         target_include_directories(WebCastLocalFallbackTest PRIVATE ${NEARCAST_DNSSD_INCLUDE_DIR})
@@ -1851,6 +1857,9 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     set_tests_properties(PresentationControlsWebViewTest PROPERTIES TIMEOUT 90
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME PresentationCaptionDragTest COMMAND PresentationControlsWebViewTest --drag-only)
+    add_test(NAME PresentationTouchbackModeTest COMMAND PresentationControlsWebViewTest --touchback-only)
+    set_tests_properties(PresentationTouchbackModeTest PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     set_tests_properties(PresentationCaptionDragTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME WebCastCodePromptTest COMMAND PresentationControlsWebViewTest --webcast-code-only)

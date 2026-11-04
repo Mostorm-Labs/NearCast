@@ -74,14 +74,30 @@ static void hostLifecycle(){
     check(host.Snapshot().nativePeers==1&&runtime->Snapshot().sessionCount==0,"data-only join must not occupy a visible slot");
     check(host.WaitingForSharePeers().empty(),"room membership alone cannot show a connected waiting guide");
     check(wire->refreshes==0,"data-only admission is not a successful-casting refresh trigger");
-    Sender sender;
+    Sender sender;std::vector<TouchbackFrame> touchbackFrames;
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     incoming("offer",sender.Offer());
     auto pump=[&]{
-        std::deque<Json> candidates;std::deque<std::string> data;
-        {std::lock_guard<std::mutex> lock(sender.mutex);candidates.swap(sender.candidates);data.swap(sender.data);}
+        std::deque<Json> candidates;std::deque<std::string> data;std::deque<std::vector<std::uint8_t>> binary;
+        {std::lock_guard<std::mutex> lock(sender.mutex);candidates.swap(sender.candidates);data.swap(sender.data);binary.swap(sender.binary);}
+        for(const auto& bytes:binary){
+            const auto frame=DecodeTouchbackFrame({bytes.data(),bytes.size()},1024*1024,1024);
+            check(frame.has_value(),"real control DataChannel delivers valid binary touchback frames");touchbackFrames.push_back(*frame);
+        }
         for(const auto& candidate:candidates)incoming("ice-candidate",candidate);
-        for(const auto& text:data){auto j=Json::parse(text);if(j["action"]=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);}
+        for(const auto& text:data){
+            auto j=Json::parse(text);
+            if(j["action"]=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);
+            else if(j["action"]=="axtp-control"&&j["method"]=="input.openStream"){
+                const auto& p=j["params"];
+                sender.Send({{"action","axtp-control"},{"id",j["id"]},{"method","input.openStream"},{"result",{
+                    {"streamId",p.value("slotId",std::string("0"))=="0"?1U:2U},{"epoch",1U},{"acceptedMode",p.value("preferredMode",std::string("touch"))},
+                    {"format","touch-batch-v1"},{"canvasToken",p.value("canvasToken",0U)},{"geometryToken",p.value("geometryToken",0U)},
+                    {"revision","fixture-open"},{"accepted",true}}}});
+            } else if(j["action"]=="axtp-control"&&j["method"]=="input.closeStream"){
+                const auto& p=j["params"];sender.Send({{"action","axtp-control"},{"id",j["id"]},{"method","input.closeStream"},{"result",{{"streamId",p.value("streamId",1U)},{"epoch",p.value("epoch",1U)},{"closed",true}}}});
+            }
+        }
         host.Poll();while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
         runtime->PollPresentation();
     };
@@ -96,6 +112,40 @@ static void hostLifecycle(){
     const auto codeRefreshVideo=host.Snapshot().videoBuffers;
     wait([&]{return host.Snapshot().videoBuffers>codeRefreshVideo+5;},"continue media after fresh-code request");
     check(wire->refreshes==1,"subsequent frames do not rotate the pairing code repeatedly");
+    wait([&]{return !touchbackFrames.empty();},"presented WebCast sends a BIND over the actual binary DataChannel");
+    check(touchbackFrames.size()==1&&touchbackFrames.front().kind==TouchbackFrameKind::Bind,"ordinary presentation frames do not repeat BIND");
+    const auto bind=DecodeTouchbackBindPayload({touchbackFrames.front().controlPayload.data(),touchbackFrames.front().controlPayload.size()});
+    const auto presentation=runtime->Snapshot();
+    const auto slot=std::find_if(presentation.slots.begin(),presentation.slots.end(),[](const auto& value){return value.occupant.has_value();});
+    check(bind.has_value()&&slot!=presentation.slots.end(),"BIND describes an occupied product slot");
+    const nearcast::presentation::PresentationControlTarget target{*slot->occupant,slot->slotId,slot->bindingGeneration,presentation.lifecycleGeneration};
+    check(bind->sessionId==target.session.id&&bind->sessionGeneration==target.session.generation&&bind->slotId==target.slotId&&
+        bind->bindingGeneration==target.bindingGeneration&&bind->lifecycleGeneration==target.lifecycleGeneration&&!bind->bindingToken.empty(),"binary BIND identifies the exact presented owner");
+    TouchbackFrame down;down.streamId=1;down.records={{65535,TouchbackPhase::Down,0,32768,16384,0,0,0,0}};
+    auto staleTarget=target;++staleTarget.bindingGeneration;
+    check(!host.SendTouchback(staleTarget,down),"stale picture binding cannot consume a touchback sequence");
+    check(!host.SendTouchback(target,down),"BIND alone cannot emit a touchback batch");
+    check(host.OpenTouchback(target,"fixture-open","touch"),"receiver requests input.openStream after controller enable");
+    wait([&]{return host.SendTouchback(target,down);},"sender accepts receiver-owned input.openStream");
+    TouchbackFrame up=down;up.records.front().phase=TouchbackPhase::Up;
+    check(host.SendTouchback(target,up),"terminal event uses the same target and contact identity");
+    wait([&]{size_t batches=0;for(const auto& frame:touchbackFrames)if(frame.kind==TouchbackFrameKind::Batch)++batches;return batches>=2;},"BIND, Down and Up traverse real native WebRTC");
+    std::vector<TouchbackFrame> batches;for(const auto& frame:touchbackFrames)if(frame.kind==TouchbackFrameKind::Batch)batches.push_back(frame);
+    std::cerr<<"touchback batch count="<<batches.size()<<" first="<<batches[0].records[0].contactId<<","<<batches[0].records[0].x<<","<<batches[0].records[0].y<<" seq="<<batches[0].sequence<<" epoch="<<batches[0].epoch<<"\n";
+    const auto downIt=std::find_if(batches.begin(),batches.end(),[](const auto& frame){return frame.sequence==0&&frame.records.size()==1&&frame.records[0].contactId==65535&&frame.records[0].phase==TouchbackPhase::Down&&frame.records[0].x==32768&&frame.records[0].y==16384;});
+    check(downIt!=batches.end(),"binary Down retains high contact ID and normalized content coordinates");
+    const auto upIt=std::find_if(batches.begin(),batches.end(),[](const auto& frame){return frame.sequence==1&&frame.records.size()==1&&frame.records[0].contactId==65535&&frame.records[0].phase==TouchbackPhase::Up;});
+    check(upIt!=batches.end(),"binary Up follows the same contact in reliable order");
+    TouchbackFrame remoteReset;remoteReset.kind=TouchbackFrameKind::Reset;remoteReset.streamId=touchbackFrames[0].streamId;remoteReset.epoch=touchbackFrames[0].epoch+1;
+    const auto beforeResetFrames = touchbackFrames.size();
+    sender.SendBinary(EncodeTouchbackFrame(remoteReset,1024*1024,1024));
+    for (unsigned i = 0; i != 20; ++i) { pump(); std::this_thread::sleep_for(5ms); }
+    check(touchbackFrames.size()==beforeResetFrames,"reset does not create an application ACK");
+    check(host.SendTouchback(target,down)&&host.SendTouchback(target,up),"current picture resumes after sender RESET");
+    wait([&]{return touchbackFrames.size()>=5;},"post-reset Down and Up are delivered");
+    batches.clear();for(const auto& frame:touchbackFrames)if(frame.kind==TouchbackFrameKind::Batch)batches.push_back(frame);
+    check(batches[batches.size()-2].epoch==remoteReset.epoch&&batches[batches.size()-2].sequence==0&&batches.back().sequence==1,
+        "post-reset binary output starts a new sequence instead of causing another gap");
     auto late=wire->message;wire->closed(123);host.Poll();const auto before=host.Snapshot().videoBuffers;
     wait([&]{return wire->starts==2&&host.Snapshot().videoBuffers>before+5;},"P2P survives WSS loss while owner reconnects with token");
     check(wire->token=="private-fixture-token","reconnection token is reused privately");
@@ -106,15 +156,33 @@ static void hostLifecycle(){
     const auto presented=runtime->Snapshot().presentedSessions.front();
     nearcast::presentation::RetentionRequest retention;retention.session=presented;retention.action=nearcast::presentation::RetentionAction::Disconnect;
     check(host.ApplyRetention(retention)&&host.Snapshot().nativePeers==0,"shared UI/FIFO retirement fences exact WebCast peer before server ack");
+    check(!host.SendTouchback(target,down),"retired WebCast picture cannot receive another contact");
     wire->message(R"({"type":"member_left","roomId":"r","userId":"s"})");host.Poll();
     check(host.Snapshot().nativePeers==0,"authoritative leave seals exact helper");
     auto stale=wire->message;host.Stop();stale(R"({"type":"joined","roomId":"r","userId":"late"})");host.Poll();
     check(host.PrivatePairCode().empty()&&host.Snapshot().nativePeers==0&&host.WaitingForSharePeers().empty(),"shutdown rejects late callback and clears private code and waiting peers");runtime->Stop();
 }
-int main(){try{
+int main(int argc,char** argv){try{
     const std::string root=NEARCAST_UNIFIED_GST_ROOT;nearcast::media::gstreamer::RuntimeConfig config;
     config.runtimeBinDirectory=root+"/bin";config.pluginPath=root+"/lib/gstreamer-1.0";config.pluginSystemPath=config.pluginPath;config.pluginScanner=root+"/libexec/gstreamer-1.0/gst-plugin-scanner.exe";
     check(nearcast::media::gstreamer::ConfigureGStreamerRuntime(config),"configure Gst for native WebRTC tests");
+    if(argc==2&&std::string(argv[1])=="--missing-runtime-only"){
+        // Model an incomplete deployed SDK in a separate process. Removing
+        // WebRTC must prevent room/code/discovery publication before a join.
+        auto* feature=gst_registry_find_feature(gst_registry_get(),"webrtcbin",GST_TYPE_ELEMENT_FACTORY);
+        check(feature!=nullptr,"complete fixture SDK has WebRTC before removal");
+        gst_registry_remove_feature(gst_registry_get(),feature);gst_object_unref(feature);
+        using namespace nearcast::media::gstreamer::presentation;
+        auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();HidUnifiedPresentationOptions output;
+        output.outputMode=PresentationOutputMode::SyntheticTest;
+        check(runtime->Start(output),"shared output can start without WebRTC");
+        auto wire=std::make_shared<Wire>();WebCastUnifiedHost host(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});
+        WebCastHostOptions options;std::string failure;options.diagnostic=[&](const auto& value){failure=value;};
+        check(!host.Start(options),"missing WebRTC rejects receiver startup before advertising a usable room");
+        check(wire->starts==0&&!host.Snapshot().localRunning&&host.PrivatePairCode().empty(),"missing WebRTC cannot publish discovery, signaling or a pairing code");
+        check(failure=="missing_gstreamer_factory:webrtcbin","startup failure identifies the missing dependency without exposing peer data");
+        host.Stop();runtime->Stop();return 0;
+    }
     Session session;session.Wait([&]{return session.nativeChannel&&session.sender.Open();},"data-only initial P2P control channel opens");
     check(session.video==0&&session.audio==0,"data-only connection produces no fictitious media");
     session.sender.AddMedia();session.sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",session.sender.Offer()}}}});

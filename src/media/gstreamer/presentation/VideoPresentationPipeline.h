@@ -39,6 +39,8 @@ class VideoPresentationPipeline
     ProductPipelineSnapshot Snapshot() const;
     std::vector<ExecutionEvent> Events() const;
     std::future<PipelineRebuildResult> Rebuild();
+    std::future<PipelineRebuildResult> ReconfigureCanvas(std::uint32_t width,
+                                                          std::uint32_t height);
     std::future<PipelineRebuildResult> RebindClock(PresentationClockDomainWinGst& clock);
     void SetFailureCallback(PresentationFailureCallback callback);
 

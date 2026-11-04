@@ -28,12 +28,14 @@ struct UnifiedControlOwner {
     std::function<UnifiedOwnerResult(const std::string&,const ControlJson&)> applySetting;
     std::function<bool(std::vector<UnifiedControlEvent>)> publish;
     std::function<UnifiedOwnerResult(const ControlJson&)> mutateFocus;
+    std::function<axent::control::ControlResult(const std::string&,const ControlJson&)> touchback;
 };
 struct UnifiedControlOptions {
     std::string runtimeInstanceId;
     ControlJson defaults, startup, settingsCapability, presentationCapability, audioCapability;
     ControlJson webcastBackendCapability; // Optional independent backend observation stream.
     ControlJson airplayCapability;
+    ControlJson touchbackCapability;
     ControlJson legacyMethods=ControlJson::array();
     std::vector<std::string> lockedFields;
     UnifiedControlLimits limits;

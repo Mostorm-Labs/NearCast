@@ -3,12 +3,14 @@
 日期：2026-11-06（Asia/Shanghai）。本记录对应 TI-2 / TI-3 的代码交付，
 不替代 TI-4 的真实触屏到目标应用验收。协议仍为 TI-1 已冻结的 R2；没有增加
 私有字段、重新分配 wire ID 或重新发布协议版本。
+逐项结果、保留的原始失败及真机步骤见
+[本地验证与交接](../verification/TYPED_INPUT_TI23_LOCAL_20261106.md)。
 
 ## 固定输入与交付位置
 
 | 仓库 / 事实 | 当前输入 |
 |---|---|
-| RX | `codex/touchback-rx-joint-debug`，本文件所在提交；Axent 以 gitlink 固定 |
+| RX | `codex/touchback-rx-joint-debug`，代码 `48147d6cba2425feea3e92d7fb927a8f94b338cd`；Axent 以 gitlink 固定 |
 | TX | `codex/touchback-input-diagnostics`，`142550fcd2db95d3216706b1084f5541e9f4cd35` |
 | TX macOS 合入 | `5eea952` 已整合进 `2d939a0`，再完成 TI-3；没有整体舍弃任一平台分支 |
 | AXTP 正式源 | `48144141775da6c35e579d2498d88c0b0449ed61` |
@@ -207,7 +209,7 @@ node tests/typed-input-axent.integration.mjs
 
 ## TI-4 真机执行步骤
 
-1. 使用本记录固定的 RX/TX，TX 先采用单主屏、原生分辨率的全显示器采集。
+1. 使用本记录固定的 RX/TX，RX 以 `--protocols webcast` 启动；TX 先采用单主屏、原生分辨率的全显示器采集。
    记录 Windows 版本、显示器/DPI、触屏、采集目标、双方提交及协议指纹。
 2. 建立投屏，TX 开启本地“允许反控”。RX 打开呈现设置中该 slot 的统一
    Enable control；确认双方显示真实 Active / Touch，而非仅 Preparing。

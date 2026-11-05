@@ -1,8 +1,18 @@
 # NearCast Roadmap
 
-Last updated: 2026-09-14
+Last updated: 2026-11-05
 
 This document is the current forward-looking roadmap for NearCast. The previous single-active-source roadmap is preserved as `docs/ROADMAP_LEGACY_2026-07.md` for historical implementation context, but its single-active-source assumptions are superseded by the multi-session direction defined here and in `docs/architecture/MULTI_SESSION_PRESENTATION_ARCHITECTURE.md`.
+
+## Typed input / Touchback direction — 2026-11-05
+
+The [Typed Input roadmap](implementation/TYPED_INPUT_ROADMAP.md) separates the
+receiver's input event types from the sender's system output policy. Its first
+delivery is typed Touch capture plus native, semantics-preserving injection.
+It supersedes the old per-stream Touch/Mouse selection direction; mixed input
+capture and explicit forced conversions follow in later milestones. This is
+the approved product direction, not an adopted wire contract or a completed
+implementation.
 
 ## Scope
 

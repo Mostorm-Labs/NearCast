@@ -1,5 +1,11 @@
 # Receiver touchback mode
 
+> 2026-11-05 范围说明：这里的 mode 指本地反控 On/Off，捕获目标锁定、
+> 取消/退出和队列保护仍可复用。后续以
+> [Typed Input 路线图](../../implementation/TYPED_INPUT_ROADMAP.md) 为准：
+> 初版只发送真实 Touch，Pen 不再隐式下放为 Touch；本地 gate 不决定线上
+> Touch/Mouse 解释，且仍需对端授权、native readiness 和有效 open。
+
 This completes the receiver opt-in required by the approved
 [WebCast touchback design](2026-10-30-nearcast-webcast-touchback-design.md), sections 6 and 8.
 The user requested an upper-left switch and authorized implementation here.

@@ -73,4 +73,27 @@ AXTP、Runtime、Axent gitlink 均未改变；线上仍为 R2 Standard Frame 与
   `ui-final-boundary.log`；调试器：`ui-debugger-final-tests.log` /
   `ui-debugger-final-build.log` / `ui-browser-final.log`。
 
-干净递归检出结果在验证完成后追加，推送以该结果为前提。
+## 干净递归检出与交接
+
+- 代码提交：`814e3a9bc20fe859e7ee3b937fa85ccb6c029121`，主实现为 `f22be42`。
+  当前分支 `codex/touchback-rx-joint-debug`；本轮后续提交只补验证文档。
+- 独立目录：`C:/Users/Chado/AppData/Local/Temp/nc-ui-jdtasz0q`。
+  六个递归 submodule 均按 gitlink 检出，构建前后所有仓库无 tracked/untracked 改动。
+- `f22be42` 从空构建目录完成 Runtime 12/12、Axent 6/6、RX 9/9；随后在同一干净
+  副本检出 `814e3a9`、重建 UI/Host，再跑 RX 9/9 全过。Runtime/Axent 提交完全相同，
+  复用其独立构建验证。RX/Axent 边界和递归 `git diff --check` 通过。
+- 初次结果：`build-inputs/ui-clean-initial-result.json`；最终结果：
+  `ui-clean-checkout-result.json`、`ui-clean-final-rx-tests.log`、`ui-clean-final-root-boundary.log`。
+- 开发联调包：`build-inputs/NearCast-RX-UI-814e3a9-TX-142550f-windows-dev.zip`，
+  旁边 `.sha256` 文件用于校验。包内 `DEVELOPMENT-BUNDLE.json` 固定双端提交、
+  依赖、协议和 EXE 哈希，`verification/` 带干净检出结果。
+  完整 ZIP CRC 检查和双端 EXE/锁定音频依赖哈希校验通过；ZIP SHA256：
+  `728cf494870089ca4eecac4c3e0b88781626e9806c951c68499d80b18b36be9b`。
+- RX EXE SHA256：`012d9ba0001455d15779c43e646d2b7b19495dbe5ba3228a00745170cc9d53f6`。
+  TX 保持 `142550f`；协议依旧为 `0.18.0-dev.feac6fa2a4b9`、`published=false`。
+  包沿用已校验的锁定依赖并替换 RX，不作为正式发行版本。
+
+真机使用完整解压目录：TX 开启允许反控并建立 WebCast，RX 齿轮 → Remote control →
+对应 Slot → Enable control；以 On / Input=Touch 为实际就绪标准。请求已接受、
+Preparing 或本地授权开启都不代表注入已成功。执行 TI-4 单指/多指及按住时关闭、
+断线、重开、目标变化后，仍须在 TX 目标应用确认真实 Touch 与无残留接触。

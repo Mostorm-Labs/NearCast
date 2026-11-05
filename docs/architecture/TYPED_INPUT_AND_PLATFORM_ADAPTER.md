@@ -9,6 +9,8 @@
 `native` 输出。本文设计模块、平台边界和执行流程，不采纳新的 wire schema。
 协议修订要求见 [协议重写要求](../implementation/TYPED_INPUT_PROTOCOL_REVISION.md)，
 实际工作顺序见 [迁移实施方案](../implementation/TYPED_INPUT_MIGRATION_PLAN.md)。
+R2 wire 候选见 [整体设计稿](TYPED_INPUT_PROTOCOL_R2_REVIEW.md)：Touch 7×N 同采样、
+Mouse 事件、控制面 context 与 WebCast 完整 Frame。本节差异表中的旧字段仅作审计。
 
 证据分层如下，避免把旧实现当作新合同，或把未合入当作未实现：
 
@@ -44,7 +46,7 @@ RX 使用的协议 snapshot 为 `0.18.0-dev.041e48592d85`。TX 文件路径在�
 | 位置及证据 | 当前行为 | 初版所需改动 |
 |---|---|---|
 | AXTP `contract/registry/domains/input/domain.yaml`；`workspace/protocol/input/input.stream.md` | `touch-batch-v1`；open 含 preferredMode/supportedModes/modeRequirement，结果 acceptedMode；整个 epoch 按一种模式解释 | 新格式显式 typed batch；协商允许输入类型集合；去掉固定模式解释 |
-| RX [TouchbackCodec](../../src/webcast/TouchbackCodec.h) | 外头 16 bytes、payload header 28 bytes、record 16 bytes；无事件类型/设备命名空间；kind 是 Batch/Reset/Close 等帧种类 | 正式新合同生成后替换输入 payload codec；保留 framing/fence/CRC 的职责，不能把 kind 偷当输入类型 |
+| RX [TouchbackCodec](../../src/webcast/TouchbackCodec.h) | 裸 STREAM header 16B、旧业务 header 28B、record 16B；没有完整 Standard Frame；kind 是 Batch/Reset/Close 等帧种类 | 补完整 Frame/CRC16，再替换为类型+记录；不能以为外层已存在，也不能把 kind 偷当输入类型 |
 | RX [UnifiedCastHost](../../src/casting/UnifiedCastHost.cpp) | touchbackModes / SetTouchbackMode；切换时 reset-close-open；advertise Touch/Mouse；SendTouch 发接触，buttons/modifiers/wheel 为零 | 删除类型模式配置，统一 gate；真实声明 Touch；显式 typed Touch，不再让对端猜零按钮记录 |
 | RX [PresentationControlsHost](../../src/ui/PresentationControlsHost.cpp)、[PresentationControls](../../src/ui/PresentationControls.cpp) | 采集 PT_TOUCH/PT_PEN；鼠标用于本地导航；过滤 touch-promoted Mouse；触点绑定初始目标并有取消和队列界限 | 保留捕获/去重/取消基础；初版只把 PT_TOUCH 发送为 Touch，Pen 留在本地，待独立策略明确后扩展 |
 | RX [WebCastUnifiedHost](../../src/webcast/WebCastUnifiedHost.cpp)、[Router](../../src/webcast/WebCastTouchbackRouter.h) | BIND/open/close/epoch 已有；open 请求旧模式；错误分支移除 pending 后有停留 Opening/Closing 风险，未形成统一超时恢复 | 按新能力打开；加入失败/超时/晚结果的归一处理；状态不能仅凭 UI 开关宣布 Active |
@@ -104,10 +106,10 @@ flowchart LR
 | 模块 | 职责与禁止跨越的边界 |
 |---|---|
 | RX CaptureNormalizer | 输入来源分类、触点 ID 生命周期、touch-promoted Mouse 去重、目标锁定、归一坐标；不按 TX 策略提前转 Mouse |
-| RX InputGate/StreamOwner | 产品启用、授权、BIND/open/close、几何与 target fence；不直接依赖 runtime 头文件 |
+| RX InputGate/StreamOwner | 产品启用、授权、控制面来源绑定/open/close、几何与 target fence；不直接依赖 runtime 头文件 |
 | Protocol codec | 消费正式格式版本、大小/CRC/记录类型；不探测 OS、不执行注入；两种语言使用相同 vectors |
 | TX ControlAdapter | 认证会话、控制消息与 InputEngine 的 open/close；transport callback 不直接调用系统输入 |
-| TX InputEngine | 格式后的语义验证、序号与 epoch、独立类型状态、单执行队列、native ownership、取消与失败恢复 |
+| TX InputEngine | 格式后的语义验证、序号与本地 generation、独立类型状态、单执行队列、native ownership、取消与失败恢复 |
 | OutputPolicy | typed input 到 typed native action；初版仅 Native；以后转换器在此实现手势，不能嵌入 codec/平台 sink |
 | GeometryMapper | 归一坐标到有单位的本机区域；统一舍入/边界/版本规则；平台提供几何描述及 API 单位约束 |
 | PlatformInputAdapter | probe、native initialize/apply/release、结构化结果；不接受网络 bytes，不猜输入类型、不重做协议协商 |
@@ -123,7 +125,7 @@ TX JavaScript，原生 ABI/权限/Win32/CoreGraphics 留在 Rust。RX 的可复�
 
 ```text
 InputEngine.open(authenticatedBinding, acceptedContract, outputPolicy, geometry)
-InputEngine.accept(decodedTypedBatch)
+InputEngine.accept(decodedInputSampleOrMouseEvent)
 InputEngine.close(reason) / invalidateBinding(reason)
 InputEngine.changePolicy(nextPolicy)                 // 后续策略使用
 InputEngine.snapshot()
@@ -140,7 +142,8 @@ CapabilitySnapshot 分别描述可注入类型、每类型限额、授权状态�
 转换器支持关系和当前物理设备清单分开记录。初版 acceptedInputTypes 必须落在
 RX 实现采集、TX 可解码、native 可注入及本次授权/几何准备的交集内。
 
-执行上下文至少带 owner、stream/epoch、engine generation、geometry revision。
+执行上下文至少带 owner、认证 session/streamId、engine generation、不可变几何。
+网络包只传 inputType 与记录；采样 cursor 在 STREAM，RX 设备 ID/布局保持本地。
 nativeActions 是已校验、有明确类型和单位的动作。ApplyResult 区分完整提交、
 可证明的部分提交、拒绝和状态未知，携带应用前缀/原生错误与可恢复性。
 CleanupResult 区分已清理和无法确认清理；禁止把 false/null/字符串随意当成功。
@@ -162,27 +165,29 @@ release；迟到回调只能更新其旧 generation 的结果，不能重新激�
 
 | 状态 | 进入/退出条件 |
 |---|---|
-| Bound/Disabled | BIND 有效但无反控；未完成 open 的 batch 不注入 |
+| Bound/Disabled | 控制面来源绑定有效但无反控；未完成 open 的采样不注入 |
 | Opening | 双方授权、格式/类型/限额及几何检查，native prepare；设置有界超时 |
 | Active | open 成功对应当前 binding，允许类型非空，native 和几何仍就绪 |
 | Draining/Closing | 禁止新输入，隔离旧队列，释放本 owner，再确认关闭 |
-| Closed | 清理已确认，可按明确的新 open 创建新 epoch |
+| Closed | 清理已确认，可按明确的新 open 创建新 streamId；同 session 不复用 |
 | Faulted | 拒绝该 stream 后续输入，尝试释放；不会影响视频 |
 | CleanupBlocked | 清理失败或所有权不明，不允许新 owner/新 open 绕过；需清理成功或明确恢复 |
 
 逻辑接触与本机已提交状态分开：先在候选状态验证批次，生成 native action，
 再依据执行结果更新 native ledger。不能先把整个 batch 标成已注入，之后才发现
-部分 native 调用失败。所有权键必须隔离会话/stream/epoch、输入类型、来源与
-contact/device 命名空间；具体 wire 身份字段由 TI-1 定稿。
+部分 native 调用失败。所有权键按认证 session/streamId、本地 generation 和
+输入类型隔离；Touch 另带逻辑 contactId，Mouse 本版一只逻辑鼠标。RX 物理 deviceId
+不进入 wire；TX native ID 池是另一个映射，不能直接使用 wire contactId。
+Touch 按整次 7×N 采样校验和提交，不逐指异步推进；native 完整帧容量决定协商上限。
 
 正常输入类型交错不触发 reset，Touch 与 Mouse 状态独立。未来全局修饰键也是
 明确的共享所有权问题，不能让 Mouse UP 释放 Touch 或物理键盘按键。初版只
-承诺 Touch，无需为尚未定义的 Mouse 位规则写猜测兼容。
+RX 采集只交付 Touch；Mouse 规则见 R2 候选，不能提前按旧实验位值实现兼容。
 
 必须覆盖的流程：
 
 1. **启用：** 绑定/双方授权有效 → native/几何 probe → open 协商新合同 →
-   确认本 epoch → RX 允许新 Touch Down → TX 校验、映射、提交。UI 分开显示
+   确认当前 context/generation → RX 允许新 Touch Down → TX 校验、映射、提交。UI 分开显示
    requestedEnabled、pending、effectiveEnabled 及失败原因。
 2. **关闭/断线/目标失效：** fence generation → 停止采集与发送 → 隔离队列 →
    本地可靠释放已拥有状态 → close/记录结果。断线不能依赖收到远端 Reset 才释放。
@@ -190,7 +195,7 @@ contact/device 命名空间；具体 wire 身份字段由 TI-1 定稿。
    并释放。不能跳过不认识的状态事件后继续同一触点生命周期。
 4. **native 部分失败/权限撤销：** 记下可确认前缀 → fault → releaseOwned；
    清理不明则 blocked。不能自动重新发送 Down 或重放已经执行的前缀。
-5. **几何变更：** 停止旧 revision → release → 新几何绑定/新 epoch；晚到的旧
+5. **几何变更：** 停止旧 revision → release → 新几何绑定/新 streamId；晚到的旧
    batch 被拒绝。视频可继续重配置，输入须等新映射准备好。
 6. **后续输出策略切换：** fence 旧队列 → release 旧策略状态 → 增加本地策略
    generation → prepare 新策略 → 仅新生命周期进入；不能 Down 用 Touch、Up 用 Mouse。
@@ -227,7 +232,7 @@ Windows 的物理像素计算。显示拓扑改变必须使现有几何绑定失
 记录解码、排队、native 提交时延、队列峰值、溢出与清理耗时；目标值在同一
 设备/负载基线下确认，不能把合成测试耗时宣称为真机端到端触控延迟。
 
-诊断应包含 contract fingerprint、stream/epoch、输入类型、输出策略、允许类型、
+诊断应包含 contract fingerprint、streamId/本地 generation、输入类型、输出策略、允许类型、
 native readiness、geometry revision、队列长度、失败阶段和 cleanup 状态。
 不得输出认证密钥或 binding secret；状态统计区分 received/validated/submitted/
 failed，injectionCount 本身不能证明应用收到了 Touch。

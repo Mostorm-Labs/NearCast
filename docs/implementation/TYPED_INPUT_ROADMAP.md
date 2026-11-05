@@ -9,7 +9,8 @@
 输入事件类型与系统输出策略分离。RX 忠实采集并规范化事件，事件批次明确声明
 类型；TX 统一执行解码、校验、坐标映射及本机注入。一个输入 stream 可在双方
 允许的类型集合内交错承载不同类型的批次，不因为输入设备变化重开整个 stream。
-每批先保持一种类型，Touch 与 Mouse 的状态独立维护。
+每包保持一种类型：Touch 是一次采样的 7×N 触点记录，Mouse 是一个鼠标事件；
+Touch 与 Mouse 的状态独立维护。详细候选见 [R2 整体设计稿](../architecture/TYPED_INPUT_PROTOCOL_R2_REVIEW.md)。
 
 TX 的默认输出策略为 `native`（界面可称“按输入类型/自适应”）：保持输入语义，
 Touch 走 Touch 注入，Mouse 走 Mouse 注入；不做隐式类型猜测或静默转换。
@@ -20,9 +21,11 @@ Touch 走 Touch 注入，Mouse 走 Mouse 注入；不做隐式类型猜测或静
 
 - RX 只实现真实 Touch 采集；已有 Pen 被当作 Touch 的路径在初版排除，Pen
   留在本地，后续按明确类型/策略扩展。未知或未声明类型不得发送。
-- 协议批次带显式输入类型；初版实际开放的类型集合只有 `touch`。
+- 协议本轮同时设计 Touch/Mouse，data 只带类型与记录；初版 RX 实际采集/请求
+  的类型集合只有 `touch`。Touch 每条 7B，同一次采样的 N 条同包。
 - RX 取消 Touch/Mouse 选择、preferred/required 及模式切换操作，保留按 target
-  的统一反控启用/关闭；目标授权、几何绑定、排序、reset 和关闭机制继续保留。
+  的统一反控启用/关闭；目标授权、几何绑定、排序、取消和关闭责任继续保留。
+  全流释放走控制/本机生命周期，不新增 input 二进制 Reset 包。
 - TX 提供统一适配入口，初版只有保持语义的 `native` 输出策略可用。
 - 平台如无真正的 Touch 注入能力，初版必须明确返回不支持；不能把 macOS
   现有 Mouse 路径当作 Touch 注入，也不能偷偷启用 Touch->Mouse 转换。
@@ -33,7 +36,7 @@ Touch 走 Touch 注入，Mouse 走 Mouse 注入；不做隐式类型猜测或静
 | 阶段 | 工作 | 完成依据 |
 |---|---|---|
 | TI-0 现状与设计 | 固定现有协议/RX/TX 基线，列差异，明确模块、生命周期和迁移路径。 | 有代码证据的差异表、平台能力表、接口与失败/恢复设计。 |
-| TI-1 AXTP 新合同与旧协议清退 | 重写 input.stream、cast.touchback 和 flow，修订 input/cast registry，生成 typed batch/类型集合合同并清除旧当前正文/示例。 | A1～A9 完成，无旧有效声明；正式 vectors/conformance、生成 drift 和 Runtime/Axent 精确绑定通过。 |
+| TI-1 AXTP 新合同与旧协议清退 | 重写 input.stream、cast.touchback 和 flow，修订 input/cast registry，生成 Touch 7×N / Mouse 类型集合合同，补齐 WebCast 完整 Frame，清除旧正文/示例。 | A1～A9 完成，无旧有效声明；正式 vectors/conformance、生成 drift 和 Runtime/Axent 精确绑定通过。 |
 | TI-2 RX Touch-only | Touch 采集规范化、类型批次、统一 gate、能力如实声明；退役旧模式入口。 | RX 单元/原生输入/控制面测试，旧模式不能改变新流解释。 |
 | TI-3 TX 统一适配 | 共用解码/验证/状态/队列/坐标映射接口，Windows/macOS provider 只实现系统差异。 | 相同输入与失败矩阵在两端运行；无能力平台如实拒绝，清理失败阻止后续注入。 |
 | TI-4 初版真机验收 | Windows Touch 输入到真正的本机 Touch 注入；关闭/重开/断开/几何变更无残留。 | 两端状态、原生结果及可见 Touch 应用事件三类证据，视频持续。 |
@@ -78,6 +81,9 @@ AXTP 修改是 TI-1 必需交付，具体文件、A1～A9 任务及清退扫描�
 初版不交付旧协议双栈。现状审计提及旧字段不等于将其保留为新合同。
 
 ## 文档产物
+
+- [R2 整体设计稿](../architecture/TYPED_INPUT_PROTOCOL_R2_REVIEW.md)：完整 Frame、精简 data、
+  多指采样、Mouse、控制/异常流程和待评审项；当前不表示已生成正式合同。
 
 - [现状差异与统一平台适配层](../architecture/TYPED_INPUT_AND_PLATFORM_ADAPTER.md)：
   分支证据、模块接口、生命周期、坐标、能力与失败处理。

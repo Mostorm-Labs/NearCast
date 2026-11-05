@@ -14,6 +14,11 @@ capture and explicit forced conversions follow in later milestones. This is
 the approved product direction, not an adopted wire contract or a completed
 implementation.
 
+The [R2 protocol review](architecture/TYPED_INPUT_PROTOCOL_R2_REVIEW.md) covers
+Touch samples of 7 bytes per contact, Mouse event records, control context and
+complete AXTP framing. Protocol design includes both types; initial RX capture
+remains Touch-only. This review has not yet changed generated contracts.
+
 ## Scope
 
 The current productization cycle ends at NR2.

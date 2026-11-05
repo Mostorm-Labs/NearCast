@@ -30,6 +30,13 @@ constexpr UINT showWebCastCodeMessage=WM_APP+107;
 constexpr UINT showTrustFingerprintMessage=WM_APP+108;
 constexpr UINT touchbackSetMessage=WM_APP+109;
 constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
+std::uint64_t TouchClockFrequency(){
+    static const auto value=[]()->std::uint64_t{LARGE_INTEGER frequency{};return QueryPerformanceFrequency(&frequency)&&frequency.QuadPart>0?std::uint64_t(frequency.QuadPart):0;}();return value;
+}
+std::uint64_t TouchClockNowUs(){
+    LARGE_INTEGER now{};if(!QueryPerformanceCounter(&now)||now.QuadPart<=0)return 0;
+    return PresentationTouchSampleTimeUs(now.QuadPart,now.QuadPart,TouchClockFrequency()).value_or(0);
+}
 std::wstring wide(const std::string& s){
     const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);
     std::wstring result(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),result.data(),n);return result;
@@ -574,11 +581,11 @@ struct PresentationControlsHost::Impl {
         RECT client{};GetClientRect(window,&client);
         std::lock_guard<std::mutex> lock(mutex);
         touchbackInput.Update(frame,client.right,client.bottom,PairingStripHeightDip*GetDpiForWindow(window)/96.0);
-        const auto tick=GetTickCount64();
+        LARGE_INTEGER now{};if(!QueryPerformanceCounter(&now)||now.QuadPart<=0){touchbackInput.SetEnabled(false);return;}
         for(UINT32 row=entries;row-->0;){
             const auto& first=history[std::size_t(row)*pointers].pointerInfo;
-            const auto age=DWORD(tick)-first.dwTime;
-            if(!first.dwTime||age>60000){touchbackInput.SetEnabled(false);return;}
+            const auto time=PresentationTouchSampleTimeUs(first.PerformanceCount,now.QuadPart,TouchClockFrequency());
+            if(!time){const auto current=std::uint64_t(now.QuadPart);std::fprintf(stderr,"[presentation] touch clock rejected: offset=%s%llu ticks frequency=%llu\n",first.PerformanceCount>=current?"+":"-",first.PerformanceCount>=current?first.PerformanceCount-current:current-first.PerformanceCount,TouchClockFrequency());touchbackInput.SetEnabled(false);return;}
             std::vector<PresentationTouchPoint> points;points.reserve(pointers);
             for(UINT32 column=0;column<pointers;++column){
                 const auto& info=history[std::size_t(row)*pointers+column].pointerInfo;
@@ -589,7 +596,7 @@ struct PresentationControlsHost::Impl {
                     (info.pointerFlags&POINTER_FLAG_UP)?PresentationTouchPhase::Up:PresentationTouchPhase::Move;
                 points.push_back({info.pointerId,phase,double(point.x),double(point.y)});
             }
-            touchbackInput.Sample(first.frameId,(tick-age)*1000,points);
+            touchbackInput.Sample(first.frameId,*time,points);
         }
         SkipPointerFrameMessages(pointerId);
     }
@@ -606,7 +613,11 @@ struct PresentationControlsHost::Impl {
                 if(l&&self->pendingTouchbackTarget){
                     const auto& target=*self->pendingTouchbackTarget;
                     const bool current=std::any_of(self->frame.regions.begin(),self->frame.regions.end(),[&](const auto& r){return r.target==target&&r.protocol=="webcast"&&r.geometry.visible;});
-                    if(!self->pendingTouchbackTargetEnabled||current)accepted=self->touchbackInput.SetTargetEnabled(target,self->pendingTouchbackTargetEnabled,self->pendingTouchbackContacts,(GetTickCount64()+1)*1000);
+                    const auto armed=TouchClockNowUs();
+                    // Fence the entire native conversion tolerance so queued
+                    // pre-open Down cannot become a new press after activation.
+                    constexpr auto margin=PresentationTouchClockToleranceUs+1;
+                    if(!self->pendingTouchbackTargetEnabled||(current&&armed&&armed<UINT64_MAX-margin))accepted=self->touchbackInput.SetTargetEnabled(target,self->pendingTouchbackTargetEnabled,self->pendingTouchbackContacts,armed+margin);
                     self->pendingTouchbackTarget.reset();
                 }}
             self->sourcePointer=0;self->lastTapTarget.reset();self->lastTapSide.reset();self->meetingMenuOpen=false;
@@ -622,7 +633,7 @@ struct PresentationControlsHost::Impl {
             if(m==WM_MOUSEMOVE){self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),true);return 0;}
             if(m==WM_POINTERDOWN||m==WM_POINTERUPDATE||m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){
                 const auto id=GET_POINTERID_WPARAM(w);POINTER_INFO info{};
-                if(m==WM_POINTERCAPTURECHANGED){std::lock_guard<std::mutex> lock(self->mutex);self->touchbackInput.CancelAll();self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();return 0;}
+                if(m==WM_POINTERCAPTURECHANGED){std::lock_guard<std::mutex> lock(self->mutex);self->touchbackInput.CancelPointer(id);if(self->sourcePointer==id){self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();}return 0;}
                 if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
                 POINT p=info.ptPixelLocation;ScreenToClient(self->window,&p);
                 if(self->TouchbackEnabled()){

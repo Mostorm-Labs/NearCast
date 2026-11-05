@@ -74,6 +74,11 @@ struct PresentationTouchbackRequest {
     bool enabled=false;
     std::string requestId;
 };
+// Project a native performance-counter timestamp onto the capture clock.
+inline constexpr std::uint64_t PresentationTouchClockToleranceUs=1'000;
+// Allow bounded Windows timestamp conversion skew; reject larger future offsets,
+// missing, stale (>60s) and overflowing values.
+std::optional<std::uint64_t> PresentationTouchSampleTimeUs(std::uint64_t eventCounter,std::uint64_t nowCounter,std::uint64_t frequency);
 // Receiver-local opt-in and contact ownership. No transport or sender authority
 // is inferred here. Coordinates are physical client pixels, below local chrome.
 class PresentationTouchbackInput {
@@ -85,6 +90,7 @@ public:
     bool SetTargetEnabled(const nearcast::presentation::PresentationControlTarget&, bool,std::size_t maxContacts=32,std::uint64_t armedAtUs=0);
     bool TargetEnabled(const nearcast::presentation::PresentationControlTarget&) const;
     void CancelAll();
+    void CancelPointer(std::uint32_t pointerId);
     void Sample(std::uint64_t frameId,std::uint64_t timeUs,const std::vector<PresentationTouchPoint>&);
     std::vector<PresentationTouchSample> TakeSamples();
 private:

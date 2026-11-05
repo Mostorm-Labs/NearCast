@@ -4,8 +4,17 @@
 #include <charconv>
 #include <cmath>
 #include <set>
+#include <limits>
 
 namespace nearcast::ui {
+std::optional<std::uint64_t> PresentationTouchSampleTimeUs(std::uint64_t event,std::uint64_t now,std::uint64_t frequency){
+    constexpr auto maximum=std::numeric_limits<std::uint64_t>::max();
+    if(!event||!frequency||frequency>maximum/1'000'000)return {};
+    if(event>now?event-now>frequency*PresentationTouchClockToleranceUs/1'000'000:now-event>frequency*60)return {};
+    const auto seconds=event/frequency;if(seconds>maximum/1'000'000)return {};
+    const auto whole=seconds*1'000'000,fraction=(event%frequency)*1'000'000/frequency;
+    if(fraction>maximum-whole)return {};return whole+fraction;
+}
 void PresentationTouchbackInput::EmitSample(std::uint64_t timeUs,const std::vector<PresentationTouchEvent>& changes){
     if(changes.empty())return;
     std::vector<PresentationTouchSample> complete;
@@ -102,6 +111,12 @@ bool PresentationTouchbackInput::SetTargetEnabled(const nearcast::presentation::
 void PresentationTouchbackInput::CancelAll(){
     for(const auto& entry:contacts_){auto event=entry.second.event;event.phase=PresentationTouchPhase::Cancel;events_.push_back(event);}
     contacts_.clear();
+}
+void PresentationTouchbackInput::CancelPointer(std::uint32_t pointerId){
+    const auto mapped=nativeContacts_.find(pointerId);if(mapped==nativeContacts_.end())return;
+    const auto contact=contacts_.find(mapped->second);
+    if(contact!=contacts_.end()){auto terminal=contact->second.event;terminal.phase=PresentationTouchPhase::Cancel;events_.push_back(terminal);contacts_.erase(contact);}
+    nativeContacts_.erase(mapped);
 }
 void PresentationTouchbackInput::Pointer(PresentationTouchPhase phase,std::uint32_t contactId,double x,double y){
     if(!enabled_||contactId>0xffff||!std::isfinite(x)||!std::isfinite(y))return;

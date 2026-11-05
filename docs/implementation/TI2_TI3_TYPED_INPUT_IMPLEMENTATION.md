@@ -120,6 +120,18 @@ RX 对历史重复帧、开启前的 Down、orphan Move/Up、无效坐标、重�
 同一有效上下文内重新触摸必须从新 Down 开始。隐藏、关闭及授权/target 撤销
 由产品 owner 停采并走远端关闭，TX 按自己的 owner 账本负责最终系统释放。
 
+采样 cursor 与开启边界统一使用 `POINTER_INFO.PerformanceCount` / QPC，
+分段整数换算为微秒，避免粗粒度 GetTickCount64 与输入时间戳混用导致合法
+Up 被误判过期。本实现允许 1ms 的本机时间戳转换偏差，开启边界同时后移
+整个容差窗口，旧 Down 不能利用该容差越过启用边界。缺失、超过容差的未来
+时间、超过 60s 的历史及溢出值都会停采。frameId 在近期窗口内单独去重，
+不把另一 pointer 回调的时间差当新采样；单个 pointer 丢失 capture 只取消
+它拥有的触点，焦点/全局退出仍取消全部。
+API 的帧身份、QPC 时间与时间戳转换语义见
+[POINTER_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-pointer_info)，
+整帧历史顺序见
+[GetPointerFrameTouchInfoHistory](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getpointerframetouchinfohistory)。
+
 ## 关闭、失败与恢复
 
 | 场景 | 当前行为 |

@@ -52,17 +52,14 @@ public:
     bool Start(const WebCastHostOptions&);
     void Poll();
     bool ApplyRetention(const nearcast::presentation::RetentionRequest&);
-    bool SendTouchback(const PeerKey&, const TouchbackFrame&);
     bool SendTouchback(const nearcast::presentation::PresentationControlTarget&, const TouchbackFrame&);
     std::optional<TouchbackBinding> TouchbackBindingFor(const nearcast::presentation::PresentationControlTarget&) const;
     bool TouchbackTargetMatches(const PeerKey&, const nearcast::presentation::PresentationControlTarget&) const;
-    bool ResetTouchback(const nearcast::presentation::PresentationControlTarget&);
-    bool OpenTouchback(const nearcast::presentation::PresentationControlTarget&, const std::string& commandId,
-                       const std::string& mode, const Json& params = Json::object());
+    void FenceTouchback(const nearcast::presentation::PresentationControlTarget&);
+    bool RetryTouchback(const nearcast::presentation::PresentationControlTarget&);
+    bool OpenTouchback(const nearcast::presentation::PresentationControlTarget&, const std::string& commandId);
     bool CloseTouchback(const nearcast::presentation::PresentationControlTarget&, const std::string& commandId,
                         const std::string& reason = "requested");
-    bool AcceptTouchbackOpen(const PeerKey&, const Json&);
-    bool AcceptTouchbackClose(const PeerKey&, const Json&);
     bool SendControlResponse(const PeerKey&, const std::string& id, const std::string& method,
                              const Json& result, const Json& error = Json::object());
     bool OwnsPresentation(const nearcast::presentation::SessionKey&)const;

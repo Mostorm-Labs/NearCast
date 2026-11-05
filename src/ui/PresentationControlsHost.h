@@ -28,9 +28,9 @@ public:
     // screen-top prompt; does not show or restore the media window.
     bool ShowWebCastCode();
     bool ShowWebCastTrustFingerprint(const std::string& fingerprint);
-    // Touchback is armed only by the product control plane. The presentation
-    // WebView deliberately has no local enable/disable affordance.
-    bool SetTouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target, bool enabled);
+    // Actual capture is armed only after both product gates and a current open.
+    // Local UI consent requests are delivered to the same product owner lane.
+    bool SetTouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target, bool enabled,std::size_t maxContacts=32);
     bool TouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target) const;
     // One-way, synchronous interaction seal before blocking owner teardown.
     // Hides controls/output and discards queued actions, but keeps the borrowed
@@ -42,7 +42,8 @@ public:
     std::string Error() const;
     void Update(ControlsFrame frame);
     std::vector<PresentationControlCommand> TakeCommands();
-    std::vector<PresentationTouchEvent> TakeTouchEvents();
+    std::vector<PresentationTouchSample> TakeTouchSamples();
+    std::vector<PresentationTouchbackRequest> TakeTouchbackRequests();
     void Acknowledge(const std::string& requestId,bool accepted);
 private:
     struct Impl;

@@ -24,7 +24,7 @@ void CheckWebCastCodeDisplay(const std::filesystem::path& data){
     options.installationEndpoint="code-display-fixture";options.webcast.localFallback=false;
     options.webcast.local.bindAddress="127.0.0.1";options.webcast.local.port=0;options.webcast.local.dataDirectory=data;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
-    std::string error;require(host.Start(std::move(options),error),"isolated WebCast display host starts");
+    std::string error;const bool started=host.Start(std::move(options),error);require(started,("isolated WebCast display host starts: "+error).c_str());
     const auto port=host.WebCast()->Snapshot().localPort;
     require(port!=0,"healthy-cloud discovery has an owned HTTPS listener");
     const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
@@ -247,7 +247,7 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
     options.startupOverrides={{"enabledProtocols",Json::array({"airplay"})}};
     options.airplay.advertise=false;options.airplay.port=0;options.airplay.randomPassword=true;
     options.airplay.passwordAttemptTimeoutSeconds=5;options.diagnostics=&observer;
-    std::string error;require(host.Start(std::move(options),error),"isolated real AirPlay password/UI host starts");
+    std::string error;const bool started=host.Start(std::move(options),error);require(started,("isolated real AirPlay password/UI host starts: "+error).c_str());
     std::cout<<"password fixture: host ready\n";
     Rpc rpc(host);
     const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
@@ -317,7 +317,7 @@ void CheckPairingPinPrompt(const std::filesystem::path& data,bool http,int appSh
     options.startupOverrides={{"enabledProtocols",Json::array({"airplay"})}};
     options.airplay.advertise=false;options.airplay.port=0;options.airplay.randomPassword=true;
     options.airplay.passwordAttemptTimeoutSeconds=2;
-    std::string error;require(host.Start(std::move(options),error),"isolated pairing PIN host starts");
+    std::string error;const bool started=host.Start(std::move(options),error);require(started,("isolated pairing PIN host starts: "+error).c_str());
     const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
     const DWORD thread=GetWindowThreadProcessId(parent,nullptr);
     const auto promptVisible=[&]{HWND candidate=nullptr;while((candidate=FindWindowExW(nullptr,candidate,L"NearCastAirPlayPasswordToast",nullptr)))if(GetWindowThreadProcessId(candidate,nullptr)==thread&&IsWindowVisible(candidate))return true;return false;};
@@ -348,7 +348,7 @@ void CheckLegacyPendingBoundary() {
     options.airplay.randomPassword=true;options.airplay.advertise=false;options.airplay.port=0;
     options.webcast.stunServer="";options.webcast.localFallback=false;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
-    std::string error;require(host.Start(std::move(options),error),"pending-connection compatibility host");Rpc rpc(host);
+    std::string error;const bool started=host.Start(std::move(options),error);require(started,("pending-connection compatibility host: "+error).c_str());Rpc rpc(host);
     wire->opened();host.Poll();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");host.Poll();
     wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();wire->sent.clear();
     webcast_fixture::Sender sender;wire->message(Json{{"type","offer"},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{"offer",sender.Offer()}}.dump());
@@ -403,7 +403,7 @@ void Run() {
     require(expected && fingerprint==expected,"test refuses original audio dependency");
     Rpc rpc(host);auto caps=rpc.Success("cast.getControlCapabilities",Json::object());
     require(rpc.Call("cast.getControlCapabilities",Json::array())["status"]["code"]==10,"non-object parameters retain type through Axent and are rejected");
-    require(caps.at("presentationSettings").at("fields").size()==13&&caps.contains("meetingPresentation"),"actual product advertises independent automatic entry and primary selection preferences");
+    require(caps.at("presentationSettings").at("fields").size()==18&&caps.contains("meetingPresentation"),"actual product advertises canvas, automatic entry and primary selection preferences");
     const auto info=rpc.Success("device.getInfo",Json::object());require(info["identity"]["deviceId"]=="endpoint/isolated-control-host","device info independent of HID leases");
     wire->opened();host.Poll();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");
     host.Poll();host.Poll();require(codeHandoffs==1,"opt-in startup WebCast code handoff occurs exactly once before first source");

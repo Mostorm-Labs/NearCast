@@ -22,6 +22,19 @@ struct Sender {
     GstElement* pipeline=nullptr;GstElement* rtc=nullptr;GstWebRTCDataChannel* channel=nullptr;
     std::mutex mutex;std::deque<Json> candidates;std::deque<std::string> data;std::deque<std::vector<std::uint8_t>> binary;
     bool channelOpen=false;
+    void AttachChannel(GstWebRTCDataChannel* input){
+        std::lock_guard<std::mutex> lock(mutex);if(channel==input)return;
+        if(channel&&channelOpen){gst_webrtc_data_channel_close(input);return;}
+        if(channel){g_signal_handlers_disconnect_by_data(channel,this);g_object_unref(channel);}
+        channel=GST_WEBRTC_DATA_CHANNEL(g_object_ref(input));channelOpen=false;
+        g_signal_connect(channel,"on-open",G_CALLBACK(+[](GstWebRTCDataChannel* input,gpointer opaque){auto& self=*static_cast<Sender*>(opaque);std::lock_guard<std::mutex> lock(self.mutex);if(self.channel==input)self.channelOpen=true;}),this);
+        g_signal_connect(channel,"on-close",G_CALLBACK(+[](GstWebRTCDataChannel* input,gpointer opaque){auto& self=*static_cast<Sender*>(opaque);std::lock_guard<std::mutex> lock(self.mutex);if(self.channel==input)self.channelOpen=false;}),this);
+        g_signal_connect(channel,"on-message-string",G_CALLBACK(+[](GstWebRTCDataChannel* input,gchar* text,gpointer opaque){auto& self=*static_cast<Sender*>(opaque);std::lock_guard<std::mutex> lock(self.mutex);if(self.channel==input)self.data.emplace_back(text?text:"");}),this);
+        g_signal_connect(channel,"on-message-data",G_CALLBACK(+[](GstWebRTCDataChannel* input,GBytes* bytes,gpointer opaque){
+            auto& self=*static_cast<Sender*>(opaque);gsize size=0;const auto* data=static_cast<const std::uint8_t*>(g_bytes_get_data(bytes,&size));
+            std::lock_guard<std::mutex> lock(self.mutex);if(self.channel==input)self.binary.emplace_back(data,data+size);
+        }),this);
+    }
     Sender(){
         pipeline=gst_pipeline_new(nullptr);rtc=gst_element_factory_make("webrtcbin",nullptr);
         fixtureRequire(pipeline&&rtc,"test sender webrtcbin available");gst_bin_add(GST_BIN(pipeline),rtc);
@@ -31,14 +44,9 @@ struct Sender {
             self.candidates.push_back({{"candidate",candidate?candidate:""},{"sdpMLineIndex",line},{"sdpMid",std::to_string(line)}});
         }),this);
         fixtureRequire(gst_element_set_state(pipeline,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE,"test sender starts");
-        g_signal_emit_by_name(rtc,"create-data-channel","control",nullptr,&channel);fixtureRequire(channel!=nullptr,"sender control channel");
-        g_signal_connect(channel,"on-open",G_CALLBACK(+[](GstWebRTCDataChannel*,gpointer opaque){auto& self=*static_cast<Sender*>(opaque);std::lock_guard<std::mutex> lock(self.mutex);self.channelOpen=true;}),this);
-        g_signal_connect(channel,"on-message-string",G_CALLBACK(+[](GstWebRTCDataChannel*,gchar* text,gpointer opaque){auto& self=*static_cast<Sender*>(opaque);std::lock_guard<std::mutex> lock(self.mutex);self.data.emplace_back(text?text:"");}),this);
-        g_signal_connect(channel,"on-message-data",G_CALLBACK(+[](GstWebRTCDataChannel*,GBytes* bytes,gpointer opaque){
-            auto& self=*static_cast<Sender*>(opaque);gsize size=0;
-            const auto* data=static_cast<const std::uint8_t*>(g_bytes_get_data(bytes,&size));
-            std::lock_guard<std::mutex> lock(self.mutex);self.binary.emplace_back(data,data+size);
-        }),this);
+        g_signal_connect(rtc,"prepare-data-channel",G_CALLBACK(+[](GstElement*,GstWebRTCDataChannel* input,gboolean local,gpointer opaque){if(!local)static_cast<Sender*>(opaque)->AttachChannel(input);}),this);
+        GstWebRTCDataChannel* initial=nullptr;g_signal_emit_by_name(rtc,"create-data-channel","control",nullptr,&initial);fixtureRequire(initial!=nullptr,"sender control channel");
+        AttachChannel(initial);g_object_unref(initial);
     }
     ~Sender(){if(pipeline){gst_element_set_state(pipeline,GST_STATE_NULL);gst_object_unref(pipeline);}if(channel)g_object_unref(channel);}
     static GstWebRTCSessionDescription* Description(const std::string& text,GstWebRTCSDPType type){GstSDPMessage* sdp=nullptr;fixtureRequire(gst_sdp_message_new(&sdp)==GST_SDP_OK,"SDP alloc");fixtureRequire(gst_sdp_message_parse_buffer(reinterpret_cast<const guint8*>(text.data()),static_cast<guint>(text.size()),sdp)==GST_SDP_OK,"test SDP parse");return gst_webrtc_session_description_new(type,sdp);}

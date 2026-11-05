@@ -18,6 +18,8 @@ public:
     std::function<void(const Json&)> changed;
     Result Call(const std::string& method,const Json& params);
     Json Snapshot(const Json& targets);
+    void Refresh(const Json& target);
+    void RetainTargets(const Json& targets);
     static Json ProjectState(const Json& observation);
 private:
     struct Replay {Json command;Result result;std::chrono::steady_clock::time_point time;};

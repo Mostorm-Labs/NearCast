@@ -1,4 +1,5 @@
 #include "webcast/WebCastUnifiedHost.h"
+#include "webcast/WebCastInputPeer.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -13,18 +14,7 @@
 namespace nearcast::webcast {
 namespace {
 std::uint64_t nowMs(){return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
-std::string newTouchbackBindingToken(){
-    try {
-        std::random_device random;
-        std::ostringstream out;
-        out << "tb-";
-        for (unsigned i=0;i<4;++i) out << std::hex << random();
-        return out.str();
-    } catch (...) {
-        static std::atomic<std::uint64_t> fallback{0};
-        return "tb-fallback-" + std::to_string(++fallback);
-    }
-}
+std::uint32_t newInputSeed(){try{return std::random_device{}();}catch(...){return static_cast<std::uint32_t>(nowMs());}}
 using Key=std::pair<std::string,std::uint64_t>;
 Key mapKey(const PeerKey& peer){return {peer.id,peer.generation};}
 class HttpTransport final:public WebCastTransport {
@@ -48,8 +38,7 @@ struct WebCastUnifiedHost::Impl {
     std::unique_ptr<WebCastUnifiedHost> localReceiver;
     std::uint64_t unavailableFrom=0,nextLocalAttempt=0,nextLocalReceiverAttempt=0;
     WebCastSignaling signaling;std::shared_ptr<Ingress> ingress=std::make_shared<Ingress>();
-    WebCastTouchbackRouter touchback;
-    std::map<std::string,std::pair<PeerKey,std::string>> pendingTouchbackControls;
+    std::map<Key,std::unique_ptr<WebCastInputPeer>> inputPeers;
     std::unique_ptr<WebCastTransport> transport;
     std::map<Key,std::unique_ptr<GstWebRtcReceiver>> peers;
     std::set<Key> presented,pendingCodeRefresh;
@@ -84,7 +73,7 @@ struct WebCastUnifiedHost::Impl {
         peer->Seal();++reaping;{std::lock_guard<std::mutex> lock(reapMutex);retired.push_back(std::move(peer));}reapWake.notify_one();
     }
     void close(const PeerKey& key){provider.Close(key);presented.erase(mapKey(key));pendingCodeRefresh.erase(mapKey(key));auto i=peers.find(mapKey(key));if(i==peers.end())return;
-        touchback.Fence(key);const auto s=i->second->Snapshot();counters.nativeDropped+=s.dropped;counters.nativeRejected+=s.rejected;
+        i->second->CloseControlChannel();inputPeers.erase(mapKey(key));const auto s=i->second->Snapshot();counters.nativeDropped+=s.dropped;counters.nativeRejected+=s.rejected;
         auto peer=std::move(i->second);peers.erase(i);reap(std::move(peer));
     }
     void disconnected(std::uint32_t error){if(!socketOpen&&!retryAt&&stopped)return;socketOpen=false;counters.lastNetworkError=error;
@@ -98,6 +87,20 @@ struct WebCastUnifiedHost::Impl {
             ++counters.faults;retryAt=nowMs()+retryDelay;retryDelay=std::min(30000U,retryDelay*2);
         }
     }
+    void openInput(const PeerKey& key){
+        // A new dedicated DC is a new authenticated input session, while RTP
+        // and the media peer remain owned by the existing provider.
+        inputPeers.erase(mapKey(key));
+        auto input=std::make_unique<WebCastInputPeer>(key,options.runtimeInstanceId,
+            [this,key](const auto& bytes){const auto p=peers.find(mapKey(key));return p!=peers.end()&&p->second->SendData(bytes);},
+            [this,key](const Json& message){
+                const auto effects=signaling.SendProductMessage(key,message.at("action").get<std::string>(),message.at("data"));
+                const auto p=peers.find(mapKey(key));return effects.size()==1&&p!=peers.end()&&p->second->SendData(effects.front().payload.dump());
+            },
+            [this,key](const Json& message){if(options.controlMessage)try{options.controlMessage(key,message);}catch(...){fault("input_owner_rejected");}},
+            [this,key]{fault("input_session_fault");const auto p=peers.find(mapKey(key));if(p!=peers.end())p->second->CloseControlChannel();});
+        auto* client=input.get();inputPeers.emplace(mapKey(key),std::move(input));client->Start(nowMs(),newInputSeed());
+    }
     void apply(Effects effects){
         std::deque<Effect> pending;for(auto& e:effects)pending.push_back(std::move(e));unsigned count=0;
         auto append=[&](Effects more){for(auto& e:more)pending.push_back(std::move(e));};
@@ -107,20 +110,11 @@ struct WebCastUnifiedHost::Impl {
                 if(!socketOpen||!transport||!transport->Send(effect.payload.dump())){socketOpen=false;retryAt=nowMs()+retryDelay;append(signaling.SocketClosed(epoch,true));}break;
             case EffectKind::DataSend:
                 if(i==peers.end()||!i->second->SendData(effect.payload.dump()))append(signaling.DataSendFailed(effect));break;
-            case EffectKind::ControlMessage:
-                if(effect.payload.contains("result")||effect.payload.contains("error")) {
-                    const auto id=effect.payload.value("id",std::string{}); auto pending=pendingTouchbackControls.find(id);
-                    if(pending!=pendingTouchbackControls.end()) {
-                        const auto peer=pending->second.first; const auto method=pending->second.second;
-                        const auto result=effect.payload.value("result",Json::object());
-                        const bool accepted=method=="input.openStream" ? touchback.AcceptOpen(peer,effect.payload.value("id",std::string{}),result.value("streamId",0U),result.value("epoch",0U),result.value("canvasToken",0U),result.value("geometryToken",0U),result.value("acceptedMode",std::string{}),result.value("revision",std::string{})) : method=="input.closeStream" && result.value("closed",false) && touchback.AcceptClose(peer,effect.payload.value("id",std::string{}),result.value("epoch",0U));
-                        pendingTouchbackControls.erase(pending); if(!accepted)fault("touchback_control_rejected");
-                    }
-                }
-                if(options.controlMessage) {
-                    try { options.controlMessage(effect.peer, effect.payload); } catch (...) { fault("control_message_rejected"); }
-                }
-                break;
+            case EffectKind::ControlMessage:{
+                const auto input=inputPeers.find(mapKey(effect.peer));
+                if(input!=inputPeers.end()&&effect.payload.value("action",std::string{})=="nearcast-input-source")
+                    input->second->Source(effect.payload.at("data"));
+                break;}
             case EffectKind::BinaryDataSend:
                 if(i==peers.end()||!i->second->SendData(effect.binary))++counters.faults;
                 break;
@@ -171,19 +165,14 @@ void WebCastUnifiedHost::Poll(){
         auto events=i->second->Poll();for(auto& e:events){if(!s.peers.count(mapKey(key)))break;
             switch(e.kind){
             case RtcEventKind::Signal:s.apply(s.signaling.SendSignal(key,e.type,e.payload));break;
-            case RtcEventKind::ChannelOpened:s.signaling.ChannelState(key,true);break;
-            case RtcEventKind::ChannelClosed:s.signaling.ChannelState(key,false);s.touchback.Fence(key);break;
+            case RtcEventKind::ChannelOpened:s.signaling.ChannelState(key,true);s.openInput(key);break;
+            case RtcEventKind::ChannelClosed:s.signaling.ChannelState(key,false);s.inputPeers.erase(mapKey(key));break;
             case RtcEventKind::Data:s.apply(s.signaling.ReceiveData(key,e.type));break;
-            case RtcEventKind::BinaryData:
-                {const auto decoded=DecodeTouchbackFrame(ByteView{e.binary.data(),e.binary.size()},1024*1024,1024);
-                if(!decoded){++s.counters.faults;
-                    if(const auto reset=s.touchback.BuildReset(key,1))s.apply({Effect{EffectKind::BinaryDataSend,key,{},EncodeTouchbackFrame(*reset,1024*1024,1024)}});
-                } else if(decoded->kind==TouchbackFrameKind::Reset){
-                    s.touchback.Accept(key,*decoded);
-                } else if(s.touchback.Accept(key,*decoded)==TouchbackResult::InvalidState){++s.counters.faults;
-                    if(const auto reset=s.touchback.BuildReset(key,1))s.apply({Effect{EffectKind::BinaryDataSend,key,{},EncodeTouchbackFrame(*reset,1024*1024,1024)}});
-                }}
-                break;
+            case RtcEventKind::BinaryData:{
+                const auto input=s.inputPeers.find(mapKey(key));
+                if(input!=s.inputPeers.end())input->second->Receive(e.binary,nowMs());
+                else i->second->CloseControlChannel();
+                break;}
             case RtcEventKind::Media:
                 if(e.frame.descriptor.kind==nearcast::media::EncodedMediaKind::Video)++s.counters.videoBuffers;else ++s.counters.audioBuffers;
                 s.provider.Enqueue(key,std::move(e.frame));break;
@@ -198,16 +187,16 @@ void WebCastUnifiedHost::Poll(){
         const auto session=s.provider.SessionForPeer(key);const auto snapshot=s.runtime->Snapshot();
         if(session&&snapshot.lifecycleGeneration){for(const auto& slot:snapshot.slots)if(slot.occupant&&*slot.occupant==*session){
             nearcast::presentation::PresentationControlTarget target{*session,slot.slotId,slot.bindingGeneration,snapshot.lifecycleGeneration};
-            const auto previous=s.touchback.Binding(key);const bool changed=!previous||!(previous->target==target);
-            const auto bindingToken = newTouchbackBindingToken();
-            if(s.touchback.Bind(key,target,static_cast<std::uint32_t>(snapshot.lifecycleGeneration),bindingToken)&&changed){
-                TouchbackFrame bind;bind.kind=TouchbackFrameKind::Bind;bind.streamId=s.touchback.Binding(key)->streamId;bind.epoch=s.touchback.Binding(key)->epoch;
-                bind.controlPayload=EncodeTouchbackBindPayload({s.options.runtimeInstanceId,session->id,bindingToken,session->generation,slot.slotId,slot.bindingGeneration,snapshot.lifecycleGeneration});
-                auto bytes=EncodeTouchbackFrame(bind,1024*1024,1024);if(!bytes.empty())s.apply({Effect{EffectKind::BinaryDataSend,key,{},std::move(bytes)}});
-            }break;
+            const auto input=s.inputPeers.find(mapKey(key));
+            if(input!=s.inputPeers.end())input->second->Present(target);
+            break;
         }}
     }
-    for(auto it=s.presented.begin();it!=s.presented.end();)if(!currentPresented.count(*it)){s.touchback.Fence({it->first,it->second});it=s.presented.erase(it);}else ++it;
+    for(auto it=s.presented.begin();it!=s.presented.end();)if(!currentPresented.count(*it)){
+        const auto peer=s.peers.find(*it);if(peer!=s.peers.end())peer->second->CloseControlChannel();
+        s.inputPeers.erase(*it);it=s.presented.erase(it);
+    }else ++it;
+    for(auto& input:s.inputPeers)input.second->Tick(nowMs());
     if(s.socketOpen&&s.signaling.Snapshot().state==SignalingState::Ready){
         // One request per new peer generation actually presented, not per
         // data-only join, buffer, layout refresh or existing peer recovery.
@@ -228,7 +217,10 @@ void WebCastUnifiedHost::Poll(){
             s.nextLocalReceiverAttempt=now+30000;
             auto* backend=s.localBackend.get();
             s.localReceiver=std::make_unique<WebCastUnifiedHost>(s.runtime,[backend]{return backend->NewReceiverTransport();},"webcast-local");
-            auto options=s.options;options.localFallback=false;options.localDiscovery=false;options.endpoint=backend->ReceiverEndpoint();options.stunServer.clear();
+            auto options=s.options;
+            const auto callback=options.controlMessage;
+            options.controlMessage=[callback](PeerKey peer,const Json& message){peer.id="local:"+peer.id;if(callback)callback(peer,message);};
+            options.localFallback=false;options.localDiscovery=false;options.endpoint=backend->ReceiverEndpoint();options.stunServer.clear();
             if(!s.localReceiver->Start(options)){s.localReceiver.reset();s.counters.localError=5;}
             else s.counters.localError=0;
         }
@@ -241,96 +233,38 @@ void WebCastUnifiedHost::Poll(){
 bool WebCastUnifiedHost::ApplyRetention(const nearcast::presentation::RetentionRequest& r){
     if(r.action!=nearcast::presentation::RetentionAction::Disconnect)return false;auto& s=*impl_;auto peer=s.provider.RetirePresentation(r.session);if(!peer)return s.localReceiver&&s.localReceiver->ApplyRetention(r);s.apply(s.signaling.Retire(*peer));return true;
 }
-bool WebCastUnifiedHost::SendTouchback(const PeerKey& key, const TouchbackFrame& frame){
-    auto& s=*impl_;if(!s.started||s.stopped)return false;
-    if(s.peers.find(mapKey(key))==s.peers.end())return false;
-    if(!s.touchback.Binding(key))return false;
-    auto bytes=EncodeTouchbackFrame(frame,1024*1024,1024);if(bytes.empty())return false;
-    s.apply({Effect{EffectKind::BinaryDataSend,key,{},std::move(bytes)}});return true;
-}
 bool WebCastUnifiedHost::SendControlResponse(const PeerKey& key,const std::string& id,const std::string& method,const Json& result,const Json& error){
-    auto& s=*impl_; if(!s.started||s.stopped)return false;
-    auto effects=s.signaling.SendControlResponse(key,id,method,result,error);
-    if(!effects.empty()){s.apply(std::move(effects));return true;}
-    return s.localReceiver&&s.localReceiver->SendControlResponse(key,id,method,result,error);
+    auto& s=*impl_;if(key.id.rfind("local:",0)==0)return s.localReceiver&&s.localReceiver->SendControlResponse({key.id.substr(6),key.generation},id,method,result,error);
+    const auto input=s.inputPeers.find(mapKey(key));return input!=s.inputPeers.end()&&input->second->Respond(id,method,result,error);
 }
-bool WebCastUnifiedHost::OpenTouchback(const nearcast::presentation::PresentationControlTarget& target,const std::string& commandId,const std::string& mode,const Json& extra){
-    auto& s=*impl_; if(!s.started||s.stopped||commandId.empty())return false;
-    for(const auto& peer:s.touchback.Peers()){
-        const auto binding=s.touchback.Binding(peer); if(!binding||!(binding->target==target))continue;
-        if(!s.touchback.BeginOpen(peer,commandId,mode))return false;
-        Json params={{"controlVersion",1U},{"runtimeInstanceId",s.options.runtimeInstanceId},
-            {"target",{{"sessionId",target.session.id},{"sessionGeneration",std::to_string(target.session.generation)},
-                {"slotId",std::to_string(target.slotId)},{"bindingGeneration",std::to_string(target.bindingGeneration)},
-                {"lifecycleGeneration",std::to_string(target.lifecycleGeneration)}}},
-            {"streamKind","touchback"},{"format","touch-batch-v1"},{"preferredMode",mode},
-            {"supportedModes",Json::array({"touch","mouse"})},{"canvasRevision",std::to_string(target.lifecycleGeneration)},
-            {"geometryRevision",std::to_string(target.bindingGeneration)},{"canvasToken",binding->canvasToken},
-            {"geometryToken",binding->geometryToken},{"maxBatchEvents",1024},{"maxFrameBytes",1024U*1024U},
-            {"maxContacts",16},{"modeRequirement","preferred"},{"commandId",commandId}};
-        for(auto it=extra.begin();it!=extra.end();++it)params[it.key()]=it.value();
-        s.pendingTouchbackControls[commandId]={peer,"input.openStream"};
-        auto effects=s.signaling.SendControlRequest(peer,commandId,"input.openStream",params); if(effects.empty()){s.pendingTouchbackControls.erase(commandId);return false;} s.apply(std::move(effects)); return true;
-    }
-    return s.localReceiver&&s.localReceiver->OpenTouchback(target,commandId,mode,extra);
+bool WebCastUnifiedHost::OpenTouchback(const nearcast::presentation::PresentationControlTarget& target,const std::string& command){
+    for(auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target)return input.second->Open(target,command);}
+    return impl_->localReceiver&&impl_->localReceiver->OpenTouchback(target,command);
 }
-bool WebCastUnifiedHost::CloseTouchback(const nearcast::presentation::PresentationControlTarget& target,const std::string& commandId,const std::string& reason){
-    auto& s=*impl_; if(!s.started||s.stopped||commandId.empty())return false;
-    for(const auto& peer:s.touchback.Peers()){
-        const auto binding=s.touchback.Binding(peer); if(!binding||!(binding->target==target))continue;
-        if(!s.touchback.BeginClose(peer,commandId))return false;
-        if(const auto reset=s.touchback.BuildReset(peer,2))s.apply({Effect{EffectKind::BinaryDataSend,peer,{},EncodeTouchbackFrame(*reset,1024*1024,1024)}});
-        const auto current=s.touchback.Binding(peer); if(!current)return false;
-        Json params={{"controlVersion",1U},{"runtimeInstanceId",s.options.runtimeInstanceId},
-            {"target",{{"sessionId",target.session.id},{"sessionGeneration",std::to_string(target.session.generation)},
-                {"slotId",std::to_string(target.slotId)},{"bindingGeneration",std::to_string(target.bindingGeneration)},
-                {"lifecycleGeneration",std::to_string(target.lifecycleGeneration)}}},
-            {"streamKind","touchback"},{"streamId",current->streamId},{"epoch",current->epoch},
-            {"reason",reason},{"finalSeqId",current->nextOutgoingSequence?current->nextOutgoingSequence-1:0},{"commandId",commandId}};
-        s.pendingTouchbackControls[commandId]={peer,"input.closeStream"};
-        auto effects=s.signaling.SendControlRequest(peer,commandId,"input.closeStream",params); if(effects.empty()){s.pendingTouchbackControls.erase(commandId);return false;} s.apply(std::move(effects)); return true;
-    }
-    return s.localReceiver&&s.localReceiver->CloseTouchback(target,commandId,reason);
+bool WebCastUnifiedHost::CloseTouchback(const nearcast::presentation::PresentationControlTarget& target,const std::string& command,const std::string& reason){
+    for(auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target)return input.second->Close(target,command,reason);}
+    return impl_->localReceiver&&impl_->localReceiver->CloseTouchback(target,command,reason);
 }
-bool WebCastUnifiedHost::AcceptTouchbackOpen(const PeerKey& peer,const Json& response){
-    auto& s=*impl_; const auto binding=s.touchback.Binding(peer); if(!binding||!response.is_object())return false;
-    const auto result=response.contains("result")?response.at("result"):response;
-    if(!result.is_object())return false;
-    return s.touchback.AcceptOpen(peer,response.value("id",std::string{}),result.value("streamId",0U),result.value("epoch",0U),result.value("canvasToken",0U),result.value("geometryToken",0U),result.value("acceptedMode",std::string{}),result.value("revision",std::string{}));
+bool WebCastUnifiedHost::SendTouchback(const nearcast::presentation::PresentationControlTarget& target,const TouchbackFrame& frame){
+    for(auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target)return input.second->Send(target,frame);}
+    return impl_->localReceiver&&impl_->localReceiver->SendTouchback(target,frame);
 }
-bool WebCastUnifiedHost::AcceptTouchbackClose(const PeerKey& peer,const Json& response){
-    auto& s=*impl_; const auto binding=s.touchback.Binding(peer); if(!binding||!response.is_object())return false;
-    const auto result=response.contains("result")?response.at("result"):response;
-    return result.is_object()&&result.value("closed",false)&&s.touchback.AcceptClose(peer,response.value("id",std::string{}),result.value("epoch",0U));
-}
-bool WebCastUnifiedHost::SendTouchback(const nearcast::presentation::PresentationControlTarget& target, const TouchbackFrame& input){
-    auto& s=*impl_;if(!s.started||s.stopped)return false;
-    const auto prepared=s.touchback.PrepareOutgoing(target,input);
-    if(!prepared)return s.localReceiver&&s.localReceiver->SendTouchback(target,input);
-    for(const auto& peer:s.touchback.Peers()){
-        const auto current=s.touchback.Binding(peer);if(!current||!(current->target==target))continue;
-        const auto bytes=EncodeTouchbackFrame(*prepared,1024*1024,1024);if(bytes.empty())return false;
-        s.apply({Effect{EffectKind::BinaryDataSend,peer,{},bytes}});return true;
-    }
-    return false;
-}
-std::optional<TouchbackBinding> WebCastUnifiedHost::TouchbackBindingFor(const nearcast::presentation::PresentationControlTarget& target) const{
-    for(const auto& peer:impl_->touchback.Peers()){
-        const auto binding=impl_->touchback.Binding(peer);if(binding&&binding->target==target)return binding;
-    }
+std::optional<TouchbackBinding> WebCastUnifiedHost::TouchbackBindingFor(const nearcast::presentation::PresentationControlTarget& target)const{
+    for(const auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target)return b;}
     return impl_->localReceiver?impl_->localReceiver->TouchbackBindingFor(target):std::nullopt;
 }
-bool WebCastUnifiedHost::TouchbackTargetMatches(const PeerKey& peer, const nearcast::presentation::PresentationControlTarget& target) const {
-    const auto binding=impl_->touchback.Binding(peer);
-    if(binding&&binding->target==target)return true;
-    return impl_->localReceiver&&impl_->localReceiver->TouchbackTargetMatches(peer,target);
+bool WebCastUnifiedHost::TouchbackTargetMatches(const PeerKey& peer,const nearcast::presentation::PresentationControlTarget& target)const{
+    if(peer.id.rfind("local:",0)==0)return impl_->localReceiver&&impl_->localReceiver->TouchbackTargetMatches({peer.id.substr(6),peer.generation},target);
+    const auto input=impl_->inputPeers.find(mapKey(peer));const auto b=input!=impl_->inputPeers.end()?input->second->Binding():std::nullopt;return b&&b->target==target;
 }
-bool WebCastUnifiedHost::ResetTouchback(const nearcast::presentation::PresentationControlTarget& target){
-    for(const auto& peer:impl_->touchback.Peers()){
-        const auto binding=impl_->touchback.Binding(peer);if(!binding||!(binding->target==target))continue;
-        const auto reset=impl_->touchback.BuildReset(peer,2);return reset&&SendTouchback(peer,*reset);
-    }
-    return impl_->localReceiver&&impl_->localReceiver->ResetTouchback(target);
+void WebCastUnifiedHost::FenceTouchback(const nearcast::presentation::PresentationControlTarget& target){
+    for(auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target){input.second->Retire();return;}}
+    if(impl_->localReceiver)impl_->localReceiver->FenceTouchback(target);
+}
+bool WebCastUnifiedHost::RetryTouchback(const nearcast::presentation::PresentationControlTarget& target){
+    for(const auto& peer:impl_->peers){const auto session=impl_->provider.SessionForPeer({peer.first.first,peer.first.second});
+        if(session&&*session==target.session)return peer.second->RequestControlChannel();}
+    return impl_->localReceiver&&impl_->localReceiver->RetryTouchback(target);
 }
 bool WebCastUnifiedHost::OwnsPresentation(const nearcast::presentation::SessionKey& session)const {
     return impl_->provider.OwnsPresentation(session)||(impl_->localReceiver&&impl_->localReceiver->OwnsPresentation(session));

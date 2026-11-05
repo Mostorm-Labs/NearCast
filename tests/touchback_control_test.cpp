@@ -43,5 +43,14 @@ int main(){try{
     const auto observeReady=c.observe;
     c.observe=[&](const Json& t)->std::optional<Json>{auto state=observeReady(t);if(state)state->erase("format");return state;};
     check(c.Call("cast.setTouchbackEnabled",{{"target",a},{"enabled",true},{"commandId","one"}}).status==axent::control::ControlStatus::not_supported(),"cached enable rechecks current protocol readiness");
+    c.observe=[&](const Json& t)->std::optional<Json>{auto state=observeReady(t);if(state)(*state)["receiverOptIn"]=false;return state;};
+    check(c.Call("cast.setTouchbackEnabled",{{"target",a},{"enabled",false},{"commandId","cleanup-without-consent"}}).status.ok(),"revoked local opt-in cannot prevent an authenticated controller from requesting cleanup");
+    TouchbackControl asynchronous;auto observation=observeReady(a).value();unsigned asynchronousEvents=0;
+    asynchronous.observe=[&](const Json&)->std::optional<Json>{return observation;};
+    asynchronous.changed=[&](const Json& event){++asynchronousEvents;check(axent::control::validate_payload("cast.touchbackChanged",axent::control::PayloadRole::Event,event),"asynchronous state follows event schema");};
+    asynchronous.Refresh(a);asynchronous.Refresh(a);
+    observation["controllerRequested"]=true;observation["lifecycleState"]="opening";asynchronous.Refresh(a);
+    check(asynchronousEvents==1,"asynchronous preparation publishes one versioned state change");
+    asynchronous.Refresh(a);check(asynchronousEvents==1,"unchanged polling cannot generate duplicate state events");
     std::cout<<"Touchback control: per-route gate, replay, stale fence and AXTP schemas passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

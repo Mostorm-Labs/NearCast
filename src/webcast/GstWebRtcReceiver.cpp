@@ -41,6 +41,9 @@ struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
     struct Track {GstPad* pad;GstElement* bin;EncodedMediaKind kind;std::uint64_t generation;bool ended=false;};
     struct SampleContext {State* state;EncodedMediaKind kind;std::uint64_t generation;};
     GstElement* pipeline=nullptr;GstElement* rtc=nullptr;GstWebRTCDataChannel* channel=nullptr;
+    struct ChannelContext {std::weak_ptr<State> owner;std::uint64_t generation;};
+    std::atomic<std::uint64_t> channelGeneration{0},inputOverflowGeneration{0};
+    bool channelRetired=false;
     std::mutex queueMutex,graphMutex,channelMutex;
     std::deque<Pending> controls;std::deque<WebCastMediaFrame> media;
     std::size_t controlBytes=0,mediaBytes=0;
@@ -56,7 +59,14 @@ struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
     void push(Pending pending){
         if(stopping)return;pending.bytes=pending.sdp.size()+pending.event.type.size()+pending.event.payload.dump().size()+pending.event.binary.size();
         std::lock_guard<std::mutex> lock(queueMutex);if(stopping)return;
-        if(controls.size()>=128||pending.bytes>2*1024*1024-controlBytes){overflow=true;++rejected;return;}
+        if(pending.event.channelGeneration&&pending.event.channelGeneration==inputOverflowGeneration)return;
+        if(controls.size()>=128||pending.bytes>2*1024*1024-controlBytes){
+            if(pending.event.channelGeneration){
+                inputOverflowGeneration=pending.event.channelGeneration;
+                for(auto it=controls.begin();it!=controls.end();)if(it->event.channelGeneration==pending.event.channelGeneration){controlBytes-=it->bytes;it=controls.erase(it);}else ++it;
+            }else overflow=true;
+            ++rejected;return;
+        }
         controlBytes+=pending.bytes;controls.push_back(std::move(pending));
     }
     void emit(RtcEvent event){Pending pending;pending.event=std::move(event);push(std::move(pending));}
@@ -106,24 +116,45 @@ struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
         else if(kind==GST_WEBRTC_KIND_AUDIO)caps=gst_caps_from_string("application/x-rtp,media=audio,encoding-name=OPUS,clock-rate=48000,encoding-params=(string)2");
         if(caps){g_object_set(transceiver,"codec-preferences",caps,nullptr);gst_caps_unref(caps);}
     }
-    static void prepareChannel(GstElement*,GstWebRTCDataChannel* input,gboolean local,gpointer opaque){
+    static void disconnectChannel(GstWebRTCDataChannel* channel){
+        if(const auto context=g_object_get_data(G_OBJECT(channel),"nearcast-input-context"))g_signal_handlers_disconnect_by_data(channel,context);
+    }
+    static std::shared_ptr<State> channelOwner(GstWebRTCDataChannel* channel,gpointer opaque,bool requireOpen){
+        const auto& context=*static_cast<ChannelContext*>(opaque);const auto owner=context.owner.lock();if(!owner||owner->stopping)return {};
+        std::lock_guard<std::mutex> lock(owner->channelMutex);
+        if(owner->channel!=channel||owner->channelRetired||owner->channelGeneration!=context.generation||(requireOpen&&!owner->channelOpen))return {};
+        return owner;
+    }
+    void closedChannel(GstWebRTCDataChannel* input,std::uint64_t generation){
+        {std::lock_guard<std::mutex> lock(channelMutex);if(channel!=input||channelRetired||channelGeneration!=generation)return;channelRetired=true;channelOpen=false;}
+        RtcEvent event{RtcEventKind::ChannelClosed};event.channelGeneration=generation;emit(std::move(event));
+    }
+    static void prepareChannel(GstElement*,GstWebRTCDataChannel* input,gboolean,gpointer opaque){
         auto& self=*static_cast<State*>(opaque);if(self.stopping)return;
-        // A remote channel is prepared before the DCEP OPEN message supplies
-        // its label. Attach handlers here, but validate that label at on-open.
-        if(local)return;
-        {std::lock_guard<std::mutex> lock(self.channelMutex);if(self.channel){gst_webrtc_data_channel_close(input);return;}self.channel=GST_WEBRTC_DATA_CHANNEL(g_object_ref(input));}
-        g_signal_connect(input,"on-open",G_CALLBACK(+[](GstWebRTCDataChannel* channel,gpointer p){auto& s=*static_cast<State*>(p);if(s.stopping)return;
-            gchar* label=nullptr;g_object_get(channel,"label",&label,nullptr);const bool expected=label&&std::string(label)=="control";g_free(label);
-            if(!expected){gst_webrtc_data_channel_close(channel);s.fail("unexpected_data_channel");return;}
-            s.channelOpen=true;s.emit({RtcEventKind::ChannelOpened});}),&self);
-        g_signal_connect(input,"on-close",G_CALLBACK(+[](GstWebRTCDataChannel*,gpointer p){auto& s=*static_cast<State*>(p);s.channelOpen=false;s.emit({RtcEventKind::ChannelClosed});}),&self);
-        g_signal_connect(input,"on-error",G_CALLBACK(+[](GstWebRTCDataChannel*,GError*,gpointer p){auto& s=*static_cast<State*>(p);s.channelOpen=false;s.emit({RtcEventKind::ChannelClosed});}),&self);
-        g_signal_connect(input,"on-message-string",G_CALLBACK(+[](GstWebRTCDataChannel*,gchar* text,gpointer p){auto& s=*static_cast<State*>(p);if(s.stopping||!s.channelOpen||!text)return;
-            auto size=std::char_traits<char>::length(text);if(size>1024*1024){s.fail("data_message_limit");return;}s.emit({RtcEventKind::Data,std::string(text,size)});}),&self);
-        g_signal_connect(input,"on-message-data",G_CALLBACK(+[](GstWebRTCDataChannel*,GBytes* data,gpointer p){auto& s=*static_cast<State*>(p);if(s.stopping||!s.channelOpen||!data)return;
+        ChannelContext* context=nullptr;
+        {std::lock_guard<std::mutex> lock(self.channelMutex);
+            if(self.channel&&!self.channelRetired){gst_webrtc_data_channel_close(input);return;}
+            if(self.channel){disconnectChannel(self.channel);g_object_unref(self.channel);}
+            self.channel=GST_WEBRTC_DATA_CHANNEL(g_object_ref(input));self.channelRetired=false;self.channelOpen=false;
+            context=new ChannelContext{self.shared_from_this(),++self.channelGeneration};
+            g_object_set_data_full(G_OBJECT(input),"nearcast-input-context",context,+[](gpointer p){delete static_cast<ChannelContext*>(p);});
+        }
+        g_signal_connect(input,"on-open",G_CALLBACK(+[](GstWebRTCDataChannel* channel,gpointer p){const auto owner=channelOwner(channel,p,false);if(!owner)return;
+            const auto generation=static_cast<ChannelContext*>(p)->generation;
+            gchar* label=nullptr;gboolean ordered=FALSE;gint retries=-1;gint lifetime=-1;
+            g_object_get(channel,"label",&label,"ordered",&ordered,"max-retransmits",&retries,"max-packet-lifetime",&lifetime,nullptr);
+            const bool valid=label&&std::string(label)=="control"&&ordered&&retries<0&&lifetime<0;g_free(label);
+            if(!valid){gst_webrtc_data_channel_close(channel);owner->closedChannel(channel,generation);return;}
+            owner->channelOpen=true;RtcEvent event{RtcEventKind::ChannelOpened};event.channelGeneration=generation;owner->emit(std::move(event));}),context);
+        g_signal_connect(input,"on-close",G_CALLBACK(+[](GstWebRTCDataChannel* channel,gpointer p){if(const auto owner=channelOwner(channel,p,false))owner->closedChannel(channel,static_cast<ChannelContext*>(p)->generation);}),context);
+        g_signal_connect(input,"on-error",G_CALLBACK(+[](GstWebRTCDataChannel* channel,GError*,gpointer p){if(const auto owner=channelOwner(channel,p,false)){owner->closedChannel(channel,static_cast<ChannelContext*>(p)->generation);gst_webrtc_data_channel_close(channel);}}),context);
+        g_signal_connect(input,"on-message-string",G_CALLBACK(+[](GstWebRTCDataChannel* channel,gchar* text,gpointer p){const auto owner=channelOwner(channel,p,true);if(!owner||!text)return;
+            const auto size=std::char_traits<char>::length(text);if(size>1024*1024){gst_webrtc_data_channel_close(channel);return;}
+            RtcEvent event{RtcEventKind::Data};event.type=std::string(text,size);event.channelGeneration=static_cast<ChannelContext*>(p)->generation;owner->emit(std::move(event));}),context);
+        g_signal_connect(input,"on-message-data",G_CALLBACK(+[](GstWebRTCDataChannel* channel,GBytes* data,gpointer p){const auto owner=channelOwner(channel,p,true);if(!owner||!data)return;
             gsize size=0;const auto* bytes=static_cast<const std::uint8_t*>(g_bytes_get_data(data,&size));
-            if(!bytes||size>1024*1024){s.fail("data_message_limit");return;}
-            RtcEvent event{RtcEventKind::BinaryData};event.binary.assign(bytes,bytes+size);s.emit(std::move(event));}),&self);
+            if(!bytes||!size||size>4096){gst_webrtc_data_channel_close(channel);return;}
+            RtcEvent event{RtcEventKind::BinaryData};event.binary.assign(bytes,bytes+size);event.channelGeneration=static_cast<ChannelContext*>(p)->generation;owner->emit(std::move(event));}),context);
     }
     static GstFlowReturn sample(GstAppSink* sink,gpointer opaque){
         auto& context=*static_cast<SampleContext*>(opaque);auto& self=*context.state;
@@ -259,6 +290,18 @@ bool GstWebRtcReceiver::ReceiveSignal(const std::string& type,const Json& payloa
     }
     return false;
 }
+void GstWebRtcReceiver::CloseControlChannel(){
+    auto& s=*state_;GstWebRTCDataChannel* channel=nullptr;
+    {std::lock_guard<std::mutex> lock(s.channelMutex);if(s.channel)channel=GST_WEBRTC_DATA_CHANNEL(g_object_ref(s.channel));}
+    if(channel){gst_webrtc_data_channel_close(channel);g_object_unref(channel);}
+}
+bool GstWebRtcReceiver::RequestControlChannel(){
+    auto& s=*state_;if(!s.started||s.stopping||!s.remoteReady)return false;
+    {std::lock_guard<std::mutex> lock(s.channelMutex);if(s.channel&&!s.channelRetired)return false;}
+    auto* options=gst_structure_new("application/data-channel","ordered",G_TYPE_BOOLEAN,TRUE,nullptr);
+    GstWebRTCDataChannel* channel=nullptr;g_signal_emit_by_name(s.rtc,"create-data-channel","control",options,&channel);gst_structure_free(options);
+    if(!channel)return false;g_object_unref(channel);return true;
+}
 bool GstWebRtcReceiver::SendData(const std::string& text){
     auto& s=*state_;if(s.stopping||!s.channelOpen||text.size()>1024*1024)return false;GstWebRTCDataChannel* channel=nullptr;
     {std::lock_guard<std::mutex> lock(s.channelMutex);if(s.channel)channel=GST_WEBRTC_DATA_CHANNEL(g_object_ref(s.channel));}
@@ -267,16 +310,22 @@ bool GstWebRtcReceiver::SendData(const std::string& text){
 bool GstWebRtcReceiver::SendData(const std::vector<std::uint8_t>& data){
     auto& s=*state_;if(s.stopping||!s.channelOpen||data.empty()||data.size()>1024*1024)return false;GstWebRTCDataChannel* channel=nullptr;
     {std::lock_guard<std::mutex> lock(s.channelMutex);if(s.channel)channel=GST_WEBRTC_DATA_CHANNEL(g_object_ref(s.channel));}
-    if(!channel)return false;auto* bytes=g_bytes_new(data.data(),data.size());if(!bytes){g_object_unref(channel);return false;}
-    gst_webrtc_data_channel_send_data(channel,bytes);g_bytes_unref(bytes);g_object_unref(channel);return true;
+    if(!channel)return false;guint64 queued=0;g_object_get(channel,"buffered-amount",&queued,nullptr);
+    if(queued>2*1024*1024||data.size()>2*1024*1024-queued){g_object_unref(channel);return false;}
+    auto* bytes=g_bytes_new(data.data(),data.size());if(!bytes){g_object_unref(channel);return false;}
+    GError* error=nullptr;const auto sent=gst_webrtc_data_channel_send_data_full(channel,bytes,&error);if(error)g_error_free(error);
+    g_bytes_unref(bytes);g_object_unref(channel);return sent;
 }
 std::vector<RtcEvent> GstWebRtcReceiver::Poll(){
     auto& s=*state_;if(s.stopping||!s.started)return {};std::vector<RtcEvent> out;
     if(s.overflow.exchange(false)){out.push_back({RtcEventKind::Fault,"control_event_limit"});Seal();return out;}
+    const auto inputOverflow=s.inputOverflowGeneration.exchange(0);
+    if(inputOverflow&&inputOverflow==s.channelGeneration){CloseControlChannel();RtcEvent event{RtcEventKind::ChannelClosed};event.channelGeneration=inputOverflow;out.push_back(std::move(event));}
     std::deque<State::Pending> controls;std::deque<WebCastMediaFrame> frames;
     {std::lock_guard<std::mutex> lock(s.queueMutex);controls.swap(s.controls);frames.swap(s.media);s.controlBytes=s.mediaBytes=0;}
     for(auto& pending:controls){
         if(pending.op==State::Op::Public){
+            if(pending.event.channelGeneration&&pending.event.channelGeneration!=s.channelGeneration)continue;
             if(pending.event.kind==RtcEventKind::Signal&&pending.event.type=="ice-candidate"){
                 auto index=pending.event.payload["sdpMLineIndex"].get<unsigned>();if(index<s.mids.size())pending.event.payload["sdpMid"]=s.mids[index];
             }out.push_back(std::move(pending.event));continue;
@@ -315,7 +364,7 @@ void GstWebRtcReceiver::Stop(){
     if(s.pipeline){gst_element_set_state(s.pipeline,GST_STATE_NULL);gst_element_get_state(s.pipeline,nullptr,nullptr,2*GST_SECOND);
         std::lock_guard<std::mutex> graph(s.graphMutex);
         for(auto& track:s.tracks)gst_object_unref(track.second.pad);s.tracks.clear();gst_object_unref(s.pipeline);s.pipeline=nullptr;s.rtc=nullptr;}
-    {std::lock_guard<std::mutex> channel(s.channelMutex);if(s.channel){g_signal_handlers_disconnect_by_data(s.channel,&s);g_object_unref(s.channel);s.channel=nullptr;}}
+    {std::lock_guard<std::mutex> channel(s.channelMutex);if(s.channel){State::disconnectChannel(s.channel);g_object_unref(s.channel);s.channel=nullptr;}}
     s.busy=false;s.started=false;
 }
 RtcSnapshot GstWebRtcReceiver::Snapshot()const{

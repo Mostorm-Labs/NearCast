@@ -9,9 +9,11 @@ namespace nearcast::webcast {
 
 struct TouchbackCapabilitySnapshot {
     std::uint32_t controlVersion = 1;
-    std::string profile = "axtp.touchback.v1";
-    std::size_t maxFrameBytes = 1024 * 1024;
-    std::size_t maxBatchRecords = 1024;
+    std::string profile = "AXTP-TYPED-INPUT-V1";
+    std::string format = "input-sample-v1";
+    std::string contractFingerprint;
+    std::size_t maxFrameBytes = 4096;
+    std::size_t maxDataBytes = 4096;
     std::size_t maxInFlightFrames = 128;
     std::size_t maxContacts = 32;
     std::size_t maxQueueBytes = 2 * 1024 * 1024;

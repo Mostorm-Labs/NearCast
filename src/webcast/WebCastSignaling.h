@@ -39,8 +39,7 @@ public:
     Effects SocketClosed(std::uint64_t epoch, bool resumable);
     Effects Receive(std::uint64_t epoch, const std::string& text);
     Effects ReceiveData(const PeerKey&, const std::string& text);
-    Effects SendControlRequest(const PeerKey&, const std::string& id, const std::string& method, const Json& params);
-    Effects SendControlResponse(const PeerKey&, const std::string& id, const std::string& method, const Json& result, const Json& error = {});
+    Effects SendProductMessage(const PeerKey&,const std::string& action,const Json& data);
     void ChannelState(const PeerKey&, bool open);
     Effects SendSignal(const PeerKey&, const std::string& type, const Json& payload);
     Effects DataSendFailed(const Effect&);

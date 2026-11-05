@@ -17,6 +17,7 @@ static void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);
 // Generated native sender is test-only: no desktop/microphone capture and no
 // public service. It mirrors the browser's data-first, media-later lifecycle.
 #include "webcast_native_fixture.h"
+#include "typed_input_native_fixture.h"
 using webcast_fixture::Sender;
 using webcast_fixture::Wire;
 using webcast_fixture::FakeTransport;
@@ -74,30 +75,19 @@ static void hostLifecycle(){
     check(host.Snapshot().nativePeers==1&&runtime->Snapshot().sessionCount==0,"data-only join must not occupy a visible slot");
     check(host.WaitingForSharePeers().empty(),"room membership alone cannot show a connected waiting guide");
     check(wire->refreshes==0,"data-only admission is not a successful-casting refresh trigger");
-    Sender sender;std::vector<TouchbackFrame> touchbackFrames;
+    Sender sender;typed_input_fixture::Server inputServer([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     incoming("offer",sender.Offer());
     auto pump=[&]{
         std::deque<Json> candidates;std::deque<std::string> data;std::deque<std::vector<std::uint8_t>> binary;
         {std::lock_guard<std::mutex> lock(sender.mutex);candidates.swap(sender.candidates);data.swap(sender.data);binary.swap(sender.binary);}
-        for(const auto& bytes:binary){
-            const auto frame=DecodeTouchbackFrame({bytes.data(),bytes.size()},1024*1024,1024);
-            check(frame.has_value(),"real control DataChannel delivers valid binary touchback frames");touchbackFrames.push_back(*frame);
-        }
+        for(const auto& bytes:binary)inputServer.consume(bytes);
         for(const auto& candidate:candidates)incoming("ice-candidate",candidate);
-        for(const auto& text:data){
-            auto j=Json::parse(text);
+        for(const auto& text:data){const auto j=Json::parse(text);
             if(j["action"]=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);
-            else if(j["action"]=="axtp-control"&&j["method"]=="input.openStream"){
-                const auto& p=j["params"];
-                sender.Send({{"action","axtp-control"},{"id",j["id"]},{"method","input.openStream"},{"result",{
-                    {"streamId",p.value("slotId",std::string("0"))=="0"?1U:2U},{"epoch",1U},{"acceptedMode",p.value("preferredMode",std::string("touch"))},
-                    {"format","touch-batch-v1"},{"canvasToken",p.value("canvasToken",0U)},{"geometryToken",p.value("geometryToken",0U)},
-                    {"revision","fixture-open"},{"accepted",true}}}});
-            } else if(j["action"]=="axtp-control"&&j["method"]=="input.closeStream"){
-                const auto& p=j["params"];sender.Send({{"action","axtp-control"},{"id",j["id"]},{"method","input.closeStream"},{"result",{{"streamId",p.value("streamId",1U)},{"epoch",p.value("epoch",1U)},{"closed",true}}}});
-            }
+            else inputServer.product(j);
         }
+        if(sender.Open()&&!sourceSent){sender.Send(inputServer.source());sourceSent=true;}
         host.Poll();while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
         runtime->PollPresentation();
     };
@@ -112,40 +102,43 @@ static void hostLifecycle(){
     const auto codeRefreshVideo=host.Snapshot().videoBuffers;
     wait([&]{return host.Snapshot().videoBuffers>codeRefreshVideo+5;},"continue media after fresh-code request");
     check(wire->refreshes==1,"subsequent frames do not rotate the pairing code repeatedly");
-    wait([&]{return !touchbackFrames.empty();},"presented WebCast sends a BIND over the actual binary DataChannel");
-    check(touchbackFrames.size()==1&&touchbackFrames.front().kind==TouchbackFrameKind::Bind,"ordinary presentation frames do not repeat BIND");
-    const auto bind=DecodeTouchbackBindPayload({touchbackFrames.front().controlPayload.data(),touchbackFrames.front().controlPayload.size()});
     const auto presentation=runtime->Snapshot();
     const auto slot=std::find_if(presentation.slots.begin(),presentation.slots.end(),[](const auto& value){return value.occupant.has_value();});
-    check(bind.has_value()&&slot!=presentation.slots.end(),"BIND describes an occupied product slot");
+    check(slot!=presentation.slots.end(),"typed source maps to occupied product slot");
     const nearcast::presentation::PresentationControlTarget target{*slot->occupant,slot->slotId,slot->bindingGeneration,presentation.lifecycleGeneration};
-    check(bind->sessionId==target.session.id&&bind->sessionGeneration==target.session.generation&&bind->slotId==target.slotId&&
-        bind->bindingGeneration==target.bindingGeneration&&bind->lifecycleGeneration==target.lifecycleGeneration&&!bind->bindingToken.empty(),"binary BIND identifies the exact presented owner");
-    TouchbackFrame down;down.streamId=1;down.records={{65535,TouchbackPhase::Down,0,32768,16384,0,0,0,0}};
+    wait([&]{const auto b=host.TouchbackBindingFor(target);return b&&b->transportReady&&b->sourceReady&&inputServer.ready&&!inputServer.target.is_null();},"standard APP_READY plus product source and target binding");
+    check(inputServer.target["sessionId"]==target.session.id&&inputServer.target["sessionGeneration"]==std::to_string(target.session.generation),"text descriptor preserves exact product owner");
+    TouchbackFrame down;down.cursor=1000;down.records={{65535,TouchbackPhase::Down,32768,16384},{7,TouchbackPhase::Down,49152,32768}};
     auto staleTarget=target;++staleTarget.bindingGeneration;
-    check(!host.SendTouchback(staleTarget,down),"stale picture binding cannot consume a touchback sequence");
-    check(!host.SendTouchback(target,down),"BIND alone cannot emit a touchback batch");
-    check(host.OpenTouchback(target,"fixture-open","touch"),"receiver requests input.openStream after controller enable");
-    wait([&]{return host.SendTouchback(target,down);},"sender accepts receiver-owned input.openStream");
-    TouchbackFrame up=down;up.records.front().phase=TouchbackPhase::Up;
-    check(host.SendTouchback(target,up),"terminal event uses the same target and contact identity");
-    wait([&]{size_t batches=0;for(const auto& frame:touchbackFrames)if(frame.kind==TouchbackFrameKind::Batch)++batches;return batches>=2;},"BIND, Down and Up traverse real native WebRTC");
-    std::vector<TouchbackFrame> batches;for(const auto& frame:touchbackFrames)if(frame.kind==TouchbackFrameKind::Batch)batches.push_back(frame);
-    std::cerr<<"touchback batch count="<<batches.size()<<" first="<<batches[0].records[0].contactId<<","<<batches[0].records[0].x<<","<<batches[0].records[0].y<<" seq="<<batches[0].sequence<<" epoch="<<batches[0].epoch<<"\n";
-    const auto downIt=std::find_if(batches.begin(),batches.end(),[](const auto& frame){return frame.sequence==0&&frame.records.size()==1&&frame.records[0].contactId==65535&&frame.records[0].phase==TouchbackPhase::Down&&frame.records[0].x==32768&&frame.records[0].y==16384;});
-    check(downIt!=batches.end(),"binary Down retains high contact ID and normalized content coordinates");
-    const auto upIt=std::find_if(batches.begin(),batches.end(),[](const auto& frame){return frame.sequence==1&&frame.records.size()==1&&frame.records[0].contactId==65535&&frame.records[0].phase==TouchbackPhase::Up;});
-    check(upIt!=batches.end(),"binary Up follows the same contact in reliable order");
-    TouchbackFrame remoteReset;remoteReset.kind=TouchbackFrameKind::Reset;remoteReset.streamId=touchbackFrames[0].streamId;remoteReset.epoch=touchbackFrames[0].epoch+1;
-    const auto beforeResetFrames = touchbackFrames.size();
-    sender.SendBinary(EncodeTouchbackFrame(remoteReset,1024*1024,1024));
-    for (unsigned i = 0; i != 20; ++i) { pump(); std::this_thread::sleep_for(5ms); }
-    check(touchbackFrames.size()==beforeResetFrames,"reset does not create an application ACK");
-    check(host.SendTouchback(target,down)&&host.SendTouchback(target,up),"current picture resumes after sender RESET");
-    wait([&]{return touchbackFrames.size()>=5;},"post-reset Down and Up are delivered");
-    batches.clear();for(const auto& frame:touchbackFrames)if(frame.kind==TouchbackFrameKind::Batch)batches.push_back(frame);
-    check(batches[batches.size()-2].epoch==remoteReset.epoch&&batches[batches.size()-2].sequence==0&&batches.back().sequence==1,
-        "post-reset binary output starts a new sequence instead of causing another gap");
+    check(!host.SendTouchback(staleTarget,down)&&!host.SendTouchback(target,down),"stale target or unopened context cannot emit input");
+    check(host.OpenTouchback(target,"fixture-open"),"receiver opens typed input after explicit gate");
+    wait([&]{return host.TouchbackBindingFor(target)->state==TouchbackStreamState::Active;},"real DC carries successful open response");
+    check(host.SendTouchback(target,down),"two-finger Down is sent as one OS sample");
+    auto up=down;up.cursor=1001;up.records[0].phase=TouchbackPhase::Up;up.records[1].phase=TouchbackPhase::Move;
+    check(host.SendTouchback(target,up),"Up includes stationary active finger");
+    auto last=down;last.cursor=1002;last.records={down.records[1]};last.records[0].phase=TouchbackPhase::Up;
+    check(host.SendTouchback(target,last),"next sample removes terminated contact");
+    wait([&]{return inputServer.samples.size()==3;},"all complete samples traverse native WebRTC");
+    check(inputServer.samples[0].sequence==1&&inputServer.samples[1].sequence==2&&inputServer.samples[2].sequence==3&&inputServer.contacts.empty(),"independent endpoint verifies sequence and complete contact lifecycles");
+    check(host.CloseTouchback(target,"fixture-close"),"normal close starts");
+    wait([&]{return host.TouchbackBindingFor(target)->state==TouchbackStreamState::Bound;},"confirmed release and closed event complete close");
+    const auto beforeInputFault=host.Snapshot().videoBuffers;
+    sender.SendBinary({0,1,2});
+    wait([&]{return !sender.Open();},"malformed input closes only dedicated control channel");
+    wait([&]{return host.Snapshot().videoBuffers>beforeInputFault+5;},"input protocol fault does not stop video/audio");
+    inputServer.ready=false;inputServer.target=nullptr;inputServer.sid="native-session-2";sourceSent=false;
+    {std::lock_guard<std::mutex> lock(sender.mutex);sender.binary.clear();}
+    check(host.RetryTouchback(target),"explicit operator retry rebuilds only control DC on existing media peer");
+    wait([&]{const auto binding=host.TouchbackBindingFor(target);return sender.Open()&&binding&&binding->transportReady&&binding->sourceReady&&inputServer.ready;},"replacement control DC redoes source binding and APP_READY");
+    check(host.OpenTouchback(target,"after-fault"),"new dedicated DC opens fresh input context");
+    wait([&]{return host.TouchbackBindingFor(target)->state==TouchbackStreamState::Active;},"new session open result");
+    down.cursor=2000;check(host.SendTouchback(target,down),"replacement session starts fresh contact sample");
+    up=down;up.cursor=2001;for(auto& contact:up.records)contact.phase=TouchbackPhase::Up;
+    check(host.SendTouchback(target,up),"replacement session releases both fingers");
+    wait([&]{return inputServer.samples.size()==5;},"replacement input travels without media restart");
+    check(inputServer.samples[3].sequence==1&&inputServer.samples[4].sequence==2,"new DC starts a new sequence domain");
+    check(host.CloseTouchback(target,"after-fault-close"),"replacement native owner closes");
+    wait([&]{return host.TouchbackBindingFor(target)->state==TouchbackStreamState::Bound;},"replacement owner release confirmed");
     auto late=wire->message;wire->closed(123);host.Poll();const auto before=host.Snapshot().videoBuffers;
     wait([&]{return wire->starts==2&&host.Snapshot().videoBuffers>before+5;},"P2P survives WSS loss while owner reconnects with token");
     check(wire->token=="private-fixture-token","reconnection token is reused privately");

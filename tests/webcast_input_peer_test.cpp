@@ -1,0 +1,63 @@
+#include "webcast/WebCastInputPeer.h"
+#include <axent/input/input_stream.hpp>
+#include <iostream>
+#include <stdexcept>
+using namespace nearcast::webcast;
+void check(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+using Bytes=std::vector<std::uint8_t>;
+// Independent standard-frame fixture encoder; no production encoding helper is
+// used to manufacture the expected server handshake or RPC response.
+Bytes frame(unsigned type,const Bytes& payload){
+    Bytes b={0x41,0x58,1,std::uint8_t(type),std::uint8_t(payload.size()>>8),std::uint8_t(payload.size()),0,0,0,1,0,1};b.insert(b.end(),payload.begin(),payload.end());
+    std::uint16_t crc=0xffff;for(auto value:b){crc^=std::uint16_t(value)<<8;for(unsigned bit=0;bit<8;++bit)crc=std::uint16_t((crc<<1)^((crc&0x8000)?0x1021:0));}
+    b.push_back(std::uint8_t(crc>>8));b.push_back(std::uint8_t(crc));return b;
+}
+Bytes rpc(const Json& j){const auto s=j.dump();Bytes payload={1};payload.insert(payload.end(),s.begin(),s.end());return frame(2,payload);}
+Json request(const Bytes& b){check(b.size()>15&&b[3]==2&&b[12]==1,"standard binary JSON RPC");return Json::parse(b.begin()+13,b.end()-2);}
+int main(){try{
+    std::vector<Bytes> sent;std::vector<Json> texts,events;unsigned faults=0;
+    const nearcast::presentation::PresentationControlTarget target{{"share",1},0,1,1};
+    WebCastInputPeer peer({"sender",1},"rx-runtime-1",[&](const auto& b){sent.push_back(b);return true;},[&](const auto& j){texts.push_back(j);return true;},[&](const auto& j){events.push_back(j);},[&]{++faults;});
+    check(peer.Present(target),"media presentation provides current full target");
+    check(peer.Start(100,123),"paired control DC starts standard input client");
+    check(sent.size()==1&&sent[0][3]==1&&texts.size()==1&&texts[0]["action"]=="nearcast-input-target","standard OPEN and independent product target descriptor");sent.clear();
+    const Json capability={{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}};
+    check(peer.Source({{"available",true},{"sourceBindingId","source-1"},{"inputCapability",capability}}),"validated source descriptor installs native limits");
+    check(!peer.Open(target,"too-early"),"source and channel alone do not grant APP_READY");
+    check(peer.Receive(frame(1,{2,0,1,0,0,4,2,0x10,0,0x1e,1,1,0x0a,2,3,0xe8,0x0b,1,0}),101),"standard ACCEPT");
+    check(peer.Receive(rpc({{"sid",""},{"op",0},{"d",{{"axtpVersion","0.18.0-dev.feac6fa2a4b9"}}}}),102),"server Hello");
+    check(sent.size()==1&&request(sent[0])["op"]==2&&request(sent[0])["d"]["eventMasks"]=="050101","Identify subscribes only to required state event");sent.clear();
+    check(peer.Receive(rpc({{"sid","12345678"},{"op",3},{"d",Json::object()}}),103),"server Identified");
+    check(peer.Open(target,"open"),"ready typed Touch open");
+    auto open=request(sent.back());sent.clear();
+    check(open["op"]==7&&open["d"]["method"]=="input.openStream"&&open["d"]["params"]["sourceBindingId"]=="source-1"&&open["d"]["params"]["inputTypes"]==Json::array({"touch"})&&!open["d"]["params"].contains("preferredMode"),"only typed control context crosses RPC");
+    const Json result={{"accepted",true},{"streamId",9},{"format","input-sample-v1"},{"acceptedInputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}},{"revision","1"}};
+    check(peer.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",open["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",result}}}}),104),"matching open completes");
+    check(peer.Receive(rpc({{"sid","12345678"},{"op",7},{"d",{{"id",44},{"method","cast.getControlCapabilities"},{"params",Json::object()}}}}),104),"TX can issue an independent product control request");
+    check(!events.empty()&&events.back()["method"]=="cast.getControlCapabilities","product request is dispatched on the owner lane");
+    check(peer.Respond("44","cast.getControlCapabilities",{{"fixture","opaque-object"}},Json::object()),"product result objects serialize through standard RPC response");
+    check(request(sent.back())["d"]["result"]["fixture"]=="opaque-object","response preserves JSON object fields");sent.clear();
+    TouchbackFrame touch;touch.cursor=1000;TouchbackRecord a;a.contactId=7;a.phase=TouchbackPhase::Down;a.x=100;a.y=200;auto b=a;b.contactId=8;touch.records={a,b};
+    check(peer.Send(target,touch)&&sent.size()==1&&sent[0].size()==45,"actual peer sends one complete two-finger frame");
+    axent::input::FrameDecoder decoder;std::optional<axent::input::Packet> packet;
+    check(decoder.consume(sent[0],packet)&&packet&&packet->stream_id==9&&packet->sequence==1&&packet->sample.contacts.size()==2,"independent Axent boundary decodes actual producer output");sent.clear();
+    check(peer.Close(target,"close","requested"),"control close begins");auto close=request(sent.back());sent.clear();
+    check(!peer.Send(target,touch)&&close["d"]["params"]["streamId"]==9&&!close["d"]["params"].contains("epoch"),"close fences sample and carries only current context");
+    check(peer.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",close["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",{{"streamId",9},{"closed",true},{"revision","2"}}}}}}),105)&&peer.Binding()->state==TouchbackStreamState::Bound,"confirmed native close completes bound lifecycle");
+    check(faults==0,"normal lifecycle does not retire media/control transport");
+    check(peer.Open(target,"blocked-open"),"a new prepare may begin after confirmed cleanup");const auto blocked=request(sent.back());sent.clear();
+    check(peer.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",blocked["d"]["id"]},{"status",{{"ok",false},{"code",15},{"details",{{"cleanupPending",true}}}}}}}}),106),"prepare failure preserves structured error");
+    check(peer.Binding()->state==TouchbackStreamState::CleanupBlocked&&!peer.Open(target,"unsafe-reopen"),"failed prepare with unconfirmed release cannot be hidden as a retryable inactive state");
+    for(const bool geometryChange:{false,true}){
+        sent.clear();unsigned invalidated=0;
+        WebCastInputPeer changed({"sender",2},"rx-runtime-1",[&](const auto& bytes){sent.push_back(bytes);return true;},[](const auto&){return true;},{},[&]{++invalidated;});
+        Json source={{"available",true},{"sourceBindingId","source-1"},{"geometryRevision","1"},{"inputCapability",capability}};
+        check(changed.Present(target)&&changed.Start(100,123)&&changed.Source(source),"independent geometry owner starts");sent.clear();
+        check(changed.Receive(frame(1,{2,0,1,0,0,4,2,0x10,0,0x1e,1,1,0x0a,2,3,0xe8,0x0b,1,0}),101)&&changed.Receive(rpc({{"sid",""},{"op",0},{"d",Json::object()}}),102)&&changed.Receive(rpc({{"sid","12345678"},{"op",3},{"d",Json::object()}}),103),"independent source handshake");
+        check(changed.Open(target,"changed-open"),"context prepare before source change");const auto prepare=request(sent.back());sent.clear();
+        check(changed.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",prepare["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",result}}}}),104),"source context activates");
+        if(geometryChange)source["geometryRevision"]="2";else source["inputCapability"]["touch"]["maxContacts"]=2;
+        check(!changed.Source(source)&&invalidated==1&&!changed.Send(target,touch),"geometry changes and capability reductions fence existing input ownership");
+    }
+    std::cout<<"Production peer handshake, source binding, open, two-finger sample and confirmed close passed\n";
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

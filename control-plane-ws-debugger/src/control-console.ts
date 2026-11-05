@@ -254,21 +254,22 @@ export class ControlConsole {
         return target?.sessionId===session?.id&&target?.sessionGeneration===session?.generation&&target?.slotId===String(choice.target.slotId)&&target?.bindingGeneration===choice.target.bindingGeneration&&target?.lifecycleGeneration===choice.target.lifecycleGeneration;
       }):undefined;
       const enabled=item?.controllerRequested===true;
-      const phase=String(item?.phase??(item?.effectiveEnabled===true?"active":enabled?"opening":"disabled"));
+      const phase=String(item?.lifecycleState??"inactive");
       const transitional=phase==="opening"||phase==="closing";
-      const canEnable=!locked&&methods.includes("cast.setTouchbackEnabled")&&!transitional;
-      const canMode=!locked&&methods.includes("cast.setTouchbackMode")&&!transitional;
+      const blocked=phase==="cleanup_blocked";
+      const knownStream=typeof item?.streamId==="number"&&item.streamId>0;
+      const canEnable=!locked&&methods.includes("cast.setTouchbackEnabled")&&(!transitional||enabled)&&(!blocked||knownStream)&&item?.receiverOptIn!==false;
       const canResolution=!locked&&methods.includes("cast.setTouchbackResolutionPreference")&&!transitional;
-      const supportedModes=(Array.isArray(touchCapability.supportedModes)?touchCapability.supportedModes:["touch"]).filter(v=>v==="touch"||v==="mouse");
-      const selectedMode=String(item?.requestedMode??"touch");
+      const inputTypes=Array.isArray(item?.acceptedInputTypes)?item.acceptedInputTypes:[];
       const selectedResolution=String(item?.resolutionPreference??"inherit");
       return `<article class="touchback-target" data-touchback-target>
         <div class="touchback-target-heading"><strong>${escape(choice.label)}</strong><span data-touchback-phase>${escape(modeLabel(phase))}</span></div>
         <div class="touchback-target-actions">
-          <button class="secondary-action" data-touchback-toggle data-target="${escape(choice.key)}" data-enabled="${!enabled}" ${canEnable?"":"disabled"}>${enabled?"Disable touchback":"Enable touchback"}</button>
-          <label class="touchback-field">Mode<select data-touchback-mode data-target="${escape(choice.key)}" ${canMode?"":"disabled"}>${supportedModes.map(v=>`<option value="${escape(v)}" ${selectedMode===v?"selected":""}>${escape(modeLabel(v))}</option>`).join("")}</select></label>
+          <button class="secondary-action" data-touchback-toggle data-target="${escape(choice.key)}" data-enabled="${blocked?false:!enabled}" ${canEnable?"":"disabled"}>${blocked?(knownStream?"Retry release":"Release on sender"):enabled?"Disable touchback":"Enable touchback"}</button>
           <label class="touchback-field">Resolution<select data-touchback-resolution data-target="${escape(choice.key)}" ${canResolution?"":"disabled"}><option value="inherit" ${selectedResolution==="inherit"?"selected":""}>Inherit</option><option value="prefer1080p" ${selectedResolution==="prefer1080p"?"selected":""}>Prefer 1080p</option></select></label>
         </div>
+        <span>Receiver permission: ${item?.receiverOptIn===true?"allowed":"off"} · ${item?.effectiveEnabled===true?"Active":"Not active"} · Types: ${escape(inputTypes.join(", ")||"—")}</span>
+        <span>${escape(String(item?.diagnosticReason??"Waiting for current state"))}</span>
       </article>`;
     }).join(""):"";
     this.root.querySelector(".source-count")!.textContent = String(choices.length);
@@ -283,8 +284,8 @@ export class ControlConsole {
       const protocol=source?.protocol==="hid"?"NearCast":displayValue(source?.protocol);
       return `<article class="source-card"><strong>${escape(protocol)} <span class="source-slot">Slot ${Number(choice.target.slotId)+1}</span></strong><span>${isPrimary ? (meeting?.view === "focus" ? "Focus view" : "Primary sharing") : "Connected source"} · ${escape(displayValue(source?.receiverState))}</span><span class="source-audio">Audio: ${audioOn?"selected":"off"} · ${audio?.masterMuted===true?"master muted":playing?"output ready":displayValue(source?.audioReadiness)}</span><details><summary>Session identity</summary><code>${escape(choice.label)}</code></details><div>${button(isPrimary ? "grid" : "focus", isPrimary ? "Grid layout" : "Make primary", "cast.setPresentationFocus")}${isPrimary && object(caps?.meetingPresentation)?.supportsFocusView === true ? button(meeting?.view === "focus" ? "sidebar" : "expand", meeting?.view === "focus" ? "Show sidebar" : "Focus view", "cast.setPresentationFocus") : ""}${button("audio", audioOn ? "Mute source" : "Enable audio", "cast.setSessionAudioEnabled", `data-enabled="${!audioOn}"`)}${button("stop", this.confirmStop === choice.key ? "Confirm stop" : "Stop…", "cast.stopPresentation")}${this.confirmStop === choice.key ? '<button data-cancel-stop>Cancel</button>' : ""}</div></article>`;
     }).join("") : `<div class="console-empty">${fresh ? "Waiting for a sharing source. The receiver stays ready in the background." : "Source state is not fresh yet."}</div>`;
-    this.root.querySelectorAll<HTMLSelectElement>("[data-touchback-mode],[data-touchback-resolution]").forEach(select=>select.onchange=()=>{
-      try { const method=select.hasAttribute("data-touchback-mode")?"cast.setTouchbackMode":"cast.setTouchbackResolutionPreference"; const base:JsonObject=method==="cast.setTouchbackMode"?{mode:select.value,requirement:"preferred"}:{resolutionPreference:select.value}; this.sendLegacy(method,unified.prepare(method,base,select.dataset.target!)); }
+    this.root.querySelectorAll<HTMLSelectElement>("[data-touchback-resolution]").forEach(select=>select.onchange=()=>{
+      try { const method="cast.setTouchbackResolutionPreference";this.sendLegacy(method,unified.prepare(method,{resolutionPreference:select.value},select.dataset.target!)); }
       catch(error){state.error("Touchback option was not sent",error);}
     });
     const details = object(operation?.settingsResult), previousRuntime = caps && unified.lastCommand && unified.lastCommand.runtimeInstanceId !== caps.runtimeInstanceId;

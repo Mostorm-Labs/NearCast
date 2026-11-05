@@ -1,7 +1,22 @@
 #include "control/TouchbackControl.h"
 #include <algorithm>
+#include <set>
 
 namespace nearcast::control {
+void TouchbackControl::RetainTargets(const Json& targets){
+    std::set<std::string> retained;for(const auto& target:targets)retained.insert(target.dump());
+    for(auto it=states_.begin();it!=states_.end();)if(!retained.count(it->first))it=states_.erase(it);else ++it;
+    for(auto it=revisions_.begin();it!=revisions_.end();)if(!retained.count(it->first))it=revisions_.erase(it);else ++it;
+}
+void TouchbackControl::Refresh(const Json& target){
+    auto state=State(target);const auto key=target.dump();const auto previous=states_.find(key);
+    if(previous==states_.end()){states_[key]=std::move(state);return;}
+    auto before=previous->second,after=state;before.erase("revision");after.erase("revision");if(before==after)return;
+    std::set<std::string> fields;for(const auto& item:before.items())fields.insert(item.key());for(const auto& item:after.items())fields.insert(item.key());
+    Json changedFields=Json::array();for(const auto& field:fields)if(before.value(field,Json())!=after.value(field,Json()))changedFields.push_back(field);
+    state["revision"]=std::to_string(++revisions_[key]);states_[key]=state;changedFields.push_back("revision");
+    if(changed)changed({{"state",state},{"changedFields",changedFields},{"accepted",true}});
+}
 namespace {
 using Json=nlohmann::json;
 using Result=axent::control::ControlResult;
@@ -79,7 +94,7 @@ TouchbackControl::Result TouchbackControl::Call(const std::string& method,const 
         if(changed)changed({{"state",state},{"changedFields",Json::array({"resolutionPreference","revision"})},{"accepted",true}});return result;
     }
     const bool enabled=params.at("enabled").get<bool>();
-    if(!state.value("receiverOptIn",false))return Error(Status::not_supported(),"RECEIVER_OPT_IN_REQUIRED");
+    if(enabled&&!state.value("receiverOptIn",false))return Error(Status::not_supported(),"RECEIVER_OPT_IN_REQUIRED");
     if(!setEnabled||!setEnabled(target,enabled))return Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");
     state=State(target);
     auto& revision=revisions_[key];state["revision"]=std::to_string(++revision);states_[key]=state;

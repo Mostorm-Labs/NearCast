@@ -147,7 +147,8 @@ export class UnifiedDebugState {
     });
   }
   prepare(method: string, base: JsonObject, targetKey = ""): JsonObject {
-    if(method==="cast.getTouchbackState"||method==="cast.setTouchbackEnabled"||method==="cast.setTouchbackMode"||method==="cast.setTouchbackResolutionPreference"){
+    if(method==="cast.setTouchbackMode")throw new Error("Per-stream input modes are retired");
+    if(method==="cast.getTouchbackState"||method==="cast.setTouchbackEnabled"||method==="cast.setTouchbackResolutionPreference"){
       if(this.stale||!this.snapshot||!this.capabilities)throw new Error("Refresh a consistent Unified snapshot first");
       if(!Array.isArray(this.capabilities.methods)||!this.capabilities.methods.includes(method))throw new Error("Touchback is unavailable");
       const choice=this.targets().find(t=>t.key===targetKey),session=object(choice?.target.session);
@@ -159,11 +160,6 @@ export class UnifiedDebugState {
       if(method==="cast.setTouchbackEnabled") {
         if(typeof base.enabled!=="boolean")throw new Error("Touchback enabled must be boolean");
         return {target,enabled:base.enabled,commandId:identity(this.newUuid())};
-      }
-      if(method==="cast.setTouchbackMode") {
-        if(base.mode!=="touch"&&base.mode!=="mouse")throw new Error("Touchback mode must be touch or mouse");
-        if(base.requirement!==undefined&&base.requirement!=="preferred"&&base.requirement!=="required")throw new Error("Touchback requirement must be preferred or required");
-        return {target,mode:base.mode,requirement:base.requirement??"preferred",commandId:identity(this.newUuid())};
       }
       if(base.resolutionPreference!=="inherit"&&base.resolutionPreference!=="prefer1080p")throw new Error("Invalid Touchback resolution preference");
       return {target,resolutionPreference:base.resolutionPreference,commandId:identity(this.newUuid())};

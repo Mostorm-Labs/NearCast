@@ -241,7 +241,10 @@ void captureLayoutMixer(GstTracer*, guint64, GstElement* element)
     if (!layoutSetupEnabled && !layoutSourceCaptureEnabled) return;
     GstElementFactory* factory = gst_element_get_factory(element);
     const std::string name = factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : "";
-    if (layoutSourceCaptureEnabled && name == "appsrc") {
+    // Each earlier canvas case can install a retained tracer. Their hooks may
+    // observe the same element; count actual sources, not hook invocations.
+    if (layoutSourceCaptureEnabled && name == "appsrc" &&
+        std::find(layoutSources.begin(),layoutSources.end(),element)==layoutSources.end()) {
         layoutSources.push_back(GST_ELEMENT(gst_object_ref(element)));
     }
     if (layoutSetupEnabled && name == "d3d11compositor") {

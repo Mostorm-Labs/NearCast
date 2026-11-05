@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <deque>
 
 namespace nearcast::ui {
 struct ControlRect { double x=0,y=0,width=0,height=0; };
@@ -18,6 +19,9 @@ struct ControlsRegion {
     bool audioLocked=false;
     std::string protocol;
     std::optional<std::uint64_t> admissionSequence;
+    bool touchbackOptIn=false,touchbackRequested=false,touchbackEffective=false;
+    bool touchbackCanRetryCleanup=false;
+    std::string touchbackState="inactive",touchbackReason;
 };
 // Private display payload. Never include these fields in ordinary diagnostics.
 struct PairingCodeEntry { std::string label,code,status; };
@@ -55,6 +59,21 @@ struct PresentationTouchEvent {
     double x = 0.0; // normalized content coordinates in [0, 1]
     double y = 0.0;
 };
+struct PresentationTouchPoint {
+    std::uint32_t pointerId=0;
+    PresentationTouchPhase phase=PresentationTouchPhase::Move;
+    double x=0,y=0;
+};
+struct PresentationTouchSample {
+    nearcast::presentation::PresentationControlTarget target;
+    std::uint64_t timeUs=0;
+    std::vector<PresentationTouchEvent> contacts;
+};
+struct PresentationTouchbackRequest {
+    nearcast::presentation::PresentationControlTarget target;
+    bool enabled=false;
+    std::string requestId;
+};
 // Receiver-local opt-in and contact ownership. No transport or sender authority
 // is inferred here. Coordinates are physical client pixels, below local chrome.
 class PresentationTouchbackInput {
@@ -63,12 +82,14 @@ public:
     bool Available() const { return available_; }
     bool Enabled() const { return enabled_; }
     bool SetEnabled(bool);
-    bool SetTargetEnabled(const nearcast::presentation::PresentationControlTarget&, bool);
+    bool SetTargetEnabled(const nearcast::presentation::PresentationControlTarget&, bool,std::size_t maxContacts=32,std::uint64_t armedAtUs=0);
     bool TargetEnabled(const nearcast::presentation::PresentationControlTarget&) const;
-    void Pointer(PresentationTouchPhase,std::uint32_t contactId,double x,double y);
     void CancelAll();
-    std::vector<PresentationTouchEvent> TakeEvents();
+    void Sample(std::uint64_t frameId,std::uint64_t timeUs,const std::vector<PresentationTouchPoint>&);
+    std::vector<PresentationTouchSample> TakeSamples();
 private:
+    void Pointer(PresentationTouchPhase,std::uint32_t contactId,double x,double y);
+    std::vector<PresentationTouchEvent> DrainChanges();
     struct Contact { PresentationTouchEvent event; ControlRect area; };
     ControlsFrame frame_;
     double width_=0,height_=0,headerHeight_=PairingStripHeightDip;
@@ -76,6 +97,13 @@ private:
     std::map<std::uint32_t,Contact> contacts_;
     std::vector<nearcast::presentation::PresentationControlTarget> enabledTargets_;
     std::vector<PresentationTouchEvent> events_;
+    std::vector<PresentationTouchSample> samples_;
+    std::map<std::uint32_t,std::uint16_t> nativeContacts_;
+    std::uint64_t lastSampleTime_=0;
+    std::deque<std::pair<std::uint64_t,std::uint64_t>> recentSamples_;
+    struct TargetLimit{nearcast::presentation::PresentationControlTarget target;std::size_t contacts;std::uint64_t armedAt;};
+    std::vector<TargetLimit> targetLimits_;
+    void EmitSample(std::uint64_t,const std::vector<PresentationTouchEvent>&);
     ControlRect Area(const ControlsRegion&) const;
 };
 std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame&,const nearcast::presentation::SessionKey&);

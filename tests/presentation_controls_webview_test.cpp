@@ -136,7 +136,7 @@ void pageBehavior(){
                                 else if(auto command=ParsePresentationControl(bytes))commands.push_back(*command);
                                 else if(auto action=ParsePresentationWindowAction(bytes))windowCommands.push_back(*action);
                                 else if(j.is_object()&&j.value("type","")=="hold")holds.push_back(j);
-                                else if(j.is_object()&&j.value("type","")=="touchback-mode")touchbackCommands.push_back(j);
+                                else if(j.is_object()&&j.value("type","")=="touchback-opt-in")touchbackCommands.push_back(j);
                                 return S_OK;
                             }).Get(),&token);
                         view->NavigateToString(PresentationControlsPage());
@@ -159,7 +159,7 @@ void pageBehavior(){
     nlohmann::json frame={{"type","frame"},{"rows",nlohmann::json::array({row})}};
     frame["window"]={{"visible",true},{"maximized",false},{"fullscreen",false},
         {"bounds",{{"x",0},{"y",0},{"width",1280},{"height",56}}}};
-    frame["touchback"]={{"available",true},{"enabled",false}};
+    frame["touchback"]={{"available",true},{"enabled",false},{"targets",nlohmann::json::array({{{"target",target},{"receiverOptIn",false},{"controllerRequested",false},{"effectiveEnabled",false},{"lifecycleState","inactive"}}})}};
     // Dummy secrets only. Codes share the reveal/fade lifecycle of the top bar.
     frame["pairing"]={
         {"bounds",{{"x",116},{"y",6},{"width",1048},{"height",44}}},
@@ -180,9 +180,19 @@ void pageBehavior(){
     check(script(L"document.querySelector('#waiting-share .waiting-label').textContent")=="Waiting for sharing · 2 devices","multiple pending peers share one bounded guide");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==true;},"media/leave update clears waiting artwork");
-    check(script(L"document.querySelector('#touchback-toggle')===null")==true,"receiver has no local touchback switch");
+    wait([&]{return script(L"document.querySelectorAll('#input-control-targets button').length")==1;},"one input switch is rendered per WebCast target");
+    check(script(L"document.querySelectorAll('#input-control-targets select').length")==0,"input types are not selected as stream modes");
+    script(L"document.querySelector('#input-control-targets button').click()");
+    wait([&]{return !touchbackCommands.empty();},"local input switch sends explicit consent intent");
+    check(touchbackCommands[0]["target"]==target&&touchbackCommands[0]["enabled"]==true,"local intent preserves full target and opt-in");
+    check(script(L"document.querySelector('#input-control-targets button').disabled")==true,"pending intent does not pretend native input is active");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",touchbackCommands[0]["requestId"]},{"accepted",true}}.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#input-control-targets button').disabled")==false;},"host acknowledgement releases pending intent");
+    auto blockedFrame=frame;blockedFrame["touchback"]["targets"][0]["lifecycleState"]="cleanup_blocked";
+    view->PostWebMessageAsJson(wide(blockedFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#input-control-targets button').disabled")==true;},"failed prepare without stream ID requires sender-local cleanup");
     script(L"document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
-    check(touchbackCommands.empty(),"receiver page cannot change touchback authority");
+    check(touchbackCommands.size()==1,"page cannot invent native activation or cleanup success");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#window-toolbar').classList.contains('visible')")==true;},"real transparent title controls are revealed by host state");
     check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(18, 21, 27, 0.78)","codes and window controls share one subtly translucent dark strip");
@@ -207,7 +217,7 @@ void pageBehavior(){
         {"canPersist",true},{"menuOpen",true},{"view","sidebar"},{"contentAdaptation","auto-fit"},{"primaryTarget",target},{"presentationTarget",target},{"page",0},{"pageCount",2}};
     view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#meeting-menu').hidden")==false;},"production menu shows independent follow setting");
-    check(script(L"document.querySelector('#meeting-toggle').hidden")==true,"layout menu entry stays hidden when meeting controls are supported");
+    check(script(L"document.querySelector('#meeting-toggle').hidden")==false,"presentation settings remain reachable for the per-target input switch");
     auto idleMeeting=meetingFrame;idleMeeting["meeting"].erase("primaryTarget");idleMeeting["meeting"].erase("presentationTarget");
     view->PostWebMessageAsJson(wide(idleMeeting.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#meeting-grid').disabled")==false;},"pending startup Presentation can be cancelled without inventing a primary");
@@ -769,10 +779,13 @@ void authPromptHost(){
     check(host.RaiseWindow(),"foreground auth fixture raises only its owned presentation");
     activateOwnedFixture(parent);
     wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"owned presentation is actually foreground before testing in-window auth");
+    // Activation changes foreground before its queued caption click is handled.
+    // Observe that activity first, then wait for its lease to expire.
+    wait([&]{return host.ControlsVisible();},"owned activation input is processed before observing idle chrome");
     wait([&]{return !host.ControlsVisible();},"ordinary raise lease expires before the foreground password request");
     const auto authStarted=GetTickCount64();
     frame.airplayPasswords={{"AirPlay #2","5678",""}};frame.incomingRequests={"candidate2:challenge2"};host.Update(frame);
-    SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"foreground password request always shows the independent popup");
+    SendMessageW(parent,WM_TIMER,1,0);wait(promptVisible,"foreground password request always shows the independent popup");
     checkIsland();
     check(!host.ControlsVisible(),"AirPlay request changes content without revealing the top bar");
     std::this_thread::sleep_for(std::chrono::milliseconds(4200));
@@ -1089,14 +1102,16 @@ void touchbackModeHost(){
     struct RestoreInput {POINT cursor{};RestoreInput(){GetCursorPos(&cursor);}~RestoreInput(){INPUT up{};up.type=INPUT_MOUSE;up.mi.dwFlags=MOUSEEVENTF_LEFTUP;SendInput(1,&up,sizeof(up));SetCursorPos(cursor.x,cursor.y);}} restore;
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"native touch fixture available");
     POINT picture{400,300};ClientToScreen(parent,&picture);
-    const auto inject=[&](DWORD flags){
-        POINTER_TOUCH_INFO contact{};contact.pointerInfo.pointerType=PT_TOUCH;contact.pointerInfo.pointerId=1;
-        contact.pointerInfo.ptPixelLocation=picture;contact.pointerInfo.pointerFlags=flags;
-        check(GetAncestor(WindowFromPoint(picture),GA_ROOT)==parent,"injection point belongs only to fixture");
-        check(InjectTouchInput(1,&contact)!=FALSE,"owned touch injection succeeds");
+    const auto injectFrame=[&](std::initializer_list<std::pair<UINT32,DWORD>> points){
+        std::vector<POINTER_TOUCH_INFO> contacts;
+        for(const auto& point:points){POINTER_TOUCH_INFO contact{};contact.pointerInfo.pointerType=PT_TOUCH;contact.pointerInfo.pointerId=point.first;
+            contact.pointerInfo.ptPixelLocation={picture.x+LONG((point.first-1)*60),picture.y};contact.pointerInfo.pointerFlags=point.second;
+            check(GetAncestor(WindowFromPoint(contact.pointerInfo.ptPixelLocation),GA_ROOT)==parent,"every injection point belongs only to fixture");contacts.push_back(contact);}
+        check(InjectTouchInput(UINT32(contacts.size()),contacts.data())!=FALSE,"owned touch frame injection succeeds");
     };
+    const auto inject=[&](DWORD flags){injectFrame({{1,flags}});};
     inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(20);inject(POINTER_FLAG_UP);Sleep(30);
-    check(host.TakeTouchEvents().empty(),"native touch is not forwarded before opt-in");
+    check(host.TakeTouchSamples().empty(),"native touch is not forwarded before opt-in");
     check(host.SetTouchbackEnabled(target,true),"control plane arms the exact target");
     INPUT clicks[2]{};clicks[0].type=clicks[1].type=INPUT_MOUSE;clicks[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;clicks[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
     POINT body{400,300};ClientToScreen(parent,&body);
@@ -1106,15 +1121,28 @@ void touchbackModeHost(){
     SendMessageW(parent,WM_TIMER,1,0);
     wait([&]{return WindowFromPoint(body)==source;},"video reset cannot steal touchback picture input");
     // A mouse click is local navigation, not synthetic remote touch.
-    SetCursorPos(body.x,body.y);SendInput(2,clicks,sizeof(INPUT));Sleep(20);check(host.TakeTouchEvents().empty(),"mouse navigation never fabricates remote touch");
+    SetCursorPos(body.x,body.y);SendInput(2,clicks,sizeof(INPUT));Sleep(20);check(host.TakeTouchSamples().empty(),"mouse navigation never fabricates remote touch");
     inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
-    std::vector<PresentationTouchEvent> events;
-    wait([&]{auto more=host.TakeTouchEvents();events.insert(events.end(),more.begin(),more.end());return !events.empty();},"native touch reaches receiver output after explicit opt-in");
-    check(events[0].phase==PresentationTouchPhase::Down&&events[0].target==target,"native Down has exact WebCast target");
+    std::vector<PresentationTouchSample> samples;
+    const auto collect=[&]{auto more=host.TakeTouchSamples();samples.insert(samples.end(),more.begin(),more.end());};
+    wait([&]{collect();return !samples.empty();},"native touch reaches receiver output after explicit opt-in");
+    check(samples[0].contacts[0].phase==PresentationTouchPhase::Down&&samples[0].target==target,"native Down has exact WebCast target");
     check(host.SetTouchbackEnabled(target,false),"control plane disables the exact target");
-    wait([&]{auto more=host.TakeTouchEvents();events.insert(events.end(),more.begin(),more.end());return events.size()>=2;},"control plane disable releases active contact");
-    check(events.back().phase==PresentationTouchPhase::Cancel&&events.back().target==target,"native mode exit cancels old target");
-    inject(POINTER_FLAG_UP);Sleep(20);check(host.TakeTouchEvents().empty(),"late physical Up after exit is discarded");
+    wait([&]{collect();return samples.size()>=2;},"control plane disable releases active contact");
+    check(samples.back().contacts[0].phase==PresentationTouchPhase::Cancel&&samples.back().target==target,"native exit cancels old target");
+    inject(POINTER_FLAG_UP);Sleep(20);check(host.TakeTouchSamples().empty(),"late physical Up after exit is discarded");
+    check(host.SetTouchbackEnabled(target,true),"new native context arms after cleanup");Sleep(20);samples.clear();
+    const auto down=POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
+    const auto move=POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
+    injectFrame({{1,down},{2,down}});
+    wait([&]{collect();return !samples.empty();},"two-finger native frame is collected");
+    check(samples.size()==1&&samples[0].contacts.size()==2&&samples[0].contacts[0].phase==PresentationTouchPhase::Down&&samples[0].contacts[1].phase==PresentationTouchPhase::Down,"one Windows frame produces one complete two-finger Down sample");
+    samples.clear();Sleep(20);injectFrame({{1,POINTER_FLAG_UP},{2,move}});
+    wait([&]{collect();return !samples.empty();},"mixed terminal native sample is collected");
+    check(samples.size()==1&&samples[0].contacts.size()==2&&std::count_if(samples[0].contacts.begin(),samples[0].contacts.end(),[](const auto& c){return c.phase==PresentationTouchPhase::Up;})==1,"Up and stationary finger remain in one native sample");
+    samples.clear();Sleep(20);injectFrame({{2,POINTER_FLAG_UP}});
+    wait([&]{collect();return !samples.empty();},"last native finger releases");
+    check(samples.size()==1&&samples[0].contacts.size()==1&&samples[0].contacts[0].phase==PresentationTouchPhase::Up,"terminal finger disappears from following Windows sample");
     check(host.TakeCommands().empty(),"touchback picture gestures never issue layout/audio/stop commands");
     host.Stop();SetThreadDpiAwarenessContext(previousDpi);
     std::cout<<"Native receiver touchback opt-in and cancellation passed\n";

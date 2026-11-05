@@ -1,7 +1,8 @@
 # Typed Input 迁移实施方案
 
-日期：2026-11-05。状态：TI-1 已按 R2 完成，协议与依赖产物及干净递归构建验收通过。
-此文仍保留 TI-2～TI-6 的后续执行顺序；不表示 RX/TX 生产路径已经迁移。
+更新：2026-11-06。TI-1 已按 R2 完成。TI-2 RX 与 TI-3 TX 的生产接入已实现，
+验证结果、实际文件/接口与恢复流程见 [TI-2/TI-3 实施记录](TI2_TI3_TYPED_INPUT_IMPLEMENTATION.md)。
+TI-4 真实触屏到目标应用、macOS 构建/真机验收，以及 TI-5/TI-6 仍未完成。
 
 范围依据：[路线图](TYPED_INPUT_ROADMAP.md)。设计见
 [现状与统一适配层](../architecture/TYPED_INPUT_AND_PLATFORM_ADAPTER.md)，协议工作见
@@ -165,7 +166,9 @@ Windows `a8ba517` 与 macOS `5eea952` 做 `git merge-tree --write-tree` 预检�
 共有 6 个冲突文件：`dist/index.html`、`src/platform-capabilities.mjs`、
 `dist/platform-capabilities.mjs`、`src/touchback/platform-input.mjs`、
 `dist/touchback/platform-input.mjs`、`src-tauri/src/lib.rs`。
-预检未改变 TX 工作树/分支；本轮文档交付没有实际执行 merge。
+该预检仅描述迁移前状态。TI-3 已完成实际合入（`2d939a0`），并在
+`142550f` 中提交新共用引擎、平台桥接与 dist；没有使用整文件 ours/theirs
+放弃另一平台。下列项目为原任务分解，最终路径与能力以实施记录为准。
 
 实现前先在 TX 集成这两条分支：factory 同时保留 Windows 双 native provider
 与 macOS interactionMode 参数；Rust commands 同时注册 Windows Mouse 与

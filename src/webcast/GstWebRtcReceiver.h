@@ -17,6 +17,7 @@ struct RtcEvent {
     Json payload;
     WebCastMediaFrame frame;
     std::vector<std::uint8_t> binary;
+    std::uint64_t channelGeneration=0;
 };
 struct RtcSnapshot {
     std::uint64_t videoBuffers = 0, audioBuffers = 0, dropped = 0, rejected = 0;
@@ -36,6 +37,8 @@ public:
     bool ReceiveSignal(const std::string& type, const Json& payload);
     bool SendData(const std::string&);
     bool SendData(const std::vector<std::uint8_t>&);
+    void CloseControlChannel();
+    bool RequestControlChannel();
     std::vector<RtcEvent> Poll();
     void Seal();
     void Stop();

@@ -49,12 +49,23 @@ int main() { try {
     offer["userId"]="stranger"; check(s.Receive(epoch,offer.dump()).empty(), "unjoined peer has no signaling authority");
     offer["userId"]="a"; offer["roomId"]="other"; check(s.Receive(epoch,offer.dump()).empty(), "foreign room signal rejected");
     s.ChannelState(a,true);
+    Json source={{"action","nearcast-input-source"},{"data",{
+        {"version",1},{"contractFingerprint","feac6fa2a4b9c927708c077746166259ffeb7d5f06dc6972b29f1fc30954c2d0"},
+        {"roomId","room"},{"senderUserId","a"},{"receiverUserId","host"},{"available",true},
+        {"sourceBindingId","source-1"},{"geometryRevision","geometry-1"},{"disabledReason",nullptr},
+        {"inputCapability",{{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}}}}}};
+    check(one(s.ReceiveData(a,source.dump()),EffectKind::ControlMessage).payload==source,"only authenticated media source descriptor reaches the owner");
+    auto foreignSource=source;foreignSource["data"]["senderUserId"]="b";
+    check(s.ReceiveData(a,foreignSource.dump()).empty(),"another joined sender cannot claim this control channel source");
+    foreignSource=source;foreignSource["data"]["roomId"]="other";
+    check(s.ReceiveData(a,foreignSource.dump()).empty(),"source from foreign room rejected");
+    foreignSource=source;foreignSource["data"]["contractFingerprint"]="old";
+    check(s.ReceiveData(a,foreignSource.dump()).empty(),"mismatched contract source rejected");
     Json dc={{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",description("offer")}}}};
     check(one(s.ReceiveData(a,dc.dump()),EffectKind::RemoteSignal).payload["type"]=="offer", "media renegotiation over DataChannel is retained");
-    auto controlRequest=s.ReceiveData(a,R"({"action":"axtp-control","id":"open-1","method":"input.openStream","params":{"streamKind":"touchback"}})");
-    check(one(controlRequest,EffectKind::ControlMessage).payload["method"]=="input.openStream","AXTP control request reaches the owner lane");
-    auto controlResponse=s.SendControlResponse(a,"open-1","input.openStream",{{"accepted",true}});
-    check(one(controlResponse,EffectKind::DataSend).payload["action"]=="axtp-control"&&one(controlResponse,EffectKind::DataSend).payload["result"]["accepted"]==true,"owner sends an explicit AXTP control response");
+    check(s.ReceiveData(a,R"({"action":"axtp-control","id":"open-1","method":"input.openStream","params":{"streamKind":"touchback"}})").empty(),"retired private AXTP text envelope cannot reach the input owner");
+    const auto target=s.SendProductMessage(a,"nearcast-input-target",{{"version",1}});
+    check(one(target,EffectKind::DataSend).payload["action"]=="nearcast-input-target","product descriptor remains text, independently of binary AXTP RPC");
     auto dataAnswer=one(s.SendSignal(a,"answer",description("answer")),EffectKind::DataSend);
     check(dataAnswer.payload["action"]=="webrtc-signal", "ready channel preferred");
     check(one(s.DataSendFailed(dataAnswer),EffectKind::SocketSend).payload["targetId"]=="a", "failed data send falls back with room context");

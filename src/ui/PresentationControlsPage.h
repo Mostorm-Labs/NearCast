@@ -54,12 +54,12 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #waiting-share.compact h1{font-size:22px;margin:12px 0}
 #waiting-share.compact p{font-size:15px;max-width:min(264px,calc(100% - 44px));margin:0 auto}
 )html"+LR"html(</style></head><body><div id="view-toast" class="glass-panel" hidden role="status" aria-live="polite"><strong id="toast-layout"></strong><span id="toast-view" hidden></span></div><header id="window-toolbar" class="glass-panel" aria-label="Pairing and window controls" aria-hidden="true" inert>
-<button type="button" id="meeting-toggle" aria-label="Layout settings" title="Layout settings" hidden><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM17 4v16M17 10h4m-4 5h4"/></svg></button>
+<button type="button" id="meeting-toggle" aria-label="Presentation settings" title="Presentation settings" hidden><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM17 4v16M17 10h4m-4 5h4"/></svg></button>
 <section id="pairing" aria-label="Pairing code" hidden></section>
 <button type="button" id="window-minimize" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 24 24"><path d="M5 16h14"/></svg></button>
 <button type="button" id="window-maximize" aria-label="Fullscreen" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
 </header><section id="meeting-menu" class="glass-panel" aria-label="Layout and content settings" hidden>
-<div class="menu-heading">Layout</div>
+<div id="layout-control-options"><div class="menu-heading">Layout</div>
 <div class="segments" role="group" aria-label="Layout"><button type="button" id="meeting-grid" aria-pressed="true">Grid</button><button type="button" id="meeting-presentation" aria-pressed="false">Presentation</button></div>
 <div class="menu-heading">Content adaptation</div>
 <div class="segments" role="group" aria-label="Content adaptation"><button type="button" id="meeting-fixed" aria-pressed="false">Fixed</button><button type="button" id="meeting-auto-fit" aria-pressed="true">Auto-fit</button></div>
@@ -72,7 +72,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <button type="button" id="meeting-focus" aria-pressed="true">Double-click for Focus: On</button>
 <button type="button" id="meeting-cycle-grid" aria-pressed="false">Double-click cycle includes Grid: Off</button>
 <div class="pages"><button type="button" id="meeting-prev">Previous</button><button type="button" id="meeting-next">Next</button></div>
-</div><span id="meeting-result" role="status" aria-live="polite"></span>
+</div><span id="meeting-result" role="status" aria-live="polite"></span></div>
+<div id="input-control-options" hidden><div class="menu-heading">Remote control</div><div id="input-control-targets"></div><small>Touch the shared picture to control it. Esc stops control.</small></div>
 </section>
 <section id="waiting-share" class="glass-panel" role="status" aria-live="polite" hidden>
 <!-- Launcher WaitingShare.vue artwork, exact source and hashes in resources/webcast/README.md. -->
@@ -106,7 +107,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   let meeting=null,meetingPending=null;
   const meetingMenu=document.getElementById('meeting-menu'),meetingToggle=document.getElementById('meeting-toggle');
   const meetingButton=id=>document.getElementById('meeting-'+id);
-  meetingToggle.addEventListener('click',()=>{if(windowBar.classList.contains('visible')&&meeting?.supported)send({type:'meeting-menu',open:meetingMenu.hidden});});
+  meetingToggle.addEventListener('click',()=>{if(windowBar.classList.contains('visible')&&(meeting?.supported||inputTargets.length))send({type:'meeting-menu',open:meetingMenu.hidden});});
   function setting(field,value){
     if(!meeting?.supported||meetingPending)return;
     if(meetingMenu.hidden)return;
@@ -158,6 +159,27 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   windowBar.addEventListener('focusout',()=>windowHold(false));
   windowBar.addEventListener('keydown',()=>windowHold(true));
   windowBar.addEventListener('dblclick',e=>{if(!e.target.closest('button,#pairing'))windowAction('toggle-fullscreen');});
+  let inputTargets=[],inputState=null;const inputPending=new Map();
+  function updateTouchback(value){
+    inputState=value||{};inputTargets=Array.isArray(value?.targets)?value.targets:[];
+    const section=document.getElementById('input-control-options'),container=document.getElementById('input-control-targets');
+    section.hidden=!inputTargets.length;container.replaceChildren();meetingToggle.hidden=!inputTargets.length;
+    document.getElementById('layout-control-options').hidden=!meeting?.supported;
+    if(!meeting?.supported)meetingMenu.hidden=!(inputTargets.length&&meeting?.menuOpen&&windowBar.classList.contains('visible'));
+    const phases={inactive:'Off',opening:'Preparing',active:'On',closing:'Stopping',faulted:'Unavailable',cleanup_blocked:'Release pending'};
+    for(const target of inputTargets){
+      const key=JSON.stringify(target.target),row=document.createElement('div'),button=document.createElement('button'),status=document.createElement('small');
+      const blocked=target.lifecycleState==='cleanup_blocked',requested=target.receiverOptIn&&target.controllerRequested;
+      const enable=blocked?false:!requested;
+      button.type='button';button.textContent='Slot '+(Number(target.target?.slotId)+1)+': '+(blocked?(target.canRetryCleanup?'Retry release':'Release on sender'):requested?'Stop control':'Enable control');
+      button.setAttribute('aria-pressed',String(!!requested));button.disabled=(blocked&&!target.canRetryCleanup)||[...inputPending.values()].includes(key);
+      button.addEventListener('click',()=>{const requestId='local-input-'+String(++request);inputPending.set(requestId,key);button.disabled=true;send({type:'touchback-opt-in',requestId,target:target.target,enabled:enable});});
+      const reasons={NATIVE_TOUCH_UNSUPPORTED:'Sender does not support Touch',NATIVE_GEOMETRY_UNAVAILABLE:'Use one sender display at its original resolution',NATIVE_PERMISSION_UNAVAILABLE:'Allow input permission on sender',NATIVE_DOMAIN_BUSY:'Sender input is in use',LOCAL_INPUT_DISABLED:'Allow control on sender',CAPTURE_UNAVAILABLE:'Share a display on sender',CAPTURE_MUTED:'Sender capture is paused',NATIVE_CLEANUP_PENDING:'Release input on sender'};
+      const detail=reasons[target.diagnosticReason]||(target.controllerRequested&&!target.effectiveEnabled?'Waiting for sender':'');
+      status.textContent=(phases[target.lifecycleState]||'Unavailable')+(detail?' · '+detail:'');
+      status.setAttribute('role','status');status.style.display='block';row.append(button,status);container.append(row);
+    }
+  }
   function updateWindow(value){
     const visible=!!value?.visible,r=value?.bounds;
     windowBar.classList.toggle('visible',visible);windowBar.inert=!visible;windowBar.setAttribute('aria-hidden',String(!visible));
@@ -224,6 +246,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 )html"+LR"html(  chrome.webview.addEventListener('message',e=>{
     const m=e.data;if(!m||typeof m!=='object')return;
     if(m.type==='ack'){
+      if(inputPending.delete(m.requestId))updateTouchback(inputState);
       if(meetingPending===m.requestId){meetingPending=null;meetingButton('result').textContent=m.accepted?(meeting?.canPersist?'Applied':'Applied for this run'):'Not applied. Check current state and try again.';updateMeeting(meeting);}
       for(const v of views.values())if(v.pending===m.requestId){v.pending=null;v.audio.disabled=!!v.row.audioLocked||v.row.interactive===false;v.stop.disabled=v.row.interactive===false;
         if(!m.accepted)v.node.title='Action was not applied. Try again.';}
@@ -238,6 +261,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     title.textContent=notice||m.viewToast?.layout||'';detail.textContent=notice?'':m.viewToast?.view||'';detail.hidden=!detail.textContent;
     updateWindow(m.window);
     updateMeeting(m.meeting);
+    updateTouchback(m.touchback);
     updatePairing(m.pairing);
     updateWaiting(m.waitingShare);
     const live=new Set();

@@ -1,16 +1,31 @@
 #include "webcast/TouchbackCodec.h"
-#include <algorithm>
-#include <limits>
-namespace nearcast::webcast { namespace {
-constexpr std::uint16_t kMagic=0x5442; constexpr std::uint8_t kVersion=1; constexpr std::size_t kStreamHeaderBytes=16,kBatchHeaderBytes=28,kRecordBytes=16;
-bool validKind(std::uint8_t v){return v<=static_cast<std::uint8_t>(TouchbackFrameKind::Capability);} bool validPhase(std::uint8_t v){return v<=static_cast<std::uint8_t>(TouchbackPhase::Cancel);}
-void put16(std::vector<std::uint8_t>&o,std::size_t p,std::uint16_t v){o[p]=static_cast<std::uint8_t>(v>>8);o[p+1]=static_cast<std::uint8_t>(v);} void put32(std::vector<std::uint8_t>&o,std::size_t p,std::uint32_t v){for(unsigned i=0;i<4;++i)o[p+i]=static_cast<std::uint8_t>(v>>((3-i)*8));} void put64(std::vector<std::uint8_t>&o,std::size_t p,std::uint64_t v){for(unsigned i=0;i<8;++i)o[p+i]=static_cast<std::uint8_t>(v>>((7-i)*8));}
-std::uint16_t get16(const std::uint8_t*d){return static_cast<std::uint16_t>(d[0])<<8|d[1];} std::uint32_t get32(const std::uint8_t*d){return static_cast<std::uint32_t>(d[0])<<24|static_cast<std::uint32_t>(d[1])<<16|static_cast<std::uint32_t>(d[2])<<8|d[3];} std::uint64_t get64(const std::uint8_t*d){std::uint64_t v=0;for(unsigned i=0;i<8;++i)v|=static_cast<std::uint64_t>(d[i])<<((7-i)*8);return v;}
-std::uint32_t crc32(ByteView b){std::uint32_t c=0xffffffffu;for(std::size_t i=0;i<b.size;++i){c^=b.data[i];for(unsigned bit=0;bit<8;++bit){auto m=static_cast<std::uint32_t>(-(static_cast<std::int32_t>(c&1u)));c=(c>>1)^(0xedb88320u&m);}}return ~c;}
-bool validString(const std::string&v,std::size_t m){return !v.empty()&&v.size()<=m&&v.find('\0')==std::string::npos;}
+#include <axent/input/input_stream.hpp>
+#include <set>
+
+namespace nearcast::webcast {
+std::vector<std::vector<std::uint8_t>> EncodeTouchbackFrames(const TouchbackFrame& frame,std::size_t maxBytes,std::size_t maxRecords,std::size_t maxDataBytes){
+    axent::input::Packet packet;
+    packet.stream_id=frame.streamId;packet.sequence=frame.sequence;packet.sample_time_us=frame.cursor;
+    std::set<std::uint16_t> ids;
+    for(const auto& record:frame.records){
+        if(!ids.insert(record.contactId).second)return {};
+        packet.sample.contacts.push_back({record.contactId,static_cast<axent::input::TouchPhase>(record.phase),record.x,record.y});
+    }
+    axent::input::Limits limits;limits.max_contacts=maxRecords;limits.max_data_bytes=maxDataBytes;limits.allow_mouse=false;
+    axent::input::FramingOptions framing;framing.max_frame_bytes=maxBytes;
+    std::vector<std::vector<std::uint8_t>> frames;
+    if(!axent::input::encode_frames(packet,frames,framing,limits))return {};
+    return frames;
 }
-std::vector<std::uint8_t> EncodeTouchbackFrame(const TouchbackFrame&f,std::size_t maxBytes,std::size_t maxRecords){const auto k=static_cast<std::uint8_t>(f.kind);const bool b=f.kind==TouchbackFrameKind::Batch;if(!validKind(k)||!f.streamId||!f.epoch||(b&&f.records.size()>maxRecords)||f.records.size()>0xffffu||f.controlPayload.size()>0xffffu)return{};if(b&&!f.controlPayload.empty()||!b&&!f.records.empty())return{};if(b)for(const auto&r:f.records)if(!validPhase(static_cast<std::uint8_t>(r.phase)))return{};const auto ps=b?f.records.size()*kRecordBytes:f.controlPayload.size();const auto total=kStreamHeaderBytes+kBatchHeaderBytes+ps;if(total>maxBytes)return{};std::vector<std::uint8_t>o(total,0);put32(o,0,f.streamId);put32(o,4,f.sequence);put64(o,8,f.cursor);put16(o,16,kMagic);o[18]=kVersion;o[19]=k;put16(o,20,f.flags);put16(o,22,kBatchHeaderBytes);put32(o,24,f.epoch);put32(o,28,f.canvasToken);put32(o,32,f.geometryToken);put16(o,36,static_cast<std::uint16_t>(f.records.size()));put16(o,38,static_cast<std::uint16_t>(ps));if(b){std::size_t p=44;for(const auto&r:f.records){put16(o,p,r.contactId);o[p+2]=static_cast<std::uint8_t>(r.phase);o[p+3]=r.buttons;put16(o,p+4,r.x);put16(o,p+6,r.y);put16(o,p+8,r.modifiers);put16(o,p+10,static_cast<std::uint16_t>(r.wheel));put16(o,p+12,r.dtMs);put16(o,p+14,r.recordFlags);p+=kRecordBytes;}}else std::copy(f.controlPayload.begin(),f.controlPayload.end(),o.begin()+44);put32(o,40,0);put32(o,40,crc32({o.data()+16,o.size()-16}));return o;}
-std::optional<TouchbackFrame> DecodeTouchbackFrame(ByteView bytes,std::size_t maxBytes,std::size_t maxRecords){if(!bytes.data||bytes.size<44||bytes.size>maxBytes)return{};const auto*p=bytes.data+16;if(get16(p)!=kMagic||p[2]!=kVersion||!validKind(p[3])||get16(p+6)!=kBatchHeaderBytes)return{};const auto k=static_cast<TouchbackFrameKind>(p[3]);const auto n=get16(p+20),decl=get16(p+22);const bool b=k==TouchbackFrameKind::Batch;const auto expected=b?static_cast<std::size_t>(n)*kRecordBytes:static_cast<std::size_t>(decl);if(n>maxRecords||(!b&&n)||decl!=expected||44+expected!=bytes.size)return{};auto copy=std::vector<std::uint8_t>(bytes.data,bytes.data+bytes.size);const auto wanted=get32(p+24);put32(copy,40,0);if(crc32({copy.data()+16,copy.size()-16})!=wanted)return{};TouchbackFrame f;f.kind=k;f.streamId=get32(bytes.data);f.sequence=get32(bytes.data+4);f.cursor=get64(bytes.data+8);f.flags=get16(p+4);f.epoch=get32(p+8);f.canvasToken=get32(p+12);f.geometryToken=get32(p+16);if(b){for(std::size_t q=44;q<bytes.size;q+=16){if(!validPhase(bytes.data[q+2]))return{};f.records.push_back({get16(bytes.data+q),static_cast<TouchbackPhase>(bytes.data[q+2]),bytes.data[q+3],get16(bytes.data+q+4),get16(bytes.data+q+6),get16(bytes.data+q+8),static_cast<std::int16_t>(get16(bytes.data+q+10)),get16(bytes.data+q+12),get16(bytes.data+q+14)});}}else f.controlPayload.assign(bytes.data+44,bytes.data+bytes.size);return f;}
-std::vector<std::uint8_t> EncodeTouchbackBindPayload(const TouchbackBindPayload&p){if(!validString(p.runtimeInstanceId,128)||!validString(p.sessionId,128)||!validString(p.bindingToken,128)||!p.sessionGeneration||!p.bindingGeneration||!p.lifecycleGeneration)return{};const auto n=std::size_t{6}+p.runtimeInstanceId.size()+p.sessionId.size()+p.bindingToken.size()+28; if(n>1024)return{};std::vector<std::uint8_t>o(n,0);std::size_t q=0;auto put=[&](const std::string&v){put16(o,q,static_cast<std::uint16_t>(v.size()));q+=2;std::copy(v.begin(),v.end(),o.begin()+q);q+=v.size();};put(p.runtimeInstanceId);put(p.sessionId);put(p.bindingToken);put64(o,q,p.sessionGeneration);q+=8;put32(o,q,p.slotId);q+=4;put64(o,q,p.bindingGeneration);q+=8;put64(o,q,p.lifecycleGeneration);return o;}
-std::optional<TouchbackBindPayload> DecodeTouchbackBindPayload(ByteView b){if(!b.data||b.size<54||b.size>1024)return{};std::size_t q=0;auto read=[&]()->std::optional<std::string>{if(q+2>b.size)return{};auto n=get16(b.data+q);q+=2;if(!n||n>128||q+n>b.size)return{};std::string s(reinterpret_cast<const char*>(b.data+q),n);q+=n;return s;};auto a=read(),s=read(),t=read();if(!a||!s||!t||q+28!=b.size||!validString(*a,128)||!validString(*s,128)||!validString(*t,128))return{};TouchbackBindPayload out{*a,*s,*t,get64(b.data+q),0,0,0};q+=8;out.slotId=get32(b.data+q);q+=4;out.bindingGeneration=get64(b.data+q);q+=8;out.lifecycleGeneration=get64(b.data+q);if(!out.sessionGeneration||!out.bindingGeneration||!out.lifecycleGeneration)return{};return out;}
+std::vector<std::uint8_t> EncodeTouchbackFrame(const TouchbackFrame& frame,std::size_t maxBytes,std::size_t maxRecords){auto frames=EncodeTouchbackFrames(frame,maxBytes,maxRecords);return frames.size()==1?std::move(frames.front()):std::vector<std::uint8_t>{};}
+std::optional<TouchbackFrame> DecodeTouchbackFrame(ByteView bytes,std::size_t maxBytes,std::size_t maxRecords){
+    if(!bytes.data||!bytes.size||bytes.size>maxBytes)return {};
+    axent::input::Limits limits;limits.max_contacts=maxRecords;limits.allow_mouse=false;
+    axent::input::FrameDecoder decoder(limits,maxBytes);std::optional<axent::input::Packet> packet;
+    if(!decoder.consume({bytes.data,bytes.data+bytes.size},packet)||!packet||packet->sample.type!=axent::input::Type::Touch)return {};
+    TouchbackFrame result;result.streamId=packet->stream_id;result.sequence=packet->sequence;result.cursor=packet->sample_time_us;
+    for(const auto& contact:packet->sample.contacts)
+        result.records.push_back({contact.id,contact.phase,contact.x,contact.y});
+    return result;
+}
 }

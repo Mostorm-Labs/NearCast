@@ -1,4 +1,6 @@
 #include "webcast/WebCastSignaling.h"
+#include "webcast/TouchbackCapabilities.h"
+#include <axent/control/control_contract.hpp>
 #include <limits>
 #include <stdexcept>
 namespace nearcast::webcast {
@@ -169,22 +171,22 @@ Effects WebCastSignaling::ReceiveData(const PeerKey& key,const std::string& text
         if(socketOpen_&&state_==SignalingState::Ready) out.push_back(socket(WithContext({{"type","kick_member"},{"targetId",key.id}})));
         pendingKicks_.insert(key.id); RemovePeer(key.id,out); return out;
     }
-    if(str(j,"action")=="axtp-control") {
-        const auto id=str(j,"id",128), method=str(j,"method",128);
-        const auto params=j.find("params");
-        const auto result=j.find("result");
-        const auto error=j.find("error");
-        if(id.empty()||method.empty()||
-           (params==j.end()&&!((result!=j.end()&&result->is_object())||(error!=j.end()&&error->is_object())))||
-           (params!=j.end()&&!params->is_object())) return {};
-        // Control requests from the sender are delivered to the serial product
-        // owner. They are never interpreted by signaling, which only fences
-        // the authenticated peer and preserves the request envelope.
-        Json message={{"id",id},{"method",method}};
-        if(params!=j.end())message["params"]=*params;
-        if(result!=j.end())message["result"]=*result;
-        if(error!=j.end())message["error"]=*error;
-        return {{EffectKind::ControlMessage,key,std::move(message)}};
+    if(str(j,"action")=="nearcast-input-source") {
+        const auto data=j.find("data");if(text.size()>16384||data==j.end()||!data->is_object())return {};
+        const auto& d=*data;
+        if(!d.contains("version")||!d["version"].is_number_integer()||d["version"]!=1||
+           str(d,"contractFingerprint")!=WebCastTouchbackCapabilities().contractFingerprint||
+           str(d,"roomId")!=roomId_||str(d,"senderUserId")!=key.id||str(d,"receiverUserId")!=receiverId_||
+           !d.contains("available")||!d["available"].is_boolean()||!d.contains("inputCapability")||
+           !axent::control::validate_object("InputStreamCapability",d["inputCapability"]))return {};
+        const auto& capability=d["inputCapability"];
+        if(str(capability,"capability")!="input.stream"||str(capability,"direction")!="receiver_to_source"||str(capability,"reliability")!="ordered_reliable")return {};
+        const auto profiles=capability.value("profiles",Json::array()),formats=capability.value("formats",Json::array());
+        if(std::find(profiles.begin(),profiles.end(),"AXTP-TYPED-INPUT-V1")==profiles.end()||std::find(formats.begin(),formats.end(),"input-sample-v1")==formats.end())return {};
+        if(d["available"].get<bool>()){
+            if(str(d,"sourceBindingId",128).empty()||str(d,"geometryRevision",128).empty()||!d.contains("disabledReason")||!d["disabledReason"].is_null())return {};
+        }else if(!d.contains("sourceBindingId")||!d["sourceBindingId"].is_null()||!d.contains("geometryRevision")||!d["geometryRevision"].is_null()||str(d,"disabledReason",128).empty())return {};
+        return {{EffectKind::ControlMessage,key,std::move(j)}};
     }
     auto data=j.find("data");
     if(str(j,"action")!="webrtc-signal"||data==j.end()||!data->is_object()) return {};
@@ -192,15 +194,9 @@ Effects WebCastSignaling::ReceiveData(const PeerKey& key,const std::string& text
     if(payload!=data->end()&&validSignal(type,*payload)) return {{EffectKind::RemoteSignal,key,{{"type",type},{"payload",*payload}}}};
     return {};
 }
-Effects WebCastSignaling::SendControlRequest(const PeerKey& key,const std::string& id,const std::string& method,const Json& params) {
-    auto peer=Find(key); if(!peer||!peer->channelOpen||id.empty()||method.empty()||!params.is_object()) return {};
-    return {{EffectKind::DataSend,key,{{"action","axtp-control"},{"id",id},{"method",method},{"params",params}}}};
-}
-Effects WebCastSignaling::SendControlResponse(const PeerKey& key,const std::string& id,const std::string& method,const Json& result,const Json& error) {
-    auto peer=Find(key); if(!peer||!peer->channelOpen||id.empty()||method.empty()||!result.is_object()&&!error.is_object()) return {};
-    Json response={{"action","axtp-control"},{"id",id},{"method",method}};
-    if(error.is_object()&&!error.empty()) response["error"]=error; else response["result"]=result;
-    return {{EffectKind::DataSend,key,std::move(response)}};
+Effects WebCastSignaling::SendProductMessage(const PeerKey& key,const std::string& action,const Json& data) {
+    const auto peer=Find(key);if(!peer||!peer->channelOpen||action!="nearcast-input-target"||!data.is_object())return {};
+    return {{EffectKind::DataSend,key,{{"action",action},{"data",data}}}};
 }
 void WebCastSignaling::ChannelState(const PeerKey& key,bool open) { if(auto peer=Find(key)) peer->channelOpen=open; }
 Effects WebCastSignaling::SendSignal(const PeerKey& key,const std::string& type,const Json& payload) {

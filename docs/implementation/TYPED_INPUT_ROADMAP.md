@@ -1,9 +1,11 @@
 # Typed Input 反控路线图
 
-更新时间：2026-11-05（Asia/Shanghai）。
+更新时间：2026-11-06（Asia/Shanghai）。
 
 状态：R2 已在 AXTP 采纳并生成；TI-1 协议/依赖实现及干净递归构建验收完成。
-RX/TX 生产采集、开关和注入路径尚未迁移，分别按 TI-2/TI-3 执行。
+TI-2 RX 采集/统一开关/标准会话与 TI-3 TX 共用引擎接入已实现；
+[双端实施记录](TI2_TI3_TYPED_INPUT_IMPLEMENTATION.md) 记录实际边界与验证。
+TI-4 真机 Touch 和 macOS 构建/本机验收尚未完成，不能由协议互通替代。
 精确提交、已验证结果与剩余范围见 [TI-1 实施记录](TI1_TYPED_INPUT_IMPLEMENTATION.md)。
 
 ## 已确认的方向
@@ -50,7 +52,8 @@ TI-2 与 TI-3 必须消费 TI-1 的同一精确合同。TI-0 的接口设计可�
 
 ## 历史方案与当前基线
 
-旧实现保留为迁移和回归基线，不能按 roadmap 的文字视为已经完成新模型：
+以下是迁移前的历史固定输入；新生产路径已清退旧协议，不能以这些历史
+提交替代上方 TI-2/TI-3 的构建与实测版本：
 
 - RX NearCast：`d7e3721cbeb1f4701b18505c412225d44afb0477`。
 - Axent：`d34bab2bab6754b521879a7adb239b1ec84d2b38`。

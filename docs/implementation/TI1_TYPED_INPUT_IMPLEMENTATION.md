@@ -1,7 +1,7 @@
 # TI-1 R2 实施与交接记录
 
 日期：2026-11-05。范围：AXTP 合同、生成/验收、Runtime codec、Axent 适配与 RX 依赖。
-状态：实现与本地验证完成，干净递归 checkout/build 验收进行中。
+状态：TI-1 完成；实现、本地验证与干净递归 checkout/build 验收均通过。
 
 ## 精确来源
 
@@ -61,7 +61,7 @@ Axent vendored snapshot 原样保留上游字节；CRLF 和历史证据原始空
 | Runtime 本地输入与版本 | exact snapshot、generated-version、开发输入拒绝被当作 release 的测试通过 |
 | Axent Windows | input_stream/control_contract/protocol_codecs/version_smoke 4/4 通过；依赖边界检查通过 |
 | RX Windows | nearcast 主程序完整编译/链接通过；TouchbackControl、UnifiedControlService、WebCast codec/router/capability 5/5 通过；依赖边界与 diff 检查通过 |
-| 干净递归 checkout/build | 待最终验收 |
+| 干净递归 checkout/build | RX `c757ce0` 和 6 个子模块清洁检出；从已提交 ZIP 恢复并验证 fingerprint；Runtime 12/12、Axent 4 项测试及边界检查通过；构建后各仓库仍干净 |
 
 上面 native owner 均为模型替身。API submitted、媒体继续和系统应用真正收到
 Touch 是不同证据；本轮没有宣称完成真机触摸注入。
@@ -69,6 +69,13 @@ Touch 是不同证据；本轮没有宣称完成真机触摸注入。
 RX 主程序在独立输出目录链接，避免覆盖运行中的旧 nearcast.exe。统一控制测试
 原有 fixture 没有投影现有的五项画布配置，导致 PS10/PS11 的精确 unappliedFields
 断言失败；已补齐 fixture，保留严格断言和原有生产设置逻辑。
+
+干净验证固定 RX `c757ce041e96d70af68ce5d2791614e9b5ae7840`，逐层按固定
+Git 指针初始化全部六个子模块，使用新构建目录。其 Runtime 配置未启用可选
+JSON-RPC，故该次为 12 项；上表原工作树 13 项还包含 JSON-RPC session 测试。
+Axent 干净构建启用具体 transport 依赖及其 JSON-RPC helpers，四项测试加依赖
+边界共 5/5 通过。RX 根边界脚本、所有子仓库 diff/clean 检查均通过。
+本记录后续收尾提交仅更新验收文档，未改变已验收的代码、协议包和子模块指针。
 
 ## 后续入口与 TX 协调
 

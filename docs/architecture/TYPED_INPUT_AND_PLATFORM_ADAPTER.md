@@ -1,6 +1,8 @@
 # Typed Input 现状审计与统一平台适配层
 
-日期：2026-11-05。状态：架构设计与实现差异审计，生产代码尚未迁移。
+日期：2026-11-05。状态：保留固定基线的实现差异审计；R2 协议已采纳，Runtime/Axent
+已增加共享 codec/适配合同，RX/TX 生产代码尚未迁移。当前依赖见
+[TI-1 实施记录](../implementation/TI1_TYPED_INPUT_IMPLEMENTATION.md)。
 
 ## 1. 范围与依据
 
@@ -9,7 +11,7 @@
 `native` 输出。本文设计模块、平台边界和执行流程，不采纳新的 wire schema。
 协议修订要求见 [协议重写要求](../implementation/TYPED_INPUT_PROTOCOL_REVISION.md)，
 实际工作顺序见 [迁移实施方案](../implementation/TYPED_INPUT_MIGRATION_PLAN.md)。
-R2 wire 候选见 [整体设计稿](TYPED_INPUT_PROTOCOL_R2_REVIEW.md)：Touch 7×N 同采样、
+R2 wire 合同见 [整体设计稿](TYPED_INPUT_PROTOCOL_R2_REVIEW.md)：Touch 7×N 同采样、
 Mouse 事件、控制面 context 与 WebCast 完整 Frame。本节差异表中的旧字段仅作审计。
 
 证据分层如下，避免把旧实现当作新合同，或把未合入当作未实现：
@@ -43,7 +45,7 @@ RX 使用的协议 snapshot 为 `0.18.0-dev.041e48592d85`。TX 文件路径在�
 
 ## 3. 当前实现与初版的差异
 
-| 位置及证据 | 当前行为 | 初版所需改动 |
+| 位置及固定审计证据 | 审计基线行为 | 初版所需改动 |
 |---|---|---|
 | AXTP `contract/registry/domains/input/domain.yaml`；`workspace/protocol/input/input.stream.md` | `touch-batch-v1`；open 含 preferredMode/supportedModes/modeRequirement，结果 acceptedMode；整个 epoch 按一种模式解释 | 新格式显式 typed batch；协商允许输入类型集合；去掉固定模式解释 |
 | RX [TouchbackCodec](../../src/webcast/TouchbackCodec.h) | 裸 STREAM header 16B、旧业务 header 28B、record 16B；没有完整 Standard Frame；kind 是 Batch/Reset/Close 等帧种类 | 补完整 Frame/CRC16，再替换为类型+记录；不能以为外层已存在，也不能把 kind 偷当输入类型 |
@@ -182,7 +184,7 @@ Touch 按整次 7×N 采样校验和提交，不逐指异步推进；native 完�
 
 正常输入类型交错不触发 reset，Touch 与 Mouse 状态独立。未来全局修饰键也是
 明确的共享所有权问题，不能让 Mouse UP 释放 Touch 或物理键盘按键。初版只
-RX 采集只交付 Touch；Mouse 规则见 R2 候选，不能提前按旧实验位值实现兼容。
+RX 采集只交付 Touch；Mouse 规则见已采纳的 R2，不能按旧实验位值实现兼容。
 
 必须覆盖的流程：
 

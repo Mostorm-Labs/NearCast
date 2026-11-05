@@ -1,17 +1,17 @@
 # Typed Input 迁移实施方案
 
-日期：2026-11-05。状态：后续修改方案；本次只加入设计文档，未切换生产协议。
+日期：2026-11-05。状态：TI-1 按 R2 重新执行，协议与依赖产物已实现，最终递归验收进行中。
+此文仍保留 TI-2～TI-6 的后续执行顺序；不表示 RX/TX 生产路径已经迁移。
 
 范围依据：[路线图](TYPED_INPUT_ROADMAP.md)。设计见
 [现状与统一适配层](../architecture/TYPED_INPUT_AND_PLATFORM_ADAPTER.md)，协议工作见
-[协议重写要求](TYPED_INPUT_PROTOCOL_REVISION.md)，精确候选见
+[协议重写记录](TYPED_INPUT_PROTOCOL_REVISION.md)，精确合同见
 [R2 整体设计稿](../architecture/TYPED_INPUT_PROTOCOL_R2_REVIEW.md)。
 
-当前 TI-1 状态：A1～A3 进入 R2 详细评审；旧 40B input header 实验撤回，
-A4～A9、Runtime/Axent 精确绑定尚未完成，不使用实验测试代替新合同验收。
-AXTP 的状态一致性脚本目前不区分“已生成 feature 的待评审修订”：R2 两篇草案
-如实标为 contract/generated=false，会产生两项状态冲突，不能改成 true 假装已生成。
-基线 e986dcf 另有四项 domain-status 计数偏差；正式采纳和 A9 扫尾时一并验证消除。
+R2 已按用户确认采纳，A1～A9 的正文、registry、IR、生成参考和正式 corpus 已同步。
+AXTP 状态索引与原有四项计数偏差已经修正，状态/链接/生成 drift 检查通过。
+Runtime 新 codec 和 Axent JSON-free 适配已实现，绑定相同开发快照；精确提交和
+验收证据见 [TI-1 实施记录](TI1_TYPED_INPUT_IMPLEMENTATION.md)。旧 40B 实验不作为本轮证据。
 
 ## 1. 修改顺序与可复用成果
 
@@ -19,7 +19,7 @@ AXTP 的状态一致性脚本目前不区分“已生成 feature 的待评审修
 架构接口、共用失败模型与测试素材可以先准备，生产切换须依赖精确合同。
 RX 与 TX 在合同确定后可分别实施，但使用同一 fingerprint 才进入联合验收。
 
-可复用：RX 原生捕获/触点目标锁定/取消、BIND 与 epoch 基础；Windows native
+可复用：RX 原生捕获/触点目标锁定/取消及本地 generation 隔离；Windows native
 Touch、Mouse 和清理；TX 平台 factory；macOS 最新分支 Mouse/Scroll 实现、
 本地策略切换屏障及真机反馈。需要重写的是旧模式语义及其耦合，不能把全部
 平台代码判作废弃，也不能仅加一个 inputType 字段就宣称迁移完成。
@@ -70,10 +70,10 @@ stable/MVP 消费者，需明确版本边界及最小退役记录，不能静默
 | A8 完整重新生成 | `contract/protocol/axtp.protocol.yaml`、`contract/generated/**`、`contract/mcp/**`、`contract/test-vectors/**`、generator snapshots | 仅从修订后的事实源/生成器产生；同步 JSON、Markdown、method/capability/schema 与绑定所需产物；旧字段、方法和格式不得继续作为可用协议出现 |
 | A9 仓库入口和全量扫尾 | `docs/**`、`workspace/protocol/README.md` 及相关索引、flow 引用、release artifact 输入 | 更新当前入口与引用；扫描遗漏的旧术语和规则并逐项归类/清理。未受影响的 cast.presentation、媒体和其它 domain 不能被顺带删除 |
 
-A2/A3 先形成可评审的新正文；未决精确事实用 REVIEW 标记，不自行补成 YAML。
-确认 [协议重写要求](TYPED_INPUT_PROTOCOL_REVISION.md) 的字段、布局、类型/身份、
-坐标、错误与清理后，再按 A4～A8 修订/生成。当前尚无独立 input/touchback
-conformance cases 和正式 typed vectors，A7 是新增工作，不是已有覆盖的改名。
+A2/A3 的执行顺序是先评审新正文，再按 A4～A8 修订/生成；本轮已经按 R2 完成。
+[协议重写记录](TYPED_INPUT_PROTOCOL_REVISION.md) 对应已采纳的字段、布局、
+类型/身份、坐标、错误与清理。旧基线没有独立 input/touchback conformance
+cases 和正式 typed vectors，A7 已新增这些验收，并非给已有覆盖改名。
 
 NA20/NT10 的 flow 也在 A1 范围内：NA20 只透明中继，不能猜输入类型；NT10
 作为终点须声明实际可输出类型/策略。仅能输出 Mouse 的 HID 终点不能自动
@@ -121,8 +121,10 @@ git diff --check
 2. Axent 更新公开类型、控制面合同、schema 适配和 provider；移除旧模式公开面，
    保持 NearCast 不直接包含 Runtime ID/headers。同步 Axent 所携协议资料副本，
    不能只更新 Runtime 而保留旧 `third_party/axtp` 文档供下游继续照抄。
-3. 先提交/验证 AXTP 和 Runtime/Axent，再固定父仓库指针；RX/TX 同时绑定新
-   source/generated fingerprint 和正式 vectors。发布 artifact 如纳入本次分发，
+3. 先提交/验证 AXTP 和 Runtime/Axent，再固定 RX 父仓库指针；向 TX 交接同一
+   source/generated fingerprint 和正式 vectors。TX 当前是独立 JS codec、没有 C++
+   子模块消费点，已由其会话只读确认基线；实际 codec/运行时消费在 TI-3 完成。
+   TI-2/TI-3 切换后，两端指纹必须一致才进入 TI-4。发布 artifact 如纳入本次分发，
    必须从同一精确合同构建，不混装旧资料。
 
 退出依据：A1～A9、清退扫描、正式验证、Runtime/Axent 绑定均有具体结果。
@@ -221,11 +223,11 @@ reopen during held gesture 的单独结果；macOS 现有 verification 对此仍
 
 ## 7. 后续 TI-5 / TI-6
 
-Mouse wire 与按钮/修饰键/滚轮候选已纳入本轮 R2，正式采纳属于 TI-1。TI-5
+Mouse wire 与按钮/修饰键/滚轮规则已在 TI-1 按 R2 正式采纳。TI-5
 增加真实 Mouse 采集、逻辑归一化和去重；不再以推迟 Mouse 定义代替合同设计。
 测试 Touch 未结束时 Mouse 事件交错，不互相 reset/release；未来
 设备移除取消只作用于其拥有状态。引擎可提前用类型化内部 fixture 验证隔离，
-不能用 fixture 私自提前冻结 R2 待评审的 Mouse wire。
+fixture 必须遵守 TI-1 已采纳的 Mouse wire，不能私自新增协议字段。
 
 TI-6 给 force-touch/force-mouse 明确支持矩阵、损失、阈值/手势、拒绝行为。
 macOS mouse/touch-scroll 可复用为 Touch→Mouse 的不同交互 profile，不能简单

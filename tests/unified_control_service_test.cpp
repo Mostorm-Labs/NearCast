@@ -22,7 +22,9 @@ Json Projection() {
     Json p={{"receiver",{{"role","receiver"},{"protocols",Json::array({"airplay","webcast"})},{"state","ready"},{"receiverPhase","rendering"}}},
         {"receivers",Json::array()},{"sessions",Json::array()},
         {"presentation",{{"started",true},{"lifecycleGeneration","1"},{"configuredCapacity",2},{"validationAvailable",false},
-            {"effectiveCapacity",0},{"appliedCapacity",2},{"layoutMode","grid"},{"contentAdaptation","fixed"},{"layoutSettling",false},{"slots",Json::array()}}},
+            {"effectiveCapacity",0},{"appliedCapacity",2},{"layoutMode","grid"},{"contentAdaptation","fixed"},
+            {"canvasMode","adaptive"},{"baseWidth",1280},{"baseHeight",720},{"maxWidth",16384},{"maxHeight",16384},
+            {"layoutSettling",false},{"slots",Json::array()}}},
         {"audioPolicy",{{"controlMode","automatic"},{"mixMode","exclusive"},{"masterMuted",false},{"enabledSessions",Json::array({Ref("a")})},{"effectiveAudioSessions",Json::array({Ref("a")})}}},
         {"window",{{"hasWindow",true},{"visible",true},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
     p["presentation"]["meeting"]={{"enabled",true},{"mode","automatic"},{"sidebar","right"},{"audioFollow",true},{"focusOnDoubleClick",true},{"gridOnDoubleClick",false},
@@ -138,6 +140,17 @@ struct Fixture {
     static Json KnownQuery(const Json& p) {return {{"controlVersion",p["controlVersion"]},{"runtimeInstanceId",p["runtimeInstanceId"]},{"clientInstanceId",p["clientInstanceId"]},{"commandId",p["commandId"]}};}
 };
 void P0() {
+    {
+        Fixture pending([](UnifiedControlOptions& options){
+            options.touchbackCapability={{"capability","cast.touchback"},{"protocols",Json::array({"webcast"})},
+                {"inputTypes",Json::array({"touch"})},{"formats",Json::array()},
+                {"supportsPerTarget",true},{"supportsControlPlane",true}};
+        });
+        const auto caps=pending.service->Call("cast.getControlCapabilities",Json::object());
+        Require(caps.status.ok()&&axent::control::validate_payload("cast.getControlCapabilities",axent::control::PayloadRole::Response,caps.body),"typed touchback capabilities follow generated contract");
+        Require(std::find(caps.body.at("methods").begin(),caps.body.at("methods").end(),"cast.setTouchbackMode")==caps.body.at("methods").end(),"retired input mode method is not advertised");
+        Require(!pending.service->Call("cast.setTouchbackMode",Json::object()).status.ok(),"retired input mode method is not dispatched");
+    }
     Fixture f;auto caps=f.service->Call("cast.getControlCapabilities",Json::object());Require(caps.status.ok(),"C01 capabilities");
     Require(caps.body.at("presentation").at("layoutModes")==Json::array({"grid","presentation"}),
         "Layout contract must describe Grid/Presentation, not content adaptation");

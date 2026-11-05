@@ -310,7 +310,7 @@ struct UnifiedControlService::Impl {
         for(const auto& method:options.legacyMethods)result["methods"].push_back(method);
         if(options.touchbackCapability.is_object()){
             result["touchback"]=options.touchbackCapability;
-            for(const auto* method:{"cast.getTouchbackState","cast.setTouchbackEnabled","cast.setTouchbackMode","cast.setTouchbackResolutionPreference"})result["methods"].push_back(method);
+            for(const auto* method:{"cast.getTouchbackState","cast.setTouchbackEnabled","cast.setTouchbackResolutionPreference"})result["methods"].push_back(method);
             result["events"].push_back("cast.touchbackChanged");result["statusSections"].push_back("touchback");
         }
         return result;
@@ -390,7 +390,7 @@ struct UnifiedControlService::Impl {
         try {
             if(params.dump().size()>options.limits.maxRequestBytes)return Error(Status::busy(),"REQUEST_LIMIT");
             if(method=="cast.getControlCapabilities")return {Status::success(),Capabilities()};
-            if(method=="cast.getTouchbackState"||method=="cast.setTouchbackEnabled"||method=="cast.setTouchbackMode"||method=="cast.setTouchbackResolutionPreference"){
+            if(method=="cast.getTouchbackState"||method=="cast.setTouchbackEnabled"||method=="cast.setTouchbackResolutionPreference"){
                 auto handler=owner.touchback;lock.unlock();
                 return handler?handler(method,params):Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");
             }

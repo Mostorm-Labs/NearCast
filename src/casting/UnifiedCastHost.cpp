@@ -132,12 +132,16 @@ struct UnifiedCastHost::Impl {
                 {"phase",phase},{"diagnosticReason",effective?"ACTIVE":requested?"INPUT_NOT_ACTIVE":"DISABLED"}};
             if(binding){state["streamId"]=binding->streamId;state["epoch"]=binding->epoch;state["phase"]=TouchbackPhase(binding->state);
                 state["negotiatedMode"]=binding->negotiatedMode.empty()?"none":binding->negotiatedMode;}
-            return state;
+            return control::TouchbackControl::ProjectState(state);
         }
         return std::nullopt;
     }
     bool EnableTouchback(const Json& target,bool enabled){
         const auto parsed=ParseTouchTarget(target);if(!parsed||!ui||!web)return false;
+        // Do not activate the retired data path under the new R2 spec binding.
+        // TI-2 supplies a genuinely prepared input-sample-v1 observation.
+        const auto current=ObserveTouchback(target);
+        if(enabled&&(!current||current->value("format",std::string{})!="input-sample-v1"))return false;
         const auto binding=web->TouchbackBindingFor(*parsed); if(!binding)return false;
         const auto key=target.dump();
         if(enabled){
@@ -178,7 +182,9 @@ struct UnifiedCastHost::Impl {
             // remain control-plane owned and cannot be smuggled over a peer DC.
             if(message.contains("params")&&(method=="cast.getControlCapabilities"||method=="cast.getTouchbackState")){
                 Json result=Json::object();
-                if(method=="cast.getControlCapabilities") result={{"touchback",{{"protocols",Json::array({"webcast"})},{"supportedModes",Json::array({"touch","mouse"})}}}};
+                if(method=="cast.getControlCapabilities") result={{"touchback",{{"capability","cast.touchback"},
+                    {"protocols",Json::array({"webcast"})},{"inputTypes",Json::array({"touch"})},{"formats",Json::array()},
+                    {"supportsPerTarget",true},{"supportsControlPlane",true}}}};
                 else {
                     const auto& params=message.at("params");
                     const auto parsed=params.contains("target")?ParseTouchTarget(params.at("target")):std::nullopt;
@@ -201,6 +207,10 @@ struct UnifiedCastHost::Impl {
                     web->SendControlResponse(peer,id,method,Json::object(),{{"code","INVALID_STATE"},{"message","Touchback target is not bound to this WebCast peer"}});return;
                 }
                 const auto target=params.at("target");const auto key=target.dump();const bool enabled=params.at("enabled").get<bool>();
+                const auto ready=ObserveTouchback(target);
+                if(enabled&&(!ready||ready->value("format",std::string{})!="input-sample-v1")){
+                    web->SendControlResponse(peer,id,method,Json::object(),{{"code","NOT_SUPPORTED"},{"message","Touchback is unavailable in this build"}});return;
+                }
                 if(!enabled){
                     touchbackRequests[key]=false;ui->SetTouchbackEnabled(*parsed,false);for(const auto& touch:ui->TakeTouchEvents())SendTouch(touch);
                     const auto binding=web->TouchbackBindingFor(*parsed);
@@ -771,12 +781,12 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         callbacks.publish=[&s](auto events){return s.endpoint.PublishUnifiedEvents(std::move(events));};
         s.touchback.observe=[&s](const Json& target){return s.ObserveTouchback(target);};
         s.touchback.setEnabled=[&s](const Json& target,bool enabled){return s.EnableTouchback(target,enabled);};
-        s.touchback.setMode=[&s](const Json& target,const std::string& mode){return s.SetTouchbackMode(target,mode);};
         s.touchback.setResolution=[&s](const Json& target,const std::string& preference){return s.SetTouchbackResolution(target,preference);};
         s.touchback.changed=[&s](const Json& event){s.endpoint.PublishUnifiedEvents({{"cast.touchbackChanged",event}});};
         callbacks.touchback=[&s](const std::string& method,const Json& params){return s.OnOwner([&s,method,params]{return s.touchback.Call(method,params);});};
         if(s.Enabled("webcast"))config.touchbackCapability={{"capability","cast.touchback"},{"protocols",Json::array({"webcast"})},
-            {"supportedModes",Json::array({"touch","mouse"})},{"supportsPerTarget",true},{"supportsControlPlane",true}};
+            {"inputTypes",Json::array({"touch"})},{"formats",Json::array()},
+            {"supportsPerTarget",true},{"supportsControlPlane",true}};
         config.webcastBackendCapability=control::WebCastBackendCapability();
         config.airplayCapability={{"supportsEvents",true},{"supportsLiveRename",true},{"passwordPolicy","startup-only"}};
         config.legacyMethods=Json::array({"cast.getSession","cast.stopSession","cast.getAudio","cast.setAudio","cast.setMuted",

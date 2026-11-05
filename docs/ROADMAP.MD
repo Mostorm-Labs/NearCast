@@ -11,13 +11,14 @@ receiver's input event types from the sender's system output policy. Its first
 delivery is typed Touch capture plus native, semantics-preserving injection.
 It supersedes the old per-stream Touch/Mouse selection direction; mixed input
 capture and explicit forced conversions follow in later milestones. This is
-the approved product direction, not an adopted wire contract or a completed
-implementation.
+the approved product direction. R2 is now adopted as an unpublished development
+contract; production capture/injection migration remains scheduled in TI-2/TI-3.
 
 The [R2 protocol review](architecture/TYPED_INPUT_PROTOCOL_R2_REVIEW.md) covers
 Touch samples of 7 bytes per contact, Mouse event records, control context and
 complete AXTP framing. Protocol design includes both types; initial RX capture
-remains Touch-only. This review has not yet changed generated contracts.
+remains Touch-only. Generated contracts and Runtime/Axent input codecs now use
+R2; exact binding and evidence are in [TI-1 implementation](implementation/TI1_TYPED_INPUT_IMPLEMENTATION.md).
 
 ## Scope
 

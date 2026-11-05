@@ -1,14 +1,20 @@
-# Typed Input R2 协议整体设计稿（Touch + Mouse）
+同步来源：[AXTP 正式输入规范](../../third_party/axent/third_party/axtp/specs/48-input-stream.md)。
+本文件保留原 R2 评审入口，但内容已同步为采纳后的开发合同；不代表 RX/TX 生产链路已切换。
 
-日期：2026-11-05。状态：**待评审；contract=false，generated=false**。
+# AXTP Typed Input v1：控制流程与 Touch/Mouse 二进制合同
+
+日期：2026-11-05。状态：**R2 已确认采纳；未发布的开发合同**。
+
+精确事实源为 `contract/registry/domains/input/domain.yaml`、Cast registry 和 Core
+transport metadata；正式规范为 `specs/48-input-stream.md`，按同一事实源生成合同/向量。
 
 本轮根据用户确认的精简方向重写：业务 data 仅为 inputType 与实际记录；Touch
 每条 7B，同一次采样的 N 条记录整体发送。协议同时定义 Mouse，首版 RX 的
 生产采集范围仍为 Touch-only，不能据此宣称已经实现 Mouse 采集。
 
-本文给出一套可评审的完整候选，不是已发布或已生成合同。Mouse 细节、承载和
-绑定的待确认项集中在末尾。上一轮 40B 头及相关实验已撤回；其测试结果不能
-用来证明本轮布局。现有运行版本须在正式修订、生成和统一绑定后才能迁移。
+用户本轮确认按 R2 实施。本合同替换 e986dcf 的单模式草案；不变数字 ID 保持，
+退役 method/field/mask 只保留分配墓碑并由工具拒绝复用。旧原文从 Git 追溯，
+不作为当前有效协议并列保留。生产切换须等 Runtime/Axent/RX/TX 精确绑定与迁移。
 
 ## 1. 业务目标、角色与分层
 
@@ -42,7 +48,7 @@ TX 输出策略描述本机行为。默认 native 保持类型；force-touch/for
 - 首版每个 Touch 包完整表达一次逻辑采样；Mouse 包表达一个鼠标事件。
 
 外层 Version 只规定 AXTP frame layout。业务记录版本仍由开流 format 一次选择，
-不能因为外层有 Version 就让不同记录布局混用。本稿 format 候选为
+不能因为外层有 Version 就让不同记录布局混用。本合同 format 为
 `input-sample-v1`；它不兼容先前单模式或撤回的 typed 实验。
 
 ## 3. 线上完整结构与校验边界
@@ -73,7 +79,7 @@ padding。Frame 的 hop SourceId 不是被删除的物理输入设备 ID。
 
 未分片时 Frame.PayloadLength=16+dataLength；分片由标准 Frame 层重组后才进入
 STREAM/input parser。FrameIndex/FrameCount 不表示手指数或采样数。逻辑 input
-data 候选硬上限 4096B，实际取开流约束、本地与承载预算交集。
+data 硬上限 4096B，实际取开流约束、本地与承载预算交集。
 
 未分片包的理论长度：Touch 为 `31+7N` bytes；Mouse 为 `31+recordBytes` bytes。
 Touch 的单指/双指/五指/十指分别为 38/45/66/101B。数字包含 12B Frame、16B
@@ -93,10 +99,11 @@ STREAM、1B inputType 和 2B CRC，不计 WebRTC/USB/TCP 本身的承载开销�
 | seq/cursor、生命周期、generation | 各端本地状态 | 断开、关闭、故障使旧任务失效 |
 | Touch 表、Mouse 状态、native ledger | 分开维护 | 按所有权清理，失败阻止新 owner |
 
-sourceBindingId **只在控制面出现**，不是物理设备 ID。候选流程是在已有认证
-媒体/设备绑定结果中提供该引用，RX 在 open 中带回，TX 验证它属于当前来源、
-会话与授权。具体既有产品消息/schema 的落点是 REVIEW-ASK B1；不能从 HWND、
-显示名称或“当前选中来源”猜测。本稿不新增一个二进制 BIND 帧。
+sourceBindingId **只在控制面出现**，不是物理设备 ID。产品集成通过已认证的
+媒体/设备来源描述向 RX 提供该不透明引用，RX 在 open 原样带回；TX 验证其
+会话、授权及本机 capture/input region。此来源描述属于承载/产品绑定接口，
+不是新的 AXTP 查询方法或 input 二进制 BIND。缺少可信描述就不允许 open；
+不能从 HWND、显示名称或“当前选中来源”猜测。来源失效必须退役引用。
 
 RX 的画布、letterbox、布局、设备 ID 和本地采样帧号留在 RX。RX 先将触点
 转换为内容归一坐标；TX 用自己保存的来源映射恢复本机位置。纯 RX 显示布局
@@ -119,11 +126,14 @@ TX 来源区域、方向、拓扑或授权发生实质变化时，立即 fence �
 采集，即使尚未插鼠标，也可在开流时请求 `[touch,mouse]`；允许之后的设备切换
 无需再次协商。未知/未允许类型仍不得发送。native 不支持 Touch 时不能暗转 Mouse。
 
-约束候选采用类型专属对象，避免要求 Mouse 填无意义的 maxContacts：
+约束采用类型专属对象，避免要求 Mouse 填无意义的 maxContacts：
 
 ```json
 {
   "capability": "input.stream",
+  "direction": "receiver_to_source",
+  "reliability": "ordered_reliable",
+  "profiles": ["AXTP-TYPED-INPUT-V1"],
   "formats": ["input-sample-v1"],
   "inputTypes": ["touch", "mouse"],
   "maxDataBytes": 4096,
@@ -138,7 +148,7 @@ TX 来源区域、方向、拓扑或授权发生实质变化时，立即 fence �
 }
 ```
 
-此例是能力完整的候选对端，不声称 Windows/macOS 当前均已实现。某 provider
+此例是能力完整的示例对端，不声称 Windows/macOS 当前均已实现。某 provider
 不能表达连续滚动、组合按键或修饰键就收窄相应能力；RX 不发送未协商动作。
 
 ### 5.2 统一 gate 与状态
@@ -158,22 +168,22 @@ receiverOptIn 是默认关闭的现场授权；controllerRequested 是控制端 
 effective=false 不证明已经清理。当前 streamId 可为 Closing/Blocked 清理保留，
 不能用于继续输入。初版同一 TX native 输入域只允许一个 controller，第二个 BUSY。
 
-### 5.3 input.openStream 候选字段
+### 5.3 input.openStream 字段
 
-沿用已登记方法名/ID；新字段的 schema fieldId 在采纳时分配，不复用退役槽。
+沿用已登记方法名/ID；新字段的 schema fieldId 已在 registry 分配，不复用退役槽。
 
 | 字段 | 类型 | 必填 | 校验/语义 |
 |---|---|---|---|
-| controlVersion | u32 | 是 | 本控制合同候选版本 1 |
+| controlVersion | u32 | 是 | 本控制合同版本 1 |
 | runtimeInstanceId | string | 是 | 与认证 RX runtime 及媒体关联一致 |
 | target | InputStreamTarget | 是 | sessionId、sessionGeneration、slotId、bindingGeneration、lifecycleGeneration 全匹配 |
-| sourceBindingId | string | 是，候选 | TX 当前授权输入来源的引用，见 B1 |
+| sourceBindingId | string | 是 | TX 当前授权输入来源的引用，见 B1 |
 | streamKind | enum | 是 | touchback |
 | format | enum | 是 | input-sample-v1，开流一次确认记录版本 |
 | inputTypes | string[] | 是 | 非空、唯一、当前定义 touch/mouse |
-| maxDataBytes | u32 | 是 | 业务 data 预算，候选硬上限 4096，不含外层/STREAM |
-| touch | TouchConstraints | 含 touch 时 | maxContacts，候选 1..256，受 native 完整帧和 data 预算限制 |
-| mouse | MouseConstraints | 含 mouse 时 | 上面的位掩码、组合按钮和滚动约束 |
+| maxDataBytes | u32 | 是 | 业务 data 预算，硬上限 4096，不含外层/STREAM |
+| touch | InputTouchConstraints | 含 touch 时 | maxContacts，1..256，受 native 完整帧和 data 预算限制 |
+| mouse | InputMouseConstraints | 含 mouse 时 | 上面的位掩码、组合按钮和滚动约束 |
 | commandId | string | 是 | 有界不透明幂等键，关联认证调用者、完整目标和请求内容 |
 
 响应字段：streamId（非零新 ID）、format、acceptedInputTypes、maxDataBytes、
@@ -196,9 +206,10 @@ input.closeStream 负责业务释放，参数保留完整目标/认证身份、s
 finalSeqId（可选）和 commandId；不再以 wire epoch 寻址。正常关闭只由 producer
 请求，consumer 本地失效可先 fence，再用现有 `stream.stateChanged` 通知 producer。
 
-input profile 候选要求支持 `stream.getState` 与 `stream.stateChanged` 的状态子集；
-不因此要求 ACK/window/pause/resume 等其它 stream.flowControl 操作。具体 profile
-声明和部分能力的 discovery 展示是 REVIEW-ASK C2，不默认整个 feature 都已实现。
+AXTP-TYPED-INPUT-V1 要求支持 `stream.getState` 与 `stream.stateChanged` 的状态子集；
+不因此要求 ACK/window/pause/resume 等其它 stream.flowControl 操作。capability 的
+profiles 明确包含 AXTP-TYPED-INPUT-V1；它仅要求下列方法/事件子集，不将整个
+stream.flowControl feature 的所有方法声明为可用。其它已注册但不可用操作返回 NOT_SUPPORTED。
 
 | input 生命周期 | 通用 STREAM 状态 | producer 处理 |
 |---|---|---|
@@ -219,7 +230,7 @@ native 状态干净。清理受阻保留业务账本，input.closeStream 返回 
 
 ## 6. Input data：逐包只带类型与本次数据
 
-| data offset | 字段 | 大小 | 候选值 |
+| data offset | 字段 | 大小 | 值 |
 |---:|---|---:|---|
 | 0 | inputType | u8 | Touch=1、Mouse=2；0 不用于 data，其它未定义值拒绝 |
 | 1.. | 该类型 body | 依类型 | Touch 多触点采样；Mouse 单个事件 |
@@ -248,7 +259,7 @@ N=(dataLength-1)/7，必须整除且 1≤N≤协商上限。**7B 是每个触点
 
 本轮选择**完整采样集合**：持续接触也有记录（Move，可保持坐标不变），本次
 Up/Cancel 终态记录发送一次，下一包才移除。这样每次采样的多指共同表达。
-这替代此前讨论中的“仅变化记录”候选；不能从一个活动 ID 缺失推断它已抬起。
+不能从一个活动 ID 缺失推断它已抬起；这类包是不完整采样并使当前输入流故障。
 
 令 A_prev 为上一成功采样后的活动集合，S 为本包 ID 集合：
 
@@ -281,10 +292,10 @@ OS 的回滚或应用消费原子性。
 
 ### 6.2 Mouse：一只逻辑鼠标，每包一个事件
 
-Mouse body 首 byte 是 eventKind。本轮取消先前 28B 固定候选中的逐记录时间、
-无定义 flags 和占位，按事件实际需要分为以下形状；没有 eventCount。
+Mouse body 首 byte 是 eventKind，按事件实际需要分为以下精确形状；没有
+逐记录时间、flags、占位或 eventCount。
 
-| eventKind | 候选值 | record 长度 | 业务 data 长度（含 inputType） |
+| eventKind | 值 | record 长度 | 业务 data 长度（含 inputType） |
 |---|---:|---:|---:|
 | Move | 0 | 11B | 12B |
 | Buttons | 1 | 11B | 12B |
@@ -306,7 +317,7 @@ Move/Buttons 的共同形状（offset 相对 Mouse record，不含 inputType）�
 | 7 | x | u16 / 2B | 内容归一绝对位置 |
 | 9 | y | u16 / 2B | 同上 |
 
-| 位 | buttons 候选含义 | modifiers 候选含义 |
+| 位 | buttons 含义 | modifiers 含义 |
 |---:|---|---|
 | 0 | Left，值 1 | Shift，值 1 |
 | 1 | Right，值 2 | Ctrl，值 2 |
@@ -314,8 +325,8 @@ Move/Buttons 的共同形状（offset 相对 Mouse record，不含 inputType）�
 | 3 | Back，值 8 | Meta，值 8 |
 | 4 | Forward，值 16 | 未定义，必须 0 |
 
-其余位未定义，必须为 0；实现还受协商 mask 限制。位定义、复合转移和原生
-能力映射属于 REVIEW-ASK M1，不能因本稿出现数值就手写进入正式 registry。
+其余位未定义，必须为 0；实现还受协商 mask 限制。位定义来自 input_stream
+机器事实；复合转移和原生能力映射必须遵守下述顺序，不能把位图当单个按钮编号。
 
 Move 的 buttons 必须等于之前状态；它可以表达 hover 或已有拖动，不能补造
 Down/Up。Buttons 必须有按钮转移，last Up 的 buttons=0。设前状态 B、后状态 B'：
@@ -336,14 +347,14 @@ RX 跟踪捕获归属，等有效新生命周期；本地导航/控制按钮不�
 | 13 | wheelX | i32 / 4B | 水平增量 |
 | 17 | wheelY | i32 / 4B | 垂直增量 |
 
-候选统一符号为：wheelX>0 表示视口向右，wheelY>0 表示视口向下（内容分别向左、
+统一符号为：wheelX>0 表示视口向右，wheelY>0 表示视口向下（内容分别向左、
 向上移动）。采集/原生 API 的符号不自动成为 wire 标准，adapter 负责明确映射。
 
 - detent120：±120 为一格，允许非 120 倍数的高分辨率增量；phase=None，至少
   一个轴非零。不将一格写死成固定像素数；目标系统滚动偏好由原生适配尊重。
 - regionQ16_16：带符号 Q16.16 的绑定区域比例。65536 表示一个完整区域宽/高。
   RX 将采集到的连续位移按内容区域归一化；TX 按保存的 native 区域和单位恢复，
-  不存在含糊的“RX 像素还是 TX 像素”。本规则是 REVIEW-ASK M2。
+  不存在含糊的“RX 像素还是 TX 像素”。单位和方向是本版合同，不按宿主 API 的默认符号解释。
 - Began 创建连续滚动，Changed 要求它存在；Ended/Cancelled 的两个 delta 为 0。
   连续滚动始终使用同一种 unit 和起始 anchor x/y；Move 可独立移动指针，Wheel
   provider 不应为投递 anchor 事件反复移动可见光标。不支持此语义就不声明该能力。
@@ -362,7 +373,7 @@ Modifiers record 为 `eventKind=4:u8 | modifiers:u16`，共 3B。它只同步鼠
 
 非零 modifierMask 意味着 producer 能可靠捕获修饰键变化/失焦取消，consumer
 能安全表达；否则协商 mask=0 并发送零值。本版不转发普通文字/键盘按键。
-终点仅释放自己合成的修饰键，不能释放本机物理键盘的按压。此机制为 REVIEW-ASK M3。
+终点仅释放自己合成的修饰键，不能释放本机物理键盘的按压。不能可靠捕获释放或安全注入的实现必须声明 modifierMask=0。
 
 Cancel record 仅 `eventKind=3` 一个 byte：终止逻辑 Mouse 的按钮、连续滚动、
 修饰键和余量，使用保存状态释放，不需要重复坐标/按钮字段。重复 Cancel 幂等。
@@ -394,11 +405,14 @@ Mouse 逻辑归属无法继续时 Mouse Cancel。整个授权/来源失效则 cl
 
 当前生产 WebCast binary 只有裸 STREAM 与业务数据；它不会自动拥有外层 AXTP
 magic/version/CRC。R2 必须让 input 走完整 Standard Framed，才能按上述方式删冗余。
-候选 WebRTC profile 需要正式进入 AXTP transport 声明，见 REVIEW-ASK C1。
+承载 profile 为 AXTP-WEBRTC-DC，使用 STANDARD_FRAME；作为 experimental
+集成声明，不把 profile 登记当作现有产品已实现或已通过网络/真机验证。
 
-建议沿用已有 ordered/reliable control DataChannel：AXTP 流量统一为 binary
+沿用已有 ordered/reliable control DataChannel：AXTP 流量统一为 binary
 Standard Frames，既有非 AXTP 产品 text 消息保持原 handler。AXTP 的 CONTROL、
 RPC、STREAM 不再另套私有 axtp-control JSON；输入也不接受旧裸 STREAM。
+每个 AXTP binary DataChannel message 恰好承载一个完整 Standard Frame；需要分片
+时各片分别发送为 message，接收端整消息校验 CRC/长度后重组，不能把片段当采样。
 不新增一条 WebSocket 输入通道，不改变媒体 RTP/音视频生命周期。
 
 | 阶段 | 流量/状态 | 输入权限 |
@@ -412,7 +426,11 @@ RPC、STREAM 不再另套私有 axtp-control JSON；输入也不接受旧裸 STR
 RX 为输入 producer/logical client，TX 为消费 endpoint/logical server；WebRTC
 DataChannel 创建者不因此改变逻辑角色。已有标准 session 可复用；channel open
 不能替代 APP_READY，外层 frame 也不是认证。READY 不新增为必需第三次握手，
-不启用逐帧应用 ACK。具体复用映射必须在 C1 定稿，不能直接改 Core 的一般规则。
+不启用逐帧应用 ACK。逻辑 input session 固定绑定当前配对媒体 peer 与专用控制 DC 实例；更换 peer/
+重连即失效。若配对在媒体/signaling 已验证，Hello 可按现有 Core 宣告不另要求
+password 认证，但只接受已绑定 peer；不能让另一个 DC 自报同名身份获得权限。
+可复用的既有标准 session 必须满足相同角色、身份与承载要求，不能复用私有 JSON
+session 或用 channel open 代替鉴权。本规则不改变 Core 的一般握手/认证语义。
 
 ## 9. 完整业务时序
 
@@ -457,9 +475,10 @@ RX → NA20 → NT10 使用同一标准 Frame/STREAM/input data。NA20 不解析
 记录、不改坐标、不转换手势、不新增 relay capability。逐跳地址/分片/CRC 可
 按通用 AXTP 规则重建；路由来自开流建立的 session/stream table，不靠 deviceId。
 
-若中继使用不同的上下游 session，通用 stream 路由必须明确映射并在关闭时
-退役，不能把两个 session 的同号 streamId 混为一流。这一映射不得下沉到 Touch
-业务 parser；既有映射不足时 C3 必须补齐后才能宣称 HID 互通。
+本版 HID profile 要求 RX 与 NT10 保持同一端到端认证逻辑 session/Stream Context，
+NA20 只做绑定链路的通用 frame 转发、逐跳寻址和重组。若产品实现终止为两个
+独立 RPC session，必须另行实现并采纳通用 stream 路由映射；本版不声明该桥接
+能力，不能把两边同号 ID 混用，也不能在 Touch parser 里翻译路由。
 
 NT10 声明真实 native/HID 类型和功能，绑定本机输入区域，检测连接/会话失效并
 自行释放。中继转发成功不证明 HID 生效。Mouse-only 终点不自动接受 native
@@ -492,7 +511,7 @@ Frame 完整性/分片重组/长度预算
 | 来源/几何变化 | 本地停输入、旧 ID 退役 | 新绑定/ID；纯 RX 变换按本地规则 |
 | DataChannel/session/relay 失效 | 本地取消全部拥有状态 | 重连新 context，媒体分别处理 |
 
-使用已登记 common/stream errors；细节可用 status.details 的候选 cleanupPending/
+使用已登记 common/stream errors；细节可用 status.details 的 cleanupPending/
 diagnosticReason，不私造数值错误。未知方法是 RPC_METHOD_NOT_FOUND，已注册
 但本实现不可用是 NOT_SUPPORTED。控制去重、队列、操作和清理都有有限预算。
 
@@ -502,7 +521,7 @@ CRC 失败时整帧不可信，不能读取其中 streamId 并据此释放任意
 
 ## 11. 完整控制示例（AXTP RPC d block）
 
-示例是评审形状，新字段/候选枚举没有正式 fieldId；不表示 registry 已生成。
+示例遵守本轮 registry；schema-local fieldId 见生成合同。JSON 属性顺序不影响语义。
 
 ### 11.1 open Request，op=7
 
@@ -573,7 +592,7 @@ CRC 失败时整帧不可信，不能读取其中 streamId 并据此释放任意
 ```
 
 清理未确认时使用 input.closeStream 已登记的 UNAVAILABLE status，不带成功 result；
-候选 details 为 `{"cleanupPending":true,"diagnosticReason":"native_cleanup_unconfirmed"}`。
+details 为 `{"cleanupPending":true,"diagnosticReason":"native_cleanup_unconfirmed"}`。
 
 ### 11.4 通用查询和状态事件（现有字段）
 
@@ -589,13 +608,15 @@ CRC 失败时整帧不可信，不能读取其中 streamId 并据此释放任意
 为 `rpcEncoding=0x01` 一个 byte 后接 `{"sid":"当前认证会话","op":6,"d":上述对象}`。
 Request/Response 同样包装为 sid/op/d，op 分别为 7/8；需要逻辑地址时使用现有
 可选 m.src/m.dst，不在业务 d 中增加另一种路由 envelope。示例字段已对照现有
-Core RPC 与 StreamStateChangedEvent schema；状态子集的实现要求仍属 C2。
+Core RPC 与 StreamStateChangedEvent schema；状态子集的要求由 AXTP-TYPED-INPUT-V1 profile 声明。
 
-## 12. 评审样例、验证和采纳任务
+## 12. 正式样例、验证和下游任务
 
-配套 `input.sample.review-examples.json` 为本轮 workspace 评审样例，不是正式
-contract/test-vectors。它覆盖完整 Frame/CRC、Touch 1/2/5 指、同采样 Up+持续指、
-Mouse 五类记录及各长度。样例先经独立解码/CRC/状态检查，再进入正式采纳流程。
+正式向量由生成器从 input_stream 事实生成到 `contract/test-vectors/input_stream.json`，
+manifest 登记入口；`conformance/reference/input-stream.mjs` 执行字节/状态 oracle，
+并与独立评审字节及 C++ codec 交叉核对。向量覆盖完整 Frame/CRC、Touch 1/2/5 指、
+同采样 Up+持续指、Mouse 五类记录、混合类型、单位/阶段和非法状态。模型证据不
+替代 native/系统应用的真机证据。
 
 双指同采样 Down 的 data 示例（x/y 分别为 10000/20000、30000/40000）：
 
@@ -615,7 +636,7 @@ data 共 15B；streamId=7、seqId=1、cursor=1000μs、逐跳地址 1→16 时�
 3c 56                                # CRC16-CCITT-FALSE，覆盖 header+payload
 ```
 
-Mouse 左键按下且无修饰键、位置在归一中心的候选 data（12B）：
+Mouse 左键按下且无修饰键、位置在归一中心的 data（12B）：
 
 ```text
 02 01 00 00 00 00 00 01 80 00 80 00
@@ -636,25 +657,25 @@ Mouse 左键按下且无修饰键、位置在归一中心的候选 data（12B）
 | compatibility | 新 format 独立协商，旧字节仅负例，不进入当前有效协议 |
 | physical | 两端提交和 fingerprint、设备/权限/DPI、真正 Touch 应用事件、Mouse 行为与 held-gesture 关闭/重开 |
 
-协议评审后再修订 specs/registry、生成器、正式 corpus、Runtime/Axent 与两端精确
-绑定。Touch/Mouse decoder/conformance 均按本稿同步；首版 RX 采集仍仅 Touch，
+specs/registry、生成器与正式 corpus 按本合同一致更新；Runtime/Axent 与两端须
+绑定同一精确开发快照。Touch/Mouse decoder/conformance 同步；首版 RX 采集仍仅 Touch，
 未实现的功能不能写进实际 capability。媒体/呈现控制和其它 domain 不顺带改语义。
 
-## 13. 待确认项与设计取舍
+## 13. 修订记录与已确认裁决
 
-已确认方向：删除独立 input header；Touch 每条 7B、每次采样 7×N；协议加入
-Mouse；软件能力和输出策略分离。以下为本轮明确给出的候选，尚未获正式采纳：
+2026-11-05：用户确认按 R2 推进 TI-1。源基线 e986dcf，draft 破坏性修订，
+替换 input/cast 的旧单模式合同；不变方法/事件/字段保持 ID，退役位不复用。
 
-| 标记 | 本稿建议 | 采纳前必须确认 |
+| 项目 | 本版固定规则 | 实施边界 |
 |---|---|---|
-| REVIEW-ASK T1 | Touch 完整采样集合，含静止活动指及本次终态 | 与仅变化记录的取舍；RX 捕获帧分组及 native 完整帧上限 |
-| REVIEW-ASK M1 | Mouse 按事件变长记录、完整按钮 bitmap、先释放后按下 | 事件/位值、组合按键、RX 逻辑鼠标归一化与 provider 能力 |
-| REVIEW-ASK M2 | detent120 + regionQ16_16，右/下为正，连续 anchor/阶段明确 | 归一连续滚动语义、轴方向、API 映射及不支持时的处理 |
-| REVIEW-ASK M3 | Modifiers 独立状态事件，mask=0 可禁用 | producer 可靠捕获释放与 provider 不释放物理按键的所有权规则 |
-| REVIEW-ASK B1 | 开流一次确认 TX sourceBindingId | 现有媒体/设备控制消息提供位置；无歧义会话隐含是否足够 |
-| REVIEW-ASK C1 | WebRTC binary 完整 Standard Framed，复用现有 DC | CONTROL/RPC session、认证关联、产品 text 共存与正式 transport profile |
-| REVIEW-ASK C2 | 复用 stream.getState/stateChanged 的状态子集 | capability/discovery、事件订阅和本 input profile 的 Closed 清理保证 |
-| REVIEW-ASK C3 | HID 依控制建立通用 stream 路由 | 上下游 session 的 ID 映射/退役；不得依赖输入记录做路由 |
+| T1 | Touch 完整采样、7×N、包含本次终态 | RX 按真实 OS 帧聚合，不能任意 drain 成采样；native 容量决定上限 |
+| M1 | 五种 Mouse 变体、完整按钮位图、先释放后按下 | 本版一只逻辑绝对鼠标，不含多鼠标/相对模式 |
+| M2 | detent120/regionQ16_16，右/下为正、连续阶段和 anchor | 不支持动作在能力中收窄，不静默换单位/类型 |
+| M3 | Modifiers 独立事件；可靠捕获/释放，否则 mask=0 | 不包括普通键盘/文本，不释放物理按键 |
+| B1 | sourceBindingId 由认证媒体/设备集成提供，open 带回核对 | 缺少可信来源描述就拒绝；不新增 AXTP 查询/BIND 帧 |
+| C1 | AXTP-WEBRTC-DC 完整 Standard Frame、标准 APP_READY | 绑定已有配对 peer；产品 text 分流，RTP 不变 |
+| C2 | AXTP-TYPED-INPUT-V1 明确状态方法/事件子集 | profiles 发现，不暗示整个 stream.flowControl 全部实现 |
+| C3 | HID 中继保持端到端逻辑 context，NA20 不解析输入 | 两独立 RPC session 的 bridge 不在本版支持声明内 |
 
-本稿不自动冻结新的 method/event/schema fieldId 或把候选写入 YAML；不发布版本，
-不把尚未完成的 TI-1、Mouse 采集或真机注入标记为已完成。
+本次是未发布开发合同，不修改正式 release tag/lock。Mouse 生产采集、TX 平台
+接入及真实触摸注入的完成情况必须由后续里程碑分别取证，不能由本协议采纳代替。

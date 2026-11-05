@@ -14,11 +14,11 @@ public:
     using Result=axent::control::ControlResult;
     std::function<std::optional<Json>(const Json&)> observe;
     std::function<bool(const Json&,bool)> setEnabled;
-    std::function<bool(const Json&,const std::string&)> setMode;
     std::function<bool(const Json&,const std::string&)> setResolution;
     std::function<void(const Json&)> changed;
     Result Call(const std::string& method,const Json& params);
     Json Snapshot(const Json& targets);
+    static Json ProjectState(const Json& observation);
 private:
     struct Replay {Json command;Result result;std::chrono::steady_clock::time_point time;};
     std::map<std::string,Replay> replay_;

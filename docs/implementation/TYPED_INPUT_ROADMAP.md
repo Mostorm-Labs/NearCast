@@ -2,7 +2,9 @@
 
 更新时间：2026-11-05（Asia/Shanghai）。
 
-状态：用户已确认产品方向与初版范围；尚未实现新协议，不是已采纳的 AXTP wire 合同。
+状态：R2 已在 AXTP 采纳并生成；TI-1 协议/依赖实现就绪，正在完成干净递归构建验收。
+RX/TX 生产采集、开关和注入路径尚未迁移，分别按 TI-2/TI-3 执行。
+精确提交、已验证结果与剩余范围见 [TI-1 实施记录](TI1_TYPED_INPUT_IMPLEMENTATION.md)。
 
 ## 已确认的方向
 
@@ -10,7 +12,7 @@
 类型；TX 统一执行解码、校验、坐标映射及本机注入。一个输入 stream 可在双方
 允许的类型集合内交错承载不同类型的批次，不因为输入设备变化重开整个 stream。
 每包保持一种类型：Touch 是一次采样的 7×N 触点记录，Mouse 是一个鼠标事件；
-Touch 与 Mouse 的状态独立维护。详细候选见 [R2 整体设计稿](../architecture/TYPED_INPUT_PROTOCOL_R2_REVIEW.md)。
+Touch 与 Mouse 的状态独立维护。当前合同见 [R2 整体设计稿](../architecture/TYPED_INPUT_PROTOCOL_R2_REVIEW.md)。
 
 TX 的默认输出策略为 `native`（界面可称“按输入类型/自适应”）：保持输入语义，
 Touch 走 Touch 注入，Mouse 走 Mouse 注入；不做隐式类型猜测或静默转换。
@@ -83,12 +85,13 @@ AXTP 修改是 TI-1 必需交付，具体文件、A1～A9 任务及清退扫描�
 ## 文档产物
 
 - [R2 整体设计稿](../architecture/TYPED_INPUT_PROTOCOL_R2_REVIEW.md)：完整 Frame、精简 data、
-  多指采样、Mouse、控制/异常流程和待评审项；当前不表示已生成正式合同。
+  多指采样、Mouse、控制/异常流程与 R2 采纳裁决；同步于 AXTP 当前开发合同。
 
 - [现状差异与统一平台适配层](../architecture/TYPED_INPUT_AND_PLATFORM_ADAPTER.md)：
   分支证据、模块接口、生命周期、坐标、能力与失败处理。
-- [协议重写要求](TYPED_INPUT_PROTOCOL_REVISION.md)：替换旧单模式草案的要求及
-  AXTP 正式合同仍需定稿的事项，不分配 wire 数值。
+- [协议重写记录](TYPED_INPUT_PROTOCOL_REVISION.md)：已采纳合同的关键规则、
+  清退范围及后续生产接入边界；wire 数值以 AXTP 正式源为准。
 - [迁移实施方案](TYPED_INPUT_MIGRATION_PLAN.md)：跨仓库顺序、具体改动位置和验收矩阵。
 
-本路线图作为以上设计的产品范围依据；这些文档的加入不代表 TI-1～TI-4 已完成。
+本路线图作为产品范围依据。TI-1 的协议与依赖产物见实施记录；TI-2～TI-4 仍需
+生产代码迁移与实际设备证据，不能由本轮协议/模型验证代替。

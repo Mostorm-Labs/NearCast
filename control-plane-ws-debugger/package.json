@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "test": "node scripts/check-request-templates.mjs && node scripts/check-ui-layout.mjs && node scripts/check-unified-control.mjs && node scripts/check-control-console.mjs && node scripts/check-cast-codes.mjs",
+    "test": "node scripts/check-request-templates.mjs && node scripts/check-ui-layout.mjs && node scripts/check-unified-control.mjs && node scripts/check-touchback-view.mjs && node scripts/check-control-console.mjs && node scripts/check-cast-codes.mjs",
     "test:console": "node scripts/check-control-console.mjs",
     "test:templates": "node scripts/check-request-templates.mjs",
     "test:ui-layout": "node scripts/check-ui-layout.mjs",

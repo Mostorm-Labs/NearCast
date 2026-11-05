@@ -65,7 +65,7 @@ try {
           snapshot.controlSync.revision=String(BigInt(snapshot.controlSync.revision)+1n);
           socket.send(JSON.stringify({op:6,d:{event:'cast.presentationChanged',data:{context:{controlVersion:1,runtimeInstanceId:epoch,eventSequence:snapshot.controlSync.eventSequence,revision:snapshot.controlSync.revision,partIndex:0,partCount:1,batchId:snapshot.controlSync.eventSequence},presentation:snapshot.presentation}}}));
         }
-        result=operation;
+        result=method.startsWith('cast.setTouchback')?structuredClone(snapshot.touchback[0]):operation;
       }
       socket.send(JSON.stringify({op:8,sid:'fixture-session',d:{id,status:{ok:true},result}}));
     });
@@ -98,14 +98,55 @@ try {
   await page.locator('[data-workspace="receiver"]').click();
   assert.equal(await page.locator('.touchback-workspace').count(),1,'Touchback has a dedicated control-plane section');
   assert.equal(await page.locator('[data-touchback-target]').count(),1);
+  assert.doesNotMatch(await page.locator('.touchback-workspace').innerText(),/select Touch or Mouse|mode selector/i,'control UI describes typed input without the retired mode workflow');
   assert.equal(await page.locator('[data-touchback-mode]').count(),0,'receiver has one input gate and no per-stream mode selector');
   assert.equal(await page.locator('.source-card .source-touchback').count(),0,'Touchback has one dedicated per-route control only');
   await page.waitForFunction(()=>document.querySelector('[data-touchback-toggle]')?.textContent.includes('Enable'));
+  const inputCard=await page.locator('[data-touchback-target]').elementHandle();
   await page.locator('[data-touchback-toggle]').click();
-  await page.waitForFunction(()=>document.querySelector('[data-touchback-toggle]')?.textContent.includes('Disable'));
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-toggle]')?.textContent.includes('Cancel request'));
   assert.equal(touchWrites.at(-1).method,'cast.setTouchbackEnabled');
   assert.equal(touchWrites.at(-1).params.enabled,true);assert.equal('mode' in touchWrites.at(-1).params,false);
   assert.match(await page.locator('[data-touchback-target]').innerText(),/Not active/,'accepted intent is separate from native readiness');
+  assert.equal(await inputCard.evaluate(node=>node.isConnected),true,'state refresh preserves the current card and keyboard focus');
+  snapshot.touchback[0].receiverOptIn=false;
+  await page.locator('[data-refresh]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-target]')?.textContent.includes('Receiver permission')&&document.querySelector('[data-touchback-toggle]')?.disabled===false);
+  await page.locator('[data-touchback-toggle]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-phase]')?.textContent==='Stopping');
+  assert.equal(touchWrites.at(-1).params.enabled,false,'permission revocation still allows an explicit stop');
+  Object.assign(snapshot.touchback[0],{controllerRequested:false,lifecycleState:'cleanup_blocked',streamId:9});
+  await page.locator('[data-refresh]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-toggle]')?.textContent==='Retry release');
+  assert.equal(await page.locator('[data-touchback-toggle]').isEnabled(),true);
+  delete snapshot.touchback[0].streamId;
+  await page.locator('[data-refresh]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-toggle]')?.textContent==='Release on sender');
+  assert.equal(await page.locator('[data-touchback-toggle]').isDisabled(),true);
+  Object.assign(snapshot.touchback[0],{receiverOptIn:true,lifecycleState:'faulted',diagnosticReason:'NATIVE_GEOMETRY_UNAVAILABLE'});
+  await page.locator('[data-refresh]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-target]')?.textContent.includes('original resolution'));
+  Object.assign(snapshot.touchback[0],{lifecycleState:'inactive',diagnosticReason:'DISABLED'});
+  await page.locator('[data-refresh]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-phase]')?.textContent==='Off');
+  const qualityWrites=touchWrites.length;
+  await page.locator('[data-touchback-resolution]').selectOption('prefer1080p');
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-resolution]')?.disabled===false);
+  assert.equal(touchWrites.length,qualityWrites+1,'advertised quality option sends exactly one explicit write');
+  assert.equal(touchWrites.at(-1).params.resolutionPreference,'prefer1080p');
+  caps.methods=caps.methods.filter(method=>method!=='cast.setTouchbackResolutionPreference');
+  Object.assign(snapshot.touchback[0],{resolutionPreference:'inherit',resolutionState:'inherit'});
+  await page.locator('[data-refresh]').click();
+  await page.waitForFunction(()=>document.querySelector('.touchback-field')?.hidden===true);
+  assert.match(await page.locator('[data-touchback-target]').innerText(),/Video quality: Follows the shared source/);
+  if(process.env.NEARCAST_UI_ARTIFACTS){
+    const out=process.env.NEARCAST_UI_ARTIFACTS;await mkdir(out,{recursive:true});
+    await page.locator('.touchback-workspace').screenshot({path:path.join(out,'touchback-console-desktop.png')});
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'small control console has no horizontal overflow');
+    await page.locator('.touchback-workspace').screenshot({path:path.join(out,'touchback-console-mobile.png')});
+    await page.setViewportSize({width:1280,height:900});
+  }
   assert.equal(await page.locator('.source-card').count(),1);
   assert.equal(await page.locator('.receiver-overview > div').first().locator('strong').innerText(),'1 / 2','summary counts occupied sharing slots, not idle devices or session history');
   assert.equal(await page.locator('.source-count').innerText(),'1','summary and source cards use the same sharing-source population');

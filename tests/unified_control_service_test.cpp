@@ -150,6 +150,8 @@ void P0() {
         Require(caps.status.ok()&&axent::control::validate_payload("cast.getControlCapabilities",axent::control::PayloadRole::Response,caps.body),"typed touchback capabilities follow generated contract");
         Require(std::find(caps.body.at("methods").begin(),caps.body.at("methods").end(),"cast.setTouchbackMode")==caps.body.at("methods").end(),"retired input mode method is not advertised");
         Require(!pending.service->Call("cast.setTouchbackMode",Json::object()).status.ok(),"retired input mode method is not dispatched");
+        Require(std::find(caps.body.at("methods").begin(),caps.body.at("methods").end(),"cast.setTouchbackResolutionPreference")==caps.body.at("methods").end(),"unimplemented source-quality adjustment is not advertised");
+        Require(pending.service->Call("cast.setTouchbackResolutionPreference",Json::object()).status==Status::not_supported(),"unsupported quality method cannot return a fake accepted preference");
     }
     Fixture f;auto caps=f.service->Call("cast.getControlCapabilities",Json::object());Require(caps.status.ok(),"C01 capabilities");
     Require(caps.body.at("presentation").at("layoutModes")==Json::array({"grid","presentation"}),

@@ -36,15 +36,6 @@
 .touchback-workspace { margin:14px 0 18px; padding:14px; border:1px solid #d9e5ef; border-radius:10px; background:#fbfdff; }
 .touchback-workspace h3 { margin:0 0 6px; }
 .touchback-state { margin:0 0 10px; color:#64758a; font-size:12px; line-height:1.5; }
-.touchback-controls { display:grid; gap:10px; }
-.touchback-target { display:grid; gap:10px; padding:12px; border:1px solid #dfe7ef; border-radius:8px; background:#fff; }
-.touchback-target-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
-.touchback-target-heading strong { min-width:0; overflow-wrap:anywhere; font-size:12px; }
-.touchback-target-heading span { color:#64758a; font-size:11px; text-transform:capitalize; }
-.touchback-target-actions { display:grid; grid-template-columns:auto minmax(130px,1fr) minmax(130px,1fr); align-items:end; gap:10px; }
-.touchback-field { display:grid; gap:4px; color:#5f7387; font-size:11px; }
-.touchback-field select { min-width:0; min-height:32px; border:1px solid #cbd8e4; border-radius:6px; padding:6px 8px; font:inherit; font-size:12px; background:#fff; }
-.touchback-field select:disabled { color:#7c8b99; background:#f3f6f8; }
 .danger-action { color:#a93636!important; }
 .settings-heading h3 { margin:0; }.settings-heading label { display:flex; align-items:center; gap:6px; font-size:12px; }
 .settings-heading input { width:15px; height:15px; }.settings-help { margin:8px 0; }

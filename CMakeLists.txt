@@ -1057,7 +1057,13 @@ target_link_libraries(PresentationAudioPolicyTest PRIVATE nearcast_presentation_
 add_test(NAME PresentationAudioPolicyTest COMMAND PresentationAudioPolicyTest)
 
 add_library(nearcast_presentation_controls STATIC src/ui/PresentationControls.cpp)
-target_include_directories(nearcast_presentation_controls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.mjs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.css")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.mjs" NEARCAST_TOUCHBACK_SCRIPT)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.css" NEARCAST_TOUCHBACK_STYLE)
+configure_file(src/ui/TouchbackUiScript.h.in generated/TouchbackUiScript.h @ONLY)
+target_include_directories(nearcast_presentation_controls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(nearcast_presentation_controls PUBLIC cxx_std_17)
 target_link_libraries(nearcast_presentation_controls PUBLIC nearcast_presentation_semantics nlohmann_json::nlohmann_json)
 add_executable(PresentationControlsTest tests/presentation_controls_test.cpp)

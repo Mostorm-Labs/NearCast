@@ -36,6 +36,7 @@ struct UnifiedControlOptions {
     ControlJson webcastBackendCapability; // Optional independent backend observation stream.
     ControlJson airplayCapability;
     ControlJson touchbackCapability;
+    bool supportsTouchbackResolutionPreference=false;
     ControlJson legacyMethods=ControlJson::array();
     std::vector<std::string> lockedFields;
     UnifiedControlLimits limits;

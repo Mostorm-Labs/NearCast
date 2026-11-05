@@ -1,0 +1,94 @@
+const labels={inactive:'Off',opening:'Preparing',active:'On',closing:'Stopping',faulted:'Unavailable',cleanup_blocked:'Release pending'};
+const reasons={
+  RECEIVER_OPT_IN_REQUIRED:'Allow control on the receiver screen first.',
+  LOCAL_INPUT_DISABLED:'Allow control on the sender to continue.',
+  NATIVE_TOUCH_UNSUPPORTED:'The sender does not support native Touch input.',
+  NATIVE_GEOMETRY_UNAVAILABLE:'Share one sender display at its original resolution.',
+  NATIVE_PERMISSION_UNAVAILABLE:'Allow input permission in the sender system settings.',
+  NATIVE_DOMAIN_BUSY:'Another share is using the sender input. Stop it before trying again.',
+  NATIVE_PROBE_FAILED:'The sender input is unavailable. Check its permissions and try again.',
+  CAPTURE_UNAVAILABLE:'Share a display on the sender to continue.',CAPTURE_MUTED:'The sender share is paused.',
+  CAPTURE_CHANGED:'The sender share changed. Wait for its input settings to update.',
+  SOURCE_PREPARING:'Waiting for the sender input to become ready.',APP_NOT_READY:'Connecting to the sender input.',
+  INPUT_CONNECTION_LOST:'The input connection was lost. Enable control again to reconnect.',
+  INPUT_OPEN_REJECTED:'The input request could not start. Check the sender and try again.',
+  REMOTE_INPUT_REJECTED:'The sender rejected the input request. Check its permissions and display sharing settings.',
+  INPUT_SAMPLE_REJECTED:'Input stopped after an invalid sample. Enable control again to reconnect.',
+  INPUT_TRANSPORT_UNAVAILABLE:'Waiting for the input connection.',INVALID_TYPED_INPUT_CONTEXT:'Input state is incomplete. Refresh receiver state.',
+  TYPED_INPUT_MIGRATION_PENDING:'Update both devices to a compatible input version.',TARGET_RETIRED:'This share has ended.',
+};
+const typeLabels=types=>Array.isArray(types)?types.filter(type=>type==='touch'||type==='mouse').map(type=>type==='touch'?'Touch':'Mouse').join(' + '):'';
+const stream=state=>Number.isInteger(state?.streamId)&&state.streamId>0&&state.streamId<=0xffffffff;
+export function touchbackView(state,context={}){
+  const surface=context.surface??'controller',local=surface==='receiver',cap=context.capability;
+  const typed=cap?.formats?.includes('input-sample-v1')&&cap?.protocols?.includes('webcast')&&Boolean(typeLabels(cap?.inputTypes));
+  const synced=context.synchronized!==false,busy=context.busy===true,exists=state&&typeof state==='object';
+  const permission=state?.receiverOptIn===true,requested=state?.controllerRequested===true;
+  let phase=exists?String(state.lifecycleState??'inactive'):'waiting';
+  const types=state?.acceptedInputTypes;
+  const validTypes=Array.isArray(types)&&types.length>0&&types.length<=2&&new Set(types).size===types.length&&types.every(type=>['touch','mouse'].includes(type)&&cap?.inputTypes?.includes(type));
+  const validActive=phase==='active'&&state.effectiveEnabled===true&&permission&&requested&&stream(state)&&state.format==='input-sample-v1'&&validTypes;
+  if(phase==='active'&&!validActive)phase='faulted';
+  const blocked=phase==='cleanup_blocked',wanted=requested||(local&&permission),canWrite=synced&&!busy&&exists&&context.canSetEnabled===true;
+  let label=labels[phase]??'Waiting',tone=phase==='active'?'success':phase==='faulted'?'danger':blocked||phase==='opening'||phase==='closing'?'warning':'neutral';
+  let message=reasons[state?.diagnosticReason]??(phase==='active'?'Touch the shared picture to control the sender.':phase==='opening'?'Waiting for the sender to confirm input is ready.':phase==='closing'?'Input is stopped here. Waiting for the sender to release it.':phase==='faulted'?'Input is unavailable. Check the sender and try again.':'Enable control for this share when you are ready.');
+  let action={label:wanted?(phase==='opening'?'Cancel request':'Stop control'):'Enable control',enabled:canWrite&&(wanted||(typed&&(local||permission))),enable:!wanted};
+  if(blocked){
+    message=stream(state)?'Input is stopped here. Retry release before enabling it again.':'Release input on the sender, then rebuild the input connection.';
+    action=wanted?{label:'Stop control',enabled:canWrite,enable:false}:{label:stream(state)?'Retry release':'Release on sender',enabled:canWrite&&stream(state),enable:false};
+  }else if(phase==='closing'&&!wanted)action={label:'Stopping...',enabled:false,enable:false};
+  if(!typed&&!wanted){message='This receiver does not advertise a compatible input version.';action.enabled=false;}
+  else if(!permission&&!local&&!wanted&&!blocked){message=reasons.RECEIVER_OPT_IN_REQUIRED;}
+  if(!exists){label='Waiting';tone='neutral';message='Waiting for current input state.';action.enabled=false;}
+  if(!synced){label='Synchronizing';tone='neutral';message='Refreshing receiver state. No input request will be replayed.';action.enabled=false;}
+  const qualityState=state?.resolutionState??'inherit',preference=state?.resolutionPreference??'inherit';
+  const qualityLabels={inherit:'Follows the shared source',pending:'Pending sender confirmation',applied:'Applied by sender',degraded:'Sender applied a lower quality',unsupported:'Quality override unavailable',failed:'Quality request failed'};
+  const qualityVisible=context.canSetResolution===true;
+  return{phase,label,tone,message,permission:permission?'Allowed':'Off',request:requested?'Requested':'Off',
+    input:validActive&&synced?typeLabels(state.acceptedInputTypes):'Not active',supported:typeLabels(cap?.inputTypes),
+    action,quality:{visible:qualityVisible,enabled:synced&&!busy&&exists&&!['opening','closing','cleanup_blocked'].includes(phase)&&qualityState!=='unsupported',
+      preference,label:qualityVisible?(qualityLabels[qualityState]??'Waiting for quality state'):'Follows the shared source'},
+    feedback:context.feedback??''};
+}
+
+// The receiver WebView and the control console use the same cards and action
+// rules. Entries retain their DOM identity across asynchronous state updates.
+export class TouchbackPanel{
+  constructor(container,{onToggle,onResolution}={}){this.container=container;this.rows=new Map();this.onToggle=onToggle;this.onResolution=onResolution;}
+  create(key){
+    const d=this.container.ownerDocument,make=(tag,className,parent)=>{const node=d.createElement(tag);node.className=className;parent?.append(node);return node;};
+    const node=make('article','touchback-target');node.dataset.touchbackTarget='';
+    const heading=make('header','touchback-target-heading',node),title=make('strong','touchback-title',heading),badge=make('span','touchback-badge',heading);badge.dataset.touchbackPhase='';
+    const message=make('p','touchback-guidance',node);message.setAttribute('role','status');message.setAttribute('aria-live','polite');
+    const gates=make('dl','touchback-gates',node),values={};
+    for(const [name,label]of [['permission','Receiver permission'],['request','Control request'],['input','Input']]){const group=make('div','',gates);make('dt','',group).textContent=label;values[name]=make('dd','',group);}
+    const actions=make('div','touchback-target-actions',node),button=make('button','secondary-action touchback-toggle',actions);button.type='button';button.dataset.touchbackToggle='';
+    const quality=make('p','touchback-quality',node),field=make('label','touchback-field',actions);field.textContent='Video quality';
+    const select=make('select','',field);select.dataset.touchbackResolution='';select.setAttribute('aria-label','Video quality preference');
+    for(const [value,label]of [['inherit','Follow shared source'],['prefer1080p','Prefer 1080p']]){const option=make('option','',select);option.value=value;option.textContent=label;}
+    const feedback=make('p','touchback-feedback',node);feedback.setAttribute('role','status');
+    const details=make('details','touchback-details',node);make('summary','',details).textContent='Connection details';const technical=make('pre','',details);
+    const row={node,title,badge,message,values,button,quality,field,select,feedback,details,technical,entry:null,view:null};
+    if(this.onToggle)button.addEventListener('click',()=>{if(!button.disabled)this.onToggle(row.entry,row.view.action.enable);});
+    if(this.onResolution)select.addEventListener('change',()=>{if(!select.disabled)this.onResolution(row.entry,select.value);});
+    this.rows.set(key,row);return row;
+  }
+  update(entries,context={}){
+    if(context.synchronized===false&&!entries.length)entries=[...this.rows.values()].map(row=>row.entry);
+    const keys=new Set(entries.map(entry=>entry.key));for(const [key,row]of this.rows)if(!keys.has(key)){row.node.remove();this.rows.delete(key);}
+    let previous=null;
+    for(const entry of entries){
+      const row=this.rows.get(entry.key)??this.create(entry.key),settings={...context,...entry.context},view=touchbackView(entry.state,settings);row.entry=entry;row.view=view;
+      const expected=previous?previous.nextSibling:this.container.firstChild;if(expected!==row.node)this.container.insertBefore(row.node,expected);previous=row.node;
+      row.title.textContent=entry.title;row.badge.textContent=view.label;row.badge.dataset.tone=view.tone;row.message.textContent=view.message;
+      for(const name of ['permission','request','input'])row.values[name].textContent=view[name];
+      row.button.textContent=settings.busy?'Applying...':view.action.label;row.button.disabled=!view.action.enabled;
+      row.button.dataset.target=entry.key;row.button.dataset.enabled=String(view.action.enable);row.button.setAttribute('aria-pressed',String(entry.state?.controllerRequested===true));
+      row.field.hidden=!view.quality.visible;row.select.disabled=!view.quality.enabled;row.select.dataset.target=entry.key;
+      if(row.select.value!==view.quality.preference)row.select.value=view.quality.preference;
+      row.quality.textContent='Video quality: '+view.quality.label;row.feedback.textContent=view.feedback;row.feedback.hidden=!view.feedback;
+      row.details.hidden=settings.surface==='receiver';
+      const target=entry.state?.target??entry.target;row.technical.textContent=JSON.stringify({target,revision:entry.state?.revision,streamId:entry.state?.streamId,format:entry.state?.format,reason:entry.state?.diagnosticReason},null,2);
+    }
+  }
+}

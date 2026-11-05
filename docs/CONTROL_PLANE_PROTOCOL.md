@@ -1,5 +1,10 @@
 # NearCast ControlPlane 协议实现方案
 
+> 2026-11-06 Touchback R2：当前 RX 反控控制面以
+> [RX Touchback 控制合同](contracts/RX_TOUCHBACK_CONTROL.md) 为准，包含逐路授权、
+> 真实输入上下文、取消/释放、事件与 UI 流程。其开发基线为
+> `0.18.0-dev.feac6fa2a4b9`，未发布；下文历史版本背景不适用于 R2 输入链路。
+
 > 2026-10-24 启动配置更新：正式 Unified 接收端不再读取或保存投屏配置。
 > 启动值仅来自参数与 EXE 默认值，Launcher 负责记忆。实时控制保持可用，
 > capability `supportsPersistence=false`，`persist=true` 明确拒绝。下文的保存流程

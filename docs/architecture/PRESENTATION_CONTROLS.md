@@ -1,5 +1,11 @@
 # Unified per-view controls
 
+Remote control now has a separate tab in receiver settings. It shares its typed
+input state cards with the ControlPlane debugger; local permission, requested
+control and actual input remain separate. See the
+[RX control contract](../contracts/RX_TOUCHBACK_CONTROL.md) for all lifecycle,
+cleanup, acknowledgement and capability rules.
+
 First version: NearCast-owned WebView2 UI over native D3D11 video. It does not
 decode, copy or render video in HTML, nor own audio policy or protocol sessions.
 

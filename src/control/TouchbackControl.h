@@ -16,6 +16,7 @@ public:
     std::function<bool(const Json&,bool)> setEnabled;
     std::function<bool(const Json&,const std::string&)> setResolution;
     std::function<void(const Json&)> changed;
+    bool typedInputReady=false; // Installed data path, independent of an opened stream.
     Result Call(const std::string& method,const Json& params);
     Json Snapshot(const Json& targets);
     void Refresh(const Json& target);

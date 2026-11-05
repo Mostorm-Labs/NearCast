@@ -1,4 +1,5 @@
 #include "control/TouchbackControl.h"
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 using nearcast::control::TouchbackControl;
@@ -7,19 +8,23 @@ void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
 int main(){try{
     TouchbackControl c;Json a={{"sessionId","A"},{"sessionGeneration","1"},{"slotId","0"},{"bindingGeneration","2"},{"lifecycleGeneration","3"}},b=a;b["sessionId"]="B";b["slotId"]="1";
     bool enabledA=false,enabledB=false,stale=false;unsigned mutations=0,events=0;
+    c.typedInputReady=true;
     c.observe=[&](const Json& t)->std::optional<Json>{if(stale||t["lifecycleGeneration"]!="3")return {};
-        return Json{{"target",t},{"receiverOptIn",true},{"controllerRequested",t["sessionId"]=="A"?enabledA:enabledB},
+        Json state={{"target",t},{"receiverOptIn",true},{"controllerRequested",t["sessionId"]=="A"?enabledA:enabledB},
             {"effectiveEnabled",t["sessionId"]=="A"?enabledA:enabledB},
-            {"format","input-sample-v1"},{"streamId",1},{"acceptedInputTypes",(t["sessionId"]=="A"?enabledA:enabledB)?Json::array({"touch"}):Json::array()},
+            {"acceptedInputTypes",(t["sessionId"]=="A"?enabledA:enabledB)?Json::array({"touch"}):Json::array()},
             {"lifecycleState",(t["sessionId"]=="A"?enabledA:enabledB)?"active":"inactive"},
-            {"resolutionPreference","inherit"},{"canvasRevision","1"},{"geometryRevision","1"},{"revision","0"}};};
+            {"resolutionPreference","inherit"},{"canvasRevision","1"},{"geometryRevision","1"},{"revision","0"}};
+        if(t["sessionId"]=="A"?enabledA:enabledB){state["format"]="input-sample-v1";state["streamId"]=1;}return state;};
     c.setEnabled=[&](const Json& t,bool e){++mutations;(t["sessionId"]=="A"?enabledA:enabledB)=e;return true;};
-    c.changed=[&](const Json& e){++events;check(axent::control::validate_payload("cast.touchbackChanged",axent::control::PayloadRole::Event,e),"event follows AXTP schema");};
+    Json lastEvent;
+    c.changed=[&](const Json& e){lastEvent=e;++events;check(axent::control::validate_payload("cast.touchbackChanged",axent::control::PayloadRole::Event,e),"event follows AXTP schema");};
     auto query=c.Call("cast.getTouchbackState",{{"target",a}});check(query.status.ok()&&!query.body["effectiveEnabled"].get<bool>(),"default disabled");
     check(query.body.contains("acceptedInputTypes")&&query.body.contains("lifecycleState"),"R2 fields required");
     Json request={{"target",a},{"enabled",true},{"commandId","one"}};
     auto enabled=c.Call("cast.setTouchbackEnabled",request);check(enabled.status.ok()&&enabledA&&!enabledB,"control plane enables only selected route");
     check(enabled.body["effectiveEnabled"].get<bool>()&&enabled.body["acceptedInputTypes"]==Json::array({"touch"}),"prepared typed context is projected active");
+    for(const auto* field:{"controllerRequested","effectiveEnabled","streamId","format","revision"})check(std::find(lastEvent["changedFields"].begin(),lastEvent["changedFields"].end(),field)!=lastEvent["changedFields"].end(),"changedFields includes actual stream and gate changes");
     check(c.Call("cast.setTouchbackEnabled",request).status.ok()&&mutations==1,"same command replays without a second mutation");
     request["enabled"]=false;check(!c.Call("cast.setTouchbackEnabled",request).status.ok()&&enabledA,"conflicting command ID rejected");
     request["commandId"]="two";check(c.Call("cast.setTouchbackEnabled",request).status.ok()&&!enabledA&&events==2,"disable observable in event");
@@ -42,7 +47,9 @@ int main(){try{
     check(!TouchbackControl::ProjectState(inconsistent)["effectiveEnabled"].get<bool>(),"zero stream ID cannot activate");
     const auto observeReady=c.observe;
     c.observe=[&](const Json& t)->std::optional<Json>{auto state=observeReady(t);if(state)state->erase("format");return state;};
+    c.typedInputReady=false;
     check(c.Call("cast.setTouchbackEnabled",{{"target",a},{"enabled",true},{"commandId","one"}}).status==axent::control::ControlStatus::not_supported(),"cached enable rechecks current protocol readiness");
+    c.typedInputReady=true;
     c.observe=[&](const Json& t)->std::optional<Json>{auto state=observeReady(t);if(state)(*state)["receiverOptIn"]=false;return state;};
     check(c.Call("cast.setTouchbackEnabled",{{"target",a},{"enabled",false},{"commandId","cleanup-without-consent"}}).status.ok(),"revoked local opt-in cannot prevent an authenticated controller from requesting cleanup");
     TouchbackControl asynchronous;auto observation=observeReady(a).value();unsigned asynchronousEvents=0;
@@ -52,5 +59,19 @@ int main(){try{
     observation["controllerRequested"]=true;observation["lifecycleState"]="opening";asynchronous.Refresh(a);
     check(asynchronousEvents==1,"asynchronous preparation publishes one versioned state change");
     asynchronous.Refresh(a);check(asynchronousEvents==1,"unchanged polling cannot generate duplicate state events");
+    auto idle=observation;idle.erase("format");idle.erase("streamId");idle["lifecycleState"]="inactive";idle["effectiveEnabled"]=false;
+    const auto projectedIdle=TouchbackControl::ProjectState(idle);
+    check(!projectedIdle.contains("format")&&!projectedIdle.contains("streamId")&&projectedIdle["lifecycleState"]=="inactive","pre-open state does not invent a stream format or context");
+    auto failed=idle;failed["lifecycleState"]="faulted";failed["diagnosticReason"]="DISABLED";failed["ownerDiagnosticReason"]="REMOTE_INPUT_REJECTED";
+    check(TouchbackControl::ProjectState(failed)["diagnosticReason"]=="REMOTE_INPUT_REJECTED","owner failure cannot be overwritten by a disabled gate hint");
+    observation=idle;observation["lifecycleState"]="cleanup_blocked";observation["receiverOptIn"]=false;
+    asynchronous.typedInputReady=true;unsigned blockedMutations=0;asynchronous.setEnabled=[&](const Json&,bool){++blockedMutations;return true;};
+    check(!asynchronous.Call("cast.setTouchbackEnabled",{{"target",a},{"enabled",true},{"commandId","blocked-enable"}}).status.ok()&&blockedMutations==0,"cleanup must finish before a new enable request");
+    check(asynchronous.Call("cast.setTouchbackEnabled",{{"target",a},{"enabled",false},{"commandId","blocked-stop"}}).status.ok(),"release and consent revocation remain allowed while cleanup is blocked");
+    stale=true;check(c.Snapshot(Json::array({a}))[0]["effectiveEnabled"]==false,"withdrawn target cannot be resurrected from an active cache");
+    stale=false;enabledA=true;c.Refresh(a);const auto retirementRevision=c.Snapshot(Json::array({a}))[0]["revision"];
+    c.RetainTargets(Json::array({b}));
+    check(lastEvent["state"]["target"]==a&&lastEvent["state"]["diagnosticReason"]=="TARGET_RETIRED"&&!lastEvent["state"]["effectiveEnabled"].get<bool>(),"retired route emits a fenced terminal state");
+    check(!lastEvent["state"].contains("streamId")&&!lastEvent["state"].contains("format")&&lastEvent["state"]["revision"]!=retirementRevision,"retirement releases context with a new revision");
     std::cout<<"Touchback control: per-route gate, replay, stale fence and AXTP schemas passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

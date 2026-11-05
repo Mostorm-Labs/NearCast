@@ -62,6 +62,7 @@ struct PresentationControlsHost::Impl {
     FocusAdmissionNotice admissionNotice;
     HRGN sourceHitRegion=nullptr;
     bool meetingMenuOpen=false,captionMeeting=false,captionTouchback=false;
+    std::string settingsSection="input";
     std::optional<nearcast::presentation::PresentationControlTarget> lastTapTarget;
     std::optional<nearcast::presentation::MeetingSidebar> lastTapSide;
     std::string lastSideSettingsRevision;
@@ -309,13 +310,17 @@ struct PresentationControlsHost::Impl {
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
         if(captionMeeting!=latest.supportsMeeting||captionTouchback!=touchbackAvailable){captionMeeting=latest.supportsMeeting;captionTouchback=touchbackAvailable;
             const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
-            const int menu=captionTouchback?static_cast<int>(56*dpi/96):0;
+            const int menu=(captionMeeting||captionTouchback)?static_cast<int>(56*dpi/96):0;
             if(dragSurface)SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,
                 std::max(0L,client.right-static_cast<LONG>(112*dpi/96)-edge-menu),
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
         }
         const auto view=latest.primary?(latest.meetingView==nearcast::presentation::MeetingView::Focus?nearcast::presentation::MeetingView::Focus:nearcast::presentation::MeetingView::Sidebar):latest.meetingView;
-        const auto menuRect=PresentationMenuRect(view!=nearcast::presentation::MeetingView::Split,client.right,client.bottom,dpi);
+        const auto inputCount=std::count_if(latest.regions.begin(),latest.regions.end(),[](const auto& row){return row.protocol=="webcast"&&row.geometry.visible;});
+        if(settingsSection=="input"&&!inputCount)settingsSection="layout";
+        if(settingsSection=="layout"&&!latest.supportsMeeting)settingsSection="input";
+        const double menuHeight=settingsSection=="input"?std::min(540.0,160.0+inputCount*340.0):(view==nearcast::presentation::MeetingView::Split?264.0:532.0);
+        const auto menuRect=PresentationMenuRect(view!=nearcast::presentation::MeetingView::Split,client.right,client.bottom,dpi,menuHeight);
         if(lastView&&*lastView!=view&&!latest.regions.empty())viewToastUntil=GetTickCount64()+2000;
         lastView=view;
         const auto now=GetTickCount64(),until=chromeUntil;
@@ -325,7 +330,7 @@ struct PresentationControlsHost::Impl {
             {"autoEnter",latest.meeting.autoEnter},{"view",nearcast::presentation::MeetingViewName(view)},{"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
             {"sidebar",latest.meeting.sidebar==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
             {"audioFollow",latest.meeting.audioFollow},{"focusOnDoubleClick",latest.meeting.focusOnDoubleClick},{"gridOnDoubleClick",latest.meeting.gridOnDoubleClick},{"revision",std::to_string(latest.meetingRevision)},
-            {"settingsRevision",latest.settingsRevision},{"canPersist",latest.canPersist},{"menuOpen",meetingMenuOpen},
+            {"settingsRevision",latest.settingsRevision},{"canPersist",latest.canPersist},{"menuOpen",meetingMenuOpen},{"section",settingsSection},{"menuHeight",menuRect.height/d},
             {"contentAdaptation",latest.contentAdaptation==nearcast::presentation::LayoutMode::FixedRatio?"fixed":"auto-fit"},
             {"page",latest.sidebarPage},{"pageCount",latest.sidebarPageCount}};
         if(latest.primary)for(const auto& row:rows)if(row.region.target.session==*latest.primary)message["meeting"]["primaryTarget"]=targetJson(row.region.target);
@@ -333,12 +338,18 @@ struct PresentationControlsHost::Impl {
         const auto sideShortcuts=PresentationSidebarShortcuts(latest,client.right,client.bottom,dpi);
         message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
-        message["touchback"]={{"available",touchbackAvailable},{"enabled",touchbackEnabled}};
-        message["touchback"]["targets"]=nlohmann::json::array();
-        for(const auto& row:latest.regions)if(row.protocol=="webcast"&&row.geometry.visible)
-            message["touchback"]["targets"].push_back({{"target",targetJson(row.target)},
+        message["touchback"]={{"available",touchbackAvailable},{"enabled",touchbackEnabled},
+            {"capability",{{"inputTypes",{"touch"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast"}}}},
+            {"targets",nlohmann::json::array()}};
+        for(const auto& row:latest.regions)if(row.protocol=="webcast"&&row.geometry.visible){
+            nlohmann::json state={{"target",targetJson(row.target)},
                 {"receiverOptIn",row.touchbackOptIn},{"controllerRequested",row.touchbackRequested},{"effectiveEnabled",row.touchbackEffective},
-                {"lifecycleState",row.touchbackState},{"diagnosticReason",row.touchbackReason},{"canRetryCleanup",row.touchbackCanRetryCleanup}});
+                {"lifecycleState",row.touchbackState},{"diagnosticReason",row.touchbackReason},{"revision",row.touchbackRevision},
+                {"acceptedInputTypes",row.touchbackInputTypes},{"resolutionPreference","inherit"},{"resolutionState","inherit"}};
+            if(row.touchbackStreamId)state["streamId"]=*row.touchbackStreamId;
+            if(!row.touchbackFormat.empty())state["format"]=row.touchbackFormat;
+            message["touchback"]["targets"].push_back(std::move(state));
+        }
         // Remove the WebView backing when its visual strip fades. A separate
         // almost-transparent native input surface retains caption gestures.
         if(chromeVisible||(until&&now<until+180)){
@@ -441,7 +452,7 @@ struct PresentationControlsHost::Impl {
         if(dragSurface){
             const unsigned dpi=GetDpiForWindow(window);
             const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
-            const int menu=captionTouchback?static_cast<int>(56*dpi/96):0;
+            const int menu=(captionMeeting||captionTouchback)?static_cast<int>(56*dpi/96):0;
             SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,std::max(0L,r.right-static_cast<LONG>(112*dpi/96)-edge-menu),
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
         }
@@ -793,6 +804,7 @@ struct PresentationControlsHost::Impl {
             chromeHeld=held;if(held)chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();return S_OK;
         }
         if(j.value("type",nlohmann::json{})=="meeting-menu"&&j.contains("open")&&j["open"].is_boolean()){
+            if(j.value("section",nlohmann::json{})=="layout"||j.value("section",nlohmann::json{})=="input")settingsSection=j["section"].get<std::string>();
             meetingMenuOpen=j["open"].get<bool>();chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();Resize();return S_OK;
         }
         if(auto action=ParsePresentationWindowAction(bytes)){WindowAction(*action);return S_OK;}

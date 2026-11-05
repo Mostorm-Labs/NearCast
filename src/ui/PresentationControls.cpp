@@ -202,11 +202,12 @@ ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bo
     const double d=std::max(1U,dpi)/96.0,w=std::min((admissionNotice?520:320)*d,width),h=std::min(64*d,height);
     return {(width-w)/2,std::max(0.0,height-28*d-h),w,h};
 }
-ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi){
+ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi,double requestedHeightDip){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
     const double d=std::max(1U,dpi)/96.0;
     if(width<=16*d||height<=68*d)return {};
-    return {8*d,60*d,std::min(328*d,width-16*d),std::min((presentation?484:216)*d,height-68*d)};
+    const double menuHeight=std::isfinite(requestedHeightDip)&&requestedHeightDip>0?requestedHeightDip:(presentation?484:216);
+    return {8*d,60*d,std::min(328*d,width-16*d),std::min(menuHeight*d,height-68*d)};
 }
 void FocusAdmissionNotice::Update(const ControlsFrame& frame,std::uint64_t now){
     using namespace nearcast::presentation;

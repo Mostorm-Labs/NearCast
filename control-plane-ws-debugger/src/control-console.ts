@@ -1,3 +1,5 @@
+import { TouchbackPanel } from "./touchback-view.mjs";
+import "./touchback-view.css";
 import { settingDefinitions, settingFacts, displayValue, decodeSettingDraft } from "./control-console-model";
 import type { CastCodes } from "./cast-codes";
 import { object, type JsonObject, type JsonValue, type UnifiedDebugState, type WebCastBackendDebugState } from "./unified-control";
@@ -22,11 +24,12 @@ export class ControlConsole {
   private legacyMessage = "";
   private legacyMethod = "";
   private nameDirty = false;
+  private touchbackPanel: TouchbackPanel;
   constructor(private readonly root: HTMLElement) {
     root.innerHTML = `<div class="console-heading"><div><h2>Receiver controls</h2></div><button class="secondary-action" data-refresh>Refresh state</button></div>
       <div class="console-health" role="status"></div><div class="receiver-overview"></div>
       <div class="receiver-actions"><button class="secondary-action" data-global-action="raise">Show receiver</button><button class="secondary-action" data-global-action="mute">Mute all</button><button class="secondary-action danger-action" data-global-action="stop-all">Stop all…</button><span class="global-confirm" role="status"></span></div>
-      <div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Layout & view</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>State events <span class="presentation-event-count">0</span></summary><p>Only complete synchronized state is displayed. Inspect full frames in Advanced.</p><ol class="presentation-event-list"></ol></details></section><section class="touchback-workspace" aria-label="Touchback control"><h3>Touchback</h3><p class="touchback-state" role="status"></p><div class="touchback-controls"></div></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Audio selection and actual output readiness are shown separately. Check the screen and speakers for media quality.</p>
+      <div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Layout & view</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>State events <span class="presentation-event-count">0</span></summary><p>Only complete synchronized state is displayed. Inspect full frames in Advanced.</p><ol class="presentation-event-list"></ol></details></section><section class="touchback-workspace" aria-label="Touchback control"><h3>Remote control</h3><p class="touchback-state" role="status"></p><div class="touchback-controls"></div></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Audio selection and actual output readiness are shown separately. Check the screen and speakers for media quality.</p>
       <section class="airplay-workspace"><h3>AirPlay</h3><p class="airplay-state" role="status"></p><label class="airplay-name-label">Receiver name<div class="setting-edit"><input data-airplay-name maxlength="63" autocomplete="off"><button class="secondary-action" data-airplay-rename>Rename</button></div></label><p class="password-policy"></p><details><summary>Authentication activity</summary><ol class="authentication-events"></ol></details></section>
       <section class="codes-workspace"><h3>Current pairing codes</h3><button class="secondary-action" data-refresh-codes>Refresh codes</button><p>AirPlay <strong data-code="airplay"></strong></p><p>WebCast <strong data-code="webcast"></strong></p><small>Current authentication / selected backend only. Credentials are redacted in Traffic and exports.</small></section>
       <section class="backend-workspace"><h3>WebCast backend</h3><div class="backend-state"></div></section></section>
@@ -34,8 +37,14 @@ export class ControlConsole {
       <nav class="setting-tabs" aria-label="Settings groups">${["Layout & audio", "Meeting", "Canvas", "Next startup"].map((g, i) => `<button data-group="${escape(g)}" class="${i ? "" : "selected"}">${escape(g)}</button>`).join("")}</nav>
       <div class="setting-rows">${settingDefinitions.map(d => `<article class="console-setting" data-field="${d.key}" data-setting-group="${escape(d.group)}" ${d.group === "Layout & audio" ? "" : "hidden"}><div class="setting-title"><strong>${d.label}</strong><span>${d.restart ? "Startup only" : "Live"}</span></div><div class="setting-edit">${d.kind === "protocols" ? `<fieldset aria-label="${d.label}">${["hid", "airplay", "webcast"].map(p => `<label><input type="checkbox" value="${p}">${p === "hid" ? "NearCast (HID)" : p === "airplay" ? "AirPlay" : "WebCast"}</label>`).join("")}</fieldset>` : d.kind === "dimension" ? `<input type="number" min="1" max="16384" step="1" aria-label="${d.label}">` : `<select aria-label="${d.label}">${(d.choices ?? []).map(v => `<option value="${escape(JSON.stringify(v))}">${escape(displayValue(v))}</option>`).join("")}</select>`}<button class="secondary-action" data-apply="${d.key}">${d.restart ? "Preview command" : "Apply"}</button></div><div class="setting-values"></div><div class="setting-flags" role="status"></div></article>`).join("")}</div><pre class="startup-command" tabindex="0" hidden></pre><div class="storage-status"></div></section></div>
       <p class="console-error" role="alert" hidden></p><div class="console-operation" role="status" aria-live="polite">No command sent.</div>`;
+    this.touchbackPanel=new TouchbackPanel(root.querySelector<HTMLElement>(".touchback-controls")!);
     root.addEventListener("change", e => {
-      const element = e.target as HTMLInputElement | HTMLSelectElement, row = element.closest<HTMLElement>("[data-field]");
+      const element = e.target as HTMLInputElement | HTMLSelectElement;
+      if(element.matches("[data-touchback-resolution]")&&this.state){
+        try{const params=this.state.unified.prepare("cast.setTouchbackResolutionPreference",{resolutionPreference:element.value},element.dataset.target!);this.sendLegacy("cast.setTouchbackResolutionPreference",params);}
+        catch(error){this.state.error("Quality preference was not sent",error);}return;
+      }
+      const row = element.closest<HTMLElement>("[data-field]");
       if (!row) return;
       try { this.drafts.set(row.dataset.field!, this.readDraft(row)); this.update(this.state!); }
       catch (error) { this.state?.error("Invalid setting", error); }
@@ -111,7 +120,7 @@ export class ControlConsole {
   requestTimedOut(id:number){
     if(this.legacyPending!==id)return;this.legacyPending=undefined;
     if(this.state)this.state.unified.stale=true;
-    this.legacyMessage="Result unknown. Refresh state before another action; this legacy request has no replay token. Nothing was replayed.";
+    this.legacyMessage="Result unknown. Refresh state before another action. No request was replayed.";
   }
   private sendLegacy(method:string,params:JsonObject){
     if(!this.state||this.legacyPending||this.busyCommand)throw new Error("Wait for the pending action");
@@ -245,33 +254,18 @@ export class ControlConsole {
     const methods = Array.isArray(caps?.methods) ? caps.methods : [];
     const webcastChoices=choices.filter(choice=>{const session=object(choice.target.session);const source=Array.isArray(snapshot?.sessions)?snapshot.sessions.map(object).find(s=>object(s?.session)?.id===session?.id&&object(s?.session)?.generation===session?.generation):undefined;return source?.protocol==="webcast";});
     const touchCapability=object(caps?.touchback);
-    this.root.querySelector(".touchback-state")!.textContent=!fresh?"Synchronizing Touchback state…":!touchCapability?"Touchback is not advertised by this receiver.":webcastChoices.length?"Choose a WebCast route, then enable its input stream and select Touch or Mouse mode.":"Waiting for a presented WebCast target.";
-    const modeLabel=(value: string) => value === "mouse" ? "Mouse" : value === "touch" ? "Touch" : value;
-    this.root.querySelector(".touchback-controls")!.innerHTML=touchCapability&&webcastChoices.length?webcastChoices.map(choice=>{
+    this.root.querySelector(".touchback-state")!.textContent=!fresh?"Refreshing remote control state...":!touchCapability?"Remote control is unavailable on this receiver.":webcastChoices.length?"Allow control on the receiver screen first. Input starts after the sender confirms readiness.":"Share a display with WebCast to use remote control.";
+    const entries=touchCapability?webcastChoices.map(choice=>{
       const session=object(choice.target.session);
-      const item=Array.isArray(snapshot?.touchback)?snapshot.touchback.map(object).find(v=>{
-        const target=object(v?.target);
+      const state=Array.isArray(snapshot?.touchback)?snapshot.touchback.map(object).find(item=>{
+        const target=object(item?.target);
         return target?.sessionId===session?.id&&target?.sessionGeneration===session?.generation&&target?.slotId===String(choice.target.slotId)&&target?.bindingGeneration===choice.target.bindingGeneration&&target?.lifecycleGeneration===choice.target.lifecycleGeneration;
       }):undefined;
-      const enabled=item?.controllerRequested===true;
-      const phase=String(item?.lifecycleState??"inactive");
-      const transitional=phase==="opening"||phase==="closing";
-      const blocked=phase==="cleanup_blocked";
-      const knownStream=typeof item?.streamId==="number"&&item.streamId>0;
-      const canEnable=!locked&&methods.includes("cast.setTouchbackEnabled")&&(!transitional||enabled)&&(!blocked||knownStream)&&item?.receiverOptIn!==false;
-      const canResolution=!locked&&methods.includes("cast.setTouchbackResolutionPreference")&&!transitional;
-      const inputTypes=Array.isArray(item?.acceptedInputTypes)?item.acceptedInputTypes:[];
-      const selectedResolution=String(item?.resolutionPreference??"inherit");
-      return `<article class="touchback-target" data-touchback-target>
-        <div class="touchback-target-heading"><strong>${escape(choice.label)}</strong><span data-touchback-phase>${escape(modeLabel(phase))}</span></div>
-        <div class="touchback-target-actions">
-          <button class="secondary-action" data-touchback-toggle data-target="${escape(choice.key)}" data-enabled="${blocked?false:!enabled}" ${canEnable?"":"disabled"}>${blocked?(knownStream?"Retry release":"Release on sender"):enabled?"Disable touchback":"Enable touchback"}</button>
-          <label class="touchback-field">Resolution<select data-touchback-resolution data-target="${escape(choice.key)}" ${canResolution?"":"disabled"}><option value="inherit" ${selectedResolution==="inherit"?"selected":""}>Inherit</option><option value="prefer1080p" ${selectedResolution==="prefer1080p"?"selected":""}>Prefer 1080p</option></select></label>
-        </div>
-        <span>Receiver permission: ${item?.receiverOptIn===true?"allowed":"off"} · ${item?.effectiveEnabled===true?"Active":"Not active"} · Types: ${escape(inputTypes.join(", ")||"—")}</span>
-        <span>${escape(String(item?.diagnosticReason??"Waiting for current state"))}</span>
-      </article>`;
-    }).join(""):"";
+      return {key:choice.key,title:`Slot ${Number(choice.target.slotId)+1} · WebCast`,target:choice.target,state};
+    }):[];
+    this.touchbackPanel.update(entries,{surface:"controller",capability:touchCapability,synchronized:fresh,busy:!!this.busyCommand||!!this.legacyPending,
+      canSetEnabled:methods.includes("cast.setTouchbackEnabled")&&touchCapability?.supportsControlPlane===true,
+      canSetResolution:methods.includes("cast.setTouchbackResolutionPreference")});
     this.root.querySelector(".source-count")!.textContent = String(choices.length);
     this.root.querySelector(".source-cards")!.innerHTML = choices.length ? choices.map(choice => {
       const session = object(choice.target.session), same = (value: JsonValue) => { const s = object(value); return !!s && !!session && s.id === session.id && s.generation === session.generation; };
@@ -284,10 +278,6 @@ export class ControlConsole {
       const protocol=source?.protocol==="hid"?"NearCast":displayValue(source?.protocol);
       return `<article class="source-card"><strong>${escape(protocol)} <span class="source-slot">Slot ${Number(choice.target.slotId)+1}</span></strong><span>${isPrimary ? (meeting?.view === "focus" ? "Focus view" : "Primary sharing") : "Connected source"} · ${escape(displayValue(source?.receiverState))}</span><span class="source-audio">Audio: ${audioOn?"selected":"off"} · ${audio?.masterMuted===true?"master muted":playing?"output ready":displayValue(source?.audioReadiness)}</span><details><summary>Session identity</summary><code>${escape(choice.label)}</code></details><div>${button(isPrimary ? "grid" : "focus", isPrimary ? "Grid layout" : "Make primary", "cast.setPresentationFocus")}${isPrimary && object(caps?.meetingPresentation)?.supportsFocusView === true ? button(meeting?.view === "focus" ? "sidebar" : "expand", meeting?.view === "focus" ? "Show sidebar" : "Focus view", "cast.setPresentationFocus") : ""}${button("audio", audioOn ? "Mute source" : "Enable audio", "cast.setSessionAudioEnabled", `data-enabled="${!audioOn}"`)}${button("stop", this.confirmStop === choice.key ? "Confirm stop" : "Stop…", "cast.stopPresentation")}${this.confirmStop === choice.key ? '<button data-cancel-stop>Cancel</button>' : ""}</div></article>`;
     }).join("") : `<div class="console-empty">${fresh ? "Waiting for a sharing source. The receiver stays ready in the background." : "Source state is not fresh yet."}</div>`;
-    this.root.querySelectorAll<HTMLSelectElement>("[data-touchback-resolution]").forEach(select=>select.onchange=()=>{
-      try { const method="cast.setTouchbackResolutionPreference";this.sendLegacy(method,unified.prepare(method,{resolutionPreference:select.value},select.dataset.target!)); }
-      catch(error){state.error("Touchback option was not sent",error);}
-    });
     const details = object(operation?.settingsResult), previousRuntime = caps && unified.lastCommand && unified.lastCommand.runtimeInstanceId !== caps.runtimeInstanceId;
     const result = previousRuntime && (!operation || operation.state === "queued") ? "Original result belongs to a previous receiver runtime and is unknown. No write was replayed." : operation ? [displayValue(operation.state), details ? settingDefinitions.find(d => d.key === details.field)?.label : "", details ? `Save: ${displayValue(details.persistenceStatus)} · Apply: ${displayValue(details.applicationStatus)}` : ""].filter(Boolean).join(" · ") : this.busyCommand ? this.polling > 8 ? "Outcome is unknown. Query the original result; no write was replayed." : "Waiting for the original command result…" : "No command sent.";
     this.root.querySelector(".console-operation")!.innerHTML = `${escape(this.legacyMessage||result)}${unified.lastCommand&&!this.legacyMessage ? `<button class="secondary-action" data-query ${connected ? "" : "disabled"}>Query original result</button>` : ""}${this.busyCommand && (this.polling > 8 || !connected) ? '<button class="secondary-action" data-dismiss-command>Dismiss pending result</button>' : ""}`;

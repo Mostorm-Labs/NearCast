@@ -94,7 +94,7 @@ struct UnifiedCastHost::Impl {
     std::unique_ptr<control::UnifiedControlService> control;
     control::TouchbackControl touchback;
     std::map<std::string,bool> touchbackRequests,touchbackOptIn,touchbackAttempted,touchbackCleanupAttempted;
-    std::map<std::string,std::string> touchbackResolutions;
+    std::map<std::string,std::string> touchbackFailures;
     std::map<std::string,Json> pendingTouchbackStreams;
     static Json NativeTouchTarget(const presentation::PresentationControlTarget& t){return {{"sessionId",t.session.id},{"sessionGeneration",std::to_string(t.session.generation)},{"slotId",std::to_string(t.slotId)},{"bindingGeneration",std::to_string(t.bindingGeneration)},{"lifecycleGeneration",std::to_string(t.lifecycleGeneration)}};}
     static const char* TouchbackPhase(webcast::TouchbackStreamState state){
@@ -112,13 +112,16 @@ struct UnifiedCastHost::Impl {
             const bool effective=optIn&&requested&&b&&b->transportReady&&b->sourceReady&&b->enabled&&b->state==webcast::TouchbackStreamState::Active&&ui->TouchbackEnabled(*parsed);
             std::string phase=b?TouchbackPhase(b->state):"inactive";
             if(b&&b->diagnosticReason=="NATIVE_CLEANUP_PENDING")phase="cleanup_blocked";
+            const auto failure=touchbackFailures.find(key);
+            if(phase=="inactive"&&failure!=touchbackFailures.end())phase="faulted";
+            const auto ownerReason=failure!=touchbackFailures.end()&&(phase=="faulted"||!b)?failure->second:b?b->diagnosticReason:std::string{};
             std::string reason=effective?"ACTIVE":!optIn?"RECEIVER_OPT_IN_REQUIRED":!requested?"DISABLED":b&&!b->diagnosticReason.empty()?b->diagnosticReason:"WAITING_FOR_INPUT_CONTEXT";
             if(requested&&optIn&&!effective&&phase=="inactive")phase=b&&!b->sourceReady?"faulted":"opening";
             Json state={{"target",target},{"receiverOptIn",optIn},{"controllerRequested",requested},{"effectiveEnabled",effective},
-                {"format","input-sample-v1"},{"acceptedInputTypes",effective?Json::array({"touch"}):Json::array()},{"lifecycleState",phase},
-                {"resolutionPreference",touchbackResolutions.count(key)?touchbackResolutions[key]:"inherit"},
+                {"acceptedInputTypes",effective?Json::array({"touch"}):Json::array()},{"lifecycleState",phase},{"ownerDiagnosticReason",ownerReason},
+                {"resolutionPreference","inherit"},{"resolutionState","inherit"},
                 {"canvasRevision",projection.at("presentation").at("lifecycleGeneration")},{"geometryRevision",target.at("bindingGeneration")},{"revision","0"},{"diagnosticReason",reason}};
-            if(b&&b->streamId)state["streamId"]=b->streamId;return control::TouchbackControl::ProjectState(state);
+            if(b&&b->streamId){state["streamId"]=b->streamId;state["format"]="input-sample-v1";}return control::TouchbackControl::ProjectState(state);
         }return {};
     }
     void CloseTouchback(const Json& target){
@@ -137,20 +140,20 @@ struct UnifiedCastHost::Impl {
         if(b->state==webcast::TouchbackStreamState::CleanupBlocked){CloseTouchback(target);return false;}
         if(b->state!=webcast::TouchbackStreamState::Bound&&b->state!=webcast::TouchbackStreamState::Unavailable)return false;
         touchbackAttempted[key]=true;const auto command=control::NewControlUuid();pendingTouchbackStreams[command]=target;
-        if(web->OpenTouchback(*parsed,command))return true;pendingTouchbackStreams.erase(command);return false;
+        if(web->OpenTouchback(*parsed,command))return true;
+        pendingTouchbackStreams.erase(command);touchbackFailures[key]="INPUT_OPEN_REJECTED";touchbackRequests[key]=false;return false;
     }
     bool EnableTouchback(const Json& target,bool enabled){
         const auto parsed=ParseTouchTarget(target);if(!parsed||!ui||!web||!ObserveTouchback(target))return false;const auto key=target.dump();
         if(enabled&&!touchbackOptIn[key])return false;
+        const auto current=web->TouchbackBindingFor(*parsed);
+        if(enabled&&current&&(current->state==webcast::TouchbackStreamState::CleanupBlocked||current->state==webcast::TouchbackStreamState::Closing))return false;
+        if(enabled)touchbackFailures.erase(key);
         touchbackRequests[key]=enabled;touchbackAttempted[key]=false;touchbackCleanupAttempted[key]=false;
         if(!enabled){ui->SetTouchbackEnabled(*parsed,false);CloseTouchback(target);return true;}
         const auto b=web->TouchbackBindingFor(*parsed);
         if(!b||!b->transportReady)web->RetryTouchback(*parsed);
         TryOpenTouchback(target);return true;
-    }
-    bool SetTouchbackResolution(const Json& target,const std::string& preference){
-        if((preference!="inherit"&&preference!="prefer1080p")||!ObserveTouchback(target))return false;
-        touchbackResolutions[target.dump()]=preference;return true;
     }
     void HandleWebCastControl(const webcast::PeerKey& peer,const Json& message){
         if(!web||!message.is_object())return;const auto id=message.value("id",std::string{}),method=message.value("method",std::string{});
@@ -159,12 +162,12 @@ struct UnifiedCastHost::Impl {
             if(method=="cast.getControlCapabilities"){
                 auto result=control->Call(method,Json::object());
                 if(result.status.ok()){
-                    result.body["methods"]={"cast.getControlCapabilities","cast.getTouchbackState","cast.setTouchbackEnabled","cast.setTouchbackResolutionPreference"};
+                    result.body["methods"]={"cast.getControlCapabilities","cast.getTouchbackState","cast.setTouchbackEnabled"};
                     result.body["events"]=Json::array();
                 }
                 web->SendControlResponse(peer,id,method,result.body,result.status.ok()?Json::object():Json{{"code",result.status.code}});return;
             }
-            if(method!="cast.getTouchbackState"&&method!="cast.setTouchbackEnabled"&&method!="cast.setTouchbackResolutionPreference"){
+            if(method!="cast.getTouchbackState"&&method!="cast.setTouchbackEnabled"){
                 web->SendControlResponse(peer,id,method,Json::object(),{{"code","NOT_SUPPORTED"}});return;
             }
             const auto& params=message.at("params");const auto parsed=params.contains("target")?ParseTouchTarget(params.at("target")):std::nullopt;
@@ -183,6 +186,7 @@ struct UnifiedCastHost::Impl {
                 touchbackRequests[key]=false;if(ui)ui->SetTouchbackEnabled(*parsed,false);CloseTouchback(target);
             }
         }else if(method=="input.openStream"){
+            touchbackFailures[key]=b&&!b->diagnosticReason.empty()?b->diagnosticReason:"REMOTE_INPUT_REJECTED";
             touchbackRequests[key]=false;if(ui)ui->SetTouchbackEnabled(*parsed,false);
         }
         touchback.Refresh(target);
@@ -196,7 +200,7 @@ struct UnifiedCastHost::Impl {
             touch.phase==ui::PresentationTouchPhase::Down?webcast::TouchbackPhase::Down:touch.phase==ui::PresentationTouchPhase::Up?webcast::TouchbackPhase::Up:
             touch.phase==ui::PresentationTouchPhase::Cancel?webcast::TouchbackPhase::Cancel:webcast::TouchbackPhase::Move,
             static_cast<std::uint16_t>(std::lround(std::clamp(touch.x,0.0,1.0)*65535.0)),static_cast<std::uint16_t>(std::lround(std::clamp(touch.y,0.0,1.0)*65535.0))});
-        if(!web->SendTouchback(sample.target,frame)){touchbackRequests[key]=false;ui->SetTouchbackEnabled(sample.target,false);CloseTouchback(target);}
+        if(!web->SendTouchback(sample.target,frame)){touchbackFailures[key]="INPUT_SAMPLE_REJECTED";touchbackRequests[key]=false;ui->SetTouchbackEnabled(sample.target,false);CloseTouchback(target);}
     }
     control::ControlPlane endpoint;
     std::map<std::string,Json> receiverObservations;
@@ -512,8 +516,9 @@ struct UnifiedCastHost::Impl {
         for(const auto& request:ui->TakeTouchbackRequests()){
             const auto target=NativeTouchTarget(request.target);const auto key=target.dump();
             const bool current=ObserveTouchback(target).has_value();
-            if(current){touchbackOptIn[key]=request.enabled;EnableTouchback(target,request.enabled);}
-            ui->Acknowledge(request.requestId,current);
+            bool accepted=false;
+            if(current){const bool previous=touchbackOptIn[key];touchbackOptIn[key]=request.enabled;accepted=EnableTouchback(target,request.enabled);if(!accepted)touchbackOptIn[key]=previous;}
+            ui->Acknowledge(request.requestId,accepted);
         }
         for(auto& requested:touchbackRequests){
             const auto target=Json::parse(requested.first);const auto parsed=ParseTouchTarget(target);if(!parsed||!web)continue;
@@ -523,7 +528,7 @@ struct UnifiedCastHost::Impl {
             }else if(b&&b->state==webcast::TouchbackStreamState::CleanupBlocked){
                 requested.second=false;ui->SetTouchbackEnabled(*parsed,false);CloseTouchback(target);
             }else if(!b||!b->transportReady){
-                if(touchbackAttempted[requested.first]){requested.second=false;ui->SetTouchbackEnabled(*parsed,false);}
+                if(touchbackAttempted[requested.first]&&requested.second){touchbackFailures[requested.first]="INPUT_CONNECTION_LOST";requested.second=false;ui->SetTouchbackEnabled(*parsed,false);}
             }
             TryOpenTouchback(target);
         }
@@ -579,11 +584,14 @@ struct UnifiedCastHost::Impl {
             frame.regions.back().admissionSequence=slot.admissionSequence;
             if(frame.regions.back().protocol=="webcast"){
                 const auto target=NativeTouchTarget(frame.regions.back().target);touchback.Refresh(target);
-                if(const auto input=ObserveTouchback(target)){
-                    auto& region=frame.regions.back();region.touchbackOptIn=input->value("receiverOptIn",false);
-                    region.touchbackRequested=input->value("controllerRequested",false);region.touchbackEffective=input->value("effectiveEnabled",false);
-                    region.touchbackState=input->value("lifecycleState",std::string("inactive"));region.touchbackReason=input->value("diagnosticReason",std::string{});
-                    region.touchbackCanRetryCleanup=input->contains("streamId");
+                const auto states=touchback.Snapshot(Json::array({target}));
+                if(!states.empty()){
+                    const auto& input=states.front();auto& region=frame.regions.back();region.touchbackOptIn=input.value("receiverOptIn",false);
+                    region.touchbackRequested=input.value("controllerRequested",false);region.touchbackEffective=input.value("effectiveEnabled",false);
+                    region.touchbackState=input.value("lifecycleState",std::string("inactive"));region.touchbackReason=input.value("diagnosticReason",std::string{});
+                    if(input.contains("streamId"))region.touchbackStreamId=input.at("streamId").get<std::uint32_t>();
+                    region.touchbackFormat=input.value("format",std::string{});region.touchbackRevision=input.value("revision",std::string("0"));
+                    region.touchbackInputTypes=input.at("acceptedInputTypes").get<std::vector<std::string>>();
                 }
             }
         }
@@ -594,7 +602,7 @@ struct UnifiedCastHost::Impl {
             auto target=NativeTouchTarget(region.target);currentInputKeys.insert(target.dump());currentInputTargets.push_back(std::move(target));
         }
         const auto prune=[&](auto& entries){for(auto it=entries.begin();it!=entries.end();)if(!currentInputKeys.count(it->first))it=entries.erase(it);else ++it;};
-        prune(touchbackRequests);prune(touchbackOptIn);prune(touchbackAttempted);prune(touchbackCleanupAttempted);prune(touchbackResolutions);
+        prune(touchbackRequests);prune(touchbackOptIn);prune(touchbackAttempted);prune(touchbackCleanupAttempted);prune(touchbackFailures);
         touchback.RetainTargets(currentInputTargets);
         for(auto it=pendingTouchbackStreams.begin();it!=pendingTouchbackStreams.end();){
             const auto target=ParseTouchTarget(it->second);const auto binding=target&&web?web->TouchbackBindingFor(*target):std::nullopt;
@@ -623,7 +631,7 @@ UnifiedCastHost::~UnifiedCastHost(){Stop();}
 bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
     auto& s=*impl_;if(!s.stopped){error="host already started";return false;}
     s.options=std::move(options);s.stopped=false;s.receiverObservations.clear();s.uiOperations.clear();s.failedProviders.clear();error.clear();
-    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;s.touchbackRequests.clear();s.touchbackOptIn.clear();s.touchbackAttempted.clear();s.touchbackCleanupAttempted.clear();s.touchbackResolutions.clear();s.pendingTouchbackStreams.clear();s.touchback=control::TouchbackControl{};
+    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;s.touchbackRequests.clear();s.touchbackOptIn.clear();s.touchbackAttempted.clear();s.touchbackCleanupAttempted.clear();s.touchbackFailures.clear();s.pendingTouchbackStreams.clear();s.touchback=control::TouchbackControl{};
     {std::lock_guard<std::mutex> lock(s.requestsMutex);s.requests.clear();s.requestsClosed=false;}
     try {
         auto config=control::DefaultUnifiedControlOptions();
@@ -739,7 +747,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         callbacks.publish=[&s](auto events){return s.endpoint.PublishUnifiedEvents(std::move(events));};
         s.touchback.observe=[&s](const Json& target){return s.ObserveTouchback(target);};
         s.touchback.setEnabled=[&s](const Json& target,bool enabled){return s.EnableTouchback(target,enabled);};
-        s.touchback.setResolution=[&s](const Json& target,const std::string& preference){return s.SetTouchbackResolution(target,preference);};
+        s.touchback.typedInputReady=true;
         s.touchback.changed=[&s](const Json& event){s.endpoint.PublishUnifiedEvents({{"cast.touchbackChanged",event}});};
         callbacks.touchback=[&s](const std::string& method,const Json& params){return s.OnOwner([&s,method,params]{return s.touchback.Call(method,params);});};
         if(s.Enabled("webcast"))config.touchbackCapability={{"capability","cast.touchback"},{"protocols",Json::array({"webcast"})},

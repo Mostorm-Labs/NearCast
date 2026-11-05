@@ -20,8 +20,10 @@ struct ControlsRegion {
     std::string protocol;
     std::optional<std::uint64_t> admissionSequence;
     bool touchbackOptIn=false,touchbackRequested=false,touchbackEffective=false;
-    bool touchbackCanRetryCleanup=false;
     std::string touchbackState="inactive",touchbackReason;
+    std::string touchbackRevision="0",touchbackFormat;
+    std::optional<std::uint32_t> touchbackStreamId;
+    std::vector<std::string> touchbackInputTypes;
 };
 // Private display payload. Never include these fields in ordinary diagnostics.
 struct PairingCodeEntry { std::string label,code,status; };
@@ -118,7 +120,7 @@ ControlRect PairingBannerRect(std::size_t count,double width,double height,unsig
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
 ControlRect AirPlayPasswordBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice=false);
-ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi);
+ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi,double requestedHeightDip=0);
 // Observes committed admissions, independent of resize/layout/lifecycle recovery.
 class FocusAdmissionNotice {
 public:

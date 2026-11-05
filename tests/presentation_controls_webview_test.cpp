@@ -159,7 +159,7 @@ void pageBehavior(){
     nlohmann::json frame={{"type","frame"},{"rows",nlohmann::json::array({row})}};
     frame["window"]={{"visible",true},{"maximized",false},{"fullscreen",false},
         {"bounds",{{"x",0},{"y",0},{"width",1280},{"height",56}}}};
-    frame["touchback"]={{"available",true},{"enabled",false},{"targets",nlohmann::json::array({{{"target",target},{"receiverOptIn",false},{"controllerRequested",false},{"effectiveEnabled",false},{"lifecycleState","inactive"}}})}};
+    frame["touchback"]={{"capability",{{"inputTypes",{"touch"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast"}}}},{"available",true},{"enabled",false},{"targets",nlohmann::json::array({{{"target",target},{"receiverOptIn",false},{"controllerRequested",false},{"effectiveEnabled",false},{"lifecycleState","inactive"}}})}};
     // Dummy secrets only. Codes share the reveal/fade lifecycle of the top bar.
     frame["pairing"]={
         {"bounds",{{"x",116},{"y",6},{"width",1048},{"height",44}}},
@@ -181,7 +181,10 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==true;},"media/leave update clears waiting artwork");
     wait([&]{return script(L"document.querySelectorAll('#input-control-targets button').length")==1;},"one input switch is rendered per WebCast target");
-    check(script(L"document.querySelectorAll('#input-control-targets select').length")==0,"input types are not selected as stream modes");
+    check(script(L"document.querySelector('#input-control-targets [data-touchback-phase]')?.textContent")=="Off","receiver uses truthful shared input state presentation");
+    check(script(L"document.querySelector('#settings-input')?.getAttribute('aria-selected')")=="true","remote control has its own selected settings tab");
+    check(script(L"document.querySelector('#input-control-targets .touchback-field')?.hidden")==true,"unsupported quality changes are not offered as stream modes");
+    script(L"window.initialInputCard=document.querySelector('#input-control-targets article')");
     script(L"document.querySelector('#input-control-targets button').click()");
     wait([&]{return !touchbackCommands.empty();},"local input switch sends explicit consent intent");
     check(touchbackCommands[0]["target"]==target&&touchbackCommands[0]["enabled"]==true,"local intent preserves full target and opt-in");
@@ -193,7 +196,32 @@ void pageBehavior(){
     wait([&]{return script(L"document.querySelector('#input-control-targets button').disabled")==true;},"failed prepare without stream ID requires sender-local cleanup");
     script(L"document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
     check(touchbackCommands.size()==1,"page cannot invent native activation or cleanup success");
+    check(script(L"window.initialInputCard===document.querySelector('#input-control-targets article')")==true,"asynchronous receiver frames retain input card identity");
+    auto openingFrame=frame;auto& opening=openingFrame["touchback"]["targets"][0];
+    opening["receiverOptIn"]=true;opening["controllerRequested"]=true;opening["lifecycleState"]="opening";
+    view->PostWebMessageAsJson(wide(openingFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('[data-touchback-phase]').textContent")=="Preparing";},"request acknowledgement cannot claim active injection");
+    check(script(L"document.querySelector('[data-touchback-toggle]').textContent")=="Cancel request","opening input remains cancellable");
+    auto activeFrame=openingFrame;auto& active=activeFrame["touchback"]["targets"][0];
+    active["lifecycleState"]="active";active["effectiveEnabled"]=true;active["streamId"]=7;active["format"]="input-sample-v1";active["acceptedInputTypes"]={"touch"};
+    view->PostWebMessageAsJson(wide(activeFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('[data-touchback-phase]').textContent")=="On";},"only confirmed typed stream becomes active");
+    blockedFrame["touchback"]["targets"][0]["streamId"]=7;
+    view->PostWebMessageAsJson(wide(blockedFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('[data-touchback-toggle]').textContent")=="Retry release";},"known stream provides explicit cleanup retry");
+    check(script(L"document.querySelector('[data-touchback-toggle]').disabled")==false,"known cleanup retry is actionable");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('[data-touchback-phase]').textContent")=="Off";},"receiver returns to observed disabled state");
+    script(L"document.querySelector('[data-touchback-toggle]').click()");
+    wait([&]{return touchbackCommands.size()==2;},"pending timeout fixture sends one local intent");
+    wait([&]{return script(L"document.querySelector('.touchback-feedback').textContent.includes('No confirmation yet')")==true;},"unconfirmed local intent has a bounded wait");
+    script(L"document.querySelector('[data-touchback-toggle]').click()");
+    wait([&]{return touchbackCommands.size()==3;},"user may explicitly retry after observing the timeout");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",touchbackCommands[1]["requestId"]},{"accepted",true}}.dump()).c_str());
+    script(L"document.querySelector('#window-toolbar').getBoundingClientRect()");
+    check(script(L"document.querySelector('[data-touchback-toggle]').disabled")==true,"late acknowledgement cannot release a newer pending request");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",touchbackCommands[2]["requestId"]},{"accepted",false}}.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('[data-touchback-toggle]').disabled")==false;},"matching acknowledgement releases the new pending intent");
     wait([&]{return script(L"document.querySelector('#window-toolbar').classList.contains('visible')")==true;},"real transparent title controls are revealed by host state");
     check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(18, 21, 27, 0.78)","codes and window controls share one subtly translucent dark strip");
     check(script(L"document.querySelector('#window-close')===null")==true,"window close is absent; route stop remains independent");
@@ -218,6 +246,8 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#meeting-menu').hidden")==false;},"production menu shows independent follow setting");
     check(script(L"document.querySelector('#meeting-toggle').hidden")==false,"presentation settings remain reachable for the per-target input switch");
+    script(L"document.querySelector('#settings-layout').click()");
+    check(script(L"document.querySelector('#layout-control-options').hidden===false&&document.querySelector('#input-control-options').hidden===true")==true,"layout and input settings are separate visible panels");
     auto idleMeeting=meetingFrame;idleMeeting["meeting"].erase("primaryTarget");idleMeeting["meeting"].erase("presentationTarget");
     view->PostWebMessageAsJson(wide(idleMeeting.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#meeting-grid').disabled")==false;},"pending startup Presentation can be cancelled without inventing a primary");
@@ -381,6 +411,12 @@ void pageBehavior(){
     auto* pixels=GlobalLock(data);std::ofstream preview(path,std::ios::binary);preview.write(static_cast<const char*>(pixels),static_cast<std::streamsize>(stat.cbSize.QuadPart));preview.close();GlobalUnlock(data);
     };
     capture("presentation-controls-preview.png");
+    auto inputPreview=previewFrame;inputPreview.erase("waitingShare");inputPreview["meeting"]={{"supported",true},{"menuOpen",true},{"section","input"},{"view","split"}};
+    view->PostWebMessageAsJson(wide(inputPreview.dump()).c_str());
+    wait([&]{return script(L"!document.querySelector('#meeting-menu').hidden&&!document.querySelector('#input-control-options').hidden")==true;},"input panel preview uses the production settings surface");
+    check(script(L"(()=>{const card=document.querySelector('.touchback-target'),button=card.querySelector('button');return button.getBoundingClientRect().width>=card.clientWidth-40})()")==true,"native input action has a full-width touch target rather than wrapping into a caption-sized button");
+    capture("touchback-controls-preview.png");
+    view->PostWebMessageAsJson(wide(previewFrame.dump()).c_str());
     auto waitingPreview=previewFrame;waitingPreview["rows"]=nlohmann::json::array();
     waitingPreview["waitingShare"]={{"count",1},{"compact",false},{"bounds",{{"x",16},{"y",148},{"width",1248},{"height",556}}}};
     view->PostWebMessageAsJson(wide(waitingPreview.dump()).c_str());
@@ -661,13 +697,17 @@ void backgroundHost(){
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     check(isAbove(other,parent),"ordinary refresh does not raise an existing source");
     frame.waitingShares={"webcast-peer-new"};host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
-    wait([&]{return isAbove(parent,other);},"new WebCast waiting page raises the receiver");
+    // Z-order becomes observable between the two SetWindowPos calls in the
+    // temporary topmost raise. Wait for the completed transition before the
+    // test thread starts another native z-order operation.
+    const auto settledAbove=[&]{return isAbove(parent,other)&&!(GetWindowLongPtrW(parent,GWL_EXSTYLE)&WS_EX_TOPMOST);};
+    wait(settledAbove,"new WebCast waiting page completes its temporary raise");
     SetWindowPos(other,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     SetWindowPos(other,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     wait([&]{return isAbove(other,parent);},"fixture returns above receiver before media admission");
     frame.waitingShares.clear();
     frame.regions.push_back({b,{1,640,0,640,720},false,false});host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
-    wait([&]{return isAbove(parent,other);},"new media admission raises the receiver above an ordinary window");
+    wait(settledAbove,"new media admission completes its raise above an ordinary window");
     check(!(GetWindowLongPtrW(parent,GWL_EXSTYLE)&WS_EX_TOPMOST),"admission raise does not leave a persistent topmost window");
     DestroyWindow(other);frame.regions.pop_back();host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(parent,WM_CLOSE,0,0);

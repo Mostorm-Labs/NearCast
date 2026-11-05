@@ -1,0 +1,213 @@
+# RX Touchback 控制面与界面合同
+
+2026-11-06。适用于 NearCast RX 的 `codex/touchback-rx-joint-debug`。
+本文描述 R2 合同在 RX 产品中的控制行为；AXTP 字段与数值事实源仍为
+[AXTP input 规范](../../third_party/axent/third_party/axtp/specs/48-input-stream.md)、
+[R2 设计](../architecture/TYPED_INPUT_PROTOCOL_R2_REVIEW.md)。本次不新增 wire 字段、
+方法 ID、事件 ID 或二进制层，不恢复旧 mode/epoch/token 草案。
+
+## 1. 三条链路与职责
+
+| 链路 | 发起方 → 处理方 | 内容与边界 |
+|---|---|---|
+| 产品 ControlPlane | Launcher / 调试器 → RX | 查询软件能力和逐路状态，显式启用/停止已授权的目标 |
+| 本地 UI bridge | RX WebView2 → RX owner lane | 本机用户授权/撤销，带 requestId 与完整目标；不新增远程授予权限的方法 |
+| 输入控制与数据 | RX → 该画面的 TX | 标准 CONTROL RPC 建流/关流，STREAM typed samples；TX 校验、映射、本机注入 |
+
+ControlPlane 默认 `ws://127.0.0.1:7020/`，先按 AXTP identify 会话，再查询
+`cast.getControlCapabilities`、`cast.getStatus`。LAN 监听需要显式启动参数。
+WebCast 里的标准输入 CONTROL 通道和上述产品端口是不同链路；普通 Touch
+采样不在 7020 上发送。参见 [TI-2/TI-3 实施记录](../implementation/TI2_TI3_TYPED_INPUT_IMPLEMENTATION.md)。
+
+NearCast 负责本地授权、逐路开关、错误提示、UI；Axent 负责公开协议服务、
+适配与 provider；Runtime 负责标准 framing/RPC/codec。界面不直接操作 Runtime。
+
+## 2. 能力先于状态
+
+`cast.getControlCapabilities` 中的 `touchback` 表示 RX 软件实现，当前为：
+
+```json
+{
+  "inputTypes": ["touch"],
+  "formats": ["input-sample-v1"],
+  "protocols": ["webcast"],
+  "supportsControlPlane": true
+}
+```
+
+这里只摘录 touchback 对象的相关字段，不能替代完整 capability 响应。
+客户端还须检查顶层 methods/events：
+
+- 当前支持 `cast.getTouchbackState`、`cast.setTouchbackEnabled`、
+  `cast.touchbackChanged` 与 getStatus 的 touchback 状态段。
+- 不宣告 `cast.setTouchbackResolutionPreference`：RX 当前没有执行该偏好的
+  source-quality 后端。显式调用返回 NOT_SUPPORTED / TOUCHBACK_OPTION_UNSUPPORTED。
+  `resolutionPreference=inherit`、`resolutionState=inherit`；界面只显示跟随共享源。
+  正式协议定义仍可供以后真正实现能力的后端使用。
+- 不宣告或接受旧 `cast.setTouchbackMode`。输入类型由采样自身表达；RX 初版
+  只采 Touch，TX 默认按原始事件类型注入。Mouse 采集/强制转换不在本轮范围。
+
+`format` / `streamId` 是**实际建成的输入上下文**，不是开关的先决占位字段。
+未开流时没有这两个字段是合法的，不应因此把已实现 R2 的软件判成未迁移。
+
+## 3. 完整目标与状态
+
+每个操作必须带完整 `CastTouchbackTargetRef`，如：
+
+```json
+{
+  "sessionId": "webcast-peer-A",
+  "sessionGeneration": "4",
+  "slotId": "0",
+  "bindingGeneration": "12",
+  "lifecycleGeneration": "7"
+}
+```
+
+所有 generation/revision 保留十进制字符串，不转为 JavaScript Number。
+目标不能只用 slotId；原 slot 被复用也不能授权或停止新源。仅当前占用的
+WebCast 目标具有反控卡片，AirPlay 不获得输入能力。
+
+| 状态字段 | 产品含义 |
+|---|---|
+| receiverOptIn | RX 用户对当前完整目标的本机授权；远程 enable 不能将它变为 true |
+| controllerRequested | 控制方当前期望启用输入；不等同于实际开始注入 |
+| effectiveEnabled | 本地许可、请求、真实 Active 上下文和本地采集全部就绪 |
+| lifecycleState | inactive / opening / active / closing / faulted / cleanup_blocked |
+| acceptedInputTypes | 当前实际激活类型；未 active 时为空，RX 当前 active 为 [touch] |
+| format / streamId | 已确认的格式与非零 u32 流标识；停止待释放时可保留，inactive/opening 不虚构 |
+| canvasRevision / geometryRevision | 当前产品画布/目标绑定版本，供观察和状态 fencing，不进入精简 Touch payload |
+| revision | 当前完整目标的控制状态版本；实际变化或成功写操作推进 |
+| diagnosticReason | 有界诊断码；故障/释放失败原因优先于 DISABLED 等 gate 提示 |
+| resolutionPreference / resolutionState | 独立画质偏好与执行状态；当前 RX 均为 inherit |
+
+Active 必须同时具备合法 format、非零 streamId、非空且无重复的已知输入类型、
+两道 gate 和实际 effective。上下文不完整时按 faulted /
+INVALID_TYPED_INPUT_CONTEXT 投影，界面不显示 On。缺失、过期或同步中的状态
+也不允许点击启用。
+
+## 4. 启用、取消与关闭流程
+
+### 4.1 本地启动
+
+1. 用户展开接收端齿轮 → Remote control，选择目标卡片的 Enable control。
+2. WebView 只发送 `touchback-opt-in` 私有 UI intent，带 requestId、完整目标和
+   `enabled=true`。owner lane 复查目标仍然存在，再设置本地授权和控制请求。
+3. owner 不接受 closing / cleanup_blocked 上的新 enable；拒绝时恢复之前的授权，
+   返回 `accepted=false`。ACK 表示产品是否接收请求，**不表示 TX 注入已经 Active**。
+4. 输入会话尚未就绪时显示 Preparing/等待原因；就绪后 RX 通过标准
+   `input.openStream` 申请 Touch + input-sample-v1。TX 的真实成功响应确认
+   streamId 和能力后，RX 才启用本机 Touch 采集。
+5. 本地采集也成功，且两个 gate 仍有效，状态才成为 On；否则停止采集并释放。
+   打开失败保留发送端原因，清除请求，界面呈现可操作的恢复提示。
+
+### 4.2 远程启动
+
+已授权目标的产品 RPC body 如下（外层仍为 AXTP `{sid,op,d}`，不是 JSON-RPC）：
+
+```json
+{
+  "method": "cast.setTouchbackEnabled",
+  "params": {
+    "target": {
+      "sessionId": "webcast-peer-A", "sessionGeneration": "4", "slotId": "0",
+      "bindingGeneration": "12", "lifecycleGeneration": "7"
+    },
+    "enabled": true,
+    "commandId": "new-unique-command-id"
+  }
+}
+```
+
+这里展示 method/params 业务体；完整请求还需遵守 AXTP RPC request id/session。
+成功响应是当前 CastTouchbackState，可能仍然 opening，不是 ControlOperation。
+产品授权关闭时返回 NOT_SUPPORTED / RECEIVER_OPT_IN_REQUIRED，不弹出自动授权。
+
+相同 commandId + 相同参数在五分钟有界缓存内不重复执行；相同 ID 改参数返回
+INVALID_ARGUMENT / COMMAND_ID_CONFLICT。缓存最多 1024 项，满时 BUSY / REPLAY_LIMIT。
+缓存 enable 仍先检查当前 typed 就绪、closing 和 cleanup_blocked。客户端
+断线、超时或 epoch 变化后查询状态，不自动重发写操作。
+
+### 4.3 取消与停止
+
+- opening 的按钮是 Cancel request。发送 `enabled=false`，立即停止本地采集并
+  fence 正在准备的旧上下文；迟到的 open 成功不能再次开启采集，必须进入关闭。
+- active 的 Stop control 同样显式发送 false，先停止采集，再发标准
+  `input.closeStream`。closing 显示 Stopping，等待 TX 释放与确认。
+- RX 本地停止同时撤销该目标的本地授权；远程停止只改变控制请求。
+- false 不要求本地授权仍为 true。授权已撤销、连接降级或清理失败时，也必须
+  允许已认证控制方请求释放，避免把停止操作锁死。
+- 关闭成功后 inactive，无 streamId / format、无实际输入类型。
+
+## 5. 失败、重试与目标退役
+
+| 当前情况 | RX 行为与 UI 操作 |
+|---|---|
+| closing | 不允许开启新流，保留关闭进度；如果还有本地授权，允许撤销 |
+| cleanup_blocked，有 streamId | 禁止 enable；先停止/撤销已有 gate，然后 Retry release 发送 false 重试关闭 |
+| cleanup_blocked，无 streamId | 禁止盲目 open/close；显示 Release on sender，指导发送端释放后重建连接；本地授权仍可撤销 |
+| 无输入 transport | 等待可用连接；已尝试且断开的请求以 INPUT_CONNECTION_LOST 结束，不自动重新注入 |
+| TX 拒绝 Touch/权限/几何 | 保留 NATIVE_TOUCH_UNSUPPORTED、NATIVE_PERMISSION_UNAVAILABLE、NATIVE_GEOMETRY_UNAVAILABLE 等原因，明确恢复步骤 |
+| 采样发送被拒绝 | 停止采集和请求、请求关闭，保留 INPUT_SAMPLE_REJECTED；重新启用需要用户显式操作 |
+| 完整目标退役/绑定更换 | 撤销授权、请求和有效状态，清理产品缓存；发布 TARGET_RETIRED 终止事件，旧 target 不返回缓存 Active |
+
+当前 Windows TX 的单显示器/原分辨率限制由能力和诊断如实呈现；UI 不替它
+执行静默坐标降级。清理成功也不触发自动重新启用。
+
+## 6. 查询与状态事件
+
+`cast.getTouchbackState` 的 params 只有 target；`cast.getStatus.touchback` 汇总
+当前逐路状态。未知或已退役的直接查询返回 INVALID_STATE / STALE_TARGET。
+内部快照投影遇到已消失的目标时也必须返回无效/终止状态，不能复活历史 Active。
+
+`cast.touchbackChanged` 的事件业务数据为：
+
+```json
+{
+  "state": {
+    "target": {
+      "sessionId": "webcast-peer-A", "sessionGeneration": "4", "slotId": "0",
+      "bindingGeneration": "12", "lifecycleGeneration": "7"
+    },
+    "receiverOptIn": true, "controllerRequested": true, "effectiveEnabled": true,
+    "acceptedInputTypes": ["touch"], "lifecycleState": "active",
+    "format": "input-sample-v1", "streamId": 7,
+    "canvasRevision": "7", "geometryRevision": "12", "revision": "3",
+    "diagnosticReason": "ACTIVE", "resolutionPreference": "inherit", "resolutionState": "inherit"
+  },
+  "changedFields": ["acceptedInputTypes", "diagnosticReason", "effectiveEnabled", "format", "lifecycleState", "revision", "streamId"],
+  "accepted": true
+}
+```
+
+changedFields 是前后实际状态字段差异，包含新增/删除的上下文以及原因；不写死
+一份字段列表。上述列表仅示例，取决于真实前态。首个观察建立基线；相同状态
+轮询不重复发布事件。退役事件版本递增、清空 gate/types、移除 context。
+accepted 表示产品状态被接受，不替代 effectiveEnabled。
+
+控制台对 Touchback 事件采取重新读取能力与完整快照的路径，遵循现有同步屏障；
+刷新中冻结写入，保留逐路卡片，快照完成后按完整目标核对。不要把 Touchback
+revision 当成 presentation/settings 的版本，也不要用另一条流的序号推测输入成功。
+
+## 7. UI bridge 与呈现规则
+
+- 本地 UI 与控制台构建时共用 `touchback-view.mjs` / `.css`，统一 phase、原因、
+  按钮和卡片。CMake 把同一源码嵌入本地 WebView2，无在线下载依赖。
+- 本地设置分 Layout / Remote control，原生 clip 与页面使用相同的 menuHeight，
+  高 DPI / 小窗口时裁到客户区并允许内部滚动；齿轮有独立点击区域。
+- 每张卡显示 Receiver permission / Control request / Input，不把 Requested
+  当 On。主要内容为动作与恢复步骤，控制台技术 target/revision/context 放在详情。
+- 按完整 target 保留卡片 DOM 和展开状态；目标更换时销毁旧卡片与待确认项。
+- 本地 requestId 对应的等待最多 5 秒。超时显示未确认，不显示成功、不自动重发；
+  用户检查现状后可显式再试。迟到的旧 ACK 不释放新 requestId 的等待。
+- 开关/画质请求均为显式值，pending 期间防重入；错误反馈不会改变真实输入状态。
+- Esc 与原生窗口/焦点/设备取消仍由采集生命周期处理，本轮不改采样时钟、
+  frameId 去重、同帧多指或 Touch/Mouse 二进制编排。
+
+## 8. 验收与限制
+
+逐路启停、准备取消、清理成功/失败、授权撤销、目标更换、断线、超时、迟到 ACK、
+能力缺失、虚假 Active、画质不支持均须有可重复证据。受影响 Windows target、
+Edge、真实 WebView2、依赖边界、diff 和干净递归检出见
+[本轮实施与验证](../implementation/RX_TOUCHBACK_UI_CONTROL_COMPLETION.md)。
+UI/fixture 证明控制行为；触屏设备 → RX → TX → 目标应用的效果仍按 TI-4 真机验证。

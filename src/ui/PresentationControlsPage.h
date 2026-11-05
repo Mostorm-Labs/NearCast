@@ -190,7 +190,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   document.getElementById('settings-tabs').addEventListener('keydown',event=>{
     if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
     const tabs=[...document.querySelectorAll('#settings-tabs button')].filter(tab=>!tab.hidden);
-    if(tabs.length<2)return;event.preventDefault();const next=tabs.find(tab=>tab!==event.target);next.click();next.focus();
+    if(tabs.length<2)return;event.preventDefault();
+    const index=event.key==='Home'?0:event.key==='End'?tabs.length-1:(tabs.indexOf(event.target)+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;
+    const next=tabs[index];next.click();next.focus();
   });
   const inputPanel=new TouchbackPanel(document.getElementById('input-control-targets'),{onToggle:(entry,enabled)=>{
     if([...inputPending.values()].some(pending=>pending.key===entry.key))return;

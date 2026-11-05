@@ -248,6 +248,11 @@ void pageBehavior(){
     check(script(L"document.querySelector('#meeting-toggle').hidden")==false,"presentation settings remain reachable for the per-target input switch");
     script(L"document.querySelector('#settings-layout').click()");
     check(script(L"document.querySelector('#layout-control-options').hidden===false&&document.querySelector('#input-control-options').hidden===true")==true,"layout and input settings are separate visible panels");
+    script(L"document.querySelector('#settings-layout').dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true}))");
+    check(script(L"document.querySelector('#settings-layout').getAttribute('aria-selected')")=="true","Home selects the first available settings tab");
+    script(L"document.querySelector('#settings-layout').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}))");
+    check(script(L"document.querySelector('#settings-input').getAttribute('aria-selected')")=="true","End selects the last available settings tab");
+    script(L"document.querySelector('#settings-layout').click()");
     auto idleMeeting=meetingFrame;idleMeeting["meeting"].erase("primaryTarget");idleMeeting["meeting"].erase("presentationTarget");
     view->PostWebMessageAsJson(wide(idleMeeting.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#meeting-grid').disabled")==false;},"pending startup Presentation can be cancelled without inventing a primary");

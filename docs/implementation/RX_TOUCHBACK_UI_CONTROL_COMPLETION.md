@@ -62,6 +62,7 @@ AXTP、Runtime、Axent gitlink 均未改变；线上仍为 R2 Standard Frame 与
   浏览器验证取消、撤销后停止、已知/未知清理、画质 capability、单次写入与 390px 无横向溢出。
 - Windows `nearcast` 和受影响 target 编译通过。WebView2 验证请求/Active 分离、
   本地卡片保留、页签、5 秒超时、迟到 ACK、拒绝反馈和主操作触摸尺寸。
+  Home / End / 方向键按可用页签顺序选择；补充 RED → GREEN 与真实 WebView2 回归通过。
 - 视觉文件保存在本工作区：`build-touchback-rx/touchback-controls-preview.png`、
   `build-inputs/ui-control-visuals/touchback-console-desktop.png` 与 mobile 图。
   均为合成 UI fixture，无真实视频或配对密钥。

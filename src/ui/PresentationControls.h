@@ -100,7 +100,7 @@ private:
     std::vector<PresentationTouchSample> samples_;
     std::map<std::uint32_t,std::uint16_t> nativeContacts_;
     std::uint64_t lastSampleTime_=0;
-    std::deque<std::pair<std::uint64_t,std::uint64_t>> recentSamples_;
+    std::deque<std::uint64_t> recentSamples_;
     struct TargetLimit{nearcast::presentation::PresentationControlTarget target;std::size_t contacts;std::uint64_t armedAt;};
     std::vector<TargetLimit> targetLimits_;
     void EmitSample(std::uint64_t,const std::vector<PresentationTouchEvent>&);

@@ -26,15 +26,16 @@ void PresentationTouchbackInput::EmitSample(std::uint64_t timeUs,const std::vect
 }
 void PresentationTouchbackInput::Sample(std::uint64_t frameId,std::uint64_t timeUs,const std::vector<PresentationTouchPoint>& points){
     if(!events_.empty()){auto pending=DrainChanges();EmitSample(lastSampleTime_,pending);}
-    const auto identity=std::make_pair(frameId,timeUs);
-    if(!enabled_||std::find(recentSamples_.begin(),recentSamples_.end(),identity)!=recentSamples_.end()||timeUs<lastSampleTime_)return;
+    // frameId identifies the whole OS sample. Per-pointer history callbacks
+    // may report a different timestamp for that same frame.
+    if(!enabled_||std::find(recentSamples_.begin(),recentSamples_.end(),frameId)!=recentSamples_.end()||timeUs<lastSampleTime_)return;
     std::set<std::uint32_t> unique;
     if(points.size()>256||timeUs<lastSampleTime_||std::any_of(points.begin(),points.end(),[&](const auto& p){return !std::isfinite(p.x)||!std::isfinite(p.y)||!unique.insert(p.pointerId).second;})){
         SetEnabled(false);return;
     }
     if(samples_.size()>=64){SetEnabled(false);return;}
     lastSampleTime_=timeUs;
-    recentSamples_.push_back(identity);if(recentSamples_.size()>256)recentSamples_.pop_front();
+    recentSamples_.push_back(frameId);if(recentSamples_.size()>256)recentSamples_.pop_front();
     for(auto it=nativeContacts_.begin();it!=nativeContacts_.end();)if(!contacts_.count(it->second))it=nativeContacts_.erase(it);else ++it;
     for(const auto& point:points){
         auto found=nativeContacts_.find(point.pointerId);

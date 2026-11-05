@@ -15,6 +15,8 @@ int main(){try{
     check(left!=right&&samples[0].contacts[0].x==0.25&&samples[0].contacts[1].x==0.75,"large native pointer IDs map to distinct logical contacts and content coordinates");
     input.Sample(1,100,{{70000,PresentationTouchPhase::Down,320,360}});
     check(input.TakeSamples().empty(),"duplicate WM_POINTER callbacks for one OS sample must not duplicate Down");
+    input.Sample(1,101,{{70000,PresentationTouchPhase::Move,320,360},{90000,PresentationTouchPhase::Move,960,360}});
+    check(input.TakeSamples().empty(),"one frame ID remains one sample even when another pointer callback reports a different timestamp");
     input.Sample(2,110,{{70000,PresentationTouchPhase::Up,330,360}});samples=input.TakeSamples();
     check(samples.size()==1&&samples[0].contacts.size()==2&&samples[0].contacts[0].contactId==left&&samples[0].contacts[0].phase==PresentationTouchPhase::Up&&samples[0].contacts[1].contactId==right&&samples[0].contacts[1].phase==PresentationTouchPhase::Move,"terminal contact and stationary active finger share the same sample");
     input.Sample(3,120,{{90000,PresentationTouchPhase::Move,950,360}});samples=input.TakeSamples();

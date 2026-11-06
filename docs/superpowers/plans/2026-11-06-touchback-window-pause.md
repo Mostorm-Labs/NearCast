@@ -16,4 +16,4 @@ Baseline: `9dec3b27302d6d8a08da3fab484e8e9a920bc015`, existing `codex/touchback-
 
 - [x] Add failing model, real native window, projection and shared view regressions for retained authorization, one Cancel, fresh-down recovery and truthful pause.
 - [x] Separate model/host availability, fence resume timestamps, retain owner gates/context and forward pause terminal samples. Add real Host/AXTP/WebRTC coverage for pause, cancel, no reopen, opening while minimized and explicit Off while paused.
-- [ ] Run affected tests and full CTest, Node view checks, boundary and clean recursive checkout verification; review once, address significant findings, build/restart only this test RX and save commit/hash/evidence.
+- [x] Run affected tests and full CTest, Node view checks, boundary and clean recursive checkout verification; review once, address significant findings, build/restart only this test RX and save commit/hash/evidence.

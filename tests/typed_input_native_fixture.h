@@ -22,12 +22,13 @@ struct Server {
     Json target;std::string runtime,sid="native-session-1";
     std::string sourceBindingId="native-source",geometryRevision="geometry-1";
     bool sourceAvailable=true;
+    std::string sourceDisabledReason="NATIVE_GEOMETRY_UNAVAILABLE";
     bool ready=false;unsigned nextStream=9,activeStream=0,nextSequence=1;
     bool holdOpenResponse=false;std::optional<Json> heldOpenResponse;
     explicit Server(std::function<void(const Bytes&)> output):send(std::move(output)){}
     void rpc(const Json& value){const auto text=value.dump();Bytes payload={1};payload.insert(payload.end(),text.begin(),text.end());send(frame(2,payload));}
     Json source()const{return {{"action","nearcast-input-source"},{"data",{{"version",1},{"contractFingerprint",WebCastTouchbackCapabilities().contractFingerprint},
-        {"sourceBindingId",sourceAvailable?Json(sourceBindingId):Json(nullptr)},{"roomId","r"},{"senderUserId","s"},{"receiverUserId","h"},{"geometryRevision",sourceAvailable?Json(geometryRevision):Json(nullptr)},{"available",sourceAvailable},{"disabledReason",sourceAvailable?Json(nullptr):Json("NATIVE_GEOMETRY_UNAVAILABLE")},
+        {"sourceBindingId",sourceAvailable?Json(sourceBindingId):Json(nullptr)},{"roomId","r"},{"senderUserId","s"},{"receiverUserId","h"},{"geometryRevision",sourceAvailable?Json(geometryRevision):Json(nullptr)},{"available",sourceAvailable},{"disabledReason",sourceAvailable?Json(nullptr):Json(sourceDisabledReason)},
         {"inputCapability",{{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}}}}}};}
     void product(const Json& message){if(message.value("action",std::string{})!="nearcast-input-target")return;
         require(message.at("data").at("contractFingerprint")==WebCastTouchbackCapabilities().contractFingerprint,"fixture target uses same exact contract");target=message.at("data").at("target");runtime=message.at("data").at("runtimeInstanceId").get<std::string>();}

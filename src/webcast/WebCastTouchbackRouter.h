@@ -11,6 +11,8 @@ struct TouchbackBinding {
     nearcast::presentation::PresentationControlTarget target;
     std::string sourceBindingId;
     bool sourceReady=false,transportReady=false,enabled=false;
+    bool sourceChanged=false;
+    std::string sourceUnavailableReason;
     std::uint32_t streamId=0,nextOutgoingSequence=1;
     std::size_t maxDataBytes=4096,maxContacts=32;
     std::uint64_t lastCursor=0;

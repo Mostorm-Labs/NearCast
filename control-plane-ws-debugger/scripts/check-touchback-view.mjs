@@ -29,6 +29,12 @@ for(const acceptedInputTypes of [['touch','touch'],['touch','pen'],['mouse']])as
 assert.equal(touchbackView(active,{...context,synchronized:false}).input,'Not active','stale observations cannot claim current injection');
 view=touchbackView({...idle,lifecycleState:'faulted',diagnosticReason:'NATIVE_GEOMETRY_UNAVAILABLE'},context);
 assert.match(view.message,/display|resolution/i);assert.doesNotMatch(view.message,/NATIVE_|mode/i);
+assert.doesNotMatch(view.message,/original resolution/i,'window capture must not receive the obsolete full-monitor-only instruction');
+for(const reason of ['CAPTURE_WINDOW_NOT_FOREGROUND','CAPTURE_WINDOW_MINIMIZED','CAPTURE_GEOMETRY_CHANGED']){
+  view=touchbackView({...idle,controllerRequested:true,lifecycleState:'faulted',diagnosticReason:reason},context);
+  assert.equal(view.label,'Paused');assert.equal(view.input,'Not active');assert.equal(view.action.enable,false);assert.equal(view.action.enabled,true);
+  assert.match(view.message,/window|frame|image/i);
+}
 view=touchbackView(idle,{...context,synchronized:false});assert.equal(view.action.enabled,false);assert.equal(view.label,'Synchronizing');
 view=touchbackView(idle,{...context,capability:{...capability,formats:['touch-batch-v1']}});assert.equal(view.action.enabled,false);
 view=touchbackView(idle,{...context,busy:true});assert.equal(view.action.enabled,false);

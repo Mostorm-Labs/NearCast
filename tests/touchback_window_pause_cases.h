@@ -1,7 +1,7 @@
 #pragma once
 // Real product host + local control RPC + WebRTC + independent R2 endpoint.
 // UI consent uses real owned-window clicks; injected touches are fixture-only.
-void CheckTouchbackWindowPause(){
+void CheckTouchbackWindowPause(bool channelLossOnly=false){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     require(SUCCEEDED(com)||com==RPC_E_CHANGED_MODE,"window pause fixture COM");
@@ -57,9 +57,19 @@ void CheckTouchbackWindowPause(){
     wait([&]{return state().at("effectiveEnabled").get<bool>();},"actual R2 input context becomes effective");
     const auto stream=endpoint.activeStream,opened=endpoint.nextStream;
     require(stream!=0,"nonzero real stream");
+    if(channelLossOnly){
+        endpoint.sourceAvailable=false;sender.Send(endpoint.source());
+        wait([&]{return endpoint.activeStream==0&&!state().at("effectiveEnabled").get<bool>();},"recovery waits without a native owner");
+        require(state().at("controllerRequested").get<bool>(),"waiting recovery retains intent before channel loss");
+        std::cerr<<"resize-case: close input channel in isolated owner\n";
+        gst_webrtc_data_channel_close(sender.channel);
+        wait([&]{return !sender.Open()&&!state().at("controllerRequested").get<bool>();},"channel loss cancels retained recovery even after close reset the attempt flag");
+        const auto video=host.WebCast()->Snapshot().videoBuffers;wait([&]{return host.WebCast()->Snapshot().videoBuffers>video+3;},"input-channel loss leaves video running");
+        host.Stop();return;
+    }
     require(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"owned native Touch injection fixture");
     const auto d=GetDpiForWindow(parent)/96.0;POINT touch{LONG(480*d),LONG(220*d)};ClientToScreen(parent,&touch);
-    auto inject=[&](UINT32 id,DWORD flags){require(GetAncestor(WindowFromPoint(touch),GA_ROOT)==parent,"Touch point remains inside owned window");POINTER_TOUCH_INFO info{};info.pointerInfo.pointerType=PT_TOUCH;info.pointerInfo.pointerId=id;info.pointerInfo.ptPixelLocation=touch;info.pointerInfo.pointerFlags=flags;require(InjectTouchInput(1,&info)!=FALSE,"owned native touch sample");};
+    auto inject=[&](UINT32 id,DWORD flags){require(GetAncestor(WindowFromPoint(touch),GA_ROOT)==parent,"Touch point remains inside owned window");POINTER_TOUCH_INFO info{};info.pointerInfo.pointerType=PT_TOUCH;info.pointerInfo.pointerId=id;info.pointerInfo.ptPixelLocation=touch;info.pointerInfo.pointerFlags=flags;if(!InjectTouchInput(1,&info))throw std::runtime_error("owned native Touch failed: id="+std::to_string(id)+" flags="+std::to_string(flags)+" win32="+std::to_string(GetLastError()));};
     Sleep(20);inject(1,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
     wait([&]{return endpoint.contacts.size()==1;},"native Down traverses the actual R2 stream");
     HWND peer=CreateWindowExW(0,L"STATIC",L"Owned pause peer",WS_OVERLAPPEDWINDOW,1700,20,400,260,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -87,13 +97,14 @@ void CheckTouchbackWindowPause(){
     // A legitimate source change is not a malformed AXTP session. Cleanup and
     // explicit Enable must work on the same DC/media peer using the latest source.
     const auto beforeSource=endpoint.activeStream;
+    std::cerr<<"resize-case: held source invalidation\n";
     Sleep(20);inject(7,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
     wait([&]{return endpoint.contacts.size()==1;},"held contact before source invalidation");
     endpoint.sourceAvailable=false;sender.Send(endpoint.source());
-    wait([&]{return endpoint.activeStream==0&&state().at("lifecycleState")=="inactive";},"source invalidation confirms release without destroying control DC");
+    wait([&]{return endpoint.activeStream==0&&!state().at("effectiveEnabled").get<bool>();},"source invalidation confirms release without destroying control DC");
     require(endpoint.contacts.empty()&&endpoint.ready&&state().at("receiverOptIn").get<bool>(),"old contacts release while local consent and session remain");
     inject(7,POINTER_FLAG_UP);
-    enabled(true);
+    require(state().at("controllerRequested").get<bool>(),"temporary source loss preserves the user's enabled intent");
     wait([&]{const auto s=state();return s.at("controllerRequested").get<bool>()&&!s.at("effectiveEnabled").get<bool>()&&s.at("diagnosticReason")=="NATIVE_GEOMETRY_UNAVAILABLE";},"Enable reports unsupported geometry rather than pretending input is active");
     endpoint.sourceBindingId="native-source-2";endpoint.geometryRevision="geometry-2";endpoint.sourceAvailable=true;
     sender.Send(endpoint.source());
@@ -101,8 +112,43 @@ void CheckTouchbackWindowPause(){
     require(endpoint.activeStream!=beforeSource&&endpoint.ready,"recovery allocates a new stream in the same AXTP session");gesture(7);
     endpoint.geometryRevision="geometry-3";
     sender.Send(endpoint.source());
-    wait([&]{return endpoint.activeStream==0&&state().at("lifecycleState")=="inactive";},"geometry revision alone performs confirmed cleanup");
-    enabled(true);wait([&]{return state().at("effectiveEnabled").get<bool>();},"Enable can recover after a source resize without restarting the share");gesture(8);
+    const auto beforeResize=endpoint.activeStream;
+    wait([&]{return endpoint.activeStream!=beforeResize&&state().at("effectiveEnabled").get<bool>();},"source resize automatically reopens after confirmed cleanup without another Enable");gesture(8);
+    enabled(false);wait([&]{return endpoint.activeStream==0;},"close before pending-open resize");
+    endpoint.holdOpenResponse=true;enabled(true);wait([&]{return endpoint.heldOpenResponse.has_value();},"prepare can be pending during source resize");
+    const auto stalePrepareStream=endpoint.activeStream;
+    std::cerr<<"resize-case: late successful prepare\n";
+    endpoint.geometryRevision="geometry-late";sender.Send(endpoint.source());
+    wait([&]{return state().at("diagnosticReason")=="INPUT_SOURCE_CHANGED";},"retire the pending source before its prepare returns");
+    endpoint.holdOpenResponse=false;endpoint.rpc(*endpoint.heldOpenResponse);endpoint.heldOpenResponse.reset();
+    wait([&]{return endpoint.activeStream!=stalePrepareStream&&state().at("effectiveEnabled").get<bool>();},"late successful prepare is released before a fresh source automatically opens");gesture(9);
+    enabled(false);wait([&]{return endpoint.activeStream==0;},"close before rejected pending prepare");
+    endpoint.holdOpenResponse=true;enabled(true);wait([&]{return endpoint.heldOpenResponse.has_value();},"hold a prepare that the source change will reject");
+    std::cerr<<"resize-case: late rejected prepare\n";
+    endpoint.geometryRevision="geometry-rejected-prepare";sender.Send(endpoint.source());
+    wait([&]{return state().at("diagnosticReason")=="INPUT_SOURCE_CHANGED";},"observe replacement before rejected prepare completes");
+    // The endpoint confirms that the unpublished prepare owns no native state.
+    endpoint.activeStream=0;endpoint.contacts.clear();auto rejected=*endpoint.heldOpenResponse;
+    rejected["d"]["status"]={{"ok",false},{"code",15}};rejected["d"].erase("result");
+    endpoint.holdOpenResponse=false;endpoint.heldOpenResponse.reset();endpoint.rpc(rejected);
+    wait([&]{return endpoint.activeStream!=0&&state().at("effectiveEnabled").get<bool>();},"a retired prepare rejection preserves intent until a fresh source opens");gesture(1);
+    endpoint.sourceAvailable=false;sender.Send(endpoint.source());
+    wait([&]{return endpoint.activeStream==0&&!state().at("effectiveEnabled").get<bool>();},"temporary pause closes before later permission withdrawal");
+    require(state().at("controllerRequested").get<bool>(),"recovery remains requested while the source is temporarily unavailable");
+    endpoint.sourceDisabledReason="LOCAL_INPUT_DISABLED";sender.Send(endpoint.source());
+    std::cerr<<"resize-case: queued permission withdrawal\n";
+    const auto revokedOpens=endpoint.nextStream;endpoint.sourceAvailable=true;endpoint.sourceDisabledReason="NATIVE_GEOMETRY_UNAVAILABLE";sender.Send(endpoint.source());
+    wait([&]{return !state().at("controllerRequested").get<bool>();},"back-to-back denial and restoration cannot hide permission withdrawal during closed recovery");
+    const auto revokedVideo=host.WebCast()->Snapshot().videoBuffers;wait([&]{return host.WebCast()->Snapshot().videoBuffers>revokedVideo+3;},"media continues after permission withdrawal");
+    require(endpoint.activeStream==0&&endpoint.nextStream==revokedOpens&&!state().at("controllerRequested").get<bool>(),"restored sender permission cannot revive a revoked request");
+    enabled(true);wait([&]{return state().at("effectiveEnabled").get<bool>();},"explicit Enable can authorize a fresh request after revocation");
+    endpoint.sourceAvailable=false;sender.Send(endpoint.source());
+    wait([&]{return endpoint.activeStream==0&&!state().at("effectiveEnabled").get<bool>();},"pause before explicit cancellation");
+    enabled(false);const auto canceledOpens=endpoint.nextStream;
+    std::cerr<<"resize-case: explicit Off during recovery\n";
+    endpoint.sourceAvailable=true;endpoint.geometryRevision="geometry-4";sender.Send(endpoint.source());
+    const auto waitingVideo=host.WebCast()->Snapshot().videoBuffers;wait([&]{return host.WebCast()->Snapshot().videoBuffers>waitingVideo+3;},"media continues while source recovers after Off");
+    require(!state().at("controllerRequested").get<bool>()&&endpoint.activeStream==0&&endpoint.nextStream==canceledOpens,"source recovery cannot undo explicit Off");
     enabled(false);wait([&]{return state().at("lifecycleState")=="inactive";},"explicit Off closes the first context");
     endpoint.holdOpenResponse=true;enabled(true);wait([&]{return endpoint.heldOpenResponse.has_value();},"hold successful open response");
     ShowWindow(parent,SW_MINIMIZE);wait([&]{return host.Controls()->WindowState().minimized;},"pending open window actually minimizes");
@@ -119,5 +165,5 @@ void CheckTouchbackWindowPause(){
     SendMessageW(parent,WM_KEYDOWN,VK_ESCAPE,0);
     wait([&]{return endpoint.activeStream==0&&!state().at("controllerRequested").get<bool>();},"queued explicit Escape during pause stops the retained context");
     activate();require(!state().at("effectiveEnabled").get<bool>(),"restoration cannot undo explicit Escape");
-    host.Stop();std::cout<<"Real R2 window pause/release/restore, retained stream, late open and Off regression passed\n";
+    std::cerr<<"resize-case: stop host\n";host.Stop();std::cout<<"Real R2 window pause/release/restore, retained stream, late open and Off regression passed\n";
 }

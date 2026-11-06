@@ -43,7 +43,11 @@ bool WebCastInputPeer::Source(const Json& descriptor){
     if(failed_||!descriptor.is_object()||!descriptor.contains("inputCapability")||!axent::control::validate_object("InputStreamCapability",descriptor["inputCapability"]))return Fail();
     const auto b=Binding();
     if(b&&(b->streamId||!b->pendingCommandId.empty())&&!source_.is_null()&&descriptor.value("geometryRevision",Json())!=source_.value("geometryRevision",Json()))sourceChanged_=true;
-    source_=descriptor;return ApplySource();
+    source_=descriptor;const bool applied=ApplySource();
+    // Observe revocation before another queued advertisement replaces it. This
+    // is a private product-owner callback, never an AXTP method or wire message.
+    if(applied&&control_&&Binding())control_({{"localInputSourceChange",true},{"target",Target()}});
+    return applied;
 }
 bool WebCastInputPeer::Request(const std::string& method,const std::string& command,const Json& params,std::uint32_t stream){
     if(failed_||nextRequest_==0xffffffffU||!axent::control::validate_payload(method,axent::control::PayloadRole::Request,params))return Fail();
@@ -91,7 +95,6 @@ void WebCastInputPeer::Messages(){
             const auto status=body.value("status",Json::object());const auto details=status.is_object()?status.value("details",Json::object()):Json::object();
             const bool cleanup=details.is_object()&&details.contains("cleanupPending")&&details["cleanupPending"].is_boolean()&&details["cleanupPending"].get<bool>();
             router_.Reject(peer_,pending.command,cleanup?"CLEANUP_PENDING":"REMOTE_INPUT_REJECTED",cleanup);
-            const auto b=Binding();if(sourceChanged_&&b&&!b->streamId&&b->state==TouchbackStreamState::Unavailable&&!ApplySource())return;
         }
         else {
             const bool accepted=pending.method=="input.openStream"?router_.AcceptOpen(peer_,pending.command,body):router_.AcceptClose(peer_,pending.command,body);
@@ -102,6 +105,9 @@ void WebCastInputPeer::Messages(){
         }
         if(control_){Json event={{"id",pending.command},{"method",pending.method}};
             if(message.status)event["error"]={{"code",message.status},{"details",body}};else event["result"]=body;control_(event);}
+        // Let the product owner observe why this prepare was retired before
+        // applying the replacement source and clearing the source-change latch.
+        const auto b=Binding();if(message.status&&sourceChanged_&&b&&!b->streamId&&b->state==TouchbackStreamState::Unavailable&&!ApplySource())return;
     }
 }
 bool WebCastInputPeer::Receive(const std::vector<std::uint8_t>& bytes,std::uint64_t now){
@@ -133,6 +139,11 @@ bool WebCastInputPeer::Respond(const std::string& id,const std::string& method,c
 }
 std::optional<TouchbackBinding> WebCastInputPeer::Binding()const{
     auto b=router_.Binding(peer_);if(!b)return {};
+    b->sourceChanged=sourceChanged_;
+    if(!source_.is_null()){
+        if(!source_.value("available",false))b->sourceUnavailableReason=source_.value("disabledReason",std::string("INPUT_SOURCE_UNAVAILABLE"));
+        else {const auto& types=source_.at("inputCapability").at("inputTypes");if(std::find(types.begin(),types.end(),"touch")==types.end())b->sourceUnavailableReason="NATIVE_TOUCH_UNSUPPORTED";}
+    }
     if(sourceChanged_)b->diagnosticReason="INPUT_SOURCE_CHANGED";
     else if(!b->sourceReady&&!source_.is_null()){
         if(!source_.value("available",false))b->diagnosticReason=source_.value("disabledReason",std::string("INPUT_SOURCE_UNAVAILABLE"));

@@ -10,7 +10,7 @@ const reasons={
   NATIVE_PERMISSION_UNAVAILABLE:'Allow input permission in the sender system settings.',
   NATIVE_DOMAIN_BUSY:'Another share is using the sender input. Stop it before trying again.',
   NATIVE_PROBE_FAILED:'The sender input is unavailable. Check its permissions and try again.',
-  CAPTURE_UNAVAILABLE:'Share a display on the sender to continue.',CAPTURE_MUTED:'The sender share is paused.',
+  CAPTURE_UNAVAILABLE:'Sharing has stopped. Share a screen on the sender; enabled control will resume automatically.',CAPTURE_MUTED:'The sender share is paused.',
   CAPTURE_CHANGED:'The sender share changed. Wait for its input settings to update.',
   SOURCE_PREPARING:'Waiting for the sender input to become ready.',APP_NOT_READY:'Connecting to the sender input.',
   INPUT_CONNECTION_LOST:'The input connection was lost. Enable control again to reconnect.',
@@ -37,7 +37,7 @@ export function touchbackView(state,context={}){
   let label=labels[phase]??'Waiting',tone=phase==='active'?'success':phase==='faulted'?'danger':blocked||phase==='opening'||phase==='closing'?'warning':'neutral';
   let message=reasons[state?.diagnosticReason]??(phase==='active'?'Touch the shared picture to control the sender.':phase==='opening'?'Waiting for the sender to confirm input is ready.':phase==='closing'?'Input is stopped here. Waiting for the sender to release it.':phase==='faulted'?'Input is unavailable. Check the sender and try again.':'Enable control for this share when you are ready.');
   if(paused){label='Paused';tone='neutral';message='Return to the receiver window to resume control. Existing touches have been released.';}
-  if(phase==='faulted'&&permission&&requested&&['CAPTURE_WINDOW_NOT_FOREGROUND','CAPTURE_WINDOW_MINIMIZED','CAPTURE_GEOMETRY_CHANGED'].includes(state?.diagnosticReason)){label='Paused';tone='neutral';}
+  if(phase==='faulted'&&permission&&requested&&['CAPTURE_WINDOW_NOT_FOREGROUND','CAPTURE_WINDOW_MINIMIZED','CAPTURE_GEOMETRY_CHANGED','CAPTURE_UNAVAILABLE'].includes(state?.diagnosticReason)){label='Paused';tone='neutral';}
   let action={label:wanted?(phase==='opening'?'Cancel request':'Stop control'):'Enable control',enabled:canWrite&&(wanted||(typed&&(local||permission))),enable:!wanted};
   if(blocked){
     message=stream(state)?'Input is stopped here. Retry release before enabling it again.':'Release input on the sender, then rebuild the input connection.';

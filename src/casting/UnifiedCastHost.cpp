@@ -106,8 +106,10 @@ struct UnifiedCastHost::Impl {
     static bool SourceMayResume(const webcast::TouchbackBinding& binding){
         if(!binding.transportReady)return false;
         const auto& reason=binding.sourceUnavailableReason;
+        // Stop sharing/reselect keeps the paired transport. Release the old
+        // context, but retain consent and intent while awaiting a new source.
         return reason.empty()||reason=="NATIVE_GEOMETRY_UNAVAILABLE"||reason=="CAPTURE_GEOMETRY_CHANGED"||
-            reason=="CAPTURE_WINDOW_NOT_FOREGROUND"||reason=="CAPTURE_WINDOW_MINIMIZED"||reason=="CAPTURE_CHANGED"||reason=="CAPTURE_MUTED";
+            reason=="CAPTURE_WINDOW_NOT_FOREGROUND"||reason=="CAPTURE_WINDOW_MINIMIZED"||reason=="CAPTURE_CHANGED"||reason=="CAPTURE_MUTED"||reason=="CAPTURE_UNAVAILABLE";
     }
     std::optional<Json> ObserveTouchback(const Json& target){
         const auto parsed=ParseTouchTarget(target);if(!parsed||!adapter||!web)return {};

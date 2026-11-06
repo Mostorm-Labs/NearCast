@@ -1,7 +1,7 @@
 #pragma once
 // Real product host + local control RPC + WebRTC + independent R2 endpoint.
 // UI consent uses real owned-window clicks; injected touches are fixture-only.
-void CheckTouchbackWindowPause(bool channelLossOnly=false){
+void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly=false){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     require(SUCCEEDED(com)||com==RPC_E_CHANGED_MODE,"window pause fixture COM");
@@ -19,6 +19,10 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false){
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     incoming("offer",sender.Offer());
     auto pump=[&]{
+        // The temporary foreground peer belongs to this fixture thread. Keep
+        // its native input queue responsive while the product UI runs on its
+        // own thread, including when Windows releases a captured Touch.
+        MSG nativeMessage{};while(PeekMessageW(&nativeMessage,nullptr,0,0,PM_REMOVE)){TranslateMessage(&nativeMessage);DispatchMessageW(&nativeMessage);}
         std::deque<Json> candidates;std::deque<std::string> data;std::deque<std::vector<std::uint8_t>> binary;
         {std::lock_guard<std::mutex> lock(sender.mutex);candidates.swap(sender.candidates);data.swap(sender.data);binary.swap(sender.binary);}
         for(const auto& bytes:binary)endpoint.consume(bytes);
@@ -58,7 +62,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false){
     const auto stream=endpoint.activeStream,opened=endpoint.nextStream;
     require(stream!=0,"nonzero real stream");
     if(channelLossOnly){
-        endpoint.sourceAvailable=false;sender.Send(endpoint.source());
+        endpoint.sourceAvailable=false;endpoint.sourceDisabledReason="CAPTURE_UNAVAILABLE";sender.Send(endpoint.source());
         wait([&]{return endpoint.activeStream==0&&!state().at("effectiveEnabled").get<bool>();},"recovery waits without a native owner");
         require(state().at("controllerRequested").get<bool>(),"waiting recovery retains intent before channel loss");
         std::cerr<<"resize-case: close input channel in isolated owner\n";
@@ -70,6 +74,42 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false){
     require(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"owned native Touch injection fixture");
     const auto d=GetDpiForWindow(parent)/96.0;POINT touch{LONG(480*d),LONG(220*d)};ClientToScreen(parent,&touch);
     auto inject=[&](UINT32 id,DWORD flags){require(GetAncestor(WindowFromPoint(touch),GA_ROOT)==parent,"Touch point remains inside owned window");POINTER_TOUCH_INFO info{};info.pointerInfo.pointerType=PT_TOUCH;info.pointerInfo.pointerId=id;info.pointerInfo.ptPixelLocation=touch;info.pointerInfo.pointerFlags=flags;if(!InjectTouchInput(1,&info))throw std::runtime_error("owned native Touch failed: id="+std::to_string(id)+" flags="+std::to_string(flags)+" win32="+std::to_string(GetLastError()));};
+    if(monitorSwitchOnly){
+        const auto initialTarget=state().at("target");
+        for(unsigned monitor=0;monitor<2;++monitor){
+            const auto previousStream=endpoint.activeStream;
+            const auto previousVideoGeneration=host.Runtime()->CaptureControlSnapshot().sessions.front().model.videoTrackGeneration;
+            const auto buffers=host.WebCast()->Snapshot().videoBuffers;
+            Sleep(20);inject(1,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+            wait([&]{return endpoint.contacts.size()==1;},"hold Touch before stopping screen sharing");
+            // TX stopStream replaces its video sender with null, without an SDP
+            // stop or closing the paired connection. Its source becomes absent.
+            sender.SetVideoActive(false);endpoint.sourceAvailable=false;endpoint.sourceDisabledReason="CAPTURE_UNAVAILABLE";sender.Send(endpoint.source());
+            wait([&]{return endpoint.activeStream==0&&!state().at("effectiveEnabled").get<bool>();},"stopping sharing releases the old native context");
+            require(endpoint.contacts.empty()&&state().at("controllerRequested").get<bool>()&&state().at("receiverOptIn").get<bool>(),"stopping capture preserves enabled intent after releasing all contacts");
+            inject(1,POINTER_FLAG_UP);
+            const auto stoppedOpens=endpoint.nextStream;
+            const auto stoppedUntil=GetTickCount64()+1500;while(GetTickCount64()<stoppedUntil){pump();Sleep(5);}
+            require(endpoint.nextStream==stoppedOpens&&!state().at("effectiveEnabled").get<bool>(),"absent capture never opens or accepts another input stream");
+            endpoint.sourceBindingId=monitor?"primary-screen-return":"secondary-screen";endpoint.geometryRevision=monitor?"primary-geometry-return":"secondary-geometry";
+            sender.SetVideoSize(monitor?160:320,monitor?90:200);sender.SetVideoActive(true);endpoint.sourceAvailable=true;sender.Send(endpoint.source());
+            sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
+            wait([&]{const auto snapshot=host.Runtime()->CaptureControlSnapshot();const auto current=rpc.Snapshot();return !snapshot.sessions.empty()&&snapshot.sessions.front().model.videoTrackGeneration>previousVideoGeneration&&!current.at("touchback").empty()&&current.at("touchback").front().at("effectiveEnabled").get<bool>()&&endpoint.activeStream!=previousStream;},"monitor replacement and actual video-format rebuild retain enabled touchback");
+            require(state().at("target").at("sessionId")==initialTarget.at("sessionId")&&state().at("target").at("sessionGeneration")==initialTarget.at("sessionGeneration"),"switching monitors retains the authenticated media session");
+            require(state().at("controllerRequested").get<bool>()&&state().at("receiverOptIn").get<bool>()&&sender.Open(),"monitor replacement preserves both gates and input transport");
+            wait([&]{return host.WebCast()->Snapshot().videoBuffers>buffers+5;},"new monitor video keeps arriving");
+            Sleep(20);inject(1,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);wait([&]{return endpoint.contacts.size()==1;},"fresh Touch after monitor replacement");
+            inject(1,POINTER_FLAG_UP);wait([&]{return endpoint.contacts.empty();},"new monitor has no stuck contact");
+        }
+        sender.SetVideoActive(false);endpoint.sourceAvailable=false;sender.Send(endpoint.source());
+        wait([&]{return endpoint.activeStream==0;},"stop once more before canceling retained intent");
+        enabled(false);const auto canceledOpens=endpoint.nextStream;
+        sender.SetVideoActive(true);endpoint.sourceAvailable=true;endpoint.sourceBindingId="after-explicit-off";sender.Send(endpoint.source());
+        const auto afterOffBuffers=host.WebCast()->Snapshot().videoBuffers;
+        wait([&]{return host.WebCast()->Snapshot().videoBuffers>afterOffBuffers+5;},"video resumes after explicit Off");
+        require(!state().at("controllerRequested").get<bool>()&&endpoint.nextStream==canceledOpens&&endpoint.activeStream==0,"reselecting a screen must not undo explicit Off while stopped");
+        enabled(false);wait([&]{return endpoint.activeStream==0;},"monitor fixture confirms final cleanup");host.Stop();return;
+    }
     Sleep(20);inject(1,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
     wait([&]{return endpoint.contacts.size()==1;},"native Down traverses the actual R2 stream");
     HWND peer=CreateWindowExW(0,L"STATIC",L"Owned pause peer",WS_OVERLAPPEDWINDOW,1700,20,400,260,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);

@@ -36,6 +36,9 @@ for(const reason of ['CAPTURE_WINDOW_NOT_FOREGROUND','CAPTURE_WINDOW_MINIMIZED',
   assert.match(view.message,/window|frame|image/i);
 }
 view=touchbackView(idle,{...context,synchronized:false});assert.equal(view.action.enabled,false);assert.equal(view.label,'Synchronizing');
+view=touchbackView({...idle,controllerRequested:true,lifecycleState:'faulted',diagnosticReason:'CAPTURE_UNAVAILABLE'},context);
+assert.equal(view.label,'Paused');assert.equal(view.input,'Not active');assert.equal(view.action.enable,false);assert.equal(view.action.enabled,true);
+assert.match(view.message,/sharing|screen/i);assert.match(view.message,/automatically/i);
 view=touchbackView(idle,{...context,capability:{...capability,formats:['touch-batch-v1']}});assert.equal(view.action.enabled,false);
 view=touchbackView(idle,{...context,busy:true});assert.equal(view.action.enabled,false);
 view=touchbackView(undefined,context);assert.equal(view.action.enabled,false);assert.equal(view.label,'Waiting');

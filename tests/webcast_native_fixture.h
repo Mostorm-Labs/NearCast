@@ -65,7 +65,7 @@ struct Sender {
     void Send(const Json& json){auto text=json.dump();GError* error=nullptr;bool okay=gst_webrtc_data_channel_send_string_full(channel,text.c_str(),&error);if(error)g_error_free(error);fixtureRequire(okay,"native sender DataChannel send");}
     void SendBinary(const std::vector<std::uint8_t>& data){auto* bytes=g_bytes_new(data.data(),data.size());gst_webrtc_data_channel_send_data(channel,bytes);g_bytes_unref(bytes);}
     void AddMedia(){
-        for(const char* launch:{"videotestsrc is-live=true pattern=ball ! video/x-raw,width=160,height=90,framerate=15/1 ! x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 ! h264parse ! rtph264pay pt=96 config-interval=-1 ! capsfilter caps=\"application/x-rtp,media=video,encoding-name=H264,clock-rate=90000,payload=96\"",
+        for(const char* launch:{"videotestsrc is-live=true pattern=ball ! capsfilter name=owned_video_size caps=\"video/x-raw,width=160,height=90,framerate=15/1\" ! valve name=owned_video_gate ! x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 ! h264parse ! rtph264pay pt=96 config-interval=-1 ! capsfilter caps=\"application/x-rtp,media=video,encoding-name=H264,clock-rate=90000,payload=96\"",
             "audiotestsrc is-live=true wave=sine freq=440 ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! opusenc ! rtpopuspay pt=97 ! capsfilter caps=\"application/x-rtp,media=audio,encoding-name=OPUS,clock-rate=48000,payload=97,encoding-params=(string)2\""}){
             GError* error=nullptr;auto* source=gst_parse_bin_from_description(launch,TRUE,&error);if(error){std::cerr<<"generated fixture: "<<error->message<<'\n';g_error_free(error);if(source)gst_object_unref(source);throw std::runtime_error("generated media fixture");}fixtureRequire(source,"generated media fixture");gst_bin_add(GST_BIN(pipeline),source);fixtureRequire(gst_element_link(source,rtc),"link RTP fixture to sender");fixtureRequire(gst_element_sync_state_with_parent(source),"fixture starts live");
             // Real browser offers include the initialized RTP sender/SSRC. Wait
@@ -73,6 +73,15 @@ struct Sender {
             auto* output=gst_element_get_static_pad(source,"src");bool ready=false;auto until=std::chrono::steady_clock::now()+2s;
             while(std::chrono::steady_clock::now()<until){auto* caps=gst_pad_get_current_caps(output);if(caps){ready=gst_structure_has_field(gst_caps_get_structure(caps,0),"ssrc");gst_caps_unref(caps);}if(ready)break;std::this_thread::sleep_for(5ms);}gst_object_unref(output);fixtureRequire(ready,"fixture RTP sender has SSRC before offer");
         }
+    }
+    void SetVideoSize(int width,int height){
+        auto* filter=gst_bin_get_by_name(GST_BIN(pipeline),"owned_video_size");fixtureRequire(filter,"owned video caps filter");
+        auto* caps=gst_caps_new_simple("video/x-raw","width",G_TYPE_INT,width,"height",G_TYPE_INT,height,"framerate",GST_TYPE_FRACTION,15,1,nullptr);
+        g_object_set(filter,"caps",caps,nullptr);gst_caps_unref(caps);gst_object_unref(filter);
+    }
+    void SetVideoActive(bool active){
+        auto* gate=gst_bin_get_by_name(GST_BIN(pipeline),"owned_video_gate");fixtureRequire(gate,"owned video gate");
+        g_object_set(gate,"drop",!active,nullptr);gst_object_unref(gate);
     }
 };
 struct Wire {

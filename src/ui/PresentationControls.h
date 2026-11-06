@@ -87,10 +87,13 @@ class PresentationTouchbackInput {
 public:
     void Update(const ControlsFrame&,double width,double height,double headerHeight=PairingStripHeightDip);
     bool Available() const { return available_; }
-    bool Enabled() const { return enabled_; }
+    bool Enabled() const { return enabled_&&inputActive_&&available_; }
+    bool Armed() const { return enabled_; }
+    void SetInputActive(bool active,std::uint64_t resumedAtUs=0);
     bool SetEnabled(bool);
     bool SetTargetEnabled(const nearcast::presentation::PresentationControlTarget&, bool,std::size_t maxContacts=32,std::uint64_t armedAtUs=0);
     bool TargetEnabled(const nearcast::presentation::PresentationControlTarget&) const;
+    bool TargetArmed(const nearcast::presentation::PresentationControlTarget&) const;
     void CancelAll();
     void CancelPointer(std::uint32_t pointerId);
     void Sample(std::uint64_t frameId,std::uint64_t timeUs,const std::vector<PresentationTouchPoint>&);
@@ -101,7 +104,7 @@ private:
     struct Contact { PresentationTouchEvent event; ControlRect area; };
     ControlsFrame frame_;
     double width_=0,height_=0,headerHeight_=PairingStripHeightDip;
-    bool available_=false,enabled_=false,targetScoped_=false;
+    bool available_=false,eligible_=false,enabled_=false,targetScoped_=false,inputActive_=true;
     std::map<std::uint32_t,Contact> contacts_;
     std::vector<nearcast::presentation::PresentationControlTarget> enabledTargets_;
     std::vector<PresentationTouchEvent> events_;

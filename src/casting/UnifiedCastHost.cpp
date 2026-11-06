@@ -110,15 +110,16 @@ struct UnifiedCastHost::Impl {
         for(const auto& slot:projection.at("presentation").at("slots"))if(slot.value("occupied",false)&&TouchTarget(slot.at("target"))==target){
             const auto key=target.dump();const bool optIn=ui&&touchbackOptIn[key],requested=touchbackRequests[key];const auto b=web->TouchbackBindingFor(*parsed);
             const bool effective=optIn&&requested&&b&&b->transportReady&&b->sourceReady&&b->enabled&&b->state==webcast::TouchbackStreamState::Active&&ui->TouchbackEnabled(*parsed);
+            const bool paused=optIn&&requested&&b&&b->transportReady&&b->sourceReady&&b->enabled&&b->state==webcast::TouchbackStreamState::Active&&ui->TouchbackArmed(*parsed)&&!effective;
             std::string phase=b?TouchbackPhase(b->state):"inactive";
             if(b&&b->diagnosticReason=="NATIVE_CLEANUP_PENDING")phase="cleanup_blocked";
             const auto failure=touchbackFailures.find(key);
             if(phase=="inactive"&&failure!=touchbackFailures.end())phase="faulted";
             const auto ownerReason=failure!=touchbackFailures.end()&&(phase=="faulted"||!b)?failure->second:b?b->diagnosticReason:std::string{};
-            std::string reason=effective?"ACTIVE":!optIn?"RECEIVER_OPT_IN_REQUIRED":!requested?"DISABLED":b&&!b->diagnosticReason.empty()?b->diagnosticReason:"WAITING_FOR_INPUT_CONTEXT";
+            std::string reason=effective?"ACTIVE":paused?"INPUT_WINDOW_INACTIVE":!optIn?"RECEIVER_OPT_IN_REQUIRED":!requested?"DISABLED":b&&!b->diagnosticReason.empty()?b->diagnosticReason:"WAITING_FOR_INPUT_CONTEXT";
             if(requested&&optIn&&!effective&&phase=="inactive")phase=b&&!b->sourceReady?"faulted":"opening";
             Json state={{"target",target},{"receiverOptIn",optIn},{"controllerRequested",requested},{"effectiveEnabled",effective},
-                {"acceptedInputTypes",effective?Json::array({"touch"}):Json::array()},{"lifecycleState",phase},{"ownerDiagnosticReason",ownerReason},
+                {"acceptedInputTypes",effective||paused?Json::array({"touch"}):Json::array()},{"lifecycleState",phase},{"ownerDiagnosticReason",ownerReason},
                 {"resolutionPreference","inherit"},{"resolutionState","inherit"},
                 {"canvasRevision",projection.at("presentation").at("lifecycleGeneration")},{"geometryRevision",target.at("bindingGeneration")},{"revision","0"},{"diagnosticReason",reason}};
             if(b&&b->streamId){state["streamId"]=b->streamId;state["format"]="input-sample-v1";}return control::TouchbackControl::ProjectState(state);
@@ -194,7 +195,9 @@ struct UnifiedCastHost::Impl {
     void SendTouch(const ui::PresentationTouchSample& sample){
         if(!web||!ui||sample.target.session.id.empty())return;const auto target=NativeTouchTarget(sample.target);const auto key=target.dump();
         const auto b=web->TouchbackBindingFor(sample.target);
-        if(!touchbackOptIn[key]||!touchbackRequests[key]||!ui->TouchbackEnabled(sample.target)||!b||!b->enabled||b->state!=webcast::TouchbackStreamState::Active)return;
+        // Already captured samples include the terminal Cancel produced by a
+        // temporary window pause. They still belong to this authorized context.
+        if(!touchbackOptIn[key]||!touchbackRequests[key]||!ui->TouchbackArmed(sample.target)||!b||!b->enabled||b->state!=webcast::TouchbackStreamState::Active)return;
         webcast::TouchbackFrame frame;frame.cursor=sample.timeUs;
         for(const auto& touch:sample.contacts)frame.records.push_back({touch.contactId,
             touch.phase==ui::PresentationTouchPhase::Down?webcast::TouchbackPhase::Down:touch.phase==ui::PresentationTouchPhase::Up?webcast::TouchbackPhase::Up:
@@ -523,7 +526,7 @@ struct UnifiedCastHost::Impl {
         for(auto& requested:touchbackRequests){
             const auto target=Json::parse(requested.first);const auto parsed=ParseTouchTarget(target);if(!parsed||!web)continue;
             const auto b=web->TouchbackBindingFor(*parsed);
-            if(b&&b->state==webcast::TouchbackStreamState::Active&&!ui->TouchbackEnabled(*parsed)){
+            if(b&&b->state==webcast::TouchbackStreamState::Active&&!ui->TouchbackArmed(*parsed)){
                 requested.second=false;touchbackOptIn[requested.first]=false;CloseTouchback(target);
             }else if(b&&b->state==webcast::TouchbackStreamState::CleanupBlocked){
                 requested.second=false;ui->SetTouchbackEnabled(*parsed,false);CloseTouchback(target);

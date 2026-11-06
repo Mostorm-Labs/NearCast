@@ -1158,6 +1158,9 @@ void touchbackModeHost(){
     inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(20);inject(POINTER_FLAG_UP);Sleep(30);
     check(host.TakeTouchSamples().empty(),"native touch is not forwarded before opt-in");
     check(host.SetTouchbackEnabled(target,true),"control plane arms the exact target");
+    ShowWindow(parent,SW_MINIMIZE);wait([&]{return host.WindowState().minimized;},"window pause fixture actually minimizes");
+    check(host.RaiseWindow(),"window pause fixture restores");activateOwnedFixture(parent);
+    wait([&]{return host.TouchbackEnabled(target);},"restoring a minimized input window resumes without another enable command");
     INPUT clicks[2]{};clicks[0].type=clicks[1].type=INPUT_MOUSE;clicks[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;clicks[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
     POINT body{400,300};ClientToScreen(parent,&body);
     wait([&]{return WindowFromPoint(body)==source;},"enabled mode owns the native picture above video");

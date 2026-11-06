@@ -1870,7 +1870,7 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_custom_command(TARGET PresentationControlsWebViewTest POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nearcast_controls_webview_loader}" "$<TARGET_FILE_DIR:PresentationControlsWebViewTest>/WebView2Loader.dll")
     add_test(NAME PresentationControlsWebViewTest COMMAND PresentationControlsWebViewTest)
-    set_tests_properties(PresentationControlsWebViewTest PROPERTIES TIMEOUT 90
+    set_tests_properties(PresentationControlsWebViewTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME PresentationCaptionDragTest COMMAND PresentationControlsWebViewTest --drag-only)
     add_test(NAME PresentationTouchbackModeTest COMMAND PresentationControlsWebViewTest --touchback-only)
@@ -1921,7 +1921,7 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
             target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_WITH_UNIFIED_HOST=1)
             add_executable(UnifiedControlHostIntegrationTest tests/unified_control_host_integration_test.cpp
                 src/media/gstreamer/GStreamerRuntime.cpp resources/presentation-dpi.manifest)
-            target_link_libraries(UnifiedControlHostIntegrationTest PRIVATE nearcast_unified_host ixwebsocket bcrypt)
+            target_link_libraries(UnifiedControlHostIntegrationTest PRIVATE nearcast_unified_host ixwebsocket bcrypt oleaut32)
             if(TARGET OpenSSL::applink)
                 target_link_libraries(UnifiedControlHostIntegrationTest PRIVATE OpenSSL::applink)
             endif()
@@ -1941,6 +1941,9 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
             add_test(NAME UnifiedAirPlayHttpPairingPromptTest COMMAND UnifiedControlHostIntegrationTest --pairing-http-only)
             add_test(NAME UnifiedHiddenAppStartupTest COMMAND UnifiedControlHostIntegrationTest --hidden-app-startup)
             add_test(NAME UnifiedWebCastCodeDisplayTest COMMAND UnifiedControlHostIntegrationTest --webcast-code-display-only)
+            add_test(NAME UnifiedTouchbackWindowPauseTest COMMAND UnifiedControlHostIntegrationTest --touchback-window-pause-only)
+            set_tests_properties(UnifiedTouchbackWindowPauseTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+                ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
             set_tests_properties(UnifiedControlHostIntegrationTest UnifiedAirPlayPasswordPromptTest UnifiedAirPlayPairingPinPromptTest UnifiedAirPlayHttpPairingPromptTest UnifiedHiddenAppStartupTest PROPERTIES TIMEOUT 90
                 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
             set_tests_properties(UnifiedWebCastCodeDisplayTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE

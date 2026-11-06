@@ -45,6 +45,11 @@ int main(){try{
     check(!TouchbackControl::ProjectState(inconsistent)["effectiveEnabled"].get<bool>(),"empty accepted types cannot activate");
     inconsistent["acceptedInputTypes"]=Json::array({"touch"});inconsistent["streamId"]=0;
     check(!TouchbackControl::ProjectState(inconsistent)["effectiveEnabled"].get<bool>(),"zero stream ID cannot activate");
+    auto paused=inconsistent;paused["streamId"]=9;paused["receiverOptIn"]=true;paused["controllerRequested"]=true;
+    paused["effectiveEnabled"]=false;paused["diagnosticReason"]="INPUT_WINDOW_INACTIVE";
+    const auto projectedPause=TouchbackControl::ProjectState(paused);
+    check(projectedPause["lifecycleState"]=="active"&&!projectedPause["effectiveEnabled"].get<bool>()&&projectedPause["acceptedInputTypes"]==Json::array({"touch"}),"window pause preserves the valid context and negotiated types without claiming effective input");
+    check(axent::control::validate_payload("cast.getTouchbackState",axent::control::PayloadRole::Response,projectedPause),"paused context uses the unchanged R2 response schema");
     const auto observeReady=c.observe;
     c.observe=[&](const Json& t)->std::optional<Json>{auto state=observeReady(t);if(state)state->erase("format");return state;};
     c.typedInputReady=false;

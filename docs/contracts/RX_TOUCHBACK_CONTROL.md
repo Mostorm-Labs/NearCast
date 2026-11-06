@@ -82,7 +82,9 @@ WebCast 目标具有反控卡片，AirPlay 不获得输入能力。
 | resolutionPreference / resolutionState | 独立画质偏好与执行状态；当前 RX 均为 inherit |
 
 Active 必须同时具备合法 format、非零 streamId、非空且无重复的已知输入类型、
-两道 gate 和实际 effective。上下文不完整时按 faulted /
+两道 gate。窗口暂不可操作时允许保留合法 active 上下文与协商类型，
+`effectiveEnabled=false`、`diagnosticReason=INPUT_WINDOW_INACTIVE`，界面显示
+Paused；这不是故障，也不显示 On。其余上下文不完整时按 faulted /
 INVALID_TYPED_INPUT_CONTEXT 投影，界面不显示 On。缺失、过期或同步中的状态
 也不允许点击启用。
 
@@ -140,6 +142,12 @@ INVALID_ARGUMENT / COMMAND_ID_CONFLICT。缓存最多 1024 项，满时 BUSY / R
 - 关闭成功后 inactive，无 streamId / format、无实际输入类型。
 
 ## 5. 失败、重试与目标退役
+
+窗口最小化、隐藏或离开前台只暂停采集，保留本地许可、控制请求和健康通道。
+已有触点通过同一 R2 上下文发送一次完整 Cancel，不能因本地采集已暂停而
+丢弃该终止采样。恢复可操作窗口后自动接受新 Down，不重新 open；旧按下历史
+和孤立 Move/Up 不能恢复已取消触点。普通窗口大小变化不撤销授权。明确 Off、
+Esc、目标退役、连接/采集故障仍执行停止/释放，恢复窗口不能覆盖这些决定。
 
 | 当前情况 | RX 行为与 UI 操作 |
 |---|---|

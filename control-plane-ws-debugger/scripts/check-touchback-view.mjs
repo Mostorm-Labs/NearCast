@@ -21,6 +21,9 @@ view=touchbackView({...idle,controllerRequested:true,lifecycleState:'opening'},c
 assert.equal(view.label,'Preparing');assert.notEqual(view.input,'Touch');
 const active={...idle,controllerRequested:true,effectiveEnabled:true,lifecycleState:'active',streamId:1,format:'input-sample-v1',acceptedInputTypes:['touch']};
 view=touchbackView(active,context);assert.equal(view.label,'On');assert.equal(view.input,'Touch');
+view=touchbackView({...active,effectiveEnabled:false,diagnosticReason:'INPUT_WINDOW_INACTIVE'},context);
+assert.equal(view.label,'Paused');assert.equal(view.action.label,'Stop control');assert.equal(view.action.enable,false);assert.equal(view.permission,'Allowed');assert.equal(view.request,'Requested');
+assert.match(view.message,/return|foreground/i);assert.notEqual(view.input,'Touch','paused capture cannot claim current injection');
 view=touchbackView({...active,streamId:0},context);assert.equal(view.label,'Unavailable','unproven state cannot claim native input');
 for(const acceptedInputTypes of [['touch','touch'],['touch','pen'],['mouse']])assert.equal(touchbackView({...active,acceptedInputTypes},context).label,'Unavailable','only the actual declared type set can claim native input');
 assert.equal(touchbackView(active,{...context,synchronized:false}).input,'Not active','stale observations cannot claim current injection');

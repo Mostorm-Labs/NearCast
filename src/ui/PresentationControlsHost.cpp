@@ -149,7 +149,7 @@ struct PresentationControlsHost::Impl {
         operatorVisibility=visibility;++operatorVisibilityRevision;
     }
     void Hide(bool operatorAction=true){
-        ExitTouchback();
+        PauseTouchback();
         if(operatorAction)SuppressCurrentAdmissions(OperatorVisibility::Hidden);
         CancelCaptionDrag();
         chromeHeld=false;chromeUntil=0;
@@ -247,6 +247,7 @@ struct PresentationControlsHost::Impl {
         ControlsFrame latest;bool touchbackAvailable=false,touchbackEnabled=false;
         {std::lock_guard<std::mutex> lock(mutex);latest=frame;updatePending=false;
             touchbackInput.Update(latest,client.right,client.bottom,PairingStripHeightDip*dpi/96.0);
+            UpdateTouchbackAvailability();
             touchbackAvailable=touchbackInput.Available();touchbackEnabled=touchbackInput.Enabled();}
         // A GStreamer sink may insert/reorder a child HWND during a track
         // reset. While touchback is armed the native gesture surface must be
@@ -575,12 +576,28 @@ struct PresentationControlsHost::Impl {
         }else{lastTapTarget=hit->region.target;lastTapArea=hit->area;lastTapTime=now;lastTapPoint=p;lastTapRevision=frame.meetingRevision;lastSideSettingsRevision=frame.settingsRevision;}
     }
     bool TouchbackEnabled(){std::lock_guard<std::mutex> lock(mutex);return touchbackInput.Enabled();}
+    bool TouchbackArmed(){std::lock_guard<std::mutex> lock(mutex);return touchbackInput.Armed();}
+    bool InputWindowActive()const{
+        const HWND hwnd=window.load();return hwnd&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&GetAncestor(GetForegroundWindow(),GA_ROOT)==hwnd;
+    }
+    // Caller holds mutex. A resumed native window gets a fresh history fence;
+    // timer refreshes while already active must not keep advancing that fence.
+    void UpdateTouchbackAvailability(){
+        const auto now=TouchClockNowUs(),margin=PresentationTouchClockToleranceUs+1;
+        const auto fence=now&&now<UINT64_MAX-margin?now+margin:0;
+        touchbackInput.SetInputActive(InputWindowActive()&&fence,fence);
+    }
+    void PauseTouchback(){
+        {std::lock_guard<std::mutex> lock(mutex);touchbackInput.SetInputActive(false);}
+        sourcePointer=0;lastTapTarget.reset();lastTapSide.reset();
+    }
     void ExitTouchback(){
         {std::lock_guard<std::mutex> lock(mutex);touchbackInput.SetEnabled(false);}
         sourcePointer=0;lastTapTarget.reset();lastTapSide.reset();
     }
     void TouchFrame(UINT32 pointerId){
         if(interactionClosed)return;
+        {std::lock_guard<std::mutex> lock(mutex);UpdateTouchbackAvailability();if(!touchbackInput.Enabled())return;}
         // Get the complete OS sampling history before retrieving another message.
         // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getpointerframetouchinfohistory
         UINT32 entries=0,pointers=0;
@@ -621,6 +638,7 @@ struct PresentationControlsHost::Impl {
             bool accepted=false;
             {std::lock_guard<std::mutex> lock(self->mutex);
                 self->touchbackInput.Update(self->frame,client.right,client.bottom,PairingStripHeightDip*GetDpiForWindow(self->window)/96.0);
+                self->UpdateTouchbackAvailability();
                 if(l&&self->pendingTouchbackTarget){
                     const auto& target=*self->pendingTouchbackTarget;
                     const bool current=std::any_of(self->frame.regions.begin(),self->frame.regions.end(),[&](const auto& r){return r.target==target&&r.protocol=="webcast"&&r.geometry.visible;});
@@ -647,8 +665,8 @@ struct PresentationControlsHost::Impl {
                 if(m==WM_POINTERCAPTURECHANGED){std::lock_guard<std::mutex> lock(self->mutex);self->touchbackInput.CancelPointer(id);if(self->sourcePointer==id){self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();}return 0;}
                 if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
                 POINT p=info.ptPixelLocation;ScreenToClient(self->window,&p);
-                if(self->TouchbackEnabled()){
-                    if(info.pointerType==PT_TOUCH)self->TouchFrame(id);return 0;
+                if(self->TouchbackArmed()){
+                    if(info.pointerType==PT_TOUCH&&self->TouchbackEnabled())self->TouchFrame(id);return 0;
                 }
                 if(m==WM_POINTERDOWN){
                     if(info.pointerFlags&POINTER_FLAG_PRIMARY){self->sourcePointer=id;self->touchOrigin=p;self->sourceMoved=false;self->Reveal(hwnd,p.x,p.y,false,true);}
@@ -731,10 +749,10 @@ struct PresentationControlsHost::Impl {
             const int edge=static_cast<int>(6*GetDpiForWindow(self->window)/96);const bool left=p.x<edge,right=p.x>=r.right-edge,top=p.y<edge,bottom=p.y>=r.bottom-edge;
             if(left||right||top||bottom){if(!main)return HTTRANSPARENT;return top?(left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP):bottom?(left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM):left?HTLEFT:HTRIGHT;}
         }
-        if(m==WM_ACTIVATE&&main&&LOWORD(w)==WA_INACTIVE){
-            {std::lock_guard<std::mutex> lock(self->mutex);self->touchbackInput.CancelAll();}
-            self->CancelCaptionDrag();self->chromeHeld=false;self->chromeUntil=0;self->Refresh();}
-        if(main&&(m==WM_CANCELMODE||(m==WM_SHOWWINDOW&&!w)||(m==WM_SIZE&&w==SIZE_MINIMIZED)))self->ExitTouchback();
+        if(m==WM_ACTIVATE&&main){
+            if(LOWORD(w)==WA_INACTIVE){self->PauseTouchback();self->CancelCaptionDrag();self->chromeHeld=false;self->chromeUntil=0;}
+            self->Refresh();}
+        if(main&&(m==WM_CANCELMODE||(m==WM_SHOWWINDOW&&!w)||(m==WM_SIZE&&w==SIZE_MINIMIZED)))self->PauseTouchback();
         if(main&&(m==WM_ENTERSIZEMOVE||m==WM_MOVING||m==WM_EXITSIZEMOVE))self->chromeUntil=GetTickCount64()+chromeIdleMs;
         if(m==WM_PARENTNOTIFY&&main&&(LOWORD(w)==WM_LBUTTONDOWN||LOWORD(w)==WM_POINTERDOWN)){
             self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l));return 0;
@@ -745,7 +763,7 @@ struct PresentationControlsHost::Impl {
         if(m==WM_DPICHANGED&&hwnd==self->window.load()){
             const auto* r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);self->Resize();return 0;
         }
-        if(m==WM_KEYDOWN&&w==VK_ESCAPE&&self->TouchbackEnabled()){self->ExitTouchback();self->Refresh();return 0;}
+        if(m==WM_KEYDOWN&&w==VK_ESCAPE&&self->TouchbackArmed()){self->ExitTouchback();self->Refresh();return 0;}
         if(m==WM_KEYDOWN&&((w==VK_F11)||(w==VK_ESCAPE&&self->fullscreen))){self->Fullscreen();return 0;}
         if(m==WM_LBUTTONDBLCLK&&hwnd==self->video.load()){self->Fullscreen();return 0;}
         if(m==WM_POINTERDOWN){
@@ -979,6 +997,9 @@ bool PresentationControlsHost::SetTouchbackEnabled(const nearcast::presentation:
 }
 bool PresentationControlsHost::TouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target) const{
     std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->touchbackInput.Enabled() && impl_->touchbackInput.TargetEnabled(target);
+}
+bool PresentationControlsHost::TouchbackArmed(const nearcast::presentation::PresentationControlTarget& target) const{
+    std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->touchbackInput.TargetArmed(target);
 }
 std::string PresentationControlsHost::Error()const{std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->error;}
 void PresentationControlsHost::Update(ControlsFrame frame){

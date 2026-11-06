@@ -57,8 +57,9 @@ Json TouchbackControl::ProjectState(const Json& observation){
         const bool valid=types.is_array()&&!types.empty()&&types.size()<=2&&
             std::all_of(types.begin(),types.end(),[](const auto& value){return value.is_string()&&(value=="touch"||value=="mouse");})&&
             (types.size()!=2||types[0]!=types[1]);
-        if(typed&&stream&&valid&&observation.value("effectiveEnabled",false)&&observation.value("receiverOptIn",false)&&observation.value("controllerRequested",false)){
-            state["effectiveEnabled"]=true;state["acceptedInputTypes"]=types;
+        const bool paused=observation.value("diagnosticReason",std::string{})=="INPUT_WINDOW_INACTIVE";
+        if(typed&&stream&&valid&&(observation.value("effectiveEnabled",false)||paused)&&observation.value("receiverOptIn",false)&&observation.value("controllerRequested",false)){
+            state["effectiveEnabled"]=observation.value("effectiveEnabled",false);state["acceptedInputTypes"]=types;
         }else{state["lifecycleState"]="faulted";state["diagnosticReason"]="INVALID_TYPED_INPUT_CONTEXT";}
     }
     return state;

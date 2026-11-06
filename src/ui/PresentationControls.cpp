@@ -37,7 +37,7 @@ void PresentationTouchbackInput::Sample(std::uint64_t frameId,std::uint64_t time
     if(!events_.empty()){auto pending=DrainChanges();EmitSample(lastSampleTime_,pending);}
     // frameId identifies the whole OS sample. Per-pointer history callbacks
     // may report a different timestamp for that same frame.
-    if(!enabled_||std::find(recentSamples_.begin(),recentSamples_.end(),frameId)!=recentSamples_.end()||timeUs<lastSampleTime_)return;
+    if(!Enabled()||std::find(recentSamples_.begin(),recentSamples_.end(),frameId)!=recentSamples_.end()||timeUs<lastSampleTime_)return;
     std::set<std::uint32_t> unique;
     if(points.size()>256||timeUs<lastSampleTime_||std::any_of(points.begin(),points.end(),[&](const auto& p){return !std::isfinite(p.x)||!std::isfinite(p.y)||!unique.insert(p.pointerId).second;})){
         SetEnabled(false);return;
@@ -85,20 +85,28 @@ void PresentationTouchbackInput::Update(const ControlsFrame& frame,double width,
     targetLimits_.erase(std::remove_if(targetLimits_.begin(),targetLimits_.end(),[&](const auto& limit){return std::find(enabledTargets_.begin(),enabledTargets_.end(),limit.target)==enabledTargets_.end();}),targetLimits_.end());
     if(targetScoped_&&enabledTargets_.empty())enabled_=false;
     frame_=frame;width_=width;height_=height;headerHeight_=headerHeight;
-    available_=std::isfinite(width)&&std::isfinite(height)&&width>0&&height>headerHeight&&
-        std::isfinite(frame.canvasWidth)&&std::isfinite(frame.canvasHeight)&&frame.canvasWidth>0&&frame.canvasHeight>0&&
+    eligible_=std::isfinite(frame.canvasWidth)&&std::isfinite(frame.canvasHeight)&&frame.canvasWidth>0&&frame.canvasHeight>0&&
         std::any_of(frame.regions.begin(),frame.regions.end(),[](const auto& r){const auto& g=r.geometry;
             return r.protocol=="webcast"&&g.visible&&std::isfinite(g.x)&&std::isfinite(g.y)&&std::isfinite(g.width)&&std::isfinite(g.height)&&g.width>0&&g.height>0;});
-    if(!available_)SetEnabled(false);
+    available_=eligible_&&std::isfinite(width)&&std::isfinite(height)&&width>0&&height>headerHeight;
+    if(!eligible_)SetEnabled(false);else if(!available_)CancelAll();
 }
 bool PresentationTouchbackInput::SetEnabled(bool enabled){
-    enabled_=enabled&&available_;targetScoped_=false;enabledTargets_.clear();targetLimits_.clear();if(!enabled_)CancelAll();return enabled_;
+    enabled_=enabled&&eligible_;targetScoped_=false;enabledTargets_.clear();targetLimits_.clear();if(!enabled_)CancelAll();return enabled_;
+}
+void PresentationTouchbackInput::SetInputActive(bool active,std::uint64_t resumedAtUs){
+    if(inputActive_&&!active)CancelAll();
+    if(!inputActive_&&active)for(auto& limit:targetLimits_)limit.armedAt=std::max(limit.armedAt,resumedAtUs);
+    inputActive_=active;
 }
 bool PresentationTouchbackInput::TargetEnabled(const nearcast::presentation::PresentationControlTarget& target) const {
-    return enabled_ && (!targetScoped_ || std::find(enabledTargets_.begin(),enabledTargets_.end(),target)!=enabledTargets_.end());
+    return Enabled()&&TargetArmed(target);
+}
+bool PresentationTouchbackInput::TargetArmed(const nearcast::presentation::PresentationControlTarget& target) const {
+    return enabled_&&(!targetScoped_||std::find(enabledTargets_.begin(),enabledTargets_.end(),target)!=enabledTargets_.end());
 }
 bool PresentationTouchbackInput::SetTargetEnabled(const nearcast::presentation::PresentationControlTarget& target,bool enabled,std::size_t maxContacts,std::uint64_t armedAtUs) {
-    if(enabled && (!available_||std::none_of(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==target&&r.protocol=="webcast"&&r.geometry.visible;}))) return false;
+    if(enabled&&(!eligible_||std::none_of(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==target&&r.protocol=="webcast"&&r.geometry.visible;})))return false;
     targetScoped_=true;
     enabledTargets_.erase(std::remove(enabledTargets_.begin(),enabledTargets_.end(),target),enabledTargets_.end());
     targetLimits_.erase(std::remove_if(targetLimits_.begin(),targetLimits_.end(),[&](const auto& limit){return limit.target==target;}),targetLimits_.end());
@@ -111,6 +119,7 @@ bool PresentationTouchbackInput::SetTargetEnabled(const nearcast::presentation::
 void PresentationTouchbackInput::CancelAll(){
     for(const auto& entry:contacts_){auto event=entry.second.event;event.phase=PresentationTouchPhase::Cancel;events_.push_back(event);}
     contacts_.clear();
+    nativeContacts_.clear();
 }
 void PresentationTouchbackInput::CancelPointer(std::uint32_t pointerId){
     const auto mapped=nativeContacts_.find(pointerId);if(mapped==nativeContacts_.end())return;
@@ -119,7 +128,7 @@ void PresentationTouchbackInput::CancelPointer(std::uint32_t pointerId){
     nativeContacts_.erase(mapped);
 }
 void PresentationTouchbackInput::Pointer(PresentationTouchPhase phase,std::uint32_t contactId,double x,double y){
-    if(!enabled_||contactId>0xffff||!std::isfinite(x)||!std::isfinite(y))return;
+    if(!Enabled()||contactId>0xffff||!std::isfinite(x)||!std::isfinite(y))return;
     auto found=contacts_.find(contactId);
     if(events_.size()>=96){SetEnabled(false);return;}
     if(phase==PresentationTouchPhase::Down){

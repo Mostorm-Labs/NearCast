@@ -5,6 +5,7 @@
 #include <functional>
 #include <set>
 #include <stdexcept>
+#include <optional>
 namespace typed_input_fixture {
 using namespace nearcast::webcast;
 using Bytes=std::vector<std::uint8_t>;
@@ -20,6 +21,7 @@ struct Server {
     std::set<std::uint16_t> contacts;
     Json target;std::string runtime,sid="native-session-1";
     bool ready=false;unsigned nextStream=9,activeStream=0,nextSequence=1;
+    bool holdOpenResponse=false;std::optional<Json> heldOpenResponse;
     explicit Server(std::function<void(const Bytes&)> output):send(std::move(output)){}
     void rpc(const Json& value){const auto text=value.dump();Bytes payload={1};payload.insert(payload.end(),text.begin(),text.end());send(frame(2,payload));}
     Json source()const{return {{"action","nearcast-input-source"},{"data",{{"version",1},{"contractFingerprint",WebCastTouchbackCapabilities().contractFingerprint},
@@ -57,7 +59,8 @@ struct Server {
             result={{"streamId",old},{"closed",true},{"revision","2"}};
         }else if(method=="stream.getState")result={{"streamId",activeStream},{"state",activeStream?"streaming":"closed"}};
         else throw std::runtime_error("fixture received unsupported method");
-        rpc({{"sid",sid},{"op",8},{"d",{{"id",d.at("id")},{"status",{{"ok",true},{"code",0}}},{"result",result}}}});
+        Json response={{"sid",sid},{"op",8},{"d",{{"id",d.at("id")},{"status",{{"ok",true},{"code",0}}},{"result",result}}}};
+        if(method=="input.openStream"&&holdOpenResponse)heldOpenResponse=response;else rpc(response);
     }
 };
 }

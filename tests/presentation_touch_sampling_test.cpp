@@ -48,5 +48,23 @@ int main(){try{
     capture.CancelPointer(70000);check(capture.TakeSamples().empty(),"late capture loss for an ended finger cannot cancel another contact");
     capture.Sample(11,310,{{90000,PresentationTouchPhase::Up,960,360}});samples=capture.TakeSamples();
     check(samples.size()==1&&samples[0].contacts.size()==1&&samples[0].contacts[0].phase==PresentationTouchPhase::Up,"unaffected finger retains its own final Up");
+    PresentationTouchbackInput paused;paused.Update(frame,1280,720);paused.SetTargetEnabled(target,true,10,1000);
+    paused.Sample(100,1010,{{1,PresentationTouchPhase::Down,320,360},{2,PresentationTouchPhase::Down,960,360}});paused.TakeSamples();
+    paused.SetInputActive(false);samples=paused.TakeSamples();
+    check(paused.TargetArmed(target)&&!paused.TargetEnabled(target),"background pause retains authorization separately from effective capture");
+    check(samples.size()==1&&samples[0].contacts.size()==2&&samples[0].contacts[0].phase==PresentationTouchPhase::Cancel&&samples[0].contacts[1].phase==PresentationTouchPhase::Cancel,"pause emits exactly one complete terminal sample for both fingers");
+    paused.SetInputActive(false);paused.Sample(101,1020,{{2,PresentationTouchPhase::Down,320,360}});
+    check(paused.TakeSamples().empty(),"repeated pause cannot cancel twice or accept background input");
+    paused.Update(frame,314,50);paused.Update(frame,1280,720);paused.SetInputActive(true,1100);
+    check(paused.TargetEnabled(target),"restoration resumes the same authorization without another enable");
+    paused.Sample(102,1050,{{3,PresentationTouchPhase::Down,320,360}});paused.Sample(103,1110,{{1,PresentationTouchPhase::Move,400,360}});
+    check(paused.TakeSamples().empty(),"old coalesced Down and orphan Move cannot resurrect a paused contact");
+    paused.Sample(104,1120,{{4,PresentationTouchPhase::Down,320,360}});paused.Sample(105,1130,{{4,PresentationTouchPhase::Up,320,360}});
+    check(paused.TakeSamples().size()==2,"fresh foreground gesture resumes normally");
+    paused.SetInputActive(false);paused.SetTargetEnabled(target,false);paused.SetInputActive(true,1200);
+    check(!paused.TargetArmed(target),"explicit Off while paused cannot be undone by restoration");
+    paused.Update(frame,314,50);paused.SetInputActive(false);
+    check(paused.SetTargetEnabled(target,true,10,1300)&&paused.TargetArmed(target),"open completed while minimized retains eligible target authorization");
+    paused.Update(frame,1280,720);paused.SetInputActive(true,1400);check(paused.TargetEnabled(target),"minimized open resumes without a second open");
     std::cout<<"OS sample aggregation, pointer mapping, stationary and terminal contacts passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

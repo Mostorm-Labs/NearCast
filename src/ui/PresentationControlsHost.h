@@ -32,6 +32,7 @@ public:
     // Local UI consent requests are delivered to the same product owner lane.
     bool SetTouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target, bool enabled,std::size_t maxContacts=32);
     bool TouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target) const;
+    bool TouchbackArmed(const nearcast::presentation::PresentationControlTarget& target) const;
     // One-way, synchronous interaction seal before blocking owner teardown.
     // Hides controls/output and discards queued actions, but keeps the borrowed
     // video HWND alive. Stop() may destroy it only after the media runtime stops.

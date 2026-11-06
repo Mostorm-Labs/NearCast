@@ -28,10 +28,12 @@ export function touchbackView(state,context={}){
   const types=state?.acceptedInputTypes;
   const validTypes=Array.isArray(types)&&types.length>0&&types.length<=2&&new Set(types).size===types.length&&types.every(type=>['touch','mouse'].includes(type)&&cap?.inputTypes?.includes(type));
   const validActive=phase==='active'&&state.effectiveEnabled===true&&permission&&requested&&stream(state)&&state.format==='input-sample-v1'&&validTypes;
-  if(phase==='active'&&!validActive)phase='faulted';
+  const paused=phase==='active'&&state.effectiveEnabled===false&&permission&&requested&&stream(state)&&state.format==='input-sample-v1'&&validTypes&&state.diagnosticReason==='INPUT_WINDOW_INACTIVE';
+  if(phase==='active'&&!validActive&&!paused)phase='faulted';
   const blocked=phase==='cleanup_blocked',wanted=requested||(local&&permission),canWrite=synced&&!busy&&exists&&context.canSetEnabled===true;
   let label=labels[phase]??'Waiting',tone=phase==='active'?'success':phase==='faulted'?'danger':blocked||phase==='opening'||phase==='closing'?'warning':'neutral';
   let message=reasons[state?.diagnosticReason]??(phase==='active'?'Touch the shared picture to control the sender.':phase==='opening'?'Waiting for the sender to confirm input is ready.':phase==='closing'?'Input is stopped here. Waiting for the sender to release it.':phase==='faulted'?'Input is unavailable. Check the sender and try again.':'Enable control for this share when you are ready.');
+  if(paused){label='Paused';tone='neutral';message='Return to the receiver window to resume control. Existing touches have been released.';}
   let action={label:wanted?(phase==='opening'?'Cancel request':'Stop control'):'Enable control',enabled:canWrite&&(wanted||(typed&&(local||permission))),enable:!wanted};
   if(blocked){
     message=stream(state)?'Input is stopped here. Retry release before enabling it again.':'Release input on the sender, then rebuild the input connection.';

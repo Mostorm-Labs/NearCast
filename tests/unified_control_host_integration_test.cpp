@@ -1,3 +1,9 @@
+#include <winsock2.h>
+#include <windows.h>
+#include <objbase.h>
+#include <oleauto.h>
+#include <UIAutomationClient.h>
+#include <wrl/client.h>
 #include "airplay_protocol_test_client.h"
 #include "casting/UnifiedCastHost.h"
 #include "casting/UnifiedAppConfiguration.h"
@@ -10,6 +16,7 @@
 #include <bcrypt.h>
 #include <gst/app/gstappsink.h>
 #include <fstream>
+#include "typed_input_native_fixture.h"
 
 using namespace nearcast;
 using Json=nlohmann::json;
@@ -99,6 +106,7 @@ struct Rpc {
     }
     std::string client=control::NewControlUuid();
 };
+#include "touchback_window_pause_cases.h"
 std::string AudioLibraryFingerprint() {
     const auto module=GetModuleHandleW(L"gstaudio-1.0-0.dll");require(module!=nullptr,"patched audio module actually loaded");
     std::wstring path(32768,L'\0');const auto length=GetModuleFileNameW(module,path.data(),static_cast<DWORD>(path.size()));require(length>0,"audio module path");path.resize(length);
@@ -612,6 +620,7 @@ int main(int argc,char** argv){try{
     std::filesystem::create_directories(webviewProfile);
     require(SetEnvironmentVariableW(L"NEARCAST_WEBVIEW_PROFILE_ROOT",webviewProfile.c_str())&&SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER",webviewProfile.c_str()),"process-isolated WebView fixture profile");
     const std::string mode=argc>1?argv[1]:"";
+    if(mode=="--touchback-window-pause-only"){CheckTouchbackWindowPause();return 0;}
     if(mode=="--webcast-code-display-only"){
         CheckWebCastCodeDisplay(std::filesystem::temp_directory_path()/("nearcast-code-display-"+control::NewControlUuid()));return 0;
     }

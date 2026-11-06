@@ -20,12 +20,14 @@ struct Server {
     std::vector<TouchbackFrame> samples;
     std::set<std::uint16_t> contacts;
     Json target;std::string runtime,sid="native-session-1";
+    std::string sourceBindingId="native-source",geometryRevision="geometry-1";
+    bool sourceAvailable=true;
     bool ready=false;unsigned nextStream=9,activeStream=0,nextSequence=1;
     bool holdOpenResponse=false;std::optional<Json> heldOpenResponse;
     explicit Server(std::function<void(const Bytes&)> output):send(std::move(output)){}
     void rpc(const Json& value){const auto text=value.dump();Bytes payload={1};payload.insert(payload.end(),text.begin(),text.end());send(frame(2,payload));}
     Json source()const{return {{"action","nearcast-input-source"},{"data",{{"version",1},{"contractFingerprint",WebCastTouchbackCapabilities().contractFingerprint},
-        {"sourceBindingId","native-source"},{"roomId","r"},{"senderUserId","s"},{"receiverUserId","h"},{"geometryRevision","geometry-1"},{"available",true},{"disabledReason",nullptr},
+        {"sourceBindingId",sourceAvailable?Json(sourceBindingId):Json(nullptr)},{"roomId","r"},{"senderUserId","s"},{"receiverUserId","h"},{"geometryRevision",sourceAvailable?Json(geometryRevision):Json(nullptr)},{"available",sourceAvailable},{"disabledReason",sourceAvailable?Json(nullptr):Json("NATIVE_GEOMETRY_UNAVAILABLE")},
         {"inputCapability",{{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}}}}}};}
     void product(const Json& message){if(message.value("action",std::string{})!="nearcast-input-target")return;
         require(message.at("data").at("contractFingerprint")==WebCastTouchbackCapabilities().contractFingerprint,"fixture target uses same exact contract");target=message.at("data").at("target");runtime=message.at("data").at("runtimeInstanceId").get<std::string>();}
@@ -51,7 +53,7 @@ struct Server {
         if(op==2){require(message.at("d").at("eventMasks")=="050101","fixture event mask subscription");ready=true;rpc({{"sid",sid},{"op",3},{"d",Json::object()}});return;}
         require(ready&&message.at("sid")==sid&&op==7,"fixture RPC session fence");const auto& d=message.at("d");const auto method=d.at("method").get<std::string>();const auto params=d.at("params");Json result;
         if(method=="input.openStream"){
-            require(!activeStream&&params.at("target")==target&&params.at("runtimeInstanceId")==runtime&&params.at("sourceBindingId")=="native-source"&&params.at("inputTypes")==Json::array({"touch"}),"fixture opens current typed source and exact target");
+            require(sourceAvailable&&!activeStream&&params.at("target")==target&&params.at("runtimeInstanceId")==runtime&&params.at("sourceBindingId")==sourceBindingId&&params.at("inputTypes")==Json::array({"touch"}),"fixture opens current typed source and exact target");
             activeStream=nextStream++;nextSequence=1;contacts.clear();result={{"accepted",true},{"streamId",activeStream},{"format","input-sample-v1"},{"acceptedInputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}},{"revision","1"}};
         }else if(method=="input.closeStream"){
             require(params.at("streamId")==activeStream,"fixture closes owned context");const auto old=activeStream;contacts.clear();activeStream=0;

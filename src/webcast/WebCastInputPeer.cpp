@@ -22,18 +22,27 @@ bool WebCastInputPeer::Present(const nearcast::presentation::PresentationControl
     return true;
 }
 bool WebCastInputPeer::ApplySource(){
-    if(source_.is_null()||!Binding())return true;
+    const auto b=Binding();if(source_.is_null()||!b)return true;
+    const bool owned=b->streamId||!b->pendingCommandId.empty();
+    if(owned&&sourceChanged_){router_.SourceChanged(peer_);return true;}
     const auto& capability=source_.at("inputCapability");const auto types=capability.at("inputTypes");
     const bool touch=std::find(types.begin(),types.end(),"touch")!=types.end()&&capability.contains("touch");
     const bool available=source_.value("available",false)&&touch;
     const auto id=source_.value("sourceBindingId",Json()).is_string()?source_.at("sourceBindingId").get<std::string>():std::string{};
     const auto contacts=touch?capability.at("touch").value("maxContacts",std::size_t(0)):0;
-    return router_.SetSource(peer_,id,available,contacts,capability.at("maxDataBytes").get<std::size_t>())?true:Fail();
+    if(router_.SetSource(peer_,id,available,contacts,capability.at("maxDataBytes").get<std::size_t>())){
+        if(!owned)sourceChanged_=false;return true;
+    }
+    // Valid source advertisements can change independently of an input stream.
+    // Fence samples, retain the old ID for confirmed native cleanup, and stage
+    // the latest source without retiring the authenticated control session.
+    if(owned){sourceChanged_=true;router_.SourceChanged(peer_);return true;}
+    return Fail();
 }
 bool WebCastInputPeer::Source(const Json& descriptor){
     if(failed_||!descriptor.is_object()||!descriptor.contains("inputCapability")||!axent::control::validate_object("InputStreamCapability",descriptor["inputCapability"]))return Fail();
     const auto b=Binding();
-    if(b&&(b->streamId||!b->pendingCommandId.empty())&&!source_.is_null()&&descriptor.value("geometryRevision",Json())!=source_.value("geometryRevision",Json()))return Fail();
+    if(b&&(b->streamId||!b->pendingCommandId.empty())&&!source_.is_null()&&descriptor.value("geometryRevision",Json())!=source_.value("geometryRevision",Json()))sourceChanged_=true;
     source_=descriptor;return ApplySource();
 }
 bool WebCastInputPeer::Request(const std::string& method,const std::string& command,const Json& params,std::uint32_t stream){
@@ -82,10 +91,12 @@ void WebCastInputPeer::Messages(){
             const auto status=body.value("status",Json::object());const auto details=status.is_object()?status.value("details",Json::object()):Json::object();
             const bool cleanup=details.is_object()&&details.contains("cleanupPending")&&details["cleanupPending"].is_boolean()&&details["cleanupPending"].get<bool>();
             router_.Reject(peer_,pending.command,cleanup?"CLEANUP_PENDING":"REMOTE_INPUT_REJECTED",cleanup);
+            const auto b=Binding();if(sourceChanged_&&b&&!b->streamId&&b->state==TouchbackStreamState::Unavailable&&!ApplySource())return;
         }
         else {
             const bool accepted=pending.method=="input.openStream"?router_.AcceptOpen(peer_,pending.command,body):router_.AcceptClose(peer_,pending.command,body);
             if(!accepted){Fail();return;}
+            if(pending.method=="input.openStream"&&sourceChanged_)router_.SourceChanged(peer_);
             if(pending.method=="input.closeStream"&&!ApplySource())return;
             nextQuery_=now_+5000;
         }
@@ -104,7 +115,7 @@ void WebCastInputPeer::Tick(std::uint64_t now){
     }Flush();
 }
 bool WebCastInputPeer::Send(const nearcast::presentation::PresentationControlTarget& target,TouchbackFrame frame){
-    if(failed_)return false;const auto prepared=router_.PrepareOutgoing(target,std::move(frame));
+    if(failed_||sourceChanged_)return false;const auto prepared=router_.PrepareOutgoing(target,std::move(frame));
     if(!prepared){const auto b=Binding();return b&&b->state==TouchbackStreamState::CleanupBlocked?Fail():false;}
     const auto b=Binding();const auto frames=EncodeTouchbackFrames(*prepared,client_.MaxFrameBytes(),b->maxContacts,b->maxDataBytes);
     if(frames.empty())return Fail();for(const auto& bytes:frames)if(!send_||!send_(bytes))return Fail();return true;
@@ -122,7 +133,8 @@ bool WebCastInputPeer::Respond(const std::string& id,const std::string& method,c
 }
 std::optional<TouchbackBinding> WebCastInputPeer::Binding()const{
     auto b=router_.Binding(peer_);if(!b)return {};
-    if(!b->sourceReady&&!source_.is_null()){
+    if(sourceChanged_)b->diagnosticReason="INPUT_SOURCE_CHANGED";
+    else if(!b->sourceReady&&!source_.is_null()){
         if(!source_.value("available",false))b->diagnosticReason=source_.value("disabledReason",std::string("INPUT_SOURCE_UNAVAILABLE"));
         else b->diagnosticReason="NATIVE_TOUCH_UNSUPPORTED";
     }else if(!b->transportReady)b->diagnosticReason="INPUT_TRANSPORT_UNAVAILABLE";

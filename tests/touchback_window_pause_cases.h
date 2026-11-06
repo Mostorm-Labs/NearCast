@@ -84,6 +84,25 @@ void CheckTouchbackWindowPause(){
     require(endpoint.activeStream==stream&&endpoint.nextStream==opened,"ordinary resize retains the input context");
     SetWindowPos(parent,nullptr,30,30,1440,900,SWP_NOZORDER|SWP_NOACTIVATE);
     wait([&]{return state().at("effectiveEnabled").get<bool>();},"restoring ordinary window size needs no enable");gesture(6);
+    // A legitimate source change is not a malformed AXTP session. Cleanup and
+    // explicit Enable must work on the same DC/media peer using the latest source.
+    const auto beforeSource=endpoint.activeStream;
+    Sleep(20);inject(7,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+    wait([&]{return endpoint.contacts.size()==1;},"held contact before source invalidation");
+    endpoint.sourceAvailable=false;sender.Send(endpoint.source());
+    wait([&]{return endpoint.activeStream==0&&state().at("lifecycleState")=="inactive";},"source invalidation confirms release without destroying control DC");
+    require(endpoint.contacts.empty()&&endpoint.ready&&state().at("receiverOptIn").get<bool>(),"old contacts release while local consent and session remain");
+    inject(7,POINTER_FLAG_UP);
+    enabled(true);
+    wait([&]{const auto s=state();return s.at("controllerRequested").get<bool>()&&!s.at("effectiveEnabled").get<bool>()&&s.at("diagnosticReason")=="NATIVE_GEOMETRY_UNAVAILABLE";},"Enable reports unsupported geometry rather than pretending input is active");
+    endpoint.sourceBindingId="native-source-2";endpoint.geometryRevision="geometry-2";endpoint.sourceAvailable=true;
+    sender.Send(endpoint.source());
+    wait([&]{return state().at("effectiveEnabled").get<bool>();},"pending explicit Enable recovers when the valid source returns");
+    require(endpoint.activeStream!=beforeSource&&endpoint.ready,"recovery allocates a new stream in the same AXTP session");gesture(7);
+    endpoint.geometryRevision="geometry-3";
+    sender.Send(endpoint.source());
+    wait([&]{return endpoint.activeStream==0&&state().at("lifecycleState")=="inactive";},"geometry revision alone performs confirmed cleanup");
+    enabled(true);wait([&]{return state().at("effectiveEnabled").get<bool>();},"Enable can recover after a source resize without restarting the share");gesture(8);
     enabled(false);wait([&]{return state().at("lifecycleState")=="inactive";},"explicit Off closes the first context");
     endpoint.holdOpenResponse=true;enabled(true);wait([&]{return endpoint.heldOpenResponse.has_value();},"hold successful open response");
     ShowWindow(parent,SW_MINIMIZE);wait([&]{return host.Controls()->WindowState().minimized;},"pending open window actually minimizes");

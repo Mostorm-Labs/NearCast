@@ -23,6 +23,11 @@ bool WebCastTouchbackRouter::SetSource(const PeerKey& peer,const std::string& so
     return true;
 }
 void WebCastTouchbackRouter::SetReady(const PeerKey& peer,bool ready){const auto it=bindings_.find(key(peer));if(it!=bindings_.end())it->second.binding.transportReady=ready;}
+void WebCastTouchbackRouter::SourceChanged(const PeerKey& peer){
+    const auto it=bindings_.find(key(peer));if(it==bindings_.end())return;auto& b=it->second.binding;
+    b.enabled=false;b.sourceReady=false;b.diagnosticReason="INPUT_SOURCE_CHANGED";
+    if(b.streamId&&b.state!=TouchbackStreamState::Closing)b.state=TouchbackStreamState::CleanupBlocked;
+}
 void WebCastTouchbackRouter::Fence(const PeerKey& peer){bindings_.erase(key(peer));}
 TouchbackStreamState WebCastTouchbackRouter::State(const PeerKey& peer)const{const auto b=Binding(peer);return b?b->state:TouchbackStreamState::Fenced;}
 bool WebCastTouchbackRouter::BeginOpen(const PeerKey& peer,const std::string& command){

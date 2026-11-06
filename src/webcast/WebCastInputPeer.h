@@ -30,7 +30,7 @@ private:
     std::map<std::uint32_t,Pending> pending_;
     std::uint64_t now_=0,nextQuery_=0;
     std::uint32_t nextRequest_=0;
-    bool started_=false,failed_=false;
+    bool started_=false,failed_=false,sourceChanged_=false;
     bool Fail();
     bool Flush();
     bool ApplySource();

@@ -21,6 +21,7 @@ class WebCastTouchbackRouter {
 public:
     bool Bind(const PeerKey&,const nearcast::presentation::PresentationControlTarget&);
     bool SetSource(const PeerKey&,const std::string& sourceBindingId,bool ready,std::size_t maxContacts,std::size_t maxDataBytes);
+    void SourceChanged(const PeerKey&);
     void SetReady(const PeerKey&,bool);
     void Fence(const PeerKey&);
     TouchbackStreamState State(const PeerKey&)const;

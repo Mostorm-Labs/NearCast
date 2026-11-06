@@ -48,16 +48,36 @@ int main(){try{
     check(peer.Open(target,"blocked-open"),"a new prepare may begin after confirmed cleanup");const auto blocked=request(sent.back());sent.clear();
     check(peer.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",blocked["d"]["id"]},{"status",{{"ok",false},{"code",15},{"details",{{"cleanupPending",true}}}}}}}}),106),"prepare failure preserves structured error");
     check(peer.Binding()->state==TouchbackStreamState::CleanupBlocked&&!peer.Open(target,"unsafe-reopen"),"failed prepare with unconfirmed release cannot be hidden as a retryable inactive state");
-    for(const bool geometryChange:{false,true}){
+    for(unsigned change=0;change<6;++change){
         sent.clear();unsigned invalidated=0;
         WebCastInputPeer changed({"sender",2},"rx-runtime-1",[&](const auto& bytes){sent.push_back(bytes);return true;},[](const auto&){return true;},{},[&]{++invalidated;});
         Json source={{"available",true},{"sourceBindingId","source-1"},{"geometryRevision","1"},{"inputCapability",capability}};
         check(changed.Present(target)&&changed.Start(100,123)&&changed.Source(source),"independent geometry owner starts");sent.clear();
         check(changed.Receive(frame(1,{2,0,1,0,0,4,2,0x10,0,0x1e,1,1,0x0a,2,3,0xe8,0x0b,1,0}),101)&&changed.Receive(rpc({{"sid",""},{"op",0},{"d",Json::object()}}),102)&&changed.Receive(rpc({{"sid","12345678"},{"op",3},{"d",Json::object()}}),103),"independent source handshake");
         check(changed.Open(target,"changed-open"),"context prepare before source change");const auto prepare=request(sent.back());sent.clear();
-        check(changed.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",prepare["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",result}}}}),104),"source context activates");
-        if(geometryChange)source["geometryRevision"]="2";else source["inputCapability"]["touch"]["maxContacts"]=2;
-        check(!changed.Source(source)&&invalidated==1&&!changed.Send(target,touch),"geometry changes and capability reductions fence existing input ownership");
+        const auto prepared=rpc({{"sid","12345678"},{"op",8},{"d",{{"id",prepare["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",result}}}});
+        if(change!=5)check(changed.Receive(prepared,104),"source context activates");
+        if(change==0)source["geometryRevision"]="2";
+        else if(change==1)source["inputCapability"]["touch"]["maxContacts"]=2;
+        else if(change==2){source["available"]=false;source["sourceBindingId"]=nullptr;source["geometryRevision"]=nullptr;}
+        else source["sourceBindingId"]="source-2";
+        check(changed.Source(source)&&invalidated==0&&!changed.Send(target,touch),"valid source changes fence input without destroying the authenticated channel");
+        if(change==5)check(changed.Receive(prepared,104),"late prepare success is retained only for cleanup after source replacement");
+        check(changed.Binding()->state==TouchbackStreamState::CleanupBlocked&&changed.Binding()->transportReady&&!changed.Open(target,"premature"),"source change cannot reopen before confirmed native cleanup");
+        check(changed.Close(target,"source-close","route_changed"),"old source remains addressable for explicit cleanup");auto release=request(sent.back());sent.clear();
+        // Availability may recover repeatedly while native cleanup is pending.
+        source["available"]=true;source["sourceBindingId"]="source-latest";source["geometryRevision"]="3";
+        check(changed.Source(source)&&changed.Binding()->state==TouchbackStreamState::Closing,"latest source is staged without losing the in-flight close");
+        if(change==4){
+            check(changed.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",release["d"]["id"]},{"status",{{"ok",false},{"code",15},{"details",{{"cleanupPending",true}}}}}}}}),105),"failed release preserves cleanup ownership");
+            check(changed.Binding()->state==TouchbackStreamState::CleanupBlocked&&!changed.Open(target,"unsafe-retry"),"release failure never activates a new source");
+            check(changed.Close(target,"source-close-retry","route_changed"),"explicit release retry uses the same old stream");release=request(sent.back());sent.clear();
+        }
+        check(changed.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",release["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",{{"streamId",9},{"closed",true},{"revision","2"}}}}}}),106),"source cleanup confirmation remains on the original session");
+        check(changed.Binding()->state==TouchbackStreamState::Bound&&changed.Binding()->sourceBindingId=="source-latest"&&changed.Open(target,"recovered"),"Enable can open the latest source after cleanup without reconnecting media");
+        const auto reopened=request(sent.back());sent.clear();check(reopened["d"]["params"]["sourceBindingId"]=="source-latest","recovery uses the latest source binding");
+        auto next=result;next["streamId"]=10;if(change==1)next["touch"]["maxContacts"]=2;
+        check(changed.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",reopened["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",next}}}}),107)&&changed.Send(target,touch)&&invalidated==0,"fresh contact lifecycle works on a new stream in the original session");
     }
     std::cout<<"Production peer handshake, source binding, open, two-finger sample and confirmed close passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

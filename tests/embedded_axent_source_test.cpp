@@ -51,6 +51,22 @@ bool waitForFlowCounter(nearcast::sources::EmbeddedAxentSource& source,
     }
 }
 
+bool waitForProductStopLatch(nearcast::sources::EmbeddedAxentSource& source,
+                             bool expected,
+                             std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        if (source.FlowControlState().value("productStopLatched", false) == expected) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
 bool waitForRecoveredMediaLease(nearcast::sources::EmbeddedAxentSource& source,
                                 std::uint64_t minimumReconnects,
                                 std::chrono::milliseconds timeout)
@@ -1268,7 +1284,13 @@ bool TestUnifiedProviderQuiescesOnAirPlayTakeover()
         CastSource::Hid, L"unified provider product test");
     const bool activatedAirPlay = activatedHid && coordinator.RequestActivate(
         CastSource::AirPlay, L"unified provider product takeover");
-    const auto quiesced = runtime->Snapshot();
+    auto quiesced = runtime->Snapshot();
+    const auto quiesceDeadline = std::chrono::steady_clock::now() + 2s;
+    while (std::chrono::steady_clock::now() < quiesceDeadline &&
+           quiesced.presentedSession.has_value()) {
+        std::this_thread::sleep_for(5ms);
+        quiesced = runtime->Snapshot();
+    }
     const auto stillOwnedA = providerHost.acquire_session(
         {"probe-product-quiesce-a", "provider-quiesce-a", true});
     const auto stillOwnedB = providerHost.acquire_session(
@@ -3203,7 +3225,7 @@ int main(int argc, char** argv)
             L"test descriptor-backed privacy preempt")) {
         return fail("AirPlay should preempt the descriptor-backed HID generation");
     }
-    if (activationSource.FlowControlState().at("productStopLatched") != true) {
+    if (!waitForProductStopLatch(activationSource, true, 1000ms)) {
         return fail("privacy preempt should latch a descriptor-backed HID generation");
     }
     if (!activationSource.InjectMediaFrameForTest(
@@ -4032,9 +4054,11 @@ int main(int argc, char** argv)
     if (!sourceCoordinator.RequestActivate(CastSource::AirPlay, L"test AirPlay preempt")) {
         return fail("AirPlay should preempt the active HID stream");
     }
+    if (!waitForProductStopLatch(arbitrationSource, true, 1000ms)) {
+        return fail("AirPlay preemption should retain the HID lease and latch the old stream");
+    }
     const auto privacyStoppedFlow = arbitrationSource.FlowControlState();
-    if (privacyStoppedFlow.at("mediaLease") != true ||
-        privacyStoppedFlow.at("productStopLatched") != true) {
+    if (privacyStoppedFlow.at("mediaLease") != true) {
         return fail("AirPlay preemption should retain the HID lease and latch the old stream");
     }
     if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2001, 101, 5033333)) ||
@@ -4082,6 +4106,9 @@ int main(int argc, char** argv)
     if (!sourceCoordinator.RequestActivate(CastSource::AirPlay, L"test AirPlay gap preempt")) {
         return fail("AirPlay should preempt the restarted HID generation");
     }
+    if (!waitForProductStopLatch(arbitrationSource, true, 1000ms)) {
+        return fail("AirPlay gap preemption should arm the privacy latch before media resumes");
+    }
     if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2001, 3, 66666)) ||
         !arbitrationSource.WaitForConsumedFramesForTest(5, 1000ms)) {
         return fail("continuous restarted HID frame should reach the arbitration boundary");
@@ -4127,6 +4154,9 @@ int main(int argc, char** argv)
     }
     if (!sourceCoordinator.RequestActivate(CastSource::AirPlay, L"test AirPlay stream-ID preempt")) {
         return fail("AirPlay should preempt HID before replacement stream-ID test");
+    }
+    if (!waitForProductStopLatch(arbitrationSource, true, 1000ms)) {
+        return fail("stream-ID preemption should arm the privacy latch before replacement media");
     }
     if (!arbitrationSource.InjectMediaFrameForTest(makeAxentFrame(0x2002, 1, 3000, false)) ||
         !arbitrationSource.WaitForConsumedFramesForTest(8, 1000ms)) {

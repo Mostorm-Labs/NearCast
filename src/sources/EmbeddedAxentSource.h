@@ -234,6 +234,7 @@ private:
     bool HandleRendererRequests();
     void RestartMediaPathAfterRendererFatal(std::string_view reason);
     void CloseProductCastingSession(std::string_view reason, bool armLatch);
+    bool HandlePrivacyStopRequest();
     bool HandleHotplugRequests();
     void RequestHotplugDisconnectLocked(std::string_view reason);
     void RequestHotplugReconnectLocked(std::string_view reason);
@@ -312,6 +313,11 @@ private:
     std::condition_variable cv_;
     bool initialized_ = false;
     bool stopping_ = false;
+    // Cross-protocol arbitration must not synchronously enter the HID media
+    // teardown path from the AirPlay supervisor thread.  The request is
+    // consumed by MediaLoop, which owns the product session cleanup.
+    bool privacyStopRequested_ = false;
+    std::string privacyStopReason_;
     CastSourceCoordinator* coordinator_ = nullptr;
     StatusChangedCallback statusChanged_;
     bool statusNotificationPending_ = false;

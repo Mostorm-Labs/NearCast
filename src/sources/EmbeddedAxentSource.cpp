@@ -1979,8 +1979,32 @@ HRESULT EmbeddedAxentSource::ForceStopForPrivacy(std::wstring_view reason)
         reasonText = "privacy-preempt";
     }
     LogUtf8("Embedded Axent privacy preempt reason=" + reasonText);
-    CloseProductCastingSession(reasonText, true);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_ || !initialized_) {
+            return S_OK;
+        }
+        privacyStopReason_ = std::move(reasonText);
+        privacyStopRequested_ = true;
+    }
+    cv_.notify_all();
     return S_OK;
+}
+
+bool EmbeddedAxentSource::HandlePrivacyStopRequest()
+{
+    std::string reason;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!privacyStopRequested_ || stopping_ || !initialized_) {
+            return false;
+        }
+        privacyStopRequested_ = false;
+        reason = privacyStopReason_.empty() ? "privacy-preempt" : std::move(privacyStopReason_);
+        privacyStopReason_.clear();
+    }
+    CloseProductCastingSession(reason, true);
+    return true;
 }
 
 nlohmann::json EmbeddedAxentSource::StatusSnapshot(bool) const
@@ -4294,6 +4318,10 @@ void EmbeddedAxentSource::MediaLoop()
         if (hotplugRegistered) {
             PumpHotplugMessages();
         }
+        if (HandlePrivacyStopRequest()) {
+            std::this_thread::sleep_for(kMediaPollDelay);
+            continue;
+        }
         HandlePendingMediaLifecycleActions();
         std::shared_ptr<HidReceiverProvider> unifiedReceiverProvider;
         {
@@ -4489,6 +4517,8 @@ void EmbeddedAxentSource::MediaLoop()
 void EmbeddedAxentSource::StopMediaLoopLocked()
 {
     stopping_ = true;
+    privacyStopRequested_ = false;
+    privacyStopReason_.clear();
     mediaPayloadDrainBarrierReleasedForTest_ = true;
     cv_.notify_all();
 }

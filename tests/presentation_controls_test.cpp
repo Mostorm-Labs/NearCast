@@ -167,6 +167,21 @@ int main() {
         input.SetEnabled(true);pointer(PresentationTouchPhase::Down,65535,320,360);
         pointer(PresentationTouchPhase::Move,65535,330,370);pointer(PresentationTouchPhase::Up,65535,330,370);samples=input.TakeSamples();
         check(samples.size()==3&&samples[0].contacts[0].contactId==65535&&samples[1].contacts[0].contactId==65535&&samples[2].contacts[0].contactId==65535&&samples[2].contacts[0].phase==PresentationTouchPhase::Up,"opaque u16 pointer ID remains stable through the lifecycle");
+        touchFrame.regions[0].sourceAspectRatio=4.0/3.0;
+        input.Update(touchFrame,1280,720);
+        pointer(PresentationTouchPhase::Down,1,320,120);
+        pointer(PresentationTouchPhase::Move,1,320,360);
+        samples=input.TakeSamples();
+        check(samples.size()==2&&samples[0].contacts[0].x==0.5&&samples[0].contacts[0].y==0.0&&samples[1].contacts[0].x==0.5&&samples[1].contacts[0].y==0.5,
+            "touch mapping excludes letterbox inside a presentation slot");
+        pointer(PresentationTouchPhase::Up,1,640,360);input.TakeSamples();
+        input.SetEnabled(false);input.TakeSamples();
+        touchFrame.regions[0].geometry={0,0,0,1280,720};input.Update(touchFrame,1280,720);input.SetEnabled(true);
+        pointer(PresentationTouchPhase::Down,1,160,360);pointer(PresentationTouchPhase::Move,1,640,360);samples=input.TakeSamples();
+        check(samples.size()==2&&samples[0].contacts[0].x==0.0&&samples[0].contacts[0].y==0.5&&samples[1].contacts[0].x==0.5&&samples[1].contacts[0].y==0.5,
+            "touch mapping excludes side letterbox inside a wide presentation slot");
+        pointer(PresentationTouchPhase::Up,1,640,360);input.TakeSamples();
+        touchFrame.regions[0].geometry={0,0,0,640,720};input.Update(touchFrame,1280,720);input.SetEnabled(true);
         pointer(PresentationTouchPhase::Down,1,320,360);input.TakeSamples();
         for(int i=0;i<200;++i)pointer(PresentationTouchPhase::Move,1,320+i,360);
         samples=input.TakeSamples();check(!input.Enabled()&&samples.size()<=65&&!samples.empty()&&samples.back().contacts[0].phase==PresentationTouchPhase::Cancel,"queue pressure disables input while preserving terminal Cancel");

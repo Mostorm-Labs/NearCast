@@ -66,8 +66,18 @@ ControlRect PresentationTouchbackInput::Area(const ControlsRegion& region) const
     if(!(frame_.canvasWidth>0&&frame_.canvasHeight>0&&width_>0&&height_>0))return {};
     const auto scale=std::min(width_/frame_.canvasWidth,height_/frame_.canvasHeight);
     const auto& g=region.geometry;
-    return {(width_-frame_.canvasWidth*scale)/2+g.x*scale,
+    ControlRect area{(width_-frame_.canvasWidth*scale)/2+g.x*scale,
         (height_-frame_.canvasHeight*scale)/2+g.y*scale,g.width*scale,g.height*scale};
+    const auto ratio=region.sourceAspectRatio;
+    if(std::isfinite(ratio)&&ratio>0.0&&area.width>0.0&&area.height>0.0){
+        const auto sourceRatio=area.width/area.height;
+        if(sourceRatio>ratio){
+            const auto visibleWidth=area.height*ratio;area.x+=(area.width-visibleWidth)/2;area.width=visibleWidth;
+        }else if(sourceRatio<ratio){
+            const auto visibleHeight=area.width/ratio;area.y+=(area.height-visibleHeight)/2;area.height=visibleHeight;
+        }
+    }
+    return area;
 }
 void PresentationTouchbackInput::Update(const ControlsFrame& frame,double width,double height,double headerHeight){
     // Cancel against the old binding/coordinates before replacing the frame.

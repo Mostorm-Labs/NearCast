@@ -24,6 +24,9 @@ struct ControlsRegion {
     std::string touchbackRevision="0",touchbackFormat;
     std::optional<std::uint32_t> touchbackStreamId;
     std::vector<std::string> touchbackInputTypes;
+    // The compositor keeps each source's aspect ratio inside its slot. A
+    // zero value means that the decoded source ratio is not available yet.
+    double sourceAspectRatio=0.0;
 };
 // Private display payload. Never include these fields in ordinary diagnostics.
 struct PairingCodeEntry { std::string label,code,status; };

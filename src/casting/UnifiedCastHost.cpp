@@ -620,12 +620,16 @@ struct UnifiedCastHost::Impl {
         for(const auto& slot:state.slots)if(slot.occupant) {
             const auto geometry=std::find_if(state.slotGeometry.begin(),state.slotGeometry.end(),[&](const auto& g){return g.slotId==slot.slotId;});
             if(geometry==state.slotGeometry.end())continue;
+            const auto session=std::find_if(snapshot.sessions.begin(),snapshot.sessions.end(),[&](const auto& s){return s.session==*slot.occupant;});
+            const auto sourceAspectRatio=session!=snapshot.sessions.end()&&session->semantic.binding.protocol=="webcast"&&session->videoBranch&&
+                session->videoBranch->decodedVideoDisplayAspectRatio>0.0
+                ?session->videoBranch->decodedVideoDisplayAspectRatio:0.0;
             frame.regions.push_back({{*slot.occupant,slot.slotId,slot.bindingGeneration,state.lifecycleGeneration},*geometry,
                 std::find(state.enabledAudioSessions.begin(),state.enabledAudioSessions.end(),*slot.occupant)!=state.enabledAudioSessions.end(),
                 std::find(state.audibleSessions.begin(),state.audibleSessions.end(),*slot.occupant)!=state.audibleSessions.end(),
                 state.meeting.enabled&&state.meeting.audioFollow&&state.primarySession&&state.audioMixMode==presentation::AudioMixMode::Exclusive&&state.primarySession!=slot.occupant});
-            const auto session=std::find_if(snapshot.sessions.begin(),snapshot.sessions.end(),[&](const auto& s){return s.session==*slot.occupant;});
             if(session!=snapshot.sessions.end())frame.regions.back().protocol=session->semantic.binding.protocol;
+            frame.regions.back().sourceAspectRatio=sourceAspectRatio;
             frame.regions.back().admissionSequence=slot.admissionSequence;
             if(frame.regions.back().protocol=="webcast"){
                 const auto target=NativeTouchTarget(frame.regions.back().target);touchback.Refresh(target);

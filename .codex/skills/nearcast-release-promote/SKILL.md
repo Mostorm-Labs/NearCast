@@ -1,6 +1,6 @@
 ---
 name: nearcast-release-promote
-description: NearCast release workflow for main-line and side-branch releases, codex-develop-to-main promotion PRs, parity-based vX.Y.Z release tags, and hotfix back-merges. Use when the user asks to publish or tag a NearCast version, release from main or another branch, promote codex-develop to main, prepare a release PR, or back-merge a hotfix.
+description: NearCast release workflow for main-line and side-branch releases, codex-develop-to-main promotion PRs, X.Y.Z.Build release versions, and hotfix back-merges. Use when the user asks to publish or tag a NearCast version, release from main or another branch, promote codex-develop to main, prepare a release PR, or back-merge a hotfix.
 ---
 
 # NearCast Release Promote
@@ -11,16 +11,7 @@ Use this skill for both protected `main` promotions and explicit side-branch rel
 
 ## Version Policy
 
-Use only `vMAJOR.MINOR.PATCH` tags.
-
-- Use an even `PATCH` for a main-line release. Tag exactly the fetched `origin/main` tip.
-- Use an odd `PATCH` for a side-branch release. Tag exactly the fetched remote side-branch tip, and require that commit not to be contained in `origin/main`.
-- Apply this convention to new releases only; do not reinterpret or rewrite historical tags.
-- Require every new release version to be strictly greater than the highest existing remote `vMAJOR.MINOR.PATCH` tag.
-- Choose the smallest suitable version when proposing one. Skip a patch value when necessary to preserve parity. After `v0.1.87`, for example, propose `v0.1.88` for `main` and `v0.1.89` for a side branch.
-- Never silently change a requested version. If its parity, ordering, source, or uniqueness is invalid, stop and explain the next valid version.
-
-Parity identifies release provenance; it does not replace SemVer compatibility rules. Increment `MAJOR` or `MINOR` when the change requires it, then select a `PATCH` with the required parity.
+New releases use `X.Y.Z.Build`: X.Y.Z follows SemVer and Build is the unique `Windows Release` GitHub Actions run number. No patch parity convention applies. Existing three-part tags remain valid historical releases. Each retry requires a new workflow run; reruns are rejected because they reuse the run number. The workflow creates an immutable `vX.Y.Z.Build` tag after its checks pass. Run numbers are workflow-specific; MSI version comparisons use three fields and the EXE resource has a 65535 maximum for Build.
 
 ## Branch Rules
 
@@ -62,40 +53,15 @@ If local repository detection breaks `gh pr create`, use `gh api repos/<owner>/<
 
 Report the PR URL, source, target, and validation performed.
 
-## Tag a Main-Line Release
+## Release from Main
 
-Only tag after the user explicitly requests a version and the release PR is merged.
-
-```powershell
-git fetch --all --prune --tags
-& .\.codex\skills\nearcast-release-promote\scripts\Test-NearCastReleaseTag.ps1 `
-  -Tag vX.Y.Z `
-  -Channel main
-git tag -a vX.Y.Z origin/main -m "Release vX.Y.Z"
-git push origin refs/tags/vX.Y.Z
-```
-
-The validator requires an even patch, a unique and increasing version, and the exact `origin/main` tip.
-
-## Tag a Side-Branch Release
-
-Require the user to explicitly name the source branch and version. Do not merge or promote the branch as part of this flow.
+After the promotion PR is merged and verified, dispatch `Windows Release` on `main` with the approved logical version:
 
 ```powershell
-$sourceBranch = "codex/example-side-branch"
-$tag = "vX.Y.Z"
-git fetch --all --prune --tags
-& .\.codex\skills\nearcast-release-promote\scripts\Test-NearCastReleaseTag.ps1 `
-  -Tag $tag `
-  -Channel side `
-  -SourceBranch $sourceBranch
-git tag -a $tag "origin/$sourceBranch" -m "Release $tag from $sourceBranch"
-git push origin "refs/tags/$tag"
+gh workflow run windows-release.yml --ref main -f version=X.Y.Z
 ```
 
-The validator requires an odd patch, a unique and increasing version, the exact remote branch tip, and a commit not yet contained in `origin/main`.
-
-In the handoff, label it plainly as a side-branch release and include the source branch and target commit. The existing `Windows Release` workflow treats any pushed `v*` tag alike, including GitHub Release creation and Mosapi upload; do not imply that an odd tag has been promoted to `main`.
+Watch the complete run, including GitHub Release and Mosapi upload. GitHub uses a formal Release; Mosapi uses alpha until a human promotes it. Do not manually predict the build number or recreate/move tags. Side-branch publishing requires a separately designed and explicitly authorized workflow.
 
 ## Hotfix Back-Merge
 
@@ -130,6 +96,6 @@ If branch protection requires PRs into `codex-develop`, create a `main` -> `code
 
 - Never force-push or delete `main` or `codex-develop`.
 - Never move, replace, or reuse an existing release tag.
-- Never tag a local-only commit; tag the validated remote ref explicitly.
-- Re-fetch and re-run the validator immediately before creating a tag.
+- Release only the validated remote main tip.
+- The workflow rechecks main and creates the tag only after validation.
 - Do not hide failed or skipped checks.

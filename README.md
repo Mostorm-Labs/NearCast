@@ -37,7 +37,7 @@ NearCast MSI 或 release 包；源码、重建方法和校验信息见
 `developer@auditoryworks.tech` 作为邮箱；Tools Manager 的本机控制区也提供相同的
 上传入口。
 
-现场最推荐使用发布页里的独立 `NearCast-vX.Y.Z-script-tools.zip`。把它解压到普通工具目录后，可直接在该目录运行：
+现场最推荐使用发布页里的独立 `NearCast-vX.Y.Z.Build-script-tools.zip`。把它解压到普通工具目录后，可直接在该目录运行：
 
 ```bat
 .\Run-NearCast.bat -r
@@ -270,6 +270,8 @@ Tools Manager 的“启动配置”可选择协议、容量、布局/音频覆�
 
 ## 发布包
 
+版本格式及构建号规则见 [版本和发布规则](docs/VERSIONING.md)。
+
 Windows 发布包由 [scripts/Package-NearCast-Windows.ps1](scripts/Package-NearCast-Windows.ps1) 生成。默认主包保持轻量，包含：
 
 - `nearcast.exe`
@@ -280,7 +282,7 @@ Windows 发布包由 [scripts/Package-NearCast-Windows.ps1](scripts/Package-Near
 
 PDB 会进入单独的 symbols 包。`README.md`、`docs\`、`config\` 和三方 notices 默认不进入主包，除非打包脚本显式传入对应 include 开关。`-IncludeDocs` 只复制白名单文档，包括 [docs/ROADMAP.MD](docs/ROADMAP.MD)。
 
-安装、启动、停止和 ControlPlane WebSocket 调试工具通过独立的 `NearCast-vX.Y.Z-script-tools.zip` 分发。该工具包采用平铺结构，根目录直接包含 `Install-NearCast.bat`、`Run-NearCast.bat`、`Stop-NearCast.bat` 和 `NearCast ControlPlane WS Debugger.exe`，应解压到安装目录之外的普通工作目录。
+安装、启动、停止和 ControlPlane WebSocket 调试工具通过独立的 `NearCast-vX.Y.Z.Build-script-tools.zip` 分发。该工具包采用平铺结构，根目录直接包含 `Install-NearCast.bat`、`Run-NearCast.bat`、`Stop-NearCast.bat` 和 `NearCast ControlPlane WS Debugger.exe`，应解压到安装目录之外的普通工作目录。
 
 GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID + AirPlay 包。相关变量：
 

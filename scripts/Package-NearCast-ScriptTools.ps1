@@ -1,6 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [string]$OutputRoot = "dist",
+    [string]$ReleaseVersion = "",
     [string]$PackageName = "NearCast-script-tools",
     [string]$ControlPlaneDebuggerExePath = "",
     [string]$AxtpctlExePath = "",
@@ -553,7 +554,7 @@ Write-ToolFile `
     -Path (Join-Path $toolsRoot "NearCastMdnsDiagnostics-USAGE.md") `
     -Value $mdnsDiagnosticsUsage
 
-$launchVersion = (& git -C $repoRoot describe --tags --always --dirty).Trim()
+$launchVersion = if ($ReleaseVersion) { $ReleaseVersion } else { (& git -C $repoRoot describe --tags --always --dirty).Trim() }
 $launchRevision = (& git -C $repoRoot rev-parse HEAD).Trim()
 & (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $toolsRoot -Version $launchVersion -SourceRevision $launchRevision
 

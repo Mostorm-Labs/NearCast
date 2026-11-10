@@ -47,17 +47,10 @@ if (($insideWorkTree.Output -join "").Trim() -ne "true") {
     throw "Run this validator from a Git worktree."
 }
 
-if ($Tag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
-    throw "Release tag must use the exact vMAJOR.MINOR.PATCH form: $Tag"
+if ($Tag -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+    throw "Release tag must use vMAJOR.MINOR.PATCH.BUILD: $Tag"
 }
-
 $requestedVersion = [version]::Parse($Tag.Substring(1))
-$patch = [int]$Matches[3]
-$expectedParity = if ($Channel -eq "main") { 0 } else { 1 }
-if (($patch % 2) -ne $expectedParity) {
-    $parityName = if ($Channel -eq "main") { "even" } else { "odd" }
-    throw "$Channel releases require an $parityName PATCH value, but $Tag has PATCH=$patch."
-}
 
 if ($Channel -eq "main" -and $SourceBranch -ne "main") {
     throw "A main release must use SourceBranch=main."
@@ -86,7 +79,7 @@ $mainCommit = ($mainResult.Output -join "").Trim()
 if ($Channel -eq "side") {
     $ancestry = Invoke-GitCapture -Arguments @("merge-base", "--is-ancestor", $targetCommit, $mainCommit) -AllowedExitCodes @(0, 1)
     if ($ancestry.ExitCode -eq 0) {
-        throw "Side-branch target $targetCommit is already contained in $mainRef; release it from main with an even PATCH instead."
+        throw "Side-branch target $targetCommit is already contained in $mainRef; release it from main instead."
     }
 }
 
@@ -104,7 +97,7 @@ $remoteTags = Invoke-GitCapture -Arguments @("ls-remote", "--tags", "--refs", $R
 $publishedVersions = @(
     foreach ($line in $remoteTags.Output) {
         $tagName = ($line.ToString() -split "`t")[-1] -replace '^refs/tags/', ''
-        if ($tagName -match '^v\d+\.\d+\.\d+$') {
+        if ($tagName -match '^v\d+\.\d+\.\d+(?:\.\d+)?$') {
             [pscustomobject]@{
                 Tag = $tagName
                 Version = [version]::Parse($tagName.Substring(1))

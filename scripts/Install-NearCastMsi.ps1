@@ -91,7 +91,7 @@ function Normalize-Version {
         return ""
     }
     $clean = $Value.Trim().TrimStart("v", "V")
-    $match = [regex]::Match($clean, '(\d+\.\d+\.\d+)')
+    $match = [regex]::Match($clean, '(\d+\.\d+\.\d+(?:\.\d+)?)')
     if ($match.Success) {
         return $match.Groups[1].Value
     }
@@ -152,7 +152,7 @@ function Get-NearCastInstalledProducts {
         $items = @(Get-ItemProperty -Path $registryPath -ErrorAction SilentlyContinue)
         foreach ($item in $items) {
             $displayName = [string]$item.DisplayName
-            if ([string]::IsNullOrWhiteSpace($displayName) -or $displayName -notlike "NearCast*") {
+            if ([string]::IsNullOrWhiteSpace($displayName) -or ($displayName -notlike "NearCast*" -and $displayName -notlike "NearHub Cast*")) {
                 continue
             }
 
@@ -165,9 +165,25 @@ function Get-NearCastInstalledProducts {
                 $productCode = $matches[0]
             }
 
+            # MSI exposes only X.Y.Z. Prefer the installed executable's full
+            # version when it belongs to the same logical product version.
+            $installedVersion = [string]$item.DisplayVersion
+            $installLocation = [string]$item.InstallLocation
+            if ([string]::IsNullOrWhiteSpace($installLocation)) {
+                $installLocation = Join-Path $env:ProgramFiles 'NearCast'
+            }
+            $installedExe = Join-Path $installLocation 'nearcast.exe'
+            if (Test-Path -LiteralPath $installedExe -PathType Leaf) {
+                $fileVersion = (Get-Item -LiteralPath $installedExe).VersionInfo.ProductVersion
+                $logical = Normalize-Version $installedVersion
+                $full = Normalize-Version $fileVersion
+                if ($logical -match '^\d+\.\d+\.\d+$' -and $full -match ('^' + [regex]::Escape($logical) + '\.\d+$')) {
+                    $installedVersion = $full
+                }
+            }
             [pscustomobject]@{
                 displayName = $displayName
-                displayVersion = [string]$item.DisplayVersion
+                displayVersion = $installedVersion
                 publisher = [string]$item.Publisher
                 installLocation = [string]$item.InstallLocation
                 productCode = $productCode
@@ -508,10 +524,10 @@ function Test-VersionMatch {
     if ($productVersion -eq $expectedClean -or $productVersion -eq $expectedWithPrefix) {
         $match = $true
     }
-    if ($fileVersion -eq $expectedClean -or $fileVersion -eq "$expectedClean.0" -or $fileVersion.StartsWith("$expectedClean.")) {
+    if ($fileVersion -eq $expectedClean -or ($expectedClean -match '^\d+\.\d+\.\d+$' -and $fileVersion -eq "$expectedClean.0")) {
         $match = $true
     }
-    if ($versionOutput -match [regex]::Escape($expectedWithPrefix) -or $versionOutput -match [regex]::Escape($expectedClean)) {
+    if ($versionOutput -match ('(?<![0-9.])v?' + [regex]::Escape($expectedClean) + '(?![0-9.])')) {
         $match = $true
     }
 

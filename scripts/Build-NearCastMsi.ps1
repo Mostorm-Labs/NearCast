@@ -143,7 +143,7 @@ $OutputRoot = Resolve-FullPath $OutputRoot
 New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
 
 $msiVersion = ConvertTo-MsiVersion -Value $Version
-$safeVersion = $msiVersion -replace '[^0-9\.]', '_'
+$safeVersion = $(if ($Version -match '^[vV]?(\d+\.\d+\.\d+\.\d+)$') { $Matches[1] } else { $msiVersion }) -replace '[^0-9\.]', '_'
 $wxsPath = Join-Path $OutputRoot "NearCast.generated.wxs"
 $msiPath = Join-Path $OutputRoot ("NearCast-{0}-windows-x64.msi" -f $safeVersion)
 
@@ -158,7 +158,7 @@ $wxs = New-Object System.Collections.Generic.List[string]
 $wxs.Add('<?xml version="1.0" encoding="UTF-8"?>')
 $wxs.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util" xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall">')
 $wxs.Add(('  <Package Name="{0}" Manufacturer="{1}" Version="{2}" UpgradeCode="{3}" Scope="perMachine">' -f (Escape-Xml $ProductName), (Escape-Xml $Manufacturer), $msiVersion, $UpgradeCode))
-$wxs.Add('    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallExecute" />')
+$wxs.Add('    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version is already installed." Schedule="afterInstallExecute" />')
 $wxs.Add('    <util:CloseApplication Id="CloseNearCastBeforeInstall" Target="nearcast.exe" Description="NearHub Cast" CloseMessage="yes" ElevatedCloseMessage="yes" TerminateProcess="1" Timeout="10" RebootPrompt="no" />')
 $wxs.Add('    <InstallExecuteSequence>')
 $wxs.Add('      <Custom Action="Wix4CloseApplications_X64" After="InstallInitialize" Condition="VersionNT &gt; 400" />')

@@ -11,8 +11,8 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("NearCast Tools Manager")]
-[assembly: AssemblyProduct("NearCast Tools Manager")]
+[assembly: AssemblyTitle("NearHub Cast Tools Manager")]
+[assembly: AssemblyProduct("NearHub Cast Tools Manager")]
 [assembly: AssemblyCompany("Mostorm Labs")]
 [assembly: AssemblyVersion("1.5.0.0")]
 [assembly: AssemblyFileVersion("1.5.0.0")]
@@ -146,7 +146,7 @@ namespace NearCast.Tools
 
         public DownloaderForm()
         {
-            Text = "NearCast Tools Manager";
+            Text = "NearHub Cast Tools Manager";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(900, 760);
             Size = new Size(1080, 900);
@@ -165,7 +165,7 @@ namespace NearCast.Tools
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 "NearCast");
             feedbackEmail.Text = "developer@auditoryworks.tech";
-            feedbackMessage.Text = "NearCast diagnostic log upload.";
+            feedbackMessage.Text = "NearHub Cast diagnostic log upload.";
             runArguments.Text = launchOptions.CommandLine(extraRunArguments);
             configureLaunchButton.Click += delegate {
                 using (LaunchOptionsDialog dialog = new LaunchOptionsDialog(launchOptions, extraRunArguments)) {
@@ -173,7 +173,7 @@ namespace NearCast.Tools
                     launchOptions = dialog.Selected; extraRunArguments = dialog.ExtraArguments;
                     runArguments.Text = launchOptions.CommandLine(extraRunArguments);
                     try { launchOptions.Save(); }
-                    catch (Exception error) { MessageBox.Show(this, "本次配置已更新，但无法记忆启动配置：" + error.Message, "NearCast", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+                    catch (Exception error) { MessageBox.Show(this, "本次配置已更新，但无法记忆启动配置：" + error.Message, "NearHub Cast", MessageBoxButtons.OK, MessageBoxIcon.Information); }
                 }
             };
             RefreshInstalledVersion(false);
@@ -339,7 +339,7 @@ namespace NearCast.Tools
             activitySplit.Controls.Add(activityRight, 1, 0);
 
             GroupBox localGroup = new GroupBox();
-            localGroup.Text = "本机 NearCast 控制";
+            localGroup.Text = "本机 NearHub Cast 控制";
             localGroup.Dock = DockStyle.Top;
             localGroup.AutoSize = true;
             localGroup.Padding = new Padding(10, 8, 10, 10);
@@ -361,8 +361,8 @@ namespace NearCast.Tools
             nearCastTarget.Dock = DockStyle.Fill;
             localGrid.Controls.Add(nearCastTarget, 1, 0);
             localGrid.SetColumnSpan(nearCastTarget, 3);
-            browseNearCastButton.Text = "选择 nearcast.exe...";
-            ConfigureCompactActionButton(browseNearCastButton, "选择 nearcast.exe...");
+            browseNearCastButton.Text = "选择接收端程序（nearcast.exe）...";
+            ConfigureCompactActionButton(browseNearCastButton, "选择接收端程序（nearcast.exe）...");
             browseNearCastButton.AutoSize = false;
             browseNearCastButton.Width = 128;
             browseNearCastButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
@@ -391,8 +391,8 @@ namespace NearCast.Tools
             localGrid.Controls.Add(runArguments, 1, 2);
             ConfigureCompactActionButton(configureLaunchButton, "启动配置…");
             localGrid.Controls.Add(configureLaunchButton, 2, 2);
-            ConfigureCompactActionButton(runNearCastButton, "运行 NearCast");
-            ConfigureCompactActionButton(stopNearCastButton, "停止 NearCast");
+            ConfigureCompactActionButton(runNearCastButton, "运行 NearHub Cast");
+            ConfigureCompactActionButton(stopNearCastButton, "停止 NearHub Cast");
             FlowLayoutPanel runActions = new FlowLayoutPanel();
             runActions.AutoSize = true;
             runActions.WrapContents = false;
@@ -407,7 +407,7 @@ namespace NearCast.Tools
             feedbackEmail.Dock = DockStyle.Fill;
             localGrid.Controls.Add(feedbackEmail, 1, 3);
             localGrid.SetColumnSpan(feedbackEmail, 3);
-            ConfigureCompactActionButton(uploadLogsButton, "上传 NearCast 日志");
+            ConfigureCompactActionButton(uploadLogsButton, "上传 NearHub Cast 日志");
             uploadLogsButton.Margin = new Padding(3, 0, 3, 0);
             localGrid.Controls.Add(uploadLogsButton, 4, 3);
 
@@ -460,7 +460,7 @@ namespace NearCast.Tools
             runningGrid.SetColumnSpan(runningPathsText, 3);
 
             GroupBox processGroup = new GroupBox();
-            processGroup.Text = "NearCast 过程状态";
+            processGroup.Text = "NearHub Cast 过程状态";
             processGroup.Dock = DockStyle.Fill;
             processGroup.Padding = new Padding(9, 7, 9, 8);
             processGroup.Margin = new Padding(0, 6, 0, 0);
@@ -476,7 +476,7 @@ namespace NearCast.Tools
             processGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             processGroup.Controls.Add(processGrid);
 
-            installStage = AddProcessStage(processGrid, 0, "NearCast 安装");
+            installStage = AddProcessStage(processGrid, 0, "NearHub Cast 安装");
             vcRuntimeStage = AddProcessStage(processGrid, 1, "VC Runtime");
             gstreamerStage = AddProcessStage(processGrid, 2, "GStreamer");
             launchStage = AddProcessStage(processGrid, 3, "启动");
@@ -624,8 +624,8 @@ namespace NearCast.Tools
                 }
             } else if (operation == "run") {
                 SetProcessStage(installStage, ProcessStageState.Skipped, "未执行安装");
-                SetProcessStage(vcRuntimeStage, ProcessStageState.Skipped, "由 NearCast 启动时检查");
-                SetProcessStage(gstreamerStage, ProcessStageState.Skipped, "由 NearCast 启动时检查");
+                SetProcessStage(vcRuntimeStage, ProcessStageState.Skipped, "由 NearHub Cast 启动时检查");
+                SetProcessStage(gstreamerStage, ProcessStageState.Skipped, "由 NearHub Cast 启动时检查");
                 SetProcessStage(launchStage, ProcessStageState.Running, "正在运行启动诊断");
             } else if (operation == "stop") {
                 SetProcessStage(installStage, ProcessStageState.Skipped, "未执行安装");
@@ -751,8 +751,8 @@ namespace NearCast.Tools
         {
             using (OpenFileDialog dialog = new OpenFileDialog())
             {
-                dialog.Title = "选择 nearcast.exe";
-                dialog.Filter = "NearCast executable|nearcast.exe|Executable files|*.exe|All files|*.*";
+                dialog.Title = "选择接收端程序（nearcast.exe）";
+                dialog.Filter = "NearHub Cast receiver|nearcast.exe|Executable files|*.exe|All files|*.*";
                 dialog.CheckFileExists = true;
                 string current = ResolveNearCastExecutable(nearCastTarget.Text.Trim());
                 if (File.Exists(current)) {
@@ -773,8 +773,8 @@ namespace NearCast.Tools
                 if (!info.Installed) {
                     installedVersionText.Text = "未安装";
                     if (writeLog) {
-                        AppendLog("未在指定路径检测到 NearCast：" + info.InstallDirectory);
-                        statusLabel.Text = "未检测到已安装 NearCast";
+                        AppendLog("未在指定路径检测到 NearHub Cast：" + info.InstallDirectory);
+                        statusLabel.Text = "未检测到已安装 NearHub Cast";
                     }
                     return;
                 }
@@ -784,16 +784,16 @@ namespace NearCast.Tools
                     : info.Version + "  ·  " + info.Source;
                 if (writeLog) {
                     AppendLog(String.IsNullOrWhiteSpace(info.Version)
-                        ? "已检测到 nearcast.exe，但无法读取版本：" + info.ExecutablePath
-                        : "当前已安装 NearCast 版本：" + info.Version + "（" + info.Source + "）");
+                        ? "已检测到接收端程序，但无法读取版本：" + info.ExecutablePath
+                        : "当前已安装 NearHub Cast 版本：" + info.Version + "（" + info.Source + "）");
                     statusLabel.Text = String.IsNullOrWhiteSpace(info.Version)
-                        ? "NearCast 版本未知"
-                        : "已安装 NearCast " + info.Version;
+                        ? "NearHub Cast 版本未知"
+                        : "已安装 NearHub Cast " + info.Version;
                 }
             } catch (Exception ex) {
                 installedVersionText.Text = "检测失败";
                 if (writeLog) {
-                    ShowError("无法读取已安装 NearCast 版本：" + ex.Message);
+                    ShowError("无法读取已安装 NearHub Cast 版本：" + ex.Message);
                 }
             }
         }
@@ -807,10 +807,10 @@ namespace NearCast.Tools
                     runningStatusIndicator.ForeColor = Color.Gray;
                     runningStatusText.Text = "未运行";
                     runningStatusText.ForeColor = SystemColors.ControlText;
-                    runningPathsText.Text = "没有检测到 nearcast.exe 进程。";
+                    runningPathsText.Text = "没有检测到接收端进程。";
                     if (writeLog) {
-                        AppendLog("运行状态刷新完成：NearCast 未运行。");
-                        statusLabel.Text = "NearCast 未运行";
+                        AppendLog("运行状态刷新完成：NearHub Cast 未运行。");
+                        statusLabel.Text = "NearHub Cast 未运行";
                     }
                     return;
                 }
@@ -822,12 +822,12 @@ namespace NearCast.Tools
                 runningPathsText.Lines = info.ProcessDescriptions ?? new string[0];
                 if (writeLog) {
                     AppendLog(String.Format(
-                        "运行状态刷新完成：检测到 {0} 个 NearCast 进程{1}。",
+                        "运行状态刷新完成：检测到 {0} 个接收端进程{1}。",
                         info.ProcessCount,
                         info.InaccessiblePathCount > 0
                             ? String.Format("，其中 {0} 个路径不可访问", info.InaccessiblePathCount)
                             : String.Empty));
-                    statusLabel.Text = "NearCast 正在运行";
+                    statusLabel.Text = "NearHub Cast 正在运行";
                 }
             } catch (Exception ex) {
                 runningStatusIndicator.Text = "!";
@@ -886,13 +886,13 @@ namespace NearCast.Tools
         {
             string version = versionMode.Checked ? versionText.Text.Trim() : "最新版本";
             string message = String.Format(
-                "即将下载并安装 NearCast {0}。安装过程会请求管理员权限并停止正在运行的 NearCast。{1}\r\n\r\n是否继续？",
+                "即将下载并安装 NearHub Cast {0}。安装过程会请求管理员权限并停止正在运行的接收端。{1}\r\n\r\n是否继续？",
                 version,
-                runAfterInstall ? "安装成功后会按下方参数启动 NearCast。" : String.Empty);
+                runAfterInstall ? "安装成功后会按下方参数启动 NearHub Cast。" : String.Empty);
             return MessageBox.Show(
                 this,
                 message,
-                "确认安装 NearCast",
+                "确认安装 NearHub Cast",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) == DialogResult.Yes;
@@ -903,7 +903,7 @@ namespace NearCast.Tools
             if (MessageBox.Show(
                 this,
                 "将强制停止本机所有 nearcast.exe 进程。是否继续？",
-                "确认停止 NearCast",
+                "确认停止 NearHub Cast",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) == DialogResult.Yes) {
@@ -943,7 +943,7 @@ namespace NearCast.Tools
             }
             if ((operation == "run" || operation == "msi-install" || operation == "msi-install-run") &&
                 String.IsNullOrWhiteSpace(request.NearCastTarget)) {
-                MessageBox.Show(this, "请填写 NearCast 安装或运行路径。", "缺少 NearCast 路径", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "请填写 NearHub Cast 安装或运行路径。", "缺少 NearHub Cast 路径", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 nearCastTarget.Focus();
                 return;
             }
@@ -979,10 +979,10 @@ namespace NearCast.Tools
             case "script-tools": return "下载 script-tools";
             case "msi-download": return "下载 MSI";
             case "msi-install": return "安装 MSI";
-            case "msi-install-run": return "安装并运行 NearCast";
-            case "run": return "运行 NearCast";
-            case "stop": return "停止 NearCast";
-            case "upload-logs": return "上传 NearCast 日志";
+            case "msi-install-run": return "安装并运行 NearHub Cast";
+            case "run": return "运行 NearHub Cast";
+            case "stop": return "停止 NearHub Cast";
+            case "upload-logs": return "上传 NearHub Cast 日志";
             default: return "执行操作";
             }
         }
@@ -1005,7 +1005,7 @@ namespace NearCast.Tools
                 progress.MarqueeAnimationSpeed = update.TotalBytes > 0 ? 0 : 30;
                 progress.Style = update.TotalBytes > 0 ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
                 progress.Value = 0;
-                statusLabel.Text = "正在下载 NearCast MSI：0%";
+                statusLabel.Text = "正在下载 NearHub Cast MSI：0%";
                 SetProcessStage(installStage, ProcessStageState.Running, "正在下载 MSI");
                 return;
             }
@@ -1015,14 +1015,14 @@ namespace NearCast.Tools
                     progress.Style = ProgressBarStyle.Continuous;
                     progress.Value = Math.Max(0, Math.Min(100, update.Percent));
                     statusLabel.Text = String.Format(
-                        "正在下载 NearCast MSI：{0}%（{1} / {2}）",
+                        "正在下载 NearHub Cast MSI：{0}%（{1} / {2}）",
                         progress.Value,
                         FormatByteCount(update.ReceivedBytes),
                         FormatByteCount(update.TotalBytes));
                     SetProcessStage(installStage, ProcessStageState.Running,
                         String.Format("正在下载 MSI：{0}%", progress.Value));
                 } else {
-                    statusLabel.Text = "正在下载 NearCast MSI：" + FormatByteCount(update.ReceivedBytes);
+                    statusLabel.Text = "正在下载 NearHub Cast MSI：" + FormatByteCount(update.ReceivedBytes);
                 }
                 return;
             }
@@ -1030,7 +1030,7 @@ namespace NearCast.Tools
                 progress.MarqueeAnimationSpeed = 0;
                 progress.Style = ProgressBarStyle.Continuous;
                 progress.Value = 100;
-                statusLabel.Text = "NearCast MSI 已下载完成，正在校验...";
+                statusLabel.Text = "NearHub Cast MSI 已下载完成，正在校验...";
                 SetProcessStage(installStage, ProcessStageState.Running, "MSI 已下载完成，正在校验");
                 AppendLog("本地 MSI 已下载完成，直接复用：" + update.Path);
                 return;
@@ -1039,9 +1039,9 @@ namespace NearCast.Tools
                 progress.MarqueeAnimationSpeed = 0;
                 progress.Style = ProgressBarStyle.Continuous;
                 progress.Value = 100;
-                statusLabel.Text = "NearCast MSI 下载完成，正在校验...";
+                statusLabel.Text = "NearHub Cast MSI 下载完成，正在校验...";
                 SetProcessStage(installStage, ProcessStageState.Running, "MSI 下载完成，正在校验");
-                AppendLog("NearCast MSI 下载完成：" + update.Path);
+                AppendLog("NearHub Cast MSI 下载完成：" + update.Path);
                 return;
             }
             if (update.Type == "download-ready") {
@@ -1101,11 +1101,11 @@ namespace NearCast.Tools
                     AppendLog(skipped
                         ? "本地文件校验正确，已直接复用：" + path
                         : "下载及 SHA-256 校验完成：" + path);
-                    statusLabel.Text = String.Format("NearCast {0} 下载完成", version);
+                    statusLabel.Text = String.Format("NearHub Cast {0} 下载完成", version);
                     MessageBox.Show(
                         this,
                         (skipped ? "文件已经存在且校验正确：\r\n" : "下载完成：\r\n") + path,
-                        "NearCast 下载完成",
+                        "NearHub Cast 下载完成",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
                     return;
@@ -1123,16 +1123,16 @@ namespace NearCast.Tools
                         AppendLog("检测到 MSI 已下载完成且校验正确，本次安装直接复用本地文件。");
                     }
                     AppendLog(result.Operation == "msi-install-run"
-                        ? "NearCast " + version + " 安装成功并已启动。"
-                        : "NearCast " + version + " 安装成功。" );
+                        ? "NearHub Cast " + version + " 安装成功并已启动。"
+                        : "NearHub Cast " + version + " 安装成功。" );
                     RefreshInstalledVersion(true);
                     RefreshRunningStatus(false);
                     statusLabel.Text = startupWarning ? "安装完成，启动配置有提示" : result.Operation == "msi-install-run" ? "安装并启动完成" : "安装完成";
                     MessageBox.Show(
                         this,
                         (reusedDownload ? "检测到 MSI 已下载完成且校验正确，本次直接复用。\r\n\r\n" : String.Empty) +
-                            (startupWarning ? "NearCast 安装成功，启动命令已执行。部分参数未生效或未验证，请查看日志。" : result.Operation == "msi-install-run" ? "NearCast 安装成功并已启动。" : "NearCast 安装成功。"),
-                        "NearCast 安装完成",
+                            (startupWarning ? "NearHub Cast 安装成功，启动命令已执行。部分参数未生效或未验证，请查看日志。" : result.Operation == "msi-install-run" ? "NearHub Cast 安装成功并已启动。" : "NearHub Cast 安装成功。"),
+                        "NearHub Cast 安装完成",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
                     return;
@@ -1146,11 +1146,11 @@ namespace NearCast.Tools
                     AppendLog(dryRun
                         ? "日志 ZIP 已生成：" + archivePath
                         : "日志已上传，Mosapi 文件 ID：" + uploadId);
-                    statusLabel.Text = dryRun ? "日志 ZIP 已生成" : "NearCast 日志上传完成";
+                    statusLabel.Text = dryRun ? "日志 ZIP 已生成" : "NearHub Cast 日志上传完成";
                     MessageBox.Show(
                         this,
-                        dryRun ? "日志 ZIP 已生成：\r\n" + archivePath : "NearCast 日志已上传到 Mosapi。\r\n文件 ID：" + uploadId,
-                        "NearCast 日志",
+                        dryRun ? "日志 ZIP 已生成：\r\n" + archivePath : "NearHub Cast 日志已上传到 Mosapi。\r\n文件 ID：" + uploadId,
+                        "NearHub Cast 日志",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
                     return;
@@ -1161,12 +1161,12 @@ namespace NearCast.Tools
                     bool unverified = result.StandardOutput.Contains("activation/defaults are unverified");
                     bool notApplied = unverified || result.StandardOutput.Contains("Not applied:") || result.StandardOutput.Contains("Not applied");
                     SetProcessStage(launchStage, notApplied ? ProcessStageState.Warning : ProcessStageState.Success, notApplied ? "存在未生效/未验证参数" : "控制服务已启动");
-                    AppendLog(notApplied ? "请查看日志中的未生效/未验证项；未宣称请求配置全部生效。" : "NearCast 控制服务已启动。媒体状态请通过控制面查看。");
-                    statusLabel.Text = notApplied ? "启动完成，配置有提示" : "NearCast 已启动";
+                    AppendLog(notApplied ? "请查看日志中的未生效/未验证项；未宣称请求配置全部生效。" : "NearHub Cast 控制服务已启动。媒体状态请通过控制面查看。");
+                    statusLabel.Text = notApplied ? "启动完成，配置有提示" : "NearHub Cast 已启动";
                 } else if (result.Operation == "stop") {
                     SetProcessStage(stopStage, ProcessStageState.Success, "进程已停止");
-                    AppendLog("NearCast 停止操作完成。" );
-                    statusLabel.Text = "NearCast 已停止";
+                    AppendLog("NearHub Cast 停止操作完成。" );
+                    statusLabel.Text = "NearHub Cast 已停止";
                 }
                 if (result.Operation == "run" || result.Operation == "stop") {
                     RefreshRunningStatus(false);
@@ -1276,7 +1276,7 @@ namespace NearCast.Tools
                 SetProcessStage(launchStage, ProcessStageState.Skipped, "未请求启动");
             } else {
                 SetProcessStage(launchStage, processSucceeded ? ProcessStageState.Success : ProcessStageState.Failed,
-                    processSucceeded ? "NearCast 已启动" : "安装完成但启动失败");
+                    processSucceeded ? "NearHub Cast 已启动" : "安装完成但启动失败");
             }
         }
 
@@ -1305,7 +1305,7 @@ namespace NearCast.Tools
             }
             AppendLog("失败：" + message);
             statusLabel.Text = "操作失败";
-            MessageBox.Show(this, message, "NearCast 操作失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, message, "NearHub Cast 操作失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         private void PopulateReleaseGrid(Dictionary<string, object> root)
@@ -1345,10 +1345,10 @@ namespace NearCast.Tools
         {
             if (result.Operation == "msi-install-run") {
                 if (!String.IsNullOrWhiteSpace(result.StandardError)) {
-                    return "MSI 安装成功，但 NearCast 启动失败：" + result.StandardError.Trim();
+                    return "MSI 安装成功，但 NearHub Cast 启动失败：" + result.StandardError.Trim();
                 }
                 if (!String.IsNullOrWhiteSpace(result.StandardOutput)) {
-                    return "MSI 安装成功，但 NearCast 启动失败：" + result.StandardOutput.Trim();
+                    return "MSI 安装成功，但 NearHub Cast 启动失败：" + result.StandardOutput.Trim();
                 }
             }
             if (!String.IsNullOrWhiteSpace(result.JsonOutput)) {
@@ -1927,7 +1927,7 @@ namespace NearCast.Tools
             int count;
             IntPtr argv = CommandLineToArgvW("nearcast.exe " + commandLine, out count);
             if (argv == IntPtr.Zero) {
-                throw new InvalidOperationException("无法解析 NearCast 启动参数。" );
+                throw new InvalidOperationException("无法解析 NearHub Cast 启动参数。" );
             }
             try {
                 List<string> values = new List<string>();

@@ -409,12 +409,12 @@ function Get-VersionSortKey {
     param([string]$VersionValue)
 
     $normalized = Normalize-Version $VersionValue
-    if ($normalized -match '^(\d+)\.(\d+)\.(\d+)') {
+    if ($normalized -match '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?') {
         # Fixed-width numeric components make Sort-Object compare 0.1.101
         # after 0.1.99 instead of comparing the textual representation.
-        return "{0:D10}.{1:D10}.{2:D10}" -f [int64]$matches[1], [int64]$matches[2], [int64]$matches[3]
+        return "{0:D10}.{1:D10}.{2:D10}.{3:D10}" -f [int64]$matches[1], [int64]$matches[2], [int64]$matches[3], $(if ($matches[4]) { [int64]$matches[4] } else { 0 })
     }
-    return "0000000000.0000000000.0000000000"
+    return "0000000000.0000000000.0000000000.0000000000"
 }
 
 function ConvertTo-NearCastRelease {

@@ -7,7 +7,7 @@ export function workspaceMarkup(options: {
   const { endpoint, eventMasks, icon, filters } = options;
   return `<main class="app-shell"><section class="debug-window">
     <header class="app-header">
-      <div class="window-brand">${icon('appWindow')}<span>NearCast <small>ControlPlane</small></span></div>
+      <div class="window-brand">${icon('appWindow')}<span>NearHub Cast <small>ControlPlane</small></span></div>
       <nav class="workspace-tabs" role="tablist" aria-label="Workspaces">
         <button id="receiverTab" data-workspace="receiver" role="tab" aria-controls="receiverWorkspace" aria-selected="true" tabindex="0">Receiver</button>
         <button id="protocolTab" data-workspace="protocol" role="tab" aria-controls="protocolWorkspace" aria-selected="false" tabindex="-1">Protocol Lab <span id="trafficCount" class="tab-count">0</span></button>

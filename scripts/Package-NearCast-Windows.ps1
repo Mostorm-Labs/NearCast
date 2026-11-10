@@ -3,6 +3,7 @@ param(
     [string]$BuildRoot = "build",
     [string]$Configuration = "Release",
     [string]$OutputRoot = "dist",
+    [string]$ReleaseVersion = "",
     [string]$PackageName = "",
     [string]$SymbolsPackageName = "",
     [string]$AirPlayPrebuiltRoot = "third_party\prebuilt\airplay",
@@ -649,7 +650,7 @@ if (-not $exe) {
 Copy-Item -LiteralPath $exe.FullName -Destination $packageDir -Force
 $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName).Hash
 $gitSha = Get-GitValue -RepoRoot $repoRoot -Arguments @("rev-parse", "--short", "HEAD")
-$version = Get-GitValue -RepoRoot $repoRoot -Arguments @("describe", "--tags", "--always", "--dirty") -Fallback $gitSha
+$version = if ($ReleaseVersion) { $ReleaseVersion } else { Get-GitValue -RepoRoot $repoRoot -Arguments @("describe", "--tags", "--always", "--dirty") -Fallback $gitSha }
 $packagedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
 $pdb = $null

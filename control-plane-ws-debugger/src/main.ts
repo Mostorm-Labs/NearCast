@@ -228,7 +228,7 @@ export const requestTemplates: RequestTemplate[] = [
     method: "cast.stopSession",
     title: "Stop session",
     group: "Session",
-    description: "Ask NearCast to stop the active cast session.",
+    description: "Ask NearHub Cast to stop the active cast session.",
     icon: "stop",
     params: { reason: "debugger" },
     caution: "May interrupt an active cast session."

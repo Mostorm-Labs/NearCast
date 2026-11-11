@@ -3,7 +3,7 @@ param(
     [string]$PackageRoot,
     [string]$OutputRoot = "dist",
     [string]$Version = "",
-    [string]$ProductName = "NearCast",
+    [string]$ProductName = "NearHub Cast",
     [string]$Manufacturer = "MostormLabs",
     [string]$UpgradeCode = "C3BE0F2B-5C45-41D3-B8F0-6A5F9E2D8F6A",
     [string]$IconPath = ""
@@ -96,10 +96,10 @@ function Write-DirectoryXml {
         $xml.Add(("{0}<Component Id=""{1}"" Guid=""*"">" -f $pad, $componentId))
         if ([string]::Equals($relative, 'nearcast.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
             $xml.Add(("{0}  <File Id=""{1}"" Source=""{2}"" KeyPath=""yes"">" -f $pad, $fileId, (Escape-Xml $file.FullName)))
-            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastAirPlayFirewallDomain"" Name=""NearCast AirPlay Receiver (Domain)"" Description=""Allow inbound AirPlay TCP connections to NearCast on domain networks."" Protocol=""tcp"" Profile=""domain"" Scope=""any"" />" -f $pad))
-            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastAirPlayFirewallPrivate"" Name=""NearCast AirPlay Receiver (Private)"" Description=""Allow inbound AirPlay TCP connections to NearCast on private networks."" Protocol=""tcp"" Profile=""private"" Scope=""any"" />" -f $pad))
-            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastWebRtcFirewallDomain"" Name=""NearCast WebRTC Media (Domain)"" Description=""Allow NearCast WebRTC ICE media on domain networks."" Protocol=""udp"" Profile=""domain"" Scope=""any"" />" -f $pad))
-            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastWebRtcFirewallPrivate"" Name=""NearCast WebRTC Media (Private)"" Description=""Allow NearCast WebRTC ICE media on private networks."" Protocol=""udp"" Profile=""private"" Scope=""any"" />" -f $pad))
+            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastAirPlayFirewallDomain"" Name=""NearHub Cast AirPlay Receiver (Domain)"" Description=""Allow inbound AirPlay TCP connections to NearHub Cast on domain networks."" Protocol=""tcp"" Profile=""domain"" Scope=""any"" />" -f $pad))
+            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastAirPlayFirewallPrivate"" Name=""NearHub Cast AirPlay Receiver (Private)"" Description=""Allow inbound AirPlay TCP connections to NearHub Cast on private networks."" Protocol=""tcp"" Profile=""private"" Scope=""any"" />" -f $pad))
+            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastWebRtcFirewallDomain"" Name=""NearHub Cast WebRTC Media (Domain)"" Description=""Allow NearHub Cast WebRTC ICE media on domain networks."" Protocol=""udp"" Profile=""domain"" Scope=""any"" />" -f $pad))
+            $xml.Add(("{0}    <firewall:FirewallException Id=""NearCastWebRtcFirewallPrivate"" Name=""NearHub Cast WebRTC Media (Private)"" Description=""Allow NearHub Cast WebRTC ICE media on private networks."" Protocol=""udp"" Profile=""private"" Scope=""any"" />" -f $pad))
             $xml.Add(("{0}  </File>" -f $pad))
         } else {
             $xml.Add(("{0}  <File Id=""{1}"" Source=""{2}"" KeyPath=""yes"" />" -f $pad, $fileId, (Escape-Xml $file.FullName)))
@@ -123,7 +123,7 @@ function Write-DirectoryXml {
 }
 
 if ([string]::IsNullOrWhiteSpace($PackageRoot)) {
-    throw "Pass -PackageRoot pointing to an extracted NearCast package directory."
+    throw "Pass -PackageRoot pointing to an extracted NearHub Cast package directory."
 }
 
 $PackageRootFull = Resolve-FullPath $PackageRoot
@@ -136,14 +136,14 @@ if ([string]::IsNullOrWhiteSpace($IconPath)) {
 }
 $IconPathFull = Resolve-FullPath $IconPath
 if (-not (Test-Path -LiteralPath $IconPathFull -PathType Leaf)) {
-    throw "NearCast MSI icon was not found: $IconPathFull"
+    throw "NearHub Cast MSI icon was not found: $IconPathFull"
 }
 
 $OutputRoot = Resolve-FullPath $OutputRoot
 New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
 
 $msiVersion = ConvertTo-MsiVersion -Value $Version
-$safeVersion = $msiVersion -replace '[^0-9\.]', '_'
+$safeVersion = $(if ($Version -match '^[vV]?(\d+\.\d+\.\d+\.\d+)$') { $Matches[1] } else { $msiVersion }) -replace '[^0-9\.]', '_'
 $wxsPath = Join-Path $OutputRoot "NearCast.generated.wxs"
 $msiPath = Join-Path $OutputRoot ("NearCast-{0}-windows-x64.msi" -f $safeVersion)
 
@@ -158,8 +158,8 @@ $wxs = New-Object System.Collections.Generic.List[string]
 $wxs.Add('<?xml version="1.0" encoding="UTF-8"?>')
 $wxs.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util" xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall">')
 $wxs.Add(('  <Package Name="{0}" Manufacturer="{1}" Version="{2}" UpgradeCode="{3}" Scope="perMachine">' -f (Escape-Xml $ProductName), (Escape-Xml $Manufacturer), $msiVersion, $UpgradeCode))
-$wxs.Add('    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallExecute" />')
-$wxs.Add('    <util:CloseApplication Id="CloseNearCastBeforeInstall" Target="nearcast.exe" Description="NearCast" CloseMessage="yes" ElevatedCloseMessage="yes" TerminateProcess="1" Timeout="10" RebootPrompt="no" />')
+$wxs.Add('    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version is already installed." Schedule="afterInstallExecute" />')
+$wxs.Add('    <util:CloseApplication Id="CloseNearCastBeforeInstall" Target="nearcast.exe" Description="NearHub Cast" CloseMessage="yes" ElevatedCloseMessage="yes" TerminateProcess="1" Timeout="10" RebootPrompt="no" />')
 $wxs.Add('    <InstallExecuteSequence>')
 $wxs.Add('      <Custom Action="Wix4CloseApplications_X64" After="InstallInitialize" Condition="VersionNT &gt; 400" />')
 $wxs.Add('    </InstallExecuteSequence>')
@@ -180,15 +180,15 @@ $wxs.Add('        </Component>')
 $wxs.Add('      </Directory>')
 $wxs.Add('    </StandardDirectory>')
 $wxs.Add('    <StandardDirectory Id="ProgramMenuFolder">')
-$wxs.Add('      <Directory Id="ApplicationProgramsFolder" Name="NearCast">')
+$wxs.Add('      <Directory Id="ApplicationProgramsFolder" Name="NearHub Cast">')
 $wxs.Add('        <Component Id="cmp_StartMenuShortcut" Guid="*">')
-$wxs.Add('          <Shortcut Id="NearCastShortcut" Name="NearCast" Target="[INSTALLFOLDER]nearcast.exe" WorkingDirectory="INSTALLFOLDER" Icon="NearCastProductIcon" IconIndex="0" />')
+$wxs.Add('          <Shortcut Id="NearCastShortcut" Name="NearHub Cast" Target="[INSTALLFOLDER]nearcast.exe" WorkingDirectory="INSTALLFOLDER" Icon="NearCastProductIcon" IconIndex="0" />')
 $wxs.Add('          <RemoveFolder Id="ApplicationProgramsFolder" On="uninstall" />')
 $wxs.Add('          <RegistryValue Root="HKLM" Key="Software\NearCast" Name="Installed" Type="integer" Value="1" KeyPath="yes" />')
 $wxs.Add('        </Component>')
 $wxs.Add('      </Directory>')
 $wxs.Add('    </StandardDirectory>')
-$wxs.Add('    <Feature Id="Main" Title="NearCast" Level="1">')
+$wxs.Add('    <Feature Id="Main" Title="NearHub Cast" Level="1">')
 foreach ($line in $featureRefs) {
     $wxs.Add($line)
 }

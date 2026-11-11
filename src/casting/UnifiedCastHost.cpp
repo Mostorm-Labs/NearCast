@@ -635,7 +635,7 @@ struct UnifiedCastHost::Impl {
             if(options.installationEndpoint.empty())return axent::control::ControlResult{Status::unavailable(),Json::object()};
             return axent::control::ControlResult{Status::success(),
             {{"identity",{{"deviceId",options.installationEndpoint}}},
-             {"product",{{"productType","windowsDevice"},{"model","NearCast"}}},
+             {"product",{{"productType","windowsDevice"},{"model","NearHub Cast"}}},
              {"capability",{{"domains",Json::array({"cast","device"})},{"features",Json::array({"device.info","cast.presentation","cast.audioPolicy","cast.controlOperations","cast.presentationSettings","cast.meetingPresentation"})},
                  {"profiles",Json::array({"unified"})}}}}};};
         bindings.getWindowState=[this](const Json&){auto snapshot=control->Call("cast.getStatus",Json::object());

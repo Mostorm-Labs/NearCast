@@ -379,7 +379,7 @@ void PrintTextAndExit(const std::wstring& text)
 void PrintVersionAndExit()
 {
     std::wstring text;
-    text += L"nearcast ";
+    text += L"NearHub Cast ";
     text += NEARCAST_VERSION;
     text += L"\r\n";
     text += L"git: ";
@@ -395,7 +395,7 @@ void PrintVersionAndExit()
 void PrintHelpAndExit()
 {
     std::wstring text;
-    text += L"nearcast ";
+    text += L"NearHub Cast ";
     text += NEARCAST_VERSION;
     text += LR"(
 
@@ -815,7 +815,7 @@ int RunIdentityMaintenanceCommand(const IdentityMaintenanceCommand& command)
     }
     if (!IsElevatedAdministrator()) {
         PrintTextAndExit(
-            L"Machine-wide NearCast identity maintenance requires an elevated Administrator session.\r\n");
+            L"Machine-wide NearHub Cast identity maintenance requires an elevated Administrator session.\r\n");
         return static_cast<int>(HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED));
     }
 
@@ -837,7 +837,7 @@ int RunIdentityMaintenanceCommand(const IdentityMaintenanceCommand& command)
         return static_cast<int>(E_INVALIDARG);
     }
 
-    std::wstring message = L"NearCast installation identity maintenance result: ";
+    std::wstring message = L"NearHub Cast installation identity maintenance result: ";
     message += nearcast::identity::InstallationIdentityStateName(result.state);
     message += L".\r\n";
     PrintTextAndExit(message);
@@ -1384,17 +1384,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     const auto identityLoad = identityStore.Load();
     options.installationIdentityState = identityLoad.state;
     if (!nearcast::identity::AllowsNormalStartup(identityLoad.state)) {
-        Log::Write(L"NearCast installation identity state=%s; refusing startup before window/media initialization.",
+        Log::Write(L"NearHub Cast installation identity state=%s; refusing startup before window/media initialization.",
             nearcast::identity::InstallationIdentityStateName(identityLoad.state));
         Log::Shutdown();
         return static_cast<int>(HRESULT_FROM_WIN32(ERROR_NOT_READY));
     }
     if (identityLoad.ready()) {
         options.installationIdentity = *identityLoad.identity;
-        Log::Write(L"NearCast installation identity state=ready sourceEndpointId=%hs",
+        Log::Write(L"NearHub Cast installation identity state=ready sourceEndpointId=%hs",
             options.installationIdentity.sourceEndpointId.c_str());
     } else {
-        Log::Write(L"NearCast installation identity state=unprovisioned; continuing with legacy endpoint behavior.");
+        Log::Write(L"NearHub Cast installation identity state=unprovisioned; continuing with legacy endpoint behavior.");
     }
 
     Log::Checkpoint(L"EnableDpiAwareness");
@@ -1429,7 +1429,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     if (!singleInstanceMutex) {
         LogHResult(L"CreateMutexW(single instance)", HResultFromLastError());
     } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        Log::Write(L"Another NearCast instance is already running; exiting this duplicate launch.");
+        Log::Write(L"Another NearHub Cast instance is already running; exiting this duplicate launch.");
         CloseHandle(singleInstanceMutex);
         Log::Checkpoint(L"MFShutdown");
         LOG_IF_FAILED(MFShutdown(), L"MFShutdown");
@@ -1446,7 +1446,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         backendName = L"self-test";
     }
 
-    Log::Write(L"Starting nearcast. source='%s', UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, control=ws://%s:%u/, preview-sink='%d', overlay=%s",
+    Log::Write(L"Starting NearHub Cast. source='%s', UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, control=ws://%s:%u/, preview-sink='%d', overlay=%s",
         SourceModeName(options.sourceMode),
         options.uvcMatch.c_str(),
         options.uacMatch.c_str(),

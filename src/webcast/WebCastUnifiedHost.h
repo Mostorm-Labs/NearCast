@@ -18,7 +18,7 @@ public:
     virtual void Stop()=0;
 };
 struct WebCastHostOptions {
-    std::string endpoint="wss://cast.nearhub.us/",name="NearCast",stunServer="stun://stun.l.nearhub.us:3478";
+    std::string endpoint="wss://cast.nearhub.us/",name="NearHub Cast",stunServer="stun://stun.l.nearhub.us:3478";
     unsigned capacity=2;
     bool localFallback=true;
     bool localDiscovery=true;

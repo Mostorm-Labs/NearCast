@@ -471,7 +471,7 @@ void FocusAdmissionNotice::Update(const ControlsFrame& frame,std::uint64_t now){
         floor=std::max(floor,*region.admissionSequence);
         if(!baseline&&wasFocus_&&focus&&*region.admissionSequence>admissionFloor_&&
            region.target.session!=*frame.primary&&!region.geometry.visible){
-            const std::string protocol=region.protocol=="hid"?"NearCast":region.protocol=="airplay"?"AirPlay":region.protocol=="webcast"?"WebCast":"";
+            const std::string protocol=region.protocol=="hid"?"NearHub Cast":region.protocol=="airplay"?"AirPlay":region.protocol=="webcast"?"WebCast":"";
             if(!protocol.empty()){
                 if(std::find(protocols_.begin(),protocols_.end(),protocol)==protocols_.end())protocols_.push_back(protocol);
                 until_=now+5000;

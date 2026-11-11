@@ -103,9 +103,9 @@ int main() {
         notice.Update(noticeFrame,5100);check(!notice.Text(5199).empty()&&notice.Text(5200).empty(),"polls cannot extend the five-second notice");
         noticeFrame.regions[1].admissionSequence=12;noticeFrame.regions[1].protocol="hid";notice.Update(noticeFrame,5300);
         noticeFrame.regions.push_back({{{"C",1},2,14,7},{2,0,0,1280,720,false},false,false,false,"airplay",13});notice.Update(noticeFrame,5400);
-        check(notice.Text(5400)=="NearCast / AirPlay joined. Double-click to show all.","rapid admissions coalesce by protocol without unbounded names or identities");
+        check(notice.Text(5400)=="NearHub Cast / AirPlay joined. Double-click to show all.","rapid admissions coalesce by protocol without unbounded names or identities");
         noticeFrame.regions[1].geometry.visible=true;noticeFrame.regions[1].admissionSequence=14;notice.Update(noticeFrame,5500);
-        check(notice.Text(5500)=="NearCast / AirPlay joined. Double-click to show all.","visible automatic primary does not produce a hidden-source notice");
+        check(notice.Text(5500)=="NearHub Cast / AirPlay joined. Double-click to show all.","visible automatic primary does not produce a hidden-source notice");
         noticeFrame.meetingView=MeetingView::Sidebar;notice.Update(noticeFrame,5600);check(notice.Text(5600).empty(),"leaving Focus dismisses notice immediately");
         noticeFrame.meetingView=MeetingView::Focus;notice.Update(noticeFrame,5700);check(notice.Text(5700).empty(),"entering Focus does not announce existing previews");
         for(auto& r:noticeFrame.regions)++r.target.lifecycleGeneration;

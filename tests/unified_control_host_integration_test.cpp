@@ -445,7 +445,7 @@ void Run() {
     auto wait=[&](auto predicate,const char* why){const auto until=std::chrono::steady_clock::now()+12s;while(std::chrono::steady_clock::now()<until){pump();if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);};
     wait([&]{return sender.Open()&&!host.WebCast()->WaitingForSharePeers().empty();},"shared host real data-first WebRTC opens");
     const HWND uiParent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
-    const HWND overlay=FindWindowExW(uiParent,nullptr,L"NearCastUnifiedPresentationHost",L"NearCast presentation controls");
+    const HWND overlay=FindWindowExW(uiParent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
     RECT uiClient{};GetClientRect(uiParent,&uiClient);
     const auto guide=ui::WebCastWaitingRect(false,2,uiClient.right,uiClient.bottom,GetDpiForWindow(uiParent));
     const POINT guidePoint{static_cast<LONG>(guide.x+24),static_cast<LONG>(guide.y+guide.height/2)};

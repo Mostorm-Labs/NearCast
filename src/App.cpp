@@ -141,7 +141,7 @@ std::wstring NearCastLocalAppDataDirectory()
     CreateDirectoryW(directory.c_str(), nullptr);
     directory = JoinPath(directory, L"gstreamer-registry");
     if (!CreateDirectoryW(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
-        LogHResult(L"CreateDirectoryW(NearCast GStreamer registry)", HResultFromLastError());
+        LogHResult(L"CreateDirectoryW(NearHub Cast GStreamer registry)", HResultFromLastError());
         return {};
     }
     return directory;
@@ -177,7 +177,7 @@ bool SetEnvironmentVariableLogged(const wchar_t* name, const std::wstring& value
         LogHResult((std::wstring(L"SetEnvironmentVariableW(") + name + L")").c_str(), HResultFromLastError());
         return false;
     }
-    Log::Write(L"NearCast product runtime environment: %s=%s", name, value.c_str());
+    Log::Write(L"NearHub Cast product runtime environment: %s=%s", name, value.c_str());
     return true;
 }
 
@@ -311,8 +311,8 @@ bool EnsureVcRuntimeForGStreamer(const AppOptions& options)
         result.installerExitCode);
     MessageBoxW(
         nullptr,
-        L"NearCast needs Microsoft Visual C++ 2015-2022 Redistributable (x64) 14.44.35211 or newer for GStreamer. The bundled runtime could not be installed. Please allow the administrator prompt and try again.",
-        L"NearCast prerequisite required",
+        L"NearHub Cast needs Microsoft Visual C++ 2015-2022 Redistributable (x64) 14.44.35211 or newer for GStreamer. The bundled runtime could not be installed. Please allow the administrator prompt and try again.",
+        L"NearHub Cast prerequisite required",
         MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return false;
 }
@@ -402,13 +402,13 @@ bool EnsureGStreamerD3d11CacheHealthy(const AppOptions& options)
     }
 
     Log::Write(
-        L"GStreamer D3D11 startup preflight failed exitCode=%u; refreshing NearCast registry=%s",
+        L"GStreamer D3D11 startup preflight failed exitCode=%u; refreshing NearHub Cast registry=%s",
         exitCode,
         registry.c_str());
     if (!DeleteFileW(registry.c_str())) {
         const DWORD deleteError = GetLastError();
         if (deleteError != ERROR_FILE_NOT_FOUND) {
-            LogHResult(L"DeleteFileW(NearCast GStreamer registry)", HRESULT_FROM_WIN32(deleteError));
+            LogHResult(L"DeleteFileW(NearHub Cast GStreamer registry)", HRESULT_FROM_WIN32(deleteError));
             return false;
         }
     }
@@ -462,7 +462,7 @@ void ConfigureProductRuntimeEnvironment()
         if (cookie == nullptr) {
             LogHResult(L"AddDllDirectory(product runtime path)", HResultFromLastError());
         }
-        Log::Write(L"NearCast product runtime DLL search path enabled: %s", path.c_str());
+        Log::Write(L"NearHub Cast product runtime DLL search path enabled: %s", path.c_str());
     }
 
     PrependProductRuntimePath(runtimePaths);
@@ -516,8 +516,8 @@ HRESULT InitializeProductPrerequisites(const AppOptions& options)
         if (!EnsureGStreamerD3d11CacheHealthy(options)) {
             MessageBoxW(
                 nullptr,
-                L"NearCast could not initialize the GStreamer D3D11 plugin after refreshing its cache. Run NearCast GStreamer Diagnostics and check the display driver.",
-                L"NearCast GStreamer unavailable",
+                L"NearHub Cast could not initialize the GStreamer D3D11 plugin after refreshing its cache. Run NearHub Cast GStreamer Diagnostics and check the display driver.",
+                L"NearHub Cast GStreamer unavailable",
                 MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         }
@@ -1711,11 +1711,11 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         !options.installationIdentity.sourceEndpointId.empty();
     if (!nearcast::identity::AllowsNormalStartup(options.installationIdentityState) ||
         (identityReady && !identityFieldsValid)) {
-        Log::Write(L"NearCast installation identity is not ready; refusing normal startup.");
+        Log::Write(L"NearHub Cast installation identity is not ready; refusing normal startup.");
         return HRESULT_FROM_WIN32(ERROR_NOT_READY);
     }
     if (!identityReady) {
-        Log::Write(L"NearCast installation identity is unprovisioned; using legacy endpoint behavior.");
+        Log::Write(L"NearHub Cast installation identity is unprovisioned; using legacy endpoint behavior.");
     }
 #if defined(NEARCAST_WITH_UNIFIED_HOST)
     try {

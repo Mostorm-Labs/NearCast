@@ -6,9 +6,9 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("NearCast GStreamer Diagnostics")]
-[assembly: AssemblyProduct("NearCast GStreamer Diagnostics")]
-[assembly: AssemblyCompany("NearCast")]
+[assembly: AssemblyTitle("NearHub Cast GStreamer Diagnostics")]
+[assembly: AssemblyProduct("NearHub Cast GStreamer Diagnostics")]
+[assembly: AssemblyCompany("Mostorm Labs")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
 
@@ -82,7 +82,7 @@ namespace NearCast.Tools
             {
                 MessageBox.Show(
                     exception.Message,
-                    "NearCast GStreamer Diagnostics",
+                    "NearHub Cast GStreamer Diagnostics",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
                 return 1;

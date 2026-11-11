@@ -1,8 +1,8 @@
-# NearCast
+# NearHub Cast
 
 开发或修改代码前先阅读 [NearCast / Axent / cpp-runtime 分层边界](docs/architecture/LAYER_BOUNDARIES.md)。
 
-NearCast 是一个 Windows 原生投屏接收端工程。当前主线目标是把 HID/AXTP、AirPlay 和旧 UVC/UAC 诊断路径逐步收敛到同一个进程、同一套诊断、同一套控制面和同一套发布包。
+NearHub Cast 是一个 Windows 原生投屏接收端工程。当前主线目标是把 HID/AXTP、AirPlay 和旧 UVC/UAC 诊断路径逐步收敛到同一个进程、同一套诊断、同一套控制面和同一套发布包。
 
 项目仍处在快速演进阶段。现在最重要的产品路径是 HID/AXTP；AirPlay 已通过 UxPlay/GStreamer opt-in 集成进入同一个可执行文件；UVC/UAC 保留为 legacy 诊断路径。
 
@@ -14,7 +14,7 @@ NearCast 是一个 Windows 原生投屏接收端工程。当前主线目标是�
 | AirPlay/UxPlay | opt-in / release 集成路径 | embedded UxPlay + GStreamer native window renderer | 构建和运行时依赖齐全时是 |
 | UVC/UAC | legacy 诊断路径 | Media Foundation Source Reader / Capture Engine + WASAPI | 否，需 `--source uvc` |
 
-不传 `--source` 时，NearCast 会启动当前构建中可用的生产 receiver：HID 加上已编译并可用的 AirPlay。UVC 不会作为默认入口自动启动。
+不传 `--source` 时，NearHub Cast 会启动当前构建中可用的生产 receiver：HID 加上已编译并可用的 AirPlay。UVC 不会作为默认入口自动启动。
 
 NearCast 把 HID/AXTP 的连接管理交给 `third_party/axent`。Axent 负责提供
 `axtp-cpp-runtime` 以及 HID/WebSocket concrete transport target，NearCast 只消费
@@ -37,7 +37,7 @@ NearCast MSI 或 release 包；源码、重建方法和校验信息见
 `developer@auditoryworks.tech` 作为邮箱；Tools Manager 的本机控制区也提供相同的
 上传入口。
 
-现场最推荐使用发布页里的独立 `NearCast-vX.Y.Z-script-tools.zip`。把它解压到普通工具目录后，可直接在该目录运行：
+现场最推荐使用发布页里的独立 `NearCast-vX.Y.Z.Build-script-tools.zip`。把它解压到普通工具目录后，可直接在该目录运行：
 
 ```bat
 .\Run-NearCast.bat -r
@@ -270,6 +270,8 @@ Tools Manager 的“启动配置”可选择协议、容量、布局/音频覆�
 
 ## 发布包
 
+版本格式及构建号规则见 [版本和发布规则](docs/VERSIONING.md)。
+
 Windows 发布包由 [scripts/Package-NearCast-Windows.ps1](scripts/Package-NearCast-Windows.ps1) 生成。默认主包保持轻量，包含：
 
 - `nearcast.exe`
@@ -280,7 +282,7 @@ Windows 发布包由 [scripts/Package-NearCast-Windows.ps1](scripts/Package-Near
 
 PDB 会进入单独的 symbols 包。`README.md`、`docs\`、`config\` 和三方 notices 默认不进入主包，除非打包脚本显式传入对应 include 开关。`-IncludeDocs` 只复制白名单文档，包括 [docs/ROADMAP.MD](docs/ROADMAP.MD)。
 
-安装、启动、停止和 ControlPlane WebSocket 调试工具通过独立的 `NearCast-vX.Y.Z-script-tools.zip` 分发。该工具包采用平铺结构，根目录直接包含 `Install-NearCast.bat`、`Run-NearCast.bat`、`Stop-NearCast.bat` 和 `NearCast ControlPlane WS Debugger.exe`，应解压到安装目录之外的普通工作目录。
+安装、启动、停止和 ControlPlane WebSocket 调试工具通过独立的 `NearCast-vX.Y.Z.Build-script-tools.zip` 分发。该工具包采用平铺结构，根目录直接包含 `Install-NearCast.bat`、`Run-NearCast.bat`、`Stop-NearCast.bat` 和 `NearCast ControlPlane WS Debugger.exe`，应解压到安装目录之外的普通工作目录。
 
 GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID + AirPlay 包。当前归档可从 [NearCast AirPlay dependencies Release 页面](https://github.com/Mostorm-Labs/NearCast/releases#release-airplay-deps-windows-x64-20260916-nc-msp-02)查看；相关变量：
 

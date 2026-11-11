@@ -58,13 +58,21 @@ if(NOT NEARCAST_GIT_SHA)
     set(NEARCAST_GIT_SHA "unknown")
 endif()
 
-execute_process(
-    COMMAND git describe --tags --match "v[0-9]*" --always --dirty
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    OUTPUT_VARIABLE NEARCAST_VERSION
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
-)
+set(NEARCAST_BUILD_VERSION "" CACHE STRING "Exact release version X.Y.Z.Build")
+if(NEARCAST_BUILD_VERSION)
+    if(NOT NEARCAST_BUILD_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$")
+        message(FATAL_ERROR "NEARCAST_BUILD_VERSION must be X.Y.Z.Build")
+    endif()
+    set(NEARCAST_VERSION "${NEARCAST_BUILD_VERSION}")
+else()
+    execute_process(
+        COMMAND git describe --tags --match "v[0-9]*" --always --dirty
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        OUTPUT_VARIABLE NEARCAST_VERSION
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+endif()
 
 if(NOT NEARCAST_VERSION)
     set(NEARCAST_VERSION "unknown")
@@ -117,6 +125,9 @@ if(NEARCAST_VERSION MATCHES "^[vV]?([0-9]+)\\.([0-9]+)\\.([0-9]+)")
     set(NEARCAST_VERSION_MAJOR "${CMAKE_MATCH_1}")
     set(NEARCAST_VERSION_MINOR "${CMAKE_MATCH_2}")
     set(NEARCAST_VERSION_PATCH "${CMAKE_MATCH_3}")
+    if(NEARCAST_VERSION MATCHES "^[vV]?[0-9]+\\.[0-9]+\\.[0-9]+\\.([0-9]+)$")
+        set(NEARCAST_VERSION_BUILD "${CMAKE_MATCH_1}")
+    endif()
 elseif(NEARCAST_VERSION MATCHES "([0-9]+)")
     set(NEARCAST_VERSION_MAJOR "${CMAKE_MATCH_1}")
 endif()

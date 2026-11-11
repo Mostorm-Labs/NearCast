@@ -157,6 +157,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           .\scripts\Test-NearCastInstallPrerequisites.ps1
           .\scripts\Test-NearCastScriptTools.ps1
+          .\scripts\Test-NearCastVersioning.ps1
           .\scripts\Test-NearCastLaunchProfiles.ps1
 
 

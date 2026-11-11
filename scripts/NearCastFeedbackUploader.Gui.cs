@@ -7,8 +7,8 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("NearCast Feedback Uploader")]
-[assembly: AssemblyProduct("NearCast Feedback Uploader")]
+[assembly: AssemblyTitle("NearHub Cast Feedback Uploader")]
+[assembly: AssemblyProduct("NearHub Cast Feedback Uploader")]
 [assembly: AssemblyCompany("Mostorm Labs")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
@@ -47,7 +47,7 @@ namespace NearCast.Tools
 
         public FeedbackForm()
         {
-            Text = "NearCast 日志反馈上传";
+            Text = "NearHub Cast 日志反馈上传";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(720, 500);
             Size = new Size(820, 590);
@@ -55,7 +55,7 @@ namespace NearCast.Tools
             BuildLayout();
             installDir.Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NearCast");
             email.Text = "developer@auditoryworks.tech";
-            message.Text = "NearCast diagnostic log upload.";
+            message.Text = "NearHub Cast diagnostic log upload.";
             worker.DoWork += WorkerDoWork;
             worker.RunWorkerCompleted += WorkerCompleted;
             browseButton.Click += BrowseButtonClick;
@@ -80,7 +80,7 @@ namespace NearCast.Tools
 
             Label intro = new Label();
             intro.AutoSize = true;
-            intro.Text = "收集 NearCast 安装目录中的 nearcast-*.log，压缩后上传到 Mosapi feedback。默认不上传安装目录外的文件。";
+            intro.Text = "收集 NearHub Cast 安装目录中的 nearcast-*.log，压缩后上传到 Mosapi feedback。默认不上传安装目录外的文件。";
             root.Controls.Add(intro, 0, 0);
 
             TableLayoutPanel fields = new TableLayoutPanel();
@@ -90,7 +90,7 @@ namespace NearCast.Tools
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            fields.Controls.Add(NewLabel("NearCast 安装目录："), 0, 0);
+            fields.Controls.Add(NewLabel("NearHub Cast 安装目录："), 0, 0);
             installDir.Dock = DockStyle.Fill;
             fields.Controls.Add(installDir, 1, 0);
             browseButton.Text = "浏览...";
@@ -162,7 +162,7 @@ namespace NearCast.Tools
         {
             using (FolderBrowserDialog dialog = new FolderBrowserDialog())
             {
-                dialog.Description = "选择 NearCast 安装目录";
+                dialog.Description = "选择 NearHub Cast 安装目录";
                 if (Directory.Exists(installDir.Text)) dialog.SelectedPath = installDir.Text;
                 if (dialog.ShowDialog(this) == DialogResult.OK) installDir.Text = dialog.SelectedPath;
             }
@@ -172,7 +172,7 @@ namespace NearCast.Tools
         {
             if (worker.IsBusy) return;
             if (!Directory.Exists(installDir.Text.Trim())) {
-                MessageBox.Show(this, "NearCast 安装目录不存在。", "无法上传", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "NearHub Cast 安装目录不存在。", "无法上传", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             if (String.IsNullOrWhiteSpace(email.Text) || !System.Text.RegularExpressions.Regex.IsMatch(email.Text.Trim(), "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
@@ -222,10 +222,10 @@ namespace NearCast.Tools
             output.Text = (result.Output ?? String.Empty) + (String.IsNullOrWhiteSpace(result.Error) ? String.Empty : Environment.NewLine + result.Error);
             if (result.ExitCode == 0) {
                 status.Text = "完成";
-                MessageBox.Show(this, "日志处理完成。详细结果已显示在窗口中。", "NearCast 日志", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "日志处理完成。详细结果已显示在窗口中。", "NearHub Cast 日志", MessageBoxButtons.OK, MessageBoxIcon.Information);
             } else {
                 status.Text = "失败";
-                MessageBox.Show(this, "日志上传失败，请查看结果窗口。", "NearCast 日志", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, "日志上传失败，请查看结果窗口。", "NearHub Cast 日志", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 

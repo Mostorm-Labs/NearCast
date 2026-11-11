@@ -23,7 +23,7 @@ namespace NearCast.Tools
         {
             string value = (version ?? String.Empty).Trim();
             if (value.StartsWith("v", StringComparison.OrdinalIgnoreCase)) value = value.Substring(1);
-            if (!Regex.IsMatch(value, @"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$"))
+            if (!Regex.IsMatch(value, @"^\d+\.\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?$"))
                 throw new InvalidOperationException("无法确定接收端版本；请使用带 VERSION.txt 的完整软件包。");
             return value;
         }
@@ -172,7 +172,7 @@ namespace NearCast.Tools
         {
             string warning; string[] adapted = AdaptHistorical(new [] { "--profile", "unified", "--capacity", "4", "--airplay-password", "--airplay-name", "会议 & Room", "--control-lan" }, out warning);
             if (Array.IndexOf(adapted, "--capacity") >= 0 || Array.IndexOf(adapted, "会议 & Room") < 0 || Array.IndexOf(adapted, "--airplay-password") < 0 || !warning.Contains("--capacity")) return false;
-            if (NormalizeVersion("v0.1.147") != "0.1.147") return false;
+            if (NormalizeVersion("v0.1.147") != "0.1.147" || NormalizeVersion("v1.0.11.234") != "1.0.11.234") return false;
             string temp = Path.Combine(Path.GetTempPath(), "nearcast-bundle-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp);
             try {

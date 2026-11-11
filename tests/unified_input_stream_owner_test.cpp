@@ -103,6 +103,13 @@ int main()
         require(!owner.Retire() && owner.State() == nearcast::sources::UnifiedInputState::Blocked,
                 "failed release retired ownership");
         releaseConfirmed = true;
+        require(owner.Pause("mode_change"),"release old owner before mode switch");
+        const auto previousStream=owner.Snapshot().streamId;
+        require(owner.Enable(nearcast::ui::TouchbackInputMode::TouchToMouse),"HID owner opens explicit conversion mode");
+        require(owner.Snapshot().inputTypes==std::vector<std::string>{"mouse"}&&owner.Snapshot().streamId!=previousStream,"HID conversion negotiates Mouse-only with new stream");
+        nearcast::ui::PresentationTouchSample click;click.target=binding.target;click.timeUs=2000;click.inputType=Type::Mouse;click.mouse.kind=MouseKind::Buttons;click.mouse.buttons=1;
+        require(owner.Send(click),"converted Mouse is sent on same-session route");
+        require(owner.Pause("mode_change")&&owner.Enable(nearcast::ui::TouchbackInputMode::Native)&&owner.Snapshot().inputTypes.size()==2,"native mode restores both accepted types after release");
         require(owner.Retire(), "owner did not retire cleanly");
         require(owner.State() == nearcast::sources::UnifiedInputState::Retired,
                 "retired state was not observable");

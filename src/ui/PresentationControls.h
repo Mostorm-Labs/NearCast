@@ -10,8 +10,28 @@
 #include <vector>
 #include <map>
 #include <deque>
+#include <set>
 
 namespace nearcast::ui {
+enum class TouchbackInputMode { Native, TouchToMouse };
+inline const char* TouchbackInputModeName(TouchbackInputMode mode){return mode==TouchbackInputMode::TouchToMouse?"touch-to-mouse":"native";}
+inline std::optional<TouchbackInputMode> ParseTouchbackInputMode(const std::string& mode){if(mode=="native")return TouchbackInputMode::Native;if(mode=="touch-to-mouse")return TouchbackInputMode::TouchToMouse;return {};}
+// Product gesture policy. These are not AXTP protocol capabilities.
+enum class TouchMouseRightClick { TwoFingerTap, LongPress, Both };
+struct TouchMouseSettings {
+    TouchMouseRightClick rightClick=TouchMouseRightClick::Both;
+    std::uint32_t rightHoldMs=900;
+    bool reverseScroll=false,feedback=true;
+    bool operator==(const TouchMouseSettings& other) const {return rightClick==other.rightClick&&rightHoldMs==other.rightHoldMs&&reverseScroll==other.reverseScroll&&feedback==other.feedback;}
+};
+inline const char* TouchMouseRightClickName(TouchMouseRightClick value){return value==TouchMouseRightClick::TwoFingerTap?"two-finger-tap":value==TouchMouseRightClick::LongPress?"long-press":"both";}
+std::string TouchMouseSettingsJson(const TouchMouseSettings&);
+std::optional<TouchMouseSettings> ParseTouchMouseSettings(const std::string&);
+enum class TouchMouseFeedbackStage { Holding, Armed, Dragging, Scrolling, TwoFinger, RightClick };
+struct TouchMouseFeedback {
+    TouchMouseFeedbackStage stage=TouchMouseFeedbackStage::Holding;
+    double x=0,y=0,progress=0,rotation=0;
+};
 struct ControlRect { double x=0,y=0,width=0,height=0; };
 struct ControlsRegion {
     nearcast::presentation::PresentationControlTarget target;
@@ -31,6 +51,8 @@ struct ControlsRegion {
     // Populated by the product owner only after the authenticated input
     // capability/source binding is valid. Legacy WebCast remains eligible.
     bool touchbackSupported=false;
+    TouchbackInputMode inputMode=TouchbackInputMode::Native;
+    TouchMouseSettings gestureSettings;
 };
 inline bool SupportsTouchback(const ControlsRegion& region) {
     return region.protocol=="webcast" || (region.protocol=="hid" && region.touchbackSupported);
@@ -87,6 +109,8 @@ struct PresentationTouchbackRequest {
     nearcast::presentation::PresentationControlTarget target;
     bool enabled=false;
     std::string requestId;
+    std::optional<TouchbackInputMode> inputMode;
+    std::optional<TouchMouseSettings> gestureSettings;
 };
 // Project a native performance-counter timestamp onto the capture clock.
 inline constexpr std::uint64_t PresentationTouchClockToleranceUs=1'000;
@@ -97,13 +121,13 @@ std::optional<std::uint64_t> PresentationTouchSampleTimeUs(std::uint64_t eventCo
 // is inferred here. Coordinates are physical client pixels, below local chrome.
 class PresentationTouchbackInput {
 public:
-    void Update(const ControlsFrame&,double width,double height,double headerHeight=PairingStripHeightDip);
+    void Update(const ControlsFrame&,double width,double height,double headerHeight=PairingStripHeightDip,double dpiScale=1.0);
     bool Available() const { return available_; }
     bool Enabled() const { return enabled_&&inputActive_&&available_; }
     bool Armed() const { return enabled_; }
     void SetInputActive(bool active,std::uint64_t resumedAtUs=0);
     bool SetEnabled(bool);
-    bool SetTargetEnabled(const nearcast::presentation::PresentationControlTarget&, bool,std::size_t maxContacts=32,std::uint64_t armedAtUs=0,axent::input::Limits limits={});
+    bool SetTargetEnabled(const nearcast::presentation::PresentationControlTarget&, bool,std::size_t maxContacts=32,std::uint64_t armedAtUs=0,axent::input::Limits limits={},TouchbackInputMode mode=TouchbackInputMode::Native,TouchMouseSettings settings={});
     bool TargetEnabled(const nearcast::presentation::PresentationControlTarget&) const;
     bool TargetArmed(const nearcast::presentation::PresentationControlTarget&) const;
     void CancelAll();
@@ -111,6 +135,9 @@ public:
     void Sample(std::uint64_t frameId,std::uint64_t timeUs,const std::vector<PresentationTouchPoint>&);
     void Mouse(std::uint64_t timeUs,axent::input::MouseKind,double x,double y,std::uint32_t physicalButtons,std::uint16_t modifiers=0,std::int32_t wheelX=0,std::int32_t wheelY=0);
     void ArmMouse(std::uint32_t physicalButtons);
+    void Advance(std::uint64_t timeUs);
+    bool SetGestureSettings(const nearcast::presentation::PresentationControlTarget&,const TouchMouseSettings&);
+    std::optional<TouchMouseFeedback> GestureFeedback(std::uint64_t timeUs) const;
     void CancelMouse();
     bool MouseOwned() const { return mouse_.has_value(); }
     std::uint32_t OwnedMouseButtons() const { return mouse_?mouse_->state.buttons:0; }
@@ -121,7 +148,7 @@ private:
     std::vector<PresentationTouchEvent> DrainChanges();
     struct Contact { PresentationTouchEvent event; ControlRect area; };
     ControlsFrame frame_;
-    double width_=0,height_=0,headerHeight_=PairingStripHeightDip;
+    double width_=0,height_=0,headerHeight_=PairingStripHeightDip,dpiScale_=1;
     bool available_=false,eligible_=false,enabled_=false,targetScoped_=false,inputActive_=true;
     std::map<std::uint32_t,Contact> contacts_;
     std::vector<nearcast::presentation::PresentationControlTarget> enabledTargets_;
@@ -130,11 +157,23 @@ private:
     std::map<std::uint32_t,std::uint16_t> nativeContacts_;
     std::uint64_t lastSampleTime_=0,lastTouchTime_=0,touchCaptureTime_=0;
     std::deque<std::uint64_t> recentSamples_;
-    struct TargetLimit{nearcast::presentation::PresentationControlTarget target;std::size_t contacts;std::uint64_t armedAt;axent::input::Limits input;};
+    struct TargetLimit{nearcast::presentation::PresentationControlTarget target;std::size_t contacts;std::uint64_t armedAt;axent::input::Limits input;TouchbackInputMode mode=TouchbackInputMode::Native;TouchMouseSettings settings;};
     std::vector<TargetLimit> targetLimits_;
     struct MouseOwner{nearcast::presentation::PresentationControlTarget target;ControlRect area;axent::input::Limits limits;axent::input::Mouse state;};
     std::optional<MouseOwner> mouse_;
     std::uint32_t ignoredMouseButtons_=0;
+    struct GestureFinger {double startX,startY,x,y;bool active=true;};
+    enum class GestureKind { Candidate, Armed, Scroll, Drag, TwoTap, RightClick, Rejected };
+    struct Gesture {
+        nearcast::presentation::PresentationControlTarget target;ControlRect area;axent::input::Limits limits;
+        std::map<std::uint32_t,GestureFinger> fingers;std::uint64_t started=0;TouchMouseSettings settings;
+        GestureKind kind=GestureKind::Candidate;bool dragDown=false;double anchorX=0,anchorY=0,lastX=0,lastY=0,remainderX=0,remainderY=0;
+    };
+    std::optional<Gesture> gesture_;
+    std::set<std::uint32_t> ignoredTouches_;
+    bool ConvertSample(std::uint64_t,const std::vector<PresentationTouchPoint>&,std::vector<PresentationTouchPoint>&);
+    void CancelGesture();
+    void GestureMouse(std::uint64_t,axent::input::MouseKind,double,double,std::uint32_t=0,std::int32_t=0,std::int32_t=0);
     void EmitMouse(std::uint64_t,axent::input::Mouse);
     void EmitSample(std::uint64_t,const std::vector<PresentationTouchEvent>&);
     ControlRect Area(const ControlsRegion&) const;

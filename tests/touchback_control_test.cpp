@@ -32,6 +32,29 @@ int main(){try{
     check(!c.Call("cast.setTouchbackMode",{{"target",a},{"mode","mouse"},{"commandId","mouse"}}).status.ok(),"unsupported mouse rejected honestly");
     check(!c.Call("cast.setTouchbackEnabled",{{"target",a},{"enabled","yes"},{"commandId","wrong"}}).status.ok(),"invalid enable rejected");
     check(c.Snapshot(Json::array({a,b})).size()==2,"snapshot contains independent routes");
+    std::string mode="native";unsigned modeWrites=0;
+    c.observeMode=[&](const Json& t)->std::optional<Json>{return Json{{"target",t},{"inputMode",mode},{"switching",false}};};
+    c.setInputMode=[&](const Json&,const std::string& value){mode=value;++modeWrites;return true;};
+    auto modeRequest=Json{{"target",a},{"inputMode","touch-to-mouse"},{"commandId","mode-1"}};
+    check(c.ModeCall("nearcast.setInputMode",modeRequest).status.ok()&&mode=="touch-to-mouse","explicit product mode can change without creating implicit wire fallback");
+    check(c.ModeCall("nearcast.setInputMode",modeRequest).status.ok()&&modeWrites==1,"mode command replay does not repeat release/open");
+    modeRequest["inputMode"]="native";check(!c.ModeCall("nearcast.setInputMode",modeRequest).status.ok(),"mode conflicting command rejected");
+    modeRequest["commandId"]="mode-2";modeRequest["inputMode"]="invalid";check(!c.ModeCall("nearcast.setInputMode",modeRequest).status.ok()&&modeWrites==1,"unknown mode cannot mutate");
+    modeRequest["inputMode"]="native";modeRequest["target"]["lifecycleGeneration"]="999";check(!c.ModeCall("nearcast.setInputMode",modeRequest).status.ok(),"mode honors target generation fence");
+    Json gestures={{"rightClick","both"},{"rightHoldMs",900},{"scrollDirection","follow-finger"},{"feedback",true}};unsigned settingsWrites=0;
+    c.setInputOptions=[&](const Json&,const Json& params){++settingsWrites;gestures=params.at("gestureSettings");if(params.contains("inputMode"))mode=params.at("inputMode").get<std::string>();return true;};
+    c.observeMode=[&](const Json& t)->std::optional<Json>{return Json{{"target",t},{"inputMode",mode},{"gestureSettings",gestures},{"switching",false}};};
+    auto settingsRequest=Json{{"target",a},{"gestureSettings",gestures},{"commandId","settings-1"}};
+    check(c.ModeCall("nearcast.setInputMode",settingsRequest).status.ok()&&settingsWrites==1,"settings-only route uses exact target and shared owner");
+    check(c.ModeCall("nearcast.setInputMode",settingsRequest).status.ok()&&settingsWrites==1,"settings replay never repeats cancellation");
+    auto invalidSettings=settingsRequest;invalidSettings["commandId"]="settings-invalid";invalidSettings["gestureSettings"]["rightHoldMs"]=500;
+    check(!c.ModeCall("nearcast.setInputMode",invalidSettings).status.ok()&&settingsWrites==1,"invalid threshold rejected before owner mutation");
+    invalidSettings["gestureSettings"]["rightHoldMs"]=Json::number_unsigned_t(-1);check(!c.ModeCall("nearcast.setInputMode",invalidSettings).status.ok(),"overflow threshold rejected");
+    invalidSettings=settingsRequest;invalidSettings["commandId"]="settings-extra";invalidSettings["gestureSettings"]["extra"]=true;check(!c.ModeCall("nearcast.setInputMode",invalidSettings).status.ok(),"unknown settings fields rejected");
+    invalidSettings=settingsRequest;invalidSettings["commandId"]="settings-stale";invalidSettings["target"]["lifecycleGeneration"]="4";check(!c.ModeCall("nearcast.setInputMode",invalidSettings).status.ok()&&settingsWrites==1,"stale settings cannot mutate new share");
+    settingsRequest["commandId"]="settings-2";settingsRequest["inputMode"]="native";
+    check(c.ModeCall("nearcast.setInputMode",settingsRequest).status.ok()&&mode=="native"&&settingsWrites==2,"mode and settings reach owner together");
+    check(c.ModeCall("nearcast.getInputMode",{{"target",a}}).body.at("gestureSettings")==gestures,"settings readback supports RX and control console");
     auto legacy=Json{{"target",a},{"receiverOptIn",true},{"controllerRequested",true},{"effectiveEnabled",true},
         {"requestedMode","touch"},{"negotiatedMode","touch"},{"epoch",1},{"canvasToken",2},{"geometryToken",3},
         {"resolutionPreference","inherit"},{"canvasRevision","1"},{"geometryRevision","1"},{"revision","0"}};

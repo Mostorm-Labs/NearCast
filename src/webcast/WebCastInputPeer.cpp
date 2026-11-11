@@ -57,8 +57,10 @@ bool WebCastInputPeer::Request(const std::string& method,const std::string& comm
     const auto id=++nextRequest_;if(!client_.Request(id,method,params.dump(),now_))return Fail();
     pending_[id]={command,method,stream};return Flush();
 }
-bool WebCastInputPeer::Open(const nearcast::presentation::PresentationControlTarget& target,const std::string& command){
-    const auto b=Binding();if(failed_||!b||!(b->target==target)||!router_.BeginOpen(peer_,command))return false;
+bool WebCastInputPeer::Open(const nearcast::presentation::PresentationControlTarget& target,const std::string& command,bool mouseOnly){
+    if(failed_||!ApplySource())return false;
+    const auto before=Binding();if(!before||!(before->target==target)||!router_.BeginOpen(peer_,command,mouseOnly))return false;
+    const auto b=Binding();
     Json params={{"controlVersion",1},{"runtimeInstanceId",runtime_},{"target",Target()},{"sourceBindingId",b->sourceBindingId},
         {"streamKind","touchback"},{"format","input-sample-v1"},{"inputTypes",b->inputTypes},{"maxDataBytes",b->maxDataBytes},{"commandId",command}};
     if(b->limits.allow_touch)params["touch"]={{"maxContacts",b->maxContacts}};

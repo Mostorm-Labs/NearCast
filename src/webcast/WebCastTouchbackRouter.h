@@ -30,7 +30,7 @@ public:
     void SetReady(const PeerKey&,bool);
     void Fence(const PeerKey&);
     TouchbackStreamState State(const PeerKey&)const;
-    bool BeginOpen(const PeerKey&,const std::string& commandId);
+    bool BeginOpen(const PeerKey&,const std::string& commandId,bool mouseOnly=false);
     bool AcceptOpen(const PeerKey&,const std::string& commandId,const Json& result);
     bool BeginClose(const PeerKey&,const std::string& commandId);
     bool AcceptClose(const PeerKey&,const std::string& commandId,const Json& result);

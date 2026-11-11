@@ -1,4 +1,4 @@
-import { TouchbackPanel } from "./touchback-view.mjs";
+import { TouchbackPanel, parseGestureSettings } from "./touchback-view.mjs";
 import "./touchback-view.css";
 import { settingDefinitions, settingFacts, displayValue, decodeSettingDraft } from "./control-console-model";
 import type { CastCodes } from "./cast-codes";
@@ -24,6 +24,9 @@ export class ControlConsole {
   private legacyMessage = "";
   private legacyMethod = "";
   private nameDirty = false;
+  private inputModes=new Map<string,{inputMode:string;revision:string;gestureSettings?:JsonObject}>();
+  private modeQueries=new Map<number,{key:string;revision:string}>();
+  private nextModeQuery=0;
   private touchbackPanel: TouchbackPanel;
   constructor(private readonly root: HTMLElement) {
     root.innerHTML = `<div class="console-heading"><div><h2>Receiver controls</h2></div><button class="secondary-action" data-refresh>Refresh state</button></div>
@@ -37,9 +40,17 @@ export class ControlConsole {
       <nav class="setting-tabs" aria-label="Settings groups">${["Layout & audio", "Meeting", "Canvas", "Next startup"].map((g, i) => `<button data-group="${escape(g)}" class="${i ? "" : "selected"}">${escape(g)}</button>`).join("")}</nav>
       <div class="setting-rows">${settingDefinitions.map(d => `<article class="console-setting" data-field="${d.key}" data-setting-group="${escape(d.group)}" ${d.group === "Layout & audio" ? "" : "hidden"}><div class="setting-title"><strong>${d.label}</strong><span>${d.restart ? "Startup only" : "Live"}</span></div><div class="setting-edit">${d.kind === "protocols" ? `<fieldset aria-label="${d.label}">${["hid", "airplay", "webcast"].map(p => `<label><input type="checkbox" value="${p}">${p === "hid" ? "NearCast (HID)" : p === "airplay" ? "AirPlay" : "WebCast"}</label>`).join("")}</fieldset>` : d.kind === "dimension" ? `<input type="number" min="1" max="16384" step="1" aria-label="${d.label}">` : `<select aria-label="${d.label}">${(d.choices ?? []).map(v => `<option value="${escape(JSON.stringify(v))}">${escape(displayValue(v))}</option>`).join("")}</select>`}<button class="secondary-action" data-apply="${d.key}">${d.restart ? "Preview command" : "Apply"}</button></div><div class="setting-values"></div><div class="setting-flags" role="status"></div></article>`).join("")}</div><pre class="startup-command" tabindex="0" hidden></pre><div class="storage-status"></div></section></div>
       <p class="console-error" role="alert" hidden></p><div class="console-operation" role="status" aria-live="polite">No command sent.</div>`;
-    this.touchbackPanel=new TouchbackPanel(root.querySelector<HTMLElement>(".touchback-controls")!);
+    this.touchbackPanel=new TouchbackPanel(root.querySelector<HTMLElement>(".touchback-controls")!,{onGestureSettings:(entry,settings)=>{
+      if(!this.state)return;
+      try{const params=this.state.unified.prepare("nearcast.setInputMode",{gestureSettings:{...settings}},entry.key);this.sendLegacy("nearcast.setInputMode",params);}
+      catch(error){this.state.error("Gesture settings were not sent",error);}
+    }});
     root.addEventListener("change", e => {
       const element = e.target as HTMLInputElement | HTMLSelectElement;
+      if(element.matches("[data-touchback-input-mode]")&&this.state){
+        try{const params=this.state.unified.prepare("nearcast.setInputMode",{inputMode:element.value},element.dataset.target!);this.sendLegacy("nearcast.setInputMode",params);}
+        catch(error){this.state.error("Input mode request was not sent",error);}return;
+      }
       if(element.matches("[data-touchback-resolution]")&&this.state){
         try{const params=this.state.unified.prepare("cast.setTouchbackResolutionPreference",{resolutionPreference:element.value},element.dataset.target!);this.sendLegacy("cast.setTouchbackResolutionPreference",params);}
         catch(error){this.state.error("Quality preference was not sent",error);}return;
@@ -58,7 +69,7 @@ export class ControlConsole {
         root.querySelectorAll<HTMLElement>("[data-setting-group]").forEach(row => row.hidden = row.dataset.settingGroup !== button.dataset.group);
         root.querySelector(".setting-rows")!.scrollTop = 0; return;
       }
-      if (button.hasAttribute("data-refresh")) { this.state.refresh(); return; }
+      if (button.hasAttribute("data-refresh")) { for(const [key,mode]of this.inputModes)if(mode.inputMode==="unknown")this.inputModes.delete(key);this.state.refresh(); return; }
       if (button.hasAttribute("data-refresh-codes")) { this.state.refreshCodes(); return; }
       if (button.hasAttribute("data-query")) { this.query(); return; }
       if (button.hasAttribute("data-dismiss-command")) { this.busyCommand = undefined; if (this.pollTimer) clearTimeout(this.pollTimer); this.pollTimer = undefined; this.update(this.state); return; }
@@ -111,13 +122,17 @@ export class ControlConsole {
     alert.textContent = message; alert.hidden = false;
   }
   acceptLegacyResponse(id:number,ok:boolean,result?:JsonObject,statusCode?:number){
+    const query=this.modeQueries.get(id);
+    if(query){this.modeQueries.delete(id);const mode=ok&&(result?.inputMode==="native"||result?.inputMode==="touch-to-mouse")?String(result.inputMode):"unknown";this.inputModes.set(query.key,{inputMode:mode,revision:query.revision,gestureSettings:parseGestureSettings(result?.gestureSettings)?result?.gestureSettings as JsonObject:undefined});if(this.state)this.update(this.state);return;}
     if(this.legacyPending!==id)return;
+    if(this.legacyMethod==="nearcast.setInputMode")this.inputModes.clear();
     if(result?.reason==="UNKNOWN_OUTCOME"||statusCode===0x0006||statusCode===0x003e){this.requestTimedOut(id);return;}
     this.legacyPending=undefined;
     if(ok&&this.state)this.state.unified.stale=true;
     this.legacyMessage=ok?`${this.legacyMethod}: request accepted${result?.publishState?` · Discovery: ${result.publishState}`:""}. Refreshing observed state; acceptance is not cleanup or publication proof.`:`${this.legacyMethod}: request failed${result?.reason?`: ${result.reason}`:""}. No retry was sent.`;
   }
   requestTimedOut(id:number){
+    const query=this.modeQueries.get(id);if(query){this.modeQueries.delete(id);this.inputModes.set(query.key,{inputMode:"unknown",revision:query.revision});if(this.state)this.update(this.state);return;}
     if(this.legacyPending!==id)return;this.legacyPending=undefined;
     if(this.state)this.state.unified.stale=true;
     this.legacyMessage="Result unknown. Refresh state before another action. No request was replayed.";
@@ -167,7 +182,7 @@ export class ControlConsole {
     const { unified, backend, connected } = state, snapshot = unified.snapshot, caps = unified.capabilities;
     this.root.querySelector<HTMLButtonElement>("[data-refresh]")!.disabled = !connected;
     const epoch = caps?.runtimeInstanceId;
-    if (epoch && epoch !== this.epoch) { this.drafts.clear(); this.confirmStop = undefined; this.busyCommand = undefined; this.resumeQueryAfterSync = false; if(this.legacyPending)this.requestTimedOut(this.legacyPending);this.epoch = epoch; }
+    if (epoch && epoch !== this.epoch) { this.inputModes.clear();this.modeQueries.clear();this.drafts.clear(); this.confirmStop = undefined; this.busyCommand = undefined; this.resumeQueryAfterSync = false; if(this.legacyPending)this.requestTimedOut(this.legacyPending);this.epoch = epoch; }
     const operation = unified.lastOperation;
     if (this.busyCommand && unified.lastCommand?.commandId !== this.busyCommand) this.busyCommand = undefined;
     if (this.busyCommand && operation?.commandId === this.busyCommand && operation.state !== "queued") {
@@ -175,6 +190,7 @@ export class ControlConsole {
     }
     if (!connected && this.pollTimer) { clearTimeout(this.pollTimer); this.pollTimer = undefined; }
     if (!connected && this.busyCommand) this.resumeQueryAfterSync = true;
+    if(!connected){this.modeQueries.clear();this.inputModes.clear();}
     if(!connected&&this.legacyPending)this.requestTimedOut(this.legacyPending);
     const fresh = connected && !unified.stale && !!snapshot, locked = !fresh || !!this.busyCommand || this.legacyPending!==undefined;
     if (fresh && this.busyCommand && this.resumeQueryAfterSync) {
@@ -252,20 +268,35 @@ export class ControlConsole {
     this.root.querySelector(".presentation-event-count")!.textContent = String(unified.presentationEvents.length);
     this.root.querySelector(".presentation-event-list")!.innerHTML = unified.presentationEvents.length ? [...unified.presentationEvents].reverse().map(event => `<li><strong>${escape(event.name)}</strong><span>${escape(event.stream)} sequence ${escape(event.sequence)} · revision ${escape(event.revision)} · ${fresh ? "State synchronized" : "Waiting for complete state"}</span></li>`).join("") : "<li>No Presentation events observed on this connection.</li>";
     const methods = Array.isArray(caps?.methods) ? caps.methods : [];
-    const webcastChoices=choices.filter(choice=>{const session=object(choice.target.session);const source=Array.isArray(snapshot?.sessions)?snapshot.sessions.map(object).find(s=>object(s?.session)?.id===session?.id&&object(s?.session)?.generation===session?.generation):undefined;return source?.protocol==="webcast";});
+    const webcastChoices=choices.filter(choice=>{const session=object(choice.target.session);const source=Array.isArray(snapshot?.sessions)?snapshot.sessions.map(object).find(s=>object(s?.session)?.id===session?.id&&object(s?.session)?.generation===session?.generation):undefined;return source?.protocol==="webcast"||source?.protocol==="hid";});
+    const liveInputKeys=new Set(webcastChoices.map(choice=>choice.key));
+    for(const key of this.inputModes.keys())if(!liveInputKeys.has(key))this.inputModes.delete(key);
+    for(const [id,query]of this.modeQueries)if(!liveInputKeys.has(query.key))this.modeQueries.delete(id);
     const touchCapability=object(caps?.touchback);
-    this.root.querySelector(".touchback-state")!.textContent=!fresh?"Refreshing remote control state...":!touchCapability?"Remote control is unavailable on this receiver.":webcastChoices.length?"Allow control on the receiver screen first. Input starts after the sender confirms readiness.":"Share a display with WebCast to use remote control.";
+    this.root.querySelector(".touchback-state")!.textContent=!fresh?"Refreshing remote control state...":!touchCapability?"Remote control is unavailable on this receiver.":webcastChoices.length?"Allow control on the receiver screen first. Input starts after the sender confirms readiness.":"Share a display with WebCast or NA20 / NT10 to use remote control.";
     const entries=touchCapability?webcastChoices.map(choice=>{
       const session=object(choice.target.session);
       const state=Array.isArray(snapshot?.touchback)?snapshot.touchback.map(object).find(item=>{
         const target=object(item?.target);
         return target?.sessionId===session?.id&&target?.sessionGeneration===session?.generation&&target?.slotId===String(choice.target.slotId)&&target?.bindingGeneration===choice.target.bindingGeneration&&target?.lifecycleGeneration===choice.target.lifecycleGeneration;
       }):undefined;
-      return {key:choice.key,title:`Slot ${Number(choice.target.slotId)+1} · WebCast`,target:choice.target,state};
+      const revision=String(state?.revision??""),cached=this.inputModes.get(choice.key);
+      if(fresh&&state&&methods.includes("nearcast.getInputMode")&&cached?.revision!==revision&&![...this.modeQueries.values()].some(query=>query.key===choice.key)){
+        // send() synchronously renders the console. Reserve this query first
+        // so nested renders cannot enqueue the same read again.
+        const marker=--this.nextModeQuery,query={key:choice.key,revision};this.modeQueries.set(marker,query);
+        try{const params=unified.prepare("nearcast.getInputMode",{},choice.key),id=this.state!.send("nearcast.getInputMode",params);
+          if(id!==undefined)this.modeQueries.set(id,query);
+        }finally{this.modeQueries.delete(marker);}
+      }
+      const mode=cached?.revision===revision?cached.inputMode:undefined;
+      const source=Array.isArray(snapshot?.sessions)?snapshot.sessions.map(object).find(s=>object(s?.session)?.id===session?.id&&object(s?.session)?.generation===session?.generation):undefined;
+      return {key:choice.key,title:`Slot ${Number(choice.target.slotId)+1} · ${source?.protocol==="hid"?"NearCast":"WebCast"}`,target:choice.target,state:state?{...state,inputMode:mode,gestureSettings:cached?.gestureSettings}:state,
+        context:{inputModeKnown:mode==="native"||mode==="touch-to-mouse"}};
     }):[];
     this.touchbackPanel.update(entries,{surface:"controller",capability:touchCapability,synchronized:fresh,busy:!!this.busyCommand||!!this.legacyPending,
       canSetEnabled:methods.includes("cast.setTouchbackEnabled")&&touchCapability?.supportsControlPlane===true,
-      canSetResolution:methods.includes("cast.setTouchbackResolutionPreference")});
+      canSetInputMode:methods.includes("nearcast.setInputMode"),canSetResolution:methods.includes("cast.setTouchbackResolutionPreference")});
     this.root.querySelector(".source-count")!.textContent = String(choices.length);
     this.root.querySelector(".source-cards")!.innerHTML = choices.length ? choices.map(choice => {
       const session = object(choice.target.session), same = (value: JsonValue) => { const s = object(value); return !!s && !!session && s.id === session.id && s.generation === session.generation; };

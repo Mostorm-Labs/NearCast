@@ -21,15 +21,17 @@ struct Server {
     std::set<std::uint16_t> contacts;
     Json target;std::string runtime,sid="native-session-1";
     std::string sourceBindingId="native-source",geometryRevision="geometry-1";
-    bool sourceAvailable=true;
+    bool sourceAvailable=true,mouseSupported=false;
+    std::vector<Json> openedTypes;std::uint32_t mouseButtons=0;
     std::string sourceDisabledReason="NATIVE_GEOMETRY_UNAVAILABLE";
     bool ready=false;unsigned nextStream=9,activeStream=0,nextSequence=1;
     bool holdOpenResponse=false;std::optional<Json> heldOpenResponse;
     explicit Server(std::function<void(const Bytes&)> output):send(std::move(output)){}
     void rpc(const Json& value){const auto text=value.dump();Bytes payload={1};payload.insert(payload.end(),text.begin(),text.end());send(frame(2,payload));}
-    Json source()const{return {{"action","nearcast-input-source"},{"data",{{"version",1},{"contractFingerprint",WebCastTouchbackCapabilities().contractFingerprint},
+    Json source()const{auto result=Json {{"action","nearcast-input-source"},{"data",{{"version",1},{"contractFingerprint",WebCastTouchbackCapabilities().contractFingerprint},
         {"sourceBindingId",sourceAvailable?Json(sourceBindingId):Json(nullptr)},{"roomId","r"},{"senderUserId","s"},{"receiverUserId","h"},{"geometryRevision",sourceAvailable?Json(geometryRevision):Json(nullptr)},{"available",sourceAvailable},{"disabledReason",sourceAvailable?Json(nullptr):Json(sourceDisabledReason)},
-        {"inputCapability",{{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}}}}}};}
+        {"inputCapability",{{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}}}}}};
+        if(mouseSupported){auto& cap=result["data"]["inputCapability"];cap["inputTypes"]={"touch","mouse"};cap["mouse"]={{"buttonsMask",3},{"modifierMask",0},{"allowChords",true},{"wheelUnits",{"detent120"}},{"continuousScroll",false}};}return result;}
     void product(const Json& message){if(message.value("action",std::string{})!="nearcast-input-target")return;
         require(message.at("data").at("contractFingerprint")==WebCastTouchbackCapabilities().contractFingerprint,"fixture target uses same exact contract");target=message.at("data").at("target");runtime=message.at("data").at("runtimeInstanceId").get<std::string>();}
     void consume(const Bytes& bytes){
@@ -43,6 +45,7 @@ struct Server {
         }
         if(bytes[3]==3){require(ready&&activeStream,"STREAM only after owned open");const auto sample=DecodeTouchbackFrame({bytes.data(),bytes.size()},4096,10);
             require(sample&&sample->streamId==activeStream&&sample->sequence==nextSequence++,"fixture stream identity and packet sequence");
+            if(sample->inputType==axent::input::Type::Mouse){require(mouseSupported,"Mouse requires advertised support");mouseButtons=sample->mouse.kind==axent::input::MouseKind::Cancel?0:sample->mouse.buttons;samples.push_back(*sample);return;}
             std::set<std::uint16_t> present,next=contacts;
             for(const auto& contact:sample->records){require(present.insert(contact.contactId).second,"fixture duplicate contact");
                 if(contact.phase==TouchbackPhase::Down){require(!contacts.count(contact.contactId),"fixture duplicate Down");next.insert(contact.contactId);}
@@ -54,10 +57,11 @@ struct Server {
         if(op==2){require(message.at("d").at("eventMasks")=="050101","fixture event mask subscription");ready=true;rpc({{"sid",sid},{"op",3},{"d",Json::object()}});return;}
         require(ready&&message.at("sid")==sid&&op==7,"fixture RPC session fence");const auto& d=message.at("d");const auto method=d.at("method").get<std::string>();const auto params=d.at("params");Json result;
         if(method=="input.openStream"){
-            require(sourceAvailable&&!activeStream&&params.at("target")==target&&params.at("runtimeInstanceId")==runtime&&params.at("sourceBindingId")==sourceBindingId&&params.at("inputTypes")==Json::array({"touch"}),"fixture opens current typed source and exact target");
-            activeStream=nextStream++;nextSequence=1;contacts.clear();result={{"accepted",true},{"streamId",activeStream},{"format","input-sample-v1"},{"acceptedInputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}},{"revision","1"}};
+            require(sourceAvailable&&!activeStream&&params.at("target")==target&&params.at("runtimeInstanceId")==runtime&&params.at("sourceBindingId")==sourceBindingId&&(params.at("inputTypes")==Json::array({"touch"})||(mouseSupported&&(params.at("inputTypes")==Json::array({"mouse"})||params.at("inputTypes")==Json::array({"touch","mouse"})))),"fixture opens current typed source and exact target");
+            openedTypes.push_back(params.at("inputTypes"));activeStream=nextStream++;nextSequence=1;contacts.clear();mouseButtons=0;result={{"accepted",true},{"streamId",activeStream},{"format","input-sample-v1"},{"acceptedInputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}},{"revision","1"}};
+            if(mouseSupported){result["acceptedInputTypes"]=params.at("inputTypes");if(params.at("inputTypes")==Json::array({"mouse"}))result.erase("touch");result["mouse"]={{"buttonsMask",3},{"modifierMask",0},{"allowChords",true},{"wheelUnits",{"detent120"}},{"continuousScroll",false}};}
         }else if(method=="input.closeStream"){
-            require(params.at("streamId")==activeStream,"fixture closes owned context");const auto old=activeStream;contacts.clear();activeStream=0;
+            require(params.at("streamId")==activeStream,"fixture closes owned context");const auto old=activeStream;contacts.clear();mouseButtons=0;activeStream=0;
             rpc({{"sid",sid},{"op",6},{"d",{{"event","stream.stateChanged"},{"data",{{"streamId",old},{"state",{{"streamId",old},{"state","closed"}}}}}}}});
             result={{"streamId",old},{"closed",true},{"revision","2"}};
         }else if(method=="stream.getState")result={{"streamId",activeStream},{"state",activeStream?"streaming":"closed"}};

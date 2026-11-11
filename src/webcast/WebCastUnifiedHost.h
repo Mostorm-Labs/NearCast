@@ -57,7 +57,7 @@ public:
     bool TouchbackTargetMatches(const PeerKey&, const nearcast::presentation::PresentationControlTarget&) const;
     void FenceTouchback(const nearcast::presentation::PresentationControlTarget&);
     bool RetryTouchback(const nearcast::presentation::PresentationControlTarget&);
-    bool OpenTouchback(const nearcast::presentation::PresentationControlTarget&, const std::string& commandId);
+    bool OpenTouchback(const nearcast::presentation::PresentationControlTarget&, const std::string& commandId,bool mouseOnly=false);
     bool CloseTouchback(const nearcast::presentation::PresentationControlTarget&, const std::string& commandId,
                         const std::string& reason = "requested");
     bool SendControlResponse(const PeerKey&, const std::string& id, const std::string& method,

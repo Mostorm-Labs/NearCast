@@ -985,7 +985,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
       unified.acceptOperation(result);
       // P1 progress is queried, not inferred from P0 operation events.
       unified.stale = true; requestUnifiedSnapshot();
-    } else if (["cast.setMuted","cast.setAudio","cast.setAirPlayName","cast.stopSession","cast.setWindowState","cast.setTouchbackEnabled","cast.setTouchbackResolutionPreference"].includes(request.method)) {
+    } else if (["cast.setMuted","cast.setAudio","cast.setAirPlayName","cast.stopSession","cast.setWindowState","cast.setTouchbackEnabled","cast.setTouchbackResolutionPreference","nearcast.setInputMode"].includes(request.method)) {
       unified.stale=true;requestUnifiedSnapshot();
     }
   } catch (error) {

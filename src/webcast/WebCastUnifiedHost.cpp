@@ -237,9 +237,9 @@ bool WebCastUnifiedHost::SendControlResponse(const PeerKey& key,const std::strin
     auto& s=*impl_;if(key.id.rfind("local:",0)==0)return s.localReceiver&&s.localReceiver->SendControlResponse({key.id.substr(6),key.generation},id,method,result,error);
     const auto input=s.inputPeers.find(mapKey(key));return input!=s.inputPeers.end()&&input->second->Respond(id,method,result,error);
 }
-bool WebCastUnifiedHost::OpenTouchback(const nearcast::presentation::PresentationControlTarget& target,const std::string& command){
-    for(auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target)return input.second->Open(target,command);}
-    return impl_->localReceiver&&impl_->localReceiver->OpenTouchback(target,command);
+bool WebCastUnifiedHost::OpenTouchback(const nearcast::presentation::PresentationControlTarget& target,const std::string& command,bool mouseOnly){
+    for(auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target)return input.second->Open(target,command,mouseOnly);}
+    return impl_->localReceiver&&impl_->localReceiver->OpenTouchback(target,command,mouseOnly);
 }
 bool WebCastUnifiedHost::CloseTouchback(const nearcast::presentation::PresentationControlTarget& target,const std::string& command,const std::string& reason){
     for(auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target)return input.second->Close(target,command,reason);}

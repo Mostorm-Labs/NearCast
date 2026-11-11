@@ -15,7 +15,7 @@ public:
     bool Source(const Json& descriptor);
     bool Receive(const std::vector<std::uint8_t>&,std::uint64_t nowMs);
     void Tick(std::uint64_t nowMs);
-    bool Open(const nearcast::presentation::PresentationControlTarget&,const std::string& commandId);
+    bool Open(const nearcast::presentation::PresentationControlTarget&,const std::string& commandId,bool mouseOnly=false);
     bool Close(const nearcast::presentation::PresentationControlTarget&,const std::string& commandId,const std::string& reason);
     bool Send(const nearcast::presentation::PresentationControlTarget&,TouchbackFrame);
     bool Respond(const std::string& id,const std::string& method,const Json& result,const Json& error);

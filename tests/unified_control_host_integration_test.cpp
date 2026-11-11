@@ -628,6 +628,7 @@ int main(int argc,char** argv){try{
     require(SetEnvironmentVariableW(L"NEARCAST_WEBVIEW_PROFILE_ROOT",webviewProfile.c_str())&&SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER",webviewProfile.c_str()),"process-isolated WebView fixture profile");
     const std::string mode=argc>1?argv[1]:"";
     if(mode=="--touchback-window-pause-only"){CheckTouchbackWindowPause();CheckTouchbackWindowPause(true);return 0;}
+    if(mode=="--touchback-input-mode-only"){CheckTouchbackWindowPause(false,false,true);return 0;}
     if(mode=="--touchback-monitor-switch-only"){CheckTouchbackWindowPause(false,true);return 0;}
     if(mode=="--webcast-code-display-only"){
         CheckWebCastCodeDisplay(std::filesystem::temp_directory_path()/("nearcast-code-display-"+control::NewControlUuid()));return 0;

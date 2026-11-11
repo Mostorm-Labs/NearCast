@@ -1,5 +1,11 @@
+export const defaultGestureSettings=Object.freeze({rightClick:'both',rightHoldMs:900,scrollDirection:'follow-finger',feedback:true});
+export function parseGestureSettings(value){
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4||!['two-finger-tap','long-press','both'].includes(value.rightClick)||!Number.isInteger(value.rightHoldMs)||value.rightHoldMs<600||value.rightHoldMs>2000||!['follow-finger','reverse'].includes(value.scrollDirection)||typeof value.feedback!=='boolean')return null;
+  return {rightClick:value.rightClick,rightHoldMs:value.rightHoldMs,scrollDirection:value.scrollDirection,feedback:value.feedback};
+}
 const labels={inactive:'Off',opening:'Preparing',active:'On',closing:'Stopping',faulted:'Unavailable',cleanup_blocked:'Release pending'};
 const reasons={
+  INPUT_MODE_UNSUPPORTED:'Touch-to-mouse needs left/right buttons and scrolling on the sender. Choose Native input or update the sender.',
   RECEIVER_OPT_IN_REQUIRED:'Allow control on the receiver screen first.',
   LOCAL_INPUT_DISABLED:'Allow control on the sender to continue.',
   NATIVE_INPUT_UNSUPPORTED:'The sender does not support a compatible input type.',
@@ -40,6 +46,8 @@ export function touchbackView(state,context={}){
   const blocked=phase==='cleanup_blocked',wanted=requested||(local&&permission),canWrite=synced&&!busy&&exists&&context.canSetEnabled===true;
   let label=labels[phase]??'Waiting',tone=phase==='active'?'success':phase==='faulted'?'danger':blocked||phase==='opening'||phase==='closing'?'warning':'neutral';
   let message=reasons[state?.diagnosticReason]??(phase==='active'?(types?.includes('mouse')?'Use the mouse'+(types.includes('touch')?' or touch':'')+' on the shared picture to control the sender.':'Touch the shared picture to control the sender.'):phase==='opening'?'Waiting for the sender to confirm input is ready.':phase==='closing'?'Input is stopped here. Waiting for the sender to release it.':phase==='faulted'?'Input is unavailable. Check the sender and try again.':'Enable control for this share when you are ready.');
+  const gestureSettings=parseGestureSettings(state?.gestureSettings)??{...defaultGestureSettings};
+  if(validActive&&state?.inputMode==='touch-to-mouse')message='Tap: left click. Hold 500 ms until green, then move to drag. '+(gestureSettings.rightClick==='two-finger-tap'?'Two-finger tap: right click. ':gestureSettings.rightClick==='long-press'?'Hold still '+gestureSettings.rightHoldMs+' ms: right click. ':'Two-finger tap or hold still '+gestureSettings.rightHoldMs+' ms: right click. ')+'Swipe: grab and scroll. Pinch zoom is unavailable.';
   if(paused){label='Paused';tone='neutral';message='Return to the receiver window to resume control. Existing touches have been released.';}
   if(phase==='faulted'&&permission&&requested&&['CAPTURE_WINDOW_NOT_FOREGROUND','CAPTURE_WINDOW_MINIMIZED','CAPTURE_GEOMETRY_CHANGED','CAPTURE_UNAVAILABLE'].includes(state?.diagnosticReason)){label='Paused';tone='neutral';}
   let action={label:wanted?(phase==='opening'?'Cancel request':'Stop control'):'Enable control',enabled:canWrite&&(wanted||(typed&&(local||permission))),enable:!wanted};
@@ -57,6 +65,8 @@ export function touchbackView(state,context={}){
   const qualityVisible=context.canSetResolution===true;
   return{phase,label,tone,message,permission:permission?'Allowed':'Off',request:requested?'Requested':'Off',
     input:validActive&&synced?typeLabels(state.acceptedInputTypes):'Not active',supported:typeLabels(cap?.inputTypes),
+    mode:{value:context.inputModeKnown===false?'unknown':state?.inputMode==='touch-to-mouse'?'touch-to-mouse':'native',visible:context.canSetInputMode===true,enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&!['opening','closing','cleanup_blocked'].includes(phase)},
+    gestures:{visible:context.canSetInputMode===true&&state?.inputMode==='touch-to-mouse',enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&!['opening','closing','cleanup_blocked'].includes(phase),value:gestureSettings},
     action,quality:{visible:qualityVisible,enabled:synced&&!busy&&exists&&!['opening','closing','cleanup_blocked'].includes(phase)&&qualityState!=='unsupported',
       preference,label:qualityVisible?(qualityLabels[qualityState]??'Waiting for quality state'):'Follows the shared source'},
     feedback:context.feedback??''};
@@ -65,7 +75,7 @@ export function touchbackView(state,context={}){
 // The receiver WebView and the control console use the same cards and action
 // rules. Entries retain their DOM identity across asynchronous state updates.
 export class TouchbackPanel{
-  constructor(container,{onToggle,onResolution}={}){this.container=container;this.rows=new Map();this.onToggle=onToggle;this.onResolution=onResolution;}
+  constructor(container,{onToggle,onResolution,onInputMode,onGestureSettings}={}){this.container=container;this.rows=new Map();this.onToggle=onToggle;this.onResolution=onResolution;this.onInputMode=onInputMode;this.onGestureSettings=onGestureSettings;}
   create(key){
     const d=this.container.ownerDocument,make=(tag,className,parent)=>{const node=d.createElement(tag);node.className=className;parent?.append(node);return node;};
     const node=make('article','touchback-target');node.dataset.touchbackTarget='';
@@ -74,14 +84,30 @@ export class TouchbackPanel{
     const gates=make('dl','touchback-gates',node),values={};
     for(const [name,label]of [['permission','Receiver permission'],['request','Control request'],['input','Input']]){const group=make('div','',gates);make('dt','',group).textContent=label;values[name]=make('dd','',group);}
     const actions=make('div','touchback-target-actions',node),button=make('button','secondary-action touchback-toggle',actions);button.type='button';button.dataset.touchbackToggle='';
+    const modeField=make('label','touchback-field',actions);modeField.textContent='Input mode';const modeSelect=make('select','',modeField);modeSelect.dataset.touchbackInputMode='';modeSelect.setAttribute('aria-label','Input mode');
+    for(const [value,label]of [['unknown','Mode unavailable'],['native','Native input'],['touch-to-mouse','Touch to mouse']]){const option=make('option','',modeSelect);option.value=value;option.textContent=label;option.disabled=value==='unknown';}
     const quality=make('p','touchback-quality',node),field=make('label','touchback-field',actions);field.textContent='Video quality';
     const select=make('select','',field);select.dataset.touchbackResolution='';select.setAttribute('aria-label','Video quality preference');
     for(const [value,label]of [['inherit','Follow shared source'],['prefer1080p','Prefer 1080p']]){const option=make('option','',select);option.value=value;option.textContent=label;}
+    const gestures=make('details','touchback-gestures',node);make('summary','',gestures).textContent='Touch to mouse settings';
+    const gestureFields=make('div','touchback-gesture-fields',gestures);
+    const choice=(label,key,options)=>{const field=make('label','touchback-field',gestureFields);field.textContent=label;const select=make('select','',field);select.dataset.gestureField=key;select.setAttribute('aria-label',label);for(const [value,text]of options){const option=make('option','',select);option.value=value;option.textContent=text;}return select;};
+    const rightClick=choice('Right click','rightClick',[['both','Two-finger tap or long press'],['two-finger-tap','Two-finger tap'],['long-press','Long press']]);
+    const holdField=make('label','touchback-field',gestureFields);holdField.textContent='Right-click hold (ms)';const rightHoldMs=make('input','',holdField);Object.assign(rightHoldMs,{type:'number',min:'600',max:'2000',step:'50'});rightHoldMs.dataset.gestureField='rightHoldMs';rightHoldMs.setAttribute('aria-label','Right-click hold (ms)');
+    const scrollDirection=choice('Scroll direction','scrollDirection',[['follow-finger','Follow finger'],['reverse','Reverse (sender compatibility)']]);
+    const feedbackField=make('label','touchback-halo-toggle',gestureFields),halo=make('input','',feedbackField);halo.type='checkbox';halo.dataset.gestureField='feedback';feedbackField.append(d.createTextNode(' Show gesture halo'));
+    const legend=make('p','touchback-gesture-legend',gestures);legend.textContent='Blue: holding · Green at 500 ms: ready to drag · Bright green: dragging · Amber: scrolling · Purple: two fingers · Pink: right click';
+    const apply=make('button','secondary-action',gestures);apply.type='button';apply.dataset.touchbackGestures='';apply.textContent='Apply gestures';const gestureHint=make('span','touchback-gesture-hint',gestures);gestureHint.setAttribute('role','status');
     const feedback=make('p','touchback-feedback',node);feedback.setAttribute('role','status');
     const details=make('details','touchback-details',node);make('summary','',details).textContent='Connection details';const technical=make('pre','',details);
-    const row={node,title,badge,message,values,button,quality,field,select,feedback,details,technical,entry:null,view:null};
+    const row={node,title,badge,message,values,button,quality,field,select,feedback,details,technical,modeField,modeSelect,gestures,gestureFields,rightClick,rightHoldMs,scrollDirection,halo,apply,gestureHint,dirty:false,entry:null,view:null};
     if(this.onToggle)button.addEventListener('click',()=>{if(!button.disabled)this.onToggle(row.entry,row.view.action.enable);});
     if(this.onResolution)select.addEventListener('change',()=>{if(!select.disabled)this.onResolution(row.entry,select.value);});
+    if(this.onInputMode)modeSelect.addEventListener('change',()=>{if(!modeSelect.disabled)this.onInputMode(row.entry,modeSelect.value);});
+    row.readGestures=()=>parseGestureSettings({rightClick:rightClick.value,rightHoldMs:rightHoldMs.value===''?null:Number(rightHoldMs.value),scrollDirection:scrollDirection.value,feedback:halo.checked});
+    row.updateGestureDraft=()=>{const value=row.readGestures();rightHoldMs.disabled=!row.view?.gestures.enabled||rightClick.value==='two-finger-tap';row.dirty=true;apply.disabled=!row.view?.gestures.enabled||!value;gestureHint.textContent=value?' Unsaved changes':' Hold duration must be 600–2000 ms';};
+    gestureFields.addEventListener('input',row.updateGestureDraft);gestureFields.addEventListener('change',row.updateGestureDraft);
+    apply.addEventListener('click',()=>{const value=row.readGestures();if(!apply.disabled&&value&&this.onGestureSettings)this.onGestureSettings(row.entry,value);});
     this.rows.set(key,row);return row;
   }
   update(entries,context={}){
@@ -95,6 +121,14 @@ export class TouchbackPanel{
       for(const name of ['permission','request','input'])row.values[name].textContent=view[name];
       row.button.textContent=settings.busy?'Applying...':view.action.label;row.button.disabled=!view.action.enabled;
       row.button.dataset.target=entry.key;row.button.dataset.enabled=String(view.action.enable);row.button.setAttribute('aria-pressed',String(entry.state?.controllerRequested===true));
+      row.modeField.hidden=!view.mode.visible;row.modeSelect.disabled=!view.mode.enabled;row.modeSelect.dataset.target=entry.key;if(row.modeSelect.value!==view.mode.value)row.modeSelect.value=view.mode.value;
+      row.gestures.hidden=!view.gestures.visible;
+      if(row.dirty&&JSON.stringify(row.readGestures())===JSON.stringify(view.gestures.value))row.dirty=false;
+      if(!row.dirty){const g=view.gestures.value;row.rightClick.value=g.rightClick;row.rightHoldMs.value=String(g.rightHoldMs);row.scrollDirection.value=g.scrollDirection;row.halo.checked=g.feedback;}
+      for(const field of [row.rightClick,row.rightHoldMs,row.scrollDirection,row.halo])field.disabled=!view.gestures.enabled;
+      row.rightHoldMs.disabled||=row.rightClick.value==='two-finger-tap';
+      row.apply.dataset.target=entry.key;row.apply.disabled=!view.gestures.enabled||!row.dirty||!row.readGestures();
+      row.gestureHint.textContent=row.dirty?(row.readGestures()?' Unsaved changes':' Hold duration must be 600–2000 ms'):'';
       row.field.hidden=!view.quality.visible;row.select.disabled=!view.quality.enabled;row.select.dataset.target=entry.key;
       if(row.select.value!==view.quality.preference)row.select.value=view.quality.preference;
       row.quality.textContent='Video quality: '+view.quality.label;row.feedback.textContent=view.feedback;row.feedback.hidden=!view.feedback;

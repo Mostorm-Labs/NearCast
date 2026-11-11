@@ -96,6 +96,11 @@ struct UnifiedCastHost::Impl {
     std::map<std::string,bool> touchbackRequests,touchbackOptIn,touchbackAttempted,touchbackCleanupAttempted;
     std::map<std::string,bool> touchbackRebinding;
     std::map<std::string,std::string> touchbackFailures;
+    std::map<std::string,ui::TouchbackInputMode> inputModes;
+    std::map<std::string,ui::TouchMouseSettings> gestureSettings;
+    ui::TouchMouseSettings GestureSettings(const std::string& key)const{const auto it=gestureSettings.find(key);return it==gestureSettings.end()?ui::TouchMouseSettings{}:it->second;}
+    std::set<std::string> inputModeSwitching,inputModeFailed;
+    ui::TouchbackInputMode InputMode(const std::string& key)const{const auto it=inputModes.find(key);return it==inputModes.end()?ui::TouchbackInputMode::Native:it->second;}
     std::map<std::string,Json> pendingTouchbackStreams;
     static Json NativeTouchTarget(const presentation::PresentationControlTarget& t){return {{"sessionId",t.session.id},{"sessionGeneration",std::to_string(t.session.generation)},{"slotId",std::to_string(t.slotId)},{"bindingGeneration",std::to_string(t.bindingGeneration)},{"lifecycleGeneration",std::to_string(t.lifecycleGeneration)}};}
     static const char* TouchbackPhase(webcast::TouchbackStreamState state){
@@ -134,7 +139,7 @@ struct UnifiedCastHost::Impl {
             else if(optIn&&requested)phase="opening";
         }
         const auto failure=touchbackFailures.find(key);
-        if(phase=="inactive"&&failure!=touchbackFailures.end()){phase="faulted";reason=failure->second;}
+        if((phase=="inactive"||inputModeFailed.count(key))&&failure!=touchbackFailures.end()){phase="faulted";reason=failure->second;}
         Json state={{"target",target},{"receiverOptIn",optIn},{"controllerRequested",requested},{"effectiveEnabled",effective},
             {"acceptedInputTypes",effective||paused?Json(input->inputTypes):Json::array()},{"lifecycleState",phase},{"ownerDiagnosticReason",reason},
             {"resolutionPreference","inherit"},{"resolutionState","inherit"},{"canvasRevision",projection.at("presentation").at("lifecycleGeneration")},
@@ -155,7 +160,7 @@ struct UnifiedCastHost::Impl {
             std::string phase=b?TouchbackPhase(b->state):"inactive";
             if(b&&b->diagnosticReason=="NATIVE_CLEANUP_PENDING")phase="cleanup_blocked";
             const auto failure=touchbackFailures.find(key);
-            if(phase=="inactive"&&failure!=touchbackFailures.end())phase="faulted";
+            if((phase=="inactive"||inputModeFailed.count(key))&&failure!=touchbackFailures.end())phase="faulted";
             const auto ownerReason=failure!=touchbackFailures.end()&&(phase=="faulted"||!b)?failure->second:b?b->diagnosticReason:std::string{};
             std::string reason=effective?"ACTIVE":paused?"INPUT_WINDOW_INACTIVE":!optIn?"RECEIVER_OPT_IN_REQUIRED":!requested?"DISABLED":b&&!b->diagnosticReason.empty()?b->diagnosticReason:"WAITING_FOR_INPUT_CONTEXT";
             if(requested&&optIn&&!effective&&phase=="inactive")phase=b&&!b->sourceReady?"faulted":"opening";
@@ -182,8 +187,8 @@ struct UnifiedCastHost::Impl {
         if(b->state==webcast::TouchbackStreamState::CleanupBlocked){CloseTouchback(target);return false;}
         if(b->state!=webcast::TouchbackStreamState::Bound&&b->state!=webcast::TouchbackStreamState::Unavailable)return false;
         touchbackAttempted[key]=true;const auto command=control::NewControlUuid();pendingTouchbackStreams[command]=target;
-        if(web->OpenTouchback(*parsed,command))return true;
-        pendingTouchbackStreams.erase(command);touchbackFailures[key]="INPUT_OPEN_REJECTED";touchbackRequests[key]=false;return false;
+        if(web->OpenTouchback(*parsed,command,InputMode(key)==ui::TouchbackInputMode::TouchToMouse))return true;
+        pendingTouchbackStreams.erase(command);touchbackFailures[key]=InputMode(key)==ui::TouchbackInputMode::TouchToMouse?"INPUT_MODE_UNSUPPORTED":"INPUT_OPEN_REJECTED";if(inputModeSwitching.erase(key))inputModeFailed.insert(key);else touchbackRequests[key]=false;return false;
     }
     bool EnableTouchback(const Json& target,bool enabled){
         if(ObserveHidTouchback(target)){
@@ -192,27 +197,59 @@ struct UnifiedCastHost::Impl {
             if(enabled&&!touchbackOptIn[key])return false;
             if(!enabled){
                 touchbackRequests[key]=false;ui->SetTouchbackEnabled(*parsed,false);
-                touchbackFailures.erase(key);
+                touchbackFailures.erase(key);inputModeFailed.erase(key);inputModeSwitching.erase(key);
                 return hid->SetTouchbackEnabled(*parsed,false);
             }
-            if(!hid->SetTouchbackEnabled(*parsed,true))return false;
+            if(!hid->SetTouchbackEnabled(*parsed,true,InputMode(key)))return false;
             const auto input=hid->InputSnapshot(*parsed);
-            if(!input||input->state!=sources::UnifiedInputState::Active||!ui->SetTouchbackEnabled(*parsed,true,input->maxContacts,input->limits)){
+            if(!input||input->state!=sources::UnifiedInputState::Active||!ui->SetTouchbackEnabled(*parsed,true,input->maxContacts,input->limits,InputMode(key),GestureSettings(key))){
                 hid->SetTouchbackEnabled(*parsed,false);return false;
             }
-            touchbackFailures.erase(key);touchbackRequests[key]=true;return true;
+            touchbackFailures.erase(key);inputModeFailed.erase(key);inputModeSwitching.erase(key);touchbackRequests[key]=true;return true;
         }
         const auto parsed=ParseTouchTarget(target);if(!parsed||!ui||!web||!ObserveTouchback(target))return false;const auto key=target.dump();
         if(enabled&&!touchbackOptIn[key])return false;
         const auto current=web->TouchbackBindingFor(*parsed);
         if(enabled&&current&&(current->state==webcast::TouchbackStreamState::CleanupBlocked||current->state==webcast::TouchbackStreamState::Closing))return false;
-        if(enabled)touchbackFailures.erase(key);
+        if(enabled){touchbackFailures.erase(key);inputModeFailed.erase(key);}
         touchbackRequests[key]=enabled;touchbackAttempted[key]=false;touchbackCleanupAttempted[key]=false;
-        if(!enabled)touchbackRebinding.erase(key);
+        if(!enabled){touchbackRebinding.erase(key);inputModeSwitching.erase(key);inputModeFailed.erase(key);}
         if(!enabled){ui->SetTouchbackEnabled(*parsed,false);CloseTouchback(target);return true;}
         const auto b=web->TouchbackBindingFor(*parsed);
         if(!b||!b->transportReady)web->RetryTouchback(*parsed);
         TryOpenTouchback(target);return true;
+    }
+    std::optional<Json> ObserveInputMode(const Json& target){
+        const auto state=ObserveTouchback(target);if(!state)return {};
+        const auto key=target.dump();return Json{{"target",target},{"inputMode",ui::TouchbackInputModeName(InputMode(key))},
+            {"gestureSettings",Json::parse(ui::TouchMouseSettingsJson(GestureSettings(key)))},{"switching",inputModeSwitching.count(key)!=0},{"state",*state}};
+    }
+    bool SetInputMode(const Json& target,const std::string& value,std::optional<ui::TouchMouseSettings> settings={}){
+        const auto mode=ui::ParseTouchbackInputMode(value);const auto parsed=ParseTouchTarget(target);const auto state=ObserveTouchback(target);
+        if(!mode||!parsed||!state||!ui)return false;const auto key=target.dump();
+        const bool modeChange=*mode!=InputMode(key),settingsChange=settings&&!(*settings==GestureSettings(key));
+        if(!modeChange&&!settingsChange)return true;
+        if(inputModeSwitching.count(key)||state->at("lifecycleState")=="opening"||state->at("lifecycleState")=="closing"||state->at("lifecycleState")=="cleanup_blocked")return false;
+        if(settingsChange){
+            if(!ui->SetGestureSettings(*parsed,*settings))return false;
+            for(const auto& sample:ui->TakeTouchSamples())SendTouch(sample);
+            gestureSettings[key]=*settings;
+        }
+        if(!modeChange){touchback.ModeChanged(target);return true;}
+        ui->SetTouchbackEnabled(*parsed,false);
+        // All queued old-mode samples are retired before close/reopen. Other targets retain their ordering.
+        for(const auto& sample:ui->TakeTouchSamples())if(!(sample.target==*parsed))SendTouch(sample);
+        inputModes[key]=*mode;inputModeFailed.erase(key);touchbackFailures.erase(key);
+        const bool wanted=touchbackRequests[key]&&touchbackOptIn[key];
+        if(ObserveHidTouchback(target)){
+            if(!hid->SetTouchbackEnabled(*parsed,false)){inputModeFailed.insert(key);touchbackFailures[key]="INPUT_CLEANUP_PENDING";touchback.ModeChanged(target);return true;}
+            if(wanted&&!EnableTouchback(target,true)){touchbackRequests[key]=true;inputModeFailed.insert(key);touchbackFailures[key]="INPUT_MODE_UNSUPPORTED";}
+        }else if(web){
+            const auto binding=web->TouchbackBindingFor(*parsed);
+            if(binding&&binding->streamId){inputModeSwitching.insert(key);touchbackCleanupAttempted[key]=false;CloseTouchback(target);}
+            else if(wanted){touchbackAttempted[key]=false;touchbackCleanupAttempted[key]=false;inputModeSwitching.insert(key);TryOpenTouchback(target);}
+        }
+        touchback.ModeChanged(target);return true;
     }
     void HandleWebCastControl(const webcast::PeerKey& peer,const Json& message){
         if(!web||!message.is_object())return;
@@ -251,9 +288,13 @@ struct UnifiedCastHost::Impl {
         const auto target=pending->second;pendingTouchbackStreams.erase(pending);const auto parsed=ParseTouchTarget(target);if(!parsed)return;
         const auto key=target.dump();const auto b=web->TouchbackBindingFor(*parsed);
         if(method=="input.openStream"&&!message.contains("error")&&b&&b->state==webcast::TouchbackStreamState::Active){
-            touchbackRebinding.erase(key);
+            if(InputMode(key)==ui::TouchbackInputMode::TouchToMouse&&(!b->limits.allow_mouse||b->limits.allow_touch||(b->limits.buttons_mask&3)!=3||!b->limits.allow_detent_wheel||b->limits.max_data_bytes<22)){
+                inputModeSwitching.erase(key);inputModeFailed.insert(key);touchbackFailures[key]="INPUT_MODE_UNSUPPORTED";
+                if(ui)ui->SetTouchbackEnabled(*parsed,false);CloseTouchback(target);touchback.Refresh(target);return;
+            }
+            touchbackRebinding.erase(key);inputModeSwitching.erase(key);inputModeFailed.erase(key);
             touchbackCleanupAttempted[key]=false;
-            if(!touchbackRequests[key]||!touchbackOptIn[key]||!ui||!ui->SetTouchbackEnabled(*parsed,true,b->maxContacts,b->limits)){
+            if(!touchbackRequests[key]||!touchbackOptIn[key]||!ui||!ui->SetTouchbackEnabled(*parsed,true,b->maxContacts,b->limits,InputMode(key),GestureSettings(key))){
                 touchbackRequests[key]=false;if(ui)ui->SetTouchbackEnabled(*parsed,false);CloseTouchback(target);
             }
         }else if(method=="input.openStream"&&b&&b->sourceChanged&&SourceMayResume(*b)&&touchbackRequests[key]&&touchbackOptIn[key]){
@@ -262,7 +303,11 @@ struct UnifiedCastHost::Impl {
             else if(b->state==webcast::TouchbackStreamState::Unavailable)touchbackAttempted[key]=false;
         }else if(method=="input.openStream"){
             touchbackFailures[key]=b&&!b->diagnosticReason.empty()?b->diagnosticReason:"REMOTE_INPUT_REJECTED";
-            touchbackRequests[key]=false;if(ui)ui->SetTouchbackEnabled(*parsed,false);
+            if(inputModeSwitching.erase(key))inputModeFailed.insert(key);else touchbackRequests[key]=false;if(ui)ui->SetTouchbackEnabled(*parsed,false);
+        }
+        if(method=="input.closeStream"&&inputModeSwitching.count(key)){
+            if(!message.contains("error")){touchbackAttempted[key]=false;touchbackCleanupAttempted[key]=false;if(!touchbackRequests[key])inputModeSwitching.erase(key);}
+            else{inputModeSwitching.erase(key);inputModeFailed.insert(key);}
         }
         if(method=="input.closeStream"&&!message.contains("error")&&touchbackRebinding.count(key)){
             if(b&&SourceMayResume(*b)&&touchbackRequests[key]&&touchbackOptIn[key]){
@@ -611,11 +656,24 @@ struct UnifiedCastHost::Impl {
             const auto target=NativeTouchTarget(request.target);const auto key=target.dump();
             const bool current=ObserveTouchback(target).has_value();
             bool accepted=false;
-            if(current){const bool previous=touchbackOptIn[key];touchbackOptIn[key]=request.enabled;accepted=EnableTouchback(target,request.enabled);if(!accepted)touchbackOptIn[key]=previous;}
+            if(current&&(request.inputMode||request.gestureSettings)){accepted=SetInputMode(target,ui::TouchbackInputModeName(request.inputMode.value_or(InputMode(key))),request.gestureSettings);}
+            else if(current){const bool previous=touchbackOptIn[key];touchbackOptIn[key]=request.enabled;accepted=EnableTouchback(target,request.enabled);if(!accepted)touchbackOptIn[key]=previous;}
             ui->Acknowledge(request.requestId,accepted);
         }
         for(auto& requested:touchbackRequests){
             const auto target=Json::parse(requested.first);const auto parsed=ParseTouchTarget(target);if(!parsed)continue;
+            if(inputModeFailed.count(requested.first))continue;
+            if(inputModeSwitching.count(requested.first)){
+                const auto b=web?web->TouchbackBindingFor(*parsed):std::nullopt;
+                if(!b||!b->transportReady||b->state==webcast::TouchbackStreamState::CleanupBlocked){
+                    inputModeSwitching.erase(requested.first);inputModeFailed.insert(requested.first);
+                    touchbackFailures[requested.first]=b&&b->state==webcast::TouchbackStreamState::CleanupBlocked?"INPUT_CLEANUP_PENDING":"INPUT_CONNECTION_LOST";
+                    continue;
+                }
+                if(b->state==webcast::TouchbackStreamState::Closing||b->state==webcast::TouchbackStreamState::Opening)continue;
+                if(!requested.second){inputModeSwitching.erase(requested.first);continue;}
+                TryOpenTouchback(target);continue;
+            }
             if(hid&&ObserveHidTouchback(target)){
                 const auto input=hid->InputSnapshot(*parsed);
                 if(requested.second&&(!input||input->state!=sources::UnifiedInputState::Active||!ui->TouchbackArmed(*parsed))){
@@ -711,7 +769,7 @@ struct UnifiedCastHost::Impl {
                     region.touchbackState=input.value("lifecycleState",std::string("inactive"));region.touchbackReason=input.value("diagnosticReason",std::string{});
                     if(input.contains("streamId"))region.touchbackStreamId=input.at("streamId").get<std::uint32_t>();
                     region.touchbackFormat=input.value("format",std::string{});region.touchbackRevision=input.value("revision",std::string("0"));
-                    region.touchbackInputTypes=input.at("acceptedInputTypes").get<std::vector<std::string>>();
+                    region.touchbackInputTypes=input.at("acceptedInputTypes").get<std::vector<std::string>>();region.inputMode=InputMode(NativeTouchTarget(region.target).dump());region.gestureSettings=GestureSettings(NativeTouchTarget(region.target).dump());
                 }
             }
         }
@@ -722,7 +780,8 @@ struct UnifiedCastHost::Impl {
             auto target=NativeTouchTarget(region.target);currentInputKeys.insert(target.dump());currentInputTargets.push_back(std::move(target));
         }
         const auto prune=[&](auto& entries){for(auto it=entries.begin();it!=entries.end();)if(!currentInputKeys.count(it->first))it=entries.erase(it);else ++it;};
-        prune(touchbackRequests);prune(touchbackOptIn);prune(touchbackAttempted);prune(touchbackCleanupAttempted);prune(touchbackFailures);prune(touchbackRebinding);
+        prune(touchbackRequests);prune(touchbackOptIn);prune(touchbackAttempted);prune(touchbackCleanupAttempted);prune(touchbackFailures);prune(touchbackRebinding);prune(inputModes);prune(gestureSettings);
+        for(auto* entries:{&inputModeSwitching,&inputModeFailed})for(auto it=entries->begin();it!=entries->end();)if(!currentInputKeys.count(*it))it=entries->erase(it);else ++it;
         touchback.RetainTargets(currentInputTargets);
         for(auto it=pendingTouchbackStreams.begin();it!=pendingTouchbackStreams.end();){
             const auto target=ParseTouchTarget(it->second);const auto binding=target&&web?web->TouchbackBindingFor(*target):std::nullopt;
@@ -751,7 +810,7 @@ UnifiedCastHost::~UnifiedCastHost(){Stop();}
 bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
     auto& s=*impl_;if(!s.stopped){error="host already started";return false;}
     s.options=std::move(options);s.stopped=false;s.receiverObservations.clear();s.uiOperations.clear();s.failedProviders.clear();error.clear();
-    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;s.touchbackRequests.clear();s.touchbackOptIn.clear();s.touchbackAttempted.clear();s.touchbackCleanupAttempted.clear();s.touchbackRebinding.clear();s.touchbackFailures.clear();s.pendingTouchbackStreams.clear();s.touchback=control::TouchbackControl{};
+    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;s.touchbackRequests.clear();s.touchbackOptIn.clear();s.touchbackAttempted.clear();s.touchbackCleanupAttempted.clear();s.touchbackRebinding.clear();s.touchbackFailures.clear();s.inputModes.clear();s.gestureSettings.clear();s.inputModeSwitching.clear();s.inputModeFailed.clear();s.pendingTouchbackStreams.clear();s.touchback=control::TouchbackControl{};
     {std::lock_guard<std::mutex> lock(s.requestsMutex);s.requests.clear();s.requestsClosed=false;}
     try {
         auto config=control::DefaultUnifiedControlOptions();
@@ -869,9 +928,14 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         callbacks.publish=[&s](auto events){return s.endpoint.PublishUnifiedEvents(std::move(events));};
         s.touchback.observe=[&s](const Json& target){return s.ObserveTouchback(target);};
         s.touchback.setEnabled=[&s](const Json& target,bool enabled){return s.EnableTouchback(target,enabled);};
+        s.touchback.observeMode=[&s](const Json& target){return s.ObserveInputMode(target);};
+        s.touchback.setInputOptions=[&s](const Json& target,const Json& params){
+            const auto settings=params.contains("gestureSettings")?ui::ParseTouchMouseSettings(params.at("gestureSettings").dump()):std::nullopt;
+            return s.SetInputMode(target,params.value("inputMode",std::string(ui::TouchbackInputModeName(s.InputMode(target.dump())))),settings);
+        };
         s.touchback.typedInputReady=true;
         s.touchback.changed=[&s](const Json& event){s.endpoint.PublishUnifiedEvents({{"cast.touchbackChanged",event}});};
-        callbacks.touchback=[&s](const std::string& method,const Json& params){return s.OnOwner([&s,method,params]{return s.touchback.Call(method,params);});};
+        callbacks.touchback=[&s](const std::string& method,const Json& params){return s.OnOwner([&s,method,params]{return method.rfind("nearcast.",0)==0?s.touchback.ModeCall(method,params):s.touchback.Call(method,params);});};
         Json inputProtocols=Json::array();if(s.Enabled("webcast"))inputProtocols.push_back("webcast");if(s.Enabled("hid"))inputProtocols.push_back("hid");
         if(!inputProtocols.empty())config.touchbackCapability={{"capability","cast.touchback"},{"protocols",inputProtocols},
             {"inputTypes",Json::array({"touch","mouse"})},{"formats",Json::array({"input-sample-v1"})},
@@ -879,7 +943,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         config.webcastBackendCapability=control::WebCastBackendCapability();
         config.airplayCapability={{"supportsEvents",true},{"supportsLiveRename",true},{"passwordPolicy","startup-only"}};
         config.legacyMethods=Json::array({"cast.getSession","cast.stopSession","cast.getAudio","cast.setAudio","cast.setMuted",
-            "cast.getAirPlayName","cast.setAirPlayName","cast.getPinCodeConfig","cast.getWindowState","cast.setWindowState","cast.getBackendStatus"});
+            "cast.getAirPlayName","cast.setAirPlayName","cast.getPinCodeConfig","cast.getWindowState","cast.setWindowState","cast.getBackendStatus","nearcast.getInputMode","nearcast.setInputMode"});
         config.startup=s.startup;config.store=s.store;config.initialStore=std::move(observed);
         config.settingsCapability["supportsPersistence"]=static_cast<bool>(s.store);
         s.control=std::make_unique<control::UnifiedControlService>(std::move(config),std::move(callbacks));

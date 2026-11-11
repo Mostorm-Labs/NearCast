@@ -95,5 +95,18 @@ int main(){try{
         axent::input::FrameDecoder wire;std::optional<axent::input::Packet> decoded;
         check(wire.consume(sent.back(),decoded)&&decoded&&decoded->sample.type==axent::input::Type::Mouse&&decoded->sample.mouse.buttons==1&&decoded->sample.mouse.x==12345&&decoded->sequence==1,"actual peer bytes decode as Mouse");
     }
+    sent.clear();WebCastInputPeer converted({"converted",1},"rx-runtime-1",[&](const auto& bytes){sent.push_back(bytes);return true;},[](const auto&){return true;},{},{});
+    auto mixed=capability;mixed["inputTypes"]={"touch","mouse"};mixed["mouse"]={{"buttonsMask",31},{"modifierMask",0},{"allowChords",true},{"wheelUnits",{"detent120"}},{"continuousScroll",false}};
+    check(converted.Present(target)&&converted.Start(100,123)&&converted.Source({{"available",true},{"sourceBindingId","conversion-source"},{"inputCapability",mixed}}),"conversion has real Mouse source");sent.clear();
+    check(converted.Receive(frame(1,{2,0,1,0,0,4,2,0x10,0,0x1e,1,1,0x0a,2,3,0xe8,0x0b,1,0}),101)&&converted.Receive(rpc({{"sid",""},{"op",0},{"d",Json::object()}}),102)&&converted.Receive(rpc({{"sid","12345678"},{"op",3},{"d",Json::object()}}),103),"conversion handshake");
+    check(converted.Open(target,"conversion-open",true),"explicit conversion opens Mouse-only");auto convertedOpen=request(sent.back());sent.clear();
+    check(convertedOpen["d"]["params"]["inputTypes"]==Json::array({"mouse"})&&!convertedOpen["d"]["params"].contains("touch"),"conversion does not negotiate or leak raw Touch");
+    auto convertedResult=result;convertedResult["streamId"]=21;convertedResult["acceptedInputTypes"]={"mouse"};convertedResult.erase("touch");convertedResult["mouse"]=convertedOpen["d"]["params"]["mouse"];
+    check(converted.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",convertedOpen["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",convertedResult}}}}),104),"conversion accepted");
+    check(converted.Close(target,"mode-close","requested"),"mode change closes old stream");auto modeClose=request(sent.back());sent.clear();
+    check(!converted.Open(target,"unsafe-native"),"mode cannot change while cleanup is pending");
+    check(converted.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",modeClose["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",{{"streamId",21},{"closed",true},{"revision","3"}}}}}}),105),"mode close confirmed");
+    check(converted.Open(target,"native-again"),"can restore native after confirmed cleanup");
+    check(request(sent.back())["d"]["params"]["inputTypes"]==Json::array({"touch","mouse"}),"native reopen restores source types after Mouse-only stream");
     std::cout<<"Production peer handshake, source binding, open, two-finger sample and confirmed close passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

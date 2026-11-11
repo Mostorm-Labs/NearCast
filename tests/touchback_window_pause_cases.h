@@ -1,7 +1,7 @@
 #pragma once
 // Real product host + local control RPC + WebRTC + independent R2 endpoint.
 // UI consent uses real owned-window clicks; injected touches are fixture-only.
-void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly=false){
+void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly=false,bool inputModeOnly=false){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     require(SUCCEEDED(com)||com==RPC_E_CHANGED_MODE,"window pause fixture COM");
@@ -15,10 +15,12 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     std::string error;require(host.Start(std::move(options),error),"window pause product starts");
     wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"1234","maxMembers":32})");host.Poll();
     wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();
-    webcast_fixture::Sender sender;typed_input_fixture::Server endpoint([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;
+    webcast_fixture::Sender sender;typed_input_fixture::Server endpoint([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;endpoint.mouseSupported=inputModeOnly;
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     incoming("offer",sender.Offer());
+    std::function<void()> touchHeartbeat;
     auto pump=[&]{
+        if(touchHeartbeat)touchHeartbeat();
         // The temporary foreground peer belongs to this fixture thread. Keep
         // its native input queue responsive while the product UI runs on its
         // own thread, including when Windows releases a captured Touch.
@@ -73,7 +75,62 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     }
     require(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"owned native Touch injection fixture");
     const auto d=GetDpiForWindow(parent)/96.0;POINT touch{LONG(480*d),LONG(220*d)};ClientToScreen(parent,&touch);
-    auto inject=[&](UINT32 id,DWORD flags){require(GetAncestor(WindowFromPoint(touch),GA_ROOT)==parent,"Touch point remains inside owned window");POINTER_TOUCH_INFO info{};info.pointerInfo.pointerType=PT_TOUCH;info.pointerInfo.pointerId=id;info.pointerInfo.ptPixelLocation=touch;info.pointerInfo.pointerFlags=flags;if(!InjectTouchInput(1,&info))throw std::runtime_error("owned native Touch failed: id="+std::to_string(id)+" flags="+std::to_string(flags)+" win32="+std::to_string(GetLastError()));};
+    UINT32 heldTouch=0;ULONGLONG injectedAt=0;
+    auto inject=[&](UINT32 id,DWORD flags){require(GetAncestor(WindowFromPoint(touch),GA_ROOT)==parent,"Touch point remains inside owned window");POINTER_TOUCH_INFO info{};info.pointerInfo.pointerType=PT_TOUCH;info.pointerInfo.pointerId=id;info.pointerInfo.ptPixelLocation=touch;info.pointerInfo.pointerFlags=flags;if(!InjectTouchInput(1,&info))throw std::runtime_error("owned native Touch failed: id="+std::to_string(id)+" flags="+std::to_string(flags)+" win32="+std::to_string(GetLastError()));heldTouch=(flags&POINTER_FLAG_UP)?0:id;injectedAt=GetTickCount64();};
+    touchHeartbeat=[&]{if(heldTouch&&GetTickCount64()-injectedAt>=40)inject(heldTouch,POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);};
+    if(inputModeOnly){
+        auto mode=[&]{return rpc.Success("nearcast.getInputMode",{{"target",target}});};
+        auto select=[&](const char* value){return rpc.Success("nearcast.setInputMode",{{"target",target},{"inputMode",value},{"commandId",control::NewControlUuid()}});};
+        require(mode().at("inputMode")=="native","default mode through actual private route");
+        Sleep(20);inject(1,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+        wait([&]{return endpoint.contacts.size()==1;},"hold native Touch before mode switch");
+        const auto buffers=host.WebCast()->Snapshot().videoBuffers;
+        select("touch-to-mouse");
+        wait([&]{return state().at("effectiveEnabled").get<bool>()&&endpoint.activeStream!=stream;},"mode switch reopens Mouse-only without another enable");
+        require(endpoint.contacts.empty()&&endpoint.openedTypes.back()==Json::array({"mouse"})&&state().at("acceptedInputTypes")==Json::array({"mouse"}),"switch releases Touch and negotiates only Mouse");
+        require(mode().at("inputMode")=="touch-to-mouse"&&state().at("receiverOptIn").get<bool>()&&state().at("controllerRequested").get<bool>(),"mode selection and both gates remain observed");
+        inject(1,POINTER_FLAG_UP);
+        const auto begin=endpoint.samples.size();
+        Sleep(20);inject(2,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+        const auto until=GetTickCount64()+100;while(GetTickCount64()<until){pump();Sleep(5);}
+        inject(2,POINTER_FLAG_UP);
+        wait([&]{return endpoint.samples.size()>=begin+2;},"physical Touch reaches peer as Mouse click");
+        for(auto i=begin;i<endpoint.samples.size();++i)require(endpoint.samples[i].inputType==axent::input::Type::Mouse,"conversion never leaks raw Touch");
+        require(endpoint.mouseButtons==0,"converted tap ends released");
+        Sleep(20);inject(3,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+        const auto readyAt=GetTickCount64()+550;while(GetTickCount64()<readyAt){pump();Sleep(5);}
+        require(endpoint.mouseButtons==0,"500 ms hold only arms drag without button Down");
+        touch.x+=40;inject(3,POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+        wait([&]{return endpoint.mouseButtons==1;},"moving after 500 ms commits remote drag");
+        auto gestures=mode().at("gestureSettings");require(gestures.at("rightHoldMs")==900,"default stationary right threshold is 900 ms");
+        const auto settingsStream=endpoint.activeStream;gestures["rightHoldMs"]=1100;gestures["scrollDirection"]="reverse";
+        rpc.Success("nearcast.setInputMode",{{"target",target},{"gestureSettings",gestures},{"commandId",control::NewControlUuid()}});
+        wait([&]{return endpoint.mouseButtons==0;},"applying settings releases existing synthetic drag");
+        require(endpoint.activeStream==settingsStream&&state().at("effectiveEnabled").get<bool>()&&mode().at("gestureSettings")==gestures,"settings update retains stream, both gates and observed configuration");
+        inject(3,POINTER_FLAG_UP);touch.x-=40;
+        Sleep(20);inject(5,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+        const auto readyAgain=GetTickCount64()+550;while(GetTickCount64()<readyAgain){pump();Sleep(5);}
+        touch.x+=40;inject(5,POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+        wait([&]{return endpoint.mouseButtons==1;},"new gesture uses updated settings after old finger releases");
+        const auto mouseStream=endpoint.activeStream;select("native");
+        wait([&]{return state().at("effectiveEnabled").get<bool>()&&endpoint.activeStream!=mouseStream;},"switch back restores native without enable");
+        require(endpoint.mouseButtons==0&&endpoint.openedTypes.back()==Json::array({"touch","mouse"}),"switch back releases drag and restores native types");
+        inject(5,POINTER_FLAG_UP);
+        Sleep(20);inject(4,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);wait([&]{return endpoint.contacts.size()==1;},"native Touch restored");
+        inject(4,POINTER_FLAG_UP);wait([&]{return endpoint.contacts.empty();},"native contact releases after mode roundtrip");
+        wait([&]{return host.WebCast()->Snapshot().videoBuffers>buffers+3;},"mode switch leaves media running");
+        enabled(false);wait([&]{return endpoint.activeStream==0;},"final mode fixture cleanup");
+        select("touch-to-mouse");require(!state().at("controllerRequested").get<bool>()&&endpoint.activeStream==0,"changing mode while Off never enables input");
+        require(mode().at("inputMode")=="touch-to-mouse","Off mode is observable without active stream");
+        endpoint.mouseSupported=false;sender.Send(endpoint.source());select("native");enabled(true);
+        wait([&]{return state().at("effectiveEnabled").get<bool>();},"Touch-only source still opens native mode");
+        select("touch-to-mouse");
+        wait([&]{return state().at("diagnosticReason")=="INPUT_MODE_UNSUPPORTED";},"Touch-only source rejects conversion explicitly");
+        require(state().at("controllerRequested").get<bool>()&&state().at("receiverOptIn").get<bool>()&&!state().at("effectiveEnabled").get<bool>(),"unsupported conversion retains intent without pretending active");
+        select("native");wait([&]{return state().at("effectiveEnabled").get<bool>();},"choosing supported native mode recovers a failed conversion");
+        enabled(false);wait([&]{return endpoint.activeStream==0;},"unsupported mode fixture final cleanup");
+        host.Stop();return;
+    }
     if(monitorSwitchOnly){
         const auto initialTarget=state().at("target");
         for(unsigned monitor=0;monitor<2;++monitor){

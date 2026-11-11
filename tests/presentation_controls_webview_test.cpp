@@ -115,7 +115,7 @@ void pageBehavior(){
     using Create=HRESULT(STDAPICALLTYPE*)(PCWSTR,PCWSTR,ICoreWebView2EnvironmentOptions*,ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
     auto create=reinterpret_cast<Create>(GetProcAddress(loader,"CreateCoreWebView2EnvironmentWithOptions"));
     bool initialized=false,ready=false;HRESULT status=E_FAIL;
-    std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds,touchbackCommands;
+    std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds,touchbackCommands,modeCommands,gestureCommands;
     std::vector<PresentationWindowAction> windowCommands;
     check(SUCCEEDED(create(nullptr,profile.c_str(),nullptr,Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [&](HRESULT hr,ICoreWebView2Environment* e)->HRESULT{
@@ -136,6 +136,8 @@ void pageBehavior(){
                                 else if(auto command=ParsePresentationControl(bytes))commands.push_back(*command);
                                 else if(auto action=ParsePresentationWindowAction(bytes))windowCommands.push_back(*action);
                                 else if(j.is_object()&&j.value("type","")=="hold")holds.push_back(j);
+                                else if(j.is_object()&&j.value("type","")=="touchback-input-mode")modeCommands.push_back(j);
+                                else if(j.is_object()&&j.value("type","")=="touchback-gesture-settings")gestureCommands.push_back(j);
                                 else if(j.is_object()&&j.value("type","")=="touchback-opt-in")touchbackCommands.push_back(j);
                                 return S_OK;
                             }).Get(),&token);
@@ -180,10 +182,26 @@ void pageBehavior(){
     check(script(L"document.querySelector('#waiting-share .waiting-label').textContent")=="Waiting for sharing · 2 devices","multiple pending peers share one bounded guide");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==true;},"media/leave update clears waiting artwork");
-    wait([&]{return script(L"document.querySelectorAll('#input-control-targets button').length")==1;},"one input switch is rendered per WebCast target");
+    wait([&]{return script(L"document.querySelectorAll('#input-control-targets [data-touchback-toggle]').length")==1;},"one input switch is rendered per WebCast target");
     check(script(L"document.querySelector('#input-control-targets [data-touchback-phase]')?.textContent")=="Off","receiver uses truthful shared input state presentation");
     check(script(L"document.querySelector('#settings-input')?.getAttribute('aria-selected')")=="true","remote control has its own selected settings tab");
-    check(script(L"document.querySelector('#input-control-targets .touchback-field')?.hidden")==true,"unsupported quality changes are not offered as stream modes");
+    check(script(L"document.querySelector('#input-control-targets [data-touchback-resolution]')?.closest('label')?.hidden")==true,"unsupported quality changes are not offered as stream modes");
+    check(script(L"document.querySelector('[data-touchback-input-mode]').disabled")==false,"receiver exposes input mode selector");
+    script(L"var mode=document.querySelector('[data-touchback-input-mode]');mode.value='touch-to-mouse';mode.dispatchEvent(new Event('change',{bubbles:true}))");
+    wait([&]{return modeCommands.size()==1;},"mode selector reaches native host bridge");
+    check(modeCommands[0]["target"]==target&&modeCommands[0]["inputMode"]=="touch-to-mouse","local mode selection fences the current target");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",modeCommands[0]["requestId"]},{"accepted",true}}.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('[data-touchback-input-mode]').disabled")==false;},"mode acknowledgement clears pending UI");
+    frame["touchback"]["targets"][0]["inputMode"]="touch-to-mouse";
+    frame["touchback"]["targets"][0]["gestureSettings"]={{"rightClick","both"},{"rightHoldMs",900},{"scrollDirection","follow-finger"},{"feedback",true}};
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.touchback-gestures').hidden")==false;},"conversion settings visible in receiver WebView");
+    script(L"document.querySelector('.touchback-gestures summary').click();var hold=document.querySelector('[data-gesture-field=rightHoldMs]');hold.value='1200';hold.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-touchback-gestures]').click()");
+    wait([&]{return gestureCommands.size()==1;},"gesture Apply reaches native bridge explicitly");
+    check(gestureCommands[0]["target"]==target&&gestureCommands[0]["gestureSettings"]["rightHoldMs"]==1200,"gesture settings preserve target and selected threshold");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",gestureCommands[0]["requestId"]},{"accepted",true}}.dump()).c_str());
+    frame["touchback"]["targets"][0]["gestureSettings"]["rightHoldMs"]=1200;view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('[data-touchback-gestures]').disabled")==true&&script(L"document.querySelector('[data-touchback-input-mode]').disabled")==false;},"readback clears gesture draft and pending state");
     script(L"window.initialInputCard=document.querySelector('#input-control-targets article')");
     script(L"document.querySelector('#input-control-targets button').click()");
     wait([&]{return !touchbackCommands.empty();},"local input switch sends explicit consent intent");
@@ -1232,7 +1250,35 @@ void touchbackModeHost(){
     samples=host.TakeTouchSamples();
     check(std::count_if(samples.begin(),samples.end(),[](const auto& s){return s.inputType==axent::input::Type::Mouse&&s.mouse.kind==axent::input::MouseKind::Buttons;})==2,"actual mouse path captures click exactly once");
 
-    host.Stop();SetThreadDpiAwarenessContext(previousDpi);
+    check(host.SetTouchbackEnabled(target,false),"retire real Mouse before conversion halo fixture");host.TakeTouchSamples();
+    check(host.SetTouchbackEnabled(target,true,0,mouseOnly,TouchbackInputMode::TouchToMouse),"arm conversion for native halo check");Sleep(20);
+    inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+    HWND halo=nullptr;wait([&]{halo=FindWindowW(L"NearCastTouchMouseHalo",nullptr);return halo&&IsWindowVisible(halo);},"holding touch shows actual layered halo");
+    const auto haloStyle=GetWindowLongPtrW(halo,GWL_EXSTYLE);
+    check((haloStyle&(WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_LAYERED))==(WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_LAYERED),"halo is transparent and cannot activate");
+    check(GetWindow(halo,GW_OWNER)==parent&&GetForegroundWindow()==parent,"halo follows receiver owner without stealing focus");
+    check(WindowFromPoint(picture)==source,"halo never steals the underlying touch target");
+    RECT haloRect{};GetWindowRect(halo,&haloRect);
+    // Capture only this fixture's owned halo rectangle for visual QA.
+    {
+        const int width=haloRect.right-haloRect.left,height=haloRect.bottom-haloRect.top;
+        HDC screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);BITMAPINFO bitmap{};bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bitmap.bmiHeader.biWidth=width;bitmap.bmiHeader.biHeight=-height;bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;bitmap.bmiHeader.biCompression=BI_RGB;
+        void* pixels=nullptr;HBITMAP image=CreateDIBSection(screen,&bitmap,DIB_RGB_COLORS,&pixels,nullptr,0);check(dc&&image&&pixels,"halo preview resources");const auto old=SelectObject(dc,image);
+        check(BitBlt(dc,0,0,width,height,screen,haloRect.left,haloRect.top,SRCCOPY|CAPTUREBLT),"capture actual layered halo pixels");
+        BITMAPFILEHEADER file{};file.bfType=0x4d42;file.bfOffBits=sizeof(file)+sizeof(BITMAPINFOHEADER);file.bfSize=file.bfOffBits+width*height*4;
+        std::ofstream preview("touch-mouse-halo-preview.bmp",std::ios::binary);preview.write(reinterpret_cast<const char*>(&file),sizeof(file));preview.write(reinterpret_cast<const char*>(&bitmap.bmiHeader),sizeof(BITMAPINFOHEADER));preview.write(static_cast<const char*>(pixels),width*height*4);
+        SelectObject(dc,old);DeleteObject(image);DeleteDC(dc);ReleaseDC(nullptr,screen);
+    }
+    check(std::abs((haloRect.left+haloRect.right)/2-picture.x)<=1&&std::abs((haloRect.top+haloRect.bottom)/2-picture.y)<=1,"halo is centered on physical touch coordinates");
+    inject(POINTER_FLAG_UP);wait([&]{return !IsWindowVisible(halo);},"lifting finger hides halo immediately");host.TakeTouchSamples();
+    TouchMouseSettings noHalo;noHalo.feedback=false;check(host.SetGestureSettings(target,noHalo),"native host applies halo setting");Sleep(20);
+    inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(70);check(!IsWindowVisible(halo),"disabled feedback stays hidden during touch");inject(POINTER_FLAG_UP);host.TakeTouchSamples();
+    noHalo.feedback=true;check(host.SetGestureSettings(target,noHalo),"restore halo setting");Sleep(20);inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+    wait([&]{return IsWindowVisible(halo);},"new gesture restores halo");ShowWindow(parent,SW_MINIMIZE);
+    wait([&]{return !IsWindowVisible(halo);},"minimizing hides active halo");
+    check(host.RaiseWindow(),"restore halo fixture before releasing local injected contact");activateOwnedFixture(parent);inject(POINTER_FLAG_UP);
+    wait([&]{return !IsWindowVisible(halo);},"restoring does not replay cancelled held finger");
+    host.Stop();check(!IsWindow(halo),"receiver shutdown destroys halo on its UI thread");SetThreadDpiAwarenessContext(previousDpi);
     std::cout<<"Native receiver touchback opt-in and cancellation passed\n";
 }
 int main(int argc,char** argv){try{

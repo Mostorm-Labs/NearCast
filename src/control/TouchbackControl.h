@@ -16,10 +16,15 @@ public:
     std::function<bool(const Json&,bool)> setEnabled;
     std::function<bool(const Json&,const std::string&)> setResolution;
     std::function<void(const Json&)> changed;
+    std::function<std::optional<Json>(const Json&)> observeMode;
+    std::function<bool(const Json&,const std::string&)> setInputMode;
+    std::function<bool(const Json&,const Json&)> setInputOptions;
+    Result ModeCall(const std::string& method,const Json& params);
     bool typedInputReady=false; // Installed data path, independent of an opened stream.
     Result Call(const std::string& method,const Json& params);
     Json Snapshot(const Json& targets);
     void Refresh(const Json& target);
+    void ModeChanged(const Json& target);
     void RetainTargets(const Json& targets);
     static Json ProjectState(const Json& observation);
 private:

@@ -194,12 +194,17 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const index=event.key==='Home'?0:event.key==='End'?tabs.length-1:(tabs.indexOf(event.target)+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;
     const next=tabs[index];next.click();next.focus();
   });
-  const inputPanel=new TouchbackPanel(document.getElementById('input-control-targets'),{onToggle:(entry,enabled)=>{
+  function inputRequest(entry,payload){
     if([...inputPending.values()].some(pending=>pending.key===entry.key))return;
     const requestId='local-input-'+String(++request),pending={key:entry.key,timer:null};inputFeedback.delete(entry.key);
     pending.timer=setTimeout(()=>{if(inputPending.get(requestId)!==pending)return;inputPending.delete(requestId);inputFeedback.set(entry.key,'No confirmation yet. Check current state before trying again.');updateTouchback(inputState);},5000);
-    inputPending.set(requestId,pending);updateTouchback(inputState);send({type:'touchback-opt-in',requestId,target:entry.target,enabled});
-  }});
+    inputPending.set(requestId,pending);updateTouchback(inputState);send({requestId,target:entry.target,...payload});
+  }
+  const inputPanel=new TouchbackPanel(document.getElementById('input-control-targets'),{
+    onToggle:(entry,enabled)=>inputRequest(entry,{type:'touchback-opt-in',enabled}),
+    onInputMode:(entry,inputMode)=>inputRequest(entry,{type:'touchback-input-mode',inputMode}),
+    onGestureSettings:(entry,gestureSettings)=>inputRequest(entry,{type:'touchback-gesture-settings',gestureSettings})
+  });
   function updateTouchback(value){
     inputState=value||{};inputTargets=Array.isArray(value?.targets)?value.targets:[];
     const keys=new Set(inputTargets.map(target=>inputKey(target.target)));
@@ -207,7 +212,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     for(const key of inputFeedback.keys())if(!keys.has(key))inputFeedback.delete(key);
     inputPanel.update(inputTargets.map(target=>({key:inputKey(target.target),title:'Slot '+(Number(target.target?.slotId)+1)+' · '+(target.protocol==='hid'?'NA20 / NT10':'WebCast'),state:target,target:target.target,
       context:{busy:[...inputPending.values()].some(pending=>pending.key===inputKey(target.target)),feedback:inputFeedback.get(inputKey(target.target))}})),
-      {surface:'receiver',synchronized:true,canSetEnabled:true,canSetResolution:false,capability:value?.capability});
+      {surface:'receiver',synchronized:true,canSetEnabled:true,canSetResolution:false,canSetInputMode:true,capability:value?.capability});
     updateSettings();
   }
   function updateWindow(value){

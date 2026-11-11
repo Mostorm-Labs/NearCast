@@ -92,6 +92,11 @@ void run(){
     mouse.timeUs=3002;mouse.mouse.kind=axent::input::MouseKind::Buttons;mouse.mouse.buttons=0;require(hid.SendTouch(mouse),"HID forwards Mouse Up");
     packets=endpoint.packets();require(packets.back().sample.type==axent::input::Type::Mouse&&packets.back().sample.mouse.x==50000&&packets.back().sample.mouse.buttons==0&&endpoint.physical_opens()==1,"device route retains one AXTP session and exact Mouse payload");
     require(hid.SetTouchbackEnabled(target,false),"mixed HID context releases");
+    require(hid.SetTouchbackEnabled(target,true,ui::TouchbackInputMode::TouchToMouse)&&hid.InputSnapshot(target)->inputTypes==std::vector<std::string>{"mouse"},"HID conversion opens Mouse-only");
+    mouse.timeUs=4000;mouse.mouse.kind=axent::input::MouseKind::Buttons;mouse.mouse.buttons=1;require(hid.SendTouch(mouse),"converted Mouse Down forwards through NA20 route");
+    require(hid.SetTouchbackEnabled(target,false),"conversion releases held Mouse");
+    require(hid.SetTouchbackEnabled(target,true,ui::TouchbackInputMode::Native)&&hid.InputSnapshot(target)->inputTypes.size()==2,"HID restores native types after conversion");
+    require(hid.SetTouchbackEnabled(target,false),"native restoration releases");
     const auto after=runtime->Snapshot();require(after.videoPipeline.pipelineEpoch==before.videoPipeline.pipelineEpoch&&after.presentedSessions==before.presentedSessions,"Touchback never restarts media");
     hid.Stop();require(runtime->Snapshot().started,"HID teardown leaves shared graph owned by product");runtime->Stop();
 }

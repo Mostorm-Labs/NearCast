@@ -80,7 +80,8 @@ bool UnifiedInputStreamOwner::Open()
                       binding_.target.slotId, binding_.target.bindingGeneration,
                       binding_.target.lifecycleGeneration};
     request.command_id = "nearcast-input-open-" + std::to_string(nextCommand.fetch_add(1));
-    request.input_types={axent::input::Type::Touch,axent::input::Type::Mouse};
+    request.input_types=mode_==ui::TouchbackInputMode::TouchToMouse?std::vector<axent::input::Type>{axent::input::Type::Mouse}:std::vector<axent::input::Type>{axent::input::Type::Touch,axent::input::Type::Mouse};
+    request.limits.allow_touch=mode_!=ui::TouchbackInputMode::TouchToMouse;
     request.limits.allow_continuous_wheel=false;
     request.limits.modifier_mask=0;
     request.limits.max_contacts = 32;
@@ -90,6 +91,10 @@ bool UnifiedInputStreamOwner::Open()
         state_ = producer_.Snapshot().state == axent::input::StreamState::Blocked
             ? UnifiedInputState::Blocked : UnifiedInputState::Faulted;
         return false;
+    }
+    if(mode_==ui::TouchbackInputMode::TouchToMouse&&(!result.limits.allow_mouse||result.limits.allow_touch||(result.limits.buttons_mask&3)!=3||!result.limits.allow_detent_wheel||result.limits.max_data_bytes<22)){
+        const bool released=Close("input_mode_unsupported");
+        if(released){state_=UnifiedInputState::Faulted;diagnosticReason_="INPUT_MODE_UNSUPPORTED";}return false;
     }
     diagnosticReason_.clear();
     maxContacts_ = result.limits.max_contacts;limits_=result.limits;mouseActive_=false;mouse_={};
@@ -101,7 +106,7 @@ bool UnifiedInputStreamOwner::Open()
     return true;
 }
 
-bool UnifiedInputStreamOwner::Enable() { return Open(); }
+bool UnifiedInputStreamOwner::Enable(ui::TouchbackInputMode mode) { mode_=mode;return Open(); }
 
 bool UnifiedInputStreamOwner::Send(const nearcast::ui::PresentationTouchSample& sample)
 {

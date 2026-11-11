@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {touchbackView} from '../src/touchback-view.mjs';
+import {touchbackView,parseGestureSettings} from '../src/touchback-view.mjs';
 const capability={protocols:['webcast'],formats:['input-sample-v1'],inputTypes:['touch'],supportsPerTarget:true,supportsControlPlane:true};
 const context={surface:'controller',capability,canSetEnabled:true,synchronized:true};
 const idle={receiverOptIn:true,controllerRequested:false,effectiveEnabled:false,lifecycleState:'inactive',acceptedInputTypes:[],resolutionPreference:'inherit',resolutionState:'inherit'};
@@ -55,3 +55,13 @@ for(const acceptedInputTypes of [['mouse'],['touch','mouse']]){
   assert.equal(view.label,'On');assert.equal(view.input,acceptedInputTypes.length===1?'Mouse':'Touch + Mouse');
   assert.match(view.message,/mouse/i);
 }
+
+const convertible={...capability,inputTypes:['touch','mouse'],inputModes:['native','touch-to-mouse']};
+view=touchbackView({...active,inputMode:'touch-to-mouse',acceptedInputTypes:['mouse']},{...context,capability:convertible,canSetInputMode:true});
+assert.equal(view.mode.value,'touch-to-mouse');assert.equal(view.mode.enabled,true);assert.match(view.message,/tap|swipe|drag/i);
+assert.equal(touchbackView({...active,lifecycleState:'closing'},{...context,capability:convertible,canSetInputMode:true}).mode.enabled,false,'mode cannot bypass cleanup');
+
+assert.equal(view.gestures.visible,true);assert.equal(view.gestures.value.rightHoldMs,900);assert.match(view.message,/500 ms|900 ms/);
+assert.equal(touchbackView({...active,inputMode:'native'},{...context,canSetInputMode:true}).gestures.visible,false);
+for(const value of [{rightClick:'both',rightHoldMs:500,scrollDirection:'follow-finger',feedback:true},{rightClick:'bad',rightHoldMs:900,scrollDirection:'follow-finger',feedback:true},{rightClick:'both',rightHoldMs:900,scrollDirection:'reverse',feedback:'yes'}])assert.equal(parseGestureSettings(value),null);
+assert.equal(parseGestureSettings({rightClick:'long-press',rightHoldMs:1000,scrollDirection:'reverse',feedback:false}).feedback,false);

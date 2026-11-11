@@ -1081,6 +1081,9 @@ add_test(NAME PresentationTouchSamplingTest COMMAND PresentationTouchSamplingTes
 add_executable(PresentationMouseSamplingTest tests/presentation_mouse_sampling_test.cpp)
 target_link_libraries(PresentationMouseSamplingTest PRIVATE nearcast_presentation_controls)
 add_test(NAME PresentationMouseSamplingTest COMMAND PresentationMouseSamplingTest)
+add_executable(PresentationTouchMouseGestureTest tests/presentation_touch_mouse_gesture_test.cpp)
+target_link_libraries(PresentationTouchMouseGestureTest PRIVATE nearcast_presentation_controls)
+add_test(NAME PresentationTouchMouseGestureTest COMMAND PresentationTouchMouseGestureTest)
 if(MSVC)
     # UI copy is UTF-8; the model is a separate target from the Win32 host.
     target_compile_options(nearcast_presentation_controls PRIVATE /utf-8)
@@ -1854,11 +1857,11 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
         target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_WITH_WEBCAST=1)
         target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_webcast_native)
     endif()
-    add_library(nearcast_presentation_controls_win STATIC src/ui/PresentationControlsHost.cpp src/ui/AirPlayPasswordToast.cpp)
+    add_library(nearcast_presentation_controls_win STATIC src/ui/PresentationControlsHost.cpp src/ui/AirPlayPasswordToast.cpp src/ui/TouchMouseHalo.cpp)
     target_include_directories(nearcast_presentation_controls_win PRIVATE ${NEARCAST_WEBVIEW2_INCLUDE_DIR})
     target_compile_definitions(nearcast_presentation_controls_win PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(nearcast_presentation_controls_win PRIVATE /utf-8)
-    target_link_libraries(nearcast_presentation_controls_win PUBLIC nearcast_presentation_controls user32 gdi32 ole32 dwmapi)
+    target_link_libraries(nearcast_presentation_controls_win PUBLIC nearcast_presentation_controls user32 gdi32 ole32 dwmapi gdiplus)
     target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_presentation_controls_win)
     find_file(_nearcast_controls_webview_loader WebView2Loader.dll
         PATHS "${NEARCAST_AIRPLAY_PREBUILT_ROOT}/webview2/runtimes/win-x64/native"
@@ -1968,7 +1971,8 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
             add_test(NAME UnifiedWebCastCodeDisplayTest COMMAND UnifiedControlHostIntegrationTest --webcast-code-display-only)
             add_test(NAME UnifiedTouchbackWindowPauseTest COMMAND UnifiedControlHostIntegrationTest --touchback-window-pause-only)
             add_test(NAME UnifiedTouchbackMonitorSwitchTest COMMAND UnifiedControlHostIntegrationTest --touchback-monitor-switch-only)
-            set_tests_properties(UnifiedTouchbackWindowPauseTest UnifiedTouchbackMonitorSwitchTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+            add_test(NAME UnifiedTouchbackInputModeTest COMMAND UnifiedControlHostIntegrationTest --touchback-input-mode-only)
+            set_tests_properties(UnifiedTouchbackInputModeTest UnifiedTouchbackWindowPauseTest UnifiedTouchbackMonitorSwitchTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
                 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
             set_tests_properties(UnifiedControlHostIntegrationTest UnifiedAirPlayPasswordPromptTest UnifiedAirPlayPairingPinPromptTest UnifiedAirPlayHttpPairingPromptTest UnifiedHiddenAppStartupTest PROPERTIES TIMEOUT 90
                 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")

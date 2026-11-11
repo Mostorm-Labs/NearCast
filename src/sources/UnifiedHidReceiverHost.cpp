@@ -240,15 +240,14 @@ UnifiedHidReceiverSnapshot UnifiedHidReceiverHost::Snapshot() const {
 axent::AxentHost* UnifiedHidReceiverHost::ControlHost() noexcept { return &impl_->host; }
 
 bool UnifiedHidReceiverHost::SetTouchbackEnabled(
-    const presentation::PresentationControlTarget& target, bool enabled)
+    const presentation::PresentationControlTarget& target, bool enabled,ui::TouchbackInputMode mode)
 {
     const auto found = impl_->inputRoutes.find(Impl::Key(target));
     if (found == impl_->inputRoutes.end()) return !enabled;
     auto& owner = *found->second.owner;
     if (enabled) {
         if (owner.State() == UnifiedInputState::Active) return true;
-        if (owner.State() == UnifiedInputState::Paused) return owner.Resume();
-        return owner.Enable();
+        return owner.Enable(mode);
     }
     if (owner.State() == UnifiedInputState::Paused) return true;
     return owner.Pause("receiver_disabled");

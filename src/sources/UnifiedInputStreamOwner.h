@@ -75,7 +75,7 @@ public:
         std::uint64_t physicalGeneration);
 
     bool Bind(UnifiedInputBinding binding);
-    bool Enable();
+    bool Enable(nearcast::ui::TouchbackInputMode mode=nearcast::ui::TouchbackInputMode::Native);
     bool Send(const nearcast::ui::PresentationTouchSample& sample);
     // Window inactivity cancels held contacts but retains the AXTP stream.
     bool SetWindowActive(bool active, std::uint64_t timeUs);
@@ -94,6 +94,7 @@ private:
     UnifiedInputState state_ = UnifiedInputState::Unbound;
     std::string diagnosticReason_;
     bool bound_ = false;
+    nearcast::ui::TouchbackInputMode mode_=nearcast::ui::TouchbackInputMode::Native;
     std::uint32_t nextSequence_ = 1;
     bool windowPaused_ = false;
     std::size_t maxContacts_ = 0;

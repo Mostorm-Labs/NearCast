@@ -1,10 +1,10 @@
 # RX 显式 Touch → Mouse 手势模式：分析与建议
 
-状态：设计建议，尚未实施。与本次已实现并测试的原生 Touch + Mouse 采集分开。
+状态：已实现 RX 产品模式、手势转换、输入仲裁、WebCast/HID 协商和 UI/控制面选择。Windows/macOS 真实应用效果仍需真机验证。
 
 ## 决策
 
-建议增加 RX 产品层的显式“触摸鼠标”模式，保留“原生输入”模式。前者把触摸手势
+已增加 RX 产品层的显式“触摸鼠标”模式，保留“原生输入”模式。前者把触摸手势
 转换为标准 Mouse，真实鼠标也经过同一个逻辑鼠标仲裁器；对端只需支持协商后的
 Mouse 注入。它适合只有鼠标注入能力的 Windows/macOS 消费端。macOS 原生 Touch
 能力仍由对端如实声明，不能由 RX 推断或伪造。
@@ -12,7 +12,7 @@ Mouse 注入。它适合只有鼠标注入能力的 Windows/macOS 消费端。ma
 冻结 R2 原文禁止隐式类型回退，并把 force-touch/force-mouse 留作后续有损策略。
 这里是用户明确选用的 RX 产品转换策略，消费触摸后发出真正的 Mouse 记录；不修改
 线上 decoder、不把 Touch bytes 贴成 Mouse，也不在 AXTP/Axent Core 中识别手势。
-实施前需把此显式策略写入产品合同；基础 Mouse 映射可沿用现有 R2 wire。
+此文记录显式产品策略；基础 Mouse 映射沿用现有 R2 wire，不修改冻结协议。
 
 ## 数据流与状态
 
@@ -37,12 +37,14 @@ DPI 与接触位置供识别，输出归一坐标/标准 Mouse 事件。UI 和�
 | 手势 | Mouse 输出 | 判定/限制 |
 | --- | --- | --- |
 | 单指轻点 | 原位置 Buttons Left down，然后 Left up | 抬手、时长和位移均合格后确认；Down 时不立即合成左键 |
-| 双指轻点 | 两指中心位置 Right down/up | 要求两指时间窗、时长、位移合格，不能先发单指左键 |
+| 双指轻点 | 两指中心位置 Right down/up | 可选“双指轻点 / 长按 / 两者都可”，默认两者；不能先发单指左键 |
+| 单指静止至右键阈值 | 原位置 Right down/up，仅一次 | 默认 900 ms，可调 600–2000 ms；触发后锁定直到抬手，不补左键 |
 | 单指移动超过阈值 | Wheel | 尚未长按进入拖拽时锁定滚动；手指移动与内容同向，按 wire 视口方向转换 |
 | 单指静止长按后移动 | 原位置 Left down，随后 Move（Left 保持），抬手 Left up | 长按超过初始约 500 ms 阈值；一旦进入拖拽，不再切为滚动/右键 |
 | 双指捏合 | 暂无默认通用映射 | 现有 Mouse 没有应用无关 Zoom 类型；见下一节 |
 
-时间/距离阈值以 DPI 无关单位配置并经真机调整；两指加入的短暂时间窗避免误发单击。
+500 ms 静止仅进入可拖拽状态（绿色），不发送 Left down；随后移动超过 10 DIP 才提交拖拽。继续静止至 900 ms 默认右键阈值则发送 Right down/up。
+时间/距离阈值使用 DPI 无关单位，右键时长与方式由逐路产品设置提供，仍需真机调整；两指加入的短暂时间窗避免误发单击。
 手势一旦提交动作即锁定语义；第二指中途加入时不能重解释已发出的拖拽或滚动。
 不合格轻点/额外手指/取消不补发点击。第一版不加惯性，避免跨应用失控滚动。
 
@@ -73,7 +75,7 @@ modifierMask=0，因此本版本不能发送这种组合。若要 Cmd +/- 或真
 
 - 空闲时两路可轮换，hover 不长期占有 owner；第一个实际按压/触摸候选取得归属。
 - 触摸手势从候选到最终释放期间，真实鼠标移动/按钮/滚轮不插入远端；反向亦然。
-  UI 显示临时占用，不积压并在结束后回放另一来源。
+  被阻挡的输入不积压，也不在结束后回放。
 - 被阻挡来源已经按住的按钮，必须先在本地松开，再接受下一次新按下；恢复不能
   补造远端 Down。候选触摸的取消未产生 Mouse 时，不发送会取消别人的 Mouse Cancel。
 - 只有统一仲裁器构造完整 buttons/modifiers 位图；归属有效、输出序号/时间递增。
@@ -96,3 +98,61 @@ modifierMask=0，因此本版本不能发送这种组合。若要 Cmd +/- 或真
 参考：`third_party/axent/third_party/axtp/specs/48-input-stream.md` 与生成展示文档
 `third_party/axent/third_party/axtp/workspace/protocol/input/input.stream.md`（能力、Mouse、
 Modifiers、排序与所有权章节）；Axent `include/axent/input/input_stream.hpp`。
+
+## 已实现的控制接口与生命周期
+
+接收端“反控 / Remote control”逐路卡片新增 Input mode：Native input / Touch to mouse。
+控制台显示同一选择，按真实模式查询结果刷新。模式按精确 target 保存于本次运行；
+退出该 target 后清除，不持久化。模式选择与反控启停独立，关闭期间选择不会自动开启。
+
+冻结 R2 `CastTouchbackState` 与 capability 不新增字段，退休的 `cast.setTouchbackMode`
+不恢复。通过 Axent 现有 private route 注册 NearCast 产品扩展，并在 capabilities.methods
+广告：
+
+- `nearcast.getInputMode`（0x7F30）：`{target}`。
+- `nearcast.setInputMode`（0x7F31）：`{target,commandId,inputMode?,gestureSettings?}`，至少选择一项；inputMode 仅接受
+  `native` 或 `touch-to-mouse`，gestureSettings 见下文。
+- 响应 `{target,inputMode,gestureSettings,switching,state}`；state 沿用 R2 状态投影。
+- 精确 target 校验、有界命令去重、冲突拒绝；模式变化通过现有 touchback revision 通知
+  重新查询，模式查询失败显示不可用，不推断为 native。
+
+开启期间切换先停止本地采样并丢弃本 target 的旧队列，再确认旧 stream 释放，重新
+协商。其他 target 排序保留；视频不会因模式切换重启。清理失败阻止新上下文；能力
+不足显示 INPUT_MODE_UNSUPPORTED，保留用户 intent，用户可改回 Native 恢复。
+转换要求实际接受 Mouse、左右键、detent120 以及至少 22 bytes 的 Mouse payload；
+NA20 默认兼容能力目前仅 Touch，必须由设备上报 Mouse 才能启用转换，RX 不伪造能力。
+
+当前参数：10 DIP 位移、单击 300 ms、双指加入 150 ms/释放 450 ms、长按 500 ms。
+滑动每 DIP 转换 3 个 detent120 单位，保留小数余量；Move 可合并，队列上限 64，
+过载停止并释放，不积压回放。真实鼠标和触摸手势轮流持有同一逻辑鼠标；被阻挡的
+按压必须先松开再重新操作。捏合不输出点击或缩放。
+
+验证包括手势状态机、实际 WebView/控制台选择、控制 RPC 精确 target/重放、
+WebCast Mouse-only 协商、HID 同 session 模式切换，以及真实 Windows 指针经过
+WebRTC 到独立 R2 endpoint 的模式往返/释放/失败恢复回归。上述自动化结果不能替代
+Windows/macOS 对端系统注入及应用可见效果验证。
+
+## 手势配置与反馈（2026-11-11）
+
+RX 反控页签与控制台共用设置：右键方式 `two-finger-tap / long-press / both`、
+右键静止时长 `rightHoldMs`（600–2000，默认 900）、滚动方向 `follow-finger / reverse`、
+光圈 `feedback`。编辑后显式 Apply，不随状态刷新自动写入；设置按精确 target 在本次运行保留。
+设置变更取消旧合成手势、释放按钮并等待手指重新按下，已有 AXTP stream、启用意图与媒体保持。
+
+复用 NearCast 私有扩展 `nearcast.getInputMode` / `nearcast.setInputMode`（0x7F30 / 0x7F31），
+Get 返回增加 `gestureSettings`，Set 接受可选 `inputMode` 和/或 `gestureSettings`，另需 `target`、
+`commandId`。严格校验、旧 target 拒绝、同 commandId 幂等和冲突校验仍适用；不修改冻结 R2 schema。
+
+```json
+{"target":{"sessionId":"…","sessionGeneration":"1","slotId":"0","bindingGeneration":"1","lifecycleGeneration":"1"},"gestureSettings":{"rightClick":"both","rightHoldMs":900,"scrollDirection":"follow-finger","feedback":true},"commandId":"unique-command-id"}
+```
+
+接收端使用 owned layered popup 显示触点光圈：蓝色蓄力旋转、500 ms 绿色可拖拽、亮绿拖拽、
+琥珀色滚动、紫色双指、粉色右键。窗口带 `TRANSPARENT / NOACTIVATE`，不抢焦点、不吞指针，
+裁剪到 RX 客户区；抬手、取消、失焦、隐藏、最小化、换模式/几何、关闭与退出均隐藏。
+光圈表示 RX 的手势识别阶段，不代表发送端注入成功。
+
+AXTP 正 Wheel 表示视口向右/下，默认跟手输出负手指位移；`reverse` 只作为显式兼容选项。
+只读检查当前 macOS TX `scroll_at_point` 发现它把 AXTP 的正值直接传给 CoreGraphics，
+该平台方向通常需要反转；因此用户在现有 TX 上观察到的反向需在该适配边界核对。
+本次不改 TX、wire 或生成物，提供 Reverse 便于该端联调，不能声称 RX 能自动识别远端系统滚动方向。

@@ -7,6 +7,22 @@
 #include <limits>
 
 namespace nearcast::ui {
+std::string TouchMouseSettingsJson(const TouchMouseSettings& settings){
+    return nlohmann::json{{"rightClick",TouchMouseRightClickName(settings.rightClick)},{"rightHoldMs",settings.rightHoldMs},
+        {"scrollDirection",settings.reverseScroll?"reverse":"follow-finger"},{"feedback",settings.feedback}}.dump();
+}
+std::optional<TouchMouseSettings> ParseTouchMouseSettings(const std::string& text){
+    const auto j=nlohmann::json::parse(text,nullptr,false);
+    if(!j.is_object()||j.size()!=4||!j.contains("rightClick")||!j["rightClick"].is_string()||!j.contains("rightHoldMs")||!j["rightHoldMs"].is_number_integer()||
+        !j.contains("scrollDirection")||!j["scrollDirection"].is_string()||!j.contains("feedback")||!j["feedback"].is_boolean())return {};
+    if(j["rightHoldMs"]<600||j["rightHoldMs"]>2000)return {};const auto duration=j["rightHoldMs"].get<std::uint32_t>();
+    TouchMouseSettings value;value.rightHoldMs=static_cast<std::uint32_t>(duration);value.feedback=j["feedback"].get<bool>();
+    if(j["rightClick"]=="two-finger-tap")value.rightClick=TouchMouseRightClick::TwoFingerTap;
+    else if(j["rightClick"]=="long-press")value.rightClick=TouchMouseRightClick::LongPress;
+    else if(j["rightClick"]!="both")return {};
+    if(j["scrollDirection"]=="reverse")value.reverseScroll=true;else if(j["scrollDirection"]!="follow-finger")return {};
+    return value;
+}
 std::optional<std::uint64_t> PresentationTouchSampleTimeUs(std::uint64_t event,std::uint64_t now,std::uint64_t frequency){
     constexpr auto maximum=std::numeric_limits<std::uint64_t>::max();
     if(!event||!frequency||frequency>maximum/1'000'000)return {};
@@ -48,8 +64,9 @@ void PresentationTouchbackInput::Sample(std::uint64_t frameId,std::uint64_t time
     // wire cursor nondecreasing without reordering button/contact lifecycles.
     lastTouchTime_=touchCaptureTime_=timeUs;lastSampleTime_=std::max(timeUs,lastSampleTime_);
     recentSamples_.push_back(frameId);if(recentSamples_.size()>256)recentSamples_.pop_front();
+    std::vector<PresentationTouchPoint> nativePoints;ConvertSample(timeUs,points,nativePoints);
     for(auto it=nativeContacts_.begin();it!=nativeContacts_.end();)if(!contacts_.count(it->second))it=nativeContacts_.erase(it);else ++it;
-    for(const auto& point:points){
+    for(const auto& point:nativePoints){
         auto found=nativeContacts_.find(point.pointerId);
         if(point.phase==PresentationTouchPhase::Down&&found==nativeContacts_.end()){
             std::uint32_t logical=point.pointerId<=0xffff?point.pointerId:0;
@@ -82,7 +99,12 @@ ControlRect PresentationTouchbackInput::Area(const ControlsRegion& region) const
     }
     return area;
 }
-void PresentationTouchbackInput::Update(const ControlsFrame& frame,double width,double height,double headerHeight){
+void PresentationTouchbackInput::Update(const ControlsFrame& frame,double width,double height,double headerHeight,double dpiScale){
+    if(gesture_){
+        const auto old=std::find_if(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==gesture_->target;});
+        const auto current=std::find_if(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==gesture_->target&&SupportsTouchback(r)&&r.geometry.visible;});
+        if(width!=width_||height!=height_||headerHeight!=headerHeight_||dpiScale!=dpiScale_||frame.canvasWidth!=frame_.canvasWidth||frame.canvasHeight!=frame_.canvasHeight||old==frame_.regions.end()||current==frame.regions.end()||!(old->geometry==current->geometry)||old->sourceAspectRatio!=current->sourceAspectRatio)CancelGesture();
+    }
     if(mouse_){
         const auto old=std::find_if(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==mouse_->target;});
         const auto current=std::find_if(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==mouse_->target&&SupportsTouchback(r)&&r.geometry.visible;});
@@ -102,7 +124,7 @@ void PresentationTouchbackInput::Update(const ControlsFrame& frame,double width,
     }),enabledTargets_.end());
     targetLimits_.erase(std::remove_if(targetLimits_.begin(),targetLimits_.end(),[&](const auto& limit){return std::find(enabledTargets_.begin(),enabledTargets_.end(),limit.target)==enabledTargets_.end();}),targetLimits_.end());
     if(targetScoped_&&enabledTargets_.empty())enabled_=false;
-    frame_=frame;width_=width;height_=height;headerHeight_=headerHeight;
+    frame_=frame;width_=width;height_=height;headerHeight_=headerHeight;dpiScale_=std::isfinite(dpiScale)&&dpiScale>0?dpiScale:1;
     eligible_=std::isfinite(frame.canvasWidth)&&std::isfinite(frame.canvasHeight)&&frame.canvasWidth>0&&frame.canvasHeight>0&&
         std::any_of(frame.regions.begin(),frame.regions.end(),[](const auto& r){const auto& g=r.geometry;
             return SupportsTouchback(r)&&g.visible&&std::isfinite(g.x)&&std::isfinite(g.y)&&std::isfinite(g.width)&&std::isfinite(g.height)&&g.width>0&&g.height>0;});
@@ -123,12 +145,13 @@ bool PresentationTouchbackInput::TargetEnabled(const nearcast::presentation::Pre
 bool PresentationTouchbackInput::TargetArmed(const nearcast::presentation::PresentationControlTarget& target) const {
     return enabled_&&(!targetScoped_||std::find(enabledTargets_.begin(),enabledTargets_.end(),target)!=enabledTargets_.end());
 }
-bool PresentationTouchbackInput::SetTargetEnabled(const nearcast::presentation::PresentationControlTarget& target,bool enabled,std::size_t maxContacts,std::uint64_t armedAtUs,axent::input::Limits limits) {
+bool PresentationTouchbackInput::SetTargetEnabled(const nearcast::presentation::PresentationControlTarget& target,bool enabled,std::size_t maxContacts,std::uint64_t armedAtUs,axent::input::Limits limits,TouchbackInputMode mode,TouchMouseSettings settings) {
     if(enabled&&(!eligible_||std::none_of(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==target&&SupportsTouchback(r)&&r.geometry.visible;})))return false;
+    if(gesture_&&gesture_->target==target)CancelGesture();
     targetScoped_=true;
     enabledTargets_.erase(std::remove(enabledTargets_.begin(),enabledTargets_.end(),target),enabledTargets_.end());
     targetLimits_.erase(std::remove_if(targetLimits_.begin(),targetLimits_.end(),[&](const auto& limit){return limit.target==target;}),targetLimits_.end());
-    if(enabled){enabled_=true;enabledTargets_.push_back(target);limits.max_contacts=std::min<std::size_t>(32,maxContacts);targetLimits_.push_back({target,limits.max_contacts,armedAtUs,limits});return true;}
+    if(enabled){enabled_=true;enabledTargets_.push_back(target);limits.max_contacts=std::min<std::size_t>(32,maxContacts);targetLimits_.push_back({target,limits.max_contacts,armedAtUs,limits,mode,settings});return true;}
     if(mouse_&&mouse_->target==target)CancelMouse();
     for(auto it=contacts_.begin();it!=contacts_.end();) {
         if(it->second.event.target==target){auto event=it->second.event;event.phase=PresentationTouchPhase::Cancel;events_.push_back(event);it=contacts_.erase(it);} else ++it;
@@ -136,12 +159,14 @@ bool PresentationTouchbackInput::SetTargetEnabled(const nearcast::presentation::
     enabled_=!enabledTargets_.empty();return true;
 }
 void PresentationTouchbackInput::CancelAll(){
-    CancelMouse();
+    CancelGesture();CancelMouse();
     for(const auto& entry:contacts_){auto event=entry.second.event;event.phase=PresentationTouchPhase::Cancel;events_.push_back(event);}
     contacts_.clear();
     nativeContacts_.clear();
 }
 void PresentationTouchbackInput::CancelPointer(std::uint32_t pointerId){
+    if(gesture_&&gesture_->fingers.count(pointerId))CancelGesture();
+    ignoredTouches_.erase(pointerId);
     const auto mapped=nativeContacts_.find(pointerId);if(mapped==nativeContacts_.end())return;
     const auto contact=contacts_.find(mapped->second);
     if(contact!=contacts_.end()){auto terminal=contact->second.event;terminal.phase=PresentationTouchPhase::Cancel;events_.push_back(terminal);contacts_.erase(contact);}
@@ -193,6 +218,7 @@ void PresentationTouchbackInput::CancelMouse(){
 void PresentationTouchbackInput::Mouse(std::uint64_t time,axent::input::MouseKind kind,double x,double y,std::uint32_t buttons,std::uint16_t modifiers,std::int32_t wheelX,std::int32_t wheelY){
     using namespace axent::input;
     ignoredMouseButtons_&=buttons;
+    if(gesture_){ignoredMouseButtons_|=buttons;return;}
     if(!Enabled()||!std::isfinite(x)||!std::isfinite(y))return;
     const auto changes=DrainChanges();EmitSample(lastSampleTime_,changes);
     lastSampleTime_=std::max(time,lastSampleTime_);
@@ -231,6 +257,143 @@ void PresentationTouchbackInput::Mouse(std::uint64_t time,axent::input::MouseKin
     const bool coalesces=kind==MouseKind::Move&&!samples_.empty()&&samples_.back().inputType==Type::Mouse&&samples_.back().target==mouse_->target&&samples_.back().mouse.kind==kind&&samples_.back().mouse.buttons==event.buttons&&samples_.back().mouse.modifiers==event.modifiers;
     if(samples_.size()>=64&&!coalesces){SetEnabled(false);return;} // close/release, never silently drop a button edge.
     EmitMouse(lastSampleTime_,event);mouse_->state=event;
+}
+void PresentationTouchbackInput::GestureMouse(std::uint64_t time,axent::input::MouseKind kind,double x,double y,std::uint32_t buttons,std::int32_t wheelX,std::int32_t wheelY){
+    if(!gesture_)return;
+    using namespace axent::input;
+    axent::input::Mouse event;event.kind=kind;event.buttons=buttons;
+    event.x=static_cast<std::uint16_t>(std::lround(std::clamp((x-gesture_->area.x)/gesture_->area.width,0.0,1.0)*65535));
+    event.y=static_cast<std::uint16_t>(std::lround(std::clamp((y-gesture_->area.y)/gesture_->area.height,0.0,1.0)*65535));
+    event.wheel_x=wheelX;event.wheel_y=wheelY;
+    lastSampleTime_=std::max(lastSampleTime_,time);
+    if(kind==MouseKind::Move&&!samples_.empty()){
+        auto& last=samples_.back();
+        if(last.inputType==Type::Mouse&&last.target==gesture_->target&&last.mouse.kind==kind&&last.mouse.buttons==buttons){last.mouse=event;last.timeUs=lastSampleTime_;return;}
+    }
+    if(kind!=MouseKind::Cancel&&samples_.size()>=63){SetEnabled(false);return;}
+    PresentationTouchSample sample;sample.target=gesture_->target;sample.inputType=Type::Mouse;sample.timeUs=lastSampleTime_;sample.mouse=event;samples_.push_back(std::move(sample));
+}
+void PresentationTouchbackInput::CancelGesture(){
+    if(!gesture_)return;
+    for(const auto& [id,finger]:gesture_->fingers)if(finger.active)ignoredTouches_.insert(id);
+    if(gesture_->kind==GestureKind::Drag)GestureMouse(lastSampleTime_,axent::input::MouseKind::Cancel,0,0);
+    gesture_.reset();
+}
+bool PresentationTouchbackInput::SetGestureSettings(const nearcast::presentation::PresentationControlTarget& target,const TouchMouseSettings& settings){
+    if(!ParseTouchMouseSettings(TouchMouseSettingsJson(settings)))return false;
+    if(gesture_&&gesture_->target==target)CancelGesture();
+    for(auto& limit:targetLimits_)if(limit.target==target)limit.settings=settings;
+    return true;
+}
+std::optional<TouchMouseFeedback> PresentationTouchbackInput::GestureFeedback(std::uint64_t time) const {
+    if(!Enabled()||!gesture_||!gesture_->settings.feedback||gesture_->kind==GestureKind::Rejected)return {};
+    const auto& g=*gesture_;double x=0,y=0;unsigned active=0;
+    for(const auto& [id,finger]:g.fingers)if(finger.active){x+=finger.x;y+=finger.y;++active;}
+    if(!active)return {};
+    TouchMouseFeedback feedback;feedback.x=x/active;feedback.y=y/active;
+    const auto elapsed=time>=g.started?time-g.started:0;
+    feedback.rotation=double(elapsed%1'000'000)/1'000'000*360;
+    feedback.progress=std::clamp(double(elapsed)/(g.settings.rightClick==TouchMouseRightClick::TwoFingerTap?500'000.0:g.settings.rightHoldMs*1000.0),0.0,1.0);
+    feedback.stage=g.kind==GestureKind::Armed?TouchMouseFeedbackStage::Armed:g.kind==GestureKind::Drag?TouchMouseFeedbackStage::Dragging:
+        g.kind==GestureKind::Scroll?TouchMouseFeedbackStage::Scrolling:g.kind==GestureKind::TwoTap?TouchMouseFeedbackStage::TwoFinger:
+        g.kind==GestureKind::RightClick?TouchMouseFeedbackStage::RightClick:TouchMouseFeedbackStage::Holding;
+    return feedback;
+}
+void PresentationTouchbackInput::Advance(std::uint64_t time){
+    if(!Enabled()||!gesture_||time<gesture_->started||(gesture_->kind!=GestureKind::Candidate&&gesture_->kind!=GestureKind::Armed))return;
+    if(gesture_->fingers.size()!=1||!gesture_->fingers.begin()->second.active)return;
+    const auto elapsed=time-gesture_->started;
+    if(elapsed<500'000)return;
+    gesture_->kind=GestureKind::Armed; // No left Down until the finger actually moves.
+    if(gesture_->settings.rightClick==TouchMouseRightClick::TwoFingerTap||elapsed<gesture_->settings.rightHoldMs*1000ULL)return;
+    if(samples_.size()>61){SetEnabled(false);return;}
+    gesture_->kind=GestureKind::RightClick;
+    GestureMouse(time,axent::input::MouseKind::Buttons,gesture_->anchorX,gesture_->anchorY,2);
+    if(gesture_)GestureMouse(time,axent::input::MouseKind::Buttons,gesture_->anchorX,gesture_->anchorY,0);
+}
+bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vector<PresentationTouchPoint>& points,std::vector<PresentationTouchPoint>& native){
+    using axent::input::MouseKind;
+    const auto terminal=[](PresentationTouchPhase phase){return phase==PresentationTouchPhase::Up||phase==PresentationTouchPhase::Cancel;};
+    const double slop=10*dpiScale_;
+    // Cancellation never commits a pending right click, even when its final
+    // timestamp arrives after the stationary threshold.
+    if(std::none_of(points.begin(),points.end(),[](const auto& point){return point.phase==PresentationTouchPhase::Cancel;}))Advance(time);
+    bool touched=false,canceled=false;
+    for(const auto& point:points){
+        if(ignoredTouches_.count(point.pointerId)){if(terminal(point.phase))ignoredTouches_.erase(point.pointerId);continue;}
+        if(!gesture_){
+            const auto limit=std::find_if(targetLimits_.begin(),targetLimits_.end(),[&](const auto& l){
+                if(l.mode!=TouchbackInputMode::TouchToMouse||!TargetEnabled(l.target))return false;
+                const auto region=std::find_if(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==l.target;});
+                if(region==frame_.regions.end())return false;const auto area=Area(*region);
+                return point.y>=headerHeight_&&point.x>=area.x&&point.x<area.x+area.width&&point.y>=area.y&&point.y<area.y+area.height;
+            });
+            if(limit==targetLimits_.end()){native.push_back(point);continue;}
+            // Conversion owns physical contacts locally, even on a Mouse-only stream.
+            if(point.phase!=PresentationTouchPhase::Down)continue;
+            if(time<limit->armedAt||!limit->input.allow_mouse||(limit->input.buttons_mask&3)!=3||!limit->input.allow_detent_wheel||limit->input.max_data_bytes<22||MouseHeld()){
+                ignoredTouches_.insert(point.pointerId);continue;
+            }
+            CancelMouse();
+            const auto region=std::find_if(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==limit->target;});
+            Gesture g;g.target=limit->target;g.area=Area(*region);g.limits=limit->input;g.started=time;
+            g.settings=limit->settings;g.anchorX=g.lastX=point.x;g.anchorY=g.lastY=point.y;gesture_=std::move(g);
+        }
+        auto& g=*gesture_;auto found=g.fingers.find(point.pointerId);
+        if(found==g.fingers.end()){
+            if(point.phase!=PresentationTouchPhase::Down){native.push_back(point);continue;}
+            if(point.y<headerHeight_||point.x<g.area.x||point.x>=g.area.x+g.area.width||point.y<g.area.y||point.y>=g.area.y+g.area.height||(!g.fingers.empty()&&(g.kind!=GestureKind::Candidate||g.fingers.size()!=1||time-g.started>150'000||!g.fingers.begin()->second.active))){
+                CancelGesture();
+                // Reject the whole simultaneous gesture; a fourth Down in this
+                // same OS sample must not become a new single-finger click.
+                for(const auto& blocked:points)if(!terminal(blocked.phase))ignoredTouches_.insert(blocked.pointerId);
+                return true;
+            }
+            found=g.fingers.emplace(point.pointerId,GestureFinger{point.x,point.y,point.x,point.y,true}).first;
+            if(g.fingers.size()==2)g.kind=g.settings.rightClick==TouchMouseRightClick::LongPress?GestureKind::Rejected:GestureKind::TwoTap;
+        }
+        touched=true;auto& finger=found->second;
+        finger.x=point.x;finger.y=point.y;
+        if(std::hypot(point.x-finger.startX,point.y-finger.startY)>slop){
+            if(g.kind==GestureKind::TwoTap)g.kind=GestureKind::Rejected;
+            else if(g.kind==GestureKind::Candidate||g.kind==GestureKind::Armed)g.kind=time-g.started>=500'000?GestureKind::Drag:GestureKind::Scroll;
+
+        }
+        if(point.phase==PresentationTouchPhase::Cancel)canceled=true;
+        if(terminal(point.phase))finger.active=false;
+    }
+    if(!gesture_||!touched)return true;
+    if(canceled){CancelGesture();return true;}
+    auto& g=*gesture_;const bool active=std::any_of(g.fingers.begin(),g.fingers.end(),[](const auto& e){return e.second.active;});
+    auto& finger=g.fingers.begin()->second;
+    if((g.kind==GestureKind::Candidate||g.kind==GestureKind::Armed)&&active){Advance(time);}
+    if(!gesture_)return true;
+    if(g.kind==GestureKind::Drag){
+        // Record whether Down has been submitted across polls, rather than inspecting the output queue.
+        if(!g.dragDown){g.dragDown=true;GestureMouse(time,MouseKind::Buttons,g.anchorX,g.anchorY,1);if(!gesture_)return true;}
+        GestureMouse(time,MouseKind::Move,finger.x,finger.y,1);if(!gesture_)return true;
+        if(!active){GestureMouse(time,MouseKind::Buttons,finger.x,finger.y,0);gesture_.reset();}
+    }else if(g.kind==GestureKind::Scroll){
+        // AXTP positive wheel moves the viewport right/down, so grabbing
+        // content uses the opposite sign. Reverse is an explicit product option.
+        const double direction=g.settings.reverseScroll?1:-1;
+        g.remainderX+=direction*(finger.x-g.lastX)/dpiScale_*3;g.remainderY+=direction*(finger.y-g.lastY)/dpiScale_*3;
+        const auto dx=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderX),double(INT32_MIN),double(INT32_MAX)));
+        const auto dy=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderY),double(INT32_MIN),double(INT32_MAX)));
+        g.remainderX-=dx;g.remainderY-=dy;g.lastX=finger.x;g.lastY=finger.y;
+        if(dx||dy){GestureMouse(time,MouseKind::Wheel,g.anchorX,g.anchorY,0,dx,dy);if(!gesture_)return true;}
+        if(!active)gesture_.reset();
+    }else if(!active){
+        const auto kind=g.kind;const auto elapsed=time-g.started;
+        if((kind==GestureKind::Candidate&&elapsed<=300'000)||(kind==GestureKind::TwoTap&&elapsed<=450'000)){
+            if(samples_.size()>61){SetEnabled(false);return true;}
+            double x=0,y=0;for(const auto& e:g.fingers){x+=e.second.x;y+=e.second.y;}x/=g.fingers.size();y/=g.fingers.size();
+            GestureMouse(time,MouseKind::Buttons,x,y,kind==GestureKind::TwoTap?2:1);if(!gesture_)return true;
+            GestureMouse(time,MouseKind::Buttons,x,y,0);
+        }
+        gesture_.reset();
+    }
+    return true;
 }
 std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame& frame,const nearcast::presentation::SessionKey& target){
     using namespace nearcast::presentation;

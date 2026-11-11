@@ -1,10 +1,11 @@
-# RX 显式 Touch → Mouse 手势模式：分析与建议
+# RX 原生输入与手势操控模式：分析与实现
 
 状态：已实现 RX 产品模式、手势转换、输入仲裁、WebCast/HID 协商和 UI/控制面选择。Windows/macOS 真实应用效果仍需真机验证。
 
 ## 决策
 
-已增加 RX 产品层的显式“触摸鼠标”模式，保留“原生输入”模式。前者把触摸手势
+两种产品模式命名为“原生输入（Native Input）”和“手势操控（Gesture Control）”。
+已增加 RX 产品层的显式“手势操控”模式，保留“原生输入”模式。前者把触摸手势
 转换为标准 Mouse，真实鼠标也经过同一个逻辑鼠标仲裁器；对端只需支持协商后的
 Mouse 注入。它适合只有鼠标注入能力的 Windows/macOS 消费端。macOS 原生 Touch
 能力仍由对端如实声明，不能由 RX 推断或伪造。
@@ -26,7 +27,7 @@ Mouse 注入。它适合只有鼠标注入能力的 Windows/macOS 消费端。ma
 转换器放在 NearCast 的坐标/target gate 之后、序号分配/编码之前。保留原始采样时间、
 DPI 与接触位置供识别，输出归一坐标/标准 Mouse 事件。UI 和控制面共享同一模式状态；
 区分本地采集类型 `[touch,mouse]` 与本次 wire 输出集合：原生模式按交集发送，
-触摸鼠标模式请求/发送 `[mouse]`。不对 Mouse-only 对端发送原始 Touch。
+手势操控模式请求/发送 `[mouse]`。不对 Mouse-only 对端发送原始 Touch。
 
 切换模式时先取消并确认旧 owner 清理，再建立新 stream/accepted constraints；保留
 用户“反控已开启”的意图，实际能力不满足时显示具体原因。关闭、后台、失焦、换源、
@@ -101,7 +102,8 @@ Modifiers、排序与所有权章节）；Axent `include/axent/input/input_strea
 
 ## 已实现的控制接口与生命周期
 
-接收端“反控 / Remote control”逐路卡片新增 Input mode：Native input / Touch to mouse。
+接收端“反控 / Remote control”逐路卡片的 Input mode 显示“原生输入 / 手势操控”，
+下方解释 Native Input / Gesture Control 的区别。内部值仍为 `native` / `touch-to-mouse`，保持兼容。
 控制台显示同一选择，按真实模式查询结果刷新。模式按精确 target 保存于本次运行；
 退出该 target 后清除，不持久化。模式选择与反控启停独立，关闭期间选择不会自动开启。
 

@@ -10,7 +10,7 @@ export interface TouchbackEntry {
 }
 export interface TouchbackView {
   phase:string;label:string;tone:string;message:string;permission:string;request:string;input:string;supported:string;feedback:string;
-  mode:{value:string;visible:boolean;enabled:boolean};
+  mode:{value:string;visible:boolean;enabled:boolean;description:string};
   gestures:{visible:boolean;enabled:boolean;value:GestureSettings};
   action:{label:string;enabled:boolean;enable:boolean};quality:{visible:boolean;enabled:boolean;preference:string;label:string};
 }

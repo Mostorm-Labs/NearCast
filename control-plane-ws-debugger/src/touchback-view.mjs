@@ -5,7 +5,7 @@ export function parseGestureSettings(value){
 }
 const labels={inactive:'Off',opening:'Preparing',active:'On',closing:'Stopping',faulted:'Unavailable',cleanup_blocked:'Release pending'};
 const reasons={
-  INPUT_MODE_UNSUPPORTED:'Touch-to-mouse needs left/right buttons and scrolling on the sender. Choose Native input or update the sender.',
+  INPUT_MODE_UNSUPPORTED:'Gesture Control needs left/right buttons and scrolling on the sender. Choose Native Input or update the sender.',
   RECEIVER_OPT_IN_REQUIRED:'Allow control on the receiver screen first.',
   LOCAL_INPUT_DISABLED:'Allow control on the sender to continue.',
   NATIVE_INPUT_UNSUPPORTED:'The sender does not support a compatible input type.',
@@ -65,7 +65,8 @@ export function touchbackView(state,context={}){
   const qualityVisible=context.canSetResolution===true;
   return{phase,label,tone,message,permission:permission?'Allowed':'Off',request:requested?'Requested':'Off',
     input:validActive&&synced?typeLabels(state.acceptedInputTypes):'Not active',supported:typeLabels(cap?.inputTypes),
-    mode:{value:context.inputModeKnown===false?'unknown':state?.inputMode==='touch-to-mouse'?'touch-to-mouse':'native',visible:context.canSetInputMode===true,enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&!['opening','closing','cleanup_blocked'].includes(phase)},
+    mode:{value:context.inputModeKnown===false?'unknown':state?.inputMode==='touch-to-mouse'?'touch-to-mouse':'native',visible:context.canSetInputMode===true,enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&!['opening','closing','cleanup_blocked'].includes(phase),
+      description:context.inputModeKnown===false?'':state?.inputMode==='touch-to-mouse'?'Gesture Control · 触摸手势转换为点击、右键、滚动和拖拽，真实鼠标仍可使用。':'Native Input · 触摸和鼠标保持各自类型，按发送端支持的类型传输。'},
     gestures:{visible:context.canSetInputMode===true&&state?.inputMode==='touch-to-mouse',enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&!['opening','closing','cleanup_blocked'].includes(phase),value:gestureSettings},
     action,quality:{visible:qualityVisible,enabled:synced&&!busy&&exists&&!['opening','closing','cleanup_blocked'].includes(phase)&&qualityState!=='unsupported',
       preference,label:qualityVisible?(qualityLabels[qualityState]??'Waiting for quality state'):'Follows the shared source'},
@@ -85,11 +86,12 @@ export class TouchbackPanel{
     for(const [name,label]of [['permission','Receiver permission'],['request','Control request'],['input','Input']]){const group=make('div','',gates);make('dt','',group).textContent=label;values[name]=make('dd','',group);}
     const actions=make('div','touchback-target-actions',node),button=make('button','secondary-action touchback-toggle',actions);button.type='button';button.dataset.touchbackToggle='';
     const modeField=make('label','touchback-field',actions);modeField.textContent='Input mode';const modeSelect=make('select','',modeField);modeSelect.dataset.touchbackInputMode='';modeSelect.setAttribute('aria-label','Input mode');
-    for(const [value,label]of [['unknown','Mode unavailable'],['native','Native input'],['touch-to-mouse','Touch to mouse']]){const option=make('option','',modeSelect);option.value=value;option.textContent=label;option.disabled=value==='unknown';}
+    for(const [value,label]of [['unknown','Mode unavailable'],['native','原生输入'],['touch-to-mouse','手势操控']]){const option=make('option','',modeSelect);option.value=value;option.textContent=label;option.disabled=value==='unknown';}
     const quality=make('p','touchback-quality',node),field=make('label','touchback-field',actions);field.textContent='Video quality';
     const select=make('select','',field);select.dataset.touchbackResolution='';select.setAttribute('aria-label','Video quality preference');
     for(const [value,label]of [['inherit','Follow shared source'],['prefer1080p','Prefer 1080p']]){const option=make('option','',select);option.value=value;option.textContent=label;}
-    const gestures=make('details','touchback-gestures',node);make('summary','',gestures).textContent='Touch to mouse settings';
+    const modeDescription=make('p','touchback-mode-description',node);
+    const gestures=make('details','touchback-gestures',node);make('summary','',gestures).textContent='手势操控设置 · Gesture Control settings';
     const gestureFields=make('div','touchback-gesture-fields',gestures);
     const choice=(label,key,options)=>{const field=make('label','touchback-field',gestureFields);field.textContent=label;const select=make('select','',field);select.dataset.gestureField=key;select.setAttribute('aria-label',label);for(const [value,text]of options){const option=make('option','',select);option.value=value;option.textContent=text;}return select;};
     const rightClick=choice('Right click','rightClick',[['both','Two-finger tap or long press'],['two-finger-tap','Two-finger tap'],['long-press','Long press']]);
@@ -100,7 +102,7 @@ export class TouchbackPanel{
     const apply=make('button','secondary-action',gestures);apply.type='button';apply.dataset.touchbackGestures='';apply.textContent='Apply gestures';const gestureHint=make('span','touchback-gesture-hint',gestures);gestureHint.setAttribute('role','status');
     const feedback=make('p','touchback-feedback',node);feedback.setAttribute('role','status');
     const details=make('details','touchback-details',node);make('summary','',details).textContent='Connection details';const technical=make('pre','',details);
-    const row={node,title,badge,message,values,button,quality,field,select,feedback,details,technical,modeField,modeSelect,gestures,gestureFields,rightClick,rightHoldMs,scrollDirection,halo,apply,gestureHint,dirty:false,entry:null,view:null};
+    const row={node,title,badge,message,values,button,quality,field,select,feedback,details,technical,modeField,modeSelect,modeDescription,gestures,gestureFields,rightClick,rightHoldMs,scrollDirection,halo,apply,gestureHint,dirty:false,entry:null,view:null};
     if(this.onToggle)button.addEventListener('click',()=>{if(!button.disabled)this.onToggle(row.entry,row.view.action.enable);});
     if(this.onResolution)select.addEventListener('change',()=>{if(!select.disabled)this.onResolution(row.entry,select.value);});
     if(this.onInputMode)modeSelect.addEventListener('change',()=>{if(!modeSelect.disabled)this.onInputMode(row.entry,modeSelect.value);});
@@ -122,6 +124,7 @@ export class TouchbackPanel{
       row.button.textContent=settings.busy?'Applying...':view.action.label;row.button.disabled=!view.action.enabled;
       row.button.dataset.target=entry.key;row.button.dataset.enabled=String(view.action.enable);row.button.setAttribute('aria-pressed',String(entry.state?.controllerRequested===true));
       row.modeField.hidden=!view.mode.visible;row.modeSelect.disabled=!view.mode.enabled;row.modeSelect.dataset.target=entry.key;if(row.modeSelect.value!==view.mode.value)row.modeSelect.value=view.mode.value;
+      row.modeDescription.hidden=!view.mode.visible||!view.mode.description;row.modeDescription.textContent=view.mode.description;
       row.gestures.hidden=!view.gestures.visible;
       if(row.dirty&&JSON.stringify(row.readGestures())===JSON.stringify(view.gestures.value))row.dirty=false;
       if(!row.dirty){const g=view.gestures.value;row.rightClick.value=g.rightClick;row.rightHoldMs.value=String(g.rightHoldMs);row.scrollDirection.value=g.scrollDirection;row.halo.checked=g.feedback;}

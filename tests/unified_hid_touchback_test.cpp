@@ -1,0 +1,164 @@
+#include "sources/UnifiedHidReceiverHost.h"
+#include "axent/testing/input_endpoint_fixture.hpp"
+#include "media/gstreamer/GStreamerRuntime.h"
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+using namespace nearcast;
+namespace {
+void require(bool value,const char* message){if(!value)throw std::runtime_error(message);}
+template<class Predicate> void wait(Predicate condition,const char* message){
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(std::chrono::steady_clock::now()<until){if(condition())return;std::this_thread::sleep_for(std::chrono::milliseconds(5));}
+    throw std::runtime_error(message);
+}
+void run(){
+    axent::testing::InputEndpointFixture endpoint;
+    auto runtime=std::make_shared<sources::UnifiedHidReceiverHost::Runtime>();
+    media::gstreamer::presentation::HidUnifiedPresentationOptions output;
+    output.outputMode=media::gstreamer::presentation::PresentationOutputMode::SyntheticTest;
+    require(runtime->Start(output),"shared synthetic output starts");
+    auto options=sources::DefaultUnifiedHidReceiverOptions(false);options.runtimeInstanceId="hid-input-fixture";
+    options.assumeNa20Touchback=false; // Exercise the strict device-report path first.
+    options.host.axtp_adapter_factory=[&](auto config){return endpoint.adapter(config);};
+    sources::UnifiedHidReceiverHost hid(runtime,options);require(hid.Start(),"real Axent HID host starts");
+    const auto projections=hid.Snapshot().provider.projections;require(projections.size()==1,"isolated NA20 is discovered");
+    const auto projection=projections.front();auto& host=*hid.ControlHost();
+    axent::MediaStreamDescriptor descriptor;descriptor.key={projection.axentSessionId,0x5101,1};
+    descriptor.kind=axent::MediaKind::Video;descriptor.codec=axent::MediaCodec::H264;descriptor.source="wireless_cast_video";
+    descriptor.transport_format="annexb";descriptor.alignment="au";descriptor.cursor_unit="timestampUs";
+    require(host.publish_media_stream_event(projection.axentSessionId,{axent::MediaStreamEventKind::Opened,descriptor}),"video opens through media lease");
+    axent::MediaFrame frame;frame.session_id=projection.axentSessionId;frame.stream_id=0x5101;frame.generation=1;
+    frame.kind=axent::MediaKind::Video;frame.codec=axent::MediaCodec::H264;frame.sequence_id=1;frame.cursor=frame.timestamp_us=33333;
+    frame.flags=axent::MediaFrameFlag::KeyFrame|axent::MediaFrameFlag::EndOfFrame;frame.payload.assign(64*64*4,0x80);
+    require(host.publish_media_frame(projection.axentSessionId,frame),"synthetic HID media enters graph");
+    wait([&]{return !runtime->Snapshot().presentedSessions.empty();},"HID target becomes presented");
+    const auto before=runtime->Snapshot();const auto slot=before.slots.front();
+    presentation::PresentationControlTarget target{*slot.occupant,slot.slotId,slot.bindingGeneration,before.lifecycleGeneration};
+    hid.Poll();require(!hid.InputSnapshot(target)&&!hid.SetTouchbackEnabled(target,true),"media alone never authorizes input");
+    auto source=endpoint.source(projection.axentSessionId,host.input_session_generation(projection.axentSessionId));
+    source.capability.max_frame_bytes=4096; // Transport may narrow this without changing the trusted source.
+    std::string reason;require(host.set_input_source(projection.axentSessionId,source,&reason),"trusted source enters authenticated device integration");
+    hid.Poll();require(hid.InputSnapshot(target).has_value(),"HID owner consumes Axent input_source");
+    require(hid.SetTouchbackEnabled(target,true),"real host opens same-session R2 input");
+    auto opened=*hid.InputSnapshot(target);require(opened.state==sources::UnifiedInputState::Active&&opened.maxContacts==10,"negotiated readiness is observable");
+    hid.Poll();require(hid.InputSnapshot(target)->streamId==opened.streamId&&hid.InputSnapshot(target)->state==sources::UnifiedInputState::Active,
+        "negotiated transport budget does not retire unchanged source");
+    ui::PresentationTouchSample sample{target,1000,{}};
+    sample.contacts={{target,ui::PresentationTouchPhase::Down,1,.25,.5},{target,ui::PresentationTouchPhase::Down,2,.75,.5}};
+    require(hid.SendTouch(sample),"dual Touch reaches AXTP STREAM");
+    ++sample.timeUs;for(auto& contact:sample.contacts){contact.phase=ui::PresentationTouchPhase::Move;contact.y=.75;}
+    require(hid.SendTouch(sample),"Move reaches AXTP STREAM");
+    ++sample.timeUs;for(auto& contact:sample.contacts)contact.phase=ui::PresentationTouchPhase::Cancel;
+    require(hid.SendTouch(sample),"window pause terminal Cancel reaches consumer");
+    require(endpoint.opens()==1&&endpoint.physical_opens()==1&&endpoint.packets().size()==3,"pause retains one physical/input session");
+    auto packets=endpoint.packets();require(packets[0].sample.contacts.size()==2&&packets[0].sample.contacts[0].x==16384&&
+        packets[1].sample.contacts[1].y==49151&&packets[2].sample.contacts[0].phase==axent::input::TouchPhase::Cancel,"normalized application payload remains exact");
+    sample.timeUs=2000;sample.contacts.resize(1);sample.contacts[0].phase=ui::PresentationTouchPhase::Down;
+    require(hid.SendTouch(sample),"fresh Down works after pause without Enable");
+    endpoint.release_ready(false);require(!hid.SetTouchbackEnabled(target,false),"unconfirmed release remains blocked");
+    require(!hid.SetTouchbackEnabled(target,true)&&hid.InputSnapshot(target)->state==sources::UnifiedInputState::Blocked,"new owner cannot bypass cleanup");
+    endpoint.release_ready(true);require(hid.SetTouchbackEnabled(target,false)&&hid.SetTouchbackEnabled(target,true),"explicit release retry allows new stream");
+    require(hid.InputSnapshot(target)->streamId!=opened.streamId&&endpoint.physical_opens()==1,"reopen changes stream only");
+    auto stale=sample;++stale.target.bindingGeneration;require(!hid.SendTouch(stale),"stale target never sends");
+    endpoint.fence();wait([&]{return hid.InputSnapshot(target)->state==sources::UnifiedInputState::Blocked;},"remote stateChanged fences local effective input");
+    require(!hid.SendTouch(sample),"remote fence cannot be bypassed by queued sample");
+    require(hid.SetTouchbackEnabled(target,false),"remote-fenced ownership releases");
+    // A same-binding capability update must replace the product owner too.
+    source.capability.limits.max_contacts=5;
+    require(host.set_input_source(projection.axentSessionId,source,&reason),"closed source capability updates");
+    hid.Poll();require(hid.InputSnapshot(target)->state==sources::UnifiedInputState::Preparing,"updated limits replace stale owner");
+    // Restore the fixture endpoint's advertised ten-contact contract.
+    source.capability.limits.max_contacts=10;
+    require(host.set_input_source(projection.axentSessionId,source,&reason),"source restores negotiated limits");
+    hid.Poll();require(hid.SetTouchbackEnabled(target,true),"updated owner opens");
+    const auto packetsBeforeWithdrawal=endpoint.packets().size();
+    auto withdrawn=source;withdrawn.capability.route_ready=false;
+    require(host.set_input_source(projection.axentSessionId,withdrawn,&reason),"trusted integration withdraws source");
+    require(!hid.SendTouch(sample)&&endpoint.packets().size()==packetsBeforeWithdrawal,"withdrawal fences before next product poll");
+    hid.Poll();require(!hid.InputSnapshot(target),"withdrawn source cannot remain supported");
+    require(host.set_input_source(projection.axentSessionId,source,&reason),"released source becomes available again");
+    hid.Poll();require(hid.SetTouchbackEnabled(target,true),"restored source opens a fresh owner");
+    require(hid.SetTouchbackEnabled(target,false),"restored source releases");
+
+    source.capability.input_types={axent::input::Type::Touch,axent::input::Type::Mouse};source.capability.limits.allow_mouse=true;
+    source.capability.limits.allow_continuous_wheel=false;source.capability.limits.modifier_mask=0;
+    require(host.set_input_source(projection.axentSessionId,source,&reason),"device mixed capability installs");
+    hid.Poll();require(hid.SetTouchbackEnabled(target,true)&&hid.InputSnapshot(target)->inputTypes==std::vector<std::string>{"touch","mouse"},"HID opens real mixed type context");
+    ui::PresentationTouchSample mouse;mouse.target=target;mouse.inputType=axent::input::Type::Mouse;mouse.timeUs=3000;mouse.mouse.kind=axent::input::MouseKind::Buttons;mouse.mouse.buttons=1;
+    require(hid.SendTouch(mouse),"HID forwards Mouse Down");mouse.timeUs=3001;mouse.mouse.kind=axent::input::MouseKind::Move;mouse.mouse.x=50000;require(hid.SendTouch(mouse),"HID forwards Mouse Move");
+    mouse.timeUs=3002;mouse.mouse.kind=axent::input::MouseKind::Buttons;mouse.mouse.buttons=0;require(hid.SendTouch(mouse),"HID forwards Mouse Up");
+    packets=endpoint.packets();require(packets.back().sample.type==axent::input::Type::Mouse&&packets.back().sample.mouse.x==50000&&packets.back().sample.mouse.buttons==0&&endpoint.physical_opens()==1,"device route retains one AXTP session and exact Mouse payload");
+    require(hid.SetTouchbackEnabled(target,false),"mixed HID context releases");
+    const auto after=runtime->Snapshot();require(after.videoPipeline.pipelineEpoch==before.videoPipeline.pipelineEpoch&&after.presentedSessions==before.presentedSessions,"Touchback never restarts media");
+    hid.Stop();require(runtime->Snapshot().started,"HID teardown leaves shared graph owned by product");runtime->Stop();
+}
+void defaultNa20Policy(){
+    axent::testing::InputEndpointFixture endpoint;
+    auto runtime=std::make_shared<sources::UnifiedHidReceiverHost::Runtime>();
+    media::gstreamer::presentation::HidUnifiedPresentationOptions output;
+    output.outputMode=media::gstreamer::presentation::PresentationOutputMode::SyntheticTest;
+    require(runtime->Start(output),"default policy graph starts");
+    auto options=sources::DefaultUnifiedHidReceiverOptions(false);options.runtimeInstanceId="default-policy-fixture";
+    require(options.assumeNa20Touchback&&!sources::DefaultUnifiedHidReceiverOptions(true).assumeNa20Touchback,
+        "NA20 product defaults enable compatibility without changing synthetic defaults");
+    options.host.axtp_adapter_factory=[&](auto config){return endpoint.adapter(config);};
+    sources::UnifiedHidReceiverHost hid(runtime,options);require(hid.Start(),"default NA20 host starts");
+    const auto projection=hid.Snapshot().provider.projections.front();auto& host=*hid.ControlHost();
+    require(!host.input_source(projection.axentSessionId)&&endpoint.opens()==0,"USB alone cannot offer or enable input");
+    axent::MediaStreamDescriptor descriptor;descriptor.key={projection.axentSessionId,0x5101,1};
+    descriptor.kind=axent::MediaKind::Video;descriptor.codec=axent::MediaCodec::H264;descriptor.source="wireless_cast";
+    descriptor.transport_format="annexb";descriptor.alignment="au";descriptor.cursor_unit="timestampUs";
+    const auto publish=[&](axent::MediaStreamEventKind kind){
+        require(host.publish_media_stream_event(projection.axentSessionId,{kind,descriptor}),"default policy media lifecycle");
+    };
+    const auto video=[&]{
+        axent::MediaFrame frame;frame.session_id=projection.axentSessionId;frame.stream_id=descriptor.key.stream_id;
+        frame.generation=descriptor.key.generation;frame.kind=axent::MediaKind::Video;frame.codec=axent::MediaCodec::H264;
+        frame.sequence_id=1;frame.cursor=frame.timestamp_us=descriptor.key.generation*33333;
+        frame.flags=axent::MediaFrameFlag::KeyFrame|axent::MediaFrameFlag::EndOfFrame;frame.payload.assign(64*64*4,0x80);
+        require(host.publish_media_frame(projection.axentSessionId,std::move(frame)),"default policy video sample");
+    };
+    const auto target=[&]{
+        const auto state=runtime->Snapshot();
+        require(state.slots.front().occupant.has_value(),"default policy has exact media target");
+        const auto& slot=state.slots.front();
+        return presentation::PresentationControlTarget{*slot.occupant,slot.slotId,slot.bindingGeneration,state.lifecycleGeneration};
+    };
+    publish(axent::MediaStreamEventKind::Opened);video();
+    wait([&]{hid.Poll();return host.input_source(projection.axentSessionId).has_value();},"media creates default NA20 source without report");
+    const auto first=host.input_source(projection.axentSessionId);
+    const auto firstTarget=target();
+    require(first->capability.source_binding_id.rfind("na20-default-",0)==0&&first->capability.input_types==std::vector{axent::input::Type::Touch}&&
+        first->capability.limits.max_contacts==10&&!first->capability.limits.allow_mouse,"default is bounded Touch only");
+    require(hid.InputSnapshot(firstTarget)->state==sources::UnifiedInputState::Preparing&&endpoint.opens()==0,"default capability does not enable local gate");
+    require(hid.SetTouchbackEnabled(firstTarget,true)&&endpoint.opens()==1&&endpoint.physical_opens()==1,"real same-session open still required");
+    const auto firstStream=hid.InputSnapshot(firstTarget)->streamId;
+    ui::PresentationTouchSample sample{firstTarget,1000,{{firstTarget,ui::PresentationTouchPhase::Down,1,.5,.5}}};
+    require(hid.SendTouch(sample),"default-policy Touch uses standard STREAM");
+    endpoint.release_ready(false);publish(axent::MediaStreamEventKind::Closed);
+    wait([&]{return !runtime->SessionSnapshot(projection.presentationSession)->model.videoTrackOpen;},"video close observed");
+    hid.Poll();require(!host.input_source(projection.axentSessionId)&&!hid.SendTouch(sample),"source close fences default input");
+    descriptor.key.generation=2;publish(axent::MediaStreamEventKind::Opened);video();
+    wait([&]{return runtime->SessionSnapshot(projection.presentationSession)->model.videoTrackGeneration==2&&!runtime->Snapshot().presentedSessions.empty();},"replacement media presents");
+    hid.Poll();require(!host.input_source(projection.axentSessionId)&&endpoint.opens()==1,"unreleased old owner blocks replacement default");
+    endpoint.release_ready(true);
+    wait([&]{hid.Poll();return host.input_source(projection.axentSessionId).has_value();},"release retry permits fresh default binding");
+    const auto second=host.input_source(projection.axentSessionId);const auto secondTarget=target();
+    require(second->capability.source_binding_id!=first->capability.source_binding_id,"new media gets a fresh compatibility reference");
+    require(hid.InputSnapshot(secondTarget)->state==sources::UnifiedInputState::Preparing&&endpoint.opens()==1,"replacement still waits for local enable");
+    require(hid.SetTouchbackEnabled(secondTarget,true)&&hid.InputSnapshot(secondTarget)->streamId!=firstStream&&endpoint.physical_opens()==1,
+        "replacement gets new input stream on unchanged physical session");
+    require(hid.SetTouchbackEnabled(secondTarget,false),"default input closes");
+    hid.Stop();runtime->Stop();
+}
+}
+int main(){try{
+    const std::string root=NEARCAST_UNIFIED_GST_ROOT;media::gstreamer::RuntimeConfig config;
+    config.runtimeBinDirectory=root+"/bin";config.pluginPath=config.pluginSystemPath=root+"/lib/gstreamer-1.0";
+    config.pluginScanner=root+"/libexec/gstreamer-1.0/gst-plugin-scanner.exe";
+    require(media::gstreamer::ConfigureGStreamerRuntime(config),"bootstrap Gst");
+    run();defaultNa20Policy();std::cout<<"HID product input: device report and default NA20 policy, same-session Touch, source replacement and cleanup passed (simulated endpoint)\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

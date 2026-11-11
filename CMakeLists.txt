@@ -718,7 +718,7 @@ target_include_directories(nearcast_control_plane PUBLIC ${CMAKE_CURRENT_SOURCE_
 target_compile_definitions(nearcast_control_plane PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     NEARCAST_VERSION=L"${NEARCAST_VERSION}" NEARCAST_GIT_SHA=L"${NEARCAST_GIT_SHA}" NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}")
 target_link_libraries(nearcast_control_plane PUBLIC axent::axtp_control_endpoint PRIVATE user32 iphlpapi)
-target_link_libraries(nearcast PRIVATE nearcast_control_plane)
+target_link_libraries(nearcast PRIVATE nearcast_control_plane nearcast_unified_control)
 target_sources(nearcast PRIVATE resources/presentation-dpi.manifest)
 
 target_compile_features(nearcast PRIVATE cxx_std_17)
@@ -1065,12 +1065,22 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-v
 configure_file(src/ui/TouchbackUiScript.h.in generated/TouchbackUiScript.h @ONLY)
 target_include_directories(nearcast_presentation_controls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(nearcast_presentation_controls PUBLIC cxx_std_17)
-target_link_libraries(nearcast_presentation_controls PUBLIC nearcast_presentation_semantics nlohmann_json::nlohmann_json)
+target_link_libraries(nearcast_presentation_controls PUBLIC nearcast_presentation_semantics nlohmann_json::nlohmann_json axent::input_contract)
+add_library(nearcast_unified_input_owner STATIC src/sources/UnifiedInputStreamOwner.cpp)
+target_include_directories(nearcast_unified_input_owner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(nearcast_unified_input_owner PUBLIC cxx_std_17)
+target_link_libraries(nearcast_unified_input_owner PUBLIC axent::input_contract nearcast_presentation_controls)
+add_executable(UnifiedInputStreamOwnerTest tests/unified_input_stream_owner_test.cpp)
+target_link_libraries(UnifiedInputStreamOwnerTest PRIVATE nearcast_unified_input_owner)
+add_test(NAME UnifiedInputStreamOwnerTest COMMAND UnifiedInputStreamOwnerTest)
 add_executable(PresentationControlsTest tests/presentation_controls_test.cpp)
 target_link_libraries(PresentationControlsTest PRIVATE nearcast_presentation_controls)
 add_executable(PresentationTouchSamplingTest tests/presentation_touch_sampling_test.cpp)
 target_link_libraries(PresentationTouchSamplingTest PRIVATE nearcast_presentation_controls)
 add_test(NAME PresentationTouchSamplingTest COMMAND PresentationTouchSamplingTest)
+add_executable(PresentationMouseSamplingTest tests/presentation_mouse_sampling_test.cpp)
+target_link_libraries(PresentationMouseSamplingTest PRIVATE nearcast_presentation_controls)
+add_test(NAME PresentationMouseSamplingTest COMMAND PresentationMouseSamplingTest)
 if(MSVC)
     # UI copy is UTF-8; the model is a separate target from the Win32 host.
     target_compile_options(nearcast_presentation_controls PRIVATE /utf-8)
@@ -1884,12 +1894,27 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     if(NEARCAST_ENABLE_AXENT_EMBEDDED)
         add_library(nearcast_mixed_unified STATIC
             src/sources/UnifiedHidReceiverHost.cpp
+            src/sources/AxentInputProducer.cpp
             src/sources/AxentDeviceInventory.cpp
             src/sources/HidReceiverProvider.cpp
             src/sources/AxentMediaBridge.cpp
             src/airplay/MixedPresentationRetention.cpp)
         target_compile_features(nearcast_mixed_unified PUBLIC cxx_std_17)
-        target_link_libraries(nearcast_mixed_unified PUBLIC nearcast_airplay_unified axent::libaxent ole32 shell32)
+        target_link_libraries(nearcast_mixed_unified PUBLIC nearcast_airplay_unified nearcast_unified_input_owner axent::libaxent ole32 shell32)
+        add_executable(UnifiedHidTouchbackTest tests/unified_hid_touchback_test.cpp src/media/gstreamer/GStreamerRuntime.cpp)
+        target_link_libraries(UnifiedHidTouchbackTest PRIVATE nearcast_mixed_unified axent::axtp_adapter_test_support)
+        if(NEARCAST_HID_GSTREAMER_ENABLED)
+            target_link_libraries(UnifiedHidTouchbackTest PRIVATE PkgConfig::GSTREAMER_HID)
+        else()
+            target_link_libraries(UnifiedHidTouchbackTest PRIVATE PkgConfig::GSTREAMER_RENDERER)
+        endif()
+        if(TARGET OpenSSL::applink)
+            target_link_libraries(UnifiedHidTouchbackTest PRIVATE OpenSSL::applink)
+        endif()
+        target_compile_definitions(UnifiedHidTouchbackTest PRIVATE NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
+        add_test(NAME UnifiedHidTouchbackTest COMMAND UnifiedHidTouchbackTest)
+        set_tests_properties(UnifiedHidTouchbackTest PROPERTIES TIMEOUT 45
+            ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
         target_compile_definitions(AirPlayUnifiedReceiver PRIVATE NEARCAST_AIRPLAY_WITH_HID=1)
         target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_mixed_unified)
         if(TARGET nearcast_webcast_native)
@@ -1900,7 +1925,7 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
                 NEARCAST_UNIFIED_GST_ROOT="${_nearcast_presentation_foundation_runtime_root}")
             target_compile_options(nearcast_unified_host PRIVATE /utf-8)
             target_compile_definitions(nearcast_unified_host PUBLIC NEARCAST_WITH_UNIFIED_HOST=1)
-            target_link_libraries(nearcast_unified_host PUBLIC nearcast_mixed_unified nearcast_webcast_native
+            target_link_libraries(nearcast_unified_host PUBLIC nearcast_mixed_unified nearcast_unified_input_owner nearcast_webcast_native
                 nearcast_presentation_controls_win nearcast_unified_control nearcast_control_plane shell32 advapi32)
             target_link_libraries(nearcast PRIVATE nearcast_unified_host)
             if(MSVC)

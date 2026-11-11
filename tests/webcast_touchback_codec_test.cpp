@@ -21,5 +21,11 @@ int main(){try{
     check(EncodeTouchbackFrame(sample,4096,1).empty(),"negotiated contact budget cannot be exceeded");
     sample.records[1].contactId=7;
     check(EncodeTouchbackFrame(sample,4096,10).empty(),"same sample cannot repeat a contact");
+
+    TouchbackFrame mouse;mouse.streamId=9;mouse.sequence=2;mouse.cursor=124;mouse.inputType=axent::input::Type::Mouse;mouse.mouse.kind=axent::input::MouseKind::Buttons;mouse.mouse.buttons=1;mouse.mouse.x=0x1234;mouse.mouse.y=0xabcd;
+    const auto encoded=EncodeTouchbackFrame(mouse,4096,0);
+    check(encoded.size()==42&&encoded[28]==2&&encoded[29]==1&&encoded[35]==1&&encoded[36]==0x12&&encoded[37]==0x34&&encoded[38]==0xab&&encoded[39]==0xcd,"Mouse discriminator, kind, button and coordinates use frozen big endian layout");
+    const auto decodedMouse=DecodeTouchbackFrame({encoded.data(),encoded.size()},4096,0);
+    check(decodedMouse&&decodedMouse->inputType==axent::input::Type::Mouse&&decodedMouse->mouse.buttons==1&&decodedMouse->records.empty(),"Mouse codec roundtrip with zero touch contacts");
     std::cout<<"R2 production Touch codec: full framing, 7xN, bounds and CRC passed\n";
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -18,8 +18,10 @@ struct TouchbackFrame{
     std::uint64_t cursor=0;
     std::uint32_t sequence=0;
     std::vector<TouchbackRecord> records;
+    axent::input::Type inputType=axent::input::Type::Touch;
+    axent::input::Mouse mouse;
 };
 std::vector<std::uint8_t> EncodeTouchbackFrame(const TouchbackFrame&,std::size_t maxFrameBytes,std::size_t maxContacts);
-std::vector<std::vector<std::uint8_t>> EncodeTouchbackFrames(const TouchbackFrame&,std::size_t maxFrameBytes,std::size_t maxContacts,std::size_t maxDataBytes=4096);
+std::vector<std::vector<std::uint8_t>> EncodeTouchbackFrames(const TouchbackFrame&,std::size_t maxFrameBytes,std::size_t maxContacts,std::size_t maxDataBytes=4096,axent::input::Limits limits={});
 std::optional<TouchbackFrame> DecodeTouchbackFrame(ByteView,std::size_t maxFrameBytes,std::size_t maxContacts);
 }

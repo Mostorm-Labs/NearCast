@@ -492,6 +492,13 @@ void Run() {
     wait([&]{return host.AirPlayService()->snapshots().empty();},"AirPlay protocol closed evidence");
     require(host.Hid()->Snapshot().provider.activeProjectionCount==1 && host.WebCast()->Snapshot().nativePeers==1,"AirPlay stop preserves HID and WebCast");
     const auto before=rpc.Snapshot();const auto hidTarget=TargetFor(before,"hid"),webTarget=TargetFor(before,"webcast");
+    const Json hidInputTarget={{"sessionId",hidTarget.at("session").at("id")},{"sessionGeneration",hidTarget.at("session").at("generation")},
+        {"slotId",std::to_string(hidTarget.at("slotId").get<unsigned>())},{"bindingGeneration",hidTarget.at("bindingGeneration")},{"lifecycleGeneration",hidTarget.at("lifecycleGeneration")}};
+    const auto unsupportedHid=rpc.Success("cast.getTouchbackState",{{"target",hidInputTarget}});
+    require(unsupportedHid.at("diagnosticReason")=="INPUT_SOURCE_BINDING_UNAVAILABLE"&&!unsupportedHid.at("effectiveEnabled").get<bool>()&&
+        unsupportedHid.at("acceptedInputTypes").empty(),"real HID media alone cannot fabricate NT10 input capability");
+    const auto hidOff=rpc.Success("cast.setTouchbackEnabled",{{"target",hidInputTarget},{"enabled",false},{"commandId",control::NewControlUuid()}});
+    require(!hidOff.at("controllerRequested").get<bool>(),"HID Off is idempotent when no input source is advertised");
     const auto mediaIdentity=host.Runtime()->Snapshot();
     auto focus=rpc.Params();focus["target"]=webTarget;focus["display"]="sidebar";
     focus["expectedMeetingRevision"]=before["presentation"]["meeting"]["revision"];

@@ -205,7 +205,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const keys=new Set(inputTargets.map(target=>inputKey(target.target)));
     for(const [id,pending]of inputPending)if(!keys.has(pending.key)){clearTimeout(pending.timer);inputPending.delete(id);}
     for(const key of inputFeedback.keys())if(!keys.has(key))inputFeedback.delete(key);
-    inputPanel.update(inputTargets.map(target=>({key:inputKey(target.target),title:'Slot '+(Number(target.target?.slotId)+1)+' · WebCast',state:target,target:target.target,
+    inputPanel.update(inputTargets.map(target=>({key:inputKey(target.target),title:'Slot '+(Number(target.target?.slotId)+1)+' · '+(target.protocol==='hid'?'NA20 / NT10':'WebCast'),state:target,target:target.target,
       context:{busy:[...inputPending.values()].some(pending=>pending.key===inputKey(target.target)),feedback:inputFeedback.get(inputKey(target.target))}})),
       {surface:'receiver',synchronized:true,canSetEnabled:true,canSetResolution:false,capability:value?.capability});
     updateSettings();

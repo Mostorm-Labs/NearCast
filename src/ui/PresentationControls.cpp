@@ -37,13 +37,16 @@ void PresentationTouchbackInput::Sample(std::uint64_t frameId,std::uint64_t time
     if(!events_.empty()){auto pending=DrainChanges();EmitSample(lastSampleTime_,pending);}
     // frameId identifies the whole OS sample. Per-pointer history callbacks
     // may report a different timestamp for that same frame.
-    if(!Enabled()||std::find(recentSamples_.begin(),recentSamples_.end(),frameId)!=recentSamples_.end()||timeUs<lastSampleTime_)return;
+    if(!Enabled()||std::find(recentSamples_.begin(),recentSamples_.end(),frameId)!=recentSamples_.end()||timeUs<lastTouchTime_)return;
     std::set<std::uint32_t> unique;
-    if(points.size()>256||timeUs<lastSampleTime_||std::any_of(points.begin(),points.end(),[&](const auto& p){return !std::isfinite(p.x)||!std::isfinite(p.y)||!unique.insert(p.pointerId).second;})){
+    if(points.size()>256||std::any_of(points.begin(),points.end(),[&](const auto& p){return !std::isfinite(p.x)||!std::isfinite(p.y)||!unique.insert(p.pointerId).second;})){
         SetEnabled(false);return;
     }
     if(samples_.size()>=64){SetEnabled(false);return;}
-    lastSampleTime_=timeUs;
+    // Native Touch history can precede a Mouse message already dispatched on
+    // this UI lane. Fence Touch history on its own clock, then keep the shared
+    // wire cursor nondecreasing without reordering button/contact lifecycles.
+    lastTouchTime_=touchCaptureTime_=timeUs;lastSampleTime_=std::max(timeUs,lastSampleTime_);
     recentSamples_.push_back(frameId);if(recentSamples_.size()>256)recentSamples_.pop_front();
     for(auto it=nativeContacts_.begin();it!=nativeContacts_.end();)if(!contacts_.count(it->second))it=nativeContacts_.erase(it);else ++it;
     for(const auto& point:points){
@@ -56,7 +59,7 @@ void PresentationTouchbackInput::Sample(std::uint64_t frameId,std::uint64_t time
             if(contacts_.count(logical))nativeContacts_[point.pointerId]=static_cast<std::uint16_t>(logical);
         }else if(found!=nativeContacts_.end())Pointer(point.phase,found->second,point.x,point.y);
     }
-    const auto changes=DrainChanges();EmitSample(timeUs,changes);
+    const auto changes=DrainChanges();EmitSample(lastSampleTime_,changes);
 }
 std::vector<PresentationTouchSample> PresentationTouchbackInput::TakeSamples(){
     const auto changes=DrainChanges();EmitSample(lastSampleTime_,changes);
@@ -80,9 +83,14 @@ ControlRect PresentationTouchbackInput::Area(const ControlsRegion& region) const
     return area;
 }
 void PresentationTouchbackInput::Update(const ControlsFrame& frame,double width,double height,double headerHeight){
+    if(mouse_){
+        const auto old=std::find_if(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==mouse_->target;});
+        const auto current=std::find_if(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==mouse_->target&&SupportsTouchback(r)&&r.geometry.visible;});
+        if(width!=width_||height!=height_||headerHeight!=headerHeight_||frame.canvasWidth!=frame_.canvasWidth||frame.canvasHeight!=frame_.canvasHeight||old==frame_.regions.end()||current==frame.regions.end()||!(old->geometry==current->geometry)||old->sourceAspectRatio!=current->sourceAspectRatio)CancelMouse();
+    }
     // Cancel against the old binding/coordinates before replacing the frame.
     for(auto it=contacts_.begin();it!=contacts_.end();){
-        const auto current=std::find_if(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==it->second.event.target&&r.protocol=="webcast"&&r.geometry.visible;});
+        const auto current=std::find_if(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==it->second.event.target&&SupportsTouchback(r)&&r.geometry.visible;});
         const auto old=std::find_if(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==it->second.event.target;});
         if(width!=width_||height!=height_||headerHeight!=headerHeight_||frame.canvasWidth!=frame_.canvasWidth||frame.canvasHeight!=frame_.canvasHeight||
             current==frame.regions.end()||old==frame_.regions.end()||!(current->geometry==old->geometry)){
@@ -90,14 +98,14 @@ void PresentationTouchbackInput::Update(const ControlsFrame& frame,double width,
         }else ++it;
     }
     enabledTargets_.erase(std::remove_if(enabledTargets_.begin(),enabledTargets_.end(),[&](const auto& t){
-        return std::none_of(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==t&&r.protocol=="webcast"&&r.geometry.visible;});
+        return std::none_of(frame.regions.begin(),frame.regions.end(),[&](const auto& r){return r.target==t&&SupportsTouchback(r)&&r.geometry.visible;});
     }),enabledTargets_.end());
     targetLimits_.erase(std::remove_if(targetLimits_.begin(),targetLimits_.end(),[&](const auto& limit){return std::find(enabledTargets_.begin(),enabledTargets_.end(),limit.target)==enabledTargets_.end();}),targetLimits_.end());
     if(targetScoped_&&enabledTargets_.empty())enabled_=false;
     frame_=frame;width_=width;height_=height;headerHeight_=headerHeight;
     eligible_=std::isfinite(frame.canvasWidth)&&std::isfinite(frame.canvasHeight)&&frame.canvasWidth>0&&frame.canvasHeight>0&&
         std::any_of(frame.regions.begin(),frame.regions.end(),[](const auto& r){const auto& g=r.geometry;
-            return r.protocol=="webcast"&&g.visible&&std::isfinite(g.x)&&std::isfinite(g.y)&&std::isfinite(g.width)&&std::isfinite(g.height)&&g.width>0&&g.height>0;});
+            return SupportsTouchback(r)&&g.visible&&std::isfinite(g.x)&&std::isfinite(g.y)&&std::isfinite(g.width)&&std::isfinite(g.height)&&g.width>0&&g.height>0;});
     available_=eligible_&&std::isfinite(width)&&std::isfinite(height)&&width>0&&height>headerHeight;
     if(!eligible_)SetEnabled(false);else if(!available_)CancelAll();
 }
@@ -115,18 +123,20 @@ bool PresentationTouchbackInput::TargetEnabled(const nearcast::presentation::Pre
 bool PresentationTouchbackInput::TargetArmed(const nearcast::presentation::PresentationControlTarget& target) const {
     return enabled_&&(!targetScoped_||std::find(enabledTargets_.begin(),enabledTargets_.end(),target)!=enabledTargets_.end());
 }
-bool PresentationTouchbackInput::SetTargetEnabled(const nearcast::presentation::PresentationControlTarget& target,bool enabled,std::size_t maxContacts,std::uint64_t armedAtUs) {
-    if(enabled&&(!eligible_||std::none_of(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==target&&r.protocol=="webcast"&&r.geometry.visible;})))return false;
+bool PresentationTouchbackInput::SetTargetEnabled(const nearcast::presentation::PresentationControlTarget& target,bool enabled,std::size_t maxContacts,std::uint64_t armedAtUs,axent::input::Limits limits) {
+    if(enabled&&(!eligible_||std::none_of(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==target&&SupportsTouchback(r)&&r.geometry.visible;})))return false;
     targetScoped_=true;
     enabledTargets_.erase(std::remove(enabledTargets_.begin(),enabledTargets_.end(),target),enabledTargets_.end());
     targetLimits_.erase(std::remove_if(targetLimits_.begin(),targetLimits_.end(),[&](const auto& limit){return limit.target==target;}),targetLimits_.end());
-    if(enabled){enabled_=true;enabledTargets_.push_back(target);targetLimits_.push_back({target,std::min<std::size_t>(32,maxContacts),armedAtUs});return true;}
+    if(enabled){enabled_=true;enabledTargets_.push_back(target);limits.max_contacts=std::min<std::size_t>(32,maxContacts);targetLimits_.push_back({target,limits.max_contacts,armedAtUs,limits});return true;}
+    if(mouse_&&mouse_->target==target)CancelMouse();
     for(auto it=contacts_.begin();it!=contacts_.end();) {
         if(it->second.event.target==target){auto event=it->second.event;event.phase=PresentationTouchPhase::Cancel;events_.push_back(event);it=contacts_.erase(it);} else ++it;
     }
     enabled_=!enabledTargets_.empty();return true;
 }
 void PresentationTouchbackInput::CancelAll(){
+    CancelMouse();
     for(const auto& entry:contacts_){auto event=entry.second.event;event.phase=PresentationTouchPhase::Cancel;events_.push_back(event);}
     contacts_.clear();
     nativeContacts_.clear();
@@ -144,11 +154,11 @@ void PresentationTouchbackInput::Pointer(PresentationTouchPhase phase,std::uint3
     if(phase==PresentationTouchPhase::Down){
         if(found!=contacts_.end()||contacts_.size()>=32||y<headerHeight_)return;
         for(const auto& region:frame_.regions){
-            if(region.protocol!="webcast"||!region.geometry.visible||!TargetEnabled(region.target))continue;
+            if(!SupportsTouchback(region)||!region.geometry.visible||!TargetEnabled(region.target))continue;
             const auto area=Area(region);
             if(!(area.width>0&&area.height>0&&x>=area.x&&x<area.x+area.width&&y>=area.y&&y<area.y+area.height))continue;
             const auto limit=std::find_if(targetLimits_.begin(),targetLimits_.end(),[&](const auto& value){return value.target==region.target;});
-            if(limit!=targetLimits_.end()&&(lastSampleTime_<limit->armedAt||std::count_if(contacts_.begin(),contacts_.end(),[&](const auto& entry){return entry.second.event.target==region.target;})>=static_cast<std::ptrdiff_t>(limit->contacts)))continue;
+            if(limit!=targetLimits_.end()&&(!limit->input.allow_touch||touchCaptureTime_<limit->armedAt||std::count_if(contacts_.begin(),contacts_.end(),[&](const auto& entry){return entry.second.event.target==region.target;})>=static_cast<std::ptrdiff_t>(limit->contacts)))continue;
             found=contacts_.emplace(contactId,Contact{{region.target,phase,static_cast<std::uint16_t>(contactId)},area}).first;break;
         }
     }
@@ -163,6 +173,64 @@ void PresentationTouchbackInput::Pointer(PresentationTouchPhase phase,std::uint3
 }
 std::vector<PresentationTouchEvent> PresentationTouchbackInput::DrainChanges(){
     std::vector<PresentationTouchEvent> result;result.swap(events_);return result;
+}
+void PresentationTouchbackInput::ArmMouse(std::uint32_t buttons){ignoredMouseButtons_=buttons&31;}
+void PresentationTouchbackInput::EmitMouse(std::uint64_t time,axent::input::Mouse event){
+    if(!mouse_)return;
+    // Coalesce only adjacent moves before sequence allocation. Never cross an
+    // edge, wheel, modifier, Touch sample or target boundary.
+    if(event.kind==axent::input::MouseKind::Move&&!samples_.empty()){
+        auto& last=samples_.back();
+        if(last.inputType==axent::input::Type::Mouse&&last.target==mouse_->target&&last.mouse.kind==event.kind&&last.mouse.buttons==event.buttons&&last.mouse.modifiers==event.modifiers){last.timeUs=time;last.mouse=event;return;}
+    }
+    PresentationTouchSample sample;sample.target=mouse_->target;sample.timeUs=time;sample.inputType=axent::input::Type::Mouse;sample.mouse=event;samples_.push_back(std::move(sample));
+}
+void PresentationTouchbackInput::CancelMouse(){
+    if(!mouse_)return;
+    axent::input::Mouse cancel;cancel.kind=axent::input::MouseKind::Cancel;
+    EmitMouse(lastSampleTime_,cancel);ignoredMouseButtons_|=mouse_->state.buttons;mouse_.reset();
+}
+void PresentationTouchbackInput::Mouse(std::uint64_t time,axent::input::MouseKind kind,double x,double y,std::uint32_t buttons,std::uint16_t modifiers,std::int32_t wheelX,std::int32_t wheelY){
+    using namespace axent::input;
+    ignoredMouseButtons_&=buttons;
+    if(!Enabled()||!std::isfinite(x)||!std::isfinite(y))return;
+    const auto changes=DrainChanges();EmitSample(lastSampleTime_,changes);
+    lastSampleTime_=std::max(time,lastSampleTime_);
+    if(kind==MouseKind::Cancel){CancelMouse();return;}
+    const bool inside=mouse_&&x>=mouse_->area.x&&x<mouse_->area.x+mouse_->area.width&&y>=std::max(mouse_->area.y,headerHeight_)&&y<mouse_->area.y+mouse_->area.height;
+    if(mouse_&&!inside&&!mouse_->state.buttons)CancelMouse();
+    if(!mouse_){
+        if(kind==MouseKind::Modifiers||ignoredMouseButtons_||y<headerHeight_)return;
+        for(const auto& region:frame_.regions){
+            if(!SupportsTouchback(region)||!region.geometry.visible||!TargetEnabled(region.target))continue;
+            const auto limit=std::find_if(targetLimits_.begin(),targetLimits_.end(),[&](const auto& l){return l.target==region.target;});
+            if(limit==targetLimits_.end()||!limit->input.allow_mouse||time<limit->armedAt)continue;
+            const auto area=Area(region);
+            if(area.width>0&&area.height>0&&x>=area.x&&x<area.x+area.width&&y>=area.y&&y<area.y+area.height){mouse_=MouseOwner{region.target,area,limit->input,{}};break;}
+        }
+    }
+    if(!mouse_)return;
+    auto event=mouse_->state;const auto& limits=mouse_->limits;
+    event.wheel_x=event.wheel_y=0;event.wheel_unit=WheelUnit::Detent120;event.wheel_phase=WheelPhase::None;
+    event.kind=kind;event.modifiers=modifiers&limits.modifier_mask;
+    event.x=static_cast<std::uint16_t>(std::lround(std::clamp((x-mouse_->area.x)/mouse_->area.width,0.0,1.0)*65535));
+    event.y=static_cast<std::uint16_t>(std::lround(std::clamp((y-mouse_->area.y)/mouse_->area.height,0.0,1.0)*65535));
+    const auto logical=(buttons&~ignoredMouseButtons_)&limits.buttons_mask;
+    if(kind==MouseKind::Buttons){
+        if(logical==event.buttons)return;
+        if(!limits.allow_chords&&logical&&(logical&(logical-1))){ignoredMouseButtons_|=buttons&~event.buttons;return;}
+        event.buttons=logical;
+    }else if(logical!=event.buttons){
+        // A held button that began on local chrome cannot become remote Down.
+        if((logical&event.buttons)!=event.buttons){CancelMouse();ignoredMouseButtons_|=buttons;return;}
+        ignoredMouseButtons_|=logical&~event.buttons;
+    }
+    if(kind==MouseKind::Wheel){if(!limits.allow_detent_wheel||(!wheelX&&!wheelY))return;event.wheel_unit=WheelUnit::Detent120;event.wheel_phase=WheelPhase::None;event.wheel_x=wheelX;event.wheel_y=wheelY;}
+    if(kind==MouseKind::Modifiers&&event.modifiers==mouse_->state.modifiers)return;
+    if(kind==MouseKind::Move&&event.x==mouse_->state.x&&event.y==mouse_->state.y&&event.modifiers==mouse_->state.modifiers)return;
+    const bool coalesces=kind==MouseKind::Move&&!samples_.empty()&&samples_.back().inputType==Type::Mouse&&samples_.back().target==mouse_->target&&samples_.back().mouse.kind==kind&&samples_.back().mouse.buttons==event.buttons&&samples_.back().mouse.modifiers==event.modifiers;
+    if(samples_.size()>=64&&!coalesces){SetEnabled(false);return;} // close/release, never silently drop a button edge.
+    EmitMouse(lastSampleTime_,event);mouse_->state=event;
 }
 std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame& frame,const nearcast::presentation::SessionKey& target){
     using namespace nearcast::presentation;

@@ -1,5 +1,9 @@
 #include "sources/UnifiedHidReceiverHost.h"
+#include "sources/AxentInputProducer.h"
 #include <algorithm>
+#include <set>
+#include <tuple>
+#include <objbase.h>
 
 namespace nearcast::sources {
 UnifiedHidReceiverOptions DefaultUnifiedHidReceiverOptions(bool synthetic) {
@@ -17,6 +21,7 @@ UnifiedHidReceiverOptions DefaultUnifiedHidReceiverOptions(bool synthetic) {
     o.host.axtp.session_health_probe_interval_ms = 5000;
     o.host.axtp.session_health_probe_timeout_ms = 500;
     o.host.axtp.session_health_failure_threshold = 3;
+    o.assumeNa20Touchback = !synthetic;
     return o;
 }
 struct UnifiedHidReceiverHost::Impl {
@@ -25,8 +30,155 @@ struct UnifiedHidReceiverHost::Impl {
     axent::AxentHost host;
     AxentDeviceInventory inventory{std::filesystem::path{}};
     std::unique_ptr<HidReceiverProvider> provider;
+    struct InputRoute {
+        presentation::PresentationControlTarget target;
+        axent::input::SourceDescriptor source;
+        std::unique_ptr<AxentInputProducer> producer;
+        std::unique_ptr<UnifiedInputStreamOwner> owner;
+    };
+    std::map<std::string, InputRoute> inputRoutes;
+    struct DefaultSource {
+        std::string targetKey;
+        media::gstreamer::presentation::PresentationBranchHandle video;
+        axent::input::SourceDescriptor source;
+        bool retiring = false;
+    };
+    std::map<std::string, DefaultSource> defaultSources;
+    static bool SameSource(const axent::input::SourceDescriptor& a, const axent::input::SourceDescriptor& b)
+    {
+        const auto limits = [](const auto& v) {
+            return std::make_tuple(v.max_data_bytes, v.max_contacts, v.allow_touch, v.allow_mouse,
+                v.buttons_mask, v.modifier_mask, v.allow_chords, v.allow_detent_wheel, v.allow_continuous_wheel);
+        };
+        const auto& x = a.capability; const auto& y = b.capability;
+        return a.physical_generation == b.physical_generation && x.format == y.format &&
+            x.input_types == y.input_types && x.max_frame_bytes == y.max_frame_bytes &&
+            x.authenticated_session == y.authenticated_session && x.source_binding_id == y.source_binding_id &&
+            x.route_ready == y.route_ready && limits(x.limits) == limits(y.limits);
+    }
     Impl(std::shared_ptr<Runtime> r, UnifiedHidReceiverOptions o)
         : runtime(std::move(r)), options(std::move(o)) {}
+
+    static std::string Key(const presentation::PresentationControlTarget& target)
+    {
+        return target.session.id + ":" + std::to_string(target.session.generation) + ":" +
+            std::to_string(target.slotId) + ":" + std::to_string(target.bindingGeneration) + ":" +
+            std::to_string(target.lifecycleGeneration);
+    }
+    std::optional<presentation::PresentationControlTarget> TargetFor(
+        const HidReceiverProjectionSnapshot& projection) const
+    {
+        const auto state = runtime->Snapshot();
+        for (const auto& slot : state.slots) {
+            if (!slot.occupant || *slot.occupant != projection.presentationSession) continue;
+            return presentation::PresentationControlTarget{
+                *slot.occupant, slot.slotId, slot.bindingGeneration, state.lifecycleGeneration};
+        }
+        return {};
+    }
+    void ReconcileDefaultSources(const HidReceiverProviderSnapshot& snapshot)
+    {
+        if (!options.assumeNa20Touchback) return;
+        std::set<std::string> retained;
+        for (const auto& projection : snapshot.projections) {
+            const auto target = TargetFor(projection);
+            const auto state = runtime->SessionSnapshot(projection.presentationSession);
+            if (!target || !state || !state->model.videoTrackOpen || !state->videoBranchHandle ||
+                state->semantic.receiverState != presentation::ReceiverSessionState::MediaActive ||
+                state->semantic.eligibility != presentation::PresentationEligibility::Presented) continue;
+            const auto generation = host.input_session_generation(projection.axentSessionId);
+            if (!generation) continue;
+            const auto key = Key(*target);
+            auto existing = defaultSources.find(projection.axentSessionId);
+            const auto advertised = host.input_source(projection.axentSessionId);
+            // A real device report takes precedence over the compatibility policy.
+            if (advertised && (existing == defaultSources.end() ||
+                advertised->capability.source_binding_id != existing->second.source.capability.source_binding_id)) continue;
+            retained.insert(projection.axentSessionId);
+            if (existing != defaultSources.end()) {
+                if (!existing->second.retiring && existing->second.targetKey == key && existing->second.video == *state->videoBranchHandle &&
+                    existing->second.source.physical_generation == generation) continue;
+                // Withdraw/close below before installing a replacement on the next poll.
+                retained.erase(projection.axentSessionId);
+                continue;
+            }
+            GUID guid{}; wchar_t text[40]{};
+            if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, text, 40)) continue;
+            std::string binding = "na20-default-";
+            for (const auto c : text) { if (!c) break; binding.push_back(static_cast<char>(c)); }
+            axent::input::SourceDescriptor source;
+            source.physical_generation = generation;
+            auto& capability = source.capability;
+            capability.authenticated_session = projection.axentSessionId;
+            capability.source_binding_id = std::move(binding);
+            capability.route_ready = true;
+            capability.input_types = {axent::input::Type::Touch};
+            capability.limits.allow_mouse = false;
+            capability.limits.max_contacts = 10;
+            capability.limits.max_data_bytes = 4096;
+            if (host.set_input_source(projection.axentSessionId, source))
+                defaultSources.emplace(projection.axentSessionId, DefaultSource{key, *state->videoBranchHandle, std::move(source)});
+        }
+        for (auto it = defaultSources.begin(); it != defaultSources.end();) {
+            if (retained.count(it->first)) { ++it; continue; }
+            it->second.retiring = true;
+            const auto current = host.input_source(it->first);
+            if (current && current->physical_generation == it->second.source.physical_generation &&
+                current->capability.source_binding_id == it->second.source.capability.source_binding_id) {
+                auto withdrawn = it->second.source; withdrawn.capability.route_ready = false;
+                host.set_input_source(it->first, std::move(withdrawn));
+            }
+            bool released = true;
+            for (auto route = inputRoutes.begin(); route != inputRoutes.end();) {
+                if (route->second.source.capability.authenticated_session != it->first ||
+                    route->second.source.capability.source_binding_id != it->second.source.capability.source_binding_id) { ++route; continue; }
+                if (!route->second.owner->Retire()) { released = false; ++route; }
+                else route = inputRoutes.erase(route);
+            }
+            if (released) it = defaultSources.erase(it);
+            else ++it;
+        }
+    }
+    void ReconcileInputs()
+    {
+        if (!provider) return;
+        const auto snapshot = provider->Snapshot();
+        ReconcileDefaultSources(snapshot);
+        std::set<std::string> current;
+        for (const auto& projection : snapshot.projections) {
+            const auto target = TargetFor(projection);
+            if (!target) continue;
+            const auto source = host.input_source(projection.axentSessionId);
+            if (!source) continue;
+            auto descriptor = UnifiedInputStreamOwner::SourceFromCapability(
+                source->capability, source->physical_generation);
+            if (!descriptor || descriptor->capability.authenticated_session != projection.axentSessionId ||
+                host.input_session_generation(projection.axentSessionId) != source->physical_generation) continue;
+            const auto key = Key(*target); current.insert(key);
+            auto found = inputRoutes.find(key);
+            if (found != inputRoutes.end()) {
+                if (found->second.owner->State() != UnifiedInputState::Retired &&
+                    SameSource(found->second.source, *source))
+                    continue;
+                if (!found->second.owner->Retire()) continue;
+                inputRoutes.erase(found);
+            }
+            UnifiedInputBinding binding;
+            binding.target = *target;
+            binding.authenticatedSession = descriptor->capability.authenticated_session;
+            binding.sourceBindingId = descriptor->capability.source_binding_id;
+            binding.runtimeInstanceId = options.runtimeInstanceId;
+            auto producer = std::make_unique<AxentInputProducer>(host, projection.axentSessionId, *source);
+            auto owner = std::make_unique<UnifiedInputStreamOwner>(*producer);
+            if (owner->Bind(std::move(binding)))
+                inputRoutes.emplace(key, Impl::InputRoute{*target, *source, std::move(producer), std::move(owner)});
+        }
+        for (auto it = inputRoutes.begin(); it != inputRoutes.end();) {
+            if (current.count(it->first)) { ++it; continue; }
+            if (it->second.owner->Retire()) it = inputRoutes.erase(it);
+            else ++it;
+        }
+    }
 };
 UnifiedHidReceiverHost::UnifiedHidReceiverHost(std::shared_ptr<Runtime> r, UnifiedHidReceiverOptions o)
     : impl_(std::make_unique<Impl>(std::move(r), std::move(o))) {}
@@ -59,13 +211,22 @@ void UnifiedHidReceiverHost::Poll() {
         requests.push_back(std::move(request));
     }
     impl_->provider->Reconcile(requests);
+    impl_->ReconcileInputs();
 }
 bool UnifiedHidReceiverHost::ApplyRetention(const nearcast::presentation::RetentionRequest& request) {
     if (!impl_->provider || request.action != nearcast::presentation::RetentionAction::Disconnect) return false;
+    for (auto it = impl_->inputRoutes.begin(); it != impl_->inputRoutes.end();) {
+        if (it->second.target.session == request.session && it->second.owner->Retire())
+            it = impl_->inputRoutes.erase(it);
+        else ++it;
+    }
     return impl_->provider->ApplyRetentionRequest(request);
 }
 bool UnifiedHidReceiverHost::QuiesceCurrent(){return !impl_->provider||impl_->provider->QuiescePresentation();}
 void UnifiedHidReceiverHost::Stop() {
+    for (auto& entry : impl_->inputRoutes) entry.second.owner->Retire();
+    impl_->inputRoutes.clear();
+    impl_->defaultSources.clear();
     if (impl_->provider) { impl_->provider->Stop(); impl_->provider.reset(); }
     if (impl_->host.running()) impl_->host.stop();
 }
@@ -77,4 +238,33 @@ UnifiedHidReceiverSnapshot UnifiedHidReceiverHost::Snapshot() const {
     return s;
 }
 axent::AxentHost* UnifiedHidReceiverHost::ControlHost() noexcept { return &impl_->host; }
+
+bool UnifiedHidReceiverHost::SetTouchbackEnabled(
+    const presentation::PresentationControlTarget& target, bool enabled)
+{
+    const auto found = impl_->inputRoutes.find(Impl::Key(target));
+    if (found == impl_->inputRoutes.end()) return !enabled;
+    auto& owner = *found->second.owner;
+    if (enabled) {
+        if (owner.State() == UnifiedInputState::Active) return true;
+        if (owner.State() == UnifiedInputState::Paused) return owner.Resume();
+        return owner.Enable();
+    }
+    if (owner.State() == UnifiedInputState::Paused) return true;
+    return owner.Pause("receiver_disabled");
+}
+
+std::optional<UnifiedInputSnapshot> UnifiedHidReceiverHost::InputSnapshot(
+    const presentation::PresentationControlTarget& target) const
+{
+    const auto found = impl_->inputRoutes.find(Impl::Key(target));
+    if (found == impl_->inputRoutes.end() || found->second.owner->State() == UnifiedInputState::Retired) return {};
+    return found->second.owner->Snapshot();
+}
+
+bool UnifiedHidReceiverHost::SendTouch(const nearcast::ui::PresentationTouchSample& sample)
+{
+    const auto found = impl_->inputRoutes.find(Impl::Key(sample.target));
+    return found != impl_->inputRoutes.end() && found->second.owner->Send(sample);
+}
 }

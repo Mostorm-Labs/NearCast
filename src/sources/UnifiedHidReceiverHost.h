@@ -1,12 +1,17 @@
 #pragma once
 #include "sources/AxentDeviceInventory.h"
 #include "sources/HidReceiverProvider.h"
+#include "sources/UnifiedInputStreamOwner.h"
 
 namespace nearcast::sources {
 struct UnifiedHidReceiverOptions {
     axent::AxentHostOptions host;
     std::string eligibleAdapter = "axtp";
     HidReceiverProviderOptions media;
+    std::string runtimeInstanceId;
+    // Product bring-up policy while NA20 has no input capability/source report.
+    // It offers Touch; the real R2 open response still determines readiness.
+    bool assumeNa20Touchback = false;
 };
 // Same NA20/H265 compatibility and media/probe settings as the existing product HID source.
 UnifiedHidReceiverOptions DefaultUnifiedHidReceiverOptions(bool synthetic = false);
@@ -29,6 +34,9 @@ public:
     void Stop();
     UnifiedHidReceiverSnapshot Snapshot() const;
     axent::AxentHost* ControlHost() noexcept;
+    bool SetTouchbackEnabled(const presentation::PresentationControlTarget&, bool enabled);
+    std::optional<UnifiedInputSnapshot> InputSnapshot(const presentation::PresentationControlTarget&) const;
+    bool SendTouch(const nearcast::ui::PresentationTouchSample&);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

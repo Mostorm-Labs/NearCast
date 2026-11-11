@@ -2,6 +2,7 @@ const labels={inactive:'Off',opening:'Preparing',active:'On',closing:'Stopping',
 const reasons={
   RECEIVER_OPT_IN_REQUIRED:'Allow control on the receiver screen first.',
   LOCAL_INPUT_DISABLED:'Allow control on the sender to continue.',
+  NATIVE_INPUT_UNSUPPORTED:'The sender does not support a compatible input type.',
   NATIVE_TOUCH_UNSUPPORTED:'The sender does not support native Touch input.',
   NATIVE_GEOMETRY_UNAVAILABLE:'The sender capture geometry is not ready. Check the shared window and display settings.',
   CAPTURE_WINDOW_NOT_FOREGROUND:'Bring the shared window to the foreground on the sender. Control will resume automatically.',
@@ -18,13 +19,16 @@ const reasons={
   REMOTE_INPUT_REJECTED:'The sender rejected the input request. Check its permissions and display sharing settings.',
   INPUT_SAMPLE_REJECTED:'Input stopped after an invalid sample. Enable control again to reconnect.',
   INPUT_TRANSPORT_UNAVAILABLE:'Waiting for the input connection.',INVALID_TYPED_INPUT_CONTEXT:'Input state is incomplete. Refresh receiver state.',
+  INPUT_SOURCE_BINDING_UNAVAILABLE:'The device has not provided an authenticated input source. Media sharing can continue.',
+  INPUT_CONTEXT_CHANGED:'The device input context changed. Release it before enabling control again.',
+  INPUT_CLEANUP_PENDING:'Waiting for the device to confirm that existing touches have been released.',
   TYPED_INPUT_MIGRATION_PENDING:'Update both devices to a compatible input version.',TARGET_RETIRED:'This share has ended.',
 };
 const typeLabels=types=>Array.isArray(types)?types.filter(type=>type==='touch'||type==='mouse').map(type=>type==='touch'?'Touch':'Mouse').join(' + '):'';
 const stream=state=>Number.isInteger(state?.streamId)&&state.streamId>0&&state.streamId<=0xffffffff;
 export function touchbackView(state,context={}){
   const surface=context.surface??'controller',local=surface==='receiver',cap=context.capability;
-  const typed=cap?.formats?.includes('input-sample-v1')&&cap?.protocols?.includes('webcast')&&Boolean(typeLabels(cap?.inputTypes));
+  const typed=cap?.formats?.includes('input-sample-v1')&&cap?.protocols?.some(protocol=>protocol==='webcast'||protocol==='hid')&&Boolean(typeLabels(cap?.inputTypes));
   const synced=context.synchronized!==false,busy=context.busy===true,exists=state&&typeof state==='object';
   const permission=state?.receiverOptIn===true,requested=state?.controllerRequested===true;
   let phase=exists?String(state.lifecycleState??'inactive'):'waiting';
@@ -35,7 +39,7 @@ export function touchbackView(state,context={}){
   if(phase==='active'&&!validActive&&!paused)phase='faulted';
   const blocked=phase==='cleanup_blocked',wanted=requested||(local&&permission),canWrite=synced&&!busy&&exists&&context.canSetEnabled===true;
   let label=labels[phase]??'Waiting',tone=phase==='active'?'success':phase==='faulted'?'danger':blocked||phase==='opening'||phase==='closing'?'warning':'neutral';
-  let message=reasons[state?.diagnosticReason]??(phase==='active'?'Touch the shared picture to control the sender.':phase==='opening'?'Waiting for the sender to confirm input is ready.':phase==='closing'?'Input is stopped here. Waiting for the sender to release it.':phase==='faulted'?'Input is unavailable. Check the sender and try again.':'Enable control for this share when you are ready.');
+  let message=reasons[state?.diagnosticReason]??(phase==='active'?(types?.includes('mouse')?'Use the mouse'+(types.includes('touch')?' or touch':'')+' on the shared picture to control the sender.':'Touch the shared picture to control the sender.'):phase==='opening'?'Waiting for the sender to confirm input is ready.':phase==='closing'?'Input is stopped here. Waiting for the sender to release it.':phase==='faulted'?'Input is unavailable. Check the sender and try again.':'Enable control for this share when you are ready.');
   if(paused){label='Paused';tone='neutral';message='Return to the receiver window to resume control. Existing touches have been released.';}
   if(phase==='faulted'&&permission&&requested&&['CAPTURE_WINDOW_NOT_FOREGROUND','CAPTURE_WINDOW_MINIMIZED','CAPTURE_GEOMETRY_CHANGED','CAPTURE_UNAVAILABLE'].includes(state?.diagnosticReason)){label='Paused';tone='neutral';}
   let action={label:wanted?(phase==='opening'?'Cancel request':'Stop control'):'Enable control',enabled:canWrite&&(wanted||(typed&&(local||permission))),enable:!wanted};
@@ -44,6 +48,7 @@ export function touchbackView(state,context={}){
     action=wanted?{label:'Stop control',enabled:canWrite,enable:false}:{label:stream(state)?'Retry release':'Release on sender',enabled:canWrite&&stream(state),enable:false};
   }else if(phase==='closing'&&!wanted)action={label:'Stopping...',enabled:false,enable:false};
   if(!typed&&!wanted){message='This receiver does not advertise a compatible input version.';action.enabled=false;}
+  if(state?.diagnosticReason==='INPUT_SOURCE_BINDING_UNAVAILABLE'&&!wanted)action.enabled=false;
   else if(!permission&&!local&&!wanted&&!blocked){message=reasons.RECEIVER_OPT_IN_REQUIRED;}
   if(!exists){label='Waiting';tone='neutral';message='Waiting for current input state.';action.enabled=false;}
   if(!synced){label='Synchronizing';tone='neutral';message='Refreshing receiver state. No input request will be replayed.';action.enabled=false;}

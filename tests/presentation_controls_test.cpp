@@ -187,6 +187,17 @@ int main() {
         samples=input.TakeSamples();check(!input.Enabled()&&samples.size()<=65&&!samples.empty()&&samples.back().contacts[0].phase==PresentationTouchPhase::Cancel,"queue pressure disables input while preserving terminal Cancel");
         touchFrame.regions[0].protocol="airplay";touchFrame.regions[1].geometry.visible=false;input.Update(touchFrame,1280,720);
         check(!input.Available()&&!input.SetEnabled(true),"no visible WebCast means input cannot be enabled");
+        touchFrame.regions[0].protocol="hid";input.Update(touchFrame,1280,720);
+        check(!input.Available()&&!input.SetTargetEnabled(touchFrame.regions[0].target,true),"HID without authenticated input capability cannot capture Touch");
+        touchFrame.regions[0].touchbackSupported=true;input.Update(touchFrame,1280,720);
+        check(input.SetTargetEnabled(touchFrame.regions[0].target,true,2),"authenticated HID target arms the common sampler");
+        pointer(PresentationTouchPhase::Down,23,320,360);samples=input.TakeSamples();
+        check(samples.size()==1&&samples.front().target==touchFrame.regions[0].target&&samples.front().contacts.front().phase==PresentationTouchPhase::Down,"HID physical sample retains exact target");
+        input.SetInputActive(false);samples=input.TakeSamples();
+        check(samples.size()==1&&samples.front().contacts.front().phase==PresentationTouchPhase::Cancel&&input.TargetArmed(touchFrame.regions[0].target),"HID window pause releases contact and keeps opt-in");
+        input.SetInputActive(true);pointer(PresentationTouchPhase::Down,24,320,360);input.TakeSamples();
+        touchFrame.regions[0].touchbackSupported=false;input.Update(touchFrame,1280,720);samples=input.TakeSamples();
+        check(!input.TargetArmed(touchFrame.regions[0].target)&&samples.size()==1&&samples.front().contacts.front().phase==PresentationTouchPhase::Cancel,"HID capability withdrawal cancels capture before dropping readiness");
         std::cout<<"Presentation controls geometry, reveal, expiry and bridge tests passed\n";
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; }
 }

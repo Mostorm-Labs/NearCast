@@ -21,6 +21,10 @@ view=touchbackView({...idle,controllerRequested:true,lifecycleState:'opening'},c
 assert.equal(view.label,'Preparing');assert.notEqual(view.input,'Touch');
 const active={...idle,controllerRequested:true,effectiveEnabled:true,lifecycleState:'active',streamId:1,format:'input-sample-v1',acceptedInputTypes:['touch']};
 view=touchbackView(active,context);assert.equal(view.label,'On');assert.equal(view.input,'Touch');
+const hidContext={...context,capability:{...capability,protocols:['hid']}};
+view=touchbackView(active,hidContext);assert.equal(view.label,'On');assert.equal(view.action.enabled,true,'HID-only receivers use the shared typed input controls');
+view=touchbackView({...idle,receiverOptIn:false,diagnosticReason:'INPUT_SOURCE_BINDING_UNAVAILABLE'},{...hidContext,surface:'receiver'});
+assert.equal(view.action.enabled,false);assert.match(view.message,/authenticated input source/i);
 view=touchbackView({...active,effectiveEnabled:false,diagnosticReason:'INPUT_WINDOW_INACTIVE'},context);
 assert.equal(view.label,'Paused');assert.equal(view.action.label,'Stop control');assert.equal(view.action.enable,false);assert.equal(view.permission,'Allowed');assert.equal(view.request,'Requested');
 assert.match(view.message,/return|foreground/i);assert.notEqual(view.input,'Touch','paused capture cannot claim current injection');
@@ -45,3 +49,9 @@ view=touchbackView(undefined,context);assert.equal(view.action.enabled,false);as
 view=touchbackView({...idle,resolutionPreference:'prefer1080p',resolutionState:'pending'},{...context,canSetResolution:true});
 assert.equal(view.quality.visible,true);assert.match(view.quality.label,/Pending/i);
 console.log('Shared Touchback view: real context, independent gates, cancellation, cleanup and truthful quality passed.');
+
+for(const acceptedInputTypes of [['mouse'],['touch','mouse']]){
+  view=touchbackView({...active,acceptedInputTypes},{...context,capability:{...capability,inputTypes:['touch','mouse']}});
+  assert.equal(view.label,'On');assert.equal(view.input,acceptedInputTypes.length===1?'Mouse':'Touch + Mouse');
+  assert.match(view.message,/mouse/i);
+}

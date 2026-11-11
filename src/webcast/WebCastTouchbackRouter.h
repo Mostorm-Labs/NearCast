@@ -15,14 +15,17 @@ struct TouchbackBinding {
     std::string sourceUnavailableReason;
     std::uint32_t streamId=0,nextOutgoingSequence=1;
     std::size_t maxDataBytes=4096,maxContacts=32;
+    axent::input::Limits limits;
+    std::vector<std::string> inputTypes={"touch"};
     std::uint64_t lastCursor=0;
     TouchbackStreamState state=TouchbackStreamState::Bound;
     std::string pendingCommandId,revision,diagnosticReason;
 };
+inline axent::input::Limits TouchOnlyLimits(){axent::input::Limits value;value.allow_mouse=false;return value;}
 class WebCastTouchbackRouter {
 public:
     bool Bind(const PeerKey&,const nearcast::presentation::PresentationControlTarget&);
-    bool SetSource(const PeerKey&,const std::string& sourceBindingId,bool ready,std::size_t maxContacts,std::size_t maxDataBytes);
+    bool SetSource(const PeerKey&,const std::string& sourceBindingId,bool ready,std::size_t maxContacts,std::size_t maxDataBytes,axent::input::Limits limits=TouchOnlyLimits());
     void SourceChanged(const PeerKey&);
     void SetReady(const PeerKey&,bool);
     void Fence(const PeerKey&);
@@ -37,7 +40,7 @@ public:
     std::vector<PeerKey> Peers()const;
     std::optional<TouchbackFrame> PrepareOutgoing(const nearcast::presentation::PresentationControlTarget&,TouchbackFrame);
 private:
-    struct Slot{TouchbackBinding binding;std::set<std::uint32_t> usedStreams;std::set<std::uint16_t> contacts;};
+    struct Slot{TouchbackBinding binding;std::set<std::uint32_t> usedStreams;std::set<std::uint16_t> contacts;std::uint32_t mouseButtons=0;};
     std::map<std::pair<std::string,std::uint64_t>,Slot> bindings_;
 };
 }

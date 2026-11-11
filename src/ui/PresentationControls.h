@@ -3,6 +3,7 @@
 #include "presentation/GridLayoutEngine.h"
 #include "presentation/MeetingPresentationPolicy.h"
 #include "presentation/PresentationLayoutEngine.h"
+#include <axent/input/input_stream.hpp>
 #include <optional>
 #include <cstdint>
 #include <string>
@@ -27,7 +28,13 @@ struct ControlsRegion {
     // The compositor keeps each source's aspect ratio inside its slot. A
     // zero value means that the decoded source ratio is not available yet.
     double sourceAspectRatio=0.0;
+    // Populated by the product owner only after the authenticated input
+    // capability/source binding is valid. Legacy WebCast remains eligible.
+    bool touchbackSupported=false;
 };
+inline bool SupportsTouchback(const ControlsRegion& region) {
+    return region.protocol=="webcast" || (region.protocol=="hid" && region.touchbackSupported);
+}
 // Private display payload. Never include these fields in ordinary diagnostics.
 struct PairingCodeEntry { std::string label,code,status; };
 inline constexpr int PairingStripHeightDip=56;
@@ -73,6 +80,8 @@ struct PresentationTouchSample {
     nearcast::presentation::PresentationControlTarget target;
     std::uint64_t timeUs=0;
     std::vector<PresentationTouchEvent> contacts;
+    axent::input::Type inputType=axent::input::Type::Touch;
+    axent::input::Mouse mouse;
 };
 struct PresentationTouchbackRequest {
     nearcast::presentation::PresentationControlTarget target;
@@ -94,12 +103,18 @@ public:
     bool Armed() const { return enabled_; }
     void SetInputActive(bool active,std::uint64_t resumedAtUs=0);
     bool SetEnabled(bool);
-    bool SetTargetEnabled(const nearcast::presentation::PresentationControlTarget&, bool,std::size_t maxContacts=32,std::uint64_t armedAtUs=0);
+    bool SetTargetEnabled(const nearcast::presentation::PresentationControlTarget&, bool,std::size_t maxContacts=32,std::uint64_t armedAtUs=0,axent::input::Limits limits={});
     bool TargetEnabled(const nearcast::presentation::PresentationControlTarget&) const;
     bool TargetArmed(const nearcast::presentation::PresentationControlTarget&) const;
     void CancelAll();
     void CancelPointer(std::uint32_t pointerId);
     void Sample(std::uint64_t frameId,std::uint64_t timeUs,const std::vector<PresentationTouchPoint>&);
+    void Mouse(std::uint64_t timeUs,axent::input::MouseKind,double x,double y,std::uint32_t physicalButtons,std::uint16_t modifiers=0,std::int32_t wheelX=0,std::int32_t wheelY=0);
+    void ArmMouse(std::uint32_t physicalButtons);
+    void CancelMouse();
+    bool MouseOwned() const { return mouse_.has_value(); }
+    std::uint32_t OwnedMouseButtons() const { return mouse_?mouse_->state.buttons:0; }
+    bool MouseHeld() const { return mouse_&&mouse_->state.buttons; }
     std::vector<PresentationTouchSample> TakeSamples();
 private:
     void Pointer(PresentationTouchPhase,std::uint32_t contactId,double x,double y);
@@ -113,10 +128,14 @@ private:
     std::vector<PresentationTouchEvent> events_;
     std::vector<PresentationTouchSample> samples_;
     std::map<std::uint32_t,std::uint16_t> nativeContacts_;
-    std::uint64_t lastSampleTime_=0;
+    std::uint64_t lastSampleTime_=0,lastTouchTime_=0,touchCaptureTime_=0;
     std::deque<std::uint64_t> recentSamples_;
-    struct TargetLimit{nearcast::presentation::PresentationControlTarget target;std::size_t contacts;std::uint64_t armedAt;};
+    struct TargetLimit{nearcast::presentation::PresentationControlTarget target;std::size_t contacts;std::uint64_t armedAt;axent::input::Limits input;};
     std::vector<TargetLimit> targetLimits_;
+    struct MouseOwner{nearcast::presentation::PresentationControlTarget target;ControlRect area;axent::input::Limits limits;axent::input::Mouse state;};
+    std::optional<MouseOwner> mouse_;
+    std::uint32_t ignoredMouseButtons_=0;
+    void EmitMouse(std::uint64_t,axent::input::Mouse);
     void EmitSample(std::uint64_t,const std::vector<PresentationTouchEvent>&);
     ControlRect Area(const ControlsRegion&) const;
 };

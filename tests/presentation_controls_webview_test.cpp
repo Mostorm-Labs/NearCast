@@ -1148,6 +1148,7 @@ void touchbackModeHost(){
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"native touch fixture available");
     POINT picture{400,300};ClientToScreen(parent,&picture);
     const auto injectFrame=[&](std::initializer_list<std::pair<UINT32,DWORD>> points){
+        picture={400,300};ClientToScreen(parent,&picture);
         std::vector<POINTER_TOUCH_INFO> contacts;
         for(const auto& point:points){POINTER_TOUCH_INFO contact{};contact.pointerInfo.pointerType=PT_TOUCH;contact.pointerInfo.pointerId=point.first;
             contact.pointerInfo.ptPixelLocation={picture.x+LONG((point.first-1)*60),picture.y};contact.pointerInfo.pointerFlags=point.second;
@@ -1157,7 +1158,8 @@ void touchbackModeHost(){
     const auto inject=[&](DWORD flags){injectFrame({{1,flags}});};
     inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(20);inject(POINTER_FLAG_UP);Sleep(30);
     check(host.TakeTouchSamples().empty(),"native touch is not forwarded before opt-in");
-    check(host.SetTouchbackEnabled(target,true),"control plane arms the exact target");
+    axent::input::Limits touchOnly;touchOnly.allow_mouse=false;
+    check(host.SetTouchbackEnabled(target,true,10,touchOnly),"control plane arms the exact target");
     ShowWindow(parent,SW_MINIMIZE);wait([&]{return host.WindowState().minimized;},"window pause fixture actually minimizes");
     check(host.RaiseWindow(),"window pause fixture restores");activateOwnedFixture(parent);
     wait([&]{return host.TouchbackEnabled(target);},"restoring a minimized input window resumes without another enable command");
@@ -1168,8 +1170,13 @@ void touchbackModeHost(){
     SetWindowPos(video,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     SendMessageW(parent,WM_TIMER,1,0);
     wait([&]{return WindowFromPoint(body)==source;},"video reset cannot steal touchback picture input");
+    // Keep this owned desktop fixture above unrelated windows during native
+    // injection; all injected coordinates are still checked before sending.
+    SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     // A mouse click is local navigation, not synthetic remote touch.
     SetCursorPos(body.x,body.y);SendInput(2,clicks,sizeof(INPUT));Sleep(20);check(host.TakeTouchSamples().empty(),"mouse navigation never fabricates remote touch");
+    activateOwnedFixture(parent);
+    wait([&]{return host.TouchbackEnabled(target)&&GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"Touch fixture remains foreground before injection");
     inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
     std::vector<PresentationTouchSample> samples;
     const auto collect=[&]{auto more=host.TakeTouchSamples();samples.insert(samples.end(),more.begin(),more.end());};
@@ -1179,7 +1186,7 @@ void touchbackModeHost(){
     wait([&]{collect();return samples.size()>=2;},"control plane disable releases active contact");
     check(samples.back().contacts[0].phase==PresentationTouchPhase::Cancel&&samples.back().target==target,"native exit cancels old target");
     inject(POINTER_FLAG_UP);Sleep(20);check(host.TakeTouchSamples().empty(),"late physical Up after exit is discarded");
-    check(host.SetTouchbackEnabled(target,true),"new native context arms after cleanup");Sleep(20);samples.clear();
+    check(host.SetTouchbackEnabled(target,true,10,touchOnly),"new native context arms after cleanup");Sleep(20);samples.clear();
     const auto down=POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
     const auto move=POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
     injectFrame({{1,down},{2,down}});
@@ -1195,6 +1202,36 @@ void touchbackModeHost(){
     const auto final=std::find_if(samples.begin(),samples.end(),hasUp);
     check(final->contacts.size()==1,"terminal finger disappears from following Windows sample");
     check(host.TakeCommands().empty(),"touchback picture gestures never issue layout/audio/stop commands");
+    check(host.SetTouchbackEnabled(target,false),"retire Touch-only capture");host.TakeTouchSamples();
+    axent::input::Limits mouseOnly;mouseOnly.allow_touch=false;mouseOnly.modifier_mask=0;mouseOnly.allow_continuous_wheel=false;
+    check(host.SetTouchbackEnabled(target,true,0,mouseOnly),"native Mouse-only target arms");Sleep(20);
+    SendMessageW(source,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(400,300));
+    SendMessageW(source,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(500,320));
+    SendMessageW(source,WM_LBUTTONUP,0,MAKELPARAM(500,320));
+    samples=host.TakeTouchSamples();
+    const auto firstButton=std::find_if(samples.begin(),samples.end(),[](const auto& s){return s.inputType==axent::input::Type::Mouse&&s.mouse.kind==axent::input::MouseKind::Buttons;});
+    check(firstButton!=samples.end()&&std::distance(firstButton,samples.end())==3&&firstButton[0].mouse.buttons==1&&firstButton[1].mouse.kind==axent::input::MouseKind::Move&&firstButton[2].mouse.buttons==0,"native message path preserves Mouse down/move/up without fabricating Touch");
+    POINT wheel{500,320};ClientToScreen(source,&wheel);
+    SendMessageW(source,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(wheel.x,wheel.y));
+    samples=host.TakeTouchSamples();check(samples.size()==1&&samples[0].mouse.wheel_y==-WHEEL_DELTA,"Windows upward wheel maps to negative protocol Y");
+    SendMessageW(source,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(500,320));host.TakeTouchSamples();
+    ShowWindow(parent,SW_MINIMIZE);samples=host.TakeTouchSamples();
+    check(std::any_of(samples.begin(),samples.end(),[](const auto& s){return s.inputType==axent::input::Type::Mouse&&s.mouse.kind==axent::input::MouseKind::Cancel;}),"minimizing releases held Mouse without closing intent");
+    check(host.RaiseWindow(),"restore Mouse target");activateOwnedFixture(parent);
+    wait([&]{return host.TouchbackEnabled(target);},"Mouse resumes without Enable");
+    host.TakeTouchSamples();
+
+    body={400,300};ClientToScreen(parent,&body);
+    SetCursorPos(body.x,body.y);Sleep(30);host.TakeTouchSamples();
+    clicks[0].mi.dwExtraInfo=clicks[1].mi.dwExtraInfo=0xFF515780;
+    check(SendInput(2,clicks,sizeof(INPUT))==2,"fixture injects promoted-copy mouse messages");Sleep(30);
+    samples=host.TakeTouchSamples();
+    check(std::none_of(samples.begin(),samples.end(),[](const auto& s){return s.inputType==axent::input::Type::Mouse&&s.mouse.kind==axent::input::MouseKind::Buttons;}),"promoted touch mouse copies are excluded");
+    clicks[0].mi.dwExtraInfo=clicks[1].mi.dwExtraInfo=0;
+    check(SendInput(2,clicks,sizeof(INPUT))==2,"fixture injects real mouse path");Sleep(30);
+    samples=host.TakeTouchSamples();
+    check(std::count_if(samples.begin(),samples.end(),[](const auto& s){return s.inputType==axent::input::Type::Mouse&&s.mouse.kind==axent::input::MouseKind::Buttons;})==2,"actual mouse path captures click exactly once");
+
     host.Stop();SetThreadDpiAwarenessContext(previousDpi);
     std::cout<<"Native receiver touchback opt-in and cancellation passed\n";
 }

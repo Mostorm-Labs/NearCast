@@ -79,5 +79,21 @@ int main(){try{
         auto next=result;next["streamId"]=10;if(change==1)next["touch"]["maxContacts"]=2;
         check(changed.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",reopened["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",next}}}}),107)&&changed.Send(target,touch)&&invalidated==0,"fresh contact lifecycle works on a new stream in the original session");
     }
+
+    for(bool includeTouch:{false,true}){
+        sent.clear();WebCastInputPeer mousePeer({"mouse",1},"rx-runtime-1",[&](const auto& bytes){sent.push_back(bytes);return true;},[](const auto&){return true;},{},{});
+        auto cap=capability;cap["inputTypes"]=includeTouch?Json::array({"touch","mouse"}):Json::array({"mouse"});if(!includeTouch)cap.erase("touch");
+        cap["mouse"]={{"buttonsMask",31},{"modifierMask",15},{"allowChords",true},{"wheelUnits",{"detent120","regionQ16_16"}},{"continuousScroll",true}};
+        check(mousePeer.Present(target)&&mousePeer.Start(100,123)&&mousePeer.Source({{"available",true},{"sourceBindingId","mouse-source"},{"inputCapability",cap}}),"Mouse capability installs");sent.clear();
+        check(mousePeer.Receive(frame(1,{2,0,1,0,0,4,2,0x10,0,0x1e,1,1,0x0a,2,3,0xe8,0x0b,1,0}),101)&&mousePeer.Receive(rpc({{"sid",""},{"op",0},{"d",Json::object()}}),102)&&mousePeer.Receive(rpc({{"sid","12345678"},{"op",3},{"d",Json::object()}}),103),"Mouse peer handshake");
+        check(mousePeer.Open(target,"mouse-open"),"Mouse peer opens");const auto q=request(sent.back());sent.clear();const auto& params=q["d"]["params"];
+        check(params["inputTypes"]==cap["inputTypes"]&&params["mouse"]["modifierMask"]==0&&params["mouse"]["wheelUnits"]==Json::array({"detent120"}),"request reflects real RX capture constraints");
+        auto accepted=result;accepted["streamId"]=11;accepted["acceptedInputTypes"]=cap["inputTypes"];accepted["mouse"]=params["mouse"];if(!includeTouch)accepted.erase("touch");
+        check(mousePeer.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",q["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",accepted}}}}),104),"Mouse accepted response");
+        TouchbackFrame event;event.inputType=axent::input::Type::Mouse;event.cursor=1000;event.mouse.kind=axent::input::MouseKind::Buttons;event.mouse.buttons=1;event.mouse.x=12345;event.mouse.y=54321;
+        check(mousePeer.Send(target,event)&&sent.size()==1,"Mouse sends one standard frame");
+        axent::input::FrameDecoder wire;std::optional<axent::input::Packet> decoded;
+        check(wire.consume(sent.back(),decoded)&&decoded&&decoded->sample.type==axent::input::Type::Mouse&&decoded->sample.mouse.buttons==1&&decoded->sample.mouse.x==12345&&decoded->sequence==1,"actual peer bytes decode as Mouse");
+    }
     std::cout<<"Production peer handshake, source binding, open, two-finger sample and confirmed close passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

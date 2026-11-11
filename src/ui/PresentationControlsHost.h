@@ -30,7 +30,7 @@ public:
     bool ShowWebCastTrustFingerprint(const std::string& fingerprint);
     // Actual capture is armed only after both product gates and a current open.
     // Local UI consent requests are delivered to the same product owner lane.
-    bool SetTouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target, bool enabled,std::size_t maxContacts=32);
+    bool SetTouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target, bool enabled,std::size_t maxContacts=32,axent::input::Limits limits={});
     bool TouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target) const;
     bool TouchbackArmed(const nearcast::presentation::PresentationControlTarget& target) const;
     // One-way, synchronous interaction seal before blocking owner teardown.

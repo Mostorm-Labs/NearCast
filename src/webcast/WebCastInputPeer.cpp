@@ -27,10 +27,13 @@ bool WebCastInputPeer::ApplySource(){
     if(owned&&sourceChanged_){router_.SourceChanged(peer_);return true;}
     const auto& capability=source_.at("inputCapability");const auto types=capability.at("inputTypes");
     const bool touch=std::find(types.begin(),types.end(),"touch")!=types.end()&&capability.contains("touch");
-    const bool available=source_.value("available",false)&&touch;
+    const bool mouse=std::find(types.begin(),types.end(),"mouse")!=types.end()&&capability.contains("mouse");
+    axent::input::Limits limits;limits.allow_touch=touch;limits.allow_mouse=mouse;limits.allow_continuous_wheel=false;limits.modifier_mask=0;
+    if(mouse){const auto& m=capability.at("mouse");limits.buttons_mask=m.at("buttonsMask").get<std::uint32_t>()&31;limits.modifier_mask=0;limits.allow_chords=m.at("allowChords").get<bool>();const auto& units=m.at("wheelUnits");limits.allow_detent_wheel=std::find(units.begin(),units.end(),"detent120")!=units.end();}
+    const bool available=source_.value("available",false)&&(touch||mouse);
     const auto id=source_.value("sourceBindingId",Json()).is_string()?source_.at("sourceBindingId").get<std::string>():std::string{};
     const auto contacts=touch?capability.at("touch").value("maxContacts",std::size_t(0)):0;
-    if(router_.SetSource(peer_,id,available,contacts,capability.at("maxDataBytes").get<std::size_t>())){
+    if(router_.SetSource(peer_,id,available,contacts,capability.at("maxDataBytes").get<std::size_t>(),limits)){
         if(!owned)sourceChanged_=false;return true;
     }
     // Valid source advertisements can change independently of an input stream.
@@ -56,8 +59,11 @@ bool WebCastInputPeer::Request(const std::string& method,const std::string& comm
 }
 bool WebCastInputPeer::Open(const nearcast::presentation::PresentationControlTarget& target,const std::string& command){
     const auto b=Binding();if(failed_||!b||!(b->target==target)||!router_.BeginOpen(peer_,command))return false;
-    return Request("input.openStream",command,{{"controlVersion",1},{"runtimeInstanceId",runtime_},{"target",Target()},{"sourceBindingId",b->sourceBindingId},
-        {"streamKind","touchback"},{"format","input-sample-v1"},{"inputTypes",{"touch"}},{"maxDataBytes",b->maxDataBytes},{"touch",{{"maxContacts",b->maxContacts}}},{"commandId",command}});
+    Json params={{"controlVersion",1},{"runtimeInstanceId",runtime_},{"target",Target()},{"sourceBindingId",b->sourceBindingId},
+        {"streamKind","touchback"},{"format","input-sample-v1"},{"inputTypes",b->inputTypes},{"maxDataBytes",b->maxDataBytes},{"commandId",command}};
+    if(b->limits.allow_touch)params["touch"]={{"maxContacts",b->maxContacts}};
+    if(b->limits.allow_mouse)params["mouse"]={{"buttonsMask",b->limits.buttons_mask},{"modifierMask",b->limits.modifier_mask},{"allowChords",b->limits.allow_chords},{"wheelUnits",b->limits.allow_detent_wheel?Json::array({"detent120"}):Json::array()},{"continuousScroll",false}};
+    return Request("input.openStream",command,params);
 }
 bool WebCastInputPeer::Close(const nearcast::presentation::PresentationControlTarget& target,const std::string& command,const std::string& reason){
     const auto b=Binding();if(failed_||!b||!(b->target==target))return false;
@@ -123,7 +129,7 @@ void WebCastInputPeer::Tick(std::uint64_t now){
 bool WebCastInputPeer::Send(const nearcast::presentation::PresentationControlTarget& target,TouchbackFrame frame){
     if(failed_||sourceChanged_)return false;const auto prepared=router_.PrepareOutgoing(target,std::move(frame));
     if(!prepared){const auto b=Binding();return b&&b->state==TouchbackStreamState::CleanupBlocked?Fail():false;}
-    const auto b=Binding();const auto frames=EncodeTouchbackFrames(*prepared,client_.MaxFrameBytes(),b->maxContacts,b->maxDataBytes);
+    const auto b=Binding();const auto frames=EncodeTouchbackFrames(*prepared,client_.MaxFrameBytes(),b->maxContacts,b->maxDataBytes,b->limits);
     if(frames.empty())return Fail();for(const auto& bytes:frames)if(!send_||!send_(bytes))return Fail();return true;
 }
 bool WebCastInputPeer::Respond(const std::string& id,const std::string& method,const Json& result,const Json& error){
@@ -142,12 +148,12 @@ std::optional<TouchbackBinding> WebCastInputPeer::Binding()const{
     b->sourceChanged=sourceChanged_;
     if(!source_.is_null()){
         if(!source_.value("available",false))b->sourceUnavailableReason=source_.value("disabledReason",std::string("INPUT_SOURCE_UNAVAILABLE"));
-        else {const auto& types=source_.at("inputCapability").at("inputTypes");if(std::find(types.begin(),types.end(),"touch")==types.end())b->sourceUnavailableReason="NATIVE_TOUCH_UNSUPPORTED";}
+        else {const auto& types=source_.at("inputCapability").at("inputTypes");if(types.empty())b->sourceUnavailableReason="NATIVE_INPUT_UNSUPPORTED";}
     }
     if(sourceChanged_)b->diagnosticReason="INPUT_SOURCE_CHANGED";
     else if(!b->sourceReady&&!source_.is_null()){
         if(!source_.value("available",false))b->diagnosticReason=source_.value("disabledReason",std::string("INPUT_SOURCE_UNAVAILABLE"));
-        else b->diagnosticReason="NATIVE_TOUCH_UNSUPPORTED";
+        else b->diagnosticReason="NATIVE_INPUT_UNSUPPORTED";
     }else if(!b->transportReady)b->diagnosticReason="INPUT_TRANSPORT_UNAVAILABLE";
     return b;
 }

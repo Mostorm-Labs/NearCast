@@ -20,7 +20,7 @@ std::optional<TouchMouseSettings> ParseTouchMouseSettings(const std::string& tex
     if(j["rightClick"]=="two-finger-tap")value.rightClick=TouchMouseRightClick::TwoFingerTap;
     else if(j["rightClick"]=="long-press")value.rightClick=TouchMouseRightClick::LongPress;
     else if(j["rightClick"]!="both")return {};
-    if(j["scrollDirection"]=="reverse")value.reverseScroll=true;else if(j["scrollDirection"]!="follow-finger")return {};
+    if(j["scrollDirection"]=="reverse")value.reverseScroll=true;else if(j["scrollDirection"]=="follow-finger")value.reverseScroll=false;else return {};
     return value;
 }
 std::optional<std::uint64_t> PresentationTouchSampleTimeUs(std::uint64_t event,std::uint64_t now,std::uint64_t frequency){
@@ -374,8 +374,8 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
         GestureMouse(time,MouseKind::Move,finger.x,finger.y,1);if(!gesture_)return true;
         if(!active){GestureMouse(time,MouseKind::Buttons,finger.x,finger.y,0);gesture_.reset();}
     }else if(g.kind==GestureKind::Scroll){
-        // AXTP positive wheel moves the viewport right/down, so grabbing
-        // content uses the opposite sign. Reverse is an explicit product option.
+        // Keep the AXTP signs unchanged; the product defaults to reversed
+        // gesture scrolling for the current senders. Physical wheels bypass this.
         const double direction=g.settings.reverseScroll?1:-1;
         g.remainderX+=direction*(finger.x-g.lastX)/dpiScale_*3;g.remainderY+=direction*(finger.y-g.lastY)/dpiScale_*3;
         const auto dx=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderX),double(INT32_MIN),double(INT32_MAX)));

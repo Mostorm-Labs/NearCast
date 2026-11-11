@@ -102,7 +102,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
         require(endpoint.mouseButtons==0,"500 ms hold only arms drag without button Down");
         touch.x+=40;inject(3,POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
         wait([&]{return endpoint.mouseButtons==1;},"moving after 500 ms commits remote drag");
-        auto gestures=mode().at("gestureSettings");require(gestures.at("rightHoldMs")==900,"default stationary right threshold is 900 ms");
+        auto gestures=mode().at("gestureSettings");require(gestures.at("rightHoldMs")==2000&&gestures.at("rightClick")=="both"&&gestures.at("scrollDirection")=="reverse","default gestures use 2000 ms or two-finger right click and reversed scrolling");
         const auto settingsStream=endpoint.activeStream;gestures["rightHoldMs"]=1100;gestures["scrollDirection"]="reverse";
         rpc.Success("nearcast.setInputMode",{{"target",target},{"gestureSettings",gestures},{"commandId",control::NewControlUuid()}});
         wait([&]{return endpoint.mouseButtons==0;},"applying settings releases existing synthetic drag");

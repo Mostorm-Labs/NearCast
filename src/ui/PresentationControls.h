@@ -20,8 +20,8 @@ inline std::optional<TouchbackInputMode> ParseTouchbackInputMode(const std::stri
 enum class TouchMouseRightClick { TwoFingerTap, LongPress, Both };
 struct TouchMouseSettings {
     TouchMouseRightClick rightClick=TouchMouseRightClick::Both;
-    std::uint32_t rightHoldMs=900;
-    bool reverseScroll=false,feedback=true;
+    std::uint32_t rightHoldMs=2000;
+    bool reverseScroll=true,feedback=true;
     bool operator==(const TouchMouseSettings& other) const {return rightClick==other.rightClick&&rightHoldMs==other.rightHoldMs&&reverseScroll==other.reverseScroll&&feedback==other.feedback;}
 };
 inline const char* TouchMouseRightClickName(TouchMouseRightClick value){return value==TouchMouseRightClick::TwoFingerTap?"two-finger-tap":value==TouchMouseRightClick::LongPress?"long-press":"both";}

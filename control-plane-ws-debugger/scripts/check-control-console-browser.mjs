@@ -27,7 +27,7 @@ try {
   );
   snapshot.presentation.appliedCapacity=2;
   snapshot.presentation.slots.push({occupied:false,slotId:1,bindingGeneration:'0'});
-  const writes=[];const touchWrites=[];let operation;let hold=false;let peer;let timeoutNext=false;let currentCode='TEST';let inputMode='native';let gestureSettings={rightClick:'both',rightHoldMs:900,scrollDirection:'follow-finger',feedback:true};const modeWrites=[];
+  const writes=[];const touchWrites=[];let operation;let hold=false;let peer;let timeoutNext=false;let currentCode='TEST';let inputMode='native';let gestureSettings={rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true};const modeWrites=[];
   await page.routeWebSocket('ws://127.0.0.1:18720/', socket=>{
     peer=socket;
     socket.onMessage(raw=>{
@@ -115,7 +115,9 @@ try {
   assert.equal(modeWrites.length,1,'state refresh never replays mode writes');
   assert.equal(await page.locator('[data-touchback-input-mode]').inputValue(),'touch-to-mouse','queried product mode survives state refresh');
   await page.locator('.touchback-gestures summary').click();
-  assert.equal(await page.locator('[data-gesture-field=rightHoldMs]').inputValue(),'900');
+  assert.equal(await page.locator('[data-gesture-field=rightHoldMs]').inputValue(),'2000');
+  assert.equal(await page.locator('[data-gesture-field=rightClick]').inputValue(),'both');
+  assert.equal(await page.locator('[data-gesture-field=scrollDirection]').inputValue(),'reverse');
   await page.locator('[data-touchback-target]').screenshot({path:'../build-touchback-msvc/na20-debug-20261110/gesture-settings-preview.png'});
   await page.locator('[data-gesture-field=rightClick]').selectOption('two-finger-tap');
   assert.equal(await page.locator('[data-gesture-field=rightHoldMs]').isDisabled(),true);

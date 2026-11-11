@@ -39,12 +39,12 @@ DPI 与接触位置供识别，输出归一坐标/标准 Mouse 事件。UI 和�
 | --- | --- | --- |
 | 单指轻点 | 原位置 Buttons Left down，然后 Left up | 抬手、时长和位移均合格后确认；Down 时不立即合成左键 |
 | 双指轻点 | 两指中心位置 Right down/up | 可选“双指轻点 / 长按 / 两者都可”，默认两者；不能先发单指左键 |
-| 单指静止至右键阈值 | 原位置 Right down/up，仅一次 | 默认 900 ms，可调 600–2000 ms；触发后锁定直到抬手，不补左键 |
-| 单指移动超过阈值 | Wheel | 尚未长按进入拖拽时锁定滚动；手指移动与内容同向，按 wire 视口方向转换 |
+| 单指静止至右键阈值 | 原位置 Right down/up，仅一次 | 默认 2000 ms，可调 600–2000 ms；触发后锁定直到抬手，不补左键 |
+| 单指移动超过阈值 | Wheel | 尚未长按进入拖拽时锁定滚动；默认反转原有转换方向，横纵轴均生效，可配置 |
 | 单指静止长按后移动 | 原位置 Left down，随后 Move（Left 保持），抬手 Left up | 长按超过初始约 500 ms 阈值；一旦进入拖拽，不再切为滚动/右键 |
 | 双指捏合 | 暂无默认通用映射 | 现有 Mouse 没有应用无关 Zoom 类型；见下一节 |
 
-500 ms 静止仅进入可拖拽状态（绿色），不发送 Left down；随后移动超过 10 DIP 才提交拖拽。继续静止至 900 ms 默认右键阈值则发送 Right down/up。
+500 ms 静止仅进入可拖拽状态（绿色），不发送 Left down；随后移动超过 10 DIP 才提交拖拽。继续静止至 2000 ms 默认右键阈值则发送 Right down/up；双指轻点也可立即触发右键。
 时间/距离阈值使用 DPI 无关单位，右键时长与方式由逐路产品设置提供，仍需真机调整；两指加入的短暂时间窗避免误发单击。
 手势一旦提交动作即锁定语义；第二指中途加入时不能重解释已发出的拖拽或滚动。
 不合格轻点/额外手指/取消不补发点击。第一版不加惯性，避免跨应用失控滚动。
@@ -52,7 +52,8 @@ DPI 与接触位置供识别，输出归一坐标/标准 Mouse 事件。UI 和�
 优先在双方支持时输出 `regionQ16_16` 连续滚动，保留 Began/Changed/Ended/Cancelled、
 固定 anchor 和小数余量。当前 RX 只声明 `detent120`，首阶段可按明确的本地灵敏度
 输出离散 Wheel 并保留余量；这是有损映射，不能声称像素级/连续滚动。禁止把像素值
-直接当 detent 或跳过协商。向下手指位移为正时，要让内容跟手，对应负 wheelY。
+直接当 detent 或跳过协商。当前默认 `reverse`：向右/下手指位移输出正 wheelX/wheelY；
+显式 `follow-finger` 保留旧映射，输出负位移。此选择是 RX 产品配置，不改 AXTP Wheel 定义。
 
 ## 捏合与缩放
 
@@ -137,7 +138,7 @@ Windows/macOS 对端系统注入及应用可见效果验证。
 ## 手势配置与反馈（2026-11-11）
 
 RX 反控页签与控制台共用设置：右键方式 `two-finger-tap / long-press / both`、
-右键静止时长 `rightHoldMs`（600–2000，默认 900）、滚动方向 `follow-finger / reverse`、
+右键静止时长 `rightHoldMs`（600–2000，默认 2000）、滚动方向 `follow-finger / reverse`（默认 `reverse`）、
 光圈 `feedback`。编辑后显式 Apply，不随状态刷新自动写入；设置按精确 target 在本次运行保留。
 设置变更取消旧合成手势、释放按钮并等待手指重新按下，已有 AXTP stream、启用意图与媒体保持。
 
@@ -146,7 +147,7 @@ Get 返回增加 `gestureSettings`，Set 接受可选 `inputMode` 和/或 `gestu
 `commandId`。严格校验、旧 target 拒绝、同 commandId 幂等和冲突校验仍适用；不修改冻结 R2 schema。
 
 ```json
-{"target":{"sessionId":"…","sessionGeneration":"1","slotId":"0","bindingGeneration":"1","lifecycleGeneration":"1"},"gestureSettings":{"rightClick":"both","rightHoldMs":900,"scrollDirection":"follow-finger","feedback":true},"commandId":"unique-command-id"}
+{"target":{"sessionId":"…","sessionGeneration":"1","slotId":"0","bindingGeneration":"1","lifecycleGeneration":"1"},"gestureSettings":{"rightClick":"both","rightHoldMs":2000,"scrollDirection":"reverse","feedback":true},"commandId":"unique-command-id"}
 ```
 
 接收端使用 owned layered popup 显示触点光圈：蓝色蓄力旋转、500 ms 绿色可拖拽、亮绿拖拽、
@@ -154,7 +155,7 @@ Get 返回增加 `gestureSettings`，Set 接受可选 `inputMode` 和/或 `gestu
 裁剪到 RX 客户区；抬手、取消、失焦、隐藏、最小化、换模式/几何、关闭与退出均隐藏。
 光圈表示 RX 的手势识别阶段，不代表发送端注入成功。
 
-AXTP 正 Wheel 表示视口向右/下，默认跟手输出负手指位移；`reverse` 只作为显式兼容选项。
-只读检查当前 macOS TX `scroll_at_point` 发现它把 AXTP 的正值直接传给 CoreGraphics，
-该平台方向通常需要反转；因此用户在现有 TX 上观察到的反向需在该适配边界核对。
-本次不改 TX、wire 或生成物，提供 Reverse 便于该端联调，不能声称 RX 能自动识别远端系统滚动方向。
+AXTP 正 Wheel 表示视口向右/下。根据现有 TX 真机反馈，RX 的转换滚动默认改为 `reverse`，
+相较旧默认反转横纵轴，用户仍可显式选择旧映射。只改变触摸转换输出，真实鼠标滚轮保持原值。
+本次不改 TX、wire 或生成物，不能声称 RX 能自动识别远端系统滚动方向；Windows/macOS
+的实际内容跟手效果分别由真机验证。右键默认两者可用：双指轻点或静止长按 2000 ms。

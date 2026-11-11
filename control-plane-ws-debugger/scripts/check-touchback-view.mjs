@@ -61,7 +61,7 @@ view=touchbackView({...active,inputMode:'touch-to-mouse',acceptedInputTypes:['mo
 assert.equal(view.mode.value,'touch-to-mouse');assert.equal(view.mode.enabled,true);assert.match(view.message,/tap|swipe|drag/i);
 assert.equal(touchbackView({...active,lifecycleState:'closing'},{...context,capability:convertible,canSetInputMode:true}).mode.enabled,false,'mode cannot bypass cleanup');
 
-assert.equal(view.gestures.visible,true);assert.equal(view.gestures.value.rightHoldMs,900);assert.match(view.message,/500 ms|900 ms/);
+assert.equal(view.gestures.visible,true);assert.equal(view.gestures.value.rightHoldMs,2000);assert.equal(view.gestures.value.rightClick,'both');assert.equal(view.gestures.value.scrollDirection,'reverse');assert.match(view.message,/500 ms/);assert.match(view.message,/2000 ms/);
 assert.equal(touchbackView({...active,inputMode:'native'},{...context,canSetInputMode:true}).gestures.visible,false);
 for(const value of [{rightClick:'both',rightHoldMs:500,scrollDirection:'follow-finger',feedback:true},{rightClick:'bad',rightHoldMs:900,scrollDirection:'follow-finger',feedback:true},{rightClick:'both',rightHoldMs:900,scrollDirection:'reverse',feedback:'yes'}])assert.equal(parseGestureSettings(value),null);
 assert.equal(parseGestureSettings({rightClick:'long-press',rightHoldMs:1000,scrollDirection:'reverse',feedback:false}).feedback,false);

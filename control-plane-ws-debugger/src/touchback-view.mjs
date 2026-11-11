@@ -1,4 +1,4 @@
-export const defaultGestureSettings=Object.freeze({rightClick:'both',rightHoldMs:900,scrollDirection:'follow-finger',feedback:true});
+export const defaultGestureSettings=Object.freeze({rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true});
 export function parseGestureSettings(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4||!['two-finger-tap','long-press','both'].includes(value.rightClick)||!Number.isInteger(value.rightHoldMs)||value.rightHoldMs<600||value.rightHoldMs>2000||!['follow-finger','reverse'].includes(value.scrollDirection)||typeof value.feedback!=='boolean')return null;
   return {rightClick:value.rightClick,rightHoldMs:value.rightHoldMs,scrollDirection:value.scrollDirection,feedback:value.feedback};
@@ -96,7 +96,7 @@ export class TouchbackPanel{
     const choice=(label,key,options)=>{const field=make('label','touchback-field',gestureFields);field.textContent=label;const select=make('select','',field);select.dataset.gestureField=key;select.setAttribute('aria-label',label);for(const [value,text]of options){const option=make('option','',select);option.value=value;option.textContent=text;}return select;};
     const rightClick=choice('Right click','rightClick',[['both','Two-finger tap or long press'],['two-finger-tap','Two-finger tap'],['long-press','Long press']]);
     const holdField=make('label','touchback-field',gestureFields);holdField.textContent='Right-click hold (ms)';const rightHoldMs=make('input','',holdField);Object.assign(rightHoldMs,{type:'number',min:'600',max:'2000',step:'50'});rightHoldMs.dataset.gestureField='rightHoldMs';rightHoldMs.setAttribute('aria-label','Right-click hold (ms)');
-    const scrollDirection=choice('Scroll direction','scrollDirection',[['follow-finger','Follow finger'],['reverse','Reverse (sender compatibility)']]);
+    const scrollDirection=choice('Scroll direction','scrollDirection',[['reverse','Reversed (default)'],['follow-finger','Standard']]);
     const feedbackField=make('label','touchback-halo-toggle',gestureFields),halo=make('input','',feedbackField);halo.type='checkbox';halo.dataset.gestureField='feedback';feedbackField.append(d.createTextNode(' Show gesture halo'));
     const legend=make('p','touchback-gesture-legend',gestures);legend.textContent='Blue: holding · Green at 500 ms: ready to drag · Bright green: dragging · Amber: scrolling · Purple: two fingers · Pink: right click';
     const apply=make('button','secondary-action',gestures);apply.type='button';apply.dataset.touchbackGestures='';apply.textContent='Apply gestures';const gestureHint=make('span','touchback-gesture-hint',gestures);gestureHint.setAttribute('role','status');

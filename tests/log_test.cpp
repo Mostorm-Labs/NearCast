@@ -196,6 +196,33 @@ bool TestCheckpointFlush()
     return Contains(text, "Checkpoint: checkpoint-test");
 }
 
+bool TestExceptionModuleAndShutdown()
+{
+    const std::wstring directory = TestDirectory();
+    const std::wstring prefix = L"exception";
+    DeleteMatchingFiles(directory, prefix);
+    Configure(directory, prefix, 16, 1024 * 1024);
+
+    ScopedLog scoped;
+    Log::Initialize(true);
+    const auto path = Log::FilePath();
+    EXCEPTION_RECORD record = {};
+    record.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+    record.ExceptionAddress = reinterpret_cast<void*>(&TestExceptionModuleAndShutdown);
+    EXCEPTION_POINTERS pointers = {&record, nullptr};
+    const auto result = Log::UnhandledExceptionFilter(&pointers);
+    const auto text = ReadFileUtf8(path);
+    std::ostringstream offset;
+    offset << std::uppercase << std::hex
+           << reinterpret_cast<std::uintptr_t>(record.ExceptionAddress) -
+                  reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    return result == EXCEPTION_EXECUTE_HANDLER &&
+        Contains(text, "Unhandled exception: code=0xC0000005") &&
+        Contains(text, "Fault module:") &&
+        Contains(text, "LogTest.exe offset=0x" + offset.str()) &&
+        Contains(text, "Log shutdown.");
+}
+
 bool TestQueueDropsLowPriority()
 {
     const std::wstring directory = TestDirectory();
@@ -311,6 +338,7 @@ int main()
     const TestCase tests[] = {
         {"level filtering and legacy API", TestLevelFilteringAndCompatibility},
         {"checkpoint flush", TestCheckpointFlush},
+        {"exception module and shutdown", TestExceptionModuleAndShutdown},
         {"queue drops low priority", TestQueueDropsLowPriority},
         {"rotation", TestRotation},
         {"retention limits and active protection", TestRetentionLimitsAndActiveProtection},

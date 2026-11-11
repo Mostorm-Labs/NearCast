@@ -349,7 +349,22 @@ std::vector<RtcEvent> GstWebRtcReceiver::Poll(){
             if(!s.offers.empty()){auto next=std::move(s.offers.front());s.offers.pop_front();if(!s.offer(next))out.push_back({RtcEventKind::Fault,"queued_offer_rejected"});}
         }
     }
-    auto* bus=gst_element_get_bus(s.pipeline);while(auto* message=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR)){gst_message_unref(message);if(!s.faulted){out.push_back({RtcEventKind::Fault,"gst_peer_error"});s.faulted=true;}}gst_object_unref(bus);
+    auto* bus=gst_element_get_bus(s.pipeline);
+    while(auto* message=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR)){
+        GError* error=nullptr;gchar* debug=nullptr;gst_message_parse_error(message,&error,&debug);
+        if(!s.faulted){
+            RtcEvent event{RtcEventKind::Fault,"gst_peer_error"};
+            const auto* domain=error?g_quark_to_string(error->domain):nullptr;
+            event.payload={{"element",GST_MESSAGE_SRC(message)?GST_OBJECT_NAME(GST_MESSAGE_SRC(message)):"unknown"},
+                {"message",error&&error->message?error->message:"unknown"},
+                {"domain",domain?domain:"unknown"},
+                {"code",error?error->code:0},{"debug",debug?debug:""}};
+            out.push_back(std::move(event));s.faulted=true;
+        }
+        if(error)g_error_free(error);
+        g_free(debug);gst_message_unref(message);
+    }
+    gst_object_unref(bus);
     s.cleanupTracks();for(auto& frame:frames){RtcEvent event{RtcEventKind::Media};event.frame=std::move(frame);out.push_back(std::move(event));}return out;
 }
 void GstWebRtcReceiver::Seal(){

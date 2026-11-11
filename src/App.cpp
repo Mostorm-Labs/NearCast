@@ -1728,6 +1728,9 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             unified.webcast.diagnostic=[](const std::string& reason){
                 Log::Write(Log::LogLevel::Error,Log::LogCategory::Network,L"WebCast receiver failure: %hs",reason.c_str());
             };
+            unified.webcast.nativeDiagnostic=[](const std::string& detail){
+                Log::Write(Log::LogLevel::Error,Log::LogCategory::Network,L"WebCast native error: %hs",detail.c_str());
+            };
             const auto runtimeRoot=JoinPath(ModuleDirectory(),L"runtime");
             if(PathExists(runtimeRoot,true))
                 unified.gstreamerRoot=WideToUtf8(JoinPath(runtimeRoot,L"gstreamer"));

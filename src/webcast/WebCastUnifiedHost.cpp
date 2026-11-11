@@ -177,7 +177,9 @@ void WebCastUnifiedHost::Poll(){
                 if(e.frame.descriptor.kind==nearcast::media::EncodedMediaKind::Video)++s.counters.videoBuffers;else ++s.counters.audioBuffers;
                 s.provider.Enqueue(key,std::move(e.frame));break;
             case RtcEventKind::TrackClosed:s.provider.CloseTrack(key,e.frame.descriptor.kind,e.frame.descriptor.key.generation);break;
-            case RtcEventKind::Fault:s.fault(e.type);s.apply(s.signaling.Retire(key));break;
+            case RtcEventKind::Fault:
+                if(e.payload.is_object()&&s.options.nativeDiagnostic)try{s.options.nativeDiagnostic(e.payload.dump());}catch(...){}
+                s.fault(e.type);s.apply(s.signaling.Retire(key));break;
             }
         }
     }

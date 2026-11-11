@@ -26,6 +26,9 @@ struct WebCastHostOptions {
     std::string runtimeInstanceId;
     // Fixed receiver failure codes only; never pass signaling/media payloads.
     std::function<void(const std::string&)> diagnostic;
+    // Local native error details only. Kept separate from fixed failure codes;
+    // never project these library messages into public control-plane state.
+    std::function<void(const std::string&)> nativeDiagnostic;
     // Owner-lane callback for authenticated AXTP control messages received
     // from a WebCast source. The callback must not touch transport state.
     std::function<void(const PeerKey&, const Json&)> controlMessage;

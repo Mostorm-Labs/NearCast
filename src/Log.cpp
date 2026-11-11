@@ -1101,6 +1101,20 @@ LONG WINAPI UnhandledExceptionFilter(EXCEPTION_POINTERS* exceptionPointers)
             static_cast<unsigned int>(exceptionPointers->ExceptionRecord->ExceptionCode),
             static_cast<unsigned int>(exceptionPointers->ExceptionRecord->ExceptionFlags),
             exceptionPointers->ExceptionRecord->ExceptionAddress);
+        HMODULE module = nullptr;
+        const auto address = exceptionPointers->ExceptionRecord->ExceptionAddress;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              reinterpret_cast<LPCWSTR>(address), &module)) {
+            wchar_t path[32768] = {};
+            if (GetModuleFileNameW(module, path, ARRAYSIZE(path))) {
+                Write(LogLevel::Error, LogCategory::General,
+                      L"Fault module: %s offset=0x%llX", path,
+                      static_cast<unsigned long long>(
+                          reinterpret_cast<std::uintptr_t>(address) -
+                          reinterpret_cast<std::uintptr_t>(module)));
+            }
+        }
     } else {
         Write(LogLevel::Error, LogCategory::General, L"Unhandled exception: <no exception record>");
     }

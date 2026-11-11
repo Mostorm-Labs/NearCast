@@ -11,6 +11,8 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <future>
+#include <windows.h>
 using namespace nearcast::webcast;
 using namespace std::chrono_literals;
 static void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
@@ -21,6 +23,22 @@ static void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);
 using webcast_fixture::Sender;
 using webcast_fixture::Wire;
 using webcast_fixture::FakeTransport;
+struct HardwareWindow {
+    HWND window=nullptr;
+    std::thread thread;
+    explicit HardwareWindow(bool enabled){
+        if(!enabled)return;
+        std::promise<HWND> ready;auto result=ready.get_future();
+        thread=std::thread([&ready]{
+            const auto window=CreateWindowExW(0,L"STATIC",L"NearCast hardware stop fixture",WS_POPUP,0,0,1280,720,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            ready.set_value(window);if(!window)return;
+            MSG message;while(GetMessageW(&message,nullptr,0,0)>0){TranslateMessage(&message);DispatchMessageW(&message);}
+            DestroyWindow(window);
+        });
+        window=result.get();if(!window){thread.join();throw std::runtime_error("hardware fixture owns an offscreen render window");}
+    }
+    ~HardwareWindow(){if(window)PostThreadMessageW(GetWindowThreadProcessId(window,nullptr),WM_QUIT,0,0);if(thread.joinable())thread.join();}
+};
 struct Session {
     WebCastSignaling signaling;PeerKey key;GstWebRtcReceiver receiver;Sender sender;
     std::uint64_t video=0,audio=0;bool nativeChannel=false;std::vector<WebCastMediaFrame> frames;
@@ -61,9 +79,13 @@ struct Session {
     }
     template<class P>void Wait(P predicate,const char* why,int seconds=12){auto end=std::chrono::steady_clock::now()+std::chrono::seconds(seconds);while(std::chrono::steady_clock::now()<end){Pump();if(predicate())return;std::this_thread::sleep_for(5ms);}auto snapshot=receiver.Snapshot();GstWebRTCPeerConnectionState connection;GstWebRTCICEConnectionState ice;g_object_get(sender.rtc,"connection-state",&connection,"ice-connection-state",&ice,nullptr);std::cerr<<"timeout native negotiating="<<snapshot.negotiating<<" queued="<<snapshot.queuedBytes<<" rejected="<<snapshot.rejected<<" sender connection="<<connection<<" ice="<<ice<<'\n';throw std::runtime_error(why);}
 };
-static void hostLifecycle(){
+static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight=90){
     using namespace nearcast::media::gstreamer::presentation;
+    HardwareWindow hardwareWindow(hardware);
     auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();HidUnifiedPresentationOptions out;out.outputMode=PresentationOutputMode::SyntheticTest;
+    if(hardware){
+        out.outputMode=PresentationOutputMode::Product;out.videoWindowHandle=reinterpret_cast<std::uintptr_t>(hardwareWindow.window);
+    }
     check(runtime->Start(out),"cloud owner injected runtime");auto wire=std::make_shared<Wire>();
     WebCastUnifiedHost host(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});WebCastHostOptions options;options.localFallback=false;options.stunServer="";
     check(host.Start(options)&&wire->starts==1,"cloud owner connects opt-in transport");wire->opened();host.Poll();
@@ -95,7 +117,7 @@ static void hostLifecycle(){
     wait([&]{return sender.Open()&&host.WaitingForSharePeers().size()==1;},"actual serial owner completes data-first peer and projects waiting UI");
     const auto waitingPeer=host.WaitingForSharePeers().front();
     check(waitingPeer.id=="s"&&waitingPeer.generation>0&&runtime->Snapshot().sessionCount==0,"waiting guide keeps exact peer generation without fake media admission");
-    sender.AddMedia();sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
+    sender.AddMedia();if(hardware)sender.SetVideoSize(videoWidth,videoHeight);sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
     wait([&]{return !runtime->Snapshot().presentedSessions.empty()&&host.Snapshot().audioBuffers>10;},"actual cloud owner routes DC renegotiation into shared media");
     check(host.WaitingForSharePeers().empty(),"first actual video removes pre-share guidance");
     wait([&]{return wire->refreshes==1;},"new source reaching actual presentation requests a fresh authoritative code");
@@ -159,6 +181,14 @@ int main(int argc,char** argv){try{
     const std::string root=NEARCAST_UNIFIED_GST_ROOT;nearcast::media::gstreamer::RuntimeConfig config;
     config.runtimeBinDirectory=root+"/bin";config.pluginPath=root+"/lib/gstreamer-1.0";config.pluginSystemPath=config.pluginPath;config.pluginScanner=root+"/libexec/gstreamer-1.0/gst-plugin-scanner.exe";
     check(nearcast::media::gstreamer::ConfigureGStreamerRuntime(config),"configure Gst for native WebRTC tests");
+    if(argc==2&&std::string(argv[1])=="--hardware-stop-stress"){
+        for(int pass=0;pass<10;++pass){
+            const int width=pass%2?3840:1920,height=pass%2?2160:1080;
+            std::cout<<"hardware stop pass="<<pass<<" size="<<width<<"x"<<height<<std::endl;
+            hostLifecycle(true,width,height);
+        }
+        return 0;
+    }
     if(argc==2&&std::string(argv[1])=="--missing-runtime-only"){
         // Model an incomplete deployed SDK in a separate process. Removing
         // WebRTC must prevent room/code/discovery publication before a join.

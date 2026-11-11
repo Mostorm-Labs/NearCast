@@ -1359,7 +1359,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     EarlyDiagnostics::Checkpoint(L"Before Log::Initialize");
     Log::Initialize(fileLoggingEnabled);
     EarlyDiagnostics::Checkpoint(L"Log::Initialize returned");
-    SetUnhandledExceptionFilter(Log::UnhandledExceptionFilter);
+    SetUnhandledExceptionFilter(+[](EXCEPTION_POINTERS* pointers) -> LONG {
+        // The normal logger replaces the early handler after startup. Keep
+        // its dump capture too, before Shutdown joins any faulting workers.
+        if (CommandLineHasFlag(L"--log")) {
+            const auto path = EarlyDiagnostics::WriteMiniDump(pointers);
+            if (!path.empty()) {
+                Log::Write(Log::LogLevel::Error, Log::LogCategory::General,
+                           L"Crash minidump created: %s", path.c_str());
+            }
+        }
+        return Log::UnhandledExceptionFilter(pointers);
+    });
     std::set_terminate(Log::TerminateHandler);
     EarlyDiagnostics::Checkpoint(L"Unhandled exception and terminate handlers installed");
     Log::Checkpoint(L"wWinMain entered. instance=0x%p showCommand=%d", instance, showCommand);

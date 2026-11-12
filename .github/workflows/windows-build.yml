@@ -10,6 +10,13 @@ on:
       - "third_party/axent/docs/**"
   workflow_dispatch:
     inputs:
+      touchOnly:
+        description: Diagnose native Touch integration against exact development source
+        type: boolean
+        default: false
+      source_commit:
+        description: Exact development source commit for Touch diagnostics
+        type: string
       discoveryOnly:
         description: Verify the real Bonjour protocol integration only
         type: boolean
@@ -40,7 +47,7 @@ jobs:
     # (or the source PR) provides the required full build once instead of
     # repeating it for both bookkeeping PRs.
     if: >-
-      !inputs.discoveryOnly && (
+      !inputs.touchOnly && !inputs.discoveryOnly && (
         github.event_name != 'pull_request' || !(
           (github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'codex-develop') ||
           (github.event.pull_request.base.ref == 'codex-develop' && github.event.pull_request.head.ref == 'main')
@@ -471,3 +478,79 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.discoveryOnly
     uses: ./.github/workflows/windows-discovery-verification.yml
     secrets: inherit
+
+  touch_diagnostics:
+    name: Trace native Touch on Windows
+    if: inputs.touchOnly
+    runs-on: windows-2025-vs2026
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        ref: ${{ inputs.source_commit }}
+    - name: Checkout prerelease tooling
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ github.sha }}
+        path: .release-tooling
+        fetch-depth: 0
+    - name: Setup Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+        cache-dependency-path: control-plane-ws-debugger/package-lock.json
+    - name: Checkout build submodules
+      run: "$ErrorActionPreference = \"Stop\"\ngit config --global core.longpaths true\n$previousErrorActionPreference = $ErrorActionPreference\n$ErrorActionPreference\
+        \ = \"Continue\"\ngit submodule update --init --recursive third_party/axent third_party/uxplay\n$exitCode = $LASTEXITCODE\n$ErrorActionPreference = $previousErrorActionPreference\n\
+        if ($exitCode -ne 0) {\n  Write-Warning \"Default submodule checkout failed; retrying UxPlay through the GitHub CI mirror.\"\n  git config --global url.\"https://github.com/Mostorm-Labs/NearCast-UxPlay.git\"\
+        .insteadOf \"https://gitee.com/auditoryworks_hamedal/UxPlay.git\"\n  git submodule update --init --recursive --force third_party/axent third_party/uxplay\n\
+        \  $exitCode = $LASTEXITCODE\n}\nif ($exitCode -ne 0) {\n  exit $exitCode\n}\nforeach ($requiredPath in @(\n  \"third_party/axent/CMakeLists.txt\",\n  \"third_party/axent/third_party/axtp-cpp-runtime/CMakeLists.txt\"\
+        ,\n  \"third_party/axent/third_party/hidapi/CMakeLists.txt\",\n  \"third_party/axent/third_party/IXWebSocket/CMakeLists.txt\",\n  \"third_party/uxplay/uxplay.cpp\"\
+        \n)) {\n  if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {\n    throw \"Submodule checkout is incomplete: $requiredPath\"\n  }\n}\n"
+    - name: Verify protocol build inputs
+      run: '& ./.release-tooling/scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD'
+    - name: Check AXTP dependency boundary
+      run: '$ErrorActionPreference = "Stop"
+  
+        .\scripts\Test-AxtpDependencyBoundary.ps1
+  
+        '
+    - name: Cache AirPlay dependencies
+      uses: actions/cache@v4
+      with:
+        path: third_party/prebuilt/airplay
+        key: nearcast-airplay-${{ runner.os }}-${{ hashFiles('resources/dependencies/windows-unified.lock.json') }}
+    - name: Restore AirPlay dependencies
+      run: '$ErrorActionPreference = "Stop"
+  
+        .\scripts\Restore-AirPlayDependencies.ps1 -RequireSha256
+  
+        '
+    - name: Prepare Bonjour for native discovery tests
+      run: ./scripts/Initialize-NearCastCiDiscovery.ps1
+    - name: Configure
+      run: "$ErrorActionPreference = \"Stop\"\ncmake -S . -B build -A x64 `\n  -DNEARCAST_BUILD_VERSION=\"1.0.12.0\" `\n  -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `\n  -DNEARCAST_ENABLE_HID_GSTREAMER=ON\
+        \ `\n  -DAXENT_AXTP_SPEC_ROOT=\"$env:AXTP_SPEC_PATH\"\nif ($LASTEXITCODE -ne 0) { throw \"Configure failed\" }\n"
+    - name: Build focused native fixtures
+      run: 'cmake --build build --config Release --target PresentationControlsWebViewTest UnifiedControlHostIntegrationTest --parallel
+  
+        if ($LASTEXITCODE -ne 0) { throw "Focused build failed" }'
+    - name: Trace native Touch regression
+      env:
+        NEARCAST_TRACE_NATIVE_INPUT: '1'
+      run: 'ctest --test-dir build -C Release -R "^(PresentationTouchbackModeTest|UnifiedTouchbackWindowPauseTest|UnifiedTouchbackMonitorSwitchTest|UnifiedTouchbackInputModeTest)$"
+        -V --output-on-failure
+  
+        if ($LASTEXITCODE -ne 0) { throw "Focused Touch regression failed" }'
+    - name: Upload focused logs
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: native-touch-diagnostics-${{ github.run_id }}
+        path: build/Testing/Temporary/*.log
+        retention-days: 3

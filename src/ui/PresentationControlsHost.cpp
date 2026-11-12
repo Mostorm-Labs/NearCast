@@ -667,7 +667,7 @@ struct PresentationControlsHost::Impl {
                 const auto phase=(info.pointerFlags&POINTER_FLAG_CANCELED)?PresentationTouchPhase::Cancel:
                     (info.pointerFlags&POINTER_FLAG_DOWN)?PresentationTouchPhase::Down:
                     (info.pointerFlags&POINTER_FLAG_UP)?PresentationTouchPhase::Up:PresentationTouchPhase::Move;
-                if(trace)std::fprintf(stderr,"[input-trace] point=%u flags=%08lx phase=%d x=%ld y=%ld\n",info.pointerId,info.pointerFlags,int(phase),point.x,point.y);
+                if(trace)std::fprintf(stderr,"[input-trace] point=%u flags=%08lx phase=%d x=%ld y=%ld time=%llu enabled=%d client=%ldx%ld regions=%zu canvas=%gx%g\n",info.pointerId,info.pointerFlags,int(phase),point.x,point.y,*time,touchbackInput.Enabled(),client.right,client.bottom,frame.regions.size(),frame.canvasWidth,frame.canvasHeight);
                 points.push_back({info.pointerId,phase,double(point.x),double(point.y)});
             }
             touchbackInput.Sample(first.frameId,*time,points);
@@ -693,6 +693,7 @@ struct PresentationControlsHost::Impl {
                     // pre-open Down cannot become a new press after activation.
                     constexpr auto margin=PresentationTouchClockToleranceUs+1;
                     if(!self->pendingTouchbackTargetEnabled||(current&&armed&&armed<UINT64_MAX-margin))accepted=self->touchbackInput.SetTargetEnabled(target,self->pendingTouchbackTargetEnabled,self->pendingTouchbackContacts,armed+margin,self->pendingTouchbackLimits,self->pendingTouchbackMode,self->pendingGestureSettings);
+                    if(GetEnvironmentVariableW(L"NEARCAST_TRACE_NATIVE_INPUT",nullptr,0))std::fprintf(stderr,"[input-trace] set-target enabled=%d accepted=%d armed=%llu current=%d touch=%d mouse=%d contacts=%zu\n",self->pendingTouchbackTargetEnabled,accepted,armed+margin,current,self->pendingTouchbackLimits.allow_touch,self->pendingTouchbackLimits.allow_mouse,self->pendingTouchbackContacts);
                     if(accepted&&self->pendingTouchbackTargetEnabled)self->touchbackInput.ArmMouse(MouseButtons());
                     self->pendingTouchbackTarget.reset();
                 }}

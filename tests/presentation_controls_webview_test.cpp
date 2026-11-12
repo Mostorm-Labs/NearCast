@@ -28,12 +28,35 @@ bool isAbove(HWND first,HWND second){
     for(HWND window=first;window;window=GetWindow(window,GW_HWNDNEXT))if(window==second)return true;
     return false;
 }
+constexpr UINT admissionSettledMessage=WM_APP+813;
+constexpr wchar_t admissionSettledProperty[]=L"NearCastTestAdmissionSettled";
+struct AdmissionSettled {WNDPROC procedure=nullptr;std::atomic<bool> done{false};};
+LRESULT CALLBACK admissionSettledProcedure(HWND hwnd,UINT message,WPARAM w,LPARAM l){
+    auto& state=*static_cast<AdmissionSettled*>(GetPropW(hwnd,admissionSettledProperty));
+    if(message==admissionSettledMessage){
+        SetWindowLongPtrW(hwnd,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(state.procedure));
+        RemovePropW(hwnd,admissionSettledProperty);
+        state.done=true;return 0;
+    }
+    return CallWindowProcW(state.procedure,hwnd,message,w,l);
+}
 template<class F>void wait(F f,const char* message,std::uint64_t timeoutMs=15000){
     const auto end=GetTickCount64()+timeoutMs;
     while(!f()){
         MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
         check(GetTickCount64()<end,message);std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
+}
+void waitForAdmissionCompletion(HWND window){
+    // Visibility is observable inside ShowWindow, before the admission's
+    // temporary topmost/foreground transition finishes. A sent message can
+    // reenter that transition; queue the barrier on the owning UI thread.
+    AdmissionSettled state;
+    state.procedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(window,GWLP_WNDPROC));
+    check(SetPropW(window,admissionSettledProperty,&state),"install owned admission barrier");
+    SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(admissionSettledProcedure));
+    check(PostMessageW(window,admissionSettledMessage,0,0),"queue owned admission barrier");
+    wait([&]{return state.done.load();},"native admission completes before changing fixture z-order");
 }
 std::string utf8(const std::wstring& s){const int n=WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);std::string b(n,0);WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n,nullptr,nullptr);return b;}
 std::wstring wide(const std::string& s){const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);std::wstring b(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n);return b;}
@@ -717,6 +740,7 @@ void backgroundHost(){
     nearcast::presentation::PresentationControlTarget a{{"A",1},0,1,1},b{{"B",1},1,1,1};
     frame.incomingRequests.clear();frame.regions={{a,{0,0,0,1280,720},false,false}};host.Update(frame);
     wait([&]{return host.WindowState().visible;},"first media admission has been processed");
+    waitForAdmissionCompletion(parent);
     HWND other=CreateWindowExW(0,L"STATIC",L"NearCast admission z-order fixture",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
         0,0,200,120,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     check(other!=nullptr,"create independent z-order fixture");

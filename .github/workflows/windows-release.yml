@@ -288,7 +288,7 @@ jobs:
 
       - name: Validate prerelease tooling
         if: inputs.development
-        run: ./.release-tooling/scripts/Test-NearCastDevelopmentRelease.ps1
+        run: ./.release-tooling/scripts/Test-NearCastDevelopmentRelease.ps1 -SourceRoot $PWD
 
       - name: Verify protocol build inputs
         run: |

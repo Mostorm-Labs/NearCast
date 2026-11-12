@@ -1,3 +1,4 @@
+param([string]$SourceRoot = (Split-Path $PSScriptRoot -Parent))
 $ErrorActionPreference = 'Stop'
 $scripts = $PSScriptRoot
 function Assert($Condition, $Message) { if (!$Condition) { throw $Message } }
@@ -80,7 +81,7 @@ try {
     $runtime = Join-Path $source 'third_party/axent/third_party/axtp-cpp-runtime'
     $spec = Join-Path $source 'third_party/axent/third_party/axtp'
     New-Item -ItemType Directory -Force (Join-Path $runtime 'devtools/scripts'), (Join-Path $runtime 'generated'), $spec, (Join-Path $source 'resources/dependencies') | Out-Null
-    Copy-Item (Join-Path (Split-Path $scripts -Parent) 'third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-spec-input.mjs') (Join-Path $runtime 'devtools/scripts')
+    Copy-Item (Join-Path $SourceRoot 'third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-spec-input.mjs') (Join-Path $runtime 'devtools/scripts')
     [IO.File]::WriteAllText((Join-Path $spec 'input.txt'), 'protocol', [Text.UTF8Encoding]::new($false))
     $digest = (Get-FileHash (Join-Path $spec 'input.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
     $listing = "input.txt`t$digest`n"

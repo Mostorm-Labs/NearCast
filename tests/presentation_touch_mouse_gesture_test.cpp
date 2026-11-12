@@ -22,7 +22,7 @@ int main(){try{
     check(out.size()==2&&out[0].mouse.buttons==2&&out[0].mouse.x==32768&&out[1].mouse.buttons==0,"two fingers produce centered right click only");
     sample(400000,{{3,PresentationTouchPhase::Down,640,360}});
     out=sample(450000,{{3,PresentationTouchPhase::Move,640,400}});
-    check(out.size()==1&&out[0].mouse.kind==MouseKind::Wheel&&out[0].mouse.buttons==0&&out[0].mouse.wheel_y==120,"default swipe reverses the previous wheel direction");
+    check(out.size()==1&&out[0].mouse.kind==MouseKind::Wheel&&out[0].mouse.buttons==0&&out[0].mouse.wheel_y==240,"default swipe has 2x gesture speed and keeps the reversed wheel direction");
     out=sample(470000,{{3,PresentationTouchPhase::Up,640,400}});check(out.empty(),"scroll release emits no click");
     input.Mouse(480000,MouseKind::Wheel,640,360,0,0,120,-240);out=input.TakeSamples();
     check(out.size()==1&&out[0].mouse.wheel_x==120&&out[0].mouse.wheel_y==-240,"physical wheel keeps its direction in gesture mode");
@@ -74,10 +74,10 @@ int main(){try{
     check(input.TakeSamples().empty()&&!input.GestureFeedback(8600000),"two-finger-only has no stationary right click even after two seconds and halo can be disabled");
     sample(8700000,{{34,PresentationTouchPhase::Up,640,360}});
     sample(8800000,{{35,PresentationTouchPhase::Down,640,360}});out=sample(8850000,{{35,PresentationTouchPhase::Move,680,400}});
-    check(out.size()==1&&out[0].mouse.wheel_y==120&&out[0].mouse.wheel_x==120,"default reverse setting covers both wheel axes");sample(8900000,{{35,PresentationTouchPhase::Up,680,400}});
+    check(out.size()==1&&out[0].mouse.wheel_y==240&&out[0].mouse.wheel_x==240,"default reverse setting and gesture speed cover both wheel axes");sample(8900000,{{35,PresentationTouchPhase::Up,680,400}});
     settings.reverseScroll=false;settings.feedback=true;input.SetGestureSettings(target,settings);
     sample(9000000,{{36,PresentationTouchPhase::Down,640,360}});out=sample(9050000,{{36,PresentationTouchPhase::Move,680,400}});
-    check(out.size()==1&&out[0].mouse.wheel_y==-120&&out[0].mouse.wheel_x==-120,"explicit standard setting restores the previous wheel direction");sample(9100000,{{36,PresentationTouchPhase::Up,680,400}});
+    check(out.size()==1&&out[0].mouse.wheel_y==-240&&out[0].mouse.wheel_x==-240,"explicit standard setting restores the previous wheel direction at the selected speed");sample(9100000,{{36,PresentationTouchPhase::Up,680,400}});
     sample(9200000,{{37,PresentationTouchPhase::Down,640,360}});sample(9750000,{{37,PresentationTouchPhase::Move,700,360}});
     settings.rightHoldMs=1000;input.SetGestureSettings(target,settings);out=input.TakeSamples();
     check(out.size()==1&&out[0].mouse.kind==MouseKind::Cancel&&!input.GestureFeedback(9750000),"configuration change cancels held drag immediately");
@@ -88,12 +88,50 @@ int main(){try{
     for(const bool reverse:{false,true}){settings.reverseScroll=reverse;const auto parsed=ParseTouchMouseSettings(TouchMouseSettingsJson(settings));check(parsed&&*parsed==settings,"both scroll settings roundtrip without inheriting the new default");}
     check(!ParseTouchMouseSettings(R"({"rightClick":"both","rightHoldMs":18446744073709551615,"scrollDirection":"follow-finger","feedback":true})"),"huge duration cannot wrap");
     check(!ParseTouchMouseSettings(R"({"rightClick":"both","rightHoldMs":500,"scrollDirection":"follow-finger","feedback":true})"),"right click must follow drag readiness");
+    const auto legacy=ParseTouchMouseSettings(R"({"rightClick":"both","rightHoldMs":2000,"scrollDirection":"reverse","feedback":true})");
+    check(legacy&&legacy->scrollSpeed==2,"settings without scroll speed use the new product default");
+    for(double speed:{0.5,1.0,2.0,4.0}){settings.scrollSpeed=speed;const auto parsed=ParseTouchMouseSettings(TouchMouseSettingsJson(settings));check(parsed&&*parsed==settings,"supported scroll speeds roundtrip");}
+    for(double speed:{0.0,0.49,4.01,1e100}){settings.scrollSpeed=speed;check(!ParseTouchMouseSettings(TouchMouseSettingsJson(settings)),"out-of-range scroll speed rejected");}
+    settings.scrollSpeed=2;
     limits.allow_touch=true;input.SetTargetEnabled(target,true,10,2900000,limits,TouchbackInputMode::Native);
     out=sample(12000000,{{10,PresentationTouchPhase::Down,640,360}});check(out.size()==1&&out[0].inputType==Type::Touch,"native mode is exclusive and still sends real Touch");
     input.CancelAll();input.TakeSamples();input.SetTargetEnabled(target,false);input.TakeSamples();
     limits.allow_touch=false;input.SetTargetEnabled(target,true,0,3100000,limits,TouchbackInputMode::TouchToMouse);
     sample(12200000,{{11,PresentationTouchPhase::Down,640,360}});
-    for(unsigned i=1;i<90&&input.Armed();++i)input.Sample(++id,12200000+i*1000,{{11,PresentationTouchPhase::Move,640,360+double(i*12)}});
-    out=input.TakeSamples();check(!input.Armed()&&out.size()<=64,"gesture wheel overload stops instead of accumulating unbounded samples");
+    for(unsigned i=1;i<90&&input.Armed();++i)input.Sample(++id,12200000+i*1000,{{11,PresentationTouchPhase::Move,640,360+double(i%2?12:0)}});
+    out=input.TakeSamples();check(!input.Armed()&&out.size()<=64,"unmergeable gesture wheel overload stops instead of accumulating unbounded samples");
+
+    // The same swipe must retain its full distance across sparse callbacks,
+    // high-frequency native history, receiver DPI and polling boundaries.
+    auto swipe=[&](double dpi,double speed,bool reverse,bool dense,bool drain){
+        PresentationTouchbackInput scroll;scroll.Update(frame,1280*dpi,720*dpi,0,dpi);
+        TouchMouseSettings config;config.scrollSpeed=speed;config.reverseScroll=reverse;
+        check(scroll.SetTargetEnabled(target,true,0,0,limits,TouchbackInputMode::TouchToMouse,config),"arm scroll regression");
+        std::int64_t totalX=0,totalY=0;std::size_t wheels=0;std::uint64_t seq=0;
+        auto collect=[&]{for(const auto& s:scroll.TakeSamples()){check(s.inputType==Type::Mouse&&s.mouse.kind==MouseKind::Wheel&&s.mouse.buttons==0&&s.mouse.wheel_unit==WheelUnit::Detent120,"swipe only emits negotiated wheels");totalX+=s.mouse.wheel_x;totalY+=s.mouse.wheel_y;++wheels;}};
+        scroll.Sample(++seq,1000,{{1,PresentationTouchPhase::Down,200*dpi,150*dpi}});
+        const unsigned count=dense?1600:1;
+        for(unsigned i=1;i<=count;++i){
+            scroll.Sample(++seq,1000+i*100,{{1,PresentationTouchPhase::Move,(200+100.0*i/count)*dpi,(150+400.0*i/count)*dpi}});
+            if(drain)collect();
+        }
+        // Include a fractional final movement on Up, beyond the last Move.
+        scroll.Sample(++seq,200000,{{1,PresentationTouchPhase::Up,300.5*dpi,550.5*dpi}});collect();
+        check(scroll.Armed()&&!scroll.GestureFeedback(200000),"dense history does not disable control or leave a gesture");
+        const auto direction=reverse?1:-1;
+        check(totalX==direction*static_cast<std::int64_t>(std::trunc(100.5*3*speed))&&totalY==direction*static_cast<std::int64_t>(std::trunc(400.5*3*speed)),"scroll conserves full distance, gain, direction and sub-unit remainder");
+        if(!drain)check(wheels==1,"adjacent same-direction wheels form one bounded sample");
+    };
+    for(double dpi:{1.0,1.5,2.0})for(double speed:{0.5,1.0,2.0,4.0})for(bool reverse:{false,true})for(bool dense:{false,true})for(bool drain:{false,true})swipe(dpi,speed,reverse,dense,drain);
+
+    PresentationTouchbackInput reversal;reversal.Update(frame,1280,720);
+    reversal.SetTargetEnabled(target,true,0,0,limits,TouchbackInputMode::TouchToMouse);
+    reversal.Sample(1,1000,{{1,PresentationTouchPhase::Down,640,300}});
+    reversal.Sample(2,11000,{{1,PresentationTouchPhase::Move,640,340}});
+    reversal.Sample(3,21000,{{1,PresentationTouchPhase::Move,640,380}});
+    reversal.Sample(4,31000,{{1,PresentationTouchPhase::Move,640,360}});
+    reversal.Sample(5,41000,{{1,PresentationTouchPhase::Up,640,350}});
+    out=reversal.TakeSamples();
+    check(out.size()==2&&out[0].mouse.wheel_y==480&&out[1].mouse.wheel_y==-180&&out[0].timeUs==11000&&out[1].timeUs==31000,"wheel merging preserves reversal barriers and oldest sample time");
     std::cout<<"Touch-to-mouse tap, two-finger tap, scroll, long press, native coexistence and cleanup passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

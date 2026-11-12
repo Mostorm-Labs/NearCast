@@ -65,3 +65,9 @@ assert.equal(view.gestures.visible,true);assert.equal(view.gestures.value.rightH
 assert.equal(touchbackView({...active,inputMode:'native'},{...context,canSetInputMode:true}).gestures.visible,false);
 for(const value of [{rightClick:'both',rightHoldMs:500,scrollDirection:'follow-finger',feedback:true},{rightClick:'bad',rightHoldMs:900,scrollDirection:'follow-finger',feedback:true},{rightClick:'both',rightHoldMs:900,scrollDirection:'reverse',feedback:'yes'}])assert.equal(parseGestureSettings(value),null);
 assert.equal(parseGestureSettings({rightClick:'long-press',rightHoldMs:1000,scrollDirection:'reverse',feedback:false}).feedback,false);
+assert.equal(view.gestures.value.scrollSpeed,2,'default speed doubles the previous gesture wheel distance');
+const legacyGestures={rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true};
+assert.equal(parseGestureSettings(legacyGestures).scrollSpeed,2,'old settings get an explicit speed on readback');
+for(const scrollSpeed of [0.5,1,2,2.5,4])assert.equal(parseGestureSettings({...legacyGestures,scrollSpeed}).scrollSpeed,scrollSpeed);
+for(const scrollSpeed of [0.49,4.01,NaN,Infinity,'2',true,null])assert.equal(parseGestureSettings({...legacyGestures,scrollSpeed}),null);
+assert.equal(parseGestureSettings({...legacyGestures,extra:true}),null,'unknown settings remain rejected');

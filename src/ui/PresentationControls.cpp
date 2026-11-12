@@ -11,14 +11,19 @@
 namespace nearcast::ui {
 std::string TouchMouseSettingsJson(const TouchMouseSettings& settings){
     return nlohmann::json{{"rightClick",TouchMouseRightClickName(settings.rightClick)},{"rightHoldMs",settings.rightHoldMs},
-        {"scrollDirection",settings.reverseScroll?"reverse":"follow-finger"},{"feedback",settings.feedback}}.dump();
+        {"scrollDirection",settings.reverseScroll?"reverse":"follow-finger"},{"scrollSpeed",settings.scrollSpeed},{"feedback",settings.feedback}}.dump();
 }
 std::optional<TouchMouseSettings> ParseTouchMouseSettings(const std::string& text){
     const auto j=nlohmann::json::parse(text,nullptr,false);
-    if(!j.is_object()||j.size()!=4||!j.contains("rightClick")||!j["rightClick"].is_string()||!j.contains("rightHoldMs")||!j["rightHoldMs"].is_number_integer()||
+    if(!j.is_object()||j.size()!=4+j.count("scrollSpeed")||!j.contains("rightClick")||!j["rightClick"].is_string()||!j.contains("rightHoldMs")||!j["rightHoldMs"].is_number_integer()||
         !j.contains("scrollDirection")||!j["scrollDirection"].is_string()||!j.contains("feedback")||!j["feedback"].is_boolean())return {};
     if(j["rightHoldMs"]<600||j["rightHoldMs"]>2000)return {};const auto duration=j["rightHoldMs"].get<std::uint32_t>();
     TouchMouseSettings value;value.rightHoldMs=static_cast<std::uint32_t>(duration);value.feedback=j["feedback"].get<bool>();
+    if(j.contains("scrollSpeed")){
+        if(!j["scrollSpeed"].is_number())return {};
+        value.scrollSpeed=j["scrollSpeed"].get<double>();
+        if(!std::isfinite(value.scrollSpeed)||value.scrollSpeed<0.5||value.scrollSpeed>4)return {};
+    }
     if(j["rightClick"]=="two-finger-tap")value.rightClick=TouchMouseRightClick::TwoFingerTap;
     else if(j["rightClick"]=="long-press")value.rightClick=TouchMouseRightClick::LongPress;
     else if(j["rightClick"]!="both")return {};
@@ -273,6 +278,20 @@ void PresentationTouchbackInput::GestureMouse(std::uint64_t time,axent::input::M
         auto& last=samples_.back();
         if(last.inputType==Type::Mouse&&last.target==gesture_->target&&last.mouse.kind==kind&&last.mouse.buttons==buttons){last.mouse=event;last.timeUs=lastSampleTime_;return;}
     }
+    if(kind==MouseKind::Wheel&&!samples_.empty()){
+        auto& last=samples_.back();const auto& previous=last.mouse;
+        const auto sameDirection=[](std::int32_t a,std::int32_t b){return !a||!b||(a>0)==(b>0);};
+        const auto dx=std::int64_t(previous.wheel_x)+wheelX,dy=std::int64_t(previous.wheel_y)+wheelY;
+        // Native pointer history can contain many tiny deltas in one callback.
+        // Add adjacent wheels before sequence allocation; keep reversal/edge
+        // barriers and the oldest timestamp, rather than discarding movement.
+        if(last.inputType==Type::Mouse&&last.target==gesture_->target&&previous.kind==kind&&previous.buttons==buttons&&
+            previous.modifiers==event.modifiers&&previous.wheel_unit==event.wheel_unit&&previous.wheel_phase==event.wheel_phase&&
+            previous.x==event.x&&previous.y==event.y&&sameDirection(previous.wheel_x,wheelX)&&sameDirection(previous.wheel_y,wheelY)&&
+            dx>=INT32_MIN&&dx<=INT32_MAX&&dy>=INT32_MIN&&dy<=INT32_MAX){
+            last.mouse.wheel_x=static_cast<std::int32_t>(dx);last.mouse.wheel_y=static_cast<std::int32_t>(dy);return;
+        }
+    }
     if(kind!=MouseKind::Cancel&&samples_.size()>=63){SetEnabled(false);return;}
     PresentationTouchSample sample;sample.target=gesture_->target;sample.inputType=Type::Mouse;sample.timeUs=lastSampleTime_;sample.mouse=event;samples_.push_back(std::move(sample));
 }
@@ -380,7 +399,10 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
         // Keep the AXTP signs unchanged; the product defaults to reversed
         // gesture scrolling for the current senders. Physical wheels bypass this.
         const double direction=g.settings.reverseScroll?1:-1;
-        g.remainderX+=direction*(finger.x-g.lastX)/dpiScale_*3;g.remainderY+=direction*(finger.y-g.lastY)/dpiScale_*3;
+        // 40 DIP per detent at 1x. Gesture speed is a product setting;
+        // physical wheel input and sender-side wheel units remain unchanged.
+        const auto gain=3*g.settings.scrollSpeed/dpiScale_;
+        g.remainderX+=direction*(finger.x-g.lastX)*gain;g.remainderY+=direction*(finger.y-g.lastY)*gain;
         const auto dx=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderX),double(INT32_MIN),double(INT32_MAX)));
         const auto dy=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderY),double(INT32_MIN),double(INT32_MAX)));
         g.remainderX-=dx;g.remainderY-=dy;g.lastX=finger.x;g.lastY=finger.y;

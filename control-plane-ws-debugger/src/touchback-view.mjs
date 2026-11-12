@@ -1,7 +1,9 @@
-export const defaultGestureSettings=Object.freeze({rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true});
+export const defaultGestureSettings=Object.freeze({rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',scrollSpeed:2,feedback:true});
 export function parseGestureSettings(value){
-  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4||!['two-finger-tap','long-press','both'].includes(value.rightClick)||!Number.isInteger(value.rightHoldMs)||value.rightHoldMs<600||value.rightHoldMs>2000||!['follow-finger','reverse'].includes(value.scrollDirection)||typeof value.feedback!=='boolean')return null;
-  return {rightClick:value.rightClick,rightHoldMs:value.rightHoldMs,scrollDirection:value.scrollDirection,feedback:value.feedback};
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4+Number(Object.hasOwn(value,'scrollSpeed'))||!['two-finger-tap','long-press','both'].includes(value.rightClick)||!Number.isInteger(value.rightHoldMs)||value.rightHoldMs<600||value.rightHoldMs>2000||!['follow-finger','reverse'].includes(value.scrollDirection)||typeof value.feedback!=='boolean')return null;
+  const scrollSpeed=Object.hasOwn(value,'scrollSpeed')?value.scrollSpeed:defaultGestureSettings.scrollSpeed;
+  if(!Number.isFinite(scrollSpeed)||scrollSpeed<0.5||scrollSpeed>4)return null;
+  return {rightClick:value.rightClick,rightHoldMs:value.rightHoldMs,scrollDirection:value.scrollDirection,scrollSpeed,feedback:value.feedback};
 }
 const labels={inactive:'Off',opening:'Preparing',active:'On',closing:'Stopping',faulted:'Unavailable',cleanup_blocked:'Release pending'};
 const reasons={
@@ -97,17 +99,18 @@ export class TouchbackPanel{
     const rightClick=choice('Right click','rightClick',[['both','Two-finger tap or long press'],['two-finger-tap','Two-finger tap'],['long-press','Long press']]);
     const holdField=make('label','touchback-field',gestureFields);holdField.textContent='Right-click hold (ms)';const rightHoldMs=make('input','',holdField);Object.assign(rightHoldMs,{type:'number',min:'600',max:'2000',step:'50'});rightHoldMs.dataset.gestureField='rightHoldMs';rightHoldMs.setAttribute('aria-label','Right-click hold (ms)');
     const scrollDirection=choice('Scroll direction','scrollDirection',[['reverse','Reversed (default)'],['follow-finger','Standard']]);
+    const speedField=make('label','touchback-field',gestureFields);speedField.textContent='滚动速度 · Scroll speed';const scrollSpeed=make('input','',speedField);Object.assign(scrollSpeed,{type:'number',min:'0.5',max:'4',step:'0.5'});scrollSpeed.dataset.gestureField='scrollSpeed';scrollSpeed.setAttribute('aria-label','Scroll speed (0.5–4×)');
     const feedbackField=make('label','touchback-halo-toggle',gestureFields),halo=make('input','',feedbackField);halo.type='checkbox';halo.dataset.gestureField='feedback';feedbackField.append(d.createTextNode(' Show gesture halo'));
     const legend=make('p','touchback-gesture-legend',gestures);legend.textContent='Blue: holding · Green at 500 ms: ready to drag · Bright green: dragging · Amber: scrolling · Purple: two fingers · Pink: right click';
     const apply=make('button','secondary-action',gestures);apply.type='button';apply.dataset.touchbackGestures='';apply.textContent='Apply gestures';const gestureHint=make('span','touchback-gesture-hint',gestures);gestureHint.setAttribute('role','status');
     const feedback=make('p','touchback-feedback',node);feedback.setAttribute('role','status');
     const details=make('details','touchback-details',node);make('summary','',details).textContent='Connection details';const technical=make('pre','',details);
-    const row={node,title,badge,message,values,button,quality,field,select,feedback,details,technical,modeField,modeSelect,modeDescription,gestures,gestureFields,rightClick,rightHoldMs,scrollDirection,halo,apply,gestureHint,dirty:false,entry:null,view:null};
+    const row={node,title,badge,message,values,button,quality,field,select,feedback,details,technical,modeField,modeSelect,modeDescription,gestures,gestureFields,rightClick,rightHoldMs,scrollDirection,scrollSpeed,halo,apply,gestureHint,dirty:false,entry:null,view:null};
     if(this.onToggle)button.addEventListener('click',()=>{if(!button.disabled)this.onToggle(row.entry,row.view.action.enable);});
     if(this.onResolution)select.addEventListener('change',()=>{if(!select.disabled)this.onResolution(row.entry,select.value);});
     if(this.onInputMode)modeSelect.addEventListener('change',()=>{if(!modeSelect.disabled)this.onInputMode(row.entry,modeSelect.value);});
-    row.readGestures=()=>parseGestureSettings({rightClick:rightClick.value,rightHoldMs:rightHoldMs.value===''?null:Number(rightHoldMs.value),scrollDirection:scrollDirection.value,feedback:halo.checked});
-    row.updateGestureDraft=()=>{const value=row.readGestures();rightHoldMs.disabled=!row.view?.gestures.enabled||rightClick.value==='two-finger-tap';row.dirty=true;apply.disabled=!row.view?.gestures.enabled||!value;gestureHint.textContent=value?' Unsaved changes':' Hold duration must be 600–2000 ms';};
+    row.readGestures=()=>parseGestureSettings({rightClick:rightClick.value,rightHoldMs:rightHoldMs.value===''?null:Number(rightHoldMs.value),scrollDirection:scrollDirection.value,scrollSpeed:scrollSpeed.value===''?null:Number(scrollSpeed.value),feedback:halo.checked});
+    row.updateGestureDraft=()=>{const value=row.readGestures();rightHoldMs.disabled=!row.view?.gestures.enabled||rightClick.value==='two-finger-tap';row.dirty=true;apply.disabled=!row.view?.gestures.enabled||!value;gestureHint.textContent=value?' Unsaved changes':' Hold: 600–2000 ms; scroll speed: 0.5–4×';};
     gestureFields.addEventListener('input',row.updateGestureDraft);gestureFields.addEventListener('change',row.updateGestureDraft);
     apply.addEventListener('click',()=>{const value=row.readGestures();if(!apply.disabled&&value&&this.onGestureSettings)this.onGestureSettings(row.entry,value);});
     this.rows.set(key,row);return row;
@@ -127,11 +130,11 @@ export class TouchbackPanel{
       row.modeDescription.hidden=!view.mode.visible||!view.mode.description;row.modeDescription.textContent=view.mode.description;
       row.gestures.hidden=!view.gestures.visible;
       if(row.dirty&&JSON.stringify(row.readGestures())===JSON.stringify(view.gestures.value))row.dirty=false;
-      if(!row.dirty){const g=view.gestures.value;row.rightClick.value=g.rightClick;row.rightHoldMs.value=String(g.rightHoldMs);row.scrollDirection.value=g.scrollDirection;row.halo.checked=g.feedback;}
-      for(const field of [row.rightClick,row.rightHoldMs,row.scrollDirection,row.halo])field.disabled=!view.gestures.enabled;
+      if(!row.dirty){const g=view.gestures.value;row.rightClick.value=g.rightClick;row.rightHoldMs.value=String(g.rightHoldMs);row.scrollDirection.value=g.scrollDirection;row.scrollSpeed.value=String(g.scrollSpeed);row.halo.checked=g.feedback;}
+      for(const field of [row.rightClick,row.rightHoldMs,row.scrollDirection,row.scrollSpeed,row.halo])field.disabled=!view.gestures.enabled;
       row.rightHoldMs.disabled||=row.rightClick.value==='two-finger-tap';
       row.apply.dataset.target=entry.key;row.apply.disabled=!view.gestures.enabled||!row.dirty||!row.readGestures();
-      row.gestureHint.textContent=row.dirty?(row.readGestures()?' Unsaved changes':' Hold duration must be 600–2000 ms'):'';
+      row.gestureHint.textContent=row.dirty?(row.readGestures()?' Unsaved changes':' Hold: 600–2000 ms; scroll speed: 0.5–4×'):'';
       row.field.hidden=!view.quality.visible;row.select.disabled=!view.quality.enabled;row.select.dataset.target=entry.key;
       if(row.select.value!==view.quality.preference)row.select.value=view.quality.preference;
       row.quality.textContent='Video quality: '+view.quality.label;row.feedback.textContent=view.feedback;row.feedback.hidden=!view.feedback;

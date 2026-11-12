@@ -227,7 +227,7 @@ void pageBehavior(){
     check(script(L"document.querySelector('[data-gesture-field=rightHoldMs]').value==='2000'&&document.querySelector('[data-gesture-field=rightClick]').value==='both'&&document.querySelector('[data-gesture-field=scrollDirection]').value==='reverse'")==true,"receiver shows 2000 ms or two-finger right click and reversed scrolling");
     script(L"document.querySelector('.touchback-gestures summary').click();var hold=document.querySelector('[data-gesture-field=rightHoldMs]');hold.value='1200';hold.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-touchback-gestures]').click()");
     wait([&]{return gestureCommands.size()==1;},"gesture Apply reaches native bridge explicitly");
-    check(gestureCommands[0]["target"]==target&&gestureCommands[0]["gestureSettings"]["rightHoldMs"]==1200,"gesture settings preserve target and selected threshold");
+    check(gestureCommands[0]["target"]==target&&gestureCommands[0]["gestureSettings"]["rightHoldMs"]==1200&&gestureCommands[0]["gestureSettings"]["scrollSpeed"]==2,"gesture settings preserve target, speed and selected threshold");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",gestureCommands[0]["requestId"]},{"accepted",true}}.dump()).c_str());
     frame["touchback"]["targets"][0]["gestureSettings"]["rightHoldMs"]=1200;view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('[data-touchback-gestures]').disabled")==true&&script(L"document.querySelector('[data-touchback-input-mode]').disabled")==false;},"readback clears gesture draft and pending state");

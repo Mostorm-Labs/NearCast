@@ -1,5 +1,6 @@
 #include "control/TouchbackControl.h"
 #include <algorithm>
+#include <cmath>
 #include <set>
 
 namespace nearcast::control {
@@ -92,7 +93,8 @@ TouchbackControl::Result TouchbackControl::ModeCall(const std::string& method,co
     if((!params.contains("inputMode")&&!params.contains("gestureSettings"))||(params.contains("inputMode")&&(!params["inputMode"].is_string()||(params["inputMode"]!="native"&&params["inputMode"]!="touch-to-mouse")))||!params.contains("commandId")||!params["commandId"].is_string()||params["commandId"].get_ref<const std::string&>().empty()||params["commandId"].get_ref<const std::string&>().size()>128)return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
     if(params.contains("gestureSettings")){
         const auto& g=params["gestureSettings"];
-        if(!g.is_object()||g.size()!=4||!g.contains("rightClick")||(g["rightClick"]!="two-finger-tap"&&g["rightClick"]!="long-press"&&g["rightClick"]!="both")||!g.contains("rightHoldMs")||!g["rightHoldMs"].is_number_integer()||g["rightHoldMs"]<600||g["rightHoldMs"]>2000||!g.contains("scrollDirection")||(g["scrollDirection"]!="follow-finger"&&g["scrollDirection"]!="reverse")||!g.contains("feedback")||!g["feedback"].is_boolean())return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+        if(!g.is_object()||g.size()!=4+g.count("scrollSpeed")||!g.contains("rightClick")||(g["rightClick"]!="two-finger-tap"&&g["rightClick"]!="long-press"&&g["rightClick"]!="both")||!g.contains("rightHoldMs")||!g["rightHoldMs"].is_number_integer()||g["rightHoldMs"]<600||g["rightHoldMs"]>2000||!g.contains("scrollDirection")||(g["scrollDirection"]!="follow-finger"&&g["scrollDirection"]!="reverse")||!g.contains("feedback")||!g["feedback"].is_boolean())return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+        if(g.contains("scrollSpeed")&&(!g["scrollSpeed"].is_number()||!std::isfinite(g["scrollSpeed"].get<double>())||g["scrollSpeed"]<0.5||g["scrollSpeed"]>4))return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
     }
     const auto id=params.at("commandId").get<std::string>();const auto now=std::chrono::steady_clock::now();
     for(auto it=replay_.begin();it!=replay_.end();)if(now-it->second.time>std::chrono::minutes(5))it=replay_.erase(it);else ++it;

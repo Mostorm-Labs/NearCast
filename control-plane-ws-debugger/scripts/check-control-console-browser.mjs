@@ -118,12 +118,14 @@ try {
   assert.equal(await page.locator('[data-gesture-field=rightHoldMs]').inputValue(),'2000');
   assert.equal(await page.locator('[data-gesture-field=rightClick]').inputValue(),'both');
   assert.equal(await page.locator('[data-gesture-field=scrollDirection]').inputValue(),'reverse');
+  assert.equal(await page.locator('[data-gesture-field=scrollSpeed]').inputValue(),'2');
   await page.locator('[data-touchback-target]').screenshot({path:'../build-touchback-msvc/na20-debug-20261110/gesture-settings-preview.png'});
   await page.locator('[data-gesture-field=rightClick]').selectOption('two-finger-tap');
   assert.equal(await page.locator('[data-gesture-field=rightHoldMs]').isDisabled(),true);
   await page.locator('[data-gesture-field=rightClick]').selectOption('long-press');
   assert.equal(await page.locator('[data-gesture-field=rightHoldMs]').isDisabled(),false);
   await page.locator('[data-gesture-field=rightHoldMs]').fill('1100');
+  await page.locator('[data-gesture-field=scrollSpeed]').fill('3');
   await page.locator('[data-gesture-field=scrollDirection]').selectOption('reverse');
   await page.locator('[data-gesture-field=feedback]').uncheck();
   await page.locator('[data-refresh]').click();
@@ -134,7 +136,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('[data-touchback-gestures]')?.disabled===true&&document.querySelector('[data-touchback-input-mode]')?.disabled===false);
   assert.equal(modeWrites.length,2,'Apply submits one explicit settings write');
   assert.equal(modeWrites[1].inputMode,undefined,'settings do not alter input mode');
-  assert.deepEqual(modeWrites[1].gestureSettings,{rightClick:'long-press',rightHoldMs:1100,scrollDirection:'reverse',feedback:false});
+  assert.deepEqual(modeWrites[1].gestureSettings,{rightClick:'long-press',rightHoldMs:1100,scrollDirection:'reverse',scrollSpeed:3,feedback:false});
   assert.deepEqual(modeWrites[1].target,snapshot.touchback[0].target,'gesture write fences current target');
   await page.locator('[data-gesture-field=rightHoldMs]').fill('500');
   assert.equal(await page.locator('[data-touchback-gestures]').isDisabled(),true,'right hold cannot precede drag readiness');

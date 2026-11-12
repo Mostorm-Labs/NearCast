@@ -55,6 +55,12 @@ int main(){try{
     settingsRequest["commandId"]="settings-2";settingsRequest["inputMode"]="native";
     check(c.ModeCall("nearcast.setInputMode",settingsRequest).status.ok()&&mode=="native"&&settingsWrites==2,"mode and settings reach owner together");
     check(c.ModeCall("nearcast.getInputMode",{{"target",a}}).body.at("gestureSettings")==gestures,"settings readback supports RX and control console");
+    settingsRequest["commandId"]="settings-speed";settingsRequest["gestureSettings"]["scrollSpeed"]=2.5;
+    check(c.ModeCall("nearcast.setInputMode",settingsRequest).status.ok()&&gestures.at("scrollSpeed")==2.5&&settingsWrites==3,"gesture speed reaches product owner and readback");
+    for(const auto& speed:Json::array({0.49,4.01,"2",true,nullptr})){
+        invalidSettings=settingsRequest;invalidSettings["commandId"]="settings-bad-speed";invalidSettings["gestureSettings"]["scrollSpeed"]=speed;
+        check(!c.ModeCall("nearcast.setInputMode",invalidSettings).status.ok()&&settingsWrites==3,"invalid gesture speed cannot mutate owner");
+    }
     auto legacy=Json{{"target",a},{"receiverOptIn",true},{"controllerRequested",true},{"effectiveEnabled",true},
         {"requestedMode","touch"},{"negotiatedMode","touch"},{"epoch",1},{"canvasToken",2},{"geometryToken",3},
         {"resolutionPreference","inherit"},{"canvasRevision","1"},{"geometryRevision","1"},{"revision","0"}};

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <set>
 #include <limits>
+#include <cstdlib>
+#include <cstdio>
 
 namespace nearcast::ui {
 std::string TouchMouseSettingsJson(const TouchMouseSettings& settings){
@@ -53,7 +55,7 @@ void PresentationTouchbackInput::Sample(std::uint64_t frameId,std::uint64_t time
     if(!events_.empty()){auto pending=DrainChanges();EmitSample(lastSampleTime_,pending);}
     // frameId identifies the whole OS sample. Per-pointer history callbacks
     // may report a different timestamp for that same frame.
-    if(!Enabled()||std::find(recentSamples_.begin(),recentSamples_.end(),frameId)!=recentSamples_.end()||timeUs<lastTouchTime_)return;
+    if(!Enabled()||std::find(recentSamples_.begin(),recentSamples_.end(),frameId)!=recentSamples_.end()||timeUs<lastTouchTime_){if(std::getenv("NEARCAST_TRACE_NATIVE_INPUT"))std::fprintf(stderr,"[input-trace] reject-sample frame=%llu time=%llu last=%llu enabled=%d\n",frameId,timeUs,lastTouchTime_,Enabled());return;}
     std::set<std::uint32_t> unique;
     if(points.size()>256||std::any_of(points.begin(),points.end(),[&](const auto& p){return !std::isfinite(p.x)||!std::isfinite(p.y)||!unique.insert(p.pointerId).second;})){
         SetEnabled(false);return;
@@ -183,6 +185,7 @@ void PresentationTouchbackInput::Pointer(PresentationTouchPhase phase,std::uint3
             const auto area=Area(region);
             if(!(area.width>0&&area.height>0&&x>=area.x&&x<area.x+area.width&&y>=area.y&&y<area.y+area.height))continue;
             const auto limit=std::find_if(targetLimits_.begin(),targetLimits_.end(),[&](const auto& value){return value.target==region.target;});
+            if(std::getenv("NEARCAST_TRACE_NATIVE_INPUT"))std::fprintf(stderr,"[input-trace] down-check capture=%llu armed=%llu touch=%d max=%zu active=%zu\n",touchCaptureTime_,limit==targetLimits_.end()?0:limit->armedAt,limit==targetLimits_.end()?true:limit->input.allow_touch,limit==targetLimits_.end()?32:limit->contacts,contacts_.size());
             if(limit!=targetLimits_.end()&&(!limit->input.allow_touch||touchCaptureTime_<limit->armedAt||std::count_if(contacts_.begin(),contacts_.end(),[&](const auto& entry){return entry.second.event.target==region.target;})>=static_cast<std::ptrdiff_t>(limit->contacts)))continue;
             found=contacts_.emplace(contactId,Contact{{region.target,phase,static_cast<std::uint16_t>(contactId)},area}).first;break;
         }

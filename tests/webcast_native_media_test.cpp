@@ -110,7 +110,10 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
             else inputServer.product(j);
         }
         if(sender.Open()&&!sourceSent){sender.Send(inputServer.source());sourceSent=true;}
-        host.Poll();while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
+        host.Poll();
+        if(sender.Open()&&runtime->Snapshot().presentedSessions.empty())
+            check(!host.WaitingForSharePeers().empty(),"decoder priming cannot create an empty/hideable UI frame between waiting and presentation");
+        while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
         runtime->PollPresentation();
     };
     auto wait=[&](auto predicate,const char* why){auto until=std::chrono::steady_clock::now()+12s;while(std::chrono::steady_clock::now()<until){pump();if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);};

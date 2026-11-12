@@ -34,8 +34,11 @@ It preserves the admitted peer record and serializes a new presentation fence
 behind cleanup when sharing resumes. Other senders remain active.
 
 WaitingForSharePeers includes the explicitly stopped peer even though its
-cumulative video-buffer counter is nonzero. A new valid video frame clears that
-waiting projection. The receiver does not leave the room, close the media peer,
+cumulative video-buffer counter is nonzero. The waiting projection is retained
+through encoded-frame receipt and decoder/compositor priming, and is removed
+only when the provider reports an actually presented session. Clearing it on
+the first RTP frame created a UI activity gap that hid the receiver window.
+The receiver does not leave the room, close the media peer,
 or require a new code. No new AXTP command or dependency changes are needed.
 
 The branch was created from origin/main 304c9d7 and subsequently fast-forwarded
@@ -54,3 +57,9 @@ acceptance run with the matching TX build.
 After integration, WebCastSignalingTest, WebCastNativeMediaTest and
 WebCastInputPeerTest pass, as do the dependency boundary and whitespace checks.
 These are command-line tests; no Windows UI automation is used for integration.
+
+While a WebCast session remains Priming, native diagnostic logging reports
+bounded numerical media/branch counters at most once every five seconds. It
+records no screen contents, SDP, codes, session IDs or keys. This separates
+waiting-for-keyframe, unscheduled ingress, decoder readiness and actual output
+without attaching a debugger or pausing a live casting process.

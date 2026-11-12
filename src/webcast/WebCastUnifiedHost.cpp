@@ -41,12 +41,13 @@ struct WebCastUnifiedHost::Impl {
     std::map<Key,std::unique_ptr<WebCastInputPeer>> inputPeers;
     std::unique_ptr<WebCastTransport> transport;
     std::map<Key,std::unique_ptr<GstWebRtcReceiver>> peers;
-    std::set<Key> presented,pendingCodeRefresh,waitingForShare;
+    std::set<Key> presented,pendingCodeRefresh,waitingForShare,stoppedShares;
     std::mutex reapMutex;std::condition_variable reapWake;std::deque<std::unique_ptr<GstWebRtcReceiver>> retired;
     std::thread reaper;std::atomic<std::size_t> reaping{0};bool reapStop=false;
     bool started=false,stopped=false,socketOpen=false;
     std::uint64_t serial=0,epoch=0,retryAt=0;unsigned retryDelay=2000,maxPeers=4;
     WebCastHostSnapshot counters;
+    std::uint64_t nextPrimingDiagnostic=0;
     void fault(const std::string& reason){
         ++counters.faults;
         if(options.diagnostic)try{options.diagnostic(reason);}catch(...){/* diagnostics cannot break the owner lane */}
@@ -73,7 +74,7 @@ struct WebCastUnifiedHost::Impl {
     void reap(std::unique_ptr<GstWebRtcReceiver> peer){
         peer->Seal();++reaping;{std::lock_guard<std::mutex> lock(reapMutex);retired.push_back(std::move(peer));}reapWake.notify_one();
     }
-    void close(const PeerKey& key){provider.Close(key);presented.erase(mapKey(key));pendingCodeRefresh.erase(mapKey(key));waitingForShare.erase(mapKey(key));auto i=peers.find(mapKey(key));if(i==peers.end())return;
+    void close(const PeerKey& key){provider.Close(key);presented.erase(mapKey(key));pendingCodeRefresh.erase(mapKey(key));waitingForShare.erase(mapKey(key));stoppedShares.erase(mapKey(key));auto i=peers.find(mapKey(key));if(i==peers.end())return;
         i->second->CloseControlChannel();inputPeers.erase(mapKey(key));const auto s=i->second->Snapshot();counters.nativeDropped+=s.dropped;counters.nativeRejected+=s.rejected;
         auto peer=std::move(i->second);peers.erase(i);reap(std::move(peer));
     }
@@ -124,7 +125,8 @@ struct WebCastUnifiedHost::Impl {
                     const bool sharing=effect.payload.at("sharing").get<bool>();
                     diagnostic(sharing?"share_started":"share_stopped");
                     i->second->SetSharing(sharing);provider.SetSharing(effect.peer,sharing);
-                    if(!sharing){waitingForShare.insert(mapKey(effect.peer));presented.erase(mapKey(effect.peer));pendingCodeRefresh.erase(mapKey(effect.peer));}
+                    if(!sharing){stoppedShares.insert(mapKey(effect.peer));waitingForShare.insert(mapKey(effect.peer));presented.erase(mapKey(effect.peer));pendingCodeRefresh.erase(mapKey(effect.peer));}
+                    else stoppedShares.erase(mapKey(effect.peer));
                 }break;
             case EffectKind::PeerOpened:{
                 if(peers.size()>=maxPeers||reaping>=17||!provider.Open(effect.peer)){fault("peer_admission_limit");append(signaling.Retire(effect.peer));break;}
@@ -173,7 +175,7 @@ void WebCastUnifiedHost::Poll(){
         auto events=i->second->Poll();for(auto& e:events){if(!s.peers.count(mapKey(key)))break;
             switch(e.kind){
             case RtcEventKind::Signal:s.apply(s.signaling.SendSignal(key,e.type,e.payload));break;
-            case RtcEventKind::ChannelOpened:s.diagnostic("control_opened");s.signaling.ChannelState(key,true);s.openInput(key);break;
+            case RtcEventKind::ChannelOpened:s.diagnostic("control_opened");s.signaling.ChannelState(key,true);if(!s.presented.count(mapKey(key)))s.waitingForShare.insert(mapKey(key));s.openInput(key);break;
             case RtcEventKind::ChannelClosed:s.diagnostic("control_closed");s.signaling.ChannelState(key,false);s.inputPeers.erase(mapKey(key));break;
             case RtcEventKind::Data:s.apply(s.signaling.ReceiveData(key,e.type));break;
             case RtcEventKind::BinaryData:{
@@ -183,7 +185,6 @@ void WebCastUnifiedHost::Poll(){
                 break;}
             case RtcEventKind::Media:
                 if(!i->second->AcceptsMedia(e.frame))break;
-                if(e.frame.descriptor.kind==nearcast::media::EncodedMediaKind::Video)s.waitingForShare.erase(mapKey(key));
                 if(e.frame.descriptor.kind==nearcast::media::EncodedMediaKind::Video)++s.counters.videoBuffers;else ++s.counters.audioBuffers;
                 s.provider.Enqueue(key,std::move(e.frame));break;
             case RtcEventKind::TrackClosed:s.provider.CloseTrack(key,e.frame.descriptor.kind,e.frame.descriptor.key.generation);break;
@@ -194,7 +195,28 @@ void WebCastUnifiedHost::Poll(){
         }
     }
     const auto presentedPeers=s.provider.PresentedPeers();std::set<Key> currentPresented;
-    for(const auto& key:presentedPeers)if(s.peers.count(mapKey(key))){currentPresented.insert(mapKey(key));
+    if(s.options.nativeDiagnostic&&nowMs()>=s.nextPrimingDiagnostic){
+        s.nextPrimingDiagnostic=nowMs()+5000;
+        const auto observed=s.runtime->CaptureControlSnapshot();
+        for(const auto& session:observed.sessions)if(session.semantic.binding.protocol=="webcast"&&
+            session.semantic.eligibility==nearcast::presentation::PresentationEligibility::Priming){
+            const auto branch=[](const auto& value)->Json{return value?Json{{"state",static_cast<unsigned>(value->state)},
+                {"queuedBuffers",value->queuedBuffers},{"queuedBytes",value->queuedBytes},{"serviceCount",value->serviceCount},
+                {"decodedBuffers",value->decoded.buffers},{"decodedAspect",value->decodedVideoDisplayAspectRatio}}:Json();};
+            const auto provider=s.provider.Snapshot();
+            const auto value=Json{{"stage","webcast-priming"},{"awaitingVideoKeyframe",session.model.awaitingSafeVideoKeyFrame},
+                {"videoOpen",session.model.videoTrackOpen},{"audioOpen",session.model.audioTrackOpen},
+                {"video",branch(session.videoBranch)},{"audio",branch(session.audioBranch)},
+                {"receivedVideo",s.counters.videoBuffers},{"receivedAudio",s.counters.audioBuffers},
+                {"submitted",provider.submitted},{"rejected",provider.rejected},{"dropped",provider.dropped},
+                {"outputVideo",observed.presentation.videoPipeline.outputProgress},{"runtimeRejected",observed.presentation.rejected}};
+            try{s.options.nativeDiagnostic(value.dump());}catch(...){}
+        }
+    }
+    for(const auto& key:presentedPeers)if(s.peers.count(mapKey(key))&&!s.stoppedShares.count(mapKey(key))){currentPresented.insert(mapKey(key));
+        // Encoded RTP receipt is not a visible picture. Keep the waiting guide
+        // through decoder/compositor priming, then hand off atomically to media.
+        s.waitingForShare.erase(mapKey(key));
         if(s.presented.insert(mapKey(key)).second)s.pendingCodeRefresh.insert(mapKey(key));
         const auto session=s.provider.SessionForPeer(key);const auto snapshot=s.runtime->Snapshot();
         if(session&&snapshot.lifecycleGeneration){for(const auto& slot:snapshot.slots)if(slot.occupant&&*slot.occupant==*session){

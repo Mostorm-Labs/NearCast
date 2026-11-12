@@ -92,7 +92,7 @@ struct PresentationControlsHost::Impl {
     std::atomic<bool> fullscreen{false};
     bool restoredMaximized=false,chromeHeld=false,authPending=false;
     std::atomic<bool> chromeShown{false};
-    std::uint64_t chromeUntil=0,authDisplayUntil=0;
+    std::uint64_t chromeUntil=0,authDisplayUntil=0,inputResumedAt=0;
     bool captionActive=false;
     UINT32 captionPointer=0;
     POINT captionOrigin{};
@@ -590,7 +590,10 @@ struct PresentationControlsHost::Impl {
     // timer refreshes while already active must not keep advancing that fence.
     void UpdateTouchbackAvailability(){
         const auto now=TouchClockNowUs(),margin=PresentationTouchClockToleranceUs+1;
-        const auto fence=now&&now<UINT64_MAX-margin?now+margin:0;
+        // Anchor recovery to the actual activation message, not a later Touch
+        // callback. Queued post-activation DOWN must remain newer than the fence.
+        const auto resumed=inputResumedAt?inputResumedAt:now;
+        const auto fence=resumed&&resumed<UINT64_MAX-margin?resumed+margin:0;
         const bool wasActive=touchbackInput.Enabled();
         touchbackInput.SetInputActive(InputWindowActive()&&fence,fence);
         if(!wasActive&&touchbackInput.Enabled())touchbackInput.ArmMouse(MouseButtons());
@@ -800,7 +803,8 @@ struct PresentationControlsHost::Impl {
             if(left||right||top||bottom){if(!main)return HTTRANSPARENT;return top?(left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP):bottom?(left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM):left?HTLEFT:HTRIGHT;}
         }
         if(m==WM_ACTIVATE&&main){
-            if(LOWORD(w)==WA_INACTIVE){self->PauseTouchback();self->CancelCaptionDrag();self->chromeHeld=false;self->chromeUntil=0;}
+            if(LOWORD(w)==WA_INACTIVE){self->inputResumedAt=0;self->PauseTouchback();self->CancelCaptionDrag();self->chromeHeld=false;self->chromeUntil=0;}
+            else self->inputResumedAt=TouchClockNowUs();
             self->Refresh();}
         if(main&&(m==WM_CANCELMODE||(m==WM_SHOWWINDOW&&!w)||(m==WM_SIZE&&w==SIZE_MINIMIZED)))self->PauseTouchback();
         if(main&&(m==WM_ENTERSIZEMOVE||m==WM_MOVING||m==WM_EXITSIZEMOVE))self->chromeUntil=GetTickCount64()+chromeIdleMs;

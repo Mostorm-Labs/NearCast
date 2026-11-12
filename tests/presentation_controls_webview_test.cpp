@@ -1176,7 +1176,20 @@ void touchbackModeHost(){
         check(InjectTouchInput(UINT32(contacts.size()),contacts.data())!=FALSE,"owned touch frame injection succeeds");
     };
     const auto inject=[&](DWORD flags){injectFrame({{1,flags}});};
-    inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(20);inject(POINTER_FLAG_UP);Sleep(30);
+    // Wait until the warm-up UP has actually completed on the owned UI lane.
+    struct WarmupCompletion {
+        HWND window;WNDPROC original;std::atomic<bool> up{false};
+        static LRESULT CALLBACK Dispatch(HWND window,UINT message,WPARAM w,LPARAM l){
+            auto* self=static_cast<WarmupCompletion*>(GetPropW(window,L"NearCastWarmupCompletion"));
+            const auto result=CallWindowProcW(self->original,window,message,w,l);
+            if(message==WM_POINTERUP)self->up=true;
+            return result;
+        }
+        explicit WarmupCompletion(HWND value):window(value),original(reinterpret_cast<WNDPROC>(GetWindowLongPtrW(value,GWLP_WNDPROC))){SetPropW(window,L"NearCastWarmupCompletion",this);SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(Dispatch));}
+        ~WarmupCompletion(){if(IsWindow(window)){SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(original));RemovePropW(window,L"NearCastWarmupCompletion");}}
+    } warmup(source);
+    inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(20);inject(POINTER_FLAG_UP);
+    wait([&]{return warmup.up.load();},"warm-up Touch UP completes before arming input");
     check(host.TakeTouchSamples().empty(),"native touch is not forwarded before opt-in");
     axent::input::Limits touchOnly;touchOnly.allow_mouse=false;
     check(host.SetTouchbackEnabled(target,true,10,touchOnly),"control plane arms the exact target");

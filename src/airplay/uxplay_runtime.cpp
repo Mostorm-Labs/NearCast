@@ -31,7 +31,7 @@ void uxplay_embedded_raise_window_once(void);
 
 namespace {
 
-constexpr wchar_t kReceiverWindowTitle[] = L"NearHub Cast Receiver";
+constexpr wchar_t kReceiverWindowTitle[] = L"NearHub Cast Reciever";
 constexpr auto kWindowPresentationPollInterval = std::chrono::milliseconds(250);
 
 bool IsFourDigitCode(const std::string& value)

@@ -354,7 +354,7 @@ HRESULT MainWindow::Create(HINSTANCE instance, int showCommand, IVideoPlayer* vi
     hwnd_ = CreateWindowExW(
         WS_EX_APPWINDOW,
         kMainWindowClassName,
-        L"NearCast Receiver",
+        L"NearHub Cast Reciever",
         WS_POPUP | WS_CLIPCHILDREN,
         CW_USEDEFAULT,
         CW_USEDEFAULT,

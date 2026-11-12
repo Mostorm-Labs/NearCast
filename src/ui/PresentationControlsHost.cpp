@@ -916,7 +916,7 @@ struct PresentationControlsHost::Impl {
         RegisterClassW(&gestureClass);
         WNDCLASSW toastClass=wc;toastClass.lpszClassName=L"NearCastPresentationToastInput";
         RegisterClassW(&toastClass);
-        HWND main=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast Unified Presentation",(WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
+        HWND main=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast Reciever",(WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
             CW_USEDEFAULT,CW_USEDEFAULT,1296,759,nullptr,nullptr,wc.hInstance,this);window=main;
         video=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast native video",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
         overlay=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast presentation controls",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);

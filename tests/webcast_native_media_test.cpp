@@ -42,7 +42,7 @@ struct HardwareWindow {
 struct Session {
     WebCastSignaling signaling;PeerKey key;GstWebRtcReceiver receiver;Sender sender;
     std::uint64_t video=0,audio=0;bool nativeChannel=false;std::vector<WebCastMediaFrame> frames;
-    WebCastReceiverProvider* provider=nullptr;PeerKey productKey;
+    WebCastReceiverProvider* provider=nullptr;PeerKey productKey;bool outputPaused=false;
     explicit Session(WebCastReceiverProvider* output=nullptr,std::string id="sender"):provider(output),productKey{std::move(id),1}{
         signaling.SocketOpened(0);auto epoch=signaling.Snapshot().socketEpoch;
         signaling.Receive(epoch,R"({"type":"created","roomId":"room","userId":"host","hostUserId":"host","pairCode":"2234","maxMembers":32})");
@@ -71,7 +71,7 @@ struct Session {
             case RtcEventKind::Media:{auto& f=event.frame;check(f.chunk.recoveredTimestampValid&&f.chunk.recoveredPlayoutAgeValid,"post-recovery helper timing is explicit");
                 if(f.descriptor.kind==nearcast::media::EncodedMediaKind::Video){++video;check(f.descriptor.codec=="h264"&&f.descriptor.width==160&&f.descriptor.height==90,"actual H264 source dimensions");}
                 else{++audio;check(f.descriptor.codec=="pcm"&&f.descriptor.transportFormat=="s16le"&&f.descriptor.sampleRate==48000&&f.descriptor.channels==2,"Opus is decoded to explicit stereo PCM");}
-                if(provider)check(provider->Enqueue(productKey,f),"provider accepts recovered media");
+                if(provider&&!outputPaused)check(provider->Enqueue(productKey,f),"provider accepts recovered media");
                 frames.push_back(std::move(f));if(frames.size()>128)frames.erase(frames.begin());break;}
             case RtcEventKind::Fault:throw std::runtime_error("native receiver fault: "+event.type);
             default:break;
@@ -117,7 +117,10 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     wait([&]{return sender.Open()&&host.WaitingForSharePeers().size()==1;},"actual serial owner completes data-first peer and projects waiting UI");
     const auto waitingPeer=host.WaitingForSharePeers().front();
     check(waitingPeer.id=="s"&&waitingPeer.generation>0&&runtime->Snapshot().sessionCount==0,"waiting guide keeps exact peer generation without fake media admission");
+    auto share=[&](const char* revision,bool active){sender.Send({{"action","nearcast-share-state"},{"data",{{"version",1},{"roomId","r"},{"senderUserId","s"},{"receiverUserId","h"},{"revision",revision},{"sharing",active}}}});};
+    share("0",false);
     sender.AddMedia();if(hardware)sender.SetVideoSize(videoWidth,videoHeight);sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
+    share("1",true);
     wait([&]{return !runtime->Snapshot().presentedSessions.empty()&&host.Snapshot().audioBuffers>10;},"actual cloud owner routes DC renegotiation into shared media");
     check(host.WaitingForSharePeers().empty(),"first actual video removes pre-share guidance");
     wait([&]{return wire->refreshes==1;},"new source reaching actual presentation requests a fresh authoritative code");
@@ -161,6 +164,23 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     check(inputServer.samples[3].sequence==1&&inputServer.samples[4].sequence==2,"new DC starts a new sequence domain");
     check(host.CloseTouchback(target,"after-fault-close"),"replacement native owner closes");
     wait([&]{return host.TouchbackBindingFor(target)->state==TouchbackStreamState::Bound;},"replacement owner release confirmed");
+    const auto originalPresentation=runtime->Snapshot().presentedSessions.front();
+    share("1",true);
+    wait([&]{return host.Snapshot().videoBuffers>codeRefreshVideo+7;},"explicit sharing start keeps legacy active media");
+    auto stopOffer=sender.Offer();auto& stopSdp=stopOffer["sdp"].get_ref<std::string&>();
+    const auto firstMedia=stopSdp.find("m=");check(firstMedia!=std::string::npos,"media offer has m-lines");
+    stopSdp.insert(firstMedia,"a=x-nearcast-share-state:2 0\r\n");incoming("offer",stopOffer);
+    wait([&]{return runtime->Snapshot().sessionCount==0&&host.WaitingForSharePeers().size()==1;},"stop sharing clears visible session and returns to waiting guide");
+    check(host.Snapshot().nativePeers==1&&sender.Open(),"stop sharing retains paired WebRTC/DataChannel peer");
+    const auto stoppedFrames=host.Snapshot().videoBuffers;
+    for(int i=0;i<40;++i){pump();std::this_thread::sleep_for(5ms);}
+    check(runtime->Snapshot().sessionCount==0&&host.Snapshot().videoBuffers==stoppedFrames,"late RTP cannot revive stopped presentation");
+    share("1",true);
+    for(int i=0;i<10;++i){pump();std::this_thread::sleep_for(5ms);}
+    check(runtime->Snapshot().sessionCount==0,"stale start cannot restore last frame");
+    share("3",true);
+    wait([&]{return !runtime->Snapshot().presentedSessions.empty()&&host.WaitingForSharePeers().empty();},"same peer resumes with fresh presentation after reselecting share");
+    check(!(runtime->Snapshot().presentedSessions.front()==originalPresentation),"resumed share owns a new presentation identity");
     auto late=wire->message;wire->closed(123);host.Poll();const auto before=host.Snapshot().videoBuffers;
     wait([&]{return wire->starts==2&&host.Snapshot().videoBuffers>before+5;},"P2P survives WSS loss while owner reconnects with token");
     check(wire->token=="private-fixture-token","reconnection token is reused privately");
@@ -225,6 +245,10 @@ int main(int argc,char** argv){try{
     const auto readyPeers=provider.PresentedPeers();
     check(readyPeers.size()==2&&std::find(readyPeers.begin(),readyPeers.end(),a.productKey)!=readyPeers.end()&&std::find(readyPeers.begin(),readyPeers.end(),b.productKey)!=readyPeers.end(),"readiness projection retains both exact peer generations");
     const auto epoch=runtime->Snapshot().videoPipeline.pipelineEpoch;
+    a.outputPaused=true;provider.SetSharing(a.productKey,false);check(provider.WaitForIdle(),"paused peer session cleanup drains");
+    check(!provider.Enqueue(a.productKey,a.frames.back()),"paused provider rejects queued or late media");
+    wait([&]{return runtime->Snapshot().sessionCount==1&&!provider.PresentedPeers().empty();},"pausing one share preserves the other sender");
+    check(provider.PresentedPeers()==std::vector<PeerKey>{b.productKey},"paused peer cannot remain visible beside survivor");
     provider.Close(a.productKey);a.receiver.Stop();check(provider.WaitForIdle(),"retirement cleanup drains");
     check(provider.PresentedPeers()==std::vector<PeerKey>{b.productKey},"retired peer cannot remain in code-refresh readiness projection");
     check(!provider.Enqueue(a.productKey,a.frames.back()),"late retired media cannot recreate source");

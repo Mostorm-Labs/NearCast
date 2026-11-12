@@ -16,9 +16,10 @@ std::uint64_t nowNs(){return static_cast<std::uint64_t>(std::chrono::duration_ca
 bool sameFormat(const EncodedMediaDescriptor& a,const EncodedMediaDescriptor& b){return a.key.generation==b.key.generation&&a.width==b.width&&a.height==b.height&&a.codec==b.codec&&a.sampleRate==b.sampleRate&&a.channels==b.channels;}
 }
 struct WebCastReceiverProvider::Impl {
-    struct Item {WebCastMediaFrame frame;bool end=false;};
+    struct Item {WebCastMediaFrame frame;bool end=false,reset=false;};
     struct Record {
-        PeerKey peer;bool closed=false,videoGap=false,audioGap=false;
+        PeerKey peer;bool closed=false,videoGap=false,audioGap=false,sharing=true;
+        std::uint64_t presentationGeneration=1;
         std::optional<nearcast::presentation::SessionKey> session;
         nearcast::presentation::ReceiverFence fence;
         std::optional<EncodedMediaDescriptor> video,audio;
@@ -40,6 +41,14 @@ struct WebCastReceiverProvider::Impl {
     void close(Record& r){r.closed=true;for(const auto& item:r.items)bytes-=item.frame.chunk.data.size();r.items.clear();wake.notify_one();}
     void process(Record& r,Item& item){
         {std::lock_guard<std::mutex> lock(mutex);if(r.closed)return;}
+        if(item.reset){
+            std::optional<nearcast::presentation::SessionKey> session;
+            {std::lock_guard<std::mutex> lock(mutex);session=r.session;r.session.reset();}
+            if(session)runtime->CloseReceiverSession(*session,r.fence);
+            r.video.reset();r.audio.reset();r.inputVideo={};r.inputAudio={};
+            r.endedVideo=r.endedAudio=0;++r.presentationGeneration;
+            return;
+        }
         auto& f=item.frame;const bool videoKind=f.descriptor.kind==EncodedMediaKind::Video;
         auto& opened=videoKind?r.video:r.audio;
         auto& input=videoKind?r.inputVideo:r.inputAudio;
@@ -52,7 +61,7 @@ struct WebCastReceiverProvider::Impl {
         }
         if(f.descriptor.key.generation<=ended)return;
         if(!r.session){
-            r.fence={r.peer.generation,1,1};auto session=runtime->OpenReceiverSession({"webcast",sourceEndpoint,r.peer.id,r.peer.generation,""},r.fence);
+            r.fence={r.peer.generation,r.presentationGeneration,1};auto session=runtime->OpenReceiverSession({"webcast",sourceEndpoint,r.peer.id,r.peer.generation,""},r.fence);
             bool closed;{std::lock_guard<std::mutex> lock(mutex);closed=r.closed;if(!closed)r.session=session;}
             if(closed){if(session)runtime->CloseReceiverSession(*session,r.fence);return;}
             if(!session){std::lock_guard<std::mutex> lock(mutex);++rejected;return;}
@@ -95,11 +104,18 @@ bool WebCastReceiverProvider::Enqueue(const PeerKey& peer,WebCastMediaFrame fram
     const bool video=d.kind==EncodedMediaKind::Video;
     const bool contract=d.timingBasis==MediaTimingBasis::RecoveredSessionTime&&c.recoveredTimestampValid&&c.recoveredPlayoutAgeValid&&frame.copiedHostNs&&d.key.generation&&
         (video?(d.codec=="h264"&&d.transportFormat=="annexb"&&d.width&&d.height):(d.codec=="pcm"&&d.transportFormat=="s16le"&&d.sampleRate==48000&&d.channels==2));
-    if(s.stopped||i==s.records.end()||i->second->closed||!contract||c.data.empty()){++s.rejected;return false;}
+    if(s.stopped||i==s.records.end()||i->second->closed||!i->second->sharing||!contract||c.data.empty()){++s.rejected;return false;}
     auto& record=*i->second;auto& gap=video?record.videoGap:record.audioGap;
     if(record.items.size()>=32||c.data.size()>16U*1024U*1024U-s.bytes){++s.dropped;gap=true;return false;}
     if(gap){frame.chunk.flags|=EncodedMediaChunkFlag::Discontinuity;gap=false;}
     s.bytes+=c.data.size();record.items.push_back({std::move(frame),false});s.wake.notify_one();return true;
+}
+void WebCastReceiverProvider::SetSharing(const PeerKey& peer,bool sharing){
+    auto& s=*impl_;std::lock_guard<std::mutex> lock(s.mutex);auto i=s.records.find({peer.id,peer.generation});
+    if(i==s.records.end()||i->second->closed||i->second->sharing==sharing)return;
+    auto& r=*i->second;r.sharing=sharing;
+    if(!sharing){for(const auto& item:r.items)s.bytes-=item.frame.chunk.data.size();r.items.clear();
+        Impl::Item item;item.reset=true;r.items.push_back(std::move(item));r.videoGap=r.audioGap=true;s.wake.notify_one();}
 }
 void WebCastReceiverProvider::CloseTrack(const PeerKey& peer,EncodedMediaKind kind,std::uint64_t generation){
     auto& s=*impl_;std::lock_guard<std::mutex> lock(s.mutex);auto i=s.records.find({peer.id,peer.generation});if(i==s.records.end()||i->second->closed)return;

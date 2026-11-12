@@ -159,13 +159,41 @@ Effects WebCastSignaling::Receive(std::uint64_t epoch,const std::string& text) {
         auto it=peers_.find(str(j,"userId")); if(it==peers_.end()) return {};
         const auto field=type=="ice-candidate" ? "candidate" : type=="ice-restart" ? "offer" : type;
         auto payload=j.find(field);
-        if(payload!=j.end()&&validSignal(type,*payload)) return {{EffectKind::RemoteSignal,it->second.key,{{"type",type},{"payload",*payload}}}};
+        if(payload!=j.end()&&validSignal(type,*payload)){auto out=SignalShareState(it->second,type,*payload);out.push_back({EffectKind::RemoteSignal,it->second.key,{{"type",type},{"payload",*payload}}});return out;}
     }
     return {};
+}
+Effects WebCastSignaling::ApplyShareState(Peer& peer,const Json& d){
+    if(!d.is_object()||d.size()!=6||!d.contains("version")||!d["version"].is_number_integer()||d["version"]!=1||
+       str(d,"roomId")!=roomId_||str(d,"senderUserId")!=peer.key.id||str(d,"receiverUserId")!=receiverId_||
+       !d.contains("sharing")||!d["sharing"].is_boolean())return {};
+    const auto revision=str(d,"revision",20);
+    if(revision.empty()||(revision.size()>1&&revision[0]=='0'))return {};
+    std::uint64_t number=0;
+    for(const char c:revision){if(c<'0'||c>'9'||number>(std::numeric_limits<std::uint64_t>::max()-(c-'0'))/10)return {};number=number*10+(c-'0');}
+    if(peer.shareKnown&&number<=peer.shareRevision)return {};
+    peer.shareKnown=true;peer.shareRevision=number;peer.sharing=d["sharing"].get<bool>();
+    return {{EffectKind::ShareState,peer.key,d}};
+}
+Effects WebCastSignaling::SignalShareState(Peer& peer,const std::string& type,const Json& payload){
+    if(type!="offer"&&type!="ice-restart")return {};
+    const auto sdp=str(payload,"sdp",512*1024),prefix=std::string("a=x-nearcast-share-state:");
+    auto start=sdp.find(prefix);if(start==std::string::npos||(start&&sdp[start-1]!='\n'))return {};
+    if(sdp.find(prefix,start+prefix.size())!=std::string::npos)return {};
+    const auto media=sdp.find("\nm=");if(media!=std::string::npos&&start>media)return {};
+    start+=prefix.size();auto end=sdp.find_first_of("\r\n",start);const auto line=sdp.substr(start,end-start);const auto space=line.find(' ');
+    if(space==std::string::npos||(line.substr(space+1)!="0"&&line.substr(space+1)!="1"))return {};
+    return ApplyShareState(peer,{{"version",1},{"roomId",roomId_},{"senderUserId",peer.key.id},{"receiverUserId",receiverId_},
+        {"revision",line.substr(0,space)},{"sharing",line.substr(space+1)=="1"}});
 }
 Effects WebCastSignaling::ReceiveData(const PeerKey& key,const std::string& text) {
     auto peer=Find(key); if(!peer||!peer->channelOpen) return {};
     auto j=parse(text); if(!j.is_object()) return {};
+    if(str(j,"action")=="nearcast-share-state") {
+        const auto data=j.find("data");
+        if(text.size()>2048||data==j.end()||!data->is_object())return {};
+        return ApplyShareState(*peer,*data);
+    }
     if(str(j,"action")=="leave") {
         Effects out;
         if(socketOpen_&&state_==SignalingState::Ready) out.push_back(socket(WithContext({{"type","kick_member"},{"targetId",key.id}})));
@@ -191,7 +219,7 @@ Effects WebCastSignaling::ReceiveData(const PeerKey& key,const std::string& text
     auto data=j.find("data");
     if(str(j,"action")!="webrtc-signal"||data==j.end()||!data->is_object()) return {};
     const auto type=str(*data,"type"); auto payload=data->find("payload");
-    if(payload!=data->end()&&validSignal(type,*payload)) return {{EffectKind::RemoteSignal,key,{{"type",type},{"payload",*payload}}}};
+    if(payload!=data->end()&&validSignal(type,*payload)){auto out=SignalShareState(*peer,type,*payload);out.push_back({EffectKind::RemoteSignal,key,{{"type",type},{"payload",*payload}}});return out;}
     return {};
 }
 Effects WebCastSignaling::SendProductMessage(const PeerKey& key,const std::string& action,const Json& data) {

@@ -9,6 +9,7 @@ struct WebCastMediaFrame {
     nearcast::media::EncodedMediaDescriptor descriptor;
     nearcast::media::EncodedMediaChunk chunk;
     std::uint64_t copiedHostNs = 0;
+    std::uint64_t shareGeneration = 0;
 };
 enum class RtcEventKind { Signal, ChannelOpened, ChannelClosed, Data, BinaryData, Media, TrackClosed, Fault };
 struct RtcEvent {
@@ -39,6 +40,8 @@ public:
     bool SendData(const std::vector<std::uint8_t>&);
     void CloseControlChannel();
     bool RequestControlChannel();
+    void SetSharing(bool);
+    bool AcceptsMedia(const WebCastMediaFrame&)const;
     std::vector<RtcEvent> Poll();
     void Seal();
     void Stop();

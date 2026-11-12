@@ -61,6 +61,27 @@ int main() { try {
     check(s.ReceiveData(a,foreignSource.dump()).empty(),"source from foreign room rejected");
     foreignSource=source;foreignSource["data"]["contractFingerprint"]="old";
     check(s.ReceiveData(a,foreignSource.dump()).empty(),"mismatched contract source rejected");
+    Json share={{"action","nearcast-share-state"},{"data",{{"version",1},{"roomId","room"},{"senderUserId","a"},{"receiverUserId","host"},{"revision","0"},{"sharing",false}}}};
+    check(one(s.ReceiveData(a,share.dump()),EffectKind::ShareState).payload["sharing"]==false,"initial idle share state belongs to exact admitted peer");
+    check(s.ReceiveData(a,share.dump()).empty(),"duplicate share revision is idempotent");
+    auto badShare=share;badShare["data"]["senderUserId"]="b";badShare["data"]["revision"]="1";
+    check(s.ReceiveData(a,badShare.dump()).empty(),"share identity cannot claim another peer");
+    for(const auto revision:{"01","-1","18446744073709551616","garbage"}){badShare=share;badShare["data"]["revision"]=revision;check(s.ReceiveData(a,badShare.dump()).empty(),"invalid decimal share revision rejected");}
+    share["data"]["revision"]="1";share["data"]["sharing"]=true;
+    check(one(s.ReceiveData(a,share.dump()),EffectKind::ShareState).payload["sharing"]==true,"new revision begins media without reopening peer");
+    s.ChannelState(a,false);s.ChannelState(a,true);
+    check(s.ReceiveData(a,share.dump()).empty(),"channel replacement does not reset share revision");
+    share["data"]["revision"]="2";share["data"]["sharing"]=false;
+    check(one(s.ReceiveData(a,share.dump()),EffectKind::ShareState).peer==a,"stop preserves exact peer identity");
+    share["data"]["revision"]="1";share["data"]["sharing"]=true;
+    check(s.ReceiveData(a,share.dump()).empty()&&s.Snapshot().peers==2,"stale start cannot resurrect stopped share or evict another peer");
+    s.ChannelState(a,false);
+    auto stoppedOffer=offer;stoppedOffer["roomId"]="room";
+    stoppedOffer["offer"]={{"type","offer"},{"sdp","v=0\r\na=x-nearcast-share-state:3 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"}};
+    auto stopEffects=s.Receive(epoch,stoppedOffer.dump());
+    check(one(stopEffects,EffectKind::ShareState).payload["sharing"]==false&&one(stopEffects,EffectKind::RemoteSignal).peer==a,"WSS SDP transaction carries stop even while input channel is closed");
+    check(s.Receive(epoch,stoppedOffer.dump()).size()==1,"duplicate SDP revision does not repeat presentation cleanup");
+    s.ChannelState(a,true);
     Json dc={{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",description("offer")}}}};
     check(one(s.ReceiveData(a,dc.dump()),EffectKind::RemoteSignal).payload["type"]=="offer", "media renegotiation over DataChannel is retained");
     check(s.ReceiveData(a,R"({"action":"axtp-control","id":"open-1","method":"input.openStream","params":{"streamKind":"touchback"}})").empty(),"retired private AXTP text envelope cannot reach the input owner");

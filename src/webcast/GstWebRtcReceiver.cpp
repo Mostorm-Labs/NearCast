@@ -56,6 +56,8 @@ struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
     std::uint64_t nextPromise=0,negotiation=0;
     bool started=false,remoteReady=false,faulted=false;
     bool videoGap=false,audioGap=false;
+    bool sharing=true;
+    std::uint64_t shareGeneration=0;
     void push(Pending pending){
         if(stopping)return;pending.bytes=pending.sdp.size()+pending.event.type.size()+pending.event.payload.dump().size()+pending.event.binary.size();
         std::lock_guard<std::mutex> lock(queueMutex);if(stopping)return;
@@ -170,7 +172,9 @@ struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
         auto timestamp=gst_segment_to_running_time(segment,GST_FORMAT_TIME,GST_BUFFER_PTS(buffer));if(!GST_CLOCK_TIME_IS_VALID(timestamp)){++rejected;return;}
         auto* clock=gst_element_get_clock(pipeline);if(!clock){++rejected;return;}auto now=gst_clock_get_time(clock),base=gst_element_get_base_time(pipeline);gst_object_unref(clock);
         if(!GST_CLOCK_TIME_IS_VALID(base)||now<base){++rejected;return;}
-        WebCastMediaFrame frame;frame.copiedHostNs=hostNow();auto& d=frame.descriptor;auto& c=frame.chunk;
+        WebCastMediaFrame frame;
+        {std::lock_guard<std::mutex> lock(queueMutex);if(!sharing||stopping)return;frame.shareGeneration=shareGeneration;}
+        frame.copiedHostNs=hostNow();auto& d=frame.descriptor;auto& c=frame.chunk;
         d.kind=context.kind;d.source="webcast";d.timingBasis=MediaTimingBasis::RecoveredSessionTime;d.key.streamId=context.kind==EncodedMediaKind::Video?1U:2U;d.key.generation=context.generation;
         c.recoveredTimestampNs=timestamp;c.recoveredTimestampValid=true;c.recoveredPlayoutAgeNs=now-base>timestamp?now-base-timestamp:0;c.recoveredPlayoutAgeValid=true;
         const auto* spec=gst_caps_get_structure(caps,0);int width=0,height=0,num=0,den=1;
@@ -182,7 +186,7 @@ struct GstWebRtcReceiver::State : std::enable_shared_from_this<State> {
         GstMapInfo map{};if(!gst_buffer_map(buffer,&map,GST_MAP_READ)){++rejected;return;}c.data.assign(map.data,map.data+map.size);gst_buffer_unmap(buffer,&map);
         if(context.kind==EncodedMediaKind::Video)c.flags=h264Flags(c.data);
         if(GST_BUFFER_FLAG_IS_SET(buffer,GST_BUFFER_FLAG_DISCONT))c.flags|=EncodedMediaChunkFlag::Discontinuity;
-        std::lock_guard<std::mutex> lock(queueMutex);if(stopping)return;
+        std::lock_guard<std::mutex> lock(queueMutex);if(stopping||!sharing||frame.shareGeneration!=shareGeneration)return;
         auto& gap=context.kind==EncodedMediaKind::Video?videoGap:audioGap;
         if(media.size()>=32||size>8*1024*1024-mediaBytes){++dropped;gap=true;return;}
         if(gap){c.flags|=EncodedMediaChunkFlag::Discontinuity;gap=false;}
@@ -315,6 +319,15 @@ bool GstWebRtcReceiver::SendData(const std::vector<std::uint8_t>& data){
     auto* bytes=g_bytes_new(data.data(),data.size());if(!bytes){g_object_unref(channel);return false;}
     GError* error=nullptr;const auto sent=gst_webrtc_data_channel_send_data_full(channel,bytes,&error);if(error)g_error_free(error);
     g_bytes_unref(bytes);g_object_unref(channel);return sent;
+}
+void GstWebRtcReceiver::SetSharing(bool sharing){
+    auto& s=*state_;std::lock_guard<std::mutex> lock(s.queueMutex);
+    if(s.sharing==sharing)return;
+    s.sharing=sharing;++s.shareGeneration;s.media.clear();s.mediaBytes=0;s.videoGap=s.audioGap=true;
+}
+bool GstWebRtcReceiver::AcceptsMedia(const WebCastMediaFrame& frame)const{
+    auto& s=*state_;std::lock_guard<std::mutex> lock(s.queueMutex);
+    return !s.stopping&&s.sharing&&frame.shareGeneration==s.shareGeneration;
 }
 std::vector<RtcEvent> GstWebRtcReceiver::Poll(){
     auto& s=*state_;if(s.stopping||!s.started)return {};std::vector<RtcEvent> out;

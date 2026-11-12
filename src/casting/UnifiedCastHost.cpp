@@ -1,4 +1,5 @@
 #include "casting/UnifiedCastHost.h"
+#include "Log.h"
 #include "control/WebCastBackendState.h"
 #include "control/TouchbackControl.h"
 #include "control/LegacyUnifiedProjection.h"
@@ -895,6 +896,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
                 });return result.status.ok();
             };
             s.options.webcast.controlMessage=[&s](const webcast::PeerKey& peer,const webcast::Json& message){s.HandleWebCastControl(peer,message);};
+            s.options.webcast.diagnostic=[](const std::string& reason){Log::Write(Log::LogLevel::Info,Log::LogCategory::Network,L"WebCast lifecycle: %hs",reason.c_str());};
             if(!s.web->Start(s.options.webcast)){s.failedProviders.insert("webcast");s.web->Stop();s.web.reset();}
         }
         s.adapter=std::make_unique<control::UnifiedRuntimeControl>(s.runtime);

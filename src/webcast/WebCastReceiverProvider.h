@@ -14,6 +14,7 @@ public:
     ~WebCastReceiverProvider();
     bool Open(const PeerKey&);
     bool Enqueue(const PeerKey&,WebCastMediaFrame);
+    void SetSharing(const PeerKey&,bool);
     void CloseTrack(const PeerKey&,nearcast::media::EncodedMediaKind,std::uint64_t);
     void Close(const PeerKey&);
     std::optional<PeerKey> RetirePresentation(const nearcast::presentation::SessionKey&);

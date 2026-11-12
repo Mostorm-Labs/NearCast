@@ -741,6 +741,14 @@ void backgroundHost(){
     frame.incomingRequests.clear();frame.regions={{a,{0,0,0,1280,720},false,false}};host.Update(frame);
     wait([&]{return host.WindowState().visible;},"first media admission has been processed");
     waitForAdmissionCompletion(parent);
+    frame.regions.clear();frame.waitingShares={"stopped-share-fixture"};host.Update(frame);
+    wait([&]{return host.WindowState().visible;},"stop share keeps waiting presentation visible");
+    const auto waitingVideo=reinterpret_cast<HWND>(host.VideoWindowHandle());
+    check(waitingVideo!=nullptr,"waiting transition retains video host");
+    // The next frame is a media resume on the same connection, then UI tests
+    // below continue through focus, hide and minimize admission boundaries.
+    frame.waitingShares.clear();frame.regions={{a,{0,0,0,1280,720},false,false}};host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    waitForAdmissionCompletion(parent);
     HWND other=CreateWindowExW(0,L"STATIC",L"NearCast admission z-order fixture",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
         0,0,200,120,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     check(other!=nullptr,"create independent z-order fixture");

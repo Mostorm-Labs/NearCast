@@ -41,7 +41,7 @@ struct WebCastUnifiedHost::Impl {
     std::map<Key,std::unique_ptr<WebCastInputPeer>> inputPeers;
     std::unique_ptr<WebCastTransport> transport;
     std::map<Key,std::unique_ptr<GstWebRtcReceiver>> peers;
-    std::set<Key> presented,pendingCodeRefresh;
+    std::set<Key> presented,pendingCodeRefresh,waitingForShare;
     std::mutex reapMutex;std::condition_variable reapWake;std::deque<std::unique_ptr<GstWebRtcReceiver>> retired;
     std::thread reaper;std::atomic<std::size_t> reaping{0};bool reapStop=false;
     bool started=false,stopped=false,socketOpen=false;
@@ -62,6 +62,7 @@ struct WebCastUnifiedHost::Impl {
         }
         counters.localError=0;localBackend=std::move(backend);return true;
     }
+    void diagnostic(const std::string& reason){if(options.diagnostic)try{options.diagnostic(reason);}catch(...){}}
     Impl(std::shared_ptr<WebCastReceiverProvider::Runtime> r,TransportFactory f,std::string endpoint):runtime(r),provider(std::move(r),std::move(endpoint)),factory(std::move(f)){
         if(!factory)factory=[] {return std::make_unique<HttpTransport>();};
         reaper=std::thread([this]{for(;;){std::unique_ptr<GstWebRtcReceiver> peer;
@@ -72,7 +73,7 @@ struct WebCastUnifiedHost::Impl {
     void reap(std::unique_ptr<GstWebRtcReceiver> peer){
         peer->Seal();++reaping;{std::lock_guard<std::mutex> lock(reapMutex);retired.push_back(std::move(peer));}reapWake.notify_one();
     }
-    void close(const PeerKey& key){provider.Close(key);presented.erase(mapKey(key));pendingCodeRefresh.erase(mapKey(key));auto i=peers.find(mapKey(key));if(i==peers.end())return;
+    void close(const PeerKey& key){provider.Close(key);presented.erase(mapKey(key));pendingCodeRefresh.erase(mapKey(key));waitingForShare.erase(mapKey(key));auto i=peers.find(mapKey(key));if(i==peers.end())return;
         i->second->CloseControlChannel();inputPeers.erase(mapKey(key));const auto s=i->second->Snapshot();counters.nativeDropped+=s.dropped;counters.nativeRejected+=s.rejected;
         auto peer=std::move(i->second);peers.erase(i);reap(std::move(peer));
     }
@@ -118,6 +119,13 @@ struct WebCastUnifiedHost::Impl {
             case EffectKind::BinaryDataSend:
                 if(i==peers.end()||!i->second->SendData(effect.binary))++counters.faults;
                 break;
+            case EffectKind::ShareState:
+                if(i!=peers.end()){
+                    const bool sharing=effect.payload.at("sharing").get<bool>();
+                    diagnostic(sharing?"share_started":"share_stopped");
+                    i->second->SetSharing(sharing);provider.SetSharing(effect.peer,sharing);
+                    if(!sharing){waitingForShare.insert(mapKey(effect.peer));presented.erase(mapKey(effect.peer));pendingCodeRefresh.erase(mapKey(effect.peer));}
+                }break;
             case EffectKind::PeerOpened:{
                 if(peers.size()>=maxPeers||reaping>=17||!provider.Open(effect.peer)){fault("peer_admission_limit");append(signaling.Retire(effect.peer));break;}
                 auto peer=std::make_unique<GstWebRtcReceiver>();
@@ -165,8 +173,8 @@ void WebCastUnifiedHost::Poll(){
         auto events=i->second->Poll();for(auto& e:events){if(!s.peers.count(mapKey(key)))break;
             switch(e.kind){
             case RtcEventKind::Signal:s.apply(s.signaling.SendSignal(key,e.type,e.payload));break;
-            case RtcEventKind::ChannelOpened:s.signaling.ChannelState(key,true);s.openInput(key);break;
-            case RtcEventKind::ChannelClosed:s.signaling.ChannelState(key,false);s.inputPeers.erase(mapKey(key));break;
+            case RtcEventKind::ChannelOpened:s.diagnostic("control_opened");s.signaling.ChannelState(key,true);s.openInput(key);break;
+            case RtcEventKind::ChannelClosed:s.diagnostic("control_closed");s.signaling.ChannelState(key,false);s.inputPeers.erase(mapKey(key));break;
             case RtcEventKind::Data:s.apply(s.signaling.ReceiveData(key,e.type));break;
             case RtcEventKind::BinaryData:{
                 const auto input=s.inputPeers.find(mapKey(key));
@@ -174,6 +182,8 @@ void WebCastUnifiedHost::Poll(){
                 else i->second->CloseControlChannel();
                 break;}
             case RtcEventKind::Media:
+                if(!i->second->AcceptsMedia(e.frame))break;
+                if(e.frame.descriptor.kind==nearcast::media::EncodedMediaKind::Video)s.waitingForShare.erase(mapKey(key));
                 if(e.frame.descriptor.kind==nearcast::media::EncodedMediaKind::Video)++s.counters.videoBuffers;else ++s.counters.audioBuffers;
                 s.provider.Enqueue(key,std::move(e.frame));break;
             case RtcEventKind::TrackClosed:s.provider.CloseTrack(key,e.frame.descriptor.kind,e.frame.descriptor.key.generation);break;
@@ -323,7 +333,7 @@ std::vector<PeerKey> WebCastUnifiedHost::WaitingForSharePeers()const {
     std::vector<PeerKey> waiting;
     for(const auto& peer:impl_->peers){
         const auto state=peer.second->Snapshot();
-        if(state.channelOpen && !state.videoBuffers)waiting.push_back({peer.first.first,peer.first.second});
+        if(impl_->waitingForShare.count(peer.first)||(state.channelOpen&&!state.videoBuffers))waiting.push_back({peer.first.first,peer.first.second});
     }
     if(impl_->localReceiver)for(auto peer:impl_->localReceiver->WaitingForSharePeers()){peer.id="local:"+peer.id;waiting.push_back(std::move(peer));}
     return waiting;

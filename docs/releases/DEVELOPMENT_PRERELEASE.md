@@ -1,0 +1,29 @@
+# Windows development prereleases
+
+`Windows Release` can explicitly publish a side-branch development prerelease.
+Its default remains a current-main formal release using published protocol inputs.
+
+```powershell
+gh workflow run windows-release.yml --ref codex/development-prerelease `
+  -f version=1.0.12 -f development=true `
+  -f source_branch=codex/touchback-rx-joint-debug `
+  -f source_commit=adea0cfe09ff5a28af7a753e3fa190a02d5d0c8d
+```
+
+The workflow definition/tooling and product source use separate clean checkouts.
+The source must equal the exact remote side-branch tip at dispatch and again before
+tagging. The tag targets that product source, not the tooling commit. Never move
+an existing tag or rerun a build; dispatch a new run for a new build number.
+
+Development mode verifies all local AXTP snapshot files, the snapshot fingerprint,
+the generated manifest identity, generated artifact byte equality and protocol
+metadata. It does not restore or modify released bindings. Existing Windows native,
+ControlPlane, package integration and dependency checks remain mandatory.
+
+The runtime ZIP and MSI contain `build-provenance.json`, including exact source,
+tooling, protocol identity and `development-prerelease` channel. The GitHub Release
+is a prerelease with `make_latest=false`; Mosapi upload is skipped. The version is
+`X.Y.Z.Build`, where Build is the unique existing Windows Release run number.
+
+Use matching development TX/NA20 firmware. These packages do not establish a
+published AXTP version. Read release notes for known issues before testing.

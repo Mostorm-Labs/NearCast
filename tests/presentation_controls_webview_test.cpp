@@ -1187,7 +1187,10 @@ void touchbackModeHost(){
         }
         explicit WarmupCompletion(HWND value):window(value),original(reinterpret_cast<WNDPROC>(GetWindowLongPtrW(value,GWLP_WNDPROC))){SetPropW(window,L"NearCastWarmupCompletion",this);SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(Dispatch));}
         ~WarmupCompletion(){if(IsWindow(window)){SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(original));RemovePropW(window,L"NearCastWarmupCompletion");}}
-    } warmup(source);
+    };
+    HWND warmupOwner=nullptr;POINT warmupPoint{400,300};ClientToScreen(parent,&warmupPoint);warmupOwner=WindowFromPoint(warmupPoint);
+    check(GetAncestor(warmupOwner,GA_ROOT)==parent,"warm-up Touch belongs to an owned surface");
+    WarmupCompletion warmup(warmupOwner);
     inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(20);inject(POINTER_FLAG_UP);
     wait([&]{return warmup.up.load();},"warm-up Touch UP completes before arming input");
     check(host.TakeTouchSamples().empty(),"native touch is not forwarded before opt-in");

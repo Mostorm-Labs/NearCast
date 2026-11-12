@@ -653,8 +653,10 @@ struct PresentationControlsHost::Impl {
         std::lock_guard<std::mutex> lock(mutex);
         touchbackInput.Update(frame,client.right,client.bottom,PairingStripHeightDip*GetDpiForWindow(window)/96.0,GetDpiForWindow(window)/96.0);
         LARGE_INTEGER now{};if(!QueryPerformanceCounter(&now)||now.QuadPart<=0){touchbackInput.SetEnabled(false);return;}
+        const bool trace=GetEnvironmentVariableW(L"NEARCAST_TRACE_NATIVE_INPUT",nullptr,0)>0;
         for(UINT32 row=entries;row-->0;){
             const auto& first=history[std::size_t(row)*pointers].pointerInfo;
+            if(trace)std::fprintf(stderr,"[input-trace] frame=%u id=%u flags=%08lx pointers=%u history=%u foreground=%d clock=%llu now=%llu\n",first.frameId,first.pointerId,first.pointerFlags,pointers,entries,InputWindowActive(),first.PerformanceCount,std::uint64_t(now.QuadPart));
             const auto time=PresentationTouchSampleTimeUs(first.PerformanceCount,now.QuadPart,TouchClockFrequency());
             if(!time){const auto current=std::uint64_t(now.QuadPart);std::fprintf(stderr,"[presentation] touch clock rejected: offset=%s%llu ticks frequency=%llu\n",first.PerformanceCount>=current?"+":"-",first.PerformanceCount>=current?first.PerformanceCount-current:current-first.PerformanceCount,TouchClockFrequency());touchbackInput.SetEnabled(false);return;}
             std::vector<PresentationTouchPoint> points;points.reserve(pointers);
@@ -665,6 +667,7 @@ struct PresentationControlsHost::Impl {
                 const auto phase=(info.pointerFlags&POINTER_FLAG_CANCELED)?PresentationTouchPhase::Cancel:
                     (info.pointerFlags&POINTER_FLAG_DOWN)?PresentationTouchPhase::Down:
                     (info.pointerFlags&POINTER_FLAG_UP)?PresentationTouchPhase::Up:PresentationTouchPhase::Move;
+                if(trace)std::fprintf(stderr,"[input-trace] point=%u flags=%08lx phase=%d x=%ld y=%ld\n",info.pointerId,info.pointerFlags,int(phase),point.x,point.y);
                 points.push_back({info.pointerId,phase,double(point.x),double(point.y)});
             }
             touchbackInput.Sample(first.frameId,*time,points);
@@ -1064,7 +1067,9 @@ std::vector<PresentationControlCommand> PresentationControlsHost::TakeCommands()
     std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationControlCommand> result(impl_->commands.begin(),impl_->commands.end());impl_->commands.clear();return result;
 }
 std::vector<PresentationTouchSample> PresentationControlsHost::TakeTouchSamples(){
-    std::lock_guard<std::mutex> lock(impl_->mutex);impl_->touchbackInput.Advance(TouchClockNowUs());return impl_->touchbackInput.TakeSamples();
+    std::lock_guard<std::mutex> lock(impl_->mutex);impl_->touchbackInput.Advance(TouchClockNowUs());auto samples=impl_->touchbackInput.TakeSamples();
+    if(!samples.empty()&&GetEnvironmentVariableW(L"NEARCAST_TRACE_NATIVE_INPUT",nullptr,0))for(const auto& sample:samples){std::fprintf(stderr,"[input-trace] output type=%d contacts=%zu\n",int(sample.inputType),sample.contacts.size());for(const auto& c:sample.contacts)std::fprintf(stderr,"[input-trace] output contact=%u phase=%d\n",c.contactId,int(c.phase));}
+    return samples;
 }
 std::vector<PresentationTouchbackRequest> PresentationControlsHost::TakeTouchbackRequests(){
     std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationTouchbackRequest> result;result.swap(impl_->touchbackRequests);return result;

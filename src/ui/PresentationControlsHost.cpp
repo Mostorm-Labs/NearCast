@@ -596,6 +596,7 @@ struct PresentationControlsHost::Impl {
         const auto fence=resumed&&resumed<UINT64_MAX-margin?resumed+margin:0;
         const bool wasActive=touchbackInput.Enabled();
         touchbackInput.SetInputActive(InputWindowActive()&&fence,fence);
+        if(wasActive!=touchbackInput.Enabled()&&GetEnvironmentVariableW(L"NEARCAST_TRACE_NATIVE_INPUT",nullptr,0))std::fprintf(stderr,"[input-trace] availability before=%d after=%d resumed=%llu now=%llu foreground=%p owner=%p\n",wasActive,touchbackInput.Enabled(),inputResumedAt,now,GetForegroundWindow(),window.load());
         if(!wasActive&&touchbackInput.Enabled())touchbackInput.ArmMouse(MouseButtons());
     }
     void UpdateGestureHalo(){
@@ -732,6 +733,7 @@ struct PresentationControlsHost::Impl {
             }
         }
         const bool main=hwnd==self->window.load();
+        if(main&&(m==WM_ACTIVATE||m==WM_CANCELMODE||m==WM_SHOWWINDOW||m==WM_SIZE)&&GetEnvironmentVariableW(L"NEARCAST_TRACE_NATIVE_INPUT",nullptr,0))std::fprintf(stderr,"[input-trace] window message=%u w=%llu now=%llu foreground=%p owner=%p\n",m,std::uint64_t(w),TouchClockNowUs(),GetForegroundWindow(),hwnd);
         if(m==raiseMessage){self->Raise();return !self->interactionClosed;}
         if(m==showWebCastCodeMessage){
             if(self->interactionClosed||!self->show)return FALSE;

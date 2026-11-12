@@ -19,6 +19,9 @@ foreach ($name in @('GITHUB_RUN_ATTEMPT','GITHUB_RUN_NUMBER','GITHUB_WORKFLOW','
     $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 $previousLocation = Get-Location
+$workflow = Get-Content (Join-Path (Split-Path $scripts -Parent) '.github/workflows/windows-release.yml') -Raw
+Assert ($workflow.Contains('nearcast-airplay-payload-v2-')) 'Dependency cache namespace must exclude legacy whole-root payloads'
+Assert (!$workflow.Contains('path: third_party/prebuilt/airplay')) 'Dependency cache must not overwrite tracked root documentation'
 function FixtureGit {
     $result = & git.exe @args
     if ($LASTEXITCODE -ne 0) { throw "Fixture git failed: $($args -join ' ')" }

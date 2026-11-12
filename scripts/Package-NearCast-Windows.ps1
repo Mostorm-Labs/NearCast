@@ -880,7 +880,11 @@ if ($requireGStreamerRuntime) {
 $sourceCommit = (& git -C $repoRoot rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Cannot identify package source' }
 $sourceDirty = @(& git -C $repoRoot status --porcelain --untracked-files=no).Count -ne 0
-if ($env:GITHUB_ACTIONS -eq 'true' -and $sourceDirty) { throw 'CI release/build packaging refuses modified source' }
+if ($env:GITHUB_ACTIONS -eq 'true' -and $sourceDirty) {
+    & git -C $repoRoot status --short --untracked-files=no
+    & git -C $repoRoot diff --stat
+    throw 'CI release/build packaging refuses modified source'
+}
 $protocolManifest = Get-Content (Join-Path $repoRoot 'third_party/axent/third_party/axtp-cpp-runtime/generated/axtp_generated_manifest.json') -Raw | ConvertFrom-Json
 if ($DevelopmentSnapshot) {
     if (!$env:NEARCAST_DEVELOPMENT_SOURCE_COMMIT -or $sourceCommit -ne $env:NEARCAST_DEVELOPMENT_SOURCE_COMMIT -or $sourceDirty) { throw 'Development package requires exact clean validated source' }

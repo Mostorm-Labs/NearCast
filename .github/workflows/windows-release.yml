@@ -321,8 +321,19 @@ jobs:
       - name: Cache AirPlay dependencies
         uses: actions/cache@v4
         with:
-          path: third_party/prebuilt/airplay
-          key: nearcast-airplay-${{ runner.os }}-${{ hashFiles('resources/dependencies/windows-unified.lock.json') }}
+          # Cache dependency payload only. The root also contains tracked
+          # documentation which differs across product branches.
+          path: |
+            third_party/prebuilt/airplay/gstreamer
+            third_party/prebuilt/airplay/vcpkg
+            third_party/prebuilt/airplay/vcpkg-root
+            third_party/prebuilt/airplay/dnssd
+            third_party/prebuilt/airplay/bonjour/Bonjour.msi
+            third_party/prebuilt/airplay/bonjour/Bonjour64.msi
+            third_party/prebuilt/airplay/webview2
+            third_party/prebuilt/airplay/sources
+            third_party/prebuilt/airplay/manifest.json
+          key: nearcast-airplay-payload-v2-${{ runner.os }}-${{ hashFiles('resources/dependencies/windows-unified.lock.json') }}
 
       - name: Restore AirPlay dependencies
         run: |

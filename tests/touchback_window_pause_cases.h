@@ -55,13 +55,18 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
         Microsoft::WRL::ComPtr<IUIAutomationElementArray> elements;if(FAILED(root->FindAll(TreeScope_Descendants,condition.Get(),&elements)))return false;
         int count=0;elements->get_Length(&count);
         for(int i=0;i<count;++i){Microsoft::WRL::ComPtr<IUIAutomationElement> element;elements->GetElement(i,&element);CONTROLTYPEID type=0;element->get_CurrentControlType(&type);if(type!=UIA_ButtonControlTypeId&&type!=UIA_TabItemControlTypeId)continue;
-            BOOL available=FALSE;element->get_CurrentIsEnabled(&available);POINT point{};BOOL clickable=FALSE;if(available&&SUCCEEDED(element->GetClickablePoint(&point,&clickable))&&clickable){click(point);return true;}}
+            BOOL available=FALSE;element->get_CurrentIsEnabled(&available);POINT point{};BOOL clickable=FALSE;if(available&&SUCCEEDED(element->GetClickablePoint(&point,&clickable))&&clickable){
+                require(GetAncestor(WindowFromPoint(point),GA_ROOT)==parent,"accessible action belongs only to the fixture");
+                Microsoft::WRL::ComPtr<IUIAutomationInvokePattern> invoke;
+                if(SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(&invoke)))&&invoke)return SUCCEEDED(invoke->Invoke());
+                click(point);return true;}}
         return false;
     };
     wait([&]{return clickNamed(L"Receiver settings");},"open real receiver settings");
     wait([&]{return clickNamed(L"Remote control");},"select real Remote control tab");
     wait([&]{return clickNamed(L"Enable control");},"local user consent reaches the product owner");
-    wait([&]{const auto s=state();return s.at("controllerRequested").get<bool>()&&s.at("lifecycleState")=="active";},"actual R2 input context opens after local consent");
+    try{wait([&]{const auto s=state();return s.at("controllerRequested").get<bool>()&&s.at("lifecycleState")=="active";},"actual R2 input context opens after local consent");}
+    catch(...){std::cerr<<"consent state="<<state().dump()<<'\n';throw;}
     activate();
     wait([&]{return state().at("effectiveEnabled").get<bool>();},"foreground R2 input context becomes effective");
     // Leave settings through its real toggle before injecting into the picture.

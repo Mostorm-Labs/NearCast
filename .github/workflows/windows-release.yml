@@ -1,4 +1,5 @@
 name: Windows Release
+run-name: Windows ${{ inputs.version }} · source ${{ inputs.source_branch || 'main' }} @ ${{ inputs.source_commit || github.sha }}
 
 on:
   workflow_dispatch:

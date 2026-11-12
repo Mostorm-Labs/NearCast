@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { settingDefinitions } from '../src/control-console-model.ts';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, mkdir, readdir, unlink, cp, copyFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
@@ -63,7 +64,7 @@ try {
   page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(15000);
   await page.goto('http://127.0.0.1:4180');
   await page.locator('#endpointInput').fill(`ws://127.0.0.1:${port}/`);await page.locator('#connectButton').click();
-  await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===13);
+  await page.waitForFunction(count=>document.querySelectorAll('[data-apply]:enabled').length===count,settingDefinitions.length);
   assert.equal(await page.locator('.source-card').count(),0);
   await page.locator('[data-console-persist]').check();
   await page.locator('[data-group="Meeting"]').click();
@@ -76,7 +77,7 @@ try {
   assert.match(await page.locator('[data-field="capacity"] .setting-values').innerText(),/Configured: 4.*Applied: 4.*Startup: 4/);
   const saved=JSON.parse(await readFile(store,'utf8'));assert.ok(JSON.stringify(saved).includes('presentationAudioFollow'));
   await page.locator('#disconnectButton').click();await page.locator('#connectButton').click();
-  await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===13);
+  await page.waitForFunction(count=>document.querySelectorAll('[data-apply]:enabled').length===count,settingDefinitions.length);
   assert.match(await page.locator('[data-field="capacity"] .setting-values').innerText(),/Configured: 4.*Applied: 4.*Startup: 4/);
   assert.equal(receiver.exitCode,null,'no automatic receiver restart');
   const out=process.env.NEARCAST_UI_ARTIFACTS;

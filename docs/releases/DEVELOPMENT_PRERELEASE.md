@@ -27,3 +27,7 @@ is a prerelease with `make_latest=false`; Mosapi upload is skipped. The version 
 
 Use matching development TX/NA20 firmware. These packages do not establish a
 published AXTP version. Read release notes for known issues before testing.
+
+Development builds use the Windows Server 2025 / Visual Studio 2026 runner to
+match the tested local compiler; VS 2022 rejects current embedded UI string
+literals with C2026. Formal builds retain their existing Windows 2022 runner.

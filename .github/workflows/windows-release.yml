@@ -41,7 +41,7 @@ env:
 jobs:
   release:
     name: Build And Release Windows x64
-    runs-on: windows-2022
+    runs-on: ${{ inputs.development && 'windows-2025-vs2026' || 'windows-2022' }}
     outputs:
       channel: ${{ steps.release_identity.outputs.mosapi-channel }}
       tag: ${{ steps.release_identity.outputs.tag }}

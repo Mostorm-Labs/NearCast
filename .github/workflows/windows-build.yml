@@ -516,9 +516,9 @@ jobs:
       run: '& ./.release-tooling/scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD'
     - name: Check AXTP dependency boundary
       run: '$ErrorActionPreference = "Stop"
-  
+
         .\scripts\Test-AxtpDependencyBoundary.ps1
-  
+
         '
     - name: Cache AirPlay dependencies
       uses: actions/cache@v4
@@ -527,9 +527,9 @@ jobs:
         key: nearcast-airplay-${{ runner.os }}-${{ hashFiles('resources/dependencies/windows-unified.lock.json') }}
     - name: Restore AirPlay dependencies
       run: '$ErrorActionPreference = "Stop"
-  
+
         .\scripts\Restore-AirPlayDependencies.ps1 -RequireSha256
-  
+
         '
     - name: Prepare Bonjour for native discovery tests
       run: ./scripts/Initialize-NearCastCiDiscovery.ps1
@@ -538,14 +538,14 @@ jobs:
         \ `\n  -DAXENT_AXTP_SPEC_ROOT=\"$env:AXTP_SPEC_PATH\"\nif ($LASTEXITCODE -ne 0) { throw \"Configure failed\" }\n"
     - name: Build focused native fixtures
       run: 'cmake --build build --config Release --target PresentationControlsWebViewTest UnifiedControlHostIntegrationTest --parallel
-  
+
         if ($LASTEXITCODE -ne 0) { throw "Focused build failed" }'
     - name: Trace native Touch regression
       env:
         NEARCAST_TRACE_NATIVE_INPUT: '1'
       run: 'ctest --test-dir build -C Release -R "^(PresentationTouchbackModeTest|UnifiedTouchbackWindowPauseTest|UnifiedTouchbackMonitorSwitchTest|UnifiedTouchbackInputModeTest)$"
         -V --output-on-failure
-  
+
         if ($LASTEXITCODE -ne 0) { throw "Focused Touch regression failed" }'
     - name: Upload focused logs
       if: always()

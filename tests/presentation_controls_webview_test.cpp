@@ -1171,6 +1171,7 @@ void touchbackModeHost(){
         std::vector<POINTER_TOUCH_INFO> contacts;
         for(const auto& point:points){POINTER_TOUCH_INFO contact{};contact.pointerInfo.pointerType=PT_TOUCH;contact.pointerInfo.pointerId=point.first;
             contact.pointerInfo.ptPixelLocation={picture.x+LONG((point.first-1)*60),picture.y};contact.pointerInfo.pointerFlags=point.second;
+            LARGE_INTEGER injectedAt{};check(QueryPerformanceCounter(&injectedAt)!=FALSE,"fixture uses current performance-clock timestamp");contact.pointerInfo.PerformanceCount=injectedAt.QuadPart;
             check(GetAncestor(WindowFromPoint(contact.pointerInfo.ptPixelLocation),GA_ROOT)==parent,"every injection point belongs only to fixture");contacts.push_back(contact);}
         check(InjectTouchInput(UINT32(contacts.size()),contacts.data())!=FALSE,"owned touch frame injection succeeds");
     };

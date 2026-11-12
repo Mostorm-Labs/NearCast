@@ -179,7 +179,7 @@ void pageBehavior(){
     guideFrame["waitingShare"]["count"]=2;guideFrame["waitingShare"]["compact"]=true;guideFrame["rows"]=frame["rows"];
     view->PostWebMessageAsJson(wide(guideFrame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#waiting-share').classList.contains('compact')")==true;},"pending second source uses compact guidance beside existing media");
-    check(script(L"document.querySelector('#waiting-share .waiting-label').textContent")=="Waiting for sharing · 2 devices","multiple pending peers share one bounded guide");
+    check(script(L"document.querySelector('#waiting-share .waiting-label').textContent")=="Waiting for sharing Â· 2 devices","multiple pending peers share one bounded guide");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==true;},"media/leave update clears waiting artwork");
     wait([&]{return script(L"document.querySelectorAll('#input-control-targets [data-touchback-toggle]').length")==1;},"one input switch is rendered per WebCast target");

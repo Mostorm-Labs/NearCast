@@ -1262,7 +1262,9 @@ void touchbackModeHost(){
     check(firstButton!=samples.end()&&std::distance(firstButton,samples.end())==3&&firstButton[0].mouse.buttons==1&&firstButton[1].mouse.kind==axent::input::MouseKind::Move&&firstButton[2].mouse.buttons==0,"native message path preserves Mouse down/move/up without fabricating Touch");
     POINT wheel{500,320};ClientToScreen(source,&wheel);
     SendMessageW(source,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(wheel.x,wheel.y));
-    samples=host.TakeTouchSamples();check(samples.size()==1&&samples[0].mouse.wheel_y==-WHEEL_DELTA,"Windows upward wheel maps to negative protocol Y");
+    samples=host.TakeTouchSamples();
+    const auto wheelSample=std::find_if(samples.begin(),samples.end(),[](const auto& sample){return sample.inputType==axent::input::Type::Mouse&&sample.mouse.kind==axent::input::MouseKind::Wheel;});
+    check(wheelSample!=samples.end()&&wheelSample->mouse.wheel_y==-WHEEL_DELTA&&std::count_if(samples.begin(),samples.end(),[](const auto& sample){return sample.inputType==axent::input::Type::Mouse&&sample.mouse.kind==axent::input::MouseKind::Wheel;})==1,"Windows upward wheel maps to exactly one negative protocol Y wheel event");
     SendMessageW(source,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(500,320));host.TakeTouchSamples();
     ShowWindow(parent,SW_MINIMIZE);samples=host.TakeTouchSamples();
     check(std::any_of(samples.begin(),samples.end(),[](const auto& s){return s.inputType==axent::input::Type::Mouse&&s.mouse.kind==axent::input::MouseKind::Cancel;}),"minimizing releases held Mouse without closing intent");

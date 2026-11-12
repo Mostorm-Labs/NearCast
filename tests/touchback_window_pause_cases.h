@@ -61,6 +61,11 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     wait([&]{return clickNamed(L"Remote control");},"select real Remote control tab");
     wait([&]{return clickNamed(L"Enable control");},"local user consent reaches the product owner");
     wait([&]{return state().at("effectiveEnabled").get<bool>();},"actual R2 input context becomes effective");
+    // Leave settings through its real toggle before injecting into the picture.
+    // On smaller runner desktops, the panel otherwise overlaps the test point.
+    wait([&]{return clickNamed(L"Receiver settings");},"close receiver settings before physical picture input");
+    activate();
+    Sleep(30);pump();
     const auto stream=endpoint.activeStream,opened=endpoint.nextStream;
     require(stream!=0,"nonzero real stream");
     if(channelLossOnly){

@@ -179,7 +179,7 @@ void pageBehavior(){
     guideFrame["waitingShare"]["count"]=2;guideFrame["waitingShare"]["compact"]=true;guideFrame["rows"]=frame["rows"];
     view->PostWebMessageAsJson(wide(guideFrame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#waiting-share').classList.contains('compact')")==true;},"pending second source uses compact guidance beside existing media");
-    check(script(L"document.querySelector('#waiting-share .waiting-label').textContent")=="Waiting for sharing Â· 2 devices","multiple pending peers share one bounded guide");
+    check(script(L"document.querySelector('#waiting-share .waiting-label').textContent")=="Waiting for sharing · 2 devices","multiple pending peers share one bounded guide");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#waiting-share').hidden")==true;},"media/leave update clears waiting artwork");
     wait([&]{return script(L"document.querySelectorAll('#input-control-targets [data-touchback-toggle]').length")==1;},"one input switch is rendered per WebCast target");
@@ -1202,7 +1202,9 @@ void touchbackModeHost(){
     wait([&]{collect();return !samples.empty();},"native touch reaches receiver output after explicit opt-in");
     check(samples[0].contacts[0].phase==PresentationTouchPhase::Down&&samples[0].target==target,"native Down has exact WebCast target");
     check(host.SetTouchbackEnabled(target,false),"control plane disables the exact target");
-    wait([&]{collect();return samples.size()>=2;},"control plane disable releases active contact");
+    // Native UPDATE may already be queued after DOWN; only the terminal
+    // Cancel proves disabling completed, regardless of intermediate samples.
+    wait([&]{collect();return std::any_of(samples.begin(),samples.end(),[&](const auto& sample){return sample.target==target&&std::any_of(sample.contacts.begin(),sample.contacts.end(),[](const auto& contact){return contact.phase==PresentationTouchPhase::Cancel;});});},"control plane disable releases active contact");
     check(samples.back().contacts[0].phase==PresentationTouchPhase::Cancel&&samples.back().target==target,"native exit cancels old target");
     inject(POINTER_FLAG_UP);Sleep(20);check(host.TakeTouchSamples().empty(),"late physical Up after exit is discarded");
     check(host.SetTouchbackEnabled(target,true,10,touchOnly),"new native context arms after cleanup");Sleep(20);samples.clear();

@@ -38,7 +38,10 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     wait([&]{return endpoint.ready&&!endpoint.target.is_null()&&!host.Runtime()->Snapshot().presentedSessions.empty();},"R2 handshake and actual media bind the target");
     Rpc rpc(host);auto state=[&]{const auto s=rpc.Snapshot();require(s.at("touchback").size()==1,"one window pause target");return s.at("touchback").at(0);};
     const auto target=state().at("target");
-    auto enabled=[&](bool value){return rpc.Success("cast.setTouchbackEnabled",{{"target",target},{"enabled",value},{"commandId",control::NewControlUuid()}});};
+    auto enabled=[&](bool value){
+        if(value)wait([&]{const auto s=state();return s.at("lifecycleState")!="closing"&&s.at("lifecycleState")!="opening";},"previous input transition completes before a new explicit Enable");
+        return rpc.Success("cast.setTouchbackEnabled",{{"target",target},{"enabled",value},{"commandId",control::NewControlUuid()}});
+    };
     const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
     SetWindowPos(parent,HWND_TOP,30,30,1440,900,SWP_NOACTIVATE);
     auto click=[&](POINT point){require(GetAncestor(WindowFromPoint(point),GA_ROOT)==parent,"input point belongs only to the fixture");require(SetCursorPos(point.x,point.y)!=FALSE,"owned pointer position");INPUT input[2]{};input[0].type=input[1].type=INPUT_MOUSE;input[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;input[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;require(SendInput(2,input,sizeof(INPUT))==2,"owned UI click");};
@@ -58,7 +61,9 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     wait([&]{return clickNamed(L"Receiver settings");},"open real receiver settings");
     wait([&]{return clickNamed(L"Remote control");},"select real Remote control tab");
     wait([&]{return clickNamed(L"Enable control");},"local user consent reaches the product owner");
-    wait([&]{return state().at("effectiveEnabled").get<bool>();},"actual R2 input context becomes effective");
+    wait([&]{const auto s=state();return s.at("controllerRequested").get<bool>()&&s.at("lifecycleState")=="active";},"actual R2 input context opens after local consent");
+    activate();
+    wait([&]{return state().at("effectiveEnabled").get<bool>();},"foreground R2 input context becomes effective");
     // Leave settings through its real toggle before injecting into the picture.
     // On smaller runner desktops, the panel otherwise overlaps the test point.
     wait([&]{return clickNamed(L"Receiver settings");},"close receiver settings before physical picture input");

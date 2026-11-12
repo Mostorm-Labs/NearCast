@@ -113,5 +113,3 @@ try {
     if (!$resolved.StartsWith($parent, [StringComparison]::OrdinalIgnoreCase) -or (Split-Path $resolved -Leaf) -notlike 'nearcast-development-release-*') { throw 'Unsafe fixture cleanup path' }
     Remove-Item -LiteralPath $resolved -Recurse -Force
 }
-
-

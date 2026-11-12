@@ -805,8 +805,11 @@ struct PresentationControlsHost::Impl {
             if(left||right||top||bottom){if(!main)return HTTRANSPARENT;return top?(left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP):bottom?(left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM):left?HTLEFT:HTRIGHT;}
         }
         if(m==WM_ACTIVATE&&main){
-            if(LOWORD(w)==WA_INACTIVE){self->inputResumedAt=0;self->PauseTouchback();self->CancelCaptionDrag();self->chromeHeld=false;self->chromeUntil=0;}
-            else self->inputResumedAt=TouchClockNowUs();
+            // Cross-thread activation notifications can arrive after focus has
+            // already returned to this root. Do not revoke a live contact or
+            // advance its history fence for that stale inactive/active pair.
+            if(LOWORD(w)==WA_INACTIVE&&!self->InputWindowActive()){self->inputResumedAt=0;self->PauseTouchback();self->CancelCaptionDrag();self->chromeHeld=false;self->chromeUntil=0;}
+            else if(LOWORD(w)!=WA_INACTIVE&&!self->inputResumedAt)self->inputResumedAt=TouchClockNowUs();
             self->Refresh();}
         if(main&&(m==WM_CANCELMODE||(m==WM_SHOWWINDOW&&!w)||(m==WM_SIZE&&w==SIZE_MINIMIZED)))self->PauseTouchback();
         if(main&&(m==WM_ENTERSIZEMOVE||m==WM_MOVING||m==WM_EXITSIZEMOVE))self->chromeUntil=GetTickCount64()+chromeIdleMs;

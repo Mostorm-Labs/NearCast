@@ -1225,6 +1225,10 @@ void touchbackModeHost(){
     const auto collect=[&]{auto more=host.TakeTouchSamples();samples.insert(samples.end(),more.begin(),more.end());};
     wait([&]{collect();return !samples.empty();},"native touch reaches receiver output after explicit opt-in");
     check(samples[0].contacts[0].phase==PresentationTouchPhase::Down&&samples[0].target==target,"native Down has exact WebCast target");
+    SendMessageW(parent,WM_ACTIVATE,WA_INACTIVE,0);
+    SendMessageW(parent,WM_ACTIVATE,WA_ACTIVE,0);
+    collect();
+    check(host.TouchbackEnabled(target)&&std::none_of(samples.begin(),samples.end(),[](const auto& sample){return std::any_of(sample.contacts.begin(),sample.contacts.end(),[](const auto& contact){return contact.phase==PresentationTouchPhase::Cancel;});}),"stale activation pair while still foreground preserves held contact");
     check(host.SetTouchbackEnabled(target,false),"control plane disables the exact target");
     // Native UPDATE may already be queued after DOWN; only the terminal
     // Cancel proves disabling completed, regardless of intermediate samples.

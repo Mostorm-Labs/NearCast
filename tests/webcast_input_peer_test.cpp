@@ -28,6 +28,9 @@ int main(){try{
     check(peer.Receive(rpc({{"sid",""},{"op",0},{"d",{{"axtpVersion","0.18.0-dev.feac6fa2a4b9"}}}}),102),"server Hello");
     check(sent.size()==1&&request(sent[0])["op"]==2&&request(sent[0])["d"]["eventMasks"]=="050101","Identify subscribes only to required state event");sent.clear();
     check(peer.Receive(rpc({{"sid","12345678"},{"op",3},{"d",Json::object()}}),103),"server Identified");
+    check(peer.RequestConsent(target,"consent-request"),"authenticated target can request sender consent without an input RPC timeout");
+    check(texts.back().at("data").at("controlRequest").at("timeoutMs")==8000&&texts.back().at("data").at("controlRequest").at("requestId")=="consent-request","consent request preserves target, request id and 8 second deadline");
+    auto foreign=target;++foreign.bindingGeneration;check(!peer.RequestConsent(foreign,"foreign"),"stale target cannot prompt sender");
     check(peer.Open(target,"open"),"ready typed Touch open");
     auto open=request(sent.back());sent.clear();
     check(open["op"]==7&&open["d"]["method"]=="input.openStream"&&open["d"]["params"]["sourceBindingId"]=="source-1"&&open["d"]["params"]["inputTypes"]==Json::array({"touch"})&&!open["d"]["params"].contains("preferredMode"),"only typed control context crosses RPC");

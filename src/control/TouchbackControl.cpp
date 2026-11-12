@@ -103,6 +103,20 @@ TouchbackControl::Result TouchbackControl::ModeCall(const std::string& method,co
     if(!(setInputOptions?setInputOptions(target,params):(!params.contains("gestureSettings")&&setInputMode&&setInputMode(target,params.at("inputMode").get<std::string>()))))return Error(Status::unavailable(),"INPUT_MODE_UNAVAILABLE");
     const Result result{Status::success(),observeMode(target).value_or(Json::object())};replay_.emplace(id,Replay{params,result,now});Refresh(target);return result;
 }
+TouchbackControl::Result TouchbackControl::MasterCall(const std::string& method,const Json& params){
+    const bool write=method=="nearcast.setTouchbackMaster";
+    if(!write&&method!="nearcast.getTouchbackMaster")return Error(Status::not_supported(),"METHOD_UNSUPPORTED");
+    if(!observeMaster||!setMasterEnabled)return Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");
+    if(!params.is_object()||(!write&&!params.empty())||(write&&(params.size()!=2||!params.contains("enabled")||!params["enabled"].is_boolean()||!params.contains("commandId")||!params["commandId"].is_string()||params["commandId"].get_ref<const std::string&>().empty()||params["commandId"].get_ref<const std::string&>().size()>128)))return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+    if(!write)return {Status::success(),observeMaster()};
+    const auto id=params.at("commandId").get<std::string>();const auto now=std::chrono::steady_clock::now();
+    for(auto it=replay_.begin();it!=replay_.end();)if(now-it->second.time>std::chrono::minutes(5))it=replay_.erase(it);else ++it;
+    const Json command={{"method",method},{"params",params}};
+    if(const auto old=replay_.find(id);old!=replay_.end())return old->second.command==command?Result{old->second.result.status,observeMaster()}:Error(Status::invalid_argument(),"COMMAND_ID_CONFLICT");
+    if(replay_.size()>=1024)return Error(Status::busy(),"REPLAY_LIMIT");
+    if(!setMasterEnabled(params.at("enabled").get<bool>()))return Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");
+    const Result result{Status::success(),observeMaster()};replay_.emplace(id,Replay{command,result,now});return result;
+}
 TouchbackControl::Result TouchbackControl::Call(const std::string& method,const Json& params){
     const bool query=method=="cast.getTouchbackState",enable=method=="cast.setTouchbackEnabled",resolution=method=="cast.setTouchbackResolutionPreference";
     if(!query&&!enable&&!resolution)return Error(Status::not_supported(),"METHOD_UNSUPPORTED");

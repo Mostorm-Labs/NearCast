@@ -79,6 +79,12 @@ struct PresentationControlsHost::Impl {
     TouchbackInputMode pendingTouchbackMode=TouchbackInputMode::Native;
     TouchMouseSettings pendingGestureSettings;
     std::vector<PresentationTouchbackRequest> touchbackRequests;
+    struct InputNoticeState {std::string signature;bool wanted=false,active=false;};
+    std::map<std::string,InputNoticeState> inputNotices;
+    std::map<std::string,std::pair<std::string,std::uint64_t>> inputFlashes;
+    std::string inputNotice;
+    std::uint64_t inputNoticeUntil=0;
+    bool inputDisconnectHeld=false;
     HRGN appliedHitRegion=nullptr;
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
@@ -251,9 +257,9 @@ struct PresentationControlsHost::Impl {
         RECT client{};GetClientRect(window,&client);const unsigned dpi=GetDpiForWindow(window);
         ControlsFrame latest;bool touchbackAvailable=false,touchbackEnabled=false;
         {std::lock_guard<std::mutex> lock(mutex);latest=frame;updatePending=false;
-            touchbackInput.Update(latest,client.right,client.bottom,PairingStripHeightDip*dpi/96.0,dpi/96.0);
+            touchbackInput.Update(latest,client.right,client.bottom,HeaderHeight(latest,dpi),dpi/96.0);
             UpdateTouchbackAvailability();
-            touchbackAvailable=touchbackInput.Available();touchbackEnabled=touchbackInput.Enabled();}
+            touchbackAvailable=true;touchbackEnabled=touchbackInput.Enabled();}
         UpdateGestureHalo();
         // A GStreamer sink may insert/reorder a child HWND during a track
         // reset. While touchback is armed the native gesture surface must be
@@ -278,7 +284,13 @@ struct PresentationControlsHost::Impl {
             if(operatorVisibilityRevision==scope.visibilityRevision){
                 RaiseAdmissionOnce(window);
             }
-        }else if(show && becameIdle)Hide(false);
+        }else if(show && becameIdle){
+            // Keep an already visible receiver long enough to explain why
+            // control ended; never restore a window the operator hid/minimized.
+            const bool wasControlling=std::any_of(inputNotices.begin(),inputNotices.end(),[](const auto& entry){return entry.second.active||entry.second.wanted;});
+            if(wasControlling&&IsWindowVisible(window)&&!IsIconic(window))inputDisconnectHeld=true;
+            else Hide(false);
+        }
         // Authentication has one automatic display surface. Main-window
         // visibility, foreground, minimization and fullscreen never route or
         // suppress a challenge, and never renew its private display lease.
@@ -323,15 +335,17 @@ struct PresentationControlsHost::Impl {
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
         }
         const auto view=latest.primary?(latest.meetingView==nearcast::presentation::MeetingView::Focus?nearcast::presentation::MeetingView::Focus:nearcast::presentation::MeetingView::Sidebar):latest.meetingView;
-        const auto inputCount=std::count_if(latest.regions.begin(),latest.regions.end(),[](const auto& row){return (row.protocol=="webcast"||row.protocol=="hid")&&row.geometry.visible;});
-        if(settingsSection=="input"&&!inputCount)settingsSection="layout";
+        const auto inputCount=std::count_if(latest.regions.begin(),latest.regions.end(),[](const auto& row){return row.geometry.visible;});
+        touchbackAvailable=true; // The receiver master switch is always available.
         if(settingsSection=="layout"&&!latest.supportsMeeting)settingsSection="input";
         const double menuHeight=settingsSection=="input"?std::min(540.0,160.0+inputCount*340.0):(view==nearcast::presentation::MeetingView::Split?264.0:532.0);
         const auto menuRect=PresentationMenuRect(view!=nearcast::presentation::MeetingView::Split,client.right,client.bottom,dpi,menuHeight);
         if(lastView&&*lastView!=view&&!latest.regions.empty())viewToastUntil=GetTickCount64()+2000;
         lastView=view;
         const auto now=GetTickCount64(),until=chromeUntil;
-        const bool chromeVisible=now<until;chromeShown=chromeVisible;
+        const bool controlling=Controlling(latest);
+        const bool chromeVisible=!controlling&&now<until;chromeShown=chromeVisible;
+        if(dragSurface&&bool(IsWindowVisible(dragSurface))==controlling)ShowWindow(dragSurface,controlling?SW_HIDE:SW_SHOWNOACTIVATE);
         if(!chromeVisible)meetingMenuOpen=false;
         message["meeting"]={{"supported",latest.supportsMeeting},{"enabled",latest.meeting.enabled},
             {"autoEnter",latest.meeting.autoEnter},{"view",nearcast::presentation::MeetingViewName(view)},{"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
@@ -345,11 +359,11 @@ struct PresentationControlsHost::Impl {
         const auto sideShortcuts=PresentationSidebarShortcuts(latest,client.right,client.bottom,dpi);
         message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
-        message["touchback"]={{"available",touchbackAvailable},{"enabled",touchbackEnabled},
+        message["touchback"]={{"available",touchbackAvailable},{"enabled",touchbackEnabled},{"masterEnabled",latest.touchbackMasterEnabled},
             {"capability",{{"inputTypes",{"touch","mouse"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast","hid"}},{"inputModes",{"native","touch-to-mouse"}}}},
             {"targets",nlohmann::json::array()}};
-        for(const auto& row:latest.regions)if((row.protocol=="webcast"||row.protocol=="hid")&&row.geometry.visible){
-            nlohmann::json state={{"target",targetJson(row.target)},{"protocol",row.protocol},
+        for(const auto& row:latest.regions)if(row.geometry.visible){
+            nlohmann::json state={{"target",targetJson(row.target)},{"protocol",row.protocol},{"supported",SupportsTouchback(row)},
                 {"receiverOptIn",row.touchbackOptIn},{"controllerRequested",row.touchbackRequested},{"effectiveEnabled",row.touchbackEffective},
                 {"lifecycleState",row.touchbackState},{"diagnosticReason",row.touchbackReason},{"revision",row.touchbackRevision},
                 {"inputMode",TouchbackInputModeName(row.inputMode)},{"gestureSettings",nlohmann::json::parse(TouchMouseSettingsJson(row.gestureSettings))},{"acceptedInputTypes",row.touchbackInputTypes},{"resolutionPreference","inherit"},{"resolutionState","inherit"}};
@@ -357,18 +371,45 @@ struct PresentationControlsHost::Impl {
             if(!row.touchbackFormat.empty())state["format"]=row.touchbackFormat;
             message["touchback"]["targets"].push_back(std::move(state));
         }
+        std::set<std::string> inputKeys;
+        for(const auto& row:latest.regions){
+            const auto key=targetJson(row.target).dump();inputKeys.insert(key);
+            const bool wanted=row.touchbackOptIn&&row.touchbackRequested,active=row.touchbackState=="active"&&wanted;
+            const std::string signature=row.touchbackState+":"+row.touchbackReason;
+            const auto previous=inputNotices.find(key);
+            if(previous!=inputNotices.end()&&(wanted||previous->second.wanted||previous->second.active)&&previous->second.signature!=signature&&
+                ((row.touchbackState=="faulted"||row.touchbackState=="cleanup_blocked")||(previous->second.active&&!active&&!row.touchbackReason.empty()&&row.touchbackReason!="DISABLED"&&wanted))){
+                inputNotice=row.touchbackReason=="INPUT_PERMISSION_TIMEOUT"?"发送端 8 秒未响应，反控请求已拒绝":row.touchbackReason=="INPUT_PERMISSION_DENIED"?"发送端已拒绝反控":row.touchbackReason=="LOCAL_INPUT_DISABLED"?"发送端已关闭允许反控":row.touchbackReason=="INPUT_CONNECTION_LOST"?"反控连接已断开，请重新开启":"反控未能开启或已中断，请检查发送端及连接";
+                inputNoticeUntil=now+4000;inputFlashes[key]={row.touchbackState=="cleanup_blocked"?"warning":"danger",now+4000};
+            }
+            inputNotices[key]={signature,wanted,active};
+        }
+        for(auto it=inputNotices.begin();it!=inputNotices.end();)if(!inputKeys.count(it->first)){
+            if(it->second.active||it->second.wanted){inputNotice="投屏连接已断开，反控已停止";inputNoticeUntil=now+4000;}
+            inputFlashes.erase(it->first);it=inputNotices.erase(it);
+        }else ++it;
+        if(inputDisconnectHeld&&(now>=inputNoticeUntil||!activity.empty())){
+            inputDisconnectHeld=false;if(activity.empty())Hide(false);
+        }
         // Remove the WebView backing when its visual strip fades. A separate
         // almost-transparent native input surface retains caption gestures.
-        if(chromeVisible||(until&&now<until+180)){
+        if(!controlling&&(chromeVisible||(until&&now<until+180))){
             HRGN rect=CreateRectRgn(0,0,client.right,static_cast<int>(std::ceil(top.height)));
             CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
         }
         for(const auto& row:rows){
             const auto& r=row.toolbar;
+            const auto control=ControlRect{row.area.x+std::max(0.0,row.area.width-52*d),row.area.y+std::min(64*d,std::max(0.0,row.area.height-48*d)),44*d,44*d};
+            const auto inputKey=targetJson(row.region.target).dump();const auto flash=inputFlashes.find(inputKey);
+            const bool controlVisible=row.visible||row.region.touchbackRequested||row.region.touchbackOptIn||(flash!=inputFlashes.end()&&now<flash->second.second);
+            const auto tone=flash!=inputFlashes.end()&&now<flash->second.second?flash->second.first:row.region.touchbackState=="active"&&row.region.touchbackOptIn&&row.region.touchbackRequested?"success":row.region.touchbackState=="opening"&&row.region.touchbackRequested?"warning":"neutral";
             message["rows"].push_back({{"target",targetJson(row.region.target)},
                 {"enabled",row.region.enabled},{"effective",row.region.effective},{"visible",row.visible},{"audioLocked",row.region.audioLocked},
                 {"interactive",model.ControlAllowed(row.region.target,now)},
+                {"inputControl",{{"visible",controlVisible},{"enabled",row.region.touchbackRequested||row.region.touchbackOptIn},{"tone",tone},{"supported",SupportsTouchback(row.region)},{"masterEnabled",latest.touchbackMasterEnabled},
+                    {"bounds",{{"x",control.x/d},{"y",control.y/d},{"width",control.width/d},{"height",control.height/d}}}}},
                 {"toolbar",{{"x",r.x/d},{"y",r.y/d},{"width",r.width/d},{"height",r.height/d}}}});
+            if(controlVisible){HRGN button=CreateRectRgn(static_cast<int>(control.x),static_cast<int>(control.y),static_cast<int>(control.x+control.width),static_cast<int>(control.y+control.height));CombineRgn(region,region,button,RGN_OR);DeleteObject(button);}
             if(row.visible||(row.until&&GetTickCount64()<row.until+180)){
                 const auto corner=static_cast<int>(40*std::min(r.width,r.height)/56);
                 HRGN rect=CreateRoundRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),
@@ -387,12 +428,13 @@ struct PresentationControlsHost::Impl {
             CombineRgn(into,into,part,RGN_OR);DeleteObject(part);
         };
         admissionNotice.Update(latest,now);const auto notice=admissionNotice.Text(now);
-        const bool toastVisible=!notice.empty()||now<viewToastUntil;
-        message["viewToast"]={{"visible",toastVisible},{"text",notice},
+        const auto controlNotice=now<inputNoticeUntil?inputNotice:std::string{};
+        const bool toastVisible=!controlNotice.empty()||!notice.empty()||now<viewToastUntil;
+        message["viewToast"]={{"visible",toastVisible},{"text",!controlNotice.empty()?controlNotice:notice},
             {"layout",view==nearcast::presentation::MeetingView::Split?"Grid layout":"Presentation layout"},
             {"view",view==nearcast::presentation::MeetingView::Focus?"Focus view":view==nearcast::presentation::MeetingView::Sidebar?"Sidebar view":""}};
         if(toastVisible){
-            const auto toast=PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty());
+            const auto toast=PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty()||!controlNotice.empty());
             message["viewToast"]["bounds"]={{"x",toast.x/d},{"y",toast.y/d},{"width",toast.width/d},{"height",toast.height/d}};
             addRect(region,toast);addRect(toastInput,toast); // Transparent native input forwards body gestures under the toast.
         }
@@ -405,12 +447,18 @@ struct PresentationControlsHost::Impl {
             HRGN menu=CreateRectRgn(static_cast<int>(menuRect.x),static_cast<int>(menuRect.y),static_cast<int>(menuRect.x+menuRect.width),static_cast<int>(menuRect.y+menuRect.height));
             CombineRgn(toastInput,toastInput,menu,RGN_DIFF);DeleteObject(menu);
         }
+        for(const auto& row:rows){
+            const auto flash=inputFlashes.find(targetJson(row.region.target).dump());
+            if(!row.visible&&!row.region.touchbackRequested&&!row.region.touchbackOptIn&&(flash==inputFlashes.end()||now>=flash->second.second))continue;
+            const auto x=row.area.x+std::max(0.0,row.area.width-52*d),y=row.area.y+std::min(64*d,std::max(0.0,row.area.height-48*d));
+            HRGN button=CreateRectRgn(static_cast<int>(x),static_cast<int>(y),static_cast<int>(x+44*d),static_cast<int>(y+44*d));CombineRgn(toastInput,toastInput,button,RGN_DIFF);DeleteObject(button);
+        }
         if(toastSurface){SetWindowRgn(toastSurface,toastInput,TRUE);if(GetWindow(window,GW_CHILD)!=toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}else DeleteObject(toastInput);
         if(sourceSurface){
             HRGN input=CreateRectRgn(0,0,0,0);
             if(touchbackEnabled||(latest.supportsMeeting&&latest.meeting.enabled))for(const auto& row:rows){
                 const auto& a=row.area;
-                HRGN rect=CreateRectRgn(static_cast<int>(std::ceil(a.x)),static_cast<int>(std::ceil(std::max(a.y,top.height))),
+                HRGN rect=CreateRectRgn(static_cast<int>(std::ceil(a.x)),static_cast<int>(std::ceil(std::max(a.y,controlling?0.0:top.height))),
                     static_cast<int>(std::floor(a.x+a.width)),static_cast<int>(std::floor(a.y+a.height)));
                 CombineRgn(input,input,rect,RGN_OR);DeleteObject(rect);
             }
@@ -419,6 +467,13 @@ struct PresentationControlsHost::Impl {
             for(const auto& shortcut:sideShortcuts){const auto& r=shortcut.edge;
                 HRGN rect=CreateRectRgn(static_cast<int>(r.x),static_cast<int>(r.y),static_cast<int>(r.x+r.width),static_cast<int>(r.y+r.height));
                 CombineRgn(input,input,rect,RGN_OR);DeleteObject(rect);
+            }
+            for(const auto& row:rows){
+                const auto flash=inputFlashes.find(targetJson(row.region.target).dump());
+                if(!row.visible&&!row.region.touchbackRequested&&!row.region.touchbackOptIn&&(flash==inputFlashes.end()||now>=flash->second.second))continue;
+                const auto x=row.area.x+std::max(0.0,row.area.width-52*d),y=row.area.y+std::min(64*d,std::max(0.0,row.area.height-48*d));
+                HRGN button=CreateRectRgn(static_cast<int>(x),static_cast<int>(y),static_cast<int>(x+44*d),static_cast<int>(y+44*d));
+                CombineRgn(input,input,button,RGN_DIFF);DeleteObject(button);
             }
             if(!sourceHitRegion||!EqualRgn(input,sourceHitRegion)){
                 if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=CreateRectRgn(0,0,0,0);CombineRgn(sourceHitRegion,input,nullptr,RGN_COPY);
@@ -467,6 +522,7 @@ struct PresentationControlsHost::Impl {
     }
     void Reveal(HWND source,int x,int y,bool motion=false,bool nativeTap=false){
         if(interactionClosed)return;
+        {std::lock_guard<std::mutex> lock(mutex);if(std::any_of(frame.regions.begin(),frame.regions.end(),[](const auto& row){return row.touchbackState=="active"&&row.touchbackOptIn&&row.touchbackRequested;}))return;}
         POINT p{x,y};MapWindowPoints(source,window,&p,1);
         if(motion){POINT screen=p;ClientToScreen(window,&screen);
             if(screen.x==lastPointer.x&&screen.y==lastPointer.y)return;lastPointer=screen;}
@@ -583,6 +639,8 @@ struct PresentationControlsHost::Impl {
     }
     bool TouchbackEnabled(){std::lock_guard<std::mutex> lock(mutex);return touchbackInput.Enabled();}
     bool TouchbackArmed(){std::lock_guard<std::mutex> lock(mutex);return touchbackInput.Armed();}
+    static bool Controlling(const ControlsFrame& state){return state.touchbackMasterEnabled&&std::any_of(state.regions.begin(),state.regions.end(),[](const auto& row){return row.touchbackState=="active"&&row.touchbackOptIn&&row.touchbackRequested;});}
+    static double HeaderHeight(const ControlsFrame& state,unsigned dpi){return Controlling(state)?0:PairingStripHeightDip*dpi/96.0;}
     bool InputWindowActive()const{
         const HWND hwnd=window.load();return hwnd&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&GetAncestor(GetForegroundWindow(),GA_ROOT)==hwnd;
     }
@@ -655,7 +713,7 @@ struct PresentationControlsHost::Impl {
         if(!GetPointerFrameTouchInfoHistory(pointerId,&entries,&pointers,history.data())||entries>capacityEntries||pointers!=capacityPointers){ExitTouchback();return;}
         RECT client{};GetClientRect(window,&client);
         std::lock_guard<std::mutex> lock(mutex);
-        touchbackInput.Update(frame,client.right,client.bottom,PairingStripHeightDip*GetDpiForWindow(window)/96.0,GetDpiForWindow(window)/96.0);
+        touchbackInput.Update(frame,client.right,client.bottom,HeaderHeight(frame,GetDpiForWindow(window)),GetDpiForWindow(window)/96.0);
         LARGE_INTEGER now{};if(!QueryPerformanceCounter(&now)||now.QuadPart<=0){touchbackInput.SetEnabled(false);return;}
         const bool trace=GetEnvironmentVariableW(L"NEARCAST_TRACE_NATIVE_INPUT",nullptr,0)>0;
         for(UINT32 row=entries;row-->0;){
@@ -687,7 +745,7 @@ struct PresentationControlsHost::Impl {
             RECT client{};GetClientRect(self->window,&client);
             bool accepted=false;
             {std::lock_guard<std::mutex> lock(self->mutex);
-                self->touchbackInput.Update(self->frame,client.right,client.bottom,PairingStripHeightDip*GetDpiForWindow(self->window)/96.0,GetDpiForWindow(self->window)/96.0);
+                self->touchbackInput.Update(self->frame,client.right,client.bottom,HeaderHeight(self->frame,GetDpiForWindow(self->window)),GetDpiForWindow(self->window)/96.0);
                 self->UpdateTouchbackAvailability();
                 if(l&&self->pendingTouchbackTarget){
                     const auto& target=*self->pendingTouchbackTarget;
@@ -854,6 +912,16 @@ struct PresentationControlsHost::Impl {
         std::string bytes(n,0);WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),bytes.data(),n,nullptr,nullptr);
         if(bytes.size()>4096)return S_OK;
         auto j=nlohmann::json::parse(bytes,nullptr,false);if(!j.is_object())return S_OK;
+        if(j.value("type",std::string{})=="touchback-notice"&&j.contains("message")&&j["message"].is_string()){
+            inputNotice=j["message"].get<std::string>().substr(0,240);inputNoticeUntil=GetTickCount64()+4000;
+            if(j.contains("target")){auto request=j;request["type"]="control";request["action"]="stop";request["requestId"]="notice";if(const auto target=ParsePresentationControl(request.dump()))inputFlashes[targetJson(target->target).dump()]={"warning",inputNoticeUntil};}
+            Refresh();return S_OK;
+        }
+        if(j.value("type",std::string{})=="touchback-master"&&j.contains("enabled")&&j["enabled"].is_boolean()&&j.contains("requestId")&&j["requestId"].is_string()){
+            bool accepted=false;const auto id=j["requestId"].get<std::string>();
+            {std::lock_guard<std::mutex> lock(mutex);if(touchbackRequests.size()<32&&!id.empty()&&id.size()<=128){PresentationTouchbackRequest request;request.master=true;request.enabled=j["enabled"].get<bool>();request.requestId=id;touchbackRequests.push_back(std::move(request));accepted=true;}}
+            if(!accepted)Post({{"type","ack"},{"requestId",id},{"accepted",false}});return S_OK;
+        }
         if(j.value("type",nlohmann::json{})=="ready"){
             lastFrame.clear();Refresh();
             std::lock_guard<std::mutex> lock(mutex);startupDone=startupOk=true;ready.notify_all();return S_OK;
@@ -865,10 +933,10 @@ struct PresentationControlsHost::Impl {
             if(auto parsed=ParsePresentationControl(request.dump())){
                 bool accepted=false;
                 {std::lock_guard<std::mutex> lock(mutex);
-                    accepted=touchbackRequests.size()<32&&CurrentTarget(parsed->target)&&std::any_of(frame.regions.begin(),frame.regions.end(),[&](const auto& region){return region.target==parsed->target&&SupportsTouchback(region)&&region.geometry.visible;});
+                    accepted=touchbackRequests.size()<32&&CurrentTarget(parsed->target)&&std::any_of(frame.regions.begin(),frame.regions.end(),[&](const auto& region){return region.target==parsed->target&&region.geometry.visible&&(SupportsTouchback(region)||(!modeRequest&&!gestureRequest&&!j["enabled"].get<bool>()));});
                     if(accepted)touchbackRequests.push_back({parsed->target,(modeRequest||gestureRequest)?false:j["enabled"].get<bool>(),parsed->requestId,modeRequest?ParseTouchbackInputMode(j["inputMode"].get<std::string>()):std::nullopt,gestureRequest});
                 }
-                if(!accepted)Post({{"type","ack"},{"requestId",parsed->requestId},{"accepted",false}});
+                if(!accepted){inputNotice="反控仅支持客户端投屏与 NA20 的桌面采集";inputNoticeUntil=GetTickCount64()+4000;Refresh();Post({{"type","ack"},{"requestId",parsed->requestId},{"accepted",false}});}
             }return S_OK;
         }
         if(j.value("type",nlohmann::json{})=="reveal"&&j.contains("x")&&j.contains("y")&&j["x"].is_number()&&j["y"].is_number()){
@@ -970,7 +1038,7 @@ struct PresentationControlsHost::Impl {
                             EventRegistrationToken token{};
                             controller->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>([this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* a)->HRESULT{
                                 UINT key=0;COREWEBVIEW2_KEY_EVENT_KIND kind{};a->get_VirtualKey(&key);a->get_KeyEventKind(&kind);
-                                if(kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN&&(key==VK_F11||(key==VK_ESCAPE&&fullscreen))){a->put_Handled(TRUE);PostMessageW(window,WM_KEYDOWN,key,0);}return S_OK;
+                                if(kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN&&(key==VK_F11||(key==VK_ESCAPE&&(fullscreen||TouchbackArmed())))){a->put_Handled(TRUE);PostMessageW(window,WM_KEYDOWN,key,0);}return S_OK;
                             }).Get(),&token);
                             webview->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>([this](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* a){return Message(a);}).Get(),&token);
                             webview->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>([this](ICoreWebView2*,ICoreWebView2ProcessFailedEventArgs*)->HRESULT{
@@ -1072,6 +1140,11 @@ void PresentationControlsHost::Update(ControlsFrame frame){
     std::lock_guard<std::mutex> lock(impl_->mutex);if(impl_->interactionClosed)return;impl_->frame=std::move(frame);
     impl_->commands.erase(std::remove_if(impl_->commands.begin(),impl_->commands.end(),[&](const auto& c){return !impl_->CurrentTarget(c.target);}),impl_->commands.end());
     if(!impl_->updatePending){impl_->updatePending=true;PostMessageW(impl_->window,updateMessage,0,0);}
+}
+void PresentationControlsHost::SetTouchbackMasterEnabled(bool enabled){
+    {std::lock_guard<std::mutex> lock(impl_->mutex);impl_->frame.touchbackMasterEnabled=enabled;
+        if(!enabled){impl_->touchbackInput.SetEnabled(false);impl_->touchbackInput.TakeSamples();}}
+    if(const auto window=impl_->window.load())PostMessageW(window,updateMessage,0,0);
 }
 std::vector<PresentationControlCommand> PresentationControlsHost::TakeCommands(){
     std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationControlCommand> result(impl_->commands.begin(),impl_->commands.end());impl_->commands.clear();return result;

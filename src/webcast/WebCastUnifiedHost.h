@@ -61,6 +61,7 @@ public:
     void FenceTouchback(const nearcast::presentation::PresentationControlTarget&);
     bool RetryTouchback(const nearcast::presentation::PresentationControlTarget&);
     bool OpenTouchback(const nearcast::presentation::PresentationControlTarget&, const std::string& commandId,bool mouseOnly=false);
+    bool RequestTouchbackConsent(const nearcast::presentation::PresentationControlTarget&,const std::string& requestId,bool cancel=false);
     bool CloseTouchback(const nearcast::presentation::PresentationControlTarget&, const std::string& commandId,
                         const std::string& reason = "requested");
     bool SendControlResponse(const PeerKey&, const std::string& id, const std::string& method,

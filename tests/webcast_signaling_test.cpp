@@ -55,6 +55,11 @@ int main() { try {
         {"sourceBindingId","source-1"},{"geometryRevision","geometry-1"},{"disabledReason",nullptr},
         {"inputCapability",{{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}}}}}};
     check(one(s.ReceiveData(a,source.dump()),EffectKind::ControlMessage).payload==source,"only authenticated media source descriptor reaches the owner");
+    auto consentSource=source;consentSource["data"]["displaySurface"]="monitor";consentSource["data"]["controlConsent"]={{"requestId","consent-1"},{"status","pending"}};
+    check(one(s.ReceiveData(a,consentSource.dump()),EffectKind::ControlMessage).payload==consentSource,"authenticated consent status reaches product owner without changing typed capability");
+    for(const auto& invalid:Json::array({Json{{"requestId","consent-1"},{"status","arbitrary"}},Json{{"requestId",10},{"status","accepted"}},Json::array()})){
+        auto malformed=consentSource;malformed["data"]["controlConsent"]=invalid;check(s.ReceiveData(a,malformed.dump()).empty(),"malformed permission status cannot reach owner");
+    }
     auto foreignSource=source;foreignSource["data"]["senderUserId"]="b";
     check(s.ReceiveData(a,foreignSource.dump()).empty(),"another joined sender cannot claim this control channel source");
     foreignSource=source;foreignSource["data"]["roomId"]="other";

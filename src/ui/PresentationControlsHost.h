@@ -32,6 +32,7 @@ public:
     // Local UI consent requests are delivered to the same product owner lane.
     bool SetTouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target, bool enabled,std::size_t maxContacts=32,axent::input::Limits limits={},TouchbackInputMode mode=TouchbackInputMode::Native,TouchMouseSettings settings={});
     bool SetGestureSettings(const nearcast::presentation::PresentationControlTarget&,const TouchMouseSettings&);
+    void SetTouchbackMasterEnabled(bool);
     bool TouchbackEnabled(const nearcast::presentation::PresentationControlTarget& target) const;
     bool TouchbackArmed(const nearcast::presentation::PresentationControlTarget& target) const;
     // One-way, synchronous interaction seal before blocking owner teardown.

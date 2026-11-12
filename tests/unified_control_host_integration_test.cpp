@@ -108,6 +108,7 @@ struct Rpc {
     std::string client=control::NewControlUuid();
 };
 #include "touchback_window_pause_cases.h"
+#include "touchback_master_peer_cases.h"
 std::string AudioLibraryFingerprint() {
     const auto module=GetModuleHandleW(L"gstaudio-1.0-0.dll");require(module!=nullptr,"patched audio module actually loaded");
     std::wstring path(32768,L'\0');const auto length=GetModuleFileNameW(module,path.data(),static_cast<DWORD>(path.size()));require(length>0,"audio module path");path.resize(length);
@@ -123,6 +124,21 @@ Json TargetFor(const Json& snapshot,const char* protocol) {
     for(const auto& session:snapshot.at("sessions"))if(session.at("protocol")==protocol)
         for(const auto& slot:snapshot.at("presentation").at("slots"))if(slot.value("occupied",false) && slot.at("target").at("session")==session.at("session"))return slot.at("target");
     throw std::runtime_error("expected protocol not presented");
+}
+void CheckTouchbackMaster(){
+    casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;options.syntheticOutput=true;options.visible=false;options.controlPort=0;
+    options.startupOverrides={{"enabledProtocols",Json::array()}};
+    std::string error;require(host.Start(std::move(options),error),"master fixture starts without protocols or user windows");
+    Rpc rpc(host);const auto cap=rpc.Success("cast.getControlCapabilities",Json::object());
+    require(std::find(cap["methods"].begin(),cap["methods"].end(),"nearcast.setTouchbackMaster")!=cap["methods"].end(),"master methods are advertised on actual AXTP endpoint");
+    require(rpc.Success("nearcast.getTouchbackMaster",Json::object()).at("enabled").get<bool>(),"master initially enabled without granting a route");
+    const Json off={{"enabled",false},{"commandId","master-off"}};
+    require(!rpc.Success("nearcast.setTouchbackMaster",off).at("enabled").get<bool>(),"actual private AXTP route disables master");
+    const auto disabled=rpc.Success("nearcast.setTouchbackMaster",off);
+    require(disabled.at("revision")=="1"&&!disabled.at("enabled").get<bool>(),"master replay is idempotent on product owner");
+    require(!rpc.Call("nearcast.setTouchbackMaster",{{"enabled",true},{"commandId","master-off"}}).at("status").at("ok").get<bool>(),"conflicting master command cannot enable input");
+    require(rpc.Success("nearcast.setTouchbackMaster",{{"enabled",true},{"commandId","master-on"}}).at("revision")=="2","new command restores master without route authorization");
+    host.Stop();std::cout<<"Actual AXTP receiver master query, mutation, replay and conflict passed\n";
 }
 void CheckStartupSelections(const std::filesystem::path& data) {
     const std::array<Json,6> selections={Json::array(),Json::array({"hid"}),Json::array({"airplay"}),
@@ -628,6 +644,8 @@ int main(int argc,char** argv){try{
     std::filesystem::create_directories(webviewProfile);
     require(SetEnvironmentVariableW(L"NEARCAST_WEBVIEW_PROFILE_ROOT",webviewProfile.c_str())&&SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER",webviewProfile.c_str()),"process-isolated WebView fixture profile");
     const std::string mode=argc>1?argv[1]:"";
+    if(mode=="--touchback-master-only"){CheckTouchbackMaster();return 0;}
+    if(mode=="--touchback-master-peer-only"){CheckTouchbackMasterPeer();return 0;}
     if(mode=="--touchback-window-pause-only"){CheckTouchbackWindowPause();CheckTouchbackWindowPause(true);return 0;}
     if(mode=="--touchback-input-mode-only"){CheckTouchbackWindowPause(false,false,true);return 0;}
     if(mode=="--touchback-monitor-switch-only"){CheckTouchbackWindowPause(false,true);return 0;}

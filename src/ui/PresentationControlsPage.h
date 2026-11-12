@@ -11,6 +11,7 @@ inline const wchar_t* PresentationControlsPage() { static const auto page=std::w
 <style>)html")+NearHubGlassStyles()+LR"html(
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:'Segoe UI',sans-serif;touch-action:none}
 .toolbar{position:absolute;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;width:56px;height:104px;gap:8px;padding:2px 4px;border-radius:var(--ds-panel-radius);transform-origin:0 0;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
+.source-input-toggle{position:absolute;z-index:5;background:rgba(24,32,42,.94);border-radius:50%;font-size:16px}.source-input-toggle[hidden]{display:none}.source-input-toggle[data-tone="success"],#input-master[aria-pressed="true"]{background:#184c36;border-color:#4ddc91;color:#91ffc3}.source-input-toggle[data-tone="warning"]{background:#59420f;border-color:#ffc857;color:#ffe2a1}.source-input-toggle[data-tone="danger"]{background:#5a2026;border-color:#ff6868;color:#ffc1c1}#input-master{width:100%;height:44px;display:block;margin-bottom:12px}
 .toolbar.horizontal{flex-direction:row;width:104px;height:56px;padding:4px 2px}
 .toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
 button{width:44px;height:44px;flex:0 0 44px;display:grid;place-items:center;border:1.5px solid var(--ds-glass);border-radius:16px;background:var(--ds-surface-2);backdrop-filter:blur(20px);color:var(--ds-content-primary);cursor:pointer;touch-action:manipulation;padding:9px}
@@ -79,7 +80,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <button type="button" id="meeting-cycle-grid" aria-pressed="false">Double-click cycle includes Grid: Off</button>
 <div class="pages"><button type="button" id="meeting-prev">Previous</button><button type="button" id="meeting-next">Next</button></div>
 </div><span id="meeting-result" role="status" aria-live="polite"></span></div>
-<div id="input-control-options" role="tabpanel" aria-labelledby="settings-input" hidden><div id="input-control-targets"></div><small>Touch the shared picture to control it. Esc stops control.</small></div>
+<div id="input-control-options" role="tabpanel" aria-labelledby="settings-input" hidden><button type="button" id="input-master" aria-pressed="true">反控总开关：开</button><div id="input-control-targets"></div><small>仅支持客户端投屏与 NA20 的桌面采集。Esc stops control.</small></div>
 </section>
 <section id="waiting-share" class="glass-panel" role="status" aria-live="polite" hidden>
 <!-- Launcher WaitingShare.vue artwork, exact source and hashes in resources/webcast/README.md. -->
@@ -166,6 +167,12 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   windowBar.addEventListener('keydown',()=>windowHold(true));
   windowBar.addEventListener('dblclick',e=>{if(!e.target.closest('button,#pairing'))windowAction('toggle-fullscreen');});
   let inputTargets=[],inputState=null;const inputPending=new Map(),inputFeedback=new Map();
+  let masterPending=null;
+  document.getElementById('input-master').addEventListener('click',()=>{
+    if(masterPending)return;masterPending='master-'+String(++request);
+    send({type:'touchback-master',requestId:masterPending,enabled:inputState?.masterEnabled===false});
+    document.getElementById('input-master').disabled=true;
+  });
   const inputKey=target=>JSON.stringify(target);
   function selectSection(section){
     settingsSection=section;updateSettings();
@@ -174,7 +181,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   document.getElementById('settings-layout').addEventListener('click',()=>selectSection('layout'));
   document.getElementById('settings-input').addEventListener('click',()=>selectSection('input'));
   function updateSettings(){
-    const hasInput=inputTargets.length>0,hasLayout=!!meeting?.supported;
+    const hasInput=true,hasLayout=!!meeting?.supported;
     if(settingsSection==='input'&&!hasInput)settingsSection='layout';
     if(settingsSection==='layout'&&!hasLayout)settingsSection='input';
     meetingToggle.hidden=!(hasInput||hasLayout);
@@ -196,21 +203,25 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   });
   function inputRequest(entry,payload){
     if([...inputPending.values()].some(pending=>pending.key===entry.key))return;
-    const requestId='local-input-'+String(++request),pending={key:entry.key,timer:null};inputFeedback.delete(entry.key);
-    pending.timer=setTimeout(()=>{if(inputPending.get(requestId)!==pending)return;inputPending.delete(requestId);inputFeedback.set(entry.key,'No confirmation yet. Check current state before trying again.');updateTouchback(inputState);},5000);
+    const requestId='local-input-'+String(++request),pending={key:entry.key,target:entry.target,timer:null};inputFeedback.delete(entry.key);
+    pending.timer=setTimeout(()=>{if(inputPending.get(requestId)!==pending)return;inputPending.delete(requestId);inputFeedback.set(entry.key,'No confirmation yet. Check current state before trying again.');send({type:'touchback-notice',target:pending.target,message:'反控未收到确认，请检查连接后重试'});updateTouchback(inputState);},10000);
     inputPending.set(requestId,pending);updateTouchback(inputState);send({requestId,target:entry.target,...payload});
   }
   const inputPanel=new TouchbackPanel(document.getElementById('input-control-targets'),{
-    onToggle:(entry,enabled)=>inputRequest(entry,{type:'touchback-opt-in',enabled}),
+    onToggle:(entry,enabled)=>{
+      if(enabled&&(entry.state?.supported===false||inputState?.masterEnabled===false)){send({type:'touchback-notice',message:inputState?.masterEnabled===false?'请先开启反控总开关':'反控仅支持客户端投屏与 NA20 的桌面采集'});return;}
+      inputRequest(entry,{type:'touchback-opt-in',enabled});
+    },
     onInputMode:(entry,inputMode)=>inputRequest(entry,{type:'touchback-input-mode',inputMode}),
     onGestureSettings:(entry,gestureSettings)=>inputRequest(entry,{type:'touchback-gesture-settings',gestureSettings})
   });
   function updateTouchback(value){
     inputState=value||{};inputTargets=Array.isArray(value?.targets)?value.targets:[];
+    const master=document.getElementById('input-master');master.textContent='反控总开关：'+(value?.masterEnabled===false?'关':'开');master.setAttribute('aria-pressed',String(value?.masterEnabled!==false));master.disabled=!!masterPending;
     const keys=new Set(inputTargets.map(target=>inputKey(target.target)));
     for(const [id,pending]of inputPending)if(!keys.has(pending.key)){clearTimeout(pending.timer);inputPending.delete(id);}
     for(const key of inputFeedback.keys())if(!keys.has(key))inputFeedback.delete(key);
-    inputPanel.update(inputTargets.map(target=>({key:inputKey(target.target),title:'Slot '+(Number(target.target?.slotId)+1)+' · '+(target.protocol==='hid'?'NA20 / NT10':'WebCast'),state:target,target:target.target,
+    inputPanel.update(inputTargets.map(target=>({key:inputKey(target.target),title:'Slot '+(Number(target.target?.slotId)+1)+' · '+(target.protocol==='hid'?'NA20':target.protocol==='webcast'?'客户端投屏':target.protocol),state:target,target:target.target,
       context:{busy:[...inputPending.values()].some(pending=>pending.key===inputKey(target.target)),feedback:inputFeedback.get(inputKey(target.target))}})),
       {surface:'receiver',synchronized:true,canSetEnabled:true,canSetResolution:false,canSetInputMode:true,capability:value?.capability});
     updateSettings();
@@ -268,7 +279,13 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const audio=document.createElement('button'),stop=document.createElement('button');
     audio.type=stop.type='button';audio.innerHTML=speaker;stop.innerHTML=close;stop.className='stop';
     stop.title='Stop this source';stop.setAttribute('aria-label','Stop this source');node.append(audio,stop);document.body.append(node);
-    const v={node,audio,stop,row,pending:null};
+    const control=document.createElement('button');control.type='button';control.className='source-input-toggle';control.setAttribute('aria-label','反控开关');control.title='反控开关';control.textContent='控';document.body.append(control);
+    const v={node,audio,stop,control,row,pending:null};
+    control.addEventListener('click',()=>{
+      const state=v.row.inputControl;if(!state)return;
+      if(!state.enabled&&(!state.supported||!state.masterEnabled)){send({type:'touchback-notice',target:v.row.target,message:!state.masterEnabled?'请先开启反控总开关':'反控仅支持客户端投屏与 NA20 的桌面采集'});return;}
+      inputRequest({key:inputKey(v.row.target),target:v.row.target},{type:'touchback-opt-in',enabled:!state.enabled});
+    });
     // Activation uses click only: pointerdown/up never issue duplicate touch commands.
     audio.addEventListener('click',()=>action(v,'audio'));stop.addEventListener('click',()=>action(v,'stop'));
     node.addEventListener('pointerenter',()=>hold(v,true));node.addEventListener('pointerleave',()=>hold(v,false));
@@ -281,7 +298,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 )html"+LR"html(  chrome.webview.addEventListener('message',e=>{
     const m=e.data;if(!m||typeof m!=='object')return;
     if(m.type==='ack'){
-      const pending=inputPending.get(m.requestId);if(pending){clearTimeout(pending.timer);inputPending.delete(m.requestId);inputFeedback.set(pending.key,m.accepted?'Request accepted. Status follows sender confirmation.':'Request was not applied. Check current state and try again.');updateTouchback(inputState);}
+      if(masterPending===m.requestId){masterPending=null;updateTouchback(inputState);}
+      const pending=inputPending.get(m.requestId);if(pending){clearTimeout(pending.timer);inputPending.delete(m.requestId);inputFeedback.set(pending.key,m.accepted?'Request accepted. Status follows sender confirmation.':'Request was not applied. Check current state and try again.');if(!m.accepted)send({type:'touchback-notice',target:pending.target,message:'反控未能开启，请检查总开关、投屏来源及发送端状态'});updateTouchback(inputState);}
       if(meetingPending===m.requestId){meetingPending=null;meetingButton('result').textContent=m.accepted?(meeting?.canPersist?'Applied':'Applied for this run'):'Not applied. Check current state and try again.';updateMeeting(meeting);}
       for(const v of views.values())if(v.pending===m.requestId){v.pending=null;v.audio.disabled=!!v.row.audioLocked||v.row.interactive===false;v.stop.disabled=v.row.interactive===false;
         if(!m.accepted)v.node.title='Action was not applied. Try again.';}
@@ -307,6 +325,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
       // native clip and browser hit testing use these same projected bounds.
       Object.assign(v.node.style,{left:r.x+'px',top:r.y+'px',transform:'scale('+(r.width/(horizontal?104:56))+')'});
       v.node.classList.toggle('visible',row.visible);
+      const c=row.inputControl,b=c?.bounds;v.control.hidden=!c?.visible;v.control.dataset.tone=c?.tone??'neutral';v.control.setAttribute('aria-pressed',String(!!c?.enabled));
+      if(b)Object.assign(v.control.style,{left:b.x+'px',top:b.y+'px',width:b.width+'px',height:b.height+'px'});
       v.audio.setAttribute('aria-pressed',String(row.enabled));v.audio.classList.toggle('waiting',row.enabled&&!row.effective);
       v.audio.title=row.enabled?(row.effective?'Mute this source':'Audio enabled, waiting for audio. Click to mute.'):'Enable audio';
       v.audio.disabled=!!v.pending||!!row.audioLocked||row.interactive===false;v.stop.disabled=!!v.pending||row.interactive===false;
@@ -315,7 +335,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
       v.audio.querySelector('.wave').style.display=row.enabled?'':'none';v.audio.querySelector('.cross').style.display=row.enabled?'none':'';
     }
     for(const [k,v]of views)if(!live.has(k)){
-      views.delete(k);v.audio.disabled=v.stop.disabled=true;v.node.remove();
+      views.delete(k);v.audio.disabled=v.stop.disabled=true;v.node.remove();v.control.remove();
     }
   });
   send({type:'ready'});

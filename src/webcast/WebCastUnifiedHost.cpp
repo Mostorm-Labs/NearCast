@@ -275,6 +275,10 @@ bool WebCastUnifiedHost::OpenTouchback(const nearcast::presentation::Presentatio
     for(auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target)return input.second->Open(target,command,mouseOnly);}
     return impl_->localReceiver&&impl_->localReceiver->OpenTouchback(target,command,mouseOnly);
 }
+bool WebCastUnifiedHost::RequestTouchbackConsent(const nearcast::presentation::PresentationControlTarget& target,const std::string& requestId,bool cancel){
+    for(auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target)return input.second->RequestConsent(target,requestId,cancel);}
+    return impl_->localReceiver&&impl_->localReceiver->RequestTouchbackConsent(target,requestId,cancel);
+}
 bool WebCastUnifiedHost::CloseTouchback(const nearcast::presentation::PresentationControlTarget& target,const std::string& command,const std::string& reason){
     for(auto& input:impl_->inputPeers){const auto b=input.second->Binding();if(b&&b->target==target)return input.second->Close(target,command,reason);}
     return impl_->localReceiver&&impl_->localReceiver->CloseTouchback(target,command,reason);

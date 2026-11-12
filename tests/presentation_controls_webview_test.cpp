@@ -1348,6 +1348,7 @@ void touchbackModeHost(){
 }
 int main(int argc,char** argv){try{
     const std::string mode=argc>1?argv[1]:"";
+    if(mode=="--dump-page"&&argc==3){std::ofstream output(argv[2],std::ios::binary);output<<utf8(PresentationControlsPage());check(output.good(),"export product page for headless DOM regression");return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--auth-only"){authPromptHost();return 0;}

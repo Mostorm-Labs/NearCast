@@ -38,6 +38,7 @@ void run(){
     const auto before=runtime->Snapshot();const auto slot=before.slots.front();
     presentation::PresentationControlTarget target{*slot.occupant,slot.slotId,slot.bindingGeneration,before.lifecycleGeneration};
     hid.Poll();require(!hid.InputSnapshot(target)&&!hid.SetTouchbackEnabled(target,true),"media alone never authorizes input");
+    require(hid.SupportsDesktopTouchback(target),"authenticated NA20 inventory allows the product desktop input policy");
     auto source=endpoint.source(projection.axentSessionId,host.input_session_generation(projection.axentSessionId));
     source.capability.max_frame_bytes=4096; // Transport may narrow this without changing the trusted source.
     std::string reason;require(host.set_input_source(projection.axentSessionId,source,&reason),"trusted source enters authenticated device integration");

@@ -25,6 +25,9 @@ struct Server {
     std::vector<Json> openedTypes;std::uint32_t mouseButtons=0;
     std::string sourceDisabledReason="NATIVE_GEOMETRY_UNAVAILABLE";
     bool ready=false;unsigned nextStream=9,activeStream=0,nextSequence=1;
+    std::uint32_t nextProductRequest=40000;
+    Json productResponses=Json::array();
+    Json consentRequest;
     bool holdOpenResponse=false;std::optional<Json> heldOpenResponse;
     explicit Server(std::function<void(const Bytes&)> output):send(std::move(output)){}
     void rpc(const Json& value){const auto text=value.dump();Bytes payload={1};payload.insert(payload.end(),text.begin(),text.end());send(frame(2,payload));}
@@ -33,7 +36,7 @@ struct Server {
         {"inputCapability",{{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}}}}}};
         if(mouseSupported){auto& cap=result["data"]["inputCapability"];cap["inputTypes"]={"touch","mouse"};cap["mouse"]={{"buttonsMask",3},{"modifierMask",0},{"allowChords",true},{"wheelUnits",{"detent120"}},{"continuousScroll",false}};}return result;}
     void product(const Json& message){if(message.value("action",std::string{})!="nearcast-input-target")return;
-        require(message.at("data").at("contractFingerprint")==WebCastTouchbackCapabilities().contractFingerprint,"fixture target uses same exact contract");target=message.at("data").at("target");runtime=message.at("data").at("runtimeInstanceId").get<std::string>();}
+        require(message.at("data").at("contractFingerprint")==WebCastTouchbackCapabilities().contractFingerprint,"fixture target uses same exact contract");target=message.at("data").at("target");runtime=message.at("data").at("runtimeInstanceId").get<std::string>();if(message.at("data").contains("controlRequest"))consentRequest=message.at("data").at("controlRequest");}
     void consume(const Bytes& bytes){
         require(bytes.size()>=14&&bytes[0]==0x41&&bytes[1]==0x58&&bytes.size()==14+((std::size_t(bytes[4])<<8)|bytes[5]),"fixture receives whole Standard Frame");
         const Bytes checked(bytes.begin(),bytes.end()-2);require(crc(checked)==std::uint16_t((unsigned(bytes[bytes.size()-2])<<8)|bytes.back()),"fixture independent CRC validation");
@@ -55,6 +58,7 @@ struct Server {
         }
         require(bytes[3]==2&&bytes[12]==1,"fixture framed JSON RPC encoding");const auto message=Json::parse(bytes.begin()+13,bytes.end()-2);const auto op=message.at("op").get<unsigned>();
         if(op==2){require(message.at("d").at("eventMasks")=="050101","fixture event mask subscription");ready=true;rpc({{"sid",sid},{"op",3},{"d",Json::object()}});return;}
+        if(op==8){require(ready&&message.at("sid")==sid,"fixture product response session fence");productResponses.push_back(message.at("d"));return;}
         require(ready&&message.at("sid")==sid&&op==7,"fixture RPC session fence");const auto& d=message.at("d");const auto method=d.at("method").get<std::string>();const auto params=d.at("params");Json result;
         if(method=="input.openStream"){
             require(sourceAvailable&&!activeStream&&params.at("target")==target&&params.at("runtimeInstanceId")==runtime&&params.at("sourceBindingId")==sourceBindingId&&(params.at("inputTypes")==Json::array({"touch"})||(mouseSupported&&(params.at("inputTypes")==Json::array({"mouse"})||params.at("inputTypes")==Json::array({"touch","mouse"})))),"fixture opens current typed source and exact target");
@@ -69,5 +73,6 @@ struct Server {
         Json response={{"sid",sid},{"op",8},{"d",{{"id",d.at("id")},{"status",{{"ok",true},{"code",0}}},{"result",result}}}};
         if(method=="input.openStream"&&holdOpenResponse)heldOpenResponse=response;else rpc(response);
     }
+    void requestControl(bool enabled){rpc({{"sid",sid},{"op",7},{"d",{{"id",++nextProductRequest},{"method","cast.setTouchbackEnabled"},{"params",{{"target",target},{"enabled",enabled},{"commandId","sender-request-"+std::to_string(nextProductRequest)}}}}}});}
 };
 }

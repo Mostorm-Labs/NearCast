@@ -49,8 +49,14 @@ bool WebCastInputPeer::Source(const Json& descriptor){
     source_=descriptor;const bool applied=ApplySource();
     // Observe revocation before another queued advertisement replaces it. This
     // is a private product-owner callback, never an AXTP method or wire message.
-    if(applied&&control_&&Binding())control_({{"localInputSourceChange",true},{"target",Target()}});
+    if(applied&&control_&&Binding())control_({{"localInputSourceChange",true},{"target",Target()},{"consent",descriptor.value("controlConsent",Json::object())}});
     return applied;
+}
+bool WebCastInputPeer::RequestConsent(const nearcast::presentation::PresentationControlTarget& target,const std::string& requestId,bool cancel){
+    const auto binding=Binding();
+    if(!binding||!(binding->target==target)||!binding->transportReady||requestId.empty()||requestId.size()>128||!text_)return false;
+    return text_({{"action","nearcast-input-target"},{"data",{{"version",1},{"contractFingerprint",WebCastTouchbackCapabilities().contractFingerprint},
+        {"runtimeInstanceId",runtime_},{"target",Target()},{"controlRequest",{{"requestId",requestId},{"timeoutMs",8000},{"cancel",cancel}}}}}});
 }
 bool WebCastInputPeer::Request(const std::string& method,const std::string& command,const Json& params,std::uint32_t stream){
     if(failed_||nextRequest_==0xffffffffU||!axent::control::validate_payload(method,axent::control::PayloadRole::Request,params))return Fail();
@@ -149,6 +155,7 @@ std::optional<TouchbackBinding> WebCastInputPeer::Binding()const{
     auto b=router_.Binding(peer_);if(!b)return {};
     b->sourceChanged=sourceChanged_;
     if(!source_.is_null()){
+        b->desktopSource=!source_.contains("displaySurface")||(source_["displaySurface"].is_string()&&source_["displaySurface"]=="monitor");
         if(!source_.value("available",false))b->sourceUnavailableReason=source_.value("disabledReason",std::string("INPUT_SOURCE_UNAVAILABLE"));
         else {const auto& types=source_.at("inputCapability").at("inputTypes");if(types.empty())b->sourceUnavailableReason="NATIVE_INPUT_UNSUPPORTED";}
     }

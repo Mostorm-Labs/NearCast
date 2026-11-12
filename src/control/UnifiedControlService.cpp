@@ -391,7 +391,7 @@ struct UnifiedControlService::Impl {
         try {
             if(params.dump().size()>options.limits.maxRequestBytes)return Error(Status::busy(),"REQUEST_LIMIT");
             if(method=="cast.getControlCapabilities")return {Status::success(),Capabilities()};
-            if(method=="nearcast.getInputMode"||method=="nearcast.setInputMode"||method=="cast.getTouchbackState"||method=="cast.setTouchbackEnabled"||method=="cast.setTouchbackResolutionPreference"){
+            if(method=="nearcast.getTouchbackMaster"||method=="nearcast.setTouchbackMaster"||method=="nearcast.getInputMode"||method=="nearcast.setInputMode"||method=="cast.getTouchbackState"||method=="cast.setTouchbackEnabled"||method=="cast.setTouchbackResolutionPreference"){
                 if(method=="cast.setTouchbackResolutionPreference"&&!options.supportsTouchbackResolutionPreference)return Error(Status::not_supported(),"TOUCHBACK_OPTION_UNSUPPORTED");
                 auto handler=owner.touchback;lock.unlock();
                 return handler?handler(method,params):Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");

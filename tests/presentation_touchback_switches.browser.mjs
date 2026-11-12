@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {readFile} from 'node:fs/promises';
+const require=createRequire(import.meta.url);
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const html=await readFile(process.argv[2],'utf8');
+const browser=await chromium.launch({channel:'msedge',headless:true});
+try{
+  const page=await browser.newPage({viewport:{width:1280,height:720}}),errors=[];page.on('pageerror',error=>errors.push(error.message));
+  await page.addInitScript(()=>{globalThis.requests=[];globalThis.chrome={webview:{postMessage:m=>requests.push(m),addEventListener:(_name,handler)=>globalThis.deliver=m=>handler({data:m})}};});
+  await page.goto('data:text/html,'+encodeURIComponent(html));await page.waitForFunction(()=>typeof deliver==='function');
+  const target={sessionId:'switch-fixture',sessionGeneration:'1',slotId:0,bindingGeneration:'1',lifecycleGeneration:'1'};
+  const frame={type:'frame',rows:[{target,enabled:false,effective:false,visible:true,interactive:true,toolbar:{x:1190,y:300,width:56,height:104},inputControl:{visible:true,enabled:false,supported:true,masterEnabled:true,tone:'neutral',bounds:{x:1190,y:90,width:44,height:44}}}],window:{visible:true,bounds:{x:0,y:0,width:1280,height:56}},touchback:{masterEnabled:true,available:true,targets:[{target,protocol:'webcast',supported:true,receiverOptIn:false,controllerRequested:false,lifecycleState:'inactive',acceptedInputTypes:[]}],capability:{inputTypes:['touch','mouse'],formats:['input-sample-v1'],protocols:['webcast','hid']}},meeting:{supported:false,section:'input',menuOpen:true}};
+  await page.evaluate(frame=>deliver(frame),frame);
+  await page.locator('#input-master').click();
+  const master=await page.evaluate(()=>requests.find(m=>m.type==='touchback-master'));assert.equal(master.enabled,false);
+  await page.evaluate(requestId=>deliver({type:'ack',requestId,accepted:true}),master.requestId);
+  frame.touchback.masterEnabled=false;await page.evaluate(frame=>deliver(frame),frame);assert.equal(await page.locator('#input-master').getAttribute('aria-pressed'),'false');
+  frame.touchback.masterEnabled=true;await page.evaluate(frame=>deliver(frame),frame);
+  await page.locator('.source-input-toggle').click();assert.equal(await page.evaluate(()=>requests.findLast(m=>m.type==='touchback-opt-in').enabled),true);
+  const pending=await page.evaluate(()=>requests.findLast(m=>m.type==='touchback-opt-in'));await page.evaluate(requestId=>deliver({type:'ack',requestId,accepted:true}),pending.requestId);
+  frame.rows[0].inputControl.enabled=true;frame.rows[0].inputControl.tone='success';frame.window.visible=false;await page.evaluate(frame=>deliver(frame),frame);
+  assert.equal(await page.locator('.source-input-toggle').getAttribute('data-tone'),'success');assert.equal(await page.locator('#window-toolbar').getAttribute('aria-hidden'),'true');assert.equal(await page.locator('.source-input-toggle').isVisible(),true);
+  assert.equal(await page.locator('.source-input-toggle').evaluate(button=>getComputedStyle(button).borderTopColor),'rgb(77, 220, 145)','active toggle uses a visible green border');
+  await page.locator('.source-input-toggle').click();assert.equal(await page.evaluate(()=>requests.findLast(m=>m.type==='touchback-opt-in').enabled),false);
+  await page.evaluate(requestId=>deliver({type:'ack',requestId,accepted:true}),await page.evaluate(()=>requests.findLast(m=>m.type==='touchback-opt-in').requestId));
+  frame.rows[0].inputControl.enabled=false;frame.rows[0].inputControl.supported=false;frame.rows[0].inputControl.tone='neutral';await page.evaluate(frame=>deliver(frame),frame);
+  const count=await page.evaluate(()=>requests.filter(m=>m.type==='touchback-opt-in').length);await page.locator('.source-input-toggle').click();assert.equal(await page.evaluate(()=>requests.filter(m=>m.type==='touchback-opt-in').length),count);assert.match(await page.evaluate(()=>requests.findLast(m=>m.type==='touchback-notice').message),/NA20/);
+  assert.deepEqual(errors,[]);console.log('PASS: product page master switch, per-source enable/stop, active color, hidden titlebar and unsupported-source toast requests');
+}finally{await browser.close();}

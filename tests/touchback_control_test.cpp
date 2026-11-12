@@ -6,6 +6,15 @@ using nearcast::control::TouchbackControl;
 using Json=nlohmann::json;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
 int main(){try{
+    TouchbackControl master;bool masterEnabled=true;unsigned masterWrites=0;
+    master.observeMaster=[&]{return Json{{"enabled",masterEnabled},{"revision",std::to_string(masterWrites)}};};
+    master.setMasterEnabled=[&](bool enabled){masterEnabled=enabled;++masterWrites;return true;};
+    check(master.MasterCall("nearcast.getTouchbackMaster",Json::object()).body.at("enabled")==true,"master query works without a presented target");
+    const Json disable={{"enabled",false},{"commandId","master-disable"}};
+    check(master.MasterCall("nearcast.setTouchbackMaster",disable).status.ok()&&!masterEnabled&&masterWrites==1,"master can be controlled without route consent");
+    check(master.MasterCall("nearcast.setTouchbackMaster",disable).status.ok()&&masterWrites==1,"master replay cannot repeat release or reopen");
+    check(!master.MasterCall("nearcast.setTouchbackMaster",{{"enabled",true},{"commandId","master-disable"}}).status.ok()&&!masterEnabled,"conflicting master replay cannot reenable input");
+    for(const auto& params:Json::array({Json{{"enabled","false"},{"commandId","bad"}},Json{{"enabled",true}},Json{{"enabled",true},{"commandId","bad"},{"extra",1}}}))check(!master.MasterCall("nearcast.setTouchbackMaster",params).status.ok()&&masterWrites==1,"malformed master requests cannot mutate input policy");
     TouchbackControl c;Json a={{"sessionId","A"},{"sessionGeneration","1"},{"slotId","0"},{"bindingGeneration","2"},{"lifecycleGeneration","3"}},b=a;b["sessionId"]="B";b["slotId"]="1";
     bool enabledA=false,enabledB=false,stale=false;unsigned mutations=0,events=0;
     c.typedInputReady=true;

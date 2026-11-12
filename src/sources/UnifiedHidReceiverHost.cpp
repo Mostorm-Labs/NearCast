@@ -1,6 +1,7 @@
 #include "sources/UnifiedHidReceiverHost.h"
 #include "sources/AxentInputProducer.h"
 #include <algorithm>
+#include <cctype>
 #include <set>
 #include <tuple>
 #include <objbase.h>
@@ -265,5 +266,16 @@ bool UnifiedHidReceiverHost::SendTouch(const nearcast::ui::PresentationTouchSamp
 {
     const auto found = impl_->inputRoutes.find(Impl::Key(sample.target));
     return found != impl_->inputRoutes.end() && found->second.owner->Send(sample);
+}
+bool UnifiedHidReceiverHost::SupportsDesktopTouchback(const presentation::PresentationControlTarget& target)const{
+    if(!impl_->provider)return false;
+    for(const auto& projection:impl_->provider->Snapshot().projections)if(projection.presentationSession==target.session){
+        for(const auto& entry:impl_->inventory.contexts())if(entry.first==projection.inventoryKey){
+            auto model=entry.second.snapshot.identity.model;
+            std::transform(model.begin(),model.end(),model.begin(),[](unsigned char c){return static_cast<char>(std::toupper(c));});
+            return model.find("NA20")!=std::string::npos;
+        }
+    }
+    return false;
 }
 }

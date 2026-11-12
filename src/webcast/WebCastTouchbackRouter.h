@@ -13,6 +13,7 @@ struct TouchbackBinding {
     bool sourceReady=false,transportReady=false,enabled=false;
     bool sourceChanged=false;
     std::string sourceUnavailableReason;
+    bool desktopSource=true; // Legacy sources are still gated by proven native geometry.
     std::uint32_t streamId=0,nextOutgoingSequence=1;
     std::size_t maxDataBytes=4096,maxContacts=32;
     axent::input::Limits limits;

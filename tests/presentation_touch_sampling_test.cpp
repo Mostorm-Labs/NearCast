@@ -66,5 +66,9 @@ int main(){try{
     paused.Update(frame,314,50);paused.SetInputActive(false);
     check(paused.SetTargetEnabled(target,true,10,1300)&&paused.TargetArmed(target),"open completed while minimized retains eligible target authorization");
     paused.Update(frame,1280,720);paused.SetInputActive(true,1400);check(paused.TargetEnabled(target),"minimized open resumes without a second open");
+    frame.touchbackMasterEnabled=false;paused.Update(frame,1280,720);paused.TakeSamples();
+    check(!paused.Enabled()&&!paused.Armed()&&!paused.SetTargetEnabled(target,true),"master off blocks capture and target rearming");
+    paused.Sample(200,2000,{{9,PresentationTouchPhase::Down,320,360}});check(paused.TakeSamples().empty(),"master off samples no touch data");
+    frame.touchbackMasterEnabled=true;paused.Update(frame,1280,720);check(!paused.Armed(),"master on cannot replay previously held route input");
     std::cout<<"OS sample aggregation, pointer mapping, stationary and terminal contacts passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -54,9 +54,10 @@ struct ControlsRegion {
     bool touchbackSupported=false;
     TouchbackInputMode inputMode=TouchbackInputMode::Native;
     TouchMouseSettings gestureSettings;
+    bool desktopSource=true;
 };
 inline bool SupportsTouchback(const ControlsRegion& region) {
-    return region.protocol=="webcast" || (region.protocol=="hid" && region.touchbackSupported);
+    return (region.protocol=="webcast"&&region.desktopSource) || (region.protocol=="hid" && region.touchbackSupported);
 }
 // Private display payload. Never include these fields in ordinary diagnostics.
 struct PairingCodeEntry { std::string label,code,status; };
@@ -85,6 +86,7 @@ struct ControlsFrame {
     std::string settingsRevision="0";
     std::uint32_t sidebarPage=0,sidebarPageCount=1;
     bool supportsMeeting=false,canPersist=false;
+    bool touchbackMasterEnabled=true;
 };
 enum class PresentationTouchPhase { Down, Move, Up, Cancel };
 struct PresentationTouchEvent {
@@ -112,6 +114,7 @@ struct PresentationTouchbackRequest {
     std::string requestId;
     std::optional<TouchbackInputMode> inputMode;
     std::optional<TouchMouseSettings> gestureSettings;
+    bool master=false;
 };
 // Project a native performance-counter timestamp onto the capture clock.
 inline constexpr std::uint64_t PresentationTouchClockToleranceUs=1'000;

@@ -202,6 +202,13 @@ Effects WebCastSignaling::ReceiveData(const PeerKey& key,const std::string& text
     if(str(j,"action")=="nearcast-input-source") {
         const auto data=j.find("data");if(text.size()>16384||data==j.end()||!data->is_object())return {};
         const auto& d=*data;
+        if(d.contains("displaySurface")&&!d["displaySurface"].is_null()&&(!d["displaySurface"].is_string()||
+            (d["displaySurface"]!="monitor"&&d["displaySurface"]!="window"&&d["displaySurface"]!="browser"&&d["displaySurface"]!="unknown")))return {};
+        if(d.contains("controlConsent")){
+            const auto& consent=d["controlConsent"];if(!consent.is_object())return {};
+            if(!consent.empty()&&(consent.size()!=2||str(consent,"requestId",128).empty()||
+                (str(consent,"status")!="pending"&&str(consent,"status")!="accepted"&&str(consent,"status")!="denied"&&str(consent,"status")!="timeout")))return {};
+        }
         if(!d.contains("version")||!d["version"].is_number_integer()||d["version"]!=1||
            str(d,"contractFingerprint")!=WebCastTouchbackCapabilities().contractFingerprint||
            str(d,"roomId")!=roomId_||str(d,"senderUserId")!=key.id||str(d,"receiverUserId")!=receiverId_||

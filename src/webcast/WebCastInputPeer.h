@@ -13,6 +13,7 @@ public:
     bool Start(std::uint64_t nowMs,std::uint32_t randomSeed);
     bool Present(const nearcast::presentation::PresentationControlTarget&);
     bool Source(const Json& descriptor);
+    bool RequestConsent(const nearcast::presentation::PresentationControlTarget&,const std::string& requestId,bool cancel=false);
     bool Receive(const std::vector<std::uint8_t>&,std::uint64_t nowMs);
     void Tick(std::uint64_t nowMs);
     bool Open(const nearcast::presentation::PresentationControlTarget&,const std::string& commandId,bool mouseOnly=false);

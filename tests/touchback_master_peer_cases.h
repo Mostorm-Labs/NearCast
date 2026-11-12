@@ -1,0 +1,68 @@
+#pragma once
+// Hidden product host + actual WebRTC + independent framed input endpoint.
+// No injected desktop input, interactive window or public signaling service.
+void CheckTouchbackMasterPeer(){
+    const auto dir=std::filesystem::temp_directory_path()/("nearcast-master-peer-"+control::NewControlUuid());
+    auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+    options.syntheticOutput=true;options.visible=false;options.controlPort=0;options.installationEndpoint="master-peer-fixture";
+    options.startupOverrides={{"enabledProtocols",Json::array({"webcast"})}};
+    options.webcast.localFallback=false;options.webcast.stunServer="";options.webcast.local.bindAddress="127.0.0.1";options.webcast.local.port=0;options.webcast.local.dataDirectory=dir;
+    options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
+    std::string error;require(host.Start(std::move(options),error),"hidden master peer product starts");
+    wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"1234","maxMembers":32})");host.Poll();
+    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();
+    webcast_fixture::Sender sender;typed_input_fixture::Server endpoint([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;
+    auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
+    incoming("offer",sender.Offer());
+    auto pump=[&]{
+        std::deque<Json> candidates;std::deque<std::string> data;std::deque<std::vector<std::uint8_t>> binary;
+        {std::lock_guard<std::mutex> lock(sender.mutex);candidates.swap(sender.candidates);data.swap(sender.data);binary.swap(sender.binary);}
+        for(const auto& bytes:binary)endpoint.consume(bytes);
+        for(const auto& candidate:candidates)incoming("ice-candidate",candidate);
+        for(const auto& text:data){const auto j=Json::parse(text);if(j.value("action","")=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);else endpoint.product(j);}
+        if(sender.Open()&&!sourceSent){sender.Send(endpoint.source());sourceSent=true;}
+        require(host.Poll(),"hidden master peer polls");
+        while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
+    };
+    auto wait=[&](auto condition,const char* message){const auto until=GetTickCount64()+15000;while(GetTickCount64()<until){pump();if(condition())return;Sleep(5);}throw std::runtime_error(message);};
+    wait([&]{return sender.Open();},"real WebRTC control channel opens");
+    sender.AddMedia();sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
+    wait([&]{return endpoint.ready&&!endpoint.target.is_null()&&!host.Runtime()->Snapshot().presentedSessions.empty();},"media and typed handshake bind exact target");
+    Rpc rpc(host);const auto state=[&]{const auto s=rpc.Snapshot();require(s.at("touchback").size()==1,"one master peer route");return s.at("touchback").at(0);};
+    require(!state().at("receiverOptIn").get<bool>(),"new sender starts without route consent");
+    endpoint.requestControl(true);
+    wait([&]{return endpoint.activeStream!=0&&state().at("lifecycleState")=="active";},"sender initiation grants exact route and RX opens the typed stream");
+    require(state().at("receiverOptIn").get<bool>()&&state().at("controllerRequested").get<bool>(),"sender request updates RX switch intent without local dialog");
+    require(!host.Controls()->ControlsVisible(),"successful control cannot expose native top bar while hidden");
+    const auto target=state().at("target");
+    // The receiver's local opt-in remains set while its controller gate stops;
+    // this allows a later RX-side request without fabricating new UI consent.
+    rpc.Success("cast.setTouchbackEnabled",{{"target",target},{"enabled",false},{"commandId","rx-stop"}});wait([&]{return endpoint.activeStream==0;},"receiver can stop its owned route");
+    endpoint.sourceAvailable=false;endpoint.sourceDisabledReason="LOCAL_INPUT_DISABLED";sender.Send(endpoint.source());
+    presentation::PresentationControlTarget nativeTarget{{target.at("sessionId").get<std::string>(),std::stoull(target.at("sessionGeneration").get<std::string>())},static_cast<std::uint32_t>(std::stoul(target.at("slotId").get<std::string>())),std::stoull(target.at("bindingGeneration").get<std::string>()),std::stoull(target.at("lifecycleGeneration").get<std::string>())};
+    wait([&]{const auto binding=host.WebCast()->TouchbackBindingFor(nativeTarget);return binding&&binding->sourceUnavailableReason=="LOCAL_INPUT_DISABLED";},"disabled source observed before RX consent request");
+    rpc.Success("cast.setTouchbackEnabled",{{"target",target},{"enabled",true},{"commandId","rx-consent"}});
+    wait([&]{return endpoint.consentRequest.is_object();},"RX enable requests TX consent over actual WebRTC product target message");
+    require(endpoint.consentRequest.at("timeoutMs")==8000&&state().at("lifecycleState")=="opening","RX waits for consent without pretending control is active");
+    auto permission=endpoint.source();permission["data"]["controlConsent"]={{"requestId",endpoint.consentRequest.at("requestId")},{"status","denied"}};sender.Send(permission);
+    wait([&]{return state().at("diagnosticReason")=="INPUT_PERMISSION_DENIED";},"TX rejection ends RX request with observable reason");
+    require(!state().at("controllerRequested").get<bool>()&&endpoint.activeStream==0,"rejected consent cannot open native input");
+    endpoint.sourceAvailable=true;sender.Send(endpoint.source());for(unsigned i=0;i<10;++i){pump();Sleep(5);}
+    endpoint.requestControl(true);wait([&]{return endpoint.activeStream!=0;},"fresh TX request works after denied RX consent");
+    const auto off=Json{{"enabled",false},{"commandId","master-off"}};
+    rpc.Success("nearcast.setTouchbackMaster",off);
+    wait([&]{return endpoint.activeStream==0;},"master off confirms release on the real typed stream");
+    require(!state().at("effectiveEnabled").get<bool>()&&!state().at("controllerRequested").get<bool>(),"master off clears route intent and capture");
+    const auto opened=endpoint.nextStream;const auto count=endpoint.productResponses.size();endpoint.requestControl(true);
+    wait([&]{return endpoint.productResponses.size()>count;},"sender receives master-off rejection");
+    require(!endpoint.productResponses.back().at("status").at("ok").get<bool>()&&endpoint.nextStream==opened,"master off prevents a remote reopen");
+    rpc.Success("nearcast.setTouchbackMaster",{{"enabled",true},{"commandId","master-on"}});
+    for(unsigned i=0;i<10;++i){pump();Sleep(5);}require(endpoint.activeStream==0,"restoring master does not replay old enable");
+    endpoint.holdOpenResponse=true;endpoint.requestControl(true);
+    wait([&]{return endpoint.heldOpenResponse.has_value();},"new sender request reaches native prepare");
+    rpc.Success("nearcast.setTouchbackMaster",{{"enabled",false},{"commandId","master-off-pending"}});
+    endpoint.rpc(*endpoint.heldOpenResponse);endpoint.heldOpenResponse.reset();endpoint.holdOpenResponse=false;
+    wait([&]{return endpoint.activeStream==0;},"late native open success is released after master withdrawal");
+    require(!state().at("effectiveEnabled").get<bool>(),"late open cannot restore captured input");
+    host.Stop();std::cout<<"Real WebRTC sender initiation, master rejection, owned release and late-open fencing passed\n";
+}

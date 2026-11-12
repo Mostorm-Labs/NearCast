@@ -135,11 +135,11 @@ void PresentationTouchbackInput::Update(const ControlsFrame& frame,double width,
     eligible_=std::isfinite(frame.canvasWidth)&&std::isfinite(frame.canvasHeight)&&frame.canvasWidth>0&&frame.canvasHeight>0&&
         std::any_of(frame.regions.begin(),frame.regions.end(),[](const auto& r){const auto& g=r.geometry;
             return SupportsTouchback(r)&&g.visible&&std::isfinite(g.x)&&std::isfinite(g.y)&&std::isfinite(g.width)&&std::isfinite(g.height)&&g.width>0&&g.height>0;});
-    available_=eligible_&&std::isfinite(width)&&std::isfinite(height)&&width>0&&height>headerHeight;
-    if(!eligible_)SetEnabled(false);else if(!available_)CancelAll();
+    available_=frame_.touchbackMasterEnabled&&eligible_&&std::isfinite(width)&&std::isfinite(height)&&width>0&&height>headerHeight;
+    if(!eligible_||!frame_.touchbackMasterEnabled)SetEnabled(false);else if(!available_)CancelAll();
 }
 bool PresentationTouchbackInput::SetEnabled(bool enabled){
-    enabled_=enabled&&eligible_;targetScoped_=false;enabledTargets_.clear();targetLimits_.clear();if(!enabled_)CancelAll();return enabled_;
+    enabled_=enabled&&eligible_&&frame_.touchbackMasterEnabled;targetScoped_=false;enabledTargets_.clear();targetLimits_.clear();if(!enabled_)CancelAll();return enabled_;
 }
 void PresentationTouchbackInput::SetInputActive(bool active,std::uint64_t resumedAtUs){
     if(inputActive_&&!active)CancelAll();
@@ -153,7 +153,7 @@ bool PresentationTouchbackInput::TargetArmed(const nearcast::presentation::Prese
     return enabled_&&(!targetScoped_||std::find(enabledTargets_.begin(),enabledTargets_.end(),target)!=enabledTargets_.end());
 }
 bool PresentationTouchbackInput::SetTargetEnabled(const nearcast::presentation::PresentationControlTarget& target,bool enabled,std::size_t maxContacts,std::uint64_t armedAtUs,axent::input::Limits limits,TouchbackInputMode mode,TouchMouseSettings settings) {
-    if(enabled&&(!eligible_||std::none_of(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==target&&SupportsTouchback(r)&&r.geometry.visible;})))return false;
+    if(enabled&&(!frame_.touchbackMasterEnabled||!eligible_||std::none_of(frame_.regions.begin(),frame_.regions.end(),[&](const auto& r){return r.target==target&&SupportsTouchback(r)&&r.geometry.visible;})))return false;
     if(gesture_&&gesture_->target==target)CancelGesture();
     targetScoped_=true;
     enabledTargets_.erase(std::remove(enabledTargets_.begin(),enabledTargets_.end(),target),enabledTargets_.end());

@@ -1,5 +1,9 @@
 # RX Touchback 控制面与界面合同
 
+2026-11-13 补充：反控总开关、客户端主动申请、8 秒发送端授权及逐路提示见
+[RX_TOUCHBACK_MASTER.md](RX_TOUCHBACK_MASTER.md)。下文的旧双门禁描述应结合该产品扩展阅读；
+冻结 R2 输入格式不变，已配对客户端只能开启自己的当前目标，且不能越过 RX 总开关。
+
 2026-11-06。适用于 NearCast RX 的 `codex/touchback-rx-joint-debug`。
 本文描述 R2 合同在 RX 产品中的控制行为；AXTP 字段与数值事实源仍为
 [AXTP input 规范](../../third_party/axent/third_party/axtp/specs/48-input-stream.md)、

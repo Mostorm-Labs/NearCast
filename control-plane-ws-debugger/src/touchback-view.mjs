@@ -7,6 +7,11 @@ export function parseGestureSettings(value){
 }
 const labels={inactive:'Off',opening:'Preparing',active:'On',closing:'Stopping',faulted:'Unavailable',cleanup_blocked:'Release pending'};
 const reasons={
+  RECEIVER_INPUT_DISABLED:'接收端反控总开关已关闭。',
+  DESKTOP_INPUT_ONLY:'反控仅支持客户端投屏与 NA20 的桌面采集。',
+  INPUT_PERMISSION_PENDING:'等待发送端允许反控；8 秒无响应将自动拒绝。',
+  INPUT_PERMISSION_TIMEOUT:'发送端 8 秒未响应，反控请求已拒绝。',
+  INPUT_PERMISSION_DENIED:'发送端已拒绝反控请求。',
   INPUT_MODE_UNSUPPORTED:'Gesture Control needs left/right buttons and scrolling on the sender. Choose Native Input or update the sender.',
   RECEIVER_OPT_IN_REQUIRED:'Allow control on the receiver screen first.',
   LOCAL_INPUT_DISABLED:'Allow control on the sender to continue.',
@@ -61,6 +66,7 @@ export function touchbackView(state,context={}){
   if(state?.diagnosticReason==='INPUT_SOURCE_BINDING_UNAVAILABLE'&&!wanted)action.enabled=false;
   else if(!permission&&!local&&!wanted&&!blocked){message=reasons.RECEIVER_OPT_IN_REQUIRED;}
   if(!exists){label='Waiting';tone='neutral';message='Waiting for current input state.';action.enabled=false;}
+  if(state?.supported===false){message=reasons.DESKTOP_INPUT_ONLY;action={label:'反控不可用',enabled:false,enable:false};}
   if(!synced){label='Synchronizing';tone='neutral';message='Refreshing receiver state. No input request will be replayed.';action.enabled=false;}
   const qualityState=state?.resolutionState??'inherit',preference=state?.resolutionPreference??'inherit';
   const qualityLabels={inherit:'Follows the shared source',pending:'Pending sender confirmation',applied:'Applied by sender',degraded:'Sender applied a lower quality',unsupported:'Quality override unavailable',failed:'Quality request failed'};

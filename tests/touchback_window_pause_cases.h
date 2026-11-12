@@ -18,9 +18,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     webcast_fixture::Sender sender;typed_input_fixture::Server endpoint([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;endpoint.mouseSupported=inputModeOnly;
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     incoming("offer",sender.Offer());
-    std::function<void()> touchHeartbeat;
     auto pump=[&]{
-        if(touchHeartbeat)touchHeartbeat();
         // The temporary foreground peer belongs to this fixture thread. Keep
         // its native input queue responsive while the product UI runs on its
         // own thread, including when Windows releases a captured Touch.
@@ -44,7 +42,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
     SetWindowPos(parent,HWND_TOP,30,30,1440,900,SWP_NOACTIVATE);
     auto click=[&](POINT point){require(GetAncestor(WindowFromPoint(point),GA_ROOT)==parent,"input point belongs only to the fixture");require(SetCursorPos(point.x,point.y)!=FALSE,"owned pointer position");INPUT input[2]{};input[0].type=input[1].type=INPUT_MOUSE;input[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;input[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;require(SendInput(2,input,sizeof(INPUT))==2,"owned UI click");};
-    auto activate=[&]{require(host.Controls()->RaiseWindow(),"raise owned input window");if(GetAncestor(GetForegroundWindow(),GA_ROOT)!=parent){const auto d=GetDpiForWindow(parent)/96.0;POINT p{LONG(400*d),LONG(28*d)};ClientToScreen(parent,&p);click(p);}wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"owned window is actually foreground");};
+    auto activate=[&]{require(host.Controls()->RaiseWindow(),"raise owned input window");if(GetAncestor(GetForegroundWindow(),GA_ROOT)!=parent){const auto d=GetDpiForWindow(parent)/96.0;POINT p{LONG(400*d),LONG(28*d)};ClientToScreen(parent,&p);click(p);}wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"owned window is actually foreground");SendMessageW(parent,WM_TIMER,1,0);Sleep(100);SendMessageW(parent,WM_TIMER,1,0);};
     activate();
     Microsoft::WRL::ComPtr<IUIAutomation> automation;require(SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&automation))),"real UI Automation client");
     auto clickNamed=[&](const wchar_t* name){
@@ -80,9 +78,8 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     }
     require(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"owned native Touch injection fixture");
     const auto d=GetDpiForWindow(parent)/96.0;POINT touch{LONG(480*d),LONG(220*d)};ClientToScreen(parent,&touch);
-    UINT32 heldTouch=0;ULONGLONG injectedAt=0;
-    auto inject=[&](UINT32 id,DWORD flags){require(GetAncestor(WindowFromPoint(touch),GA_ROOT)==parent,"Touch point remains inside owned window");POINTER_TOUCH_INFO info{};info.pointerInfo.pointerType=PT_TOUCH;info.pointerInfo.pointerId=id;info.pointerInfo.ptPixelLocation=touch;info.pointerInfo.pointerFlags=flags;LARGE_INTEGER now{};require(QueryPerformanceCounter(&now)!=FALSE,"fixture current Touch timestamp");info.pointerInfo.PerformanceCount=now.QuadPart;if(!InjectTouchInput(1,&info))throw std::runtime_error("owned native Touch failed: id="+std::to_string(id)+" flags="+std::to_string(flags)+" win32="+std::to_string(GetLastError()));heldTouch=(flags&POINTER_FLAG_UP)?0:id;injectedAt=GetTickCount64();};
-    touchHeartbeat=[&]{if(heldTouch&&GetTickCount64()-injectedAt>=40)inject(heldTouch,POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);};
+    NativeTouchInjector touchDevice;
+    auto inject=[&](UINT32 id,DWORD flags){require(GetAncestor(WindowFromPoint(touch),GA_ROOT)==parent,"Touch point remains inside owned window");POINTER_TOUCH_INFO info{};info.pointerInfo.pointerType=PT_TOUCH;info.pointerInfo.pointerId=id;info.pointerInfo.ptPixelLocation=touch;info.pointerInfo.pointerFlags=flags;LARGE_INTEGER now{};require(QueryPerformanceCounter(&now)!=FALSE,"fixture current Touch timestamp");info.pointerInfo.PerformanceCount=now.QuadPart;touchDevice.Send({info});};
     if(inputModeOnly){
         auto mode=[&]{return rpc.Success("nearcast.getInputMode",{{"target",target}});};
         auto select=[&](const char* value){return rpc.Success("nearcast.setInputMode",{{"target",target},{"inputMode",value},{"commandId",control::NewControlUuid()}});};

@@ -17,6 +17,7 @@
 #include <gst/app/gstappsink.h>
 #include <fstream>
 #include "typed_input_native_fixture.h"
+#include "native_touch_injector.h"
 
 using namespace nearcast;
 using Json=nlohmann::json;

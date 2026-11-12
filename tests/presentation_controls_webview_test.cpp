@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include "native_touch_injector.h"
 
 using Microsoft::WRL::ComPtr;using Microsoft::WRL::Callback;
 using namespace nearcast::ui;
@@ -37,7 +38,7 @@ template<class F>void wait(F f,const char* message,std::uint64_t timeoutMs=15000
 std::string utf8(const std::wstring& s){const int n=WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);std::string b(n,0);WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n,nullptr,nullptr);return b;}
 std::wstring wide(const std::string& s){const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);std::wstring b(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n);return b;}
 void activateOwnedFixture(HWND window){
-    if(GetAncestor(GetForegroundWindow(),GA_ROOT)==window)return;
+    if(GetAncestor(GetForegroundWindow(),GA_ROOT)==window){SendMessageW(window,WM_TIMER,1,0);return;}
     // A background test runner cannot assume SetForegroundWindow succeeds.
     // Establish the foreground precondition with actual input, fenced to this
     // fixture's current caption. Never send clicks to an unrelated window.
@@ -48,6 +49,10 @@ void activateOwnedFixture(HWND window){
     INPUT events[2]{};events[0].type=events[1].type=INPUT_MOUSE;events[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;events[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
     check(SendInput(2,events,sizeof(INPUT))==2,"activate owned fixture with a real click");
     wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==window;},"actual input activates the owned fixture");
+    // Foreground ownership changes before the receiving UI thread completes
+    // WM_ACTIVATE. A synchronous refresh fences that lane before injection.
+    SendMessageW(window,WM_TIMER,1,0);
+    Sleep(20);
 }
 constexpr UINT reentrantCloseMessage=WM_APP+812;
 constexpr wchar_t reentrantCloseProperty[]=L"NearCastTestReentrantClose";
@@ -1165,6 +1170,7 @@ void touchbackModeHost(){
     host.Update(frame);check(host.RaiseWindow(),"owned touchback fixture raised");activateOwnedFixture(parent);
     struct RestoreInput {POINT cursor{};RestoreInput(){GetCursorPos(&cursor);}~RestoreInput(){INPUT up{};up.type=INPUT_MOUSE;up.mi.dwFlags=MOUSEEVENTF_LEFTUP;SendInput(1,&up,sizeof(up));SetCursorPos(cursor.x,cursor.y);}} restore;
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"native touch fixture available");
+    NativeTouchInjector touchDevice;
     POINT picture{400,300};ClientToScreen(parent,&picture);
     const auto injectFrame=[&](std::initializer_list<std::pair<UINT32,DWORD>> points){
         picture={400,300};ClientToScreen(parent,&picture);
@@ -1173,7 +1179,7 @@ void touchbackModeHost(){
             contact.pointerInfo.ptPixelLocation={picture.x+LONG((point.first-1)*60),picture.y};contact.pointerInfo.pointerFlags=point.second;
             LARGE_INTEGER injectedAt{};check(QueryPerformanceCounter(&injectedAt)!=FALSE,"fixture uses current performance-clock timestamp");contact.pointerInfo.PerformanceCount=injectedAt.QuadPart;
             check(GetAncestor(WindowFromPoint(contact.pointerInfo.ptPixelLocation),GA_ROOT)==parent,"every injection point belongs only to fixture");contacts.push_back(contact);}
-        check(InjectTouchInput(UINT32(contacts.size()),contacts.data())!=FALSE,"owned touch frame injection succeeds");
+        touchDevice.Send(std::move(contacts));
     };
     const auto inject=[&](DWORD flags){injectFrame({{1,flags}});};
     // Wait until the warm-up UP has actually completed on the owned UI lane.
@@ -1213,6 +1219,7 @@ void touchbackModeHost(){
     SetCursorPos(body.x,body.y);SendInput(2,clicks,sizeof(INPUT));Sleep(20);check(host.TakeTouchSamples().empty(),"mouse navigation never fabricates remote touch");
     activateOwnedFixture(parent);
     wait([&]{return host.TouchbackEnabled(target)&&GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"Touch fixture remains foreground before injection");
+    Sleep(100);SendMessageW(parent,WM_TIMER,1,0);
     inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
     std::vector<PresentationTouchSample> samples;
     const auto collect=[&]{auto more=host.TakeTouchSamples();samples.insert(samples.end(),more.begin(),more.end());};

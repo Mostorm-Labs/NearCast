@@ -1,5 +1,7 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
+    [string]$SourceRoot = "",
+    [switch]$DevelopmentSnapshot,
     [string]$BuildRoot = "build",
     [string]$Configuration = "Release",
     [string]$OutputRoot = "dist",
@@ -588,7 +590,7 @@ function New-VersionFileContent {
     return $lines
 }
 
-$repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
+$repoRoot = if ($SourceRoot) { Resolve-FullPath $SourceRoot } else { Resolve-FullPath (Join-Path $PSScriptRoot "..") }
 $BuildRoot = Resolve-FullPath $BuildRoot
 $OutputRoot = Resolve-FullPath $OutputRoot
 $AirPlayPrebuiltRoot = Resolve-FullPath $AirPlayPrebuiltRoot
@@ -878,15 +880,24 @@ if ($requireGStreamerRuntime) {
 $sourceCommit = (& git -C $repoRoot rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Cannot identify package source' }
 $sourceDirty = @(& git -C $repoRoot status --porcelain --untracked-files=no).Count -ne 0
-if ($env:GITHUB_ACTIONS -eq 'true' -and $sourceDirty) { throw 'CI release/build packaging refuses modified source' }
+if ($env:GITHUB_ACTIONS -eq 'true' -and $sourceDirty) {
+    & git -C $repoRoot status --short --untracked-files=no
+    & git -C $repoRoot diff --stat
+    throw 'CI release/build packaging refuses modified source'
+}
 $protocolManifest = Get-Content (Join-Path $repoRoot 'third_party/axent/third_party/axtp-cpp-runtime/generated/axtp_generated_manifest.json') -Raw | ConvertFrom-Json
-if ($protocolManifest.axtpSpec.sourceMode -ne 'release' -or !$protocolManifest.axtpSpec.published) { throw 'Package requires a released AXTP spec binding' }
+if ($DevelopmentSnapshot) {
+    if (!$env:NEARCAST_DEVELOPMENT_SOURCE_COMMIT -or $sourceCommit -ne $env:NEARCAST_DEVELOPMENT_SOURCE_COMMIT -or $sourceDirty) { throw 'Development package requires exact clean validated source' }
+    & (Join-Path $PSScriptRoot 'Set-DevelopmentBuildInputs.ps1') -SourceRoot $repoRoot
+} elseif ($protocolManifest.axtpSpec.sourceMode -ne 'release' -or !$protocolManifest.axtpSpec.published) { throw 'Package requires a released AXTP spec binding' }
 $provenance = [ordered]@{
     sourceCommit = $sourceCommit
     sourceDirty = $sourceDirty
     protocol = $protocolManifest.axtpSpec
     dependencies = Get-Content (Join-Path $repoRoot 'resources/dependencies/windows-unified.lock.json') -Raw | ConvertFrom-Json
-    protocolReleaseValidation = 'release spec identity from runtime generated manifest; source verification performed separately'
+    releaseChannel = $(if ($DevelopmentSnapshot) { 'development-prerelease' } else { 'release' })
+    toolingCommit = $(if ($DevelopmentSnapshot) { $env:NEARCAST_RELEASE_TOOLING_COMMIT } else { $sourceCommit })
+    protocolReleaseValidation = $(if ($DevelopmentSnapshot) { 'unpublished local development snapshot: all manifest file hashes and generated identity verified' } else { 'release spec identity from runtime generated manifest; source verification performed separately' })
 }
 $provenance | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $packageDir 'build-provenance.json') -Encoding UTF8
 
